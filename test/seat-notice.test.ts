@@ -230,6 +230,20 @@ describe('idle', () => {
     expect(w.sent).toEqual([]);
   });
 
+  test('a pass that first reads a new launch after the seat\'s first real turn still reports that turn', async () => {
+    let launch = T0 - 600_000;
+    let turn: { from: number; to: number } | null = null;
+    const w = world({ launchOf: () => launch, nativeTurn: () => turn });
+    w.history.push(line('lead', 'a', T0 + 50_000, 'first task'));
+    await w.at(T0, [seat('lead'), seat('a')]);
+    launch = T0 + 10_000;
+    turn = { from: T0 + 50_000, to: T0 + 55_000 };
+    await w.at(T0 + 56_000, [seat('lead'), seat('a')]);
+    await w.at(T0 + 55_000 + SETTLE, [seat('lead'), seat('a')]);
+    expect(w.sent).toHaveLength(1);
+    expect(w.sent[0]!.body).toContain('a is idle');
+  });
+
   test('a lead is never told about itself, and a one-seat team hears nothing', async () => {
     const w = world();
     await w.at(T0, [working('lead')]);

@@ -109,9 +109,11 @@ export function stepSeat(held: SeatEntry | undefined, reading: SeatReading, now:
   let entry = held;
   if (launch !== null && reading.kind !== 'off') {
     if (held === undefined) {
-      if (now - launch < BOOT_WINDOW_MS) entry = { phase: 'quiet', quietAt: now, launch, boot: true };
+      if (now - launch < BOOT_WINDOW_MS) entry = { phase: 'quiet', quietAt: launch, launch, boot: true };
     } else if (held.launch !== undefined && held.launch !== launch) {
-      entry = { phase: 'quiet', quietAt: now, launch, boot: true };
+      // Counted from the launch, not from this look: a pass can first read the new launch after
+      // the seat's first real turn has already ended, and that turn is still owed its notice.
+      entry = { phase: 'quiet', quietAt: launch, launch, boot: true };
     }
   }
   const next = stepPhase(entry, reading, now);
