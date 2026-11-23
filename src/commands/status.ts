@@ -79,7 +79,7 @@ import { realSources as realProjectSources, type ProjectSources, type ProjectVie
 import * as projectRegistry from '../registry/projects.ts';
 import { APPROVAL_REPAIR, compare, orderAndAnnotateDifferences } from '../status/compare.ts';
 import type { Comparison, Difference, Live, WatchDaemonReading } from '../status/compare.ts';
-import { seatWakeReadingOf, wakeAge, wakeCell, type SeatWake, type SeatWakeReading } from '../status/wake.ts';
+import { seatWakeReadingOf, unconfirmedPushNote, wakeAge, wakeCell, type SeatWake, type SeatWakeReading } from '../status/wake.ts';
 import { queuedSwaps, swapLine } from '../swap/queue.ts';
 import { blindDifferences, renderSeatsTable, seatRegistryRows, type SeatRegistryRow } from './seats.ts';
 import { readBacklogDepth, readQueueDepths, type QueueDepths } from '../queues.ts';
@@ -855,10 +855,13 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
     const pace = watchPaceOf({ team, root, home: sources.home, standing, now });
     const declared = declaredUnreadAfter(watchInForceWithPace(standing, team, pace), pace);
     for (const [name, reading] of compactReadings) {
-      // A typed wake can find the composer busy, so its seat's stall is still reported.
-      if (reading.wake.wakeable && reading.wake.class !== 'typed-wake') continue;
       const row = team.seats.find((one) => one.name === name);
       if (row?.human === true) continue;
+      // A pushed message with no receipt past the channel's deadline is said, in its own words.
+      const unconfirmed = unconfirmedPushNote(name, reading.wake);
+      if (unconfirmed !== null) comparison.notes.push(unconfirmed);
+      // A typed wake can find the composer busy, so its seat's stall is still reported.
+      if (reading.wake.wakeable && reading.wake.class !== 'typed-wake') continue;
       const windowSeconds = unreadWindowSeconds(declared, reading.wake.class);
       const age = reading.wake.oldest_unread_seconds;
       if (age === null || age < windowSeconds) continue;

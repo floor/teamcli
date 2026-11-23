@@ -92,7 +92,9 @@ import { channelAckLine, liveChannelCopy, takeCopyNumber, wrapCopy } from '../qu
 import { channelLaunchFallback, claudeChannelSeat } from './launch-config.ts';
 import { readClientThreadGrant } from '../client/records.ts';
 import { bundleAckGate, type BundleAckGate } from '../client/bundle-ack.ts';
-import { channelFlagDropped, channelOfferStartedGivenUp, channelOwnsSeat, claudeAdapterRoot, resendCandidates, resendPass } from '../queue/resend.ts';
+import { channelFlagDropped, channelOfferOverdue, channelOfferStartedGivenUp, channelOwnsSeat, claudeAdapterRoot, resendCandidates, resendPass } from '../queue/resend.ts';
+import { appendHistory } from '../send/history.ts';
+import type { KeyObject } from 'node:crypto';
 import { queuePlaceOf } from '../queue/append.ts';
 import { hostedCommit } from '../host/request-scope.ts';
 import { heldAt } from '../held.ts';
@@ -984,17 +986,45 @@ function watchChannel(
     const { permittedEventLegs } = await import('../commands/send.ts');
     const legs = permittedEventLegs({ dir: join(serving.root, '.agents'), root: serving.root, home: serving.home, session: serving.session, seat: serving.seat, team, now: () => new Date() });
     const declared = team.seats.find((one) => one.name === serving.seat);
-    // The Claude adapter (§2.3): on an active root this server re-sends nothing of its own pushes.
-    // Its push of each new arrival is the channel offer; an offer that stays unsettled for 90 s
-    // makes the seat unproven, and the next attempt is the watch's pointer. The exception is an
-    // offer that never reached this listener: a send's channel leg that gave up before any push,
-    // or a push an earlier listener made (a restarted or fresh session never saw it). That is
-    // re-offered here on the channel, numbered, on the ordinary backoff (`notOfferedHere`).
+    // The Claude adapter (§2.3): on an active root this server's push of each new arrival is the
+    // channel offer; an offer that stays unsettled for 90 s makes the seat unproven, and the
+    // watch's pointer follows on the first empty idle prompt. This server re-offers on the
+    // channel, numbered, on the ordinary capped backoff, what no pointer can be counted on for:
+    // an offer that never reached this listener (a send's channel leg that gave up before any
+    // push, or a push an earlier listener made), and its own push once it is overdue, because a
+    // pane that never shows an empty prompt takes no pointer at all (`reofferHere`).
     if (claudeAdapterRoot(declared?.cli ?? 'claude-code', serving.root, serving.home, declared?.webhook !== undefined)) return 'given-up';
     return channelOwnsSeat({ dropDir: serving.dropDir, root: serving.root, session: serving.session, seat: serving.seat, walkTakesChannel: legs.channel });
   };
-  const notOfferedHere = (folder: string, id: string): boolean => channelOfferStartedGivenUp(folder, id)
-    || liveChannelCopy(folder, id)?.listener !== serving.listenerKey;
+  const reofferHere = (folder: string, id: string, nowMs: number, arrived: number): boolean => channelOfferStartedGivenUp(folder, id)
+    || liveChannelCopy(folder, id)?.listener !== serving.listenerKey
+    // A process running without the channel flag cannot take the line: only the pointer can help.
+    || (channelOfferOverdue(folder, id, nowMs, arrived) && !channelFlagDropped(serving.root, serving.session, serving.seat));
+  /** The re-offer's line in the delivery history, so `team trace` shows the retry. It says what is
+   *  known: the line was offered again and no receipt stands. Best effort: a record that does not
+   *  read, or a store that takes no line, never stops the offer. */
+  const noteReoffer = (folder: string, id: string, key: KeyObject): void => {
+    try {
+      const looked = readSealedRecord(join(folder, id));
+      if (!looked.ok || looked.sealed === null) return;
+      const auth = recordAuthOfSealed(looked.sealed, key);
+      if (auth.kind !== 'ok') return;
+      const payload = auth.value.payload;
+      appendHistory(serving.project, serving.root, serving.home, {
+        ts: new Date().toISOString(),
+        from: payload.from,
+        to: serving.seat,
+        body: payload.body,
+        id,
+        thread: payload.thread,
+        outcome: 'awaiting receipt',
+        note: 'not acknowledged; re-sent on the channel',
+        via: 'channel',
+      });
+    } catch {
+      // The offer stands without its line.
+    }
+  };
   const redeliverPass = (): void => {
     if (halted() || resending) return;
     const keyNow = messageKeyState(serving.home);
@@ -1004,14 +1034,16 @@ function watchChannel(
     void (async () => {
       const owned = await ownsSeat();
       if (owned === false) return;
-      const seat = owned === 'given-up' ? { ...base, admit: notOfferedHere } : base;
+      const seat = owned === 'given-up' ? { ...base, admit: reofferHere } : base;
       if (resendCandidates(seat, Date.now()).length === 0) return;
       await resendPass(seat, Date.now(), async (name) => {
         const folder = seatFolderOf(serving.dropDir, name);
         if (!retireChannelAttempt(folder, name, Date.now())) return null;
         seen.delete(name);
         pushOne(name);
-        return channelNotified(folder, name) ? 'channel' : null;
+        if (!channelNotified(folder, name)) return null;
+        noteReoffer(folder, name, keyNow.key);
+        return 'channel';
       }, 'channel');
     })().catch(() => undefined).finally(() => {
       resending = false;

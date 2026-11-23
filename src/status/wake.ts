@@ -15,6 +15,7 @@ import { join } from 'node:path';
 import { seatDeliveryClass, wakeableWhileIdle, type DeliveryClass, type SeatDeliveryInput } from '../launch/delivery-class.ts';
 import { inboxLive, listUnread } from '../mcp/inbox.ts';
 import { seatMailDirIn } from '../queue/mail-tree.ts';
+import { CHANNEL_OVERDUE_MS } from '../queue/resend.ts';
 
 /** What one row says about reaching its seat while it is idle. */
 export type SeatWake = {
@@ -49,9 +50,10 @@ export type SeatWake = {
 /** What a history line says about reaching its seat: proof that a message got through, a send
  *  that did not reach it, or nothing (a send still in flight, a hold). A reply wait that timed out
  *  is written by the leg that delivered the message: on a live leg it is proof the message got
- *  there; on the stored inbox alone (`drop`, `mcp-inbox`) it proves nothing. */
+ *  there; on the stored inbox alone (`drop`, `mcp-inbox`) it proves nothing, and neither does a
+ *  channel push, which is the server's own write and never a read. */
 export function wakeEvidenceOf(outcome: string, via?: string): 'proven' | 'failed' | null {
-  if (outcome === 'timeout') return via !== undefined && via !== 'drop' && via !== 'mcp-inbox' ? 'proven' : null;
+  if (outcome === 'timeout') return via !== undefined && via !== 'drop' && via !== 'mcp-inbox' && via !== 'channel' ? 'proven' : null;
   if (outcome === 'delivered-but-blocked') return null;
   if (outcome.startsWith('delivered') || outcome === 'answered') return 'proven';
   if (
@@ -191,6 +193,18 @@ export function wakeAge(seconds: number): string {
   const hours = Math.floor(minutes / 60);
   if (hours < 24) return `${hours}h`;
   return `${Math.floor(hours / 24)}d`;
+}
+
+/**
+ * The note for a seat a push reaches whose oldest message has had no read receipt past the
+ * channel's deadline. Such a seat counts as wakeable, so the stall notes pass it over: without
+ * this line a push nobody acknowledged reads as a working route. Null when nothing is overdue.
+ */
+export function unconfirmedPushNote(seat: string, wake: SeatWake): string | null {
+  const age = wake.oldest_unread_seconds;
+  if (wake.class !== 'push' || age === null || age < CHANNEL_OVERDUE_MS / 1000) return null;
+  const count = wake.unread === null ? '' : `${String(wake.unread)} unread; `;
+  return `${seat}: not confirmed — ${count}the oldest was pushed ${wakeAge(age)} ago and no read receipt came back; a push is not a read, and it is offered again until the seat acknowledges it`;
 }
 
 /**

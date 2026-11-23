@@ -1193,3 +1193,64 @@ describe('round 4: an unproven seat\'s pass never opens a fifo; the proof reader
     expect(offerAcks(dropOf(at), listenerKeyOf(at.listener), binding)).toEqual([]);
   });
 });
+
+// The live sequence (a team's lead, 2026-11-22/23): three channel pushes were written, none was
+// acknowledged, and nothing offered them again for 14 hours, until one watch pass found the pane
+// at an empty idle prompt. A word that the seat is busy may hold the pointer only for a bounded
+// time; past it the pane's own screen decides, and text in the box still takes no key.
+describe('a channel push nobody acknowledged', () => {
+  const BUSY_WORD_BOUND_MS = 5 * 60_000;
+  const FOURTEEN_HOURS_MS = 14 * 60 * 60_000;
+  const DRAFT = readFileSync(join(import.meta.dir, 'fixtures', 'claude-code', '2.1.326', 'unsent-typed.txt'), 'utf8');
+  const WORKING = readFileSync(join(import.meta.dir, 'fixtures', 'claude-code', '2.1.302', 'working.txt'), 'utf8');
+  const unacked = (): { at: Place; t0: number } => {
+    const at = place();
+    proven(at);
+    stamped(at, ID);
+    pushed(at, ID, 'c'.repeat(32));
+    return { at, t0: Date.now() };
+  };
+  const withScreen = (scene: RetryScene, screen: string): RetryScene => ({ ...scene, sources: { ...scene.sources, screen: () => screen } });
+
+  test('a seat whose status word stays working gets the pointer past the bound when its screen is an empty prompt', async () => {
+    const { at, t0 } = unacked();
+    const lines: string[] = [];
+    await wakeUnreadDrops(pass(at, new Date(t0 + CHANNEL_OVERDUE_MS + 1_000), lines, { status: 'working' }), { unreadAfter: 600 });
+    expect(lines).toEqual([]);
+    await wakeUnreadDrops(pass(at, new Date(t0 + BUSY_WORD_BOUND_MS + 1_000), lines, { status: 'working' }), { unreadAfter: 600 });
+    expect(lines).toHaveLength(1);
+    expectPointer(lines[0]);
+  });
+
+  test('a seat its presence holds gets the pointer past the bound, and not before', async () => {
+    const { at, t0 } = unacked();
+    const lines: string[] = [];
+    const held = (now: number): RetryScene => ({ ...pass(at, new Date(now), lines), nativeHeld: new Set([SEAT]) });
+    await wakeUnreadDrops(held(t0 + CHANNEL_OVERDUE_MS + 1_000), { unreadAfter: 600 });
+    expect(lines).toEqual([]);
+    await wakeUnreadDrops(held(t0 + BUSY_WORD_BOUND_MS + 1_000), { unreadAfter: 600 });
+    expect(lines).toHaveLength(1);
+    expectPointer(lines[0]);
+  });
+
+  test('past the bound, a draft in the box or a working screen still takes no key, however long it waited', async () => {
+    const { at, t0 } = unacked();
+    const lines: string[] = [];
+    const late = new Date(t0 + FOURTEEN_HOURS_MS);
+    await wakeUnreadDrops(withScreen({ ...pass(at, late, lines, { status: 'working' }), nativeHeld: new Set([SEAT]) }, DRAFT), { unreadAfter: 600 });
+    await wakeUnreadDrops(withScreen(pass(at, late, lines, { status: 'working' }), DRAFT), { unreadAfter: 600 });
+    await wakeUnreadDrops(withScreen({ ...pass(at, late, lines, { status: 'working' }), nativeHeld: new Set([SEAT]) }, WORKING), { unreadAfter: 600 });
+    await wakeUnreadDrops(withScreen(pass(at, late, lines, { status: 'working' }), WORKING), { unreadAfter: 600 });
+    expect(lines).toEqual([]);
+    // The box is clear again: the same message is still owed its pointer.
+    await wakeUnreadDrops(pass(at, new Date(t0 + FOURTEEN_HOURS_MS + 1_000), lines), { unreadAfter: 600 });
+    expect(lines).toHaveLength(1);
+  });
+
+  test('a message younger than the bound keeps the no-keys-mid-turn rule', async () => {
+    const { at, t0 } = unacked();
+    const lines: string[] = [];
+    await wakeUnreadDrops(pass(at, new Date(t0 + BUSY_WORD_BOUND_MS - 5_000), lines, { status: 'working' }), { unreadAfter: 600 });
+    expect(lines).toEqual([]);
+  });
+});

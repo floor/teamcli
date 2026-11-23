@@ -489,8 +489,9 @@ export type SentStatus = 'queued' | 'delivered' | 'read' | 'replied';
 
 export type SentRow = { id: string; to: string; team: string; at: string; status: SentStatus };
 
-/** The history outcomes that mean a leg took the message. */
-const DELIVERED_OUTCOMES = new Set(['delivered', 'delivered (read)', 'delivered (late)', 'delivered (typed wake)', 'sent (channel)', 'answered']);
+/** The history outcomes that mean a leg took the message. `sent (channel)` is not one: it says the
+ *  seat's server wrote a notification, and the message stays `queued` until a receipt stands. */
+const DELIVERED_OUTCOMES = new Set(['delivered', 'delivered (read)', 'delivered (late)', 'delivered (typed wake)', 'answered']);
 
 /** One team a client's sends can land in: its history store and its drop tree. */
 export type SentTeam = { project: string; root: string; session: string };
