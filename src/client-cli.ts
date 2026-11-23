@@ -127,6 +127,8 @@ export function teamOpsOfArgs(args: Args): ClientTeamOp[] | null {
 export const DEFAULT_BUNDLE_ALIAS = 'default';
 export function withDefaultBundle(args: Args): Args {
   const asked = args.values.bundle;
+  // `--events` is the observer bundle narrowed to the change feed's one right.
+  if (args.flags.has('events') && asked === undefined) return { ...args, values: { ...args.values, bundle: 'observer' } };
   if (asked === DEFAULT_BUNDLE_ALIAS) return { ...args, values: { ...args.values, bundle: 'developer' } };
   if (asked !== undefined) return args;
   const narrower = teamOpsOfArgs(args) !== null || args.values.seat !== undefined || args.flags.has('inbox') || args.flags.has('allow-grant')
@@ -157,6 +159,11 @@ export function clientGrantProblem(args: Args): string | null {
   if (args.flags.has('approvals')) return '--approvals takes no other arguments';
   if (args.flags.has('request') && args.flags.has('client-request')) return '--request and --client-request are two different forms';
   const teamOps = teamOpsOfArgs(args);
+  if (args.flags.has('events')) {
+    if (args.values.team === undefined) return '--events needs --team <team>: the right binds one team and its folder';
+    if (args.values.bundle !== undefined && args.values.bundle !== 'observer') return `--events is a read right: it rides the observer bundle, not ${args.values.bundle}`;
+    if (args.values.seat !== undefined) return '--events takes no --seat: the right reads and addresses no seat';
+  }
   if (args.values.bundle !== undefined) {
     // A bundle is the owner's form alone, like `--up`: it never rides a master grant, so a sub-grant
     // can never carry one, and it carries only what its name expands to for the one team it names.
@@ -290,8 +297,9 @@ export function bundleParamsOf(home: string, args: Args, now: Date, cwd: string)
   const entity = args.values.entity!;
   const target = resolveClientUpTarget(home, entity, args.values.team!, cwd);
   if (!target.ok) return target;
-  const expanded = expandBundle(home, bundle, entity, projectIdOfTeam(home, target.binding.teamId), now);
-  if (!expanded.ok) return expanded;
+  const widest = expandBundle(home, bundle, entity, projectIdOfTeam(home, target.binding.teamId), now);
+  if (!widest.ok) return widest;
+  const expanded = args.flags.has('events') ? { ...widest, ops: ['events'] as BundleOp[] } : widest;
   const withUp = bundleSignsFile(bundle, expanded.ops);
   const up: PendingUpBinding = {
     project: target.binding.project,

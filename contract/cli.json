@@ -3245,6 +3245,94 @@
       "flags": [
         {
           "hidden": false,
+          "name": "--client",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
+          "name": "--entity",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
+          "name": "--follow",
+          "repeatable": false,
+          "takesValue": false
+        },
+        {
+          "hidden": false,
+          "name": "--general",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
+          "name": "--heartbeat",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
+          "name": "--help",
+          "repeatable": false,
+          "takesValue": false
+        },
+        {
+          "hidden": false,
+          "name": "--json",
+          "repeatable": false,
+          "takesValue": false
+        },
+        {
+          "hidden": false,
+          "name": "--key",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
+          "name": "--kind",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
+          "name": "--since",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
+          "name": "--team",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": true,
+          "name": "-h",
+          "repeatable": false,
+          "takesValue": false
+        }
+      ],
+      "hidden": false,
+      "name": "events",
+      "positionals": [],
+      "subcommands": [],
+      "usage": [
+        "team events --json [--follow] [--since <seq>] [--kind <kinds>] [--team <teams>] [--entity <entity>] [--heartbeat <seconds>]",
+        "team events --client <grant-file> --key <client-key-file> --json [--follow] [--since <seq>] [--kind <kinds>] [--team <teams>] [--heartbeat <seconds>]"
+      ],
+      "who": {
+        "gate": "team-read",
+        "why": "the change feed is a read of the team: a seat on its recorded pane or an approved delegate reads its own team, the owner reads the entity, and a client reads the teams its signed grants carrying events name"
+      }
+    },
+    {
+      "flags": [
+        {
+          "hidden": false,
           "name": "--general",
           "repeatable": false,
           "takesValue": true
@@ -3672,6 +3760,12 @@
         },
         {
           "hidden": false,
+          "name": "--events",
+          "repeatable": false,
+          "takesValue": false
+        },
+        {
+          "hidden": false,
           "name": "--execute",
           "repeatable": false,
           "takesValue": true
@@ -3871,6 +3965,7 @@
         "team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --down --request [--expires <ISO|never>] [--json]",
         "team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --bundle <default|observer|operator|manager> [--seat <seats>] [--expires <ISO|never>] [--json]",
         "team grant --client <client-id> --entity <entity> --public-key <file> --team <team> [--bundle <default|observer|operator|manager>] --request [--seat <seats>] [--expires <ISO|never>] [--json]",
+        "team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --events [--request] [--expires <ISO|never>] [--json]",
         "team grant --execute <request-id> --code <code> [--approve <once|always>] [--json]",
         "team grant --execute <request-id> [--json]",
         "team grant --answer <request-id> <oui|always|non> [--json]",

@@ -18,6 +18,7 @@ export const USAGE = `Usage: team grant <seat> --scope <act,...> [--dry-run] [--
        team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --down --request [--expires <ISO|never>] [--json]
        team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --bundle <default|observer|operator|manager> [--seat <seats>] [--expires <ISO|never>] [--json]
        team grant --client <client-id> --entity <entity> --public-key <file> --team <team> [--bundle <default|observer|operator|manager>] --request [--seat <seats>] [--expires <ISO|never>] [--json]
+       team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --events [--request] [--expires <ISO|never>] [--json]
        team grant --execute <request-id> --code <code> [--approve <once|always>] [--json]
        team grant --execute <request-id> [--json]
        team grant --answer <request-id> <oui|always|non> [--json]
@@ -47,7 +48,7 @@ export default grant;
 export async function runGrant(argv: string[], rawIo: Io, options: AuthorityEditOptions & GrantApprovalOptions = {}): Promise<number> {
   const io = cleanedIo(rawIo);
   const json = hasJsonFlag(argv);
-  const args = readArgs(argv, ['scope', 'capabilities', 'expires', 'name', 'from', 'to', 'client', 'entity', 'public-key', 'seat', 'team', 'via', 'key', 'grant-entity', 'grant-project', 'grant-team', 'execute', 'code', 'approve', 'deny', 'revoke-approval', 'answer', 'approve-as-owner-seat', 'signer', 'type', 'signer-public-key', 'credential-id', 'rp-id', 'assertion', 'at', 'bundle'], ['dry-run', 'inbox', 'json', 'allow-grant', 'client-request', 'request', 'approvals', 'add-owner-seat', 'owner-seat-inbox', 'add-owner-signer', 'up', 'down', 'send']);
+  const args = readArgs(argv, ['scope', 'capabilities', 'expires', 'name', 'from', 'to', 'client', 'entity', 'public-key', 'seat', 'team', 'via', 'key', 'grant-entity', 'grant-project', 'grant-team', 'execute', 'code', 'approve', 'deny', 'revoke-approval', 'answer', 'approve-as-owner-seat', 'signer', 'type', 'signer-public-key', 'credential-id', 'rp-id', 'assertion', 'at', 'bundle'], ['dry-run', 'inbox', 'json', 'allow-grant', 'client-request', 'request', 'approvals', 'add-owner-seat', 'owner-seat-inbox', 'add-owner-signer', 'up', 'down', 'send', 'events']);
   const dryRun = args.flags.has('dry-run');
   let result: 'ok' | 'refused' | 'invalid';
   const approval: GrantApprovalOptions = {
@@ -134,7 +135,7 @@ function sendInvocationProblem(args: Args): string | null {
       return `--${value} belongs to another form; team grant --send writes one send grant from --from, --to and --expires`;
     }
   }
-  for (const flag of ['inbox', 'allow-grant', 'client-request', 'request', 'approvals', 'add-owner-seat', 'owner-seat-inbox', 'add-owner-signer', 'up', 'down'] as const) {
+  for (const flag of ['inbox', 'allow-grant', 'client-request', 'request', 'approvals', 'add-owner-seat', 'owner-seat-inbox', 'add-owner-signer', 'up', 'down', 'events'] as const) {
     if (args.flags.has(flag)) return `--${flag} belongs to another form; team grant --send writes one send grant from --from, --to and --expires`;
   }
   if (args.values.from === undefined) return '--from is required: the side the record admits as sender';
@@ -157,6 +158,7 @@ function invocationProblem(args: Args): string | null {
   if (args.flags.has('allow-grant')) return '--allow-grant belongs to the --client form: a master client grant';
   if (args.flags.has('up') || args.flags.has('down')) return '--up and --down belong to the --client form: a client grant that lets the client run team up or team down for one team';
   if (args.values.bundle !== undefined) return '--bundle belongs to the --client form: a client grant that carries a named list of commands for one team';
+  if (args.flags.has('events')) return '--events belongs to the --client form: a client grant that follows one team\'s change feed';
   if (args.flags.has('approvals')) return '--approvals takes no other arguments';
   for (const flag of ['via', 'key', 'grant-entity', 'grant-project', 'grant-team', 'execute', 'approve', 'deny', 'revoke-approval', 'answer'] as const) {
     if (args.values[flag] !== undefined) return `--${flag} belongs to the --client form`;

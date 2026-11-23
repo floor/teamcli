@@ -36,7 +36,7 @@ const EXPIRES = new Date('2027-01-01T00:00:00Z');
 // nor named here fails the check below, so a new op cannot slip past unmeasured. The 0.5.12
 // row measures `fallback`, `order`, `trace` and `waits`; the 0.5.16 tag measures analyse,
 // checkpoint and show, so every current route has a release row.
-const UNRELEASED_OPS: readonly string[] = [];
+const UNRELEASED_OPS: readonly string[] = ['events'];
 
 const homes: string[] = [];
 afterAll(() => {

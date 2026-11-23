@@ -19,6 +19,7 @@ for the shared grants folder rather than the current team, and is described belo
     team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --down --request [--expires <ISO|never>] [--json]
     team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --bundle <observer|operator|manager|developer> [--seat <seats>] [--expires <ISO|never>] [--json]
     team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --bundle <observer|operator|manager|developer> --request [--seat <seats>] [--expires <ISO|never>] [--json]
+    team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --events [--request] [--expires <ISO|never>] [--json]
 
 In the first form `<seat>` must name the file's orchestrator. The grant uses the file's session.
 `--scope` is a nonempty comma-separated list of distinct words: `up`, `down`, `init`, `reload`,
@@ -196,6 +197,27 @@ reads the team file's fingerprints; `always` is refused; `--expires` is capped b
 policy's days when it writes them, and by the `client-grant-max-duration` policy's `bundle` cap
 (ninety days by default; `--expires never` only when that cap is `none`); and [`team revoke`](revoke.md) `<grant-id>` ends the
 whole bundle. The per-command grants above are unchanged: this complements them.
+
+## The events right
+
+`--events` writes an observer bundle grant that carries one op, `events`: the right to follow one
+team's lines of the change feed with [`team events`](events.md). It is read-only. It sends nothing,
+changes nothing, and the feed holds no message body and no key material.
+
+    team grant --client team-console --entity acme --public-key ~/.config/team-client/team-console/client.pub \
+      --team docs --events --request
+
+The right is per team, like every bundle: a client that follows several teams holds one grant for
+each, and one `team events --client` stream covers them all. It stays inside the grant's entity.
+
+`events` is in no bundle's default list, so a request for `--bundle observer` is the same as before
+and a grant already signed never gains it. A `client-bundles` policy may list it
+(`observer=status,events`). A policy that writes a bundle's list without it refuses `--events` for
+that bundle. `--events` takes no `--seat`, and rides no bundle but `observer`.
+
+A build older than this right reads a record that lists `events` as no grant at all, so issue it
+only once every machine that reads the grant runs this build. A separate `events` grant leaves the
+client's other grants as they are.
 
 ## A general grant on a pinned machine
 

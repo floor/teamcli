@@ -359,7 +359,8 @@ const statusSources = (w: World, now?: Date): StatusSources => ({ live: () => NE
 
 describe('the manager bundle: what the owner signs is an explicit list, and never more', () => {
   test('the release default expands into the explicit ops, in one canonical order, capped at ninety days', () => {
-    expect([...MANAGER_ELIGIBLE_OPS] as BundleOp[]).toEqual(MANAGER_OPS);
+    // `events` is eligible but asked for by name: it is on the closed list and in no default.
+    expect([...MANAGER_ELIGIBLE_OPS].filter((op) => op !== 'events') as BundleOp[]).toEqual(MANAGER_OPS);
     expect([...MANAGER_DEFAULT_OPS]).toEqual(MANAGER_OPS);
     expect(DEFAULT_BUNDLE_SPECS.manager.ops).toEqual(MANAGER_OPS as never);
     expect(DEFAULT_BUNDLE_SPECS.manager.expiryDays).toBe(BUNDLE_HARD_MAX_DAYS);
@@ -369,7 +370,7 @@ describe('the manager bundle: what the owner signs is an explicit list, and neve
     expect(canonicalBundleOps(['add', 'status', 'restart'], 'manager')).toEqual(['status', 'restart', 'add']);
     // The operator list is untouched: the manager is a superset and not a rename.
     expect([...OPERATOR_DEFAULT_OPS]).toEqual(['status', 'list', 'check', 'feed', 'messages', 'send', 'up', 'down']);
-    expect([...BUNDLE_ELIGIBLE_OPS]).toEqual(['status', 'list', 'check', 'feed', 'messages', 'send', 'up', 'down']);
+    expect([...BUNDLE_ELIGIBLE_OPS]).toEqual(['status', 'list', 'check', 'feed', 'messages', 'events', 'send', 'up', 'down']);
   });
 
   test('the owner card says what the manager may do, and that it cannot widen itself', () => {
@@ -777,7 +778,7 @@ const DEVELOPER_NEVER = [
 describe('the developer bundle: the manager\'s list plus the pacing and work commands, and never the owner\'s own', () => {
   test('the release default expands into the explicit 44 ops in one canonical order, capped at ninety days', () => {
     expect(DEVELOPER_OPS).toHaveLength(44);
-    expect([...DEVELOPER_ELIGIBLE_OPS] as BundleOp[]).toEqual(DEVELOPER_OPS);
+    expect([...DEVELOPER_ELIGIBLE_OPS].filter((op) => op !== 'events') as BundleOp[]).toEqual(DEVELOPER_OPS);
     expect([...DEVELOPER_DEFAULT_OPS]).toEqual(DEVELOPER_OPS);
     expect(DEFAULT_BUNDLE_SPECS.developer.ops).toEqual(DEVELOPER_OPS as never);
     expect(DEFAULT_BUNDLE_SPECS.developer.expiryDays).toBe(BUNDLE_HARD_MAX_DAYS);
@@ -790,7 +791,7 @@ describe('the developer bundle: the manager\'s list plus the pacing and work com
     expect(DEVELOPER_OPS).toContain('resume');
     expect(canonicalBundleOps(['resume', 'status', 'pause', 'add'], 'developer')).toEqual(['status', 'add', 'pause', 'resume']);
     // The other bundles are untouched.
-    expect([...MANAGER_ELIGIBLE_OPS] as BundleOp[]).toEqual(MANAGER_OPS);
+    expect([...MANAGER_ELIGIBLE_OPS].filter((op) => op !== 'events') as BundleOp[]).toEqual(MANAGER_OPS);
     expect([...BUNDLE_ELIGIBLE_OPS]).toEqual(['status', 'list', 'check', 'feed', 'messages', 'send', 'up', 'down']);
     expect([...OPERATOR_DEFAULT_OPS]).toEqual(['status', 'list', 'check', 'feed', 'messages', 'send', 'up', 'down']);
   });
