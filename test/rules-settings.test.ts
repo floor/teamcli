@@ -220,7 +220,7 @@ describe('the generated rules carry the lead rules', () => {
     expect(delivery.text).toContain(RELAY);
     // The read sentence rides along whatever the settings add, and this codex seat's own is the
     // inbox one — both ends of a turn in one line — so no drops line joins it here.
-    expect(delivery.text).toContain('- If your tools include `inbox_check`, call it at the start and the end of every turn');
+    expect(delivery.text).toContain('- If your tools include `inbox_check`: a message shown in full');
     expect(delivery.text).not.toContain('drops --read');
     const written = writeRulesFile(
       { kind: 'none' },

@@ -97,11 +97,11 @@ function ruleSections(input: RulesInput): {
     // CLI: only a profile with a measured `mcp_inbox` route gives the seat the tools it names, so
     // only such a seat is asked to call them.
     ...(input.inbox === true
-      ? ['If your tools include `inbox_check`, call it at the start and the end of every turn and `inbox_read` for each message it lists, and act on what you read.']
+      ? ['If your tools include `inbox_check`: a message shown in full in your turn is already delivered, so make no inbox call for it and acknowledge it as its last line says. For a line that names a message id, call `inbox_read` with that id once; its reply says what else waits. Start any other turn with `inbox_check`. End a turn that did other work with `inbox_check`, call `inbox_read` for each message it lists, and act on what you read.']
       : []),
     // A turn can outlive the wake that started it: a drop that lands mid-turn waits for the next
-    // turn unless the seat looks again. The inbox seat's line above already names both ends of a
-    // turn; every other seat's own read is the drops read that serves a turn, so that is the one
+    // turn unless the seat looks again. The inbox seat's line above says when it looks: one call
+    // for a message it was pointed at, and again after a turn of other work. Every other seat's own read is the drops read that serves a turn, so that is the one
     // to run again at the end — naming the seat's own name, because the command needs it and
     // nothing else in the rules tells the seat its name.
     ...(input.inbox === true

@@ -2509,7 +2509,7 @@ describe('the upgrade from 0.2.1', () => {
     // What the fresh launch wrote, read off the disk: a Codex seat registers the MCP inbox, so
     // its one read sentence names both ends of a turn and no drops command is added for it.
     const written = file !== null ? readFileSync(file, 'utf8') : '';
-    expect(written).toContain('call it at the start and the end of every turn');
+    expect(written).toContain('Start any other turn with `inbox_check`');
     expect(written).not.toContain('drops --read');
     const after = await runDoctorCmd([], live);
     expect(after.out).not.toContain('scribe: its rules file is missing');

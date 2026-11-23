@@ -233,6 +233,27 @@ describe('team mcp serve', () => {
     }
   });
 
+  test('an inbox_read says what else waits, so one call is the whole inbox path', async () => {
+    const at = place();
+    const second = '22222222-3333-4444-8555-666666666666';
+    try {
+      signed(at, 'lead', LEAD_ID, 'first');
+      signed(at, 'lead', second, 'second');
+      const { replies } = await preloaded(at.root, at.home, [call('1', 'inbox_read', { id: LEAD_ID }), call('2', 'inbox_read', { id: second })]);
+      const first = replies[0]!.result.content[0].text as string;
+      const last = replies[1]!.result.content[0].text as string;
+      expect(first).toContain('first');
+      expect(first.endsWith(`[inbox: 1 more waiting: ${second}]`)).toBe(true);
+      expect(last).toContain('second');
+      expect(last.endsWith('[inbox: nothing else waits]')).toBe(true);
+      // Each read still wrote its own signed receipt.
+      expect(readReceipt(at, 'lead', LEAD_ID).payload.status).toBe('read');
+      expect(readReceipt(at, 'lead', second).payload.status).toBe('read');
+    } finally {
+      at.cleanup();
+    }
+  });
+
   test('the listener names the seat, session, root and pid while the server runs', async () => {
     const at = place();
     try {

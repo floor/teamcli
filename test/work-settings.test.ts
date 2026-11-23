@@ -140,7 +140,7 @@ describe('landing-mode: batching or direct landing, review kept', () => {
     // The settings lines append after the tool's own, whatever the tool's own hold: this codex
     // seat's own read sentence is the inbox one — both ends of a turn in one line — so no drops
     // line joins it, and the landing line lands after it.
-    expect(withLine).toContain('- If your tools include `inbox_check`, call it at the start and the end of every turn');
+    expect(withLine).toContain('- If your tools include `inbox_check`: a message shown in full');
     expect(withLine).not.toContain('drops --read');
     expect(withLine.indexOf('- Landing:')).toBeGreaterThan(withLine.indexOf('- If your tools include `inbox_check`'));
   });

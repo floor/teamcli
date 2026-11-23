@@ -627,7 +627,7 @@ describe("the read sentences follow the seat's CLI", () => {
     const { team, seat } = codexSeat();
     const lines = rulesOf(team, { ...seat, cli }, '/nowhere').split('\n');
     const sentence =
-      '- If your tools include `inbox_check`, call it at the start and the end of every turn and `inbox_read` for each message it lists, and act on what you read.';
+      '- If your tools include `inbox_check`: a message shown in full in your turn is already delivered, so make no inbox call for it and acknowledge it as its last line says. For a line that names a message id, call `inbox_read` with that id once; its reply says what else waits. Start any other turn with `inbox_check`. End a turn that did other work with `inbox_check`, call `inbox_read` for each message it lists, and act on what you read.';
     expect(lines.indexOf(sentence)).toBe(3);
     expect(lines.filter((line) => line.includes('inbox_check'))).toHaveLength(1);
     expect(lines[2]).toStartWith('- Never stop at a question:');

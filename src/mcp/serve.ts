@@ -339,12 +339,12 @@ function toolList(serving: Serving): unknown[] {
   const tools: unknown[] = [
     {
       name: 'inbox_check',
-      description: "List the messages waiting in this seat's inbox. Call it at the start and the end of every turn.",
+      description: "List the messages waiting in this seat's inbox. Not needed for a message shown in full in your turn, or one a line names by id (call inbox_read). Call it to start any other turn, and to end a turn that did other work.",
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     },
     {
       name: 'inbox_read',
-      description: "Read one message from this seat's inbox. The call marks it read.",
+      description: "Read one message from this seat's inbox. The call marks it read, and its reply ends by saying what else waits, so no inbox_check is needed after it.",
       inputSchema: {
         type: 'object',
         properties: { id: { type: 'string', description: 'the id inbox_check returned' } },
@@ -1220,10 +1220,26 @@ function callTool(params: unknown, serving: Serving): unknown {
       }
       return toolError(read.reason);
     }
-    return toolText(read.body);
+    return toolText(`${read.body}\n\n${inboxTail(serving, id)}`);
   }
   if (name === 'ack') return ackTool(args, serving);
   return toolError(`unknown tool ${JSON.stringify(String(name))}`);
+}
+
+/** The last line of an `inbox_read` reply: what else waits, so the read needs no `inbox_check`
+ *  after it. A listing that fails says nothing about the inbox, and asks for the check. */
+function inboxTail(serving: Serving, readId: string): string {
+  try {
+    const others = inQueueOrder(listUnread(
+      serving.dropDir,
+      { to: serving.seat, root: serving.root, session: serving.session, lead: serving.team.orchestrator },
+      serving.home,
+    ).filter((message) => message.id !== readId && !legacyDropAt(join(seatFolderOf(serving.dropDir, message.id), message.id))));
+    if (others.length === 0) return '[inbox: nothing else waits]';
+    return `[inbox: ${String(others.length)} more waiting: ${others.map((message) => message.id).join(', ')}]`;
+  } catch {
+    return '[inbox: could not be listed; call inbox_check]';
+  }
 }
 
 /** One line in, at most one line out. Notifications and blank lines write nothing. */
