@@ -4,6 +4,7 @@
 import { GENERAL_BRIEF_FROM } from './general-brief.ts';
 import { listUnread } from '../mcp/inbox.ts';
 import { seatDropDir } from '../queue/mail-tree.ts';
+import { rulesLineWithMail } from './rules-file.ts';
 
 /** Whether anything other than the launch's own general brief waits in the seat's inbox. The brief
  *  travels in the seat's standing instructions. A folder that cannot be read counts as mail: the seat
@@ -17,7 +18,8 @@ export function mailWaits(root: string, session: string, seat: string, home: str
   }
 }
 
-/** A seat's rules delivery, marked when mail waits for its first turn. */
+/** A seat's rules delivery when mail waits: marked, and its typed line asks for that mail to be
+ *  acted on, so a resumed seat, which takes that line as its first turn, does not answer `Ready.` */
 export function withFirstTurn<T extends { rulesFile?: { path: string; line: string; firstTurn?: true; mailWaits?: true } }>(
   delivery: T,
   root: string,
@@ -26,5 +28,5 @@ export function withFirstTurn<T extends { rulesFile?: { path: string; line: stri
   home: string,
 ): T {
   if (delivery.rulesFile === undefined || !mailWaits(root, session, seat, home)) return delivery;
-  return { ...delivery, rulesFile: { ...delivery.rulesFile, mailWaits: true } };
+  return { ...delivery, rulesFile: { ...delivery.rulesFile, line: rulesLineWithMail(delivery.rulesFile.line), mailWaits: true } };
 }

@@ -74,7 +74,21 @@ export function rulesFilePathOf(standing: Standing, seat: string, root: string, 
 /** The line typed into the seat's pane: the file's absolute path and the first 12 hex digits of
  *  its SHA-256, so the seat — and the read-back — can tell exactly which text is meant. */
 export function rulesLine(path: string, hash12: string): string {
-  return `Read ${path} (sha256 ${hash12}): your standing rules for this session; reply ready and wait for your brief.`;
+  return `Read ${path} (sha256 ${hash12}): your standing rules for this session${READY_TAIL}`;
+}
+
+const READY_TAIL = '; reply ready and wait for your brief.';
+
+/** What a seat with mail already waiting is told to do with its first turn. */
+export const MAIL_FIRST_TURN = 'Messages are waiting in your inbox: read them and act on what is addressed to you.';
+
+/** The rules line for a seat with mail waiting. A seat told to reply ready reads its mail and then
+ *  answers `Ready.`: the mail shows as read and nobody acted on it. A line that does not end with
+ *  the ready request is left alone. */
+export function rulesLineWithMail(line: string): string {
+  return line.endsWith(READY_TAIL)
+    ? `${line.slice(0, -READY_TAIL.length)}. ${MAIL_FIRST_TURN} Do that instead of replying ready.`
+    : line;
 }
 
 /** What a quiet start (`team up --no-launch`) adds to every seat's rules file: the seat, fresh or
@@ -86,7 +100,8 @@ export const QUIET_START_NOTE = 'TeamCLI restart: read your inbox, act on what i
  *  last paragraph, and the typed line naming the hash of that text. */
 export function quietRulesDelivery<T extends { text: string; path: string; line: string }>(file: T): T {
   const text = `${file.text.replace(/\n*$/, '')}\n\n${QUIET_START_NOTE}\n`;
-  return { ...file, text, line: rulesLine(file.path, rulesFileHash(text)) };
+  const line = rulesLine(file.path, rulesFileHash(text));
+  return { ...file, text, line: file.line.includes(MAIL_FIRST_TURN) ? rulesLineWithMail(line) : line };
 }
 
 /** The first 12 hex digits of a text's SHA-256. */

@@ -11,6 +11,7 @@ import { validateTeamFile } from '../../src/file/validate.ts';
 import { withFirstTurn } from '../../src/launch/first-turn.ts';
 import { currentBriefClaim, GENERAL_BRIEF, GENERAL_BRIEF_SHA256, markBriefCarried } from '../../src/launch/general-brief.ts';
 import { MAIL_FIRST_TURN, upPlan, type Step, type UpInput, type UpSeat } from '../../src/launch/plan.ts';
+import { quietRulesDelivery, rulesFileHash, rulesLine, rulesLineWithMail } from '../../src/launch/rules-file.ts';
 import { rulesOf } from '../../src/launch/rules.ts';
 import { listUnread } from '../../src/mcp/inbox.ts';
 import { profileFor } from '../../src/profiles/index.ts';
@@ -164,5 +165,30 @@ describe('a restart that resumes', () => {
     expect(resumeMustRideLine('claude-code', false)).toBe(true);
     expect(resumeMustRideLine('my-team-launcher', false)).toBe(false);
     expect(resumeMustRideLine('my-team-launcher', true)).toBe(true);
+  });
+});
+
+describe('a seat with mail waiting at launch', () => {
+  test('its typed line asks it to act on the mail, in place of the ready reply', () => {
+    const line = rulesLineWithMail(rulesLine('/state/rules/coder.md', 'abcdefabcdef'));
+    expect(line).toContain('(sha256 abcdefabcdef)');
+    expect(line).toContain(MAIL_FIRST_TURN);
+    expect(line).toContain('instead of replying ready');
+    expect(line).not.toContain('reply ready and wait');
+  });
+
+  test('a line that does not end with the ready request is left alone', () => {
+    const handover = `${rulesLine('/state/rules/coder.md', 'abcdefabcdef')} Your predecessor wrote a handover.`;
+    expect(rulesLineWithMail(handover)).toBe(handover);
+  });
+
+  test('a quiet start keeps the mail line, under the hash of its own text', () => {
+    const text = 'rules\n';
+    const path = '/state/rules/coder.md';
+    const quiet = quietRulesDelivery({ text, path, line: rulesLineWithMail(rulesLine(path, rulesFileHash(text))) });
+    expect(quiet.line).toContain(MAIL_FIRST_TURN);
+    expect(quiet.line).toContain(rulesFileHash(quiet.text));
+    const plain = quietRulesDelivery({ text, path, line: rulesLine(path, rulesFileHash(text)) });
+    expect(plain.line).toContain('reply ready and wait');
   });
 });

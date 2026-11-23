@@ -146,6 +146,11 @@ Example:
 
     Read <home>/.config/team/demo-3f9c2a8e1d7b/rules/implementer.md (sha256 5e1d0a9c4b2f): your standing rules for this session; reply ready and wait for your brief.
 
+When mail already waits for the seat at launch, the line asks for that mail instead of the ready
+reply, so a resumed seat does not read its mail and answer `Ready.`:
+
+    Read <absolute path> (sha256 <first 12 hex digits>): your standing rules for this session. Messages are waiting in your inbox: read them and act on what is addressed to you. Do that instead of replying ready.
+
 A path is typed only when every character is in `A B C ... Z a b c ... z 0 9 . _ / @ + -`; a path
 holding whitespace or anything else is refused, never quoted or escaped. The line is read back row
 by row — every visible character in order, a row break allowed to stand for at most one space or

@@ -3,6 +3,7 @@ import { mkdirSync } from '../host/guarded-fs.ts';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { ownStartFolderProblem, type StartFolder, type OwnStartFolderInput } from '../worktree/place.ts';
 import { DISPLAY_AGENT_SOURCE } from '../herdr.ts';
+import { MAIL_FIRST_TURN } from './rules-file.ts';
 import { selfRunner } from '../mcp/register.ts';
 import { channelLaunchFallback, channelStart, claudeChannelSeat, type ChannelLaunchScope } from '../mcp/launch-config.ts';
 import { channelLaunchEnabled, withoutChannel } from '../mcp/channel.ts';
@@ -761,7 +762,7 @@ export function managedCodexLaunch(input: {
 }
 
 /** The initial prompt of a seat on standing rules that has mail waiting. */
-export const MAIL_FIRST_TURN = 'Messages are waiting in your inbox: read them and act on what is addressed to you.';
+export { MAIL_FIRST_TURN };
 
 export interface UpInput {
   /** The project root; seats start in it. */
