@@ -41,7 +41,7 @@ export type SeatReading =
   | { kind: 'other' }
   | { kind: 'working' }
   | { kind: 'idle'; turn?: { from: number; to: number } }
-  | { kind: 'stuck'; cause: StuckCause; text: string };
+  | { kind: 'stuck'; cause: StuckCause; text: string; turn?: { from: number; to: number } };
 
 /** What one observation says about the seat, for this module alone. A stopped or parked seat is
  *  someone's decision and is not watched here. */
@@ -89,11 +89,16 @@ export type SeatEntry = {
   told?: true;
   stuck?: { cause: StuckCause; text: string; since: number; told?: true };
   tries?: number;
+  /** A lasting trouble the lead already heard of, carried through the seat's later turns. */
+  kept?: { cause: StuckCause; text: string };
   /** The start of the CLI process this entry describes. */
   launch?: number;
   /** The next turn may be the launch's own: it counts only if a message reached the seat since. */
   boot?: true;
 };
+
+/** Troubles that outlast a turn: the same draft or limit is one notice, however many turns pass. */
+const LASTING: ReadonlySet<StuckCause> = new Set(['unsent', 'limit', 'api-error']);
 
 export type NoticeLedger = { v: 1; sessions: Record<string, Record<string, SeatEntry>> };
 
@@ -113,6 +118,13 @@ export function stepSeat(held: SeatEntry | undefined, reading: SeatReading, now:
   return next === undefined || launch === null ? next : { ...next, launch };
 }
 
+/** The lasting trouble this entry carries, or the one it just told. */
+function keptOf(entry: SeatEntry | undefined): { kept?: { cause: StuckCause; text: string } } {
+  if (entry?.kept !== undefined) return { kept: entry.kept };
+  const stuck = entry?.stuck;
+  return stuck?.told === true && LASTING.has(stuck.cause) ? { kept: { cause: stuck.cause, text: stuck.text } } : {};
+}
+
 function stepPhase(entry: SeatEntry | undefined, reading: SeatReading, now: number): SeatEntry | undefined {
   const boot = entry?.boot === true ? { boot: true as const } : {};
   switch (reading.kind) {
@@ -123,7 +135,7 @@ function stepPhase(entry: SeatEntry | undefined, reading: SeatReading, now: numb
     case 'working':
       if (entry?.phase === 'working') return entry;
       // Only a seat that has not finished a turn since its launch can still be on the launch's.
-      return { phase: 'working', turnFrom: entry?.quietAt ?? now, ...(entry?.phase === 'quiet' ? boot : {}) };
+      return { phase: 'working', turnFrom: entry?.quietAt ?? now, ...(entry?.phase === 'quiet' ? boot : {}), ...keptOf(entry) };
     case 'idle': {
       // The CLI's own record of its last turn. One that ended after the last look ran between two
       // passes, too short to be seen running: it is an episode like any other.
@@ -131,7 +143,11 @@ function stepPhase(entry: SeatEntry | undefined, reading: SeatReading, now: numb
       if ((entry?.phase === 'idle' || entry?.phase === 'quiet') && turn !== undefined && entry.quietAt !== undefined && turn.to > entry.quietAt) {
         return { phase: 'idle', turnFrom: turn.from, idleSince: turn.to, quietAt: now, ...boot };
       }
-      if (entry?.phase === 'idle') return { ...entry, quietAt: now };
+      if (entry?.phase === 'idle') {
+        // An empty box ends a kept trouble: the next draft is a new one.
+        const { kept: _ended, ...rest } = entry;
+        return { ...rest, quietAt: now };
+      }
       // A turn seen running, or one that ran into a dialog and came back, ends an episode here.
       if (entry?.turnFrom !== undefined && (entry.phase === 'working' || entry.phase === 'stuck')) {
         const ended = turn !== undefined && turn.to >= entry.turnFrom && turn.to <= now;
@@ -140,13 +156,25 @@ function stepPhase(entry: SeatEntry | undefined, reading: SeatReading, now: numb
       return { phase: 'quiet', quietAt: now, ...boot };
     }
     case 'stuck': {
+      // The same lasting trouble the lead already heard of is not told again. A turn that ended
+      // into it is still a finished turn, and its idle notice names the trouble.
+      const known = keptOf(entry).kept;
+      if (entry !== undefined && LASTING.has(reading.cause) && known?.cause === reading.cause) {
+        const kept = { cause: reading.cause, text: reading.text };
+        const turn = reading.turn;
+        const between = turn !== undefined && entry.quietAt !== undefined && turn.to > entry.quietAt;
+        if (entry.phase === 'working' || between) {
+          return { phase: 'idle', turnFrom: between ? turn.from : entry.turnFrom ?? now, idleSince: between ? turn.to : now, quietAt: now, kept, ...boot };
+        }
+        return { ...entry, quietAt: now, ...(entry.phase === 'idle' ? { kept } : {}) };
+      }
       const same = entry?.stuck?.cause === reading.cause ? entry.stuck : undefined;
       // A seat that came back from an exit starts afresh: its restart is not a finished turn.
       const turnFrom = reading.cause === 'exited' ? undefined : entry?.turnFrom;
       return {
         phase: 'stuck',
         ...(turnFrom === undefined ? {} : { turnFrom }),
-        ...(entry?.quietAt === undefined ? {} : { quietAt: entry.quietAt }),
+        quietAt: now,
         stuck: same === undefined ? { cause: reading.cause, text: reading.text, since: now } : { ...same, text: reading.text },
         ...(same === undefined || entry?.tries === undefined ? {} : { tries: entry.tries }),
         ...boot,
@@ -262,8 +290,8 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
   for (const observation of input.observations) {
     if (observation.seat === undefined) continue;
     const seen = seatReadingOf(observation, input.nativeWorking);
-    const turn = seen.kind === 'idle' ? input.nativeTurn?.(observation.name) ?? null : null;
-    const reading: SeatReading = seen.kind === 'idle' && turn !== null ? { kind: 'idle', turn } : seen;
+    const turn = seen.kind === 'idle' || seen.kind === 'stuck' ? input.nativeTurn?.(observation.name) ?? null : null;
+    const reading: SeatReading = (seen.kind === 'idle' || seen.kind === 'stuck') && turn !== null ? { ...seen, turn } : seen;
     readings.set(observation.name, reading);
     const next = stepSeat(held[observation.name], reading, input.now, input.launchOf?.(observation.name) ?? null);
     if (next !== undefined) seats[observation.name] = next;
@@ -316,7 +344,7 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
       lines.push({
         seat: name,
         key: `idle:${name}:${String(since)}`,
-        line: `${name} is idle since ${clock(since)}; it did not report to you this turn${task === null ? '' : `; last task: ${task}`}`,
+        line: `${name} is idle since ${clock(since)}; it did not report to you this turn${task === null ? '' : `; last task: ${task}`}${one.kept === undefined ? '' : `; ${one.kept.text}`}`,
         mark: (entry) => { entry.told = true; },
       });
     }

@@ -292,6 +292,30 @@ describe('stuck is not idle', () => {
     });
   }
 
+  test('one draft is one notice across turns, and a turn that ends into it still says the seat is idle', async () => {
+    const w = world();
+    const draft = seat('a', { kind: 'unsent' });
+    await w.at(T0, [seat('lead'), draft]);
+    await w.at(T0 + STUCK_CONFIRM_MS, [seat('lead'), draft]);
+    expect(w.sent).toHaveLength(1);
+    await w.at(T0 + 20_000, [seat('lead'), working('a')]);
+    await w.at(T0 + 30_000, [seat('lead'), draft]);
+    await w.at(T0 + 30_000 + STUCK_CONFIRM_MS, [seat('lead'), draft]);
+    expect(w.sent).toHaveLength(1);
+    await w.at(T0 + 30_000 + SETTLE, [seat('lead'), draft]);
+    expect(w.sent).toHaveLength(2);
+    expect(w.sent[1]!.body).toContain('a is idle');
+    expect(w.sent[1]!.body).toContain('unsent text');
+    await w.at(T0 + 90_000, [seat('lead'), draft]);
+    expect(w.sent).toHaveLength(2);
+    // The box emptied: the next draft is a new trouble.
+    await w.at(T0 + 100_000, [seat('lead'), seat('a')]);
+    await w.at(T0 + 110_000, [seat('lead'), draft]);
+    await w.at(T0 + 110_000 + STUCK_CONFIRM_MS, [seat('lead'), draft]);
+    expect(w.sent).toHaveLength(3);
+    expect(w.sent[2]!.body).toContain('a is stuck');
+  });
+
   test('a dialog that flashes by inside a turn says nothing', async () => {
     const w = world();
     await w.at(T0, [seat('lead'), seat('a', { kind: 'permission', prompt: true, quiet: false })]);
