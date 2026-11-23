@@ -1390,6 +1390,18 @@ describe('the 0.167.0 status row with no context figure and no warning', () => {
     expect(readScreen('codex', frame).kind).toBe('idle');
   });
 
+  test('with /exit typed the row drops its hint, and the box still reads as that word', () => {
+    const typed = readFileSync(new URL('../fixtures/codex/0.167.0/exit-typed-no-context.txt', import.meta.url), 'utf8');
+    expect(readScreen('codex', typed).kind).toBe('unsent');
+    expect(boxHoldsText('codex', '/exit', typed)).toBe(true);
+    expect(boxHoldsText('codex', '/exit now', typed)).toBe(false);
+  });
+
+  test('a row with a third field and no hint is not this row', () => {
+    const row = '  GPT-6.1-Sol default · ~/workspace · something else';
+    expect(readScreen('codex', ['\u203a Ask Codex to do anything', '', row].join('\n')).kind).toBe('unknown');
+  });
+
   test('the same row with text under it, or with no input row above it, is not the composer', () => {
     expect(readScreen('codex', `${frame}\nprinted by the seat`).kind).toBe('unknown');
     const row = frame.split('\n').at(-1) ?? '';

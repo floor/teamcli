@@ -28,6 +28,7 @@ The CLI help runs list `-a never`, `-s danger-full-access`, `--no-alt-screen`,
 `--no-daemon`, `--remote` and app-server `--listen`; no feature override was added.
 
 - `idle-no-context.txt`: the bottom of a seat's idle screen on a Linux server (2026-11-23, 0.167.0): the status row carries no context figure and no warning, and ends at its own `← for agents` hint with nothing under it. The workspace path is a placeholder.
+- `exit-typed-no-context.txt`: the same seat with `/exit` typed and its slash popup drawn. With text in the box the row drops its hint and ends at the workspace.
 
 ## Not produced
 
