@@ -167,6 +167,38 @@ describe('idle', () => {
     expect(w.sent).toEqual([]);
   });
 
+  test('a launch turn nobody asked for is silent; a message after the launch makes the turn count', async () => {
+    const launch = T0 - 5_000;
+    const quietBoot = world({ launchOf: () => launch });
+    await quietBoot.at(T0, [seat('lead'), working('a')]);
+    await quietBoot.at(T0 + 1_000, [seat('lead'), seat('a')]);
+    await quietBoot.at(T0 + 1_000 + SETTLE, [seat('lead'), seat('a')]);
+    expect(quietBoot.sent).toEqual([]);
+    // The next turn is ordinary work.
+    await quietBoot.at(T0 + 30_000, [seat('lead'), working('a')]);
+    await quietBoot.at(T0 + 31_000, [seat('lead'), seat('a')]);
+    await quietBoot.at(T0 + 31_000 + SETTLE, [seat('lead'), seat('a')]);
+    expect(quietBoot.sent).toHaveLength(1);
+
+    const asked = world({ launchOf: () => launch });
+    asked.history.push(line('lead', 'a', T0 - 1_000, 'first task'));
+    await asked.at(T0, [seat('lead'), working('a')]);
+    await asked.at(T0 + 1_000, [seat('lead'), seat('a')]);
+    await asked.at(T0 + 1_000 + SETTLE, [seat('lead'), seat('a')]);
+    expect(asked.sent).toHaveLength(1);
+  });
+
+  test('a restart is a new launch: its first turn is silent too', async () => {
+    let launch = T0 - 600_000;
+    const w = world({ launchOf: () => launch });
+    await w.at(T0, [seat('lead'), seat('a')]);
+    launch = T0 + 1_000;
+    await w.at(T0 + 2_000, [seat('lead'), working('a')]);
+    await w.at(T0 + 3_000, [seat('lead'), seat('a')]);
+    await w.at(T0 + 3_000 + SETTLE, [seat('lead'), seat('a')]);
+    expect(w.sent).toEqual([]);
+  });
+
   test('a lead is never told about itself, and a one-seat team hears nothing', async () => {
     const w = world();
     await w.at(T0, [working('lead')]);

@@ -1801,7 +1801,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             (seat) => screenExcerpt(live, seat),
           );
           if (!quiet) {
-            const dueAt = await sendSeatNotices(sources.home, root, dir, team, session, passSeats, new Set(workingSinceNow.keys()), memory, sources.now);
+            const dueAt = await sendSeatNotices(sources.home, root, dir, team, session, passSeats, new Set(workingSinceNow.keys()), memory, sources.now, (seat) => state.seats[seat]?.launched?.cli_start?.[0] ?? null);
             noticeTimer.schedule(dueAt, sources.now().getTime(), () => hosted.nudge?.());
           }
         }
@@ -2876,6 +2876,7 @@ async function sendSeatNotices(
   nativeWorking: ReadonlySet<string>,
   memory: Memory,
   now: () => Date,
+  launchOf: (seat: string) => number | null,
 ): Promise<number | null> {
   const blocked = memory.slots['blocked-notice'] as Record<string, PendingBlockedNotice> | undefined;
   const prompted = memory.slots['prompt-notice'] as Record<string, PendingPromptNotice> | undefined;
@@ -2883,6 +2884,7 @@ async function sendSeatNotices(
     return await runSeatNotices({
       dir, root, session, project: team.project, lead: team.orchestrator, observations, nativeWorking,
       now: now().getTime(),
+      launchOf,
       delayOf: (seat) => seatNoticeDelay(home, root, team, seat, now()),
       history: () => {
         const read = readHistory(team.project, root, home);

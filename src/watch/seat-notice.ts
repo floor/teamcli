@@ -29,6 +29,8 @@ export const SEAT_NOTICE_DEFAULT_SECONDS = 10;
 export const STUCK_CONFIRM_MS = 5_000;
 /** A seat with no CLI must stay so this long: a swap or a restart passes through it. */
 export const EXITED_CONFIRM_MS = 10_000;
+/** A CLI first seen this soon after it started may still be on its launch turn. */
+export const BOOT_WINDOW_MS = 120_000;
 /** How many passes try one undelivered notice before it is logged and dropped. */
 export const NOTICE_TRIES = 3;
 
@@ -87,26 +89,48 @@ export type SeatEntry = {
   told?: true;
   stuck?: { cause: StuckCause; text: string; since: number; told?: true };
   tries?: number;
+  /** The start of the CLI process this entry describes. */
+  launch?: number;
+  /** The next turn may be the launch's own: it counts only if a message reached the seat since. */
+  boot?: true;
 };
 
 export type NoticeLedger = { v: 1; sessions: Record<string, Record<string, SeatEntry>> };
 
-/** One seat's next ledger entry. Undefined forgets the seat. */
-export function stepSeat(entry: SeatEntry | undefined, reading: SeatReading, now: number): SeatEntry | undefined {
+/** One seat's next ledger entry. Undefined forgets the seat. `launch` is the start of the CLI now
+ *  in its pane, when the state records one: a new process begins a new life, whose first turn may
+ *  be only its launch. */
+export function stepSeat(held: SeatEntry | undefined, reading: SeatReading, now: number, launch: number | null = null): SeatEntry | undefined {
+  let entry = held;
+  if (launch !== null && reading.kind !== 'off') {
+    if (held === undefined) {
+      if (now - launch < BOOT_WINDOW_MS) entry = { phase: 'quiet', quietAt: now, launch, boot: true };
+    } else if (held.launch !== undefined && held.launch !== launch) {
+      entry = { phase: 'quiet', quietAt: now, launch, boot: true };
+    }
+  }
+  const next = stepPhase(entry, reading, now);
+  return next === undefined || launch === null ? next : { ...next, launch };
+}
+
+function stepPhase(entry: SeatEntry | undefined, reading: SeatReading, now: number): SeatEntry | undefined {
+  const boot = entry?.boot === true ? { boot: true as const } : {};
   switch (reading.kind) {
     case 'off':
       return undefined;
     case 'other':
       return entry;
     case 'working':
-      return entry?.phase === 'working' ? entry : { phase: 'working', turnFrom: entry?.quietAt ?? now };
+      if (entry?.phase === 'working') return entry;
+      // Only a seat that has not finished a turn since its launch can still be on the launch's.
+      return { phase: 'working', turnFrom: entry?.quietAt ?? now, ...(entry?.phase === 'quiet' ? boot : {}) };
     case 'idle':
       if (entry?.phase === 'idle') return { ...entry, quietAt: now };
       // A turn seen running, or one that ran into a dialog and came back, ends an episode here.
       if (entry?.turnFrom !== undefined && (entry.phase === 'working' || entry.phase === 'stuck')) {
-        return { phase: 'idle', turnFrom: entry.turnFrom, idleSince: now, quietAt: now };
+        return { phase: 'idle', turnFrom: entry.turnFrom, idleSince: now, quietAt: now, ...boot };
       }
-      return { phase: 'quiet', quietAt: now };
+      return { phase: 'quiet', quietAt: now, ...boot };
     case 'stuck': {
       const same = entry?.stuck?.cause === reading.cause ? entry.stuck : undefined;
       // A seat that came back from an exit starts afresh: its restart is not a finished turn.
@@ -117,6 +141,7 @@ export function stepSeat(entry: SeatEntry | undefined, reading: SeatReading, now
         ...(entry?.quietAt === undefined ? {} : { quietAt: entry.quietAt }),
         stuck: same === undefined ? { cause: reading.cause, text: reading.text, since: now } : { ...same, text: reading.text },
         ...(same === undefined || entry?.tries === undefined ? {} : { tries: entry.tries }),
+        ...boot,
       };
     }
   }
@@ -169,6 +194,8 @@ export type SeatNoticeInput = {
   now: number;
   /** The seat's settle time in ms from the policy chain; null when the policy turns it off. */
   delayOf(seat: string): number | null;
+  /** The start of the CLI process in the seat's pane, in ms, when the state records one. */
+  launchOf?(seat: string): number | null;
   /** The delivery history, read only when a seat is due. */
   history(): readonly HistoryEntry[];
   /** The seat's live task lease, when it holds one. */
@@ -226,7 +253,7 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
     if (observation.seat === undefined) continue;
     const reading = seatReadingOf(observation, input.nativeWorking);
     readings.set(observation.name, reading);
-    const next = stepSeat(held[observation.name], reading, input.now);
+    const next = stepSeat(held[observation.name], reading, input.now, input.launchOf?.(observation.name) ?? null);
     if (next !== undefined) seats[observation.name] = next;
   }
 
@@ -260,6 +287,14 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
   if (idleDue.length > 0 || stuckDue.length > 0) {
     const entries = input.history();
     for (const [name, one] of idleDue) {
+      // A launch's own turn is no finished work, unless a message reached the seat since it started.
+      if (one.boot === true) {
+        delete one.boot;
+        if (one.launch === undefined || !entries.some((entry) => entry.to === name && Date.parse(entry.ts) >= (one.launch as number))) {
+          one.told = true;
+          continue;
+        }
+      }
       if (reportedSince(entries, name, input.lead, one.turnFrom ?? (one.idleSince as number))) {
         one.told = true;
         continue;
