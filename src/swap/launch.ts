@@ -15,6 +15,7 @@ import { closeTarget } from '../launch/pause.ts';
 import { acquireRunLockWithin } from '../launch/run-lock.ts';
 import { logLine } from '../log.ts';
 import { profileFor, supportsSessionResume } from '../profiles/profile.ts';
+import { recordedSeatContinuity } from '../registry/resume.ts';
 import { registerEnd } from '../registry/sync.ts';
 import { latestSessionOf } from '../sessions/registry.ts';
 import { readState } from '../state.ts';
@@ -145,12 +146,7 @@ export async function performSwapLaunch(
   const { dir, session, name, declared, next, path, home, sources, callerText } = input;
   const where = { home, command: 'swap', keepWords: true };
   const wasRunning = input.agents.some((agent) => agent.name === name);
-  let conversation: string | undefined;
-  try {
-    if (supportsSessionResume(declared.cli)) conversation = latestSessionOf(home, input.team, input.root, session, name)?.cli_session;
-  } catch {
-    // No readable record of its conversation: the old CLI starts fresh if it has to start.
-  }
+  const conversation = conversationOf(input);
   const settingsBack = holdSeatSettings(dir, session, name);
   let before: string | undefined;
   let after: string | undefined;
@@ -228,6 +224,22 @@ export async function performSwapLaunch(
   const message = said.join(' ');
   logLine(dir, 'swap', callerText, `${name}: ${message}`, sources.now());
   return { performed: { kind: 'not-ready', message }, declared: true };
+}
+
+/** The conversation the old CLI goes back to, read before anything is stopped: the one the seat's
+ *  records bind (a managed Codex seat's thread is only there), else its latest session record. */
+function conversationOf(input: SwapLaunchInput): string | undefined {
+  const { home, root, session, name, declared, team, recorded } = input;
+  if (!supportsSessionResume(declared.cli)) return undefined;
+  try {
+    const bound = recordedSeatContinuity({ home, root, herdrSession: session, seat: declared, state: recorded });
+    if (bound.kind === 'bound') return bound.recorded.sessionId;
+    if (bound.kind === 'refused') return undefined;
+    return recorded?.agent_session ?? latestSessionOf(home, team, root, session, name)?.cli_session;
+  } catch {
+    // No readable record of its conversation: the old CLI starts fresh if it has to start.
+    return undefined;
+  }
 }
 
 /** Starts the old declaration again, in the sequence every launch uses, and says how it went. */

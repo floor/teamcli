@@ -431,6 +431,25 @@ function fakeHerdr(
   return { sources, did };
 }
 
+/** A conversation the registry holds for the seat, on the pane the scene calls old. */
+function plantSession(seatName = 'lead', cliSession = 'ses_0123456789ab'): void {
+  const parsed = validateTeamFile(readFileSync(join(root, '.agents', 'team.yaml'), 'utf8'));
+  if (!parsed.ok) throw new Error(JSON.stringify(parsed.errors));
+  const seat = parsed.team.seats.find((one) => one.name === seatName);
+  if (seat === undefined) throw new Error(`no ${seatName}`);
+  const made = beginSession({
+    home,
+    root,
+    team: parsed.team,
+    session: parsed.team.session,
+    seat,
+    pane: 'pane-old',
+    cli_session: cliSession,
+    now: NOW,
+  });
+  if ('note' in made) throw new Error(made.note);
+}
+
 describe('team swap queue', () => {
   test('queues the recipe the rule proposes, for the boundary and the default 30 minutes', async () => {
     place();
@@ -1033,23 +1052,6 @@ describe('team swap now and --run', () => {
 
   // The registry's own record of the seat's last conversation, planted the way a launch writes
   // it: a swap that finds an id on an unchanged CLI resumes it rather than handing over.
-  function plantSession(seatName = 'lead', cliSession = 'ses_0123456789ab'): void {
-    const parsed = validateTeamFile(readFileSync(join(root, '.agents', 'team.yaml'), 'utf8'));
-    if (!parsed.ok) throw new Error(JSON.stringify(parsed.errors));
-    const seat = parsed.team.seats.find((one) => one.name === seatName);
-    if (seat === undefined) throw new Error(`no ${seatName}`);
-    const made = beginSession({
-      home,
-      root,
-      team: parsed.team,
-      session: parsed.team.session,
-      seat,
-      pane: 'pane-old',
-      cli_session: cliSession,
-      now: NOW,
-    });
-    if ('note' in made) throw new Error(made.note);
-  }
 
   test('a recorded session on an unchanged CLI is resumed, not handed over', async () => {
     place();
@@ -1463,6 +1465,17 @@ describe.skipIf(managedClaudeSettings() !== null)('a swap whose launch does not 
     expect(held?.pane).toBe('pane-new-2');
     expect(held?.waiting).toBeUndefined();
     expect(held?.cli).toBe('codex');
+  });
+
+  test('the old CLI goes back to its recorded conversation', async () => {
+    place();
+    plantSession('helper', 'ses_codex');
+    const world = withStore(fakeHerdr({ ...codexPane, newScreens: [TRUST, CODEX_IDLE] }));
+    const ran = await swap(toClaude, OWNER, { sources: world.sources });
+    expect(ran.code).toBe(1);
+    expect(ran.err).toContain('its recorded conversation asked for');
+    expect(world.did.runs[0]).not.toContain('ses_codex');
+    expect(world.did.runs[1]).toContain('resume ses_codex');
   });
 
   test('a sign-in stop names the sign-in screen and its command', async () => {
