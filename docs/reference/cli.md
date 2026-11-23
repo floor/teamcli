@@ -741,6 +741,8 @@ Usage:
     team client general-grant --to <client-id> --public-key <client.pub> [--entities <a,b|*>] [--ops <list|all|*>] [--may-issue] [--days <n>] --request [--reason <text>] [--json]
     team client general-grant --to <client-id> --public-key <client.pub> [--entities <a,b|*>] [--ops <list|all|*>] [--may-issue] [--days <n>] --approval <id> [--json]
     team client general-grant --to <client-id> --public-key <client.pub> [--entities <a,b|*>] [--ops <list|all|*>] [--may-issue] [--days <n>] --via <grant.json> --key <client.key> [--json]
+    team client bridge --client <grant-file> --key <client.key> --sink <sink.json> --state <dir> [--from <latest|reply-id>] [--once] [--ping]
+    team client bridge --status --state <dir> [--json]
 
 ### Who may run it
 
@@ -756,6 +758,40 @@ Usage:
 | `-h` | no | no | yes |
 
 ### Positionals
+
+None.
+
+### `bridge`
+
+Hidden: no
+
+Usage:
+
+    team client bridge --client <grant-file> --key <client.key> --sink <sink.json> --state <dir> [--from <latest|reply-id>] [--once] [--ping]
+    team client bridge --status --state <dir> [--json]
+
+#### Who may run it
+
+`any-caller` — it reads only the inbox of the client whose owner-signed grant and key it is handed, refuses inside a team pane, and writes to the sink that client configured: the grant, not the caller, is the authority
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--client` | yes | no | no |
+| `--from` | yes | no | no |
+| `--general` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--key` | yes | no | no |
+| `--once` | no | no | no |
+| `--ping` | no | no | no |
+| `--sink` | yes | no | no |
+| `--state` | yes | no | no |
+| `--status` | no | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
 
 None.
 

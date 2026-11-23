@@ -165,7 +165,7 @@ then the outcome line. A refused run prints its line on stderr and has none.
 | --- | --- | --- |
 | replied | `<seat>: delivered (socket)`, `<seat>: sent (channel) (… ms)`, `<seat>: delivered (webhook, … ms)`, `<seat>: delivered (typed wake)`, `<seat>: delivered (read) (… native queue receipt)`, `<seat>: queued to its native runtime (…); no receipt within … ms`, `<seat>: resumed headlessly (…); no receipt within … ms`, or `<seat>: delivered (drop)` on stdout — the seat the reply went to and the leg that took it; the drop is claimed once its reader's folder holds the verified record | 0 |
 | replied, reader unconfirmed | `<seat>: wrote to <folder>, and could not confirm the recipient's reader will read it` on stdout | 0 |
-| replied to a client | `client:<client id>: replied` on stdout | 0 |
+| replied to a client | `client:<client id>: reply queued in its inbox; not confirmed delivered` on stdout; with `--json`, `status: replied` and `delivery: queued`. The record is in the client's inbox folder; only the client's [bridge](client.md#team-client-bridge) or its own read carries it further | 0 |
 | closed | `<thread>: closed` on stdout | 0 |
 | refused | `team reply: <reason>` on stderr | 1 |
 | a client thread refused | `team reply: <reason>` on stderr — the thread's grant, placement or binding does not admit the reply | 1 |
