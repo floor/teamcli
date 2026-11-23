@@ -83,7 +83,9 @@ The sink file is private (mode 600) and names one of two sinks:
   front's inbox stores and pushes to its webhook. Its nonce comes from the reply id, so a record
   written twice is one message there.
 - `http` posts the same signed record, with the reply id as `id` and the nonce as `Idempotency-Key`.
-  Redirects are not followed.
+  Redirects are not followed. The secret's prefix picks the authentication: `whsec_` signs each post
+  as Standard Webhooks (`webhook-id`, `webhook-timestamp`, `webhook-signature`), `crsr_` is sent as
+  `Authorization: Bearer`, and any other value goes as it is in `header`.
 
 | Word | Means |
 | --- | --- |

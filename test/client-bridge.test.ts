@@ -7,7 +7,7 @@ import { createPublicKey, verify } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readBridgeSink } from '../src/client/bridge-sink.ts';
+import { readBridgeSink, standardWebhookKey, standardWebhookSignature } from '../src/client/bridge-sink.ts';
 import { bridgeNonce, framedReplyBody, inboxSigningBytes, INBOX_HEADER, INBOX_MAX_BODY_BYTES, signInboxRecord, type InboxRecord } from '../src/client/bridge-wire.ts';
 import { readBridgeState, readFloor, runClientBridge, type BridgeCommandDeps } from '../src/client/bridge.ts';
 import { clientInboxFolder, ensureClientInbox, writeClientInboxFile } from '../src/client/inbox.ts';
@@ -512,6 +512,67 @@ describe('the connector outbox sink', () => {
     expect(bad.code).toBe(1);
     expect(bad.out).toContain('state=connector-refused');
     expect(saved(w).cursor?.id).toBe(uuid(2));
+  });
+});
+
+describe('how an http sink authenticates', () => {
+  const item = () => {
+    const pair = newClientKeyPair();
+    const nonce = bridgeNonce(CLIENT, 'reply', uuid(1));
+    return { id: uuid(1), ...signInboxRecord({ keyId: pair.keyId, alias: 'teamcli', createdAt: at(0), body: 'fixture', nonce }, pair.privatePem) };
+  };
+  const sinkWith = async (secret: string, nowMs?: () => number) => {
+    const w = await world();
+    const config = join(w.base, 'config');
+    writeFileSync(join(config, 'auth-secret'), `${secret}\n`, { mode: 0o600 });
+    const path = join(config, 'auth-sink.json');
+    writeFileSync(path, JSON.stringify({ format: 1, kind: 'http', url: 'https://hook.example.test/in', header: 'x-custom', secret_file: join(config, 'auth-secret') }), { mode: 0o600 });
+    const calls: RequestInit[] = [];
+    const fetchImpl = (async (_url: string, init: RequestInit) => {
+      calls.push(init);
+      return new Response('', { status: 202 });
+    }) as unknown as typeof fetch;
+    return { read: readBridgeSink(path, { fetchImpl, ...(nowMs === undefined ? {} : { nowMs }) }), calls };
+  };
+
+  test('the signature matches the published Standard Webhooks example', () => {
+    const key = standardWebhookKey('whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw') as Buffer;
+    expect(standardWebhookSignature(key, 'msg_p5jXN8AQM9LWM0D4loKWxJek', 1614265330, '{"test": 2432232314}'))
+      .toBe('v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE=');
+  });
+
+  test('a whsec_ secret signs each post with one id and a fresh timestamp, and is never sent', async () => {
+    const secret = `whsec_${Buffer.alloc(32, 7).toString('base64')}`;
+    let clock = 1_790_000_000_000;
+    const { read, calls } = await sinkWith(secret, () => (clock += 2000));
+    if (!read.ok) throw new Error(read.why);
+    const sent = item();
+    expect((await read.sink.post(sent)).detail).toBe('http-202');
+    await read.sink.post(sent);
+    const [one, two] = calls.map((call) => call.headers as Record<string, string>);
+    expect(one?.['webhook-id']).toBe(`msg_${sent.record.nonce}`);
+    expect(two?.['webhook-id']).toBe(one?.['webhook-id']);
+    expect(two?.['webhook-timestamp']).not.toBe(one?.['webhook-timestamp']);
+    expect(one?.['webhook-signature']).toBe(standardWebhookSignature(Buffer.alloc(32, 7), one?.['webhook-id'] as string, Number(one?.['webhook-timestamp']), String(calls[0]?.body)));
+    expect(JSON.stringify(calls[0]?.headers)).not.toContain(secret.slice('whsec_'.length));
+    expect(one?.['x-custom']).toBeUndefined();
+  });
+
+  test('a crsr_ key is a Bearer token, and another value stays in the configured header', async () => {
+    const bearer = await sinkWith('crsr_fixture');
+    if (!bearer.read.ok) throw new Error(bearer.read.why);
+    await bearer.read.sink.post(item());
+    expect((bearer.calls[0]?.headers as Record<string, string>).Authorization).toBe('Bearer crsr_fixture');
+    const raw = await sinkWith('plain-value');
+    if (!raw.read.ok) throw new Error(raw.read.why);
+    await raw.read.sink.post(item());
+    expect((raw.calls[0]?.headers as Record<string, string>)['x-custom']).toBe('plain-value');
+  });
+
+  test('a whsec_ secret that does not decode is refused, without its value', async () => {
+    const { read } = await sinkWith('whsec_not base64!');
+    expect(read.ok).toBe(false);
+    if (!read.ok) expect(read.why).not.toContain('not base64');
   });
 });
 

@@ -6,10 +6,14 @@
 // - `http` posts the same signed record to a URL. A 2xx means the receiver accepted it, which is not
 //   the same as the client having read it, and the words the bridge logs keep that apart.
 //
+// An `http` sink authenticates the way its secret's prefix says: `whsec_` is a Standard Webhooks
+// signing secret (a stable id, and a fresh timestamp and signature on every post), `crsr_` a Bearer
+// key, and anything else the raw value in the configured header.
+//
 // A sink file holds a location and, for `http`, the path of a secret file: it is private to the
 // owner, and neither the URL nor the secret is ever logged (a webhook URL can carry a token).
 
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import { closeSync, existsSync, lstatSync, readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { linkSync, openSync, unlinkSync, writeSync } from '../host/guarded-fs.ts';
@@ -29,6 +33,33 @@ const DRAIN_POLL_MS = 100;
 const NEVER_ARRIVED = new Set([
   'ConnectionRefused', 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'FailedToOpenSocket',
 ]);
+
+/** The HMAC key of a `whsec_` secret, or null when the part after the prefix is not base64. */
+export function standardWebhookKey(secret: string): Buffer | null {
+  const encoded = secret.slice('whsec_'.length);
+  if (!/^[A-Za-z0-9+/_-]+={0,2}$/.test(encoded) || encoded.replace(/=+$/, '').length % 4 === 1) return null;
+  const key = Buffer.from(encoded, 'base64');
+  return key.length === 0 ? null : key;
+}
+
+/** `v1,<base64 HMAC-SHA256>` over `{id}.{timestamp}.{raw body}`. */
+export function standardWebhookSignature(key: Buffer, id: string, timestamp: number, body: string): string {
+  return `v1,${createHmac('sha256', key).update(`${id}.${timestamp}.${body}`, 'utf8').digest('base64')}`;
+}
+
+function authHeaders(input: { header: string; secret: string | null }, nonce: string, body: string, nowMs: number): Record<string, string> {
+  const secret = input.secret;
+  if (secret === null) return {};
+  if (secret.startsWith('crsr_')) return { Authorization: `Bearer ${secret}` };
+  if (!secret.startsWith('whsec_')) return { [input.header]: secret };
+  const id = `msg_${nonce}`;
+  const timestamp = Math.floor(nowMs / 1000);
+  return {
+    'webhook-id': id,
+    'webhook-timestamp': String(timestamp),
+    'webhook-signature': standardWebhookSignature(standardWebhookKey(secret) as Buffer, id, timestamp, body),
+  };
+}
 
 export type SinkItem = { id: string; record: InboxRecord; text: string };
 
@@ -54,6 +85,7 @@ export type SinkDeps = {
   drainWaitMs?: number;
   drainPollMs?: number;
   sleep?: (ms: number) => Promise<void>;
+  nowMs?: () => number;
 };
 
 type SinkRead = { ok: true; sink: BridgeSink } | { ok: false; why: string };
@@ -102,15 +134,19 @@ function httpSink(input: { url: URL; header: string; secret: string | null; alia
     pingHours: input.pingHours,
     async post(item) {
       hostedCommit('client-bridge.post');
-      const headers: Record<string, string> = { 'content-type': 'application/json', 'idempotency-key': item.record.nonce };
-      if (input.secret !== null) headers[input.header] = input.secret;
+      const body = JSON.stringify({ id: item.id, from: item.record.seat_alias, ...item.record });
+      const headers: Record<string, string> = {
+        'content-type': 'application/json',
+        'idempotency-key': item.record.nonce,
+        ...authHeaders(input, item.record.nonce, body, (deps.nowMs ?? Date.now)()),
+      };
       try {
         // A redirect is an answer, not a route: following one would carry the secret elsewhere.
         const response = await fetcher(input.url.href, {
           method: 'POST',
           redirect: 'manual',
           headers,
-          body: JSON.stringify({ id: item.id, from: item.record.seat_alias, ...item.record }),
+          body,
           signal: AbortSignal.timeout(POST_TIMEOUT_MS),
         });
         try {
@@ -232,6 +268,9 @@ export function readBridgeSink(path: string, deps: SinkDeps = {}): SinkRead {
       if (!held.ok) return held;
       secret = held.text.trim();
       if (secret.length === 0) return { ok: false, why: `the secret file "${fields.secret_file}" is empty` };
+      if (secret.startsWith('whsec_') && standardWebhookKey(secret) === null) {
+        return { ok: false, why: `the secret file "${fields.secret_file}" holds a signing secret that does not decode` };
+      }
     }
     return { ok: true, sink: httpSink({ url, header, secret, alias, pingHours }, deps) };
   }
