@@ -103,8 +103,9 @@ The rule is the one the reads keep, applied to every line.
 - **The owner** reads the entity of the team folder it stands in, or the one `--entity` names.
 - **A client** reads each team for which it holds a live grant carrying `events`
   (see [team grant](grant.md#the-events-right)), under the same key and in the same entity as the
-  grant it presents. The list is read again as lines flow, at most once a second, so a revoked or
-  expired grant stops that team's lines; when none is left the stream ends with exit 1.
+  grant it presents. The list is read again as lines flow, at most once a second, and at each
+  heartbeat, so a revoked or expired grant stops that team's lines. The stream ends with exit 1 when
+  no team is left, or when a team it named with `--team` is gone.
 
 Another entity's changes are in another index and never reach the stream. `--team` naming a team
 outside the caller's reach is refused rather than answered with silence. An owner request that names

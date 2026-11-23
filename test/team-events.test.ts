@@ -15,6 +15,7 @@ import { ChangeFeed } from '../src/events/feed.ts';
 import { feedPaths } from '../src/events/journal.ts';
 import { mailChangeOf } from '../src/events/sources.ts';
 import { machineAccountsPath } from '../src/information/machine-accounts.ts';
+import type { Caller } from '../src/caller.ts';
 import type { Io } from '../src/io.ts';
 import { WINDOWS } from '../src/profiles/quota.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
@@ -130,7 +131,7 @@ function log(w: World, team: Team, input: Partial<EventAppendInput> & { kind: Ev
 
 type Line = { seq: number; at: string; entity: string | null; team: string | null; seat: string | null; kind: string; ref: string | null; patch?: Record<string, unknown> };
 
-function capture(w: World, cwd: string = w.base): { io: Io; lines: () => Line[]; raw: () => string; err: () => string } {
+function capture(w: World, cwd: string = w.base, caller: Caller = { kind: 'owner' }): { io: Io; lines: () => Line[]; raw: () => string; err: () => string } {
   let out = '';
   let err = '';
   const io: Io = {
@@ -139,7 +140,7 @@ function capture(w: World, cwd: string = w.base): { io: Io; lines: () => Line[];
     cwd,
     env: {},
     stdinIsTTY: false,
-    caller: { kind: 'owner' },
+    caller,
   };
   return { io, raw: () => out, err: () => err, lines: () => out.split('\n').filter((row) => row.startsWith('{"seq"')).map((row) => JSON.parse(row) as Line) };
 }
@@ -552,6 +553,25 @@ describe('access, per line', () => {
     await f.stop();
     expect(changes(f.lines()).map((line) => line.team)).toEqual(['alpha']);
     expect(f.raw()).not.toContain('gamma');
+  });
+
+  test('a seat reads its own team and no other; a caller placed nowhere reads nothing', async () => {
+    const w = world();
+    await once(w, ['--entity', 'floor']);
+    const position = (await once(w, ['--entity', 'floor'])).lines[0]!.seq;
+    log(w, w.alpha, { kind: 'seat.idle', seat: 'lead' });
+    log(w, w.beta, { kind: 'seat.done', seat: 'lead' });
+    await once(w, ['--entity', 'floor']);
+    const asSeat = capture(w, w.alpha.root, { kind: 'seat', name: 'lead', pane: 'alpha-pane', session: 'alpha' });
+    expect(await runEvents(['--json', '--since', String(position)], asSeat.io, { home: w.home, now: () => new Date() })).toBe(0);
+    expect(changes(asSeat.lines()).map((line) => line.team)).toEqual(['alpha']);
+    const widened = capture(w, w.alpha.root, { kind: 'seat', name: 'lead', pane: 'alpha-pane', session: 'alpha' });
+    expect(await runEvents(['--json', '--entity', 'floor'], widened.io, { home: w.home, now: () => new Date() })).toBe(1);
+    const naming = capture(w, w.alpha.root, { kind: 'seat', name: 'lead', pane: 'alpha-pane', session: 'alpha' });
+    expect(await runEvents(['--json', '--team', 'beta'], naming.io, { home: w.home, now: () => new Date() })).toBe(1);
+    const nobody = capture(w, w.alpha.root, { kind: 'owner-no-tty' });
+    expect(await runEvents(['--json'], nobody.io, { home: w.home, now: () => new Date() })).toBe(1);
+    expect(nobody.lines()).toEqual([]);
   });
 
   test('a client sees the teams its events grants name, and nothing else', async () => {
