@@ -181,7 +181,8 @@ export function wakeBackoffMs(tries: number): number {
   return Math.min(WAKE_TRY_BASE_MS * 2 ** Math.max(0, tries - 1), WAKE_TRY_MAX_MS);
 }
 
-/** The most typed wake lines the retry puts into one seat's pane in any hour. */
+/** The most typed wake lines the retry puts into one seat's pane in any hour for the same unread
+ *  mail. New mail since the last line is not held by it: one line then covers all that is unread. */
 export const WAKE_LINES_PER_HOUR = 6;
 
 /** The dot-named record of the retry's typed lines beside a seat's mail: never read as a message. */
@@ -189,15 +190,16 @@ export function wakeLinesPath(dropDir: string): string {
   return join(dropDir, '.wake-lines.json');
 }
 
-/** The record as written: the instants of the typed lines, and the instant the cap last held a
- *  line back (`held`), when it did since the last typed line. */
-function wakeLinesOf(dropDir: string): { at: number[]; held: number | null } {
+/** The record as written: the instants of the typed lines, the instant the cap last held a line
+ *  back (`held`), when it did since the last typed line, and the mail the last line covered. */
+function wakeLinesOf(dropDir: string): { at: number[]; held: number | null; covered: string[] | null } {
   try {
-    const parsed = JSON.parse(readFileSync(wakeLinesPath(dropDir), 'utf8')) as { at?: unknown; held?: unknown };
+    const parsed = JSON.parse(readFileSync(wakeLinesPath(dropDir), 'utf8')) as { at?: unknown; held?: unknown; covered?: unknown };
     const at = Array.isArray(parsed.at) ? parsed.at.filter((one): one is number => typeof one === 'number' && Number.isFinite(one)) : [];
-    return { at, held: typeof parsed.held === 'number' && Number.isFinite(parsed.held) ? parsed.held : null };
+    const covered = Array.isArray(parsed.covered) ? parsed.covered.filter((one): one is string => typeof one === 'string') : null;
+    return { at, held: typeof parsed.held === 'number' && Number.isFinite(parsed.held) ? parsed.held : null, covered };
   } catch {
-    return { at: [], held: null };
+    return { at: [], held: null, covered: null };
   }
 }
 
@@ -210,12 +212,27 @@ function typedLinesWithinHour(dropDir: string, nowMs: number): number {
   return typedLinesOf(dropDir).filter((at) => at > nowMs - 60 * 60_000 && at <= nowMs).length;
 }
 
-/** Records one typed line, or (`held`) a line the cap held back; only the last hour is kept,
- *  and a typed line ends the hold. Best effort: an unwritable record only loosens the cap, or
- *  leaves the hold unsaid, and never blocks a wake. */
-function noteTypedLine(dropDir: string, nowMs: number, held = false): void {
-  const kept = typedLinesOf(dropDir).filter((at) => at > nowMs - 60 * 60_000 && at <= nowMs);
-  const record = held ? { at: kept, held: nowMs } : { at: [...kept, nowMs] };
+/** Whether a message is new since the last typed line, which names all mail unread when typed.
+ *  A record from before the line kept that list is read by time: mail later than its last line. */
+function newSinceLastLine(dropDir: string): (message: { id: string; ts: string }) => boolean {
+  const { at, covered } = wakeLinesOf(dropDir);
+  if (covered !== null) {
+    const seen = new Set(covered);
+    return (message) => !seen.has(message.id);
+  }
+  const last = at.length === 0 ? null : Math.max(...at);
+  return (message) => last === null || Date.parse(message.ts) > last;
+}
+
+/** Records one typed line and the mail it covered, or (`held`) a line the cap held back; only the
+ *  last hour is kept, and a typed line ends the hold. Best effort: an unwritable record only
+ *  loosens the cap, or leaves the hold unsaid, and never blocks a wake. */
+function noteTypedLine(dropDir: string, nowMs: number, held = false, covered: readonly string[] = []): void {
+  const before = wakeLinesOf(dropDir);
+  const kept = before.at.filter((at) => at > nowMs - 60 * 60_000 && at <= nowMs);
+  const record = held
+    ? { at: kept, held: nowMs, ...(before.covered === null ? {} : { covered: before.covered }) }
+    : { at: [...kept, nowMs], covered };
   try {
     writeFileSync(wakeLinesPath(dropDir), `${JSON.stringify(record)}\n`, { mode: 0o600 });
   } catch {
@@ -1386,9 +1403,17 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
         ...typedDue.filter((one) => (!pointerOnly || requested.has(one.id)) && unreadNow.has(one.id) && !existsSync(wakePath(dropDir, one.id))),
         ...arrivedNow,
       ];
-      const audited = wakeable.map((message) => ({ message, payload: payloadOf(dropDir, message.id, home) }))
-        .find((one) => one.payload !== null);
+      // The cap below limits typing again for the same unread mail. Mail the last line did not
+      // cover always earns a line, so it is what this wake is for: an older message's own attempt
+      // fence then cannot keep the new one waiting. With nothing new, the oldest stands as before.
+      const isNew = newSinceLastLine(dropDir);
+      const verified = wakeable.map((message) => ({ message, payload: payloadOf(dropDir, message.id, home) }))
+        .filter((one) => one.payload !== null);
+      const oldestVerified = verified[0];
+      const audited = verified.find((one) => isNew(one.message)
+        && requested.has(one.message.id) === requested.has(oldestVerified!.message.id)) ?? oldestVerified;
       if (audited === undefined || audited.payload === null) continue;
+      const newMail = wakeable.some(isNew);
       // A re-send's wake (E7b) is the pointer only: one line for every message waiting at the
       // seat, with the count and the read that serves them all (`pointerLine`), never a line per
       // message and never a word a sender wrote. Every request the pass holds for a message still
@@ -1534,7 +1559,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
         // One pane takes at most `WAKE_LINES_PER_HOUR` typed lines from this retry, whatever
         // number of messages wait: the slow retries must never flood a seat's box.
         // A line held back is recorded, so the unread reports say the cap held it.
-        if (scene.sources.typedWake !== undefined && typedLinesWithinHour(dropDir, nowMs) >= WAKE_LINES_PER_HOUR) {
+        if (scene.sources.typedWake !== undefined && !newMail && typedLinesWithinHour(dropDir, nowMs) >= WAKE_LINES_PER_HOUR) {
           for (const id of reserved) release(wakePath(dropDir, id));
           noteTypedLine(dropDir, nowMs, true);
           scene.say(`${seat.name}: the hourly cap of ${String(WAKE_LINES_PER_HOUR)} typed wake lines is reached; no wake line was typed this pass, ${String(freshNow.length)} unread message${freshNow.length === 1 ? ' waits' : 's wait'}`, false);
@@ -1614,7 +1639,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
           clearUnrecognisedScreen(dropDir);
         }
         settleTypedRequest(pointerIds, typed, typedLine !== line, at);
-        if (typed?.typed === true) noteTypedLine(dropDir, nowMs);
+        if (typed?.typed === true) noteTypedLine(dropDir, nowMs, false, freshNow.map((one) => one.id));
         if (typed === undefined) {
           // No seam bound: nothing was attempted, so nothing is spent and no attempt is counted.
           for (const id of reserved) release(wakePath(dropDir, id));

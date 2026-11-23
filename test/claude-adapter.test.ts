@@ -1037,6 +1037,23 @@ describe('round 3: the protected panes are found by role and read again at every
   });
 });
 
+describe('the hourly cap limits typing again for the same mail', () => {
+  test('seven new messages in an hour to a lead who reads each one: each wakes a line', async () => {
+    const at = place();
+    const lines: string[] = [];
+    const base = Date.now();
+    const dropDir = seatMailDirIn(at.dir, SESSION, 'lead');
+    for (let k = 0; k < 7; k += 1) {
+      const id = `5c1a0d0e-0000-4000-8000-0000000b00${String(k + 10)}`;
+      stampedTo(at, 'lead', id, null);
+      await wakeUnreadDrops(pass(at, new Date(base + 1_000 + k * 8 * 60_000), lines, { seat: 'lead' }), { unreadAfter: 600 });
+      expect(lines).toHaveLength(k + 1);
+      expectPointer(lines[k], 'lead');
+      expect(publishRecordRead({ dropDir, id, to: 'lead', root: at.root, session: SESSION, home: at.home, key: keyOf(at.home), at: new Date().toISOString(), readBy: 'ack' }).kind).toBe('published');
+    }
+  });
+});
+
 describe('round 2: an overdue record stays owed a pointer when another message proves the channel', () => {
   test('the first notification is lost, the second is token-acked before the first deadline; the first still gets its pointer', async () => {
     const at = place();

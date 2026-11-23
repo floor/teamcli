@@ -1072,6 +1072,32 @@ describe("the watch's typed wake retry", () => {
     expect(JSON.parse(readFileSync(wakeLinesPath(dropDir), 'utf8')).at).toHaveLength(6);
   });
 
+  test('seven retries of one unread message stop at the cap, and new mail still earns its one line', async () => {
+    const { made, team } = typedWorld('muse');
+    const dropDir = seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+    const one = pane(MUSE_IDLE);
+    const calls: { pane: string; line: string; cli: string; session: string }[] = [];
+    const sources = typedSources(one, typedSeam(Array.from({ length: 10 }, () => TYPED_FAILED), calls));
+    const live = liveWith('helper', 'helper-pane');
+    const retry = async (minutes: number): Promise<void> => {
+      if (existsSync(wakeTryPath(dropDir, UNREAD_A))) {
+        writeFileSync(wakeTryPath(dropDir, UNREAD_A), `${JSON.stringify({ id: UNREAD_A, tries: 1, typed: true, next_at: NOW.toISOString() })}\n`);
+      }
+      await wakeUnreadDrops(sceneOf(made, team, one, [], { sources, live, now: new Date(NOW.getTime() + minutes * MIN) }), { unreadAfter: N });
+    };
+    for (let k = 0; k < 7; k += 1) await retry(k);
+    expect(calls).toHaveLength(6);
+    // A message the last line did not cover is not held by the cap, and one line covers both.
+    seedMessage(made, 'acme', 'helper', UNREAD_B, 'from the owner\n\nnew', new Date(NOW.getTime() - 10 * MIN));
+    await retry(8);
+    expect(calls).toHaveLength(7);
+    expect(JSON.parse(readFileSync(wakeLinesPath(dropDir), 'utf8')).covered.sort()).toEqual([UNREAD_A, UNREAD_B].sort());
+    // Both are covered now: the cap holds again.
+    writeFileSync(wakeTryPath(dropDir, UNREAD_B), `${JSON.stringify({ id: UNREAD_B, tries: 1, typed: true, next_at: NOW.toISOString() })}\n`);
+    await retry(9);
+    expect(calls).toHaveLength(7);
+  });
+
   test('a line the hourly cap holds back is said: by the pass, and by the report at twice the window', async () => {
     const { made, team } = typedWorld('muse');
     const dropDir = seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nheld back', new Date(NOW.getTime() - 11 * MIN));
