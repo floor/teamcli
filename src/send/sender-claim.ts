@@ -158,6 +158,8 @@ export function seatKindPrefix(cli: string | null | undefined): string | null {
       return 'Cursor seat';
     case 'jules':
       return 'Jules seat';
+    case 'vibe':
+      return 'Vibe seat';
     default:
       return null;
   }

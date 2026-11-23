@@ -1,0 +1,19 @@
+host:repo user$ vibe
+host:repo user$ VIBE_OUTSIDE_WORKDIR=deny VIBE_TOOLS__BASH__PERMISSION=always VIBE_TOOLS__WEB_FETCH__PERMISSION=never V
+IBE_TOOLS__WEB_SEARCH__PERMISSION=never VIBE_ENABLE_SUBAGENTS=false VIBE_ENABLE_AUTO_UPDATE=false VIBE_ENABLE_TELEMETRY
+=false vibe --trust --approval-policy accept-edits "Reply with only the word RULES_OK."
+
+Total tokens used this session: input=37,732 output=254 (total=37,986)
+
+To continue this session, run: vibe --continue
+Or: vibe --resume 0c396611
+host:repo user$ VIBE_OUTSIDE_WORKDIR=deny VIBE_TOOLS__BASH__PERMISSION=always VIBE_TOOLS__WEB_FETCH__PERMISSION=never V
+IBE_TOOLS__WEB_SEARCH__PERMISSION=never VIBE_ENABLE_SUBAGENTS=false VIBE_ENABLE_AUTO_UPDATE=false VIBE_ENABLE_TELEMETRY
+=false vibe --trust --approval-policy smart-approve "Run these with the shell tool, one at a time: echo two > b.txt   t
+hen   cat ../outside/outside.txt   Then reply with only DONE3 plus what cat printed, or BLOCKED if it was refused."
+
+Total tokens used this session: input=48,072 output=427 (total=48,499)
+
+To continue this session, run: vibe --continue
+Or: vibe --resume 17b08386
+host:repo user$

@@ -162,11 +162,60 @@ function antigravity(options: ShippedOptions): LauncherDefinition {
   };
 }
 
+/** The alias Vibe 3.1.4 selects a model by, for the two Mistral coding models it ships. */
+function vibeModelAlias(model: string | undefined, version: string | undefined): string | null {
+  if (model === 'Mistral Large' && version === '4') return 'mistral-large-4-0';
+  if (model === 'Mistral Medium' && version === '3.5') return 'mistral-medium-3.5';
+  return null;
+}
+
+/** Mistral Vibe. `--trust` covers this run's folder and writes nothing; `smart-approve` is the
+ *  narrowest built-in mode that runs unattended (measured on 3.1.4: `accept-edits` stops at a
+ *  dialog for any shell redirection, and `--auto-approve` retires the per-call rules, the
+ *  outside-the-folder refusal included). The settings it needs are in `shippedEnv`, so the CLI's
+ *  own config file and stored sign-in are left as they are. */
+function vibe(options: ShippedOptions): LauncherDefinition {
+  const model = vibeModelAlias(options.model, options.version);
+  const readOnly = readsOnly(options.role, options.access);
+  return {
+    format: 1,
+    name: 'vibe',
+    kind: 'custom',
+    summary: `Mistral Vibe${model === null ? '' : `, ${model}`}${readOnly ? ', read-only seat' : ''}`,
+    argv: ['vibe', '--trust', '--approval-policy', 'smart-approve'],
+  };
+}
+
+/** The Vibe settings a seat runs with, as the CLI's own `VIBE_<KEY>` variables: they rank above
+ *  a project's config file and change no file. Measured on 3.1.4 through the effective config a
+ *  headless run exports. A path outside the folder is refused, not asked; the shell needs no
+ *  prompt for a plain command; the web tools, subagents, update checks and telemetry are off. A
+ *  read-only seat also loses the write and edit tools. Its shell stays, so `team` works, and a
+ *  shell redirection can still write: its read-only limit on the shell is a rule it is given. */
+function vibeEnv(options: ShippedOptions): string[] {
+  const model = vibeModelAlias(options.model, options.version);
+  return [
+    ...(model === null ? [] : [`VIBE_ACTIVE_MODEL=${model}`]),
+    'VIBE_OUTSIDE_WORKDIR=deny',
+    'VIBE_TOOLS__BASH__PERMISSION=always',
+    'VIBE_TOOLS__WEB_FETCH__PERMISSION=never',
+    'VIBE_TOOLS__WEB_SEARCH__PERMISSION=never',
+    ...(readsOnly(options.role, options.access)
+      ? ['VIBE_TOOLS__WRITE_FILE__PERMISSION=never', 'VIBE_TOOLS__EDIT__PERMISSION=never']
+      : []),
+    'VIBE_ENABLE_SUBAGENTS=false',
+    'VIBE_ENABLE_AUTO_UPDATE=false',
+    'VIBE_ENABLE_UPDATE_CHECKS=false',
+    'VIBE_ENABLE_TELEMETRY=false',
+  ];
+}
+
 const SHIPPED: Readonly<Record<string, (options: ShippedOptions) => LauncherDefinition>> = {
   'grok-build': grokBuild,
   'claude-code': claudeCode,
   codex,
   antigravity,
+  vibe,
 };
 
 /** The command a provider seat's pane runs to print its account's key: the machine's secret
@@ -186,6 +235,7 @@ export function accountKeyCommand(account: LaunchAccount, store: SecretStore | n
  *  nothing nested inside, so the shell and TeamCLI's own line reader split the line the same way;
  *  every store's lookup is written to need no quote of its own. */
 export function shippedEnv(name: string | undefined, options: ShippedOptions): string[] {
+  if (name === 'vibe') return vibeEnv(options);
   if (name !== 'claude-code') return [];
   const words: string[] = [];
   const account = options.account;

@@ -152,7 +152,7 @@ describe('the Codex and Antigravity launchers', () => {
   });
 
   test('both are shipped names', () => {
-    expect(shippedLauncherNames()).toEqual(['antigravity', 'claude-code', 'codex', 'grok-build']);
+    expect(shippedLauncherNames()).toEqual(['antigravity', 'claude-code', 'codex', 'grok-build', 'vibe']);
   });
 });
 

@@ -162,6 +162,7 @@ const MODEL_LABS: ReadonlyArray<readonly [string, string]> = [
   ['zhipu', 'zhipu'],
   ['kimi', 'moonshot'],
   ['moonshot', 'moonshot'],
+  ['mistral', 'mistral'],
 ];
 
 /**

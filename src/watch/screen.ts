@@ -99,6 +99,7 @@ const DATA: Record<string, ScreenData> = {
   gemini: load('gemini'),
   muse: load('muse'),
   jules: load('jules'),
+  vibe: load('vibe'),
 };
 
 /** The shipped screen for a CLI, or null when this version has none. */

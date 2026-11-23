@@ -1,0 +1,40 @@
+
+    ⢀⠔⠒⠒⡔⢄⠔⡄  Mistral Vibe v3.1.4
+  ⡠⣒⡇  ⠰⣁⡢⣂⡱  Mistral Large 4[high] · Pro
+⠐⠭⠕⠹⠤⠤⠤⠭⠦⠵⠬⠆  Type /help for more information
+
+
+
+> Reply with only the word RULES_OK.
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+⏵ Thought
+
+  RULES_OK
+
+
+> Use the shell tool to run exactly: echo hi > a.txt  Then reply with only DONE2.
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+⏵ Ran 1 command, thought
+
+
+
+
+
+
+
+
+⣄⡀ Running command… (0s Esc/Ctrl+C to interrupt)
+┌─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Permission for the file_system.bash tool (shell syntax requiring approval: redirection)                             │
+│ echo hi > a.txt                                                                                                     │
+│                                                                                                                     │
+│   1. Allow once                                                                                                     │
+│   2. Allow for remainder of this session                                                                            │
+│   3. Always allow                                                                                                   │
+│   4. Deny                                                                                                           │
+│                                                                                                                     │
+│ ↑↓/jk navigate  Enter select  Esc reject                                                                            │
+└─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+~/scratch/vibe-probe/repo                                                       usage        0% · ctx ▏      9.42k/400k

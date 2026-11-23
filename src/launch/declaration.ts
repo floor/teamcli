@@ -44,7 +44,7 @@ export function inboundPolicyOf(value: unknown): CrossSessionInbound | null {
 
 /** The owner CLI homes this build never opens, as resolved path prefixes. */
 function ownerCliHomes(): string[] {
-  return ['.claude', '.codex', '.cursor', '.gemini', join('.config', 'muse')].map((one) =>
+  return ['.claude', '.codex', '.cursor', '.gemini', '.vibe', join('.config', 'muse')].map((one) =>
     resolve(homedir(), one),
   );
 }

@@ -762,9 +762,13 @@ function sessionIdBinary(cli: string): string {
  *  TeamCLI does not mint that id; a relaunch appends `-r <id>` from the registry record's
  *  `reach.agent_session`, on the same line a wrapper such as `zsh …/as-floor.sh grok …`
  *  forwards.
+ *
+ *  Vibe's form was measured on 3.1.4: `vibe --resume <id>` reopens that conversation with its
+ *  memory, by the 8-character id its exit screen prints. The CLI has no flag that sets the id of a
+ *  new session and herdr has no `vibe` kind, so TeamCLI holds no recorded id for a Vibe seat yet.
  */
 export function supportsSessionResume(cli: string): boolean {
-  return cli === 'claude-code' || cli === 'codex' || cli === 'antigravity' || cli === 'grok';
+  return cli === 'claude-code' || cli === 'codex' || cli === 'antigravity' || cli === 'grok' || cli === 'vibe';
 }
 
 /** The session id a launch line already names with `--session-id`, if it names one. The line is
@@ -859,6 +863,10 @@ export function withResume(cli: string, command: string, sessionId: string): str
   if (cli === 'grok') {
     if (words !== null && hasFlag(words, ['--session-id', '--resume', '-r'])) return null;
     return placedOnLaunchLine(command, `-r ${sessionId}`, 'grok');
+  }
+  if (cli === 'vibe') {
+    if (words !== null && hasFlag(words, ['--resume', '--continue', '-c'])) return null;
+    return placedOnLaunchLine(command, `--resume ${sessionId}`, 'vibe');
   }
   if (words !== null && hasFlag(words, ['--session-id', '--resume', '-r', '--continue', '-c'])) return null;
   return placedOnLaunchLine(command, `--resume ${sessionId}`, 'claude');
@@ -1166,6 +1174,11 @@ export function namedResumeTarget(cli: string, command: string): string | null {
     if (named !== null) return named;
     return hasFlag(words, ['--conversation']) ? '' : null;
   }
+  if (cli === 'vibe') {
+    const named = flagValueIn(words, ['--resume'], /^[A-Za-z0-9._:-]+$/);
+    if (named !== null) return named;
+    return hasFlag(words, ['--resume', '--continue', '-c']) ? '' : null;
+  }
   if (cli !== 'claude-code') return null;
   const named = flagValueIn(words, ['--resume', '-r'], /^[A-Za-z0-9._-]+$/);
   if (named !== null) return named;
@@ -1418,7 +1431,7 @@ export type ModelRule = {
 
 type Shipped = { profile: Profile; status: ModelRule[]; quota: QuotaPattern[] };
 
-const NAMES = ['claude-code', 'codex', 'cursor', 'antigravity', 'grok', 'gemini', 'muse', 'jules'] as const;
+const NAMES = ['claude-code', 'codex', 'cursor', 'antigravity', 'grok', 'gemini', 'muse', 'jules', 'vibe'] as const;
 // The keys every profile carries. `status_model` and `last_used_model` are optional: a profile
 // without the first belongs to a CLI whose screen doesn't show its model; the second says the
 // CLI starts on its last-used model when a launch names none, and no shipped profile sets it.
@@ -2648,6 +2661,9 @@ function resumeSite(cli: string, words: readonly ShellWord[]): FlagValueSite | n
   if (cli === 'claude-code') {
     return flagValueSite(words, ['--resume', '-r'], (value) => /^[A-Za-z0-9._-]+$/.test(value));
   }
+  if (cli === 'vibe') {
+    return flagValueSite(words, ['--resume'], (value) => /^[A-Za-z0-9._:-]+$/.test(value));
+  }
   return null;
 }
 
@@ -2673,7 +2689,7 @@ function stripResumeSite(body: string, site: FlagValueSite): string {
 export function withoutResume(cli: string, command: string): string | null {
   const binary = profileFor(cli)?.binary;
   if (binary === undefined) return null;
-  if (cli !== 'claude-code' && cli !== 'codex' && cli !== 'grok') return null;
+  if (cli !== 'claude-code' && cli !== 'codex' && cli !== 'grok' && cli !== 'vibe') return null;
   const trimmed = command.trimEnd();
   // A line whose quoting never closes has no knowable words: nothing may be stripped from it.
   if (shellWords(trimmed) === null) return null;

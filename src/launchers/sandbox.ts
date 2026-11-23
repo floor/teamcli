@@ -36,6 +36,9 @@ export const SANDBOX_CAPABILITIES: Record<string, SandboxCapability> = {
   // boundary the command enforces is its own.
   custom: { kind: 'unenforced', mechanism: "custom command: the boundary is the command's own" },
   muse: { kind: 'unknown' },
+  // Vibe 3.1.4's docs describe no sandbox. `outside_workdir = "deny"` (the shipped launcher's)
+  // refuses paths a call writes out; a path a script builds is not seen, so no folder is enforced.
+  vibe: { kind: 'unenforced', mechanism: 'no OS sandbox; outside_workdir=deny checks written paths only' },
 };
 
 /** The default deny entries a grok sandbox profile carries (grok-build-guide §6). */
