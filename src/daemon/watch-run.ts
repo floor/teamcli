@@ -11,6 +11,7 @@ import type { HostedRoute } from './routes.ts';
 import { startArrivalWake } from '../watch/arrival-wake.ts';
 import { startSeatNoticeWake } from '../watch/seat-notice-wake.ts';
 import { join } from 'node:path';
+import { agentListAsync } from '../herdr.ts';
 
 export type HostedWatchRunInput = {
   route: HostedRoute;
@@ -128,7 +129,16 @@ export function hostedWatchRun(input: HostedWatchRunInput): (loop: HostedLoop) =
     // A seat that stops working starts the next pass now, for its lead's notice.
     const closeNoticeWake = nudge === undefined
       ? null
-      : startSeatNoticeWake({ stateDir: join(input.route.root, '.agents'), session: input.route.session, nudge: () => nudge.call(loop) });
+      : startSeatNoticeWake({
+          stateDir: join(input.route.root, '.agents'),
+          session: input.route.session,
+          nudge: () => nudge.call(loop),
+          // A hosted scene with its own sources reads no real terminal host.
+          ...(input.base === undefined ? {
+            probe: async () => (await agentListAsync(input.route.session, { timeoutMs: 2_000 }))
+              ?.flatMap((agent) => (typeof agent.name === 'string' && agent.name !== '' ? [{ name: agent.name, status: agent.status ?? 'unknown' }] : [])) ?? null,
+          } : {}),
+        });
     try {
       return await runWatch([], io, sources);
     } finally {

@@ -63,11 +63,65 @@ export function lastFinishedTurn(stateDir: string, session: string, seat: string
   return Number.isFinite(from) && Number.isFinite(to) && to >= from ? { from, to } : null;
 }
 
+/** How often the terminal host's agent list is read for a seat that left work or vanished. */
+export const NOTICE_PROBE_MS = 10_000;
+
+export type ProbedSeat = { name: string; status: string };
+export type ProbeMemory = { seats: Map<string, { status: string; workingFrom?: number }>; turns: Map<string, { from: number; to: number }> };
+
+export function newProbeMemory(): ProbeMemory {
+  return { seats: new Map(), turns: new Map() };
+}
+
+/**
+ * One reading of the agent list against the last. True when a pass is worth running now: a seat
+ * left work, vanished (its CLI exited), or turned blocked (a dialog). A turn seen here is kept for
+ * a CLI with no presence feed, whose short turn no pass would otherwise see running. A first
+ * reading only learns the list.
+ */
+export function noteProbe(memory: ProbeMemory, listed: readonly ProbedSeat[], nowMs: number): boolean {
+  let wake = false;
+  const here = new Set(listed.map((one) => one.name));
+  for (const name of memory.seats.keys()) {
+    if (here.has(name)) continue;
+    memory.seats.delete(name);
+    wake = true;
+  }
+  for (const { name, status } of listed) {
+    const before = memory.seats.get(name);
+    if (before === undefined) {
+      memory.seats.set(name, { status, ...(status === 'working' ? { workingFrom: nowMs } : {}) });
+      continue;
+    }
+    if (status === 'working') {
+      memory.seats.set(name, { status, workingFrom: before.workingFrom ?? nowMs });
+      continue;
+    }
+    if (before.workingFrom !== undefined) {
+      memory.turns.set(name, { from: before.workingFrom, to: nowMs });
+      wake = true;
+    }
+    if (status === 'blocked' && before.status !== 'blocked') wake = true;
+    memory.seats.set(name, { status });
+  }
+  return wake;
+}
+
+const probes = new Map<string, ProbeMemory>();
+const probeKey = (stateDir: string, session: string): string => `${stateDir}\0${session}`;
+
+/** The seat's last turn as the agent list saw it, for a CLI with no presence feed. */
+export function probedTurn(stateDir: string, session: string, seat: string): { from: number; to: number } | null {
+  return probes.get(probeKey(stateDir, session))?.turns.get(seat) ?? null;
+}
+
 export function startSeatNoticeWake(input: {
   stateDir: string;
   session: string;
   nudge: () => void;
   now?: () => number;
+  /** The terminal host's agent list; absent, only the presence feed wakes the pass. */
+  probe?: () => Promise<readonly ProbedSeat[] | null>;
   /** Test seam: the folder watch. */
   watchFolder?: (folder: string, onName: (name: string) => void) => { close(): void } | null;
 }): () => void {
@@ -80,12 +134,10 @@ export function startSeatNoticeWake(input: {
     last = now();
     input.nudge();
   };
-  const onName = (name: string): void => {
-    if (!name.endsWith(`${sep}current.json`) || !presenceLeftWorking(join(folder, name))) return;
+  const wakeNow = (): void => {
     const wait = last + NOTICE_WAKE_MIN_MS - now();
-    if (wait <= 0) {
-      fire();
-    } else if (timer === null) {
+    if (wait <= 0) fire();
+    else if (timer === null) {
       timer = setTimeout(() => {
         timer = null;
         fire();
@@ -93,9 +145,32 @@ export function startSeatNoticeWake(input: {
       timer.unref?.();
     }
   };
+  const onName = (name: string): void => {
+    if (!name.endsWith(`${sep}current.json`) || !presenceLeftWorking(join(folder, name))) return;
+    wakeNow();
+  };
   const opened = (input.watchFolder ?? realWatch)(folder, onName);
+  let probeTimer: ReturnType<typeof setInterval> | null = null;
+  const key = probeKey(input.stateDir, input.session);
+  if (input.probe !== undefined) {
+    const read = input.probe;
+    const memory = newProbeMemory();
+    probes.set(key, memory);
+    let reading = false;
+    probeTimer = setInterval(() => {
+      if (reading) return;
+      reading = true;
+      void read()
+        .then((listed) => { if (listed !== null && noteProbe(memory, listed, now())) wakeNow(); })
+        .catch(() => { /* The next tick reads again; the pass is the fallback. */ })
+        .finally(() => { reading = false; });
+    }, NOTICE_PROBE_MS);
+    probeTimer.unref?.();
+  }
   return () => {
     if (timer !== null) clearTimeout(timer);
+    if (probeTimer !== null) clearInterval(probeTimer);
+    probes.delete(key);
     opened?.close();
   };
 }

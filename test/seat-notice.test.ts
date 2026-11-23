@@ -10,7 +10,7 @@ import type { HistoryEntry } from '../src/send/history.ts';
 import type { SeatObservation } from '../src/watch/check.ts';
 import type { Screen } from '../src/watch/screen.ts';
 import { EXITED_CONFIRM_MS, NOTICE_TRIES, runSeatNotices, SEAT_NOTICE_DEFAULT_SECONDS, seatNoticePath, seatNoticeTold, seatReadingOf, STUCK_CONFIRM_MS, type NoticeTarget, type SeatNoticeInput } from '../src/watch/seat-notice.ts';
-import { lastFinishedTurn, NOTICE_WAKE_MIN_MS, presenceLeftWorking, startSeatNoticeWake } from '../src/watch/seat-notice-wake.ts';
+import { lastFinishedTurn, newProbeMemory, noteProbe, NOTICE_WAKE_MIN_MS, presenceLeftWorking, startSeatNoticeWake } from '../src/watch/seat-notice-wake.ts';
 
 const SETTLE = SEAT_NOTICE_DEFAULT_SECONDS * 1000;
 const T0 = Date.parse('2026-11-23T12:00:00.000Z');
@@ -425,6 +425,18 @@ describe('who is told', () => {
 });
 
 describe('the event wake', () => {
+  test('the agent list wakes a pass when a seat leaves work, vanishes or turns blocked, and only then', () => {
+    const memory = newProbeMemory();
+    const row = (name: string, status: string) => ({ name, status });
+    expect(noteProbe(memory, [row('a', 'working'), row('b', 'idle'), row('c', 'idle')], T0)).toBe(false);
+    expect(noteProbe(memory, [row('a', 'working'), row('b', 'idle'), row('c', 'idle')], T0 + 10_000)).toBe(false);
+    expect(noteProbe(memory, [row('a', 'done'), row('b', 'idle'), row('c', 'idle')], T0 + 20_000)).toBe(true);
+    expect(memory.turns.get('a')).toEqual({ from: T0, to: T0 + 20_000 });
+    expect(noteProbe(memory, [row('a', 'done'), row('b', 'blocked'), row('c', 'idle')], T0 + 30_000)).toBe(true);
+    expect(noteProbe(memory, [row('a', 'done'), row('b', 'blocked'), row('c', 'idle')], T0 + 40_000)).toBe(false);
+    expect(noteProbe(memory, [row('a', 'done'), row('b', 'blocked')], T0 + 50_000)).toBe(true);
+  });
+
   test('a presence change away from working wakes the pass, within the rate limit', async () => {
     const root = folder();
     const stateDir = join(root, '.agents');
