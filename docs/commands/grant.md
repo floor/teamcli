@@ -204,7 +204,7 @@ whole bundle. The per-command grants above are unchanged: this complements them.
 team's lines of the change feed with [`team events`](events.md). It is read-only. It sends nothing,
 changes nothing, and the feed holds no message body and no key material.
 
-    team grant --client team-console --entity acme --public-key ~/.config/team-client/team-console/client.pub \
+    team grant --client dashboard --entity acme --public-key ~/.config/team-client/dashboard/client.pub \
       --team docs --events --request
 
 The right is per team, like every bundle: a client that follows several teams holds one grant for
