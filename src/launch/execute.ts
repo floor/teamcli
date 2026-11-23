@@ -1,3 +1,4 @@
+import { namedLaunchDialog } from './named-dialog.ts';
 import { mkdirSync, writeFileSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
 import { dirname } from 'node:path';
@@ -1278,7 +1279,12 @@ export async function executePlan(
     repairLine: string,
   ): Promise<'idle' | 'settled'> => {
     const dialog = host.dialog;
+    // A dialog known by its words is named, with the owner's step. No key goes to it from here.
+    const named = namedLaunchDialog(launches.get(seat)?.cli ?? '', host.paneText?.(session, here.pane) ?? null);
+    const stoppedBy = named?.name ?? classification;
+    const ownerStep = named === null ? '' : `  ${named.step}\n`;
     if (dialog?.mode === 'prompt') {
+      if (named !== null) host.say(`${seat}: ${named.name}. ${named.step}\n`);
       return withDialogLock(async () => {
         if (stopped) return 'settled';
         return settle(
@@ -1297,7 +1303,7 @@ export async function executePlan(
     if (dialog?.mode === 'keep') {
       host.recordWaiting?.(seat, { state: 'waiting-owner', classification }, here.pane, here.workspace);
       dropped.add(seat);
-      final(seat, { kind: 'left out', reason: classification }, `  a lead finishes it with \`team up\`\n`);
+      final(seat, { kind: 'left out', reason: stoppedBy }, named === null ? `  a lead finishes it with \`team up\`\n` : ownerStep);
       return 'settled';
     }
     if (dialog?.mode === 'notice') {
@@ -1327,7 +1333,7 @@ export async function executePlan(
       if (!dropRecord(seat)) return 'settled';
       dropped.add(seat);
       if (here.workspace) closed.add(seat);
-      final(seat, { kind: 'left out', reason: `${classification} (no terminal for owner)` }, '  its workspace was closed without input\n');
+      final(seat, { kind: 'left out', reason: `${stoppedBy} (no terminal for owner)` }, `  its workspace was closed without input\n${ownerStep}`);
       return 'settled';
     }
     return 'settled';

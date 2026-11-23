@@ -653,6 +653,7 @@
     "test/launch/live-region-failsafe.test.ts": 2,
     "test/launch/muse-process-adoption.test.ts": 1,
     "test/launch/muse.test.ts": 2,
+    "test/launch/named-dialog.test.ts": 4,
     "test/launch/parallel-launch-boundaries.test.ts": 0,
     "test/launch/parallel-launch.test.ts": 3,
     "test/launch/pause.test.ts": 3,

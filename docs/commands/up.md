@@ -410,7 +410,7 @@ would not repair.
 | `--all` with a single-team flag | the invocation refusal (`up.invocation`) | 2 |
 | a caller the run does not admit | a real run: `deny`, and nothing else: no `team up:` prefix, no reason, no plan. A `--dry-run`: `! up would refuse: <the reason>`, `! to unblock: <a leads seat's own run, or the owner's>`, then the plan where the run reached one | 1 |
 | the run is refused | one `team up: <reason>` per reason, on stderr, before the first step | 1 |
-| a seat was left out, the server did not start, the watch did not start | the seats' records and the run's own lines | 1 |
+| a seat was left out, the server did not start, the watch did not start | the seats' records and the run's own lines. A dialog known by its words is named with the owner's step: Claude Code's Bypass Permissions warning names the command that shows it, and TeamCLI never answers it | 1 |
 | the up grant, or the client run it admits, does not verify (`up.client-refused`) | `team up: <reason and the owner's next step>`; nothing ran | 1 |
 | the invocation can't be read | `team up: <problem>` and the usage | 2 |
 | the team file can't be read | `team up: line <n>: <message>` (`team up: <message>` when the problem names no line) | 2 |

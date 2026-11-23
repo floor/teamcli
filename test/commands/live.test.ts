@@ -4979,6 +4979,34 @@ describe('team up, delegated', () => {
     expect(audits[0]?.starts).toBe(0);
   });
 
+  test('the Bypass Permissions warning is named with the owner\'s step, and gets no key', async () => {
+    delegateFile();
+    await approve();
+    const warning = readFileSync(join(import.meta.dir, '..', 'fixtures', 'claude-code', '2.1.330', 'bypass-permissions.txt'), 'utf8');
+    const made = world((_pane, label) => (label === 'claude-coordinator-acme · project coordinator' ? warning : IDLE));
+    made.launch.agents = (session) =>
+      (made.launch.agentPanes(session) ?? []).map((pane) => ({
+        name: made.nameOn(pane),
+        agent: 'claude',
+        pane,
+        workspace: pane.split(':')[0] ?? pane,
+        status: 'idle',
+        cwd: null,
+      }));
+    made.launch.processInfo = () => ({ shell: 400, foreground: [400, 401] });
+    const keys: string[] = [];
+    made.launch.pressEnter = (_session, pane) => { keys.push(`enter ${pane}`); return true; };
+    const { logDelegated } = auditsOf(made);
+    const io = delegatedIo();
+    expect(await runUp(FILE, io, sources({ ...passed, logDelegated }, made))).toBe(1);
+    expect(io.out).toContain("claude-coordinator-acme: left out: Claude Code's Bypass Permissions warning (no terminal for owner)\n");
+    expect(io.err).toContain('  its workspace was closed without input\n');
+    expect(io.err).toContain('run `claude --dangerously-skip-permissions`');
+    expect(io.err).toContain('`Yes, I accept`');
+    expect(keys.filter((key) => key.includes('synthetic-ws-1'))).toEqual([]);
+    expect(made.terminal.reads).toBe(0);
+  });
+
   test('a vendor notice closes the same way: a delegated run never answers it', async () => {
     writeFileSync(
       join(root, '.agents/team.yaml'),
