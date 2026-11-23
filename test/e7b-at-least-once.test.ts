@@ -239,14 +239,29 @@ describe('numbered copies (R4.1)', () => {
 describe('a copy opens with who wrote it, then the start of the message', () => {
   const signedLine = 'Robin · robin@acme · Opus · 2026-11-18 00:00Z · admitted: owner';
 
-  test('the first line is the sender and the whole content on one line; the closing lines follow it', () => {
+  test('the first line is the sender and a capped one-line preview; the whole text follows once', () => {
+    const start = 'Owner answered me directly: A. search budget 14318 B. ';
     const content = `Owner answered me directly:\nA. search budget 14318\n\nB. ${'x'.repeat(4000)}`;
     const text = `${signedLine}\n\n${content}\n\n↩ team reply 7e0b8d82 "…" · team ack 7e0b8d82`;
     const copy = wrapCopy(text, M1, 1, ROBIN);
-    expect(copy.split('\n')[0]).toBe(`Robin @acme: Owner answered me directly: A. search budget 14318 B. ${'x'.repeat(4000)}`);
+    expect(copy.split('\n')[0]).toBe(`Robin @acme: ${start}${'x'.repeat(199 - start.length)}…`);
     expect(copy).toContain(`\n\n${text}\n\n`);
+    expect(copy.split('x'.repeat(4000))).toHaveLength(2);
     expect(copy.endsWith(`\n\nmessage ${M1} · delivery 1\n${ackLine(M1)}`)).toBe(true);
     expect(unwrapCopy(copy, M1)).toBe(text);
+  });
+
+  test('the preview is cut only past 200 characters, and never inside one', () => {
+    const firstLine = (content: string): string => wrapCopy(`${signedLine}\n\n${content}`, M1, 1, ROBIN).split('\n')[0] ?? '';
+    const exact = 'x'.repeat(200);
+    expect(firstLine(exact)).toBe(`Robin @acme: ${exact}`);
+    expect(firstLine(`${exact}y`)).toBe(`Robin @acme: ${'x'.repeat(199)}…`);
+    // A flag is two code points and an accented letter two here: each stays whole at the cut.
+    expect(firstLine(`${'x'.repeat(198)}\u{1F1EB}\u{1F1F7}yy`)).toBe(`Robin @acme: ${'x'.repeat(198)}\u{1F1EB}\u{1F1F7}…`);
+    expect(firstLine(`${'x'.repeat(198)}éyy`)).toBe(`Robin @acme: ${'x'.repeat(198)}é…`);
+    // Wide characters that fit by count are not cut for their UTF-16 length.
+    const wide = '\u{1F600}'.repeat(200);
+    expect(firstLine(wide)).toBe(`Robin @acme: ${wide}`);
   });
 
   test('a re-send says so inside the first characters', () => {

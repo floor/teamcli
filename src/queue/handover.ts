@@ -541,19 +541,37 @@ function copyHead(sender: CopySender, n: number | null): string {
   return `${sender.label}${tag}:`;
 }
 
-/** The text a copy carries, as one line: without its signed sender line and reader line, with
- *  line breaks, control and invisible format characters gone so a body cannot start a line of its
- *  own or reorder what is shown. Never shortened: the host cuts its own display. */
+/** The longest preview on a copy's first line, in characters, its closing `…` included. The whole
+ *  text follows below it, so a longer preview would only make every delivery cost more. */
+const COPY_PREVIEW_MAX = 200;
+
+/** The line whole when it fits; otherwise its first characters and `…`, never splitting one. */
+function cappedPreview(line: string): string {
+  // A UTF-16 length within the cap is a character count within it: nothing to segment.
+  if (line.length <= COPY_PREVIEW_MAX) return line;
+  let count = 0;
+  let cutAt = 0;
+  for (const { index } of new Intl.Segmenter('en', { granularity: 'grapheme' }).segment(line)) {
+    if (count === COPY_PREVIEW_MAX - 1) cutAt = index;
+    if (count === COPY_PREVIEW_MAX) return `${line.slice(0, cutAt).trimEnd()}…`;
+    count += 1;
+  }
+  return line;
+}
+
+/** The start of the text a copy carries, as one line: without its signed sender line and reader
+ *  line, with line breaks, control and invisible format characters gone so a body cannot start a
+ *  line of its own or reorder what is shown, and capped at `COPY_PREVIEW_MAX` characters. */
 function copyPreview(text: string, sender: CopySender): string {
   const firstBreak = text.indexOf('\n');
   const opening = firstBreak < 0 ? text : text.slice(0, firstBreak);
   const content = opening.startsWith(`${sender.name} · `) ? text.slice(opening.length) : text;
   const reader = content.lastIndexOf('↩ team ');
   const endsWithReader = reader >= 0 && !content.includes('\n', reader) && /^↩ team (?:show|reply) /.test(content.slice(reader, reader + 16));
-  return (endsWithReader ? content.slice(0, reader) : content)
+  return cappedPreview((endsWithReader ? content.slice(0, reader) : content)
     .replace(/\p{Cf}/gu, '')
     .replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, ' ')
-    .trim();
+    .trim());
 }
 
 /** A copy's first line: the verified sender, then the start of what it carries. */
