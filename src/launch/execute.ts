@@ -718,6 +718,9 @@ const POST_WAIT_REPROOF_MS = 500;
 const INBOX_WAIT_MS = 10_000;
 const INBOX_POLL_MS = 100;
 
+/** How often a Codex pane's prompt is peeked at between two idle polls. */
+const IDLE_PEEK_MS = 200;
+
 /** Whether this launch's own inbox server is up: a live listener for the seat, written at or
  *  after `since` (a marker from the seat's previous process is not this launch's). */
 function inboxListenerUp(root: string, session: string, seat: string, since: number): boolean {
@@ -862,6 +865,27 @@ export async function executePlan(
     const promise = host.sleep(ms).finally(() => sleepAt.delete(key));
     sleepAt.set(key, promise);
     return promise;
+  };
+
+  // The idle wait's sleep on a Codex pane. Its evidence is calibrated to the two-second poll (three
+  // shell readings, a second herdr reading), so the poll keeps that pace; this only ends the sleep
+  // early once two peeks in a row read the prompt with the CLI in front, which the next poll then
+  // takes as idle. A seat at its prompt no longer waits out the rest of a poll. One seat at a time
+  // (a swap, a restart): a parallel launch keeps its seats on one shared poll.
+  const sleepUntilPrompt = async (ms: number, pane: string, processNames: readonly string[]): Promise<void> => {
+    const end = host.now() + ms;
+    let seen = 0;
+    for (;;) {
+      const before = host.now();
+      if (before >= end) return;
+      await sharedSleep(Math.min(IDLE_PEEK_MS, end - before));
+      if (stopped || closing() || host.now() <= before) return;
+      const atPrompt = host.classify(session, pane, 'codex') === 'idle'
+        && (host.shellBack?.(session, pane) ?? null) !== true
+        && reportedLiveAgent(host.foreground?.(session, pane) ?? null, processNames);
+      seen = atPrompt ? seen + 1 : 0;
+      if (seen >= 2) return;
+    }
   };
 
   let dialogOpen = 0;
@@ -2408,7 +2432,8 @@ export async function executePlan(
           }
           if (host.now() >= deadline) break;
           const before = host.now();
-          await sharedSleep(pollMs);
+          if (op.cli === 'codex' && !parallel) await sleepUntilPrompt(pollMs, here.pane, processNames);
+          else await sharedSleep(pollMs);
           if (stopped || closing()) break;
           if (host.now() <= before) break;
         }
