@@ -1,0 +1,143 @@
+# Mistral Vibe's screen, captured from vibe 3.1.4 in a scratch pane (herdr 0.9.5). The composer is
+# a box between two rules: an opening rule whose right end carries the model and the approval mode
+# (`──── Mistral Large 4[high] · smart approve ─`), the input row `> text` under it, an unlabelled
+# closing rule of the same width, and one footer row (`<folder>  usage 0% · ctx 9.7k/400k`). Vibe
+# draws on the alternate screen, so the captures are `pane read --source visible`. On exit it
+# leaves `To continue this session, run: vibe --continue` and `Or: vibe --resume <id>` on the shell.
+#
+# Resume, measured on 3.1.4: `vibe --resume <id>` reopens that conversation with its memory, by the
+# 8-character id the exit screen prints. `--continue` in a folder with no session starts fresh.
+format: 1
+cli: vibe
+binary: vibe
+# `vibe` is a Python entry script that hands over to the native `vibe-rs`: herdr's
+# `pane process-info` reported the foreground process as `vibe-rs` on 3.1.4.
+process_names:
+  - vibe-rs
+  - vibe
+# From a run: `vibe --version` printed `vibe 3.1.4`.
+tested:
+  from: '3.1.4'
+  to: '3.1.4'
+# `--trust` trusts the seat's folder for this run only and writes nothing to the CLI's trusted
+# folders file. `smart-approve` is the narrowest built-in mode that runs unattended: `accept-edits`
+# with the shell set to `always` still stopped at a dialog for a plain `echo hi > a.txt` (shell
+# syntax requiring approval: redirection), and `--auto-approve` retires the per-call rules,
+# `outside_workdir = "deny"` included. The shipped launcher adds that refusal in the environment.
+unattended:
+  - --trust
+  - --approval-policy
+  - smart-approve
+# `vibe [OPTIONS] [INITIAL_PROMPT]`: a positional word is the session's first message. Measured
+# on 3.1.4: the session opened and answered the positional prompt with no key pressed.
+rules:
+  launch_prompt: positional
+# No inbox is registered: `vibe mcp add` writes the owner's user config, and the CLI has no event
+# adapter, so nothing reaches an idle seat but the typed wake below. `vibe-acp` serves one client
+# over stdio and cannot attach to a running interactive session.
+delivery: none
+# The typed wake, on the 3.1.4 frames in test/fixtures/vibe/3.1.4/: a send may type one trigger
+# line into a composer two reads showed as the empty idle prompt, presses Enter only while the box
+# still holds exactly that line, and calls itself delivered only when the `working` row appears.
+# A dialog refuses it: Enter on Vibe's permission dialog picks the highlighted `Allow once`
+# (measured on 3.1.4), so nothing may be typed there. See src/send/typed-wake.ts.
+typed_wake: screen
+# herdr 0.9.5 has no `vibe` agent kind, so the pane reports no agent status. The profile's own
+# screen reading is the seat's state.
+herdr_status: unreliable
+login:
+  # Vibe 3.1.4 has no non-interactive sign-in check. `vibe --setup` is its own sign-in wizard.
+  hint: vibe --setup
+exit: /exit
+# Measured on 3.1.4: ctrl+u empties the input box, a wrapped draft included, on repeated presses.
+exit_clear: ctrl+u
+timeouts:
+  idle: 90s
+  exit: 30s
+# Escape on the question dialog cancelled it and the turn went on (3.1.4, `question.txt`). No record
+# answers a permission or trust dialog.
+question_answer:
+  - kind: question
+    key: escape
+    from: '3.1.4'
+    to: '3.1.4'
+# The running model is the opening rule's label. `--model` is headless-only on 3.1.4, so the
+# shipped launcher selects the model with `VIBE_ACTIVE_MODEL`.
+status_model:
+  - match: '─ Mistral Large ([0-9]+(?:\.[0-9]+)*)(?:\[[a-z]+\])? · '
+    model: 'Mistral Large'
+    version: '{1}'
+    yields: ['Mistral Large']
+    version_like: '^[0-9]+(?:\.[0-9]+)*$'
+  - match: '─ Mistral Medium ([0-9]+(?:\.[0-9]+)*)(?:\[[a-z]+\])? · '
+    model: 'Mistral Medium'
+    version: '{1}'
+    yields: ['Mistral Medium']
+    version_like: '^[0-9]+(?:\.[0-9]+)*$'
+# A dialog replaces the box, and no rule reads a model off it.
+unread_model: launch
+# Paths a trusted Vibe session reads at start (`AGENTS.md` walked up to the trust root, and the
+# project `.vibe/` folder).
+startup_reads:
+  - AGENTS.md
+  - .vibe/
+screen:
+  # The shell the CLI leaves behind on exit.
+  unknown:
+    - any: ['To continue this session, run: vibe']
+  # The folder trust dialog, drawn when the folder holds project config and `--trust` is absent
+  # (`trust.txt`). It was left unanswered: ctrl+c quit without writing the trusted folders file.
+  # The box is centred on a tall pane, so its title can sit above the 20 rows the rules read; the
+  # choices and the file it would save to are the rows below it.
+  trust:
+    - all:
+        - '1\. Trust folder'
+        - '2\. Don''t trust'
+        - 'Setting will be saved in:'
+        - 'trusted_folders\.toml'
+  # A tool call that needs approval, in the composer's place (`permission.txt`). Its first row is
+  # highlighted, so Enter allows the call: this dialog is never typed into.
+  permission:
+    - all:
+        - '^│ Permission for the '
+        - '^│\s+1\. Allow once\s*│$'
+        - 'Enter select\s+Esc reject'
+  # The question tool's box (`question.txt`), its options numbered, cancelled with Escape.
+  question:
+    - all:
+        - '^┌─+┐\s*$'
+        - '^│\s+1\. '
+        - '↑↓/jk navigate\s+Enter select\s+Esc cancel'
+  # A running turn: the one-to-three-cell braille spinner, a verb ending in `…` (`Generating…`,
+  # `Thinking…`, `Running command…`). The start banner is braille too, but wider and with no `…`.
+  working:
+    - any:
+        - '^\s*[⠀-⣿]{1,3}\s+[A-Z][^…]*…'
+  # The question sits on the box's first row, under its top border, down to the first option.
+  question_text:
+    question:
+      after: '^┌─+┐\s*$'
+      until: '^│\s+[0-9]+\. '
+      rows: 6
+      strip:
+        - '^│\s*'
+        - '\s*│\s*$'
+  composer:
+    mode: box-to-rule
+    # The prompt glyph sits at the pane's first column on the input row.
+    prompt: '^> ?'
+    # Both rules are unbroken from the first column; the opening one ends in its label. They are
+    # one box when drawn at one width.
+    rule: '^─{2,}(?: [^─]+ ─)?$'
+    # The footer names the context gauge at every measured width (`ctx 9.7k/400k`, `ctx 0%`).
+    footers:
+      - '\bctx\b'
+    placeholders:
+      - equals: ''
+    # A long draft wraps at a word, its continuation rows at the text column (`unsent-wrapped.txt`).
+    wrap:
+      continuation: text-column
+      kind: word
+    # The input area keeps a minimum height: an empty or short draft leaves up to two empty rows
+    # above the closing rule (`idle.txt`, and the live read-back of a two-row wake line).
+    frame_rows: 2

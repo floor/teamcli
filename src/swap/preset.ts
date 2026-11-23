@@ -66,6 +66,11 @@ export function shippedRecipe(name: string, choice: ShippedChoice, seat: Seat): 
       if (vendor !== 'google') return { why: 'antigravity runs Gemini models only through this launcher' };
       return { cli: 'antigravity', vendor, ...pick('Gemini Argon', '4'), launch: 'agy', launcher: name, effort: effort ?? 'high' };
     }
+    case 'vibe':
+      if (choice.vendor !== undefined && choice.vendor !== 'mistral') return { why: 'vibe runs Mistral models only' };
+      // Vibe 3.1.4 takes a thinking level on its headless line only; the model's own level stands.
+      if (choice.effort !== undefined) return { why: 'vibe takes no --effort at launch: the model keeps its own thinking level' };
+      return { cli: 'vibe', vendor: 'mistral', ...pick('Mistral Large', '4'), launch: 'vibe', launcher: name };
     case 'claude-code': {
       const vendor = choice.vendor ?? (seat.cli === 'claude-code' ? seat.vendor : 'anthropic');
       const keeps = seat.cli === 'claude-code' && seat.vendor === vendor;
@@ -156,7 +161,7 @@ export async function runPresetSwap(argv: string[], io: Io, options: SwapCommand
     ...(args.values.effort === undefined ? {} : { effort: args.values.effort }),
   };
   if (!isShippedLauncher(preset) && Object.keys(choice).length > 0) {
-    return fail('swap.invocation', '--model, --version, --vendor and --effort apply to a shipped launcher (grok-build, claude-code, codex, antigravity)', 2);
+    return fail('swap.invocation', '--model, --version, --vendor and --effort apply to a shipped launcher (grok-build, claude-code, codex, antigravity, vibe)', 2);
   }
   const recipe = isShippedLauncher(preset)
     ? shippedRecipe(preset, choice, declared)

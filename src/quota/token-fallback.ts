@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { stripSgr } from '../ansi.ts';
 
 /** Shipped CLIs whose panes this reading knows. A CLI with no profile is not guessed. */
-const CLIS = ['claude-code', 'codex', 'cursor', 'antigravity', 'grok', 'gemini', 'muse', 'jules'] as const;
+const CLIS = ['claude-code', 'codex', 'cursor', 'antigravity', 'grok', 'gemini', 'muse', 'jules', 'vibe'] as const;
 
 // The live tail only. A sentence the pane has scrolled past, including one quoted inside a
 // finished turn, sits above this window and is not the screen the seat is on.

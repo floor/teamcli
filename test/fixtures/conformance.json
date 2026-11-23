@@ -2561,6 +2561,90 @@
       "classify": "idle",
       "composer": "idle",
       "provenance": "capture"
+    },
+    {
+      "file": "vibe/3.1.4/idle.txt",
+      "cli": "vibe",
+      "classify": "idle",
+      "composer": "idle",
+      "provenance": "capture"
+    },
+    {
+      "file": "vibe/3.1.4/idle-narrow.txt",
+      "cli": "vibe",
+      "classify": "idle",
+      "composer": "idle",
+      "provenance": "capture"
+    },
+    {
+      "file": "vibe/3.1.4/resumed-idle.txt",
+      "cli": "vibe",
+      "classify": "idle",
+      "composer": "idle",
+      "provenance": "capture"
+    },
+    {
+      "file": "vibe/3.1.4/unsent.txt",
+      "cli": "vibe",
+      "classify": "unsent",
+      "composer": "unsent",
+      "provenance": "capture"
+    },
+    {
+      "file": "vibe/3.1.4/unsent-narrow.txt",
+      "cli": "vibe",
+      "classify": "unsent",
+      "composer": "unsent",
+      "provenance": "capture"
+    },
+    {
+      "file": "vibe/3.1.4/unsent-wrapped.txt",
+      "cli": "vibe",
+      "classify": "unsent",
+      "composer": "unsent",
+      "provenance": "capture"
+    },
+    {
+      "file": "vibe/3.1.4/working.txt",
+      "cli": "vibe",
+      "classify": "working",
+      "composer": "idle",
+      "provenance": "capture"
+    },
+    {
+      "file": "vibe/3.1.4/working-command.txt",
+      "cli": "vibe",
+      "classify": "working",
+      "composer": "idle",
+      "provenance": "capture"
+    },
+    {
+      "file": "vibe/3.1.4/permission.txt",
+      "cli": "vibe",
+      "classify": "permission",
+      "composer": "unknown",
+      "provenance": "capture"
+    },
+    {
+      "file": "vibe/3.1.4/question.txt",
+      "cli": "vibe",
+      "classify": "question",
+      "composer": "unknown",
+      "provenance": "capture"
+    },
+    {
+      "file": "vibe/3.1.4/trust.txt",
+      "cli": "vibe",
+      "classify": "trust",
+      "composer": "unknown",
+      "provenance": "capture"
+    },
+    {
+      "file": "vibe/3.1.4/exit.txt",
+      "cli": "vibe",
+      "classify": "unknown",
+      "composer": "unknown",
+      "provenance": "capture"
     }
   ],
   "yaml": [

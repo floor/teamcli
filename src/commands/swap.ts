@@ -75,8 +75,8 @@ export const USAGE = `Usage: team swap <seat> <preset> [--model <model>] [--vers
 
 <seat> <preset> installs that recipe and starts the seat fresh; --dry-run plans it and writes nothing.
 A <preset> may be a launcher TeamCLI ships: grok-build (Grok 4.7), codex (GPT Sol 6.1), antigravity
-(Gemini Argon 4, high) or claude-code (the seat's own Claude model, or the one --model and --version
-name). --model, --version, --vendor and --effort override the launcher's default; they apply to a
+(Gemini Argon 4, high), vibe (Mistral Large 4) or claude-code (the seat's own Claude model, or the one
+--model and --version name). --model, --version, --vendor and --effort override the launcher's default; they apply to a
 shipped launcher only. The seat keeps its name, role, label and access.
 With no subcommand the command lists the queue. --rule reads the entity rule and takes no seat. --run drains the queue and takes no seat.
 A <target> is <cli>:<model>, and the recipe is copied from a seat of the entity that already runs it.
