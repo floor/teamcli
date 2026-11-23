@@ -245,6 +245,31 @@ export function presenceWorkingSince(input: {
   return working;
 }
 
+/** The seats a proven presence says are idle, with the instant that idle began. A turn shorter
+ *  than the watch's interval is never seen running, and this instant is what still shows it. */
+export function presenceIdleSince(input: {
+  team: IdleWorkInput['team'];
+  state: IdleWorkInput['state'];
+  presence: ReadonlyMap<string, PresenceRead>;
+  channelHealthy?: (seat: string) => boolean;
+  now: Date;
+}): ReadonlyMap<string, number> {
+  const idle = new Map<string, number>();
+  for (const seat of input.team.seats) {
+    if (seat.human === true) continue;
+    const read = input.presence.get(seat.name);
+    if (read === undefined || read.kind !== 'native' || read.reading.state !== 'idle') continue;
+    const verdict = presenceVerdict(
+      read,
+      presenceSeatOf(input.state, seat.name, input.channelHealthy),
+      { now: input.now, thresholdSeconds: 0 },
+    );
+    const since = Date.parse(read.reading.since);
+    if (verdict.idle && Number.isFinite(since)) idle.set(seat.name, since);
+  }
+  return idle;
+}
+
 /** What the watch measured about a native presence it could not prove: the reason in its own
  *  words, and the projection the seat last showed. Display detail for the stuck report, never a
  *  verdict. */

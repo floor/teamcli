@@ -87,6 +87,22 @@ describe('idle', () => {
     expect(new Set(w.sent.map((one) => one.id)).size).toBe(2);
   });
 
+  test('a turn too short for any pass to see running is still an episode, by the CLI\'s own idle time', async () => {
+    const since = new Map<string, number>();
+    const w = world({ nativeIdleSince: since });
+    since.set('a', T0 - 60_000);
+    await w.at(T0, [seat('lead'), seat('a')]);
+    await w.at(T0 + 120_000, [seat('lead'), seat('a')]);
+    expect(w.sent).toEqual([]);
+    since.set('a', T0 + 125_000);
+    await w.at(T0 + 126_000, [seat('lead'), seat('a')]);
+    await w.at(T0 + 125_000 + SETTLE, [seat('lead'), seat('a')]);
+    expect(w.sent).toHaveLength(1);
+    expect(w.sent[0]!.body).toContain('a is idle since 12:02:05Z');
+    await w.at(T0 + 300_000, [seat('lead'), seat('a')]);
+    expect(w.sent).toHaveLength(1);
+  });
+
   test('a seat back at work inside the settle time is not reported', async () => {
     const w = world();
     await w.at(T0, [seat('lead'), working('a')]);

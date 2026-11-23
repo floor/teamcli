@@ -69,7 +69,7 @@ import { reportStuckSeats, reportUnreadDrops, wakeUnreadDrops } from '../watch/u
 import { readScreen } from '../watch/screen.ts';
 import { dispatchIdleWork, type IdleDispatchResult, type WorkPush } from '../watch/dispatch.ts';
 import type { BrokerWorkSnapshot, BrokerWorkSource } from '../idle_work.ts';
-import { nativeHeldSeats, presenceUnproven, presenceWorkingSince, type PresenceUnproven } from '../watch/idle-work.ts';
+import { nativeHeldSeats, presenceUnproven, presenceIdleSince, presenceWorkingSince, type PresenceUnproven } from '../watch/idle-work.ts';
 import { prefetchPresence } from '../watch/presence.ts';
 import { actingWatchHandover, readWatchHandover } from '../watch/handover.ts';
 import type { HostedLoop } from '../watch/hosted.ts';
@@ -1104,6 +1104,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
   /** The seats whose proven presence says a turn is running, and since when. Replaced with the
    *  hold before every pass that could report a stuck seat. */
   let workingSinceNow: ReadonlyMap<string, string> = new Map();
+  let idleSinceNow: ReadonlyMap<string, number> = new Map();
   /** The seats whose native presence this pass could not prove, with the words the stuck report's
    *  notice uses. Replaced beside the working word before every pass that could report one. */
   let unprovenPresenceNow: ReadonlyMap<string, PresenceUnproven> = new Map();
@@ -1353,6 +1354,13 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         // The seats a proven presence says are mid-turn, with the instant the word began: the
         // stuck report ages that word against `watch.stuck_after` rather than guessing at what
         // the pane is doing.
+        idleSinceNow = presenceIdleSince({
+          team,
+          state,
+          presence,
+          ...(sources.presenceChannelHealthy === undefined ? {} : { channelHealthy: sources.presenceChannelHealthy }),
+          now: sources.now(),
+        });
         workingSinceNow = presenceWorkingSince({
           team,
           state,
@@ -1801,7 +1809,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             (seat) => screenExcerpt(live, seat),
           );
           if (!quiet) {
-            const dueAt = await sendSeatNotices(sources.home, root, dir, team, session, passSeats, new Set(workingSinceNow.keys()), memory, sources.now, (seat) => state.seats[seat]?.launched?.cli_start?.[0] ?? null);
+            const dueAt = await sendSeatNotices(sources.home, root, dir, team, session, passSeats, new Set(workingSinceNow.keys()), idleSinceNow, memory, sources.now, (seat) => state.seats[seat]?.launched?.cli_start?.[0] ?? null);
             noticeTimer.schedule(dueAt, sources.now().getTime(), () => hosted.nudge?.());
           }
         }
@@ -2874,6 +2882,7 @@ async function sendSeatNotices(
   session: string,
   observations: readonly SeatObservation[],
   nativeWorking: ReadonlySet<string>,
+  nativeIdleSince: ReadonlyMap<string, number>,
   memory: Memory,
   now: () => Date,
   launchOf: (seat: string) => number | null,
@@ -2882,7 +2891,7 @@ async function sendSeatNotices(
   const prompted = memory.slots['prompt-notice'] as Record<string, PendingPromptNotice> | undefined;
   try {
     return await runSeatNotices({
-      dir, root, session, project: team.project, lead: team.orchestrator, observations, nativeWorking,
+      dir, root, session, project: team.project, lead: team.orchestrator, observations, nativeWorking, nativeIdleSince,
       now: now().getTime(),
       launchOf,
       delayOf: (seat) => seatNoticeDelay(home, root, team, seat, now()),
