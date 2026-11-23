@@ -24,6 +24,7 @@ import { parseYaml, toValue } from '../yaml.ts';
 import { seatDropDir, sessionMailDir } from '../queue/mail-tree.ts';
 import { seatFolderOf } from '../send/drop-folder.ts';
 import { isChannelProbe } from '../queue/channel-probe.ts';
+import { SEAT_STATUS_RULE } from '../send/main-pane-fallback.ts';
 
 export type ChannelAdmission = { ok: true; rule: string } | { ok: false; why: string };
 
@@ -77,6 +78,16 @@ export function admitChannelDelivery(input: {
   // this seat, carrying nothing but the request to ack it. Its ack proves the channel only by the
   // offer token, as every other ack does.
   if (isChannelProbe(input.payload)) return { ok: true, rule: input.payload.rule };
+  // The daemon's seat-status notice: it names no agent, carries the daemon's own fixed rule, and
+  // goes only to the team's lead, for whom this channel is its route.
+  if (
+    input.payload.from === 'daemon'
+    && input.payload.from_id === null
+    && input.payload.rule === SEAT_STATUS_RULE
+    && input.team.orchestrator === input.seat
+  ) {
+    return { ok: true, rule: SEAT_STATUS_RULE };
+  }
   if (input.payload.from_id === null) {
     return { ok: false, why: `the signed record names no agent id for ${JSON.stringify(input.payload.from)}` };
   }

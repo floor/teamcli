@@ -25,6 +25,7 @@ import * as registryAgents from '../src/registry/agents.ts';
 import { registerAgent, type Agent } from '../src/registry/agents.ts';
 import { upsertProject } from '../src/registry/projects.ts';
 import { readTeams, setTeamProjectMembership, teamIdOf, teamsFile, upsertTeam } from '../src/registry/teams.ts';
+import { SEAT_STATUS_RULE } from '../src/send/main-pane-fallback.ts';
 import { signRecord, type RecordPayload } from '../src/send/record.ts';
 import { testIo } from './helpers.ts';
 
@@ -682,6 +683,31 @@ describe('same-team sender and projected-roster uniqueness', () => {
         team: reloaded.team,
       }).ok,
     ).toBe(false);
+  });
+});
+
+describe('the daemon\'s seat-status notice', () => {
+  const notice = (local: FixtureTeam & { home: string }, seat: 'lead' | 'worker', rule: string, fromId: string | null = null) => admitChannelDelivery({
+    payload: { from: 'daemon', from_id: fromId, to: seat, to_id: local[seat].id, rule },
+    home: local.home,
+    root: local.root,
+    session: local.session,
+    seat,
+    team: local.team,
+  });
+
+  test('reaches the team\'s lead', () => {
+    const { base, home } = createHome();
+    const local = { ...createTeam(base, home, 'alpha'), home };
+    expect(notice(local, 'lead', SEAT_STATUS_RULE)).toEqual({ ok: true, rule: SEAT_STATUS_RULE });
+  });
+
+  test('is refused for a seat that is not the lead, under another rule, or naming an agent', () => {
+    const { base, home } = createHome();
+    const local = { ...createTeam(base, home, 'alpha'), home };
+    expect(notice(local, 'worker', SEAT_STATUS_RULE).ok).toBe(false);
+    expect(notice(local, 'lead', "the daemon's drops-archive notice").ok).toBe(false);
+    expect(notice(local, 'lead', SEAT_STATUS_RULE, local.worker.id).ok).toBe(false);
   });
 });
 
