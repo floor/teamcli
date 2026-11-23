@@ -991,7 +991,10 @@ async function offerLastResortPointer(
   const refusalOf = (id: string, read: string | null): string | null => lastResortRefusal({
     cli: seat.cli, dropDir, id, screen: read, pushTriedAt: pushTriedAtOf(linesNow().get(id)), nowMs,
   });
-  const oldest = [...candidates].sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0)).find((one) => refusalOf(one.id, screen) === null);
+  const oldest = [...candidates].sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0))
+    // A seat-status notice reaches the main orchestrator through its channel only: it earns no
+    // line, and does not stand in the way of the mail behind it.
+    .find((one) => refusalOf(one.id, screen) === null && payloadOf(dropDir, one.id, home)?.rule !== SEAT_STATUS_RULE);
   if (oldest === undefined) return;
   const lock = acquireSeatLock(scene.dir, scene.session, seat.name);
   if (!('release' in lock)) return;
@@ -1003,8 +1006,6 @@ async function offerLastResortPointer(
     if (refusalOf(oldest.id, fresh) !== null) return;
     const payload = payloadOf(dropDir, oldest.id, home);
     if (payload === null) return;
-    // A seat-status notice reaches the main orchestrator through its channel only.
-    if (payload.rule === SEAT_STATUS_RULE) return;
     const line = pointerLine(waiting.length, seat.name, typedWakeMaxFor(seat.cli));
     if (line === null) return;
     let spent = false;

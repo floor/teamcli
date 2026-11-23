@@ -12,7 +12,7 @@ import { activate, deactivate, type FloorActor } from '../src/queue/floor.ts';
 import { seatMailDirIn } from '../src/queue/mail-tree.ts';
 import { CHANNEL_OVERDUE_MS } from '../src/queue/resend.ts';
 import { appendHistory, readHistory } from '../src/send/history.ts';
-import { isMainOrchestrator, LAST_RESORT_NOTE, lastResortRefusal, MAIN_PANE_LINES_PER_HOUR, MAIN_PANE_PUSH_BOUND_MS, mainPaneLedgerPath, pushTriedAtOf, spendLastResort, typedPaneRefusal } from '../src/send/main-pane-fallback.ts';
+import { isMainOrchestrator, LAST_RESORT_NOTE, lastResortRefusal, MAIN_PANE_LINES_PER_HOUR, MAIN_PANE_PUSH_BOUND_MS, mainPaneLedgerPath, pushTriedAtOf, SEAT_STATUS_RULE, spendLastResort, typedPaneRefusal } from '../src/send/main-pane-fallback.ts';
 import { signRecord, stampedPayload, writeRecord, type RecordPayload } from '../src/send/record.ts';
 import { deliverTypedWake, type TypedWakeHost, type TypedWakeResult } from '../src/send/typed-wake.ts';
 import type { Live } from '../src/status/compare.ts';
@@ -224,6 +224,25 @@ describe('the watch\'s last-resort pointer', () => {
     const lines: string[] = [];
     await run(scene(at, past(60 * 60_000), lines));
     expect(lines).toEqual([]);
+  });
+
+  test('a seat-status notice earns no line, and does not hide the mail behind it', async () => {
+    const at = entityTeam();
+    const dir = seatMailDirIn(at.dir, SESSION, 'lead');
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const notice: RecordPayload = { kind: 'message', id: A, to: 'lead', to_id: null, root: at.root, session: SESSION, at: T0.toISOString(), body: 'builder is idle', from: 'daemon', from_id: null, rule: SEAT_STATUS_RULE, thread: A };
+    expect(writeRecord(dir, signRecord(notice, at.home)).ok).toBe(true);
+    pushed(at, 'lead', A, T0);
+    const lines: string[] = [];
+    await run(scene(at, past(OVERDUE), lines));
+    expect(lines).toEqual([]);
+    mail(at, 'lead', B, past(1_000));
+    pushed(at, 'lead', B, past(1_000));
+    await run(scene(at, past(OVERDUE + 2_000), lines));
+    expect(lines).toHaveLength(1);
+    const read = readHistory('acme', at.root, at.home);
+    expect(read.ok && read.entries.some((one) => one.id === B && one.note?.startsWith(LAST_RESORT_NOTE) === true)).toBe(true);
+    expect(read.ok && read.entries.some((one) => one.id === A && one.note?.startsWith(LAST_RESORT_NOTE) === true)).toBe(false);
   });
 
   test('the hourly cap holds across messages, and a failed line stays spent', async () => {
