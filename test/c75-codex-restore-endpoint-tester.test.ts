@@ -532,6 +532,48 @@ test('the restore pass relaunches a dead-endpoint Codex seat in its own pane, re
   expect(seatState()?.pane).toBe(PANE);
 });
 
+// The seat's own launch shell, at the birth the launch recorded, with the CLI gone from in front.
+const SHELL_BIRTH = NOW.getTime() - 60_000;
+function atRecordedShell(birthNow: number): ReturnType<typeof sources> {
+  updateState(dir, (state) => {
+    const held = state.sessions[SESSION]!.seats[SEAT]!;
+    held.pane_shell = RECORDED.shell;
+    held.pane_shell_start = SHELL_BIRTH;
+  });
+  const made = sources({ name: null, process: { shell: RECORDED.shell, foreground: [RECORDED.shell] }, screen: SHELL });
+  made.sources.launch!.processStartOf = () => birthNow;
+  return made;
+}
+
+test('the restore pass does not relaunch a seat whose CLI exited in its recorded shell', async () => {
+  setup();
+  record();
+  const made = atRecordedShell(SHELL_BIRTH);
+  const io = testIo(root, { kind: 'owner' });
+  await runUp([], io, made.sources, SWEEP);
+  expect(seatRuns(made.trace)).toEqual([]);
+  expect(made.trace.typed).toEqual([]);
+  expect(made.trace.managed).toEqual([]);
+  expect(made.trace.closed).toEqual([]);
+  expect(made.trace.created).toEqual([]);
+  expect(said(io)).toContain(`${SEAT}: left out: its CLI exited in its own pane; a restore does not restart it (team restart ${SEAT})`);
+  expect(said(io)).not.toContain(`${SEAT}: ready`);
+  expect(seatState()?.stage).toBe('ready');
+  expect(seatState()?.launched).toEqual(RECORDED);
+});
+
+test('the restore pass still relaunches a restored pane whose shell reuses the recorded pid', async () => {
+  setup();
+  record();
+  // A real reboot: the same pid number, but a shell born after the recorded one.
+  const made = atRecordedShell(SHELL_BIRTH + 3_600_000);
+  const io = testIo(root, { kind: 'owner' });
+  expect(await runUp([], io, made.sources, SWEEP), said(io)).toBe(0);
+  expect(seatRuns(made.trace)).toHaveLength(1);
+  expect(made.trace.created).toEqual([]);
+  expect(made.trace.closed).toEqual([]);
+});
+
 test('the restore pass leaves a working dead-endpoint pane untouched', async () => {
   setup();
   record();

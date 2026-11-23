@@ -707,7 +707,7 @@ export interface UpSeat {
    */
   grantKeep?: string;
   /** Automatic restore keeps a live or unmeasured original pane and its record untouched. */
-  restoreKeep?: { reason: string; uncertain: boolean };
+  restoreKeep?: { reason: string; uncertain: boolean; exited?: true };
   /** The seat's own launched process still runs on its recorded pane, short of ready: nothing is
    *  typed into it, and the seat is left out with this reason (the run does not fail on it). */
   liveHold?: string;
@@ -1232,7 +1232,7 @@ export function upPlan(input: UpInput): Step[] {
         text: `${seat.name}: ${seat.restoreKeep.reason}`,
         do: {
           do: 'record', seat: seat.name,
-          record: seat.restoreKeep.uncertain || seat.stage !== 'ready'
+          record: seat.restoreKeep.uncertain || seat.restoreKeep.exited === true || seat.stage !== 'ready'
             ? { kind: 'left out', reason: seat.restoreKeep.reason } : { kind: 'ready' },
           detail: `  ${seat.restoreKeep.reason}\n`,
           held: seat.restoreKeep.uncertain,

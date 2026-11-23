@@ -94,7 +94,7 @@ import { bindCodexSeatThread } from '../launch/codex-thread-binding.ts';
 import { readLoadedCodexThreads, type CodexLoadedThreadsRead } from '../daemon/presence/codex-source.ts';
 import { inspectRecordedCodexEndpoint, readRecordedCodexEndpoint } from '../daemon/presence/endpoint-record.ts';
 import { currentBriefClaim, currentBriefEpochs, deliverBriefForAttribution, GENERAL_BRIEF_SHA256, walkBriefDeliveries } from '../launch/general-brief.ts';
-import { launchedIdentity, paneHoldsOnlyShell, paneHoldsShell, replacedSeat, seatProcessVerdict } from '../launch/identity.ts';
+import { cliExitedInRecordedShell, launchedIdentity, paneHoldsOnlyShell, paneHoldsShell, replacedSeat, seatProcessVerdict } from '../launch/identity.ts';
 import { codexThreadFreeFor, shippedCodexThreadWait, type ThreadWait } from '../launch/codex-thread-release.ts';
 import { CHANNEL_RESTORE_STEP_MS, CHANNEL_RESTORE_WINDOW_MS, liveConversationElsewhere, restoredBypassesLauncher, restorePaneBusy, restoreProof, restoreRelaunch, restoreWorktreeOf, unreadyRestoreProof, paneInOwnWorktree, type RestoreProof, type RestoreWorktree } from '../launch/restore-proof.ts';
 import { featureDialogClose, restoredPaneByConversation } from '../launch/reboot.ts';
@@ -3292,6 +3292,8 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     .map(([name, seat]) => [name, { pane: seat.pane, workspace: seat.workspace }]));
   const restoreKept = new Map<string, NonNullable<UpSeat['restoreKeep']>>();
   const restoreAtShell = new Set<string>();
+  // Seats whose CLI exited in their own live shell: kept as they are, with no adoption or repair.
+  const restoreExited = new Set<string>();
   // Seats the restore relaunches in their own pane for the managed Codex endpoint they lost: no
   // longer kept, so every later step (the guard, the rename, the record) treats them as planned.
   const restoreEndpointRepairs = new Set<string>();
@@ -3326,7 +3328,16 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       const pane = restoreOriginals.get(name)?.pane;
       if (pane !== undefined) {
         evictHerdrPaneProcessInfo(pane, aim(session));
-        if (paneHoldsOnlyShell(sources.launch?.processInfo?.(session, pane) ?? null)) {
+        const inPane = sources.launch?.processInfo?.(session, pane) ?? null;
+        if (paneHoldsOnlyShell(inPane)) {
+          // The launch's own shell, still alive: the host never restarted this pane, so the CLI
+          // exited by itself. A restore does not bring it back; the seat notice tells its lead.
+          if (cliExitedInRecordedShell(recorded?.seats[name], inPane, sources.launch?.processStartOf ?? processStartOfPane)) {
+            const exited = { reason: `its CLI exited in its own pane; a restore does not restart it (team restart ${name})`, uncertain: false, exited: true as const };
+            restoreExited.add(name);
+            restoreKept.set(name, exited);
+            return exited;
+          }
           restoreAtShell.add(name);
           return undefined;
         }
@@ -3493,7 +3504,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     // is, but the seat is still read for an adoption: one in the very pane and workspace the
     // record names is carried, so the plan renames the pane back (by the adoption's own proof)
     // instead of leaving the team unplaced. Anything else the open reading planned is dropped.
-    if (planned.restoreKeep !== undefined && !planned.human && !planned.stopped) {
+    if (planned.restoreKeep !== undefined && !planned.human && !planned.stopped && !restoreExited.has(seat.name)) {
       const open = planSeat(undefined);
       const held = recorded?.seats[seat.name];
       if (open.adopted !== undefined && held !== undefined

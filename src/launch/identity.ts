@@ -51,6 +51,20 @@ export function paneHoldsOnlyShell(pane: PaneProcesses | null | undefined): bool
   return pane.foreground.every((pid) => pid === pane.shell);
 }
 
+/** The pane still runs the very shell this seat's launch recorded, at its recorded birth, with
+ *  nothing in front of it: no host restart replaced the pane, so the CLI ended there by itself.
+ *  A restart gives a pane a new shell, and a reused pid has another birth. A record without the
+ *  shell's anchors, or a birth that cannot be read, proves nothing and reads false. */
+export function cliExitedInRecordedShell(
+  held: { pane_shell?: number; pane_shell_start?: number } | undefined,
+  pane: PaneProcesses | null | undefined,
+  startOf: (pid: number) => number | null,
+): boolean {
+  if (held?.pane_shell === undefined || held.pane_shell_start === undefined) return false;
+  if (!pane || pane.shell !== held.pane_shell || !paneHoldsOnlyShell(pane)) return false;
+  return startOf(pane.shell) === held.pane_shell_start;
+}
+
 export function seatProcessVerdict(recorded: LaunchedIdentity | undefined, pane: PaneProcesses | null | undefined): SeatProcessVerdict {
   if (!recorded || !pane || pane.foreground.length === 0) return 'unknown';
   if (recorded.shell === pane.shell && recorded.cli.some((pid) => pane.foreground.includes(pid))) return 'same';
