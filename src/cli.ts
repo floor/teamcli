@@ -63,6 +63,7 @@ export const commands: Record<string, () => Promise<{ default: Command; USAGE: s
   show: () => import('./commands/show.ts'),
   route: () => import('./commands/route.ts'),
   feed: () => import('./commands/feed.ts'),
+  events: () => import('./commands/events.ts'),
   release: () => import('./commands/release.ts'),
   usage: () => import('./commands/usage.ts'),
   lock: () => import('./commands/lock.ts'),

@@ -19,6 +19,10 @@ A lay owner reads one sentence at signing and signs once:
 | `manager` | the operator's ops, plus the team's reads, `restart`, `reload`, and the seat lifecycle `add` and `remove` ([below](#the-manager-bundle)) | **`--team`, always**: it is for one team |
 | `developer` | the manager's ops, plus `pause`, `resume`, `hold` and the other everyday commands that are not the owner's ([below](#the-developer-bundle)) | **`--team`, always**: it is for one team |
 
+`events`, the right to follow the [change feed](../commands/events.md), is on every bundle's closed
+list and in no bundle's default. It is signed only when asked for by name
+([`team grant --events`](../commands/grant.md#the-events-right)) or listed by a `client-bundles` policy.
+
 Which commands the observer carries is one constant, `OBSERVER_DEFAULT_OPS` in
 `src/client/bundle-ops.ts`, and a policy value (below). Only some of those commands have a
 `--client` form today:
@@ -30,6 +34,7 @@ Which commands the observer carries is one constant, `OBSERVER_DEFAULT_OPS` in
 | `up` | `team up --client <grant> --key <key>` | **yes**: a changed file stops `up` until the owner re-signs |
 | `down` | `team down --client <grant> --key <key>` | no: a stop stays possible after an edit |
 | `list`, `check`, `feed`, `messages` | none yet | — |
+| `events` | `team events --client <grant> --key <key> --follow --json` (every team the client holds an `events` grant for) | no |
 | `seats`, `seat` | `team seats --client …`, `team seat <seat> --client …` | no |
 | `sessions` | `team sessions --client …` (that one team's records, never the machine's) | no |
 | `restart`, `reload` | `team restart <seat> --client …`, `team reload <seat> --client …` | no |
@@ -78,7 +83,7 @@ Structurally, not by policy: `grant`, `revoke`, `delegate`, `init`, `owner-seat`
 `release`, `worktree`, `raise`, `client` (`keygen`), `pause`, `resume`, `config`, `lock`, `unlock`. They follow from one invariant: a
 client must not change who may do what, the seats, the teams, the owner's settings or the
 machine's daemons. `observer` and `operator` can only carry the closed list `status`, `list`,
-`check`, `feed`, `messages`, `send`, `up`, `down`. The planner, the policy parser and the record decoder
+`check`, `feed`, `messages`, `events`, `send`, `up`, `down`. The planner, the policy parser and the record decoder
 all refuse the others, and the decoder refuses a hand-built record that lists one even when it carries a
 valid owner signature.
 

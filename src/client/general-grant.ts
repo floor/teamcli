@@ -40,7 +40,7 @@ export const GENERAL_QUEUES_VERBS: ReadonlySet<string> = new Set(['status', 'act
 export const GENERAL_OPS = [
   'config', 'restart', 'up', 'down', 'abandon', 'send', 'messages', 'reply', 'init',
   'ack', 'add', 'agents', 'analyse', 'answer', 'approvals', 'archive', 'ask-show', 'batch', 'brief', 'broker', 'bus', 'check', 'checkpoint', 'client',
-  'commits', 'daemon', 'delegate', 'development-mode', 'doctor', 'drops', 'fallback', 'feed', 'forget', 'grant', 'hold', 'import',
+  'commits', 'daemon', 'delegate', 'development-mode', 'doctor', 'drops', 'events', 'fallback', 'feed', 'forget', 'grant', 'hold', 'import',
   'issues', 'list', 'lock', 'mcp', 'migrate', 'next', 'order', 'owner-seat', 'pause', 'peek', 'plan', 'policy', 'pr', 'proc', 'projects',
   'queue', 'raise', 'register', 'release', 'reload', 'remove', 'rename', 'resume', 'revoke', 'route', 'seat', 'seats',
   'sessions', 'settings', 'setup', 'show', 'status', 'swap', 'tempo', 'trace', 'unlock', 'usage', 'waits', 'watch', 'workflow', 'worktree',

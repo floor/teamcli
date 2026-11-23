@@ -92,6 +92,7 @@ export const VALUED: Readonly<Record<string, readonly string[]>> = {
   doctor: ['file', 'session'],
   down: ['approval', 'client', 'file', 'reason', 'session', 'team'],
   drops: ['epoch', 'id', 'seat', 'session'],
+  events: ['client', 'entity', 'heartbeat', 'kind', 'since', 'team'],
   fallback: [],
   feed: ['audit', 'briefs', 'limit', 'seat'],
   forget: ['approval', 'reason'],

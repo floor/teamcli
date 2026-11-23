@@ -723,6 +723,10 @@ function buildGates(): Record<string, Gate> {
       why: 'runs a workflow definition in pure in-memory dry mode against a script: writes no state or ledger, so any seat, CI or the owner may run it',
     },
   };
+  gates.events = {
+    kind: 'team-read',
+    why: 'the change feed is a read of the team: a seat on its recorded pane or an approved delegate reads its own team, the owner reads the entity, and a client reads the teams its signed grants carrying events name',
+  };
   for (const word of READ_SURFACES) {
     gates[word] = {
       kind: 'seat-record',

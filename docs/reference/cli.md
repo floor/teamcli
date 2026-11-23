@@ -1580,6 +1580,40 @@ Usage:
 
 None.
 
+## `events`
+
+Hidden: no
+
+Usage:
+
+    team events --json [--follow] [--since <seq>] [--kind <kinds>] [--team <teams>] [--entity <entity>] [--heartbeat <seconds>]
+    team events --client <grant-file> --key <client-key-file> --json [--follow] [--since <seq>] [--kind <kinds>] [--team <teams>] [--heartbeat <seconds>]
+
+### Who may run it
+
+`team-read` — the change feed is a read of the team: a seat on its recorded pane or an approved delegate reads its own team, the owner reads the entity, and a client reads the teams its signed grants carrying events name
+
+### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--client` | yes | no | no |
+| `--entity` | yes | no | no |
+| `--follow` | no | no | no |
+| `--general` | yes | no | no |
+| `--heartbeat` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--key` | yes | no | no |
+| `--kind` | yes | no | no |
+| `--since` | yes | no | no |
+| `--team` | yes | no | no |
+| `-h` | no | no | yes |
+
+### Positionals
+
+None.
+
 ## `fallback`
 
 Hidden: no
@@ -1766,6 +1800,7 @@ Usage:
     team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --down --request [--expires <ISO|never>] [--json]
     team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --bundle <default|observer|operator|manager> [--seat <seats>] [--expires <ISO|never>] [--json]
     team grant --client <client-id> --entity <entity> --public-key <file> --team <team> [--bundle <default|observer|operator|manager>] --request [--seat <seats>] [--expires <ISO|never>] [--json]
+    team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --events [--request] [--expires <ISO|never>] [--json]
     team grant --execute <request-id> --code <code> [--approve <once|always>] [--json]
     team grant --execute <request-id> [--json]
     team grant --answer <request-id> <oui|always|non> [--json]
@@ -1805,6 +1840,7 @@ Usage:
 | `--down` | no | no | no |
 | `--dry-run` | no | no | no |
 | `--entity` | yes | no | no |
+| `--events` | no | no | no |
 | `--execute` | yes | no | no |
 | `--expires` | yes | no | no |
 | `--from` | yes | no | no |

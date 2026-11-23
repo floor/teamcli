@@ -37,7 +37,7 @@ import { lobbyOf } from '../lobby/recorded.ts';
 import { keyOf, keyState, signDomain, verifyDomain, type Json } from '../store/keys.ts';
 import { DAY_MS, GRANT_DURATION_DEFAULT_DAYS, endsAtMs } from './duration-policy.ts';
 import { chooseGrantExpiry, projectIdOfTeamId } from './grant-duration.ts';
-import { BUNDLE_DEFAULT_DAYS, DEVELOPER_ONLY_OPS, MANAGER_ONLY_OPS, bundleOpsOf, bundleSignsFile, canonicalBundleOps, isBundleName, isForbiddenBundleCommand, type BundleName, type BundleOp, type BundleSpecs } from './bundle-ops.ts';
+import { ASKED_BY_NAME_OPS, BUNDLE_DEFAULT_DAYS, DEVELOPER_ONLY_OPS, MANAGER_ONLY_OPS, bundleOpsOf, bundleSignsFile, canonicalBundleOps, isBundleName, isForbiddenBundleCommand, type BundleName, type BundleOp, type BundleSpecs } from './bundle-ops.ts';
 
 /** The domain tag client-grant and client-revocation signatures carry. */
 export const CLIENT_GRANT_DOMAIN = 'team-client-grant-v1\n';
@@ -1674,8 +1674,9 @@ export type ClientUpGrantRead =
 
 /** The command that asks for an up grant, spelled for one client key and team: what every
  *  refusal of an up grant ends with, so the owner's next step is always one line. */
-export function upRequestCommand(input: { clientId: string; entity: string; keyDir: string; project: string; ops?: readonly string[]; bundle?: string } | null): string {
+export function upRequestCommand(input: { clientId: string; entity: string; keyDir: string; project: string; ops?: readonly string[]; bundle?: string; events?: boolean } | null): string {
   if (input === null) return 'team grant --client <client-id> --entity <entity> --public-key <client.pub> --team <team> --up --request';
+  if (input.events === true) return `team grant --client ${input.clientId} --entity ${input.entity} --public-key ${join(input.keyDir, CLIENT_PUB_FILE)} --team ${input.project} --events --request`;
   if (input.bundle !== undefined) return `team grant --client ${input.clientId} --entity ${input.entity} --public-key ${join(input.keyDir, CLIENT_PUB_FILE)} --team ${input.project} --bundle ${input.bundle} --request`;
   return `team grant --client ${input.clientId} --entity ${input.entity} --public-key ${join(input.keyDir, CLIENT_PUB_FILE)} --team ${input.project} ${teamOpFlags(input.ops ?? ['up'])} --request`;
 }
@@ -1938,6 +1939,7 @@ function opGrantNoun(op: BundleOp, article: boolean): string {
 /** The request that asks for a grant carrying `op`: the one-op form for up and down, a bundle for the rest. */
 function opRequestCommand(op: BundleOp, input: { clientId: string; entity: string; keyDir: string; project: string } | null): string {
   if (op === 'up' || op === 'down') return input === null ? upRequestCommand(null).replace('--up', teamOpFlags([op])) : upRequestCommand({ ...input, ops: [op] });
+  if (op === 'events') return input === null ? 'team grant --client <client-id> --entity <entity> --public-key <client.pub> --team <team> --events --request' : upRequestCommand({ ...input, events: true });
   const bundle = bundleForOp(op);
   return input === null ? `team grant --client <client-id> --entity <entity> --public-key <client.pub> --team <team> --bundle ${bundle} --request` : upRequestCommand({ ...input, bundle });
 }
@@ -2128,7 +2130,9 @@ export function planClientBundleGrant(home: string, request: ClientBundleGrantRe
   if (new Set(request.ops).size !== request.ops.length) return refusal('a bundle names an op twice');
   const spec = request.specs?.[request.bundle];
   if (spec !== undefined) {
-    const outside = ops.filter((op) => !spec.ops.includes(op));
+    // An op asked for by name is outside the default list on purpose; a policy that wrote this
+    // bundle's list out decides it like any other.
+    const outside = ops.filter((op) => !spec.ops.includes(op) && !(spec.opsExplicit !== true && ASKED_BY_NAME_OPS.includes(op)));
     if (outside.length > 0) return refusal(`the policy in force no longer lets the ${request.bundle} bundle carry ${outside.join(', ')}; ask again for the bundle as it is now`);
   }
   const admitted = clientAdmission(home, request.clientId, request.entity);
