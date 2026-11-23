@@ -14,12 +14,13 @@ import { sidebarRowsWord } from '../policy/types.ts';
 import type { SidebarIndicator } from '../settings/sidebar-policy.ts';
 import { profileFor } from '../profiles/index.ts';
 import type { Discovery, ResolveContext } from '../launchers/resolve.ts';
-import { cliWordList, launchCommandOrRefusal, namedResumeTarget, pinnedRecordLine, resumeCarry, shellQuote, supportsCliHook } from '../profiles/profile.ts';
+import { cliWordList, launchCommandOrRefusal, namedResumeTarget, pinnedRecordLine, resumeCarry, shellQuote, standingRulesWords, supportsCliHook } from '../profiles/profile.ts';
 import { resolvedCommand } from './resolve-flag.ts';
 import type { LaunchedIdentity } from './identity.ts';
 import type { FinalRecord } from './progress.ts';
 import { cliWatcher, setsSettings, type CliWatcher } from './cli-hook.ts';
 import { shellScriptWordOf } from './cli-scope.ts';
+import { GENERAL_BRIEF } from './general-brief-text.ts';
 import { grokSandboxOf, grokStartFolderProblem, type GrokSandbox } from './grok-sandbox.ts';
 import { discover } from '../launchers/resolve.ts';
 import { accountKeyCommand, shippedEnv, shippedLauncher } from '../launchers/shipped.ts';
@@ -118,6 +119,9 @@ export type Op =
        * a hand-built op: no rules ride its launch.
        */
       rulesCarried?: boolean;
+      /** The words that carry the seat's whole rules as standing instructions. Added to the TUI's
+       *  line at launch, after the managed endpoint's words are read from the plan's command. */
+      standingRules?: readonly string[];
       /**
        * This launch starts (or reuses) the managed Codex app-server endpoint recorded on the
        * seat's current presence binding, and attaches the TUI to it with `--remote`. Set only
@@ -198,6 +202,10 @@ export type Op =
       /** A seat recorded waiting: its idle step re-reads the screen and enters the owner's
        *  prompt (`pause.ts`) — it is never launched or closed from here (§5). */
       waiting?: { record: WaitingRecord; launched?: LaunchedIdentity };
+      /** The project root, for a seat launched to work through waiting mail. Its first turn can
+       *  run long, so it is ready once it is working and this launch's inbox server is up: a
+       *  message sent then waits its turn in the CLI's queue. */
+      readyWhileWorking?: string;
       /** A waiting seat herdr does not name exactly once: left out, nothing launched. */
       resumeGap?: 'none' | 'many';
     }
@@ -224,7 +232,10 @@ export type Op =
        * launch prompt. False means no launch ever carries them, so the left-out report says that
        * and never advises a restart.
        */
-      launchCanCarryRules?: boolean }
+      launchCanCarryRules?: boolean;
+      /** The project root, when the seat took its rules as standing instructions and has an inbox
+       *  server: with no first turn to show it working, ready waits for that server's listener. */
+      awaitInbox?: string }
   | { do: 'ready'; seat: string; rules: 'option' | 'message' | 'prepend'; notice?: string }
   | {
       do: 'repair';
@@ -493,7 +504,16 @@ export interface UpSeat {
   desktopControl?: boolean;
   /** For a seat whose rules travel as a first message: the file its rules are written to and the
    *  one line typed in its pane. Absent when the path can't be typed safely. */
-  rulesFile?: { path: string; line: string };
+  rulesFile?: {
+    path: string;
+    line: string;
+    /** The first turn has a task in the rules line itself (a handover), so that line stays the
+     *  initial prompt and no standing instructions replace it. */
+    firstTurn?: true;
+    /** Mail waits for this seat: it still takes its rules as standing instructions, and its
+     *  initial prompt is the short inbox line, so its first turn is that mail. */
+    mailWaits?: true;
+  };
   /** Why the seat's rules can't be delivered; set instead of `rulesFile`. */
   rulesRefusal?: string;
   /** The file's model and version, compared with the screen after the idle wait. */
@@ -734,10 +754,16 @@ export function managedCodexLaunch(input: {
   return !names('--remote') && !names('--no-daemon');
 }
 
+/** The initial prompt of a seat on standing rules that has mail waiting. */
+export const MAIL_FIRST_TURN = 'Messages are waiting in your inbox: read them and act on what is addressed to you.';
+
 export interface UpInput {
   /** The project root; seats start in it. */
   root: string;
   session: string;
+  /** This run gives every seat a task in its rules file (a quiet start's note), so each keeps its
+   *  first turn rather than taking the rules as standing instructions. */
+  keepFirstTurn?: boolean;
   /** Whether the herdr session is already running, empty. */
   sessionRunning: boolean;
   seats: readonly UpSeat[];
@@ -1865,13 +1891,31 @@ export function upPlan(input: UpInput): Step[] {
       steps.push({ kind: 'skip', text: `${seat.name}: would refuse: ${why}`, do: { do: 'refuse', seat: seat.name, why } });
       continue;
     }
+    // A fresh seat of a CLI with a standing-instructions key takes its whole rules there, so it
+    // spends no model turn on them and its first turn is its first real message. The words go to
+    // the seat's managed endpoint, whose configuration its turns run under, so a seat with no such
+    // endpoint keeps the first-message path. A resume keeps the rules line too: the conversation
+    // exists, and the key's effect on it was not measured. So does a launch whose first turn has
+    // a task in that line.
+    const endpointCarries = (!fromResolver || shippedLaunch) && managedCodexLaunch({
+      cli: profile.cli,
+      binary: profile.binary,
+      codexDaemon,
+      stateDir: input.stateDir,
+      launch: seat.launch,
+      command: baseLine,
+    });
+    const standingRules = endpointCarries && rulesLine !== undefined && wouldLaunch && seat.rulesFile?.firstTurn !== true
+      && input.keepFirstTurn !== true && namedResumeTarget(profile.cli, baseLine) === null
+      ? standingRulesWords(profile, `${seat.rules}\n\n${GENERAL_BRIEF}`)
+      : null;
     const launcher = launchCommandOrRefusal(profile, baseLine, seat.rules, input.cliHooks?.[seat.name], {
       seat: seat.name,
       session,
       ...selfRunner(),
       ...(input.teamFile === undefined ? {} : { file: input.teamFile }),
       ...(input.briefEpochs?.[seat.name] === undefined ? {} : { epoch: input.briefEpochs[seat.name] }),
-    }, seat.sessionName, { ...(codexDaemon === undefined ? {} : { codexDaemon }), desktopControl }, rulesLine, (text) => {
+    }, seat.sessionName, { ...(codexDaemon === undefined ? {} : { codexDaemon }), desktopControl }, standingRules === null ? rulesLine : seat.rulesFile?.mailWaits === true ? MAIL_FIRST_TURN : undefined, (text) => {
       // A launch line whose shape this version cannot prove keeps 0.5.10's placement of the
       // options after it; the seat says so on the launch step rather than losing the words.
       launchWarnings.push(text);
@@ -1990,8 +2034,8 @@ export function upPlan(input: UpInput): Step[] {
     // message-mode CLI reads its initial prompt as its last positional word, and a line this
     // version could not place it on names no such word.
     const launchWords = cliWordList(profile.cli, command);
-    const rulesCarried = rulesLine !== undefined && profile.rulesPrompt !== null
-      && launchWords !== null && launchWords.at(-1) === rulesLine;
+    const rulesCarried = standingRules !== null || (rulesLine !== undefined && profile.rulesPrompt !== null
+      && launchWords !== null && launchWords.at(-1) === rulesLine);
     // What the seat's record keeps as its launch line when this run records it. A resolved
     // launch records the line the plan built, so check and restart compare that command.
     // Every other launch keeps the base recipe, with the profile's pins placed where the
@@ -2046,7 +2090,7 @@ export function upPlan(input: UpInput): Step[] {
         kind: 'run',
         argv: herdr(session, 'pane', 'run', pane, command),
         note: launchNote,
-        do: { do: 'launch', seat: seat.name, label: seat.label, command, pane: reuse?.pane ?? seat.pane, ...(reuse === undefined ? {} : { reuse: reuse.launched, workspace: reuse.workspace }), ...(reuse === undefined && seat.workspace !== undefined ? { workspace: seat.workspace } : {}), cli: profile.cli, cwd, ...(input.teamFile === undefined ? {} : { teamFile: input.teamFile }), ...(said ? { notice: said } : {}), ...(channelFallback === undefined ? {} : { channelNotice: channelFallback }), watcher, rulesCarried, recordLine, ...(channel === undefined ? {} : { channel }), ...(fromResolver ? { resolved: true as const } : {}), ...((fromResolver && !shippedLaunch) || !(managedCodex && input.stateDir !== undefined) ? {} : { codexEndpoint: { dir: input.stateDir } }), ...((fromResolver && !shippedLaunch) || plannedSandbox === undefined ? {} : { grokSandbox: plannedSandbox }), ...(ownStartFolder === undefined ? {} : { ownStartFolder }), ...(profile.cli === 'cursor' && commandDeny !== 'off' ? { cursorCommandDeny: commandDeny } : {}), ...(desktopControl ? {} : { desktopControl: false as const }) },
+        do: { do: 'launch', seat: seat.name, label: seat.label, command, pane: reuse?.pane ?? seat.pane, ...(reuse === undefined ? {} : { reuse: reuse.launched, workspace: reuse.workspace }), ...(reuse === undefined && seat.workspace !== undefined ? { workspace: seat.workspace } : {}), cli: profile.cli, cwd, ...(input.teamFile === undefined ? {} : { teamFile: input.teamFile }), ...(said ? { notice: said } : {}), ...(channelFallback === undefined ? {} : { channelNotice: channelFallback }), watcher, rulesCarried, ...(standingRules === null ? {} : { standingRules }), recordLine, ...(channel === undefined ? {} : { channel }), ...(fromResolver ? { resolved: true as const } : {}), ...((fromResolver && !shippedLaunch) || !(managedCodex && input.stateDir !== undefined) ? {} : { codexEndpoint: { dir: input.stateDir } }), ...((fromResolver && !shippedLaunch) || plannedSandbox === undefined ? {} : { grokSandbox: plannedSandbox }), ...(ownStartFolder === undefined ? {} : { ownStartFolder }), ...(profile.cli === 'cursor' && commandDeny !== 'off' ? { cursorCommandDeny: commandDeny } : {}), ...(desktopControl ? {} : { desktopControl: false as const }) },
       });
     }
     const rules = profile.rulesMode;
@@ -2072,6 +2116,7 @@ export function upPlan(input: UpInput): Step[] {
           pane: reuse?.pane ?? seat.pane,
           workspace: reuse?.workspace ?? seat.workspace,
           repairLine: seat.repairLine,
+          ...(standingRules !== null && seat.rulesFile?.mailWaits === true && profile.mcpInbox != null ? { readyWhileWorking: input.root } : {}),
           ...(seat.model !== undefined && seat.version !== undefined
             ? { model: seat.model, version: seat.version, ...(seat.effort ? { effort: seat.effort } : {}) }
             : {}),
@@ -2133,6 +2178,7 @@ export function upPlan(input: UpInput): Step[] {
           line: file.line,
           seconds: profile.idleTimeout,
           launchCanCarryRules: profile.rulesPrompt !== null,
+          ...(standingRules !== null && profile.mcpInbox != null ? { awaitInbox: input.root } : {}),
           pane: reuse?.pane ?? seat.pane,
           ...(said ? { notice: said } : {}),
         },

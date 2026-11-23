@@ -113,6 +113,7 @@ import { acquireRunLock, runLockText } from '../launch/run-lock.ts';
 import { acquireSeatLock } from '../launch/seat-lock.ts';
 import { processSignals, terminalReader, type Terminal } from '../launch/terminal.ts';
 import { inheritedRulesProblem, rulesOf, rulesOriginOf, type RulesOrigin, withRulesProblem } from '../launch/rules.ts';
+import { withFirstTurn } from '../launch/first-turn.ts';
 import { quietRulesDelivery, rulesFileHash, rulesFileHolds, seatDeliveryOf, typeablePath, writeRulesFile } from '../launch/rules-file.ts';
 import { deliverRules, fileRefusalOf, type Refusal } from '../launch/deliver.ts';
 import { recheckLobby, verifyLobby, type FsReader, type LobbySeen } from '../lobby/gate.ts';
@@ -262,7 +263,7 @@ export type Launch = {
    *  launch surface; a fake launch that omits it plans no endpoint, so no scene reaches a real
    *  process. */
   codexEndpoint?: {
-    managed(input: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; pane?: string }): Promise<ManagedEndpointRead>;
+    managed(input: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; instructions?: readonly string[]; pane?: string }): Promise<ManagedEndpointRead>;
     stop(input: { dir: string; session: string; seat: string; expectedUrl?: string }): EndpointStopRead;
     /** What would stop the managed endpoint from starting, read before an in-place exit. */
     preflight?(input: { dir: string; session: string; seat: string }): string | null;
@@ -1008,7 +1009,7 @@ function seatPlan(
       mode: senderNameModeFor({ home, root, seat: seat.name, file: team }),
       seats: team.seats,
     }),
-    ...seatDeliveryOf(standing, team, seat, root, home, liveRules, origin),
+    ...withFirstTurn(seatDeliveryOf(standing, team, seat, root, home, liveRules, origin), root, team.session, seat.name, home),
   };
   if (restoreKeep !== undefined) return {
     ...planned,
@@ -3955,6 +3956,8 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     : undefined;
   const daemonLine = routeHost === undefined ? '' : daemonRouteGaps(routeHost).join('; ');
   const buildPlan = () => upPlan({
+    // A quiet start's note is in each rules file: the first turn is what reads and obeys it.
+    ...(noLaunch ? { keepFirstTurn: true } : {}),
     root,
     session,
     // A stopped session this team records was marked absent above, and this plan starts it.
@@ -4726,7 +4729,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       ...(launch.codexEndpoint === undefined
         ? {}
         : {
-            managedCodexEndpoint: (input: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; pane?: string }) => launch.codexEndpoint!.managed(input),
+            managedCodexEndpoint: (input: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; instructions?: readonly string[]; pane?: string }) => launch.codexEndpoint!.managed(input),
             stopManagedCodexEndpoint: (input: { dir: string; session: string; seat: string }) => launch.codexEndpoint!.stop(input),
             ...(launch.codexEndpoint!.preflight === undefined ? {} : { codexEndpointProblem: (input: { dir: string; session: string; seat: string }) => launch.codexEndpoint!.preflight!(input) }),
           }),

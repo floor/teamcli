@@ -534,6 +534,8 @@ export function listUnread(
     for (const name of folderNames) {
       if (!messageNameOk(name)) continue;
       if (superseded.has(name)) continue;
+      // The launch gave the seat this brief in its standing instructions: nothing waits.
+      if (claim?.carried === true && name === claim.id) continue;
       const at = join(folder, name);
       if (heldAt(at).kind !== 'file') continue;
       const binding = claim !== null && name === claim.id ? briefBindingOf(claim) : undefined;

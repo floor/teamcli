@@ -23,6 +23,9 @@ import { launchedIdentity, paneHoldsOnlyShell, replacedSeat, seatProcessVerdict,
 import { paneInOwnWorktree, restoreProof, type RestoreWorktree } from './restore-proof.ts';
 import type { CliWatcher } from './cli-hook.ts';
 import { appendOnLaunchLine } from './cli-scope.ts';
+import { inboxLive } from '../mcp/inbox.ts';
+import { markBriefCarried } from './general-brief.ts';
+import { seatDropDir } from '../queue/mail-tree.ts';
 import { codexCommandHasFlag, codexEndpointStartConfig, IDLE_POLL_MS, remoteCodexCommand, type Op, type Step, type UpSeat } from './plan.ts';
 import type { EndpointStopRead, ManagedEndpointRead } from './codex-endpoint.ts';
 import {
@@ -114,7 +117,7 @@ export type Host = {
    * when this answers `up`. Absent on a host that starts no endpoint: the seat then launches on
    * its own line and its presence stays unproven.
    */
-  managedCodexEndpoint?(input: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; pane?: string }): Promise<ManagedEndpointRead>;
+  managedCodexEndpoint?(input: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; instructions?: readonly string[]; pane?: string }): Promise<ManagedEndpointRead>;
   /**
    * What would stop this seat's managed endpoint from starting, read before a step exits the
    * seat's running CLI in place (`codexEndpointPreflight`); null when nothing known in advance
@@ -700,6 +703,39 @@ export type ExecuteOptions = {
 const POST_WAIT_REPROOF_TRIES = 4;
 const POST_WAIT_REPROOF_MS = 500;
 
+/** How long a seat with no first turn is given for its inbox server to answer before the launch
+ *  says it is still starting. */
+const INBOX_WAIT_MS = 10_000;
+const INBOX_POLL_MS = 100;
+
+/** Whether this launch's own inbox server is up: a live listener for the seat, written at or
+ *  after `since` (a marker from the seat's previous process is not this launch's). */
+function inboxListenerUp(root: string, session: string, seat: string, since: number): boolean {
+  const read = inboxLive(seatDropDir(root, session, seat), root, session, seat);
+  return read.live && Date.parse(read.listener.ts) >= since;
+}
+
+/** Waits on the launch's own clock and sleep. A clock that does not move ends the wait, as it
+ *  ends the idle wait: the launch says the seat is still starting rather than hang on it. */
+async function awaitInboxListener(
+  root: string,
+  session: string,
+  seat: string,
+  since: number,
+  stop: () => boolean,
+  now: () => number,
+  sleep: (ms: number) => Promise<unknown>,
+): Promise<boolean> {
+  const deadline = now() + INBOX_WAIT_MS;
+  for (;;) {
+    if (inboxListenerUp(root, session, seat, since)) return true;
+    if (stop() || now() >= deadline) return false;
+    const before = now();
+    await sleep(INBOX_POLL_MS);
+    if (now() <= before) return false;
+  }
+}
+
 export async function executePlan(
   steps: readonly Step[],
   session: string,
@@ -766,6 +802,8 @@ export async function executePlan(
   // Seats whose launch line carried their rules line as the CLI's initial prompt: their rules
   // file was written before the launch, and nothing is ever typed (0.5.9).
   const rulesAtLaunch = new Set<string>();
+  /** When this run launched a seat on standing rules: its inbox listener must be newer. */
+  const launchStarts = new Map<string, number>();
   const logged = new Set<string>();
   let serverFailed = false;
   let watchFailed = false;
@@ -1847,7 +1885,7 @@ export async function executePlan(
         if (op.codexEndpoint !== undefined) {
           const read = host.managedCodexEndpoint === undefined
             ? { kind: 'unmanaged' as const, why: 'this launch starts no managed Codex endpoint' }
-            : await host.managedCodexEndpoint({ dir: op.codexEndpoint.dir, session, seat: op.seat, config: codexEndpointStartConfig(op.command, op.desktopControl !== false), ...(here ? { pane: here.pane } : {}), ...(op.cwd === undefined ? {} : { cwd: op.cwd }) });
+            : await host.managedCodexEndpoint({ dir: op.codexEndpoint.dir, session, seat: op.seat, config: codexEndpointStartConfig(op.command, op.desktopControl !== false), ...(op.standingRules === undefined ? {} : { instructions: op.standingRules }), ...(here ? { pane: here.pane } : {}), ...(op.cwd === undefined ? {} : { cwd: op.cwd }) });
           if (read.kind === 'up') {
             const attached = remoteCodexCommand(command);
             command = appendOnLaunchLine(attached, `--remote ${shellQuote(read.url)}`, 'codex').line;
@@ -1862,6 +1900,16 @@ export async function executePlan(
         if (op.cli === 'codex' && !attachedEndpoint && !codexCommandHasFlag(command, '--no-daemon')) {
           command = appendOnLaunchLine(command, '--no-daemon', 'codex').line;
         }
+        }
+        // The seat's standing rules went to its endpoint above: an attached TUI runs its turns
+        // under that server's configuration, and nothing long is typed into the pane. Without the
+        // endpoint the seat would start with no rules at all, so it does not start.
+        if (op.standingRules !== undefined) {
+          if (!attachedEndpoint) {
+            leftOut(op.seat, 'its rules ride its managed endpoint, which this launch did not attach; nothing was launched');
+            break;
+          }
+          launchStarts.set(op.seat, Date.now());
         }
         // A resume of a conversation its CLI never wrote stops at the CLI's own error and leaves
         // the pane at its shell: the seat is launched fresh instead, and says so.
@@ -1928,6 +1976,8 @@ export async function executePlan(
           final(op.seat, { kind: 'left out', reason: `its launch command did not run (${notRun}); left at launched` });
           break;
         }
+        // The line ran with the general brief in its standing instructions: no wake is owed for it.
+        if (op.standingRules !== undefined && op.codexEndpoint !== undefined) markBriefCarried(op.codexEndpoint.dir, session, op.seat);
         if (freshFrom !== undefined) {
           hold(op.seat, `${op.seat}: its recorded conversation ${freshFrom} is not on disk; launched a fresh one\n`);
           // The fallback is also evidence the terminal's scrollback loses: the log keeps it.
@@ -2124,6 +2174,10 @@ export async function executePlan(
           }
           const kind = host.classify(session, here.pane, op.cli);
           last = kind;
+          if (kind === 'working' && op.readyWhileWorking !== undefined && inboxListenerUp(op.readyWhileWorking, session, op.seat, launchStarts.get(op.seat) ?? 0)) {
+            outcome = 'idle';
+            break;
+          }
           // Claude Code's development-channels question, on a line this run launched with the
           // team's inbox channel: the one dialog a launch answers (src/launch/channel-dialog.ts).
           if (kind !== 'idle' && kind !== 'working' && await answerChannelDialog(op.seat, op.cli, here.pane, processNames)) {
@@ -2717,6 +2771,18 @@ export async function executePlan(
           dropped.add(op.seat);
           final(op.seat, { kind: 'left out', reason: 'its rules were not delivered; left at named' });
           break;
+        }
+        // A seat with no first turn shows nothing between its first idle screen and its inbox
+        // server coming up: ready waits for this launch's own listener, and says so if it is late.
+        if (op.awaitInbox !== undefined) {
+          const since = launchStarts.get(op.seat) ?? 0;
+          const listening = await awaitInboxListener(op.awaitInbox, session, op.seat, since, () => stopped || closing(), () => host.now(), sharedSleep);
+          if (stopped) break;
+          if (!listening) {
+            const late = `${op.seat}: still starting: its inbox did not answer within ${String(INBOX_WAIT_MS / 1000)} s; a message sent now waits in its inbox`;
+            hold(op.seat, `${late}\n`);
+            host.log(op.seat, late);
+          }
         }
         recordSeat(op.seat, {
           stage: 'ready',

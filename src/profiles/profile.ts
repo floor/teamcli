@@ -136,6 +136,10 @@ export interface Profile {
    *  `''` is the CLI's positional initial prompt; any other value is the option that precedes
    *  it (`-i`). Null: the CLI takes no initial prompt at launch, and its rules are not delivered. */
   rulesPrompt: string | null;
+  /** For a first-message seat: the CLI's config key for standing instructions, when it has one.
+   *  A fresh launch sets it to the seat's whole rules (`standingRulesWords`), so the seat spends
+   *  no model turn reading them and its first turn is its first real message. */
+  rulesStandingConfig?: string | null;
   /** Rules the profile carries for every seat of this CLI, over the team file's: a safety line
    *  the CLI itself makes necessary. They ride with the file's rules in every delivery. Empty
    *  when the CLI needs none. */
@@ -641,6 +645,21 @@ export function launchCommandOrRefusal(
   const line = placed.line;
   const prefixed = /^AGENT_UNATTENDED=1(?:\s|$)/.test(line);
   return { command: prefixed ? line : `AGENT_UNATTENDED=1 ${line}` };
+}
+
+/** The most rules text that travels as standing instructions: one process argument, well under
+ *  Linux's 128 KiB limit for a single argument. Longer rules keep the first-message path, which
+ *  names a file. */
+export const STANDING_RULES_MAX_BYTES = 64_000;
+
+/** The launch words that give a seat its whole rules as standing instructions, or null when this
+ *  CLI has no such key or the text is too long for one argument. The value is one TOML basic
+ *  string, which a JSON string is once DEL is escaped too. */
+export function standingRulesWords(profile: Pick<Profile, 'rulesStandingConfig'>, rules: string): string[] | null {
+  const key = profile.rulesStandingConfig;
+  if (key === undefined || key === null) return null;
+  if (Buffer.byteLength(rules, 'utf8') > STANDING_RULES_MAX_BYTES) return null;
+  return ['-c', `${key}=${JSON.stringify(rules).replaceAll('\u007f', '\\u007f')}`];
 }
 
 /** The command alone, as 0.5.10 built it: for a caller that is not launching this line (a
@@ -2037,6 +2056,7 @@ function launchOf(root: YamlNode): Shipped {
       rulesFileOption: rules.fileOption ?? null,
       rulesMode: rules.mode,
       rulesPrompt: rules.prompt,
+      ...(rules.standingConfig === undefined ? {} : { rulesStandingConfig: rules.standingConfig }),
       publicOnly: publicOnlyEntry ? boolOf(publicOnlyEntry.value, 'public_only') : false,
       standingRules: standingRulesEntry ? strings(standingRulesEntry.value, 'standing_rules') : [],
       herdrStatus: herdrStatusEntry ? herdrStatusOf(herdrStatusEntry) : 'reliable',
@@ -2429,18 +2449,25 @@ function template(text: string, line: number): void {
   if (rest.includes('{') || rest.includes('}')) fail(line, 'a template is "{n}" or "{n:title}"');
 }
 
-function rulesOf(node: YamlNode): { mode: 'option' | 'message' | 'prepend'; option: string | null; prompt: string | null; fileOption?: string } {
+function rulesOf(node: YamlNode): { mode: 'option' | 'message' | 'prepend'; option: string | null; prompt: string | null; fileOption?: string; standingConfig?: string } {
   if (node.kind === 'scalar' && node.value === 'first-message') return { mode: 'message', option: null, prompt: null };
   if (node.kind === 'scalar' && node.value === 'prepend') return { mode: 'prepend', option: null, prompt: null };
   const entries = mapping(node, 'rules');
-  only(entries, ['option', 'launch_prompt', 'file_option']);
+  only(entries, ['option', 'launch_prompt', 'file_option', 'standing_config']);
   const fileOption = optional(entries, 'file_option');
   const prompt = optional(entries, 'launch_prompt');
+  const standing = optional(entries, 'standing_config');
   if (prompt !== undefined) {
     if (optional(entries, 'option') !== undefined) fail(prompt.line, '"option" and "launch_prompt" are one or the other, not both');
     const word = text(prompt, 'launch_prompt');
-    return { mode: 'message', option: null, prompt: word === 'positional' ? '' : word };
+    return {
+      mode: 'message',
+      option: null,
+      prompt: word === 'positional' ? '' : word,
+      ...(standing === undefined ? {} : { standingConfig: text(standing, 'standing_config') }),
+    };
   }
+  if (standing !== undefined) fail(standing.line, '"standing_config" goes with "launch_prompt"');
   return {
     mode: 'option',
     option: text(required(entries, 'option', node.line), 'option'),

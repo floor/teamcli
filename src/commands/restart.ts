@@ -87,6 +87,7 @@ import { launcherCoverRefusal } from '../launch/launcher-cover.ts';
 import { loadTeamLaunchers } from '../launch/resolve-flag.ts';
 import { isShippedLauncher } from '../launchers/shipped.ts';
 import { progressWriter, type Progress } from '../launch/progress.ts';
+import { withFirstTurn } from '../launch/first-turn.ts';
 import { rulesFileHash, rulesFileHolds, seatDeliveryOf, typeablePath, writeRulesFile } from '../launch/rules-file.ts';
 import { inheritedRulesProblem, rulesOf, rulesOriginOf, type RulesOrigin, withRulesProblem } from '../launch/rules.ts';
 import { unreadAdvice, unreadIdle } from '../launch/unread.ts';
@@ -297,6 +298,13 @@ function registryDeclaredTeam(
   }
   if (proven.length !== 1) return undefined;
   return { kind: 'declared', loaded: proven[0]!.loaded, session: proven[0]!.session };
+}
+
+/** Whether a restart that resumes must put the conversation on the launcher's resolved line
+ *  itself: a self-restart always, and any restart of a launcher TeamCLI ships, whose line names no
+ *  conversation of its own. */
+export function resumeMustRideLine(launcher: string | undefined, selfRestart: boolean): boolean {
+  return selfRestart || isShippedLauncher(launcher);
 }
 
 export const restart: Command = (argv, io) => runRestart(argv, io, realSources);
@@ -1179,7 +1187,9 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
   const tree = worktreeOf(recordedSession, next.name);
   if (tree !== undefined) planSeat.worktree = tree.path;
   if (resolveLaunch && input.resume !== undefined) planSeat.resolveSession = input.resume;
-  if (resolveLaunch && input.resume !== undefined && input.selfRequest !== undefined) planSeat.resumeRequired = true;
+  // A shipped launcher's resolved line names no conversation of its own: without this, a restart
+  // that logs "resuming" starts the seat blank. A launcher file's line keeps its own resume block.
+  if (resolveLaunch && input.resume !== undefined && resumeMustRideLine(planSeat.launcher, input.selfRequest !== undefined)) planSeat.resumeRequired = true;
   // A self-restart resumes its conversation or does not run: one with no conversation to carry
   // is refused before anything is touched.
   if (input.selfRequest !== undefined && input.resume !== input.selfRequest.conversation) {
@@ -1632,7 +1642,8 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       : `Your predecessor wrote a handover for you at ${handoverPath}; read it before anything else.`;
     if (handoverSentence !== undefined) {
       planSeat.rules = `${planSeat.rules}\n\n${handoverSentence}`;
-      if (planSeat.rulesFile) planSeat.rulesFile.line = `${planSeat.rulesFile.line} ${handoverSentence}`;
+      // Reading the handover is the first turn's work, so that turn stays.
+      if (planSeat.rulesFile) planSeat.rulesFile = { ...planSeat.rulesFile, line: `${planSeat.rulesFile.line} ${handoverSentence}`, firstTurn: true };
     }
 
     if (resumed !== undefined) {
@@ -2265,7 +2276,7 @@ function buildUpSeat(
       mode: senderNameModeFor({ home, root, seat: seat.name, file: team }),
       seats: team.seats,
     }),
-    ...seatDeliveryOf(standing, team, seat, root, home, live, origin),
+    ...withFirstTurn(seatDeliveryOf(standing, team, seat, root, home, live, origin), root, team.session, seat.name, home),
     ...(start.lobby ? { lobby: true } : {}),
   };
 }
@@ -2316,7 +2327,7 @@ function hostOf(input: {
     ...(launch.codexEndpoint === undefined
       ? {}
       : {
-          managedCodexEndpoint: (endpoint: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; pane?: string }) => launch.codexEndpoint!.managed(endpoint),
+          managedCodexEndpoint: (endpoint: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; instructions?: readonly string[]; pane?: string }) => launch.codexEndpoint!.managed(endpoint),
           stopManagedCodexEndpoint: (endpoint: { dir: string; session: string; seat: string }) => launch.codexEndpoint!.stop(endpoint),
           ...(launch.codexEndpoint!.preflight === undefined ? {} : { codexEndpointProblem: (endpoint: { dir: string; session: string; seat: string }) => launch.codexEndpoint!.preflight!(endpoint) }),
         }),

@@ -814,6 +814,10 @@ export async function ensureCodexEndpoint(
     cwd?: string;
     /** `-c key=value` words from the seat's line (`codexEndpointConfig`). */
     config?: string[];
+    /** The seat's standing rules, as `-c` words. The server is started with them after `config`,
+     *  and they are neither recorded nor compared: a launch that carries them never reuses a
+     *  server, whose instructions it could not prove current. */
+    instructions?: readonly string[];
     /** The herdr pane the seat runs in, for the hook environment. */
     pane?: string;
     deps?: CodexEndpointDeps;
@@ -866,7 +870,7 @@ export async function ensureCodexEndpoint(
   // configuration governs the attached TUI's turns (`codexEndpointConfig`), so a server started
   // for another line would leave this seat without its own `-c` pairs and permissions. A record
   // that names no config is never reused; the endpoint is stopped and a fresh one started.
-  if (prior !== null && prior.binding === binding && prior.url === socketPath.url
+  if (input.instructions === undefined && prior !== null && prior.binding === binding && prior.url === socketPath.url
     && socket(socketPath.path) && provenOwner(prior, { alive, commandOf, startOf })
     && sameEndpointConfig(prior.config, config)
     && sameLiveEndpointFlags(commandOf(prior.pid), prior.url, config)
@@ -928,7 +932,7 @@ export async function ensureCodexEndpoint(
   // below cannot tell a socket this launch made from one that was already there, so what stood
   // here beforehand decides whether the socket that answers is this call's to take or to leave.
   const before = entryIdentity(socketPath.path);
-  const started = spawn({ url: socketPath.url, ...(input.cwd === undefined ? {} : { cwd: input.cwd }), config, ...(hookEnv === null ? {} : { env: hookEnv }) });
+  const started = spawn({ url: socketPath.url, ...(input.cwd === undefined ? {} : { cwd: input.cwd }), config: [...config, ...(input.instructions ?? [])], ...(hookEnv === null ? {} : { env: hookEnv }) });
   if (started === null) {
     return { kind: 'unmanaged', why: 'the Codex app-server did not start' };
   }
@@ -1047,7 +1051,7 @@ export async function ensureCodexEndpoint(
  * with the line saying why.
  */
 export async function launchCodexEndpoint(
-  input: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; pane?: string; deps?: CodexEndpointDeps },
+  input: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; instructions?: readonly string[]; pane?: string; deps?: CodexEndpointDeps },
 ): Promise<ManagedEndpointRead> {
   if (isPresenceSeatName(input.seat)) {
     try {

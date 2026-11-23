@@ -74,6 +74,9 @@ export type BriefRecord = {
   pane_root_pid?: number;
   /** Earlier ids this claim replaced, oldest first, newest 50 kept. */
   superseded?: readonly string[];
+  /** The launch gave the seat this brief in its standing instructions, so it is not waiting mail
+   *  and no wake is owed for it. A new delivery writes a claim without this mark. */
+  carried?: true;
 };
 
 export type SeatState = {
@@ -666,6 +669,7 @@ function cleanedBrief(brief: unknown): BriefRecord | null {
     for (const id of raw.superseded) if (isBriefId(id) && !ids.includes(id)) ids.push(id);
     if (ids.length > 0) claim.superseded = ids.slice(-50);
   }
+  if (raw.carried === true) claim.carried = true;
   return claim;
 }
 

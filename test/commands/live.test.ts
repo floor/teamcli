@@ -383,7 +383,7 @@ describe('team up, live', () => {
       // The rules travel in the file the line points at, owner-only, the approved text itself.
       const file = readFileSync(join(store(), 'rules', 'codex-acme.md'), 'utf8');
       expect(file).toContain('Agent: GPT-6 Sol · implementer');
-      expect(file).toEndWith(CLOSING_MESSAGE);
+      expect(file).toEndWith(CLOSING_OPTION);
       expect(made.runs.some(({ command }) => command.startsWith('Rules for this session'))).toBe(false);
     } else {
       expect(code).toBe(1);

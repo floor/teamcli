@@ -218,7 +218,9 @@ function rulesInputOf(
 ): { input: RulesInput; delivery: RulesDelivery } {
   const { commits, pullRequests } = team.identity.signature;
   const profile = profileFor(seat.cli);
-  const delivery: RulesDelivery = profile?.rulesMode ?? 'message';
+  // Rules held as standing instructions stay in force on every turn, so they close as an option's
+  // do: a "reply ready" there would answer the seat's first real message with "ready".
+  const delivery: RulesDelivery = profile?.rulesStandingConfig ? 'option' : profile?.rulesMode ?? 'message';
   const input: RulesInput = {
     orchestrator: team.orchestrator,
     entity: work?.entityName ?? team.entity,

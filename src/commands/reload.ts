@@ -61,6 +61,7 @@ import { registryLaunches, upPlan } from '../launch/plan.ts';
 import { seatDesktopControl } from '../launch/desktop-control.ts';
 import { recordText } from '../launch/progress.ts';
 import { acquireRunLock, runLockText } from '../launch/run-lock.ts';
+import { withFirstTurn } from '../launch/first-turn.ts';
 import { rulesFileHash, rulesFileHolds, seatDeliveryOf, typeablePath, writeRulesFile } from '../launch/rules-file.ts';
 import { inheritedRulesProblem, rulesOf, rulesOriginOf, withRulesProblem } from '../launch/rules.ts';
 import { unreadAdvice, unreadIdle } from '../launch/unread.ts';
@@ -718,7 +719,7 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
       // The same delivery a fresh `up` gives the seat: a message seat needs its per-seat file
       // and the one line to read, written and typed by the host below; an option seat needs
       // nothing here (its rules ride the launch line).
-      ...(home === undefined ? {} : seatDeliveryOf(standing, team, seat, root, home, standing.kind !== 'verified' || owner, rulesOriginOf(loaded.source))),
+      ...(home === undefined ? {} : withFirstTurn(seatDeliveryOf(standing, team, seat, root, home, standing.kind !== 'verified' || owner, rulesOriginOf(loaded.source)), root, team.session, seat.name, home)),
       repair: {
         pane: recorded.pane,
         workspace: recorded.workspace,
@@ -796,7 +797,7 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
       ...(launch.codexEndpoint === undefined
         ? {}
         : {
-            managedCodexEndpoint: (endpoint: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; pane?: string }) => launch.codexEndpoint!.managed(endpoint),
+            managedCodexEndpoint: (endpoint: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; instructions?: readonly string[]; pane?: string }) => launch.codexEndpoint!.managed(endpoint),
             stopManagedCodexEndpoint: (endpoint: { dir: string; session: string; seat: string }) => launch.codexEndpoint!.stop(endpoint),
             ...(launch.codexEndpoint!.preflight === undefined ? {} : { codexEndpointProblem: (endpoint: { dir: string; session: string; seat: string }) => launch.codexEndpoint!.preflight!(endpoint) }),
           }),
