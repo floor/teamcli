@@ -16,6 +16,14 @@ in the entity's teams with the donor each recipe came from; `queue` puts a swap 
 that is due now; `cancel` takes a swap out of the queue. `team status` prints each queued swap as
 a `note:` line, and `team next` refuses a claim for the seat a swap waits on.
 
+A swap whose launch does not complete (a trust or sign-in dialog, a launch line that did not run, a
+run that fails after the new declaration was written) leaves the seat as it was: its declaration
+and its generated settings file go back, the pane the launch left is closed with no key sent, and
+the old CLI is started again. The refusal names the dialog, the folder and the step that gets past
+it, and says whether the old CLI runs again. TeamCLI never answers the dialog. A queued swap stays
+in the queue marked `halted`, so no pass repeats it, until `team swap now <seat>` runs it again or
+`team swap cancel <seat>` drops it.
+
 ## Synopsis
 
     team swap <seat> <preset> [--model <model>] [--version <version>] [--vendor <vendor>] [--effort <effort>] [--dry-run] [--file <path>] [--json]

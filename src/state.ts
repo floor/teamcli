@@ -309,6 +309,13 @@ export type QueuedSwap = {
    */
   handover?: string;
   forced?: { by: string; at: string };
+  /**
+   * The launch this record asked for did not complete and the seat went back on its old
+   * declaration. The record stays, so the model rule does not queue the same swap again, and no
+   * pass runs it until `team swap now` clears this mark: a dialog only the owner can answer would
+   * otherwise stop the seat again on every pass.
+   */
+  halted?: { at: string; why: string };
 };
 
 /**
@@ -703,6 +710,10 @@ function isQueuedSwap(value: unknown): value is QueuedSwap {
   if (swap.forced !== undefined) {
     if (!swap.forced || typeof swap.forced.by !== 'string' || swap.forced.by === '') return false;
     if (typeof swap.forced.at !== 'string' || Number.isNaN(Date.parse(swap.forced.at))) return false;
+  }
+  if (swap.halted !== undefined) {
+    if (!swap.halted || typeof swap.halted.why !== 'string' || swap.halted.why === '') return false;
+    if (typeof swap.halted.at !== 'string' || Number.isNaN(Date.parse(swap.halted.at))) return false;
   }
   return true;
 }

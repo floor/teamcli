@@ -10,7 +10,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ceilingsOf } from '../approve/approval.ts';
-import { performRestart, type ReadBack, type RestartSources } from '../commands/restart.ts';
+import type { ReadBack, RestartSources } from '../commands/restart.ts';
 import type { RulesOrigin } from '../launch/rules.ts';
 import { hasSeat, rewriteSeatModel, type SeatModelFields } from '../file/lines.ts';
 import type { Problem, Seat, TeamFile } from '../file/types.ts';
@@ -23,7 +23,8 @@ import { approvalStanding } from '../store/store.ts';
 import { liveLeaseOf } from '../tasks/lease.ts';
 import { seatHasAssignedWorkOnDisk } from '../watch/status-events.ts';
 import { nativeAllowsTyping, prefetchPresence, presenceSeatOf, presenceVerdict } from '../watch/presence.ts';
-import { finishSwap, handoverPath, needsHandover, noteHandover, queuedSwaps, swapDue } from './queue.ts';
+import { performSwapLaunch } from './launch.ts';
+import { finishSwap, haltSwap, handoverPath, needsHandover, noteHandover, queuedSwaps, swapDue } from './queue.ts';
 import { readTeamText, teamPlace, writeTeamText } from '../file/team-text.ts';
 import { seatDropDir } from '../queue/mail-tree.ts';
 
@@ -294,7 +295,7 @@ export async function runOneSwap(input: SwapRunOptions, name: string, swap: Queu
   const agents = sources.agents(session);
   if (agents === null) return { kind: 'retry', seat: name, why: 'herdr cannot be read; the queue stands' };
 
-  const performed = await performRestart({
+  const launch = await performSwapLaunch({
     out: input.io,
     json: input.json,
     notes: input.notes,
@@ -328,6 +329,7 @@ export async function runOneSwap(input: SwapRunOptions, name: string, swap: Queu
     sources,
     ...(input.rulesOrigin === undefined ? {} : { rulesOrigin: input.rulesOrigin }),
   });
+  const performed = launch.performed;
 
   switch (performed.kind) {
     case 'ready': {
@@ -387,6 +389,12 @@ export async function runOneSwap(input: SwapRunOptions, name: string, swap: Queu
     case 'continuity':
     case 'not-ready': {
       logLine(dir, 'swap', input.by, `${name}: the swap was refused: ${performed.message}`, now());
+      // The seat is back on its old declaration and its record stands: no pass may run it again
+      // into the same stop until someone asks for it.
+      if (launch.declared) {
+        haltSwap(dir, name, swap.queuedAt, performed.message, now());
+        return { kind: 'failed', seat: name, why: `${performed.message} The queued swap is halted: \`team swap now ${name}\` runs it again, \`team swap cancel ${name}\` drops it.` };
+      }
       return { kind: 'failed', seat: name, why: performed.message };
     }
     case 'dry':
@@ -403,6 +411,7 @@ export async function runOneSwap(input: SwapRunOptions, name: string, swap: Queu
  *  the observed screen — a running turn, a dialog or text nobody sent — never a clock that has
  *  already run out. */
 function waitWhy(swap: QueuedSwap, observed: SwapObservation, now: Date): string {
+  if (swap.halted) return `halted: ${swap.halted.why}`;
   if (Date.parse(swap.deadline) > now.getTime()) return 'not due yet';
   if (observed.nativeHeld === true) return 'past its wait; the native presence proof holds the seat';
   if (observed.unsent) return 'past its wait; the input box holds unsent text';

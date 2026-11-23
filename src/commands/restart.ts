@@ -1027,10 +1027,9 @@ export type PerformInput = {
    *  refusal. A swap keeping its queue record on that abort is the caller's rule (the ruling of
    *  2026-10-19). */
   declare?: () => { ok: true } | { ok: false; why: string };
-  /** Puts back the sign-off `declare` lifted when the launch this run declared does not reach
-   *  ready: the team file is rewritten in one validated write, and a failed launch leaves the
-   *  mark exactly as it was. Only a revival of a stopped seat passes it; a swap's declaration
-   *  changes the file on purpose and has nothing to put back. */
+  /** Puts back what `declare` changed when the launch this run declared does not reach ready: a
+   *  revival's sign-off, or a swap's old declaration (`src/swap/launch.ts`). The team file is
+   *  rewritten in one validated write, and a failed launch leaves the seat's entry as it was. */
   restore?: () => { ok: true } | { ok: false; why: string };
   now(): Date;
   sources: RestartSources;
@@ -1053,7 +1052,8 @@ export type PerformResult =
   | { kind: 'deferred'; message: string }
   /** A self-restart's conversation could not be resumed: the seat was stopped, nothing fresh started. */
   | { kind: 'continuity'; message: string }
-  | { kind: 'not-ready'; message: string }
+  /** `folder`: where a launch that went out and did not reach ready was started. */
+  | { kind: 'not-ready'; message: string; folder?: string }
   | { kind: 'herdr' }
   | { kind: 'run-lock'; held: number; startedAt: number | null }
   | {
@@ -1804,7 +1804,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     const launchedOk = !report.held && !report.dropped.includes(name) && afterwards?.stage === 'ready' && !report.serverFailed;
     if (!launchedOk || !afterwards?.pane) {
       logLine(dir, input.command, who, `${name}: launch did not reach ready${draftCopy === undefined ? '' : `; its unsent text is copied at ${draftCopy}`}`, sources.now());
-      return { kind: 'not-ready', message: `${name} did not reach a ready prompt${keptAt(draftCopy)}` };
+      return { kind: 'not-ready', message: `${name} did not reach a ready prompt${keptAt(draftCopy)}`, folder: planSeat.cwd };
     }
     // The launch reached a ready prompt: the sign-off this run lifted stays off from here on,
     // whatever the binding reads below say about the record.
@@ -1933,11 +1933,15 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       } catch (error) {
         back = { ok: false, why: error instanceof Error ? error.message : String(error) };
       }
+      const what = input.command === 'swap' ? 'old declaration' : 'sign-off';
       const said = back.ok
-        ? `${name}: the launch did not reach ready; its sign-off was put back in the team file`
-        : `${name}: the launch did not reach ready and its sign-off could not be put back (${back.why})`;
-      if (json) notes.push(said);
-      else out.stderr(`team ${input.command}: ${plainText(said)}\n`);
+        ? `${name}: the launch did not reach ready; its ${what} was put back in the team file`
+        : `${name}: the launch did not reach ready and its ${what} could not be put back (${back.why})`;
+      // A swap's own refusal says this in full, with the step that gets past the stop.
+      if (input.command !== 'swap') {
+        if (json) notes.push(said);
+        else out.stderr(`team ${input.command}: ${plainText(said)}\n`);
+      }
       logLine(dir, input.command, callerText, said, sources.now());
     }
   }
@@ -2569,22 +2573,7 @@ function hostOf(input: {
       }
     },
     drop(name) {
-      let pane: string | undefined;
-      updateState(dir, (file) => {
-        const current = file.sessions[session];
-        if (!current) return;
-        const prior = current.seats[name];
-        pane = prior?.pane;
-        if (prior?.id && !prior.temporary) {
-          (current.retained_seats ??= {})[name] = {
-            id: prior.id,
-            ...(prior.last_active ? { last_active: prior.last_active } : {}),
-          };
-        }
-        if (prior !== undefined && prior.start_cwd !== undefined) (current.retained_start_cwd ??= {})[name] = prior.start_cwd;
-        delete current.seats[name];
-      });
-      if (pane) forgetLaunchedPane(input.home, pane, session);
+      dropSeatRecord(dir, session, name, input.home);
       if (name === seat.name) {
         const ended = registerEnd({ home: input.home, team: input.team, root: input.root, by: input.caller, session }, name, 'stopped', input.endReason);
         if (ended) logLine(dir, input.command, input.caller, ended.note, input.now());
@@ -2600,6 +2589,27 @@ function hostOf(input: {
     },
     log: (who, what) => logLine(dir, input.command, input.caller, `${who}: ${what}`, input.now()),
   };
+}
+
+/** Takes a seat whose pane is closed off the session's record: its id and last activity stay
+ *  beside the record for the next launch, and so does the folder it ran in. */
+export function dropSeatRecord(dir: string, session: string, name: string, home: string): void {
+  let pane: string | undefined;
+  updateState(dir, (file) => {
+    const current = file.sessions[session];
+    if (!current) return;
+    const prior = current.seats[name];
+    pane = prior?.pane;
+    if (prior?.id && !prior.temporary) {
+      (current.retained_seats ??= {})[name] = {
+        id: prior.id,
+        ...(prior.last_active ? { last_active: prior.last_active } : {}),
+      };
+    }
+    if (prior !== undefined && prior.start_cwd !== undefined) (current.retained_start_cwd ??= {})[name] = prior.start_cwd;
+    delete current.seats[name];
+  });
+  if (pane) forgetLaunchedPane(home, pane, session);
 }
 
 /** Where a restart keeps the text it moves out of an unsent box: under the state folder, away

@@ -965,6 +965,15 @@ const QUEUED_SWAP_SCHEMA_FRAGMENT: JsonSchema = {
         at: { type: 'string', minLength: 1 },
       },
     },
+    halted: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['at', 'why'],
+      properties: {
+        at: { type: 'string', minLength: 1 },
+        why: { type: 'string', minLength: 1 },
+      },
+    },
   },
 };
 

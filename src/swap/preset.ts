@@ -7,7 +7,7 @@ import { readArgs } from '../args.ts';
 import { ceilingsOf } from '../approve/approval.ts';
 import { callerLabel, describeCaller, fileOwnerRefusal, isOwner, judgeCallerOf, mayChangeTeamVerdict, standingOf, walkCaller } from '../caller.ts';
 import type { SwapCommandOptions } from '../commands/swap.ts';
-import { performRestart, realSources, type PerformResult } from '../commands/restart.ts';
+import { performRestart, realSources } from '../commands/restart.ts';
 import { hasSeat, rewriteSeatPreset, type SeatModelFields } from '../file/lines.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import { readTeamText, writeTeamText } from '../file/team-text.ts';
@@ -28,6 +28,7 @@ import { rosterOf } from '../permissions/who.ts';
 import { readState } from '../state.ts';
 import { approvalStanding } from '../store/store.ts';
 import { createPresetFolder, presetFolder, rollbackPresetFolder, type PresetAllocation } from './folder.ts';
+import { performSwapLaunch, type SwapLaunch } from './launch.ts';
 
 type Recipe = SeatModelFields & { launcher?: string };
 const NO_DEV = { on: false, by: null, governed: false, ignored: false, expired: null, refusals: [] };
@@ -213,14 +214,13 @@ export async function runPresetSwap(argv: string[], io: Io, options: SwapCommand
   try { allocation = createPresetFolder(folderInput, folder); }
   catch (error) { return fail('swap.io', String(error)); }
   const notes: string[] = [];
-  let declarationWritten = false;
   const rollback = (): string => {
     try { rollbackPresetFolder(folderInput, allocation); return ''; }
     catch (error) { return `; allocation retained: ${String(error)}`; }
   };
-  let result: PerformResult;
+  let launch: SwapLaunch;
   try {
-    result = await (options.presetRestart ?? performRestart)({ out: io, json, notes, dir, root, home, path, team,
+    launch = await performSwapLaunch({ out: io, json, notes, dir, root, home, path, team,
     session: team.session, name, declared, next, recorded: readState(dir).sessions[team.session]?.seats[name], agents,
     abandon: false, broken, owner, callerText: describeCaller(judged.caller), standing: approvalStanding(root, home), ceilings: ceilingsOf(team),
     dev: NO_DEV, devFolded: false, command: 'swap', endReason: 'swap', dry: false, now: () => now, sources,
@@ -230,14 +230,17 @@ export async function runPresetSwap(argv: string[], io: Io, options: SwapCommand
       if (live !== before || !hasSeat(live, name)) return { ok: false, why: 'the team changed while swap was preparing; run it again' };
       // The recipe is built from the team as read, its words filled: they are written back as words.
       const written = writeTeamText(path, text, { home, command: 'swap', keepWords: true });
-      declarationWritten = written.ok;
       return written.ok ? { ok: true } : { ok: false, why: written.errors.map(p => p.message).join('; ') };
     },
-    });
+    // The worktree this swap allocated goes before the old CLI is relaunched: the launch starts a
+    // seat in the worktree its record names.
+    afterRestore: rollback,
+    }, options.presetRestart ?? performRestart);
   } catch (error) {
-    return fail('swap.run-failed', String(error) + (declarationWritten ? '' : rollback()));
+    return fail('swap.run-failed', String(error) + rollback());
   }
-  if (result.kind !== 'ready') return fail('swap.run-failed', ('message' in result ? result.message : `restart ${result.kind}`) + (declarationWritten ? '' : rollback()));
+  const result = launch.performed;
+  if (result.kind !== 'ready') return fail('swap.run-failed', launch.declared && 'message' in result ? `${name}: ${result.message}` : ('message' in result ? result.message : `restart ${result.kind}`) + rollback());
   if (result.readBack.kind === 'mismatch') return fail('swap.run-failed', 'the new screen does not match the preset model');
   logLine(dir, 'swap', describeCaller(judged.caller), `${name}: preset ${preset}; fresh conversation`, now);
   if (json) writeJson(io, 'team.swap', { format: 1, dry_run: false, project: team.project, session: team.session, seat: name, preset,

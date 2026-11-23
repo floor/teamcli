@@ -812,6 +812,34 @@ function withDeny(settings: Record<string, unknown> | undefined, deny: readonly 
   return { ...(settings ?? {}), permissions: { ...permissions, deny: [...new Set([...held, ...deny])] } };
 }
 
+/** The seat's generated settings file as it stands now, and the call that puts it back: its bytes,
+ *  its times (a launch reads them as the declaration's), or its absence. False when a file this
+ *  writer cannot read whole stands there, or the put-back could not be written. */
+export function holdSeatSettings(dir: string, session: string, seat: string): () => boolean {
+  const path = cliHookSettingsPath(dir, session, seat);
+  if (path === null) return () => true;
+  const absent = lstatOrNull(path) === null;
+  const held = absent ? null : settingsBefore(path);
+  return () => {
+    if (absent) {
+      if (lstatOrNull(path) === null) return true;
+      try {
+        unlinkSync(path);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    if (held === null || !writeSettings(path, held.text)) return false;
+    try {
+      lutimesSync(path, held.atime, held.mtime);
+    } catch {
+      // The bytes are back; only the declaration time moved.
+    }
+    return true;
+  };
+}
+
 /** Takes the direct Claude route out of the settings file a seat no longer launches with (a swap
  *  off Claude Code), keeping the file's other words. False only when a file that holds the route
  *  could not be rewritten; a seat with no such file has nothing to drop. */

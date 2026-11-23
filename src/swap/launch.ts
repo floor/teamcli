@@ -1,0 +1,262 @@
+// A swap's launch, all or nothing. `performRestart` is the one stop-and-launch sequence; this adds
+// what a swap owes when that launch does not complete: the seat's declaration and its generated
+// settings go back to what they were, the pane the failed launch left is closed without a key,
+// and the old CLI is started again. The sequence's own `restore` hook puts the declaration back,
+// so a launch that throws is covered too. The stop is named with its folder and the owner's step;
+// nothing here answers a dialog or writes a trust setting.
+
+import { performRestart, dropSeatRecord, type PerformInput, type PerformResult } from '../commands/restart.ts';
+import { rewriteSeatPreset, type SeatModelFields } from '../file/lines.ts';
+import { readTeamText, writeTeamText } from '../file/team-text.ts';
+import type { Seat } from '../file/types.ts';
+import { holdSeatSettings } from '../launch/cli-hook.ts';
+import { namedLaunchDialog } from '../launch/named-dialog.ts';
+import { closeTarget } from '../launch/pause.ts';
+import { acquireRunLockWithin } from '../launch/run-lock.ts';
+import { logLine } from '../log.ts';
+import { profileFor, supportsSessionResume } from '../profiles/profile.ts';
+import { registerEnd } from '../registry/sync.ts';
+import { latestSessionOf } from '../sessions/registry.ts';
+import { readState } from '../state.ts';
+
+type Wrote = { ok: true } | { ok: false; why: string };
+
+export type SwapLaunchInput = Omit<PerformInput, 'next' | 'declare' | 'restore'> & {
+  next: Seat;
+  declare(): Wrote;
+  /** Runs once the old declaration is back, before the old CLI is started; returns words to add
+   *  to the refusal, or an empty string. */
+  afterRestore?: () => string;
+};
+
+/** `declared`: the run wrote the new declaration, so a failure is this module's to undo. */
+export type SwapLaunch = { performed: PerformResult; declared: boolean };
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** The fields a preset write sets, as the old declaration holds them. */
+function fieldsOf(seat: Seat): SeatModelFields & { cwd: string; mode: string; launcher?: string } {
+  return {
+    cli: seat.cli,
+    vendor: seat.vendor,
+    model: seat.model,
+    version: seat.version,
+    display: seat.display,
+    launch: seat.launch,
+    cwd: seat.cwd,
+    mode: seat.mode,
+    ...(seat.modelFrom === undefined ? {} : { modelFrom: seat.modelFrom }),
+    ...(seat.effort === undefined ? {} : { effort: seat.effort }),
+    ...(seat.account === undefined ? {} : { account: seat.account }),
+    ...(seat.launcher === undefined ? {} : { launcher: seat.launcher }),
+  };
+}
+
+/** What stopped the launch, for the refusal: the dialog by name, with its folder and the step that
+ *  gets past it. Null when the launch stopped at no dialog this run read. */
+function stopWords(cli: string, classification: string | undefined, folder: string | undefined, screen: string | null): string | null {
+  const named = namedLaunchDialog(cli, screen, 'the swap');
+  const where = folder === undefined ? '' : ` in ${folder}`;
+  if (named !== null) return `it stopped at ${named.name}${where}. ${named.step}`;
+  if (classification === undefined) return null;
+  const profile = profileFor(cli);
+  const label = cli === 'claude-code' ? 'Claude Code' : cli === 'codex' ? 'Codex' : cli;
+  const binary = profile?.binary ?? cli;
+  const open = folder === undefined ? `\`${binary}\`` : `\`cd ${folder} && ${binary}\``;
+  if (classification === 'trust') {
+    const leave = profile?.exit ? `, type \`${profile.exit}\`` : '';
+    return `it stopped at ${label}'s folder trust dialog${where}. Only the owner can accept it, and TeamCLI never answers it. `
+      + `In a terminal on this machine, as this account, run ${open}, read the dialog, accept it if you trust this folder${leave}, then run the swap again.`;
+  }
+  if (classification === 'login') {
+    const signIn = profile?.loginHint ? `\`${profile.loginHint}\`` : open;
+    return `it stopped at ${label}'s sign-in screen${where}. Only the owner can sign in. `
+      + `In a terminal on this machine, as this account, run ${signIn} and sign in, then run the swap again.`;
+  }
+  return `it stopped at a ${classification} dialog from ${label}${where}; nothing was answered. Open ${label} there yourself to see it, then run the swap again.`;
+}
+
+/** Closes the pane the failed launch left, proven the seat's and with no key sent, and takes its
+ *  record off, under the session's run lock. A pane that cannot be proven stays exactly as it is,
+ *  and the reason is returned. */
+async function closeFailedPane(input: SwapLaunchInput): Promise<string | null> {
+  const { dir, session, name, sources, home, team, root, callerText } = input;
+  const lock = await acquireRunLockWithin(dir, session, { sleep: (ms) => sources.upLaunch.sleep(ms) });
+  if ('held' in lock) return "another run holds the session's run lock";
+  try {
+    const held = readState(dir).sessions[session]?.seats[name];
+    if (held === undefined) return null;
+    if (held.pane !== undefined) {
+      const pane = held.pane;
+      const panesOf = (workspace: string) => sources.upLaunch.workspacePanes?.(session, workspace) ?? null;
+      const listed = sources.agents(session);
+      if (listed === null) return 'the terminal host cannot be read';
+      // A CLI that ended leaves its pane at a shell, which herdr lists as no agent: the pane still
+      // stands in the workspace the launch recorded, and it is that pane the proof below reads.
+      const inWorkspace = held.workspace !== undefined && panesOf(held.workspace)?.includes(pane) === true;
+      if (listed.some((agent) => agent.pane === pane) || inWorkspace) {
+        const shown = listed.some((agent) => agent.pane === pane)
+          ? listed
+          : [...listed, { name: null, agent: '', pane, workspace: held.workspace!, status: 'unknown', cwd: '' }];
+        const process = sources.upLaunch.processInfo?.(session, pane) ?? null;
+        // A launch that never ran, or a CLI that already ended, leaves the pane at its own shell:
+        // there is no process left to protect, so that shell stands as the identity the close
+        // proves. A pane whose shell is not the one this launch recorded keeps its refusal.
+        const atOwnShell = process !== null && process.foreground.every((pid) => pid === process.shell)
+          && (held.launched === undefined || held.launched.shell === process.shell);
+        const launched = atOwnShell ? { shell: process.shell, cli: [process.shell] } : held.launched;
+        const target = closeTarget({
+          agents: () => shown,
+          workspacePanes: panesOf,
+          process: () => process,
+        }, {
+          seat: name,
+          pane,
+          ...(held.workspace === undefined ? {} : { workspace: held.workspace }),
+          repairLine: `team restart ${name}`,
+          ...(launched === undefined ? {} : { launched }),
+        });
+        if ('problem' in target) return target.problem.reason;
+        if (!sources.upLaunch.closeWorkspace(session, target.workspace)) return 'its workspace did not close';
+      }
+    }
+    if (held.codex_endpoint !== undefined) sources.upLaunch.codexEndpoint?.stop({ dir, session, seat: name });
+    dropSeatRecord(dir, session, name, home);
+    const ended = registerEnd({ home, team, root, by: callerText, session }, name, 'stopped', 'swap');
+    if (ended) logLine(dir, 'swap', callerText, ended.note, sources.now());
+    return null;
+  } finally {
+    lock.release();
+  }
+}
+
+/**
+ * Runs the swap's launch. A launch that went out and did not complete comes back as `not-ready`,
+ * with the whole account in its message: what stopped it, what was put back and whether the old
+ * CLI runs again. A refusal before the new declaration was written changes nothing and is
+ * returned as it came. A read-back mismatch is a completed launch and stays the caller's.
+ */
+export async function performSwapLaunch(
+  input: SwapLaunchInput,
+  run: (input: PerformInput) => Promise<PerformResult> = performRestart,
+): Promise<SwapLaunch> {
+  const { dir, session, name, declared, next, path, home, sources, callerText } = input;
+  const where = { home, command: 'swap', keepWords: true };
+  const wasRunning = input.agents.some((agent) => agent.name === name);
+  let conversation: string | undefined;
+  try {
+    if (supportsSessionResume(declared.cli)) conversation = latestSessionOf(home, input.team, input.root, session, name)?.cli_session;
+  } catch {
+    // No readable record of its conversation: the old CLI starts fresh if it has to start.
+  }
+  const settingsBack = holdSeatSettings(dir, session, name);
+  let before: string | undefined;
+  let after: string | undefined;
+  let wroteNew = false;
+  let back: Wrote | undefined;
+
+  const putBack = (): Wrote => {
+    if (back !== undefined) return back;
+    try {
+      const live = readTeamText(path, where);
+      // Nothing else moved: the file's own bytes. Otherwise only this seat's fields go back, and
+      // whatever the file gained while the launch ran stays.
+      const text = live === after && before !== undefined ? before : rewriteSeatPreset(live, name, fieldsOf(declared));
+      const wrote = writeTeamText(path, text, where);
+      back = wrote.ok ? { ok: true } : { ok: false, why: wrote.errors.map((problem) => problem.message).join('; ') };
+    } catch (error) {
+      back = { ok: false, why: messageOf(error) };
+    }
+    return back;
+  };
+
+  let performed: PerformResult;
+  try {
+    performed = await run({
+      ...input,
+      next,
+      declare: () => {
+        let held: string | undefined;
+        try { held = readTeamText(path, where); } catch { /* the caller's own write says why */ }
+        const wrote = input.declare();
+        if (wrote.ok) {
+          wroteNew = true;
+          before = held;
+          try { after = readTeamText(path, where); } catch { after = undefined; }
+        }
+        return wrote;
+      },
+      restore: putBack,
+    });
+  } catch (error) {
+    if (!wroteNew) throw error;
+    performed = { kind: 'not-ready', message: `the launch failed (${messageOf(error)})` };
+  }
+  if (!wroteNew || performed.kind === 'ready') return { performed, declared: wroteNew };
+
+  // What the failed launch left is read before its pane is closed.
+  const recorded = readState(dir).sessions[session]?.seats[name];
+  const screen = recorded?.pane === undefined ? null : sources.upLaunch.paneText(session, recorded.pane) ?? null;
+  const folder = (performed.kind === 'not-ready' ? performed.folder : undefined) ?? recorded?.start_cwd;
+  const stop = stopWords(next.cli, recorded?.waiting?.classification, folder, screen);
+  const failure = 'message' in performed ? performed.message : `the launch ended as ${performed.kind}`;
+  const said: string[] = [`the swap to ${next.display} did not complete: ${stop ?? failure}`];
+
+  const declaration = putBack();
+  const settings = settingsBack();
+  const stuck = await closeFailedPane(input);
+  if (stuck !== null) said.push(`The pane it left is still open and no key was pressed (${stuck}).`);
+
+  if (!declaration.ok) {
+    said.push(`Its old declaration could not be put back (${declaration.why}): the team file still declares ${next.display}, and ${declared.display} was not relaunched.`);
+  } else {
+    said.push(settings
+      ? 'Its declaration and launch settings are back as they were.'
+      : 'Its declaration is back as it was; its generated settings file could not be put back.');
+    const note = input.afterRestore?.() ?? '';
+    if (note !== '') said.push(note.replace(/^; /, ''));
+    if (!wasRunning) {
+      said.push('It was not running before the swap, so nothing was relaunched.');
+    } else if (stuck !== null) {
+      said.push(`${declared.display} was not relaunched while that pane stands.`);
+    } else {
+      said.push(await relaunchOld(input, conversation, run));
+    }
+  }
+  const message = said.join(' ');
+  logLine(dir, 'swap', callerText, `${name}: ${message}`, sources.now());
+  return { performed: { kind: 'not-ready', message }, declared: true };
+}
+
+/** Starts the old declaration again, in the sequence every launch uses, and says how it went. */
+async function relaunchOld(
+  input: SwapLaunchInput,
+  conversation: string | undefined,
+  run: (input: PerformInput) => Promise<PerformResult>,
+): Promise<string> {
+  const { dir, session, name, declared, sources } = input;
+  const agents = sources.agents(session);
+  if (agents === null) return `${declared.display} was not relaunched: the terminal host cannot be read. \`team up\` starts it.`;
+  const { next: _next, declare: _declare, afterRestore: _after, ...base } = input;
+  const { handover: _handover, resumeNote: _note, resume: _resume, ...rest } = base;
+  let again: PerformResult;
+  try {
+    again = await run({
+      ...rest,
+      agents,
+      abandon: false,
+      broken: false,
+      recorded: readState(dir).sessions[session]?.seats[name],
+      ...(conversation === undefined ? { resumeNote: 'the failed swap had no conversation to carry back' } : { resume: conversation }),
+    });
+  } catch (error) {
+    return `${declared.display} could not be relaunched (${messageOf(error)}), so the seat is stopped. Once that is cleared, \`team up\` starts it.`;
+  }
+  if (again.kind !== 'ready') {
+    const why = 'message' in again ? again.message : again.kind;
+    return `${declared.display} could not be relaunched (${why}), so the seat is stopped. Once that is cleared, \`team up\` starts it.`;
+  }
+  return `${declared.display} runs again in ${again.pane}${conversation === undefined ? ' with a fresh conversation' : ', its recorded conversation asked for'}.`;
+}
