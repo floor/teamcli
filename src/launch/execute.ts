@@ -1,4 +1,4 @@
-import { namedLaunchDialog } from './named-dialog.ts';
+import { namedLaunchDialog, signInStop } from './named-dialog.ts';
 import { mkdirSync, writeFileSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
 import { dirname } from 'node:path';
@@ -54,7 +54,7 @@ import { featureDialog, featureDialogClose } from './reboot.ts';
 import type { SeatState, WaitingRecord } from '../state.ts';
 import { continuitySessionOf } from '../registry/resume.ts';
 import { processStartOf } from '../watch/pane.ts';
-import { classifyComposer, readScreen, vendorNoticeRange, type Screen } from '../watch/screen.ts';
+import { classifyComposer, readScreen, stopReading, vendorNoticeRange, type Screen } from '../watch/screen.ts';
 import { codexThreadLockedScreen } from './codex-thread-release.ts';
 
 /** The conversation id a Codex line resumes (`codex … resume <id>`). */
@@ -1266,6 +1266,12 @@ export async function executePlan(
     });
   };
 
+  /** The screen a close is judged on: a signed-out prompt counts as the box it is. */
+  const closeKind = (pane: string, cli: string): ScreenKind => {
+    const read = host.classify(session, pane, cli);
+    return read === 'login' ? launchKind(stopReading(readScreen(cli, host.paneText?.(session, pane) ?? undefined)).kind) : read;
+  };
+
   /** A fresh seat found at a dialog. `prompt` asks the owner; `keep` records the wait and
    *  leaves the seat out; `close-no-terminal` closes without input and says so. The identity is
    *  read once, here, and the close is judged against it; a close that is refused writes the
@@ -1280,7 +1286,9 @@ export async function executePlan(
   ): Promise<'idle' | 'settled'> => {
     const dialog = host.dialog;
     // A dialog known by its words is named, with the owner's step. No key goes to it from here.
-    const named = namedLaunchDialog(launches.get(seat)?.cli ?? '', host.paneText?.(session, here.pane) ?? null);
+    const dialogCli = launches.get(seat)?.cli ?? '';
+    const named = namedLaunchDialog(dialogCli, host.paneText?.(session, here.pane) ?? null)
+      ?? (classification === 'login' ? signInStop(dialogCli) : null);
     const stoppedBy = named?.name ?? classification;
     const ownerStep = named === null ? '' : `  ${named.step}\n`;
     if (dialog?.mode === 'prompt') {
@@ -2475,6 +2483,7 @@ export async function executePlan(
         const workspace = here.workspace ?? places.get(op.seat)?.workspace;
         if (outcome === 'permission' || outcome === 'plan approval' || outcome === 'confirmation' || outcome === 'login' || outcome === 'trust' || outcome === 'question' || outcome === 'vendor notice' || outcome === 'provider error' || outcome === 'rate limit') {
           const reading = outcome === 'trust' ? 'trust' : outcome;
+          const signIn = outcome === 'login' ? signInStop(op.cli) : null;
           if (host.dialog) {
             // The seat's owner decides what happens next, at their own keyboard. The identity is
             // read once, now that the dialog is found, and the close that may follow (a
@@ -2499,13 +2508,13 @@ export async function executePlan(
             // exactly as it is — a later `up` finds it where this run left it.
             held = true;
             dropped.add(op.seat);
-            final(op.seat, { kind: 'left out', reason: `${reading}; its workspace did not close; left as it is` }, untested());
+            final(op.seat, { kind: 'left out', reason: `${signIn?.name ?? reading}; its workspace did not close; left as it is` }, untested() + (signIn === null ? '' : `  ${signIn.step}\n`));
             break;
           }
           if (!dropRecord(op.seat)) break;
           dropped.add(op.seat);
           const closed = `  its workspace was closed without ${outcome === 'trust' ? 'an answer' : 'input'} and the seat left out\n`;
-          final(op.seat, { kind: 'left out', reason: reading }, untested() + closed);
+          final(op.seat, { kind: 'left out', reason: signIn?.name ?? reading }, untested() + closed + (signIn === null ? '' : `  ${signIn.step}\n`));
           break;
         }
         if (
@@ -3133,6 +3142,8 @@ export async function executePlan(
           frame != null && frame !== '' && classifyComposer(op.cli, frame.split('\n')).kind === 'idle';
         const screenKind = (): ScreenKind => {
           const read = host.classify(session, op.pane, op.cli);
+          // This step only exits the CLI to launch it again, and a signed-out prompt takes that.
+          if (read === 'login') return launchKind(stopReading(readScreen(op.cli, host.paneText?.(session, op.pane) ?? undefined)).kind);
           return read === 'provider error' && op.launcherBypass === true && composerEmpty(host.paneText?.(session, op.pane)) ? 'idle' : read;
         };
         const kind = screenKind();
@@ -3415,7 +3426,7 @@ export async function executePlan(
             refuse('the process in its pane is not the one team launched; nothing closed');
             break;
           }
-          const kind = host.classify(session, op.pane, op.cli);
+          const kind = closeKind(op.pane, op.cli);
           const status = listed.status;
           if (status === 'working' || kind === 'working') {
             refuse('is working; nothing closed');
@@ -3464,7 +3475,7 @@ export async function executePlan(
             refuse('its model matches the file again; left as it is', false);
             break;
           }
-          const kind = host.classify(session, op.pane, op.cli);
+          const kind = closeKind(op.pane, op.cli);
           const status = listed.status;
           if (status === 'working' || kind === 'working') {
             // A seat that came back working is left to finish its turn: nothing is closed and

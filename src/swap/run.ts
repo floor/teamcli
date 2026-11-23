@@ -18,6 +18,7 @@ import type { Io } from '../io.ts';
 import { logLine } from '../log.ts';
 import { herdrUnreliable, supportsSessionResume } from '../profiles/profile.ts';
 import { latestSessionOf } from '../sessions/registry.ts';
+import { stopReading } from '../watch/screen.ts';
 import { readState, type QueuedSwap } from '../state.ts';
 import { approvalStanding } from '../store/store.ts';
 import { liveLeaseOf } from '../tasks/lease.ts';
@@ -135,7 +136,8 @@ export function observeSwap(
     return { running: false, quiet: false, working: false, prompt: false, unsent: false, broken: false, boundary: false, nativeHeld };
   }
   const cwd = sources.foregroundCwd ? sources.foregroundCwd(session, agent.pane) : null;
-  const screen = sources.screen(session, agent.pane, seat.cli, cwd);
+  // A signed-out seat can be swapped away: its own prompt is still there to take the exit.
+  const screen = stopReading(sources.screen(session, agent.pane, seat.cli, cwd));
   const theirWord = herdrUnreliable(seat.cli);
   // Text in the input box is not the boundary the design names: the stop would refuse it as
   // unsent, and a watch that called it a boundary would log an attempt every pass. It is also

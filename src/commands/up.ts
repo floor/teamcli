@@ -97,6 +97,7 @@ import { currentBriefClaim, currentBriefEpochs, deliverBriefForAttribution, GENE
 import { cliExitedInRecordedShell, launchedIdentity, paneHoldsOnlyShell, paneHoldsShell, replacedSeat, seatProcessVerdict } from '../launch/identity.ts';
 import { codexThreadFreeFor, shippedCodexThreadWait, type ThreadWait } from '../launch/codex-thread-release.ts';
 import { CHANNEL_RESTORE_STEP_MS, CHANNEL_RESTORE_WINDOW_MS, liveConversationElsewhere, restoredBypassesLauncher, restorePaneBusy, restoreProof, restoreRelaunch, restoreWorktreeOf, unreadyRestoreProof, paneInOwnWorktree, type RestoreProof, type RestoreWorktree } from '../launch/restore-proof.ts';
+import { signInStop } from '../launch/named-dialog.ts';
 import { featureDialogClose, restoredPaneByConversation } from '../launch/reboot.ts';
 import { launchLineFinding, launchedCliBinary } from '../launch/line.ts';
 import { launchRefusal, readEntityModelRule, type EntityModelRule } from '../launch/model-guard.ts';
@@ -3343,6 +3344,17 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
         }
       }
     }
+    // A pane the restore keeps whose Claude Code shows it is not signed in is kept, not ready.
+    const keptSeat = team.seats.find((one) => one.name === name);
+    const keptPane = restoreOriginals.get(name)?.pane;
+    if (reading === 'present' && keptPane !== undefined && keptSeat !== undefined
+      && anthropicClaudeSeat({ cli: keptSeat.cli, vendor: keptSeat.vendor })
+      && readScreen(keptSeat.cli, sources.launch?.paneText(session, keptPane) ?? undefined).kind === 'login') {
+      const stop = signInStop(keptSeat.cli);
+      const signedOut = { reason: `${stop.name}. ${stop.step}`, uncertain: false, signedOut: true as const };
+      restoreKept.set(name, signedOut);
+      return signedOut;
+    }
     const result = {
       reason: reading === 'present'
         ? 'restore left the recorded pane untouched; it is still present'
@@ -3468,6 +3480,8 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     const quiet = held?.pane !== undefined && restoring && declaresChannel
       ? await channelRestoreQuiet(root, session, seat.name, sources)
       : false;
+    // The pane text the plan read for this seat, so the sign-in check below adds no second read.
+    const readForPlan = new Map<string, string | null>();
     const planSeat = (keep: UpSeat['restoreKeep']): UpSeat => seatPlan(
       standing,
       team,
@@ -3481,7 +3495,11 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       session,
       processes,
       movedProcesses,
-      (pane) => sources.launch?.paneText(session, pane) ?? null,
+      (pane) => {
+        const text = sources.launch?.paneText(session, pane) ?? null;
+        readForPlan.set(pane, text);
+        return text;
+      },
       // A passed delegation is not the owner, pane or seat. Every other caller keeps today's
       // reading: anyone but a seat.
       delegated === null && caller.kind !== 'seat',
@@ -3500,11 +3518,21 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       restoreWorktreeOf(team, root, recorded, seat.name),
     );
     let planned = planSeat(restoreKeepOf(seat.name));
+    // A live seat recorded ready whose screen shows it is not signed in is not ready: it is left
+    // out with the owner's step, and nothing is typed into it.
+    if (anthropicClaudeSeat({ cli: seat.cli, vendor: seat.vendor }) && planned.restoreKeep === undefined && planned.stage === 'ready'
+      && planned.pane !== undefined && planned.repair === undefined && !planned.human && !planned.stopped
+      && readScreen(seat.cli, (readForPlan.has(planned.pane) ? readForPlan.get(planned.pane) : sources.launch?.paneText(session, planned.pane)) ?? undefined).kind === 'login') {
+      const stop = signInStop(seat.cli);
+      const reason = `${stop.name}. ${stop.step}`;
+      const { adopted: _adopted, restored: _restored, ...held } = planned;
+      planned = { ...held, liveHold: reason, signedOut: true };
+    }
     // A host restart keeps a seat's pane and drops its name. The restore keeps that pane as it
     // is, but the seat is still read for an adoption: one in the very pane and workspace the
     // record names is carried, so the plan renames the pane back (by the adoption's own proof)
     // instead of leaving the team unplaced. Anything else the open reading planned is dropped.
-    if (planned.restoreKeep !== undefined && !planned.human && !planned.stopped && !restoreExited.has(seat.name)) {
+    if (planned.restoreKeep !== undefined && planned.restoreKeep.signedOut !== true && !planned.human && !planned.stopped && !restoreExited.has(seat.name)) {
       const open = planSeat(undefined);
       const held = recorded?.seats[seat.name];
       if (open.adopted !== undefined && held !== undefined

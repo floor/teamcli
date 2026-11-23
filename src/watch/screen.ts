@@ -41,9 +41,10 @@ export type Screen =
   | { kind: 'confirmation' }         // a confirmation the CLI or the agent raises before acting —
                                      // a mode switch, an unsent comment, a held message; read
                                      // before `permission` for the same reason, and answerable
-  | { kind: 'login' }                // the CLI's own login screen: read after `permission` so a
-                                     // shipped permission pattern keeps the reading it had, and
-                                     // never answered
+  | { kind: 'login'; composer?: 'idle' | 'unsent' } // the CLI's own login screen: read after
+                                     // `permission` so a shipped permission pattern keeps the
+                                     // reading it had, and never answered. `composer`: the notice
+                                     // stands over the CLI's own input box, which reads this way
   | { kind: 'trust' }                // a workspace trust question: left unanswered
   | { kind: 'question' }             // a question the agent asked: the operator's to act on
   | { kind: 'exit question' }        // the CLI's own question after the exit text was sent — its
@@ -199,6 +200,14 @@ export function readScreen(cli: string | ScreenData, screen: string | undefined,
   const read = classify(cli, screen.split('\n'), options);
   if (typeof cli !== 'string') return read;
   return withOutOfTokens(cli, screen, read, options);
+}
+
+/** The reading a stop acts on. A CLI that is only signed out still has its own prompt under the
+ *  notice, and that prompt takes its exit command: for closing a seat it reads as the box it is,
+ *  so a signed-out seat can still be stopped, restarted or swapped away. Everything that would
+ *  give the seat work keeps the `login` reading. */
+export function stopReading(screen: Screen): Screen {
+  return screen.kind === 'login' && screen.composer !== undefined ? { kind: screen.composer } : screen;
 }
 
 /** The question text a dialog screen carries, as the profile places it — frame, marker and

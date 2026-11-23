@@ -5007,6 +5007,89 @@ describe('team up, delegated', () => {
     expect(made.terminal.reads).toBe(0);
   });
 
+  describe('a Claude seat with no sign-in', () => {
+    const signedOut = readFileSync(join(import.meta.dir, '..', 'fixtures', 'claude-code', '2.1.331', 'not-logged-in.txt'), 'utf8');
+    const coordinator = 'claude-coordinator-acme · project coordinator';
+    const listed = (made: World): void => {
+      made.launch.agents = (session) =>
+        (made.launch.agentPanes(session) ?? []).map((pane) => ({
+          name: made.nameOn(pane),
+          agent: 'claude',
+          pane,
+          workspace: pane.split(':')[0] ?? pane,
+          status: 'idle',
+          cwd: null,
+        }));
+      made.launch.processInfo = () => ({ shell: 400, foreground: [400, 401] });
+    };
+    const keysInto = (made: World): string[] => {
+      const keys: string[] = [];
+      made.launch.pressEnter = (_session, pane) => { keys.push(`enter ${pane}`); return true; };
+      return keys;
+    };
+
+    test('a fresh launch that herdr calls idle is left out, with the step, and gets no key', async () => {
+      delegateFile();
+      await approve();
+      const made = world((_pane, label) => (label === coordinator ? signedOut : IDLE));
+      listed(made);
+      const keys = keysInto(made);
+      const { logDelegated } = auditsOf(made);
+      const io = delegatedIo();
+      expect(await runUp(FILE, io, sources({ ...passed, logDelegated }, made))).toBe(1);
+      expect(io.out).toContain("claude-coordinator-acme: left out: Claude Code's sign-in screen (not signed in) (no terminal for owner)\n");
+      expect(io.err).toContain('run `claude auth login`');
+      expect(keys.filter((key) => key.includes('synthetic-ws-1'))).toEqual([]);
+      expect(made.closes).toEqual(['synthetic-ws-1']);
+      expect(made.terminal.reads).toBe(0);
+    });
+
+    test('a running seat that shows it is not counted ready by a later up or a restore pass', async () => {
+      delegateFile();
+      await approve();
+      const made = world();
+      listed(made);
+      const { logDelegated } = auditsOf(made);
+      const first = delegatedIo();
+      expect(await runUp(FILE, first, sources({ ...passed, logDelegated }, made)), first.out + first.err).toBe(0);
+      const state = readState(join(root, '.agents'));
+      const seat = Object.values(state.sessions)[0]?.seats['claude-coordinator-acme'];
+      expect(seat?.stage).toBe('ready');
+      const pane = seat?.pane as string;
+      const read = made.launch.paneText;
+      made.launch.paneText = (session, at) => (at === pane ? signedOut : read(session, at));
+      const keys = keysInto(made);
+
+      const again = delegatedIo();
+      const running = {
+        ...passed,
+        logDelegated,
+        sessionState: () => 'running' as const,
+        agents: (session: string) => made.launch.agents(session),
+        workspaces: () => made.workspaceList(),
+      };
+      const code = await runUp(FILE, again, sources(running, made));
+      expect(code, again.out + again.err).toBe(1);
+      expect(again.out).toContain("claude-coordinator-acme: left out: Claude Code's sign-in screen (not signed in). Only the owner can sign in");
+      expect(again.out).toContain('`claude auth login`');
+      expect(again.out).not.toContain('claude-coordinator-acme: ready');
+      expect(keys.filter((key) => key.includes(pane))).toEqual([]);
+
+      const sweep = delegatedIo();
+      await runUp([], sweep, sources(running, made), {
+        caller: { kind: 'owner' },
+        lockHeld: true,
+        nonInteractive: true,
+        restore: true,
+        restoreMissingOnly: true,
+        expectedSession: Object.keys(state.sessions)[0] as string,
+      });
+      expect(sweep.out).toContain("claude-coordinator-acme: left out: Claude Code's sign-in screen (not signed in)");
+      expect(keys.filter((key) => key.includes(pane))).toEqual([]);
+      expect(made.closes).not.toContain(seat?.workspace as string);
+    });
+  });
+
   test('a vendor notice closes the same way: a delegated run never answers it', async () => {
     writeFileSync(
       join(root, '.agents/team.yaml'),

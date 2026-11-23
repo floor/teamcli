@@ -60,7 +60,7 @@ import { logLine } from '../log.ts';
 import { seatProcessVerdict } from '../launch/identity.ts';
 import { emptySession, readState, updateState, type SeatState } from '../state.ts';
 import { forgetLaunchedPane } from '../file/launched-file.ts';
-import { readBox, readScreen, type Screen, type ScreenOptions } from '../watch/screen.ts';
+import { readBox, readScreen, stopReading, type Screen, type ScreenOptions } from '../watch/screen.ts';
 import { processCommandOf, processStartOf, watchLaunchOf, watchStopRead } from '../watch/pane.ts';
 import { processWorkingFolderOf } from '../watch/process-adapter.ts';
 import { hasJsonFlag, planStepsOf, refuse, writeJson, type PlanStep } from '../output/index.ts';
@@ -267,7 +267,8 @@ export function stateOfPane(
   return stateOf(status, screen, pane.cli);
 }
 
-export function stateOf(status: string, screen: Screen, cli?: string): DownSeat['state'] {
+export function stateOf(status: string, seen: Screen, cli?: string): DownSeat['state'] {
+  const screen = stopReading(seen);
   if (screen.kind === 'unsent') return 'unsent';
   // A framed exit question already on screen was left by an earlier stop. This run did not ask
   // it, so it is blocked: no key is sent, and `--abandon` closes it only as it closes every
@@ -339,7 +340,7 @@ export async function typeExit(io: ExitIo, cli: string, text: string): Promise<E
   // One reading of the pane, as text: the kind and the box both come from it, so they cannot
   // disagree. A screen that is not the CLI's composer — a dialog over it, a shell after it —
   // never reaches a key.
-  const kindOf = () => readScreen(cli, io.screen(), screenOpts()).kind;
+  const kindOf = () => stopReading(readScreen(cli, io.screen(), screenOpts())).kind;
   const holds = () => boxHoldsText(cli, text, io.screen(), screenOpts());
   // A CLI whose composer draws a completion row for the exit text: the Enter waits for the row
   // to settle, an Enter that lands early is retried on the typed-newline frame it leaves, and an
@@ -621,7 +622,7 @@ export async function keyExit(io: ExitIo, cli: string, keys: readonly string[]):
     return status === 'idle' || status === 'done';
   };
   const kindOf = () =>
-    readScreen(cli, io.screen(), { cwd: io.foregroundCwd ? io.foregroundCwd() : undefined, home: io.home }).kind;
+    stopReading(readScreen(cli, io.screen(), { cwd: io.foregroundCwd ? io.foregroundCwd() : undefined, home: io.home })).kind;
   let pressed = 0;
   for (const key of keys) {
     if (!live()) return pressed > 0 ? true : 'no-agent';

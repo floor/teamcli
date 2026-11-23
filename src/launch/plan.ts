@@ -707,10 +707,12 @@ export interface UpSeat {
    */
   grantKeep?: string;
   /** Automatic restore keeps a live or unmeasured original pane and its record untouched. */
-  restoreKeep?: { reason: string; uncertain: boolean; exited?: true };
+  restoreKeep?: { reason: string; uncertain: boolean; exited?: true; signedOut?: true };
   /** The seat's own launched process still runs on its recorded pane, short of ready: nothing is
    *  typed into it, and the seat is left out with this reason (the run does not fail on it). */
   liveHold?: string;
+  /** That hold is a CLI with no sign-in: the run reports it as a failure, not a quiet skip. */
+  signedOut?: true;
   /** `team up --retie` left this seat out: the plan would have launched, closed or relaunched
    *  it. The seat is carried as `stopped` so no step reaches it; this is the line said for it. */
   retieSkip?: string;
@@ -1232,10 +1234,10 @@ export function upPlan(input: UpInput): Step[] {
         text: `${seat.name}: ${seat.restoreKeep.reason}`,
         do: {
           do: 'record', seat: seat.name,
-          record: seat.restoreKeep.uncertain || seat.restoreKeep.exited === true || seat.stage !== 'ready'
+          record: seat.restoreKeep.uncertain || seat.restoreKeep.exited === true || seat.restoreKeep.signedOut === true || seat.stage !== 'ready'
             ? { kind: 'left out', reason: seat.restoreKeep.reason } : { kind: 'ready' },
           detail: `  ${seat.restoreKeep.reason}\n`,
-          held: seat.restoreKeep.uncertain,
+          held: seat.restoreKeep.uncertain || seat.restoreKeep.signedOut === true,
         },
       });
       continue;
@@ -1353,7 +1355,7 @@ export function upPlan(input: UpInput): Step[] {
       steps.push({
         kind: 'skip',
         text: `${seat.name}: ${seat.liveHold}`,
-        do: { do: 'record', seat: seat.name, record: { kind: 'left out', reason: seat.liveHold } },
+        do: { do: 'record', seat: seat.name, record: { kind: 'left out', reason: seat.liveHold }, ...(seat.signedOut === true ? { held: true } : {}) },
       });
       continue;
     }

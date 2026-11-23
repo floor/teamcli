@@ -1508,6 +1508,22 @@ describe.skipIf(managedClaudeSettings() !== null)('a swap whose launch does not 
     expect(world.did.closed).toContain('ws-new-1');
   });
 
+  test('a real signed-out prompt that herdr calls idle: the swap rolls back and nothing is typed', async () => {
+    place();
+    storeAuth();
+    const before = teamText();
+    const signedOut = readFileSync(new URL('./fixtures/claude-code/2.1.331/not-logged-in.txt', import.meta.url), 'utf8');
+    const world = withStore(fakeHerdr({ ...codexPane, newScreens: [signedOut, CODEX_IDLE] }));
+    const ran = await swap(toClaude, OWNER, { sources: world.sources });
+    expect(ran.code).toBe(1);
+    expect(ran.err).toContain("it stopped at Claude Code's sign-in screen in ");
+    expect(ran.err).toContain('`claude auth login`');
+    expect(ran.err).toContain('runs again');
+    expect(teamText()).toBe(before);
+    expect(world.did.enters).not.toContain('pane-new-1');
+    expect(world.did.closed).toContain('ws-new-1');
+  });
+
   test('a launch line that does not run: the declaration comes back and the old CLI starts', async () => {
     place();
     const before = teamText();

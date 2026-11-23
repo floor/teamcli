@@ -69,7 +69,7 @@ export const POLL_READY_MS = 250;
 
 const NOFOLLOW = typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0;
 /** The screen kinds a send never types into: the box is the dialog's, and a message waits. */
-const DIALOG = new Set(['question', 'plan approval', 'confirmation', 'permission', 'trust', 'vendor notice', 'provider error', 'rate limit']);
+const DIALOG = new Set(['question', 'plan approval', 'confirmation', 'permission', 'trust', 'login', 'vendor notice', 'provider error', 'rate limit']);
 
 /** A host read: awaited when the host returns a promise, read in place when it returns a value.
  *  The endpoint awaits every read, so a host whose reader answers off the loop never holds it. */

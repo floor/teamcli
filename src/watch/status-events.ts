@@ -175,6 +175,7 @@ export function reconcileStatusWithScreen(
     || screen.kind === 'exit question'
     || screen.kind === 'plan approval'
     || screen.kind === 'confirmation'
+    || screen.kind === 'login'
     || screen.kind === 'vendor notice'
     || screen.kind === 'rate limit'
   ) {
@@ -903,6 +904,7 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
         || screen.kind === 'exit question'
         || screen.kind === 'plan approval'
         || screen.kind === 'confirmation'
+        || screen.kind === 'login'
         || screen.kind === 'vendor notice'
         || screen.kind === 'rate limit'
       ) {
@@ -1342,6 +1344,7 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
               || screen.kind === 'exit question'
               || screen.kind === 'plan approval'
               || screen.kind === 'confirmation'
+              || screen.kind === 'login'
               || screen.kind === 'vendor notice'
               || screen.kind === 'rate limit'
             )

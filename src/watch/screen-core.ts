@@ -510,6 +510,10 @@ export function classifyLines(data: ScreenData, lines: string[], clockOrOptions?
             if (name === 'rate_limit' && limitAbovePromptIsHistory(data, plain, lines, tick, expectedCwd, home)) continue;
             const block = rule.atComposer ? edge([...(rule.any ?? []), ...(rule.all ?? [])]) : null;
             if (name === 'unknown') return { kind: 'unknown', provenance: rule.added === true ? 'custom' : 'profile' };
+            if (name === 'login') {
+              const under = compose(data, plain, lines, tick, expectedCwd, home);
+              return under.kind === 'idle' || under.kind === 'unsent' ? { kind: 'login', composer: under.kind } : { kind: 'login' };
+            }
             return asScreen(kind, plain, block === null ? undefined : new Set(block), rule.reason ?? stage.reason);
           }
         }

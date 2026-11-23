@@ -368,6 +368,16 @@ screen:
         anchor: 'Enter to select|↑/↓ to navigate|Enter to confirm|Esc to cancel'
         patterns:
           - '^\s*[❯›>]\s*$'
+  # Claude Code with no sign-in draws its ordinary prompt, so a seat in this state looks idle.
+  # The one row that says otherwise is this right-aligned notice directly above the box
+  # (`claude-code/2.1.331/not-logged-in.txt`, a real launch with no credential). The banner's
+  # `API Usage Billing` is not the signal: a seat on a provider route shows it too. The row must
+  # stand alone, indented, at the composer, so a transcript that quotes the words is not it.
+  login:
+    - any:
+        - match: '^\s{8,}Not logged in · run /login\s*$'
+          ignore_case: true
+      at_composer: true
   # The prompt is back and the error is still on the pane. Herdr calls the seat done. The
   # sentence is the one a seat printed; no capture shows a retry key, so none is named. `live`
   # reads it on the live region alone: the newest turn above the box, never a turn the pane has

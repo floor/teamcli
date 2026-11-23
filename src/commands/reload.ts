@@ -78,7 +78,7 @@ import { ensureSeatLine, registerEnd, registerLaunch } from '../registry/sync.ts
 import { beginSession } from '../sessions/registry.ts';
 import { refreshAgentAddress } from '../send/address.ts';
 import { watchLabel } from '../watch/pane.ts';
-import { readScreen } from '../watch/screen.ts';
+import { readScreen, stopReading } from '../watch/screen.ts';
 import { realSources as doctorSources } from './doctor.ts';
 import { rulesFileProblem } from './status.ts';
 import type { Launch } from './up.ts';
@@ -628,7 +628,7 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
     const listed = sources.launch.agents(session)?.find((agent) => agent.name === seat.name);
     if (listed && listed.pane === recorded.pane && listed.workspace === recorded.workspace) {
       const text = sources.launch.paneText(session, recorded.pane);
-      const kind = readScreen(seat.cli, text ?? undefined).kind;
+      const kind = stopReading(readScreen(seat.cli, text ?? undefined)).kind;
       if (listed.status === 'working' || kind === 'working') {
         refuse(io, json, 'reload', { id: 'reload.working', message: `${seat.name} is working; nothing closed`, repair: null });
         // exit: reload.working
