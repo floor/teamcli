@@ -850,6 +850,49 @@ describe('the ordinary send native leg (Codex)', () => {
     expect(existsSync(join(scene.dropDir, MESSAGE_ID))).toBe(true);
   });
 
+  test('a seat whose CLI exited is unlisted by the terminal host: its recorded pane proves it is at its shell', async () => {
+    const scene = makeScene();
+    const server = await startAppServer(
+      join(scene.codexHome, 'app-server-control', 'app-server-control.sock'),
+      (threadId) => ({ id: threadId, status: { type: 'idle' }, canAcceptDirectInput: true }),
+    );
+    const read: string[] = [];
+    const host: SendHost = {
+      ...hostFor(scene),
+      agents: () => [],
+      processInfo: (_session, pane) => { read.push(pane); return { shell: 111, foreground: [111] }; },
+    };
+    const io = testIo(scene.root, { kind: 'owner' });
+    const saved = installEnv(scene, scene.codexHome);
+    let code: number;
+    try {
+      code = await runSend([SEAT, 'hello'], io, host);
+    } finally {
+      restoreEnv(saved);
+      await server.close();
+    }
+    expect(code).toBe(1);
+    expect(read.length).toBeGreaterThan(0);
+    expect(server.requests).toEqual([]);
+    expect(queueCalls(scene.queueLog)).toEqual([]);
+    expect(io.err).toContain('not delivered: no CLI');
+    expect(`${io.out}${io.err}`).not.toContain('woken through its runtime queue');
+    expect(existsSync(join(scene.dropDir, MESSAGE_ID))).toBe(true);
+  });
+
+  test('an unlisted seat whose recorded pane cannot be read is not declared gone', async () => {
+    const scene = makeScene();
+    const host: SendHost = { ...hostFor(scene), agents: () => [], processInfo: () => null };
+    const io = testIo(scene.root, { kind: 'owner' });
+    const saved = installEnv(scene, scene.codexHome);
+    try {
+      await runSend([SEAT, 'hello'], io, host);
+    } finally {
+      restoreEnv(saved);
+    }
+    expect(io.err).not.toContain('not delivered: no CLI');
+  });
+
   /** One ordinary send whose native leg must hold before contacting any endpoint: no queue
    *  process, no connection to the shared-home daemon (nor to `recorded`, when given), and the
    *  production walk's own native-then-drop ledger under the same message id. */

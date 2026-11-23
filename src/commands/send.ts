@@ -698,6 +698,20 @@ function seatStateOf(dir: string, session: string, seat: string): SeatState | un
   }
 }
 
+/**
+ * The pane to read for "is this seat back at its shell" when the terminal host no longer lists the
+ * seat. Herdr drops a seat from its agent list as soon as its CLI exits and keeps the pane, so the
+ * seat's recorded pane is the only place left to look. Undefined when the session cannot be read,
+ * the seat is listed, or no pane is recorded: only the process table of that pane is read from
+ * it, never its screen, and nothing is ever typed into it on this reading.
+ */
+function unlistedSeatPane(host: SendHost, dir: string, session: string, seat: string): string | undefined {
+  if (typeof host.agents !== 'function' || typeof host.processInfo !== 'function') return undefined;
+  const agents = host.agents(session);
+  if (agents === null || agents.some((agent) => agent.name === seat)) return undefined;
+  return seatStateOf(dir, session, seat)?.pane;
+}
+
 /** A seat that cannot take work, read once before any route. Wake-not-taken is not decided
  *  here: that reason exists only after a typed wake. No pane is not "no CLI". `seen` is the
  *  pane text this send already read; when it is passed, this check does not read the pane again. */
@@ -714,7 +728,8 @@ function workBlock(
   if (!canRead && marked === undefined) return null;
   const found = canRead ? findAgent(host, session, seat) : { ok: false as const };
   const pane = found.ok ? found.pane : undefined;
-  const processes = pane === undefined ? null : host.processInfo(session, pane);
+  const processPane = pane ?? (canRead ? unlistedSeatPane(host, dir, session, seat) : undefined);
+  const processes = processPane === undefined ? null : host.processInfo(session, processPane);
   const raw = seen !== undefined
     ? seen.raw
     : pane === undefined ? null : host.native.paneText?.(session, pane) ?? null;
@@ -2984,9 +2999,11 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
       if (to.cli === 'codex') {
         // A managed app-server outlives its CLI, and its queue still accepts a turn with nobody
         // attached: that is not a seat woken. Only a pane read as back at its shell passes the
-        // route over; a pane that cannot be read says nothing, and the route is tried.
+        // route over; a pane that cannot be read says nothing, and the route is tried. A seat
+        // whose CLI has exited is no longer listed, so its recorded pane is the one read.
         const codexPane = findAgent(host, to.session, to.seat);
-        if (codexPane.ok && isBareShellPane(to.dir, to.session, to.seat, host.processInfo(to.session, codexPane.pane))) {
+        const shellPane = codexPane.ok ? codexPane.pane : unlistedSeatPane(host, to.dir, to.session, to.seat);
+        if (shellPane !== undefined && isBareShellPane(to.dir, to.session, to.seat, host.processInfo(to.session, shellPane))) {
           const why = 'the seat is back at its shell, so its runtime queue has no CLI attached';
           await ensureEpisode();
           failures.push(`native: ${why}`);
