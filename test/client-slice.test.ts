@@ -1584,7 +1584,7 @@ describe('a client drop on the coordinator seat\'s own channel', () => {
     try {
       for (let at = 0; at < 400 && notices(stream.replies).length === 0; at += 1) await new Promise((resolve) => setTimeout(resolve, 5));
       expect(notices(stream.replies)).toHaveLength(1);
-      expect(notices(stream.replies)[0]!.split('\n')[0]).toBe(`message ${drop.id} · delivery 1`);
+      expect(notices(stream.replies)[0]!.split('\n')).toContain(`message ${drop.id} · delivery 1`);
       expect(notices(stream.replies)[0]).toContain('held off once');
     } finally {
       stream.end();

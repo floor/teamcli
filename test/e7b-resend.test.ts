@@ -133,7 +133,8 @@ const AGY_IDLE = readFileSync(join(import.meta.dir, 'fixtures', 'antigravity', '
 /** The one pointer line a re-send types to the agy seat with one message waiting. */
 const AGY_POINTER = 'team: 1 unread message waiting — read them all with: team drops --read --seat agy';
 
-const headerOf = (text: string | undefined): string => (text ?? '').split('\n')[0] ?? '';
+/** A copy's delivery line: the last line naming its message and number, after the content. */
+const headerOf = (text: string | undefined): string => (text ?? '').split('\n').filter((line) => RESEND_NOTE.test(line)).at(-1) ?? '';
 const numberOf = (text: string | undefined): number | null => {
   const match = RESEND_NOTE.exec(headerOf(text));
   return match === null ? null : Number(match[1]);

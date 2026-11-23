@@ -530,7 +530,39 @@ export function rereadDue(dropDir: string, id: string, nowMs: number, channelBod
   return nowMs - lastMs >= backoffMs(handoffs.length);
 }
 
-/** The header line every copy of a stamped record carries (R4.1). */
+/** Who a copy's first line names: the verified sender, never words from the body. `name` is the
+ *  name the signed sender line opens with; `label` is what a person reads (`Robin @acme`). */
+export type CopySender = { name: string; label: string };
+
+/** The opening of a copy's first line. A re-send says so here, where a short display still shows
+ *  it; a copy whose number could not be recorded (`n` null) says it may be one. */
+function copyHead(sender: CopySender, n: number | null): string {
+  const tag = n === null ? ' (may be a re-send)' : n > 1 ? ` (re-send ${String(n)})` : '';
+  return `${sender.label}${tag}:`;
+}
+
+/** The text a copy carries, as one line: without its signed sender line and reader line, with
+ *  line breaks, control and invisible format characters gone so a body cannot start a line of its
+ *  own or reorder what is shown. Never shortened: the host cuts its own display. */
+function copyPreview(text: string, sender: CopySender): string {
+  const firstBreak = text.indexOf('\n');
+  const opening = firstBreak < 0 ? text : text.slice(0, firstBreak);
+  const content = opening.startsWith(`${sender.name} · `) ? text.slice(opening.length) : text;
+  const reader = content.lastIndexOf('↩ team ');
+  const endsWithReader = reader >= 0 && !content.includes('\n', reader) && /^↩ team (?:show|reply) /.test(content.slice(reader, reader + 16));
+  return (endsWithReader ? content.slice(0, reader) : content)
+    .replace(/\p{Cf}/gu, '')
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, ' ')
+    .trim();
+}
+
+/** A copy's first line: the verified sender, then the start of what it carries. */
+function copyFirstLine(sender: CopySender, n: number | null, text: string): string {
+  const preview = copyPreview(text, sender);
+  return preview === '' ? copyHead(sender, n) : `${copyHead(sender, n)} ${preview}`;
+}
+
+/** The line that names a copy's message and delivery number, after its content (R4.1). */
 export function deliveryHeader(id: string, n: number): string {
   return n <= 1
     ? `message ${id} · delivery 1`
@@ -550,31 +582,42 @@ export function channelAckLine(id: string): string {
   return `Acknowledge it with the ack tool, passing id ${id} and the offer from this notification's meta, once you have read it; until then it is delivered again.`;
 }
 
-/** One copy's text: the header, the text the leg carries, and the ack line (the leg's own, when
- *  it names one: a channel copy with an offer names the ack tool). */
-export function wrapCopy(text: string, id: string, n: number, ack: string = ackLine(id)): string {
-  return `${deliveryHeader(id, n)}\n\n${text}\n\n${ack}`;
+/**
+ * One copy's text: a first line with the verified sender and the start of the content, the text
+ * the leg carries, then the line naming the message and delivery, and the ack line (the leg's own,
+ * when it names one: a channel copy with an offer names the ack tool). A leg with a byte `limit`
+ * that the preview would pass keeps the sender on the first line and drops only the preview, so
+ * the preview never changes which leg can carry a body.
+ */
+export function wrapCopy(text: string, id: string, n: number, sender: CopySender, ack: string = ackLine(id), limit?: number): string {
+  const close = `${deliveryHeader(id, n)}\n${ack}`;
+  const whole = `${copyFirstLine(sender, n, text)}\n\n${text}\n\n${close}`;
+  if (limit === undefined || Buffer.byteLength(whole, 'utf8') <= limit) return whole;
+  return `${copyHead(sender, n)}\n\n${text}\n\n${close}`;
 }
 
-/** The copy's text with its header and ack line taken off again, for a check that compares a
- *  carried copy with the record's own body. Text without them is returned unchanged. */
+/** The copy's text with its first line, delivery line and ack line taken off again, for a check
+ *  that compares a carried copy with the record's own body. The closing lines are found from the
+ *  end, so a body quoting them stays body. Text without them is returned unchanged. */
 export function unwrapCopy(text: string, id: string): string {
-  const head = `message ${id} · delivery `;
-  if (!text.startsWith(head)) return text;
+  const tail = `\n${ackLine(id)}`;
+  if (!text.endsWith(tail)) return text;
   const start = text.indexOf('\n\n');
-  const tail = `\n\n${ackLine(id)}`;
-  if (start < 0 || !text.endsWith(tail)) return text;
-  return text.slice(start + 2, text.length - tail.length);
+  const close = text.lastIndexOf(`\n\nmessage ${id} · delivery `);
+  if (start < 0 || close < start + 2) return text;
+  if (text.slice(close + 2, text.length - tail.length).includes('\n')) return text;
+  return text.slice(start + 2, close);
 }
 
 /**
  * The copy a reader or relay hands over: unchanged for an unstamped record; numbered for a stamped
  * one. When the number cannot be taken, the copy still names its message and says it may be a
- * re-send, so it is never silent (R4.1).
+ * re-send, so it is never silent (R4.1). `sender` is read only for a stamped record.
  */
-export function copyFor(text: string, dropDir: string, id: string, stamped: boolean, leg: CopyLeg): string {
+export function copyFor(text: string, dropDir: string, id: string, stamped: boolean, leg: CopyLeg, sender: () => CopySender): string {
   if (!stamped) return text;
+  const who = sender();
   const n = takeCopyNumber(dropDir, id, leg);
-  if (n !== null) return wrapCopy(text, id, n);
-  return `message ${id} · delivery not recorded — this may be a re-send\n\n${text}\n\n${ackLine(id)}`;
+  if (n !== null) return wrapCopy(text, id, n, who);
+  return `${copyFirstLine(who, null, text)}\n\n${text}\n\nmessage ${id} · delivery not recorded — this may be a re-send\n${ackLine(id)}`;
 }

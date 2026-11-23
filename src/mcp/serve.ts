@@ -41,7 +41,7 @@ import { machineSettingsPath } from '../settings/declared.ts';
 import { publishRecordRead } from '../send/read-receipt.ts';
 
 import { alreadyReadSentence, DELIVERY_LEVEL, readSealedRecord, recordAuthOfSealed, recordStampAt, settledReadOf, stampedSettled } from '../send/record.ts';
-import { attributedBody, renderedIdentity } from '../send/sender-claim.ts';
+import { attributedBody, copySenderOf, renderedIdentity } from '../send/sender-claim.ts';
 import { registryIdentityView } from '../comms/identity.ts';
 import { bodyWithReaderLine, existingRecordIdsIn, replyLine, takesReaderLine } from '../send/frame.ts';
 import { messageKeyState } from '../store/keys.ts';
@@ -88,7 +88,7 @@ import {
 import { selfRunner } from './register.ts';
 import { ACTOR_LEVEL } from '../queue/floor.ts';
 import { exposeBody, exposurePointer } from '../queue/exposure.ts';
-import { channelAckLine, liveChannelCopy, takeCopyNumber, wrapCopy } from '../queue/handover.ts';
+import { channelAckLine, liveChannelCopy, takeCopyNumber, wrapCopy, type CopySender } from '../queue/handover.ts';
 import { channelLaunchFallback, claudeChannelSeat } from './launch-config.ts';
 import { readClientThreadGrant } from '../client/records.ts';
 import { bundleAckGate, type BundleAckGate } from '../client/bundle-ack.ts';
@@ -399,7 +399,7 @@ function negotiate(params: unknown): string {
 /** One channel notification: the message-display header, the signed body whole, then the reader
  *  line. The record's complete raw payload must carry this key's signature before any field is
  *  read: a tampered or unsupported record is shown nowhere, not even as a header. */
-function channelPushOf(serving: Serving, id: string): { content: string; meta: Record<string, string> } | null {
+function channelPushOf(serving: Serving, id: string): { content: string; meta: Record<string, string>; sender: CopySender } | null {
   const dropDir = seatFolderOf(serving.dropDir, id);
   const looked = readSealedRecord(join(dropDir, id));
   if (!looked.ok || looked.sealed === null) return null;
@@ -460,6 +460,7 @@ function channelPushOf(serving: Serving, id: string): { content: string; meta: R
       : payload.lvl === DELIVERY_LEVEL && serving.listenerKey !== undefined ? `${content}\n\n${replyLine(id, existingRecordIdsIn(dropDir))}`
         : bodyWithReaderLine(content, id, existingRecordIdsIn(dropDir)),
     meta: { id, from: payload.from, seat: serving.seat, team: serving.project },
+    sender: copySenderOf(identity),
   };
 }
 
@@ -646,10 +647,10 @@ function watchChannel(
           offer = serving.listenerKey === undefined ? null : newOfferToken();
           const n = takeCopyNumber(dropDir, id, 'channel', Date.now(), offer === null || serving.listenerKey === undefined ? undefined : { token: offer, listener: serving.listenerKey });
           if (n === null) return 'skip' as const;
-          push.content = wrapCopy(push.content, id, n, offer === null ? undefined : channelAckLine(id));
+          push.content = wrapCopy(push.content, id, n, push.sender, offer === null ? undefined : channelAckLine(id));
         } else if (!recordChannelPush(dropDir, { v: 1, kind: 'channel-push', id, at: new Date().toISOString() })) return 'skip' as const;
         // No marker keeps the token: only the copy's private history entry does.
-        write(JSON.stringify({ jsonrpc: '2.0', method: CHANNEL_METHOD, params: offer === null ? push : { content: push.content, meta: { ...push.meta, offer } } }));
+        write(JSON.stringify({ jsonrpc: '2.0', method: CHANNEL_METHOD, params: { content: push.content, meta: offer === null ? push.meta : { ...push.meta, offer } } }));
         const marked = serving.channelMark
           ? serving.channelMark(dropDir, id)
           : markChannelNotified(dropDir, id);

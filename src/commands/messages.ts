@@ -75,7 +75,7 @@ import {
   type SignedRecord,
 } from '../send/record.ts';
 import { publishRecordRead } from '../send/read-receipt.ts';
-import { attributedBody, attributeSenderClaim, senderReading, type SenderAttribution } from '../send/sender-claim.ts';
+import { attributedBody, attributeSenderClaim, copySender, senderReading, type SenderAttribution } from '../send/sender-claim.ts';
 import { seatDropDir, seatMailParts, sessionMailDir, type MailTree } from '../queue/mail-tree.ts';
 
 export const USAGE = `Usage: team messages [--json]
@@ -1133,7 +1133,8 @@ export async function runMessages(argv: string[], io: Io, sources: MessagesSourc
         record: recordPayload, home: sources.home, root,
         ...(recordPayload?.rule === undefined ? {} : { rule: recordPayload.rule }),
         at: result.at,
-      }), dirname(candidate.path), candidate.id, recordPayload !== null && recordPayload !== undefined && isStampedPayload(recordPayload), 'read'),
+      }), dirname(candidate.path), candidate.id, recordPayload !== null && recordPayload !== undefined && isStampedPayload(recordPayload), 'read',
+      () => copySender(result.from ?? candidate.seat, { record: recordPayload, home: sources.home, root })),
     };
     rows.push(row);
     shownCount += 1;

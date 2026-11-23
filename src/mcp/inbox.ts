@@ -36,7 +36,7 @@ import { isBriefEpoch, type BriefBinding } from '../launch/brief-id.ts';
 import { heldAt } from '../launch/rules-file.ts';
 import { readNoFollow } from '../send/history.ts';
 import { dropMessage } from '../send/native.ts';
-import { attributedBody, attributeSenderClaim, type SenderAttribution } from '../send/sender-claim.ts';
+import { attributedBody, attributeSenderClaim, copySender, type SenderAttribution } from '../send/sender-claim.ts';
 import { bodyWithReaderLine, existingRecordIdsIn, takesReaderLine } from '../send/frame.ts';
 import { readState } from '../state.ts';
 import {
@@ -964,8 +964,9 @@ export function readMessage(
   // now; the message stays unread and due.
   const numberedCopy = (): string | null => {
     if (!stampedRecord) return body;
+    const sender = copySender(payload.from, { record: payload, home, root: target.root });
     const n = takeCopyNumber(target.dropDir, id, 'read');
-    return n === null ? null : wrapCopy(body, id, n);
+    return n === null ? null : wrapCopy(body, id, n, sender);
   };
   const historyUnwritable = (): InboxRead => ({
     ok: false,
@@ -1112,7 +1113,7 @@ export function peekMessage(target: InboxTarget, id: string, home: string, seats
         rule: payload.rule,
       });
       const shown = takesReaderLine(payload, isGeneralBriefRecord(payload)) ? bodyWithReaderLine(attributed, id, existingRecordIdsIn(target.dropDir)) : attributed;
-      return copyFor(shown, target.dropDir, id, isStampedPayload(payload), 'read');
+      return copyFor(shown, target.dropDir, id, isStampedPayload(payload), 'read', () => copySender(payload.from, { record: payload, home, root: target.root }));
     })(),
   };
 }

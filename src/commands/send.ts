@@ -76,7 +76,7 @@ import { readSendGrantReads, unverifiedSendGrantRefusal } from '../send/grants.t
 import { appendHistory } from '../send/history.ts';
 import { markAnsweredBySend } from '../send/answered-by-send.ts';
 import { ensureRecord, sameFolder, isRead, isRecordSidecarName, isStampedPayload, readRecord, recordTextOf, signReceiptPayload, signRecord, stampedPayload, stampedSettlement, verifyRecord, writeReceipt, type RecordPayload, type SignedRecord } from '../send/record.ts';
-import { attributedBody } from '../send/sender-claim.ts';
+import { attributedBody, copySender } from '../send/sender-claim.ts';
 import { legStep, stagedStep, webhookStep, type StepFields } from '../send/steps.ts';
 import { isPublicOnly, scanPublicBody, type PrivateListPaths } from '../send/public-only.ts';
 import { realRepoRead, type RepoRead } from '../send/repo-visibility.ts';
@@ -6910,7 +6910,7 @@ async function deliverSocketFrame(
   if (bodyIncluded && isStampedPayload(payload)) {
     const n = takeCopyNumber(dropDir, msgId, 'socket');
     if (n === null) return { kind: 'fallback', reason: 'the delivery history could not be written' };
-    content = wrapCopy(content, msgId, n);
+    content = wrapCopy(content, msgId, n, copySender(from, { record: payload, home: host.home, root: to.root }));
   }
   // The reader line rides with the body too: a seat handed the whole body still needs the id to
   // answer it on its thread.

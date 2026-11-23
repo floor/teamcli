@@ -12,6 +12,7 @@
 import { GENERAL_BRIEF_FROM, GENERAL_BRIEF_RULE, type CurrentBriefClaim } from '../launch/general-brief.ts';
 import { encodeIdentity, principalOf, registryIdentityView, senderIdentity, type FromIdentity, type IdentityView } from '../comms/identity.ts';
 import { getAgent } from '../registry/agents.ts';
+import type { CopySender } from '../queue/handover.ts';
 import type { RecordPayload } from './record.ts';
 
 /** What a reader knows about a record's sender. `unverified_claim` rests on the shared checkout
@@ -233,6 +234,25 @@ export function renderedIdentity(claimed: string, context: SenderRenderContext =
   } catch {
     return senderIdentity({ seatById: () => null, otherSeats: () => [] }, principal);
   }
+}
+
+/**
+ * Who a delivered copy's first line names, from the verified identity alone: the nickname or seat
+ * name with its team (`Robin @acme`), a client's name, or the owner's. Invisible format
+ * characters are dropped from the label, so a name cannot reorder the line it opens.
+ */
+export function copySenderOf(identity: FromIdentity): CopySender {
+  const shown = encodeIdentity(identity);
+  const address = shown.address ?? '';
+  const at = address.startsWith('client:') ? -1 : address.lastIndexOf('@');
+  const team = at < 0 ? '' : address.slice(at + 1);
+  const label = (team === '' ? shown.name : `${shown.name} @${team}`).replace(/\p{Cf}/gu, '');
+  return { name: shown.name, label };
+}
+
+/** `copySenderOf` for a record's sender, named exactly as its signed sender line names it. */
+export function copySender(claimed: string, context: SenderRenderContext = {}): CopySender {
+  return copySenderOf(renderedIdentity(claimed, context));
 }
 
 /** The names a body's own opening line may carry for this sender and still be folded away. */

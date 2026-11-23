@@ -48,7 +48,7 @@ import { tokenUnavailable } from '../quota/token-fallback.ts';
 import { quotaOutDetail, quotaOutOf } from './quota-out.ts';
 import { dropMessage, TRIGGER_MAX, triggerLine, type NativePane } from './native.ts';
 import { openReplyListener, readReply } from './reply.ts';
-import { attributedBody, renderedIdentity } from './sender-claim.ts';
+import { attributedBody, copySender, renderedIdentity } from './sender-claim.ts';
 import { FRAME_LIMIT, SOCKET_SEND, sendFrame, type SendOutcome } from './uds.ts';
 import { compactReaderLine, existingRecordIdsIn, frameFor, readerLine } from './frame.ts';
 import { releaseWake, reserveWake, wakePath } from './wake-marker.ts';
@@ -1873,7 +1873,7 @@ async function executeSocketSend(
     if (n === null) {
       return { v: 1, ok: false, id: msgId, seat: seatName, outcome: 'refused', detail: `${seatName}: the delivery history could not be written; nothing was sent` };
     }
-    content = wrapCopy(content, msgId, n);
+    content = wrapCopy(content, msgId, n, copySender(from, { home: host.home, root, fromId }));
   }
   // The reader line rides with the body too: a seat handed the whole body still needs the id
   // to answer it on its thread.
