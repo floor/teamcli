@@ -23,7 +23,7 @@ import { updateState } from '../src/state.ts';
 import { keyOf, messageKeyOf } from '../src/store/keys.ts';
 import { fixtureBase, testIo } from './helpers.ts';
 
-const CLIENT = 'grok-bot';
+const CLIENT = 'bot-one';
 const SESSION = 'acme';
 const THREAD = '88888888-8888-4888-8888-888888888888';
 const SECRET = 'fixture-sink-secret-value';
@@ -33,7 +33,7 @@ const at = (seconds: number): string => new Date(T0 + seconds * 1000).toISOStrin
 const uuid = (n: number): string => `${String(n).padStart(8, '0')}-1111-4111-8111-111111111111`;
 
 const TEAM = `format: 1
-project: floor
+project: acme
 coordinator: orchestrator
 operator: orchestrator
 session: ${SESSION}
@@ -89,6 +89,8 @@ async function world(options: { sink?: 'http' | 'outbox'; pingHours?: number } =
   writeFileSync(join(root, '.agents', 'team.yaml'), TEAM);
   keyOf(home);
   messageKeyOf(home);
+  mkdirSync(join(home, '.config', 'team'), { recursive: true });
+  writeFileSync(join(home, '.config', 'team', 'entities.yaml'), `acme:\n  clients:\n    ${CLIENT}:\n      seats: [orchestrator]\n`);
   const teamId = teamIdOf(root);
   const agent = registerAgent(home, {
     name: 'Orchestrator',
@@ -104,8 +106,8 @@ async function world(options: { sink?: 'http' | 'outbox'; pingHours?: number } =
     by: 'test',
   });
   upsertTeam(home, teamId, {
-    project: 'floor',
-    entity: 'floor',
+    project: 'acme',
+    entity: 'acme',
     session: SESSION,
     root,
     lobby: join(base, 'lobby'),
@@ -118,14 +120,14 @@ async function world(options: { sink?: 'http' | 'outbox'; pingHours?: number } =
   const keys = writeClientKeyFiles(clientKeyDir(home, CLIENT), newClientKeyPair());
   if (!keys.ok) throw new Error(keys.why);
   const io = testIo(root, { kind: 'owner' });
-  expect(await runGrant(['--client', CLIENT, '--entity', 'floor', '--public-key', keys.pubPath, '--inbox'], io, { home })).toBe(0);
+  expect(await runGrant(['--client', CLIENT, '--entity', 'acme', '--public-key', keys.pubPath, '--inbox'], io, { home })).toBe(0);
   const grantPath = /^grant file: (.+)$/m.exec(io.out)?.[1] as string;
   const grant = readClientGrantFile(home, grantPath);
   if (!grant.ok) throw new Error(grant.why);
 
   const send = testIo(root, { kind: 'owner' });
   const host = { home, now: () => new Date(T0 - 60_000), sendId: () => THREAD } as unknown as SendHost;
-  expect(await runSend(['--client', grantPath, '--key', keys.keyPath, 'orchestrator@floor', 'status?'], send, host)).toBe(0);
+  expect(await runSend(['--client', grantPath, '--key', keys.keyPath, `orchestrator@${SESSION}`, 'status?'], send, host)).toBe(0);
 
   const config = join(base, 'config');
   mkdirSync(config, { mode: 0o700 });
@@ -624,14 +626,14 @@ describe('a thread a bundle grant opened', () => {
       w.home,
       {
         clientId: CLIENT,
-        entity: 'floor',
+        entity: 'acme',
         publicKey: publicKey.public_key,
         keyId: publicKey.key_id,
         keyDir: clientKeyDir(w.home, CLIENT),
         bundle: 'manager',
         ops: ['send', 'reply'],
         seats: ['orchestrator'],
-        up: { project: 'floor', teamId, root: w.root, fingerprints: { sections: {}, seats: {} } },
+        up: { project: 'acme', teamId, root: w.root, fingerprints: { sections: {}, seats: {} } },
       },
       { now: new Date(), key: keyOf(w.home) },
     );
@@ -642,7 +644,7 @@ describe('a thread a bundle grant opened', () => {
     const opened = '99999999-9999-4999-8999-999999999999';
     const sendIo = testIo(w.root, { kind: 'owner' });
     const host = { home: w.home, now: () => new Date(), sendId: () => opened } as unknown as SendHost;
-    const sentCode = await runSend(['--client', bundle.path, '--key', w.keyPath, 'orchestrator@floor', 'status?'], sendIo, host);
+    const sentCode = await runSend(['--client', bundle.path, '--key', w.keyPath, `orchestrator@${SESSION}`, 'status?'], sendIo, host);
     expect(sendIo.err.split('\n').filter((line) => line.includes('refused')).join('\n')).toBe('');
     expect(sentCode).toBe(0);
 
@@ -666,14 +668,14 @@ describe('a thread a bundle grant opened', () => {
       w.home,
       {
         clientId: CLIENT,
-        entity: 'floor',
+        entity: 'acme',
         publicKey: publicKey.public_key,
         keyId: publicKey.key_id,
         keyDir: clientKeyDir(w.home, CLIENT),
         bundle: 'manager',
         ops: ['send', 'reply'],
         seats: ['orchestrator'],
-        up: { project: 'floor', teamId: teamIdOf(w.root), root: w.root, fingerprints: { sections: {}, seats: {} } },
+        up: { project: 'acme', teamId: teamIdOf(w.root), root: w.root, fingerprints: { sections: {}, seats: {} } },
       },
       { now: new Date(), key: keyOf(w.home) },
     );
