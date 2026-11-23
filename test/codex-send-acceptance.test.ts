@@ -827,6 +827,29 @@ describe('the ordinary send native leg (Codex)', () => {
     if (history.ok) expect(history.entries.some((entry) => entry.id === id && entry.outcome === 'delivered (read)')).toBe(false);
   });
 
+  test('a seat back at its shell is not woken through the app-server that outlived its CLI', async () => {
+    const scene = makeScene();
+    const server = await startAppServer(
+      join(scene.codexHome, 'app-server-control', 'app-server-control.sock'),
+      (threadId) => ({ id: threadId, status: { type: 'idle' }, canAcceptDirectInput: true }),
+    );
+    const host: SendHost = { ...hostFor(scene), processInfo: () => ({ shell: 111, foreground: [111] }) };
+    const io = testIo(scene.root, { kind: 'owner' });
+    const saved = installEnv(scene, scene.codexHome);
+    try {
+      await runSend([SEAT, 'hello'], io, host);
+    } finally {
+      restoreEnv(saved);
+      await server.close();
+    }
+    expect(server.requests).toEqual([]);
+    expect(queueCalls(scene.queueLog)).toEqual([]);
+    expect(`${io.out}${io.err}`).not.toContain('woken through its runtime queue');
+    expect(`${io.out}${io.err}`).not.toContain('(native,');
+    // The message is kept for the seat's next start.
+    expect(existsSync(join(scene.dropDir, MESSAGE_ID))).toBe(true);
+  });
+
   /** One ordinary send whose native leg must hold before contacting any endpoint: no queue
    *  process, no connection to the shared-home daemon (nor to `recorded`, when given), and the
    *  production walk's own native-then-drop ledger under the same message id. */

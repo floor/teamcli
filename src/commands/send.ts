@@ -2982,6 +2982,20 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
       // into a pane, and a queue acceptance is transport only — the signed read receipt the seat's
       // own `inbox_read` writes is still the one proof of a read.
       if (to.cli === 'codex') {
+        // A managed app-server outlives its CLI, and its queue still accepts a turn with nobody
+        // attached: that is not a seat woken. Only a pane read as back at its shell passes the
+        // route over; a pane that cannot be read says nothing, and the route is tried.
+        const codexPane = findAgent(host, to.session, to.seat);
+        if (codexPane.ok && isBareShellPane(to.dir, to.session, to.seat, host.processInfo(to.session, codexPane.pane))) {
+          const why = 'the seat is back at its shell, so its runtime queue has no CLI attached';
+          await ensureEpisode();
+          failures.push(`native: ${why}`);
+          markLeg('native', 'skipped', why);
+          note(walkAttempt('native', 'unreachable', liveRoutesAfter(walk, at, to.cli), host.now(), startedAt, { reason: why }));
+          walkLost.endpoint = true;
+          lowerDelivery();
+          continue;
+        }
         // The route's clock starts here, before this process prepares anything for it: the
         // policy read, the staged copy and the bounded readiness probe all spend the signed
         // attempt budget rather than getting a fresh one.
