@@ -28,6 +28,7 @@ import { seatProcessVerdict } from './identity.ts';
 import { readScreen } from '../watch/screen.ts';
 import { launchLimit } from '../watch/machine.ts';
 import { CHANNEL_OVERDUE_MS, type ChannelUnproven } from '../queue/resend.ts';
+import { isMainOrchestrator } from '../send/main-pane-fallback.ts';
 import { channelOptionProven } from './restore-channel.ts';
 import { channelLaunchFallback, claudeChannelSeat } from '../mcp/launch-config.ts';
 import type { UpSources } from '../commands/up.ts';
@@ -81,7 +82,7 @@ function markNoticeId(root: string, session: string, seat: string, at: string): 
 
 /** The entity's main orchestrator, which runs in the owner's own pane (send.ts permittedEventLegs). */
 export function mainOrchestratorSeat(team: Pick<TeamFile, 'entity' | 'project' | 'orchestrator'>, seat: string): boolean {
-  return team.entity !== null && team.project === team.entity && seat === team.orchestrator;
+  return isMainOrchestrator(team, seat);
 }
 
 /** The doctor's fail line for a restored seat still unproven past the bound, or null. */

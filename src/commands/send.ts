@@ -100,6 +100,7 @@ import { bindPane, deliverTrigger, draftNote, showsTranscriptToken, TRIGGER_TAKE
 import { clearEndpointBlocked, endpointBlockedLine, writeEndpointBlockedNotice, writeRuntimeNotice } from '../send/endpoint-notice.ts';
 import { dropMessage, readTriggerLine, TRIGGER_MAX, type NativePane } from '../send/native.ts';
 import { deliverTypedWake, herdrTypedWakeHost, type TypedWakeHost } from '../send/typed-wake.ts';
+import { isMainOrchestrator, typedPaneRefusal } from '../send/main-pane-fallback.ts';
 import { claimBindingIn, inboxLive, INBOX_POLL_MS, receiptHeld, type InboxLiveness } from '../mcp/inbox.ts';
 import { channelLaunchEnabled, channelNotified, recordChannelHeld, reserveChannelFallback, CHANNEL_HELD_RECEIPT, CHANNEL_LOOK_MS, CHANNEL_PUSH_GRACE_MS, CHANNEL_UNCONFIRMED_REASON } from '../mcp/channel.ts';
 import { beginFallbackWalk, type FallbackWalk, type WalkAttempt } from '../send/fallback-walk.ts';
@@ -5523,6 +5524,9 @@ async function deliverTypedWakeSeat(
   /** A direct-only caller's recheck, asked before every key the wake types. */
   beforeEachKey?: () => boolean,
 ): Promise<{ delivered: true } | { delivered: false; reason: string; typed: boolean }> {
+  // The one check before any typed line: a send never types into the owner's or a person's pane.
+  const protectedPane = typedPaneRefusal(root, host.home, seatName);
+  if (protectedPane !== null) return { delivered: false, typed: false, reason: protectedPane };
   const lock = acquireSeatLock(dir, session, seatName);
   if (!('release' in lock)) {
     return { delivered: false, typed: false, reason: `another command holds the seat (${holderText(lock)}); nothing was typed` };
@@ -7124,11 +7128,12 @@ export function permittedEventLegs(input: {
   // The protected panes take no key, and wait for their hook or a pull:
   // - the entity's main orchestrator, which runs in the owner's pane by design: the orchestrator
   //   of the team whose project is the entity itself. It is found by its role in the signed team
-  //   file, never guessed from a pane, and no order opts it in;
+  //   file, never guessed from a pane, and no order opts it in. Its one typed line is the watch's
+  //   last resort (src/send/main-pane-fallback.ts), which this ordinary pointer never stands for;
   // - a person's pane (above);
   // - any seat whose declared order leaves the `typed` word out.
   // Every other seat, other teams' leads included, takes the pointer through the guarded seam.
-  const mainOrchestrator = input.team.entity !== null && input.team.project === input.team.entity && input.seat === input.team.orchestrator;
+  const mainOrchestrator = isMainOrchestrator(input.team, input.seat);
   const pointer = !mainOrchestrator && (!plan.declaredOrder || plan.ordered.includes('typed'));
   return { channel: plan.chosen.includes('channel'), socket: plan.chosen.includes('socket'), pointer };
 }

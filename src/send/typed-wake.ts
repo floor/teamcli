@@ -159,7 +159,10 @@ export type TypedWakeOptions = {
   /** Where an unsent draft is kept. The wake writes the screen there and presses no Enter
    *  while the draft is in the box. Absent, the draft is left in the box and still not submitted. */
   draftFile?: string;
-
+  /** The last-resort line into the owner's pane (src/send/main-pane-fallback.ts): only a screen
+   *  that reads as an empty idle prompt takes a key. No return or survey key, no Enter into a line
+   *  already there, no wait on a busy screen, and no clear key takes a line back out. */
+  emptyBoxOnly?: true;
 };
 
 /** The two marks one walk observed, filled in as its reads show them. */
@@ -432,7 +435,7 @@ export async function deliverTypedWake(
   const { lineWritten, ...rest } = marks;
   // The watch never leaves its own text in a composer: a line this wake wrote and did not see
   // submitted (or a receipt that came while it still sat) is taken back out of the box.
-  const back = lineWritten === true && (!result.delivered || result.reason === RECEIPT_REASON)
+  const back = options.emptyBoxOnly !== true && lineWritten === true && (!result.delivered || result.reason === RECEIPT_REASON)
     ? await withdrawLine(fenced, pane, cli, line, options.enterSettleMs ?? WAKE_ENTER_SETTLE_MS)
     : null;
   const written = lineWritten === true && (result.delivered || back?.removed !== true);
@@ -536,6 +539,9 @@ async function walkTypedWake(
     await host.wait(options.rereadMs ?? WAKE_FIRST_REREAD_MS);
     firstScreen = await host.read(pane);
     first = seenOf(cli, firstScreen);
+  }
+  if (options.emptyBoxOnly === true && first !== 'idle') {
+    return { delivered: false, typed: false, tries: 0, reason: `the first read showed ${first}, not an empty idle prompt; nothing was typed` };
   }
   // The line may already be in the box — a wake child killed after typing, a wake asked twice,
   // an Enter that did not submit. That wake presses Enter into exactly this line and never types

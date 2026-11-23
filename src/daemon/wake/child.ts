@@ -24,6 +24,7 @@ import { logLine } from '../../log.ts';
 import { appendHistory } from '../../send/history.ts';
 import { noteTypedWake } from '../../send/fallback-events.ts';
 import { legStep } from '../../send/steps.ts';
+import { typedPaneRefusal } from '../../send/main-pane-fallback.ts';
 import type { TypedWakeHost, TypedWakeResult } from '../../send/typed-wake.ts';
 import { markWake, releaseWake, wakeMarkAt, wakePath } from '../../send/wake-marker.ts';
 import { findSeatAgent, isBareShellPane, type SeatAgents } from '../seat-live.ts';
@@ -163,6 +164,9 @@ export async function serveWakeChild(request: WakeChildRequest, deps: WakeChildD
     return { outcome: 'coalesced' };
   }
 
+  // The one check before any typed line: a daemon wake never types into the owner's or a person's pane.
+  const protectedPane = typedPaneRefusal(request.root, request.home, request.seat);
+  if (protectedPane !== null) return refuse(protectedPane);
   const found = findSeatAgent(deps.agents, request.session, request.seat);
   if (!found.ok) return refuse(found.reason);
   if (isBareShellPane(request.dir, request.session, request.seat, deps.processes(request.session, found.pane))) {

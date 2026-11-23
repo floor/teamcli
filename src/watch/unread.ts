@@ -86,6 +86,7 @@ import { appendHistory, readHistory, type HistoryEntry } from '../send/history.t
 import { dropMessage, readTriggerLine, socketWakeHint } from '../send/native.ts';
 import { logLine } from '../log.ts';
 import { deliverLeadTypedWake, pointerLine, type TypedWakeHost } from '../send/typed-wake.ts';
+import { isMainOrchestrator, LAST_RESORT_NOTE, lastResortRefusal, pushTriedAtOf, spendLastResort } from '../send/main-pane-fallback.ts';
 import { DEFAULT_WATCH_WAKE_TRIES } from '../profiles/profile.ts';
 import {
   markWake as mark,
@@ -940,6 +941,74 @@ function paneStillSeats(scene: RetryScene, seatName: string, pane: string, conve
 }
 
 /**
+ * The last-resort pointer into the main orchestrator's pane (src/send/main-pane-fallback.ts): the
+ * oldest unread message that passes the shared check gets one line, naming how many wait. The
+ * check runs on the pass's screen, again under the seat lock on a fresh read, and the typed walk
+ * then takes its own two idle reads with `emptyBoxOnly`. The attempt is spent before the first key
+ * and goes into the history, so `team trace` shows it whatever the walk did.
+ */
+async function offerLastResortPointer(
+  scene: RetryScene,
+  seat: Seat,
+  dropDir: string,
+  context: StatusContext,
+  candidates: readonly { id: string; ts: string }[],
+  nowMs: number,
+  home: string,
+  linesNow: () => Map<string, HistoryEntry>,
+): Promise<void> {
+  const wake = scene.sources.typedWake;
+  if (wake === undefined || candidates.length === 0) return;
+  const agents = scene.live.agents.filter((agent) => agent.name === seat.name);
+  const found = agents.length === 1 ? agents[0] : undefined;
+  const pane = found?.pane === scene.ownPane ? undefined : found?.pane;
+  if (pane === undefined) return;
+  const status = passPaneStatus(scene, pane, found?.status);
+  if (status !== 'idle' && status !== 'done') return;
+  const screen = await passPaneScreenAsync(scene, pane);
+  const refusalOf = (id: string, read: string | null): string | null => lastResortRefusal({
+    cli: seat.cli, dropDir, id, screen: read, pushTriedAt: pushTriedAtOf(linesNow().get(id)), nowMs,
+  });
+  const oldest = [...candidates].sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0)).find((one) => refusalOf(one.id, screen) === null);
+  if (oldest === undefined) return;
+  const lock = acquireSeatLock(scene.dir, scene.session, seat.name);
+  if (!('release' in lock)) return;
+  try {
+    if (isBareShellPane(scene.dir, scene.session, seat.name, passPaneProcesses(scene, pane))) return;
+    const waiting = listUnread(dropDir, context, home);
+    if (!waiting.some((one) => one.id === oldest.id)) return;
+    const fresh = scene.sources.screen(pane, scene.session);
+    if (refusalOf(oldest.id, fresh) !== null) return;
+    const payload = payloadOf(dropDir, oldest.id, home);
+    if (payload === null) return;
+    const line = pointerLine(waiting.length, seat.name, typedWakeMaxFor(seat.cli));
+    if (line === null) return;
+    let spent = false;
+    const typed = await wake(pane, line, seat.cli, scene.session, {
+      emptyBoxOnly: true,
+      beforeEachKey: () => paneStillSeats(scene, seat.name, pane, seat.cli === 'claude-code'),
+      beforeFirstKey: () => (spent = spendLastResort(dropDir, oldest.id, scene.now.getTime())),
+      reportLine: true,
+    });
+    if (!spent) return;
+    appendHistory(scene.team.project, scene.root, home, {
+      ts: scene.now.toISOString(),
+      from: payload.from,
+      to: seat.name,
+      body: payload.body,
+      id: oldest.id,
+      thread: payload.thread,
+      outcome: typed.delivered ? 'delivered (typed wake)' : 'unreachable',
+      note: `${LAST_RESORT_NOTE}; ${typed.reason}`,
+      via: 'typed',
+    });
+    scene.say(`${seat.name}: a message from ${payload.from} stayed unconfirmed on its push; one last-resort pointer ${typed.delivered ? 'was delivered' : `did not land (${typed.reason})`}`, false);
+  } finally {
+    lock.release();
+  }
+}
+
+/**
  * Wakes each idle seat whose oldest due message is still unread, then types one line into the
  * panes that still owe one: the trigger is the seat's own drop read, which serves the whole
  * folder, so one line is the retry for all of them. The wake walks the cascade below the leg the
@@ -1163,6 +1232,12 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
       for (const one of fresh) if (!candidates.some((item) => item.id === one.id)) candidates.push(one);
       const reoffered = await reofferOnEventLegs(scene, seat, dropDir, candidates, nowMs, unreadAfter, home, pendingOwned);
       if (reoffered) continue;
+    }
+    // The owner's pane takes no ordinary wake on any floor: its one typed route is the last-resort
+    // pointer, under the shared check. No path below this line runs for it.
+    if (isMainOrchestrator(scene.team, seat.name)) {
+      if (!heldByWord) await offerLastResortPointer(scene, seat, dropDir, context, [...unread, ...fresh.filter((one) => !scanned.has(one.id))], nowMs, home, linesNow);
+      continue;
     }
     // The re-send scheduler's typed requests (E7b): stamped records its walk stopped at the typed
     // leg for. They take this pass's typed wake whatever the legacy windows say.
@@ -2464,7 +2539,7 @@ function notifyNoRoute(scene: RetryScene, seat: string, dropDir: string, id: str
   const senders = targets.filter((target) => lead === null || target.root !== lead.root || target.session !== lead.session || target.to !== lead.to);
   if (senders.length === 0) return;
   if (!reserve(noRouteReportedPath(dropDir, id), { id, at, state: 'reserved' })) return;
-  const text = `${seat}: a message from ${payload.from} has no route to wake its seat yet (id ${id}): the send's channel offer was given up before any push, and ${seat} is a protected pane that takes no typed pointer; the channel re-offers it as a numbered copy; the drop is at ${liveRecordPath(dropDir, id)}`;
+  const text = `${seat}: a message from ${payload.from} has no route to wake its seat yet (id ${id}): the send's channel offer was given up before any push, and ${seat} is a protected pane that takes no ordinary typed pointer; the channel re-offers it as a numbered copy; the drop is at ${liveRecordPath(dropDir, id)}`;
   let landed = 0;
   for (const target of senders) {
     const outcome = writeRuntimeMailboxRecord({ root: target.root, home, to: target.to, id: `no-route-${id}`, text, session: target.session, at, once: true });

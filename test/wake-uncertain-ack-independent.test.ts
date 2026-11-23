@@ -9,8 +9,7 @@ import { serveWakeChild, type WakeChildDeps } from '../src/daemon/wake/child.ts'
 import type { WakeChildRequest } from '../src/daemon/wake/token.ts';
 import { deliverTypedWake, type TypedWakeHost } from '../src/send/typed-wake.ts';
 import { reserveWake, wakeMarkAt, wakePath } from '../src/send/wake-marker.ts';
-import { discardFixtures } from './fixture-cleanup.ts';
-import { fixtureBase } from './helpers.ts';
+import { world } from './send-native-fixtures.ts';
 
 const ID = '11111111-2222-4333-8444-555555555555';
 const LINE = 'Answer the note.';
@@ -24,22 +23,19 @@ function holding(text: string): string {
   return IDLE.replace('❯\n', `❯ ${text}\n`);
 }
 
-const owned: string[] = [];
+const cleanups: (() => void)[] = [];
 
 afterEach(() => {
-  const paths = owned.splice(0);
-  if (paths.length > 0) discardFixtures(paths, { roots: [join(paths[0] ?? '.', '..')] });
+  for (const cleanup of cleanups.splice(0)) cleanup();
 });
 
 test('an unread acknowledgement keeps the reservation so the same id is not typed again', async () => {
-  const scratch = fixtureBase('wake-uncertain-');
-  owned.push(scratch);
-  const root = join(scratch, 'repo');
-  const home = join(scratch, 'home');
-  const dir = join(root, '.agents');
+  // A real team file: the child asks it whether this pane may take a typed line at all.
+  const made = world(['typed'], [{ name: SEAT, role: 'implementer', cli: 'muse', launch: 'muse' }]);
+  cleanups.push(made.cleanup);
+  const { root, home, dir } = made;
   const drops = join(dir, 'drops');
   mkdirSync(drops, { recursive: true, mode: 0o700 });
-  mkdirSync(home, { recursive: true, mode: 0o700 });
   const dropPath = join(drops, ID);
   const request: WakeChildRequest = {
     version: 1,
