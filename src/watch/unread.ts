@@ -85,7 +85,7 @@ import { deliverTrigger, draftNote, TRIGGER_TAKEN_NOTE, type DeliverHost } from 
 import { appendHistory, readHistory, type HistoryEntry } from '../send/history.ts';
 import { dropMessage, readTriggerLine, socketWakeHint } from '../send/native.ts';
 import { logLine } from '../log.ts';
-import { deliverLeadTypedWake, pointerLine, type TypedWakeHost } from '../send/typed-wake.ts';
+import { clearLeftoverWake, deliverLeadTypedWake, pointerLine, type TypedWakeHost } from '../send/typed-wake.ts';
 import { isMainOrchestrator, LAST_RESORT_NOTE, lastResortRefusal, pushTriedAtOf, SEAT_STATUS_RULE, spendLastResort } from '../send/main-pane-fallback.ts';
 import { DEFAULT_WATCH_WAKE_TRIES } from '../profiles/profile.ts';
 import {
@@ -106,7 +106,7 @@ import { messageKeyState } from '../store/keys.ts';
 import { MailPass, STUCK_MARKER } from './mail-pass.ts';
 import { passPaneProcesses, passPaneScreen, passPaneScreenAsync, passPaneStatus, type RetryScene } from './retry.ts';
 import { climbUnreadLead } from './status-events.ts';
-import { attemptGate, incarnationOf, prepareAttemptAs, tokenText, type GateOutcome } from '../queue/wake-attempt.ts';
+import { attemptGate, incarnationOf, prepareAttemptAs, sentWakeLines, tokenText, type GateOutcome } from '../queue/wake-attempt.ts';
 import { deactivate, floorPass } from '../queue/floor.ts';
 import { clearStranded, noteReachedPointer, noteStrandedPointer, strandedSeats } from '../queue/stranded.ts';
 import { channelOfferGivenUp, channelOwnsSeat, channelUnproven, claudeAdapterRoot, overdueChannelRecords, resendPass, TYPED_REQUESTED } from '../queue/resend.ts';
@@ -1383,6 +1383,20 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     if (!('release' in lock)) continue;
     try {
       if (isBareShellPane(scene.dir, scene.session, seat.name, passPaneProcesses(scene, pane))) continue;
+      // An earlier wake's own line still in the box blocks every later wake, and a person's next
+      // words would join it. Exactly that line comes out; the next pass wakes on the empty box.
+      // The main orchestrator never reaches this point: its pane has only the last-resort line.
+      if (kind === 'unsent' && seat.human !== true) {
+        const sent = sentWakeLines({ root: scene.root, session: scene.session, seat: seat.name, incarnation: seatIncarnation(scene.dir, scene.session, seat.name, pane) }, home);
+        const leftover = sent.length === 0 ? null : await clearLeftoverWake(leadWakeHost(scene, pane), pane, seat.cli, sent, {
+          beforeEachKey: () => paneStillSeats(scene, seat.name, pane, adapterSeat),
+        });
+        if (leftover !== null) {
+          scene.say(`${seat.name}: an earlier wake line was still in its box: ${leftover.note}`, false);
+          logLine(join(scene.root, '.agents'), 'watch', seat.name, `leftover wake line: ${leftover.note}`, scene.now);
+          continue;
+        }
+      }
       // The oldest due message that verifies supplies the audit: the read the trigger names
       // serves the whole folder, and the history line says which message the wake was for. A
       // message that does not verify cannot be read, so it neither earns a wake nor spends one,
@@ -1491,7 +1505,8 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
           settled: (id) => id === message.id ? receipt() : false,
           scrollback: () => passPaneScreen(scene, pane),
         });
-        const leadHandle = pushed || leadGate.kind === 'blocked' ? null : prepareAttemptAs(leadScope, leadTarget, home, leadGate.create);
+        const leadHandle = pushed || leadGate.kind === 'blocked' ? null : prepareAttemptAs(leadScope, leadTarget, home, leadGate.create, undefined,
+          (token) => (leadGate.kind === 'open' && leadGate.create === 'enforce' ? `${line} ${tokenText(token)}` : line));
         const leadBlocked = leadGate.kind === 'blocked' || (leadHandle === null && leadGate.kind === 'open' && leadGate.create === 'enforce');
         if (leadBlocked) scene.say(`${seat.name}: ${leadGate.kind === 'blocked' ? leadGate.why : 'the wake attempt could not be recorded'}; no wake line was typed`, false);
         const leadLine = leadHandle !== null && leadGate.kind === 'open' && leadGate.create === 'enforce' ? `${line} ${tokenText(leadHandle.attempt.token)}` : line;
@@ -1582,7 +1597,8 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
           scene.say(`${seat.name}: ${gate.why}; no wake line was typed`, false);
           continue;
         }
-        const handle = scene.sources.typedWake === undefined ? null : prepareAttemptAs(attemptScope, attemptTarget, home, gate.create);
+        const handle = scene.sources.typedWake === undefined ? null : prepareAttemptAs(attemptScope, attemptTarget, home, gate.create, undefined,
+          (token) => (gate.create === 'enforce' ? `${line} ${tokenText(token)}` : line));
         if (handle === null && gate.create === 'enforce') {
           for (const id of reserved) release(wakePath(dropDir, id));
           scene.say(`${seat.name}: the wake attempt could not be recorded; no wake line was typed`, false);

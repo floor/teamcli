@@ -11,6 +11,7 @@ import { lobbyDir, resolveLobby } from '../src/lobby/gate.ts';
 import { activate, deactivate, type FloorActor } from '../src/queue/floor.ts';
 import { seatMailDirIn } from '../src/queue/mail-tree.ts';
 import { CHANNEL_OVERDUE_MS } from '../src/queue/resend.ts';
+import { incarnationOf, prepareAttemptAs } from '../src/queue/wake-attempt.ts';
 import { appendHistory, readHistory } from '../src/send/history.ts';
 import { isMainOrchestrator, LAST_RESORT_NOTE, lastResortRefusal, MAIN_PANE_LINES_PER_HOUR, MAIN_PANE_PUSH_BOUND_MS, mainPaneLedgerPath, pushTriedAtOf, SEAT_STATUS_RULE, spendLastResort, typedPaneRefusal } from '../src/send/main-pane-fallback.ts';
 import { signRecord, stampedPayload, writeRecord, type RecordPayload } from '../src/send/record.ts';
@@ -335,6 +336,22 @@ describe('every other typed path', () => {
     };
     await deliverTypedWake(host, 'p', 'pointer', 'cursor', { emptyBoxOnly: true, verifyMs: 2, pollMs: 1, ackSettleMs: 1, settleMs: 1, enterSettleMs: 1 });
     expect(keys).toEqual(['type']);
+  });
+
+  test('an earlier wake line left in the main orchestrator\'s box takes no key from the leftover pass', async () => {
+    const at = entityTeam();
+    mail(at, 'lead', A, T0);
+    pushed(at, 'lead', A, T0);
+    const scope = { root: at.root, session: SESSION, seat: 'lead', incarnation: incarnationOf(null, null) };
+    const earlier = prepareAttemptAs(scope, { msg_id: A, seq: null }, at.home, 'shadow', undefined,
+      (token) => `team: 1 unread message waiting — read them all with: team drops --read --seat lead [w:${token}]`)!;
+    earlier.emit();
+    const lines: string[] = [];
+    const keys: string[] = [];
+    const base = scene(at, past(OVERDUE), lines, { screen: IDLE.replace(/❯[^\n]*/, `❯ ${earlier.attempt.target.wake_line!}`) });
+    await run({ ...base, sources: { ...base.sources, sendKey: (_pane: string, key: string) => { keys.push(key); return true; } } });
+    expect(keys).toEqual([]);
+    expect(lines).toEqual([]);
   });
 
   test('every source file that runs a typed walk asks the shared check', () => {

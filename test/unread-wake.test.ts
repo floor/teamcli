@@ -46,6 +46,7 @@ import type { RetrySources } from '../src/watch/retry.ts';
 import { defaultWatch } from '../src/file/sections/watch.ts';
 import { declaredUnreadAfter, UNREAD_AFTER_PULL_SECONDS, UNREAD_AFTER_WAKEABLE_SECONDS, unreadWindowSeconds } from '../src/watch/rhythm.ts';
 import { wakeAttemptOf } from '../src/watch/wake-attempt.ts';
+import { incarnationOf, prepareAttemptAs } from '../src/queue/wake-attempt.ts';
 import { reportStuckSeats, reportUnreadDrops, reportedPath, wakeBackoffMs, wakeLinesPath, WAKE_SLOW_MAX_AGE_MS, wakePath, wakeTryPath, wakeUnreadDrops } from '../src/watch/unread.ts';
 import type { TypedWakeResult } from '../src/send/typed-wake.ts';
 import { unrecognisedScreenPath } from '../src/send/unrecognised-screen.ts';
@@ -391,6 +392,32 @@ function leadReportBody(dir: string, sourceId: string, seat = 'lead', session = 
 }
 
 describe('wakeUnreadDrops', () => {
+  test('an earlier wake line left in the box is taken out alone, and the next pass wakes the seat', async () => {
+    const made = world();
+    const team = teamOf(teamText(made.root, lobbyDir(made.home)));
+    seedMessage(made, 'acme', 'lead', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+    const scope = { root: realpathSync(made.root), session: 'acme', seat: 'lead', incarnation: incarnationOf(null, null) };
+    const earlier = prepareAttemptAs(scope, { msg_id: UNREAD_A, seq: null }, made.home, 'shadow', undefined,
+      (token) => `team: 1 unread message waiting — read them all with: team drops --read --seat lead [w:${token}]`)!;
+    earlier.emit();
+    const one = pane(claudeBox(earlier.attempt.target.wake_line!));
+    const said: string[] = [];
+    const sources = scripts(one, true);
+    const scene = sceneOf(made, team, one, said, { sources });
+
+    await wakeUnreadDrops(scene, { unreadAfter: N });
+
+    expect(one.keys).toHaveLength(1);
+    expect(one.typed).toEqual([]);
+    expect(one.enters).toBe(0);
+    expect(said.some((line) => line.includes('an earlier wake line was still in its box'))).toBe(true);
+
+    await wakeUnreadDrops(scene, { unreadAfter: N });
+
+    expect(one.typed).toHaveLength(1);
+    expect(one.enters).toBeGreaterThan(0);
+  });
+
   test('a refused wake attempt leaves no reservation, so a second pass may still try', async () => {
     const made = world();
     const team = teamOf(teamText(made.root, lobbyDir(made.home)));

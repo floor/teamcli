@@ -488,6 +488,34 @@ async function withdrawLine(
   }
 }
 
+/**
+ * An earlier wake's own line, left in the box when its Enter did not submit it. Two spaced looks
+ * must show a screen with no turn running and a box holding exactly one of `lines`, then only that
+ * line is removed with the profile's clear keys. Other text, a dialog, a working screen or an
+ * unreadable screen gets no key. Null when there is no such line. The next pass wakes the seat on
+ * the empty box, so the count it names is current.
+ */
+export async function clearLeftoverWake(
+  host: TypedWakeHost,
+  pane: string,
+  cli: string,
+  lines: readonly string[],
+  options: { settleMs?: number; beforeEachKey?: () => boolean } = {},
+): Promise<{ line: string; removed: boolean; note: string } | null> {
+  const settleMs = options.settleMs ?? WAKE_ENTER_SETTLE_MS;
+  const sitting = (screen: string | null, line: string): boolean => screen !== null
+    && readScreen(cli, screen, WAKE_SCREEN).kind === 'unsent'
+    && boxHoldsText(cli, line, screen);
+  const first = await host.read(pane);
+  const line = lines.find((one) => sitting(first, one));
+  if (line === undefined) return null;
+  await host.wait(settleMs);
+  if (!sitting(await host.read(pane), line)) return null;
+  const fenced = options.beforeEachKey === undefined ? host : keyFenced(host, undefined, options.beforeEachKey);
+  const back = await withdrawLine(fenced, pane, cli, line, settleMs);
+  return back === null ? null : { line, ...back };
+}
+
 /** The host with every key path behind two gates: `each` is asked before every key of any kind,
  *  and the first key also waits for the one-shot `gate`. A false answer from either refuses that
  *  key and every later one (the pane takes nothing more). Reads pass through. */
