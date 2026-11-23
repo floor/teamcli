@@ -277,13 +277,14 @@ describe('fix/rc-reds-grant-widened independent verification', () => {
   });
 
   test('probe 4: wildcards admit order and trace immediately and follow the unreleased-ops rule', () => {
-    // 4a. Every command in the dispatcher is in GENERAL_OPS and has a measured release.
-    // The v0.5.16 tag measures analyse, checkpoint and show.
+    // 4a. Every command in the dispatcher is in GENERAL_OPS and has a measured release, except
+    // a route no release has shipped yet. The v0.5.16 tag measures analyse, checkpoint and show;
+    // `events` is in no tag, so it has no row until the release that first ships it.
     for (const cmd of Object.keys(commands)) {
       expect([...(GENERAL_OPS as readonly string[]), ...GENERAL_REFUSED_COMMANDS]).toContain(cmd);
     }
     const unreleased = GENERAL_OPS.filter((op: GeneralOp) => OP_FIRST_SHIPPED[op] === null).sort();
-    expect(unreleased).toEqual([]);
+    expect(unreleased).toEqual(['events']);
 
     // 4b. A wildcard grant signed at v0.5.11 admits `order` and `trace` right now, and reports the
     // four ops 0.5.12 first shipped and the three from v0.5.16 as later releases:
