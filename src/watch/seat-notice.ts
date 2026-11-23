@@ -322,7 +322,8 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
     }
     for (const [name, one] of stuckDue) {
       const stuck = one.stuck!;
-      if (input.toldElsewhere?.(name, stuck.cause) === true) {
+      // The older notice names no restart command, so an exited seat always gets this one.
+      if (stuck.cause !== 'exited' && input.toldElsewhere?.(name, stuck.cause) === true) {
         stuck.told = true;
         continue;
       }

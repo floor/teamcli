@@ -345,6 +345,15 @@ describe('stuck is not idle', () => {
     expect(w.sent).toHaveLength(1);
   });
 
+  test('an exited seat gets its restart command even if the older notice spoke first', async () => {
+    const w = world({ toldElsewhere: () => true });
+    const gone = seat('a', { running: false, quiet: false, recorded: 'ready' });
+    await w.at(T0, [seat('lead'), gone]);
+    await w.at(T0 + EXITED_CONFIRM_MS, [seat('lead'), gone]);
+    expect(w.sent).toHaveLength(1);
+    expect(w.sent[0]!.body).toContain('team restart a');
+  });
+
   test('a trouble the older notice already told is not told twice, either way round', async () => {
     const w = world({ toldElsewhere: () => true });
     const held = seat('a', { kind: 'permission', prompt: true, quiet: false });
