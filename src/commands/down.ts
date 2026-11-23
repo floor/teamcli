@@ -48,7 +48,7 @@ import type { ExitKeys, ExitTyping, Host } from '../launch/execute.ts';
 import { executePlan } from '../launch/execute.ts';
 import { seatRecordsCodexEndpoint, stopSeatCodexEndpoint, type EndpointStopRead } from '../launch/codex-endpoint.ts';
 import { reportedLiveAgent } from '../launch/agent.ts';
-import { downPlan, formatPlan, type DownSeat } from '../launch/plan.ts';
+import { downPlan, formatPlan, type DownSeat, type Step } from '../launch/plan.ts';
 import { acquireRunLock, runLockText } from '../launch/run-lock.ts';
 import { resetCliHookState } from '../launch/cli-hook.ts';
 import { removeInbox, type InboxRemoval } from '../mcp/register.ts';
@@ -1793,7 +1793,14 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
       log: (who, what) => logLine(dir, 'down', describeCaller(caller), `${who}: ${what}`, now()),
     };
     const report = await executePlan(plan, session, host);
-    if (!report.held) noteStopped();
+    // The record says what is true: a team with anything still up in its session stays running.
+    const stillUp = seatsStillUp(plan, seats, (name) => readState(dir).sessions[session]?.seats[name] !== undefined);
+    const partial = report.held || report.sessionLeft === true || stillUp.length > 0 || extra > 0;
+    if (!partial) noteStopped();
+    else if (stillUp.length > 0 || extra > 0 || report.sessionLeft === true) {
+      const humans = seats.filter((seat) => seat.human && stillUp.includes(seat.name)).map((seat) => seat.name);
+      host.say(`${stillUpLine(team.project, stillUp, humans, extra)}\n`);
+    }
     if (json) {
       const lines = said.filter((line) => line !== '');
       const summary = lines.at(-1) ?? `session ${session}: stopped`;
@@ -1804,11 +1811,12 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
         writeJson(io, 'team.down', {
           format: 1 as const,
           dry_run: false,
-          status: 'stopped',
+          status: partial ? 'partial' : 'stopped',
           action_summary: summary,
           project: team.project,
           session,
           seats: seatNames,
+          ...(partial ? { still_running: stillUp } : {}),
           notes,
         });
       }
@@ -1819,6 +1827,29 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
   } finally {
     runLock.release();
   }
+}
+
+/** The seats a finished stop left up: the plan never acted on them, or its act left their
+ *  record in place because the seat could not be proven gone. */
+export function seatsStillUp(plan: readonly Step[], seats: readonly { name: string }[], recorded: (name: string) => boolean): string[] {
+  const acted = new Set<string>();
+  for (const step of plan) {
+    if (step.kind !== 'skip' && step.do !== undefined && 'seat' in step.do && typeof step.do.seat === 'string') acted.add(step.do.seat);
+  }
+  return [...new Set(seats.map((seat) => seat.name))].filter((name) => !acted.has(name) || recorded(name));
+}
+
+/** The closing line of a stop that left something up: what is up, and the way to stop it. */
+export function stillUpLine(project: string, names: readonly string[], humans: readonly string[], extra: number): string {
+  const others = extra > 0 ? [`${extra} agent${extra === 1 ? '' : 's'} this team does not name`] : [];
+  const up = [...names, ...others];
+  const what = up.length > 0 ? `Still up: ${up.join(', ')}.` : 'Its session is still up.';
+  const stoppable = names.some((name) => !humans.includes(name)) || extra > 0;
+  const how = stoppable
+    ? ' `team down --wait` gives a working seat time to finish; the owner\'s `team down --abandon` closes a seat without asking.'
+    : up.length === 0 ? ' Run `team down` again.' : '';
+  const person = humans.length > 0 ? ` A person's pane (${humans.join(', ')}) is theirs to close.` : '';
+  return `team ${project}: not stopped, it stays running. ${what}${how}${person}`;
 }
 
 /** A team file read directly, with the project root and the `.agents` directory beside it. */

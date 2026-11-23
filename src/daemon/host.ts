@@ -3275,6 +3275,9 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       catch { return false; }
       if (stored !== canonical) return false;
       const provedSession = record.session;
+      // Herdr's default session is never stopped, so its running says nothing about this team:
+      // a complete `team down` there records stopped with the session still up.
+      if (provedSession === 'default') return false;
       const running = await sessionRunningAsync(provedSession, { signal: restoreAbort.signal });
       if (running !== true) return false;
       let wrote = false;

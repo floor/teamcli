@@ -148,6 +148,20 @@ describe('a stopped team the daemon is hosting', () => {
     expect(logText(home)).toContain(`restore ${root}: the registry team is stopped; automatic restore is disabled`);
   });
 
+  test('a complete stop in herdr\'s default session stays stopped, though that session is always up', async () => {
+    const { home, root } = scratch();
+    const id = stoppedRow(home, root, 'default');
+    const before = readFileSync(teamsFile(home), 'utf8');
+    sessionProbe = () => true;
+    const calls = { n: 0 };
+    await hostStopped(home, root, calls);
+    await until(() => logText(home).includes('automatic restore is disabled'));
+    expect(calls.n).toBe(0);
+    expect(getTeam(home, id)?.lifecycle).toBe('stopped');
+    expect(readFileSync(teamsFile(home), 'utf8')).toBe(before);
+    expect(logText(home)).not.toContain('stopped to running');
+  });
+
   test('a stopped row whose stored root is another folder is left unchanged', async () => {
     const { base, home, root } = scratch();
     const id = stoppedRow(home, root);

@@ -375,6 +375,8 @@ export type Report = {
   watchFailed: boolean;
   /** A seat or the watch was left behind, so the session must not be stopped. */
   held: boolean;
+  /** `team down` asked the terminal host to stop the session and it did not. */
+  sessionLeft?: true;
   dropped: readonly string[];
   /** The restore sweep's outcome per seat, in the plan's order. Empty when the caller passed
    *  no `restoreSeats` (`down`, `restart`, `reload`, `add`, `remove`). */
@@ -829,6 +831,7 @@ export async function executePlan(
   // command: the run holds instead of leaving two watches on the route.
   let watchHeld = false;
   let held = false;
+  let sessionLeft = false;
   let abort = false;
   // `q` (and Ctrl-C, which is the same): the run stops cleanly after the loop — what this
   // invocation created is closed, and every seat without a final record gets one (§3).
@@ -3783,6 +3786,7 @@ export async function executePlan(
           break;
         }
         if (!host.stopSession(op.session)) {
+          sessionLeft = true;
           host.say(`session ${op.session}: it did not stop\n`);
           break;
         }
@@ -4028,7 +4032,7 @@ export async function executePlan(
     settledReady: finalReady,
     reasons: leftOutReasons,
   });
-  return { serverFailed, watchFailed, held, dropped: [...dropped], restoreBuckets };
+  return { serverFailed, watchFailed, held, ...(sessionLeft ? { sessionLeft: true as const } : {}), dropped: [...dropped], restoreBuckets };
 }
 
 // A vendor notice is classified by its predicate whatever version the CLI reports — a reading is

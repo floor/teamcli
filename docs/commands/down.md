@@ -125,7 +125,7 @@ the folder, registry id and project name are checked, the team file is not, and 
 | Outcome | What is printed | Exit |
 | --- | --- | --- |
 | the seats it could stop were stopped | `<seat>: stopped` per seat; `session <session>: stopped and cleared` | 0 |
-| a seat was left running — busy, blocked, at its own exit question, on an unreadable screen | its `  skip` line, and the last line naming it | 0 |
+| a seat was left running — busy, blocked, at its own exit question, on an unreadable screen | its `  skip` line, then `team <project>: not stopped, it stays running. Still up: <seats>.` and how to stop them. The team stays `running` | 0 |
 | there was nothing to stop | `session <session> is not running: nothing to stop` | 0 |
 | `--dry-run` | the plan; `dry run: nothing was run` | the refusal's own exit, else 0 |
 | the down grant, or the client run it admits, does not verify (`down.client-refused`) | `team down: <reason and the owner's next step>`; nothing ran | 1 |
@@ -134,7 +134,7 @@ the folder, registry id and project name are checked, the team file is not, and 
 
 `--json` prints one `team.down` document instead: `project`, `session`, the seat names the file
 declares as `seats`, the working lines as collapsed `notes`, and the closing line as
-`action_summary`; `dry_run` is `false` and `status` is `stopped`. A session that is not running is
+`action_summary`; `dry_run` is `false` and `status` is `stopped`, or `partial` with the seats still up as `still_running` when the run left any. A session that is not running is
 `status` `idle`, and every line it printed is a note. With `--dry-run` it prints the plan as
 `plan` — the warning first when there is one, then one step per plan line, `prefix` `+`, `!` or
 `skip` — with `dry_run` `true` and `status` `dry-run`. A refusal under `--json` prints the
