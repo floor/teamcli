@@ -462,6 +462,36 @@ describe('message state from the mailbox', () => {
     expect(readFileSync(feedPaths(w.home, 'floor').journal, 'utf8')).not.toContain(SECRET_BODY);
   });
 
+  test('a record in a tree or seat folder that appears after the watch began still makes a line', async () => {
+    const w = world();
+    messageKeyOf(w.home);
+    const f = follow(w, ['--entity', 'floor', '--kind', 'message']);
+    await started(f);
+    // No mail tree existed: the folder and the record land together.
+    const folder = drop(w, w.alpha);
+    writeFileSync(join(folder, id), JSON.stringify({ body: SECRET_BODY }));
+    expect(await f.until((lines) => changes(lines).some((line) => line.ref === id))).toBe(true);
+    const second = '12345678-3333-4333-8333-333333333333';
+    const other = join(w.alpha.root, '.agents', 'send-drops', 'alpha', 'newseat');
+    mkdirSync(other);
+    writeFileSync(join(other, second), JSON.stringify({ body: SECRET_BODY }));
+    expect(await f.until((lines) => changes(lines).some((line) => line.ref === second && line.seat === 'newseat'))).toBe(true);
+    await f.stop();
+  });
+
+  test('records already in a folder when the watch begins are history, not news', async () => {
+    const w = world();
+    messageKeyOf(w.home);
+    const folder = drop(w, w.alpha);
+    writeFileSync(join(folder, id), JSON.stringify({ body: SECRET_BODY }));
+    await Bun.sleep(30);
+    const f = follow(w, ['--entity', 'floor', '--kind', 'message'], { heartbeatMs: 40 });
+    await started(f);
+    await Bun.sleep(200);
+    await f.stop();
+    expect(changes(f.lines()).filter((line) => line.ref === id && line.patch?.state === 'new').length).toBeLessThanOrEqual(1);
+  });
+
   test('a receipt that does not verify makes no line', async () => {
     const w = world();
     messageKeyOf(w.home);
@@ -578,6 +608,33 @@ describe('access, per line', () => {
     log(w, w.alpha, { kind: 'seat.done', seat: 'lead' });
     expect(await Promise.race([f.running, Bun.sleep(3_000).then(() => 'still running')])).toBe(1);
     expect(changes(f.lines()).map((line) => line.patch?.state)).toEqual(['idle']);
+  });
+
+  test('losing one of two grants stops that team\'s lines and keeps the other\'s', async () => {
+    const w = world();
+    const first = grant(w, w.alpha);
+    grant(w, w.beta);
+    const f = follow(w, ['--client', first.path, '--key', w.keyPath], {}, w.alpha.root);
+    await started(f);
+    log(w, w.alpha, { kind: 'seat.idle', seat: 'lead' });
+    expect(await f.until((lines) => changes(lines).length === 1)).toBe(true);
+    expect(appendClientRevocation(w.home, first.id, { key: keyOf(w.home) }).ok).toBe(true);
+    await Bun.sleep(1_100);
+    log(w, w.alpha, { kind: 'seat.done', seat: 'lead' });
+    log(w, w.beta, { kind: 'seat.working', seat: 'lead' });
+    expect(await f.until((lines) => changes(lines).some((line) => line.team === 'beta'))).toBe(true);
+    await f.stop();
+    expect(changes(f.lines()).map((line) => `${String(line.team)}:${String(line.patch?.state)}`)).toEqual(['alpha:idle', 'beta:working']);
+  });
+
+  test('a stream that named a team ends when its grant for that team goes', async () => {
+    const w = world();
+    const first = grant(w, w.alpha);
+    grant(w, w.beta);
+    const f = follow(w, ['--client', first.path, '--key', w.keyPath, '--team', 'alpha'], { heartbeatMs: 30 }, w.alpha.root);
+    await started(f);
+    expect(appendClientRevocation(w.home, first.id, { key: keyOf(w.home) }).ok).toBe(true);
+    expect(await Promise.race([f.running, Bun.sleep(3_000).then(() => 'still running')])).toBe(1);
   });
 
   test('a request naming no team stays the owner\'s', () => {

@@ -194,6 +194,7 @@ export async function runEvents(argv: string[], io: Io, sources: EventsSources =
 
   // A team this reader may not see is refused by name, the way `status --team` is, rather than
   // answered with a silence that looks like a team with no news.
+  const namedIds = new Set<string>();
   if (teamNames !== null) {
     const known = teamsOfEntity(sources.home, reader.entity, reader.also());
     const scope = reader.scope();
@@ -202,8 +203,17 @@ export async function runEvents(argv: string[], io: Io, sources: EventsSources =
       if (team === undefined || scope === null || (!scope.entityWide && !scope.teams.has(team.id))) {
         return refused(io, `team "${name}" is not in what this caller may read`, json);
       }
+      namedIds.add(team.id);
     }
   }
+  /** The reader's scope, or null once it may no longer read what it asked for: no team at all, or
+   *  a team it named. Staying open on a named team it lost would look like a team with no news. */
+  const standing = (): FeedScope | null => {
+    const scope = reader.scope();
+    if (scope === null || scope.entityWide) return scope;
+    for (const id of namedIds) if (!scope.teams.has(id)) return null;
+    return scope;
+  };
 
   let denied = false;
   let stop: () => void = () => undefined;
@@ -218,7 +228,7 @@ export async function runEvents(argv: string[], io: Io, sources: EventsSources =
     for (const line of lines) {
       if (line.seq <= cursor) continue;
       cursor = line.seq;
-      const scope = reader.scope();
+      const scope = standing();
       if (scope === null) {
         denied = true;
         stop();
@@ -281,7 +291,7 @@ export async function runEvents(argv: string[], io: Io, sources: EventsSources =
       const onSignal = (): void => stop();
       const timer = setInterval(() => {
         feed.sweep();
-        const scope = reader.scope();
+        const scope = standing();
         if (scope === null) {
           denied = true;
           stop();

@@ -13,7 +13,7 @@
 // Several followers can run at once. The pump takes the journal lock, reads what others appended,
 // and adds only what is still missing, so each change gets one seq whoever saw it first.
 import { randomBytes, type KeyObject } from 'node:crypto';
-import { readFileSync, watch, type FSWatcher } from 'node:fs';
+import { readFileSync, readdirSync, watch, type FSWatcher } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { mkdirSync } from '../host/guarded-fs.ts';
 import { actionRequestsFolder } from '../client/team-create.ts';
@@ -82,6 +82,27 @@ export function teamsOfEntity(home: string, entity: string | null, also: Readonl
   }
 }
 
+/** The `<session>/<seat>` folders under one mail tree. */
+function seatFoldersOf(tree: string): string[] {
+  const out: string[] = [];
+  let sessions: string[];
+  try {
+    sessions = readdirSync(tree);
+  } catch {
+    return out;
+  }
+  for (const session of sessions) {
+    try {
+      for (const entry of readdirSync(join(tree, session), { withFileTypes: true })) {
+        if (entry.isDirectory()) out.push(`${session}/${entry.name}`);
+      }
+    } catch {
+      // Not a folder, or just removed.
+    }
+  }
+  return out;
+}
+
 export type FeedOptions = {
   home: string;
   entity: string | null;
@@ -134,6 +155,9 @@ export class ChangeFeed {
    *  the parse of anything a stat shows unchanged. */
   private readonly definitions = new Map<string, string>();
   private requestsSeen: string | null = null;
+  /** The `<session>/<seat>` folders each mail tree held when its watch began, and since. */
+  private readonly seatFolders = new Map<string, Set<string>>();
+  private readonly rescan = new Map<string, FeedTeam>();
 
   constructor(options: FeedOptions) {
     this.home = options.home;
@@ -203,6 +227,7 @@ export class ChangeFeed {
   private flush(): void {
     if (this.closed) return;
     if (this.retrying) this.attachMissing();
+    if (this.rescan.size > 0) this.scanNewFolders();
     // Told only that the journal grew: another follower did the work, and reading it needs no lock.
     const lines = isClean(this.dirty) ? this.journal.refresh() : this.pumpNow();
     if (lines.length > 0) this.onLines(lines);
@@ -303,21 +328,59 @@ export class ChangeFeed {
       }
     });
     for (const tree of sessionMailRoots(team.root)) {
+      const wasMissing = this.missing.has(`r:${tree}`);
       this.attach(tree, true, (name) => {
         if (name === null) {
           this.dirty.logs.add(team.id);
         } else if (mailChangeOf(name) !== null) {
-          const byTree = this.dirty.mail.get(team.id) ?? new Map<string, Set<string>>();
-          const names = byTree.get(tree) ?? new Set<string>();
-          names.add(name);
-          byTree.set(tree, names);
-          this.dirty.mail.set(team.id, byTree);
+          this.queueMail(team, tree, name);
+        } else if (name.split('/').length <= 2) {
+          // A session or seat folder: a new one may have been written to before its own
+          // notifications started.
+          this.rescan.set(tree, team);
         } else {
           return;
         }
         this.schedule();
       });
+      if (this.watchers.has(`r:${tree}`) && !this.seatFolders.has(tree)) {
+        // What stands when the watch starts is history, and none of it is news. A tree that
+        // appears later is entirely new.
+        this.seatFolders.set(tree, new Set(wasMissing ? [] : seatFoldersOf(tree)));
+        if (wasMissing) this.rescan.set(tree, team);
+      }
     }
+  }
+
+  private queueMail(team: FeedTeam, tree: string, name: string): void {
+    const byTree = this.dirty.mail.get(team.id) ?? new Map<string, Set<string>>();
+    const names = byTree.get(tree) ?? new Set<string>();
+    names.add(name);
+    byTree.set(tree, names);
+    this.dirty.mail.set(team.id, byTree);
+  }
+
+  /** Reads each seat folder that appeared since the watch began, once. */
+  private scanNewFolders(): void {
+    for (const [tree, team] of this.rescan) {
+      const known = this.seatFolders.get(tree) ?? new Set<string>();
+      this.seatFolders.set(tree, known);
+      for (const folder of seatFoldersOf(tree)) {
+        if (known.has(folder)) continue;
+        known.add(folder);
+        let files: string[];
+        try {
+          files = readdirSync(join(tree, folder));
+        } catch {
+          continue;
+        }
+        for (const file of files) {
+          const name = `${folder}/${file}`;
+          if (mailChangeOf(name) !== null) this.queueMail(team, tree, name);
+        }
+      }
+    }
+    this.rescan.clear();
   }
 
   private collect(state: FeedState, dirty: Dirty): { drafts: FeedDraft[]; again: boolean } {
