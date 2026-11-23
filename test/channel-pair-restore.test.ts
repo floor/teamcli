@@ -101,6 +101,18 @@ describe('an empty shell prompt, read from the screen', () => {
     expect(bareShellEmptyPrompt(null)).toBe(false);
     expect(bareShellEmptyPrompt('\n\n  \n')).toBe(false);
   });
+
+  test('zsh\'s stock prompt is empty only as this machine\'s own short name and the glyph', () => {
+    expect(bareShellEmptyPrompt('server% ', 'server')).toBe(true);
+    expect(bareShellEmptyPrompt('some output\nserver%\n\n', 'server.example.net')).toBe(true);
+    expect(bareShellEmptyPrompt('server# ', 'server')).toBe(true);
+    // Typed text after it, another machine's name, a continuation, a name with no glyph.
+    expect(bareShellEmptyPrompt('server% ls', 'server')).toBe(false);
+    expect(bareShellEmptyPrompt('other% ', 'server')).toBe(false);
+    expect(bareShellEmptyPrompt('server% cat <<EOF\nheredoc>', 'server')).toBe(false);
+    expect(bareShellEmptyPrompt('server', 'server')).toBe(false);
+    expect(bareShellEmptyPrompt('%', '')).toBe(false);
+  });
 });
 
 const ROOT = '/fixture/acme';

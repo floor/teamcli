@@ -6,15 +6,21 @@
 // nothing after it but spaces — with the folder line the shell prints above it (a path from `~`
 // or `/`, as the panes on this machine show: `~/Code/floor/md3.io main *1 ?1` then `❯`). A
 // continuation prompt (`>`), a glyph closing typed text (`❯ echo #`, `❯ cat >`), no text, or any
-// other shape is not proof, and the caller leaves the pane alone.
+// other shape is not proof, and the caller leaves the pane alone. The one other shape is zsh's
+// stock prompt on a machine with no prompt theme: this machine's short name and the glyph, alone
+// on the last line (`server% `, `server# ` for root). Typed text after it is not this shape.
+import { hostname } from 'node:os';
 import { plainText } from './plain.ts';
 
 /** The primary prompt glyphs. `>` is the shell's continuation prompt and is never one. */
 const PRIMARY = new Set(['❯', '$', '%', '#']);
 
-export function bareShellEmptyPrompt(text: string | null | undefined): boolean {
+export function bareShellEmptyPrompt(text: string | null | undefined, host: string = hostname()): boolean {
   if (typeof text !== 'string' || text === '') return false;
   const lines = plainText(text).split('\n').map((line) => line.replace(/\s+$/u, '')).filter((line) => line.trim() !== '');
+  const last = lines[lines.length - 1];
+  const short = host.split('.')[0] ?? '';
+  if (short !== '' && (last === `${short}%` || last === `${short}#`)) return true;
   if (lines.length < 2) return false;
   const prompt = lines[lines.length - 1]!;
   const folder = lines[lines.length - 2]!;
