@@ -792,7 +792,7 @@ describe('the developer bundle: the manager\'s list plus the pacing and work com
     expect(canonicalBundleOps(['resume', 'status', 'pause', 'add'], 'developer')).toEqual(['status', 'add', 'pause', 'resume']);
     // The other bundles are untouched.
     expect([...MANAGER_ELIGIBLE_OPS].filter((op) => op !== 'events') as BundleOp[]).toEqual(MANAGER_OPS);
-    expect([...BUNDLE_ELIGIBLE_OPS]).toEqual(['status', 'list', 'check', 'feed', 'messages', 'send', 'up', 'down']);
+    expect([...BUNDLE_ELIGIBLE_OPS]).toEqual(['status', 'list', 'check', 'feed', 'messages', 'events', 'send', 'up', 'down']);
     expect([...OPERATOR_DEFAULT_OPS]).toEqual(['status', 'list', 'check', 'feed', 'messages', 'send', 'up', 'down']);
   });
 
