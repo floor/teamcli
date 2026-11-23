@@ -575,6 +575,27 @@ describe('how an http sink authenticates', () => {
     expect(read.ok).toBe(false);
     if (!read.ok) expect(read.why).not.toContain('not base64');
   });
+
+  // Node's decoder takes each of these silently, so only a re-encode shows they are not canonical.
+  test.each([
+    ['padding on a whole group', 'QUJD='],
+    ['padding that does not complete a group', 'QUJDRA='],
+    ['non-zero trailing bits', 'QUJ='],
+    ['two alphabets in one value', 'ab+_'],
+  ])('a whsec_ secret with %s reports not ready, sends nothing and is not printed', async (_name, encoded) => {
+    expect(standardWebhookKey(`whsec_${encoded}`)).toBeNull();
+    const { read, calls } = await sinkWith(`whsec_${encoded}`);
+    expect(read.ok).toBe(false);
+    if (!read.ok) expect(read.why).not.toContain(encoded);
+    expect(calls).toHaveLength(0);
+  });
+
+  test('canonical secrets keep their key, padded, unpadded and url-safe', () => {
+    const bytes = Buffer.from([0xfb, 0xff, 0x01, 0x02]);
+    expect(standardWebhookKey(`whsec_${bytes.toString('base64')}`)).toEqual(bytes);
+    expect(standardWebhookKey(`whsec_${bytes.toString('base64').replace(/=+$/, '')}`)).toEqual(bytes);
+    expect(standardWebhookKey(`whsec_${bytes.toString('base64url')}`)).toEqual(bytes);
+  });
 });
 
 describe('the self-ping', () => {

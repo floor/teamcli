@@ -34,12 +34,18 @@ const NEVER_ARRIVED = new Set([
   'ConnectionRefused', 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'FailedToOpenSocket',
 ]);
 
-/** The HMAC key of a `whsec_` secret, or null when the part after the prefix is not base64. */
+/** The HMAC key of a `whsec_` secret, or null unless the part after the prefix is canonical base64
+ *  in one alphabet. Node's decoder accepts bad padding silently, so the bytes must encode back. */
 export function standardWebhookKey(secret: string): Buffer | null {
-  const encoded = secret.slice('whsec_'.length);
-  if (!/^[A-Za-z0-9+/_-]+={0,2}$/.test(encoded) || encoded.replace(/=+$/, '').length % 4 === 1) return null;
-  const key = Buffer.from(encoded, 'base64');
-  return key.length === 0 ? null : key;
+  const parts = /^([A-Za-z0-9+/_-]+)(={0,2})$/.exec(secret.slice('whsec_'.length));
+  if (parts === null) return null;
+  const [, text = '', padding = ''] = parts;
+  if (padding.length > 0 && (text.length + padding.length) % 4 !== 0) return null;
+  const urlSafe = /[-_]/.test(text);
+  if (urlSafe && /[+/]/.test(text)) return null;
+  const encoding = urlSafe ? 'base64url' : 'base64';
+  const key = Buffer.from(text, encoding);
+  return key.length > 0 && key.toString(encoding).replace(/=+$/, '') === text ? key : null;
 }
 
 /** `v1,<base64 HMAC-SHA256>` over `{id}.{timestamp}.{raw body}`. */
