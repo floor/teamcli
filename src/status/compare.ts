@@ -490,7 +490,11 @@ export function compare(
       // profile reads leaves herdr's word standing, and the note with it.
       const theirWord = herdrUnreliable(seat.cli);
       const switchReason = screen.kind === 'rate limit' ? screen.reason : undefined;
-      const word = switchReason !== undefined ? 'blocked' : theirWord ? screenWord(screen) : agent.status;
+      // Turns that keep failing with one API error: herdr's done is the prompt coming back, not
+      // finished work.
+      const failingStatus = screen.kind === 'provider error' && screen.reason === 'repeated-api-error'
+        && (agent.status === 'idle' || agent.status === 'done') ? screen.status : undefined;
+      const word = switchReason !== undefined || failingStatus !== undefined ? 'blocked' : theirWord ? screenWord(screen) : agent.status;
       // `done` is as free as `idle`: delivery types into either one (`deliver.ts`), and the
       // watch's unsent check covers both (`pass.ts`). The report reads them the same way.
       const quiet = word === 'idle' || word === 'done';
@@ -506,7 +510,7 @@ export function compare(
       // else about the seat moves — no verdict, no difference.
       const unread = quiet && screen.kind === 'unknown';
       const quotaOut = quiet && switchReason === undefined ? quotaOutText(screen) : null;
-      const mark = isUnsent ? ' (unsent text)' : unread ? ' (screen not recognised)' : switchReason !== undefined && switchReason !== 'out of tokens' ? ` (${switchReason})` : '';
+      const mark = failingStatus !== undefined ? ` (API Error ${failingStatus} on repeated turns)` : isUnsent ? ' (unsent text)' : unread ? ' (screen not recognised)' : switchReason !== undefined && switchReason !== 'out of tokens' ? ` (${switchReason})` : '';
       // Out of tokens replaces herdr's idle or done. A profile wall that already named a reset
       // keeps its own quota word.
       const tokens = outOfTokensState(screen);

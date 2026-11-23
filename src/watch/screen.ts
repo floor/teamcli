@@ -4,7 +4,7 @@
 // runs on the plain form, and the styling tells a greyed suggestion from typed text.
 import { readFileSync } from 'node:fs';
 import { stripSgr } from '../ansi.ts';
-import { modelFaultTail, outOfTokensReset, outOfTokensTail } from '../quota/token-fallback.ts';
+import { modelFaultTail, outOfTokensReset, outOfTokensTail, repeatedApiErrorTail } from '../quota/token-fallback.ts';
 import { classifyLines, composerBox, composeLines, foldMarked, foldOf, questionTextOf, statusRowOf, type Box, type Fold, type QuestionReading, type ReadClock, type ScreenOptions } from './screen-core.ts';
 import type { ScreenData, VersionRange } from './screen-data.ts';
 import { quotaFor } from '../profiles/profile.ts';
@@ -52,10 +52,12 @@ export type Screen =
                                      // and this screen; an operator's to act on otherwise
   | { kind: 'vendor notice' }        // the CLI's own notice, an update screen for one: carried
                                      // only by a captured, versioned record, and never answered
-  | { kind: 'provider error'; reason?: 'model' } // the CLI's provider failed mid-response and
-                                     // the prompt is back: a transient error, never typed into;
-                                     // `model`: the turn failed on the model itself (a launch or
-                                     // model fault, never quota)
+  | { kind: 'provider error'; reason?: 'model' | 'repeated-api-error'; status?: string } // the
+                                     // CLI's provider failed mid-response and the prompt is back:
+                                     // a transient error, never typed into; `model`: the turn
+                                     // failed on the model itself (a launch or model fault, never
+                                     // quota); `repeated-api-error`: consecutive turns ended on the
+                                     // same client error, named by `status`
   | { kind: 'rate limit'; reset: Reset | null; reason?: string } // a usage limit, with the reset the
                                      // screen names and how it words it, or null when it names none;
                                      // a matched rule may also name an action the screen requires
@@ -180,6 +182,10 @@ export function withOutOfTokens(cli: string, text: string, screen: Screen, optio
   // A draft in the box stays unsent: the model-fault reading never hides typed text.
   if ((screen.kind === 'idle' || screen.kind === 'unknown') && modelFaultTail(cli, text) && !limitTailIsHistory(data, text, options)) {
     return { kind: 'provider error', reason: 'model' };
+  }
+  if (screen.kind === 'idle' || screen.kind === 'unknown') {
+    const status = repeatedApiErrorTail(cli, text);
+    if (status !== null) return { kind: 'provider error', reason: 'repeated-api-error', status };
   }
   if (!outOfTokensTail(cli, text)) return screen;
   if (limitTailIsHistory(data, text, options)) return screen;

@@ -41,6 +41,42 @@ export function modelFaultTail(cli: string, text: string): boolean {
   return MODEL_FAULT.test(lines.slice(-TAIL_LINES).join('\n'));
 }
 
+// Not a limit either: the endpoint refuses the same request every turn, so the seat returns to its
+// prompt and the terminal host calls it done. Only a client error counts: a 408, a 429 or a 5xx can
+// pass on its own. The row layout comes from the printed text "API Error: <status>"; no capture of
+// a failing seat is on file, so anything else between two errors reads as a seat that moved on.
+const API_ERROR_ROWS = 40;
+const API_ERROR_ROW = /^\s*(?:[⎿⏺●]\s*)?API Error: (4\d\d)\b/;
+const API_ERROR_PASSES = new Set(['408', '429']);
+const EMPTY_BOX_ROW = /^\s*[│|]?\s*[❯>]\s*[│|]?\s*$/;
+const PROMPT_ROW = /^\s*[❯>](?:\s|$)/;
+const ANSWER_ROW = /^\s*[⏺●]/;
+const NEUTRAL_ROW = /^\s*(?:$|[─━]{3,}\s*$|[✢✳✶✻✼✽])/;
+
+/** The status of the API error the last two turns above an empty box both ended on, or null. */
+export function repeatedApiErrorTail(cli: string, text: string): string | null {
+  if (cli !== 'claude-code') return null;
+  const rows = stripSgr(text).split('\n').map((line) => line.trimEnd()).slice(-API_ERROR_ROWS);
+  const box = rows.findLastIndex((row) => EMPTY_BOX_ROW.test(row));
+  let newest: string | null = null;
+  for (let index = box - 1; index >= 0; index -= 1) {
+    const row = rows[index] ?? '';
+    if (NEUTRAL_ROW.test(row)) continue;
+    const status = API_ERROR_ROW.exec(row)?.[1];
+    if (status !== undefined) {
+      if (API_ERROR_PASSES.has(status)) return null;
+      if (newest !== null) return status === newest ? status : null;
+      newest = status;
+      continue;
+    }
+    if (ANSWER_ROW.test(row)) return null;
+    // Under the newest error only its own wrapped, indented rows may stand; a prompt there is a
+    // turn that has not answered yet. Between the two errors, the prompt that started the turn.
+    if (PROMPT_ROW.test(row) ? newest === null : !/^\s/.test(row)) return null;
+  }
+  return null;
+}
+
 /** Weekly quota left, in percent, under which the lead is warned. The file does not set another. */
 export const TOKEN_WARN_PERCENT = 20;
 

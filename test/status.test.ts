@@ -193,6 +193,15 @@ function approveOnDisk() {
 }
 
 describe('team status', () => {
+  test('a seat herdr calls done while its turns keep failing with one API error reads blocked and says why', () => {
+    const parsed = validateTeamFile(example);
+    if (!parsed.ok) throw new Error('the example fixture does not validate');
+    const failure = '  ⎿  API Error: 400 {"type":"error"}';
+    const failing = `❯ one\n${failure}\n\n❯ two\n${failure}\n\n${'─'.repeat(40)}\n${claudeScreen('Opus 5.5')}`;
+    const result = compare(parsed.team, 'acme-web', emptySession(), { ...built(), screens: { ...built().screens, 'w3:p1': failing } }, NOW);
+    expect(result.rows.find((row) => row.name === 'deepseek-acme')?.state).toBe('blocked (API Error 400 on repeated turns)');
+  });
+
   test('a registry DeepSeek baseline is never read as the Claude CLI\'s default model', () => {
     const parsed = validateTeamFile(example);
     if (!parsed.ok) throw new Error('the example fixture does not validate');

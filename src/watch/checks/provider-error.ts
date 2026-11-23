@@ -12,7 +12,7 @@ import type { Reset, Screen } from '../screen.ts';
 // exactly as the screen words it (a clock after `at`, a span after `in`), or saying plainly that
 // the screen names none.
 
-type Held = { kind: 'provider error'; reason?: 'model' } | { kind: 'rate limit'; reset: Reset | null; reason?: string };
+type Held = { kind: 'provider error'; reason?: 'model' | 'repeated-api-error'; status?: string } | { kind: 'rate limit'; reset: Reset | null; reason?: string };
 
 function held(screen: Screen): Held | null {
   if (screen.kind === 'provider error') return screen;
@@ -32,6 +32,9 @@ function textOf(name: string, account: string | null, state: Held): string {
   if (state.kind === 'provider error' && state.reason === 'model') {
     return `${name} fails on its model ("issue with the selected model"): a launch or model fault, not quota; a seat restored without its launcher is relaunched by team up`;
   }
+  if (state.kind === 'provider error' && state.reason === 'repeated-api-error') {
+    return `${name} is not done: its turns keep failing with API Error ${state.status ?? ''}. Nothing was restarted; a resume carries the same conversation, a fresh restart does not`;
+  }
   if (state.kind === 'provider error') return `${name} shows a provider error: connection lost, and no capture names a retry`;
   if (state.reason !== undefined) return `${name} ${state.reason}`;
   const on = account === null ? '' : ` on ${account}`;
@@ -48,6 +51,8 @@ export const providerError: SeatCheck = {
     // The two states are different events — a prompt (the owner waits on a reset) and a blocked
     // seat — so each has its own key. The bus mapping reads the key, never the prose.
     const key = state.kind === 'rate limit' ? `rate-limit:${seat.name}` : `provider-error:${seat.name}`;
+    // Turns that keep failing are the lead's to act on: it can restart the seat.
+    if (state.kind === 'provider error' && state.reason === 'repeated-api-error') return reported(ctx.once(key, text, 'orchestrator'));
     // A provider error is one episode and one line. The report is addressed to the owner, and
     // the blocked-seat routing still carries the operator, so both see that one event.
     if (state.kind === 'provider error') return reported(ctx.once(key, text, 'owner'));
