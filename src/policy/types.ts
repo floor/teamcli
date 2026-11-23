@@ -168,6 +168,7 @@ export const ENFORCED_POLICY_NAMES = [
   'pretrust',
   'first-run-admission',
   'seat-notice',
+  'wake-limit',
 ] as const;
 
 export type EnforcedPolicyName = (typeof ENFORCED_POLICY_NAMES)[number];
@@ -1404,6 +1405,18 @@ function parseWatchdogAuto(raw: unknown): number | null {
   return raw === 0 || raw === 1 ? raw : null;
 }
 
+/** The typed wake lines a retry of older unread mail may put into one pane in an hour, when no
+ *  level declares `wake-limit` (src/watch/wake-limit.ts). */
+export const WAKE_LIMIT_DEFAULT = 30;
+
+const WAKE_LIMIT_MAX = 3600;
+
+function parseWakeLimit(raw: unknown): number | 'off' | null {
+  if (raw === 'off') return 'off';
+  const value = typeof raw === 'string' && /^[1-9][0-9]*$/.test(raw) ? Number.parseInt(raw, 10) : raw;
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= WAKE_LIMIT_MAX ? value : null;
+}
+
 export const POLICY_CATALOGUE: Readonly<Record<CataloguePolicyName, PolicySpec<any>>> = {
   'dev-mode': {
     name: 'dev-mode',
@@ -2536,6 +2549,20 @@ export const POLICY_CATALOGUE: Readonly<Record<CataloguePolicyName, PolicySpec<a
     valueProblem: (raw: unknown) => (raw === 'off' || parseDurationSeconds(raw) !== null
       ? null
       : 'policy "seat-notice" is off, or a settle time such as 10s or 1m'),
+    isWithin: () => true,
+  },
+  // How many typed wake lines a retry of older unread mail may put into one pane in an hour, or
+  // `off`. Any level may set it in either direction and the nearest level wins: it paces a retry
+  // and grants nothing. New mail is never held, and the main orchestrator's pane keeps its own
+  // limit (src/send/main-pane-fallback.ts), which this policy does not read.
+  'wake-limit': {
+    name: 'wake-limit',
+    kind: 'enforced',
+    levels: ['entity', 'project', 'team', 'seat'],
+    defaultValue: WAKE_LIMIT_DEFAULT,
+    gateLifting: false,
+    parseValue: parseWakeLimit,
+    valueProblem: () => `policy "wake-limit" is off, or a whole number of lines per hour from 1 to ${String(WAKE_LIMIT_MAX)}, such as 30`,
     isWithin: () => true,
   },
   // Captured trust records for a start folder. `project` writes only a record this build has

@@ -90,3 +90,15 @@ test('--json carries the pause record', async () => {
   expect(code).not.toBe(2);
   expect((JSON.parse(io.out) as { pause?: unknown }).pause).toEqual(pause);
 });
+
+test('a wake line the wake-limit policy held back is said, with its value and where it came from', async () => {
+  const dir = plainProject();
+  const seat = /^\s+name:\s*(\S+)/m.exec(example)![1]!;
+  const dropDir = join(dir, '.agents', 'send-drops', 'acme-web', seat);
+  mkdirSync(dropDir, { recursive: true });
+  const heldAt = NOW.getTime() - 60_000;
+  writeFileSync(join(dropDir, '.wake-lines.json'), `${JSON.stringify({ at: [], held: heldAt, limit: 12, from: 'seat' })}\n`);
+  const io = testIo(dir, { kind: 'owner' });
+  await runStatus(['--all'], io, { ...sources, home: dir });
+  expect(io.out).toContain(`${seat}: the hourly cap of 12 typed wake lines (set on the seat) held a wake line back at ${new Date(heldAt).toISOString()}`);
+});
