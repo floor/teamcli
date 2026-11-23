@@ -535,10 +535,11 @@ describe('how an http sink authenticates', () => {
     return { read: readBridgeSink(path, { fetchImpl, ...(nowMs === undefined ? {} : { nowMs }) }), calls };
   };
 
-  test('the signature matches the published Standard Webhooks example', () => {
-    const key = standardWebhookKey('whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw') as Buffer;
-    expect(standardWebhookSignature(key, 'msg_p5jXN8AQM9LWM0D4loKWxJek', 1614265330, '{"test": 2432232314}'))
-      .toBe('v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE=');
+  // The worked example in Svix's manual-verification guide: a value this code did not produce.
+  test('the signature matches the published worked example', () => {
+    const key = standardWebhookKey('whsec_plJ3nmyCDGBKInavdOK15jsl') as Buffer;
+    expect(standardWebhookSignature(key, 'msg_loFOjxBNrRLzqYUf', 1731705121, '{"event_type":"ping","data":{"success":true}}'))
+      .toBe('v1,rAvfW3dJ/X/qxhsaXPOyyCGmRKsaKWcsNccKXlIktD0=');
   });
 
   test('a whsec_ secret signs each post with one id and a fresh timestamp, and is never sent', async () => {
