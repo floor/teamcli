@@ -1,5 +1,5 @@
 import { existsSync, realpathSync } from 'node:fs';
-import { claudeTokenSeats } from '../settings/claude-auth-policy.ts';
+import { anthropicClaudeSeat, claudeTokenSeats } from '../settings/claude-auth-policy.ts';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -80,7 +80,7 @@ import { recordSidebarReloads } from '../registry/sidebar-reloads.ts';
 import { cleanedIo, type Command, type Io } from '../io.ts';
 import { endpointCleanupHost } from '../launch/endpoint-cleanup.ts';
 import { reportedLiveAgent } from '../launch/agent.ts';
-import { installCliHooks, plannedCliHooks, resetCliHookState, restorePresenceBinding } from '../launch/cli-hook.ts';
+import { dropClaudeRoutes, installCliHooks, plannedCliHooks, resetCliHookState, restorePresenceBinding } from '../launch/cli-hook.ts';
 import { executePlan, launchKind, restoreSummaryOf, type Report, type RestoreSweepSummary } from '../launch/execute.ts';
 import { launcherCoverRefusal } from '../launch/launcher-cover.ts';
 import { isShippedLauncher } from '../launchers/shipped.ts';
@@ -4628,6 +4628,13 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     // restore sweep finding every seat healthy) must not touch a running seat's file at all —
     // its mtime is that seat's declaration, and writing it is not this pass's to do.
     const launched = new Set(launchedSeats);
+    // A seat whose declaration is not Claude Code on Anthropic keeps no route, launched or adopted
+    // from a restored pane: its record may have been edited since a launch wrote that file. The
+    // test is the declaration alone, so a store that cannot be read now never strips a seat that
+    // does run on the route.
+    dropClaudeRoutes(dir, session, team.seats
+      .filter((seat) => seat.human !== true && !anthropicClaudeSeat(seat) && (!scoped || scopedSeats.has(seat.name)))
+      .map((seat) => seat.name));
     const installed = installCliHooks(
       dir,
       session,

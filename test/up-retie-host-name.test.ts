@@ -9,7 +9,7 @@ import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { approvalOf } from '../src/approve/approval.ts';
 import { runStatus } from '../src/commands/status.ts';
 import { runUp, type Launch, type UpSources } from '../src/commands/up.ts';
@@ -20,6 +20,8 @@ import type { HerdrAgent } from '../src/herdr.ts';
 import { registerAgent } from '../src/registry/agents.ts';
 import { teamIdOf } from '../src/registry/teams.ts';
 import { emptySession, readState, updateState } from '../src/state.ts';
+import { cliHookSettingsPath } from '../src/launch/cli-hook.ts';
+import { claudeRouteEnv, routedSettingsText } from '../src/settings/claude-auth.ts';
 import { storePath, writeApproval } from '../src/store/store.ts';
 import type { Live } from '../src/status/compare.ts';
 import { gitEnv, testIo } from './helpers.ts';
@@ -104,8 +106,7 @@ function record(over: Record<string, unknown> = {}, registry: { session?: string
   });
 }
 
-function setup(): void {
-  const text = teamText();
+function setup(text = teamText()): void {
   writeFileSync(join(dir, 'team.yaml'), text);
   const loaded = loadTeamFile(root, { file: join(dir, 'team.yaml'), home });
   if (!loaded.ok) throw new Error(JSON.stringify(loaded.errors));
@@ -337,3 +338,52 @@ for (const flags of [['--retie'], []] as const) {
     expect(touchedSeat(made.trace)).toEqual({ created: [], closed: [], typed: [], runs: [] });
   });
 }
+
+// A record edit can put a seat back on another CLI with the Claude route still in its old file.
+function plantRoute(): string {
+  const path = cliHookSettingsPath(dir, SESSION, SEAT)!;
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `${JSON.stringify({ env: { ...claudeRouteEnv(), KEPT_WORD: 'stays' }, hooks: { Stop: [] } })}\n`, { mode: 0o600 });
+  return path;
+}
+
+function expectRouteGone(path: string): void {
+  const text = readFileSync(path, 'utf8');
+  expect(routedSettingsText(text)).toBe(false);
+  expect(JSON.parse(text)).toEqual({ env: { KEPT_WORD: 'stays' }, hooks: { Stop: [] } });
+}
+
+test('team up after a reboot: a restored seat off the Anthropic route keeps no route', async () => {
+  record();
+  const path = plantRoute();
+  const made = sources(SESSION_ID);
+  const io = testIo(root, { kind: 'owner' });
+  expect(await runUp([], io, made.sources), io.out + io.err).toBe(0);
+  // The pane was adopted, not launched: no line ran, and the old file still lost the route.
+  expect(touchedSeat(made.trace).runs).toEqual([]);
+  expectRouteGone(path);
+});
+
+test('team up: a seat it launches off the Anthropic route keeps no route', async () => {
+  // A folder of its own: the scene's checkout is protected, and a seat never starts inside it.
+  mkdirSync(join(base, 'seat-folder'));
+  setup(teamText().replace(`  - ${root}\n`, `  - ${root}\n  - ${join(base, 'seat-folder')}\n`).replace('    launch: cursor-agent', '    cwd: ../seat-folder\n    launch: cursor-agent'));
+  const path = plantRoute();
+  const made = sources(undefined, { name: null, foreground: ['zsh'] });
+  made.sources.agents = () => [];
+  made.sources.launch!.agents = () => [];
+  made.sources.launch!.agentPanes = () => [];
+  const io = testIo(root, { kind: 'owner' });
+  await runUp([], io, made.sources);
+  expect(made.trace.runs.some((line) => line.includes('cursor-agent')), io.out + io.err).toBe(true);
+  expectRouteGone(path);
+});
+
+test('a dry run of team up changes no settings file', async () => {
+  record();
+  const path = plantRoute();
+  const before = readFileSync(path, 'utf8');
+  const io = testIo(root, { kind: 'owner' });
+  await runUp(['--dry-run'], io, sources(SESSION_ID).sources);
+  expect(readFileSync(path, 'utf8')).toBe(before);
+});

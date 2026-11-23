@@ -1386,6 +1386,21 @@ describe.skipIf(managedClaudeSettings() !== null)('a swap decides the Claude sig
     expect(routedSettingsFile(settingsOf('lead'))).toBe(false);
   });
 
+  test('a restart of a seat a record edit put back on Codex takes the route out of its old file', async () => {
+    place();
+    storeAuth();
+    const path = settingsOf('helper');
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, `${JSON.stringify({ env: { ...claudeRouteEnv(), KEPT_WORD: 'stays' }, hooks: {} })}\n`, { mode: 0o600 });
+    const world = withStore(fakeHerdr({ seat: 'helper', ...codexPane, newScreen: CODEX_IDLE, doctorVersion: '0.161.0' }));
+    const io = testIo(root, OWNER);
+    const code = await runRestart(['helper'], io, world.sources);
+    expect(code, `${io.err}${io.out}`).toBe(0);
+    expect(routedSettingsFile(path)).toBe(false);
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ env: { KEPT_WORD: 'stays' }, hooks: {} });
+    expect(world.did.runs.join('\n')).not.toContain(CLAUDE_TOKEN_ENTRY);
+  });
+
   test('a plain restart with no swap keeps the route and the token', async () => {
     place();
     storeAuth();
