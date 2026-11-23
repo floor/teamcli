@@ -26,9 +26,10 @@ import type { CliWatcher } from './cli-hook.ts';
 import { appendOnLaunchLine } from './cli-scope.ts';
 import { inboxLive } from '../mcp/inbox.ts';
 import { recordCarriedBrief } from './carried-brief.ts';
-import { codexLineModel, startStandingThread, type StandingThread, type StandingThreadInput } from './codex-standing-thread.ts';
+import { codexLineModel, startStandingThread, startStandingTurn, type StandingThread, type StandingThreadInput } from './codex-standing-thread.ts';
+import { mailWaits } from './first-turn.ts';
 import { seatDropDir } from '../queue/mail-tree.ts';
-import { codexCommandHasFlag, codexEndpointStartConfig, IDLE_POLL_MS, remoteCodexCommand, type Op, type Step, type UpSeat } from './plan.ts';
+import { codexCommandHasFlag, codexEndpointStartConfig, IDLE_POLL_MS, MAIL_FIRST_TURN, remoteCodexCommand, type Op, type Step, type UpSeat } from './plan.ts';
 import type { EndpointStopRead, ManagedEndpointRead } from './codex-endpoint.ts';
 import {
   closeTarget,
@@ -123,6 +124,8 @@ export type Host = {
   /** Starts a fresh seat's thread with its standing instructions on its endpoint. The shipped one
    *  speaks the app-server protocol over the socket (`startStandingThread`). */
   standingThread?(input: StandingThreadInput): Promise<StandingThread>;
+  /** Starts a turn on that thread, for mail that landed during the launch (`startStandingTurn`). */
+  standingTurn?(input: { url: string; threadId: string; text: string }): Promise<{ ok: true } | { ok: false; why: string }>;
   /** The home the message key lives under, for the signed read of a brief a thread carries. */
   home?: string;
   /**
@@ -812,7 +815,7 @@ export async function executePlan(
   /** When this run launched a seat on standing rules: its inbox listener must be newer. */
   const launchStarts = new Map<string, number>();
   /** Seats whose thread this run started with their standing instructions. */
-  const standingThreads = new Set<string>();
+  const standingThreads = new Map<string, { url: string; threadId: string; prompted: boolean }>();
   const logged = new Set<string>();
   let serverFailed = false;
   let watchFailed = false;
@@ -1911,7 +1914,7 @@ export async function executePlan(
               if (thread.ok && resumed !== null) {
                 command = resumed;
                 prompt = op.standingPrompt;
-                standingThreads.add(op.seat);
+                standingThreads.set(op.seat, { url: read.url, threadId: thread.threadId, prompted: prompt !== undefined });
               } else if (op.standingFallback !== undefined) {
                 const why = thread.ok ? 'its line has no resume form' : thread.why;
                 const said = `${op.seat}: its rules could not be given to its thread (${why}); it takes them as its first turn`;
@@ -2823,6 +2826,13 @@ export async function executePlan(
             const late = `${op.seat}: still starting: its inbox did not answer within ${String(INBOX_WAIT_MS / 1000)} s; a message sent now waits in its inbox`;
             hold(op.seat, `${late}\n`);
             host.log(op.seat, late);
+          }
+          // Mail sent while the old seat was gone found no CLI to wake, and this seat has no first
+          // turn that would find it: its first turn is that mail, started on its thread.
+          const standing = standingThreads.get(op.seat);
+          if (listening && standing !== undefined && !standing.prompted && mailWaits(op.awaitInbox, session, op.seat, host.home ?? homedir())) {
+            const turn = await (host.standingTurn ?? startStandingTurn)({ url: standing.url, threadId: standing.threadId, text: MAIL_FIRST_TURN });
+            host.log(op.seat, turn.ok ? 'mail landed during its launch; its first turn reads it' : `mail landed during its launch, and its first turn did not start (${turn.why}); the watch wakes it`);
           }
         }
         recordSeat(op.seat, {

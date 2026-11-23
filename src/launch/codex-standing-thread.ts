@@ -73,3 +73,15 @@ export async function startStandingThread(input: StandingThreadInput): Promise<S
   if (!injected.ok) return { ok: false, why: injected.why };
   return { ok: true, threadId };
 }
+
+/** Starts a turn on the seat's thread: mail that landed while the seat was being replaced has no
+ *  live reader to wake, and a seat on standing rules has no first turn that would find it. */
+export async function startStandingTurn(input: { url: string; threadId: string; text: string; rpc?: typeof codexRpcSession }): Promise<{ ok: true } | { ok: false; why: string }> {
+  if (!input.url.startsWith('unix://')) return { ok: false, why: 'the endpoint is not a unix socket' };
+  const rpc = input.rpc ?? codexRpcSession;
+  const started = await rpc(input.url.slice('unix://'.length), [{
+    method: 'turn/start',
+    params: { threadId: input.threadId, input: [{ type: 'text', text: input.text, text_elements: [] }] },
+  }], START_TIMEOUT_MS);
+  return started.ok ? { ok: true } : { ok: false, why: started.why };
+}

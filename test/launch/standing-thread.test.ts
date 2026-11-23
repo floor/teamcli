@@ -10,7 +10,7 @@ import { codexLineModel, STANDING_THREAD_MARK, startStandingThread } from '../..
 import type { RpcCall, RpcSession } from '../../src/launch/codex-thread-release.ts';
 import { executePlan, type Host } from '../../src/launch/execute.ts';
 import { GENERAL_BRIEF, GENERAL_BRIEF_SHA256, generalBriefRecord } from '../../src/launch/general-brief.ts';
-import type { Step } from '../../src/launch/plan.ts';
+import { MAIL_FIRST_TURN, type Step } from '../../src/launch/plan.ts';
 import { listUnread, receiptPath, writeListener, type InboxListener } from '../../src/mcp/inbox.ts';
 import { seatDropDir } from '../../src/queue/mail-tree.ts';
 import { signRecord, verifyReceipt, type SignedReceipt } from '../../src/send/record.ts';
@@ -182,6 +182,50 @@ describe('the "still starting" line', () => {
     await executePlan(launchSteps({ awaitInbox: root }), 'acme', host);
     expect(said.join('')).not.toContain('still starting');
     expect(said.join('')).toContain('coder: ready');
+  });
+});
+
+describe('mail that lands during the launch', () => {
+  const listenerOf = (root: string): InboxListener => ({
+    v: 1, seat: 'coder', session: 'acme', root, cli: 'codex', pid: process.pid, ts: new Date(Date.now() + 1000).toISOString(), version: '0.0.0', build: 'test', level: 1,
+  } as InboxListener);
+  function mail(root: string, home: string, drops: string): void {
+    const id = '33333333-4444-4555-8666-777777777777';
+    const record = signRecord({ kind: 'message', id, to: 'coder', to_id: null, root, session: 'acme', at: '2026-11-23T01:00:00.000Z', body: 'hello', from: 'lead', from_id: null, rule: 'the owner', thread: id }, home);
+    writeFileSync(join(drops, id), `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 });
+  }
+  function bed() {
+    const root = folder();
+    const home = join(root, 'home');
+    mkdirSync(home, { mode: 0o700 });
+    const drops = seatDropDir(root, 'acme', 'coder');
+    mkdirSync(drops, { recursive: true, mode: 0o700 });
+    return { root, home, drops };
+  }
+
+  test('starts a turn on the thread once the inbox is up', async () => {
+    const { root, home, drops } = bed();
+    const turns: { threadId: string; text: string }[] = [];
+    const host = hostOf({ ran: [], said: [], endpointWords: [], clock: (() => { let at = 0; return () => { at += 1000; return at; }; })(), home });
+    host.paneRun = () => { mail(root, home, drops); return writeListener(drops, listenerOf(root)); };
+    host.standingTurn = async (one) => { turns.push({ threadId: one.threadId, text: one.text }); return { ok: true }; };
+    await executePlan(launchSteps({ awaitInbox: root }), 'acme', host);
+    expect(turns).toEqual([{ threadId: THREAD, text: MAIL_FIRST_TURN }]);
+  });
+
+  test('an empty inbox starts no turn, and a launch that already has its prompt starts no second one', async () => {
+    for (const standingPrompt of [undefined, MAIL_FIRST_TURN]) {
+      const { root, home, drops } = bed();
+      const turns: string[] = [];
+      const host = hostOf({ ran: [], said: [], endpointWords: [], clock: (() => { let at = 0; return () => { at += 1000; return at; }; })(), home });
+      host.paneRun = () => {
+        if (standingPrompt !== undefined) mail(root, home, drops);
+        return writeListener(drops, listenerOf(root));
+      };
+      host.standingTurn = async (one) => { turns.push(one.text); return { ok: true }; };
+      await executePlan(launchSteps({ awaitInbox: root, ...(standingPrompt === undefined ? {} : { standingPrompt }) }), 'acme', host);
+      expect(turns).toEqual([]);
+    }
   });
 });
 
