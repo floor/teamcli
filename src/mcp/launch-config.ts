@@ -21,6 +21,7 @@ import { inboxServeArgs, selfRunner } from './register.ts';
 import { namesRuntimeCopy } from '../launch/cli-hook.ts';
 import { readInstalledProgram } from '../daemon/runtime-entry.ts';
 import { addJsonName, setJsonValue } from './json-text.ts';
+import { ownersPrivateGroup, systemAccountRecords, type AccountRecords } from './private-group.ts';
 
 type ChannelSeat = { name?: string; cli: string; cwd?: string; launch?: string; channelOff?: boolean; human?: boolean; stopped?: boolean };
 
@@ -147,11 +148,21 @@ function absent(error: unknown): boolean { return (error as NodeJS.ErrnoExceptio
 function present(path: string): Seen | null {
   try { return lstatSync(path); } catch (error) { if (absent(error)) return null; throw error; }
 }
-export function channelDirectory(path: string, privateMode = true): Seen {
-  const stat = lstatSync(path);
+type FolderFacts = Pick<Stats, 'mode' | 'uid' | 'gid' | 'isDirectory' | 'isSymbolicLink'>;
+
+/** A private folder is exactly 0700. Any other channel folder is the owner's, with no world
+ *  write and no setuid, setgid or sticky bit; group write only for the owner's private group. */
+export function channelFolderAllowed(path: string, stat: FolderFacts, owner: number | undefined, privateMode: boolean, records: AccountRecords = systemAccountRecords): boolean {
+  if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== owner) return false;
   const mode = stat.mode & 0o7777;
-  if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== process.getuid?.()
-    || (privateMode ? mode !== 0o700 : (mode & 0o700) !== 0o700 || (mode & 0o7022) !== 0)) {
+  if (privateMode) return mode === 0o700;
+  if ((mode & 0o700) !== 0o700 || (mode & 0o7002) !== 0) return false;
+  return (mode & 0o020) === 0 || ownersPrivateGroup(path, stat.gid, records);
+}
+
+export function channelDirectory(path: string, privateMode = true, records: AccountRecords = systemAccountRecords): Seen {
+  const stat = lstatSync(path);
+  if (!channelFolderAllowed(path, stat, process.getuid?.(), privateMode, records)) {
     throw new ConfigRefusal('the channel folder must be an owned real directory with safe permissions');
   }
   if (realpathSync(path) !== resolve(path)) throw new ConfigRefusal('the channel folder resolves through a symbolic link');
