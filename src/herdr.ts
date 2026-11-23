@@ -234,12 +234,18 @@ export function paneRootPid(pane: string, session?: string): number | null {
 
 // argv0 of each foreground process, in herdr's order, or null when the pane can't be
 // read. `name` is not the process: a Claude entry's name is its version. After a CLI
-// exits, herdr keeps the pane and the foreground process is the shell.
+// exits, herdr keeps the pane and the foreground process is the shell. On Linux herdr 0.9.5
+// reports no `argv0` field, only the `argv` list: its first word is the same value, and no
+// other word of the list is read.
 export function foregroundArgv0(result: unknown): string[] | null {
-  const list = (result as { process_info?: { foreground_processes?: { argv0?: unknown }[] } } | null)
+  const list = (result as { process_info?: { foreground_processes?: { argv0?: unknown; argv?: unknown }[] } } | null)
     ?.process_info?.foreground_processes;
   if (!Array.isArray(list)) return null;
-  return list.map((proc) => (typeof proc?.argv0 === 'string' ? proc.argv0 : ''));
+  return list.map((proc) => {
+    if (typeof proc?.argv0 === 'string') return proc.argv0;
+    const first = Array.isArray(proc?.argv) ? proc.argv[0] : undefined;
+    return typeof first === 'string' ? first : '';
+  });
 }
 
 export function paneForeground(pane: string, session?: string): string[] | null {

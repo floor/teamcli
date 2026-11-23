@@ -36,6 +36,22 @@ describe('a live agent is every foreground argv0', () => {
   });
 });
 
+describe('a process list with no argv0 field', () => {
+  const listed = (...procs: unknown[]) => ({ process_info: { foreground_processes: procs } });
+
+  test('the first word of argv stands in, and no other word is read', () => {
+    const argv0 = foregroundArgv0(listed({ pid: 1, name: 'codex', argv: ['codex', '-a', 'never'] }));
+    expect(argv0).toEqual(['codex']);
+    expect(reportedLiveAgent(argv0, profileFor('codex')?.processNames ?? [])).toBe(true);
+  });
+
+  test('argv0 wins where herdr reports it, and an unreadable entry names nothing', () => {
+    expect(foregroundArgv0(listed({ argv0: 'claude', argv: ['node', 'x'] }))).toEqual(['claude']);
+    expect(foregroundArgv0(listed({ argv: [] }, { argv: 'codex' }, { argv: [7] }, {}))).toEqual(['', '', '', '']);
+    expect(reportedLiveAgent(foregroundArgv0(listed({ name: 'codex' })), profileFor('codex')?.processNames ?? [])).toBe(false);
+  });
+});
+
 describe('a pane back at its shell', () => {
   test('the shell process itself is the foreground program', () => {
     expect(shellBackOf(body('shell-back.json'))).toBe(true);
