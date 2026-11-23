@@ -1014,22 +1014,22 @@ describe("the watch's typed wake retry", () => {
     const { made, team } = typedWorld('muse');
     const dropDir = seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nstuck', new Date(NOW.getTime() - 11 * MIN));
     // Past the window only after the three attempts below: it must not be due alongside them.
-    seedMessage(made, 'acme', 'helper', UNREAD_B, 'from the owner\n\nfresh', new Date(NOW.getTime() - 565_000));
+    seedMessage(made, 'acme', 'helper', UNREAD_B, 'from the owner\n\nfresh', new Date(NOW.getTime() - 400_000));
     const one = pane(MUSE_IDLE);
     const calls: { pane: string; line: string; cli: string; session: string }[] = [];
     const sources = typedSources(one, typedSeam([TYPED_FAILED, TYPED_FAILED, TYPED_FAILED, TYPED_DELIVERED], calls));
     const live = liveWith('helper', 'helper-pane');
 
-    for (const at of [0, 5_000, 15_000]) {
+    for (const at of [0, 60_000, 180_000]) {
       await wakeUnreadDrops(sceneOf(made, team, one, [], { sources, live, now: new Date(NOW.getTime() + at) }), { unreadAfter: N });
     }
     expect(calls).toHaveLength(3);
     // The third failure spends the fast bound: the next attempt is a slow one, five minutes on.
-    expect(ledgerOf(dropDir, UNREAD_A)).toEqual({ id: UNREAD_A, tries: 3, typed: true, next_at: '2026-10-17T04:05:15.000Z', reason: TYPED_FAILED.reason });
+    expect(ledgerOf(dropDir, UNREAD_A)).toEqual({ id: UNREAD_A, tries: 3, typed: true, next_at: '2026-10-17T04:08:00.000Z', reason: TYPED_FAILED.reason });
 
     // The fast bound is reached: the fourth pass never asks the seam for the stuck message. The
     // newer one is past its window by then, and the same line wakes it.
-    await wakeUnreadDrops(sceneOf(made, team, one, [], { sources, live, now: new Date(NOW.getTime() + 35_000) }), { unreadAfter: N });
+    await wakeUnreadDrops(sceneOf(made, team, one, [], { sources, live, now: new Date(NOW.getTime() + 205_000) }), { unreadAfter: N });
     expect(calls).toHaveLength(4);
     expect(existsSync(wakePath(dropDir, UNREAD_A))).toBe(false);
     expect(ledgerOf(dropDir, UNREAD_A)?.tries).toBe(3);
@@ -1049,7 +1049,7 @@ describe("the watch's typed wake retry", () => {
     const live = liveWith('helper', 'helper-pane');
     const at = (ms: number) => sceneOf(made, team, one, [], { sources, live, now: new Date(NOW.getTime() + ms) });
 
-    for (const ms of [0, 5_000, 15_000]) await wakeUnreadDrops(at(ms), { unreadAfter: N });
+    for (const ms of [0, 60_000, 180_000]) await wakeUnreadDrops(at(ms), { unreadAfter: N });
     expect(calls).toHaveLength(3);
     // Inside the first slow wait (five minutes from the third attempt) nothing is typed.
     await wakeUnreadDrops(at(4 * MIN), { unreadAfter: N });
@@ -1074,7 +1074,7 @@ describe("the watch's typed wake retry", () => {
     const sources = typedSources(one, typedSeam([TYPED_FAILED, TYPED_FAILED, TYPED_FAILED, TYPED_DELIVERED], calls));
     const live = liveWith('helper', 'helper-pane');
     const at = (ms: number) => sceneOf(made, team, one, [], { sources, live, now: new Date(NOW.getTime() + ms) });
-    for (const ms of [0, 5_000, 15_000]) await wakeUnreadDrops(at(ms), { unreadAfter: N });
+    for (const ms of [0, 60_000, 180_000]) await wakeUnreadDrops(at(ms), { unreadAfter: N });
     expect(calls).toHaveLength(3);
     // The seat reads it on its own turn: no slow retry is ever typed for it.
     readInbox(made, UNREAD_A, 'helper', 'acme');
@@ -1097,7 +1097,7 @@ describe("the watch's typed wake retry", () => {
     expect(calls).toEqual([]);
     expect(existsSync(wakePath(dropDir, UNREAD_A))).toBe(false);
     // Once the oldest of them is more than an hour old, one more line may go.
-    await wakeUnreadDrops(sceneOf(made, team, one, [], { sources, live, now: new Date(NOW.getTime() + 31 * MIN) }), { unreadAfter: N });
+    await wakeUnreadDrops(sceneOf(made, team, one, [], { sources, live, now: new Date(NOW.getTime() + 30 * MIN + 1) }), { unreadAfter: N });
     expect(calls).toHaveLength(1);
     expect(JSON.parse(readFileSync(wakeLinesPath(dropDir), 'utf8')).at).toHaveLength(30);
   });
