@@ -1,0 +1,75 @@
+// A fresh managed Codex seat's standing instructions, handed to its app-server over the socket.
+//
+// The rules and the general brief used to ride the app-server's start words as a `-c` value, where
+// any account on a machine that does not restrict `/proc` can read them. `thread/start` takes the
+// same text as `developerInstructions` on the launch's owner-only socket, so it never reaches a
+// process argument. The TUI then attaches to that thread with `resume <id>`.
+//
+// Measured on codex-cli 0.167.0 (2026-11-23):
+//   - `thread/start` alone leaves no rollout, and `codex resume <id> --remote` stops at "no rollout
+//     found", with the starting client connected or not;
+//   - one `thread/inject_items` writes the rollout, and the same resume then attaches in 0.4 s;
+//   - asked for a word only the developer instructions held, the attached seat answered it in one
+//     turn with no tool call.
+import { cliWordList } from '../profiles/profile.ts';
+import { codexRpcSession } from './codex-thread-release.ts';
+
+/** The one item that makes the thread resumable. It is model-visible, so it says only what is so. */
+export const STANDING_THREAD_MARK = 'Session opened by the team launch. Your standing instructions are in force.';
+
+const START_TIMEOUT_MS = 5000;
+const INJECT_TIMEOUT_MS = 3000;
+const THREAD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export type StandingThread = { ok: true; threadId: string } | { ok: false; why: string };
+
+export type StandingThreadInput = {
+  /** The endpoint's `unix://` URL. */
+  url: string;
+  cwd?: string;
+  instructions: string;
+  model?: string;
+  rpc?: typeof codexRpcSession;
+};
+
+/** The model a Codex line names. A thread started here is the seat's, so it must start on the
+ *  line's model: an attached TUI does not change the model of a thread that is already loaded. */
+export function codexLineModel(command: string): string | null {
+  const words = cliWordList('codex', command);
+  if (words === null) return null;
+  for (let at = 0; at < words.length; at += 1) {
+    const word = words[at]!;
+    if (word === '--') return null;
+    if (word === '-m' || word === '--model') return words[at + 1] ?? null;
+    if (word.startsWith('--model=')) return word.slice('--model='.length) || null;
+    if (word.startsWith('-m=')) return word.slice(3) || null;
+  }
+  return null;
+}
+
+/** Starts the seat's thread with its standing instructions and makes it resumable. */
+export async function startStandingThread(input: StandingThreadInput): Promise<StandingThread> {
+  if (!input.url.startsWith('unix://')) return { ok: false, why: 'the endpoint is not a unix socket' };
+  const socket = input.url.slice('unix://'.length);
+  const rpc = input.rpc ?? codexRpcSession;
+  const started = await rpc(socket, [{
+    method: 'thread/start',
+    params: {
+      developerInstructions: input.instructions,
+      ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
+      ...(input.model === undefined ? {} : { model: input.model }),
+    },
+  }], START_TIMEOUT_MS);
+  if (!started.ok) return { ok: false, why: started.why };
+  const reply = started.replies[0];
+  const threadId = reply?.ok === true ? (reply.result as { thread?: { id?: unknown } } | null)?.thread?.id : undefined;
+  if (typeof threadId !== 'string' || !THREAD_ID.test(threadId)) {
+    return { ok: false, why: 'thread/start named no thread' };
+  }
+  const injected = await rpc(socket, [{
+    method: 'thread/inject_items',
+    params: { threadId, items: [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text: STANDING_THREAD_MARK }] }] },
+  }], INJECT_TIMEOUT_MS);
+  if (!injected.ok) return { ok: false, why: injected.why };
+  return { ok: true, threadId };
+}

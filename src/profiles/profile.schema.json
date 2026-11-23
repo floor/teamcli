@@ -54,7 +54,7 @@
           "description": "A first-message CLI whose launch line takes an initial prompt: the line that points at the seat's rules file rides the launch, never typed. `positional` is a bare trailing prompt; any other value is the option before it.",
           "properties": {
             "launch_prompt": { "type": "string", "minLength": 1 },
-            "standing_config": { "type": "string", "minLength": 1, "description": "optional: the CLI's config key for standing instructions. A fresh launch sets it to the seat's rules, so no first turn is spent on them; a launch with a task for its first turn keeps the launch prompt" }
+            "standing_config": { "type": "string", "minLength": 1, "description": "optional: the CLI's setting for standing instructions. A fresh launch gives it the seat's rules over the app-server's socket, so no first turn is spent on them and they are in no process argument; a launch with a task for its first turn keeps the launch prompt" }
           }
         }
       ]

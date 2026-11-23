@@ -679,6 +679,8 @@ export type InboxTarget = {
   /** The team's resolved lead, when the reader loaded the team: the one seat name a clearance
    *  receipt may carry and still settle the inbox read. */
   lead?: string;
+  /** The reader, when it is not the seat's own inbox call: signed on the read receipt. */
+  readBy?: string;
 };
 
 /**
@@ -920,6 +922,7 @@ export function readMessage(
       ...(servedClaim?.seat_handle === undefined ? {} : { brief_seat_handle: servedClaim.seat_handle }),
       ...(servedClaim?.pane_root_pid === undefined ? {} : { brief_pane_root_pid: servedClaim.pane_root_pid }),
     }),
+    ...(target.readBy === undefined ? {} : { read_by: target.readBy }),
   };
   // The signed writer provenance names the runtime this reader ran under: the launch's epoch,
   // or — for a manual read — the claim it served. It is never the key's own generation.

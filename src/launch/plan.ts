@@ -14,7 +14,7 @@ import { sidebarRowsWord } from '../policy/types.ts';
 import type { SidebarIndicator } from '../settings/sidebar-policy.ts';
 import { profileFor } from '../profiles/index.ts';
 import type { Discovery, ResolveContext } from '../launchers/resolve.ts';
-import { cliWordList, launchCommandOrRefusal, namedResumeTarget, pinnedRecordLine, resumeCarry, shellQuote, standingRulesWords, supportsCliHook } from '../profiles/profile.ts';
+import { cliWordList, launchCommandOrRefusal, namedResumeTarget, pinnedRecordLine, resumeCarry, shellQuote, standingRulesText, supportsCliHook } from '../profiles/profile.ts';
 import { resolvedCommand } from './resolve-flag.ts';
 import type { LaunchedIdentity } from './identity.ts';
 import type { FinalRecord } from './progress.ts';
@@ -119,9 +119,15 @@ export type Op =
        * a hand-built op: no rules ride its launch.
        */
       rulesCarried?: boolean;
-      /** The words that carry the seat's whole rules as standing instructions. Added to the TUI's
-       *  line at launch, after the managed endpoint's words are read from the plan's command. */
-      standingRules?: readonly string[];
+      /** The seat's whole rules and brief, as standing instructions for the thread the launch
+       *  starts on its managed endpoint. Sent over the socket: never part of any command line. */
+      standingRules?: string;
+      /** The first prompt of a seat on standing rules, placed after its `resume <id>`. */
+      standingPrompt?: string;
+      /** The line to run when that thread cannot be started: the rules line as its first turn. */
+      standingFallback?: string;
+      /** The project root, for the signed read of the brief the thread carries. */
+      standingRoot?: string;
       /**
        * This launch starts (or reuses) the managed Codex app-server endpoint recorded on the
        * seat's current presence binding, and attaches the TUI to it with `--remote`. Set only
@@ -1891,10 +1897,10 @@ export function upPlan(input: UpInput): Step[] {
       steps.push({ kind: 'skip', text: `${seat.name}: would refuse: ${why}`, do: { do: 'refuse', seat: seat.name, why } });
       continue;
     }
-    // A fresh seat of a CLI with a standing-instructions key takes its whole rules there, so it
-    // spends no model turn on them and its first turn is its first real message. The words go to
-    // the seat's managed endpoint, whose configuration its turns run under, so a seat with no such
-    // endpoint keeps the first-message path. A resume keeps the rules line too: the conversation
+    // A fresh seat of a CLI with a standing-instructions setting takes its whole rules there, so it
+    // spends no model turn on them and its first turn is its first real message. The text goes to
+    // a thread on the seat's managed endpoint, so a seat with no such endpoint keeps the
+    // first-message path. A resume keeps the rules line too: the conversation
     // exists, and the key's effect on it was not measured. So does a launch whose first turn has
     // a task in that line.
     const endpointCarries = (!fromResolver || shippedLaunch) && managedCodexLaunch({
@@ -1907,19 +1913,21 @@ export function upPlan(input: UpInput): Step[] {
     });
     const standingRules = endpointCarries && rulesLine !== undefined && wouldLaunch && seat.rulesFile?.firstTurn !== true
       && input.keepFirstTurn !== true && namedResumeTarget(profile.cli, baseLine) === null
-      ? standingRulesWords(profile, `${seat.rules}\n\n${GENERAL_BRIEF}`)
+      ? standingRulesText(profile, `${seat.rules}\n\n${GENERAL_BRIEF}`)
       : null;
-    const launcher = launchCommandOrRefusal(profile, baseLine, seat.rules, input.cliHooks?.[seat.name], {
+    const launchLine = (prompt: string | undefined, warn: (text: string) => void) => launchCommandOrRefusal(profile, baseLine, seat.rules, input.cliHooks?.[seat.name], {
       seat: seat.name,
       session,
       ...selfRunner(),
       ...(input.teamFile === undefined ? {} : { file: input.teamFile }),
       ...(input.briefEpochs?.[seat.name] === undefined ? {} : { epoch: input.briefEpochs[seat.name] }),
-    }, seat.sessionName, { ...(codexDaemon === undefined ? {} : { codexDaemon }), desktopControl }, standingRules === null ? rulesLine : seat.rulesFile?.mailWaits === true ? MAIL_FIRST_TURN : undefined, (text) => {
-      // A launch line whose shape this version cannot prove keeps 0.5.10's placement of the
-      // options after it; the seat says so on the launch step rather than losing the words.
-      launchWarnings.push(text);
-    }, cwd, plannedSandbox?.profile, wouldLaunch);
+    }, seat.sessionName, { ...(codexDaemon === undefined ? {} : { codexDaemon }), desktopControl }, prompt, warn, cwd, plannedSandbox?.profile, wouldLaunch);
+    // A launch line whose shape this version cannot prove keeps 0.5.10's placement of the options
+    // after it; the seat says so on the launch step rather than losing the words.
+    const launcher = launchLine(standingRules === null ? rulesLine : undefined, (text) => { launchWarnings.push(text); });
+    // The same line with the rules as its first turn, for a launch whose thread cannot be started.
+    const standingFallback = standingRules === null ? undefined : launchLine(rulesLine, () => {}).command;
+    const standingPrompt = standingRules !== null && seat.rulesFile?.mailWaits === true ? MAIL_FIRST_TURN : undefined;
     // A line the profile's words cannot be placed on is refused before any workspace is created
     // or closed: its options would be read as prompt text, or its rules line lost.
     if (launcher.refusal !== undefined) {
@@ -2090,7 +2098,7 @@ export function upPlan(input: UpInput): Step[] {
         kind: 'run',
         argv: herdr(session, 'pane', 'run', pane, command),
         note: launchNote,
-        do: { do: 'launch', seat: seat.name, label: seat.label, command, pane: reuse?.pane ?? seat.pane, ...(reuse === undefined ? {} : { reuse: reuse.launched, workspace: reuse.workspace }), ...(reuse === undefined && seat.workspace !== undefined ? { workspace: seat.workspace } : {}), cli: profile.cli, cwd, ...(input.teamFile === undefined ? {} : { teamFile: input.teamFile }), ...(said ? { notice: said } : {}), ...(channelFallback === undefined ? {} : { channelNotice: channelFallback }), watcher, rulesCarried, ...(standingRules === null ? {} : { standingRules }), recordLine, ...(channel === undefined ? {} : { channel }), ...(fromResolver ? { resolved: true as const } : {}), ...((fromResolver && !shippedLaunch) || !(managedCodex && input.stateDir !== undefined) ? {} : { codexEndpoint: { dir: input.stateDir } }), ...((fromResolver && !shippedLaunch) || plannedSandbox === undefined ? {} : { grokSandbox: plannedSandbox }), ...(ownStartFolder === undefined ? {} : { ownStartFolder }), ...(profile.cli === 'cursor' && commandDeny !== 'off' ? { cursorCommandDeny: commandDeny } : {}), ...(desktopControl ? {} : { desktopControl: false as const }) },
+        do: { do: 'launch', seat: seat.name, label: seat.label, command, pane: reuse?.pane ?? seat.pane, ...(reuse === undefined ? {} : { reuse: reuse.launched, workspace: reuse.workspace }), ...(reuse === undefined && seat.workspace !== undefined ? { workspace: seat.workspace } : {}), cli: profile.cli, cwd, ...(input.teamFile === undefined ? {} : { teamFile: input.teamFile }), ...(said ? { notice: said } : {}), ...(channelFallback === undefined ? {} : { channelNotice: channelFallback }), watcher, rulesCarried, ...(standingRules === null ? {} : { standingRules, standingRoot: input.root }), ...(standingPrompt === undefined ? {} : { standingPrompt }), ...(standingFallback === undefined ? {} : { standingFallback }), recordLine, ...(channel === undefined ? {} : { channel }), ...(fromResolver ? { resolved: true as const } : {}), ...((fromResolver && !shippedLaunch) || !(managedCodex && input.stateDir !== undefined) ? {} : { codexEndpoint: { dir: input.stateDir } }), ...((fromResolver && !shippedLaunch) || plannedSandbox === undefined ? {} : { grokSandbox: plannedSandbox }), ...(ownStartFolder === undefined ? {} : { ownStartFolder }), ...(profile.cli === 'cursor' && commandDeny !== 'off' ? { cursorCommandDeny: commandDeny } : {}), ...(desktopControl ? {} : { desktopControl: false as const }) },
       });
     }
     const rules = profile.rulesMode;

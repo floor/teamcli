@@ -1,4 +1,5 @@
 import { mkdirSync, writeFileSync } from '../host/guarded-fs.ts';
+import { homedir } from 'node:os';
 import { dirname } from 'node:path';
 import { SIDEBAR_TTL_CAP_MS, type ConfigReload, type HerdrAgent, type PaneProcesses, type SidebarApply } from '../herdr.ts';
 
@@ -13,7 +14,7 @@ function saveTextFile(path: string, text: string): boolean {
 }
 import { reportedAgentIsCli, reportedLiveAgent } from './agent.ts';
 import { boxHoldsText, refusalReport, type Refusal } from './deliver.ts';
-import { profileFor, shellQuote, versionVerdict, withLaunchSession, namedResumeTarget, directConversationLaunch, withoutResume, conversationMissingOnScreen, herdrUnreliable } from '../profiles/profile.ts';
+import { profileFor, shellQuote, versionVerdict, withLaunchSession, namedResumeTarget, directConversationLaunch, withResume, withoutResume, conversationMissingOnScreen, herdrUnreliable } from '../profiles/profile.ts';
 import { canShowModel, modelDiffers, runningModel, seatModel, type Running } from '../status/statusline.ts';
 import { ownStartFolderProblem } from '../worktree/place.ts';
 import { GROK_SANDBOX_UNAPPLIED, grokSandboxUnapplied, grokStartFolderProblem, settleGrokSandbox, writeGrokSandbox } from './grok-sandbox.ts';
@@ -24,7 +25,8 @@ import { paneInOwnWorktree, restoreProof, type RestoreWorktree } from './restore
 import type { CliWatcher } from './cli-hook.ts';
 import { appendOnLaunchLine } from './cli-scope.ts';
 import { inboxLive } from '../mcp/inbox.ts';
-import { markBriefCarried } from './general-brief.ts';
+import { recordCarriedBrief } from './carried-brief.ts';
+import { codexLineModel, startStandingThread, type StandingThread, type StandingThreadInput } from './codex-standing-thread.ts';
 import { seatDropDir } from '../queue/mail-tree.ts';
 import { codexCommandHasFlag, codexEndpointStartConfig, IDLE_POLL_MS, remoteCodexCommand, type Op, type Step, type UpSeat } from './plan.ts';
 import type { EndpointStopRead, ManagedEndpointRead } from './codex-endpoint.ts';
@@ -117,7 +119,12 @@ export type Host = {
    * when this answers `up`. Absent on a host that starts no endpoint: the seat then launches on
    * its own line and its presence stays unproven.
    */
-  managedCodexEndpoint?(input: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; instructions?: readonly string[]; pane?: string }): Promise<ManagedEndpointRead>;
+  managedCodexEndpoint?(input: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; pane?: string }): Promise<ManagedEndpointRead>;
+  /** Starts a fresh seat's thread with its standing instructions on its endpoint. The shipped one
+   *  speaks the app-server protocol over the socket (`startStandingThread`). */
+  standingThread?(input: StandingThreadInput): Promise<StandingThread>;
+  /** The home the message key lives under, for the signed read of a brief a thread carries. */
+  home?: string;
   /**
    * What would stop this seat's managed endpoint from starting, read before a step exits the
    * seat's running CLI in place (`codexEndpointPreflight`); null when nothing known in advance
@@ -804,6 +811,8 @@ export async function executePlan(
   const rulesAtLaunch = new Set<string>();
   /** When this run launched a seat on standing rules: its inbox listener must be newer. */
   const launchStarts = new Map<string, number>();
+  /** Seats whose thread this run started with their standing instructions. */
+  const standingThreads = new Set<string>();
   const logged = new Set<string>();
   let serverFailed = false;
   let watchFailed = false;
@@ -1885,10 +1894,38 @@ export async function executePlan(
         if (op.codexEndpoint !== undefined) {
           const read = host.managedCodexEndpoint === undefined
             ? { kind: 'unmanaged' as const, why: 'this launch starts no managed Codex endpoint' }
-            : await host.managedCodexEndpoint({ dir: op.codexEndpoint.dir, session, seat: op.seat, config: codexEndpointStartConfig(op.command, op.desktopControl !== false), ...(op.standingRules === undefined ? {} : { instructions: op.standingRules }), ...(here ? { pane: here.pane } : {}), ...(op.cwd === undefined ? {} : { cwd: op.cwd }) });
+            : await host.managedCodexEndpoint({ dir: op.codexEndpoint.dir, session, seat: op.seat, config: codexEndpointStartConfig(op.command, op.desktopControl !== false), ...(here ? { pane: here.pane } : {}), ...(op.cwd === undefined ? {} : { cwd: op.cwd }) });
           if (read.kind === 'up') {
+            // A fresh seat's rules reach its thread over the endpoint's socket, and the TUI attaches
+            // to that thread. If it cannot be started, the seat takes them as its first turn.
+            let prompt: string | undefined;
+            if (op.standingRules !== undefined) {
+              const model = codexLineModel(command);
+              const thread = await (host.standingThread ?? startStandingThread)({
+                url: read.url,
+                instructions: op.standingRules,
+                ...(op.cwd === undefined ? {} : { cwd: op.cwd }),
+                ...(model === null ? {} : { model }),
+              });
+              const resumed = thread.ok ? withResume('codex', command, thread.threadId) : null;
+              if (thread.ok && resumed !== null) {
+                command = resumed;
+                prompt = op.standingPrompt;
+                standingThreads.add(op.seat);
+              } else if (op.standingFallback !== undefined) {
+                const why = thread.ok ? 'its line has no resume form' : thread.why;
+                const said = `${op.seat}: its rules could not be given to its thread (${why}); it takes them as its first turn`;
+                hold(op.seat, `${said}\n`);
+                host.log(op.seat, said);
+                command = op.standingFallback;
+              } else {
+                leftOut(op.seat, 'its rules could not be given to its thread, and its line has no other way to carry them; nothing was launched');
+                break;
+              }
+            }
             const attached = remoteCodexCommand(command);
             command = appendOnLaunchLine(attached, `--remote ${shellQuote(read.url)}`, 'codex').line;
+            if (prompt !== undefined) command = appendOnLaunchLine(command, shellQuote(prompt), 'codex').line;
             startedEndpoint = read.started;
             attachedEndpoint = true;
             for (const note of read.notes ?? []) hold(op.seat, `${op.seat}: ${note}\n`);
@@ -1901,9 +1938,8 @@ export async function executePlan(
           command = appendOnLaunchLine(command, '--no-daemon', 'codex').line;
         }
         }
-        // The seat's standing rules went to its endpoint above: an attached TUI runs its turns
-        // under that server's configuration, and nothing long is typed into the pane. Without the
-        // endpoint the seat would start with no rules at all, so it does not start.
+        // The seat's standing rules went to its thread above, and nothing long is typed into the
+        // pane. Without the endpoint the seat would start with no rules at all, so it does not start.
         if (op.standingRules !== undefined) {
           if (!attachedEndpoint) {
             leftOut(op.seat, 'its rules ride its managed endpoint, which this launch did not attach; nothing was launched');
@@ -1976,8 +2012,12 @@ export async function executePlan(
           final(op.seat, { kind: 'left out', reason: `its launch command did not run (${notRun}); left at launched` });
           break;
         }
-        // The line ran with the general brief in its standing instructions: no wake is owed for it.
-        if (op.standingRules !== undefined && op.codexEndpoint !== undefined) markBriefCarried(op.codexEndpoint.dir, session, op.seat);
+        // The line attached to a thread holding the general brief: no wake is owed for it, and the
+        // signed read says so. A launch that fell back to a first turn owes the ordinary read.
+        if (standingThreads.has(op.seat) && op.codexEndpoint !== undefined && op.standingRoot !== undefined) {
+          const recorded = recordCarriedBrief({ dir: op.codexEndpoint.dir, root: op.standingRoot, session, seat: op.seat, home: host.home ?? homedir() });
+          if (!recorded) host.log(op.seat, 'the read receipt of the brief its thread carries was not written');
+        }
         if (freshFrom !== undefined) {
           hold(op.seat, `${op.seat}: its recorded conversation ${freshFrom} is not on disk; launched a fresh one\n`);
           // The fallback is also evidence the terminal's scrollback loses: the log keeps it.
@@ -2213,9 +2253,10 @@ export async function executePlan(
               return front !== null && !reportedLiveAgent(front, processNames);
             };
             const screen = fresh === null || !shellBackNow() ? null : (host.paneText?.(session, here.pane) ?? null);
-            if (fresh !== null && screen !== null && conversationMissingOnScreen(op.cli ?? '', plainPaneText(screen)) && options?.noFreshFallback?.has(op.seat) === true) {
-              // No fresh conversation for this seat: it is left at its shell and said as such.
-              options.resumeRefused?.add(op.seat);
+            if (fresh !== null && screen !== null && conversationMissingOnScreen(op.cli ?? '', plainPaneText(screen)) && (options?.noFreshFallback?.has(op.seat) === true || standingThreads.has(op.seat))) {
+              // No fresh conversation for this seat: it is left at its shell and said as such. A
+              // fresh line would hold neither its rules nor its brief, which its lost thread did.
+              options?.resumeRefused?.add(op.seat);
               host.log(op.seat, 'its recorded conversation was not found by the CLI; no fresh conversation was started');
               endedRead = screen;
               endedFor = Math.round((host.now() - startedAt) / 1000);

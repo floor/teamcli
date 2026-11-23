@@ -136,9 +136,9 @@ export interface Profile {
    *  `''` is the CLI's positional initial prompt; any other value is the option that precedes
    *  it (`-i`). Null: the CLI takes no initial prompt at launch, and its rules are not delivered. */
   rulesPrompt: string | null;
-  /** For a first-message seat: the CLI's config key for standing instructions, when it has one.
-   *  A fresh launch sets it to the seat's whole rules (`standingRulesWords`), so the seat spends
-   *  no model turn reading them and its first turn is its first real message. */
+  /** For a first-message seat: the CLI's setting for standing instructions, when it has one. A
+   *  fresh launch gives it the seat's whole rules (`standingRulesText`) over the app-server's
+   *  socket, so the seat spends no model turn on them and they are in no process argument. */
   rulesStandingConfig?: string | null;
   /** Rules the profile carries for every seat of this CLI, over the team file's: a safety line
    *  the CLI itself makes necessary. They ride with the file's rules in every delivery. Empty
@@ -647,19 +647,17 @@ export function launchCommandOrRefusal(
   return { command: prefixed ? line : `AGENT_UNATTENDED=1 ${line}` };
 }
 
-/** The most rules text that travels as standing instructions: one process argument, well under
- *  Linux's 128 KiB limit for a single argument. Longer rules keep the first-message path, which
- *  names a file. */
+/** The most rules text that travels as standing instructions in one protocol request. Longer
+ *  rules keep the first-message path, which names a file. */
 export const STANDING_RULES_MAX_BYTES = 64_000;
 
-/** The launch words that give a seat its whole rules as standing instructions, or null when this
- *  CLI has no such key or the text is too long for one argument. The value is one TOML basic
- *  string, which a JSON string is once DEL is escaped too. */
-export function standingRulesWords(profile: Pick<Profile, 'rulesStandingConfig'>, rules: string): string[] | null {
+/** The text a seat takes as standing instructions, or null when this CLI has no such setting or
+ *  the text is over the bound. It goes over the app-server's socket, never on a command line
+ *  (`src/launch/codex-standing-thread.ts`). */
+export function standingRulesText(profile: Pick<Profile, 'rulesStandingConfig'>, rules: string): string | null {
   const key = profile.rulesStandingConfig;
   if (key === undefined || key === null) return null;
-  if (Buffer.byteLength(rules, 'utf8') > STANDING_RULES_MAX_BYTES) return null;
-  return ['-c', `${key}=${JSON.stringify(rules).replaceAll('\u007f', '\\u007f')}`];
+  return Buffer.byteLength(rules, 'utf8') > STANDING_RULES_MAX_BYTES ? null : rules;
 }
 
 /** The command alone, as 0.5.10 built it: for a caller that is not launching this line (a

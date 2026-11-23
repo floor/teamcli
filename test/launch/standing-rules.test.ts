@@ -8,14 +8,13 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { resumeMustRideLine } from '../../src/commands/restart.ts';
 import { validateTeamFile } from '../../src/file/validate.ts';
-import { codexEndpointSocket, ensureCodexEndpoint } from '../../src/launch/codex-endpoint.ts';
 import { withFirstTurn } from '../../src/launch/first-turn.ts';
 import { currentBriefClaim, GENERAL_BRIEF, GENERAL_BRIEF_SHA256, markBriefCarried } from '../../src/launch/general-brief.ts';
 import { MAIL_FIRST_TURN, upPlan, type Step, type UpInput, type UpSeat } from '../../src/launch/plan.ts';
 import { rulesOf } from '../../src/launch/rules.ts';
 import { listUnread } from '../../src/mcp/inbox.ts';
 import { profileFor } from '../../src/profiles/index.ts';
-import { cliWordList, standingRulesWords, STANDING_RULES_MAX_BYTES } from '../../src/profiles/profile.ts';
+import { cliWordList, standingRulesText, STANDING_RULES_MAX_BYTES } from '../../src/profiles/profile.ts';
 import { seatDropDir } from '../../src/queue/mail-tree.ts';
 import { emptySession, readState, updateState } from '../../src/state.ts';
 
@@ -45,15 +44,19 @@ function plan(one: UpSeat, extra: Partial<UpInput> = {}): Step[] {
 const opOf = <K extends string>(steps: Step[], kind: K) => steps.find((step) => step.do?.do === kind)?.do as (Extract<Step['do'], { do: K }> | undefined);
 
 describe('a fresh managed Codex seat', () => {
-  test('takes its rules and the brief as standing instructions, with no prompt on its line', () => {
-    const steps = plan(seat());
+  test('takes its rules and the brief as standing instructions, in no word of its launch', () => {
+    const rules = 'Private rule text 7f3a.';
+    const steps = plan(seat({ rules }));
     const launch = opOf(steps, 'launch')!;
     expect(launch.rulesCarried).toBe(true);
-    expect(launch.standingRules?.[0]).toBe('-c');
-    const value = launch.standingRules![1]!;
-    expect(value.startsWith('developer_instructions="')).toBe(true);
-    expect(JSON.parse(value.slice('developer_instructions='.length))).toBe(`Rules.\n\n${GENERAL_BRIEF}`);
-    // Nothing long is typed into the pane: the words go to the endpoint, never on the line.
+    expect(launch.standingRules).toBe(`${rules}\n\n${GENERAL_BRIEF}`);
+    // The text travels over the socket: no step of the plan holds it in an argument.
+    for (const step of steps) {
+      const argv = step.kind === 'run' ? step.argv.join(' ') : '';
+      expect(argv).not.toContain(rules);
+      expect(argv).not.toContain('developer_instructions');
+    }
+    expect(launch.command).not.toContain(rules);
     expect(launch.command).not.toContain('developer_instructions');
     expect(launch.command).not.toContain('reply ready');
     expect(cliWordList('codex', launch.command)?.at(-1)).not.toBe(LINE);
@@ -86,7 +89,8 @@ seats:
     const steps = plan(seat({ rulesFile: { path: '/state/rules/coder.md', line: LINE, mailWaits: true } }));
     const launch = opOf(steps, 'launch')!;
     expect(launch.standingRules).toBeDefined();
-    expect(cliWordList('codex', launch.command)?.at(-1)).toBe(MAIL_FIRST_TURN);
+    expect(launch.standingPrompt).toBe(MAIL_FIRST_TURN);
+    expect(launch.command).not.toContain(MAIL_FIRST_TURN);
     expect(opOf(steps, 'idle')?.readyWhileWorking).toBe('/w');
   });
 });
@@ -102,54 +106,15 @@ describe('a launch that keeps the rules line as its first turn', () => {
   test('a handover', () => keepsLine(plan(seat({ rulesFile: { path: '/state/rules/coder.md', line: LINE, firstTurn: true } }))));
   test('a quiet start', () => keepsLine(plan(seat(), { keepFirstTurn: true })));
   test('a seat with no managed endpoint', () => keepsLine(plan(seat({ codexDaemon: 'off' }))));
-  test('rules too long for one argument', () => keepsLine(plan(seat({ rules: 'x'.repeat(STANDING_RULES_MAX_BYTES + 1) }))));
+  test('rules too long for one request', () => keepsLine(plan(seat({ rules: 'x'.repeat(STANDING_RULES_MAX_BYTES + 1) }))));
 });
 
-describe('the standing words', () => {
-  test('are one TOML basic string, DEL escaped', () => {
-    const words = standingRulesWords(profileFor('codex')!, 'a "b"\nc\u007f');
-    expect(words).toEqual(['-c', 'developer_instructions="a \\"b\\"\\nc\\u007f"']);
+describe('the standing text', () => {
+  test('is the rules as they are', () => {
+    expect(standingRulesText(profileFor('codex')!, 'a "b"\nc\u007f')).toBe('a "b"\nc\u007f');
   });
-  test('a CLI with no such key has none', () => {
-    expect(standingRulesWords(profileFor('gemini')!, 'Rules.')).toBeNull();
-  });
-});
-
-describe('the endpoint that carries them', () => {
-  test('starts with them, does not record them, and is never reused for them', async () => {
-    const dir = mkdtempSync(join('/tmp', 'sr-'));
-    folders.push(dir);
-    const binding = 'prs_0123456789ab';
-    const socket = codexEndpointSocket(dir, 'acme', 'coder', binding);
-    if (socket === null) throw new Error('expected a socket');
-    const config = ['-c', 'approval_policy="never"'];
-    const started = '2026-11-05T01:00:00.000Z';
-    updateState(dir, (state) => {
-      const session = (state.sessions.acme ??= emptySession());
-      session.seats.coder = { stage: 'ready', pane: 'p1', workspace: 'w1', presence_binding: binding, codex_endpoint: { url: socket.url, binding, pid: 700, started_at: started, config } };
-    });
-    const spawned: string[][] = [];
-    const stopped: number[] = [];
-    const instructions = ['-c', 'developer_instructions="Rules."'];
-    const answer = await ensureCodexEndpoint({
-      dir, session: 'acme', seat: 'coder', config, instructions,
-      deps: {
-        alive: (pid) => pid === 700 && stopped.length === 0,
-        commandOf: () => `codex app-server --listen ${socket.url} ${config.join(' ')}`,
-        startOf: () => Date.parse(started) + 200,
-        isPlainDir: () => true,
-        isSocket: () => true,
-        drop: () => {},
-        sleep: async () => {},
-        now: () => new Date('2026-11-05T01:05:00.000Z'),
-        terminate: (pid) => { stopped.push(pid); },
-        spawn: (input) => { spawned.push(input.config ?? []); return { pid: 801 }; },
-      },
-    });
-    expect(answer.kind).toBe('up');
-    expect(stopped).toEqual([700]);
-    expect(spawned).toEqual([[...config, ...instructions]]);
-    expect(readState(dir).sessions.acme?.seats.coder?.codex_endpoint?.config).toEqual(config);
+  test('a CLI with no such setting has none', () => {
+    expect(standingRulesText(profileFor('gemini')!, 'Rules.')).toBeNull();
   });
 });
 

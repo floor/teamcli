@@ -83,11 +83,11 @@ desktop_control:
     - mcp_servers.codex_apps.enabled=false
 rules:
   launch_prompt: positional
-  # The config key that holds standing instructions for the whole session. A fresh seat's managed
-  # app-server starts with its rules and the general brief here, so it spends no model turn on
-  # them: its first turn is its first real message. Measured on codex-cli 0.167.0 with the key on
-  # the app-server's start words only: an attached TUI's seat quoted its signature from its rules
-  # with no tool call, and nothing of the rules was drawn in its pane.
+  # The setting that holds standing instructions for the whole session. A fresh seat's thread is
+  # started on its managed app-server with its rules and the general brief in this setting, sent
+  # as `developerInstructions` over the owner-only socket and never as a process argument
+  # (src/launch/codex-standing-thread.ts). The seat spends no model turn on them: its first turn
+  # is its first real message. Measured on codex-cli 0.167.0.
   standing_config: developer_instructions
 # The delivery class a run measured: a seat whose app-server endpoint the runtime hosts takes a
 # pointer through its own queue between turns (src/send/push-adapters/codex-relay.ts); a seat
