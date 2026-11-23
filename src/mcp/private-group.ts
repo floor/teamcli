@@ -41,7 +41,9 @@ function lines(text: string): string[] {
 
 /** A group password would let a non-member join with `newgrp`; `x` keeps it in the shadow file,
  *  and the locked forms hold none. */
-const NO_GROUP_PASSWORD = new Set(['', 'x', '*', '!', '!!']);
+function holdsNoGroupPassword(field: string): boolean {
+  return field === '' || field === 'x' || field === '*' || field === '!' || field === '!!';
+}
 
 /** True only when `gid` is the current user's primary group, named after the user, with no
  *  other member, no other account on it, no second record for it and no extended access list. */
@@ -50,7 +52,7 @@ export function ownersPrivateGroup(path: string, gid: number, records: AccountRe
     const user = records.user();
     if (gid !== user.gid) return false;
     const group = groupRecord(records.groupById(gid).trim());
-    if (group === null || group.gid !== gid || group.name !== user.name || !NO_GROUP_PASSWORD.has(group.password)) return false;
+    if (group === null || group.gid !== gid || group.name !== user.name || !holdsNoGroupPassword(group.password)) return false;
     if (group.members.some((member) => member !== user.name)) return false;
     const groups = lines(records.allGroups()).map(groupRecord);
     if (groups.some((entry) => entry === null)) return false;
