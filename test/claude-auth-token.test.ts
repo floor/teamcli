@@ -397,6 +397,19 @@ describe('team doctor', () => {
     expect(claudeNoLoginFindings(w.team, w.root, w.team.seats, sources(w, null), HINT)?.[0]?.level).toBe('miss');
   });
 
+  test('a team with no entity on a per-entity store: the miss names the entity, not only the login', () => {
+    const w = world('store');
+    const perEntity = systemSecretStore({ platform: 'linux', home: w.home, env: { HOME: w.home }, isFile: () => false, isExecutable: () => false, readText: () => null })!;
+    expect(perEntity.needsEntity?.()).toBe(true);
+    const findings = claudeNoLoginFindings(w.team, w.root, w.team.seats, sources(w, perEntity), HINT);
+    expect(findings?.map((one) => one.level)).toEqual(['miss']);
+    expect(findings?.[0]?.text).toContain('this team names no entity');
+    expect(findings?.[0]?.text).toContain(CLAUDE_TOKEN_ENTRY);
+    // Named, or pointed at a file by the override, the store has its file and the plain line stands.
+    expect(systemSecretStore({ platform: 'linux', entity: 'acme', home: w.home, env: { HOME: w.home }, isFile: () => false })?.needsEntity?.()).toBe(false);
+    expect(systemSecretStore({ platform: 'linux', home: w.home, env: { HOME: w.home, TEAMCLI_SECRETS_FILE: '/x/acme.env.sops' }, isFile: () => true })?.needsEntity?.()).toBe(false);
+  });
+
   test('the entry held: ok names only the seats the launch hands it, and a seat that takes none still needs the login', () => {
     const w = world('store');
     const findings = claudeNoLoginFindings(w.team, w.root, w.team.seats, sources(w, fakeStore([CLAUDE_TOKEN_ENTRY])), HINT) ?? [];

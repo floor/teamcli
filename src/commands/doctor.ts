@@ -384,8 +384,17 @@ export function claudeNoLoginFindings(team: TeamFile, root: string | undefined, 
     }];
   }
   // The launch's own determination: the same seats, the same setting, the same store asked by name.
-  const given = claudeTokenSeats({ home: sources.home, root, team, store: sources.secretStore?.(team.entity) ?? null, managed });
+  const store = sources.secretStore?.(team.entity) ?? null;
+  const given = claudeTokenSeats({ home: sources.home, root, team, store, managed });
   if (!eligible.some((seat) => given.has(seat.name))) {
+    // The store was never asked for the token: it keeps one file per entity and this team names
+    // none. Saying "log in" alone sends the reader after a login that may already be in place.
+    if (store?.needsEntity?.() === true) {
+      return [{
+        level: 'miss',
+        text: `this team names no entity, so the system's secret store (one file per entity) cannot be asked for ${CLAUDE_TOKEN_ENTRY}: set the team's entity, or log in to claude-code: \`${hint}\``,
+      }];
+    }
     return [{
       level: 'miss',
       text: `log in to claude-code: \`${hint}\`; on a machine with no browser, run \`claude setup-token\` and keep the token in the system's secret store as ${CLAUDE_TOKEN_ENTRY}`,
