@@ -93,6 +93,10 @@ export type ActivationOptions = {
   faults?: DurableFaults;
   /** The floor this run activates at; FLOOR_LEVEL by default. */
   level?: number;
+  /** A team this build has just created: no older process of the root exists to prove against
+   *  and no old mail to migrate, so a daemon need not be up yet. An actor below the floor still
+   *  refuses, and a daemon that starts below it later rolls the root back to dark. */
+  newRoot?: boolean;
 };
 
 export type ActivationOutcome =
@@ -255,7 +259,7 @@ export function activate(root: string, options: ActivationOptions): ActivationOu
     if (actors === null) return { kind: 'refused', why: 'the live actors cannot be read', below: [] };
     // The daemon runs the check and hosts the workers: without a live daemon at the floor there is
     // nobody to enforce the fences, so the root stays dark.
-    if (!actors.some(actor => actor.kind === 'daemon')) return { kind: 'refused', why: 'no live daemon reports a level', below: [] };
+    if (options.newRoot !== true && !actors.some(actor => actor.kind === 'daemon')) return { kind: 'refused', why: 'no live daemon reports a level', below: [] };
     const floorLevel = options.level ?? FLOOR_LEVEL;
     const below = belowFloor(actors, floorLevel);
     if (below.length > 0) return { kind: 'refused', why: 'an actor below the floor is live', below };

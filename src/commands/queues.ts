@@ -39,7 +39,8 @@ activate    turns on at-least-once delivery for this team, once every live TeamC
             delivery number; any copy after the first says it is a re-send. If an older TeamCLI
             process appears later, the daemon rolls the team back to dark on its next pass.
             Messages sent while the team was active keep the guarantee after a rollback. Not
-            covered: an older TeamCLI process started outside TeamCLI's own launch.
+            covered: an older TeamCLI process started outside TeamCLI's own launch. A new team
+            starts active (init); this verb is for a team that predates that.
 prove       places one channel proof probe for each running Claude Code seat that activate
             refuses as unproven since launch (a live channel, no proving ack yet), or for the
             one seat named. The seat's channel server pushes it with an offer token; the seat's
@@ -48,6 +49,9 @@ prove       places one channel proof probe for each running Claude Code seat tha
 deactivate  the rollback to dark, in one command; it resumes a cut-off rollback.
 reader      turns the reader switch on (seats read their mail in queue order, once every seat
             queue is complete) or off (every reader is back on the legacy listing at once).
+
+A wildcard general grant also runs status, activate and prove (--general <grant.json> --key
+<client.key>); it never runs deactivate or reader.
 
 Exits 0 on success, 1 when the change is refused or fails, 2 when the invocation or project can't be read.
 `;

@@ -25,7 +25,7 @@ import { nicknameChangeGate } from '../registry/names.ts';
 import { noteTeam, teamIdOf } from '../registry/teams.ts';
 import { createAtomic, LOCK_FILE, LOG_FILE, STATE_FILE, writeAtomic } from '../state.ts';
 import { approvalStanding, LEGACY_LINE, type Standing } from '../store/store.ts';
-import { version } from '../version.ts';
+import { buildIdentity, version } from '../version.ts';
 import { readArchive, type ArchiveManifest } from './archive.ts';
 import { realSources as doctorSources, type DoctorSources } from './doctor.ts';
 import { systemOwnerSeatKeyStore, type OwnerSeatKeyStore } from '../client/owner-seat.ts';
@@ -36,12 +36,14 @@ import { teamTextTarget, writeTeamText } from '../file/team-text.ts';
 import { readStoredTeamConfig, teamConfigRecordPath } from '../registry/team-config-store.ts';
 import { hostedCommit } from '../host/request-scope.ts';
 import { LEGACY_TREE, STAMPED_TREE } from '../queue/mail-tree.ts';
+import { activate, queuesFolder } from '../queue/floor.ts';
+import { liveFloorActors } from '../queue/floor-actors.ts';
 
 // What git must never pick up: the file and the runtime files beside it — the start files of
 // the services included: the socket and its lock, the lock's takeover claim (a killed
 // claim-holder can leave it), and the private temps an atomic write keeps only while it runs —
 // the team file's own and the state's included, which a killed process can leave behind.
-export const EXCLUDED = [TEAM_FILE, `${TEAM_FILE}.*.tmp`, `.agents/${STATE_FILE}`, `.agents/${STATE_FILE}.*.tmp`, `.agents/${LOG_FILE}*`, `.agents/${LOCK_FILE}`, '.agents/seat-locks', '.agents/messages/', `.agents/${LEGACY_TREE}/`, `.agents/${STAMPED_TREE}/`, '.agents/leases/', '.agents/hooks/', '.agents/seat-state/', '.agents/broker.sock', '.agents/broker.sock.lock', '.agents/broker.sock.lock.takeover', '.agents/broker.sock.lock.*.new', '.agents/bus.sock', '.agents/bus.sock.lock', '.agents/bus.sock.lock.takeover', '.agents/bus.sock.lock.*.new', '.cursor/mcp.json', '.gemini/settings.json'];
+export const EXCLUDED = [TEAM_FILE, `${TEAM_FILE}.*.tmp`, `.agents/${STATE_FILE}`, `.agents/${STATE_FILE}.*.tmp`, `.agents/${LOG_FILE}*`, `.agents/${LOCK_FILE}`, '.agents/seat-locks', '.agents/messages/', `.agents/${LEGACY_TREE}/`, `.agents/${STAMPED_TREE}/`, '.agents/queues/', '.agents/leases/', '.agents/hooks/', '.agents/seat-state/', '.agents/broker.sock', '.agents/broker.sock.lock', '.agents/broker.sock.lock.takeover', '.agents/broker.sock.lock.*.new', '.agents/bus.sock', '.agents/bus.sock.lock', '.agents/bus.sock.lock.takeover', '.agents/bus.sock.lock.*.new', '.cursor/mcp.json', '.gemini/settings.json'];
 
 export const PRIVACY = `The team file is private to this clone: it is listed in .git/info/exclude, never in .gitignore,
 so git doesn't see it and a fresh clone doesn't carry it. A collaborator writes their own, or
@@ -198,6 +200,29 @@ export function exclude(root: string): string[] {
     writeAtomic(path, `${current}${current && !current.endsWith('\n') ? '\n' : ''}${missing.join('\n')}\n`);
   }
   return missing;
+}
+
+/** Nothing of an earlier team stands in this root: no state record, no mail in either tree, no
+ *  floor. Only then is a new team free of the older processes and old mail activation guards. */
+function holdsNoEarlierTeam(root: string): boolean {
+  const agents = join(root, '.agents');
+  return ![STATE_FILE, 'messages', LEGACY_TREE, STAMPED_TREE].some((name) => existsSync(join(agents, name)))
+    && !existsSync(queuesFolder(root));
+}
+
+/** A new team starts on at-least-once delivery. The team file is already written, so a floor that
+ *  cannot start is a note and a later `team queues activate`, never a failed init. */
+function startNewTeamFloor(root: string, home: string, now?: () => Date): string | null {
+  const outcome = activate(root, {
+    home,
+    build: buildIdentity().build,
+    actors: () => liveFloorActors(root, home),
+    newRoot: true,
+    ...(now === undefined ? {} : { now }),
+  });
+  if (outcome.kind === 'activated' || outcome.kind === 'already') return null;
+  const why = 'why' in outcome ? `: ${outcome.why}` : '';
+  return `delivery stays dark (${outcome.kind}${why}); run team queues activate once the daemon is at this build`;
 }
 
 export const init: Command = (argv, io) => runInit(argv, io, undefined, undefined, { ...doctorSources, registryHome: homedir() });
@@ -634,6 +659,8 @@ export async function runInit(
       return 1;
     }
   }
+  // Read before this run writes anything under .agents.
+  const newTeam = !args.flags.has('restore') && fromArchive === undefined && holdsNoEarlierTeam(root);
   mkdirSync(dirname(path), { recursive: true });
   const added = exclude(root);
   if (target.kind === 'registry') {
@@ -664,6 +691,14 @@ export async function runInit(
       if (unrecorded) {
         if (json) notes.push(unrecorded);
         else io.stderr(`team init: ${unrecorded}\n`);
+      }
+      if (newTeam) {
+        const dark = startNewTeamFloor(written.root, registryHome, sources.now);
+        logLine(dirname(path), 'init', describeCaller(caller), dark ?? 'the new team starts on at-least-once delivery');
+        if (dark !== null) {
+          if (json) notes.push(dark);
+          else io.stderr(`team init: ${dark}\n`);
+        }
       }
     }
   }

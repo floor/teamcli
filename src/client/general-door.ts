@@ -19,12 +19,13 @@
 // rule that way, and everything else is the command's.
 // Never admitted here: `team client general-grant`, the one command that issues grants — a
 // grant never issues itself — a named inbox read (`drops --id`), or an explicitly refused
-// command in GENERAL_REFUSED_COMMANDS. Those commands never become an owner through a grant.
+// command in GENERAL_REFUSED_COMMANDS (of `queues`, all but GENERAL_QUEUES_VERBS). Those commands
+// never become an owner through a grant.
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import type { Io } from '../io.ts';
 import { ownerMachinePinned } from './owner-pin-path.ts';
-import { FLAG_OPS, GENERAL_REFUSED_COMMANDS, grantCoversOp, grantIsWildcard, grantKeyMatches, PINNED_ROOT_REFUSAL, readGeneralGrant, VERB_OPS, type GeneralGrant, type GeneralOp } from './general-grant.ts';
+import { FLAG_OPS, GENERAL_QUEUES_VERBS, GENERAL_REFUSED_COMMANDS, grantCoversOp, grantIsWildcard, grantKeyMatches, PINNED_ROOT_REFUSAL, readGeneralGrant, VERB_OPS, type GeneralGrant, type GeneralOp } from './general-grant.ts';
 
 /** Commands that parse `--general` themselves. */
 export const OWN_GENERAL = new Set(['up', 'init', 'config']);
@@ -317,6 +318,14 @@ function ownGeneral(name: string, rest: string[], io: Io, now: Date): Door | nul
  *  key, which any process of the account can read: it never stands in for the owner there. */
 export const PINNED_GENERAL_REFUSAL = "this machine's owner signs on another machine, and a general grant does not stand in for the owner here; the command runs on the owner's signed answer (--request, then --approval)";
 
+/** Whether this `team queues` line is one of the verbs a grant runs. Any option but the grant's
+ *  own is refused here: the command takes none, so the door never guesses at how it would read one. */
+function admittedQueuesVerb(name: string, rest: string[]): boolean {
+  if (name !== 'queues') return false;
+  const words = take(rest, 'key').rest;
+  return words.every((word) => !word.startsWith('-')) && GENERAL_QUEUES_VERBS.has(words[0] ?? '');
+}
+
 /** The door's verdict for `team <name> <rest>`. Without `--general` it passes the line untouched. */
 export function generalDoor(name: string, rest: string[], io: Io, now: Date = new Date()): Door {
   // Before anything else is read, for every command, its own door's commands included: on a
@@ -334,7 +343,7 @@ export function generalDoor(name: string, rest: string[], io: Io, now: Date = ne
   const general = take(rest, 'general');
   if (!general.present) return { kind: 'pass', argv: rest, io };
   const json = rest.includes('--json') || rest.some((word) => word.startsWith('--json='));
-  if (GENERAL_REFUSED_COMMANDS.has(name)) {
+  if (GENERAL_REFUSED_COMMANDS.has(name) && !admittedQueuesVerb(name, general.rest)) {
     const why = name === 'launchers'
       ? 'the owner, or a placed lead of this team, runs team launchers through its ordinary admission; a general grant never admits it'
       : name === 'queues' || name === 'ping' || name === 'names'
