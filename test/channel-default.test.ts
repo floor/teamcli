@@ -237,8 +237,10 @@ test('a worktree at 0755 gets the channel pair', () => {
   expect(existsSync(join(w.tree, '.team-channel.lock'))).toBe(false);
 });
 
-test('a group-writable worktree warns and still launches without the channel', async () => {
-  const w = world(0o775);
+// World write is unsafe on every machine. Group write depends on the group's members:
+// test/channel-private-group.test.ts holds those cases.
+test('a world-writable worktree warns and still launches without the channel', async () => {
+  const w = world(0o777);
   const steps = upPlan({
     root: w.root, session: SESSION, sessionRunning: true, home: w.home, team: w.team,
     seats: [{ ...planned('tree', 'claude --model claude-opus-5-5'), cwd: 'wt' }],
