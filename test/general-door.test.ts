@@ -217,6 +217,8 @@ test('a wildcard grant runs queues status, activate and prove; never deactivate 
   for (const words of [['deactivate'], ['reader', 'on'], ['reader', 'off'], [], ['--json', 'activate'], ['activate', '--force']]) {
     expect(generalDoor('queues', [...words, '--general', all, '--key', a.path], io).kind).toBe('refused');
   }
+  const refused = generalDoor('queues', ['deactivate', '--general', all, '--key', a.path], io);
+  expect(refused.kind === 'refused' ? refused.why : '').toContain('status, activate and prove only');
   // A listed grant cannot name queues, so it never reaches a verb.
   expect(generalDoor('queues', ['activate', '--general', grant(['send']), '--key', a.path], io).kind).toBe('refused');
   expect(() => grant(['queues' as GrantOp])).toThrow();
