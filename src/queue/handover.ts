@@ -539,7 +539,7 @@ export function deliveryHeader(id: string, n: number): string {
 
 /** The line that ends every copy: the one act that settles the message. */
 export function ackLine(id: string): string {
-  return `Acknowledge it with \`team ack ${id}\` once you have read it; until then it is delivered again.`;
+  return `Answer first if it is quick, then run \`team ack ${id}\`; until then it is delivered again.`;
 }
 
 /** The ack line of a channel copy that carries an offer token (the Claude adapter §2.2): the
