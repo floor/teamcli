@@ -2,9 +2,9 @@
 // CLI reports a change (hooks, native frames). A change to anything but `working` starts the next
 // pass now rather than at the end of the watch's interval. The pass still decides everything, and
 // a CLI with no presence feed keeps the interval pass as its fallback.
-import { readFileSync, watch, type FSWatcher } from 'node:fs';
+import { closeSync, fstatSync, openSync, readFileSync, readSync, watch, type FSWatcher } from 'node:fs';
 import { join, sep } from 'node:path';
-import { presenceSessionDir } from '../daemon/presence/spool.ts';
+import { presencePaths, presenceSessionDir } from '../daemon/presence/spool.ts';
 
 /** At most one wake in this window, so a busy team does not turn into a tight loop of passes. */
 export const NOTICE_WAKE_MIN_MS = 3_000;
@@ -17,6 +17,50 @@ export function presenceLeftWorking(path: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** How much of a seat's presence log is read to find its last turn. */
+const TURN_TAIL_BYTES = 16 * 1024;
+
+/**
+ * The seat's last finished turn by its CLI's own events: the newest applied line is an idle whose
+ * applied line before it, on the same binding, is a working one. A daemon restart writes an idle
+ * with no turn before it, so a bare idle is not a turn. Null when the log shows none.
+ */
+export function lastFinishedTurn(stateDir: string, session: string, seat: string): { from: number; to: number } | null {
+  const paths = presencePaths(stateDir, session, seat);
+  if (paths === null) return null;
+  let text: string;
+  try {
+    const fd = openSync(paths.log, 'r');
+    try {
+      const size = fstatSync(fd).size;
+      const length = Math.min(size, TURN_TAIL_BYTES);
+      const buffer = Buffer.alloc(length);
+      readSync(fd, buffer, 0, length, size - length);
+      text = buffer.toString('utf8');
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+  // The first row of a cut tail may be partial; JSON.parse drops it below.
+  const applied: { state?: unknown; binding?: unknown; observedAt?: unknown }[] = [];
+  for (const row of text.split('\n')) {
+    try {
+      const line = JSON.parse(row) as { applied?: unknown; state?: unknown; binding?: unknown; observedAt?: unknown };
+      if (line.applied === true) applied.push(line);
+    } catch {
+      // A partial or empty row.
+    }
+  }
+  const end = applied[applied.length - 1];
+  const start = applied[applied.length - 2];
+  if (end?.state !== 'idle' || start?.state !== 'working' || start.binding !== end.binding) return null;
+  const from = Date.parse(String(start.observedAt));
+  const to = Date.parse(String(end.observedAt));
+  return Number.isFinite(from) && Number.isFinite(to) && to >= from ? { from, to } : null;
 }
 
 export function startSeatNoticeWake(input: {

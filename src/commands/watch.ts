@@ -58,6 +58,7 @@ import { listUnacked } from './messages.ts';
 import { wakeTrigger, wakeWordsFor, type WakeWords } from '../send/wake.ts';
 import { deliverTypedWake, herdrTypedWakeHost, type TypedWakeResult } from '../send/typed-wake.ts';
 import { runSeatNotices, SEAT_NOTICE_DEFAULT_SECONDS, SEAT_NOTICE_POLICY, seatNoticeTold } from '../watch/seat-notice.ts';
+import { lastFinishedTurn } from '../watch/seat-notice-wake.ts';
 import { labelSweep } from '../watch/label-tick.ts';
 import { newMemory, NUDGE_TEXT, ownUnsent, pass, ringText, type MailboxWaiting, type Memory } from '../watch/pass.ts';
 import { MailPass } from '../watch/mail-pass.ts';
@@ -2891,7 +2892,8 @@ async function sendSeatNotices(
   const prompted = memory.slots['prompt-notice'] as Record<string, PendingPromptNotice> | undefined;
   try {
     return await runSeatNotices({
-      dir, root, session, project: team.project, lead: team.orchestrator, observations, nativeWorking, nativeIdleSince,
+      dir, root, session, project: team.project, lead: team.orchestrator, observations, nativeWorking,
+      nativeTurn: (seat) => (nativeIdleSince.has(seat) ? lastFinishedTurn(dir, session, seat) : null),
       now: now().getTime(),
       launchOf,
       delayOf: (seat) => seatNoticeDelay(home, root, team, seat, now()),

@@ -40,7 +40,7 @@ export type SeatReading =
   | { kind: 'off' }
   | { kind: 'other' }
   | { kind: 'working' }
-  | { kind: 'idle'; since?: number }
+  | { kind: 'idle'; turn?: { from: number; to: number } }
   | { kind: 'stuck'; cause: StuckCause; text: string };
 
 /** What one observation says about the seat, for this module alone. A stopped or parked seat is
@@ -125,17 +125,17 @@ function stepPhase(entry: SeatEntry | undefined, reading: SeatReading, now: numb
       // Only a seat that has not finished a turn since its launch can still be on the launch's.
       return { phase: 'working', turnFrom: entry?.quietAt ?? now, ...(entry?.phase === 'quiet' ? boot : {}) };
     case 'idle': {
-      // The CLI's own word for when this idle began. Later than the last look means a whole turn
-      // ran between two passes, too short to be seen running: it is an episode like any other.
-      const since = reading.since;
-      if ((entry?.phase === 'idle' || entry?.phase === 'quiet') && since !== undefined && entry.quietAt !== undefined && since > entry.quietAt) {
-        return { phase: 'idle', turnFrom: entry.quietAt, idleSince: since, quietAt: now, ...boot };
+      // The CLI's own record of its last turn. One that ended after the last look ran between two
+      // passes, too short to be seen running: it is an episode like any other.
+      const turn = reading.turn;
+      if ((entry?.phase === 'idle' || entry?.phase === 'quiet') && turn !== undefined && entry.quietAt !== undefined && turn.to > entry.quietAt) {
+        return { phase: 'idle', turnFrom: turn.from, idleSince: turn.to, quietAt: now, ...boot };
       }
       if (entry?.phase === 'idle') return { ...entry, quietAt: now };
       // A turn seen running, or one that ran into a dialog and came back, ends an episode here.
       if (entry?.turnFrom !== undefined && (entry.phase === 'working' || entry.phase === 'stuck')) {
-        const at = since !== undefined && since >= entry.turnFrom && since <= now ? since : now;
-        return { phase: 'idle', turnFrom: entry.turnFrom, idleSince: at, quietAt: now, ...boot };
+        const ended = turn !== undefined && turn.to >= entry.turnFrom && turn.to <= now;
+        return { phase: 'idle', turnFrom: ended ? turn.from : entry.turnFrom, idleSince: ended ? turn.to : now, quietAt: now, ...boot };
       }
       return { phase: 'quiet', quietAt: now, ...boot };
     }
@@ -199,8 +199,8 @@ export type SeatNoticeInput = {
   lead: string;
   observations: readonly SeatObservation[];
   nativeWorking: ReadonlySet<string>;
-  /** When each seat's idle began, by its CLI's own presence word, where it has one. */
-  nativeIdleSince?: ReadonlyMap<string, number>;
+  /** The seat's last finished turn by its CLI's own events, where it reports them. */
+  nativeTurn?(seat: string): { from: number; to: number } | null;
   now: number;
   /** The seat's settle time in ms from the policy chain; null when the policy turns it off. */
   delayOf(seat: string): number | null;
@@ -262,8 +262,8 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
   for (const observation of input.observations) {
     if (observation.seat === undefined) continue;
     const seen = seatReadingOf(observation, input.nativeWorking);
-    const since = input.nativeIdleSince?.get(observation.name);
-    const reading: SeatReading = seen.kind === 'idle' && since !== undefined ? { kind: 'idle', since } : seen;
+    const turn = seen.kind === 'idle' ? input.nativeTurn?.(observation.name) ?? null : null;
+    const reading: SeatReading = seen.kind === 'idle' && turn !== null ? { kind: 'idle', turn } : seen;
     readings.set(observation.name, reading);
     const next = stepSeat(held[observation.name], reading, input.now, input.launchOf?.(observation.name) ?? null);
     if (next !== undefined) seats[observation.name] = next;

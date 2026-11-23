@@ -1,15 +1,16 @@
 // A lead hears when one of its seats stops: once per idle episode, silently when the seat already
 // reported, grouped when seats stop together, at once when a seat is stuck.
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { presencePaths } from '../src/daemon/presence/spool.ts';
 import { getPolicySpec } from '../src/policy/types.ts';
 import type { HistoryEntry } from '../src/send/history.ts';
 import type { SeatObservation } from '../src/watch/check.ts';
 import type { Screen } from '../src/watch/screen.ts';
 import { EXITED_CONFIRM_MS, NOTICE_TRIES, runSeatNotices, SEAT_NOTICE_DEFAULT_SECONDS, seatNoticePath, seatNoticeTold, seatReadingOf, STUCK_CONFIRM_MS, type NoticeTarget, type SeatNoticeInput } from '../src/watch/seat-notice.ts';
-import { NOTICE_WAKE_MIN_MS, presenceLeftWorking, startSeatNoticeWake } from '../src/watch/seat-notice-wake.ts';
+import { lastFinishedTurn, NOTICE_WAKE_MIN_MS, presenceLeftWorking, startSeatNoticeWake } from '../src/watch/seat-notice-wake.ts';
 
 const SETTLE = SEAT_NOTICE_DEFAULT_SECONDS * 1000;
 const T0 = Date.parse('2026-11-23T12:00:00.000Z');
@@ -87,20 +88,34 @@ describe('idle', () => {
     expect(new Set(w.sent.map((one) => one.id)).size).toBe(2);
   });
 
-  test('a turn too short for any pass to see running is still an episode, by the CLI\'s own idle time', async () => {
-    const since = new Map<string, number>();
-    const w = world({ nativeIdleSince: since });
-    since.set('a', T0 - 60_000);
+  test('a turn too short for any pass to see running is still an episode, by the CLI\'s own events', async () => {
+    let turn: { from: number; to: number } | null = { from: T0 - 70_000, to: T0 - 60_000 };
+    const w = world({ nativeTurn: () => turn });
     await w.at(T0, [seat('lead'), seat('a')]);
     await w.at(T0 + 120_000, [seat('lead'), seat('a')]);
     expect(w.sent).toEqual([]);
-    since.set('a', T0 + 125_000);
+    turn = { from: T0 + 122_000, to: T0 + 125_000 };
     await w.at(T0 + 126_000, [seat('lead'), seat('a')]);
     await w.at(T0 + 125_000 + SETTLE, [seat('lead'), seat('a')]);
     expect(w.sent).toHaveLength(1);
     expect(w.sent[0]!.body).toContain('a is idle since 12:02:05Z');
     await w.at(T0 + 300_000, [seat('lead'), seat('a')]);
     expect(w.sent).toHaveLength(1);
+  });
+
+  test('a bare idle a daemon restart wrote is no turn', () => {
+    const root = folder();
+    const stateDir = join(root, '.agents');
+    const paths = presencePaths(stateDir, 's', 'a')!;
+    mkdirSync(dirname(paths.log), { recursive: true });
+    const row = (state: string, at: number, binding = 'b1') => JSON.stringify({ applied: true, state, binding, observedAt: new Date(at).toISOString() });
+    writeFileSync(paths.log, `${row('working', T0)}\n${row('idle', T0 + 5_000)}\n`);
+    expect(lastFinishedTurn(stateDir, 's', 'a')).toEqual({ from: T0, to: T0 + 5_000 });
+    writeFileSync(paths.log, `${row('working', T0)}\n${row('idle', T0 + 5_000)}\n${row('idle', T0 + 60_000, 'b2')}\n`);
+    expect(lastFinishedTurn(stateDir, 's', 'a')).toBeNull();
+    writeFileSync(paths.log, `${row('working', T0, 'b1')}\n${row('idle', T0 + 5_000, 'b2')}\n`);
+    expect(lastFinishedTurn(stateDir, 's', 'a')).toBeNull();
+    expect(lastFinishedTurn(stateDir, 's', 'nobody')).toBeNull();
   });
 
   test('a seat back at work inside the settle time is not reported', async () => {
@@ -407,7 +422,6 @@ describe('the event wake', () => {
     let onName: (name: string) => void = () => {};
     let nudges = 0;
     let clock = T0;
-    const { mkdirSync } = await import('node:fs');
     const { presenceSessionDir } = await import('../src/daemon/presence/spool.ts');
     const session = presenceSessionDir(stateDir, 's')!;
     mkdirSync(join(session, 'a'), { recursive: true });
