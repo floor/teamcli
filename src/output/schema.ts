@@ -2253,6 +2253,8 @@ export const REPLY_OUTPUT_SCHEMA: CommandSchemaSpec = {
   properties: {
     format: { type: 'integer', const: 1 },
     status: { type: 'string', enum: ['replied', 'closed'] },
+    // On a reply to an external client: the record waits in the client's inbox, unconfirmed.
+    delivery: { type: 'string', enum: ['queued'] },
     action_summary: { type: 'string', minLength: 1 },
     project: { type: 'string', minLength: 1 },
     session: { type: 'string', minLength: 1 },

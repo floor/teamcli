@@ -894,11 +894,14 @@ export async function runReply(argv: string[], io: Io, host: ReplyHost): Promise
       return clientRefused(io, json, error instanceof Error ? `${error.message}; nothing was written` : 'the client grant lock could not be taken; nothing was written');
     }
     if (!locked.ok) return clientRefused(io, json, locked.why);
-    const summary = `client:${origin.grant.clientId}: replied`;
+    // The record is in the client's inbox folder, and nothing here knows whether it went further:
+    // only the client's bridge or its own read does. The words say so.
+    const summary = `client:${origin.grant.clientId}: reply queued in its inbox; not confirmed delivered`;
     logLine(dir, 'reply', who, summary, host.now());
     return written(io, json, {
       format: 1,
       status: 'replied',
+      delivery: 'queued',
       action_summary: summary,
       project: team.project,
       session,
