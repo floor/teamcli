@@ -18,6 +18,7 @@ import {
   upsertTeam,
   type TeamLifecycle,
 } from '../src/registry/teams.ts';
+import { emptySession, updateState } from '../src/state.ts';
 
 let sessionProbe: (name: string) => boolean | Promise<boolean> = () => false;
 
@@ -50,6 +51,16 @@ seats:
     model: Claude Opus
     version: "5.5"
     launch: claude
+`;
+
+const HUMAN_SEAT = `  - role: implementer
+    name: ada
+    cli: claude-code
+    vendor: anthropic
+    model: Claude Opus
+    version: "5.5"
+    launch: claude
+    human: true
 `;
 
 const trees: string[] = [];
@@ -160,6 +171,39 @@ describe('a stopped team the daemon is hosting', () => {
     expect(getTeam(home, id)?.lifecycle).toBe('stopped');
     expect(readFileSync(teamsFile(home), 'utf8')).toBe(before);
     expect(logText(home)).not.toContain('stopped to running');
+  });
+
+  test('a stopped team whose session holds only a person\'s pane stays stopped', async () => {
+    const { home, root } = scratch();
+    writeFileSync(join(root, '.agents', 'team.yaml'), `${TEAM_YAML}${HUMAN_SEAT}`);
+    updateState(join(root, '.agents'), (state) => {
+      const current = (state.sessions['fixture-session'] ??= emptySession());
+      current.seats.ada = { stage: 'ready', pane: 'pane-ada', workspace: 'ws-ada' };
+    });
+    const id = stoppedRow(home, root);
+    sessionProbe = () => true;
+    const calls = { n: 0 };
+    await hostStopped(home, root, calls);
+    await until(() => logText(home).includes('automatic restore is disabled'));
+    expect(calls.n).toBe(0);
+    expect(getTeam(home, id)?.lifecycle).toBe('stopped');
+    expect(logText(home)).not.toContain('stopped to running');
+  });
+
+  test('a stopped team with a person\'s pane and another seat on record comes back to running', async () => {
+    const { home, root } = scratch();
+    writeFileSync(join(root, '.agents', 'team.yaml'), `${TEAM_YAML}${HUMAN_SEAT}`);
+    updateState(join(root, '.agents'), (state) => {
+      const current = (state.sessions['fixture-session'] ??= emptySession());
+      current.seats.ada = { stage: 'ready', pane: 'pane-ada', workspace: 'ws-ada' };
+      current.seats['pane-lead'] = { stage: 'ready', pane: 'pane-lead', workspace: 'ws-lead' };
+    });
+    const id = stoppedRow(home, root);
+    sessionProbe = () => true;
+    const calls = { n: 0 };
+    await hostStopped(home, root, calls);
+    await until(() => getTeam(home, id)?.lifecycle === 'running' && calls.n === 1);
+    expect(getTeam(home, id)?.lifecycle).toBe('running');
   });
 
   test('a stopped row whose stored root is another folder is left unchanged', async () => {

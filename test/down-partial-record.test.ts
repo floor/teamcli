@@ -202,6 +202,60 @@ describe('what a team down records', () => {
   });
 });
 
+describe('a team with a person\'s pane', () => {
+  const withHuman = (root: string): string => `${teamYaml(root)}  - role: implementer
+    name: ada
+    label: ada
+    cli: claude-code
+    vendor: anthropic
+    model: Claude Opus
+    version: "5.5"
+    launch: claude --model claude-opus-5-5
+    human: true
+`;
+
+  /** The two agents stop as usual; the person's pane stays listed on every look. */
+  function withPerson(fixture: Fixture): DownSources {
+    const sources = downSources(fixture);
+    const person: HerdrAgent = { name: 'ada', agent: 'claude-code', pane: 'pane-ada', workspace: 'ws-ada', status: 'idle', cwd: fixture.root };
+    return {
+      ...sources,
+      agents: (...args) => [...(sources.agents(...args) ?? []), person],
+      launch: { ...sources.launch!, agentPanes: (session) => [...(sources.launch!.agentPanes(session) ?? []), 'pane-ada'] },
+    };
+  }
+
+  test('a complete stop records stopped, and the pane is said to be theirs', async () => {
+    const fixture = makeFixture();
+    writeFileSync(fixture.file, withHuman(fixture.root));
+    registerBoth(fixture, 'alternate');
+    seedState(fixture, 'alternate');
+    const io = testIo(fixture.root, owner);
+
+    expect(await runDown(['--session', 'alternate'], io, withPerson(fixture))).toBe(0);
+
+    expect(getTeam(fixture.home, teamIdOf(fixture.root))?.lifecycle).toBe('stopped');
+    expect(io.out).toContain("team acme: stopped. A person's pane (ada) stays up; it is theirs to close.");
+    expect(io.out).not.toContain('not stopped, it stays running');
+  });
+
+  test('a seat still working keeps the team running, with the person\'s pane named too', async () => {
+    const fixture = makeFixture();
+    writeFileSync(fixture.file, withHuman(fixture.root));
+    registerBoth(fixture, 'alternate');
+    seedState(fixture, 'alternate');
+    const busy = workerBusy(fixture);
+    const person: HerdrAgent = { name: 'ada', agent: 'claude-code', pane: 'pane-ada', workspace: 'ws-ada', status: 'idle', cwd: fixture.root };
+    const io = testIo(fixture.root, owner);
+
+    expect(await runDown(['--session', 'alternate'], io, { ...busy, agents: (...args) => [...(busy.agents(...args) ?? []), person] })).toBe(0);
+
+    expect(getTeam(fixture.home, teamIdOf(fixture.root))?.lifecycle).toBe('running');
+    expect(io.out).toContain('not stopped, it stays running. Still up: worker, ada.');
+    expect(io.out).toContain("A person's pane (ada) is theirs to close.");
+  });
+});
+
 describe('the words and the reading of what is still up', () => {
   const seats = [{ name: 'lead' }, { name: 'worker' }, { name: 'human' }];
   const close = (seat: string): Step => ({ kind: 'run', argv: ['x'], do: { do: 'close', seat, workspace: `ws-${seat}` } });

@@ -3258,6 +3258,22 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
     // is the canonical root, that root still realpath's to the row, and the terminal host
     // reports the row's own session running. The write is the compare-and-set; a failed proof
     // leaves the row stopped and the refusal below is today's.
+    // `team down` leaves a person's pane up, so their session still runs after a complete stop.
+    // With no other seat on record there, the running session is not a sign the team is back.
+    const onlyHumansLeft = (route: HostedRoute, session: string): boolean => {
+      const entry = routeTeams.get(route.root);
+      if (entry === undefined) return false;
+      try {
+        const loaded = readRouteTeam(entry, home);
+        if (!loaded.ok) return false;
+        const humans = new Set(loaded.team.seats.filter((seat) => seat.human).map((seat) => seat.name));
+        if (humans.size === 0) return false;
+        const recorded = Object.keys(readState(dirname(loaded.path)).sessions[session]?.seats ?? {});
+        return recorded.every((name) => humans.has(name));
+      } catch {
+        return false;
+      }
+    };
     const noteLiveStopped = async (route: HostedRoute): Promise<boolean> => {
       let canonical: string;
       try { canonical = realpathSync(route.root); }
@@ -3280,6 +3296,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       if (provedSession === 'default') return false;
       const running = await sessionRunningAsync(provedSession, { signal: restoreAbort.signal });
       if (running !== true) return false;
+      if (onlyHumansLeft(route, provedSession)) return false;
       let wrote = false;
       try { wrote = noteStoppedTeamRunning(home, id, canonical, provedSession); }
       catch { return false; }

@@ -1795,10 +1795,14 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
     const report = await executePlan(plan, session, host);
     // The record says what is true: a team with anything still up in its session stays running.
     const stillUp = seatsStillUp(plan, seats, (name) => readState(dir).sessions[session]?.seats[name] !== undefined);
-    const partial = report.held || report.sessionLeft === true || stillUp.length > 0 || extra > 0;
-    if (!partial) noteStopped();
-    else if (stillUp.length > 0 || extra > 0 || report.sessionLeft === true) {
-      const humans = seats.filter((seat) => seat.human && stillUp.includes(seat.name)).map((seat) => seat.name);
+    // A person's pane is never this run's to close, so it does not hold the team's state up.
+    const humans = seats.filter((seat) => seat.human && stillUp.includes(seat.name)).map((seat) => seat.name);
+    const agentsUp = stillUp.filter((name) => !humans.includes(name));
+    const partial = report.held || report.sessionLeft === true || agentsUp.length > 0 || extra > 0;
+    if (!partial) {
+      noteStopped();
+      if (humans.length > 0) host.say(`team ${team.project}: stopped. A person's pane (${humans.join(', ')}) stays up; it is theirs to close.\n`);
+    } else if (stillUp.length > 0 || extra > 0 || report.sessionLeft === true) {
       host.say(`${stillUpLine(team.project, stillUp, humans, extra)}\n`);
     }
     if (json) {
