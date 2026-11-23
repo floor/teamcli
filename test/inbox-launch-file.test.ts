@@ -411,11 +411,15 @@ describe('the CLI route reaches the same refusal', () => {
 
     // The chosen file is read, and its roster is where the seat is looked for. The spawned child
     // is the test runner's, not a seat this fixture's state places, so the server refuses it at
-    // the placement proof: the file was read, and no line was served.
+    // the placement proof: the file was read, and only the handshake was answered, as a server
+    // that has not proven its seat does. No tool was served.
     const refused = await cli(['mcp', 'serve', '--seat', 'lead', '--session', 'acme', '--file', chosen.teamFile],
       { cwd: cwd.root, home, stdin: `${initialize}\n` });
     expect(refused.code).toBe(2);
-    expect(refused.out).toBe('');
+    const answered = refused.out.trimEnd().split('\n').map((line) => JSON.parse(line) as { id?: number; result?: { serverInfo?: unknown } });
+    expect(answered).toHaveLength(1);
+    expect(answered[0]?.id).toBe(1);
+    expect(answered[0]?.result?.serverInfo).toBeDefined();
     expect(refused.err).toBe('team mcp serve: the team state records no session "acme", so this server cannot prove which seat started it\n');
 
     // The session belongs to the chosen file, not to the folder the server starts in.
