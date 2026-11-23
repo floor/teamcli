@@ -1507,6 +1507,94 @@
           "flags": [
             {
               "hidden": false,
+              "name": "--client",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--from",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--general",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--json",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--key",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--once",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--ping",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--sink",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--state",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--status",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "bridge",
+          "positionals": [],
+          "subcommands": [],
+          "usage": [
+            "team client bridge --client <grant-file> --key <client.key> --sink <sink.json> --state <dir> [--from <latest|reply-id>] [--once] [--ping]",
+            "team client bridge --status --state <dir> [--json]"
+          ],
+          "who": {
+            "gate": "any-caller",
+            "why": "it reads only the inbox of the client whose owner-signed grant and key it is handed, refuses inside a team pane, and writes to the sink that client configured: the grant, not the caller, is the authority"
+          }
+        },
+        {
+          "flags": [
+            {
+              "hidden": false,
               "name": "--approval",
               "repeatable": false,
               "takesValue": true
@@ -1660,7 +1748,9 @@
         "team client keygen --out <dir> [--json]",
         "team client general-grant --to <client-id> --public-key <client.pub> [--entities <a,b|*>] [--ops <list|all|*>] [--may-issue] [--days <n>] --request [--reason <text>] [--json]",
         "team client general-grant --to <client-id> --public-key <client.pub> [--entities <a,b|*>] [--ops <list|all|*>] [--may-issue] [--days <n>] --approval <id> [--json]",
-        "team client general-grant --to <client-id> --public-key <client.pub> [--entities <a,b|*>] [--ops <list|all|*>] [--may-issue] [--days <n>] --via <grant.json> --key <client.key> [--json]"
+        "team client general-grant --to <client-id> --public-key <client.pub> [--entities <a,b|*>] [--ops <list|all|*>] [--may-issue] [--days <n>] --via <grant.json> --key <client.key> [--json]",
+        "team client bridge --client <grant-file> --key <client.key> --sink <sink.json> --state <dir> [--from <latest|reply-id>] [--once] [--ping]",
+        "team client bridge --status --state <dir> [--json]"
       ],
       "who": {
         "gate": "any-caller",

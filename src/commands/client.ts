@@ -12,6 +12,7 @@ import type { SignedOwnerAnswer } from '../client/owner-signature.ts';
 import { PINNED_GRANT_TEAM, pinnedGrantProblem } from '../client/pinned-grant.ts';
 import { parsePinnedGrantWords, pinnedGrantWords, type PinnedGrantTerms } from '../client/pinned-grant-words.ts';
 import { actionRequestsFolder } from '../client/team-create.ts';
+import { runClientBridge } from '../client/bridge.ts';
 import { clientPaneGuard } from '../client/pane-guard.ts';
 import { cleanedIo, type Command, type Io } from '../io.ts';
 import { plainText } from '../launch/plain.ts';
@@ -21,6 +22,8 @@ export const USAGE = `Usage: team client keygen --out <dir> [--json]
        team client general-grant --to <client-id> --public-key <client.pub> [--entities <a,b|*>] [--ops <list|all|*>] [--may-issue] [--days <n>] --request [--reason <text>] [--json]
        team client general-grant --to <client-id> --public-key <client.pub> [--entities <a,b|*>] [--ops <list|all|*>] [--may-issue] [--days <n>] --approval <id> [--json]
        team client general-grant --to <client-id> --public-key <client.pub> [--entities <a,b|*>] [--ops <list|all|*>] [--may-issue] [--days <n>] --via <grant.json> --key <client.key> [--json]
+       team client bridge --client <grant-file> --key <client.key> --sink <sink.json> --state <dir> [--from <latest|reply-id>] [--once] [--ping]
+       team client bridge --status --state <dir> [--json]
 
 keygen writes an Ed25519 client key pair into <dir> (created when absent, mode 700): client.key
 holds the private half 0600 and client.pub holds the public half and the key id. The directory
@@ -38,14 +41,27 @@ On a machine whose owner seat is pinned, the same --request and --approval make 
 the owner's pinned signer, bound to that machine and account; the request is carried with team
 approvals export, sign and answer.
 
-Exits 0 when the key is written, 1 when refused, 2 when the invocation is invalid.
+bridge carries a client's replies to it with no seat in the path: it follows the client's inbox
+under its own grant and key and hands each new reply to the sink the file names (a connector
+outbox, or an HTTPS endpoint). It runs until stopped, from a job outside the panes; --once makes
+one pass. A first run starts at the newest reply and posts nothing older, unless --from names the
+reply to continue after. A sink accepting a reply means it took it, not that the client read it.
+
+Exits 0 when the key is written or the bridge's pass worked, 1 when refused, 2 when the invocation is invalid.
 `;
-export const client: Command = async (argv, io) => runClient(argv, io);
+export const clientArgs = (argv: string[]): Args => readArgs(argv, ['out', 'to', 'public-key', 'entities', 'ops', 'days', 'approval', 'via', 'key', 'reason', 'client', 'sink', 'state', 'from'], ['json', 'request', 'may-issue', 'once', 'ping', 'status']);
+
+export const client: Command = async (argv, io) => {
+  const args = clientArgs(argv);
+  const sub = args.rest[0];
+  if (sub === 'bridge') return runClientBridge(args, cleanedIo(io), homedir());
+  return runClient(argv, io);
+};
 export default client;
 
 export function runClient(argv: string[], rawIo: Io, home: string = homedir(), ownerSeatStore?: OwnerSeatKeyStore): number {
   const io = cleanedIo(rawIo);
-  const args = readArgs(argv, ['out', 'to', 'public-key', 'entities', 'ops', 'days', 'approval', 'via', 'key', 'reason'], ['json', 'request', 'may-issue']);
+  const args = clientArgs(argv);
   const sub = args.rest[0];
   if (sub === undefined) {
     io.stderr(`team client: a subcommand is required\n${USAGE}`);

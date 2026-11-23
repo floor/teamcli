@@ -82,7 +82,7 @@ export const VALUED: Readonly<Record<string, readonly string[]>> = {
   bus: ['approval', 'inherited', 'reason'],
   check: ['file', 'pr', 'session', 'since'],
   checkpoint: ['file', 'session'],
-  client: ['approval', 'days', 'entities', 'ops', 'out', 'public-key', 'reason', 'to', 'via'],
+  client: ['approval', 'client', 'days', 'entities', 'from', 'ops', 'out', 'public-key', 'reason', 'sink', 'state', 'to', 'via'],
   commits: ['file', 'since'],
   config: ['approval', 'reason'],
   daemon: ['approval', 'home', 'inherited', 'reason', 'root', 'route', 'started-by'],

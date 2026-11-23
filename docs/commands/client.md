@@ -37,6 +37,8 @@ the reading and the exit codes.
 ## Synopsis
 
     team client keygen --out <dir> [--json]
+    team client bridge --client <grant-file> --key <client.key> --sink <sink.json> --state <dir> [--from <latest|reply-id>] [--once] [--ping]
+    team client bridge --status --state <dir> [--json]
 
 ## Flags
 
@@ -61,3 +63,51 @@ the owner's signed grant makes it mean anything.
 | the pair is written | `client key: <path>`, `client public key: <path>`, `client public key id: <id>`, and the isolation line | 0 |
 | the directory is refused or the pair cannot be written | `team client keygen: <why>` | 1 |
 | no subcommand, an unknown subcommand, or invalid arguments | `team client: <why>` and the usage | 2 |
+
+## team client bridge
+
+The way back to a client, with no seat in the path. A seat's `team reply` writes into the client's
+inbox folder, and a folder wakes nobody. The bridge is one job per client: it reads that inbox with
+the client's own `--inbox` grant and key and hands each new reply to one sink.
+
+It runs from a job outside the team panes, and is refused inside one. A bundle grant does not admit
+the inbox read; the owner issues a plain `--inbox` grant for the same key, and that grant reads
+replies on the threads a bundle opened too.
+
+The sink file is private (mode 600) and names one of two sinks:
+
+    {"format": 1, "kind": "signed-outbox", "dir": "<connector outbox>", "from": "teamcli", "self_ping_hours": 24}
+    {"format": 1, "kind": "http", "url": "https://…", "header": "Authorization", "secret_file": "<path>", "self_ping_hours": 24}
+
+- `signed-outbox` drops a signed-inbox record into a connector's outbox, the same record a remote
+  front's inbox stores and pushes to its webhook. Its nonce comes from the reply id, so a record
+  written twice is one message there.
+- `http` posts the same signed record, with the reply id as `id` and the nonce as `Idempotency-Key`.
+  Redirects are not followed.
+
+| Word | Means |
+| --- | --- |
+| `accepted` | the sink took it: a 2xx, or the record is durable in the connector's outbox. **Not** that the client read it |
+| `connector-queued` / `connector-sent` | the record waits in the outbox / the connector sent it on its link. The front's own answer is not visible from here |
+| `not-accepted` | the sink refused or could not be reached; the reply stays next and is retried, in order |
+| `in-doubt` | the post may have arrived and no answer says so. On a sink that cannot dedupe it is never posted again; it stays readable in the inbox, and `--status` lists it |
+
+**First run.** With no state the bridge records the newest reply as its starting point and posts
+nothing older. `--from <reply-id>` starts just after that reply instead. It applies only to a first
+run: once a state exists the state wins, so a service definition can keep the option. A damaged state file is refused and left in place, never restarted from scratch.
+
+**Restart.** The state folder (mode 700) holds the last accepted id and the reply being posted. No
+read receipt is written: a sink accepting a message is not the client reading it.
+
+**Self-ping.** Every `self_ping_hours` (24 by default, 0 for off) a pass that just read the inbox
+sends one line that says it needs no answer, and `--status` shows when it last worked. `--ping`
+sends one now. On a webhook sink this wakes the client once a day. It proves the read, the key and
+the sink's acceptance, and no further.
+
+Logs carry ids and states only: no body, no URL, no secret.
+
+| Outcome | Exit |
+| --- | --- |
+| the pass worked, or the run was stopped | 0 |
+| refused, or `--once` found the read or the sink failing | 1 |
+| invalid arguments | 2 |
