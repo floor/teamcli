@@ -53,7 +53,7 @@ import { CANONICAL_RECORD_VERSION } from '../src/file/canonical-record.ts';
 import { canonicalTeam } from '../src/file/team-config.ts';
 import { sha256, TEAM_CONFIG_RECORD_FORMAT, writeStoredTeamConfig } from '../src/registry/team-config-store.ts';
 import { registerAgent, updateAgent } from '../src/registry/agents.ts';
-import { readHistory, type HistoryEntry } from '../src/send/history.ts';
+import { appendHistory, readHistory, type HistoryEntry } from '../src/send/history.ts';
 import { signedRecordOf, signReceiptPayload, verifyRecord } from '../src/send/record.ts';
 import type { SendOutcome } from '../src/send/uds.ts';
 import type { TypedWakeHost } from '../src/send/typed-wake.ts';
@@ -1425,6 +1425,16 @@ describe('the client send walk', () => {
     // A verified reply on the message's own thread in the client's inbox is the replied event.
     const replied = clientSentStatuses({ home: w.home, teams, clientId: w.grant.clientId, key, replies: [{ id: 'r-1', at: NOW.toISOString(), from: 'orchestrator', from_id: '', to: `client:${w.grant.clientId}`, body: 'ok', thread: 'drop-1', grantId: w.grant.grantId }], limit: 20 });
     expect(replied[0]?.status).toBe('replied');
+  });
+
+  test('a channel handoff alone is not a delivery: the client reads it as queued', () => {
+    const w = walkFixture('walk-channel-handoff');
+    appendHistory('floor', w.teamRoot, w.home, {
+      ts: NOW.toISOString(), from: `client:${w.grant.clientId}`, to: 'orchestrator', body: 'handed to the channel', id: 'drop-9', thread: 'drop-9', outcome: 'sent (channel)', via: 'channel',
+    });
+    const coordinator = { entity: 'floor', teamId: TEAM_ID, teamRoot: w.teamRoot, session: 'floor', recipientId: w.grant.recipientId, recipientSeat: 'orchestrator' };
+    const rows = clientSentStatuses({ home: w.home, teams: sentTeamsOf(w.home, coordinator), clientId: w.grant.clientId, key: messageKeyOf(w.home), replies: [], limit: 20 });
+    expect(rows.find((one) => one.id === 'drop-9')?.status).toBe('queued');
   });
 
   test('an accepted send whose delivery walk cannot run is still in the client\'s status list, as queued, then read', async () => {

@@ -478,6 +478,34 @@ function dueForWake(
 }
 
 /**
+ * How long a word that the seat is busy (its presence, or the terminal host's status) may keep
+ * the typed pointer from a stamped message nobody acknowledged. Such a word can stand for hours
+ * after the turn it described, with the pane at an empty prompt. Past this bound the pane's own
+ * screen decides: only a screen that reads as an empty idle prompt takes the pointer, through
+ * the same guarded typed wake (two idle reads before any key), so a running turn or a draft in
+ * the box still takes none. Five minutes keeps a normal turn free of keys and is the same span
+ * after which a lead's parent is told of a missing receipt.
+ */
+export const UNACKED_BUSY_WORD_MS = 5 * 60_000;
+
+/**
+ * Whether a seat a busy word holds has a stamped message past that bound and a pane that reads as
+ * an empty idle prompt. Read before any reservation, so a held seat whose screen is busy records
+ * no attempt at all.
+ */
+async function unackedPastBusyWord(scene: RetryScene, seat: Seat, mail: MailPass, home: string, nowMs: number): Promise<boolean> {
+  if (!claudeAdapterRoot(seat.cli, scene.root, home, seat.webhook !== undefined)) return false;
+  const dropDir = seatMailDirIn(scene.dir, scene.session, seat.name);
+  const past = mail.unread(seat.name).some((one) => nowMs - Date.parse(one.ts) >= UNACKED_BUSY_WORD_MS && stampedRecord(dropDir, one.id, mail));
+  if (!past) return false;
+  const agents = scene.live.agents.filter((agent) => agent.name === seat.name);
+  const pane = agents.length === 1 ? agents[0]?.pane : undefined;
+  if (pane === undefined || pane === scene.ownPane) return false;
+  const screen = await passPaneScreenAsync(scene, pane);
+  return screen !== null && readScreen(seat.cli, screen).kind === 'idle';
+}
+
+/**
  * The first history line each message id has: the sender's own walk. Every later line about the
  * message — a retry's typed fall-through, a receipt's promotion — follows it in the store, so
  * the first is the one that says which leg carried the send and which legs it passed. Read once
@@ -986,6 +1014,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     // A stopped seat keeps its unread messages until its next start; a stale pane sighting does
     // not turn a stopped roster entry into an invitation to wake it.
     if (seat.stopped === true) continue;
+    let heldByWord = false;
     // A held seat is not woken: its native presence proves a turn, a person wait, a session end,
     // or a projection this pass cannot trust. The message stays unread and the later report
     // still speaks; no reservation is taken and nothing is typed.
@@ -993,11 +1022,14 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
       // RFC event-comms E3: a lead the presence proves mid-turn is not idle. Every running
       // lead-alarm clock is re-armed here, so the alarm counts from the end of the turn, never
       // from the wake before it. Other holds (a person wait, a gone or untrusted projection) keep
-      // the legacy clock. Nothing else happens for a held seat: no wake, no reservation, no key.
+      // the legacy clock. Nothing else happens for a held seat: no wake, no reservation, no key,
+      // with one bounded exception: a stamped message nobody acknowledged, past
+      // `UNACKED_BUSY_WORD_MS`, at a pane that reads as an empty prompt, is owed its pointer.
       if (isLeadSeat(scene, seat.name) && scene.nativeWorking?.has(seat.name) === true) {
         rearmLeadEpisodes(seatMailDirIn(scene.dir, scene.session, seat.name), scene.now.getTime(), mail.waitingIds(seat.name));
       }
-      continue;
+      if (!(await unackedPastBusyWord(scene, seat, mail, home, nowMs))) continue;
+      heldByWord = true;
     }
     if (options.rung?.has(seat.name) === true) continue;
     // E7b (R3.4): the one re-send scheduler, for every stamped record of the seat that is not
@@ -1095,17 +1127,19 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     })();
     const windowOf = (id: string): number => (id === readyBrief ? 0 : unreadAfter);
     const scanned = new Set(unread.map((one) => one.id));
-    const due = unread
+    // A seat a busy word holds is reached only by the re-send scheduler's pointer: the legacy
+    // ladders below keep their rule and type nothing for it.
+    const due = heldByWord ? [] : unread
       .filter((message) => !stampedRecord(dropDir, message.id, mail)
         && dueForWake(dropDir, message, nowMs, windowOf(message.id), retry === null ? null : retry.tries, pendingOwned));
     // A message the scan did not list is new here, and it is due now if its window has passed.
     // One the cascade would take by webhook waits for the pass that reaches the webhook first:
     // this pass types no line ahead of a leg it has not walked for the message.
-    const arrived = fresh.filter((one) => !scanned.has(one.id)
+    const arrived = heldByWord ? [] : fresh.filter((one) => !scanned.has(one.id)
       && !stampedRecord(dropDir, one.id, mail)
       && dueForWake(dropDir, one, nowMs, windowOf(one.id), retry === null ? null : retry.tries, pendingOwned)
       && !(seat.webhook !== undefined && webhookNext(seat, linesNow().get(one.id))));
-    if (leadSeat) {
+    if (leadSeat && !heldByWord) {
       const pending = [...unread];
       for (const one of fresh) {
         if (!pending.some((item) => item.id === one.id)) pending.push(one);
@@ -1124,7 +1158,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     // A Claude seat has no typed wake of its own, so without this a message its channel push or
     // its socket did not get read sat "pull-only" until the seat's next turn: the watch re-offers
     // it on the event legs, channel push then socket, on the typed wake's slow ladder.
-    if (seat.cli === 'claude-code' && retry === null && !(adapterSeat && requested.size > 0)) {
+    if (!heldByWord && seat.cli === 'claude-code' && retry === null && !(adapterSeat && requested.size > 0)) {
       const candidates = [...unread];
       for (const one of fresh) if (!candidates.some((item) => item.id === one.id)) candidates.push(one);
       const reoffered = await reofferOnEventLegs(scene, seat, dropDir, candidates, nowMs, unreadAfter, home, pendingOwned);
@@ -1212,6 +1246,13 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     // prompt whose host word was `unknown` was never reported, and its messages were lost in
     // silence. A recognised screen still meets the status rule below.
     const kind = readScreen(seat.cli, screen).kind;
+    // A busy word past its bound (`UNACKED_BUSY_WORD_MS`): a screen that reads as an empty idle
+    // prompt outranks the word for the pointer a stamped message is owed, and for nothing else.
+    // A `blocked` word is never outranked: it can name a dialog the screen reading has not placed.
+    const pastBusyWord = adapterSeat && kind === 'idle' && status !== 'blocked'
+      && requestedDue.some((one) => nowMs - Date.parse(one.ts) >= UNACKED_BUSY_WORD_MS);
+    if (heldByWord && !pastBusyWord) continue;
+    const pointerOnly = heldByWord || (pastBusyWord && status !== 'idle' && status !== 'done');
     if (kind === 'unknown') {
       // The capture request, once per episode, beside the per-message blocked report below: the
       // lead learns the seat needs a capture even when no message is due for that report yet.
@@ -1233,7 +1274,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     // the return key and reads the box again); a word of working or blocked still refuses it,
     // and every other screen keeps the plain status rule.
     const scrolledWake = retry !== null && (kind === 'scroll back' || kind === 'feedback survey') && status !== 'working' && status !== 'blocked';
-    if ((retry === null || !herdrUnreliable(seat.cli)) && status !== 'idle' && status !== 'done' && !scrolledWake) continue;
+    if ((retry === null || !herdrUnreliable(seat.cli)) && status !== 'idle' && status !== 'done' && !scrolledWake && !pastBusyWord) continue;
     // A pane scrolled back over its transcript, or at a post-turn feedback survey the profile
     // skips once, is handled by the typed retry alone: that wake sends the profile's single key
     // and reads the box again. The drop-file leg types into no screen but the visible composer.
@@ -1255,12 +1296,12 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
       // holds every record it read, so only the new names are opened.
       const freshNow = listUnread(dropDir, context, home, mail.recordAt);
       const unreadNow = new Set(freshNow.map((one) => one.id));
-      const arrivedNow = freshNow.filter((one) => !scanned.has(one.id)
+      const arrivedNow = pointerOnly ? [] : freshNow.filter((one) => !scanned.has(one.id)
         && !stampedRecord(dropDir, one.id, mail)
         && dueForWake(dropDir, one, nowMs, windowOf(one.id), retry === null ? null : retry.tries, pendingOwned)
         && !(seat.webhook !== undefined && webhookNext(seat, linesNow().get(one.id))));
       const wakeable = [
-        ...typedDue.filter((one) => unreadNow.has(one.id) && !existsSync(wakePath(dropDir, one.id))),
+        ...typedDue.filter((one) => (!pointerOnly || requested.has(one.id)) && unreadNow.has(one.id) && !existsSync(wakePath(dropDir, one.id))),
         ...arrivedNow,
       ];
       const audited = wakeable.map((message) => ({ message, payload: payloadOf(dropDir, message.id, home) }))

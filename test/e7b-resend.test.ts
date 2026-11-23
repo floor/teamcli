@@ -1045,6 +1045,79 @@ seats:
     }
   });
 
+  test('its own push, never acknowledged, is offered again on the channel past the 90 s deadline, on the capped backoff, and the trace says so', async () => {
+    // The live sequence: `sent (channel)`, no ack, and nothing more for 14 hours. Only the pane's
+    // typed pointer could follow, and a pane that never read as an empty prompt never took it.
+    const at = channelPlace();
+    activateRoot(at);
+    const io = testIo(at.root, { kind: 'seat', name: 'lead', pane: 'pane-lead', session: SESSION });
+    const stream = feed();
+    const running = runMcpServe({ seat: 'lead', session: SESSION, redeliverMs: 20 }, io, stream, { home: at.home });
+    try {
+      await until(() => existsSync(listenerPath(at.dropDir)));
+      const payload: RecordPayload = {
+        kind: 'message', id: ID, to: 'lead', to_id: at.leadId, root: at.root, session: SESSION, at: new Date().toISOString(),
+        body: 'from a worker — admitted by: the owner\n\nplease ack', from: 'worker', from_id: at.workerId, rule: 'the owner', thread: ID,
+      };
+      mkdirSync(at.dropDir, { recursive: true, mode: 0o700 });
+      expect(writeRecord(at.dropDir, signRecord(stampedPayload(payload, at.home), at.home)).ok).toBe(true);
+      await until(() => notices(stream.replies).length >= 1);
+      expect(headerOf(notices(stream.replies)[0])).toBe(`message ${ID} · delivery 1`);
+      // Inside the deadline this server stays quiet.
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(notices(stream.replies)).toHaveLength(1);
+      // The push is now two minutes old and nobody acknowledged it.
+      const folder = seatFolderOf(at.dropDir, ID);
+      const then = new Date(Date.now() - 2 * MIN);
+      utimesSync(join(folder, EXPOSURES, ID, '1'), then, then);
+      utimesSync(join(folder, ID), then, then);
+      await until(() => notices(stream.replies).length >= 2, 400);
+      expect(notices(stream.replies)).toHaveLength(2);
+      expect(headerOf(notices(stream.replies)[1]).split(' — ')[0]).toBe(`message ${ID} · delivery 2`);
+      // The next one waits its backoff: no storm.
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(notices(stream.replies)).toHaveLength(2);
+      const history = readHistory('acme', at.root, at.home);
+      if (!history.ok) throw new Error(history.reason);
+      expect(history.entries.filter((one) => one.id === ID && one.note === 'not acknowledged; re-sent on the channel' && one.via === 'channel' && one.outcome === 'awaiting receipt')).toHaveLength(1);
+    } finally {
+      stream.end();
+      await running;
+    }
+  });
+
+  test('its own overdue push is not re-offered to a process that runs without the channel flag', async () => {
+    const at = channelPlace();
+    activateRoot(at);
+    const io = testIo(at.root, { kind: 'seat', name: 'lead', pane: 'pane-lead', session: SESSION });
+    const stream = feed();
+    const running = runMcpServe({ seat: 'lead', session: SESSION, redeliverMs: 20 }, io, stream, { home: at.home });
+    try {
+      await until(() => existsSync(listenerPath(at.dropDir)));
+      const payload: RecordPayload = {
+        kind: 'message', id: ID, to: 'lead', to_id: at.leadId, root: at.root, session: SESSION, at: new Date().toISOString(),
+        body: 'from a worker — admitted by: the owner\n\nplease ack', from: 'worker', from_id: at.workerId, rule: 'the owner', thread: ID,
+      };
+      mkdirSync(at.dropDir, { recursive: true, mode: 0o700 });
+      expect(writeRecord(at.dropDir, signRecord(stampedPayload(payload, at.home), at.home)).ok).toBe(true);
+      await until(() => notices(stream.replies).length >= 1);
+      const statePath = join(at.root, '.agents', 'team.state.json');
+      const state = JSON.parse(readFileSync(statePath, 'utf8')) as { sessions: Record<string, { seats: Record<string, Record<string, unknown>> }> };
+      state.sessions[SESSION]!.seats.lead!.channel_launch = false;
+      writeFileSync(statePath, JSON.stringify(state));
+      const folder = seatFolderOf(at.dropDir, ID);
+      const then = new Date(Date.now() - 2 * MIN);
+      utimesSync(join(folder, EXPOSURES, ID, '1'), then, then);
+      utimesSync(join(folder, ID), then, then);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(notices(stream.replies)).toHaveLength(1);
+      expect(attemptLedger(folder, ID).attempts).toBe(0);
+    } finally {
+      stream.end();
+      await running;
+    }
+  });
+
   test('the Claude adapter: a proven channel pushes copy 1; unsettled 90 s after its start the seat is unproven, the record is due at once, and the server pushes nothing more', async () => {
     const at = channelPlace();
     activateRoot(at);

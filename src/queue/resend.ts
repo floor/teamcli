@@ -51,8 +51,9 @@ export type ResendSeat = {
   /** Only these records are offered (the Claude adapter: a proven seat's overdue records). */
   only?: ReadonlySet<string>;
   /** Only records this answers true for are candidates; their clock is the ordinary one
-   *  (`resendDue`). The channel server on an active root re-offers given-up channel offers. */
-  admit?: (folder: string, id: string) => boolean;
+   *  (`resendDue`). The channel server on an active root re-offers given-up channel offers, and
+   *  its own pushes once they are overdue (`channelOfferOverdue`). */
+  admit?: (folder: string, id: string, nowMs: number, arrived: number) => boolean;
 };
 
 /** How long a channel offer may stay unsettled before the seat is unproven (§2.3). */
@@ -172,6 +173,18 @@ function channelOfferStart(folder: string, id: string, arrived: number): number 
   return channel.length === 0 ? null : Math.min(...channel);
 }
 
+/**
+ * Whether this record's channel offer has gone unacknowledged past its deadline: the bound after
+ * which a push no longer counts as being in flight. The channel server then offers it again on
+ * the ordinary capped backoff, because the typed pointer that follows can only land on an empty
+ * idle prompt, and a pane that never shows one (a long turn, a draft in the box) must not leave
+ * the message with no retry at all. An unreadable history authorizes nothing.
+ */
+export function channelOfferOverdue(folder: string, id: string, nowMs: number, arrived: number): boolean {
+  const start = channelOfferStart(folder, id, arrived);
+  return typeof start === 'number' && nowMs - start >= CHANNEL_OVERDUE_MS;
+}
+
 /** The seat's stamped records that are unsettled and due now, oldest arrival first. */
 export function resendCandidates(seat: ResendSeat, nowMs: number): string[] {
   const listing = stampedListing(seat.dropDir);
@@ -232,7 +245,7 @@ export function claudeAdapterRoot(cli: string, root: string, home: string, webho
 
 function dueNow(folder: string, id: string, seat: ResendSeat, nowMs: number, arrived: number): boolean {
   if (seat.only !== undefined && !seat.only.has(id)) return false;
-  if (seat.admit !== undefined && !seat.admit(folder, id)) return false;
+  if (seat.admit !== undefined && !seat.admit(folder, id, nowMs, arrived)) return false;
   if (recordStampAt(folder, id) !== true || stampedSettled(folder, id, seat.context, seat.key)) return false;
   // The Claude adapter's seats (the watch binds `unproven`, or the proven seat's `only` set) keep
   // the pointer clock alone (§2.3): an unreadable history declines the attempt before any other

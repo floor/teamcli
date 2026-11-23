@@ -2,7 +2,7 @@
 // last send ended undelivered with no proof since. The reading comes from the project's message
 // history, read once for the table.
 import { expect, test } from 'bun:test';
-import { wakeCell, wakeEvidenceOf, wakeHealthOf, type SeatWake } from '../src/status/wake.ts';
+import { unconfirmedPushNote, wakeCell, wakeEvidenceOf, wakeHealthOf, type SeatWake } from '../src/status/wake.ts';
 
 const NOW = new Date('2026-11-15T09:00:00.000Z');
 const at = (minutesAgo: number) => new Date(NOW.getTime() - minutesAgo * 60_000).toISOString();
@@ -17,6 +17,18 @@ test('the outcomes that prove a seat was reached, and those that say it was not'
   expect(wakeEvidenceOf('timeout', 'socket')).toBe('proven');
   expect(wakeEvidenceOf('timeout', 'drop')).toBeNull();
   expect(wakeEvidenceOf('timeout', 'mcp-inbox')).toBeNull();
+  // A channel push is the server's write, never a read: a reply wait that timed out behind it
+  // proves nothing about the seat.
+  expect(wakeEvidenceOf('timeout', 'channel')).toBeNull();
+  expect(wakeEvidenceOf('sent (channel)', 'channel')).toBeNull();
+});
+
+test('a pushed message with no receipt past the deadline is said to be not confirmed', () => {
+  const push: SeatWake = { class: 'push', wakeable: true, conversation: false, endpoint: false, listener: true, unread: 3, oldest_unread_seconds: 14 * 3600 };
+  expect(unconfirmedPushNote('lead', push)).toBe('lead: not confirmed — 3 unread; the oldest was pushed 14h ago and no read receipt came back; a push is not a read, and it is offered again until the seat acknowledges it');
+  expect(unconfirmedPushNote('lead', { ...push, oldest_unread_seconds: 89 })).toBeNull();
+  expect(unconfirmedPushNote('lead', { ...push, oldest_unread_seconds: null, unread: 0 })).toBeNull();
+  expect(unconfirmedPushNote('lead', { ...push, class: 'typed-wake' })).toBeNull();
 });
 
 test('a failure after the last proof is flagged; a proof after it clears the flag', () => {
