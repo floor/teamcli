@@ -6,7 +6,8 @@
 // Two records, kept apart:
 // - `sessions-running.json`, the observation: every few seconds the daemon writes which of its
 //   hosted, registered team routes (root, team, session) have their session running, stamped
-//   with this boot's id (macOS `kern.bootsessionuuid`, a fresh id each boot; never a clock).
+//   with this boot's id (macOS `kern.bootsessionuuid`, Linux's procfs `boot_id`; a fresh id each
+//   boot, never a clock).
 // - `boot-restore.json`, the work: when a daemon starts and the observation carries another
 //   boot's id, the machine restarted since it was written. Its routes become this boot's queue,
 //   written durably before anything is started or observed again. A daemon restarted later in
@@ -143,9 +144,15 @@ export function writeBootQueue(home: string, queue: BootQueue): boolean {
 }
 
 
-/** This boot's id: `kern.bootsessionuuid`, fresh on every boot and independent of the clock.
+/** The platform's own boot id text: Linux keeps it in procfs, macOS answers through sysctl. */
+export async function readBootIdText(platform: NodeJS.Platform = process.platform): Promise<string> {
+  if (platform === 'linux') return readFileSync('/proc/sys/kernel/random/boot_id', 'utf8');
+  return execText('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid'], { timeoutMs: 5_000 });
+}
+
+/** This boot's id, fresh on every boot and independent of the clock.
  *  Null when it cannot be read (then no boot work is derived and nothing is started). */
-export async function bootId(read: () => Promise<string> = () => execText('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid'], { timeoutMs: 5_000 })): Promise<string | null> {
+export async function bootId(read: () => Promise<string> = () => readBootIdText()): Promise<string | null> {
   let text: string;
   try {
     text = await read();

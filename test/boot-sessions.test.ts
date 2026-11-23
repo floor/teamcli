@@ -56,6 +56,8 @@ test('the boot id is the kernel boot session uuid, never a clock reading', async
   expect(await bootId(async () => 'f80266ef-87a4-4e2f-970f-fd832d002c52\n')).toBe('F80266EF-87A4-4E2F-970F-FD832D002C52');
   expect(await bootId(async () => '{ sec = 1763403968, usec = 1 }')).toBeNull();
   expect(await bootId(async () => { throw new Error('no sysctl'); })).toBeNull();
+  // Linux's procfs boot id is the same shape and passes the same check.
+  expect(await bootId(async () => '3f2a9c1e-7b44-4d10-9a6e-1c5d8e2f7a30\n')).toBe('3F2A9C1E-7B44-4D10-9A6E-1C5D8E2F7A30');
 });
 
 test('a queue is planned once from another boot\'s observation; a same-boot queue is resumed', () => {
