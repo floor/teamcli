@@ -399,6 +399,9 @@ screen:
     status_below:
       line: '^…\s*$'
       except: '…|L:|% (?:left|used)$|⚠ \d+ warnings?\s*·\s*f2 to view\s*$'
+      # 0.167.0 with no context figure and no account warning ends the row at its own hint and
+      # draws nothing under it. Only that row, as the pane's last line under the input row.
+      last: '·\s+←\s+for agents\s*$'
     # The pane's own row under the status line, and the whole of what may stand there: the
     # captures draw `← for agents · ? for shortcuts` (0.161.0/idle-hint.txt, working.txt), and
     # the same hint carries the account's warning right-aligned on the same row — `? for

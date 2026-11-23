@@ -1382,3 +1382,17 @@ describe('Codex rules delivery retries a submit the CLI did not take', () => {
     expect(retired).toBe(false);
   });
 });
+
+describe('the 0.167.0 status row with no context figure and no warning', () => {
+  const frame = readFileSync(new URL('../fixtures/codex/0.167.0/idle-no-context.txt', import.meta.url), 'utf8');
+
+  test('the captured idle screen reads idle', () => {
+    expect(readScreen('codex', frame).kind).toBe('idle');
+  });
+
+  test('the same row with text under it, or with no input row above it, is not the composer', () => {
+    expect(readScreen('codex', `${frame}\nprinted by the seat`).kind).toBe('unknown');
+    const row = frame.split('\n').at(-1) ?? '';
+    expect(readScreen('codex', ['some transcript', row].join('\n')).kind).toBe('unknown');
+  });
+});

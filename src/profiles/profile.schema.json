@@ -776,7 +776,7 @@
           ]
         },
         "status_below": {
-          "description": "Where the status row must sit, declared only for a CLI whose captures show the pane drawing a workspace line under it. The line directly under the row must match `line` and be the pane's last non-blank one, and the `  →` input row must sit above the row within the distance the captures show; a grammar line anywhere else is ordinary text. A row matching `except` keeps its grammar-only reading, wherever it is — the reading it had before this field existed. A bare string is `line` with no exemption.",
+          "description": "Where the status row must sit, declared only for a CLI whose captures show the pane drawing a workspace line under it. The line directly under the row must match `line` and be the pane's last non-blank one, and the `  →` input row must sit above the row within the distance the captures show; a grammar line anywhere else is ordinary text. A row matching `except` keeps its grammar-only reading, wherever it is — the reading it had before this field existed. A row matching `last` may instead be the pane's last non-blank line, with the input row at the same distance above it. A bare string is `line` with no exemption.",
           "oneOf": [
             { "$ref": "#/$defs/patternString" },
             {
@@ -785,7 +785,8 @@
               "required": ["line"],
               "properties": {
                 "line": { "$ref": "#/$defs/patternString" },
-                "except": { "$ref": "#/$defs/patternString" }
+                "except": { "$ref": "#/$defs/patternString" },
+                "last": { "$ref": "#/$defs/patternString" }
               }
             }
           ]

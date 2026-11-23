@@ -820,15 +820,18 @@ function statusFieldOf(entries: YamlEntry[]): RegExp[] {
 // Where the status row must sit. A bare pattern is the line directly under the row — the
 // workspace line — which must then be the pane's last non-empty one. A map names that line with
 // `line` and may exempt rows with `except`: a row matching it keeps its grammar-only reading.
+// `last` names a row that may stand as the pane's last line, with the input row still in place.
 function statusBelowOf(entry: YamlEntry): StatusBelow {
   const node = entry.value;
-  if (node.kind === 'scalar') return { line: composerString(node, 'status_below', entry.line), except: null };
+  if (node.kind === 'scalar') return { line: composerString(node, 'status_below', entry.line), except: null, last: null };
   const entries = mapping(node, 'status_below');
-  only(entries, ['line', 'except']);
+  only(entries, ['line', 'except', 'last']);
   const except = optional(entries, 'except');
+  const last = optional(entries, 'last');
   return {
     line: composerString(required(entries, 'line', node.line).value, 'status_below', node.line),
     except: except ? composerString(except.value, 'status_below', except.line) : null,
+    last: last ? composerString(last.value, 'status_below', last.line) : null,
   };
 }
 

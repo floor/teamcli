@@ -27,6 +27,8 @@ appeared while its process remained running, then that process alone was stopped
 The CLI help runs list `-a never`, `-s danger-full-access`, `--no-alt-screen`,
 `--no-daemon`, `--remote` and app-server `--listen`; no feature override was added.
 
+- `idle-no-context.txt`: the bottom of a seat's idle screen on a Linux server (2026-11-23, 0.167.0): the status row carries no context figure and no warning, and ends at its own `← for agents` hint with nothing under it. The workspace path is a placeholder.
+
 ## Not produced
 
 - `confirmation`: no confirmation dialog appeared when clearing the draft, dismissing the question and plan with Escape, or exiting.

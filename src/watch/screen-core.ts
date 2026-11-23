@@ -82,9 +82,10 @@ function statusMatches(composer: Extract<ScreenData['composer'], { mode: 'status
  * Whether the line at `at` is the composer's status row. Where the profile pins the row's place
  * (`status_below`), a line that carries the grammar is the row only when the line directly under
  * it matches the workspace pattern and is the pane's last non-empty one, and the `  →` input row
- * sits above it within the captured distance. A line matching the field's `except` is read as the
- * profile read it before the field existed — by its grammar, wherever it is. Everywhere else (no
- * `status_below` in the profile) the grammar alone decides, as before.
+ * sits above it within the captured distance. A line matching the field's `last` may instead be
+ * the pane's last non-empty line, under the same input-row distance. A line matching `except` is
+ * read as the profile read it before the field existed — by its grammar, wherever it is.
+ * Everywhere else (no `status_below` in the profile) the grammar alone decides, as before.
  */
 function statusRowAt(
   composer: Extract<ScreenData['composer'], { mode: 'status-last' | 'status-then-one' }>,
@@ -96,9 +97,12 @@ function statusRowAt(
   const below = composer.statusBelow;
   if (!below) return true;
   if (below.except?.test(line)) return true;
-  const under = lines[at + 1];
-  if (under === undefined || !below.line.test(under)) return false;
-  for (let i = at + 2; i < lines.length; i++) if ((lines[i] ?? '').trim()) return false;
+  const last = below.last?.test(line) === true && lines.slice(at + 1).every((row) => !row.trim());
+  if (!last) {
+    const under = lines[at + 1];
+    if (under === undefined || !below.line.test(under)) return false;
+    for (let i = at + 2; i < lines.length; i++) if ((lines[i] ?? '').trim()) return false;
+  }
   let low = at - 1;
   while (low >= 0 && !composer.prompt.test(lines[low] ?? '')) low--;
   return low >= 0 && at - low <= MAX_STATUS_INPUT_GAP;

@@ -145,7 +145,7 @@ type Box = {
 /** Where a status row must sit, from the composer section. `line` is the line directly under the
  *  row (the workspace line), which must be the pane's last non-empty one; a row matching `except`
  *  is read as it was before this field — by its grammar alone. */
-export type StatusBelow = { line: RegExp; except: RegExp | null };
+export type StatusBelow = { line: RegExp; except: RegExp | null; last: RegExp | null };
 
 /** The status line's patterns — one, or a list where no single pattern fits the dialect's length
  *  cap. A line is a candidate when it matches any of them. */

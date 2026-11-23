@@ -1115,7 +1115,15 @@ screen:
     expect(classifyLines(exempt, ['', '> ', 'EXEMPT']).kind).toBe('idle');
     expect(classifyLines(exempt, ['', '> ', 'EXEMPT', 'work']).kind).toBe('idle');
     expect(classifyLines(exempt, ['', '> ', 'STATUS']).kind).toBe('unknown');
-    // The map takes `line` and `except`, nothing else.
+    // A row matching `last` may be the pane's last line, still under the input row; a row that
+    // does not match it, or sits too far below the input row, or has text under it, is not.
+    const last = loadScreen(text(`{ line: '^work$', last: 'STATUS$' }`));
+    expect(classifyLines(last, ['', '> ', 'STATUS']).kind).toBe('idle');
+    expect(classifyLines(last, ['', '> ', 'EXEMPT']).kind).toBe('unknown');
+    expect(classifyLines(last, ['', '> ', '', '', '', '', '', 'STATUS']).kind).toBe('unknown');
+    expect(classifyLines(last, ['', '> ', 'STATUS', 'more']).kind).toBe('unknown');
+    expect(classifyLines(last, ['STATUS']).kind).toBe('unknown');
+    // The map takes `line`, `except` and `last`, nothing else.
     expect(() => loadScreen(text(`{ line: '^work$', wat: '^x$' }`))).toThrow('unknown key "wat"');
   });
 
