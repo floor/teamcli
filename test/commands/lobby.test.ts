@@ -1209,7 +1209,7 @@ describe('the lobby gate and the files a shipped CLI reads at start', () => {
     ['.claude/CLAUDE.md', 'claude-code, cursor and grok'],
     ['.claude/rules/plant.md', 'claude-code and grok'],
     ['.claude/settings.json', 'claude-code'],
-    ['AGENTS.md', 'codex, cursor, antigravity and grok'],
+    ['AGENTS.md', 'codex, cursor, antigravity, grok and vibe'],
     ['.codex/config.toml', 'codex'],
     ['.cursorrules', 'cursor'],
     ['.cursor/rules/plant.mdc', 'cursor'],
