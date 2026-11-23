@@ -136,6 +136,7 @@
     "test/channel-lock.test.ts": 3,
     "test/channel-offer-token.test.ts": 4,
     "test/channel-pair-restore.test.ts": 2,
+    "test/channel-private-group.test.ts": 5,
     "test/channel-reboot.test.ts": 5,
     "test/charter-target.test.ts": 0,
     "test/charter.test.ts": 0,
