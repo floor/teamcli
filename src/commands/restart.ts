@@ -75,7 +75,7 @@ import { bindCodexSeatThread } from '../launch/codex-thread-binding.ts';
 import { readLoadedCodexThreads, type CodexLoadedThreadsRead } from '../daemon/presence/codex-source.ts';
 import { inspectRecordedCodexEndpoint } from '../daemon/presence/endpoint-record.ts';
 import { GENERAL_BRIEF_SHA256, currentBriefEpochs, deliverBriefForAttribution, walkBriefDeliveries } from '../launch/general-brief.ts';
-import { installCliHooks, plannedCliHooks, resetCliHookState } from '../launch/cli-hook.ts';
+import { dropClaudeRoute, installCliHooks, plannedCliHooks, resetCliHookState } from '../launch/cli-hook.ts';
 import { launchedIdentity, replacedSeat, seatProcessVerdict } from '../launch/identity.ts';
 import { launchRefusal, readEntityModelRule } from '../launch/model-guard.ts';
 import { currentCodexRecipe } from '../launch/features.ts';
@@ -1184,6 +1184,9 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     && (input.command !== 'swap' || isShippedLauncher(planSeat.launcher));
   // The planned seat then runs the line the swap wrote, as a seat with no launcher does.
   if (!resolveLaunch) delete planSeat.launcher;
+  // The plan falls back on the team's entry for a seat with no vendor of its own, and on a swap
+  // that entry is still the seat's old one.
+  if (input.next !== undefined) planSeat.vendor = next.vendor;
   const tree = worktreeOf(recordedSession, next.name);
   if (tree !== undefined) planSeat.worktree = tree.path;
   if (resolveLaunch && input.resume !== undefined) planSeat.resolveSession = input.resume;
@@ -1703,9 +1706,16 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     // The state hook lands before the plan types the launch line. A seat whose settings file did
     // not land is said once, in the log, and relaunches with the file's own line.
     const plannedHooks = plannedCliHooks(dir, session, [planSeat]);
-    const installed = installCliHooks(dir, session, [{ ...planSeat, fresh: true, ...(home !== undefined && claudeTokenSeats({ home, root, team, ...(sources.upLaunch.secretStore === undefined ? {} : { store: sources.upLaunch.secretStore }) }).has(planSeat.name) ? { claudeRoute: true as const } : {}), desktopControl: seatDesktopControl({ team, seat: planSeat.name, home: home ?? null, root }), ...(team.seats.find((item) => item.name === planSeat.name)?.inbound === undefined ? {} : { inbound: team.seats.find((item) => item.name === planSeat.name)!.inbound! }) }], { project: team.project, root, home });
+    // The sign-in is decided on the declaration this launch runs: on a swap, `team` still holds
+    // the seat's old one, which would route a seat leaving Claude and strand one arriving.
+    const launchedTeam = input.next === undefined ? team : { ...team, seats: team.seats.map((seat) => (seat.name === next.name ? next : seat)) };
+    const installed = installCliHooks(dir, session, [{ ...planSeat, fresh: true, ...(home !== undefined && claudeTokenSeats({ home, root, team: launchedTeam, ...(sources.upLaunch.secretStore === undefined ? {} : { store: sources.upLaunch.secretStore }) }).has(planSeat.name) ? { claudeRoute: true as const } : {}), desktopControl: seatDesktopControl({ team, seat: planSeat.name, home: home ?? null, root }), ...(team.seats.find((item) => item.name === planSeat.name)?.inbound === undefined ? {} : { inbound: team.seats.find((item) => item.name === planSeat.name)!.inbound! }) }], { project: team.project, root, home });
     if (plannedHooks[planSeat.name] !== undefined && installed[planSeat.name] === undefined) {
       logLine(dir, input.command, who, `${planSeat.name}: no state hook written; its launch line is the file's own`, sources.now());
+    }
+    // A launch that names no generated file leaves the seat's old one behind: it keeps no route.
+    if (plannedHooks[planSeat.name] === undefined && !dropClaudeRoute(dir, session, planSeat.name)) {
+      logLine(dir, input.command, who, `${planSeat.name}: its old settings file still holds the Claude route and could not be rewritten`, sources.now());
     }
     const planNow = () => upPlan({
       root,

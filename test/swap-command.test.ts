@@ -1,7 +1,7 @@
 // `team swap` at its edges: the rule's own proposal, an aimed target, the queue record in the
 // state, the owner's force, the cancel, and the wait the resolved policy chain gives it
 // (Policies rules 10 and 11).
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, test } from 'bun:test';
@@ -10,9 +10,10 @@ import type { DoctorSources } from '../src/commands/doctor.ts';
 import type { DownLaunch } from '../src/commands/down.ts';
 import { queuedRowProblem, runSwap, type SwapCommandOptions } from '../src/commands/swap.ts';
 import type { Launch } from '../src/commands/up.ts';
-import type { RestartSources } from '../src/commands/restart.ts';
+import { runRestart, type RestartSources } from '../src/commands/restart.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import type { HerdrAgent } from '../src/herdr.ts';
+import { cliHookSettingsPath } from '../src/launch/cli-hook.ts';
 import { launchedCliBinary } from '../src/launch/line.ts';
 import { SWAP_OUTPUT_SCHEMA } from '../src/output/index.ts';
 import { writePolicySet } from '../src/policy/index.ts';
@@ -20,6 +21,8 @@ import { beginSession } from '../src/sessions/registry.ts';
 import { askCheckpoint } from '../src/checkpoint/checkpoint.ts';
 import { readState } from '../src/state.ts';
 import { SECRET_ABSENT, systemSecretStore, type SecretRead, type SecretStore } from '../src/secrets/store.ts';
+import { managedClaudeSettings, routedSettingsFile } from '../src/settings/claude-auth-policy.ts';
+import { CLAUDE_TOKEN_ENTRY, claudeRouteEnv } from '../src/settings/claude-auth.ts';
 import type { Screen } from '../src/watch/screen.ts';
 import { CLAUDE_IDLE, claudeBox, testIo } from './helpers.ts';
 import { assertJsonErrorShape, assertMatchesOutputSchema } from './helpers/output.ts';
@@ -1285,4 +1288,93 @@ test('a queued row the team file would refuse is refused before the record is wr
   // vendor command carrying `"` and `$` is valid where it used to end its string early.
   const quoted = TEAM.replace('launch: claude --model claude-opus-5-5', 'launch: "claude --model claude-opus-5-5"');
   expect(queuedRowProblem(quoted, 'lead', { ...bad, display: 'Kimi K2.5 2.5', launch: 'claude -a "$USER" --model kimi-k2.5' })).toBeNull();
+});
+
+// The sign-in follows the declaration the seat launches on, never the one it is leaving. Every
+// store here is a fake that answers by name: no scene reads a value or holds a real token.
+describe.skipIf(managedClaudeSettings() !== null)('a swap decides the Claude sign-in on the new declaration', () => {
+  const TOKEN_WORD = `${CLAUDE_TOKEN_ENTRY}="$(fake-store-lookup ${CLAUDE_TOKEN_ENTRY})"`;
+  const HAIKU_IDLE = CLAUDE_IDLE.replaceAll('Opus 5.5', 'Haiku 4.5');
+  const tokenStore: SecretStore = {
+    read: async () => { throw new Error('a launch never reads a value'); },
+    lookupCommand: (name) => ({ ok: true, command: `fake-store-lookup ${typeof name === 'string' ? name : name.secret}` }),
+    holds: (name) => (typeof name === 'string' ? name : name.secret) === CLAUDE_TOKEN_ENTRY,
+  };
+  const storeAuth = (): void => {
+    const wrote = writePolicySet(home, { level: 'entity', target: 'lab', name: 'claude-auth', value: 'store' }, { now: NOW });
+    if (!wrote.ok) throw new Error(wrote.why);
+  };
+  const withStore = (world: FakeHerdr): FakeHerdr => {
+    world.sources.upLaunch.secretStore = tokenStore;
+    return world;
+  };
+  const settingsOf = (seat: string): string => cliHookSettingsPath(join(root, '.agents'), 'acme', seat)!;
+  const codexPane = { argv0: 'codex', oldScreen: CODEX_IDLE, exitScreen: CODEX_EXIT_TYPED };
+
+  test('Codex to Claude on the shipped launcher: the route is in the file and the token on the line', async () => {
+    place();
+    storeAuth();
+    const world = withStore(fakeHerdr({ seat: 'helper', ...codexPane, newScreen: HAIKU_IDLE }));
+    const ran = await swap(['helper', 'claude-code', '--model', 'Claude Haiku', '--version', '4.5'], OWNER, { sources: world.sources });
+    expect(ran.code, `${ran.err}${ran.out}`).toBe(0);
+    expect(routedSettingsFile(settingsOf('helper'))).toBe(true);
+    expect(world.did.runs.join('\n')).toContain(TOKEN_WORD);
+  });
+
+  test('Codex to Claude on a plain line from the queue: the plan reads the new vendor', async () => {
+    place();
+    storeAuth();
+    setRule('*=!openai');
+    const queued = await swap(['queue', 'helper', '--to', 'claude-code:claude opus']);
+    expect(queued.code, queued.err).toBe(0);
+    const world = withStore(fakeHerdr({ seat: 'helper', ...codexPane }));
+    const ran = await swap(['--run'], OWNER, { sources: world.sources });
+    expect(ran.code, `${ran.err}${ran.out}`).toBe(0);
+    expect(routedSettingsFile(settingsOf('helper'))).toBe(true);
+    expect(world.did.runs.join('\n')).toContain(TOKEN_WORD);
+  });
+
+  test('Claude to Codex: no token on the line, and the old file no longer holds the route', async () => {
+    place();
+    storeAuth();
+    const path = settingsOf('lead');
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, `${JSON.stringify({ env: claudeRouteEnv(), hooks: {} })}\n`, { mode: 0o600 });
+    expect(routedSettingsFile(path)).toBe(true);
+    const world = withStore(fakeHerdr({ newScreen: CODEX_IDLE, doctorVersion: '0.161.0' }));
+    const ran = await swap(['lead', 'codex', '--model', 'GPT Sol', '--version', '5.0'], OWNER, { sources: world.sources });
+    expect(ran.code, `${ran.err}${ran.out}`).toBe(0);
+    const line = world.did.runs.join('\n');
+    expect(line).toContain('codex');
+    expect(line).not.toContain(CLAUDE_TOKEN_ENTRY);
+    expect(line).not.toContain('ANTHROPIC_BASE_URL');
+    expect(existsSync(path)).toBe(true);
+    expect(routedSettingsFile(path)).toBe(false);
+    expect((JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>).hooks).toEqual({});
+  });
+
+  test('Claude on Anthropic to Claude Code on another vendor: neither route nor token', async () => {
+    place();
+    storeAuth();
+    setRule('*=!anthropic');
+    const queued = await swap(['queue', 'lead', '--to', 'claude-code:deepseek flash']);
+    expect(queued.code, queued.err).toBe(0);
+    const world = withStore(fakeHerdr({ newScreen: CLAUDE_IDLE.replace('Opus 5.5 · Acme billing', 'deepseek-flash · API Usage Billing') }));
+    const ran = await swap(['--run'], OWNER, { sources: world.sources });
+    expect(ran.code, `${ran.err}${ran.out}`).toBe(0);
+    expect(world.did.runs.join('\n')).toContain('claude --model deepseek-flash');
+    expect(world.did.runs.join('\n')).not.toContain(CLAUDE_TOKEN_ENTRY);
+    expect(routedSettingsFile(settingsOf('lead'))).toBe(false);
+  });
+
+  test('a plain restart with no swap keeps the route and the token', async () => {
+    place();
+    storeAuth();
+    const world = withStore(fakeHerdr());
+    const io = testIo(root, OWNER);
+    const code = await runRestart(['lead'], io, world.sources);
+    expect(code, `${io.err}${io.out}`).toBe(0);
+    expect(routedSettingsFile(settingsOf('lead'))).toBe(true);
+    expect(world.did.runs.join('\n')).toContain(TOKEN_WORD);
+  });
 });

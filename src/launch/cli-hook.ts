@@ -812,6 +812,19 @@ function withDeny(settings: Record<string, unknown> | undefined, deny: readonly 
   return { ...(settings ?? {}), permissions: { ...permissions, deny: [...new Set([...held, ...deny])] } };
 }
 
+/** Takes the direct Claude route out of the settings file a seat no longer launches with (a swap
+ *  off Claude Code), keeping the file's other words. False only when a file that holds the route
+ *  could not be rewritten; a seat with no such file has nothing to drop. */
+export function dropClaudeRoute(dir: string, session: string, seat: string): boolean {
+  const path = cliHookSettingsPath(dir, session, seat);
+  if (path === null || lstatOrNull(path) === null) return true;
+  const held = settingsBefore(path);
+  if (held === null) return false;
+  if (!routedSettingsText(held.text)) return true;
+  const { env: _route, ...kept } = JSON.parse(held.text) as Record<string, unknown>;
+  return writeSettings(path, `${JSON.stringify(kept, null, 2)}\n`);
+}
+
 /** What one no-restart refresh did, per seat it looked at. A seat is in exactly one list, and a
  *  seat with no settings file is in none: a running session never reads a file created after its
  *  launch, and the file's own appearance would declare a time newer than its socket. */
