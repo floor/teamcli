@@ -373,6 +373,12 @@ test('team up: a seat it launches off the Anthropic route keeps no route', async
   made.sources.agents = () => [];
   made.sources.launch!.agents = () => [];
   made.sources.launch!.agentPanes = () => [];
+  // The hook install is what this reads: the line is recorded and goes no further, so the run does
+  // not spend the test's time waiting for a pane this scene never lists.
+  made.sources.launch!.paneRun = (_session, _pane, command) => {
+    made.trace.runs.push(command);
+    return false;
+  };
   const io = testIo(root, { kind: 'owner' });
   await runUp([], io, made.sources);
   expect(made.trace.runs.some((line) => line.includes('cursor-agent')), io.out + io.err).toBe(true);
