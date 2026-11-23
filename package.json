@@ -17,7 +17,7 @@
   "license": "MIT",
   "type": "module",
   "bin": {
-    "team": "dist/cli.js"
+    "team": "bin/team"
   },
   "exports": {
     ".": {
@@ -25,6 +25,7 @@
     }
   },
   "files": [
+    "bin/team",
     "dist",
     "examples",
     "schema",
@@ -65,6 +66,14 @@
     "ci": "bun run typecheck && bun scripts/ci-test-files.ts && bun run build && node dist/cli.js --version && bun run conformance && bun run schema:check && bun run contract:check && bun run coverage:check && bun run brief:check && bun run public-names:check && bun run readme:check",
     "ci:shard": "bun scripts/ci-shard-tests.ts --run",
     "ci:shard:check": "bun scripts/ci-shard-tests.ts --check"
+  },
+  "optionalDependencies": {
+    "@oven/bun-darwin-aarch64": "1.4.2",
+    "@oven/bun-darwin-x64": "1.4.2",
+    "@oven/bun-linux-aarch64": "1.4.2",
+    "@oven/bun-linux-aarch64-musl": "1.4.2",
+    "@oven/bun-linux-x64": "1.4.2",
+    "@oven/bun-linux-x64-musl": "1.4.2"
   },
   "devDependencies": {
     "@types/bun": "^1.2.0",

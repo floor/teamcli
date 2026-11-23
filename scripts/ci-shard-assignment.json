@@ -523,6 +523,7 @@
     "test/first-minute-sandbox-root.test.ts": 5,
     "test/first-minute-scene.test.ts": 2,
     "test/first-minute-start.test.ts": 0,
+    "test/first-run-launcher.test.ts": 4,
     "test/foreground.test.ts": 5,
     "test/gate-pane-root-registration-independent.test.ts": 2,
     "test/gemini-typed-wake.test.ts": 0,

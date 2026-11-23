@@ -24,6 +24,7 @@ function npmRun(home: string, args: string[], cwd: string) {
 test('package.json files allows the shipped entries only', () => {
   const pkg = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8'));
   expect(pkg.files).toEqual([
+    'bin/team',
     'dist',
     'examples',
     'schema',
@@ -67,7 +68,7 @@ test('the packed tarball ships the schema and nothing it should not', () => {
     }
 
     // Every packed path under the allowed top-level entries…
-    const allowed = ['dist/', 'examples/', 'schema/', 'packages/relay/', 'package.json', 'README.md', 'LICENSE'];
+    const allowed = ['bin/team', 'dist/', 'examples/', 'schema/', 'packages/relay/', 'package.json', 'README.md', 'LICENSE'];
     for (const path of paths) {
       expect(allowed.some((prefix) => path === prefix || path.startsWith(prefix))).toBe(true);
     }
