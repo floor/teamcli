@@ -1,0 +1,46 @@
+#!/bin/sh
+# The installed `team` command: runs dist/cli.js under Bun, so a machine with only Node works.
+#
+# A shell script and `exec`, not a Node launcher: `team send` is a hot path and must not pay a Node
+# start. `exec` replaces this process, so argv, stdio, signals, the pid and the exit code are the
+# CLI's own. Everything TeamCLI starts afterwards uses process.execPath and never comes back here.
+#
+# The runtime, in order:
+#   1. the exact Bun this package pins (@oven/bun-<platform>, an optional dependency npm selects by
+#      OS, CPU and libc; it has no install script, so --ignore-scripts changes nothing), next to or
+#      inside this package;
+#   2. a `bun` on PATH at 1.4 or later (an install that left optional dependencies out).
+
+self=$0
+case $self in */*) ;; *) self=./$self ;; esac
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case $link in
+    /*) self=$link ;;
+    *) self=${self%/*}/$link ;;
+  esac
+done
+pkg=$(CDPATH= cd -P -- "${self%/*}/.." && pwd) || exit 1
+
+for root in "$pkg/node_modules" "${pkg%/*}"; do
+  case $root in */node_modules) ;; *) continue ;; esac
+  for exe in "$root"/@oven/bun-*/bin/bun; do
+    if [ -x "$exe" ]; then exec "$exe" "$pkg/dist/cli.js" "$@"; fi
+  done
+done
+
+if command -v bun >/dev/null 2>&1; then
+  found=$(bun --version 2>/dev/null)
+  case $found in
+    '' | 0.* | 1.[0-3].* | 1.[0-3]-*)
+      echo "team: needs Bun 1.4 or later; the bun on PATH is ${found:-unreadable}." >&2
+      echo "team: reinstall with optional dependencies (npm install -g team), or upgrade Bun." >&2
+      exit 127
+      ;;
+  esac
+  exec bun "$pkg/dist/cli.js" "$@"
+fi
+
+echo "team: the Bun runtime that ships with this package is missing." >&2
+echo "team: reinstall with optional dependencies: npm install -g team --include=optional" >&2
+exit 127
