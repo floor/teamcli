@@ -86,7 +86,7 @@ import { appendHistory, readHistory, type HistoryEntry } from '../send/history.t
 import { dropMessage, readTriggerLine, socketWakeHint } from '../send/native.ts';
 import { logLine } from '../log.ts';
 import { deliverLeadTypedWake, pointerLine, type TypedWakeHost } from '../send/typed-wake.ts';
-import { isMainOrchestrator, LAST_RESORT_NOTE, lastResortRefusal, pushTriedAtOf, spendLastResort } from '../send/main-pane-fallback.ts';
+import { isMainOrchestrator, LAST_RESORT_NOTE, lastResortRefusal, pushTriedAtOf, SEAT_STATUS_RULE, spendLastResort } from '../send/main-pane-fallback.ts';
 import { DEFAULT_WATCH_WAKE_TRIES } from '../profiles/profile.ts';
 import {
   markWake as mark,
@@ -909,6 +909,11 @@ async function resendStampedDrops(scene: RetryScene, seat: Seat, key: KeyObject,
       requested.set(one.id, one.attempt);
       continue;
     }
+    // No leg took it and no copy went out: nothing was offered, so the line does not say it was.
+    if (one.via === null && one.copy === null) {
+      scene.say(`${seat.name}: message ${one.id} is not acknowledged; nothing was offered this pass (no route took it)`, false);
+      continue;
+    }
     const carried = one.copy === null ? 'no copy was carried' : `delivery ${String(one.copy)}`;
     const leg = one.via === null ? '' : ` on the ${one.via}`;
     scene.say(`${seat.name}: message ${one.id} is not acknowledged; offered again${leg} (${carried})`, false);
@@ -981,6 +986,8 @@ async function offerLastResortPointer(
     if (refusalOf(oldest.id, fresh) !== null) return;
     const payload = payloadOf(dropDir, oldest.id, home);
     if (payload === null) return;
+    // A seat-status notice reaches the main orchestrator through its channel only.
+    if (payload.rule === SEAT_STATUS_RULE) return;
     const line = pointerLine(waiting.length, seat.name, typedWakeMaxFor(seat.cli));
     if (line === null) return;
     let spent = false;

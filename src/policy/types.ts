@@ -167,6 +167,7 @@ export const ENFORCED_POLICY_NAMES = [
   'seat-health.watchdog.auto-restart',
   'pretrust',
   'first-run-admission',
+  'seat-notice',
 ] as const;
 
 export type EnforcedPolicyName = (typeof ENFORCED_POLICY_NAMES)[number];
@@ -2521,6 +2522,21 @@ export const POLICY_CATALOGUE: Readonly<Record<CataloguePolicyName, PolicySpec<a
     gateLifting: false,
     parseValue: parseWatchdogAuto,
     isWithin: (lower: number, higher: number) => lower <= higher,
+  },
+  // How a lead hears that one of its seats stopped (src/watch/seat-notice.ts): `off`, or the
+  // settle time after a seat goes idle. Any level may set either, in either direction: it changes
+  // how much a lead is told, and grants nothing.
+  'seat-notice': {
+    name: 'seat-notice',
+    kind: 'enforced',
+    levels: ['entity', 'project', 'team', 'seat'],
+    defaultValue: 10,
+    gateLifting: false,
+    parseValue: (raw: unknown) => (raw === 'off' ? 'off' : parseDurationSeconds(raw)),
+    valueProblem: (raw: unknown) => (raw === 'off' || parseDurationSeconds(raw) !== null
+      ? null
+      : 'policy "seat-notice" is off, or a settle time such as 10s or 1m'),
+    isWithin: () => true,
   },
   // Captured trust records for a start folder. `project` writes only a record this build has
   // already captured, and only inside the project. `off` writes none. A lower level may turn

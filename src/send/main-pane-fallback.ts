@@ -147,5 +147,9 @@ export function spendLastResort(dropDir: string, id: string, nowMs: number): boo
   }
 }
 
+/** The rule of a seat-status notice. It reaches the main orchestrator through its channel only,
+ *  so it never earns a last-resort line. */
+export const SEAT_STATUS_RULE = "the daemon's seat-status notice";
+
 /** The note on the attempt's history line, which `team trace` prints. */
 export const LAST_RESORT_NOTE = 'last-resort pointer to the main orchestrator: its push stayed unconfirmed';

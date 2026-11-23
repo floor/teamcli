@@ -100,7 +100,7 @@ import { bindPane, deliverTrigger, draftNote, showsTranscriptToken, TRIGGER_TAKE
 import { clearEndpointBlocked, endpointBlockedLine, writeEndpointBlockedNotice, writeRuntimeNotice } from '../send/endpoint-notice.ts';
 import { dropMessage, readTriggerLine, TRIGGER_MAX, type NativePane } from '../send/native.ts';
 import { deliverTypedWake, herdrTypedWakeHost, type TypedWakeHost } from '../send/typed-wake.ts';
-import { isMainOrchestrator, typedPaneRefusal } from '../send/main-pane-fallback.ts';
+import { isMainOrchestrator, SEAT_STATUS_RULE, typedPaneRefusal } from '../send/main-pane-fallback.ts';
 import { claimBindingIn, inboxLive, INBOX_POLL_MS, receiptHeld, type InboxLiveness } from '../mcp/inbox.ts';
 import { channelLaunchEnabled, channelNotified, recordChannelHeld, reserveChannelFallback, CHANNEL_HELD_RECEIPT, CHANNEL_LOOK_MS, CHANNEL_PUSH_GRACE_MS, CHANNEL_UNCONFIRMED_REASON } from '../mcp/channel.ts';
 import { beginFallbackWalk, type FallbackWalk, type WalkAttempt } from '../send/fallback-walk.ts';
@@ -428,7 +428,7 @@ export type DaemonSendPrincipal = {
   roots: readonly string[];
   recheck(): { ok: true } | { ok: false; why: string };
   /** A daemon notice addresses the loaded team's lead and nobody else. Absent on a reminder. */
-  notice?: 'stuck-child' | 'seat-blocked' | 'drops-archived';
+  notice?: 'stuck-child' | 'seat-blocked' | 'drops-archived' | 'seat-status';
 };
 
 export type SendHost = {
@@ -7799,10 +7799,11 @@ function daemonAdmissionOf(
   // to name that lead, so the principal cannot be reused for any other seat. The lead is who the
   // notice is for, including when that seat is a person's: the seat's own delivery order decides
   // the transport, and no other seat is admitted by this notice.
-  if (daemon.principal.notice === 'stuck-child' || daemon.principal.notice === 'seat-blocked' || daemon.principal.notice === 'drops-archived') {
+  if (daemon.principal.notice === 'stuck-child' || daemon.principal.notice === 'seat-blocked' || daemon.principal.notice === 'drops-archived' || daemon.principal.notice === 'seat-status') {
     const notice = daemon.principal.notice === 'stuck-child'
       ? 'a stuck-child notice'
-      : daemon.principal.notice === 'seat-blocked' ? 'a blocked-episode notice' : 'a drops-archive notice';
+      : daemon.principal.notice === 'seat-blocked' ? 'a blocked-episode notice'
+        : daemon.principal.notice === 'seat-status' ? 'a seat-status notice' : 'a drops-archive notice';
     if (team.orchestrator === '' || seat !== team.orchestrator) {
       return { ok: false, why: `${seat}: ${notice} goes to this team's lead and to nobody else` };
     }
@@ -7818,7 +7819,8 @@ function daemonAdmissionOf(
       ok: true,
       rule: daemon.principal.notice === 'stuck-child'
         ? "the daemon's stuck-child notice"
-        : daemon.principal.notice === 'seat-blocked' ? "the daemon's blocked-episode notice" : "the daemon's drops-archive notice",
+        : daemon.principal.notice === 'seat-blocked' ? "the daemon's blocked-episode notice"
+          : daemon.principal.notice === 'seat-status' ? SEAT_STATUS_RULE : "the daemon's drops-archive notice",
       sender: 'daemon',
     };
   }

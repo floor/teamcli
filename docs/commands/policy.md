@@ -26,7 +26,8 @@ Every enforced policy comes from the release catalogue (`dev-mode`, `seats-cross
 `workspace.sidebar.rows`, `workspace.sidebar.manage`, `workspace.sidebar.status_indicators`,
 `workspace.sidebar.row_gap`,
 `daemon.sidebar-ttl-ms`, `daemon.sidebar-refresh-ms`, `seat.dialog.answer`,
-`seat-health.watchdog.after`, `seat-health.watchdog.auto-restart`, `grok-command-deny`).
+`seat-health.watchdog.after`, `seat-health.watchdog.auto-restart`, `grok-command-deny`,
+`seat-notice`).
 Inheritance tightens only: a lower level that loosens a higher level is refused at load and before
 writing, naming both levels. Where no level sets a value, the release default applies (`off` for
 gate-lifting policies); an expired value counts as unset at its level.
@@ -220,6 +221,13 @@ the config (applying it only on the owner's explicit `team check --repair`). The
 child refreshes each seat's `display_agent` at `daemon.sidebar-refresh-ms` with `--ttl-ms`
 `daemon.sidebar-ttl-ms` under a read-back guard, and skips roots whose `daemon.chores` policy is
 `inline` with a note.
+
+`seat-notice` is how a lead hears that one of its seats stopped: `off`, or the settle time after a
+seat goes from working to idle (10 seconds by default). It is on by default, can be set at any
+level in either direction, and grants nothing. A seat that already wrote to its lead during the
+turn is not reported, seats stopping together share one message, and a stuck seat (unsent text, a
+dialog, a login or limit screen, a repeated API error, a CLI that exited) is reported at once. An
+exited seat is never restarted by this notice: the message gives the command.
 
 Three words govern the seat-health watchdog (its behaviour is under
 [`team daemon`](daemon.md#seat-health)). `seat.dialog.answer` is the closed list of dialogs the

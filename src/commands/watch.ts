@@ -57,6 +57,7 @@ import { dropMessage, readTriggerLine, triggerLine } from '../send/native.ts';
 import { listUnacked } from './messages.ts';
 import { wakeTrigger, wakeWordsFor, type WakeWords } from '../send/wake.ts';
 import { deliverTypedWake, herdrTypedWakeHost, type TypedWakeResult } from '../send/typed-wake.ts';
+import { runSeatNotices, SEAT_NOTICE_DEFAULT_SECONDS, SEAT_NOTICE_POLICY, seatNoticeTold } from '../watch/seat-notice.ts';
 import { labelSweep } from '../watch/label-tick.ts';
 import { newMemory, NUDGE_TEXT, ownUnsent, pass, ringText, type MailboxWaiting, type Memory } from '../watch/pass.ts';
 import { MailPass } from '../watch/mail-pass.ts';
@@ -89,6 +90,10 @@ import { classifyWith, overridesInForceOf, quotaWith, type OverrideForce } from 
 import { ofTeam } from '../registry/projects.ts';
 import { teamIdOf } from '../registry/teams.ts';
 import { findAgent } from '../registry/agents.ts';
+import { loadAndResolvePolicyChain } from '../policy/sources.ts';
+import { resolveProjectIdForTeam } from './policy.ts';
+import { liveLeases } from '../tasks/lease.ts';
+import type { SeatObservation } from '../watch/check.ts';
 import { continuityIdsOf } from '../registry/resume.ts';
 import type { StateThresholds } from '../settings/inherit.ts';
 import { machineLiveness, watchWords } from '../settings/declared.ts';
@@ -1094,6 +1099,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
   const hostedClimbs: { climb: StatusClimb; tries: number }[] = [];
   /** The current pass's native hold, replaced before the status engine, the pass and every
    *  automatic typed path read it. Empty until the first pass has read the store. */
+  const noticeTimer = dueTimer();
   let nativeHeldNow: ReadonlySet<string> = new Set();
   /** The seats whose proven presence says a turn is running, and since when. Replaced with the
    *  hold before every pass that could report a stuck seat. */
@@ -1588,6 +1594,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           }
         }
         const unsentNotes = new Map<string, number | null>();
+        let passSeats: readonly SeatObservation[] = [];
         const run = (stored: readonly Seen[]) => pass({
           machineAccounts,
           signing,
@@ -1622,6 +1629,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           mailbox,
           queued,
           onUnsent: (name, since) => { unsentNotes.set(name, since); },
+          onObservations: (seats) => { passSeats = seats; },
           // The out-of-tokens mark lives beside the state, so a later send can skip the seat
           // after this pass has left the pane.
           agentsDir: dir,
@@ -1792,6 +1800,10 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             sources.home, root, team, session, result.reports, reportTs, suppressed, memory, dir, sources.now,
             (seat) => screenExcerpt(live, seat),
           );
+          if (!quiet) {
+            const dueAt = await sendSeatNotices(sources.home, root, dir, team, session, passSeats, new Set(workingSinceNow.keys()), memory, sources.now);
+            noticeTimer.schedule(dueAt, sources.now().getTime(), () => hosted.nudge?.());
+          }
         }
         if (!foreign && sources.busPublish !== undefined && hosted === undefined) {
           await publishWatchReportsToBus(root, session, result.reports, reportTs, sources.busPublish);
@@ -2163,6 +2175,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
       if (!(await sources.wait(waitSeconds, sweep))) break;
     }
   } finally {
+    noticeTimer.stop();
     stopRelay();
     finishWatchPass();
     statusWaiters?.stop();
@@ -2810,6 +2823,90 @@ type PendingBlockedNotice = { body: string; id: string; sent: boolean };
  *  recovery: a pass that does not repeat the report leaves the episode in place. The next
  *  blocked stretch is a new start and a new notice even when the words are the same. The raw
  *  bus and the direct mailbox write stay closed on this path. */
+/** One pending wake of the hosted loop, at the moment the next seat notice falls due. */
+function dueTimer(): { schedule(at: number | null, now: number, fire: () => void): void; stop(): void } {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const stop = (): void => {
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+  };
+  return {
+    stop,
+    schedule(at, now, fire) {
+      stop();
+      if (at === null) return;
+      timer = setTimeout(() => {
+        timer = null;
+        fire();
+      }, Math.max(0, at - now));
+      timer.unref?.();
+    },
+  };
+}
+
+/** The seat's settle time from the policy chain, in ms; null when `seat-notice` is off. A chain
+ *  that cannot be read keeps the default: a lead hears about its seats. */
+function seatNoticeDelay(home: string, root: string, team: TeamFile, seat: string, now: Date): number | null {
+  const declared = team.seats.find((one) => one.name === seat);
+  try {
+    const agent = findAgent(home, { team: teamIdOf(root), seat });
+    const resolved = loadAndResolvePolicyChain(
+      { home, entity: team.entity, projectId: resolveProjectIdForTeam(home, root, team), teamRoot: root, team, agentId: agent?.id ?? null, seat: declared ?? null },
+      { now, upToLevel: 'seat' },
+    );
+    if (resolved.ok) {
+      const value = resolved.policies[SEAT_NOTICE_POLICY]?.value;
+      if (value === 'off') return null;
+      if (typeof value === 'number') return value * 1000;
+    }
+  } catch {
+    // The default below.
+  }
+  return SEAT_NOTICE_DEFAULT_SECONDS * 1000;
+}
+
+/** One pass of the lead's seat notices, sent as the daemon's own notice on the normal path. */
+async function sendSeatNotices(
+  home: string,
+  root: string,
+  dir: string,
+  team: TeamFile,
+  session: string,
+  observations: readonly SeatObservation[],
+  nativeWorking: ReadonlySet<string>,
+  memory: Memory,
+  now: () => Date,
+): Promise<number | null> {
+  const blocked = memory.slots['blocked-notice'] as Record<string, PendingBlockedNotice> | undefined;
+  const prompted = memory.slots['prompt-notice'] as Record<string, PendingPromptNotice> | undefined;
+  try {
+    return await runSeatNotices({
+      dir, root, session, project: team.project, lead: team.orchestrator, observations, nativeWorking,
+      now: now().getTime(),
+      delayOf: (seat) => seatNoticeDelay(home, root, team, seat, now()),
+      history: () => {
+        const read = readHistory(team.project, root, home);
+        return read.ok ? read.entries : [];
+      },
+      leaseOf: (seat) => liveLeases(root, now().getTime()).find((lease) => lease.seat === seat)?.id ?? null,
+      main: () => readEntityOrchestrator(home, teamIdOf(root)),
+      toldElsewhere: (seat, cause) => (cause === 'dialog' || cause === 'login' ? prompted?.[seat]?.sent === true : blocked?.[seat]?.sent === true),
+      send: async (target, body, id) => {
+        const sent = await sendDaemonDirect(
+          { reminder: 'seat-notice', due: now().toISOString(), recipients: [target], notice: 'seat-status' },
+          { root: target.root, seat: target.seat, body, id },
+          { ...realHost, home, now: () => now() },
+        );
+        return { ok: sent.ok, text: sent.text };
+      },
+      log: (line) => logLine(dir, 'watch', 'watch', line, now()),
+    });
+  } catch (error) {
+    logLine(dir, 'watch', 'watch', `the seat notices did not run: ${(error as Error).message}`, now());
+    return null;
+  }
+}
+
 async function sendHostedBlockedEpisodes(
   home: string,
   root: string,
@@ -2854,6 +2951,11 @@ async function sendHostedBlockedEpisodes(
   const deliverPrompt = async (seat: string, body: string, id: string): Promise<void> => {
     const held = prompts[seat];
     if (held !== undefined && held.id === id && (held.sent || held.tries >= PROMPT_NOTICE_TRIES)) return;
+    // The seat notice already told the lead of this dialog: one trouble, one message.
+    if (seatNoticeTold(dir, session, seat, ['dialog', 'login'])) {
+      prompts[seat] = { id, body, sent: true, tries: 1 };
+      return;
+    }
     const tries = held !== undefined && held.id === id ? held.tries + 1 : 1;
     const sent = await sendNotice(body, id);
     prompts[seat] = { id, body, sent: sent.ok, tries };
@@ -2862,6 +2964,10 @@ async function sendHostedBlockedEpisodes(
   const deliver = async (seat: string, body: string, id: string): Promise<void> => {
     const held = pending[seat];
     if (held !== undefined && held.id === id && held.sent) return;
+    if (seatNoticeTold(dir, session, seat, ['unsent', 'limit', 'api-error', 'exited'])) {
+      pending[seat] = { body, id, sent: true };
+      return;
+    }
     try {
       const sent = await sendDaemonDirect(
         {

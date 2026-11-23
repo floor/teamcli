@@ -1,0 +1,351 @@
+// A lead is told when one of its seats stops. The watch already knows each seat's state on every
+// pass; this module turns the change into one message through the normal delivery path, so an
+// idle lead is woken and nothing is typed over a draft or into a protected pane.
+//
+// - A seat that goes from working to idle is reported once per idle episode, after a settle time
+//   (policy `seat-notice`, ten seconds by default: long enough for a queued next turn to start,
+//   short enough that a lead is not left waiting). Seats that go idle in the same window share one
+//   message. A seat that already wrote to its lead during that turn is not reported: that message
+//   is the notification.
+// - A stuck seat is reported at once, with the reason: unsent text, a dialog, a login or limit
+//   screen, a repeated API error, or a CLI that has exited. An exited seat is never restarted
+//   here, since a person may have stopped it on purpose; the message gives the restart command.
+// - A lead is never told about itself. A lead that is stuck, stopped or unreachable is reported to
+//   the entity's main orchestrator instead.
+//
+// The ledger is durable, so a watch restart repeats no notice and misses no episode that began
+// while it was down. It holds seat names, times and reasons only.
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { renameSync, writeFileSync } from '../host/guarded-fs.ts';
+import type { HistoryEntry } from '../send/history.ts';
+import type { SeatObservation } from './check.ts';
+
+export const SEAT_NOTICE_POLICY = 'seat-notice';
+export const SEAT_NOTICE_DEFAULT_SECONDS = 10;
+
+/** A stuck screen must hold this long: a dialog or a draft can flash by inside a turn. */
+export const STUCK_CONFIRM_MS = 5_000;
+/** A seat with no CLI must stay so this long: a swap or a restart passes through it. */
+export const EXITED_CONFIRM_MS = 10_000;
+/** How many passes try one undelivered notice before it is logged and dropped. */
+export const NOTICE_TRIES = 3;
+
+export type StuckCause = 'unsent' | 'dialog' | 'login' | 'limit' | 'api-error' | 'exited';
+
+export type SeatReading =
+  | { kind: 'off' }
+  | { kind: 'other' }
+  | { kind: 'working' }
+  | { kind: 'idle' }
+  | { kind: 'stuck'; cause: StuckCause; text: string };
+
+/** What one observation says about the seat, for this module alone. A stopped or parked seat is
+ *  someone's decision and is not watched here. */
+export function seatReadingOf(seat: SeatObservation, nativeWorking: ReadonlySet<string>): SeatReading {
+  if (seat.stopped || seat.parked) return { kind: 'off' };
+  const exited: SeatReading = { kind: 'stuck', cause: 'exited', text: 'its CLI has exited' };
+  if (!seat.running) return seat.herdr && (seat.recorded === 'ready' || seat.recorded === 'named') ? exited : { kind: 'other' };
+  if (seat.identity === 'gone') return exited;
+  const screen = seat.screen;
+  switch (screen.kind) {
+    case 'permission':
+    case 'plan approval':
+    case 'confirmation':
+    case 'trust':
+    case 'question':
+    case 'exit question': {
+      const asked = seat.dialogText === null ? '' : `: "${seat.dialogText.replace(/\s+/g, ' ').slice(0, 120)}"`;
+      return { kind: 'stuck', cause: 'dialog', text: `a ${screen.kind} dialog is up${asked}` };
+    }
+    case 'login':
+      return { kind: 'stuck', cause: 'login', text: 'a login screen is up' };
+    default:
+      break;
+  }
+  if (seat.working || nativeWorking.has(seat.name)) return { kind: 'working' };
+  if (screen.kind === 'rate limit') {
+    const reset = screen.reset === null ? '' : ` (resets ${screen.reset.value})`;
+    return { kind: 'stuck', cause: 'limit', text: `a usage limit screen is up${reset}` };
+  }
+  if (screen.kind === 'provider error') {
+    const status = screen.status === undefined ? '' : ` (${screen.status})`;
+    return { kind: 'stuck', cause: 'api-error', text: `its turns end in a repeated API error${status}` };
+  }
+  if (!seat.quiet) return { kind: 'other' };
+  if (screen.kind === 'unsent') return { kind: 'stuck', cause: 'unsent', text: 'unsent text is sitting in its box' };
+  return screen.kind === 'idle' ? { kind: 'idle' } : { kind: 'other' };
+}
+
+export type SeatEntry = {
+  phase: 'quiet' | 'working' | 'idle' | 'stuck';
+  /** The earliest this turn can have begun: the last moment the seat was seen not working. */
+  turnFrom?: number;
+  quietAt?: number;
+  idleSince?: number;
+  told?: true;
+  stuck?: { cause: StuckCause; text: string; since: number; told?: true };
+  tries?: number;
+};
+
+export type NoticeLedger = { v: 1; sessions: Record<string, Record<string, SeatEntry>> };
+
+/** One seat's next ledger entry. Undefined forgets the seat. */
+export function stepSeat(entry: SeatEntry | undefined, reading: SeatReading, now: number): SeatEntry | undefined {
+  switch (reading.kind) {
+    case 'off':
+      return undefined;
+    case 'other':
+      return entry;
+    case 'working':
+      return entry?.phase === 'working' ? entry : { phase: 'working', turnFrom: entry?.quietAt ?? now };
+    case 'idle':
+      if (entry?.phase === 'idle') return { ...entry, quietAt: now };
+      // A turn seen running, or one that ran into a dialog and came back, ends an episode here.
+      if (entry?.turnFrom !== undefined && (entry.phase === 'working' || entry.phase === 'stuck')) {
+        return { phase: 'idle', turnFrom: entry.turnFrom, idleSince: now, quietAt: now };
+      }
+      return { phase: 'quiet', quietAt: now };
+    case 'stuck': {
+      const same = entry?.stuck?.cause === reading.cause ? entry.stuck : undefined;
+      // A seat that came back from an exit starts afresh: its restart is not a finished turn.
+      const turnFrom = reading.cause === 'exited' ? undefined : entry?.turnFrom;
+      return {
+        phase: 'stuck',
+        ...(turnFrom === undefined ? {} : { turnFrom }),
+        ...(entry?.quietAt === undefined ? {} : { quietAt: entry.quietAt }),
+        stuck: same === undefined ? { cause: reading.cause, text: reading.text, since: now } : { ...same, text: reading.text },
+        ...(same === undefined || entry?.tries === undefined ? {} : { tries: entry.tries }),
+      };
+    }
+  }
+}
+
+export function seatNoticePath(dir: string): string {
+  return join(dir, 'seat-notices.json');
+}
+
+function readLedger(dir: string): NoticeLedger {
+  try {
+    const parsed = JSON.parse(readFileSync(seatNoticePath(dir), 'utf8')) as NoticeLedger;
+    if (parsed.v === 1 && typeof parsed.sessions === 'object' && parsed.sessions !== null) return parsed;
+  } catch {
+    // An absent or damaged ledger starts empty: the seats read as already quiet, so it repeats nothing.
+  }
+  return { v: 1, sessions: {} };
+}
+
+function writeLedger(dir: string, ledger: NoticeLedger): boolean {
+  const path = seatNoticePath(dir);
+  const next = `${path}.${String(process.pid)}.tmp`;
+  try {
+    writeFileSync(next, `${JSON.stringify(ledger)}\n`, { mode: 0o600 });
+    renameSync(next, path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Whether this seat's current trouble, of one of these causes, has already been told here. The
+ *  watch's older notice asks it, so one trouble is one message whichever path sees it first. */
+export function seatNoticeTold(dir: string, session: string, seat: string, causes: readonly StuckCause[]): boolean {
+  const stuck = readLedger(dir).sessions[session]?.[seat]?.stuck;
+  return stuck?.told === true && causes.includes(stuck.cause);
+}
+
+export type NoticeTarget = { root: string; session: string; seat: string };
+
+export type SeatNoticeInput = {
+  dir: string;
+  root: string;
+  session: string;
+  project: string;
+  /** The team's lead, or '' when it names none. */
+  lead: string;
+  observations: readonly SeatObservation[];
+  nativeWorking: ReadonlySet<string>;
+  now: number;
+  /** The seat's settle time in ms from the policy chain; null when the policy turns it off. */
+  delayOf(seat: string): number | null;
+  /** The delivery history, read only when a seat is due. */
+  history(): readonly HistoryEntry[];
+  /** The seat's live task lease, when it holds one. */
+  leaseOf?(seat: string): string | null;
+  /** The entity's main orchestrator, when the registry names one. */
+  main(): NoticeTarget | null;
+  /** Whether the watch's older blocked or prompt notice already told the lead of this trouble. */
+  toldElsewhere?(seat: string, cause: StuckCause): boolean;
+  send(target: NoticeTarget, body: string, id: string): Promise<{ ok: boolean; text: string }>;
+  log(line: string): void;
+};
+
+const clock = (at: number): string => `${new Date(at).toISOString().slice(11, 19)}Z`;
+
+function preview(body: string): string {
+  const flat = body.replace(/\s+/g, ' ').trim();
+  return flat.length > 80 ? `${flat.slice(0, 79)}…` : flat;
+}
+
+/** The seat's last task, if anything says what it was: its live lease, or the last message its
+ *  lead sent it. A history line that keeps no body names the message instead. */
+function lastTaskOf(input: SeatNoticeInput, seat: string, entries: readonly HistoryEntry[]): string | null {
+  const lease = input.leaseOf?.(seat) ?? null;
+  if (lease !== null) return `task ${lease}`;
+  for (let at = entries.length - 1; at >= 0; at -= 1) {
+    const one = entries[at]!;
+    if (one.to !== seat || one.from !== input.lead) continue;
+    return one.body === '' ? `your message ${one.id}` : `"${preview(one.body)}"`;
+  }
+  return null;
+}
+
+function reportedSince(entries: readonly HistoryEntry[], seat: string, lead: string, from: number): boolean {
+  return entries.some((one) => one.from === seat && one.to === lead && Date.parse(one.ts) >= from);
+}
+
+function noticeId(target: NoticeTarget, keys: readonly string[]): string {
+  const hex = createHash('sha256').update(`seat-notice\0${target.root}\0${target.session}\0${target.seat}\0${[...keys].sort().join('\0')}`).digest('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+type Due = { seat: string; key: string; line: string; mark(entry: SeatEntry): void };
+
+/**
+ * One notice pass: reads each seat, advances the ledger, and sends what is due. Returns when the
+ * next one falls due, so the hosted watch can run a pass then instead of at its interval.
+ */
+export async function runSeatNotices(input: SeatNoticeInput): Promise<number | null> {
+  const ledger = readLedger(input.dir);
+  const before = JSON.stringify(ledger.sessions[input.session] ?? {});
+  const seats: Record<string, SeatEntry> = {};
+  const held = ledger.sessions[input.session] ?? {};
+  const readings = new Map<string, SeatReading>();
+  for (const observation of input.observations) {
+    if (observation.seat === undefined) continue;
+    const reading = seatReadingOf(observation, input.nativeWorking);
+    readings.set(observation.name, reading);
+    const next = stepSeat(held[observation.name], reading, input.now);
+    if (next !== undefined) seats[observation.name] = next;
+  }
+
+  let nextDue: number | null = null;
+  const dueAt = (at: number): void => { nextDue = nextDue === null ? at : Math.min(nextDue, at); };
+  const delays = new Map<string, number | null>();
+  const delayOf = (seat: string): number | null => {
+    if (!delays.has(seat)) delays.set(seat, input.delayOf(seat));
+    return delays.get(seat) ?? null;
+  };
+
+  // Idle: wait for the newest of a group to settle, so seats stopping together share a message,
+  // but never hold the oldest past twice its own settle time.
+  const idle = Object.entries(seats).filter(([name, one]) => one.phase === 'idle' && one.told !== true && name !== input.lead && delayOf(name) !== null);
+  const settled = (name: string, one: SeatEntry): boolean => input.now - (one.idleSince as number) >= (delayOf(name) as number);
+  const overdue = idle.some(([name, one]) => input.now - (one.idleSince as number) >= 2 * (delayOf(name) as number));
+  const release = idle.every(([name, one]) => settled(name, one)) || overdue;
+  for (const [name, one] of idle) if (!settled(name, one)) dueAt((one.idleSince as number) + (delayOf(name) as number));
+  const idleDue = release ? idle.filter(([name, one]) => settled(name, one)) : [];
+
+  const stuckDue = Object.entries(seats).filter(([name, one]) => {
+    if (one.phase !== 'stuck' || one.stuck === undefined || one.stuck.told === true || delayOf(name) === null) return false;
+    const confirm = one.stuck.cause === 'exited' ? EXITED_CONFIRM_MS : STUCK_CONFIRM_MS;
+    if (input.now - one.stuck.since >= confirm) return true;
+    dueAt(one.stuck.since + confirm);
+    return false;
+  });
+
+  const lines: Due[] = [];
+  const toMain: Due[] = [];
+  if (idleDue.length > 0 || stuckDue.length > 0) {
+    const entries = input.history();
+    for (const [name, one] of idleDue) {
+      if (reportedSince(entries, name, input.lead, one.turnFrom ?? (one.idleSince as number))) {
+        one.told = true;
+        continue;
+      }
+      const task = lastTaskOf(input, name, entries);
+      const since = one.idleSince as number;
+      lines.push({
+        seat: name,
+        key: `idle:${name}:${String(since)}`,
+        line: `${name} is idle since ${clock(since)}; it did not report to you this turn${task === null ? '' : `; last task: ${task}`}`,
+        mark: (entry) => { entry.told = true; },
+      });
+    }
+    for (const [name, one] of stuckDue) {
+      const stuck = one.stuck!;
+      if (input.toldElsewhere?.(name, stuck.cause) === true) {
+        stuck.told = true;
+        continue;
+      }
+      const restart = stuck.cause === 'exited'
+        ? `It was not restarted, since a person may have stopped it. To restart it, in team ${input.project}: team restart ${name}`
+        : '';
+      const due: Due = {
+        seat: name,
+        key: `stuck:${name}:${stuck.cause}:${String(stuck.since)}`,
+        line: `${name} is stuck since ${clock(stuck.since)}: ${stuck.text}.${restart === '' ? '' : ` ${restart}`}`,
+        mark: (entry) => { if (entry.stuck !== undefined) entry.stuck.told = true; },
+      };
+      // A lead is never told about itself: its own trouble goes to the main orchestrator.
+      if (name === input.lead) toMain.push(due);
+      else lines.push(due);
+    }
+  }
+
+  const leadReading = readings.get(input.lead);
+  const leadDown = input.lead === '' || leadReading === undefined || leadReading.kind === 'off'
+    || (leadReading.kind === 'stuck' && leadReading.cause === 'exited');
+  const here: NoticeTarget = { root: input.root, session: input.session, seat: input.lead };
+  const settle = (group: readonly Due[], ok: boolean, why: string): void => {
+    for (const due of group) {
+      const entry = seats[due.seat];
+      if (entry === undefined) continue;
+      if (ok) {
+        due.mark(entry);
+        delete entry.tries;
+        continue;
+      }
+      entry.tries = (entry.tries ?? 0) + 1;
+      if (entry.tries >= NOTICE_TRIES) {
+        due.mark(entry);
+        delete entry.tries;
+        input.log(`${due.seat}: the seat notice was not delivered after ${String(NOTICE_TRIES)} tries (${why})`);
+      }
+    }
+  };
+  const deliver = async (target: NoticeTarget, group: readonly Due[], heading: string): Promise<boolean> => {
+    const body = group.length === 1 ? `${heading}${group[0]!.line}` : `${heading}${group.map((due) => `- ${due.line}`).join('\n')}`;
+    const sent = await input.send(target, body, noticeId(target, group.map((due) => due.key)));
+    if (!sent.ok) input.log(`${target.seat}: a seat notice was not delivered: ${sent.text.replace(/\s+/g, ' ').trim().slice(0, 200)}`);
+    return sent.ok;
+  };
+  const mainTarget = lines.length > 0 || toMain.length > 0 ? input.main() : null;
+  const mainIsLead = mainTarget !== null && mainTarget.root === input.root && mainTarget.seat === input.lead;
+  const viaMain = mainTarget !== null && !mainIsLead ? mainTarget : null;
+
+  if (lines.length > 0) {
+    const heading = lines.length === 1 ? '' : `${String(lines.length)} seats need a look:\n`;
+    let ok = false;
+    if (!leadDown) ok = await deliver(here, lines, heading);
+    if (!ok && viaMain !== null) {
+      ok = await deliver(viaMain, lines, `Team ${input.project}: its lead ${input.lead === '' ? '(none named)' : input.lead} cannot be reached, so this comes to you.\n`);
+    }
+    settle(lines, ok, leadDown && viaMain === null ? 'its lead cannot be reached and no main orchestrator is named' : 'no route took it');
+  }
+  if (toMain.length > 0) {
+    if (viaMain === null) {
+      // The main orchestrator's own trouble has nobody above it inside the team.
+      settle(toMain, true, '');
+    } else {
+      settle(toMain, await deliver(viaMain, toMain, `Team ${input.project}, its lead: `), 'no route took it');
+    }
+  }
+
+  ledger.sessions[input.session] = seats;
+  if (JSON.stringify(seats) !== before && !writeLedger(input.dir, ledger)) {
+    input.log('the seat-notice ledger could not be written');
+  }
+  return nextDue;
+}

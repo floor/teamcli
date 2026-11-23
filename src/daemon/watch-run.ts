@@ -9,6 +9,8 @@ import type { WorkPush } from '../watch/dispatch.ts';
 import type { HostedLoop } from '../watch/hosted.ts';
 import type { HostedRoute } from './routes.ts';
 import { startArrivalWake } from '../watch/arrival-wake.ts';
+import { startSeatNoticeWake } from '../watch/seat-notice-wake.ts';
+import { join } from 'node:path';
 
 export type HostedWatchRunInput = {
   route: HostedRoute;
@@ -123,10 +125,15 @@ export function hostedWatchRun(input: HostedWatchRunInput): (loop: HostedLoop) =
     const closeWake = nudge === undefined || base.home === undefined
       ? null
       : startArrivalWake({ root: input.route.root, session: input.route.session, home: base.home, nudge: () => nudge.call(loop) });
+    // A seat that stops working starts the next pass now, for its lead's notice.
+    const closeNoticeWake = nudge === undefined
+      ? null
+      : startSeatNoticeWake({ stateDir: join(input.route.root, '.agents'), session: input.route.session, nudge: () => nudge.call(loop) });
     try {
       return await runWatch([], io, sources);
     } finally {
       closeWake?.();
+      closeNoticeWake?.();
     }
   };
 }

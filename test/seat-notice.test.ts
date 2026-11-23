@@ -1,0 +1,380 @@
+// A lead hears when one of its seats stops: once per idle episode, silently when the seat already
+// reported, grouped when seats stop together, at once when a seat is stuck.
+import { afterEach, describe, expect, test } from 'bun:test';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { getPolicySpec } from '../src/policy/types.ts';
+import type { HistoryEntry } from '../src/send/history.ts';
+import type { SeatObservation } from '../src/watch/check.ts';
+import type { Screen } from '../src/watch/screen.ts';
+import { EXITED_CONFIRM_MS, NOTICE_TRIES, runSeatNotices, SEAT_NOTICE_DEFAULT_SECONDS, seatNoticePath, seatNoticeTold, seatReadingOf, STUCK_CONFIRM_MS, type NoticeTarget, type SeatNoticeInput } from '../src/watch/seat-notice.ts';
+import { NOTICE_WAKE_MIN_MS, presenceLeftWorking, startSeatNoticeWake } from '../src/watch/seat-notice-wake.ts';
+
+const SETTLE = SEAT_NOTICE_DEFAULT_SECONDS * 1000;
+const T0 = Date.parse('2026-11-23T12:00:00.000Z');
+const dirs: string[] = [];
+afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+function folder(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'seat-notice-'));
+  dirs.push(dir);
+  return dir;
+}
+
+function seat(name: string, patch: Partial<SeatObservation> & { kind?: Screen['kind'] } = {}): SeatObservation {
+  const { kind, ...rest } = patch;
+  return {
+    name, seat: { cli: 'codex', model: 'm', version: '1', display: name }, rule: undefined, agent: undefined, herdr: true,
+    screen: { kind: kind ?? 'idle' } as Screen, cli: 'codex', vendor: 'v', account: 'v', quota: [], identity: 'same', launcher: false, continuity: 'other',
+    running: true, recorded: 'ready', quiet: true, working: false, prompt: false, lead: false, parked: false, stopped: false, attention: null,
+    dialogText: null, model: null, history: { lastWorking: undefined, idleSince: undefined }, queued: false,
+    ...rest,
+  } as SeatObservation;
+}
+const working = (name: string): SeatObservation => seat(name, { working: true, quiet: false, kind: 'working' });
+
+type Sent = { target: NoticeTarget; body: string; id: string };
+function world(options: Partial<SeatNoticeInput> & { refuse?: (target: NoticeTarget) => boolean } = {}) {
+  const dir = folder();
+  const sent: Sent[] = [];
+  const logged: string[] = [];
+  const history: HistoryEntry[] = [];
+  const { refuse, ...over } = options;
+  const at = (now: number, observations: SeatObservation[]) => runSeatNotices({
+    dir, root: '/r', session: 's', project: 'acme', lead: 'lead', observations, nativeWorking: new Set(), now,
+    delayOf: () => SETTLE,
+    history: () => history,
+    main: () => ({ root: '/main', session: 'm', seat: 'atlas' }),
+    send: async (target, body, id) => {
+      if (refuse?.(target) === true) return { ok: false, text: 'refused' };
+      sent.push({ target, body, id });
+      return { ok: true, text: '' };
+    },
+    log: (line) => { logged.push(line); },
+    ...over,
+  });
+  return { dir, sent, logged, history, at };
+}
+const line = (from: string, to: string, ts: number, body = 'x'): HistoryEntry => ({ ts: new Date(ts).toISOString(), from, to, body, id: `${from}-${String(ts)}`, outcome: 'sent' });
+
+describe('idle', () => {
+  test('working to idle tells the lead once, after the settle time, with who, since when and the task', async () => {
+    const w = world();
+    w.history.push(line('lead', 'a', T0 - 5_000, 'build the parser'));
+    await w.at(T0, [seat('lead'), working('a')]);
+    const due = await w.at(T0 + 1_000, [seat('lead'), seat('a')]);
+    expect(due).toBe(T0 + 1_000 + SETTLE);
+    expect(w.sent).toEqual([]);
+    await w.at(T0 + 1_000 + SETTLE, [seat('lead'), seat('a')]);
+    expect(w.sent).toHaveLength(1);
+    expect(w.sent[0]!.target).toEqual({ root: '/r', session: 's', seat: 'lead' });
+    expect(w.sent[0]!.body).toContain('a is idle since 12:00:01Z');
+    expect(w.sent[0]!.body).toContain('did not report');
+    expect(w.sent[0]!.body).toContain('build the parser');
+    await w.at(T0 + 60_000, [seat('lead'), seat('a')]);
+    expect(w.sent).toHaveLength(1);
+  });
+
+  test('a new turn is a new episode', async () => {
+    const w = world();
+    await w.at(T0, [seat('lead'), working('a')]);
+    await w.at(T0 + 1, [seat('lead'), seat('a')]);
+    await w.at(T0 + 1 + SETTLE, [seat('lead'), seat('a')]);
+    await w.at(T0 + 20_000, [seat('lead'), working('a')]);
+    await w.at(T0 + 30_000, [seat('lead'), seat('a')]);
+    await w.at(T0 + 30_000 + SETTLE, [seat('lead'), seat('a')]);
+    expect(w.sent).toHaveLength(2);
+    expect(new Set(w.sent.map((one) => one.id)).size).toBe(2);
+  });
+
+  test('a seat back at work inside the settle time is not reported', async () => {
+    const w = world();
+    await w.at(T0, [seat('lead'), working('a')]);
+    await w.at(T0 + 1_000, [seat('lead'), seat('a')]);
+    await w.at(T0 + 3_000, [seat('lead'), working('a')]);
+    await w.at(T0 + 3_000 + SETTLE, [seat('lead'), working('a')]);
+    expect(w.sent).toEqual([]);
+  });
+
+  test('a seat that reported to its lead this turn is silent', async () => {
+    const w = world();
+    await w.at(T0, [seat('lead'), seat('a')]);
+    await w.at(T0 + 1_000, [seat('lead'), working('a')]);
+    w.history.push(line('a', 'lead', T0 + 2_000));
+    await w.at(T0 + 3_000, [seat('lead'), seat('a')]);
+    await w.at(T0 + 3_000 + SETTLE, [seat('lead'), seat('a')]);
+    expect(w.sent).toEqual([]);
+  });
+
+  test('a report that only reached someone else, or an older one, does not silence it', async () => {
+    const w = world();
+    w.history.push(line('a', 'lead', T0 - 60_000));
+    await w.at(T0, [seat('lead'), seat('a')]);
+    await w.at(T0 + 1_000, [seat('lead'), working('a')]);
+    w.history.push(line('a', 'b', T0 + 2_000));
+    await w.at(T0 + 3_000, [seat('lead'), seat('a')]);
+    await w.at(T0 + 3_000 + SETTLE, [seat('lead'), seat('a')]);
+    expect(w.sent).toHaveLength(1);
+  });
+
+  test('seats that stop in one window share one message', async () => {
+    const w = world();
+    await w.at(T0, [seat('lead'), working('a'), working('b')]);
+    await w.at(T0 + 1_000, [seat('lead'), seat('a'), working('b')]);
+    await w.at(T0 + 5_000, [seat('lead'), seat('a'), seat('b')]);
+    await w.at(T0 + 1_000 + SETTLE, [seat('lead'), seat('a'), seat('b')]);
+    expect(w.sent).toEqual([]);
+    await w.at(T0 + 5_000 + SETTLE, [seat('lead'), seat('a'), seat('b')]);
+    expect(w.sent).toHaveLength(1);
+    expect(w.sent[0]!.body).toContain('2 seats');
+    expect(w.sent[0]!.body).toContain('- a is idle');
+    expect(w.sent[0]!.body).toContain('- b is idle');
+  });
+
+  test('a stream of stopping seats cannot hold the first past twice its settle time', async () => {
+    const w = world();
+    await w.at(T0, [seat('lead'), working('a'), working('b')]);
+    await w.at(T0 + 1_000, [seat('lead'), seat('a'), working('b')]);
+    await w.at(T0 + 1_000 + 2 * SETTLE - 1_000, [seat('lead'), seat('a'), seat('b')]);
+    expect(w.sent).toEqual([]);
+    await w.at(T0 + 1_000 + 2 * SETTLE, [seat('lead'), seat('a'), seat('b')]);
+    expect(w.sent).toHaveLength(1);
+    expect(w.sent[0]!.body).toContain('a is idle');
+    expect(w.sent[0]!.body).not.toContain('b is idle');
+  });
+
+  test('a watch restart repeats nothing and keeps an episode that began while it was down', async () => {
+    const w = world();
+    await w.at(T0, [seat('lead'), working('a'), seat('b')]);
+    await w.at(T0 + 1_000, [seat('lead'), seat('a'), seat('b')]);
+    await w.at(T0 + 1_000 + SETTLE, [seat('lead'), seat('a'), seat('b')]);
+    expect(w.sent).toHaveLength(1);
+    // The same ledger, a new process: the told seat stays told, an idle seat is no new episode.
+    await w.at(T0 + 60_000, [seat('lead'), seat('a'), seat('b')]);
+    expect(w.sent).toHaveLength(1);
+    await w.at(T0 + 70_000, [seat('lead'), working('b'), seat('a')]);
+    // Down while b finished: the first pass back sees it idle, and reports it once.
+    await w.at(T0 + 200_000, [seat('lead'), seat('b'), seat('a')]);
+    await w.at(T0 + 200_000 + SETTLE, [seat('lead'), seat('b'), seat('a')]);
+    await w.at(T0 + 300_000, [seat('lead'), seat('b'), seat('a')]);
+    expect(w.sent).toHaveLength(2);
+  });
+
+  test('a seat already idle when the watch first sees it is not reported', async () => {
+    const w = world();
+    await w.at(T0, [seat('lead'), seat('a')]);
+    await w.at(T0 + 10 * SETTLE, [seat('lead'), seat('a')]);
+    expect(w.sent).toEqual([]);
+  });
+
+  test('a lead is never told about itself, and a one-seat team hears nothing', async () => {
+    const w = world();
+    await w.at(T0, [working('lead')]);
+    await w.at(T0 + 1_000, [seat('lead')]);
+    await w.at(T0 + 1_000 + SETTLE, [seat('lead')]);
+    expect(w.sent).toEqual([]);
+  });
+
+  test('the policy turns it off for one seat', async () => {
+    const w = world({ delayOf: (name) => (name === 'a' ? null : SETTLE) });
+    await w.at(T0, [seat('lead'), working('a'), working('b')]);
+    await w.at(T0 + 1_000, [seat('lead'), seat('a'), seat('b')]);
+    await w.at(T0 + 1_000 + SETTLE, [seat('lead'), seat('a'), seat('b')]);
+    expect(w.sent).toHaveLength(1);
+    expect(w.sent[0]!.body).not.toContain('a is idle');
+    expect(w.sent[0]!.body).toContain('b is idle');
+  });
+
+  test('the policy sets the delay', async () => {
+    const w = world({ delayOf: () => 30_000 });
+    await w.at(T0, [seat('lead'), working('a')]);
+    await w.at(T0 + 1_000, [seat('lead'), seat('a')]);
+    await w.at(T0 + 1_000 + SETTLE, [seat('lead'), seat('a')]);
+    expect(w.sent).toEqual([]);
+    await w.at(T0 + 31_000, [seat('lead'), seat('a')]);
+    expect(w.sent).toHaveLength(1);
+  });
+
+  test('the policy\'s name, default and values', () => {
+    const spec = getPolicySpec('seat-notice')!;
+    expect(spec.defaultValue).toBe(SEAT_NOTICE_DEFAULT_SECONDS);
+    expect(spec.levels).toEqual(['entity', 'project', 'team', 'seat']);
+    expect(spec.parseValue('off')).toBe('off');
+    expect(spec.parseValue('30s')).toBe(30);
+    expect(spec.parseValue('never')).toBeNull();
+  });
+});
+
+describe('stuck is not idle', () => {
+  const cases: [string, Partial<SeatObservation> & { kind?: Screen['kind'] }, string][] = [
+    ['unsent text', { kind: 'unsent' }, 'unsent text'],
+    ['a permission dialog', { kind: 'permission', prompt: true, quiet: false, dialogText: 'Run this?' }, 'permission dialog'],
+    ['a trust dialog', { kind: 'trust', prompt: true, quiet: false }, 'trust dialog'],
+    ['a question', { kind: 'question', prompt: true, quiet: false }, 'question dialog'],
+    ['a login screen', { kind: 'login', prompt: true, quiet: false }, 'login screen'],
+    ['a limit screen', { screen: { kind: 'rate limit', reset: { kind: 'at', value: '3pm' } } }, 'usage limit'],
+    ['a repeated API error', { screen: { kind: 'provider error', reason: 'repeated-api-error', status: '529' } }, 'API error'],
+  ];
+  for (const [name, patch, words] of cases) {
+    test(`${name}: told after the short confirm, with the reason, once`, async () => {
+      const w = world();
+      await w.at(T0, [seat('lead'), seat('a', patch)]);
+      expect(w.sent).toEqual([]);
+      await w.at(T0 + STUCK_CONFIRM_MS, [seat('lead'), seat('a', patch)]);
+      expect(w.sent).toHaveLength(1);
+      expect(w.sent[0]!.body).toContain('a is stuck');
+      expect(w.sent[0]!.body).toContain(words);
+      await w.at(T0 + 60_000, [seat('lead'), seat('a', patch)]);
+      expect(w.sent).toHaveLength(1);
+    });
+  }
+
+  test('a dialog that flashes by inside a turn says nothing', async () => {
+    const w = world();
+    await w.at(T0, [seat('lead'), seat('a', { kind: 'permission', prompt: true, quiet: false })]);
+    await w.at(T0 + 1_000, [seat('lead'), working('a')]);
+    await w.at(T0 + STUCK_CONFIRM_MS, [seat('lead'), working('a')]);
+    expect(w.sent).toEqual([]);
+  });
+
+  test('a CLI that exited: told with the exact restart command, and never restarted', async () => {
+    const w = world();
+    const gone = seat('a', { running: false, quiet: false, recorded: 'ready' });
+    await w.at(T0, [seat('lead'), working('a')]);
+    await w.at(T0 + 1_000, [seat('lead'), gone]);
+    await w.at(T0 + EXITED_CONFIRM_MS, [seat('lead'), gone]);
+    expect(w.sent).toEqual([]);
+    await w.at(T0 + 1_000 + EXITED_CONFIRM_MS, [seat('lead'), gone]);
+    expect(w.sent).toHaveLength(1);
+    expect(w.sent[0]!.body).toContain('its CLI has exited');
+    expect(w.sent[0]!.body).toContain('team restart a');
+    expect(w.sent[0]!.body).toContain('was not restarted');
+  });
+
+  test('a swap that passes through no CLI says nothing', async () => {
+    const w = world();
+    const gone = seat('a', { running: false, quiet: false, recorded: 'ready' });
+    await w.at(T0, [seat('lead'), working('a')]);
+    await w.at(T0 + 1_000, [seat('lead'), gone]);
+    await w.at(T0 + 4_000, [seat('lead'), working('a')]);
+    await w.at(T0 + 1_000 + EXITED_CONFIRM_MS, [seat('lead'), working('a')]);
+    expect(w.sent).toEqual([]);
+  });
+
+  test('a seat a person stopped or parked is left alone', async () => {
+    const w = world();
+    await w.at(T0, [seat('lead'), working('a')]);
+    const stopped = seat('a', { running: false, stopped: true, quiet: false });
+    await w.at(T0 + 1_000, [seat('lead'), stopped]);
+    await w.at(T0 + 60_000, [seat('lead'), stopped]);
+    expect(w.sent).toEqual([]);
+    expect(seatReadingOf(seat('b', { parked: true }), new Set()).kind).toBe('off');
+  });
+
+  test('a seat restarted after an exit is not reported as a finished turn', async () => {
+    const w = world();
+    const gone = seat('a', { running: false, quiet: false, recorded: 'ready' });
+    await w.at(T0, [seat('lead'), working('a')]);
+    await w.at(T0 + 1_000, [seat('lead'), gone]);
+    await w.at(T0 + 1_000 + EXITED_CONFIRM_MS, [seat('lead'), gone]);
+    await w.at(T0 + 30_000, [seat('lead'), seat('a')]);
+    await w.at(T0 + 30_000 + SETTLE, [seat('lead'), seat('a')]);
+    expect(w.sent).toHaveLength(1);
+  });
+
+  test('a trouble the older notice already told is not told twice, either way round', async () => {
+    const w = world({ toldElsewhere: () => true });
+    const held = seat('a', { kind: 'permission', prompt: true, quiet: false });
+    await w.at(T0, [seat('lead'), held]);
+    await w.at(T0 + STUCK_CONFIRM_MS, [seat('lead'), held]);
+    expect(w.sent).toEqual([]);
+    expect(seatNoticeTold(w.dir, 's', 'a', ['dialog'])).toBe(true);
+    expect(seatNoticeTold(w.dir, 's', 'a', ['limit'])).toBe(false);
+  });
+});
+
+describe('who is told', () => {
+  test('a lead that exited: its seats\' notice goes to the main orchestrator', async () => {
+    const w = world();
+    const gone = seat('lead', { running: false, quiet: false, recorded: 'ready' });
+    await w.at(T0, [gone, working('a')]);
+    await w.at(T0 + 1_000, [gone, seat('a')]);
+    await w.at(T0 + 1_000 + SETTLE, [gone, seat('a')]);
+    const toMain = w.sent.filter((one) => one.body.includes('a is idle'));
+    expect(toMain).toHaveLength(1);
+    expect(toMain[0]!.target.seat).toBe('atlas');
+    expect(toMain[0]!.body).toContain('its lead lead cannot be reached');
+  });
+
+  test('a lead whose delivery failed: the main orchestrator is told instead', async () => {
+    const w = world({ refuse: (target) => target.seat === 'lead' });
+    await w.at(T0, [seat('lead'), working('a')]);
+    await w.at(T0 + 1_000, [seat('lead'), seat('a')]);
+    await w.at(T0 + 1_000 + SETTLE, [seat('lead'), seat('a')]);
+    expect(w.sent.map((one) => one.target.seat)).toEqual(['atlas']);
+  });
+
+  test('a lead that is itself stuck is reported to the main orchestrator, not to itself', async () => {
+    const w = world();
+    const held = seat('lead', { kind: 'permission', prompt: true, quiet: false });
+    await w.at(T0, [held]);
+    await w.at(T0 + STUCK_CONFIRM_MS, [held]);
+    expect(w.sent).toHaveLength(1);
+    expect(w.sent[0]!.target.seat).toBe('atlas');
+  });
+
+  test('the main orchestrator\'s own seats tell it, and it is not told about itself', async () => {
+    const w = world({ lead: 'atlas', main: () => ({ root: '/r', session: 's', seat: 'atlas' }) });
+    const held = seat('atlas', { kind: 'permission', prompt: true, quiet: false });
+    await w.at(T0, [held, working('a')]);
+    await w.at(T0 + 1_000, [held, seat('a')]);
+    await w.at(T0 + 1_000 + SETTLE, [held, seat('a')]);
+    expect(w.sent).toHaveLength(1);
+    expect(w.sent[0]!.body).toContain('a is idle');
+    expect(w.sent[0]!.body).not.toContain('atlas is stuck');
+  });
+
+  test('a notice nobody took stops after its tries and says so', async () => {
+    const w = world({ refuse: () => true });
+    await w.at(T0, [seat('lead'), working('a')]);
+    await w.at(T0 + 1_000, [seat('lead'), seat('a')]);
+    for (let i = 0; i < NOTICE_TRIES + 2; i += 1) await w.at(T0 + 1_000 + SETTLE + i, [seat('lead'), seat('a')]);
+    expect(w.logged.filter((one) => one.includes('not delivered after'))).toHaveLength(1);
+  });
+
+  test('a damaged ledger starts quiet and repeats nothing', async () => {
+    const w = world();
+    writeFileSync(seatNoticePath(w.dir), 'not json');
+    await w.at(T0, [seat('lead'), seat('a')]);
+    await w.at(T0 + 60_000, [seat('lead'), seat('a')]);
+    expect(w.sent).toEqual([]);
+    expect(JSON.parse(readFileSync(seatNoticePath(w.dir), 'utf8')).v).toBe(1);
+  });
+});
+
+describe('the event wake', () => {
+  test('a presence change away from working wakes the pass, within the rate limit', async () => {
+    const root = folder();
+    const stateDir = join(root, '.agents');
+    let onName: (name: string) => void = () => {};
+    let nudges = 0;
+    let clock = T0;
+    const { mkdirSync } = await import('node:fs');
+    const { presenceSessionDir } = await import('../src/daemon/presence/spool.ts');
+    const session = presenceSessionDir(stateDir, 's')!;
+    mkdirSync(join(session, 'a'), { recursive: true });
+    const file = join(session, 'a', 'current.json');
+    const stop = startSeatNoticeWake({ stateDir, session: 's', nudge: () => { nudges += 1; }, now: () => clock, watchFolder: (_f, cb) => { onName = cb; return { close() {} }; } });
+    writeFileSync(file, JSON.stringify({ state: 'working' }));
+    onName(join('a', 'current.json'));
+    expect(nudges).toBe(0);
+    writeFileSync(file, JSON.stringify({ state: 'idle' }));
+    onName(join('a', 'current.json'));
+    expect(nudges).toBe(1);
+    clock += NOTICE_WAKE_MIN_MS - 1;
+    onName(join('a', 'current.json'));
+    expect(nudges).toBe(1);
+    stop();
+    expect(presenceLeftWorking(join(session, 'nothing.json'))).toBe(false);
+  });
+});

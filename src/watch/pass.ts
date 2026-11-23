@@ -346,6 +346,8 @@ export type PassInput = {
   /** The first instant a seat's box held unsent text, or null once it does not. The caller
    *  persists it; the pass itself only reports the reading. */
   onUnsent?(name: string, since: number | null): void;
+  /** Every seat's reading of this pass, for the lead's seat notices (src/watch/seat-notice.ts). */
+  onObservations?(seats: readonly SeatObservation[]): void;
   /**
    * The team's `.agents` folder. Set, the out-of-tokens check records and clears the
    * unavailable mark there. Omitted, that check only reports.
@@ -387,6 +389,7 @@ export function pass({
   modelRule: rule = null,
   queued,
   onUnsent,
+  onObservations,
   agentsDir,
 }: PassInput): PassResult {
   const reports: Report[] = [];
@@ -605,6 +608,8 @@ export function pass({
     });
     if (seat) labels.push(...labelOf(seat, agent.pane, agent.workspace, live.screens[agent.pane], memory, continuity === 'restored'));
   }
+
+  onObservations?.(observations);
 
   // The figures this pass saw, folded into the readings the project keeps (§ 4.3, § 4.4). Only an
   // account whose `sources` name `status_line` takes a screen reading: a check-only account never
