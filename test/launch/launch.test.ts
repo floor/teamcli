@@ -108,7 +108,7 @@ describe('the rules of a seat', () => {
     expect(withInbox.slice(0, 4)).toEqual([
       'End every commit message and every pull request body with your signature, given below.',
       'Never stop at a question: tell the orchestrator (claude-coordinator-acme) in one line and keep working.',
-      'If your tools include `inbox_check`: a message shown in full in your turn is already delivered, so make no inbox call for it and acknowledge it as its last line says. For a line that names a message id, call `inbox_read` with that id once; its reply says what else waits. Start any other turn with `inbox_check`. End a turn that did other work with `inbox_check`, call `inbox_read` for each message it lists, and act on what you read.',
+      'If your tools include `inbox_check`: a message shown in full in your turn is already delivered, so make no inbox call for it. Answer a quick one first, then acknowledge it as its last line says; before longer work, acknowledge it first. For a line that names a message id, call `inbox_read` with that id once; its reply says what else waits. Start any other turn with `inbox_check`. End a turn that did other work with `inbox_check`, call `inbox_read` for each message it lists, and act on what you read.',
       'Never run `team grant`, `team delegate` or `team revoke`, and never edit `trust:` in the team file.',
     ]);
     // A seat whose CLI carries no measured route is asked for no inbox tools: its read is the
