@@ -1773,6 +1773,12 @@ export function upPlan(input: UpInput): Step[] {
           continue;
         }
         resolvedLine = carried.line;
+      } else if (shipped !== null && carried?.kind === 'line' && resumeId !== undefined) {
+        // The conversation this plan proved went onto the declared line, which the shipped
+        // launcher's line has just replaced: it is carried over, or the seat restarts blank.
+        const onResolved = resumeCarry(seat.cli, resolvedLine, resumeId);
+        if (onResolved.kind === 'line') resolvedLine = onResolved.line;
+        else launchWarnings.push(`its recorded conversation cannot be resumed: ${onResolved.why}`);
       }
       baseLine = envWords.length === 0 ? resolvedLine : `${envWords.join(' ')} ${resolvedLine}`;
       fromResolver = true;

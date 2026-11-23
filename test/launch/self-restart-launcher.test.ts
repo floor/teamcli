@@ -50,3 +50,9 @@ test('the shipped Claude Code line resolves without the conversation unless a re
   expect(planOf({})).not.toContain(`--resume ${CONV}`);
   expect(planOf({ resumeRequired: true })).toContain(`--resume ${CONV}`);
 });
+
+test('a conversation the plan proved stays on the shipped line, and a fresh start carries none', () => {
+  expect(planOf({ resolveSession: undefined, resume: CONV })).toContain(`--resume ${CONV}`);
+  expect(planOf({ resolveSession: undefined, resume: CONV, freshStart: 'started fresh' })).not.toContain(`--resume ${CONV}`);
+  expect(planOf({ resolveSession: undefined })).not.toContain('--resume');
+});
