@@ -4,12 +4,13 @@
 // new episode. A team with no open work, a team with a seat at work, and the entity's own main team
 // (whose lead is the orchestrator to tell) send nothing. Homes, registries and screens are synthetic.
 import { afterEach, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { validateTeamFile } from '../src/file/validate.ts';
 import type { TeamFile } from '../src/file/types.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
+import { climbTargetFindings } from '../src/commands/doctor.ts';
 import { createSeatStatusEngine, type StatusClimb, type StatusSource } from '../src/watch/status-events.ts';
 
 const MIN = 60_000;
@@ -61,7 +62,7 @@ const source = (): StatusSource => ({
 });
 
 /** `crew` in entity `floor`, whose main team is elsewhere; `main` makes crew the entity's own team. */
-function world(main = false): { root: string; home: string } {
+function world(main = false, withMainTeam = true): { root: string; home: string } {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'team-idle-')));
   cleanups.push(() => rmSync(base, { recursive: true, force: true }));
   const root = join(base, 'crew');
@@ -72,7 +73,7 @@ function world(main = false): { root: string; home: string } {
     project: 'crew', entity: main ? 'crew' : 'floor', session: 'crew', root,
     roster: [{ agent: 'agt_lead00000000', seat: 'lead', role: 'coordinator', leads: true }], lifecycle: 'running',
   });
-  if (!main) {
+  if (!main && withMainTeam) {
     const other = join(base, 'floor');
     mkdirSync(join(other, '.agents'), { recursive: true });
     upsertTeam(home, teamIdOf(other), {
@@ -156,4 +157,36 @@ test('the delay is the team_idle policy', async () => {
   expect(idleNotices(climbs)).toHaveLength(0);
   await engine.tick(T0 + 2 * MIN);
   expect(idleNotices(climbs)).toHaveLength(1);
+});
+
+const logLines = (root: string): string[] => {
+  const path = join(root, '.agents', 'team.log');
+  return existsSync(path) ? readFileSync(path, 'utf8').split('\n').filter((line) => line.includes('team idle with open work')) : [];
+};
+
+test('one line in the team log per episode: told, or nobody to tell when no main team is registered here', async () => {
+  for (const scene of ['told', 'no main team'] as const) {
+    const at = world(false, scene === 'told');
+    const clock = { now: T0 };
+    const climbs: StatusClimb[] = [];
+    const engine = engineOf(at, clock, (seat) => seat === 'lead', climbs);
+    await engine.observe('lead', 'idle', T0, 'p0', '');
+    await engine.observe('worker-1', 'idle', T0, 'p1', '');
+    for (const minutes of [10, 12, 20, 40]) await engine.tick(T0 + minutes * MIN);
+    const lines = logLines(at.root);
+    expect(lines, scene).toHaveLength(1);
+    expect(idleNotices(climbs), scene).toHaveLength(scene === 'told' ? 1 : 0);
+    expect(lines[0], scene).toContain(scene === 'told'
+      ? "watch [lead] team idle with open work: the entity's orchestrator was told: every seat, the lead included, has been idle for 10 minutes with open work: lead (assigned work)"
+      : 'watch [lead] team idle with open work: nobody to tell: no main team of the entity floor with a lead is registered on this machine:');
+  }
+});
+
+test('team doctor warns when the entity\'s main team is not registered on this machine, and only then', () => {
+  const gap = world(false, false);
+  expect(climbTargetFindings(gap.home, gap.root)).toEqual([{ level: 'warn', text: "this team's alarms reach nobody: no main team of the entity floor with a lead is registered on this machine; the unread-lead alarm, the prompt escalation and the team-idle notice climb to the entity's main orchestrator" }]);
+  const found = world();
+  expect(climbTargetFindings(found.home, found.root)).toEqual([]);
+  const main = world(true);
+  expect(climbTargetFindings(main.home, main.root)).toEqual([]);
 });

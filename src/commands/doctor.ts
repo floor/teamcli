@@ -17,6 +17,7 @@ import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { budgetsInForceOf, watchInForceOf } from '../approve/approval.ts';
 import { daemonHealth, type DaemonHealth } from '../daemon/health.ts';
 import { sendHostLine, sendHostStanding, type SendHostStanding } from '../host/standing.ts';
+import { climbTargetGap } from '../watch/status-events.ts';
 import { daemonStateAlive, readDaemonState } from '../daemon/state.ts';
 import { tempFolderRow, type DaemonTempDir, type TempFolderRow } from '../temp-folders.ts';
 import { daemonHostsNoWatch, hostedWatchRunning } from '../daemon/watch_display.ts';
@@ -1131,6 +1132,15 @@ function saidLine(read: CommandRead): string | null {
   return null;
 }
 
+/** A team in an entity whose main team is not registered on this machine: its alarms reach
+ *  nobody, because the entity's orchestrator is looked up in this machine's registry only. A team
+ *  with no entity, or one that finds its orchestrator here, draws nothing. */
+export function climbTargetFindings(home: string, root: string): Finding[] {
+  const gap = climbTargetGap(home, root);
+  if (gap === null || gap === 'the team names no entity') return [];
+  return [{ level: 'warn', text: plainLine(`this team's alarms reach nobody: ${gap}; the unread-lead alarm, the prompt escalation and the team-idle notice climb to the entity's main orchestrator`) }];
+}
+
 /** The send host row: `ok` while it answers, `warn` with its own last word while it does not;
  *  nothing when the daemon does not run it. */
 export function sendHostFindings(standing: SendHostStanding | null): Finding[] {
@@ -1363,6 +1373,8 @@ export async function runDoctor(argv: string[], io: Io, sources: DoctorSources):
         ...widenedGrantNotes(sources.home, sources.now()).map((text): Finding => ({ level: 'note', text })),
         // Whether the daemon and the seats keep their temporary files in one folder.
         ...tempFolderFindings(sources, caller),
+        // Whether this team's alarms have the entity's orchestrator to climb to on this machine.
+        ...climbTargetFindings(sources.home, root),
         // Whether the machine's send host runs, and its own last word when it does not.
         ...sendHostFindings(sendHost),
         // The team's hold, when one stands: the last line before the summary.
