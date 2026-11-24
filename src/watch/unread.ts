@@ -1300,7 +1300,13 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
         // wake below takes exactly the reads it took before.
         const leadAgents = scene.live.agents.filter((agent) => agent.name === seat.name);
         const leadWorking = leadAgents.length === 1 && leadAgents[0]?.status === 'working';
-        noteLeadEpisode(scene, seat.name, dropDir, oldest.id, nowMs, false, leadWorking);
+        // The clock starts once the oldest message is past its window, whatever route this pass
+        // takes or cannot take: a dead channel's re-offer, a held-drop marker the retry owns, or a
+        // pane no pointer may reach all leave the typed wake below unreached, and the lead must
+        // not be left with no alarm. A lead seen working re-arms it instead.
+        const age = nowMs - Date.parse(oldest.ts);
+        const due = Number.isFinite(age) && age >= windowOf(oldest.id) * 1000;
+        noteLeadEpisode(scene, seat.name, dropDir, oldest.id, nowMs, due, leadWorking);
       }
     }
     // A Claude seat has no typed wake of its own, so without this a message its channel push or
