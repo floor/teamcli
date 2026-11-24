@@ -58,6 +58,17 @@ describe('the same API error on consecutive turns', () => {
     expect(readScreen('claude-code', `${twice('400')}\n✻ Thinking… (3s · esc to interrupt)\n`).kind).toBe('working');
   });
 
+  // The form a GLM endpoint's refusal prints in, as its 429 was seen live on 2026-11-24:
+  // "API Error: Request rejected (429) · [1308][Usage limit reached …]".
+  const rejected = (status: string) => `  ⎿  API Error: Request rejected (${status}) · [1214][the endpoint refused a block in the conversation]`;
+  test('the "Request rejected (4xx)" form is the same error, and its 429 still passes', () => {
+    const glm = (status: string) => frame('❯ first message', rejected(status), '', '❯ second message', rejected(status));
+    expect(readScreen('claude-code', glm('400'))).toEqual({ kind: 'provider error', reason: 'repeated-api-error', status: '400' });
+    expect(readScreen('claude-code', glm('429'))).not.toMatchObject({ reason: 'repeated-api-error' });
+    // One of each form, same status, is still one error repeated.
+    expect(readScreen('claude-code', frame('❯ one', failure('400'), '', '❯ two', rejected('400')))).toMatchObject({ reason: 'repeated-api-error', status: '400' });
+  });
+
   test('another CLI is not guessed', () => {
     expect(readScreen('codex', twice('400'))).not.toMatchObject({ reason: 'repeated-api-error' });
   });
@@ -96,6 +107,8 @@ describe('the lead hears it', () => {
     expect(report?.key).toBe('provider-error:glm-seat');
     expect(report?.text).toContain('API Error 400');
     expect(report?.text).toContain('not done');
+    // The repair is named as the command the lead runs: a fresh restart drops the conversation.
+    expect(report?.text).toContain('team restart glm-seat --fresh');
     expect(providerError.run(observation(failing), ctx)).toEqual([]);
   });
 

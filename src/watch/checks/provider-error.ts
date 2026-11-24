@@ -33,7 +33,7 @@ function textOf(name: string, account: string | null, state: Held): string {
     return `${name} fails on its model ("issue with the selected model"): a launch or model fault, not quota; a seat restored without its launcher is relaunched by team up`;
   }
   if (state.kind === 'provider error' && state.reason === 'repeated-api-error') {
-    return `${name} is not done: its turns keep failing with API Error ${state.status ?? ''}. Nothing was restarted; a resume carries the same conversation, a fresh restart does not`;
+    return `${name} is not done: its turns keep failing with API Error ${state.status ?? ''}. Nothing was restarted; a resume carries the same conversation, a fresh restart does not: team restart ${name} --fresh`;
   }
   if (state.kind === 'provider error') return `${name} shows a provider error: connection lost, and no capture names a retry`;
   if (state.reason !== undefined) return `${name} ${state.reason}`;
