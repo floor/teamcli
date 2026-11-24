@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { permittedEventLegs, runSend } from '../src/commands/send.ts';
+import { CHANNEL_FLAG_DROPPED, permittedEventLegs, runSend } from '../src/commands/send.ts';
 import { serveWakeChild } from '../src/daemon/wake/child.ts';
 import type { WakeChildRequest } from '../src/daemon/wake/token.ts';
 import { loadTeamFile } from '../src/file/load.ts';
@@ -271,6 +271,74 @@ describe('the watch\'s last-resort pointer', () => {
     const file = join(at.dir, 'team.yaml');
     writeFileSync(file, readFileSync(file, 'utf8').replace('name: helper\n', 'name: helper\n    human: true\n'));
     expect(typedPaneRefusal(at.root, at.home, 'helper')).toContain('a person');
+  });
+});
+
+describe('a main orchestrator restored without its channel flag', () => {
+  const flagless = (at: World, seat: string): void => {
+    writeFileSync(join(at.dir, 'team.state.json'), `${JSON.stringify({ format: 1, sessions: { [SESSION]: { seats: {
+      [seat]: { stage: 'ready', pane: `pane-${seat}`, agent_session: `session-of-${seat}`, launched: { shell: 111, cli: [222] }, channel_launch: false },
+    }, worktrees: {} } } })}\n`);
+  };
+  const sent = async (at: World, seat: string): Promise<{ failed?: string[] }> => {
+    const host = fake(at, { sendId: () => A, now: () => T0, agents: () => [{ name: seat, pane: `pane-${seat}`, cli: 'claude' }] });
+    await runSend([seat, 'hello'], owner(at.root), host);
+    const read = readHistory('acme', at.root, at.home);
+    if (!read.ok) throw new Error(read.reason);
+    return read.entries.find((one) => one.id === A)!;
+  };
+
+  for (const floor of ['dark', 'active'] as const) {
+    const placed = async (): Promise<World> => {
+      const at = entityTeam();
+      if (floor === 'active') expect(activate(at.root, { home: at.home, build: 'b', actors: () => [daemon] }).kind).toBe('activated');
+      flagless(at, 'lead');
+      const line = await sent(at, 'lead');
+      expect(line.failed).toContain(`channel: ${CHANNEL_FLAG_DROPPED}`);
+      return at;
+    };
+
+    test(`${floor}: past the bound it earns one pointer, with no body, and only one`, async () => {
+      const at = await placed();
+      const lines: string[] = [];
+      await run(scene(at, past(MAIN_PANE_PUSH_BOUND_MS - 1_000), lines));
+      expect(lines).toEqual([]);
+      await run(scene(at, past(OVERDUE), lines));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).not.toContain('hello');
+      await run(scene(at, past(OVERDUE + 10 * 60_000), lines));
+      expect(lines).toHaveLength(1);
+    });
+
+    for (const [what, patch] of [
+      ['a box with text', { screen: UNSENT }],
+      ['an unreadable screen', { screen: null }],
+      ['a permission prompt', { screen: PERMISSION }],
+      ['a working seat', { status: 'working' }],
+    ] as const) {
+      test(`${floor}: ${what} takes no key`, async () => {
+        const at = await placed();
+        const lines: string[] = [];
+        await run(scene(at, past(OVERDUE), lines, patch));
+        expect(lines).toEqual([]);
+      });
+    }
+
+    test(`${floor}: the hourly limit holds`, async () => {
+      const at = await placed();
+      const dir = seatMailDirIn(at.dir, SESSION, 'lead');
+      expect(spendLastResort(dir, B, T0.getTime())).toBe(true);
+      expect(spendLastResort(dir, C, T0.getTime())).toBe(true);
+      const lines: string[] = [];
+      await run(scene(at, past(OVERDUE), lines));
+      expect(lines).toEqual([]);
+    });
+  }
+
+  test('any other seat with that record is walked as before', async () => {
+    const at = entityTeam();
+    flagless(at, 'helper');
+    expect((await sent(at, 'helper')).failed ?? []).not.toContain(`channel: ${CHANNEL_FLAG_DROPPED}`);
   });
 });
 

@@ -1138,6 +1138,8 @@ type WalkOrderPlan = {
   staleChannel: InboxLiveness | null;
   /** Why the walk does not take the development channel first, or null when it does. */
   channelSkip: string | null;
+  /** The channel failure this walk's history line names, or null. */
+  channelFailed: string | null;
   sessionFirst: boolean;
   ordered: readonly DeliveryLeg[];
   human: boolean;
@@ -1386,6 +1388,12 @@ function resolveWalkOrder(input: WalkOrderInput): WalkOrderPlan {
     typingSetAside.splice(0, typingSetAside.length);
   }
   const channelSkip = flagDropped ? CHANNEL_FLAG_DROPPED : withdrawn ? CHANNEL_WITHDRAWN : channelSkip0;
+  // The failed channel a history line names, which the main orchestrator's last-resort pointer
+  // reads (src/send/main-pane-fallback.ts). A main orchestrator whose process carries no channel
+  // flag counts, whatever its listener declares; any other seat with that record has its own pointer.
+  const mainFlagDropped = !human && input.team !== null && isMainOrchestrator(input.team, input.seat)
+    && channelFlagDropped(input.root, input.session, input.seat);
+  const channelFailed = withdrawn ? CHANNEL_WITHDRAWN : mainFlagDropped ? CHANNEL_FLAG_DROPPED : null;
   const noEventAdapter = !human && !eventLegs.some((leg) => leg !== 'drop' && leg !== 'webhook');
   const chosen: readonly WalkLeg[] = human ? (webhookWalked ? ['webhook', 'drop'] : ['drop']) : eventLegs;
   return {
@@ -1402,6 +1410,7 @@ function resolveWalkOrder(input: WalkOrderInput): WalkOrderPlan {
     channelFirst,
     staleChannel,
     channelSkip,
+    channelFailed,
     sessionFirst,
     ordered,
     human,
@@ -2392,7 +2401,7 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
     for (const leg of typingSetAside) failures.push(`${leg}: ${NO_PANE_MESSAGING}`);
     // Named on the history line: the main orchestrator's last-resort pointer counts it as the push
     // that did not take the message (src/send/main-pane-fallback.ts).
-    if (plan.channelSkip === CHANNEL_WITHDRAWN) failures.push(`channel: ${CHANNEL_WITHDRAWN}`);
+    if (plan.channelFailed !== null) failures.push(`channel: ${plan.channelFailed}`);
     // A profile that declares a typed wake but whose order leaves the typed leg out: the wake
     // cannot run, and the words a fallback prints say that rather than implying one was tried.
     if (typedWake !== null && !walkingTyped) {
@@ -6283,7 +6292,7 @@ export async function walkReplyDelivery(input: {
     for (const leg of typingSetAside) failures.push(`${leg}: ${NO_PANE_MESSAGING}`);
     // Named on the history line: the main orchestrator's last-resort pointer counts it as the push
     // that did not take the message (src/send/main-pane-fallback.ts).
-    if (plan.channelSkip === CHANNEL_WITHDRAWN) failures.push(`channel: ${CHANNEL_WITHDRAWN}`);
+    if (plan.channelFailed !== null) failures.push(`channel: ${plan.channelFailed}`);
     // A retired `mcp-inbox` word never reaches this walk either: the chain that feeds
     // `resolveWalkOrder` drops it (src/send/delivery.ts), so there is no leg to name.
   } else {
