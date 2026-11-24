@@ -6,6 +6,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { tryHost } from '../../src/host/client.ts';
 import { linuxPeerReader, peerReader, type LinuxSystem } from '../../src/host/peer.ts';
 import { startSendHost, type SendHost } from '../../src/host/server.ts';
 
@@ -151,5 +152,29 @@ describe('the send host on Linux', () => {
     expect(bound!.cwd(process.pid)).toBe(realpathSync(process.cwd()));
     expect(bound!.confined(process.pid)).toBe(false);
     expect((await begin(undefined)).path).toBe(join(base, 'h.sock'));
+  });
+
+  test.skipIf(process.platform !== 'linux')('a real client over the real socket is proven from the kernel and served', async () => {
+    base = realpathSync(mkdtempSync(join(tmpdir(), 'peer-linux-')));
+    const cliEntry = join(base, 'cli.js');
+    writeFileSync(cliEntry, '// a build\n');
+    writeFileSync(join(base, 'build-id'), `${'a'.repeat(64)}\n`);
+    let runs = 0;
+    host = await startSendHost({
+      home: base, cliEntry, ownEnv: {}, socketPath: join(base, 'h.sock'),
+      main: async (_argv, io) => { runs += 1; io.stdout('served\n'); return 0; },
+      callerSources: () => ({
+        ancestors: () => [{ pid: 101, name: 'claude' }, { pid: 100, name: 'herdr' }],
+        agents: () => [{ name: 'builder', pane: 'w1:p1', agent: 'claude', workspace: 'w1', status: 'idle' as const, cwd: null }],
+        paneRootPid: () => 101, env: { HERDR_PANE_ID: 'w1:p1' }, stdinIsTTY: false,
+      }),
+    });
+    // This process is the client: same uid, same namespaces, its own folder named.
+    const outcome = await tryHost({
+      argv: ['send', 'lead', 'hi'], cwd: realpathSync(process.cwd()), env: {}, tty: { stdin: false, stdout: false, stderr: false },
+      cliEntry, socketPath: join(base, 'h.sock'), connectWindowMs: 2_000,
+    });
+    expect(outcome).toEqual({ kind: 'ran', code: 0, stdout: 'served\n', stderr: '' });
+    expect(runs).toBe(1);
   });
 });
