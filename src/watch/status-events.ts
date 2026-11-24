@@ -774,18 +774,24 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
    * same episode is told then; once told, the episode says nothing more.
    */
   function teamIdleTick(atMs: number): void {
-    const members = team.seats.filter((seat) => seat.human !== true && seat.stopped !== true && seat.parked !== true);
+    // Only seats this engine has observed are judged: a seat the watch never reads (not running,
+    // or stopped since this engine's copy of the file was taken) is not working, and must not keep
+    // the whole team from ever reading idle.
+    const members = team.seats.filter((seat) => seat.human !== true && seat.stopped !== true && seat.parked !== true && states.has(seat.name));
     const held = input.nativeHeld?.() ?? new Set<string>();
     let since = 0;
     for (const seat of members) {
-      const state = states.get(seat.name);
-      if (state === undefined || (state.status !== 'idle' && state.status !== 'done') || state.idleStretch === undefined || held.has(seat.name)) {
+      const state = states.get(seat.name)!;
+      if ((state.status !== 'idle' && state.status !== 'done') || state.idleStretch === undefined || held.has(seat.name)) {
         teamIdleEpisode = null;
         return;
       }
       since = Math.max(since, state.idleStretch.since);
     }
-    if (members.length === 0) return;
+    if (members.length === 0) {
+      teamIdleEpisode = null;
+      return;
+    }
     if (teamIdleEpisode === null || teamIdleEpisode.since !== since) teamIdleEpisode = { since, told: false };
     if (teamIdleEpisode.told || atMs - since < team.watch.teamIdle * 1000) return;
     if (input.home === undefined || input.root === undefined || team.orchestrator === '') return;
