@@ -639,6 +639,16 @@ The integration supplement preserves 31 additional ids; baseline rows keep the r
 
 Contributions reconciled at this draft: accounts and gates, budgets, events, grants, launch, messaging, quality gates, records and ledger, RFC process files (no entries), registry, roles, round, seat state and watch, tasks and broker. The Kernel’s §12 points to the same records/ledger contribution rows. All list-valued contributions were expanded against their pinned code source; feature settings outside the release catalogue remain planned.
 
+## Current send queue contract
+
+The historical catalogue above stays pinned to its source revisions. The current send
+implementation and its synthetic scenes also carry these outcomes:
+
+| ID | Meaning | Source | Exit |
+|---|---|---|---|
+| `send.queued` | accepted for later delivery by a busy receiver or, for a durable stamped Claude record on an active root, by the re-send scheduler; the scheduler case names the next delivery number and asks the sender not to resend | `src/commands/send.ts`, `test/send-scheduler-queued.test.ts` | `0` |
+| `send.not-delivered` | no live route took the message and no queued acceptance applies; dark-root and non-scheduler outcomes stay unchanged | `src/commands/send.ts`, `test/send-scheduler-queued.test.ts` | `1` |
+
 ## Revision log
 
 - **Draft** (2026-10-18): read the pinned source lists and consolidated completed spec contributions; planned entries remain distinct.

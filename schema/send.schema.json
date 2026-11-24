@@ -54,11 +54,16 @@
             "queued, not woken",
             "sent (channel)",
             "queued (receiver busy)",
+            "queued",
             "answered",
             "recorded",
             "native",
             "dry-run"
           ]
+        },
+        "next_delivery": {
+          "type": "integer",
+          "minimum": 1
         },
         "action_summary": {
           "type": "string",

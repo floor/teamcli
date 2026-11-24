@@ -1,4 +1,4 @@
-import { deliveryHeader, EXPOSURES, takeCopyNumber, wrapCopy } from '../queue/handover.ts';
+import { copyHistory, deliveryHeader, EXPOSURES, takeCopyNumber, wrapCopy } from '../queue/handover.ts';
 import { SOCKET_OFF_ON_ACTIVE, socketSuppressed } from '../queue/floor.ts';
 import { withSignedIdentity } from '../comms/identity.ts';
 import { typedPaneProof, type TypedPaneSources } from '../launch/identity.ts';
@@ -77,7 +77,7 @@ import { deliverCompose } from '../send/compose.ts';
 import { readSendGrantReads, unverifiedSendGrantRefusal } from '../send/grants.ts';
 import { appendHistory } from '../send/history.ts';
 import { markAnsweredBySend } from '../send/answered-by-send.ts';
-import { ensureRecord, sameFolder, isRead, isRecordSidecarName, isStampedPayload, readRecord, recordTextOf, signReceiptPayload, signRecord, stampedPayload, stampedSettlement, verifyRecord, writeReceipt, type RecordPayload, type SignedRecord } from '../send/record.ts';
+import { ensureRecord, sameFolder, isRead, isRecordSidecarName, isStampedPayload, readRecord, recordStampAt, recordTextOf, signReceiptPayload, signRecord, stampedPayload, stampedSettlement, verifyRecord, writeReceipt, type RecordPayload, type SignedRecord } from '../send/record.ts';
 import { attributedBody, copySender } from '../send/sender-claim.ts';
 import { legStep, stagedStep, webhookStep, type StepFields } from '../send/steps.ts';
 import { isPublicOnly, scanPublicBody, type PrivateListPaths } from '../send/public-only.ts';
@@ -675,6 +675,9 @@ type Report = {
    *  blocked line, the same line is written to the lead, and the history outcome stays
    *  `queued, not woken`. The value is the probe's own reason. */
   endpointBlocked?: string;
+  /** A candidate for the Claude re-send scheduler; acceptance still checks its stored stamp,
+   *  current root and readable delivery history at the ending, never just the intended write. */
+  resendQueue?: { root: string; dropDir: string; id: string };
 };
 
 /** The address as the caller wrote it, kept on the history line beside the resolved seat: the
@@ -2208,6 +2211,9 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   // stored copy to retry or acknowledge, so it stays on legacy delivery (unstamped).
   const unstamped = recordOf(msgId, to, body, from, admission, host.modelDriftNotice?.at ?? host.now().toISOString(), subject === '' ? undefined : subject);
   const record = store === 'none' ? unstamped : withSignedIdentity(stampedPayload(unstamped, host.home), host.home);
+  if (!human && isStampedPayload(record) && claudeAdapterRoot(to.cli, to.root, host.home, declared?.webhook !== undefined)) {
+    report.resendQueue = { root: to.root, dropDir, id: msgId };
+  }
   const callerRoot = { root, session: team.session };
   if (dry) {
     // A dry run reports the same ordered legs a real send would, but it can only say whether each
@@ -3645,7 +3651,7 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   if (!ended && walk.length > 0) {
     note(walkAttempt(walk[walk.length - 1] as string, 'unreachable', false, host.now(), startedAt, { reason: why }));
   }
-  appendHistory(to.project, to.root, host.home, { ts: host.now().toISOString(), from, to: to.seat, ...sentAs, ...historySender(report), body, id: msgId, thread: record.thread, outcome: 'unreachable', ms: host.now().getTime() - startedAt, ...(failures.length > 0 ? { failed: [...failures] } : {}) });
+  appendHistory(to.project, to.root, host.home, { ts: host.now().toISOString(), from, to: to.seat, ...sentAs, ...historySender(report), body, id: msgId, thread: record.thread, outcome: scheduledDeliveryOf(report, host) === null ? 'unreachable' : 'queued, not woken', ms: host.now().getTime() - startedAt, ...(failures.length > 0 ? { failed: [...failures] } : {}) });
   return notDelivered(io, dir, who, label, 'no live route', host, report, store === 'none');
 }
 
@@ -5233,8 +5239,8 @@ async function deliverDropped(
       return finishThreadWait(io, dir, root, who, from, project, session, seatName, dropDir, payload, 'drop', timeoutS, host, report, startedAt, failures, sentAs, undefined, extraRoot);
     }
     const ms = host.now().getTime() - startedAt;
-    // Keeping a copy is not delivery. A person's explicitly addressed inbox keeps its existing
-    // acceptance; every agent with no successful live leg returns the not-delivered contract.
+    // Keeping a copy is not delivery. A person's inbox keeps its existing acceptance;
+    // scheduler-owned records are queued, and other agents keep the not-delivered contract.
     appendHistory(project, root, host.home, {
       ts: host.now().toISOString(),
       from,
@@ -5244,7 +5250,7 @@ async function deliverDropped(
       body,
       id: msgId,
       thread: payload.thread,
-      outcome: human ? 'sent (unconfirmed)' : 'not delivered',
+      outcome: human ? 'sent (unconfirmed)' : scheduledDeliveryOf(report, host) === null ? 'not delivered' : 'queued, not woken',
       ms,
       via: 'drop',
       ...failed,
@@ -5310,7 +5316,7 @@ async function deliverDropped(
     body,
     id: msgId,
     thread: payload.thread,
-    outcome: human ? 'queued (receiver busy)' : 'not delivered',
+    outcome: human ? 'queued (receiver busy)' : scheduledDeliveryOf(report, host) === null ? 'not delivered' : 'queued, not woken',
     ms: host.now().getTime() - startedAt,
     ...failed,
   });
@@ -8347,9 +8353,24 @@ function refuseAdmission(io: Io, dir: string | null, who: string, admission: Ext
   return refuse(io, dir, who, admission.why, host, report);
 }
 
+/** The next copy of a durably stamped record owned by the active Claude re-send scheduler.
+ *  An intended write or unreadable history cannot promise a scheduled delivery. */
+function scheduledDeliveryOf(report: Report, host: SendHost): number | null {
+  const queue = report.resendQueue;
+  if (queue === undefined || (report.sent !== null && report.sent !== queue.id)) return null;
+  if (!claudeAdapterRoot('claude-code', queue.root, host.home) || recordStampAt(queue.dropDir, queue.id) !== true) return null;
+  const history = copyHistory(queue.dropDir, queue.id);
+  if (history === 'unknown') return null;
+  // Merely reporting the next number never takes it: the scheduler reserves its own copy.
+  report.sent = queue.id;
+  return history.copies + 1;
+}
+
 /** The detector refused the send, or a typed wake was not taken. The drop is already in the
  *  recipient's inbox when this line is reached: the sentence says so, and nothing is typed.
- *  Exit 1. */
+ *  A missing route is queued instead when the re-send scheduler owns the durable record
+ *  (`scheduledDeliveryOf`): `sent`, `delivered` and `read` keep their meaning. Exit 1 when not
+ *  delivered, exit 0 when queued. */
 function notDelivered(
   io: Io,
   dir: string,
@@ -8361,6 +8382,14 @@ function notDelivered(
   /** The recipient's store is `none`: nothing was written, and the line says so. */
   unstored = false,
 ): number {
+  const next = reason === 'no live route' && !unstored ? scheduledDeliveryOf(report, host) : null;
+  if (next !== null) {
+    const message = withId(`${seat}: queued: delivery ${String(next)} will follow (re-send until acked); do not resend`, report);
+    logLine(dir, 'send', who, message, host.now());
+    if (report.json) writeAction(io, report, { status: 'queued', summary: message, nextDelivery: next });
+    else { openText(io, report); io.stdout(`${message}\n`); }
+    return 0; // exit: send.queued
+  }
   const kept = unstored
     ? '; not kept (store none)'
     : report.sent !== null && report.sent !== '' ? `; kept in ${seat}'s inbox` : '';
@@ -8431,12 +8460,15 @@ type ActionFields = {
     | 'queued, not woken'
     | 'sent (channel)'
     | 'queued (receiver busy)'
+    | 'queued'
     | 'handed to the daemon for a typed wake'
     | 'answered'
     | 'recorded'
     | 'native'
     | 'dry-run';
   summary: string;
+  /** A queued send: the delivery number the scheduler's next copy will carry. */
+  nextDelivery?: number;
   dryRun?: boolean;
   /** The leg that carried the send: `socket`, `typed`, `drop`, `mcp-inbox`, `headless-resume`,
    *  `channel` for the seat's own development channel, `session` for the CLI's own
@@ -8479,6 +8511,7 @@ function writeAction(io: Io, report: Report, fields: ActionFields): void {
     project: report.project,
     session: report.session,
     seat: report.seat,
+    ...(fields.nextDelivery === undefined ? {} : { next_delivery: fields.nextDelivery }),
     ...(fields.channel !== undefined ? { channel: fields.channel } : {}),
     ...(fields.to !== undefined ? { to: fields.to } : {}),
     ...(fields.confirm !== undefined ? { confirm: fields.confirm } : {}),

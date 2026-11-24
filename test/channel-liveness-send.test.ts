@@ -28,8 +28,13 @@ describe('a send to a withdrawn channel', () => {
     state.sessions[SESSION]!.seats[SEAT]!.launch_line = 'claude --dangerously-load-development-channels server:team-inbox';
     writeFileSync(join(at.dir, 'team.state.json'), JSON.stringify(state));
     const io = testIo(at.root, { kind: 'owner' });
-    await send.runSend([SEAT, 'hello', '--json'], io, fake(at, { sendId: () => THIRD, channelGraceMs: 0, now: () => new Date() }));
-    const doc = JSON.parse(io.out.trim() === '' ? io.err : io.out) as { error?: { message: string }; summary?: string; delivery: { leg: string; state: string; reason?: string }[] };
+    const code = await send.runSend([SEAT, 'hello', '--json'], io, fake(at, { sendId: () => THIRD, channelGraceMs: 0, now: () => new Date() }));
+    const doc = JSON.parse(io.out.trim() === '' ? io.err : io.out) as { status?: string; action_summary?: string; error?: { message: string }; delivery: { leg: string; state: string; reason?: string }[] };
+    // The re-send scheduler owns the stored record: queued, never "not delivered".
+    expect(code).toBe(0);
+    expect(doc.status).toBe('queued');
+    expect(doc.action_summary).toContain(`${SEAT}: queued: delivery 1 will follow (re-send until acked); do not resend`);
+    expect(JSON.stringify(doc)).not.toContain('not delivered');
     expect(doc.delivery.find((leg) => leg.leg === 'channel')).toEqual({ leg: 'channel', state: 'skipped', reason: send.CHANNEL_WITHDRAWN });
     expect(JSON.stringify(doc)).toContain('its channel is not proven');
     const read = readHistory('acme', at.root, at.home);
@@ -37,5 +42,6 @@ describe('a send to a withdrawn channel', () => {
     const line = read.entries.find((one) => one.id === THIRD)!;
     expect(line.failed?.some((one) => one.startsWith('channel: '))).toBe(true);
     expect(pushTriedAtOf(line)).not.toBeNull();
+    expect(line.outcome).toBe('queued, not woken');
   });
 });

@@ -16,7 +16,8 @@ Each completed `team send` run (`delivered`, `delivered (read)`, `delivered (lat
 
 The fields after `outcome` are optional. `stamped` and `body_sha256` are written together on a
 stamped send's line: the line then carries no body (`body` is empty) but the body's sha256, and
-the body lives only in the stamped record. `rule` is the rule that admitted the pair, written on a first-leg delivery's line: `team trace`
+the body lives only in the stamped record. A scheduler-owned send reported as `queued` writes the
+existing `queued, not woken` history outcome. `rule` is the rule that admitted the pair, written on a first-leg delivery's line: `team trace`
 reads that walk's staging from it. `wake_keys_sent` is written when the send ran a typed
 wake that did not deliver: it says whether any key reached the pane, so the watch can tell a wake
 refused before any key from one submitted and not taken. `from_team` is the sending team's registry id, written by

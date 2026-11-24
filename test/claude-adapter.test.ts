@@ -759,17 +759,21 @@ describe('a seat the terminal host resumed without its launch line has no workin
       if (dropped) resumedWithoutFlag(at);
       const io = testIo(at.root, { kind: 'owner' });
       await send.runSend([SEAT, 'hello', '--json'], io, fake(at, { sendId: () => ID, channelGraceMs: 0 }));
-      const doc = JSON.parse(io.out.trim() === '' ? io.err : io.out) as { error: { message: string }; delivery: { leg: string; state: string; reason?: string }[] };
+      const doc = JSON.parse(io.out.trim() === '' ? io.err : io.out) as { status?: string; action_summary?: string; delivery: { leg: string; state: string; reason?: string }[] };
       expect(existsSync(join(stampedOf(at), ID))).toBe(true);
+      // The stored record is the re-send scheduler's: the send is queued, never "not delivered".
+      expect(doc.status).toBe('queued');
+      const said = doc.action_summary ?? '';
+      expect(said).not.toContain('not delivered');
       const channel = doc.delivery.find((leg) => leg.leg === 'channel');
       if (!dropped) {
         // The proven seat's walk takes the channel (no server pushes in this scene).
         expect(channel?.reason).toBe('no push receipt within 0 ms');
-        expect(doc.error.message).not.toContain('not a working push');
+        expect(said).not.toContain('not a working push');
         continue;
       }
       expect(channel).toEqual({ leg: 'channel', state: 'skipped', reason: send.CHANNEL_FLAG_DROPPED });
-      expect(doc.error.message).toContain('its channel is not a working push: the process in its pane was not started from its launch line');
+      expect(said).toContain('its channel is not a working push: the process in its pane was not started from its launch line');
       expect(offeredCopies(stampedOf(at), ID)).toEqual([]);
     }
   });

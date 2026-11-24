@@ -12,3 +12,10 @@ Each command's help line ends with what its 0, 1 and 2 mean for it (`team <comma
 
 Under `--json`, a refusal prints a `team.error` object whose `error.id` names the case, in the
 form `<command>.<case>` (for example `send.refused`). The ids are stable within a minor version.
+
+For `team send`, an accepted queue is done work, so it exits 0 even though delivery is pending.
+
+| Outcome marker | Code | Meaning |
+|---|---|---|
+| `send.queued` | 0 | The record was accepted for later delivery: a busy receiver, or a durable stamped Claude message owned by the active root’s re-send scheduler. The scheduler case prints the next delivery number and “do not resend”; JSON carries `status: "queued"` and `next_delivery`. |
+| `send.not-delivered` | 1 | No live route took the message and no queued acceptance applies. Dark roots and records outside the scheduler retain this outcome. |
