@@ -1147,7 +1147,7 @@ export function climbTargetFindings(home: string, root: string): Finding[] {
     const text = `this team's alarms wait in this machine's alarm outbox for the entity's orchestrator on another machine: ${String(standing.waiting)} waiting, ${fetched}; ${ALARM_PIN_STANDING}`;
     return [{ level: standing.waiting > 0 || standing.lastFetched === null ? 'warn' : 'ok', text: plainLine(text) }];
   }
-  return [{ level: 'warn', text: plainLine(`this team's alarms reach nobody: ${gap}; the unread-lead alarm, the prompt escalation and the team-idle notice climb to the entity's main orchestrator`) }];
+  return [{ level: 'warn', text: plainLine(`this team's alarms reach nobody: ${gap}; the unread-lead alarm, the prompt escalation, the team-idle notice and a seat notice its lead cannot take climb to the entity's main orchestrator`) }];
 }
 
 /** The send host row: `ok` while it answers, `warn` with its own last word while it does not;

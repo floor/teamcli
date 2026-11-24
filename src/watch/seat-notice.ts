@@ -11,7 +11,8 @@
 //   screen, a repeated API error, or a CLI that has exited. An exited seat is never restarted
 //   here, since a person may have stopped it on purpose; the message gives the restart command.
 // - A lead is never told about itself. A lead that is stuck, stopped or unreachable is reported to
-//   the entity's main orchestrator instead.
+//   the entity's main orchestrator instead. When that orchestrator runs on another machine, the
+//   notice is kept in this machine's alarm outbox for it to pull, as the other climbs are.
 //
 // The ledger is durable, so a watch restart repeats no notice and misses no episode that began
 // while it was down. It holds seat names, times and reasons only.
@@ -251,6 +252,9 @@ export type SeatNoticeInput = {
   leaseOf?(seat: string): string | null;
   /** The entity's main orchestrator, when the registry names one. */
   main(): NoticeTarget | null;
+  /** When `main` names nobody: keeps the notice in this machine's alarm outbox for the entity's
+   *  orchestrator on another machine. `none` when no outbox applies (the team names no entity). */
+  keepRemote?(seat: string, body: string, id: string): 'queued' | 'none' | 'failed';
   /** Whether the watch's older blocked or prompt notice already told the lead of this trouble. */
   toldElsewhere?(seat: string, cause: StuckCause): boolean | 'kept';
   /** Whether the seat's recorded pane still runs a CLI that herdr lists without another seat's
@@ -419,28 +423,49 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
   const mainTarget = lines.length > 0 || toMain.length > 0 || keptForLead.length > 0 ? input.main() : null;
   const mainIsLead = mainTarget !== null && mainTarget.root === input.root && mainTarget.seat === input.lead;
   const viaMain = mainTarget !== null && !mainIsLead ? mainTarget : null;
+  // No main team on this machine: the up-route is the alarm outbox. Its id is the notice's own,
+  // so an episode is one alarm however often it is tried. Null when no outbox applies.
+  const keep = (group: readonly Due[], heading: string): boolean | null => {
+    if (mainTarget !== null || input.keepRemote === undefined) return null;
+    const body = group.length === 1 ? `${heading}${group[0]!.line}` : `${heading}${group.map((due) => `- ${due.line}`).join('\n')}`;
+    const seat = group.length === 1 ? group[0]!.seat : input.lead === '' ? group[0]!.seat : input.lead;
+    const kept = input.keepRemote(seat, body, `evt-seat-notice-${noticeId(here, group.map((due) => due.key))}`);
+    if (kept === 'none') return null;
+    if (kept === 'queued') input.log(`${group.map((due) => due.seat).join(', ')}: the seat notice was kept in this machine's alarm outbox for the entity's orchestrator on another machine`);
+    else input.log(`${group.map((due) => due.seat).join(', ')}: the seat notice could not be kept in the alarm outbox`);
+    return kept === 'queued';
+  };
+  const reachedHeading = `Team ${input.project}: its lead ${input.lead === '' ? '(none named)' : input.lead} cannot be reached, so this comes to you.\n`;
+  const keptHeading = `Team ${input.project}: its lead ${input.lead === '' ? '(none named)' : input.lead} has this waiting in its inbox and has not taken it, so this comes to you.\n`;
 
   if (lines.length > 0) {
     const heading = lines.length === 1 ? '' : `${String(lines.length)} seats need a look:\n`;
     let ok = false;
     if (!leadDown) ok = await deliver(here, lines, heading);
-    if (!ok && viaMain !== null) {
-      ok = await deliver(viaMain, lines, `Team ${input.project}: its lead ${input.lead === '' ? '(none named)' : input.lead} cannot be reached, so this comes to you.\n`);
+    let outbox: boolean | null = null;
+    if (!ok && viaMain !== null) ok = await deliver(viaMain, lines, reachedHeading);
+    else if (!ok) {
+      outbox = keep(lines, reachedHeading);
+      ok = outbox === true;
     }
-    settle(lines, ok, leadDown && viaMain === null ? 'its lead cannot be reached and no main orchestrator is named' : 'no route took it');
+    settle(lines, ok, outbox === false ? 'the alarm outbox did not take it' : leadDown && viaMain === null ? 'its lead cannot be reached and no main orchestrator is named' : 'no route took it');
   }
   if (keptForLead.length > 0) {
     if (viaMain === null) {
-      // Nobody above the lead: its inbox already holds the trouble.
-      settle(keptForLead, true, '');
+      // Nobody above the lead on this machine: the alarm outbox when the main team runs elsewhere,
+      // else its inbox already holds the trouble.
+      const outbox = keep(keptForLead, keptHeading);
+      settle(keptForLead, outbox ?? true, 'the alarm outbox did not take it');
     } else {
-      settle(keptForLead, await deliver(viaMain, keptForLead, `Team ${input.project}: its lead ${input.lead === '' ? '(none named)' : input.lead} has this waiting in its inbox and has not taken it, so this comes to you.\n`), 'no route took it');
+      settle(keptForLead, await deliver(viaMain, keptForLead, keptHeading), 'no route took it');
     }
   }
   if (toMain.length > 0) {
     if (viaMain === null) {
-      // The main orchestrator's own trouble has nobody above it inside the team.
-      settle(toMain, true, '');
+      // The lead's own trouble: the alarm outbox when the main team runs elsewhere; the main
+      // orchestrator's own trouble has nobody above it.
+      const outbox = keep(toMain, `Team ${input.project}, its lead: `);
+      settle(toMain, outbox ?? true, 'the alarm outbox did not take it');
     } else {
       settle(toMain, await deliver(viaMain, toMain, `Team ${input.project}, its lead: `), 'no route took it');
     }

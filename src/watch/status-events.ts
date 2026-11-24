@@ -739,6 +739,17 @@ export function queueRemoteAlarm(input: { home: string; root: string; project: s
   return queueAlarm(input.home, { id: input.id, entity, project: input.project, seat: input.seat, text: input.text, at: input.at }) !== 'failed';
 }
 
+/**
+ * The seat notice's up-route when the entity's main team is not registered on this machine: kept
+ * in the alarm outbox like any other climb. `none` where no outbox applies: the main team runs
+ * here (the notice goes to it directly), or the team names no entity.
+ */
+export function keepSeatNoticeRemote(input: { home: string; root: string; project: string; seat: string; id: string; text: string; at: string }): 'queued' | 'none' | 'failed' {
+  const gap = climbTargetGap(input.home, input.root);
+  if (gap === null || !gap.startsWith('no main team of the entity')) return 'none';
+  return queueRemoteAlarm(input) ? 'queued' : 'failed';
+}
+
 export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatusEngine {
   // The team file in force: `refresh` swaps it when the watch reads a changed file.
   let team = input.team;
