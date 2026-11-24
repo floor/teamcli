@@ -8,7 +8,8 @@
     "gemini",
     "grok",
     "jules",
-    "muse"
+    "muse",
+    "vibe"
   ],
   "kinds": [
     "idle",
@@ -25,7 +26,8 @@
     "plan approval",
     "confirmation",
     "unknown",
-    "feedback survey"
+    "feedback survey",
+    "login"
   ],
   "cells": {
     "antigravity": {
@@ -103,6 +105,11 @@
         "real": 1,
         "constructed": 0,
         "undocumented": 0
+      },
+      "login": {
+        "real": 0,
+        "constructed": 0,
+        "undocumented": 0
       }
     },
     "claude-code": {
@@ -132,7 +139,7 @@
         "undocumented": 0
       },
       "question": {
-        "real": 6,
+        "real": 7,
         "constructed": 14,
         "undocumented": 0
       },
@@ -180,11 +187,16 @@
         "real": 0,
         "constructed": 0,
         "undocumented": 0
+      },
+      "login": {
+        "real": 1,
+        "constructed": 0,
+        "undocumented": 0
       }
     },
     "codex": {
       "idle": {
-        "real": 8,
+        "real": 9,
         "constructed": 7,
         "undocumented": 0
       },
@@ -194,7 +206,7 @@
         "undocumented": 0
       },
       "unsent": {
-        "real": 19,
+        "real": 20,
         "constructed": 2,
         "undocumented": 0
       },
@@ -254,6 +266,11 @@
         "undocumented": 0
       },
       "feedback survey": {
+        "real": 0,
+        "constructed": 0,
+        "undocumented": 0
+      },
+      "login": {
         "real": 0,
         "constructed": 0,
         "undocumented": 0
@@ -334,6 +351,11 @@
         "real": 0,
         "constructed": 0,
         "undocumented": 0
+      },
+      "login": {
+        "real": 0,
+        "constructed": 0,
+        "undocumented": 0
       }
     },
     "gemini": {
@@ -408,6 +430,11 @@
         "undocumented": 0
       },
       "feedback survey": {
+        "real": 0,
+        "constructed": 0,
+        "undocumented": 0
+      },
+      "login": {
         "real": 0,
         "constructed": 0,
         "undocumented": 0
@@ -488,6 +515,11 @@
         "real": 0,
         "constructed": 0,
         "undocumented": 0
+      },
+      "login": {
+        "real": 0,
+        "constructed": 0,
+        "undocumented": 0
       }
     },
     "jules": {
@@ -565,6 +597,11 @@
         "real": 0,
         "constructed": 0,
         "undocumented": 0
+      },
+      "login": {
+        "real": 0,
+        "constructed": 0,
+        "undocumented": 0
       }
     },
     "muse": {
@@ -639,6 +676,93 @@
         "undocumented": 0
       },
       "feedback survey": {
+        "real": 0,
+        "constructed": 0,
+        "undocumented": 0
+      },
+      "login": {
+        "real": 0,
+        "constructed": 0,
+        "undocumented": 0
+      }
+    },
+    "vibe": {
+      "idle": {
+        "real": 3,
+        "constructed": 0,
+        "undocumented": 0
+      },
+      "working": {
+        "real": 2,
+        "constructed": 0,
+        "undocumented": 0
+      },
+      "unsent": {
+        "real": 3,
+        "constructed": 0,
+        "undocumented": 0
+      },
+      "scroll back": {
+        "real": 0,
+        "constructed": 0,
+        "undocumented": 0
+      },
+      "permission": {
+        "real": 1,
+        "constructed": 0,
+        "undocumented": 0
+      },
+      "question": {
+        "real": 1,
+        "constructed": 0,
+        "undocumented": 0
+      },
+      "exit question": {
+        "real": 0,
+        "constructed": 0,
+        "undocumented": 0
+      },
+      "trust": {
+        "real": 1,
+        "constructed": 0,
+        "undocumented": 0
+      },
+      "vendor notice": {
+        "real": 0,
+        "constructed": 0,
+        "undocumented": 0
+      },
+      "provider error": {
+        "real": 0,
+        "constructed": 0,
+        "undocumented": 0
+      },
+      "rate limit": {
+        "real": 0,
+        "constructed": 0,
+        "undocumented": 0
+      },
+      "plan approval": {
+        "real": 0,
+        "constructed": 0,
+        "undocumented": 0
+      },
+      "confirmation": {
+        "real": 0,
+        "constructed": 0,
+        "undocumented": 0
+      },
+      "unknown": {
+        "real": 1,
+        "constructed": 0,
+        "undocumented": 0
+      },
+      "feedback survey": {
+        "real": 0,
+        "constructed": 0,
+        "undocumented": 0
+      },
+      "login": {
         "real": 0,
         "constructed": 0,
         "undocumented": 0
@@ -727,6 +851,11 @@
             "real": 0,
             "constructed": 0,
             "undocumented": 0
+          },
+          "login": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
           }
         },
         "1.3.5": {
@@ -801,6 +930,11 @@
             "undocumented": 0
           },
           "feedback survey": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "login": {
             "real": 0,
             "constructed": 0,
             "undocumented": 0
@@ -881,6 +1015,11 @@
             "real": 0,
             "constructed": 0,
             "undocumented": 0
+          },
+          "login": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
           }
         },
         "1.4.1": {
@@ -955,6 +1094,11 @@
             "undocumented": 0
           },
           "feedback survey": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "login": {
             "real": 0,
             "constructed": 0,
             "undocumented": 0
@@ -1035,6 +1179,11 @@
             "real": 0,
             "constructed": 0,
             "undocumented": 0
+          },
+          "login": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
           }
         },
         "1.4.12": {
@@ -1112,6 +1261,11 @@
             "real": 1,
             "constructed": 0,
             "undocumented": 0
+          },
+          "login": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
           }
         },
         "1.5.10": {
@@ -1186,6 +1340,11 @@
             "undocumented": 0
           },
           "feedback survey": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "login": {
             "real": 0,
             "constructed": 0,
             "undocumented": 0
@@ -1274,6 +1433,11 @@
             "real": 0,
             "constructed": 0,
             "undocumented": 0
+          },
+          "login": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
           }
         },
         "2.1.299": {
@@ -1348,6 +1512,11 @@
             "undocumented": 0
           },
           "feedback survey": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "login": {
             "real": 0,
             "constructed": 0,
             "undocumented": 0
@@ -1428,6 +1597,11 @@
             "real": 0,
             "constructed": 0,
             "undocumented": 0
+          },
+          "login": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
           }
         },
         "2.1.319": {
@@ -1502,6 +1676,11 @@
             "undocumented": 0
           },
           "feedback survey": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "login": {
             "real": 0,
             "constructed": 0,
             "undocumented": 0
@@ -1582,6 +1761,11 @@
             "real": 0,
             "constructed": 0,
             "undocumented": 0
+          },
+          "login": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
           }
         },
         "2.1.326": {
@@ -1657,6 +1841,175 @@
           },
           "feedback survey": {
             "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "login": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          }
+        },
+        "2.1.330": {
+          "idle": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "working": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "unsent": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "scroll back": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "permission": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "question": {
+            "real": 1,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "exit question": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "trust": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "vendor notice": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "provider error": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "rate limit": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "plan approval": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "confirmation": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "unknown": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "feedback survey": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "login": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          }
+        },
+        "2.1.331": {
+          "idle": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "working": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "unsent": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "scroll back": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "permission": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "question": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "exit question": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "trust": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "vendor notice": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "provider error": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "rate limit": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "plan approval": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "confirmation": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "unknown": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "feedback survey": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "login": {
+            "real": 1,
             "constructed": 0,
             "undocumented": 0
           }
@@ -1744,6 +2097,11 @@
             "real": 0,
             "constructed": 0,
             "undocumented": 0
+          },
+          "login": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
           }
         },
         "0.160.0": {
@@ -1818,6 +2176,11 @@
             "undocumented": 0
           },
           "feedback survey": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "login": {
             "real": 0,
             "constructed": 0,
             "undocumented": 0
@@ -1898,11 +2261,16 @@
             "real": 0,
             "constructed": 0,
             "undocumented": 0
+          },
+          "login": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
           }
         },
         "0.167.0": {
           "idle": {
-            "real": 2,
+            "real": 3,
             "constructed": 0,
             "undocumented": 0
           },
@@ -1912,7 +2280,7 @@
             "undocumented": 0
           },
           "unsent": {
-            "real": 1,
+            "real": 2,
             "constructed": 0,
             "undocumented": 0
           },
@@ -1972,6 +2340,11 @@
             "undocumented": 0
           },
           "feedback survey": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "login": {
             "real": 0,
             "constructed": 0,
             "undocumented": 0
@@ -2060,6 +2433,11 @@
             "real": 0,
             "constructed": 0,
             "undocumented": 0
+          },
+          "login": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
           }
         },
         "2026.10.14": {
@@ -2134,6 +2512,11 @@
             "undocumented": 0
           },
           "feedback survey": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "login": {
             "real": 0,
             "constructed": 0,
             "undocumented": 0
@@ -2214,6 +2597,11 @@
             "real": 0,
             "constructed": 0,
             "undocumented": 0
+          },
+          "login": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
           }
         },
         "2026.10.19": {
@@ -2288,6 +2676,11 @@
             "undocumented": 0
           },
           "feedback survey": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "login": {
             "real": 0,
             "constructed": 0,
             "undocumented": 0
@@ -2368,6 +2761,11 @@
             "real": 0,
             "constructed": 0,
             "undocumented": 0
+          },
+          "login": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
           }
         },
         "2026.11.20": {
@@ -2442,6 +2840,11 @@
             "undocumented": 0
           },
           "feedback survey": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "login": {
             "real": 0,
             "constructed": 0,
             "undocumented": 0
@@ -2530,6 +2933,11 @@
             "real": 0,
             "constructed": 0,
             "undocumented": 0
+          },
+          "login": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
           }
         }
       }
@@ -2615,6 +3023,11 @@
             "real": 0,
             "constructed": 0,
             "undocumented": 0
+          },
+          "login": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
           }
         },
         "1.0.52": {
@@ -2689,6 +3102,11 @@
             "undocumented": 0
           },
           "feedback survey": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "login": {
             "real": 0,
             "constructed": 0,
             "undocumented": 0
@@ -2769,6 +3187,11 @@
             "real": 0,
             "constructed": 0,
             "undocumented": 0
+          },
+          "login": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
           }
         },
         "1.0.70": {
@@ -2846,6 +3269,11 @@
             "real": 0,
             "constructed": 0,
             "undocumented": 0
+          },
+          "login": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
           }
         },
         "1.0.88": {
@@ -2920,6 +3348,11 @@
             "undocumented": 0
           },
           "feedback survey": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "login": {
             "real": 0,
             "constructed": 0,
             "undocumented": 0
@@ -3008,6 +3441,11 @@
             "real": 0,
             "constructed": 0,
             "undocumented": 0
+          },
+          "login": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
           }
         }
       }
@@ -3093,6 +3531,11 @@
             "real": 0,
             "constructed": 0,
             "undocumented": 0
+          },
+          "login": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
           }
         },
         "1.4.11": {
@@ -3167,6 +3610,11 @@
             "undocumented": 0
           },
           "feedback survey": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "login": {
             "real": 0,
             "constructed": 0,
             "undocumented": 0
@@ -3247,6 +3695,101 @@
             "real": 0,
             "constructed": 0,
             "undocumented": 0
+          },
+          "login": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          }
+        }
+      }
+    },
+    "vibe": {
+      "tested": {
+        "from": "3.1.4",
+        "to": "3.1.4"
+      },
+      "byVersion": {
+        "3.1.4": {
+          "idle": {
+            "real": 3,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "working": {
+            "real": 2,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "unsent": {
+            "real": 3,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "scroll back": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "permission": {
+            "real": 1,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "question": {
+            "real": 1,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "exit question": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "trust": {
+            "real": 1,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "vendor notice": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "provider error": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "rate limit": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "plan approval": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "confirmation": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "unknown": {
+            "real": 1,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "feedback survey": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "login": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
           }
         }
       }
@@ -3313,7 +3856,8 @@
       "trust": "reason not stated",
       "rate limit": "the Power plan stood at `0% used` on both windows throughout",
       "unknown": "the screen after `/exit` was not captured"
-    }
+    },
+    "vibe": {}
   },
   "fixtures": [
     {
@@ -3905,6 +4449,18 @@
       "provenance": "capture"
     },
     {
+      "file": "claude-code/2.1.330/bypass-permissions.txt",
+      "cli": "claude-code",
+      "kind": "question",
+      "provenance": "capture"
+    },
+    {
+      "file": "claude-code/2.1.331/not-logged-in.txt",
+      "cli": "claude-code",
+      "kind": "login",
+      "provenance": "capture"
+    },
+    {
       "file": "claude-code/completed-error-empty-box-capture.txt",
       "cli": "claude-code",
       "kind": "idle",
@@ -4367,9 +4923,21 @@
       "provenance": "capture"
     },
     {
+      "file": "codex/0.167.0/exit-typed-no-context.txt",
+      "cli": "codex",
+      "kind": "unsent",
+      "provenance": "capture"
+    },
+    {
       "file": "codex/0.167.0/exit.txt",
       "cli": "codex",
       "kind": "unknown",
+      "provenance": "capture"
+    },
+    {
+      "file": "codex/0.167.0/idle-no-context.txt",
+      "cli": "codex",
+      "kind": "idle",
       "provenance": "capture"
     },
     {
@@ -5510,6 +6078,78 @@
       "file": "nudge-typing/claude-code-nudge-unsent-ansi.txt",
       "cli": "claude-code",
       "kind": "unsent",
+      "provenance": "capture"
+    },
+    {
+      "file": "vibe/3.1.4/exit.txt",
+      "cli": "vibe",
+      "kind": "unknown",
+      "provenance": "capture"
+    },
+    {
+      "file": "vibe/3.1.4/idle-narrow.txt",
+      "cli": "vibe",
+      "kind": "idle",
+      "provenance": "capture"
+    },
+    {
+      "file": "vibe/3.1.4/idle.txt",
+      "cli": "vibe",
+      "kind": "idle",
+      "provenance": "capture"
+    },
+    {
+      "file": "vibe/3.1.4/permission.txt",
+      "cli": "vibe",
+      "kind": "permission",
+      "provenance": "capture"
+    },
+    {
+      "file": "vibe/3.1.4/question.txt",
+      "cli": "vibe",
+      "kind": "question",
+      "provenance": "capture"
+    },
+    {
+      "file": "vibe/3.1.4/resumed-idle.txt",
+      "cli": "vibe",
+      "kind": "idle",
+      "provenance": "capture"
+    },
+    {
+      "file": "vibe/3.1.4/trust.txt",
+      "cli": "vibe",
+      "kind": "trust",
+      "provenance": "capture"
+    },
+    {
+      "file": "vibe/3.1.4/unsent-narrow.txt",
+      "cli": "vibe",
+      "kind": "unsent",
+      "provenance": "capture"
+    },
+    {
+      "file": "vibe/3.1.4/unsent-wrapped.txt",
+      "cli": "vibe",
+      "kind": "unsent",
+      "provenance": "capture"
+    },
+    {
+      "file": "vibe/3.1.4/unsent.txt",
+      "cli": "vibe",
+      "kind": "unsent",
+      "provenance": "capture"
+    },
+    {
+      "file": "vibe/3.1.4/working-command.txt",
+      "cli": "vibe",
+      "kind": "working",
+      "provenance": "capture"
+    },
+    {
+      "file": "vibe/3.1.4/working.txt",
+      "cli": "vibe",
+      "kind": "working",
       "provenance": "capture"
     }
   ]

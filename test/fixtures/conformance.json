@@ -2444,6 +2444,20 @@
       "provenance": "capture"
     },
     {
+      "file": "codex/0.167.0/idle-no-context.txt",
+      "cli": "codex",
+      "classify": "idle",
+      "composer": "idle",
+      "provenance": "capture"
+    },
+    {
+      "file": "codex/0.167.0/exit-typed-no-context.txt",
+      "cli": "codex",
+      "classify": "unsent",
+      "composer": "unsent",
+      "provenance": "capture"
+    },
+    {
       "file": "codex/0.167.0/permission.txt",
       "cli": "codex",
       "classify": "permission",
@@ -2525,6 +2539,20 @@
       "cli": "claude-code",
       "classify": "unsent",
       "composer": "unsent",
+      "provenance": "capture"
+    },
+    {
+      "file": "claude-code/2.1.330/bypass-permissions.txt",
+      "cli": "claude-code",
+      "classify": "question",
+      "composer": "unknown",
+      "provenance": "capture"
+    },
+    {
+      "file": "claude-code/2.1.331/not-logged-in.txt",
+      "cli": "claude-code",
+      "classify": "login",
+      "composer": "idle",
       "provenance": "capture"
     },
     {
