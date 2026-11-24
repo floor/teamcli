@@ -1239,6 +1239,7 @@ describe("the watch's typed wake retry", () => {
       earlier.emit();
       const one = pane(claudeBox(earlier.attempt.target.wake_line!));
       await wakeUnreadDrops(sceneOf(made, team, one, [], { sources: scripts(one, true) }), { unreadAfter: N });
+      expect(one.keys).toHaveLength(1);
       expect(one.typed).toEqual([]);
       expect(one.enters).toBe(0);
     });

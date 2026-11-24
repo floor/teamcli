@@ -233,8 +233,8 @@ exited seat is never restarted by this notice: the message gives the command.
 seat's pane in an hour: a whole number from 1 to 3600, or `off`. It is 30 when nothing declares it,
 can be set at any level in either direction, and the nearest level wins, so a seat can carry its
 own value. New mail is never held. Two guards hold even at `off`: nothing is typed while a wake
-line is still in the box, and each message's retry waits longer after every line that landed (1,
-2, 4, 8 minutes and on, capped at 30). A line held back is logged, and `team status` names the
+line is still in the box, and each message's retry waits longer after every line that landed (at
+least 1, 2, 4, 8 minutes and on, never more than 30). A line held back is logged, and `team status` names the
 value and the level it came from. The main orchestrator's pane keeps its own stricter limit, which
 this policy cannot raise.
 
