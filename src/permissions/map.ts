@@ -582,6 +582,22 @@ function buildGates(): Record<string, Gate> {
       why: 'removing an always rule is the owner\'s, from a terminal outside herdr or by an owner-seat answer for that revoke',
       terminal: { who: 'the owner', where: 'a terminal outside herdr' },
     },
+    alarms: {
+      kind: 'any-caller',
+      why: 'the verbs move alarms between machines for the entity\'s orchestrator: export and ack refuse a seat, so no seat reads or silences its own team\'s alarms; pull writes only alarms whose signature verifies against the pinned machine key',
+    },
+    'alarms:export': {
+      kind: 'any-caller',
+      why: 'it prints the alarms this machine keeps for an entity orchestrator on another machine and changes nothing but the read time; the command refuses a seat',
+    },
+    'alarms:ack': {
+      kind: 'any-caller',
+      why: 'it marks alarms another machine took; the command refuses a seat, so a seat cannot silence its own team\'s alarms',
+    },
+    'alarms:pull': {
+      kind: 'any-caller',
+      why: 'it reads another machine\'s alarm outbox over this user\'s own ssh access and writes only alarms whose signature verifies against the pinned machine key, as runtime records in the entity orchestrator\'s mailbox',
+    },
     'approvals:export': {
       kind: 'any-caller',
       why: 'it writes a waiting request of a machine whose owner seat is pinned to a file; the request grants nothing until the owner signs an answer on the machine that holds the signers',

@@ -160,6 +160,107 @@ Usage:
 
 None.
 
+## `alarms`
+
+Hidden: no
+
+Usage:
+
+    team alarms export [--json]
+    team alarms ack <id...> [--json]
+    team alarms pull [--node <name>] [--from <ssh-target>] [--json]
+
+### Who may run it
+
+`any-caller` — the verbs move alarms between machines for the entity's orchestrator: export and ack refuse a seat, so no seat reads or silences its own team's alarms; pull writes only alarms whose signature verifies against the pinned machine key
+
+### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--help` | no | no | no |
+| `-h` | no | no | yes |
+
+### Positionals
+
+None.
+
+### `ack`
+
+Hidden: no
+
+Usage:
+
+    team alarms ack <id...> [--json]
+
+#### Who may run it
+
+`any-caller` — it marks alarms another machine took; the command refuses a seat, so a seat cannot silence its own team's alarms
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+| Name | Optional | Repeatable |
+| --- | --- | --- |
+| `id...` | no | no |
+
+### `export`
+
+Hidden: no
+
+Usage:
+
+    team alarms export [--json]
+
+#### Who may run it
+
+`any-caller` — it prints the alarms this machine keeps for an entity orchestrator on another machine and changes nothing but the read time; the command refuses a seat
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+None.
+
+### `pull`
+
+Hidden: no
+
+Usage:
+
+    team alarms pull [--node <name>] [--from <ssh-target>] [--json]
+
+#### Who may run it
+
+`any-caller` — it reads another machine's alarm outbox over this user's own ssh access and writes only alarms whose signature verifies against the pinned machine key, as runtime records in the entity orchestrator's mailbox
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--from` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--node` | yes | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+None.
+
 ## `analyse`
 
 Hidden: no

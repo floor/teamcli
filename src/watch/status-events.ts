@@ -36,6 +36,7 @@ import {
 import { leadSeatsOf, recipientsForEvent, type TeamRoutingRoles } from '../bus/kinds.ts';
 import { GENERAL_BRIEF_FROM, GENERAL_BRIEF_SHA256 } from '../launch/general-brief.ts';
 import { logLine } from '../log.ts';
+import { ALARM_PIN_STANDING, queueAlarm } from '../alarms/outbox.ts';
 import { appendEvent, eventLogPath, type EventAppendInput, type SignedEventRecord } from '../bus/log.ts';
 import { writeRuntimeMailboxRecord } from '../bus/owner.ts';
 import { readEntityOrchestrator } from '../bus/seats.ts';
@@ -705,12 +706,13 @@ export function climbUnreadLead(input: {
   deliver?: (climb: StatusClimb) => boolean;
   /** The record id's prefix: the unread alarm's by default. */
   idPrefix?: string;
-}): boolean {
+}): 'told' | 'queued' | 'nobody' {
   const target = readEntityOrchestrator(input.home, teamIdOf(input.root));
-  if (target === null || target.seat === input.seat) return false;
   const id = `${input.idPrefix ?? 'evt-prompt-lead'}-${input.seat}-${input.episode}`;
   const text = `${input.project}: ${input.why}`;
-  if (input.deliver?.({ seat: input.seat, id, text, at: input.at, target: { seat: target.seat, root: target.root, session: target.session } }) === true) return true;
+  if (target === null) return queueRemoteAlarm({ home: input.home, root: input.root, project: input.project, seat: input.seat, id, text, at: input.at }) ? 'queued' : 'nobody';
+  if (target.seat === input.seat) return 'nobody';
+  if (input.deliver?.({ seat: input.seat, id, text, at: input.at, target: { seat: target.seat, root: target.root, session: target.session } }) === true) return 'told';
   writeRuntimeMailboxRecord({
     root: target.root,
     home: input.home,
@@ -720,7 +722,19 @@ export function climbUnreadLead(input: {
     session: target.session,
     at: input.at,
   });
-  return true;
+  return 'told';
+}
+
+/**
+ * A climb whose entity has no main team registered on this machine: kept in this machine's alarm
+ * outbox (src/alarms/outbox.ts), signed, once per id, for the machine that hosts the entity's
+ * orchestrator to pull. False when the team names no entity or the alarm cannot be kept.
+ */
+export function queueRemoteAlarm(input: { home: string; root: string; project: string; seat: string; id: string; text: string; at: string }): boolean {
+  let entity: string | null = null;
+  try { entity = readTeams(input.home)[teamIdOf(input.root)]?.entity ?? null; } catch { return false; }
+  if (entity === null) return false;
+  return queueAlarm(input.home, { id: input.id, entity, project: input.project, seat: input.seat, text: input.text, at: input.at }) !== 'failed';
 }
 
 export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatusEngine {
@@ -812,7 +826,7 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
     }
     if (open.length === 0) return;
     const why = `every seat, the lead included, has been idle for ${minutes(atMs - since)} minutes with open work: ${open.join('; ')}`;
-    const told = climbUnreadLead({
+    const outcome = climbUnreadLead({
       home: input.home, root: input.root, project: team.project, seat: team.orchestrator,
       episode: new Date(since).toISOString().replace(/[^0-9A-Za-z]/g, ''), why, at: new Date(atMs).toISOString(),
       idPrefix: 'evt-team-idle',
@@ -821,9 +835,11 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
     teamIdleEpisode.told = true;
     // One line per episode in the team's own log, whichever way it went: a team whose entity has
     // no main team registered on this machine has nobody to tell, and says so rather than nothing.
-    const line = told
+    const line = outcome === 'told'
       ? `team idle with open work: the entity's orchestrator was told: ${why}`
-      : `team idle with open work: nobody to tell: ${climbTargetGap(input.home, input.root) ?? "the entity's orchestrator is this team's own lead"}: ${why}`;
+      : outcome === 'queued'
+        ? `team idle with open work: kept in this machine's alarm outbox for the entity's orchestrator on another machine (${ALARM_PIN_STANDING}): ${why}`
+        : `team idle with open work: nobody to tell: ${climbTargetGap(input.home, input.root) ?? "the entity's orchestrator is this team's own lead"}: ${why}`;
     try { logLine(join(input.root, '.agents'), 'watch', team.orchestrator, line, new Date(atMs)); } catch { /* the log is best effort */ }
   }
 
@@ -944,6 +960,17 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
           });
           if (outcome.ok) escalatedMailboxPaths.push(outcome.path);
         }
+      } else if (target === null) {
+        // The entity's orchestrator runs on another machine: the alarm waits in this machine's
+        // outbox for that machine to pull, under the same id, so it is kept once per episode.
+        const stamp = (eventInput.ts ?? new Date(now()).toISOString()).replace(/[^0-9A-Za-z]/g, '');
+        const climbed = eventInput.kind === 'seat.prompt-escalated';
+        const rung = eventInput.record_id.startsWith('status:prompt-reminder:') ? 'remind' : climbed ? 'climb' : 'lead';
+        queueRemoteAlarm({
+          home: input.home, root: input.root, project: team.project, seat: eventInput.seat,
+          id: `evt-prompt-${rung}-${eventInput.seat}-${stamp}`, text: `${team.project}: ${options.climbMailboxWhy}`,
+          at: eventInput.ts ?? new Date(now()).toISOString(),
+        });
       }
     }
 

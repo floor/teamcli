@@ -166,7 +166,7 @@ const logLines = (root: string): string[] => {
   return existsSync(path) ? readFileSync(path, 'utf8').split('\n').filter((line) => line.includes('team idle with open work')) : [];
 };
 
-test('one line in the team log per episode: told, or nobody to tell when no main team is registered here', async () => {
+test('one line in the team log per episode: told, or kept in the alarm outbox when no main team is registered here', async () => {
   for (const scene of ['told', 'no main team'] as const) {
     const at = world(false, scene === 'told');
     const clock = { now: T0 };
@@ -180,13 +180,13 @@ test('one line in the team log per episode: told, or nobody to tell when no main
     expect(idleNotices(climbs), scene).toHaveLength(scene === 'told' ? 1 : 0);
     expect(lines[0], scene).toContain(scene === 'told'
       ? "watch [lead] team idle with open work: the entity's orchestrator was told: every seat, the lead included, has been idle for 10 minutes with open work: lead (assigned work)"
-      : 'watch [lead] team idle with open work: nobody to tell: no main team of the entity floor with a lead is registered on this machine:');
+      : "watch [lead] team idle with open work: kept in this machine's alarm outbox for the entity's orchestrator on another machine (signed by the server's machine key, pin not yet owner-signed): every seat");
   }
 });
 
-test('team doctor warns when the entity\'s main team is not registered on this machine, and only then', () => {
+test('team doctor names the alarm outbox when the entity\'s main team is not registered on this machine, and only then', () => {
   const gap = world(false, false);
-  expect(climbTargetFindings(gap.home, gap.root)).toEqual([{ level: 'warn', text: "this team's alarms reach nobody: no main team of the entity floor with a lead is registered on this machine; the unread-lead alarm, the prompt escalation and the team-idle notice climb to the entity's main orchestrator" }]);
+  expect(climbTargetFindings(gap.home, gap.root)).toEqual([{ level: 'warn', text: "this team's alarms wait in this machine's alarm outbox for the entity's orchestrator on another machine: 0 waiting, never fetched; signed by the server's machine key, pin not yet owner-signed" }]);
   const found = world();
   expect(climbTargetFindings(found.home, found.root)).toEqual([]);
   const main = world(true);

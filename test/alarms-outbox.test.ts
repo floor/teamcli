@@ -1,0 +1,231 @@
+// FLO-1529, first slice: an alarm with no entity orchestrator on this machine is kept, signed, in
+// the alarm outbox once per id, for every climb kind; another machine pulls it into the entity
+// orchestrator's mailbox once, acknowledges it, and a second pull takes nothing. Homes, registries
+// and the remote machine are synthetic: the "ssh" runner calls the outbox functions in-process.
+import { afterEach, describe, expect, test } from 'bun:test';
+import { createPublicKey } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ackAlarms, alarmOutboxDir, alarmPublicKeyPem, isSignedAlarm, outboxStanding, queueAlarm, verifyAlarm, waitingAlarms } from '../src/alarms/outbox.ts';
+import { alarmNoticeId, pullOne, runAlarms, type AlarmsSources, type RemoteRun } from '../src/commands/alarms.ts';
+import { seatDropDir } from '../src/queue/mail-tree.ts';
+import { readRecord } from '../src/send/record.ts';
+import { startAlarmPuller } from '../src/daemon/alarm-pull.ts';
+import { validateTeamFile } from '../src/file/validate.ts';
+import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
+import { parseAlarmSourcesValue } from '../src/settings/alarm-sources.ts';
+import { climbUnreadLead, createSeatStatusEngine } from '../src/watch/status-events.ts';
+import { testIo } from './helpers.ts';
+
+const NOW = new Date('2026-11-24T14:00:00.000Z');
+const cleanups: (() => void)[] = [];
+afterEach(() => { while (cleanups.length > 0) cleanups.pop()?.(); });
+
+function base(): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'alarms-')));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+/** A server: team `crew` in entity `floor`, no `floor` team registered here. */
+function server(): { home: string; root: string } {
+  const dir = base();
+  const root = join(dir, 'crew');
+  const home = join(dir, 'home');
+  mkdirSync(join(root, '.agents'), { recursive: true });
+  mkdirSync(join(home, '.config', 'team'), { recursive: true });
+  upsertTeam(home, teamIdOf(root), { project: 'crew', entity: 'floor', session: 'crew', root, roster: [{ agent: 'agt_lead00000000', seat: 'lead', role: 'coordinator', leads: true }], lifecycle: 'running' });
+  return { home, root };
+}
+
+/** The Mac: entity `floor`'s main team, lead `chief`. */
+function mac(): { home: string; root: string } {
+  const dir = base();
+  const root = join(dir, 'floor');
+  const home = join(dir, 'home');
+  mkdirSync(join(root, '.agents'), { recursive: true });
+  mkdirSync(join(home, '.config', 'team'), { recursive: true });
+  upsertTeam(home, teamIdOf(root), { project: 'floor', entity: 'floor', session: 'floor', root, roster: [{ agent: 'agt_chief0000000', seat: 'chief', role: 'coordinator', leads: true }], lifecycle: 'running' });
+  return { home, root };
+}
+
+/** The "ssh" to the server: export and ack run against its home, as the command does. */
+function remoteTo(serverHome: string, calls: string[][]): RemoteRun {
+  return (_target, args) => {
+    calls.push([...args]);
+    if (args[0] === 'export') return { ok: true, stdout: JSON.stringify({ format: 1, machine: 'hetzner', public_key: alarmPublicKeyPem(serverHome), alarms: waitingAlarms(serverHome) }) };
+    if (args[0] === 'ack') return { ok: true, stdout: JSON.stringify({ format: 1, acked: ackAlarms(serverHome, args.slice(1).filter((one) => one !== '--json'), NOW) }) };
+    return { ok: false, why: 'unexpected' };
+  };
+}
+
+/** The record names in the seat's real inbox (the drop folder its watch wakes it for). */
+const mailbox = (root: string, seat: string): string[] => {
+  const dir = seatDropDir(root, 'floor', seat);
+  return existsSync(dir) ? readdirSync(dir).filter((name) => /^[0-9a-f-]{36}$/.test(name)) : [];
+};
+
+describe('the outbox', () => {
+  test('one signed record per id, verified by the machine key; acknowledged ones stop waiting', () => {
+    const at = server();
+    const alarm = { id: 'evt-team-idle-lead-1', entity: 'floor', project: 'crew', seat: 'lead', text: 'crew: idle', at: NOW.toISOString() };
+    expect(queueAlarm(at.home, alarm)).toBe('queued');
+    expect(queueAlarm(at.home, { ...alarm, text: 'crew: again' })).toBe('exists');
+    const waiting = waitingAlarms(at.home);
+    expect(waiting).toHaveLength(1);
+    expect(waiting[0]!.payload.text).toBe('crew: idle');
+    const key = createPublicKey(alarmPublicKeyPem(at.home));
+    expect(verifyAlarm(waiting[0]!, key)).toBe(true);
+    expect(verifyAlarm({ ...waiting[0]!, payload: { ...waiting[0]!.payload, text: 'forged' } }, key)).toBe(false);
+    expect(outboxStanding(at.home)).toEqual({ waiting: 1, lastFetched: null });
+    expect(ackAlarms(at.home, ['evt-team-idle-lead-1', 'evt-unknown'], NOW)).toBe(1);
+    expect(waitingAlarms(at.home)).toHaveLength(0);
+    expect(queueAlarm(at.home, { ...alarm, id: '../escape' })).toBe('failed');
+  });
+});
+
+describe('every climb kind keeps its alarm when the orchestrator runs elsewhere', () => {
+  test('the unread-lead and team-idle climb: queued, once per episode', () => {
+    const at = server();
+    const climb = { home: at.home, root: at.root, project: 'crew', seat: 'lead', episode: 'm1', why: 'unread for 5 minutes', at: NOW.toISOString() };
+    expect(climbUnreadLead(climb)).toBe('queued');
+    expect(climbUnreadLead(climb)).toBe('queued');
+    expect(climbUnreadLead({ ...climb, idPrefix: 'evt-team-idle' })).toBe('queued');
+    expect(waitingAlarms(at.home).map((one) => one.payload.id).sort()).toEqual(['evt-prompt-lead-lead-m1', 'evt-team-idle-lead-m1']);
+  });
+
+  test('the prompt escalation climb: queued under its own id', async () => {
+    const at = server();
+    const parsed = validateTeamFile(`format: 1\nproject: crew\ncoordinator: lead\noperator: lead\nsession: crew\nworkspace:\n  mode: shared\nseats:\n  - role: coordinator\n    name: lead\n    cli: claude-code\n    vendor: test\n    model: Test\n    version: "1"\n    launch: claude\n  - role: worker\n    name: worker-1\n    cli: grok\n    vendor: test\n    model: Test\n    version: "1"\n    launch: grok\n`);
+    if (!parsed.ok) throw new Error('fixture');
+    let clock = NOW.getTime();
+    const engine = createSeatStatusEngine({
+      team: parsed.team, root: at.root, home: at.home, now: () => clock, promptEscalationSeconds: 300,
+      source: { waitStatus: async () => ({ outcome: 'timeout', at: 0 }), promptReading: () => ({ kind: 'unknown', text: null }) },
+    });
+    await engine.observe('worker-1', 'blocked', clock, 'p1', '');
+    clock += 5 * 60_000;
+    await engine.tick(clock);
+    const ids = waitingAlarms(at.home).map((one) => one.payload.id);
+    expect(ids).toHaveLength(1);
+    expect(ids[0]).toStartWith('evt-prompt-climb-worker-1-');
+  });
+
+  test('a team with no entity keeps nothing', () => {
+    const dir = base();
+    const root = join(dir, 'solo');
+    const home = join(dir, 'home');
+    mkdirSync(join(root, '.agents'), { recursive: true });
+    upsertTeam(home, teamIdOf(root), { project: 'solo', session: 'solo', root, roster: [{ agent: 'agt_lead00000000', seat: 'lead', role: 'coordinator', leads: true }], lifecycle: 'running' });
+    expect(climbUnreadLead({ home, root, project: 'solo', seat: 'lead', episode: 'm1', why: 'x', at: NOW.toISOString() })).toBe('nobody');
+    expect(existsSync(alarmOutboxDir(home))).toBe(false);
+  });
+});
+
+describe('the pull', () => {
+  const sourcesOf = (home: string, remote: RemoteRun): AlarmsSources => ({ home, now: () => NOW, remote });
+
+  test('one alarm reaches the entity orchestrator\'s inbox once, signed; a second pull takes nothing', () => {
+    const srv = server();
+    const here = mac();
+    queueAlarm(srv.home, { id: 'evt-team-idle-lead-e1', entity: 'floor', project: 'crew', seat: 'lead', text: 'crew: every seat idle', at: NOW.toISOString() });
+    const calls: string[][] = [];
+    const first = pullOne(sourcesOf(here.home, remoteTo(srv.home, calls)), 'hetzner', 'floor@hetzner');
+    expect(first).toMatchObject({ node: 'hetzner', imported: 1, already: 0, acked: 1, refused: [], pin: 'pinned', error: null });
+    const id = alarmNoticeId('hetzner', 'evt-team-idle-lead-e1');
+    expect(mailbox(here.root, 'chief')).toEqual([id]);
+    const read = readRecord(join(seatDropDir(here.root, 'floor', 'chief'), id), id);
+    if (!read.ok || read.record === null) throw new Error('no record');
+    expect(read.record.payload.body).toBe("crew: every seat idle (from hetzner, alarm evt-team-idle-lead-e1; signed by the server's machine key, pin not yet owner-signed)");
+    expect(read.record.payload.to).toBe('chief');
+    const second = pullOne(sourcesOf(here.home, remoteTo(srv.home, calls)), 'hetzner', 'floor@hetzner');
+    expect(second).toMatchObject({ imported: 0, already: 0, acked: 0, pin: 'matched', error: null });
+    expect(mailbox(here.root, 'chief')).toHaveLength(1);
+  });
+
+  test('an alarm written but not acknowledged is acknowledged on the next pull, never written twice', () => {
+    const srv = server();
+    const here = mac();
+    queueAlarm(srv.home, { id: 'evt-team-idle-lead-e2', entity: 'floor', project: 'crew', seat: 'lead', text: 'crew: idle', at: NOW.toISOString() });
+    const real = remoteTo(srv.home, []);
+    const noAck: RemoteRun = (target, args) => (args[0] === 'ack' ? { ok: false, why: 'link dropped' } : real(target, args));
+    expect(pullOne(sourcesOf(here.home, noAck), 'hetzner', 'x').error).toContain('written but not acknowledged');
+    const again = pullOne(sourcesOf(here.home, real), 'hetzner', 'x');
+    expect(again).toMatchObject({ imported: 0, already: 1, acked: 1, error: null });
+    expect(mailbox(here.root, 'chief')).toHaveLength(1);
+  });
+
+  test('a changed machine key takes nothing; a record that does not verify is refused and left waiting', () => {
+    const srv = server();
+    const here = mac();
+    queueAlarm(srv.home, { id: 'evt-a', entity: 'floor', project: 'crew', seat: 'lead', text: 'crew: a', at: NOW.toISOString() });
+    pullOne(sourcesOf(here.home, remoteTo(srv.home, [])), 'hetzner', 'x');
+    const other = server();
+    queueAlarm(other.home, { id: 'evt-b', entity: 'floor', project: 'crew', seat: 'lead', text: 'crew: b', at: NOW.toISOString() });
+    expect(pullOne(sourcesOf(here.home, remoteTo(other.home, [])), 'hetzner', 'x')).toMatchObject({ pin: 'mismatch', imported: 0 });
+    queueAlarm(srv.home, { id: 'evt-c', entity: 'floor', project: 'crew', seat: 'lead', text: 'crew: c', at: NOW.toISOString() });
+    const real = remoteTo(srv.home, []);
+    const forged: RemoteRun = (target, args) => {
+      const answer = real(target, args);
+      if (!answer.ok || args[0] !== 'export') return answer;
+      const doc = JSON.parse(answer.stdout) as { alarms: { payload: { text: string } }[] };
+      doc.alarms[0]!.payload.text = 'crew: forged';
+      return { ok: true, stdout: JSON.stringify(doc) };
+    };
+    const result = pullOne(sourcesOf(here.home, forged), 'hetzner', 'x');
+    expect(result.refused[0]).toContain('evt-c: the signature does not verify');
+    expect(waitingAlarms(srv.home).map((one) => one.payload.id)).toEqual(['evt-c']);
+  });
+
+  test('a seat may neither export nor acknowledge; export marks the outbox read', async () => {
+    const srv = server();
+    queueAlarm(srv.home, { id: 'evt-d', entity: 'floor', project: 'crew', seat: 'lead', text: 'crew: d', at: NOW.toISOString() });
+    const seatIo = testIo(srv.root, { kind: 'seat', name: 'lead', pane: 'p0' });
+    expect(await runAlarms(['export', '--json'], seatIo, { home: srv.home, now: () => NOW, remote: () => ({ ok: false, why: '' }) })).toBe(1);
+    expect(await runAlarms(['ack', 'evt-d'], seatIo, { home: srv.home, now: () => NOW, remote: () => ({ ok: false, why: '' }) })).toBe(1);
+    const ownerIo = testIo(srv.root, { kind: 'owner' });
+    expect(await runAlarms(['export', '--json'], ownerIo, { home: srv.home, now: () => NOW, remote: () => ({ ok: false, why: '' }) })).toBe(0);
+    const doc = JSON.parse(ownerIo.out) as { alarms: unknown[]; standing: string };
+    expect(doc.alarms.every(isSignedAlarm)).toBe(true);
+    expect(doc.standing).toBe("signed by the server's machine key, pin not yet owner-signed");
+    expect(outboxStanding(srv.home)).toEqual({ waiting: 1, lastFetched: NOW.toISOString() });
+  });
+});
+
+describe('configuration', () => {
+  test('alarm-sources is name=ssh-target pairs', () => {
+    expect(parseAlarmSourcesValue('hetzner=floor@hetzner')).toEqual([{ node: 'hetzner', target: 'floor@hetzner' }]);
+    expect(parseAlarmSourcesValue('hetzner=floor@hetzner, m1=m1')).toEqual([{ node: 'hetzner', target: 'floor@hetzner' }, { node: 'm1', target: 'm1' }]);
+    expect(parseAlarmSourcesValue('')).toEqual([]);
+    for (const bad of ['Hetzner=x', 'hetzner', 'a=b=c', 'h=x;rm', 'h=x,h=y', 'h=-oProxyCommand']) expect(parseAlarmSourcesValue(bad), bad).toBeNull();
+  });
+
+  test('the daemon pulls only while a machine is configured, backs off on failure, resets on success', async () => {
+    const timers: { run: () => void; ms: number }[] = [];
+    let configured = false;
+    const outcomes: boolean[] = [false, false, true];
+    let pulls = 0;
+    const lines: string[] = [];
+    const puller = startAlarmPuller({
+      configured: () => configured,
+      pull: async () => ({ ok: outcomes[pulls++] ?? true, line: 'hetzner: 0 imported, 0 already in the mailbox, 0 acknowledged' }),
+      log: (line) => lines.push(line),
+      everyMs: 20_000,
+      setTimer: (run, ms) => { timers.push({ run, ms }); return { cancel: () => {} }; },
+    });
+    const step = async (): Promise<number> => { const next = timers.shift()!; next.run(); await new Promise((settle) => setTimeout(settle, 0)); return next.ms; };
+    expect(await step()).toBe(20_000);
+    expect(pulls).toBe(0);
+    configured = true;
+    await step();
+    expect(pulls).toBe(1);
+    expect(timers[0]!.ms).toBe(40_000);
+    await step();
+    expect(timers[0]!.ms).toBe(80_000);
+    await step();
+    expect(timers[0]!.ms).toBe(20_000);
+    expect(lines.filter((one) => one.includes('failed'))).toHaveLength(2);
+    puller.stop();
+  });
+});
