@@ -903,6 +903,7 @@
     "test/reach-projection.test.ts": 2,
     "test/read-claim-lifecycle.test.ts": 0,
     "test/read-claim-recovery.test.ts": 4,
+    "test/read-copy-label.test.ts": 3,
     "test/read-one-receipt.test.ts": 3,
     "test/readable-wake-independent.test.ts": 4,
     "test/readable-wake.test.ts": 5,
