@@ -491,7 +491,7 @@ export type SeatStatusEngine = {
   statusOf(seatName: string): HerdrAgentStatus | undefined;
 };
 
-/** Checks whether `seatName` currently has assigned work on disk under `root`:
+/** The first kind of work `seatName` has open on disk under `root`, in words, or null:
  *  1. Active lease in `.agents/leases/<id>.json` (`lease.seat === seatName && Date.parse(lease.until) > atMs`)
  *  2. Assigned worktree (`worktrees[task].seat === seatName`) or temporary seat task in `.agents/state.json`
  *  3. Unacked message drop in `.agents/send-drops/<session>/<seatName>` (excluding the startup brief — its
@@ -503,13 +503,13 @@ export type SeatStatusEngine = {
  *     taken, never work waiting. An unread, unsigned or unverifiable receipt proves nothing and
  *     the drop stays work)
  *  4. Open `work.claimed` event for `seatName` in `.agents/events.jsonl` not yet closed by `work.done` or `work.released`. */
-export function seatHasAssignedWorkOnDisk(
+export function seatOpenWorkOnDisk(
   root: string,
   session: string,
   seatName: string,
   atMs: number,
   options?: { project?: string; home?: string; lead?: string },
-): boolean {
+): string | null {
   const agentsDir = existsSync(join(root, '.agents')) ? join(root, '.agents') : root;
 
   // 1. Live lease in `.agents/leases/*.json`.
@@ -525,7 +525,7 @@ export function seatHasAssignedWorkOnDisk(
           };
           if (parsed.seat !== seatName) continue;
           const untilMs = typeof parsed.until === 'string' ? Date.parse(parsed.until) : Number.POSITIVE_INFINITY;
-          if (!Number.isNaN(untilMs) && untilMs > atMs) return true;
+          if (!Number.isNaN(untilMs) && untilMs > atMs) return 'a live lease';
         } catch {
           // Ignore malformed lease files.
         }
@@ -543,9 +543,9 @@ export function seatHasAssignedWorkOnDisk(
     const sessionState = state.sessions[session];
     briefId = sessionState?.briefs?.[seatName]?.id;
     supersededBriefs = new Set(sessionState?.briefs?.[seatName]?.superseded ?? []);
-    if (sessionState?.seats?.[seatName]?.temporary?.task) return true;
+    if (sessionState?.seats?.[seatName]?.temporary?.task) return 'a temporary task';
     for (const wt of Object.values(sessionState?.worktrees ?? {})) {
-      if (wt.seat === seatName) return true;
+      if (wt.seat === seatName) return 'an assigned worktree';
     }
   } catch {
     // Ignore unreadable state.
@@ -606,7 +606,7 @@ export function seatHasAssignedWorkOnDisk(
               continue;
             }
           }
-          return true;
+          return 'unread mail';
         }
       } catch {
         // Ignore unreadable directory.
@@ -648,13 +648,24 @@ export function seatHasAssignedWorkOnDisk(
           // Ignore malformed lines.
         }
       }
-      if (openClaims > 0) return true;
+      if (openClaims > 0) return 'an open work claim';
     } catch {
       // Ignore unreadable events log.
     }
   }
 
-  return false;
+  return null;
+}
+
+/** Whether the seat has work open on disk (`seatOpenWorkOnDisk`). */
+export function seatHasAssignedWorkOnDisk(
+  root: string,
+  session: string,
+  seatName: string,
+  atMs: number,
+  options?: { project?: string; home?: string; lead?: string },
+): boolean {
+  return seatOpenWorkOnDisk(root, session, seatName, atMs, options) !== null;
 }
 
 /** The lead climb the blocked-seat branch writes (`evt-prompt-lead-` through
@@ -672,21 +683,24 @@ export function climbUnreadLead(input: {
   /** A hosted watch's sink: the climb goes out as the daemon's notice to the target's real
    *  inbox. True when it took the climb; absent or false keeps the runtime record. */
   deliver?: (climb: StatusClimb) => boolean;
-}): void {
+  /** The record id's prefix: the unread alarm's by default. */
+  idPrefix?: string;
+}): boolean {
   const target = readEntityOrchestrator(input.home, teamIdOf(input.root));
-  if (target === null || target.seat === input.seat) return;
-  const id = `evt-prompt-lead-${input.seat}-${input.episode}`;
+  if (target === null || target.seat === input.seat) return false;
+  const id = `${input.idPrefix ?? 'evt-prompt-lead'}-${input.seat}-${input.episode}`;
   const text = `${input.project}: ${input.why}`;
-  if (input.deliver?.({ seat: input.seat, id, text, at: input.at, target: { seat: target.seat, root: target.root, session: target.session } }) === true) return;
+  if (input.deliver?.({ seat: input.seat, id, text, at: input.at, target: { seat: target.seat, root: target.root, session: target.session } }) === true) return true;
   writeRuntimeMailboxRecord({
     root: target.root,
     home: input.home,
     to: target.seat,
-    id: `evt-prompt-lead-${input.seat}-${input.episode}`,
-    text: `${input.project}: ${input.why}`,
+    id,
+    text,
     session: target.session,
     at: input.at,
   });
+  return true;
 }
 
 export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatusEngine {
@@ -723,6 +737,58 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
       return true;
     }
     return false;
+  }
+
+  /** What the seat has open, in words, or null: the injected readings first, then the disk. */
+  function openWorkOfSeat(seatName: string, atMs: number): string | null {
+    if (input.hasAssignedWork !== undefined && input.hasAssignedWork(seatName, atMs)) return 'assigned work';
+    if (assignedSeatSet !== undefined && assignedSeatSet.has(seatName)) return 'assigned work';
+    if (input.root === undefined) return null;
+    return seatOpenWorkOnDisk(input.root, session, seatName, atMs, { project: team.project, home: input.home, lead: team.orchestrator });
+  }
+
+  /** The whole team's idle episode: when its last seat went idle, and whether it was told. */
+  let teamIdleEpisode: { since: number; told: boolean } | null = null;
+
+  /**
+   * FLO-1516's notice, once per episode: every seat that is not stopped, parked or a person's,
+   * the lead included, idle at its prompt (never held by the native gate) for `watch.team_idle`,
+   * while some seat has work open. The entity's main orchestrator is told what is open; the
+   * entity's own main team has nobody above its lead and sends nothing. A seat that works again,
+   * or one the engine has not observed, ends or prevents the episode. Open work found later in the
+   * same episode is told then; once told, the episode says nothing more.
+   */
+  function teamIdleTick(atMs: number): void {
+    const members = team.seats.filter((seat) => seat.human !== true && seat.stopped !== true && seat.parked !== true);
+    const held = input.nativeHeld?.() ?? new Set<string>();
+    let since = 0;
+    for (const seat of members) {
+      const state = states.get(seat.name);
+      if (state === undefined || (state.status !== 'idle' && state.status !== 'done') || state.idleStretch === undefined || held.has(seat.name)) {
+        teamIdleEpisode = null;
+        return;
+      }
+      since = Math.max(since, state.idleStretch.since);
+    }
+    if (members.length === 0) return;
+    if (teamIdleEpisode === null || teamIdleEpisode.since !== since) teamIdleEpisode = { since, told: false };
+    if (teamIdleEpisode.told || atMs - since < team.watch.teamIdle * 1000) return;
+    if (input.home === undefined || input.root === undefined || team.orchestrator === '') return;
+    const open: string[] = [];
+    for (const seat of members) {
+      const what = openWorkOfSeat(seat.name, atMs);
+      if (what !== null) open.push(`${seat.name} (${what})`);
+    }
+    if (open.length === 0) return;
+    const why = `every seat, the lead included, has been idle for ${minutes(atMs - since)} minutes with open work: ${open.join('; ')}`;
+    const told = climbUnreadLead({
+      home: input.home, root: input.root, project: team.project, seat: team.orchestrator,
+      episode: new Date(since).toISOString().replace(/[^0-9A-Za-z]/g, ''), why, at: new Date(atMs).toISOString(),
+      idPrefix: 'evt-team-idle',
+      ...(input.deliverClimb === undefined ? {} : { deliver: input.deliverClimb }),
+    });
+    teamIdleEpisode.told = true;
+    if (told) input.onLog?.('watch', `the entity's orchestrator was told: ${why}`);
   }
 
   function resolveEntityTarget(): { seat: string; root: string; session: string } | null {
@@ -1279,6 +1345,7 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
         );
       }
     }
+    teamIdleTick(atMs);
     return emitted;
   }
 
