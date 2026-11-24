@@ -1087,6 +1087,32 @@ async function tendChannelLiveness(scene: RetryScene, seat: Seat, key: KeyObject
 }
 
 /**
+ * A root rolled back to dark has lost at-least-once delivery until the owner activates it again,
+ * and a hosted watch has no desktop notice, so the log line alone reached nobody. The rollback goes
+ * to the team's lead as a notice in its inbox and climbs to the entity's orchestrator (or its alarm
+ * outbox), once per activation: both ids are derived from the root and the activation it ended.
+ * A write that fails is not retried; the log line stands.
+ */
+function tellFloorDark(scene: RetryScene, home: string, body: string, activatedAt: string): void {
+  try {
+    const lead = scene.team.orchestrator;
+    const hex = createHash('sha256').update(`floor-dark\0${scene.root}\0${scene.session}\0${activatedAt}`).digest('hex');
+    const at = scene.now.toISOString();
+    if (lead !== '') {
+      const id = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+      writeRuntimeNotice({ home, root: scene.root, session: scene.session, lead, id, body, at });
+    }
+    climbUnreadLead({
+      home, root: scene.root, project: scene.team.project, seat: lead === '' ? 'team' : lead,
+      episode: hex.slice(0, 24), why: body, at, idPrefix: 'evt-floor-dark',
+      ...(scene.deliverClimb === undefined ? {} : { deliver: scene.deliverClimb }),
+    });
+  } catch {
+    // The log line above stands; the next activation's rollback is told again.
+  }
+}
+
+/**
  * Wakes each idle seat whose oldest due message is still unread, then types one line into the
  * panes that still owe one: the trigger is the seat's own drop read, which serves the whole
  * folder, so one line is the retry for all of them. The wake walks the cascade below the leg the
@@ -1115,9 +1141,17 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
   let words: WakeWords | undefined;
   const wordsNow = (): WakeWords => (words ??= wakeWordsFor(home, { root: scene.root, session: scene.session, team: scene.team }, scene.now));
   catchUpBlockedSeatEvents(scene, home);
-  // The activation floor (rfc-event-comms §3, E6): the hosted watch runs the root's floor pass —
-  // activation once every live actor is at the floor, and the legacy-actor watch after it.
-  floorPass(scene.root, home, scene.now.getTime(), () => liveFloorActors(scene.root, home), null);
+  // The activation floor (rfc-event-comms §3, E6): the hosted watch runs the root's floor pass, the
+  // legacy-actor watch on an active root. It never activates a root; `team queues activate` does.
+  // A pass that rolls an active root back to dark (an actor below the floor, or actors that cannot
+  // be read) is told as the stranded rollback below is: the log alone reaches nobody.
+  const floorBefore = floorState(scene.root, home);
+  const floorAfter = floorPass(scene.root, home, scene.now.getTime(), () => liveFloorActors(scene.root, home), null);
+  if (floorBefore.kind === 'active' && floorAfter.kind === 'dark') {
+    const body = 'the root was rolled back to dark by the floor check: the daemon reported a level below the floor, or its state could not be read; dark delivery applies until the owner runs `team queues activate` again once `team queues status` shows the daemon at the floor';
+    scene.say(body, true);
+    tellFloorDark(scene, home, body, String(floorBefore.at));
+  }
   // The net under the restart rebind (src/queue/stranded.ts): a seat whose typed pointer the pane
   // ownership proof has kept refusing is reached by nothing on an active root, and by dark
   // delivery once the root is rolled back. The rollback is said, never silent.
@@ -1129,7 +1163,9 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     const rolled = deactivate(scene.root, home, { expectAt: floorNow.at });
     if (rolled.kind === 'dark') {
       clearStranded(scene.root);
-      scene.say(`the root was rolled back to dark: its typed pointers kept failing the pane ownership proof for ${names}; dark delivery reaches them again; activate it again once \`team doctor\` shows them proven`, true);
+      const body = `the root was rolled back to dark: its typed pointers kept failing the pane ownership proof for ${names}; dark delivery reaches them again; activate it again once \`team doctor\` shows them proven`;
+      scene.say(body, true);
+      tellFloorDark(scene, home, body, String(floorNow.at));
     } else if (rolled.kind === 'superseded') {
       clearStranded(scene.root);
     } else {

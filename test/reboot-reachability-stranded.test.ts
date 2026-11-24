@@ -161,7 +161,7 @@ function writeStamped(at: Fixture, id: string): void {
   expect(writeRecord(seatMailDirIn(at.dir, SESSION, SEAT), signed).ok).toBe(true);
 }
 
-function writeDaemon(home: string): void {
+function writeDaemon(home: string, floorLevel = 3): void {
   const now = new Date().toISOString();
   writeDaemonState(home, {
     format: 1,
@@ -175,8 +175,21 @@ function writeDaemon(home: string): void {
     features: { broker: 'off' },
     stuck: [],
     roots: [],
-    floorLevel: 3,
+    floorLevel,
   });
+}
+
+/** Every record in the lead's mail folders that tells of a rollback to dark. */
+function leadNotices(at: Fixture): string[] {
+  const folder = join(at.dir, 'send-drops');
+  const found: string[] = [];
+  for (const name of readdirSync(folder, { recursive: true }) as string[]) {
+    if (!/\blead\//.test(name) || name.endsWith('.json') || name.includes('/.')) continue;
+    try {
+      if (readFileSync(join(folder, name), 'utf8').includes('rolled back to dark')) found.push(name);
+    } catch { /* a folder */ }
+  }
+  return found;
 }
 
 function treeSnapshot(folder: string): string {
@@ -386,6 +399,41 @@ describe('a stranded Claude seat rolls its active root back to dark', () => {
     expect(rollback).toContain(SEAT);
     expect(rollback).toContain('the shell is not the recorded shell');
     expect(lines).toEqual([]);
+    clearStranded(at.root);
+  });
+
+  test('a rollback by the floor check (a daemon below the floor) is told to the lead once too', async () => {
+    const at = setupRoot();
+    clearStranded(at.root);
+    writeDaemon(at.home, 2);
+    const lines: string[] = [];
+    const said: string[] = [];
+    const t0 = Date.now() + 1_000;
+    await pass(at, t0, restartedOwner(), lines, said);
+    expect(floorState(at.root, at.home).kind).toBe('dark');
+    expect(leadNotices(at)).toHaveLength(1);
+    expect(said.some(line => line.includes('rolled back to dark'))).toBe(true);
+    await pass(at, t0 + 61_000, restartedOwner(), lines, said);
+    expect(leadNotices(at)).toHaveLength(1);
+  });
+
+  test('the rollback is told to the lead once, in its inbox, not only in the log', async () => {
+    // A hosted watch has no desktop notice (src/daemon/watch-run.ts), so a rollback said only in
+    // the log reached nobody, and only the owner can activate the root again.
+    const at = setupRoot();
+    clearStranded(at.root);
+    writeStamped(at, MSG_ID);
+    const lines: string[] = [];
+    const said: string[] = [];
+    const t0 = Date.now() + 1_000;
+    const owner = restartedOwner();
+    for (const at_ of [0, 60_000, 150_000, 240_000]) await pass(at, t0 + at_, owner, lines, said);
+    await pass(at, t0 + STRANDED_ROLLBACK_MS + 1_000, owner, lines, said);
+    expect(floorState(at.root, at.home).kind).toBe('dark');
+    const notices = (): string[] => leadNotices(at);
+    expect(notices()).toHaveLength(1);
+    await pass(at, t0 + STRANDED_ROLLBACK_MS + 61_000, owner, lines, said);
+    expect(notices()).toHaveLength(1);
     clearStranded(at.root);
   });
 
