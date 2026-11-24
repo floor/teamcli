@@ -12,6 +12,7 @@ import { activate, deactivate, type FloorActor } from '../src/queue/floor.ts';
 import { seatMailDirIn } from '../src/queue/mail-tree.ts';
 import { CHANNEL_OVERDUE_MS } from '../src/queue/resend.ts';
 import { incarnationOf, prepareAttemptAs } from '../src/queue/wake-attempt.ts';
+import { readEventsMatching } from '../src/bus/log.ts';
 import { appendHistory, readHistory } from '../src/send/history.ts';
 import { isMainOrchestrator, LAST_RESORT_NOTE, lastResortRefusal, MAIN_PANE_LINES_PER_HOUR, MAIN_PANE_PUSH_BOUND_MS, mainPaneLedgerPath, pushTriedAtOf, SEAT_STATUS_RULE, spendLastResort, typedPaneRefusal } from '../src/send/main-pane-fallback.ts';
 import { writePolicySet } from '../src/policy/sources.ts';
@@ -195,6 +196,13 @@ describe('the watch\'s last-resort pointer', () => {
       expect(lines[0]).toContain('lead');
       const read = readHistory('acme', at.root, at.home);
       expect(read.ok && read.entries.some((one) => one.id === A && one.via === 'typed' && one.note?.startsWith(LAST_RESORT_NOTE) === true)).toBe(true);
+      // `team trace` reads the event log once the message has a staged step, so the pointer is a
+      // step there too, with the note as its reason.
+      const steps = readEventsMatching('acme', at.root, at.home, (entry) => entry.record_id.startsWith(`${A}:`));
+      const pointer = steps.ok ? steps.events.map((one) => one.payload).filter((one) => one.record_id === `${A}:wake.retried:last-resort:typed`) : [];
+      expect(pointer).toHaveLength(1);
+      expect(pointer[0]).toMatchObject({ kind: 'wake.retried', via: 'typed', to: 'lead' });
+      expect(String(pointer[0]!.reason)).toStartWith(LAST_RESORT_NOTE);
       await run(scene(at, past(OVERDUE + 10 * 60_000), lines));
       expect(lines).toHaveLength(1);
     });

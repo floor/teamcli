@@ -227,6 +227,21 @@ export function legStep(
   );
 }
 
+/** The watch's one last-resort pointer into the main orchestrator's pane
+ *  (src/send/main-pane-fallback.ts): a message has at most one, so the step is named for it
+ *  rather than for a try, and the note says why it went. */
+export function lastResortStep(fields: StepFields, attempt: { outcome: string; ms: number; reason: string }): StepResult {
+  return appendStep(fields.store, {
+    ...base(fields),
+    kind: 'wake.retried',
+    record_id: stepRecordId(fields.id, 'wake.retried', 'last-resort:typed'),
+    via: 'typed',
+    outcome: attempt.outcome,
+    ms: Math.max(0, Math.round(attempt.ms)),
+    reason: attempt.reason,
+  });
+}
+
 /** The watch woke a seat for a message it had already left behind: the try number names the step,
  *  so each retry is its own event and a replayed pass is a duplicate. */
 export function wakeStep(fields: StepFields, attempt: { via: string; try: number; outcome: string; ms: number; reason?: string }, lockWaitMs?: number): StepResult {

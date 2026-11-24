@@ -83,6 +83,7 @@ import { isBareShellPane } from '../send/daemon.ts';
 import { RUNTIME_RULE as LEAD_REPORT_RULE, writeRuntimeNotice } from '../send/endpoint-notice.ts';
 import { captureDraft, deliverTrigger, draftNote, TRIGGER_TAKEN_NOTE, type DeliverHost } from '../send/deliver.ts';
 import { appendHistory, readHistory, type HistoryEntry } from '../send/history.ts';
+import { lastResortStep } from '../send/steps.ts';
 import { dropMessage, readTriggerLine, socketWakeHint } from '../send/native.ts';
 import { logLine } from '../log.ts';
 import { clearLeftoverWake, deliverLeadTypedWake, isOwnWakeLine, pointerLine, type TypedWakeHost } from '../send/typed-wake.ts';
@@ -1009,6 +1010,7 @@ async function offerLastResortPointer(
     const line = pointerLine(waiting.length, seat.name, typedWakeMaxFor(seat.cli));
     if (line === null) return;
     let spent = false;
+    const started = Date.now();
     const typed = await wake(pane, line, seat.cli, scene.session, {
       emptyBoxOnly: true,
       beforeEachKey: () => paneStillSeats(scene, seat.name, pane, seat.cli === 'claude-code'),
@@ -1027,6 +1029,20 @@ async function offerLastResortPointer(
       note: `${LAST_RESORT_NOTE}; ${typed.reason}`,
       via: 'typed',
     });
+    // `team trace` reads the event log once a message has a staged step: the pointer is a step
+    // there too. Best effort: a step that cannot be filed never undoes the line.
+    lastResortStep(
+      {
+        store: { project: scene.team.project, root: scene.root, home },
+        id: oldest.id,
+        session: scene.session,
+        from: payload.from,
+        to: seat.name,
+        ...(payload.thread === undefined ? {} : { thread: payload.thread }),
+        ts: scene.now.toISOString(),
+      },
+      { outcome: typed.delivered ? 'delivered (typed wake)' : 'unreachable', ms: Date.now() - started, reason: `${LAST_RESORT_NOTE}; ${typed.reason}` },
+    );
     scene.say(`${seat.name}: a message from ${payload.from} stayed unconfirmed on its push; one last-resort pointer ${typed.delivered ? 'was delivered' : `did not land (${typed.reason})`}`, false);
   } finally {
     lock.release();
