@@ -71,11 +71,17 @@ type Call = { via: 'team-gh' | 'gh'; args: string[] };
 
 /** A scripted GitHub: the entity identity answers or not, the seat's own login answers or not,
  *  and the PR view names #446. */
-function github(options: { identity: boolean; ownLogin: boolean }, calls: Call[] = []): GitHubRun {
+function github(options: { identity: boolean; ownLogin: boolean; entityNamesNone?: boolean }, calls: Call[] = []): GitHubRun {
   return (via, _cwd, args) => {
     calls.push({ via, args: [...args] });
     if (via === 'team-gh' && !options.identity) {
-      return { code: 1, stdout: '', stderr: 'team gh: no entity GitHub identity applies to this folder\n' };
+      return {
+        code: 1,
+        stdout: '',
+        stderr: options.entityNamesNone === true
+          ? 'team gh: the entity floor has no GitHub identity (/home/floor/.config/team/entities/floor/identity.yaml)\n'
+          : 'team gh: no entity GitHub identity applies to this folder\n',
+      };
     }
     if (args[0] === 'auth' && args[1] === 'status') return { code: options.ownLogin ? 0 : 1, stdout: '', stderr: '' };
     if (args[0] === 'pr' && args[1] === 'view') {
@@ -175,6 +181,18 @@ describe('team wait ci', () => {
     expect(one).toMatchObject({ seat: SEAT, session: SESSION, repo: 'acme/web', pr: 446, via: 'team-gh', watcher: { pid: 4242 } });
     expect(io.out).toContain('waiting on CI for #446 (acme/web)');
     expect(io.out).toContain('every 60 s');
+  });
+
+  test('an entity that names no GitHub identity falls back the same way, and is refused when gh has no login', async () => {
+    const { root, home } = project();
+    const calls: Call[] = [];
+    const io = seatIo(root);
+    expect(await runWait(['ci', '446'], io, sources(home, { github: github({ identity: false, ownLogin: false, entityNamesNone: true }, calls) }))).toBe(1);
+    expect(io.err).toContain('no working GitHub login');
+    expect(calls.some((one) => one.via === 'gh' && one.args.join(' ') === 'auth status')).toBe(true);
+    const other = project();
+    expect(await runWait(['ci', '446'], seatIo(other.root), sources(other.home, { github: github({ identity: false, ownLogin: true, entityNamesNone: true }) }))).toBe(0);
+    expect(readCiWaits(other.home)[0]?.via).toBe('gh');
   });
 
   test('with no entity identity, the seat\'s own gh login is checked and used', async () => {
