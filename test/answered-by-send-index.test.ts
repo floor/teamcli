@@ -249,7 +249,7 @@ function mailbox(w: World, read: number, unread: number): void {
   }
 }
 
-/** FLO-1247's gate: a send's own cost stays under 300 ms on a 40,000-file mailbox (the live seat
+/** The send-cost gate: a send's own cost stays under 300 ms on a 40,000-file mailbox (the live seat
  *  had 41,658). The send lists that folder by name and reads only what waits unread. */
 describe('a send on a 40,000-file mailbox', () => {
   test('adds under 300 ms to a send, and settles the waiting message, when few records wait unread', async () => {

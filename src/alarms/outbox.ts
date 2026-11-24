@@ -4,7 +4,7 @@
 //
 // The record is signed with this machine's message key (an Ed25519 pair held by the user the
 // daemon runs as). The machine that pulls the outbox pins the public key the first time it sees
-// it; that pin is not yet signed by the owner (FLO-1529 follow-up), and `team doctor` says so.
+// it; that pin is not yet signed by the owner (a follow-up), and `team doctor` says so.
 //
 // The machine that hosts the entity's orchestrator pulls with `team alarms pull`, over the ssh
 // access it already has, and acknowledges what it took. An acknowledged alarm stays on disk with

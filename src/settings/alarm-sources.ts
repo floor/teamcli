@@ -1,5 +1,5 @@
 // The `alarm-sources` policy's vocabulary: the machines whose alarm outbox this machine pulls for
-// the entity's orchestrator (FLO-1529). One or more `name=target` pairs, comma separated: the
+// the entity's orchestrator. One or more `name=target` pairs, comma separated: the
 // name is how the machine is called here, the target is the ssh destination this user already
 // reaches it by (`user@host` or a host alias). The empty default names no machine, and nothing
 // is pulled.

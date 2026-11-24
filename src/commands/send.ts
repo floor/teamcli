@@ -756,7 +756,7 @@ function workBlock(
     ? seen.raw
     : pane === undefined ? null : host.native.paneText?.(session, pane) ?? null;
   const screen = raw ?? { kind: 'idle' as const };
-  // FLO-1366: a stored mark does not outlive a clear reading of this pane taken after it.
+  // A stored mark does not outlive a clear reading of this pane taken after it.
   const marked = markAfterReading(stored, cli, { text: raw, at: readAt });
   // A usage wall is the detector's out-of-tokens reason. The old preflight returned
   // on its own, before this reading, and a cross-team send must judge the recipient.

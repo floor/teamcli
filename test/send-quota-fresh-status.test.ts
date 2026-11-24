@@ -207,7 +207,7 @@ describe('send availability with a synthetic recipient', () => {
   }
 });
 
-/** FLO-1366: the watch marks a seat out of tokens and clears the mark only on its next pass. A
+/** A stale mark: the watch marks a seat out of tokens and clears the mark only on its next pass. A
  *  send's own reading of the pane, taken after the mark, is the newer word. */
 describe('a stored out-of-tokens mark and the send\'s own reading', () => {
   const CLEAR = ['• Done.', '', '› ', '', FULL].join('\n');

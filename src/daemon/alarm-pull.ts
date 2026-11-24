@@ -1,4 +1,4 @@
-// The daemon's alarm pull (FLO-1529, first slice): every 20 s, while some entity on this machine
+// The daemon's alarm pull (first slice): every 20 s, while some entity on this machine
 // names a machine in its `alarm-sources` policy, one `team alarms pull` runs as a child, so an
 // ssh that hangs never holds the daemon's own beat. One child at a time; a pull that fails waits
 // longer before the next, doubling up to five minutes, and a pull that succeeds resets the wait.
