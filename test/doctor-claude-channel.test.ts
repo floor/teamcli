@@ -12,7 +12,9 @@ import { join } from 'node:path';
 import type { Caller } from '../src/caller.ts';
 import { runDoctor, type DoctorSources } from '../src/commands/doctor.ts';
 import { listenerKeyOf, proveOffer } from '../src/comms/offer.ts';
+import { markChannelNotified } from '../src/mcp/channel.ts';
 import { writeListener, type InboxListener } from '../src/mcp/inbox.ts';
+import { CHANNEL_IDLE_CONFIRM_MS, observeChannel } from '../src/queue/channel-liveness.ts';
 import { planChannelPair } from '../src/mcp/launch-config.ts';
 import { activate, type FloorActor } from '../src/queue/floor.ts';
 import { takeCopyNumber } from '../src/queue/handover.ts';
@@ -131,6 +133,27 @@ describe('team doctor on an active root: unproven Claude seats and stale pairs',
     const out = await doctor();
     expect(out).toContain('lead: no proven channel (no listener; no pair)');
     expect(out).toContain('worker: no proven channel (no listener)');
+  });
+
+  test('a channel withdrawn for going unanswered on an idle seat reads as not proven', async () => {
+    activateRoot();
+    const listener = listen('worker');
+    const dirs = seatMailDirs(root, SESSION, 'worker');
+    const key = messageKeyState(home);
+    if (key.kind !== 'key') throw new Error('no key');
+    const listenerKey = listenerKeyOf(listener);
+    for (const [id, token] of [['8d3e4f5a-0000-4000-8000-0000000d0c02', 'e'], ['8d3e4f5a-0000-4000-8000-0000000d0c03', 'f']] as const) {
+      const payload: RecordPayload = { kind: 'message', id, to: 'worker', to_id: null, root, session: SESSION, at: new Date().toISOString(), body: 'x', from: 'lead', from_id: null, rule: 'the owner', thread: id };
+      expect(writeRecord(dirs.legacy, signRecord(stampedPayload(payload, home), home)).ok).toBe(true);
+      takeCopyNumber(dirs.stamped, id, 'channel', Date.now() - 300_000, { token: token.repeat(32), listener: listenerKey });
+      expect(markChannelNotified(dirs.stamped, id)).toBe(true);
+    }
+    const binding = { root, session: SESSION, seat: 'worker', key: key.key };
+    const read = { dropDir: dirs.legacy, listenerKey, binding, statusIdle: true, screenIdle: async () => true };
+    const first = Date.now() - 2 * CHANNEL_IDLE_CONFIRM_MS;
+    await observeChannel({ ...read, nowMs: first });
+    expect((await observeChannel({ ...read, nowMs: first + CHANNEL_IDLE_CONFIRM_MS })).kind).toBe('withdrawn');
+    expect(await doctor()).toContain('worker: no proven channel (channel withdrawn)');
   });
 
   test('a live listener that never proved its channel: unproven since launch', async () => {
