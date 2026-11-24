@@ -81,6 +81,7 @@ import { logLine as teamLogLine } from '../log.ts';
 import { createStuckBook, type StuckFacts } from './stuck-child.ts';
 import type { HostedLoop } from '../watch/hosted.ts';
 import { reminderTick, type ReminderSend, type ReminderSpec } from '../reminder/run.ts';
+import { ciWaitTick } from '../ci/wait.ts';
 import {
   ensureMachineDir,
   serializeDaemonState,
@@ -2729,6 +2730,27 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       logLine(`reminders: the beat failed — ${messageOf(error)}`);
     });
   };
+  // CI waits ride the same beat as reminders, and the same rule: with a machine child in the fleet,
+  // the child delivers them; without one, this beat does. One tick at a time.
+  let ciRunning = false;
+  const ciBeat = (): void => {
+    if (closed || remindersInFleet || ciRunning) return;
+    ciRunning = true;
+    void (async () => {
+      let send = input.reminderSend;
+      if (send === undefined) {
+        const [{ sendDaemonDirect }, { realHost }] = await Promise.all([import('../reminder/direct-send.ts'), import('../commands/send.ts')]);
+        send = (context, request) => sendDaemonDirect(context, request, { ...realHost, home });
+      }
+      await ciWaitTick({ home, now: now(), hosted: input.reminderHosted ?? routes.map((route) => route.root), send, log: (line) => logLine(line) });
+    })()
+      .catch((error: unknown) => {
+        logLine(`ci waits: the beat failed — ${messageOf(error)}`);
+      })
+      .finally(() => {
+        ciRunning = false;
+      });
+  };
   /**
    * One root at a time. A watch still in `starting` past this team's limit, or a chores child
    * that has missed more heartbeats than the limit, is stopped and started again. Only the
@@ -2881,6 +2903,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
     // go unswept here. With none left, the beat does nothing at this point.
     if (closed) return;
     reminderBeat();
+    ciBeat();
     traceBeatWork('self-restart (sync)', () => selfRestartBeat());
     const fleet = choresFleet;
     const inlineRoots = fleet === null

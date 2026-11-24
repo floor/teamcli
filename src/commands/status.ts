@@ -32,6 +32,7 @@ import { idleWorkReport } from '../watch/idle-work.ts';
 import { MailPass } from '../watch/mail-pass.ts';
 import { seatMailDirIn } from '../queue/mail-tree.ts';
 import { wakeHoldOf } from '../watch/wake-limit.ts';
+import { readCiWaits, realProbe, seatCiWait } from '../ci/wait-record.ts';
 import { heldSendNotes } from '../send/held-reports.ts';
 import { busStatusNotes } from '../bus/notes.ts';
 import { currentTeam } from '../file/current.ts';
@@ -892,6 +893,22 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
   for (const row of visibleRows) {
     const hold = wakeHoldOf(seatMailDirIn(dir, session, row.name), now.getTime());
     if (hold !== null) comparison.notes.push(`${row.name}: ${hold.words} held a wake line back at ${new Date(hold.at).toISOString()}`);
+  }
+
+  // A seat that handed CI to a watcher (`team wait ci`) is waiting on CI, not idle; a wait whose
+  // watcher is gone is said as lost, so it never reads as a seat nobody woke.
+  if (sources.home !== undefined) {
+    const ciWaits = readCiWaits(sources.home);
+    for (const row of visibleRows) {
+      const ci = seatCiWait(sources.home, root, session, row.name, now.getTime(), realProbe, ciWaits);
+      if (ci === null) continue;
+      if (ci.state === 'waiting') {
+        comparison.notes.push(`${row.name}: waiting on CI for #${String(ci.pr)} (${ci.repo}) since ${ci.since}`);
+        if (!json && /^(idle|done)\b/.test(row.state)) row.state = row.state.replace(/^(idle|done)/, 'waiting on CI');
+      } else {
+        comparison.notes.push(`${row.name}: the CI wait for #${String(ci.pr)} (${ci.repo}) was lost: its watcher stopped before CI ended; run team wait ci ${String(ci.pr)} again`);
+      }
+    }
   }
 
   if (json) {

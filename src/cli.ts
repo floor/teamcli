@@ -92,6 +92,7 @@ export const commands: Record<string, () => Promise<{ default: Command; USAGE: s
   agents: () => import('./commands/agents.ts'),
   fallback: () => import('./commands/fallback.ts'),
   waits: () => import('./commands/waits.ts'),
+  wait: () => import('./commands/wait.ts'),
   queues: () => import('./commands/queues.ts'),
 };
 

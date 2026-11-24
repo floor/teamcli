@@ -77,6 +77,14 @@ function buildGates(): Record<string, Gate> {
       why: 'marking a message read is the record\'s addressee on its own pane, or the owner: the signed receipt is the same gate team messages writes, and it never reaches another seat\'s folder',
       terminal: { who: 'the owner or a seat of this team', where: 'a terminal outside herdr or its own pane' },
     },
+    wait: {
+      kind: 'owner-or-own-team',
+      why: 'a seat of this team asks to be told once when CI ends on one pull request: one record in the machine folder and one detached watcher that reads the checks with the seat\'s own GitHub identity; it writes nothing else and types nothing',
+    },
+    'wait:ci': {
+      kind: 'owner-or-own-team',
+      why: 'the only verb: a seat of this team records one CI wait and starts its watcher; the owner and any other caller are refused by the command itself',
+    },
     git: {
       kind: 'owner-or-own-team',
       why: 'git push, fetch and pull with the entity\'s GitHub identity: the token is read for that one command and handed to that process only; force pushes, pushes to main or master, deletes and mirrors are refused before anything runs',
