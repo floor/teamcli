@@ -22,6 +22,7 @@ import { readSecurityProfile, securityProfileLine, securityProfilePath } from '.
 import { developmentModeNote, readDevelopmentMode } from '../development_mode.ts';
 import { greenNotes, idleWorkNotes, readPendingGreen } from '../idle_work.ts';
 import type { IdleWorkInput, IdleWorkReport, PendingGreenSlice } from '../idle_work.ts';
+import { sendHostLine, sendHostStanding, type SendHostStanding } from '../host/standing.ts';
 import { daemonHealth } from '../daemon/health.ts';
 import type { DaemonHealth } from '../daemon/health.ts';
 import { daemonDifferences, daemonNotes, daemonReading } from '../daemon/health_display.ts';
@@ -125,6 +126,8 @@ export type StatusSources = {
   /** The machine daemon's one health reading, probed once per run at this boundary. Absent in a
    *  test that does not stand one in, so its scenes read no socket. */
   daemonHealth?(home: string): Promise<DaemonHealth>;
+  /** Whether this machine's send host runs, and why not. Absent: no line about it. */
+  sendHost?(home: string): Promise<SendHostStanding>;
   /** The owner-seat credential store that confirms the security profile's signer; the system helper by default. */
   ownerSeatStore?: OwnerSeatKeyStore;
 };
@@ -170,6 +173,7 @@ export const realSources: StatusSources = {
   // The daemon's own health probe: it reads the state record and asks the socket once. It never
   // throws and never waits past its timeout, so an unreadable machine is a reading, not a crash.
   daemonHealth,
+  sendHost: (home) => sendHostStanding(home),
   live(session, team, state) {
     const running = sessionRunning(session);
     if (running === null) return null;
@@ -723,6 +727,9 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
   const machineMode = sources.home !== undefined ? readDevelopmentMode(sources.home) : null;
   const machineNote = machineMode === null ? null : developmentModeNote(machineMode);
   if (machineNote !== null) comparison.notes.push(machineNote);
+  // The machine's send host, when the daemon runs one and it does not answer: its own last word.
+  const hostLine = sources.home === undefined || sources.sendHost === undefined ? null : sendHostLine(await sources.sendHost(sources.home));
+  if (hostLine !== null) comparison.notes.push(hostLine);
   // The owner-signed security profile: a relaxed one is said loudly on every status; a record that
   // does not verify is said too (strict then applies). No record, no line: strict is the default.
   if (sources.home !== undefined && existsSync(securityProfilePath(sources.home))) {
