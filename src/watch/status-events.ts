@@ -490,6 +490,9 @@ export type SeatStatusEngine = {
   drainNudges(): string[];
   /** Read-only snapshot of a seat's current tracked status. */
   statusOf(seatName: string): HerdrAgentStatus | undefined;
+  /** Judges from `next` from now on: the roster, the leads and the thresholds. Each seat keeps
+   *  its tracked state; a seat no longer in the file loses it. */
+  refresh(next: TeamFile): void;
 };
 
 /** The first kind of work `seatName` has open on disk under `root`, in words, or null:
@@ -719,7 +722,8 @@ export function climbUnreadLead(input: {
 }
 
 export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatusEngine {
-  const { team } = input;
+  // The team file in force: `refresh` swaps it when the watch reads a changed file.
+  let team = input.team;
   const session = input.session ?? team.session;
   const now = input.now ?? (() => Date.now());
   const source = input.source ?? herdrStatusSource({ session, now });
@@ -733,7 +737,7 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
 
   const states = new Map<string, SeatTrackerState>();
   const pendingNudges = new Set<string>();
-  const leads = leadSeatsOf(team);
+  let leads = leadSeatsOf(team);
   const assignedSeatSet = input.assignedSeats !== undefined
     ? (input.assignedSeats instanceof Set ? input.assignedSeats : new Set(input.assignedSeats))
     : undefined;
@@ -1664,6 +1668,14 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
 
     statusOf(seatName) {
       return states.get(seatName)?.status;
+    },
+
+    refresh(next) {
+      team = next;
+      leads = leadSeatsOf(team);
+      const names = new Set(team.seats.map((seat) => seat.name));
+      for (const name of [...states.keys()]) if (!names.has(name)) states.delete(name);
+      for (const name of [...pendingNudges]) if (!names.has(name)) pendingNudges.delete(name);
     },
   };
 }

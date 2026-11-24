@@ -1100,6 +1100,8 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
   // doubling from five seconds up to the watch's interval, and resets when a read completes.
   let cutPasses = 0;
   let statusEngine: SeatStatusEngine | undefined;
+  /** The file the engine judges from, as a key: a different key refreshes it. */
+  let statusEngineKey = '';
   // A hosted watch's prompt climbs to this team's own lead, waiting for the daemon's notice.
   const hostedClimbs: { climb: StatusClimb; tries: number }[] = [];
   /** The current pass's native hold, replaced before the status engine, the pass and every
@@ -1385,6 +1387,11 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           now: sources.now(),
         });
         if (!foreign && sources.statusSource !== undefined) {
+          // The engine judges from the file the watch reads now: a changed record (a seat stopped,
+          // parked or added, another lead, other thresholds) is handed to it, never left behind.
+          const engineKey = JSON.stringify({ seats: team.seats, orchestrator: team.orchestrator, operator: team.operator, watch: team.watch });
+          if (statusEngine !== undefined && engineKey !== statusEngineKey) statusEngine.refresh(team);
+          statusEngineKey = engineKey;
           statusEngine ??= createSeatStatusEngine({
             team,
             session,

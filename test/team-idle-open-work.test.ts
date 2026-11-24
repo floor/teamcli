@@ -203,3 +203,25 @@ test('a seat the watch never observes (not running, or stopped since the engine\
   expect(idleNotices(climbs)).toHaveLength(1);
   expect(idleNotices(climbs)[0]!.text).toContain('open work: lead (assigned work)');
 });
+
+test('a refreshed file is what the engine judges from: its thresholds now, and no state for a seat it dropped', async () => {
+  const at = world();
+  const clock = { now: T0 };
+  const climbs: StatusClimb[] = [];
+  const engine = engineOf(at, clock, () => true, climbs, team(600));
+  await engine.observe('lead', 'idle', T0, 'p0', '');
+  await engine.observe('worker-1', 'idle', T0, 'p1', '');
+  await engine.tick(T0 + 3 * MIN);
+  expect(idleNotices(climbs)).toHaveLength(0);
+  // The record now says team_idle is two minutes, and worker-1 is gone from the file.
+  const next = team(120);
+  next.seats = next.seats.filter((seat) => seat.name !== 'worker-1');
+  engine.refresh(next);
+  expect(engine.statusOf('worker-1')).toBeUndefined();
+  expect(engine.statusOf('lead')).toBe('idle');
+  await engine.tick(T0 + 3 * MIN + 1);
+  const told = idleNotices(climbs);
+  expect(told).toHaveLength(1);
+  expect(told[0]!.text).toContain('open work: lead (assigned work)');
+  expect(told[0]!.text).not.toContain('worker-1');
+});
