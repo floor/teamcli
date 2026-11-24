@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { validateTeamFile } from '../src/file/validate.ts';
 import type { TeamFile } from '../src/file/types.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
+import { climbTargetFindings } from '../src/commands/doctor.ts';
 import { createSeatStatusEngine, type StatusClimb, type StatusSource } from '../src/watch/status-events.ts';
 
 const MIN = 60_000;
@@ -177,6 +178,15 @@ test('one line in the team log per episode: told, or nobody to tell when no main
     expect(idleNotices(climbs), scene).toHaveLength(scene === 'told' ? 1 : 0);
     expect(lines[0], scene).toContain(scene === 'told'
       ? "watch [lead] team idle with open work: the entity's orchestrator was told: every seat, the lead included, has been idle for 10 minutes with open work: lead (assigned work)"
-      : 'watch [lead] team idle with open work: nobody to tell: no main team of the entity floor with a lead is registered on this machine');
+      : 'watch [lead] team idle with open work: nobody to tell: no main team of the entity floor with a lead is registered on this machine:');
   }
+});
+
+test('team doctor warns when the entity\'s main team is not registered on this machine, and only then', () => {
+  const gap = world(false, false);
+  expect(climbTargetFindings(gap.home, gap.root)).toEqual([{ level: 'warn', text: "this team's alarms reach nobody: no main team of the entity floor with a lead is registered on this machine; the unread-lead alarm, the prompt escalation and the team-idle notice climb to the entity's main orchestrator" }]);
+  const found = world();
+  expect(climbTargetFindings(found.home, found.root)).toEqual([]);
+  const main = world(true);
+  expect(climbTargetFindings(main.home, main.root)).toEqual([]);
 });

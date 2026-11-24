@@ -669,12 +669,18 @@ export function seatHasAssignedWorkOnDisk(
   return seatOpenWorkOnDisk(root, session, seatName, atMs, options) !== null;
 }
 
-/** Why a climb from this team finds nobody: the words for the team's own log. */
-function nowhereWhy(home: string, root: string): string {
+/**
+ * Why a climb from this team reaches nobody, or null when the entity's orchestrator is found here
+ * (or is this team's own lead: the entity's main team has nobody above it). The orchestrator is
+ * looked up in this machine's registry only, so a team whose entity's main team runs on another
+ * machine reaches nobody. The team log's line and `team doctor` share these words.
+ */
+export function climbTargetGap(home: string, root: string): string | null {
   let entity: string | null = null;
   try { entity = readTeams(home)[teamIdOf(root)]?.entity ?? null; } catch { return 'the registry cannot be read'; }
   if (entity === null) return 'the team names no entity';
-  return `no main team of the entity ${entity} with a lead is registered on this machine, or its lead is this team's own`;
+  if (readEntityOrchestrator(home, teamIdOf(root)) !== null) return null;
+  return `no main team of the entity ${entity} with a lead is registered on this machine`;
 }
 
 /** The lead climb the blocked-seat branch writes (`evt-prompt-lead-` through
@@ -801,7 +807,7 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
     // no main team registered on this machine has nobody to tell, and says so rather than nothing.
     const line = told
       ? `team idle with open work: the entity's orchestrator was told: ${why}`
-      : `team idle with open work: nobody to tell: ${nowhereWhy(input.home, input.root)}: ${why}`;
+      : `team idle with open work: nobody to tell: ${climbTargetGap(input.home, input.root) ?? "the entity's orchestrator is this team's own lead"}: ${why}`;
     try { logLine(join(input.root, '.agents'), 'watch', team.orchestrator, line, new Date(atMs)); } catch { /* the log is best effort */ }
   }
 
