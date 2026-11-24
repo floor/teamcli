@@ -39,7 +39,7 @@ import { markPending, pendingDropPath } from '../src/send/pending.ts';
 import { readRecord, signReceiptPayload, signRecord, verifyRecord, writeReceipt } from '../src/send/record.ts';
 import { messageKeyOf } from '../src/store/keys.ts';
 import { takenDropPath } from '../src/send/taken.ts';
-import { emptySession, updateState } from '../src/state.ts';
+import { emptySession, updateState, type SessionState } from '../src/state.ts';
 import type { Live } from '../src/status/compare.ts';
 import { MailPass } from '../src/watch/mail-pass.ts';
 import type { RetrySources } from '../src/watch/retry.ts';
@@ -49,6 +49,8 @@ import { wakeAttemptOf } from '../src/watch/wake-attempt.ts';
 import { incarnationOf, prepareAttemptAs } from '../src/queue/wake-attempt.ts';
 import { reportStuckSeats, reportUnreadDrops, reportedPath, wakeBackoffMs, wakeLinesPath, wakeRetryDelayMs, WAKE_SLOW_MAX_AGE_MS, wakePath, wakeTryPath, wakeUnreadDrops } from '../src/watch/unread.ts';
 import { wakeClearPath, wakeHoldOf } from '../src/watch/wake-limit.ts';
+import { nativeHeldSeats } from '../src/watch/idle-work.ts';
+import type { PresenceRead } from '../src/watch/presence.ts';
 import { clearLeftoverWake } from '../src/send/typed-wake.ts';
 import { realWatchSources } from '../src/commands/watch.ts';
 import { hostedWatchSources } from '../src/daemon/watch-run.ts';
@@ -1481,6 +1483,32 @@ describe("the watch's typed wake retry", () => {
       expect(wakeRetryDelayMs(1, 3)).toBe(5_000);
       expect(wakeRetryDelayMs(2, 3)).toBe(10_000);
     });
+  });
+
+  test('a seat with no runtime binding is not held by a predecessor projection: the typed retry wakes it, under the wake limit', async () => {
+    const binding = 'prs_0123456789ab';
+    const since = new Date(NOW.getTime() - 20 * MIN).toISOString();
+    const stale: PresenceRead = { kind: 'native', reading: { v: 1, seq: 7, id: `${since}-a1b2c3d4`, state: 'working', source: 'runtime-hook', event: 'turn-start', binding, since, observedAt: since } };
+    const unbound = emptySession();
+    unbound.seats.helper = { stage: 'ready', id: 'seat_0123456789ab' } as SessionState['seats'][string];
+    const pass = async (record: object | null) => {
+      const { made, team } = typedWorld('muse');
+      const dropDir = seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+      if (record !== null) writeFileSync(wakeLinesPath(dropDir), `${JSON.stringify(record)}\n`);
+      const nativeHeld = nativeHeldSeats({ team, state: unbound, presence: new Map([['helper', stale]]), channelHealthy: () => false, now: NOW });
+      const one = pane(MUSE_IDLE);
+      const calls: { pane: string; line: string; cli: string; session: string }[] = [];
+      const said: string[] = [];
+      const scene = { ...sceneOf(made, team, one, said, { sources: typedSources(one, typedSeam([TYPED_FAILED], calls)), live: liveWith('helper', 'helper-pane') }), nativeHeld };
+      await wakeUnreadDrops(scene, { unreadAfter: N });
+      return { calls, said, nativeHeld };
+    };
+    const woken = await pass(null);
+    expect([...woken.nativeHeld]).toEqual([]);
+    expect(woken.calls).toHaveLength(1);
+    const limited = await pass({ at: Array.from({ length: 30 }, (_, k) => NOW.getTime() - (k + 1) * MIN), covered: [UNREAD_A] });
+    expect(limited.calls).toEqual([]);
+    expect(limited.said.some((line) => line.includes('the hourly cap of 30 typed wake lines (the default) is reached'))).toBe(true);
   });
 
   test('a message older than the slow retries\' age bound is not retried again', async () => {
