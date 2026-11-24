@@ -54,6 +54,11 @@ export function offeringListeners(dropDir: string, id: string): string[] {
   return offeredCopies(dropDir, id).map((copy) => copy.listener);
 }
 
+/** When this listener's channel copies of `id` completed their notification: never the tokens. */
+export function completedPushTimes(dropDir: string, id: string, listenerKey: string): number[] {
+  return offeredCopies(dropDir, id).filter((copy) => copy.listener === listenerKey && copy.notified).map((copy) => copy.atMs);
+}
+
 /** One proving ack, as the log keeps it. */
 export type OfferAck = { id: string; n: number; atMs: number };
 

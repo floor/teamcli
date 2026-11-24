@@ -30,6 +30,7 @@ import { floorState } from './floor.ts';
 import { inboxLive } from '../mcp/inbox.ts';
 import { channelAborted, channelPushed } from '../mcp/channel.ts';
 import { listenerKeyOf, offerAcks } from '../comms/offer.ts';
+import { channelWithdrawal } from './channel-liveness.ts';
 import { isRecordSidecarName, recordStampAt, stampedSettled, type StatusContext } from '../send/record.ts';
 
 /** At most this many records are offered to one seat in one pass; the rest stay due. */
@@ -60,7 +61,7 @@ export type ResendSeat = {
 export const CHANNEL_OVERDUE_MS = 90_000;
 
 /** Why a claude-code seat's channel is not proven, or null when it is (the doctor's words). */
-export type ChannelUnproven = 'no listener' | 'not started from its launch line' | 'unproven since launch' | 'overdue offer';
+export type ChannelUnproven = 'no listener' | 'not started from its launch line' | 'channel withdrawn' | 'unproven since launch' | 'overdue offer';
 
 /** Whether the seat's record says the process in its pane carries no development-channel flag
  *  (`channel_launch: false`): a launch that fell back without it, or a pane the terminal host
@@ -78,11 +79,12 @@ export function channelFlagDropped(root: string, session: string, seat: string):
 /**
  * The Claude adapter's one fact, read live at each decision (§2.1): a live inbox listener of this
  * level for the seat declares the channel, the seat's record does not say its process runs without
- * the channel flag (`channelFlagDropped`), that listener's token-ack log holds at least one ack
- * that carried a valid offer (src/comms/offer.ts), and no channel offer of this seat is overdue —
+ * the channel flag (`channelFlagDropped`), its channel has not been withdrawn for going unanswered
+ * on an idle seat (src/queue/channel-liveness.ts), that listener's token-ack log holds at least one
+ * ack that carried a valid offer (src/comms/offer.ts), and no channel offer of this seat is overdue —
  * a record still unsettled 90 s after its newest offer started (the attempt's reservation, or the
  * record's arrival for the send's own first offer) with no proving ack from this listener for a
- * copy taken after that start. Nothing is stored; every unknown reads as not proven.
+ * copy taken after that start. Every unknown reads as not proven.
  */
 export function channelUnproven(input: { dropDir: string; root: string; session: string; seat: string; context: StatusContext; key: KeyObject; nowMs: number }): ChannelUnproven | null {
   const live = inboxLive(input.dropDir, input.root, input.session, input.seat);
@@ -90,6 +92,7 @@ export function channelUnproven(input: { dropDir: string; root: string; session:
   if (channelFlagDropped(input.root, input.session, input.seat)) return 'not started from its launch line';
   const listenerKey = listenerKeyOf(live.listener);
   const acks = offerAcks(input.dropDir, listenerKey, { root: input.root, session: input.session, seat: input.seat, key: input.key });
+  if (channelWithdrawal(input.dropDir, listenerKey, () => acks, input.nowMs) !== null) return 'channel withdrawn';
   if (acks.length === 0) return 'unproven since launch';
   const overdue = overdueChannelRecords(input);
   if (overdue === 'unreadable') return 'overdue offer';

@@ -50,7 +50,7 @@ import { recordStampAt } from '../send/record.ts';
 // reach (`unreachable`) gives nothing back, because an uncertain attempt is not repeated.
 import { readTeamConfig } from '../file/team-config.ts';
 import { typedWakeMaxFor } from '../send/readable-wake.ts';
-import { floorState, socketSuppressed } from '../queue/floor.ts';
+import { ACTOR_LEVEL, floorState, socketSuppressed } from '../queue/floor.ts';
 
 /** Whether the root's floor reads active now: positive, never unknown or fenced. */
 function floorActive(root: string, home: string): boolean {
@@ -74,13 +74,13 @@ import { strayWebhookOf } from '../send/webhook.ts';
 import type { Seat, SeatWebhook } from '../file/types.ts';
 import { boxHoldsText } from '../launch/deliver.ts';
 import { acquireSeatLock } from '../launch/seat-lock.ts';
-import { claimBindingIn, currentClaimIn, listUnread, receiptHeld } from '../mcp/inbox.ts';
+import { claimBindingIn, currentClaimIn, inboxLive, listUnread, receiptHeld } from '../mcp/inbox.ts';
 import { channelPushPath } from '../mcp/channel.ts';
 import { herdrUnreliable, profileFor } from '../profiles/profile.ts';
 import { AGENT_ID_PATTERN, getAgent } from '../registry/agents.ts';
 import { getTeam, teamIdOf } from '../registry/teams.ts';
 import { isBareShellPane } from '../send/daemon.ts';
-import { RUNTIME_RULE as LEAD_REPORT_RULE } from '../send/endpoint-notice.ts';
+import { RUNTIME_RULE as LEAD_REPORT_RULE, writeRuntimeNotice } from '../send/endpoint-notice.ts';
 import { deliverTrigger, draftNote, TRIGGER_TAKEN_NOTE, type DeliverHost } from '../send/deliver.ts';
 import { appendHistory, readHistory, type HistoryEntry } from '../send/history.ts';
 import { dropMessage, readTriggerLine, socketWakeHint } from '../send/native.ts';
@@ -109,7 +109,9 @@ import { climbUnreadLead } from './status-events.ts';
 import { attemptGate, incarnationOf, prepareAttemptAs, sentWakeLines, tokenText, type GateOutcome } from '../queue/wake-attempt.ts';
 import { deactivate, floorPass } from '../queue/floor.ts';
 import { clearStranded, noteReachedPointer, noteStrandedPointer, strandedSeats } from '../queue/stranded.ts';
-import { channelOfferGivenUp, channelOwnsSeat, channelUnproven, claudeAdapterRoot, overdueChannelRecords, resendPass, TYPED_REQUESTED } from '../queue/resend.ts';
+import { channelFlagDropped, channelOfferGivenUp, channelOwnsSeat, channelUnproven, claudeAdapterRoot, overdueChannelRecords, resendPass, TYPED_REQUESTED } from '../queue/resend.ts';
+import { noteChannelLossTold, observeChannel } from '../queue/channel-liveness.ts';
+import { listenerKeyOf } from '../comms/offer.ts';
 import { liveChannelCopy, noteAttemptOutcome, withdrawAttempt } from '../queue/handover.ts';
 import { liveFloorActors } from '../queue/floor-actors.ts';
 import { queuePlaceOf } from '../queue/append.ts';
@@ -1034,6 +1036,59 @@ async function offerLastResortPointer(
 }
 
 /**
+ * One liveness reading of the seat's channel (src/queue/channel-liveness.ts), on an active root:
+ * it withdraws a channel whose pushes went unanswered on an idle seat, and restores one that a
+ * proving ack answered. Each loss is told once: a seat's to its lead, a lead's to the entity's
+ * main orchestrator. The main orchestrator's own loss has nobody above it, so it is logged and
+ * `team doctor` names it. A reading never stops the pass.
+ */
+async function tendChannelLiveness(scene: RetryScene, seat: Seat, key: KeyObject, nowMs: number, home: string): Promise<void> {
+  try {
+    if (!claudeAdapterRoot(seat.cli, scene.root, home, seat.webhook !== undefined) || !floorActive(scene.root, home)) return;
+    const dropDir = seatMailDirIn(scene.dir, scene.session, seat.name);
+    const live = inboxLive(dropDir, scene.root, scene.session, seat.name);
+    if (!live.live || live.listener.channel !== true || (live.listener.level ?? 0) < ACTOR_LEVEL) return;
+    if (channelFlagDropped(scene.root, scene.session, seat.name)) return;
+    const listenerKey = listenerKeyOf(live.listener);
+    const agents = scene.live.agents.filter((agent) => agent.name === seat.name);
+    const agent = agents.length === 1 ? agents[0] : undefined;
+    const pane = agent?.pane;
+    const word = pane === undefined ? undefined : passPaneStatus(scene, pane, agent?.status);
+    const statusIdle = scene.nativeHeld?.has(seat.name) !== true && (word === 'idle' || word === 'done');
+    const step = await observeChannel({
+      dropDir, listenerKey, nowMs, statusIdle,
+      binding: { root: scene.root, session: scene.session, seat: seat.name, key },
+      screenIdle: async () => {
+        if (pane === undefined) return false;
+        const screen = await passPaneScreenAsync(scene, pane);
+        return screen !== null && readScreen(seat.cli, screen).kind === 'idle';
+      },
+    });
+    if (step.kind === 'restored') scene.say(`${seat.name}: an acknowledged offer restored its channel`, false);
+    if (step.kind !== 'withdrawn' || step.told) return;
+    const body = `${seat.name}: its channel is not proven: pushed messages went unacknowledged while it sat idle at an empty prompt. Messages now go by typed pointer; an acknowledged offer restores the channel, and \`team restart ${seat.name}\` gives it a new one.`;
+    const lead = scene.team.orchestrator;
+    let told = true;
+    if (seat.name === lead) {
+      climbUnreadLead({
+        home, root: scene.root, project: scene.team.project, seat: seat.name,
+        episode: `channel${createHash('sha256').update(step.id).digest('hex').slice(0, 24)}`,
+        why: body, at: scene.now.toISOString(),
+        ...(scene.deliverClimb === undefined ? {} : { deliver: scene.deliverClimb }),
+      });
+    } else if (lead !== '') {
+      const hex = createHash('sha256').update(`channel-lost\0${scene.root}\0${scene.session}\0${seat.name}\0${step.id}`).digest('hex');
+      const id = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+      told = writeRuntimeNotice({ home, root: scene.root, session: scene.session, lead, id, body, at: scene.now.toISOString() }).ok;
+    }
+    scene.say(body, false);
+    if (told) noteChannelLossTold(dropDir, listenerKey);
+  } catch {
+    // The next pass reads it again.
+  }
+}
+
+/**
  * Wakes each idle seat whose oldest due message is still unread, then types one line into the
  * panes that still owe one: the trigger is the seat's own drop read, which serves the whole
  * folder, so one line is the retry for all of them. The wake walks the cascade below the leg the
@@ -1108,6 +1163,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     // A stopped seat keeps its unread messages until its next start; a stale pane sighting does
     // not turn a stopped roster entry into an invitation to wake it.
     if (seat.stopped === true) continue;
+    await tendChannelLiveness(scene, seat, key.key, nowMs, home);
     let heldByWord = false;
     // A held seat is not woken: its native presence proves a turn, a person wait, a session end,
     // or a projection this pass cannot trust. The message stays unread and the later report

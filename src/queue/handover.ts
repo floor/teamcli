@@ -181,7 +181,7 @@ export function readRegularNoFollow(path: string): string | null {
 export type ChannelOffer = { token: string; listener: string };
 
 /** One channel copy's offer, as its history entry keeps it. */
-export type OfferedCopy = { n: number; token: string; listener: string; atMs: number };
+export type OfferedCopy = { n: number; token: string; listener: string; atMs: number; notified: boolean };
 
 /** The channel copies of one message that carry an offer token, in number order. A history that
  *  cannot be read, and an entry that cannot be parsed, offer nothing. */
@@ -203,10 +203,10 @@ export function offeredCopies(dropDir: string, id: string): OfferedCopy[] {
     try {
       const text = readRegularNoFollow(join(folder, name));
       if (text === null) continue;
-      const entry = JSON.parse(text) as { leg?: unknown; offer?: unknown; listener?: unknown; at?: unknown };
+      const entry = JSON.parse(text) as { leg?: unknown; offer?: unknown; listener?: unknown; at?: unknown; notified?: unknown };
       if (entry.leg !== 'channel' || typeof entry.offer !== 'string' || typeof entry.listener !== 'string') continue;
       const atMs = Date.parse(typeof entry.at === 'string' ? entry.at : '');
-      out.push({ n: Number(match[1]), token: entry.offer, listener: entry.listener, atMs: Number.isFinite(atMs) ? atMs : 0 });
+      out.push({ n: Number(match[1]), token: entry.offer, listener: entry.listener, atMs: Number.isFinite(atMs) ? atMs : 0, notified: entry.notified === true });
     } catch {
       continue;
     }
