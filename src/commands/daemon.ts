@@ -1700,6 +1700,14 @@ export async function runDaemon(argv: string[], rawIo: Io, sources: DaemonComman
           log: (line) => appendDaemonLog(home, line, sources.now?.() ?? new Date()),
         })
       : null;
+    // FLO-1529: alarms kept on another machine for an entity orchestrator here, pulled while an
+    // entity names that machine in its alarm-sources policy. Nothing runs without one.
+    const alarmPull = await import('../daemon/alarm-pull.ts');
+    const alarmPuller = alarmPull.startAlarmPuller({
+      configured: () => alarmPull.alarmPullConfigured(home, sources.now?.() ?? new Date()),
+      pull: alarmPull.realAlarmPull(home),
+      log: (line) => appendDaemonLog(home, line, sources.now?.() ?? new Date()),
+    });
     let disarm = (): void => {};
     if (fatalWhy === null) {
       await new Promise<void>((settle) => {
@@ -1710,6 +1718,7 @@ export async function runDaemon(argv: string[], rawIo: Io, sources: DaemonComman
       io.stderr(`team daemon: ${fatalWhy}\n`);
     }
     disarm();
+    alarmPuller.stop();
     await sendServer?.stop();
     await machine.close();
     appendDaemonLog(home, 'daemon stopped', sources.now?.() ?? new Date());

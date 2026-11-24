@@ -18,6 +18,7 @@ import { budgetsInForceOf, watchInForceOf } from '../approve/approval.ts';
 import { daemonHealth, type DaemonHealth } from '../daemon/health.ts';
 import { sendHostLine, sendHostStanding, type SendHostStanding } from '../host/standing.ts';
 import { climbTargetGap } from '../watch/status-events.ts';
+import { ALARM_PIN_STANDING, outboxStanding } from '../alarms/outbox.ts';
 import { daemonStateAlive, readDaemonState } from '../daemon/state.ts';
 import { tempFolderRow, type DaemonTempDir, type TempFolderRow } from '../temp-folders.ts';
 import { daemonHostsNoWatch, hostedWatchRunning } from '../daemon/watch_display.ts';
@@ -1138,6 +1139,14 @@ function saidLine(read: CommandRead): string | null {
 export function climbTargetFindings(home: string, root: string): Finding[] {
   const gap = climbTargetGap(home, root);
   if (gap === null || gap === 'the team names no entity') return [];
+  if (gap.startsWith('no main team of the entity')) {
+    // FLO-1529: such alarms wait in this machine's alarm outbox for the machine that hosts the
+    // entity's orchestrator to pull. The row says how many wait and when they were last read.
+    const standing = outboxStanding(home);
+    const fetched = standing.lastFetched === null ? 'never fetched' : `last fetched ${standing.lastFetched}`;
+    const text = `this team's alarms wait in this machine's alarm outbox for the entity's orchestrator on another machine: ${String(standing.waiting)} waiting, ${fetched}; ${ALARM_PIN_STANDING}`;
+    return [{ level: standing.waiting > 0 || standing.lastFetched === null ? 'warn' : 'ok', text: plainLine(text) }];
+  }
   return [{ level: 'warn', text: plainLine(`this team's alarms reach nobody: ${gap}; the unread-lead alarm, the prompt escalation and the team-idle notice climb to the entity's main orchestrator`) }];
 }
 

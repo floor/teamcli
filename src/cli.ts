@@ -10,6 +10,7 @@ import { description, homepage, license, version } from './version.ts';
 // so a test can walk it: every command, `--help`, `-h` and a usage line.
 export const commands: Record<string, () => Promise<{ default: Command; USAGE: string }>> = {
   analyse: () => import('./commands/analyse.ts'),
+  alarms: () => import('./commands/alarms.ts'),
   brief: () => import('./commands/brief.ts'),
   check: () => import('./commands/check.ts'),
   checkpoint: () => import('./commands/checkpoint.ts'),

@@ -32,6 +32,7 @@ import {
   parseMessageDisplayValue,
 } from '../settings/message-display.ts';
 import { ownerReplyToValueProblem, parseOwnerReplyToValue } from '../settings/owner-reply.ts';
+import { alarmSourcesValueProblem, parseAlarmSourcesValue } from '../settings/alarm-sources.ts';
 import { parseSenderLineValue, senderLineValueProblem } from '../settings/sender-line.ts';
 import { WEBHOOK_SENDER_DEADLINE_MAX_MS, WEBHOOK_SENDER_DEADLINE_MIN_MS, WEBHOOK_SENDER_DEADLINE_MS } from '../settings/webhook-sender.ts';
 import { EVENT_SEGMENT_MB, EVENT_SEGMENT_MB_MAX, EVENT_THRESHOLDS } from './events.ts';
@@ -134,6 +135,7 @@ export const ENFORCED_POLICY_NAMES = [
   'model-rule',
   'swap-wait-seconds',
   'owner-reply-to',
+  'alarm-sources',
   'codex-daemon',
   'grok-command-deny',
   'idle-threshold',
@@ -350,6 +352,7 @@ export const POLICY_NAME_ALIASES: Readonly<Record<string, CataloguePolicyName>> 
   model_rule: 'model-rule',
   swap_wait_seconds: 'swap-wait-seconds',
   owner_reply_to: 'owner-reply-to',
+  alarm_sources: 'alarm-sources',
   codex_daemon: 'codex-daemon',
   grok_command_deny: 'grok-command-deny',
   idle_threshold: 'idle-threshold',
@@ -1798,6 +1801,18 @@ export const POLICY_CATALOGUE: Readonly<Record<CataloguePolicyName, PolicySpec<a
   // left on; `on` is only within an inherited `on`, so a level that turned the daemon off is not
   // turned back on lower down. The runtime reader that consumes this value is owned elsewhere;
   // this entry is only the name, its alias and the value rule.
+  // The machines whose alarm outbox this machine pulls for the entity's orchestrator (FLO-1529):
+  // `name=ssh-target` pairs. The empty default names none, and nothing is pulled.
+  'alarm-sources': {
+    name: 'alarm-sources',
+    kind: 'enforced',
+    levels: ['entity'],
+    defaultValue: '',
+    gateLifting: false,
+    parseValue: (raw: unknown) => (parseAlarmSourcesValue(raw) === null ? null : String(raw).trim()),
+    valueProblem: alarmSourcesValueProblem,
+    isWithin: () => true,
+  },
   'codex-daemon': {
     name: 'codex-daemon',
     kind: 'enforced',
