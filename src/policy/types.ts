@@ -1801,7 +1801,7 @@ export const POLICY_CATALOGUE: Readonly<Record<CataloguePolicyName, PolicySpec<a
   // left on; `on` is only within an inherited `on`, so a level that turned the daemon off is not
   // turned back on lower down. The runtime reader that consumes this value is owned elsewhere;
   // this entry is only the name, its alias and the value rule.
-  // The machines whose alarm outbox this machine pulls for the entity's orchestrator (FLO-1529):
+  // The machines whose alarm outbox this machine pulls for the entity's orchestrator:
   // `name=ssh-target` pairs. The empty default names none, and nothing is pulled.
   'alarm-sources': {
     name: 'alarm-sources',

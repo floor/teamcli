@@ -1700,7 +1700,7 @@ export async function runDaemon(argv: string[], rawIo: Io, sources: DaemonComman
           log: (line) => appendDaemonLog(home, line, sources.now?.() ?? new Date()),
         })
       : null;
-    // FLO-1529: alarms kept on another machine for an entity orchestrator here, pulled while an
+    // Alarms kept on another machine for an entity orchestrator here, pulled while an
     // entity names that machine in its alarm-sources policy. Nothing runs without one.
     const alarmPull = await import('../daemon/alarm-pull.ts');
     const alarmPuller = alarmPull.startAlarmPuller({

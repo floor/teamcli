@@ -1,5 +1,5 @@
 // The `alarm-sources` policy in force for an entity: the machines whose alarm outbox this machine
-// pulls for the entity's orchestrator (FLO-1529). Entity-level only, from signed declarations; an
+// pulls for the entity's orchestrator. Entity-level only, from signed declarations; an
 // expired one is unset, as everywhere in the chain. No declaration: no machine, nothing pulled.
 import { parseAlarmSourcesValue, type AlarmSource } from '../settings/alarm-sources.ts';
 import { readEntityPolicySource } from './sources.ts';

@@ -1,4 +1,4 @@
-// `team alarms`: alarms between machines (FLO-1529, first slice).
+// `team alarms`: alarms between machines (first slice).
 //
 // On a machine whose teams' entity has its main orchestrator elsewhere, a climb is kept in the
 // alarm outbox (src/alarms/outbox.ts). `export` prints what waits and `ack` marks what another

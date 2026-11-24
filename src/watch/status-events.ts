@@ -788,7 +788,7 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
   let teamIdleEpisode: { since: number; told: boolean } | null = null;
 
   /**
-   * FLO-1516's notice, once per episode: every seat that is not stopped, parked or a person's,
+   * The team-idle notice, once per episode: every seat that is not stopped, parked or a person's,
    * the lead included, idle at its prompt (never held by the native gate) for `watch.team_idle`,
    * while some seat has work open. The entity's main orchestrator is told what is open; the
    * entity's own main team has nobody above its lead and sends nothing. A seat that works again,

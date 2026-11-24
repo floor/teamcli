@@ -1140,7 +1140,7 @@ export function climbTargetFindings(home: string, root: string): Finding[] {
   const gap = climbTargetGap(home, root);
   if (gap === null || gap === 'the team names no entity') return [];
   if (gap.startsWith('no main team of the entity')) {
-    // FLO-1529: such alarms wait in this machine's alarm outbox for the machine that hosts the
+    // Such alarms wait in this machine's alarm outbox for the machine that hosts the
     // entity's orchestrator to pull. The row says how many wait and when they were last read.
     const standing = outboxStanding(home);
     const fetched = standing.lastFetched === null ? 'never fetched' : `last fetched ${standing.lastFetched}`;

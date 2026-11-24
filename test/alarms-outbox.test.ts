@@ -1,4 +1,4 @@
-// FLO-1529, first slice: an alarm with no entity orchestrator on this machine is kept, signed, in
+// First slice: an alarm with no entity orchestrator on this machine is kept, signed, in
 // the alarm outbox once per id, for every climb kind; another machine pulls it into the entity
 // orchestrator's mailbox once, acknowledges it, and a second pull takes nothing. Homes, registries
 // and the remote machine are synthetic: the "ssh" runner calls the outbox functions in-process.
