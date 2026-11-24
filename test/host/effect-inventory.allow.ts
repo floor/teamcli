@@ -94,7 +94,7 @@ export const DYNAMIC: Record<string, string> = {
 export const FFI: Record<string, string> = {
   'src/process-kernel.ts': 'proc_pidinfo/sysctl/sandbox_check: kernel process reads',
   'src/process-parent-adapter.ts': 'proc_pidinfo (macOS only; Linux reads /proc/<pid>/stat): a kernel read of a process parent and birth',
-  'src/host/peer.ts': 'getsockopt/proc_pidinfo/sandbox_check: socket peer and process reads',
+  'src/host/peer.ts': 'getsockopt/proc_pidinfo/sandbox_check (macOS), getsockopt from libc (Linux, with /proc reads): socket peer and process reads',
   'src/herdr-direct.ts': 'socket/connect/write/read to herdr for the read methods directRequestOf admits only (agent list, workspace list, pane process-info, pane get, pane list, the styled pane read)',
   'src/bus/relative-read.ts': 'openat with O_RDONLY only: a link-free read walk',
   'src/lock/flock.ts': 'flock on a descriptor its caller opened; a lock file opened for writing passes the guard at its open',

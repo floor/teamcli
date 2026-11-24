@@ -16,6 +16,7 @@ import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { budgetsInForceOf, watchInForceOf } from '../approve/approval.ts';
 import { daemonHealth, type DaemonHealth } from '../daemon/health.ts';
+import { sendHostLine, sendHostStanding, type SendHostStanding } from '../host/standing.ts';
 import { daemonStateAlive, readDaemonState } from '../daemon/state.ts';
 import { tempFolderRow, type DaemonTempDir, type TempFolderRow } from '../temp-folders.ts';
 import { daemonHostsNoWatch, hostedWatchRunning } from '../daemon/watch_display.ts';
@@ -98,6 +99,8 @@ export type DoctorSources = {
   /** The temporary folder the running daemon recorded at its start. Absent: the temp-folder row
    *  is not reported, so a test that does not read the machine prints none. */
   daemonTempDir?(home: string): DaemonTempDir;
+  /** Whether this machine's send host runs, and why not. Absent: doctor says nothing about it. */
+  sendHost?(home: string): Promise<SendHostStanding>;
   /** The temporary folder this process answers (`os.tmpdir()`). Absent: the system's. */
   ownTempDir?(): string;
   /** The entity's secret store, asked only whether it holds an entry by name (never for a value).
@@ -213,6 +216,7 @@ export const realSources: DoctorSources = {
   },
   daemonHealth,
   daemonTempDir: readDaemonTempDir,
+  sendHost: (home) => sendHostStanding(home),
   managedClaudeSettings: () => managedClaudeSettings(),
   secretStore: (entity) => systemSecretStore({ home: homedir(), ...(entity === null || entity === '' ? {} : { entity }) }),
 };
@@ -1127,6 +1131,14 @@ function saidLine(read: CommandRead): string | null {
   return null;
 }
 
+/** The send host row: `ok` while it answers, `warn` with its own last word while it does not;
+ *  nothing when the daemon does not run it. */
+export function sendHostFindings(standing: SendHostStanding | null): Finding[] {
+  if (standing === null || standing.kind === 'off') return [];
+  if (standing.kind === 'running') return [{ level: 'ok', text: 'the send server is running' }];
+  return [{ level: 'warn', text: plainLine(sendHostLine(standing)!) }];
+}
+
 /** The temp-folder row: the daemon's recorded folder against the seats'. A seat's folder is
  *  this process's own when doctor runs in one of the terminal host's panes, where the seats' own
  *  environment is; otherwise it is the folder a pane `team up` starts gets. Nothing is reported
@@ -1312,6 +1324,7 @@ export async function runDoctor(argv: string[], io: Io, sources: DoctorSources):
   // A focused report (`--login`, `--jules`) carries only its own findings.
   const focused = loginOnly || julesOnly;
   const health = sources.daemonHealth === undefined || focused ? null : await sources.daemonHealth(sources.home);
+  const sendHost = sources.sendHost === undefined || focused ? null : await sources.sendHost(sources.home);
   // The caller is placed once: the budget checks read it, and so does the temp-folder row, which
   // measures a seat's own folder when it runs in one of the terminal host's panes.
   const caller = focused ? null : callerOf(io);
@@ -1350,6 +1363,8 @@ export async function runDoctor(argv: string[], io: Io, sources: DoctorSources):
         ...widenedGrantNotes(sources.home, sources.now()).map((text): Finding => ({ level: 'note', text })),
         // Whether the daemon and the seats keep their temporary files in one folder.
         ...tempFolderFindings(sources, caller),
+        // Whether the machine's send host runs, and its own last word when it does not.
+        ...sendHostFindings(sendHost),
         // The team's hold, when one stands: the last line before the summary.
         ...holdFindings(dirname(loaded.path), sources),
       ];
