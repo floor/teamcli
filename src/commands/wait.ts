@@ -7,11 +7,14 @@
 // read for each command) where an entity identity applies to the folder, and otherwise through the
 // seat's own `gh` login, checked with `gh auth status` first. No working login refuses at once.
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { readArgs } from '../args.ts';
 import { callerOf, describeCaller } from '../caller.ts';
 import { withoutFileOffer } from '../file/load.ts';
 import { readTeamConfig } from '../file/team-config.ts';
+import { placedCallerTeam } from '../registry/binding.ts';
 import type { Command, Io } from '../io.ts';
 import {
   CI_WAIT_INTERVAL_MS,
@@ -94,6 +97,14 @@ function usage(io: Io, why: string): number {
 
 const firstLine = (text: string): string => text.trim().split('\n')[0] ?? '';
 
+/** Whether `folder` is inside a git checkout: a `.git` entry in it or any folder above it. */
+function inCheckout(folder: string): boolean {
+  for (let at = folder; ; at = dirname(at)) {
+    if (existsSync(join(at, '.git'))) return true;
+    if (dirname(at) === at) return false;
+  }
+}
+
 /** The PR as GitHub names it, read through the first route that has a working login. */
 function resolvePr(github: GitHubRun, cwd: string, pr: number, repo: string | undefined): { ok: true; via: 'team-gh' | 'gh'; repo: string; pr: number; url: string } | { ok: false; why: string } {
   const view = ['pr', 'view', String(pr), '--json', 'number,url', ...(repo === undefined ? [] : ['--repo', repo])];
@@ -158,7 +169,10 @@ export async function runWait(argv: string[], io: Io, sources: WaitSources = rea
   if (caller.kind !== 'seat') {
     return refuse(io, `only a seat of this team waits on CI; this call is ${caller.kind === 'owner' ? 'the owner' : describeCaller(caller)}`);
   }
-  const loaded = readTeamConfig(io.cwd, { home: sources.home });
+  // The pane places the seat before the folder does, as a send does: a lead sitting in its lobby,
+  // or in another team's folder, is still the seat of the team whose state records its pane.
+  const placed = placedCallerTeam(sources.home, io);
+  const loaded = readTeamConfig(placed === null ? io.cwd : placed.root, { home: sources.home });
   if (!loaded.ok) {
     const message = loaded.errors.map((problem) => problem.message).join('; ');
     return refuse(io, withoutFileOffer(message) || 'the team file cannot be read');
@@ -168,7 +182,10 @@ export async function runWait(argv: string[], io: Io, sources: WaitSources = rea
     return refuse(io, `only a seat of this team waits on CI; this call is ${describeCaller(caller)}`);
   }
 
-  const pr = resolvePr(sources.github, io.cwd, Number(prText), repo);
+  // GitHub is read from the folder the seat runs in when that is a checkout (its remote names the
+  // repository), and from the team's own root otherwise, such as the lobby.
+  const cwd = inCheckout(io.cwd) ? io.cwd : root;
+  const pr = resolvePr(sources.github, cwd, Number(prText), repo);
   if (!pr.ok) return refuse(io, pr.why);
   const label = `#${String(pr.pr)} (${pr.repo})`;
   const nowMs = sources.now().getTime();
@@ -190,7 +207,7 @@ export async function runWait(argv: string[], io: Io, sources: WaitSources = rea
   }
 
   const wait: CiWait = {
-    v: 1, id, root, session: team.session, seat: caller.name, project: team.project, cwd: io.cwd,
+    v: 1, id, root, session: team.session, seat: caller.name, project: team.project, cwd,
     via: pr.via, repo: pr.repo, pr: pr.pr, url: pr.url, started: new Date(nowMs).toISOString(),
   };
   writeCiWait(sources.home, wait);
