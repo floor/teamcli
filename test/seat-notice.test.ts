@@ -491,6 +491,98 @@ describe('who is told', () => {
   });
 });
 
+describe('the main orchestrator runs on another machine', () => {
+  type Kept = { seat: string; body: string; id: string };
+  const remote = (answer: 'queued' | 'none' | 'failed' = 'queued') => {
+    const kept: Kept[] = [];
+    const keepRemote = (seat: string, body: string, id: string): 'queued' | 'none' | 'failed' => {
+      if (answer === 'queued') kept.push({ seat, body, id });
+      return answer;
+    };
+    return { kept, keepRemote };
+  };
+
+  test('a lead that exited: its seats\' notice is kept in the alarm outbox, once per episode', async () => {
+    const r = remote();
+    const w = world({ main: () => null, keepRemote: r.keepRemote });
+    const gone = seat('lead', { running: false, quiet: false, recorded: 'ready' });
+    await w.at(T0, [gone, working('a')]);
+    await w.at(T0 + 1_000, [gone, seat('a')]);
+    await w.at(T0 + 1_000 + SETTLE, [gone, seat('a')]);
+    await w.at(T0 + 1_000 + SETTLE + 60_000, [gone, seat('a')]);
+    expect(w.sent).toEqual([]);
+    expect(r.kept.filter((one) => one.body.includes('a is idle'))).toHaveLength(1);
+    // The lead's own exit climbs too, with its restart command.
+    expect(r.kept.filter((one) => one.seat === 'lead' && one.body.includes('team restart lead'))).toHaveLength(1);
+    expect(r.kept).toHaveLength(2);
+    const alarm = r.kept.find((one) => one.body.includes('a is idle'))!;
+    expect(alarm.body).toContain('Team acme: its lead lead cannot be reached');
+    expect(alarm.id).toMatch(/^evt-seat-notice-[0-9a-f-]{36}$/);
+    expect(alarm.seat).toBe('a');
+    expect(w.logged.some((one) => one.includes('alarm outbox'))).toBe(true);
+  });
+
+  test('a lead whose delivery failed: the same', async () => {
+    const r = remote();
+    const w = world({ main: () => null, keepRemote: r.keepRemote, refuse: (target) => target.seat === 'lead' });
+    await w.at(T0, [seat('lead'), working('a')]);
+    await w.at(T0 + 1_000, [seat('lead'), seat('a')]);
+    await w.at(T0 + 1_000 + SETTLE, [seat('lead'), seat('a')]);
+    expect(r.kept).toHaveLength(1);
+  });
+
+  test('the lead\'s own trouble, and a trouble only kept in its inbox, are kept for the main orchestrator too', async () => {
+    const own = remote();
+    const w1 = world({ main: () => null, keepRemote: own.keepRemote });
+    const held = seat('lead', { kind: 'permission', prompt: true, quiet: false });
+    await w1.at(T0, [held]);
+    await w1.at(T0 + STUCK_CONFIRM_MS, [held]);
+    expect(own.kept).toHaveLength(1);
+    expect(own.kept[0]!.body).toContain('lead is stuck since');
+    expect(own.kept[0]!.seat).toBe('lead');
+
+    const inbox = remote();
+    const w2 = world({ main: () => null, keepRemote: inbox.keepRemote, toldElsewhere: () => 'kept' });
+    const stuck = seat('a', { kind: 'permission', prompt: true, quiet: false });
+    await w2.at(T0, [seat('lead'), stuck]);
+    await w2.at(T0 + STUCK_CONFIRM_MS, [seat('lead'), stuck]);
+    expect(w2.sent).toEqual([]);
+    expect(inbox.kept).toHaveLength(1);
+    expect(inbox.kept[0]!.body).toContain('has this waiting in its inbox');
+  });
+
+  test('a lead that takes the notice: nothing is kept', async () => {
+    const r = remote();
+    const w = world({ main: () => null, keepRemote: r.keepRemote });
+    await w.at(T0, [seat('lead'), working('a')]);
+    await w.at(T0 + 1_000, [seat('lead'), seat('a')]);
+    await w.at(T0 + 1_000 + SETTLE, [seat('lead'), seat('a')]);
+    expect(w.sent.map((one) => one.target.seat)).toEqual(['lead']);
+    expect(r.kept).toEqual([]);
+  });
+
+  test('no outbox applies (no entity): as before; an outbox that fails is tried again, then logged', async () => {
+    const none = remote('none');
+    const w1 = world({ main: () => null, keepRemote: none.keepRemote });
+    const gone = seat('lead', { running: false, quiet: false, recorded: 'ready' });
+    await w1.at(T0, [gone, working('a')]);
+    await w1.at(T0 + 1_000, [gone, seat('a')]);
+    for (let i = 0; i < NOTICE_TRIES + 2; i += 1) await w1.at(T0 + 1_000 + SETTLE + i, [gone, seat('a')]);
+    expect(w1.logged.filter((one) => one.includes('no main orchestrator is named'))).toHaveLength(1);
+
+    const failed = remote('failed');
+    const w2 = world({ main: () => null, keepRemote: failed.keepRemote });
+    await w2.at(T0, [gone, working('a')]);
+    await w2.at(T0 + 1_000, [gone, seat('a')]);
+    for (let i = 0; i < NOTICE_TRIES + 2; i += 1) await w2.at(T0 + 1_000 + SETTLE + i, [gone, seat('a')]);
+    // The seat's notice and the exited lead's own: each tried, then logged once.
+    expect(w2.logged.filter((one) => one.includes('not delivered after')).sort()).toEqual([
+      `a: the seat notice was not delivered after ${String(NOTICE_TRIES)} tries (the alarm outbox did not take it)`,
+      `lead: the seat notice was not delivered after ${String(NOTICE_TRIES)} tries (the alarm outbox did not take it)`,
+    ]);
+  });
+});
+
 describe('the event wake', () => {
   test('the agent list wakes a pass when a seat leaves work, vanishes or turns blocked, and only then', () => {
     const memory = newProbeMemory();

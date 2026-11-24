@@ -15,7 +15,10 @@ import { startAlarmPuller } from '../src/daemon/alarm-pull.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { parseAlarmSourcesValue } from '../src/settings/alarm-sources.ts';
-import { climbUnreadLead, createSeatStatusEngine } from '../src/watch/status-events.ts';
+import { climbTargetFindings } from '../src/commands/doctor.ts';
+import { runSeatNotices } from '../src/watch/seat-notice.ts';
+import type { SeatObservation } from '../src/watch/check.ts';
+import { climbUnreadLead, createSeatStatusEngine, keepSeatNoticeRemote } from '../src/watch/status-events.ts';
 import { testIo } from './helpers.ts';
 
 const NOW = new Date('2026-11-24T14:00:00.000Z');
@@ -110,6 +113,55 @@ describe('every climb kind keeps its alarm when the orchestrator runs elsewhere'
     const ids = waitingAlarms(at.home).map((one) => one.payload.id);
     expect(ids).toHaveLength(1);
     expect(ids[0]).toStartWith('evt-prompt-climb-worker-1-');
+  });
+
+  test('the seat notice: kept signed, once per episode, and counted by the doctor row', async () => {
+    const at = server();
+    const notice = { home: at.home, root: at.root, project: 'crew', seat: 'worker', id: 'evt-seat-notice-1', text: 'Team crew: its lead lead cannot be reached', at: NOW.toISOString() };
+    expect(keepSeatNoticeRemote(notice)).toBe('queued');
+    expect(keepSeatNoticeRemote({ ...notice, text: 'again' })).toBe('queued');
+    const waiting = waitingAlarms(at.home);
+    expect(waiting.map((one) => one.payload.text)).toEqual(['Team crew: its lead lead cannot be reached']);
+    expect(verifyAlarm(waiting[0]!, createPublicKey(alarmPublicKeyPem(at.home)))).toBe(true);
+    expect(climbTargetFindings(at.home, at.root)[0]!.text).toContain('1 waiting');
+
+    // Through the notice pass itself: an exited lead's idle seat, on a machine with no main team.
+    const seatOf = (name: string, patch: Partial<SeatObservation>): SeatObservation => ({
+      name, seat: { cli: 'codex', model: 'm', version: '1', display: name }, herdr: true, screen: { kind: 'idle' }, cli: 'codex', identity: 'same',
+      running: true, recorded: 'ready', quiet: true, working: false, prompt: false, parked: false, stopped: false, dialogText: null, ...patch,
+    }) as SeatObservation;
+    const gone = seatOf('lead', { running: false, quiet: false });
+    const pass = (now: number, a: SeatObservation) => runSeatNotices({
+      dir: join(at.root, '.agents'), root: at.root, session: 'crew', project: 'crew', lead: 'lead', observations: [gone, a], nativeWorking: new Set(), now,
+      delayOf: () => 10_000, history: () => [], main: () => null,
+      keepRemote: (seat, text, id) => keepSeatNoticeRemote({ home: at.home, root: at.root, project: 'crew', seat, id, text, at: new Date(now).toISOString() }),
+      send: async () => ({ ok: false, text: 'unexpected' }), log: () => {},
+    });
+    const t = NOW.getTime();
+    await pass(t, seatOf('worker', { working: true, quiet: false, screen: { kind: 'working' } as SeatObservation['screen'] }));
+    await pass(t + 1_000, seatOf('worker', {}));
+    await pass(t + 11_000, seatOf('worker', {}));
+    await pass(t + 71_000, seatOf('worker', {}));
+    const kept = waitingAlarms(at.home).filter((one) => one.payload.id.startsWith('evt-seat-notice-') && one.payload.id !== 'evt-seat-notice-1');
+    // The worker's idle notice and the exited lead's own, each once across four passes.
+    expect(kept.map((one) => one.payload.seat).sort()).toEqual(['lead', 'worker']);
+    const worker = kept.find((one) => one.payload.seat === 'worker')!;
+    expect(worker.payload).toMatchObject({ entity: 'floor', project: 'crew' });
+    expect(worker.payload.text).toContain('worker is idle since');
+    expect(kept.find((one) => one.payload.seat === 'lead')!.payload.text).toContain('team restart lead');
+  });
+
+  test('the seat notice is not kept where the main team runs here, or for a team with no entity', () => {
+    const here = mac();
+    expect(keepSeatNoticeRemote({ home: here.home, root: here.root, project: 'floor', seat: 'x', id: 'evt-seat-notice-2', text: 't', at: NOW.toISOString() })).toBe('none');
+    expect(existsSync(alarmOutboxDir(here.home))).toBe(false);
+    const dir = base();
+    const root = join(dir, 'solo');
+    const home = join(dir, 'home');
+    mkdirSync(join(root, '.agents'), { recursive: true });
+    upsertTeam(home, teamIdOf(root), { project: 'solo', session: 'solo', root, roster: [{ agent: 'agt_lead00000000', seat: 'lead', role: 'coordinator', leads: true }], lifecycle: 'running' });
+    expect(keepSeatNoticeRemote({ home, root, project: 'solo', seat: 'x', id: 'evt-seat-notice-3', text: 't', at: NOW.toISOString() })).toBe('none');
+    expect(existsSync(alarmOutboxDir(home))).toBe(false);
   });
 
   test('a team with no entity keeps nothing', () => {

@@ -139,6 +139,7 @@ import {
   type StatusWaitResult,
   type StatusWaitSeat,
   type StatusClimb,
+  keepSeatNoticeRemote,
 } from '../watch/status-events.ts';
 import { mailTreeIn, seatMailDirIn } from '../queue/mail-tree.ts';
 import { floorState } from '../queue/floor.ts';
@@ -2922,6 +2923,7 @@ async function sendSeatNotices(
       },
       leaseOf: (seat) => liveLeases(root, now().getTime()).find((lease) => lease.seat === seat)?.id ?? null,
       main: () => readEntityOrchestrator(home, teamIdOf(root)),
+      keepRemote: (seat, body, id) => keepSeatNoticeRemote({ home, root, project: team.project, seat, id, text: body, at: now().toISOString() }),
       toldElsewhere: (seat, cause) => {
         const held = cause === 'dialog' || cause === 'login' ? prompted?.[seat] : blocked?.[seat];
         return held?.sent === true ? true : held?.kept === true ? 'kept' : false;
