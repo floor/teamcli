@@ -49,6 +49,7 @@ import { wakeAttemptOf } from '../src/watch/wake-attempt.ts';
 import { incarnationOf, prepareAttemptAs } from '../src/queue/wake-attempt.ts';
 import { reportStuckSeats, reportUnreadDrops, reportedPath, wakeBackoffMs, wakeLinesPath, wakeRetryDelayMs, WAKE_SLOW_MAX_AGE_MS, wakePath, wakeTryPath, wakeUnreadDrops } from '../src/watch/unread.ts';
 import { wakeHoldOf } from '../src/watch/wake-limit.ts';
+import { floorState, queuesFolder } from '../src/queue/floor.ts';
 import { writePolicySet } from '../src/policy/sources.ts';
 import { getPolicySpec } from '../src/policy/types.ts';
 import type { TypedWakeResult } from '../src/send/typed-wake.ts';
@@ -419,6 +420,73 @@ describe('wakeUnreadDrops', () => {
 
     expect(one.typed).toHaveLength(1);
     expect(one.enters).toBeGreaterThan(0);
+  });
+
+  describe('a floor that records no wake attempt', () => {
+    const OWN_POINTER = 'team: 2 unread messages waiting — read them all with: team drops --read --seat lead';
+    const unknownFloor = (made: World): void => {
+      const folder = queuesFolder(realpathSync(made.root));
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(join(folder, 'DEACTIVATING'), '{}\n');
+      expect(floorState(realpathSync(made.root), made.home).kind).toBe('unknown');
+    };
+    const pass = async (box: string, also = false) => {
+      const made = world();
+      const team = teamOf(teamText(made.root, lobbyDir(made.home)));
+      unknownFloor(made);
+      updateState(made.dir, (state) => {
+        state.sessions.acme = { seats: { lead: { stage: 'ready' as const, pane: 'w1:p1', agent_session: 'one-launch' } } } as never;
+      });
+      seedMessage(made, 'acme', 'lead', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+      if (also) seedMessage(made, 'acme', 'lead', UNREAD_B, 'second\n\nmessage', new Date(NOW.getTime() - 11 * MIN + 1));
+      const one = pane(claudeBox(box));
+      const said: string[] = [];
+      await wakeUnreadDrops(sceneOf(made, team, one, said, { sources: scripts(one, true) }), { unreadAfter: N });
+      return { one, said };
+    };
+
+    for (const [name, box] of [
+      ['a pointer line', OWN_POINTER],
+      ['a pointer line with its token', `${OWN_POINTER} [w:ab12]`],
+    ] as const) {
+      test(`${name} left in the box is taken out, and nothing is typed over it`, async () => {
+        const { one, said } = await pass(box);
+        expect(one.keys).toHaveLength(1);
+        expect(one.typed).toEqual([]);
+        expect(one.enters).toBe(0);
+        expect(said.some((line) => line.includes('an earlier wake line was still in its box'))).toBe(true);
+      });
+    }
+
+    test('the exact line of another unread message is taken out, and nothing is typed over it', async () => {
+      const line = (await pass('')).one.typed[0]!.replace('from the owner Read', 'second Read');
+      expect(line.startsWith('Message from owner')).toBe(true);
+      const { one, said } = await pass(line, true);
+      expect(one.keys).toHaveLength(1);
+      expect(one.typed).toEqual([]);
+      expect(one.enters).toBe(0);
+      expect(said.some((text) => text.includes('an earlier wake line was still in its box'))).toBe(true);
+    });
+
+    for (const [name, box] of [
+      ['words before a pointer line', `see ${OWN_POINTER}`],
+      ['words after a pointer line', `${OWN_POINTER} please`],
+      ['another seat\'s pointer line', OWN_POINTER.replace('--seat lead', '--seat helper')],
+      ['a pointer line with a malformed token', `${OWN_POINTER} [w:zz]`],
+      ['a pointer line whose plural does not agree', OWN_POINTER.replace('2 unread messages', '2 unread message')],
+      ['a person\'s draft', 'a sentence somebody is still writing'],
+    ] as const) {
+      test(`${name} stays a draft`, async () => {
+        const { said } = await pass(box);
+        expect(said.some((line) => line.includes('an earlier wake line was still in its box'))).toBe(false);
+      });
+    }
+
+    test('a near-copy of an unread message\'s line stays a draft', async () => {
+      const line = (await pass('')).one.typed[0]!;
+      const { said } = await pass(`${line} now`, true);
+      expect(said.some((text) => text.includes('an earlier wake line was still in its box'))).toBe(false);
+    });
   });
 
   test('a refused wake attempt leaves no reservation, so a second pass may still try', async () => {

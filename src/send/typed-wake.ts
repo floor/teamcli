@@ -489,6 +489,18 @@ async function withdrawLine(
 }
 
 /**
+ * Whether a box's whole text is exactly a line TeamCLI types into this seat, on a floor that kept
+ * no record of it: the pointer line for this seat, or one of `messageLines`, each with or without
+ * its attempt token. Anything before, after or between those words is somebody's draft.
+ */
+export function isOwnWakeLine(text: string, seat: string, messageLines: () => readonly string[]): boolean {
+  const bare = text.replace(/ \[w:[0-9a-f]{4}\]$/, '');
+  const pointer = /^team: ([1-9][0-9]*) unread message(s?) waiting — read them all with: team drops --read --seat (\S+)$/.exec(bare);
+  if (pointer !== null) return pointer[3] === seat && (pointer[1] === '1') === (pointer[2] === '');
+  return messageLines().includes(bare);
+}
+
+/**
  * An earlier wake's own line, left in the box when its Enter did not submit it. Two spaced looks
  * must show a screen with no turn running and a box holding exactly one of `lines`, then only that
  * line is removed with the profile's clear keys. Other text, a dialog, a working screen or an

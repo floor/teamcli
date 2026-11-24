@@ -81,11 +81,11 @@ import { AGENT_ID_PATTERN, getAgent } from '../registry/agents.ts';
 import { getTeam, teamIdOf } from '../registry/teams.ts';
 import { isBareShellPane } from '../send/daemon.ts';
 import { RUNTIME_RULE as LEAD_REPORT_RULE } from '../send/endpoint-notice.ts';
-import { deliverTrigger, draftNote, TRIGGER_TAKEN_NOTE, type DeliverHost } from '../send/deliver.ts';
+import { captureDraft, deliverTrigger, draftNote, TRIGGER_TAKEN_NOTE, type DeliverHost } from '../send/deliver.ts';
 import { appendHistory, readHistory, type HistoryEntry } from '../send/history.ts';
 import { dropMessage, readTriggerLine, socketWakeHint } from '../send/native.ts';
 import { logLine } from '../log.ts';
-import { clearLeftoverWake, deliverLeadTypedWake, pointerLine, type TypedWakeHost } from '../send/typed-wake.ts';
+import { clearLeftoverWake, deliverLeadTypedWake, isOwnWakeLine, pointerLine, type TypedWakeHost } from '../send/typed-wake.ts';
 import { isMainOrchestrator, LAST_RESORT_NOTE, lastResortRefusal, pushTriedAtOf, SEAT_STATUS_RULE, spendLastResort } from '../send/main-pane-fallback.ts';
 import { DEFAULT_WATCH_WAKE_TRIES } from '../profiles/profile.ts';
 import {
@@ -1384,17 +1384,17 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
       // An earlier wake's own line still in the box blocks every later wake, and a person's next
       // words would join it. Exactly that line comes out; the next pass wakes on the empty box.
       // The main orchestrator never reaches this point: its pane has only the last-resort line.
-      if (kind === 'unsent' && seat.human !== true) {
-        const sent = sentWakeLines({ root: scene.root, session: scene.session, seat: seat.name, incarnation: seatIncarnation(scene.dir, scene.session, seat.name, pane) }, home);
-        const leftover = sent.length === 0 ? null : await clearLeftoverWake(leadWakeHost(scene, pane), pane, seat.cli, sent, {
+      const tookOutLeftover = async (lines: readonly string[]): Promise<boolean> => {
+        const leftover = lines.length === 0 ? null : await clearLeftoverWake(leadWakeHost(scene, pane), pane, seat.cli, lines, {
           beforeEachKey: () => paneStillSeats(scene, seat.name, pane, adapterSeat),
         });
-        if (leftover !== null) {
-          scene.say(`${seat.name}: an earlier wake line was still in its box: ${leftover.note}`, false);
-          logLine(join(scene.root, '.agents'), 'watch', seat.name, `leftover wake line: ${leftover.note}`, scene.now);
-          continue;
-        }
-      }
+        if (leftover === null) return false;
+        scene.say(`${seat.name}: an earlier wake line was still in its box: ${leftover.note}`, false);
+        logLine(join(scene.root, '.agents'), 'watch', seat.name, `leftover wake line: ${leftover.note}`, scene.now);
+        return true;
+      };
+      if (kind === 'unsent' && seat.human !== true
+        && await tookOutLeftover(sentWakeLines({ root: scene.root, session: scene.session, seat: seat.name, incarnation: seatIncarnation(scene.dir, scene.session, seat.name, pane) }, home))) continue;
       // The oldest due message that verifies supplies the audit: the read the trigger names
       // serves the whole folder, and the history line says which message the wake was for. A
       // message that does not verify cannot be read, so it neither earns a wake nor spends one,
@@ -1451,6 +1451,19 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
           ? null
           : readTriggerLine(seat.name, scene.session, sender, seat.cli, wakeHint);
       if (line === null) continue;
+      // A floor that records no attempt leaves no list of sent lines, so an earlier wake's line is
+      // known by its exact form here, before the draft rule below could keep it as a person's.
+      if (kind === 'unsent' && seat.human !== true && !boxHoldsText(seat.cli, line, screen)) {
+        const drawn = captureDraft(seat.cli, screen);
+        const own = 'text' in drawn && isOwnWakeLine(drawn.text, seat.name, () => freshNow.flatMap((one) => {
+          const unread = payloadOf(dropDir, one.id, home);
+          const from = unread === null ? null : wakeTrigger(unread, home, { root: scene.root, session: scene.session, team: scene.team }, scene.now, wordsNow());
+          if (from === null) return [];
+          return [readTriggerLine(seat.name, scene.session, from, seat.cli), readTriggerLine(seat.name, scene.session, from, seat.cli, socketWakeHint(one.id))]
+            .filter((text): text is string => text !== null);
+        }));
+        if (own && await tookOutLeftover([drawn.text])) continue;
+      }
       // The typed retry submits a box that already holds exactly its line, and leaves every
       // other draft. A lead's draft is the exception the delivery below can keep: it copies
       // the text and puts it back, and types nothing when it cannot. The typed-wake seam has
