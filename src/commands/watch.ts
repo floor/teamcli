@@ -1822,7 +1822,13 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             (seat) => screenExcerpt(live, seat),
           );
           if (!quiet) {
-            const dueAt = await sendSeatNotices(sources.home, root, dir, team, session, passSeats, new Set(workingSinceNow.keys()), idleSinceNow, memory, sources.now, (seat) => state.seats[seat]?.launched?.cli_start?.[0] ?? null);
+            const dueAt = await sendSeatNotices(sources.home, root, dir, team, session, passSeats, new Set(workingSinceNow.keys()), idleSinceNow, memory, sources.now, (seat) => state.seats[seat]?.launched?.cli_start?.[0] ?? null,
+              (seat) => {
+                // The seat's recorded pane, where herdr lists a CLI that carries no other seat's name.
+                const pane = state.seats[seat]?.pane;
+                return pane !== undefined && live.agents.some((agent) => agent.pane === pane && agent.agent !== ''
+                  && (agent.name === null || agent.name === undefined || agent.name === '' || agent.name === seat));
+              });
             noticeTimer.schedule(dueAt, sources.now().getTime(), () => hosted.nudge?.());
           }
         }
@@ -2906,6 +2912,7 @@ async function sendSeatNotices(
   memory: Memory,
   now: () => Date,
   launchOf: (seat: string) => number | null,
+  recordedPaneRunsCli?: (seat: string) => boolean,
 ): Promise<number | null> {
   const blocked = memory.slots['blocked-notice'] as Record<string, PendingBlockedNotice> | undefined;
   const prompted = memory.slots['prompt-notice'] as Record<string, PendingPromptNotice> | undefined;
@@ -2915,6 +2922,7 @@ async function sendSeatNotices(
       nativeTurn: (seat) => (nativeIdleSince.has(seat) ? lastFinishedTurn(dir, session, seat) : probedTurn(dir, session, seat)),
       now: now().getTime(),
       launchOf,
+      ...(recordedPaneRunsCli === undefined ? {} : { recordedPaneRunsCli }),
       delayOf: (seat) => seatNoticeDelay(home, root, team, seat, now()),
       history: () => {
         const read = readHistory(team.project, root, home);

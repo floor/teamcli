@@ -45,10 +45,19 @@ export type SeatReading =
 
 /** What one observation says about the seat, for this module alone. A stopped or parked seat is
  *  someone's decision and is not watched here. */
-export function seatReadingOf(seat: SeatObservation, nativeWorking: ReadonlySet<string>): SeatReading {
+export function seatReadingOf(
+  seat: SeatObservation,
+  nativeWorking: ReadonlySet<string>,
+  recordedPaneRunsCli?: (seat: string) => boolean,
+): SeatReading {
   if (seat.stopped || seat.parked) return { kind: 'off' };
   const exited: SeatReading = { kind: 'stuck', cause: 'exited', text: 'its CLI has exited' };
-  if (!seat.running) return seat.herdr && (seat.recorded === 'ready' || seat.recorded === 'named') ? exited : { kind: 'other' };
+  if (!seat.running) {
+    if (!seat.herdr || (seat.recorded !== 'ready' && seat.recorded !== 'named')) return { kind: 'other' };
+    // Herdr can list a seat's CLI on its recorded pane without the seat's name (after a restore):
+    // the pass found no agent by name, but a CLI is there, so nothing has exited.
+    return recordedPaneRunsCli?.(seat.name) === true ? { kind: 'other' } : exited;
+  }
   if (seat.identity === 'gone') return exited;
   const screen = seat.screen;
   switch (screen.kind) {
@@ -244,6 +253,9 @@ export type SeatNoticeInput = {
   main(): NoticeTarget | null;
   /** Whether the watch's older blocked or prompt notice already told the lead of this trouble. */
   toldElsewhere?(seat: string, cause: StuckCause): boolean | 'kept';
+  /** Whether the seat's recorded pane still runs a CLI that herdr lists without another seat's
+   *  name. A seat the pass found by no name is not exited while this holds. */
+  recordedPaneRunsCli?(seat: string): boolean;
   send(target: NoticeTarget, body: string, id: string): Promise<{ ok: boolean; text: string }>;
   log(line: string): void;
 };
@@ -291,7 +303,7 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
   const readings = new Map<string, SeatReading>();
   for (const observation of input.observations) {
     if (observation.seat === undefined) continue;
-    const seen = seatReadingOf(observation, input.nativeWorking);
+    const seen = seatReadingOf(observation, input.nativeWorking, input.recordedPaneRunsCli);
     const turn = seen.kind === 'idle' || seen.kind === 'stuck' ? input.nativeTurn?.(observation.name) ?? null : null;
     const reading: SeatReading = (seen.kind === 'idle' || seen.kind === 'stuck') && turn !== null ? { ...seen, turn } : seen;
     readings.set(observation.name, reading);
