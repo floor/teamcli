@@ -580,6 +580,12 @@ function copyFirstLine(sender: CopySender, n: number | null, text: string): stri
   return preview === '' ? copyHead(sender, n) : `${copyHead(sender, n)} ${preview}`;
 }
 
+/** The readable first line of one message for a reader outside a seat (a client, its bridge): the
+ *  verified sender and the start of what it says, exactly as a seat's delivered copy opens. */
+export function messageFirstLine(sender: CopySender, text: string): string {
+  return copyFirstLine(sender, 1, text);
+}
+
 /** The line that names a copy's message and delivery number, after its content (R4.1). */
 export function deliveryHeader(id: string, n: number): string {
   return n <= 1
@@ -600,18 +606,37 @@ export function channelAckLine(id: string): string {
   return `Acknowledge it with the ack tool, passing id ${id} and the offer from this notification's meta, once you have read it; until then it is delivered again.`;
 }
 
+/** How the delivery line carries the signed sender line a copy moved there. */
+const FROM_MARK = ' · from ';
+
+/** The carried text's opening signed sender line (`<name> · <address> · <model> · <UTC time> ·
+ *  admitted: …`) when it names this copy's sender, and the text after it. A copy says who wrote it
+ *  once, on its first line, so the rest of that line moves to the delivery line. Null when the text
+ *  opens any other way, which leaves it whole. */
+function senderLineOf(text: string, sender: CopySender): { line: string; body: string } | null {
+  const cut = text.indexOf('\n\n');
+  if (cut < 0) return null;
+  const line = text.slice(0, cut);
+  if (line.includes('\n') || !line.startsWith(`${sender.name} · `)) return null;
+  return { line, body: text.slice(cut + 2) };
+}
+
 /**
- * One copy's text: a first line with the verified sender and the start of the content, the text
+ * One copy's text: one header line with the verified sender and the start of the content, the text
  * the leg carries, then the line naming the message and delivery, and the ack line (the leg's own,
- * when it names one: a channel copy with an offer names the ack tool). A leg with a byte `limit`
+ * when it names one: a channel copy with an offer names the ack tool). The signed sender line the
+ * text opens with (address, model, the UTC send time, the admission) rides on the delivery line,
+ * so who wrote is said once at the top and the time once at the bottom. A leg with a byte `limit`
  * that the preview would pass keeps the sender on the first line and drops only the preview, so
  * the preview never changes which leg can carry a body.
  */
 export function wrapCopy(text: string, id: string, n: number, sender: CopySender, ack: string = ackLine(id), limit?: number): string {
-  const close = `${deliveryHeader(id, n)}\n${ack}`;
-  const whole = `${copyFirstLine(sender, n, text)}\n\n${text}\n\n${close}`;
+  const moved = senderLineOf(text, sender);
+  const carried = moved === null ? text : moved.body;
+  const close = `${deliveryHeader(id, n)}${moved === null ? '' : `${FROM_MARK}${moved.line}`}\n${ack}`;
+  const whole = `${copyFirstLine(sender, n, text)}\n\n${carried}\n\n${close}`;
   if (limit === undefined || Buffer.byteLength(whole, 'utf8') <= limit) return whole;
-  return `${copyHead(sender, n)}\n\n${text}\n\n${close}`;
+  return `${copyHead(sender, n)}\n\n${carried}\n\n${close}`;
 }
 
 /** The copy's text with its first line, delivery line and ack line taken off again, for a check
@@ -623,8 +648,12 @@ export function unwrapCopy(text: string, id: string): string {
   const start = text.indexOf('\n\n');
   const close = text.lastIndexOf(`\n\nmessage ${id} · delivery `);
   if (start < 0 || close < start + 2) return text;
-  if (text.slice(close + 2, text.length - tail.length).includes('\n')) return text;
-  return text.slice(start + 2, close);
+  const closeLine = text.slice(close + 2, text.length - tail.length);
+  if (closeLine.includes('\n')) return text;
+  const body = text.slice(start + 2, close);
+  // The signed sender line the copy moved to its delivery line goes back where the text had it.
+  const from = closeLine.indexOf(FROM_MARK);
+  return from < 0 ? body : `${closeLine.slice(from + FROM_MARK.length)}\n\n${body}`;
 }
 
 /**
@@ -637,5 +666,7 @@ export function copyFor(text: string, dropDir: string, id: string, stamped: bool
   const who = sender();
   const n = takeCopyNumber(dropDir, id, leg);
   if (n !== null) return wrapCopy(text, id, n, who);
-  return `${copyFirstLine(who, null, text)}\n\n${text}\n\nmessage ${id} · delivery not recorded — this may be a re-send\n${ackLine(id)}`;
+  const moved = senderLineOf(text, who);
+  const carried = moved === null ? text : moved.body;
+  return `${copyFirstLine(who, null, text)}\n\n${carried}\n\nmessage ${id} · delivery not recorded — this may be a re-send${moved === null ? '' : `${FROM_MARK}${moved.line}`}\n${ackLine(id)}`;
 }

@@ -2088,6 +2088,7 @@ export const CLIENT_MESSAGES_OUTPUT_SCHEMA: CommandSchemaSpec = {
           sent: { type: ['string', 'null'] },
           sent_display: { type: 'string', minLength: 1 },
           status: { type: 'string', enum: ['shown', 'refused'] },
+          first_line: { type: 'string', minLength: 1 },
           body: { type: 'string' },
         },
       },

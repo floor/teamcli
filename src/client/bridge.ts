@@ -40,7 +40,8 @@ const MAX_BACKOFF_MS = 300_000;
 const FULL_READ_MS = 60_000;
 const PING_RETRY_MS = 900_000;
 
-export type BridgeRow = { id: string; sent: string; body: string };
+/** One reply as the bridge reads it; `firstLine` is who wrote it and the start of what it says. */
+export type BridgeRow = { id: string; sent: string; body: string; firstLine?: string };
 export type BridgePage =
   | { ok: true; rows: BridgeRow[]; refused: string[] }
   | { ok: false; code: string; why: string };
@@ -385,7 +386,7 @@ function clientReader(grantFile: string, keyFile: string, io: Io, sources: { hom
     const argv = ['--client', grantFile, '--key', keyFile, '--limit', String(limit), ...(since === null ? [] : ['--since', since]), '--json'];
     runClientMessages(readArgs(argv, ['client', 'key', 'since', 'ack', 'limit', 'request-id'], ['json', 'follow']), quiet, sources, true);
     type Doc = {
-      rows?: { id: string; sent: string | null; status: string; body?: string }[];
+      rows?: { id: string; sent: string | null; status: string; body?: string; first_line?: string }[];
       error?: { code?: string; message?: string };
     };
     let doc: Doc;
@@ -400,7 +401,9 @@ function clientReader(grantFile: string, keyFile: string, io: Io, sources: { hom
     const rows: BridgeRow[] = [];
     const refused: string[] = [];
     for (const row of doc.rows) {
-      if (row.status === 'shown' && typeof row.sent === 'string') rows.push({ id: row.id, sent: row.sent, body: row.body ?? '' });
+      if (row.status === 'shown' && typeof row.sent === 'string') {
+        rows.push({ id: row.id, sent: row.sent, body: row.body ?? '', ...(typeof row.first_line === 'string' ? { firstLine: row.first_line } : {}) });
+      }
       else if (row.status === 'refused') refused.push(row.id);
     }
     return { ok: true, rows, refused };

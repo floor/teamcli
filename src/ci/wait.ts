@@ -25,6 +25,7 @@ import {
   type ProcessProbe,
 } from './wait-record.ts';
 import { mkdirSync, openSync } from '../host/guarded-fs.ts';
+import { hostedCommit } from '../host/request-scope.ts';
 
 /** Five failed reads in a row end the wait: GitHub, the identity or the network is not answering. */
 const CI_READ_ERRORS = 5;
@@ -231,12 +232,18 @@ export async function ciWaitTick(input: {
 
 type Spawn = (command: string, args: readonly string[], options: Record<string, unknown>) => { pid?: number; unref(): void };
 
+/** The real start, behind the hosted effect guard as every process a command starts is. */
+function startDetached(command: string, args: readonly string[], options: Record<string, unknown>): { pid?: number; unref(): void } {
+  hostedCommit('node:child_process.spawn');
+  return nodeSpawn(command, [...args], options);
+}
+
 /**
  * Starts the watcher for one recorded wait: this same CLI, `wait ci --run <id>`, in a new session
  * and process group (`detached`), with no terminal, its output in the wait's own log, and not
  * waited on. It outlives the seat's turn and a restart of the seat's pane.
  */
-export function realSpawnWatcher(home: string, wait: CiWait, spawn: Spawn = nodeSpawn as unknown as Spawn): { pid: number; start: number | null } | null {
+export function realSpawnWatcher(home: string, wait: CiWait, spawn: Spawn = startDetached): { pid: number; start: number | null } | null {
   const entry = process.argv[1];
   if (entry === undefined) return null;
   let out: number;

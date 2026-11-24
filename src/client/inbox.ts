@@ -70,6 +70,8 @@ import {
 } from './records.ts';
 import { CLIENT_REPLY_ID_PATTERN, verifyClientRead, type ClientReadRequest } from './verify.ts';
 import { recordDir } from '../commands/messages.ts';
+import { messageFirstLine } from '../queue/handover.ts';
+import { copySender } from '../send/sender-claim.ts';
 import { seatDropDir, seatMailParts } from '../queue/mail-tree.ts';
 
 /** The default page bound, and the largest page a read admits. */
@@ -267,6 +269,9 @@ export type ShownReply = {
   body: string;
   thread: string;
   grantId: string;
+  /** Who wrote it and the start of what it says, from the verified sender (`messageFirstLine`).
+   *  Every reply a scan shows carries it. */
+  firstLine?: string;
 };
 
 /** One file in the inbox that is not a verified reply; its body is never printed. */
@@ -448,6 +453,7 @@ export function scanClientInbox(context: ScanContext): { ok: true; scan: InboxSc
       body: payload.body,
       thread: payload.thread,
       grantId: thread.grant.grantId,
+      firstLine: messageFirstLine(copySender(payload.from, { record: payload, home: context.home, root: context.root }), payload.body),
     });
   }
   return { ok: true, scan };
@@ -915,6 +921,7 @@ function printReading(io: Io, reading: ClientReading, json: boolean, now: Date):
       sent: row.reply.at,
       sent_display: formatRelativeTime(row.reply.at, now),
       status: 'shown' as const,
+      ...(row.reply.firstLine !== undefined ? { first_line: row.reply.firstLine } : {}),
       ...(row.body !== undefined ? { body: row.body } : {}),
     })),
     ...reading.refused.map((row) => ({
@@ -965,7 +972,7 @@ function printReading(io: Io, reading: ClientReading, json: boolean, now: Date):
     }),
   );
   for (const row of reading.rows) {
-    lines.push('', `${row.reply.id}:`, ...bodyLines(row.body ?? ''));
+    lines.push('', ...(row.reply.firstLine !== undefined ? [row.reply.firstLine] : []), `${row.reply.id}:`, ...bodyLines(row.body ?? ''));
   }
   if (reading.sent.length > 0) {
     lines.push(

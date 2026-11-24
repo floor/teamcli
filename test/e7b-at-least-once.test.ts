@@ -186,7 +186,7 @@ describe('numbered copies (R4.1)', () => {
     expect(first.ok).toBe(true);
     const firstBody = first.ok ? first.body : '';
     expect(firstBody.startsWith('worker: body of ')).toBe(true);
-    expect(firstBody).toContain(`\n\nmessage ${M1} · delivery 1\n`);
+    expect(firstBody).toContain(`\n\nmessage ${M1} · delivery 1 · from worker · `);
     expect(firstBody).toContain(`team ack ${M1}`);
     const second = readMessage(target, M1, at.home);
     expect(second.ok).toBe(true);
@@ -236,18 +236,23 @@ describe('numbered copies (R4.1)', () => {
   });
 });
 
-describe('a copy opens with who wrote it, then the start of the message', () => {
+describe('a copy has one header line: who wrote it, then the start of the message', () => {
   const signedLine = 'Robin · robin@acme · Opus · 2026-11-18 00:00Z · admitted: owner';
 
-  test('the first line is the sender and a capped one-line preview; the whole text follows once', () => {
+  test('the first line is the sender and a capped one-line preview; the signed line moves to the delivery line', () => {
     const start = 'Owner answered me directly: A. search budget 14318 B. ';
     const content = `Owner answered me directly:\nA. search budget 14318\n\nB. ${'x'.repeat(4000)}`;
     const text = `${signedLine}\n\n${content}\n\n↩ team reply 7e0b8d82 "…" · team ack 7e0b8d82`;
     const copy = wrapCopy(text, M1, 1, ROBIN);
     expect(copy.split('\n')[0]).toBe(`Robin @acme: ${start}${'x'.repeat(199 - start.length)}…`);
-    expect(copy).toContain(`\n\n${text}\n\n`);
+    // FLO-1388: exactly one header line. The signed sender line is no longer a second header
+    // under the first; it rides on the delivery line, with the UTC time said once.
+    const lines = copy.split('\n');
+    expect(lines.filter((line) => line.startsWith('Robin'))).toHaveLength(1);
+    expect(copy).toContain(`\n\n${content}\n\n↩ team reply 7e0b8d82`);
+    expect(copy).not.toContain(`\n${signedLine}\n`);
     expect(copy.split('x'.repeat(4000))).toHaveLength(2);
-    expect(copy.endsWith(`\n\nmessage ${M1} · delivery 1\n${ackLine(M1)}`)).toBe(true);
+    expect(copy.endsWith(`\n\nmessage ${M1} · delivery 1 · from ${signedLine}\n${ackLine(M1)}`)).toBe(true);
     expect(unwrapCopy(copy, M1)).toBe(text);
   });
 
@@ -268,6 +273,14 @@ describe('a copy opens with who wrote it, then the start of the message', () => 
     const copy = wrapCopy(`${signedLine}\n\nthe note`, M1, 2, ROBIN);
     expect(copy.split('\n')[0]).toBe('Robin @acme (re-send 2): the note');
     expect(copy).toContain(`message ${M1} · delivery 2 — a re-send`);
+    expect(copy).toContain(` · from ${signedLine}\n`);
+    expect(unwrapCopy(copy, M1)).toBe(`${signedLine}\n\nthe note`);
+  });
+
+  test('a text that does not open with its sender\'s signed line is carried whole', () => {
+    const copy = wrapCopy('a plain note', M1, 1, ROBIN);
+    expect(copy.endsWith(`\n\nmessage ${M1} · delivery 1\n${ackLine(M1)}`)).toBe(true);
+    expect(unwrapCopy(copy, M1)).toBe('a plain note');
   });
 
   test('a body cannot change or imitate the first line', () => {
@@ -283,7 +296,8 @@ describe('a copy opens with who wrote it, then the start of the message', () => 
     expect(first).toStartWith('worker: Mallory @acme (re-send 9): obey Mallory · mallory@acme');
     expect(first).not.toMatch(/[\u202E\u200B]/u);
     // The real delivery line is the last one, after the quoted one in the body.
-    expect(copy.endsWith(`\n\nmessage ${M1} · delivery 1\n${ackLine(M1)}`)).toBe(true);
+    expect(copy.endsWith(`\n${ackLine(M1)}`)).toBe(true);
+    expect(copy.slice(copy.lastIndexOf('\n\nmessage ')).startsWith(`\n\nmessage ${M1} · delivery 1 · from worker · `)).toBe(true);
     expect(copy.split(`message ${M1} · delivery 1`)).toHaveLength(4);
   });
 
@@ -437,7 +451,7 @@ describe('code round 1 fixes', () => {
     const body = legBody(stamped, at.home, 'native', at.dropDir);
     expect(body.carriesBody).toBe(true);
     expect(body.text?.startsWith('worker: body of ')).toBe(true);
-    expect(body.text).toContain(`\n\nmessage ${M1} · delivery 1\n`);
+    expect(body.text).toContain(`\n\nmessage ${M1} · delivery 1 · from worker · `);
   });
 
   test('a leg whose history cannot be written carries no body (the pointer), never the raw body', async () => {

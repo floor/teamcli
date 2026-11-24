@@ -37,7 +37,7 @@ export type Principal =
   | { kind: 'seat'; seat: string; id: string | null }
   | { kind: 'client'; clientId: string; grantId: string | null }
   | { kind: 'owner' }
-  | { kind: 'runtime' };
+  | { kind: 'runtime'; word?: string };
 
 /** One seat as the identity rule reads it. */
 export type IdentitySeat = {
@@ -62,6 +62,19 @@ export interface IdentityView {
   seatById(agentId: string): IdentitySeat | null;
   /** Every registered seat except the agent named, across every registered team. */
   otherSeats(agentId: string): readonly IdentitySeat[];
+}
+
+/**
+ * A runtime sender as a person reads it, from the word its signed record carries: the daemon's own
+ * notices say `the daemon`, the watch's `the watch`, a launch brief `the launch`. A plain `runtime`
+ * record stays `TeamCLI runtime`: the watch, in a pane or in the daemon, and the daemon's chores
+ * all write it, so naming one of them would sometimes be false.
+ */
+function runtimeName(word: string | undefined): string {
+  if (word === 'daemon' || word === 'the daemon') return 'the daemon';
+  if (word === 'watch') return 'the watch';
+  if (word === 'the launch') return 'the launch';
+  return 'TeamCLI runtime';
 }
 
 /** A client id as a person reads it: `grok-bot` is `Grok Bot` (the same rule as src/client/bundles.ts). */
@@ -116,7 +129,7 @@ export function principalOf(record: {
     return { kind: 'client', clientId: record.from.slice('client:'.length), grantId: null };
   }
   if (record.from_id === null && record.from === 'owner') return { kind: 'owner' };
-  if (record.from_id === null && RUNTIME_SENDERS.includes(record.from)) return { kind: 'runtime' };
+  if (record.from_id === null && RUNTIME_SENDERS.includes(record.from)) return { kind: 'runtime', word: record.from };
   return { kind: 'seat', seat: record.from, id: record.from_id };
 }
 
@@ -162,7 +175,7 @@ export function senderIdentity(view: IdentityView, principal: Principal): FromId
     case 'owner':
       return { name: 'the owner' };
     case 'runtime':
-      return { name: 'TeamCLI runtime' };
+      return { name: runtimeName(principal.word) };
     case 'client':
       return encodeIdentity({
         name: clientDisplayName(principal.clientId),
