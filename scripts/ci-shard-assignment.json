@@ -580,6 +580,7 @@
     "test/host-native-route-failclosed-acceptance.test.ts": 1,
     "test/host/effect-inventory.test.ts": 3,
     "test/host/git-root-hold-env.test.ts": 5,
+    "test/host/peer-linux.test.ts": 0,
     "test/host/send-host-client-socket.test.ts": 1,
     "test/host/send-host-deferred.test.ts": 0,
     "test/host/send-host-fallback-behaviour.test.ts": 4,
