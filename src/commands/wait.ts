@@ -15,6 +15,7 @@ import { callerOf, describeCaller } from '../caller.ts';
 import { withoutFileOffer } from '../file/load.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import { placedCallerTeam } from '../registry/binding.ts';
+import { hostedCommit } from '../host/request-scope.ts';
 import type { Command, Io } from '../io.ts';
 import {
   CI_WAIT_INTERVAL_MS,
@@ -65,6 +66,7 @@ const NO_IDENTITY = /no entity GitHub identity applies|the entity \S+ has no Git
 const realGitHub: GitHubRun = (via, cwd, args) => {
   const entry = process.argv[1];
   if (via === 'team-gh' && entry === undefined) return { code: 1, stdout: '', stderr: 'this CLI cannot name its own entry' };
+  hostedCommit('node:child_process.spawnSync');
   const ran = via === 'team-gh'
     ? spawnSync(process.execPath, [entry!, 'gh', ...args], { cwd, env: process.env, encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'] })
     : spawnSync('gh', [...args], { cwd, env: process.env, encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'] });
