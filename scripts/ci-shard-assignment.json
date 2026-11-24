@@ -1232,6 +1232,7 @@
     "test/typed-wake.test.ts": 2,
     "test/unattended-option-pairs.test.ts": 2,
     "test/unproven-claude-pointer-independent.test.ts": 1,
+    "test/unread-alarm-dead-channel.test.ts": 3,
     "test/unread-wake.test.ts": 0,
     "test/unrecognised-screen.test.ts": 0,
     "test/unsigned-state-boundaries.test.ts": 0,
