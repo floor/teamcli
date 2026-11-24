@@ -51,6 +51,10 @@ export type Row = {
   model: string;
   pane: string;
   stored?: string;
+  /** herdr's own word for a quiet seat, as people read it: false for `done` (a finished turn no
+   *  person has looked at), true for `idle`. Absent when herdr's word is neither, or a profile's
+   *  screen reading stands in for it. */
+  seen?: boolean;
   start_cwd?: string;
   /** How a send would reach this seat: over the session's socket in its pane, else typed. Set
    *  only when the caller named the route's files (`ReachRoute`); a caller with no readings to
@@ -531,10 +535,16 @@ export function compare(
           : quotaOut !== null
             ? `${quotaOut}${seat.parked ? ', parked' : ''}`
             : `${shownWord(word, theirWord)}${mark}${seat.parked ? ', parked' : ''}`;
+      // The table reads the words; a machine reads herdr's word (`stored`) and `seen` beside it.
+      const fromWord = !blockedUnsent && tokens === null && quotaOut === null;
+      const rawText = `${word}${mark}${seat.parked ? ', parked' : ''}`;
+      const herdrQuiet = fromWord && !theirWord && (word === 'done' || word === 'idle');
       rows.push({
         name: seat.name,
         ...idField,
         state: stateText,
+        ...(fromWord && rawText !== stateText ? { stored: rawText } : {}),
+        ...(herdrQuiet ? { seen: word === 'idle' } : {}),
         model,
         pane: agent.pane,
         ...(recorded?.start_cwd ? { start_cwd: recorded.start_cwd } : {}),
@@ -763,10 +773,16 @@ export function compare(
       // The pool a temporary seat spends is the like-seat's, as its cli and model string are.
       const quotaOut = quiet ? quotaOutText(tempScreen) : null;
       const tokens = outOfTokensState(tempScreen);
+      const tempFromWord = tokens === null && quotaOut === null;
+      const tempRaw = `${tempWord}${unread ? ' (screen not recognised)' : ''}, temporary`;
+      const tempShown = `${tokens ?? quotaOut ?? `${shownWord(tempWord, herdrUnreliable(likeCli))}${unread ? ' (screen not recognised)' : ''}`}, temporary`;
+      const tempQuiet = tempFromWord && !herdrUnreliable(likeCli) && (tempWord === 'done' || tempWord === 'idle');
       rows.push({
         name,
         ...idField,
-        state: `${tokens ?? quotaOut ?? `${shownWord(tempWord, herdrUnreliable(likeCli))}${unread ? ' (screen not recognised)' : ''}`}, temporary`,
+        state: tempShown,
+        ...(tempFromWord && tempRaw !== tempShown ? { stored: tempRaw } : {}),
+        ...(tempQuiet ? { seen: tempWord === 'idle' } : {}),
         model: tempModel,
         pane: agent.pane,
         ...(recorded.start_cwd ? { start_cwd: recorded.start_cwd } : {}),
