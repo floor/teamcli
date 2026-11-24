@@ -190,3 +190,16 @@ test('team doctor warns when the entity\'s main team is not registered on this m
   const main = world(true);
   expect(climbTargetFindings(main.home, main.root)).toEqual([]);
 });
+
+test('a seat the watch never observes (not running, or stopped since the engine\'s copy) does not block the notice', async () => {
+  const at = world();
+  const clock = { now: T0 };
+  const climbs: StatusClimb[] = [];
+  const file = team();
+  const engine = engineOf(at, clock, () => true, climbs, file);
+  // The file lists lead and worker-1; only the lead is ever observed.
+  await engine.observe('lead', 'idle', T0, 'p0', '');
+  await engine.tick(T0 + 10 * MIN);
+  expect(idleNotices(climbs)).toHaveLength(1);
+  expect(idleNotices(climbs)[0]!.text).toContain('open work: lead (assigned work)');
+});
