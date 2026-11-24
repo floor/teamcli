@@ -132,6 +132,7 @@
     "test/channel-dialog.test.ts": 4,
     "test/channel-launch-config.test.ts": 3,
     "test/channel-leg.test.ts": 1,
+    "test/channel-liveness-probes.test.ts": 1,
     "test/channel-liveness-send.test.ts": 2,
     "test/channel-liveness-status.test.ts": 5,
     "test/channel-liveness.test.ts": 3,

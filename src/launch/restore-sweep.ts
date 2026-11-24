@@ -18,11 +18,14 @@ import { restoreSummaryOf, type Report, type RestoreSweepSummary } from './execu
 import { acquireRunLock } from './run-lock.ts';
 import { restoreLifecycleProblem } from './restore-lifecycle.ts';
 import { channelRepairLine, restoreLeadChannels, type RestoreChannelDeps } from './restore-channel.ts';
-import { relaunchRestoredSeats, type RestoreRelaunchDeps } from './restore-relaunch.ts';
+import { noteBootSeen, relaunchRestoredSeats, type RestoreRelaunchDeps } from './restore-relaunch.ts';
 import { runSelfRestarts } from './self-restart.ts';
 import { realSources as restartRealSources, runRestart } from '../commands/restart.ts';
 import { channelUnproven } from '../queue/resend.ts';
 import { pendingProbe, placeChannelProbe } from '../queue/channel-probe.ts';
+import { claimRestoreProbe } from '../queue/channel-liveness.ts';
+import { floorState } from '../queue/floor.ts';
+import { bootId } from '../daemon/restore/boot-sessions.ts';
 import { seatDropDir } from '../queue/mail-tree.ts';
 import { messageKeyState } from '../store/keys.ts';
 import { inboxLive } from '../mcp/inbox.ts';
@@ -237,7 +240,7 @@ export async function runRestoreSweepForRoute(input: RestoreSweepInput): Promise
   // released (the restart takes it itself), and each restored seat's reach is checked. A seat
   // still working, the load, or a proof still awaited keeps the route on the load guard's retry.
   // A test world (injected sources) relaunches nothing unless it hands its stand-ins in.
-  const deps = input.sources === undefined ? realRelaunchDeps(sources.home, loaded.root, session, team.orchestrator) : input.relaunchDeps;
+  const deps = input.sources === undefined ? realRelaunchDeps(sources.home, loaded.root, dir, session, team.orchestrator) : input.relaunchDeps;
   if (deps === undefined || input.isClosing?.() === true) return ran;
   const pass = await relaunchRestoredSeats({
     root: loaded.root, dir, session, team, sources, caller: OWNER, deps,
@@ -275,7 +278,7 @@ export async function runSelfRestartsForRoute(input: { home: string; root: strin
 
 /** The relaunch's real world: the restart command, the channel proof, the probe and the lead
  *  notice, each through its existing writer. */
-function realRelaunchDeps(home: string, root: string, session: string, lead: string): RestoreRelaunchDeps {
+function realRelaunchDeps(home: string, root: string, dir: string, session: string, lead: string): RestoreRelaunchDeps {
   const restartSources = { ...restartRealSources, home };
   return {
     restart: (argv, io) => runRestart(argv, io, restartSources),
@@ -293,9 +296,13 @@ function realRelaunchDeps(home: string, root: string, session: string, lead: str
       const live = inboxLive(seatDropDir(root, session, seat), root, session, seat);
       if (!live.live || live.listener.channel !== true) return;
       const listenerKey = listenerKeyOf(live.listener);
+      const dropDir = seatDropDir(root, session, seat);
       if (pendingProbe({ root, session, seat, key: key.key, listenerKey, nowMs: Date.now(), ...(lead === '' ? {} : { lead }) }) !== null) return;
+      // One restore probe per listener: each ack costs an idle seat a turn.
+      if (!claimRestoreProbe(dropDir, listenerKey, Date.now())) return;
       placeChannelProbe({ home, root, session, seat, listenerKey, now: new Date() });
     },
+    afterBoot: async () => floorState(root, home).kind === 'active' && noteBootSeen(dir, await bootId(), Date.now()),
     notify: (one) => writeRuntimeNotice({ home, root, session, lead: one.lead, id: one.id, body: one.body, at: new Date().toISOString() }).ok,
   };
 }
