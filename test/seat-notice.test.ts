@@ -417,6 +417,21 @@ describe('stuck is not idle', () => {
   });
 });
 
+describe('a trouble the older notice only kept in the lead\'s inbox', () => {
+  test('is not written to the lead again; the main orchestrator hears the lead was not reached', async () => {
+    const w = world({ toldElsewhere: () => 'kept' });
+    const held = seat('a', { kind: 'permission', prompt: true, quiet: false });
+    await w.at(T0, [seat('lead'), held]);
+    await w.at(T0 + STUCK_CONFIRM_MS, [seat('lead'), held]);
+    expect(w.sent.map((one) => one.target.seat)).toEqual(['atlas']);
+    expect(w.sent[0]!.body).toContain('its lead lead has this waiting in its inbox');
+    expect(w.sent[0]!.body).toContain('a is stuck since');
+    expect(seatNoticeTold(w.dir, 's', 'a', ['dialog'])).toBe(true);
+    await w.at(T0 + STUCK_CONFIRM_MS + 60_000, [seat('lead'), held]);
+    expect(w.sent).toHaveLength(1);
+  });
+});
+
 describe('who is told', () => {
   test('a lead that exited: its seats\' notice goes to the main orchestrator', async () => {
     const w = world();

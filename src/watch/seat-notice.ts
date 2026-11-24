@@ -243,7 +243,7 @@ export type SeatNoticeInput = {
   /** The entity's main orchestrator, when the registry names one. */
   main(): NoticeTarget | null;
   /** Whether the watch's older blocked or prompt notice already told the lead of this trouble. */
-  toldElsewhere?(seat: string, cause: StuckCause): boolean;
+  toldElsewhere?(seat: string, cause: StuckCause): boolean | 'kept';
   send(target: NoticeTarget, body: string, id: string): Promise<{ ok: boolean; text: string }>;
   log(line: string): void;
 };
@@ -326,6 +326,7 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
 
   const lines: Due[] = [];
   const toMain: Due[] = [];
+  const keptForLead: Due[] = [];
   if (idleDue.length > 0 || stuckDue.length > 0) {
     const entries = input.history();
     for (const [name, one] of idleDue) {
@@ -353,7 +354,8 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
     for (const [name, one] of stuckDue) {
       const stuck = one.stuck!;
       // The older notice names no restart command, so an exited seat always gets this one.
-      if (stuck.cause !== 'exited' && input.toldElsewhere?.(name, stuck.cause) === true) {
+      const elsewhere = stuck.cause === 'exited' ? false : input.toldElsewhere?.(name, stuck.cause) ?? false;
+      if (elsewhere === true) {
         stuck.told = true;
         continue;
       }
@@ -368,6 +370,9 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
       };
       // A lead is never told about itself: its own trouble goes to the main orchestrator.
       if (name === input.lead) toMain.push(due);
+      // The older notice is already kept in the lead's inbox, not delivered: the lead is not
+      // written to twice, and the main orchestrator still hears that it was not reached.
+      else if (elsewhere === 'kept') keptForLead.push(due);
       else lines.push(due);
     }
   }
@@ -399,7 +404,7 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
     if (!sent.ok) input.log(`${target.seat}: a seat notice was not delivered: ${sent.text.replace(/\s+/g, ' ').trim().slice(0, 200)}`);
     return sent.ok;
   };
-  const mainTarget = lines.length > 0 || toMain.length > 0 ? input.main() : null;
+  const mainTarget = lines.length > 0 || toMain.length > 0 || keptForLead.length > 0 ? input.main() : null;
   const mainIsLead = mainTarget !== null && mainTarget.root === input.root && mainTarget.seat === input.lead;
   const viaMain = mainTarget !== null && !mainIsLead ? mainTarget : null;
 
@@ -411,6 +416,14 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
       ok = await deliver(viaMain, lines, `Team ${input.project}: its lead ${input.lead === '' ? '(none named)' : input.lead} cannot be reached, so this comes to you.\n`);
     }
     settle(lines, ok, leadDown && viaMain === null ? 'its lead cannot be reached and no main orchestrator is named' : 'no route took it');
+  }
+  if (keptForLead.length > 0) {
+    if (viaMain === null) {
+      // Nobody above the lead: its inbox already holds the trouble.
+      settle(keptForLead, true, '');
+    } else {
+      settle(keptForLead, await deliver(viaMain, keptForLead, `Team ${input.project}: its lead ${input.lead === '' ? '(none named)' : input.lead} has this waiting in its inbox and has not taken it, so this comes to you.\n`), 'no route took it');
+    }
   }
   if (toMain.length > 0) {
     if (viaMain === null) {
