@@ -35,13 +35,14 @@ import {
 } from '../herdr.ts';
 import { leadSeatsOf, recipientsForEvent, type TeamRoutingRoles } from '../bus/kinds.ts';
 import { GENERAL_BRIEF_FROM, GENERAL_BRIEF_SHA256 } from '../launch/general-brief.ts';
+import { logLine } from '../log.ts';
 import { appendEvent, eventLogPath, type EventAppendInput, type SignedEventRecord } from '../bus/log.ts';
 import { writeRuntimeMailboxRecord } from '../bus/owner.ts';
 import { readEntityOrchestrator } from '../bus/seats.ts';
 import type { BusPublishOutcome } from '../bus/server.ts';
 import { EVENT_THRESHOLDS } from '../policy/events.ts';
 import { herdrUnreliable } from '../profiles/index.ts';
-import { teamIdOf } from '../registry/teams.ts';
+import { readTeams, teamIdOf } from '../registry/teams.ts';
 import { isReadOrCleared, readRecord, RECEIPT_STATUSES, sameFolder, verifyRecord, type StatusContext } from '../send/record.ts';
 import { readState } from '../state.ts';
 import { messageKeyState } from '../store/keys.ts';
@@ -668,6 +669,14 @@ export function seatHasAssignedWorkOnDisk(
   return seatOpenWorkOnDisk(root, session, seatName, atMs, options) !== null;
 }
 
+/** Why a climb from this team finds nobody: the words for the team's own log. */
+function nowhereWhy(home: string, root: string): string {
+  let entity: string | null = null;
+  try { entity = readTeams(home)[teamIdOf(root)]?.entity ?? null; } catch { return 'the registry cannot be read'; }
+  if (entity === null) return 'the team names no entity';
+  return `no main team of the entity ${entity} with a lead is registered on this machine, or its lead is this team's own`;
+}
+
 /** The lead climb the blocked-seat branch writes (`evt-prompt-lead-` through
  *  `writeRuntimeMailboxRecord`): one record to the entity's orchestrator, once per episode.
  *  The unread wake calls it when a lead's drop still has no read receipt five minutes after
@@ -788,7 +797,12 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
       ...(input.deliverClimb === undefined ? {} : { deliver: input.deliverClimb }),
     });
     teamIdleEpisode.told = true;
-    if (told) input.onLog?.('watch', `the entity's orchestrator was told: ${why}`);
+    // One line per episode in the team's own log, whichever way it went: a team whose entity has
+    // no main team registered on this machine has nobody to tell, and says so rather than nothing.
+    const line = told
+      ? `team idle with open work: the entity's orchestrator was told: ${why}`
+      : `team idle with open work: nobody to tell: ${nowhereWhy(input.home, input.root)}: ${why}`;
+    try { logLine(join(input.root, '.agents'), 'watch', team.orchestrator, line, new Date(atMs)); } catch { /* the log is best effort */ }
   }
 
   function resolveEntityTarget(): { seat: string; root: string; session: string } | null {
