@@ -1209,6 +1209,7 @@
     "test/team-config-store-own-keys.test.ts": 0,
     "test/team-events.test.ts": 3,
     "test/team-git-policy.test.ts": 2,
+    "test/team-idle-open-work.test.ts": 2,
     "test/team-load-run-memo.test.ts": 3,
     "test/team-name-resolve.test.ts": 4,
     "test/team-record-measure.test.ts": 4,

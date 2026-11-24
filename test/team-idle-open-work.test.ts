@@ -1,0 +1,159 @@
+// A whole team idle with open work: when every seat that is not stopped, parked or a person's,
+// lead included, has been idle for `watch.team_idle` and some seat still has open work, the entity's
+// main orchestrator is told once per idle episode, with what is open. A seat working again starts a
+// new episode. A team with no open work, a team with a seat at work, and the entity's own main team
+// (whose lead is the orchestrator to tell) send nothing. Homes, registries and screens are synthetic.
+import { afterEach, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { validateTeamFile } from '../src/file/validate.ts';
+import type { TeamFile } from '../src/file/types.ts';
+import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
+import { createSeatStatusEngine, type StatusClimb, type StatusSource } from '../src/watch/status-events.ts';
+
+const MIN = 60_000;
+const T0 = Date.parse('2026-11-24T12:00:00.000Z');
+const cleanups: (() => void)[] = [];
+afterEach(() => { while (cleanups.length > 0) cleanups.pop()?.(); });
+
+function team(teamIdle = 600): TeamFile {
+  const parsed = validateTeamFile(`format: 1
+project: crew
+coordinator: lead
+operator: lead
+session: crew
+workspace:
+  mode: shared
+watch:
+  team_idle: ${String(teamIdle)}s
+seats:
+  - role: coordinator
+    name: lead
+    cli: claude-code
+    vendor: test
+    model: Test
+    version: "1"
+    launch: claude
+  - role: worker
+    name: worker-1
+    cli: claude-code
+    vendor: test
+    model: Test
+    version: "1"
+    launch: claude
+  - role: worker
+    name: parked-one
+    cli: claude-code
+    vendor: test
+    model: Test
+    version: "1"
+    launch: claude
+    parked: true
+`);
+  if (!parsed.ok) throw new Error(JSON.stringify(parsed.errors));
+  return parsed.team;
+}
+
+const source = (): StatusSource => ({
+  waitStatus: async () => ({ outcome: 'timeout', at: 0 }),
+  promptReading: () => ({ kind: 'unknown', text: null }),
+});
+
+/** `crew` in entity `floor`, whose main team is elsewhere; `main` makes crew the entity's own team. */
+function world(main = false): { root: string; home: string } {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'team-idle-')));
+  cleanups.push(() => rmSync(base, { recursive: true, force: true }));
+  const root = join(base, 'crew');
+  const home = join(base, 'home');
+  mkdirSync(join(root, '.agents'), { recursive: true });
+  mkdirSync(join(home, '.config', 'team'), { recursive: true });
+  upsertTeam(home, teamIdOf(root), {
+    project: 'crew', entity: main ? 'crew' : 'floor', session: 'crew', root,
+    roster: [{ agent: 'agt_lead00000000', seat: 'lead', role: 'coordinator', leads: true }], lifecycle: 'running',
+  });
+  if (!main) {
+    const other = join(base, 'floor');
+    mkdirSync(join(other, '.agents'), { recursive: true });
+    upsertTeam(home, teamIdOf(other), {
+      project: 'floor', entity: 'floor', session: 'floor', root: other,
+      roster: [{ agent: 'agt_chief0000000', seat: 'chief', role: 'coordinator', leads: true }], lifecycle: 'running',
+    });
+  }
+  return { root, home };
+}
+
+function engineOf(at: { root: string; home: string }, clock: { now: number }, open: (seat: string) => boolean, climbs: StatusClimb[], file = team()) {
+  return createSeatStatusEngine({
+    team: file, root: at.root, home: at.home, source: source(), now: () => clock.now,
+    hasAssignedWork: (seat) => open(seat),
+    deliverClimb: (climb) => { climbs.push(climb); return true; },
+  });
+}
+
+const idleNotices = (climbs: StatusClimb[]): StatusClimb[] => climbs.filter((one) => one.id.startsWith('evt-team-idle-'));
+
+test('every seat idle past team_idle with open work: the entity\'s orchestrator is told once, with what is open', async () => {
+  const at = world();
+  const clock = { now: T0 };
+  const climbs: StatusClimb[] = [];
+  const engine = engineOf(at, clock, (seat) => seat === 'lead', climbs);
+  await engine.observe('lead', 'idle', T0, 'p0', '');
+  await engine.observe('worker-1', 'idle', T0, 'p1', '');
+  clock.now = T0 + 9 * MIN;
+  await engine.tick(clock.now);
+  expect(idleNotices(climbs)).toHaveLength(0);
+  clock.now = T0 + 10 * MIN;
+  await engine.tick(clock.now);
+  const told = idleNotices(climbs);
+  expect(told).toHaveLength(1);
+  expect(told[0]!.target).toMatchObject({ seat: 'chief', session: 'floor' });
+  expect(told[0]!.text).toBe('crew: every seat, the lead included, has been idle for 10 minutes with open work: lead (assigned work)');
+  for (const minutes of [12, 20, 40]) await engine.tick(T0 + minutes * MIN);
+  expect(idleNotices(climbs)).toHaveLength(1);
+});
+
+test('a seat that works again ends the episode; the next whole-team stretch is told again', async () => {
+  const at = world();
+  const clock = { now: T0 };
+  const climbs: StatusClimb[] = [];
+  const engine = engineOf(at, clock, () => true, climbs);
+  await engine.observe('lead', 'idle', T0, 'p0', '');
+  await engine.observe('worker-1', 'idle', T0, 'p1', '');
+  await engine.tick(T0 + 10 * MIN);
+  expect(idleNotices(climbs)).toHaveLength(1);
+  await engine.observe('worker-1', 'working', T0 + 11 * MIN, 'p1', '');
+  await engine.tick(T0 + 11 * MIN);
+  await engine.observe('worker-1', 'idle', T0 + 12 * MIN, 'p1', '');
+  await engine.tick(T0 + 21 * MIN);
+  expect(idleNotices(climbs)).toHaveLength(1);
+  await engine.tick(T0 + 22 * MIN);
+  expect(idleNotices(climbs)).toHaveLength(2);
+  expect(idleNotices(climbs)[1]!.text).toContain('lead (assigned work); worker-1 (assigned work)');
+});
+
+test('no notice: no open work, a seat at work, or the entity\'s own main team', async () => {
+  for (const scene of ['no work', 'working', 'main team'] as const) {
+    const at = world(scene === 'main team');
+    const clock = { now: T0 };
+    const climbs: StatusClimb[] = [];
+    const engine = engineOf(at, clock, () => scene !== 'no work', climbs);
+    await engine.observe('lead', 'idle', T0, 'p0', '');
+    await engine.observe('worker-1', scene === 'working' ? 'working' : 'idle', T0, 'p1', '');
+    await engine.tick(T0 + 30 * MIN);
+    expect(idleNotices(climbs), scene).toHaveLength(0);
+  }
+});
+
+test('the delay is the team_idle policy', async () => {
+  const at = world();
+  const clock = { now: T0 };
+  const climbs: StatusClimb[] = [];
+  const engine = engineOf(at, clock, () => true, climbs, team(120));
+  await engine.observe('lead', 'idle', T0, 'p0', '');
+  await engine.observe('worker-1', 'idle', T0, 'p1', '');
+  await engine.tick(T0 + 1 * MIN);
+  expect(idleNotices(climbs)).toHaveLength(0);
+  await engine.tick(T0 + 2 * MIN);
+  expect(idleNotices(climbs)).toHaveLength(1);
+});
