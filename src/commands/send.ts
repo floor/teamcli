@@ -58,7 +58,7 @@ import { cliHookStatePath, reportedModel } from '../launch/cli-hook.ts';
  *  unread pass wakes the seat again when the wake did not land. */
 const HANDED_WAIT_MS = 0;
 import { logLine } from '../log.ts';
-import { tokenMark } from '../quota/out-of-tokens.ts';
+import { markAfterReading, tokenMark } from '../quota/out-of-tokens.ts';
 import { messageKeyOf } from '../store/keys.ts';
 import { seatCanWork, type CantWorkReason } from '../watch/seat-can-work.ts';
 import { briefTransportOf, MEMORY_TRANSPORT_UNSUPPORTED } from '../policy/brief-transport.ts';
@@ -741,11 +741,13 @@ function workBlock(
   session: string,
   seat: string,
   cli: string,
-  seen?: { raw: string | null },
+  seen?: { raw: string | null; at?: number },
 ): { reason: CantWorkReason; line: string } | null {
-  const marked = host.tokens ? host.tokens(session, seat, dir) : tokenMark(dir, seat);
+  // When this check reads the pane itself, the reading's time is taken before the read.
+  const readAt = seen?.at ?? host.now().getTime();
+  const stored = host.tokens ? host.tokens(session, seat, dir) : tokenMark(dir, seat);
   const canRead = typeof host.agents === 'function' && typeof host.processInfo === 'function';
-  if (!canRead && marked === undefined) return null;
+  if (!canRead && stored === undefined) return null;
   const found = canRead ? findAgent(host, session, seat) : { ok: false as const };
   const pane = found.ok ? found.pane : undefined;
   const processPane = pane ?? (canRead ? unlistedSeatPane(host, dir, session, seat) : undefined);
@@ -754,6 +756,8 @@ function workBlock(
     ? seen.raw
     : pane === undefined ? null : host.native.paneText?.(session, pane) ?? null;
   const screen = raw ?? { kind: 'idle' as const };
+  // FLO-1366: a stored mark does not outlive a clear reading of this pane taken after it.
+  const marked = markAfterReading(stored, cli, { text: raw, at: readAt });
   // A usage wall is the detector's out-of-tokens reason. The old preflight returned
   // on its own, before this reading, and a cross-team send must judge the recipient.
   const wall = typeof raw === 'string' && raw !== '' ? quotaOutOf(cli, raw) : null;
@@ -1953,6 +1957,7 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   }
   const preflightLive = findAgent(host, to.session, to.seat);
   const driftFence = captureModelDriftFence({ dir: to.dir, root: to.root, home: host.home, session: to.session, seat: to.seat }, registeredTarget);
+  const preflightAt = host.now().getTime();
   const preflightScreen = preflightLive.ok ? host.native.paneText?.(to.session, preflightLive.pane) : undefined;
   if (registeredTarget !== undefined && preflightLive.ok) {
     const screen = preflightScreen ?? null;
@@ -2682,7 +2687,7 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   if (!human) {
     const blocked = workBlock(
       host, to.dir, to.session, to.seat, to.cli,
-      preflightLive.ok ? { raw: preflightScreen ?? null } : undefined,
+      preflightLive.ok ? { raw: preflightScreen ?? null, at: preflightAt } : undefined,
     );
     if (blocked !== null) {
       await keepBlocked();
@@ -3529,11 +3534,17 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
     const boundLaunch = launchOf(seatStateOf(to.dir, to.session, to.seat));
     const paneProcs = host.processInfo(to.session, found.pane);
     // The usage wall already read this pane. A second look would be a second read of the same box.
-    const preScreen = preflightLive.ok && preflightLive.pane === found.pane
+    const reusesPreflight = preflightLive.ok && preflightLive.pane === found.pane;
+    const preAt = reusesPreflight ? preflightAt : host.now().getTime();
+    const preScreen = reusesPreflight
       ? (preflightScreen ?? null)
       : host.native.paneText?.(to.session, found.pane);
     const recorded = seatStateOf(to.dir, to.session, to.seat)?.launched;
-    const marked = host.tokens ? host.tokens(to.session, to.seat, to.dir) : tokenMark(to.dir, to.seat);
+    const marked = markAfterReading(
+      host.tokens ? host.tokens(to.session, to.seat, to.dir) : tokenMark(to.dir, to.seat),
+      to.cli,
+      { text: preScreen, at: preAt },
+    );
     const blocked = seatCanWork({
       seat: to.seat,
       cli: to.cli,
