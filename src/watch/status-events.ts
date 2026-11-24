@@ -450,6 +450,8 @@ export type SeatStatusEngineInput = {
    *  authoritative idle source, and this event only speaks where native presence does not
    *  contradict it. Read afresh when an idle event is due, never cached across passes. */
   nativeHeld?: () => ReadonlySet<string>;
+  /** The seats a proven native presence says are mid-turn: the team-idle check counts them at work. */
+  nativeWorking?: () => ReadonlySet<string>;
   /** Optional assigned-work predicate overriding or supplementing disk checks. */
   hasAssignedWork?: (seatName: string, atMs: number) => boolean;
   /** Optional set/list of seats with assigned work in unit tests without disk state. */
@@ -490,6 +492,9 @@ export type SeatStatusEngine = {
   drainNudges(): string[];
   /** Read-only snapshot of a seat's current tracked status. */
   statusOf(seatName: string): HerdrAgentStatus | undefined;
+  /** Judges from `next` from now on: the roster, the leads and the thresholds. Each seat keeps
+   *  its tracked state; a seat no longer in the file loses it. */
+  refresh(next: TeamFile): void;
 };
 
 /** The first kind of work `seatName` has open on disk under `root`, in words, or null:
@@ -719,7 +724,8 @@ export function climbUnreadLead(input: {
 }
 
 export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatusEngine {
-  const { team } = input;
+  // The team file in force: `refresh` swaps it when the watch reads a changed file.
+  let team = input.team;
   const session = input.session ?? team.session;
   const now = input.now ?? (() => Date.now());
   const source = input.source ?? herdrStatusSource({ session, now });
@@ -733,7 +739,7 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
 
   const states = new Map<string, SeatTrackerState>();
   const pendingNudges = new Set<string>();
-  const leads = leadSeatsOf(team);
+  let leads = leadSeatsOf(team);
   const assignedSeatSet = input.assignedSeats !== undefined
     ? (input.assignedSeats instanceof Set ? input.assignedSeats : new Set(input.assignedSeats))
     : undefined;
@@ -778,15 +784,19 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
     // or stopped since this engine's copy of the file was taken) is not working, and must not keep
     // the whole team from ever reading idle.
     const members = team.seats.filter((seat) => seat.human !== true && seat.stopped !== true && seat.parked !== true && states.has(seat.name));
-    const held = input.nativeHeld?.() ?? new Set<string>();
+    // A seat is at work when its status says so, or when a proven native presence says a turn is
+    // running. A seat the native gate merely will not type into (an unqualified projection) is
+    // judged by its status: that gate is about typing, not about work.
+    const working = input.nativeWorking?.() ?? new Set<string>();
     let since = 0;
     for (const seat of members) {
       const state = states.get(seat.name)!;
-      if ((state.status !== 'idle' && state.status !== 'done') || state.idleStretch === undefined || held.has(seat.name)) {
+      const quiet = quietSince.get(seat.name);
+      if ((state.status !== 'idle' && state.status !== 'done') || quiet === undefined || working.has(seat.name)) {
         teamIdleEpisode = null;
         return;
       }
-      since = Math.max(since, state.idleStretch.since);
+      since = Math.max(since, quiet);
     }
     if (members.length === 0) {
       teamIdleEpisode = null;
@@ -952,7 +962,25 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
     };
   }
 
-  function applyStatusTransition(
+  /** When each seat was first seen quiet (idle or done) since it last worked, kept apart from the
+   *  idle stretch: the native gate drops that stretch for a seat it will not type into, which says
+   *  nothing about whether the seat works. The team-idle check reads this. */
+  const quietSince = new Map<string, number>();
+
+  function applyStatusTransition(...args: Parameters<typeof applyStatusTransitionCore>): SeatStatusStep {
+    const step = applyStatusTransitionCore(...args);
+    const [seatName, , at] = args;
+    const now = states.get(seatName)?.status;
+    if (step.skipped !== undefined || now === undefined) return step;
+    if (now === 'idle' || now === 'done') {
+      if (!quietSince.has(seatName)) quietSince.set(seatName, at);
+    } else if (step.status !== 'unknown') {
+      quietSince.delete(seatName);
+    }
+    return step;
+  }
+
+  function applyStatusTransitionCore(
     seatName: string,
     rawStatus: HerdrAgentStatus,
     at: number,
@@ -1664,6 +1692,15 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
 
     statusOf(seatName) {
       return states.get(seatName)?.status;
+    },
+
+    refresh(next) {
+      team = next;
+      leads = leadSeatsOf(team);
+      const names = new Set(team.seats.map((seat) => seat.name));
+      for (const name of [...states.keys()]) if (!names.has(name)) states.delete(name);
+      for (const name of [...pendingNudges]) if (!names.has(name)) pendingNudges.delete(name);
+      for (const name of [...quietSince.keys()]) if (!names.has(name)) quietSince.delete(name);
     },
   };
 }
