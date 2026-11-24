@@ -122,7 +122,6 @@ describe('the native proof is exact, field by field', () => {
       ['an unknown event', native({ event: 'nope' as PresenceReading['event'] }), seat()],
       ['a state that disagrees with its event', native({ state: 'working' }), seat()],
       ['a predecessor binding', native({ binding: 'prs_ffffffffffff' }), seat()],
-      ['a seat without a binding', native(), seat({ binding: null })],
       ['a seat without a managed id', native(), seat({ seatId: null })],
       ['a missing fence', native(), seat({ fence: undefined })],
       ['a fence for another seat', native(), seat({
@@ -146,6 +145,9 @@ describe('the native proof is exact, field by field', () => {
       ['a missing persisted stamp', native(), seat({ lastActive: undefined })],
       ['a persisted stamp older than the transition', native(), seat({ lastActive: '2026-10-19T09:40:00.000Z' })],
     ];
+    // A seat that records no binding has no native source: the projection is a predecessor's, and
+    // the labelled fallback answers rather than a hold.
+    expect(presenceVerdict(native(), seat({ binding: null }), clock())).toMatchObject({ idle: false, reason: 'fallback-unsupported' });
     for (const [name, read, facts] of breaks) {
       const verdict = presenceVerdict(read, facts, clock());
       expect({ name, idle: verdict.idle, reason: verdict.idle ? null : verdict.reason })
