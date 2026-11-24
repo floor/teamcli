@@ -28,9 +28,9 @@ import { appendOnLaunchLine } from './cli-scope.ts';
 import { inboxLive } from '../mcp/inbox.ts';
 import { recordCarriedBrief } from './carried-brief.ts';
 import { codexLineModel, startStandingThread, startStandingTurn, type StandingThread, type StandingThreadInput } from './codex-standing-thread.ts';
-import { mailWaits } from './first-turn.ts';
+import { mailFirstTurn } from './first-turn.ts';
 import { seatDropDir } from '../queue/mail-tree.ts';
-import { codexCommandHasFlag, codexEndpointStartConfig, IDLE_POLL_MS, MAIL_FIRST_TURN, remoteCodexCommand, type Op, type Step, type UpSeat } from './plan.ts';
+import { codexCommandHasFlag, codexEndpointStartConfig, IDLE_POLL_MS, remoteCodexCommand, type Op, type Step, type UpSeat } from './plan.ts';
 import type { EndpointStopRead, ManagedEndpointRead } from './codex-endpoint.ts';
 import {
   closeTarget,
@@ -2861,21 +2861,15 @@ export async function executePlan(
         }
         // A seat with no first turn shows nothing between its first idle screen and its inbox
         // server coming up: ready waits for this launch's own listener, and says so if it is late.
+        let listening = false;
         if (op.awaitInbox !== undefined) {
           const since = launchStarts.get(op.seat) ?? 0;
-          const listening = await awaitInboxListener(op.awaitInbox, session, op.seat, since, () => stopped || closing(), () => host.now(), sharedSleep);
+          listening = await awaitInboxListener(op.awaitInbox, session, op.seat, since, () => stopped || closing(), () => host.now(), sharedSleep);
           if (stopped) break;
           if (!listening) {
             const late = `${op.seat}: still starting: its inbox did not answer within ${String(INBOX_WAIT_MS / 1000)} s; a message sent now waits in its inbox`;
             hold(op.seat, `${late}\n`);
             host.log(op.seat, late);
-          }
-          // Mail sent while the old seat was gone found no CLI to wake, and this seat has no first
-          // turn that would find it: its first turn is that mail, started on its thread.
-          const standing = standingThreads.get(op.seat);
-          if (listening && standing !== undefined && !standing.prompted && mailWaits(op.awaitInbox, session, op.seat, host.home ?? homedir())) {
-            const turn = await (host.standingTurn ?? startStandingTurn)({ url: standing.url, threadId: standing.threadId, text: MAIL_FIRST_TURN });
-            host.log(op.seat, turn.ok ? 'mail landed during its launch; its first turn reads it' : `mail landed during its launch, and its first turn did not start (${turn.why}); the watch wakes it`);
           }
         }
         recordSeat(op.seat, {
@@ -2885,6 +2879,18 @@ export async function executePlan(
           ...laterLaunchSession(op.seat, here.pane, op.cli),
           ...(identities.has(op.seat) ? { launched: identities.get(op.seat) } : {}),
         });
+        // Mail sent while the seat was being replaced was held for this launch (a send holds while
+        // the record is not ready), and this seat has no first turn that would find it: its first
+        // turn is that mail's own copies, started on its thread. The inbox is read only after the
+        // record says ready, so a send that read the seat as starting wrote its drop before this.
+        const standing = standingThreads.get(op.seat);
+        if (op.awaitInbox !== undefined && listening && standing !== undefined && !standing.prompted) {
+          const text = mailFirstTurn(op.awaitInbox, session, op.seat, host.home ?? homedir());
+          if (text !== null) {
+            const turn = await (host.standingTurn ?? startStandingTurn)({ url: standing.url, threadId: standing.threadId, text });
+            host.log(op.seat, turn.ok ? 'mail landed during its launch; its first turn carries it' : `mail landed during its launch, and its first turn did not start (${turn.why}); the watch wakes it`);
+          }
+        }
         finishReady(op.seat);
         break;
       }

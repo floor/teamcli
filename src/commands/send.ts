@@ -45,6 +45,7 @@ import type { Command, Io } from '../io.ts';
 import { deliveryWords, effectiveDeliveryClass, seatDeliveryClass, WEBHOOK_QUEUED_WORDS, type DeliveryClass, type WakeOutcome } from '../launch/delivery-class.ts';
 import { rulesOf, rulesOriginOf } from '../launch/rules.ts';
 import { acquireSeatLock, holderText, seatLockHolder, seatLockPath, type LockHolder } from '../launch/seat-lock.ts';
+import { RUN_LOCK } from '../launch/run-lock.ts';
 import { LOG_FILE, readState, updateState, type SeatState } from '../state.ts';
 import { wakeMarkAt, wakePath } from '../send/wake-marker.ts';
 import { cliHookStatePath, reportedModel } from '../launch/cli-hook.ts';
@@ -702,6 +703,19 @@ function seatStateOf(dir: string, session: string, seat: string): SeatState | un
   } catch {
     return undefined;
   }
+}
+
+/** A Codex seat whose launch is running: its record is not yet `ready`, and a live run holds the
+ *  session's run lock (a swap, restart or `up`). That launch hands the mail waiting for it to the
+ *  new CLI as its first turn once it is ready (`mailFirstTurn`), and records `ready` before it
+ *  looks, so a drop written before this reading is in the inbox the launch reads. A record left
+ *  `launched` by a run that died holds nothing: no live run holds the lock. */
+function launchHoldsMail(dir: string, session: string, seat: string, cli: string): boolean {
+  if (cli !== 'codex') return false;
+  const stage = seatStateOf(dir, session, seat)?.stage;
+  if (stage === undefined || stage === 'ready') return false;
+  const holder = seatLockHolder(dir, session, RUN_LOCK);
+  return holder !== null && holder.held > 0;
 }
 
 /**
@@ -2659,6 +2673,12 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
     stored.release();
     journalKept();
   };
+  if (!human && store !== 'none' && launchHoldsMail(to.dir, to.session, to.seat, to.cli)) {
+    // The seat's launch is running: nothing is sent to a CLI that is still starting. The drop is
+    // kept, and the launch gives it to the new CLI as its first turn once it reads as ready.
+    await keepBlocked();
+    return heldForLaunch(io, dir, who, to.seat, host, report);
+  }
   if (!human) {
     const blocked = workBlock(
       host, to.dir, to.session, to.seat, to.cli,
@@ -8398,6 +8418,16 @@ function notDelivered(
   if (report.json) writeSendError(io, 'send.not-delivered', message, report);
   else io.stderr(`team send: ${message}\n`);
   return 1; // exit: send.not-delivered
+}
+
+/** The seat's launch is running (`launchHoldsMail`): the drop is kept for the launch, which hands
+ *  it to the new CLI once it is ready. Exit 0, as a queued delivery. */
+function heldForLaunch(io: Io, dir: string, who: string, seat: string, host: SendHost, report: Report): number {
+  const message = withId(`${seat}: queued: its CLI is starting; its launch hands this message to it once it is ready; do not resend`, report);
+  logLine(dir, 'send', who, message, host.now());
+  if (report.json) writeAction(io, report, { status: 'queued', summary: message });
+  else { openText(io, report); io.stdout(`${message}\n`); }
+  return 0; // exit: send.queued
 }
 
 /** The seat's channel was not open, and nothing was sent. A dialog is the one unreachable the
