@@ -56,6 +56,7 @@ export const EXCUSED_SIDE_EFFECT_COMMANDS: Record<string, string> = {
   approvals: 'lists or revokes owner-seat always rules under the owner home',
   forget: 'removes a team registry record from the owner home',
   fallback: "lists the project's finished fallback episodes and, with --apply, retires them and reclaims stale lock folders; its --json output has no registered schema",
+  wait: 'records a CI wait in the machine folder and starts a detached watcher that reads GitHub; it has no --json output',
   waits: 'lists the signed records a seat or a lead still waits on, read-only across every registered transport tree; its --json output has no registered schema',
   batch: 'records several owner-seat actions as one request, or runs a batch the owner seat already signed',
   answer: 'types an answer into a live herdr pane dialog',

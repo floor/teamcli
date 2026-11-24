@@ -186,6 +186,7 @@
     "test/ci-classify-lane.test.ts": 0,
     "test/ci-shard-tests.test.ts": 0,
     "test/ci-up-warning-independent.test.ts": 4,
+    "test/ci-wait.test.ts": 2,
     "test/claude-adapter.test.ts": 3,
     "test/claude-auth-token.test.ts": 5,
     "test/claude-descendant-pointer-independent.test.ts": 0,

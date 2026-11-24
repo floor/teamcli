@@ -1,0 +1,207 @@
+// `team wait ci <pr>`: a seat hands one pull request's CI to a watcher and ends its turn. The
+// watcher, detached from the seat's pane, reads the PR's checks once a minute; when they end, the
+// daemon sends the seat one notice through the ordinary send route, and `team status` says the
+// seat is waiting on CI rather than idle in the meantime (src/ci/).
+//
+// GitHub is read as the seat would read it: through `team gh` (the entity's identity, the token
+// read for each command) where an entity identity applies to the folder, and otherwise through the
+// seat's own `gh` login, checked with `gh auth status` first. No working login refuses at once.
+import { randomUUID } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { readArgs } from '../args.ts';
+import { callerOf, describeCaller } from '../caller.ts';
+import { withoutFileOffer } from '../file/load.ts';
+import { readTeamConfig } from '../file/team-config.ts';
+import type { Command, Io } from '../io.ts';
+import {
+  CI_WAIT_INTERVAL_MS,
+  CI_WAIT_LIMIT_MS,
+  CI_WAITS_PER_MACHINE,
+  openWait,
+  readCiWait,
+  readCiWaits,
+  realProbe,
+  watcherState,
+  writeCiWait,
+  type CiWait,
+  type ProcessProbe,
+} from '../ci/wait-record.ts';
+import { parseChecks, realSpawnWatcher, watchCi } from '../ci/wait.ts';
+
+export const USAGE = `Usage: team wait ci <pr> [--repo <owner/name>]
+
+Tells this seat once when CI ends on one pull request, pass or fail, without a
+turn spent waiting. A detached watcher reads the PR's checks once a minute
+(about 60 GitHub requests an hour) for up to three hours; the daemon then sends
+this seat one message, or its lead when the seat is gone. Meanwhile team status
+shows the seat as waiting on CI. A second wait on the same PR reuses the first.
+
+GitHub is read through team gh where the entity's identity applies, otherwise
+through this seat's own gh login; with neither, the wait is refused at once.
+
+Exits 0 when the wait runs or an earlier one is reused, 1 when it is refused,
+2 when the invocation can't be read.
+`;
+
+/** One GitHub command's answer. */
+export type GitHubRun = (via: 'team-gh' | 'gh', cwd: string, args: readonly string[]) => { code: number; stdout: string; stderr: string };
+
+export type WaitSources = {
+  home: string;
+  now: () => Date;
+  github: GitHubRun;
+  spawnWatcher: (wait: CiWait) => { pid: number; start: number | null } | null;
+  probe: ProcessProbe;
+  sleep?: (ms: number) => Promise<void>;
+};
+
+const NO_IDENTITY = /no entity GitHub identity applies/;
+
+const realGitHub: GitHubRun = (via, cwd, args) => {
+  const entry = process.argv[1];
+  if (via === 'team-gh' && entry === undefined) return { code: 1, stdout: '', stderr: 'this CLI cannot name its own entry' };
+  const ran = via === 'team-gh'
+    ? spawnSync(process.execPath, [entry!, 'gh', ...args], { cwd, env: process.env, encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'] })
+    : spawnSync('gh', [...args], { cwd, env: process.env, encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'] });
+  if (ran.error !== undefined) return { code: 127, stdout: '', stderr: ran.error.message };
+  return { code: ran.status ?? 1, stdout: ran.stdout ?? '', stderr: ran.stderr ?? '' };
+};
+
+function realSources(io: Io): WaitSources {
+  const home = io.env.HOME ?? '';
+  return {
+    home,
+    now: () => new Date(),
+    github: realGitHub,
+    spawnWatcher: (wait) => realSpawnWatcher(home, wait),
+    probe: realProbe,
+  };
+}
+
+function refuse(io: Io, why: string): number {
+  io.stderr(`team wait ci: ${why}\n`);
+  // exit: wait.refused
+  return 1;
+}
+
+function usage(io: Io, why: string): number {
+  io.stderr(`team wait ci: ${why}\n${USAGE}`);
+  // exit: wait.usage
+  return 2;
+}
+
+const firstLine = (text: string): string => text.trim().split('\n')[0] ?? '';
+
+/** The PR as GitHub names it, read through the first route that has a working login. */
+function resolvePr(github: GitHubRun, cwd: string, pr: number, repo: string | undefined): { ok: true; via: 'team-gh' | 'gh'; repo: string; pr: number; url: string } | { ok: false; why: string } {
+  const view = ['pr', 'view', String(pr), '--json', 'number,url', ...(repo === undefined ? [] : ['--repo', repo])];
+  let via: 'team-gh' | 'gh' = 'team-gh';
+  let read = github('team-gh', cwd, view);
+  if (read.code !== 0 && NO_IDENTITY.test(read.stderr)) {
+    via = 'gh';
+    const auth = github('gh', cwd, ['auth', 'status']);
+    if (auth.code !== 0) {
+      return { ok: false, why: 'this seat has no working GitHub login: no entity identity applies to this folder and gh auth status fails; nothing is waited on' };
+    }
+    read = github('gh', cwd, view);
+  }
+  if (read.code !== 0) {
+    return { ok: false, why: `the pull request could not be read (${firstLine(read.stderr) || `exit ${String(read.code)}`}); nothing is waited on` };
+  }
+  try {
+    const parsed = JSON.parse(read.stdout) as { number?: unknown; url?: unknown };
+    const url = typeof parsed.url === 'string' ? parsed.url : '';
+    const found = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)$/.exec(url);
+    if (found === null || typeof parsed.number !== 'number') return { ok: false, why: 'GitHub named no pull request; nothing is waited on' };
+    return { ok: true, via, repo: found[1]!, pr: parsed.number, url };
+  } catch {
+    return { ok: false, why: 'GitHub answered with something that is not a pull request; nothing is waited on' };
+  }
+}
+
+/** The watcher's own form: reads until the checks end, then writes the result into the record. */
+async function runWatcher(id: string, io: Io, sources: WaitSources): Promise<number> {
+  const wait = readCiWait(sources.home, id);
+  if (wait === null) return refuse(io, `no wait ${id} is recorded`);
+  const result = await watchCi({
+    read: async () => {
+      const got = sources.github(wait.via, wait.cwd, ['pr', 'checks', String(wait.pr), '--repo', wait.repo, '--json', 'name,bucket']);
+      return parseChecks(got.code, got.stdout, got.stderr);
+    },
+    sleep: sources.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+    now: () => sources.now().getTime(),
+    started: Date.parse(wait.started),
+  });
+  // Read again before writing: only the result is this process's to add.
+  const latest = readCiWait(sources.home, id) ?? wait;
+  if (latest.result === undefined && latest.superseded === undefined) writeCiWait(sources.home, { ...latest, result });
+  io.stdout(`team wait ci: #${String(wait.pr)} (${wait.repo}) ended ${result.outcome}\n`);
+  return 0;
+}
+
+export async function runWait(argv: string[], io: Io, sources: WaitSources = realSources(io)): Promise<number> {
+  const args = readArgs(argv, ['repo', 'run'], []);
+  if (args.error) return usage(io, args.error);
+  const subcommand = args.rest[0];
+  if (subcommand !== 'ci') return usage(io, 'name what to wait on: ci');
+  const runId = args.values.run;
+  if (runId !== undefined) return runWatcher(runId, io, sources);
+  if (args.rest.length !== 2) return usage(io, 'name one pull request: team wait ci <pr>');
+  const prText = args.rest[1]!.replace(/^#/, '');
+  if (!/^[1-9][0-9]{0,8}$/.test(prText)) return usage(io, `"${args.rest[1]!}" is not a pull request number`);
+  const repo = args.values.repo;
+  if (repo !== undefined && !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) return usage(io, `"${repo}" is not owner/name`);
+
+  const caller = callerOf(io);
+  if (caller.kind !== 'seat') {
+    return refuse(io, `only a seat of this team waits on CI; this call is ${caller.kind === 'owner' ? 'the owner' : describeCaller(caller)}`);
+  }
+  const loaded = readTeamConfig(io.cwd, { home: sources.home });
+  if (!loaded.ok) {
+    const message = loaded.errors.map((problem) => problem.message).join('; ');
+    return refuse(io, withoutFileOffer(message) || 'the team file cannot be read');
+  }
+  const { team, root } = loaded;
+  if (!team.seats.some((seat) => seat.name === caller.name)) {
+    return refuse(io, `only a seat of this team waits on CI; this call is ${describeCaller(caller)}`);
+  }
+
+  const pr = resolvePr(sources.github, io.cwd, Number(prText), repo);
+  if (!pr.ok) return refuse(io, pr.why);
+  const label = `#${String(pr.pr)} (${pr.repo})`;
+  const nowMs = sources.now().getTime();
+  const waits = readCiWaits(sources.home);
+  const mine = waits.filter((one) => openWait(one) && one.root === root && one.session === team.session && one.seat === caller.name
+    && one.repo === pr.repo && one.pr === pr.pr);
+  const id = randomUUID();
+  for (const one of mine) {
+    if (watcherState(one, nowMs, sources.probe) !== 'gone') {
+      io.stdout(`team wait ci: already waiting on CI for ${label} since ${one.started}; that wait is kept\n`);
+      // exit: wait.reused
+      return 0;
+    }
+    writeCiWait(sources.home, { ...one, superseded: id });
+  }
+  const running = waits.filter((one) => openWait(one) && watcherState(one, nowMs, sources.probe) !== 'gone').length;
+  if (running >= CI_WAITS_PER_MACHINE) {
+    return refuse(io, `this machine already runs ${String(CI_WAITS_PER_MACHINE)} CI waits, the most it polls GitHub for at once; nothing is waited on`);
+  }
+
+  const wait: CiWait = {
+    v: 1, id, root, session: team.session, seat: caller.name, project: team.project, cwd: io.cwd,
+    via: pr.via, repo: pr.repo, pr: pr.pr, url: pr.url, started: new Date(nowMs).toISOString(),
+  };
+  writeCiWait(sources.home, wait);
+  const watcher = sources.spawnWatcher(wait);
+  if (watcher === null) {
+    writeCiWait(sources.home, { ...wait, superseded: 'the watcher could not start' });
+    return refuse(io, `the watcher for ${label} could not start; nothing is waited on`);
+  }
+  writeCiWait(sources.home, { ...wait, watcher });
+  io.stdout(`team wait ci: waiting on CI for ${label}: one notice when it ends, read every ${String(CI_WAIT_INTERVAL_MS / 1000)} s for up to ${String(CI_WAIT_LIMIT_MS / 3_600_000)} hours\n`);
+  // exit: wait.started
+  return 0;
+}
+
+const waitCommand: Command = (argv, io) => runWait(argv, io);
+export default waitCommand;

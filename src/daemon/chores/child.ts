@@ -234,6 +234,9 @@ export async function serveChoresChild(input: ServeChoresChildInput): Promise<nu
    *  whose earlier walk is still running, so a tick that lands mid-walk leaves it and the next
    *  tick notices whatever is still due. */
   let reminderBeat: (() => void) | null = null;
+  /** The machine's CI-wait delivery (src/ci/wait.ts), on the same beat and the same send as the
+   *  reminders: one notice per ended wait. One tick at a time; a beat that lands mid-tick skips. */
+  let ciBeat: (() => void) | null = null;
   if (config.machine !== undefined) {
     // The reminder modules load only for a token that carries machine work: a per-root child's
     // cold start is unchanged, and the send command's own module is not paid for by children
@@ -268,6 +271,19 @@ export async function serveChoresChild(input: ServeChoresChildInput): Promise<nu
       void reminderTick({ home: config.home, now: now(), specs, send, log: note }).catch((error: unknown) => {
         note(`reminders: the beat failed — ${error instanceof Error ? error.message : String(error)}`);
       });
+    };
+    const { ciWaitTick } = await import('../../ci/wait.ts');
+    let ciRunning = false;
+    ciBeat = (): void => {
+      if (ciRunning) return;
+      ciRunning = true;
+      void ciWaitTick({ home: config.home, now: now(), hosted, send, log: note })
+        .catch((error: unknown) => {
+          note(`ci waits: the beat failed — ${error instanceof Error ? error.message : String(error)}`);
+        })
+        .finally(() => {
+          ciRunning = false;
+        });
     };
   }
 
@@ -536,6 +552,7 @@ export async function serveChoresChild(input: ServeChoresChildInput): Promise<nu
         // The seat-health slice starts here and returns while a restart is still running.
         if (!stopping) {
           reminderBeat?.();
+          ciBeat?.();
           for (const route of config.routes) runHealth(route);
         }
       } else if (message.type === 'presence') {

@@ -284,7 +284,7 @@ describe('fix/rc-reds-grant-widened independent verification', () => {
       expect([...(GENERAL_OPS as readonly string[]), ...GENERAL_REFUSED_COMMANDS]).toContain(cmd);
     }
     const unreleased = GENERAL_OPS.filter((op: GeneralOp) => OP_FIRST_SHIPPED[op] === null).sort();
-    expect(unreleased).toEqual(['events']);
+    expect(unreleased).toEqual(['events', 'wait']);
 
     // 4b. A wildcard grant signed at v0.5.11 admits `order` and `trace` right now, and reports the
     // four ops 0.5.12 first shipped and the three from v0.5.16 as later releases:

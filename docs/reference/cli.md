@@ -4723,6 +4723,60 @@ Usage:
 
 None.
 
+## `wait`
+
+Hidden: no
+
+Usage:
+
+    team wait ci <pr> [--repo <owner/name>]
+
+### Who may run it
+
+`owner-or-own-team` — a seat of this team asks to be told once when CI ends on one pull request: one record in the machine folder and one detached watcher that reads the checks with the seat's own GitHub identity; it writes nothing else and types nothing
+
+### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--general` | yes | no | no |
+| `--help` | no | no | no |
+| `--key` | yes | no | no |
+| `--run` | yes | no | yes |
+| `-h` | no | no | yes |
+
+### Positionals
+
+None.
+
+### `ci`
+
+Hidden: no
+
+Usage:
+
+    team wait ci <pr> [--repo <owner/name>]
+
+#### Who may run it
+
+`owner-or-own-team` — the only verb: a seat of this team records one CI wait and starts its watcher; the owner and any other caller are refused by the command itself
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--general` | yes | no | no |
+| `--help` | no | no | no |
+| `--key` | yes | no | no |
+| `--repo` | yes | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+| Name | Optional | Repeatable |
+| --- | --- | --- |
+| `pr` | no | no |
+
 ## `waits`
 
 Hidden: no

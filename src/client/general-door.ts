@@ -142,6 +142,7 @@ export const VALUED: Readonly<Record<string, readonly string[]>> = {
   unlock: [],
   up: ['approval', 'client', 'file', 'reason', 'rebind', 'session', 'team'],
   usage: [],
+  wait: ['repo', 'run'],
   waits: [],
   watch: ['file', 'session'],
   workflow: ['evidence', 'script'],
