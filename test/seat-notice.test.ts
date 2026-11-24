@@ -76,6 +76,20 @@ describe('idle', () => {
     expect(w.sent).toHaveLength(1);
   });
 
+  test('a done seat a person then looks at (done turning idle) starts no new episode and tells the lead nothing more', async () => {
+    const w = world();
+    const done = (name: string): SeatObservation => seat(name, { agent: { name, pane: 'p', status: 'done' } as never });
+    const looked = (name: string): SeatObservation => seat(name, { agent: { name, pane: 'p', status: 'idle' } as never });
+    await w.at(T0, [seat('lead'), working('a')]);
+    await w.at(T0 + 1_000, [seat('lead'), done('a')]);
+    await w.at(T0 + 1_000 + SETTLE, [seat('lead'), done('a')]);
+    expect(w.sent).toHaveLength(1);
+    await w.at(T0 + 60_000, [seat('lead'), looked('a')]);
+    await w.at(T0 + 60_000 + SETTLE, [seat('lead'), looked('a')]);
+    await w.at(T0 + 300_000, [seat('lead'), looked('a')]);
+    expect(w.sent).toHaveLength(1);
+  });
+
   test('a new turn is a new episode', async () => {
     const w = world();
     await w.at(T0, [seat('lead'), working('a')]);

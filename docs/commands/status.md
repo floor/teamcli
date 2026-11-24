@@ -14,7 +14,10 @@ Shows the team as it stands: one line per seat with what the session's herdr sho
 that repairs it. It changes nothing but the owner's `last_valid` copy of the file it read; a run that
 is not the owner's writes nothing at all.
 
-A row's state is herdr's word, with up to one reading the screen adds: a quiet seat holding text
+A row's state is herdr's word, with up to one reading the screen adds. herdr's `done` reads
+`finished, not yet seen`: the seat finished its turn and no person has focused its pane since, and
+it becomes `idle` once one does. The words are for people only: delivery, wakes, lead notices,
+restores and swaps treat `done` exactly as `idle`, in the table and in `--json` alike. A quiet seat holding text
 in its input box reads `(unsent text)`, a quiet seat on a screen its profile cannot read reads
 `(screen not recognised)`, and a quiet seat stopped on its provider's usage limit reads `(rate
 limit on <account>, resets at <time>)` — the pool the seat spends, its own `account:` or its

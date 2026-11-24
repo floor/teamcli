@@ -28,7 +28,7 @@ envelope.
 
 | `kind` | `ref` | `patch` |
 | --- | --- | --- |
-| `seat` | `seat:<name>` | `state` (`working`, `idle`, `done`, `blocked`, `at-prompt`, `unreachable`), with `event` and `source` on a runtime transition; or `field`: `launch` (`stage`, `pane`), `model` (`model`), `roster` (`event`), `status` |
+| `seat` | `seat:<name>` | `state` (`working`, `idle`, `done`, `blocked`, `at-prompt`, `unreachable`), with `event` and `source` on a runtime transition; `done` is a finished turn no person has looked at yet, and `state: idle` with `event: seen` is a person's look at it; or `field`: `launch` (`stage`, `pane`), `model` (`model`), `roster` (`event`), `status` |
 | `seat` | `usage` | `field: usage`. An account's figures moved. The figures are not in the line: read them with `team usage` |
 | `message` | the message id | `state` (`new`, `read`, `acked`, `replied`, `held`), with `from`, `to` and `thread` when the source names them |
 | `approval` | `prompt:<seat>` | `state` (`waiting`, `escalated`, `cleared`), with `prompt`, the kind of prompt |
@@ -81,6 +81,7 @@ notification the system dropped delays a change by at most one heartbeat.
 | Message stored | The mailbox and the team log | At once |
 | Message read, acknowledged, answered | Its signed receipt in the mailbox | At once while a follower runs. A read made with no follower running comes from the bus's reconcile pass (every 120 s by default) |
 | Seat working, done, blocked, at a prompt | The team watch, which waits on the terminal host's status changes | As soon as the watch records it |
+| Seat seen (`done` turning `idle` when a person focuses the pane) | The team watch | As soon as the watch records it. A record for people: it is never a notice to a lead, whatever a routing setting adds |
 | Seat idle | The team watch | After the team's idle window |
 | Runtime presence | The daemon's presence publisher, where the seat's CLI reports it | Within its 500 ms pass |
 | Launch, pane, seat gone | The team's state record | At once |

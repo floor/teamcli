@@ -185,15 +185,15 @@ describe('team seats', () => {
     const code = await runSeats(['--file', file], io, statusSources);
     expect(code).toBe(0);
     expect(io.out).toContain('team acme-web, session "acme-web"');
-    expect(io.out).toContain('SEAT                     NICKNAME  ID                 ROLE                 CLI          MODEL                                   EFFORT  STATUS                                STATE    SOURCE  LAST ACTIVE  PANE    WAKE');
+    expect(io.out).toContain('SEAT                     NICKNAME  ID                 ROLE                 CLI          MODEL                                   EFFORT  STATUS                                          STATE    SOURCE  LAST ACTIVE  PANE    WAKE');
     // The coordinator is idle at its prompt, but its record was touched 12s before NOW — a
     // trace inside the window, which an idle word yields to (src/labels/state.ts).
     // An unread screen keeps the declared display, marked declared and unread together.
     // The WAKE column is every seat's class, `!` marking the ones a message cannot wake.
-    expect(io.out).toContain('claude-coordinator-acme  -         seat_111111111111  project coordinator  claude-code  Claude Opus 5.5                         high    working                               working  trace   now          pane-1  !pull-on-turn');
-    expect(io.out).toContain('codex-acme               -         seat_222222222222  implementer          codex        GPT-6 Sol (declared, unread)            xhigh   idle (screen not recognised), parked  idle     herdr   4m ago       pane-2  typed-wake');
-    expect(io.out).toContain('deepseek-acme            -         seat_333333333333  implementer          claude-code  DeepSeek V4.1 Flash (declared, unread)  -       done (screen not recognised)          done     herdr   1h ago       pane-3  !pull-on-turn');
-    expect(io.out).toContain('deepseek-acme-2          -         seat_444444444444  implementer          claude-code  DeepSeek V4.1 Flash (declared, unread)  -       idle (screen not recognised)          idle     herdr   -            pane-4  !pull-on-turn');
+    expect(io.out).toContain('claude-coordinator-acme  -         seat_111111111111  project coordinator  claude-code  Claude Opus 5.5                         high    working                                         working  trace   now          pane-1  !pull-on-turn');
+    expect(io.out).toContain('codex-acme               -         seat_222222222222  implementer          codex        GPT-6 Sol (declared, unread)            xhigh   idle (screen not recognised), parked            idle     herdr   4m ago       pane-2  typed-wake');
+    expect(io.out).toContain('deepseek-acme            -         seat_333333333333  implementer          claude-code  DeepSeek V4.1 Flash (declared, unread)  -       finished, not yet seen (screen not recognised)  done     herdr   1h ago       pane-3  !pull-on-turn');
+    expect(io.out).toContain('deepseek-acme-2          -         seat_444444444444  implementer          claude-code  DeepSeek V4.1 Flash (declared, unread)  -       idle (screen not recognised)                    idle     herdr   -            pane-4  !pull-on-turn');
     expect(io.out).toContain('4 seats');
     expect(io.out).not.toContain('grok-acme');
   });
@@ -285,7 +285,7 @@ describe('team seats', () => {
     // reads `idle herdr`, as the scene above pins. The commit inside the window is a trace, and
     // a fresh trace beats an idle word: working, from TeamCLI's own record. A working reading is
     // activity now, whatever carried the word — the row says so, not the trace's age.
-    expect(io.out).toContain('codex-acme               -         seat_222222222222  implementer          codex        GPT-6 Sol (declared, unread)            xhigh   idle (screen not recognised), parked  working  trace   now          pane-2');
+    expect(io.out).toContain('codex-acme               -         seat_222222222222  implementer          codex        GPT-6 Sol (declared, unread)            xhigh   idle (screen not recognised), parked            working  trace   now          pane-2');
   });
 
   test('a seat’s own hook file is read from the state folder beside the team file', async () => {
@@ -322,7 +322,7 @@ describe('team seats', () => {
     // The screen is live but names no reading the wrapper's CLI can give (its status line prints
     // Claude's families whatever the launcher selected): the launcher's declaration stands, and
     // the row is no longer marked unread.
-    expect(io.out).toContain('deepseek-acme-2          -         seat_444444444444  implementer          claude-code  DeepSeek V4.1 Flash                     -       idle                                  idle     cli     -            pane-4');
+    expect(io.out).toContain('deepseek-acme-2          -         seat_444444444444  implementer          claude-code  DeepSeek V4.1 Flash                     -       idle                                            idle     cli     -            pane-4');
   });
 
   test('--all includes stopped seats with retained id and last_active', async () => {
@@ -330,7 +330,7 @@ describe('team seats', () => {
     const code = await runSeats(['--file', file, '--all'], io, statusSources);
     expect(code).toBe(0);
     // A retained seat is done (its process is gone), not judged blind on its day-old trace.
-    expect(io.out).toContain('grok-acme                -         seat_555555555555  reviewer             grok         Grok 4.7                                -       stopped                               done     process  1d ago       -       typed-wake');
+    expect(io.out).toContain('grok-acme                -         seat_555555555555  reviewer             grok         Grok 4.7                                -       stopped                                         done     process  1d ago       -       typed-wake');
     expect(io.out).toContain('5 seats');
   });
 
@@ -591,9 +591,9 @@ describe('team status --all', () => {
     const code = await runStatus(['--file', file, '--all'], io, statusSources);
     expect(code).toBe(0);
     expect(io.out).toContain('team acme-web, session "acme-web"');
-    expect(io.out).toContain('SEAT                     NICKNAME  ID                 ROLE                 CLI          MODEL                                   EFFORT  STATUS                                STATE    SOURCE   LAST ACTIVE  PANE    WAKE');
-    expect(io.out).toContain('claude-coordinator-acme  -         seat_111111111111  project coordinator  claude-code  Claude Opus 5.5                         high    working                               working  trace    now          pane-1  !pull-on-turn');
-    expect(io.out).toContain('grok-acme                -         seat_555555555555  reviewer             grok         Grok 4.7                                -       stopped                               done     process  1d ago       -       typed-wake');
+    expect(io.out).toContain('SEAT                     NICKNAME  ID                 ROLE                 CLI          MODEL                                   EFFORT  STATUS                                          STATE    SOURCE   LAST ACTIVE  PANE    WAKE');
+    expect(io.out).toContain('claude-coordinator-acme  -         seat_111111111111  project coordinator  claude-code  Claude Opus 5.5                         high    working                                         working  trace    now          pane-1  !pull-on-turn');
+    expect(io.out).toContain('grok-acme                -         seat_555555555555  reviewer             grok         Grok 4.7                                -       stopped                                         done     process  1d ago       -       typed-wake');
     expect(io.out).toContain('no differences');
     expect(io.out).toContain('note: codex-acme: its screen shows no model; the declared GPT-6 Sol stands, and the screen reading is unread');
   });

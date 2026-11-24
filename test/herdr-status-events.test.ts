@@ -325,10 +325,12 @@ describe('status-to-event mapping table and screen-module boundaries', () => {
     expect(s4.events[0]!.input.reason).toBe('worker-1 finished its turn');
     expect(s4.events[0]!.recipients).toEqual(new Set(['crew-lead', 'op-1']));
 
-    // 5. `idle` before N (300s) -> no event yet.
+    // 5. `idle` after `done` -> `seat.seen` (a person looked), told to nobody; no seat.idle yet.
     clock += 60_000;
     const s5 = await engine.observe('worker-1', 'idle', clock);
-    expect(s5.events).toHaveLength(0);
+    expect(s5.events).toHaveLength(1);
+    expect(s5.events[0]!.input.kind).toBe('seat.seen');
+    expect(s5.events[0]!.recipients).toEqual(new Set());
     expect(s5.nudgeDue).toBe(false);
 
     // 6. `idle` at N (300s since turn finished) -> `seat.idle` once + one nudge due, routed to lead.
@@ -359,15 +361,49 @@ describe('status-to-event mapping table and screen-module boundaries', () => {
     expect(sUnknown.events).toHaveLength(0);
     expect(logs).toEqual(['worker-1|worker-1: herdr reports the status "unknown"']);
 
-    // 9. Verify durable signed records in `events.jsonl` — one per transition (4 total).
+    // 9. Verify durable signed records in `events.jsonl` — one per transition (5 total).
     expect(promptKindCalls).toBe(1);
     const records = readVerifiedLog('acme', root, home);
     expect(records.map((r) => r.payload.kind)).toEqual([
       'seat.at-prompt',
       'seat.unblocked',
       'seat.done',
+      'seat.seen',
       'seat.idle',
     ]);
+  });
+
+  test('done then idle is seen: one record for people, told to nobody, and the idle stretch the finished turn began runs on', async () => {
+    const { root, home } = makeScratch();
+    const team = parseTeam();
+    let clock = 1_700_000_000_000;
+    const source: StatusSource = { async waitStatus() { return { outcome: 'timeout', at: clock }; } };
+    const engine = createSeatStatusEngine({
+      team, root, home, source, now: () => clock,
+      idleThresholdSeconds: 300, promptEscalationSeconds: 300, graceMs: 120_000, assignedSeats: ['worker-1', 'crew-lead'],
+    });
+    await engine.observe('worker-1', 'working', clock);
+    const finished = clock + 1_000;
+    clock = finished;
+    expect((await engine.observe('worker-1', 'done', clock)).events.map((e) => e.input.kind)).toEqual(['seat.done']);
+    clock += 30_000;
+    const seen = await engine.observe('worker-1', 'idle', clock);
+    expect(seen.events.map((e) => e.input.kind)).toEqual(['seat.seen']);
+    expect(seen.events[0]!.recipients).toEqual(new Set());
+    expect(seen.nudgeDue).toBe(false);
+    // The idle window still counts from the finished turn, not from the look: one seat.idle at
+    // finished + 300 s, never a second episode for the same stretch.
+    clock = finished + 299_000;
+    expect((await engine.observe('worker-1', 'idle', clock)).events).toEqual([]);
+    clock = finished + 300_000;
+    expect((await engine.observe('worker-1', 'idle', clock)).events.map((e) => e.input.kind)).toEqual(['seat.idle']);
+    clock += 600_000;
+    expect((await engine.observe('worker-1', 'idle', clock)).events).toEqual([]);
+    // A lead seen the same way is told nothing either.
+    await engine.observe('crew-lead', 'done', clock);
+    const leadSeen = await engine.observe('crew-lead', 'idle', clock + 1_000);
+    expect(leadSeen.events.map((e) => e.input.kind)).toEqual(['seat.seen']);
+    expect(leadSeen.events[0]!.recipients).toEqual(new Set());
   });
 
   test('a native-held seat publishes no legacy seat.idle and no nudge; the stretch starts afresh when the hold lifts', async () => {
@@ -821,7 +857,8 @@ describe('flicker grace, waiter timeout, unreliable herdr (jules), human seats, 
       await engine.observe('worker-1', 'done', clock);
     }
 
-    // Transition to `idle` and 5 repeated `idle` polls past 60s -> 1 `seat.idle` event total.
+    // Transition to `idle` and 5 repeated `idle` polls past 60s -> 1 `seat.seen` (the look) and
+    // 1 `seat.idle` event total.
     for (let i = 0; i < 5; i += 1) {
       clock += 20_000;
       await engine.observe('worker-1', 'idle', clock);
@@ -832,6 +869,7 @@ describe('flicker grace, waiter timeout, unreliable herdr (jules), human seats, 
       'seat.at-prompt',
       'seat.unblocked',
       'seat.done',
+      'seat.seen',
       'seat.idle',
     ]);
 

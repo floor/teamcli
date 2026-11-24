@@ -199,6 +199,16 @@ export function orderAndAnnotateDifferences(differences: Difference[]): Differen
  *  exactly as the screen words it — `at` for a clock, `in` for a span — or an explicit "no
  *  reset time named" when it names none. Null for every other screen. The row shows this word
  *  instead of the host's: a wall is a blocked seat, never a bare done. */
+/** herdr's `done`: the turn finished and no person has focused the pane since. Shown to people as
+ *  that; delivery, wakes, notices, restores and swaps still treat it exactly as idle. */
+export const DONE_WORDS = 'finished, not yet seen';
+
+/** The word a row shows: herdr's own `done` reads as `DONE_WORDS`. A word a profile's screen
+ *  reading supplied (`fromScreen`) is that reading's, not herdr's, and stands as it is. */
+function shownWord(word: string, fromScreen: boolean): string {
+  return word === 'done' && !fromScreen ? DONE_WORDS : word;
+}
+
 function quotaOutText(screen: Screen): string | null {
   if (screen.kind !== 'rate limit') return null;
   if (screen.reset === null) return 'blocked: quota, no reset time named';
@@ -520,7 +530,7 @@ export function compare(
           ? `${tokens}${seat.parked ? ', parked' : ''}`
           : quotaOut !== null
             ? `${quotaOut}${seat.parked ? ', parked' : ''}`
-            : `${word}${mark}${seat.parked ? ', parked' : ''}`;
+            : `${shownWord(word, theirWord)}${mark}${seat.parked ? ', parked' : ''}`;
       rows.push({
         name: seat.name,
         ...idField,
@@ -756,7 +766,7 @@ export function compare(
       rows.push({
         name,
         ...idField,
-        state: `${tokens ?? quotaOut ?? `${tempWord}${unread ? ' (screen not recognised)' : ''}`}, temporary`,
+        state: `${tokens ?? quotaOut ?? `${shownWord(tempWord, herdrUnreliable(likeCli))}${unread ? ' (screen not recognised)' : ''}`}, temporary`,
         model: tempModel,
         pane: agent.pane,
         ...(recorded.start_cwd ? { start_cwd: recorded.start_cwd } : {}),

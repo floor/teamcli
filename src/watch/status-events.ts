@@ -7,6 +7,8 @@
 //   clear it within `prompt_escalation_seconds`, escalates to the entity's orchestrator and the
 //   owner at once with a desktop notification)
 // - `done` -> `seat.done` (`"<seat> finished its turn"`)
+// - `idle` after `done` -> `seat.seen`: a person focused the pane. A record for people only: it
+//   routes to nobody and leaves the idle stretch the finished turn started exactly as it was
 // - `idle` for N (`idle_lead_seconds`) -> `seat.idle` (once per idle stretch, never repeated;
 //   marks one nudge due for eligible worker seats)
 // - `working` after `blocked` -> `seat.unblocked` (closes the open at-prompt notice and cancels
@@ -1283,7 +1285,25 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
 
     // `status === 'idle'`
     delete state.promptSpell;
+    // herdr turns `done` into `idle` only when a person focuses the pane: the finished turn was
+    // seen. People see that (the feed, the console); a lead never does, and the idle stretch the
+    // finished turn started carries on, so no new idle episode begins here.
+    const seen = state.status === 'done';
     state.status = 'idle';
+    if (seen) {
+      state.seq += 1;
+      events.push(
+        recordEvent({
+          ts,
+          kind: 'seat.seen',
+          session,
+          record_id: `status:seen:${seatName}:${ts}:${String(state.seq)}`,
+          seat: seatName,
+          subject: seatName,
+          reason: `${seatName}'s finished turn was seen`,
+        }),
+      );
+    }
     // The canonical `presence.changed` record is the authoritative idle source. This legacy,
     // screen-derived event is suppressed for a seat the watch's native gate holds: a turn, a
     // person wait, a session end or an unproven projection must not be published as idle. The
