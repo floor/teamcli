@@ -6,7 +6,7 @@ import { mkdtempSync, existsSync, readdirSync, writeFileSync, mkdirSync } from '
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { messageKeyOf, signDomain, type Json } from '../src/store/keys.ts';
-import { activate, checkActors, fencesEnforced, floorState, mayCreateFence, queuesFolder, type FloorActor } from '../src/queue/floor.ts';
+import { activate, checkActors, fencesEnforced, floorState, mayCreateFence, queuesFolder, UNREADABLE_ACTORS_ROLLBACK_MS, type FloorActor } from '../src/queue/floor.ts';
 import { derivedProgress, readQueueReceipts, writeQueueReceipt, receiptFolder, QUEUE_RECEIPT_DOMAIN } from '../src/queue/receipt-store.ts';
 import { attemptGate, attemptsOf, prepareAttempt, tokenText } from '../src/queue/wake-attempt.ts';
 import { createExclusive, type DurableStep } from '../src/queue/durable.ts';
@@ -110,10 +110,22 @@ describe('activation floor', () => {
     expect(floorState(s.root, s.home).kind).toBe('dark');
   });
 
-  test('E7b: an unreadable actor probe on an active root rolls it back to dark (no new fences)', () => {
+  test('E7b: an actor probe unreadable for 90 s on an active root rolls it back to dark (no new fences); one unreadable read does not', () => {
     const s = active();
-    expect(checkActors(s.root, s.home, null).kind).toBe('dark');
+    // A torn read, as a daemon reinstall makes, is ridden out.
+    expect(checkActors(s.root, s.home, null, 1_000).kind).toBe('active');
+    expect(checkActors(s.root, s.home, null, 1_000 + UNREADABLE_ACTORS_ROLLBACK_MS - 1).kind).toBe('active');
+    expect(checkActors(s.root, s.home, null, 1_000 + UNREADABLE_ACTORS_ROLLBACK_MS).kind).toBe('dark');
     expect(mayCreateFence(s.root, s.home, 'wake-attempt')).toBe(false);
+  });
+
+  test('E7b: a readable probe between two unreadable ones starts the 90 s again', () => {
+    const s = active();
+    const daemon: FloorActor = { kind: 'daemon', name: 'daemon', pid: process.pid, build: 'b', level: 3 };
+    expect(checkActors(s.root, s.home, null, 0).kind).toBe('active');
+    expect(checkActors(s.root, s.home, [daemon], 60_000).kind).toBe('active');
+    expect(checkActors(s.root, s.home, null, 120_000).kind).toBe('active');
+    expect(checkActors(s.root, s.home, null, 120_000 + UNREADABLE_ACTORS_ROLLBACK_MS).kind).toBe('dark');
   });
 
   test('an activation record that does not verify, or stands without its marker, is unknown (fail closed)', () => {

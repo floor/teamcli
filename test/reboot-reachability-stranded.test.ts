@@ -5,7 +5,7 @@
 // born after the recorded launch (shell 500, CLI 501).
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import * as send from '../src/commands/send.ts';
 import type { SendHost } from '../src/commands/send.ts';
 import { runQueues } from '../src/commands/queues.ts';
@@ -26,6 +26,7 @@ import type { RetryScene, RetrySources } from '../src/watch/retry.ts';
 import { wakeUnreadDrops } from '../src/watch/unread.ts';
 import { clearStranded, noteReachedPointer, noteStrandedPointer, STRANDED_FRESH_MS, STRANDED_ROLLBACK_MS, strandedSeats } from '../src/queue/stranded.ts';
 import { floorPass, floorState, resumeRollback, rollbackBegun } from '../src/queue/floor.ts';
+import { daemonStatePath } from '../src/daemon/paths.ts';
 import { testIo } from './helpers.ts';
 import { fake, world, type World } from './send-native-fixtures.ts';
 
@@ -414,6 +415,28 @@ describe('a stranded Claude seat rolls its active root back to dark', () => {
     expect(leadNotices(at)).toHaveLength(1);
     expect(said.some(line => line.includes('rolled back to dark'))).toBe(true);
     await pass(at, t0 + 61_000, restartedOwner(), lines, said);
+    expect(leadNotices(at)).toHaveLength(1);
+  });
+
+  test('an unreadable daemon state is ridden out for one pass, and told once when it lasts 90 s', async () => {
+    const at = setupRoot();
+    clearStranded(at.root);
+    // A torn record, as a daemon reinstall can leave for a moment.
+    mkdirSync(dirname(daemonStatePath(at.home)), { recursive: true });
+    writeFileSync(daemonStatePath(at.home), '{"format":1,"pid":');
+    const lines: string[] = [];
+    const said: string[] = [];
+    const t0 = Date.now() + 1_000;
+    await pass(at, t0, restartedOwner(), lines, said);
+    expect(floorState(at.root, at.home).kind).toBe('active');
+    expect(leadNotices(at)).toEqual([]);
+    // The floor check runs at most once a minute: the third pass is past 90 s of unreadable reads.
+    await pass(at, t0 + 61_000, restartedOwner(), lines, said);
+    expect(floorState(at.root, at.home).kind).toBe('active');
+    await pass(at, t0 + 122_000, restartedOwner(), lines, said);
+    expect(floorState(at.root, at.home).kind).toBe('dark');
+    expect(leadNotices(at)).toHaveLength(1);
+    await pass(at, t0 + 183_000, restartedOwner(), lines, said);
     expect(leadNotices(at)).toHaveLength(1);
   });
 

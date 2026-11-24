@@ -318,22 +318,45 @@ export function activate(root: string, options: ActivationOptions): ActivationOu
   return result;
 }
 
+/** How long an active root's actor list may stay unreadable, on every check, before the root is
+ *  rolled back to dark. The floor pass checks at most once a minute, so this is two passes. */
+export const UNREADABLE_ACTORS_ROLLBACK_MS = 90_000;
+
+/** Per root, when this process first found the actor list unreadable on an unbroken run of checks.
+ *  A readable list, or a root that is not active, ends the run. */
+const actorsUnreadableSince = new Map<string, number>();
+
 /**
  * The post-activation watch: on an active root, any live actor below the floor flips it to FENCED.
  * Returns the state after the check. Never activates; never removes FENCED (only `activate` does,
  * after a fresh proof).
  */
-export function checkActors(root: string, home: string, actors: FloorActor[] | null): FloorState {
+export function checkActors(root: string, home: string, actors: FloorActor[] | null, nowMs: number = Date.now()): FloorState {
   const state = floorState(root, home);
-  if (state.kind !== 'active') return state;
+  if (state.kind !== 'active') {
+    actorsUnreadableSince.delete(root);
+    return state;
+  }
+  if (actors === null) {
+    // A torn or briefly missing daemon state, as a daemon reinstall makes, is ridden out: only an
+    // actor list unreadable on every check for UNREADABLE_ACTORS_ROLLBACK_MS rolls the root back.
+    const since = actorsUnreadableSince.get(root) ?? nowMs;
+    actorsUnreadableSince.set(root, since);
+    if (nowMs - since < UNREADABLE_ACTORS_ROLLBACK_MS) return state;
+  } else {
+    actorsUnreadableSince.delete(root);
+  }
   const below = actors === null ? null : belowFloor(actors, state.level);
   if (below !== null && below.length === 0) return state;
-  // E7b (the coordinator's decision after design round 4): an actor below the floor, of unknown level, or an actor
-  // list that cannot be read, rolls the root back to dark. Stamped records keep their contract
-  // through the rollback (they are settled only by their recipient, whatever the floor), and an
-  // older build refuses a stamped record as unsupported, so it never presents a stamped body.
+  // E7b (the coordinator's decision after design round 4): an actor below the floor or of unknown
+  // level rolls the root back to dark at once; an actor list that cannot be read does so once it
+  // has stayed unreadable for the grace above (decided 2026-11-24, before the Mac install). Stamped
+  // records keep their contract through the rollback (they are settled only by their recipient,
+  // whatever the floor), and an older build refuses a stamped record as unsupported, so it never
+  // presents a stamped body.
   const why = below === null ? 'the live actors cannot be read' : `an actor below the floor is live (${below.map(actor => `${actor.name} pid ${String(actor.pid)} level ${actor.level === null ? 'unknown' : String(actor.level)}`).join(', ')})`;
   const rolled = deactivate(root, home);
+  if (rolled.kind === 'dark') actorsUnreadableSince.delete(root);
   if (rolled.kind === 'dark') return { kind: 'dark' };
   return { kind: 'unknown', why: `rolling back to dark (${why}): ${rolled.kind === 'failed' ? rolled.why : 'the activation lock is busy'}` };
 }
@@ -467,7 +490,7 @@ export function floorPass(root: string, home: string, nowMs: number, actors: () 
       return floorState(root, home);
     }
     const state = floorState(root, home);
-    if (state.kind === 'active') return checkActors(root, home, actors());
+    if (state.kind === 'active') return checkActors(root, home, actors(), nowMs);
     // The daemon never activates on its own: activation is the explicit `team queues activate`
     // (E7), which runs the same transaction with the launch boundary wired (`admitManagedLaunch`).
     void build;
