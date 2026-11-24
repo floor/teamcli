@@ -230,7 +230,7 @@ describe('team status', () => {
   test('a team that matches its file reads clean, hides stopped seats by default, shows them under --all, and exits 0', async () => {
     const { code, out } = await status();
     expect(out).toContain('team acme-web, session "acme-web"');
-    expect(out).toContain('  SEAT                     STATE                                 MODEL                                   PANE   REACH  WAKE');
+    expect(out).toContain('  SEAT                     STATE                                           MODEL                                   PANE   REACH  WAKE');
     // An unread screen keeps the declared display, marked declared and unread together.
     expect(out).toMatch(new RegExp(`codex-acme\\s+idle \\(screen not recognised\\), parked\\s+GPT-6 Sol \\(declared, unread\\)\\s+${paneOf(built(), 'codex-acme')}\\s+typed\\s+typed-wake`));
     expect(out).toMatch(new RegExp(`claude-coordinator-acme\\s+working\\s+Claude Opus 5\\.5\\s+${paneOf(built(), 'claude-coordinator-acme')}\\s+typed\\s+!pull-on-turn`));
@@ -535,7 +535,7 @@ describe('team status', () => {
     const pane = paneOf(shown, 'deepseek-acme');
     live = { ...shown, screens: { ...shown.screens, [pane]: claudeScreen('Opus 5.5') } };
     const { code, out } = await status();
-    expect(out).toMatch(new RegExp(`deepseek-acme\\s+done\\s+DeepSeek V4\\.1 Flash\\s+${pane}`));
+    expect(out).toMatch(new RegExp(`deepseek-acme\\s+finished, not yet seen\\s+DeepSeek V4\\.1 Flash\\s+${pane}`));
     expect(out).not.toContain('deepseek-acme runs');
     expect(out).not.toContain('note: deepseek-acme:');
     expect(code).toBe(0);
@@ -556,7 +556,7 @@ describe('team status', () => {
     const { code, out } = await status();
     // Both count instances carry the wrapper; the one with a screen shows the declaration, and
     // the one with no screen keeps the unread suffix the caller's missing version earns it.
-    expect(out).toMatch(new RegExp(`deepseek-acme\\s+done\\s+GLM 5\\.3\\s+${pane}`));
+    expect(out).toMatch(new RegExp(`deepseek-acme\\s+finished, not yet seen\\s+GLM 5\\.3\\s+${pane}`));
     expect(out).toMatch(new RegExp(`deepseek-acme-2\\s+idle \\(screen not recognised\\)\\s+GLM 5\\.3 \\(declared, unread\\)\\s+${second}`));
     expect(out).not.toMatch(/deepseek-acme\s+done\s+Claude/);
     expect(out).not.toContain('note: deepseek-acme:');
@@ -577,7 +577,7 @@ describe('team status', () => {
       const pane = paneOf(shown, 'deepseek-acme');
       live = { ...shown, screens: { ...shown.screens, [pane]: claudeScreen('Opus 5.5') } };
       const { code, out } = await status();
-      expect(out).toMatch(new RegExp(`deepseek-acme\\s+done\\s+GLM 5\\.3 \\(declared, unread\\)\\s+${pane}`));
+      expect(out).toMatch(new RegExp(`deepseek-acme\\s+finished, not yet seen\\s+GLM 5\\.3 \\(declared, unread\\)\\s+${pane}`));
       expect(out).toContain('note: deepseek-acme: its screen shows no model; the declared GLM 5.3 stands, and the screen reading is unread');
       expect(code).toBe(0);
     }
@@ -595,7 +595,7 @@ describe('team status', () => {
     const pane = paneOf(shown, 'deepseek-acme');
     live = { ...shown, screens: { ...shown.screens, [pane]: claudeScreen('Opus 5.5') } };
     const { code, out } = await status();
-    expect(out).toMatch(new RegExp(`deepseek-acme\\s+done\\s+GLM 5\\.3 \\(declared, unread\\)\\s+${pane}`));
+    expect(out).toMatch(new RegExp(`deepseek-acme\\s+finished, not yet seen\\s+GLM 5\\.3 \\(declared, unread\\)\\s+${pane}`));
     expect(out).toContain('note: deepseek-acme: its screen shows no model; the declared GLM 5.3 stands, and the screen reading is unread');
     expect(code).toBe(0);
   });
@@ -636,7 +636,7 @@ describe('team status', () => {
       const { code, out } = await status();
       // The banner line is not the composer, so the row's state word alone is unread; the model
       // column is the reading this scene is about.
-      expect(out).toMatch(new RegExp(`deepseek-acme\\s+done \\(screen not recognised\\)\\s+${one.row}\\s+${pane}`));
+      expect(out).toMatch(new RegExp(`deepseek-acme\\s+finished, not yet seen \\(screen not recognised\\)\\s+${one.row}\\s+${pane}`));
       expect(out).not.toContain('difference: deepseek-acme:');
       expect(code).toBe(0);
     }
@@ -1026,7 +1026,7 @@ describe('team status', () => {
     expect(doc.rows).toEqual([
       { name: 'claude-coordinator-acme', state: 'working', seat_state: 'idle', seat_state_source: 'cli', seat_wake: PULL_ONLY, model: 'Claude Opus 5.5', pane: paneOf(built(), 'claude-coordinator-acme') },
       { name: 'codex-acme', state: 'idle (screen not recognised), parked', seat_state: 'idle', seat_state_source: 'herdr', seat_wake: TYPED_WAKE, model: 'GPT-6 Sol (declared, unread)', pane: paneOf(built(), 'codex-acme') },
-      { name: 'deepseek-acme', state: 'done (screen not recognised)', seat_state: 'done', seat_state_source: 'herdr', seat_wake: PULL_ONLY, model: 'DeepSeek V4.1 Flash (declared, unread)', pane: paneOf(built(), 'deepseek-acme') },
+      { name: 'deepseek-acme', state: 'finished, not yet seen (screen not recognised)', seat_state: 'done', seat_state_source: 'herdr', seat_wake: PULL_ONLY, model: 'DeepSeek V4.1 Flash (declared, unread)', pane: paneOf(built(), 'deepseek-acme') },
       { name: 'deepseek-acme-2', state: 'idle (screen not recognised)', seat_state: 'idle', seat_state_source: 'herdr', seat_wake: PULL_ONLY, model: 'DeepSeek V4.1 Flash (declared, unread)', pane: paneOf(built(), 'deepseek-acme-2') },
     ]);
   });
@@ -1237,7 +1237,7 @@ describe('team status', () => {
 
     // done: the same reading and the same difference — team types into a done box too
     const done = await withStatus('done');
-    expect(done.out).toMatch(/codex-acme\s+done \(unsent text\), parked/);
+    expect(done.out).toMatch(/codex-acme\s+finished, not yet seen \(unsent text\), parked/);
     expect(done.out).toContain('difference: codex-acme: its input box reads as holding text; nothing is typed there');
 
     // working and blocked: the box is not team's to read as unsent text
@@ -1260,11 +1260,11 @@ describe('team status', () => {
     // Nothing is recorded for its pane, so no profile reads it: the temporary row must not show a
     // bare done either — the cli comes from the like-seat, and the reading is still no reading.
     const unread = await status();
-    expect(unread.out).toMatch(/codex-acme-tmp-1\s+done \(screen not recognised\), temporary/);
+    expect(unread.out).toMatch(/codex-acme-tmp-1\s+finished, not yet seen \(screen not recognised\), temporary/);
     // A screen the like-seat's profile does read: the ordinary row, no suffix.
     live = { ...built(), agents: [...built().agents, tmp], screens: { ...built().screens, 'w5:p1': codexScreen('idle') } };
     const readable = await status();
-    expect(readable.out).toMatch(/codex-acme-tmp-1\s+done, temporary/);
+    expect(readable.out).toMatch(/codex-acme-tmp-1\s+finished, not yet seen, temporary/);
   });
 
   test('C4: a seat stopped at its usage limit: the row reads blocked: quota and the reset time', async () => {

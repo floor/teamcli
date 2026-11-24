@@ -252,6 +252,7 @@ const SOCKET_PUBLISH_KINDS = new Set<EventKind>([
   'seat.unblocked',
   'seat.unreachable',
   'seat.done',
+  'seat.seen',
 ]);
 
 function alive(pid: number): boolean {

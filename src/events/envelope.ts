@@ -187,6 +187,8 @@ export function draftsOfBusRecord(payload: EventPayload, team: DraftTeam): FeedD
   if (kind === 'presence.changed') {
     return [seatDraft(team, seat, payload.ts, key, { state: payload.presence_state, event: payload.presence_event, source: payload.presence_source })];
   }
+  // A finished turn a person has since looked at: the seat is idle, and the line says it was seen.
+  if (kind === 'seat.seen') return [seatDraft(team, seat, payload.ts, key, { state: 'idle', event: 'seen' })];
   const state = SEAT_STATES[kind];
   if (state !== undefined) return [seatDraft(team, seat, payload.ts, key, { state })];
   if (kind === 'seat.status') return [seatDraft(team, seat, payload.ts, key, { field: 'status' })];

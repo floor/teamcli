@@ -475,6 +475,7 @@
     "test/doctor-jules.test.ts": 4,
     "test/doctor-seat-id.test.ts": 0,
     "test/doctor-status-clean-boundaries.test.ts": 1,
+    "test/done-not-seen.test.ts": 5,
     "test/down-grant-seat.test.ts": 0,
     "test/down-partial-record.test.ts": 1,
     "test/drop-receipt-after-body.test.ts": 1,

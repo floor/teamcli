@@ -1511,6 +1511,17 @@ describe("the watch's typed wake retry", () => {
     expect(limited.said.some((line) => line.includes('the hourly cap of 30 typed wake lines (the default) is reached'))).toBe(true);
   });
 
+  test('a seat herdr reports done is woken exactly as an idle one', async () => {
+    for (const status of ['idle', 'done']) {
+      const { made, team } = typedWorld('muse');
+      seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+      const one = pane(MUSE_IDLE, status);
+      const calls: { pane: string; line: string; cli: string; session: string }[] = [];
+      await wakeUnreadDrops(sceneOf(made, team, one, [], { sources: typedSources(one, typedSeam([TYPED_DELIVERED], calls)), live: liveWith('helper', 'helper-pane', status) }), { unreadAfter: N });
+      expect(calls).toHaveLength(1);
+    }
+  });
+
   test('a message older than the slow retries\' age bound is not retried again', async () => {
     const { made, team } = typedWorld('muse');
     const dropDir = seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nancient', new Date(NOW.getTime() - WAKE_SLOW_MAX_AGE_MS - MIN));
