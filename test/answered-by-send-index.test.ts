@@ -232,3 +232,48 @@ describe('a send reads its own folder, and a big tree is never walked', () => {
     expect(readReceiptExists(w, 'lead', MISSING)).toBe(false);
   });
 });
+
+/** The sender's own folder as a long-running seat carries it: `read` records, each with its read
+ *  receipt beside it (two files each), and `unread` signed records from another seat. */
+function mailbox(w: World, read: number, unread: number): void {
+  const dir = recordDir(w.root, 'acme', 'lead');
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const idOf = (prefix: string, index: number): string => `${prefix}-0000-4000-8000-${String(index).padStart(12, '0')}`;
+  for (let index = 0; index < read; index += 1) {
+    const id = idOf('b3000000', index);
+    writeFileSync(join(dir, id), 'a settled record\n');
+    writeFileSync(join(dir, `${id}.read.json`), '{}\n');
+  }
+  for (let index = 0; index < unread; index += 1) {
+    deliveredWithoutIndex(w, 'lead', idOf('c4000000', index), { from: 'helper', at: '2026-11-03T08:00:00.000Z' });
+  }
+}
+
+/** FLO-1247's gate: a send's own cost stays under 300 ms on a 40,000-file mailbox (the live seat
+ *  had 41,658). The send lists that folder by name and reads only what waits unread. */
+describe('a send on a 40,000-file mailbox', () => {
+  test('adds under 300 ms to a send, and settles the waiting message, when few records wait unread', async () => {
+    // The same send twice, on the same host: once from an empty mailbox, once from a full one. The
+    // host has no live route, so both end `not delivered`; the rule runs before any route, and the
+    // difference is what the mailbox costs the send.
+    const timed = async (read: number, unread: number) => {
+      const w = makeWorld();
+      mailbox(w, read, unread);
+      delivered(w, 'lead', ASK_LEAD, { from: 'worker', at: '2026-11-03T09:00:00.000Z' });
+      line(w, ASK_LEAD, 'worker', 'lead', 'socket', '2026-11-03T09:00:01.000Z');
+      const start = performance.now();
+      const io = testIo(w.root, leadCaller);
+      await runSend(['worker', 'the answer'], io, makeHost(w));
+      const ms = performance.now() - start;
+      const marked = readReceiptExists(w, 'lead', ASK_LEAD);
+      // The folder comes down inside the scene: removing forty thousand files is this scene's cost.
+      rmSync(recordDir(w.root, 'acme', 'lead'), { recursive: true, force: true });
+      return { ms, marked };
+    };
+    const empty = await timed(0, 0);
+    const full = await timed(20_000, 1);
+    expect(empty.marked).toBe(true);
+    expect(full.marked).toBe(true);
+    expect(full.ms - empty.ms).toBeLessThan(300);
+  }, 120_000);
+});
