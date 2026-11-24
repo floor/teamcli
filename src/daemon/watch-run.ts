@@ -63,6 +63,8 @@ export function hostedWatchSources(
     // idle reads, a guarded Enter and its own working-screen acknowledgement. The raw writers
     // above stay closed; a seat whose profile declares no wake never reaches this seam.
     typedWake: base.typedWake,
+    // The one key besides it: one clear of a box holding exactly the seat's own wake line.
+    clearWakeLine: base.clearWakeLine,
     notify: () => {},
     createWorkspace: undefined,
     paneRun: undefined,

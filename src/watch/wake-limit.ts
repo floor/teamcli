@@ -8,6 +8,7 @@
 // path (src/send/main-pane-fallback.ts), which returns before this policy is asked.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { renameSync, unlinkSync, writeFileSync } from '../host/guarded-fs.ts';
 import { resolveProjectIdForTeam } from '../commands/policy.ts';
 import type { TeamFile } from '../file/types.ts';
 import { loadAndResolvePolicyChain } from '../policy/sources.ts';
@@ -29,6 +30,39 @@ export type WakeLimit = { value: number | 'off'; from: PolicyLevel | 'default' |
 /** The dot-named record of the retry's typed lines beside a seat's mail: never read as a message. */
 export function wakeLinesPath(dropDir: string): string {
   return join(dropDir, '.wake-lines.json');
+}
+
+/** The dot-named record of the one clear a stuck wake line was given: never read as a message. */
+export function wakeClearPath(dropDir: string): string {
+  return join(dropDir, '.wake-clear.json');
+}
+
+/** Takes this line's one clear, written before the first key. False presses nothing: the line
+ *  already had its clear, or the record cannot be read or written. */
+export function claimLineClear(dropDir: string, line: string): boolean {
+  const path = wakeClearPath(dropDir);
+  try {
+    if ((JSON.parse(readFileSync(path, 'utf8')) as { line?: unknown }).line === line) return false;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false;
+  }
+  const next = `${path}.${String(process.pid)}.tmp`;
+  try {
+    writeFileSync(next, `${JSON.stringify({ line })}\n`, { mode: 0o600 });
+    renameSync(next, path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Gives the clear back: the line left the box, no key reached the pane, or a new line was typed. */
+export function settleLineClear(dropDir: string): void {
+  try {
+    unlinkSync(wakeClearPath(dropDir));
+  } catch {
+    // Nothing to give back.
+  }
 }
 
 /** The seat's limit from the policy chain, read when a retry is about to type. */

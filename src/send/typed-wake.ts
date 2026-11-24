@@ -500,21 +500,29 @@ export function isOwnWakeLine(text: string, seat: string, messageLines: () => re
   return messageLines().includes(bare);
 }
 
+/** What one clear did. `pressed`: a key reached the pane. `repeat`: this line already had its one
+ *  clear, so nothing was pressed. */
+export type LeftoverClear = { line: string; removed: boolean; pressed: boolean; note: string; repeat?: true };
+
 /**
  * An earlier wake's own line, left in the box when its Enter did not submit it. Two spaced looks
- * must show a screen with no turn running and a box holding exactly one of `lines`, then only that
- * line is removed with the profile's clear keys. Other text, a dialog, a working screen or an
- * unreadable screen gets no key. Null when there is no such line. The next pass wakes the seat on
- * the empty box, so the count it names is current.
+ * must show a screen with no turn running and a box holding exactly one of `lines`, then the
+ * profile's clear keys are pressed once and the pane is read again. A line still there is reported
+ * and gets no second press; `claim`, asked before the first key, keeps that true across passes.
+ * Other text, a dialog, a working screen or an unreadable screen gets no key. Null when there is
+ * no such line or no clear key. The next pass wakes the seat on the empty box.
  */
 export async function clearLeftoverWake(
   host: TypedWakeHost,
   pane: string,
   cli: string,
   lines: readonly string[],
-  options: { settleMs?: number; beforeEachKey?: () => boolean } = {},
-): Promise<{ line: string; removed: boolean; note: string } | null> {
+  options: { settleMs?: number; beforeEachKey?: () => boolean; claim?: (line: string) => boolean } = {},
+): Promise<LeftoverClear | null> {
   const settleMs = options.settleMs ?? WAKE_ENTER_SETTLE_MS;
+  const input = profileFor(cli)?.input ?? null;
+  const keys = input?.clearWorking ?? input?.clear ?? [];
+  if (keys.length === 0 || host.key === undefined) return null;
   const sitting = (screen: string | null, line: string): boolean => screen !== null
     && readScreen(cli, screen, WAKE_SCREEN).kind === 'unsent'
     && boxHoldsText(cli, line, screen);
@@ -523,9 +531,22 @@ export async function clearLeftoverWake(
   if (line === undefined) return null;
   await host.wait(settleMs);
   if (!sitting(await host.read(pane), line)) return null;
+  if (options.claim !== undefined && !options.claim(line)) {
+    return { line, removed: false, pressed: false, repeat: true, note: 'the line already had its one clear; no key was pressed' };
+  }
   const fenced = options.beforeEachKey === undefined ? host : keyFenced(host, undefined, options.beforeEachKey);
-  const back = await withdrawLine(fenced, pane, cli, line, settleMs);
-  return back === null ? null : { line, ...back };
+  let pressed = false;
+  for (const key of keys) {
+    if (!(await fenced.key!(pane, key))) {
+      return { line, removed: false, pressed, note: 'the pane did not take the clear key; the line may still be in the box' };
+    }
+    pressed = true;
+  }
+  await host.wait(settleMs);
+  const after = await host.read(pane);
+  if (after === null) return { line, removed: false, pressed, note: 'the box could not be read after the clear; no further key was pressed' };
+  if (emptyBox(cli, after)) return { line, removed: true, pressed, note: 'the line was taken back out of the box' };
+  return { line, removed: false, pressed, note: 'the line did not leave the box after one clear; no further key was pressed' };
 }
 
 /** The host with every key path behind two gates: `each` is asked before every key of any kind,

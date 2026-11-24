@@ -259,6 +259,20 @@ describe('the watch\'s last-resort pointer', () => {
     expect(lines).toHaveLength(MAIN_PANE_LINES_PER_HOUR);
   });
 
+  test('the clear key never goes into the main orchestrator\'s pane, even for its own wake line', async () => {
+    const at = entityTeam();
+    mail(at, 'lead', A, T0);
+    pushed(at, 'lead', A, T0);
+    const box = IDLE.replace(/❯[^\n]*/, '❯ team: 1 unread message waiting — read them all with: team drops --read --seat lead');
+    const lines: string[] = [];
+    const cleared: string[][] = [];
+    const placed = scene(at, past(OVERDUE), lines, { screen: box });
+    placed.sources.clearWakeLine = async (_pane, _cli, _session, offered) => { cleared.push([...offered]); return null; };
+    await run(placed);
+    expect(cleared).toEqual([]);
+    expect(lines).toEqual([]);
+  });
+
   test('the wake-limit policy at off does not raise the main orchestrator\'s limit', async () => {
     const at = entityTeam();
     const wrote = writePolicySet(at.home, { level: 'team', target: teamIdOf(at.root), teamRoot: at.root, name: 'wake-limit', value: 'off' }, { now: T0 });

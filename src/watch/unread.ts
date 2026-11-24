@@ -118,7 +118,7 @@ import { typedPaneProof } from '../launch/identity.ts';
 import { readScreen } from './screen.ts';
 import { seatDropDir, seatMailDirIn } from '../queue/mail-tree.ts';
 import { backoffMs } from '../queue/handover.ts';
-import { wakeHoldOf, wakeLimitOf, wakeLimitWords, wakeLinesPath, type WakeLimit } from './wake-limit.ts';
+import { claimLineClear, settleLineClear, wakeHoldOf, wakeLimitOf, wakeLimitWords, wakeLinesPath, type WakeLimit } from './wake-limit.ts';
 import { liveRecordPath, seatFolderOf } from '../send/drop-folder.ts';
 
 /** The marker beside a message whose one wake line was typed (`src/send/wake-marker.ts` holds
@@ -1385,10 +1385,18 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
       // words would join it. Exactly that line comes out; the next pass wakes on the empty box.
       // The main orchestrator never reaches this point: its pane has only the last-resort line.
       const tookOutLeftover = async (lines: readonly string[]): Promise<boolean> => {
-        const leftover = lines.length === 0 ? null : await clearLeftoverWake(leadWakeHost(scene, pane), pane, seat.cli, lines, {
+        // No key ever goes into a person's pane or the main orchestrator's.
+        if (lines.length === 0 || seat.human === true || isMainOrchestrator(scene.team, seat.name)) return false;
+        const clearing = {
           beforeEachKey: () => paneStillSeats(scene, seat.name, pane, adapterSeat),
-        });
+          claim: (one: string) => claimLineClear(dropDir, one),
+        };
+        const leftover = scene.sources.clearWakeLine !== undefined
+          ? await scene.sources.clearWakeLine(pane, seat.cli, scene.session, lines, clearing)
+          : await clearLeftoverWake(leadWakeHost(scene, pane), pane, seat.cli, lines, clearing);
         if (leftover === null) return false;
+        if (leftover.repeat === true) return true;
+        if (leftover.removed || !leftover.pressed) settleLineClear(dropDir);
         scene.say(`${seat.name}: an earlier wake line was still in its box: ${leftover.note}`, false);
         logLine(join(scene.root, '.agents'), 'watch', seat.name, `leftover wake line: ${leftover.note}`, scene.now);
         return true;
@@ -1451,9 +1459,13 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
           ? null
           : readTriggerLine(seat.name, scene.session, sender, seat.cli, wakeHint);
       if (line === null) continue;
+      // A lead whose profile declares a typed wake takes the same seam as any other seat: the raw
+      // writers stay refused. It types only into an empty idle prompt, so it never answers a
+      // dialog and never works around text in the box.
+      const leadSeam = leadSeat && !adapterPointer && retry !== null && seat.human !== true && scene.sources.typedWake !== undefined;
       // A floor that records no attempt leaves no list of sent lines, so an earlier wake's line is
       // known by its exact form here, before the draft rule below could keep it as a person's.
-      if (kind === 'unsent' && seat.human !== true && !boxHoldsText(seat.cli, line, screen)) {
+      if (kind === 'unsent' && seat.human !== true && (leadSeam || !boxHoldsText(seat.cli, line, screen))) {
         const drawn = captureDraft(seat.cli, screen);
         const own = 'text' in drawn && isOwnWakeLine(drawn.text, seat.name, () => freshNow.flatMap((one) => {
           const unread = payloadOf(dropDir, one.id, home);
@@ -1464,6 +1476,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
         }));
         if (own && await tookOutLeftover([drawn.text])) continue;
       }
+      if (leadSeam && kind !== 'idle') continue;
       // The typed retry submits a box that already holds exactly its line, and leaves every
       // other draft. A lead's draft is the exception the delivery below can keep: it copies
       // the text and puts it back, and types nothing when it cannot. The typed-wake seam has
@@ -1491,6 +1504,19 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
       // delivery cannot become the wake's read here.
       const binding = claimBindingIn(scene.root, scene.session, seat.name, message.id);
       const receipt = (): boolean => receiptHeld(dropDir, message.id, context, home, binding);
+      // The `wake-limit` policy, for every retry that would type: new mail is never held, and a
+      // line held back is recorded with the value in force for the reports and `team status`.
+      const heldByLimit = (): boolean => {
+        if (newMail) return false;
+        const limit = wakeLimitOf(home, scene.root, scene.team, seat.name, scene.now);
+        if (limit.value === 'off' || typedLinesWithinHour(dropDir, nowMs) < limit.value) return false;
+        for (const id of reserved) release(wakePath(dropDir, id));
+        const words = wakeLimitWords(limit);
+        if (wakeHoldOf(dropDir, nowMs) === null) logLine(join(scene.root, '.agents'), 'watch', seat.name, `${words} held a wake line back`, scene.now);
+        noteTypedLine(dropDir, nowMs, true, [], limit);
+        scene.say(`${seat.name}: ${words} is reached; no wake line was typed this pass, ${String(freshNow.length)} unread message${freshNow.length === 1 ? ' waits' : 's wait'}`, false);
+        return true;
+      };
       // A lead is woken by a socket nudge first (the bus fans `message.arrived` to the seat and
       // to a channel server). No bus, and the typed wake: a box that holds other text is cleared
       // and that text is put back, or the wake line is not typed.
@@ -1508,6 +1534,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
         } catch {
           pushed = false;
         }
+        if (!pushed && leadSeam && heldByLimit()) continue;
         // The lead's legacy typed fallback is under the same wake-attempt fence (rfc-event-comms
         // §5, E6): the gate first, then `emitted` before its first key of any kind.
         const leadScope = { root: scene.root, session: scene.session, seat: seat.name, incarnation: seatIncarnation(scene.dir, scene.session, seat.name, pane) };
@@ -1523,7 +1550,14 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
         const leadLine = leadHandle !== null && leadGate.kind === 'open' && leadGate.create === 'enforce' ? `${line} ${tokenText(leadHandle.attempt.token)}` : line;
         const typed = pushed || leadBlocked
           ? null
-          : await deliverLeadTypedWake(leadWakeHost(scene, pane), pane, leadLine, seat.cli, {
+          : leadSeam
+            ? await scene.sources.typedWake!(pane, leadLine, seat.cli, scene.session, {
+                beforeEachKey: () => paneStillSeats(scene, seat.name, pane),
+                beforeFirstKey: () => leadHandle === null || leadHandle.emit(),
+                reportLine: true,
+                emptyBoxOnly: true,
+              })
+            : await deliverLeadTypedWake(leadWakeHost(scene, pane), pane, leadLine, seat.cli, {
               now: () => scene.now.getTime(),
               dropPath: liveRecordPath(dropDir, message.id),
               seatDir: join(scene.dir, 'seats', seat.name),
@@ -1535,6 +1569,10 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
               reportLine: true,
             });
         if (typed !== null) leadHandle?.settle(typed);
+        if (leadSeam && typed?.typed === true) {
+          noteTypedLine(dropDir, nowMs, false, freshNow.map((one) => one.id));
+          settleLineClear(dropDir);
+        }
         settleTypedRequest(pointerIds, typed, leadLine !== line, at);
         if (!pushed && (typed === null || !typed.typed)) {
           for (const id of reserved) release(wakePath(dropDir, id));
@@ -1584,17 +1622,8 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
       // failed attempt gives its reservations back, so it never spends the message's one wake.
       if ((retry !== null || adapterPointer) && !preserveDraft) {
         // One pane takes at most the `wake-limit` policy's typed lines an hour from this retry,
-        // whatever number of messages wait; `off` lifts only this count. A line held back is
-        // recorded with the value in force, so the unread reports and `team status` say it.
-        const limit = scene.sources.typedWake !== undefined && !newMail ? wakeLimitOf(home, scene.root, scene.team, seat.name, scene.now) : null;
-        if (limit !== null && limit.value !== 'off' && typedLinesWithinHour(dropDir, nowMs) >= limit.value) {
-          for (const id of reserved) release(wakePath(dropDir, id));
-          const words = wakeLimitWords(limit);
-          if (wakeHoldOf(dropDir, nowMs) === null) logLine(join(scene.root, '.agents'), 'watch', seat.name, `${words} held a wake line back`, scene.now);
-          noteTypedLine(dropDir, nowMs, true, [], limit);
-          scene.say(`${seat.name}: ${words} is reached; no wake line was typed this pass, ${String(freshNow.length)} unread message${freshNow.length === 1 ? ' waits' : 's wait'}`, false);
-          continue;
-        }
+        // whatever number of messages wait; `off` lifts only this count.
+        if (scene.sources.typedWake !== undefined && heldByLimit()) continue;
         // The wake-attempt fence (rfc-event-comms §5, E6): an attempt whose keys may have landed
         // and that nothing confirmed is never retyped; it resolves only on a read, its token in
         // the scrollback, or a new seat incarnation. Dark roots write the states in shadow only.
@@ -1670,7 +1699,10 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
           clearUnrecognisedScreen(dropDir);
         }
         settleTypedRequest(pointerIds, typed, typedLine !== line, at);
-        if (typed?.typed === true) noteTypedLine(dropDir, nowMs, false, freshNow.map((one) => one.id));
+        if (typed?.typed === true) {
+          noteTypedLine(dropDir, nowMs, false, freshNow.map((one) => one.id));
+          settleLineClear(dropDir);
+        }
         if (typed === undefined) {
           // No seam bound: nothing was attempted, so nothing is spent and no attempt is counted.
           for (const id of reserved) release(wakePath(dropDir, id));

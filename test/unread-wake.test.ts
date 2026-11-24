@@ -48,7 +48,10 @@ import { declaredUnreadAfter, UNREAD_AFTER_PULL_SECONDS, UNREAD_AFTER_WAKEABLE_S
 import { wakeAttemptOf } from '../src/watch/wake-attempt.ts';
 import { incarnationOf, prepareAttemptAs } from '../src/queue/wake-attempt.ts';
 import { reportStuckSeats, reportUnreadDrops, reportedPath, wakeBackoffMs, wakeLinesPath, wakeRetryDelayMs, WAKE_SLOW_MAX_AGE_MS, wakePath, wakeTryPath, wakeUnreadDrops } from '../src/watch/unread.ts';
-import { wakeHoldOf } from '../src/watch/wake-limit.ts';
+import { wakeClearPath, wakeHoldOf } from '../src/watch/wake-limit.ts';
+import { clearLeftoverWake } from '../src/send/typed-wake.ts';
+import { realWatchSources } from '../src/commands/watch.ts';
+import { hostedWatchSources } from '../src/daemon/watch-run.ts';
 import { floorState, queuesFolder } from '../src/queue/floor.ts';
 import { writePolicySet } from '../src/policy/sources.ts';
 import { getPolicySpec } from '../src/policy/types.ts';
@@ -486,6 +489,140 @@ describe('wakeUnreadDrops', () => {
       const line = (await pass('')).one.typed[0]!;
       const { said } = await pass(`${line} now`, true);
       expect(said.some((text) => text.includes('an earlier wake line was still in its box'))).toBe(false);
+    });
+  });
+
+  describe('a non-Claude lead on the typed route', () => {
+    const CODEX_IDLE = readFileSync(new URL('./fixtures/codex/0.167.0/idle.txt', import.meta.url), 'utf8');
+    const codexLead = () => {
+      const made = world();
+      const text = teamText(made.root, lobbyDir(made.home)).replace('name: lead\n    cli: claude-code\n    vendor: test\n    model: Test\n    version: "1"\n    launch: claude', 'name: lead\n    cli: codex\n    vendor: test\n    model: Test\n    version: "1"\n    launch: codex');
+      writeFileSync(join(made.root, '.agents', 'team.yaml'), text);
+      return { made, team: teamOf(text) };
+    };
+    /** The live watch's bindings: the raw writers refuse, and the typed seam is the one way in. */
+    const liveBindings = (one: Pane, calls: { line: string; emptyBoxOnly?: true }[], refused: string[]): RetrySources => ({
+      screen: () => one.screen,
+      status: () => one.status,
+      typeText: () => { refused.push('type'); return false; },
+      pressEnter: () => { refused.push('enter'); return false; },
+      sendKey: () => { refused.push('key'); return false; },
+      sleep: async () => {},
+      typedWake: async (_pane, line, _cli, _session, options) => {
+        calls.push({ line, ...(options?.emptyBoxOnly === undefined ? {} : { emptyBoxOnly: options.emptyBoxOnly }) });
+        return TYPED_DELIVERED;
+      },
+    });
+
+    test('is woken through the typed seam, and never reaches a refused writer', async () => {
+      const { made, team } = codexLead();
+      seedMessage(made, 'acme', 'lead', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+      const one = pane(CODEX_IDLE);
+      const calls: { line: string; emptyBoxOnly?: true }[] = [];
+      const refused: string[] = [];
+      await wakeUnreadDrops(sceneOf(made, team, one, [], { sources: liveBindings(one, calls, refused) }), { unreadAfter: N });
+      expect(refused).toEqual([]);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.emptyBoxOnly).toBe(true);
+    });
+
+    const CODEX_UNSENT = readFileSync(new URL('./fixtures/codex/0.167.0/unsent.txt', import.meta.url), 'utf8');
+    const CODEX_DIALOG = readFileSync(new URL('./fixtures/codex/0.167.0/permission.txt', import.meta.url), 'utf8');
+    const OWN_LINE = 'team: 7 unread messages waiting — read them all with: team drops --read --seat lead';
+    const boxed = (text: string): string => CODEX_UNSENT.replace('Fix the failing test', text);
+    const withClear = (sources: RetrySources, one: Pane, keys: string[], clears: boolean): RetrySources => ({
+      ...sources,
+      clearWakeLine: (pane, cli, _session, lines, options) => clearLeftoverWake({
+        read: () => one.screen,
+        type: () => { throw new Error('a clear never types'); },
+        enter: () => { throw new Error('a clear never submits'); },
+        key: (_pane, key) => { keys.push(key); if (clears) one.screen = CODEX_IDLE; return true; },
+        wait: async () => {},
+      }, pane, cli, lines, { ...options, settleMs: 1 }),
+    });
+    const leadScene = (box: string, clears = true) => {
+      const { made, team } = codexLead();
+      const dropDir = seedMessage(made, 'acme', 'lead', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+      const one = pane(box);
+      const calls: { line: string; emptyBoxOnly?: true }[] = [];
+      const refused: string[] = [];
+      const keys: string[] = [];
+      const said: string[] = [];
+      const sources = withClear(liveBindings(one, calls, refused), one, keys, clears);
+      return { made, team, dropDir, one, calls, refused, keys, said, run: () => wakeUnreadDrops(sceneOf(made, team, one, said, { sources }), { unreadAfter: N }) };
+    };
+
+    test('its own wake line alone in the box gets one clear, and the empty box then wakes it', async () => {
+      const at = leadScene(boxed(OWN_LINE));
+      await at.run();
+      expect(at.keys).toEqual(['ctrl+u', 'ctrl+k']);
+      expect(at.calls).toEqual([]);
+      expect(existsSync(wakeClearPath(at.dropDir))).toBe(false);
+      await at.run();
+      expect(at.keys).toHaveLength(2);
+      expect(at.calls).toHaveLength(1);
+      expect(at.refused).toEqual([]);
+    });
+
+    test('a line that does not leave is logged once, and gets no second press', async () => {
+      const at = leadScene(boxed(OWN_LINE), false);
+      await at.run();
+      await at.run();
+      await at.run();
+      expect(at.keys).toEqual(['ctrl+u', 'ctrl+k']);
+      expect(at.calls).toEqual([]);
+      expect(at.said.filter((line) => line.includes('did not leave the box after one clear'))).toHaveLength(1);
+      expect(readFileSync(join(at.made.dir, 'team.log'), 'utf8')).toContain('did not leave the box after one clear');
+    });
+
+    for (const [name, box] of [
+      ['a person\'s draft', boxed('a person is still writing this')],
+      ['its own line with words after it', boxed(`${OWN_LINE} please`)],
+      ['a permission dialog', CODEX_DIALOG],
+    ] as const) {
+      test(`${name}: no key, no line`, async () => {
+        const at = leadScene(box);
+        await at.run();
+        expect(at.keys).toEqual([]);
+        expect(at.calls).toEqual([]);
+        expect(at.refused).toEqual([]);
+      });
+    }
+
+    test('the wake limit holds its retry, and names the value', async () => {
+      const at = leadScene(CODEX_IDLE);
+      const wrote = writePolicySet(at.made.home, { level: 'team', target: teamIdOf(at.made.root), teamRoot: at.made.root, name: 'wake-limit', value: 2 }, { now: NOW });
+      expect(wrote.ok).toBe(true);
+      writeFileSync(wakeLinesPath(at.dropDir), `${JSON.stringify({ at: [NOW.getTime() - MIN, NOW.getTime() - 2 * MIN], covered: [UNREAD_A] })}\n`);
+      await at.run();
+      expect(at.calls).toEqual([]);
+      expect(wakeHoldOf(at.dropDir, NOW.getTime())?.words).toBe('the hourly cap of 2 typed wake lines (set on the team)');
+    });
+
+    test('a person\'s seat takes no key and no line', async () => {
+      const made = world();
+      const text = teamText(made.root, lobbyDir(made.home)).replace('name: helper\n    cli: claude-code', 'name: helper\n    human: true\n    cli: codex');
+      writeFileSync(join(made.root, '.agents', 'team.yaml'), text);
+      const team = teamOf(text);
+      seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+      const one = pane(boxed(OWN_LINE.replace('--seat lead', '--seat helper')));
+      const calls: { line: string; emptyBoxOnly?: true }[] = [];
+      const refused: string[] = [];
+      const keys: string[] = [];
+      await wakeUnreadDrops(sceneOf(made, team, one, [], { sources: withClear(liveBindings(one, calls, refused), one, keys, true), live: liveWith('helper', 'helper-pane') }), { unreadAfter: N });
+      expect(keys).toEqual([]);
+      expect(calls).toEqual([]);
+      expect(refused).toEqual([]);
+    });
+
+    test('the live bindings keep every raw writer refused and add only the clear seam', () => {
+      expect(realWatchSources.typeText('p', 'x', 's')).toBe(false);
+      expect(realWatchSources.pressEnter('p', 's')).toBe(false);
+      expect(realWatchSources.sendKey?.('p', 'ctrl+u', 's')).toBe(false);
+      expect(typeof realWatchSources.clearWakeLine).toBe('function');
+      const hosted = hostedWatchSources({} as never, {} as never, realWatchSources);
+      expect(hosted.sendKey?.('p', 'ctrl+u', 's')).toBe(false);
+      expect(hosted.clearWakeLine).toBe(realWatchSources.clearWakeLine);
     });
   });
 
