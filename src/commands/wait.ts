@@ -55,7 +55,9 @@ export type WaitSources = {
   sleep?: (ms: number) => Promise<void>;
 };
 
-const NO_IDENTITY = /no entity GitHub identity applies/;
+/** `team gh`'s two answers for a folder with no entity identity to use: none applies here, or the
+ *  entity names none. Either sends the wait to the seat's own gh login. */
+const NO_IDENTITY = /no entity GitHub identity applies|the entity \S+ has no GitHub identity/;
 
 const realGitHub: GitHubRun = (via, cwd, args) => {
   const entry = process.argv[1];
@@ -101,7 +103,7 @@ function resolvePr(github: GitHubRun, cwd: string, pr: number, repo: string | un
     via = 'gh';
     const auth = github('gh', cwd, ['auth', 'status']);
     if (auth.code !== 0) {
-      return { ok: false, why: 'this seat has no working GitHub login: no entity identity applies to this folder and gh auth status fails; nothing is waited on' };
+      return { ok: false, why: 'this seat has no working GitHub login: no entity GitHub identity applies to this folder and gh auth status fails; nothing is waited on' };
     }
     read = github('gh', cwd, view);
   }
