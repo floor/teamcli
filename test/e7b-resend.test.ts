@@ -134,7 +134,7 @@ const AGY_IDLE = readFileSync(join(import.meta.dir, 'fixtures', 'antigravity', '
 const AGY_POINTER = 'team: 1 unread message waiting — read them all with: team drops --read --seat agy';
 
 /** A copy's delivery line: the last line naming its message and number, after the content. */
-// The delivery line, without the signed sender line a copy carries after it (` · from …`, FLO-1388).
+// The delivery line, without the signed sender line a copy carries after it (` · from …`).
 const headerOf = (text: string | undefined): string => ((text ?? '').split('\n').filter((line) => RESEND_NOTE.test(line)).at(-1) ?? '').replace(/ · from .*$/, '');
 const numberOf = (text: string | undefined): number | null => {
   const match = RESEND_NOTE.exec(headerOf(text));
