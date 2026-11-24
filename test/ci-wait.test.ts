@@ -21,6 +21,8 @@ import {
 import { ciNoticeId, ciWaitTick, realSpawnWatcher, watchCi, type CheckRead } from '../src/ci/wait.ts';
 import type { DaemonDirectContext, DaemonDirectRequest } from '../src/reminder/direct-send.ts';
 import { testIo } from './helpers.ts';
+import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
+import { updateState } from '../src/state.ts';
 
 const example = readFileSync(new URL('./fixtures/example.yaml', import.meta.url), 'utf8');
 const NOW = new Date('2026-11-24T12:00:00.000Z');
@@ -234,6 +236,27 @@ describe('team wait ci', () => {
     expect(await runWait(['ci', '446'], io, s)).toBe(1);
     expect(io.err).toContain(`${String(CI_WAITS_PER_MACHINE)} CI waits`);
     expect(s.spawned).toEqual([]);
+  });
+
+  test('a seat sitting in its lobby is placed by its pane, and the wait is its team\'s', async () => {
+    const { root, home } = project();
+    upsertTeam(home, teamIdOf(root), { project: 'acme-web', session: SESSION, root, roster: [{ seat: SEAT, agent: 'agt_000000000001', role: 'implementer' }] });
+    updateState(join(root, '.agents'), (state) => {
+      state.sessions[SESSION] = { seats: { [SEAT]: { stage: 'ready', pane: 'w2:p1' } } } as never;
+    });
+    const lobby = join(home, 'lobby');
+    mkdirSync(lobby);
+    const calls: { cwd: string }[] = [];
+    const base = github({ identity: true, ownLogin: false });
+    const s = sources(home, { github: (via, cwd, args) => { calls.push({ cwd }); return base(via, cwd, args); } });
+    const io = testIo(lobby, { kind: 'seat', name: SEAT, pane: 'w2:p1', session: SESSION });
+    expect(await runWait(['ci', '446'], io, s)).toBe(0);
+    expect(io.err).toBe('');
+    expect(readCiWaits(home)[0]).toMatchObject({ root, session: SESSION, seat: SEAT, cwd: root });
+    expect(calls.every((one) => one.cwd === root)).toBe(true);
+    // The same seat outside any team and with no pane its team records is still refused.
+    const elsewhere = testIo(lobby, { kind: 'seat', name: SEAT, pane: 'w9:p9', session: SESSION });
+    expect(await runWait(['ci', '446'], elsewhere, sources(home))).toBe(1);
   });
 
   test('only a seat of this team may wait, and the PR must be a number', async () => {
