@@ -43,10 +43,12 @@ export function modelFaultTail(cli: string, text: string): boolean {
 
 // Not a limit either: the endpoint refuses the same request every turn, so the seat returns to its
 // prompt and the terminal host calls it done. Only a client error counts: a 408, a 429 or a 5xx can
-// pass on its own. The row layout comes from the printed text "API Error: <status>"; no capture of
-// a failing seat is on file, so anything else between two errors reads as a seat that moved on.
+// pass on its own. The row layout comes from the printed text "API Error: <status>", or "API Error:
+// Request rejected (<status>)" as a GLM endpoint's refusal prints (its 429 seen live, 2026-11-24);
+// no capture of a failing seat is on file, so anything else between two errors reads as a seat
+// that moved on.
 const API_ERROR_ROWS = 40;
-const API_ERROR_ROW = /^\s*(?:[⎿⏺●]\s*)?API Error: (4\d\d)\b/;
+const API_ERROR_ROW = /^\s*(?:[⎿⏺●]\s*)?API Error: (?:Request rejected \()?(4\d\d)\b/;
 const API_ERROR_PASSES = new Set(['408', '429']);
 const EMPTY_BOX_ROW = /^\s*[│|]?\s*[❯>]\s*[│|]?\s*$/;
 const PROMPT_ROW = /^\s*[❯>](?:\s|$)/;
