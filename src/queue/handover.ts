@@ -580,6 +580,12 @@ function copyFirstLine(sender: CopySender, n: number | null, text: string): stri
   return preview === '' ? copyHead(sender, n) : `${copyHead(sender, n)} ${preview}`;
 }
 
+/** The readable first line of one message for a reader outside a seat (a client, its bridge): the
+ *  verified sender and the start of what it says, exactly as a seat's delivered copy opens. */
+export function messageFirstLine(sender: CopySender, text: string): string {
+  return copyFirstLine(sender, 1, text);
+}
+
 /** The line that names a copy's message and delivery number, after its content (R4.1). */
 export function deliveryHeader(id: string, n: number): string {
   return n <= 1

@@ -10,7 +10,8 @@ import { join } from 'node:path';
 import { readBridgeSink, standardWebhookKey, standardWebhookSignature } from '../src/client/bridge-sink.ts';
 import { bridgeNonce, framedReplyBody, inboxSigningBytes, INBOX_HEADER, INBOX_MAX_BODY_BYTES, signInboxRecord, type InboxRecord } from '../src/client/bridge-wire.ts';
 import { readBridgeState, readFloor, runClientBridge, type BridgeCommandDeps } from '../src/client/bridge.ts';
-import { clientInboxFolder, ensureClientInbox, writeClientInboxFile } from '../src/client/inbox.ts';
+import { clientInboxFolder, ensureClientInbox, runClientMessages, writeClientInboxFile } from '../src/client/inbox.ts';
+import { readArgs } from '../src/args.ts';
 import { clientKeyDir, newClientKeyPair, readClientGrantFile, writeClientBundleGrant, writeClientKeyFiles } from '../src/client/records.ts';
 import { clientArgs } from '../src/commands/client.ts';
 import { runGrant } from '../src/commands/grant.ts';
@@ -223,6 +224,38 @@ describe('the signed-inbox wire', () => {
     expect(Buffer.byteLength(body)).toBeLessThanOrEqual(INBOX_MAX_BODY_BYTES);
     expect(body).toContain('the whole reply stays');
     expect(body).not.toContain('�');
+  });
+});
+
+describe('a readable first line', () => {
+  test('the posted reply opens with who wrote it and the start of the message, then names the reply', async () => {
+    const w = await world();
+    expect((await pass(w)).code).toBe(0);
+    plantReply(w, uuid(41), at(0), 'Atlas, wake test, token abc123.\nAnswer with pong.');
+    expect((await pass(w)).code).toBe(0);
+    const body = String(received[received.length - 1]?.doc.body);
+    const lines = body.split('\n');
+    expect(lines[0]).toMatch(/^orchestrator(?: @\S+)?: Atlas, wake test, token abc123\. Answer with pong\.$/);
+    expect(lines[1]).toBe('');
+    expect(lines[2]).toBe(`TeamCLI reply ${uuid(41)} at ${at(0)}`);
+    expect(body).toContain('Atlas, wake test, token abc123.\nAnswer with pong.');
+  });
+
+  test('the client\'s own reading carries the same first line', async () => {
+    const w = await world();
+    plantReply(w, uuid(42), at(0), 'Short status: all green.');
+    const io = testIo(w.root, { kind: 'owner' });
+    runClientMessages(readArgs(['--client', w.grantPath, '--key', w.keyPath, '--json'], ['client', 'key', 'since', 'ack', 'limit', 'request-id'], ['json', 'follow']), io, { home: w.home, now: () => new Date(T0 + 60_000) }, true);
+    const doc = JSON.parse(io.out) as { rows: { id: string; first_line?: string }[] };
+    expect(doc.rows.find((row) => row.id === uuid(42))?.first_line).toMatch(/^orchestrator(?: @\S+)?: Short status: all green\.$/);
+    const text = testIo(w.root, { kind: 'owner' });
+    runClientMessages(readArgs(['--client', w.grantPath, '--key', w.keyPath], ['client', 'key', 'since', 'ack', 'limit', 'request-id'], ['json', 'follow']), text, { home: w.home, now: () => new Date(T0 + 60_000) }, false);
+    expect(text.out).toMatch(/\norchestrator(?: @\S+)?: Short status: all green\.\n/);
+  });
+
+  test('framing without a first line keeps the old shape', () => {
+    expect(framedReplyBody({ id: 'r1', sent: at(0), body: 'x' })).toBe(`TeamCLI reply r1 at ${at(0)}\n\nx`);
+    expect(framedReplyBody({ id: 'r1', sent: at(0), body: 'x', firstLine: 'Robin @acme: x' })).toBe(`Robin @acme: x\n\nTeamCLI reply r1 at ${at(0)}\n\nx`);
   });
 });
 

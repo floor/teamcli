@@ -64,10 +64,12 @@ export function canonicalInboxTime(value: string, fallback: Date): string {
   return new Date(Number.isFinite(parsed) ? parsed : fallback.getTime()).toISOString();
 }
 
-/** The reply as the sink reads it, inside the wire's body limit. A long reply is cut on a character
- *  boundary and says where the whole text stays. */
-export function framedReplyBody(reply: { id: string; sent: string; body: string }): string {
-  const framing = `TeamCLI reply ${reply.id} at ${reply.sent}\n\n`;
+/** The reply as the sink reads it, inside the wire's body limit: who wrote it and the start of what
+ *  it says first (the line a chat shows), then the reply's id and time, then the whole text. A long
+ *  reply is cut on a character boundary and says where the whole text stays. */
+export function framedReplyBody(reply: { id: string; sent: string; body: string; firstLine?: string }): string {
+  const named = `TeamCLI reply ${reply.id} at ${reply.sent}\n\n`;
+  const framing = reply.firstLine === undefined || reply.firstLine === '' ? named : `${reply.firstLine}\n\n${named}`;
   const whole = `${framing}${reply.body}`;
   if (Buffer.byteLength(whole) <= INBOX_MAX_BODY_BYTES) return whole;
   const note = `\n[clipped: the whole reply stays in this client's inbox as ${reply.id}]\n`;
