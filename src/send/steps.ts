@@ -228,13 +228,14 @@ export function legStep(
 }
 
 /** The watch's one last-resort pointer into the main orchestrator's pane
- *  (src/send/main-pane-fallback.ts): a message has at most one, so the step is named for it
- *  rather than for a try, and the note says why it went. */
+ *  (src/send/main-pane-fallback.ts): the typed leg the send's own walk refused, tried once by the
+ *  watch. Its own tail keeps it apart from the send's `leg.tried:typed` step, and the note says
+ *  why it went. */
 export function lastResortStep(fields: StepFields, attempt: { outcome: string; ms: number; reason: string }): StepResult {
   return appendStep(fields.store, {
     ...base(fields),
-    kind: 'wake.retried',
-    record_id: stepRecordId(fields.id, 'wake.retried', 'last-resort:typed'),
+    kind: 'leg.tried',
+    record_id: stepRecordId(fields.id, 'leg.tried', 'typed:last-resort'),
     via: 'typed',
     outcome: attempt.outcome,
     ms: Math.max(0, Math.round(attempt.ms)),

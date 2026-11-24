@@ -95,13 +95,48 @@ function ledgerOf(dropDir: string): Ledger | null {
   }
 }
 
+/** The refusal when the hourly cap alone holds a line back: every other condition held. */
+export const MAIN_PANE_CAP_REFUSAL = `the hourly cap of ${String(MAIN_PANE_LINES_PER_HOUR)} lines is reached`;
+
+/** The cap and where it comes from, as the team log says it: like the other wake limits, but
+ *  fixed here rather than read from a policy. */
+export const MAIN_PANE_CAP_WORDS = `the hourly cap of ${String(MAIN_PANE_LINES_PER_HOUR)} last-resort pointers (fixed for the main orchestrator's pane, not a policy)`;
+
 /** Why the ledger refuses a line for this message now, or null. */
 function ledgerRefusal(ledger: Ledger | null, id: string, nowMs: number): string | null {
   if (ledger === null) return 'the record of earlier lines cannot be read';
   if (ledger.lines.some((one) => one.id === id)) return 'this message already had its one line';
   const recent = ledger.lines.filter((one) => one.at > nowMs - HOUR_MS && one.at <= nowMs).length;
-  if (recent >= MAIN_PANE_LINES_PER_HOUR) return `the hourly cap of ${String(MAIN_PANE_LINES_PER_HOUR)} lines is reached`;
+  if (recent >= MAIN_PANE_LINES_PER_HOUR) return MAIN_PANE_CAP_REFUSAL;
   return null;
+}
+
+export function mainPaneCapToldPath(dropDir: string): string {
+  return join(dropDir, '.main-pane-cap-told.json');
+}
+
+/** Whether the cap's hold on this message is new: true once per message, when the record of told
+ *  messages takes it. A record that cannot be read or written says nothing rather than repeating. */
+export function noteCapHeld(dropDir: string, id: string, nowMs: number): boolean {
+  const path = mainPaneCapToldPath(dropDir);
+  let told: { id: string; at: number }[] = [];
+  try {
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as { told?: unknown };
+    if (!Array.isArray(parsed.told)) return false;
+    told = (parsed.told as { id?: unknown; at?: unknown }[]).filter((one): one is { id: string; at: number } => typeof one?.id === 'string' && typeof one.at === 'number');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false;
+  }
+  if (told.some((one) => one.id === id)) return false;
+  const kept = told.filter((one) => one.at > nowMs - 7 * 24 * HOUR_MS);
+  const next = `${path}.${String(process.pid)}.tmp`;
+  try {
+    writeFileSync(next, `${JSON.stringify({ told: [...kept, { id, at: nowMs }] })}\n`, { mode: 0o600 });
+    renameSync(next, path);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export type LastResortInput = {

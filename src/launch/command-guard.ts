@@ -883,7 +883,9 @@ export function commandGuardAvailable(): boolean {
   return script !== null && existsSync(script);
 }
 
-/** The one PreToolUse entry the settings file adds: a Bash matcher and the hook command. */
+/** The one PreToolUse entry the settings file adds: a Bash matcher and the hook command. A guard
+ *  that crashes, cannot start or times out refuses the call (`onFailure`, Claude Code 2.1.295 and
+ *  later): left unset, a failed hook lets the call go on, and seats run with permissions bypassed. */
 export function commandGuardEntry(run: string): unknown {
-  return { matcher: 'Bash', hooks: [{ type: 'command', command: run }] };
+  return { matcher: 'Bash', hooks: [{ type: 'command', command: run, onFailure: 'block' }] };
 }

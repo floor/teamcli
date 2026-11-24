@@ -398,7 +398,9 @@ describe('the settings file and the launch line', () => {
   });
 
   test('the guard entry is the Bash matcher and one command hook', () => {
-    expect(commandGuardEntry('run it')).toEqual({ matcher: 'Bash', hooks: [{ type: 'command', command: 'run it' }] });
+    // A guard that crashes, cannot start or times out refuses the call (Claude Code 2.1.295 and
+    // later): left unset, a failed hook lets the call through, and seats run with permissions bypassed.
+    expect(commandGuardEntry('run it')).toEqual({ matcher: 'Bash', hooks: [{ type: 'command', command: 'run it', onFailure: 'block' }] });
   });
 
   test('the bakes command names this install’s interpreter, never a chmod', () => {

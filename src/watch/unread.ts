@@ -87,7 +87,7 @@ import { lastResortStep } from '../send/steps.ts';
 import { dropMessage, readTriggerLine, socketWakeHint } from '../send/native.ts';
 import { logLine } from '../log.ts';
 import { clearLeftoverWake, deliverLeadTypedWake, isOwnWakeLine, pointerLine, type TypedWakeHost } from '../send/typed-wake.ts';
-import { isMainOrchestrator, LAST_RESORT_NOTE, lastResortRefusal, pushTriedAtOf, SEAT_STATUS_RULE, spendLastResort } from '../send/main-pane-fallback.ts';
+import { isMainOrchestrator, LAST_RESORT_NOTE, lastResortRefusal, MAIN_PANE_CAP_REFUSAL, MAIN_PANE_CAP_WORDS, noteCapHeld, pushTriedAtOf, SEAT_STATUS_RULE, spendLastResort } from '../send/main-pane-fallback.ts';
 import { DEFAULT_WATCH_WAKE_TRIES } from '../profiles/profile.ts';
 import {
   markWake as mark,
@@ -996,7 +996,16 @@ async function offerLastResortPointer(
     // A seat-status notice reaches the main orchestrator through its channel only: it earns no
     // line, and does not stand in the way of the mail behind it.
     .find((one) => refusalOf(one.id, screen) === null && payloadOf(dropDir, one.id, home)?.rule !== SEAT_STATUS_RULE);
-  if (oldest === undefined) return;
+  if (oldest === undefined) {
+    // The cap alone held a line back (every other condition held): said once per message in the
+    // team log, with where the cap comes from, as the other wake limits say theirs.
+    const held = [...candidates].sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0))
+      .find((one) => refusalOf(one.id, screen) === MAIN_PANE_CAP_REFUSAL && payloadOf(dropDir, one.id, home)?.rule !== SEAT_STATUS_RULE);
+    if (held !== undefined && noteCapHeld(dropDir, held.id, nowMs)) {
+      logLine(join(scene.root, '.agents'), 'watch', seat.name, `${MAIN_PANE_CAP_WORDS} held a last-resort pointer back for message ${held.id}`, scene.now);
+    }
+    return;
+  }
   const lock = acquireSeatLock(scene.dir, scene.session, seat.name);
   if (!('release' in lock)) return;
   try {
