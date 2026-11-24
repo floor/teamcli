@@ -245,7 +245,7 @@ describe('a copy has one header line: who wrote it, then the start of the messag
     const text = `${signedLine}\n\n${content}\n\n↩ team reply 7e0b8d82 "…" · team ack 7e0b8d82`;
     const copy = wrapCopy(text, M1, 1, ROBIN);
     expect(copy.split('\n')[0]).toBe(`Robin @acme: ${start}${'x'.repeat(199 - start.length)}…`);
-    // FLO-1388: exactly one header line. The signed sender line is no longer a second header
+    // Exactly one header line. The signed sender line is no longer a second header
     // under the first; it rides on the delivery line, with the UTC time said once.
     const lines = copy.split('\n');
     expect(lines.filter((line) => line.startsWith('Robin'))).toHaveLength(1);
