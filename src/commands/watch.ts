@@ -1402,6 +1402,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             graceMs: inForce.interval * 1000,
             publish: sources.busPublish,
             nativeHeld: () => nativeHeldNow,
+            nativeWorking: () => new Set(workingSinceNow.keys()),
             ...(hosted !== undefined
               ? {
                 deliverClimb: (climb: StatusClimb): boolean => {
