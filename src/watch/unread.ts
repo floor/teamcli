@@ -1148,7 +1148,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
   const floorBefore = floorState(scene.root, home);
   const floorAfter = floorPass(scene.root, home, scene.now.getTime(), () => liveFloorActors(scene.root, home), null);
   if (floorBefore.kind === 'active' && floorAfter.kind === 'dark') {
-    const body = 'the root was rolled back to dark by the floor check: the daemon reported a level below the floor, or its state could not be read; dark delivery applies until the owner runs `team queues activate` again once `team queues status` shows the daemon at the floor';
+    const body = 'the root was rolled back to dark by the floor check: the daemon reported a level below the floor, or its state stayed unreadable for 90 s; dark delivery applies until the owner runs `team queues activate` again once `team queues status` shows the daemon at the floor';
     scene.say(body, true);
     tellFloorDark(scene, home, body, String(floorBefore.at));
   }

@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { readMessage } from '../src/mcp/inbox.ts';
 import { publishRecordRead } from '../src/send/read-receipt.ts';
 import { ackedFile, isRead, isStampedPayload, receiptFile, recordAuthOf, recordStampAt, signReceiptPayload, signRecord, stampedPayload, writeRecord, type RecordPayload } from '../src/send/record.ts';
-import { activate, checkActors, deactivate, floorState, queuesFolder, type FloorActor } from '../src/queue/floor.ts';
+import { activate, checkActors, deactivate, floorState, queuesFolder, UNREADABLE_ACTORS_ROLLBACK_MS, type FloorActor } from '../src/queue/floor.ts';
 import { ackLine, backoffMs, copyHistory, deliveryHeader, resendDue, takeCopyNumber, unwrapCopy, wrapCopy, EXPOSURES, type CopySender } from '../src/queue/handover.ts';
 import { copySenderOf } from '../src/send/sender-claim.ts';
 import { seatMailDirIn } from '../src/queue/mail-tree.ts';
@@ -338,10 +338,11 @@ describe('activation and the one-command rollback (decision 2, §3)', () => {
     expect(floorState(at.root, at.home).kind).toBe('dark');
   });
 
-  test('an unreadable actor list rolls back too', () => {
+  test('an actor list unreadable for 90 s rolls back too, and one unreadable read does not', () => {
     const at = place();
     activateRoot(at);
-    expect(checkActors(at.root, at.home, null).kind).toBe('dark');
+    expect(checkActors(at.root, at.home, null, 0).kind).toBe('active');
+    expect(checkActors(at.root, at.home, null, UNREADABLE_ACTORS_ROLLBACK_MS).kind).toBe('dark');
   });
 
   for (const step of ['begin', 'reader', 'published', 'record', 'marker', 'fenced'] as const) {
