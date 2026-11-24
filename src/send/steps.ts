@@ -227,6 +227,22 @@ export function legStep(
   );
 }
 
+/** The watch's one last-resort pointer into the main orchestrator's pane
+ *  (src/send/main-pane-fallback.ts): the typed leg the send's own walk refused, tried once by the
+ *  watch. Its own tail keeps it apart from the send's `leg.tried:typed` step, and the note says
+ *  why it went. */
+export function lastResortStep(fields: StepFields, attempt: { outcome: string; ms: number; reason: string }): StepResult {
+  return appendStep(fields.store, {
+    ...base(fields),
+    kind: 'leg.tried',
+    record_id: stepRecordId(fields.id, 'leg.tried', 'typed:last-resort'),
+    via: 'typed',
+    outcome: attempt.outcome,
+    ms: Math.max(0, Math.round(attempt.ms)),
+    reason: attempt.reason,
+  });
+}
+
 /** The watch woke a seat for a message it had already left behind: the try number names the step,
  *  so each retry is its own event and a replayed pass is a duplicate. */
 export function wakeStep(fields: StepFields, attempt: { via: string; try: number; outcome: string; ms: number; reason?: string }, lockWaitMs?: number): StepResult {

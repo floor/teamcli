@@ -83,10 +83,11 @@ import { isBareShellPane } from '../send/daemon.ts';
 import { RUNTIME_RULE as LEAD_REPORT_RULE, writeRuntimeNotice } from '../send/endpoint-notice.ts';
 import { captureDraft, deliverTrigger, draftNote, TRIGGER_TAKEN_NOTE, type DeliverHost } from '../send/deliver.ts';
 import { appendHistory, readHistory, type HistoryEntry } from '../send/history.ts';
+import { lastResortStep } from '../send/steps.ts';
 import { dropMessage, readTriggerLine, socketWakeHint } from '../send/native.ts';
 import { logLine } from '../log.ts';
 import { clearLeftoverWake, deliverLeadTypedWake, isOwnWakeLine, pointerLine, type TypedWakeHost } from '../send/typed-wake.ts';
-import { isMainOrchestrator, LAST_RESORT_NOTE, lastResortRefusal, pushTriedAtOf, SEAT_STATUS_RULE, spendLastResort } from '../send/main-pane-fallback.ts';
+import { isMainOrchestrator, LAST_RESORT_NOTE, lastResortRefusal, MAIN_PANE_CAP_REFUSAL, MAIN_PANE_CAP_WORDS, noteCapHeld, pushTriedAtOf, SEAT_STATUS_RULE, spendLastResort } from '../send/main-pane-fallback.ts';
 import { DEFAULT_WATCH_WAKE_TRIES } from '../profiles/profile.ts';
 import {
   markWake as mark,
@@ -995,7 +996,16 @@ async function offerLastResortPointer(
     // A seat-status notice reaches the main orchestrator through its channel only: it earns no
     // line, and does not stand in the way of the mail behind it.
     .find((one) => refusalOf(one.id, screen) === null && payloadOf(dropDir, one.id, home)?.rule !== SEAT_STATUS_RULE);
-  if (oldest === undefined) return;
+  if (oldest === undefined) {
+    // The cap alone held a line back (every other condition held): said once per message in the
+    // team log, with where the cap comes from, as the other wake limits say theirs.
+    const held = [...candidates].sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0))
+      .find((one) => refusalOf(one.id, screen) === MAIN_PANE_CAP_REFUSAL && payloadOf(dropDir, one.id, home)?.rule !== SEAT_STATUS_RULE);
+    if (held !== undefined && noteCapHeld(dropDir, held.id, nowMs)) {
+      logLine(join(scene.root, '.agents'), 'watch', seat.name, `${MAIN_PANE_CAP_WORDS} held a last-resort pointer back for message ${held.id}`, scene.now);
+    }
+    return;
+  }
   const lock = acquireSeatLock(scene.dir, scene.session, seat.name);
   if (!('release' in lock)) return;
   try {
@@ -1009,6 +1019,7 @@ async function offerLastResortPointer(
     const line = pointerLine(waiting.length, seat.name, typedWakeMaxFor(seat.cli));
     if (line === null) return;
     let spent = false;
+    const started = Date.now();
     const typed = await wake(pane, line, seat.cli, scene.session, {
       emptyBoxOnly: true,
       beforeEachKey: () => paneStillSeats(scene, seat.name, pane, seat.cli === 'claude-code'),
@@ -1027,6 +1038,20 @@ async function offerLastResortPointer(
       note: `${LAST_RESORT_NOTE}; ${typed.reason}`,
       via: 'typed',
     });
+    // `team trace` reads the event log once a message has a staged step: the pointer is a step
+    // there too. Best effort: a step that cannot be filed never undoes the line.
+    lastResortStep(
+      {
+        store: { project: scene.team.project, root: scene.root, home },
+        id: oldest.id,
+        session: scene.session,
+        from: payload.from,
+        to: seat.name,
+        ...(payload.thread === undefined ? {} : { thread: payload.thread }),
+        ts: scene.now.toISOString(),
+      },
+      { outcome: typed.delivered ? 'delivered (typed wake)' : 'unreachable', ms: Date.now() - started, reason: `${LAST_RESORT_NOTE}; ${typed.reason}` },
+    );
     scene.say(`${seat.name}: a message from ${payload.from} stayed unconfirmed on its push; one last-resort pointer ${typed.delivered ? 'was delivered' : `did not land (${typed.reason})`}`, false);
   } finally {
     lock.release();
