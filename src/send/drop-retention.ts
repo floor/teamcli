@@ -944,7 +944,7 @@ export function verifyDropArchive(raw: unknown, key: KeyObject): DropArchivePayl
  *  earlier build wrote (`.unread.json`, no longer written), the wake retry's line record (src/watch/unread.ts
  *  `wakeLinesPath`), the stuck-episode marker (src/watch/mail-pass.ts STUCK_MARKER), and
  *  Finder's folder file. test/drop-retention.test.ts holds this list to the writers. */
-export const SEAT_DROP_FIXED_FILES: readonly string[] = ['.inbox-listener', '.unread.json', '.wake-lines.json', '.stuck', '.DS_Store'];
+export const SEAT_DROP_FIXED_FILES: readonly string[] = ['.inbox-listener', '.unread.json', '.wake-lines.json', '.wake-clear.json', '.stuck', '.DS_Store'];
 
 /** Sidecars other movers own: a message carrying one is left whole for them, silently. `team
  *  ack`'s note (src/send/inbox-retention.ts `ackNotePath`, moved by inbox retention into the

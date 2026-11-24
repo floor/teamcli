@@ -81,11 +81,11 @@ import { AGENT_ID_PATTERN, getAgent } from '../registry/agents.ts';
 import { getTeam, teamIdOf } from '../registry/teams.ts';
 import { isBareShellPane } from '../send/daemon.ts';
 import { RUNTIME_RULE as LEAD_REPORT_RULE } from '../send/endpoint-notice.ts';
-import { deliverTrigger, draftNote, TRIGGER_TAKEN_NOTE, type DeliverHost } from '../send/deliver.ts';
+import { captureDraft, deliverTrigger, draftNote, TRIGGER_TAKEN_NOTE, type DeliverHost } from '../send/deliver.ts';
 import { appendHistory, readHistory, type HistoryEntry } from '../send/history.ts';
 import { dropMessage, readTriggerLine, socketWakeHint } from '../send/native.ts';
 import { logLine } from '../log.ts';
-import { clearLeftoverWake, deliverLeadTypedWake, pointerLine, type TypedWakeHost } from '../send/typed-wake.ts';
+import { clearLeftoverWake, deliverLeadTypedWake, isOwnWakeLine, pointerLine, type TypedWakeHost } from '../send/typed-wake.ts';
 import { isMainOrchestrator, LAST_RESORT_NOTE, lastResortRefusal, pushTriedAtOf, SEAT_STATUS_RULE, spendLastResort } from '../send/main-pane-fallback.ts';
 import { DEFAULT_WATCH_WAKE_TRIES } from '../profiles/profile.ts';
 import {
@@ -117,6 +117,8 @@ import { readState } from '../state.ts';
 import { typedPaneProof } from '../launch/identity.ts';
 import { readScreen } from './screen.ts';
 import { seatDropDir, seatMailDirIn } from '../queue/mail-tree.ts';
+import { backoffMs } from '../queue/handover.ts';
+import { claimLineClear, settleLineClear, wakeHoldOf, wakeLimitOf, wakeLimitWords, wakeLinesPath, type WakeLimit } from './wake-limit.ts';
 import { liveRecordPath, seatFolderOf } from '../send/drop-folder.ts';
 
 /** The marker beside a message whose one wake line was typed (`src/send/wake-marker.ts` holds
@@ -181,14 +183,7 @@ export function wakeBackoffMs(tries: number): number {
   return Math.min(WAKE_TRY_BASE_MS * 2 ** Math.max(0, tries - 1), WAKE_TRY_MAX_MS);
 }
 
-/** The most typed wake lines the retry puts into one seat's pane in any hour for the same unread
- *  mail. New mail since the last line is not held by it: one line then covers all that is unread. */
-export const WAKE_LINES_PER_HOUR = 6;
-
-/** The dot-named record of the retry's typed lines beside a seat's mail: never read as a message. */
-export function wakeLinesPath(dropDir: string): string {
-  return join(dropDir, '.wake-lines.json');
-}
+export { wakeLinesPath };
 
 /** The record as written: the instants of the typed lines, the instant the cap last held a line
  *  back (`held`), when it did since the last typed line, and the mail the last line covered. */
@@ -227,11 +222,11 @@ function newSinceLastLine(dropDir: string): (message: { id: string; ts: string }
 /** Records one typed line and the mail it covered, or (`held`) a line the cap held back; only the
  *  last hour is kept, and a typed line ends the hold. Best effort: an unwritable record only
  *  loosens the cap, or leaves the hold unsaid, and never blocks a wake. */
-function noteTypedLine(dropDir: string, nowMs: number, held = false, covered: readonly string[] = []): void {
+function noteTypedLine(dropDir: string, nowMs: number, held = false, covered: readonly string[] = [], limit?: WakeLimit): void {
   const before = wakeLinesOf(dropDir);
   const kept = before.at.filter((at) => at > nowMs - 60 * 60_000 && at <= nowMs);
   const record = held
-    ? { at: kept, held: nowMs, ...(before.covered === null ? {} : { covered: before.covered }) }
+    ? { at: kept, held: nowMs, ...(limit === undefined ? {} : { limit: limit.value, from: limit.from }), ...(before.covered === null ? {} : { covered: before.covered }) }
     : { at: [...kept, nowMs], covered };
   try {
     writeFileSync(wakeLinesPath(dropDir), `${JSON.stringify(record)}\n`, { mode: 0o600 });
@@ -243,9 +238,8 @@ function noteTypedLine(dropDir: string, nowMs: number, held = false, covered: re
 /** The words the reports add when the hourly cap held this seat's wake line back within the last
  *  hour and no line was typed since; empty otherwise. The cap is a storm guard, never a silence. */
 function capHeldWords(dropDir: string, nowMs: number): string {
-  const held = wakeLinesOf(dropDir).held;
-  if (held === null || !(held > nowMs - 60 * 60_000 && held <= nowMs)) return '';
-  return `; the hourly cap of ${String(WAKE_LINES_PER_HOUR)} typed wake lines held a wake line back at ${new Date(held).toISOString()}`;
+  const hold = wakeHoldOf(dropDir, nowMs);
+  return hold === null ? '' : `; ${hold.words} held a wake line back at ${new Date(hold.at).toISOString()}`;
 }
 
 /** The first slow retry, once the profile's fast bound is spent; each later one doubles. */
@@ -259,10 +253,14 @@ const WAKE_SLOW_MAX_MS = 30 * 60_000;
 export const WAKE_SLOW_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
 
 /** The wait before the next attempt once `tries` attempts have failed under a fast bound of
- *  `fastTries`: the fast backoff inside the bound, then 5, 10, 20 and 30 minutes. */
-export function wakeRetryDelayMs(tries: number, fastTries: number): number {
-  if (tries < fastTries) return wakeBackoffMs(tries);
-  return Math.min(WAKE_SLOW_BASE_MS * 2 ** Math.max(0, tries - fastTries), WAKE_SLOW_MAX_MS);
+ *  `fastTries`: the fast backoff inside the bound, then 5, 10, 20 and 30 minutes. Once an attempt
+ *  put a key into the pane (`keyLanded`), which can cost the seat a turn, the wait is at least the
+ *  re-send backoff (1, 2, 4, 8 minutes, capped at 30), whatever the wake limit says. */
+export function wakeRetryDelayMs(tries: number, fastTries: number, keyLanded = false): number {
+  const ladder = tries < fastTries
+    ? wakeBackoffMs(tries)
+    : Math.min(WAKE_SLOW_BASE_MS * 2 ** Math.max(0, tries - fastTries), WAKE_SLOW_MAX_MS);
+  return keyLanded ? Math.max(ladder, backoffMs(tries)) : ladder;
 }
 
 /** The typed wake ledger, when it can be read; null when the message has had no typed wake
@@ -1386,17 +1384,25 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
       // An earlier wake's own line still in the box blocks every later wake, and a person's next
       // words would join it. Exactly that line comes out; the next pass wakes on the empty box.
       // The main orchestrator never reaches this point: its pane has only the last-resort line.
-      if (kind === 'unsent' && seat.human !== true) {
-        const sent = sentWakeLines({ root: scene.root, session: scene.session, seat: seat.name, incarnation: seatIncarnation(scene.dir, scene.session, seat.name, pane) }, home);
-        const leftover = sent.length === 0 ? null : await clearLeftoverWake(leadWakeHost(scene, pane), pane, seat.cli, sent, {
+      const tookOutLeftover = async (lines: readonly string[]): Promise<boolean> => {
+        // No key ever goes into a person's pane or the main orchestrator's.
+        if (lines.length === 0 || seat.human === true || isMainOrchestrator(scene.team, seat.name)) return false;
+        const clearing = {
           beforeEachKey: () => paneStillSeats(scene, seat.name, pane, adapterSeat),
-        });
-        if (leftover !== null) {
-          scene.say(`${seat.name}: an earlier wake line was still in its box: ${leftover.note}`, false);
-          logLine(join(scene.root, '.agents'), 'watch', seat.name, `leftover wake line: ${leftover.note}`, scene.now);
-          continue;
-        }
-      }
+          claim: (one: string) => claimLineClear(dropDir, one),
+        };
+        const leftover = scene.sources.clearWakeLine !== undefined
+          ? await scene.sources.clearWakeLine(pane, seat.cli, scene.session, lines, clearing)
+          : await clearLeftoverWake(leadWakeHost(scene, pane), pane, seat.cli, lines, clearing);
+        if (leftover === null) return false;
+        if (leftover.repeat === true) return true;
+        if (leftover.removed || !leftover.pressed) settleLineClear(dropDir);
+        scene.say(`${seat.name}: an earlier wake line was still in its box: ${leftover.note}`, false);
+        logLine(join(scene.root, '.agents'), 'watch', seat.name, `leftover wake line: ${leftover.note}`, scene.now);
+        return true;
+      };
+      if (kind === 'unsent' && seat.human !== true
+        && await tookOutLeftover(sentWakeLines({ root: scene.root, session: scene.session, seat: seat.name, incarnation: seatIncarnation(scene.dir, scene.session, seat.name, pane) }, home))) continue;
       // The oldest due message that verifies supplies the audit: the read the trigger names
       // serves the whole folder, and the history line says which message the wake was for. A
       // message that does not verify cannot be read, so it neither earns a wake nor spends one,
@@ -1453,6 +1459,24 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
           ? null
           : readTriggerLine(seat.name, scene.session, sender, seat.cli, wakeHint);
       if (line === null) continue;
+      // A lead whose profile declares a typed wake takes the same seam as any other seat: the raw
+      // writers stay refused. It types only into an empty idle prompt, so it never answers a
+      // dialog and never works around text in the box.
+      const leadSeam = leadSeat && !adapterPointer && retry !== null && seat.human !== true && scene.sources.typedWake !== undefined;
+      // A floor that records no attempt leaves no list of sent lines, so an earlier wake's line is
+      // known by its exact form here, before the draft rule below could keep it as a person's.
+      if (kind === 'unsent' && seat.human !== true && (leadSeam || !boxHoldsText(seat.cli, line, screen))) {
+        const drawn = captureDraft(seat.cli, screen);
+        const own = 'text' in drawn && isOwnWakeLine(drawn.text, seat.name, () => freshNow.flatMap((one) => {
+          const unread = payloadOf(dropDir, one.id, home);
+          const from = unread === null ? null : wakeTrigger(unread, home, { root: scene.root, session: scene.session, team: scene.team }, scene.now, wordsNow());
+          if (from === null) return [];
+          return [readTriggerLine(seat.name, scene.session, from, seat.cli), readTriggerLine(seat.name, scene.session, from, seat.cli, socketWakeHint(one.id))]
+            .filter((text): text is string => text !== null);
+        }));
+        if (own && await tookOutLeftover([drawn.text])) continue;
+      }
+      if (leadSeam && kind !== 'idle') continue;
       // The typed retry submits a box that already holds exactly its line, and leaves every
       // other draft. A lead's draft is the exception the delivery below can keep: it copies
       // the text and puts it back, and types nothing when it cannot. The typed-wake seam has
@@ -1480,6 +1504,19 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
       // delivery cannot become the wake's read here.
       const binding = claimBindingIn(scene.root, scene.session, seat.name, message.id);
       const receipt = (): boolean => receiptHeld(dropDir, message.id, context, home, binding);
+      // The `wake-limit` policy, for every retry that would type: new mail is never held, and a
+      // line held back is recorded with the value in force for the reports and `team status`.
+      const heldByLimit = (): boolean => {
+        if (newMail) return false;
+        const limit = wakeLimitOf(home, scene.root, scene.team, seat.name, scene.now);
+        if (limit.value === 'off' || typedLinesWithinHour(dropDir, nowMs) < limit.value) return false;
+        for (const id of reserved) release(wakePath(dropDir, id));
+        const words = wakeLimitWords(limit);
+        if (wakeHoldOf(dropDir, nowMs) === null) logLine(join(scene.root, '.agents'), 'watch', seat.name, `${words} held a wake line back`, scene.now);
+        noteTypedLine(dropDir, nowMs, true, [], limit);
+        scene.say(`${seat.name}: ${words} is reached; no wake line was typed this pass, ${String(freshNow.length)} unread message${freshNow.length === 1 ? ' waits' : 's wait'}`, false);
+        return true;
+      };
       // A lead is woken by a socket nudge first (the bus fans `message.arrived` to the seat and
       // to a channel server). No bus, and the typed wake: a box that holds other text is cleared
       // and that text is put back, or the wake line is not typed.
@@ -1497,6 +1534,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
         } catch {
           pushed = false;
         }
+        if (!pushed && leadSeam && heldByLimit()) continue;
         // The lead's legacy typed fallback is under the same wake-attempt fence (rfc-event-comms
         // §5, E6): the gate first, then `emitted` before its first key of any kind.
         const leadScope = { root: scene.root, session: scene.session, seat: seat.name, incarnation: seatIncarnation(scene.dir, scene.session, seat.name, pane) };
@@ -1512,7 +1550,14 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
         const leadLine = leadHandle !== null && leadGate.kind === 'open' && leadGate.create === 'enforce' ? `${line} ${tokenText(leadHandle.attempt.token)}` : line;
         const typed = pushed || leadBlocked
           ? null
-          : await deliverLeadTypedWake(leadWakeHost(scene, pane), pane, leadLine, seat.cli, {
+          : leadSeam
+            ? await scene.sources.typedWake!(pane, leadLine, seat.cli, scene.session, {
+                beforeEachKey: () => paneStillSeats(scene, seat.name, pane),
+                beforeFirstKey: () => leadHandle === null || leadHandle.emit(),
+                reportLine: true,
+                emptyBoxOnly: true,
+              })
+            : await deliverLeadTypedWake(leadWakeHost(scene, pane), pane, leadLine, seat.cli, {
               now: () => scene.now.getTime(),
               dropPath: liveRecordPath(dropDir, message.id),
               seatDir: join(scene.dir, 'seats', seat.name),
@@ -1524,6 +1569,10 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
               reportLine: true,
             });
         if (typed !== null) leadHandle?.settle(typed);
+        if (leadSeam && typed?.typed === true) {
+          noteTypedLine(dropDir, nowMs, false, freshNow.map((one) => one.id));
+          settleLineClear(dropDir);
+        }
         settleTypedRequest(pointerIds, typed, leadLine !== line, at);
         if (!pushed && (typed === null || !typed.typed)) {
           for (const id of reserved) release(wakePath(dropDir, id));
@@ -1572,15 +1621,9 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
       // That wake is delivered only when the profile's working screen showed; a refused or
       // failed attempt gives its reservations back, so it never spends the message's one wake.
       if ((retry !== null || adapterPointer) && !preserveDraft) {
-        // One pane takes at most `WAKE_LINES_PER_HOUR` typed lines from this retry, whatever
-        // number of messages wait: the slow retries must never flood a seat's box.
-        // A line held back is recorded, so the unread reports say the cap held it.
-        if (scene.sources.typedWake !== undefined && !newMail && typedLinesWithinHour(dropDir, nowMs) >= WAKE_LINES_PER_HOUR) {
-          for (const id of reserved) release(wakePath(dropDir, id));
-          noteTypedLine(dropDir, nowMs, true);
-          scene.say(`${seat.name}: the hourly cap of ${String(WAKE_LINES_PER_HOUR)} typed wake lines is reached; no wake line was typed this pass, ${String(freshNow.length)} unread message${freshNow.length === 1 ? ' waits' : 's wait'}`, false);
-          continue;
-        }
+        // One pane takes at most the `wake-limit` policy's typed lines an hour from this retry,
+        // whatever number of messages wait; `off` lifts only this count.
+        if (scene.sources.typedWake !== undefined && heldByLimit()) continue;
         // The wake-attempt fence (rfc-event-comms §5, E6): an attempt whose keys may have landed
         // and that nothing confirmed is never retyped; it resolves only on a read, its token in
         // the scrollback, or a new seat incarnation. Dark roots write the states in shadow only.
@@ -1656,7 +1699,10 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
           clearUnrecognisedScreen(dropDir);
         }
         settleTypedRequest(pointerIds, typed, typedLine !== line, at);
-        if (typed?.typed === true) noteTypedLine(dropDir, nowMs, false, freshNow.map((one) => one.id));
+        if (typed?.typed === true) {
+          noteTypedLine(dropDir, nowMs, false, freshNow.map((one) => one.id));
+          settleLineClear(dropDir);
+        }
         if (typed === undefined) {
           // No seam bound: nothing was attempted, so nothing is spent and no attempt is counted.
           for (const id of reserved) release(wakePath(dropDir, id));
@@ -1679,7 +1725,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
             recordWakeTry(dropDir, id, {
               tries,
               typed: before?.typed === true || typed.typed,
-              next_at: new Date(nowMs + wakeRetryDelayMs(tries, retry?.tries ?? DEFAULT_WATCH_WAKE_TRIES)).toISOString(),
+              next_at: new Date(nowMs + wakeRetryDelayMs(tries, retry?.tries ?? DEFAULT_WATCH_WAKE_TRIES, before?.typed === true || typed.typed)).toISOString(),
               reason: typed.reason,
             });
           }

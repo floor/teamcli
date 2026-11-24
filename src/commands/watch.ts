@@ -56,7 +56,7 @@ import { notify } from '../watch/notify.ts';
 import { dropMessage, readTriggerLine, triggerLine } from '../send/native.ts';
 import { listUnacked } from './messages.ts';
 import { wakeTrigger, wakeWordsFor, type WakeWords } from '../send/wake.ts';
-import { deliverTypedWake, herdrTypedWakeHost, type TypedWakeResult } from '../send/typed-wake.ts';
+import { clearLeftoverWake, deliverTypedWake, herdrTypedWakeHost, type LeftoverClear, type TypedWakeResult } from '../send/typed-wake.ts';
 import { runSeatNotices, SEAT_NOTICE_DEFAULT_SECONDS, SEAT_NOTICE_POLICY, seatNoticeTold } from '../watch/seat-notice.ts';
 import { lastFinishedTurn, probedTurn } from '../watch/seat-notice-wake.ts';
 import { labelSweep } from '../watch/label-tick.ts';
@@ -203,6 +203,9 @@ export type WatchSources = {
   /** One key, spelled as herdr spells it: a delivery that meets unsent text clears the box with
    *  the profile's measured keys and pastes the text back. Absent, such a delivery holds. */
   sendKey?(pane: string, key: string, session: string): boolean;
+  /** The one key path besides the typed wake: one clear of a box holding exactly the seat's own
+   *  wake line (`clearLeftoverWake`). The raw `sendKey` stays refused. */
+  clearWakeLine?(pane: string, cli: string, session: string, lines: readonly string[], options: { beforeEachKey?: () => boolean; claim?: (line: string) => boolean }): Promise<LeftoverClear | null>;
   /** The profile-gated typed wake (src/send/typed-wake.ts), bound to one session: the unread
    *  pass's one typing seam, reached only for a seat whose profile declares a typed wake and
    *  whose retry is on. The raw writers above stay refused. */
@@ -487,6 +490,7 @@ export const realWatchSources: WatchSources = {
   pressEnter: refuseTyping,
   sendKey: refuseTyping,
   typedWake: (pane, line, cli, session, options) => deliverTypedWake(herdrTypedWakeHost(session), pane, line, cli, options ?? {}),
+  clearWakeLine: (pane, cli, session, lines, options) => clearLeftoverWake(herdrTypedWakeHost(session), pane, cli, lines, options),
   sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
   notify,
   now: () => new Date(),

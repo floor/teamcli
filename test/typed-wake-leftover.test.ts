@@ -86,6 +86,18 @@ describe('an earlier wake line left in the box', () => {
     expect(p.state.keys).toEqual([]);
   });
 
+  test('a line that stays gets one press, is reported, and a claimed line gets none', async () => {
+    const p = pane(LINE);
+    p.host.key = (_p, key) => { p.state.keys.push(key); return true; };
+    const out = await clearLeftoverWake(p.host, 'pane', 'claude-code', [LINE], { ...FAST, claim: () => true });
+    expect(out).toMatchObject({ removed: false, pressed: true });
+    expect(out?.note).toContain('did not leave the box after one clear');
+    expect(p.state.keys).toEqual(['ctrl+u']);
+    const again = await clearLeftoverWake(p.host, 'pane', 'claude-code', [LINE], { ...FAST, claim: () => false });
+    expect(again).toMatchObject({ removed: false, pressed: false, repeat: true });
+    expect(p.state.keys).toEqual(['ctrl+u']);
+  });
+
   test('a pane that no longer proves to be the seat takes no key, and the line is reported left', async () => {
     const p = pane(LINE);
     const out = await clearLeftoverWake(p.host, 'pane', 'claude-code', [LINE], { ...FAST, beforeEachKey: () => false });

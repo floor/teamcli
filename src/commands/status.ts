@@ -29,6 +29,8 @@ import { hostedWatchNotes, hostedWatchRunning, watchRepairOf } from '../daemon/w
 import { pendingGreenSlices } from '../tasks/green-slices.ts';
 import { idleWorkReport } from '../watch/idle-work.ts';
 import { MailPass } from '../watch/mail-pass.ts';
+import { seatMailDirIn } from '../queue/mail-tree.ts';
+import { wakeHoldOf } from '../watch/wake-limit.ts';
 import { heldSendNotes } from '../send/held-reports.ts';
 import { busStatusNotes } from '../bus/notes.ts';
 import { currentTeam } from '../file/current.ts';
@@ -874,6 +876,13 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
       const holding = holdsText.has(name) ? 'its input box reads as holding text; nothing is typed there; ' : '';
       comparison.notes.push(`${name}: queued, not woken — ${count}${holding}its oldest unread drop has waited ${wakeAge(age)}, past the ${String(windowSeconds)}s unread window;${retry} ${waits}`);
     }
+  }
+
+  // A typed wake line the `wake-limit` policy held back in the last hour, with the value in force
+  // and the level it came from.
+  for (const row of visibleRows) {
+    const hold = wakeHoldOf(seatMailDirIn(dir, session, row.name), now.getTime());
+    if (hold !== null) comparison.notes.push(`${row.name}: ${hold.words} held a wake line back at ${new Date(hold.at).toISOString()}`);
   }
 
   if (json) {
