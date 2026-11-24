@@ -541,7 +541,9 @@ describe('code round 3 fixes', () => {
     expect(isRead(at.dropDir, M1, context(at), key(at))).toBe(false);
     expect(listUnread(at.dropDir, context(at), at.home).map((m) => m.id)).toEqual([M1]);
     const shown = readMessage({ dropDir: at.dropDir, root: at.root, session: SESSION, seat: 'lead' }, M1, at.home);
-    expect(shown.ok ? shown.body : '').toContain(`message ${M1} · delivery 2 — a re-send`);
+    // The seat's first read after the push is copy 2, and it is no re-send: nothing went out again.
+    expect(shown.ok ? shown.body : '').toContain(`message ${M1} · delivery 2`);
+    expect(shown.ok ? shown.body : '').not.toContain('re-send');
   });
 
   test('a clearance counts only with its authority: a lead-ack naming another seat does not settle', async () => {
