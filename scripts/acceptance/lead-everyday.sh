@@ -43,6 +43,7 @@ tg policy --json > "$RUN/policy-before.json" 2>&1
 team config get watch.team_idle > "$RUN/team-idle-before.txt" 2>&1
 sha256sum "$HOME/.config/team/teams.yaml" | cut -c1-16 > "$RUN/registry-before.txt"
 bun "$HERE/verify-alarms.ts" '' 2>/dev/null | grep -c . > "$RUN/outbox-before.txt" || true
+bun "$HERE/verify-alarms.ts" '' 2>/dev/null | awk '{print $1}' | sort > "$RUN/outbox-start-ids.txt" || true
 LEASE="$ROOT/.agents/leases/acceptance-$TOK.json"
 
 restore() {
@@ -68,8 +69,12 @@ restore() {
   local policies
   policies=$(python3 -I -c "import json,sys;print(json.load(open(sys.argv[1])).get('policies')==json.load(open(sys.argv[2])).get('policies'))" "$RUN/policy-before.json" "$RUN/policy-after.json" 2>/dev/null)
   team config get watch.team_idle > "$RUN/team-idle-after.txt" 2>&1
-  # This run's alarms are acknowledged, so the outbox is as the run found it.
-  for id in $(cat "$RUN/alarm-ids.txt" 2>/dev/null); do
+  # This run's alarms are acknowledged, so the outbox is as the run found it: every team-idle alarm
+  # of this team that was not waiting when the run started. An episode can climb more than once in
+  # a run (the team sits idle with open work again while point 4 waits), not only point 7's.
+  bun "$HERE/verify-alarms.ts" "evt-team-idle-$LEAD-" 2>/dev/null | awk '{print $1}' | sort \
+    | comm -13 "$RUN/outbox-start-ids.txt" - > "$RUN/alarm-ids-run.txt"
+  for id in $(cat "$RUN/alarm-ids-run.txt" 2>/dev/null); do
     team alarms ack "$id" > "$RUN/ack-$id.log" 2>&1; say "alarm $id acknowledged exit=$?"
   done
   local outbox_after
