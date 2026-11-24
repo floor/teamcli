@@ -15,7 +15,9 @@
 // gets the channel proof probe (src/queue/channel-probe.ts). One still unproven
 // `CHANNEL_OVERDUE_MS` after its relaunch (or after the pass first found it, when it was not
 // relaunched) is said once to the team's lead as "unreachable after restore: <reason>", and
-// `team doctor` fails it until it is proven.
+// `team doctor` fails it until it is proven. After a real boot every unproven Claude seat gets
+// one probe, whether or not a record says it was restored; a daemon restart in the same boot
+// probes nobody.
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import type { Caller } from '../caller.ts';
@@ -46,6 +48,9 @@ export type RestoreRelaunchDeps = {
   probe: (seat: string) => void;
   /** Writes one signed notice to the lead; a second write with the same id finds the first. */
   notify: (input: { lead: string; body: string; id: string }) => boolean;
+  /** Whether this pass follows a real boot of the machine (`noteBootSeen`). A daemon restart in
+   *  the same boot is not one, so it costs no seat a turn. */
+  afterBoot?: () => Promise<boolean>;
 };
 
 export type RelaunchPass = {
@@ -83,6 +88,34 @@ function markNoticeId(root: string, session: string, seat: string, at: string): 
 /** The entity's main orchestrator, which runs in the owner's own pane (send.ts permittedEventLegs). */
 export function mainOrchestratorSeat(team: Pick<TeamFile, 'entity' | 'project' | 'orchestrator'>, seat: string): boolean {
   return isMainOrchestrator(team, seat);
+}
+
+/** How long after a new boot was first seen a restore pass still probes: its retries, not later. */
+export const BOOT_PROBE_MS = 15 * 60_000;
+
+/**
+ * Whether this pass belongs to a boot first seen within `BOOT_PROBE_MS`. The first boot a root
+ * ever records is not counted: nothing says the machine restarted. An unreadable id is no boot.
+ */
+export function noteBootSeen(dir: string, boot: string | null, nowMs: number): boolean {
+  if (boot === null) return false;
+  const path = join(dir, 'restore-reach', '.boot');
+  let held: { boot?: unknown; at?: unknown } | null = null;
+  try {
+    const text = readStateFile(path);
+    held = text === null ? null : JSON.parse(text) as { boot?: unknown; at?: unknown };
+  } catch {
+    held = null;
+  }
+  if (held !== null && held.boot === boot) return typeof held.at === 'number' && held.at > 0 && nowMs - held.at <= BOOT_PROBE_MS;
+  const at = held === null ? 0 : nowMs;
+  try {
+    mkdirSync(join(dir, 'restore-reach'), { recursive: true });
+    writeStateFile(path, `${JSON.stringify({ boot, at })}\n`);
+  } catch {
+    return false;
+  }
+  return at > 0;
 }
 
 /** The doctor's fail line for a restored seat still unproven past the bound, or null. */
@@ -218,6 +251,14 @@ export async function relaunchRestoredSeats(input: {
       mark(seat.name, { ...own, reported: true });
     } else {
       waits.push(`${seat.name}: its notice to the lead was not written; written on a later pass`);
+    }
+  }
+  // After a real boot every Claude seat gets one probe through its own channel: a seat restored
+  // without any record saying so is found here. The probe's own guard allows one per listener.
+  if (await deps.afterBoot?.() === true) {
+    for (const seat of seats) {
+      const why = deps.unproven(seat.name);
+      if (why === 'unproven since launch' || why === 'channel withdrawn') deps.probe(seat.name);
     }
   }
   if (changed) {

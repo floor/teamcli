@@ -16,11 +16,16 @@ import { seatDeliveryClass, wakeableWhileIdle, type DeliveryClass, type SeatDeli
 import { inboxLive, listUnread } from '../mcp/inbox.ts';
 import { seatMailDirIn } from '../queue/mail-tree.ts';
 import { CHANNEL_OVERDUE_MS } from '../queue/resend.ts';
+import { channelWithdrawal } from '../queue/channel-liveness.ts';
+import { listenerKeyOf, offerAcks } from '../comms/offer.ts';
+import { messageKeyState } from '../store/keys.ts';
 
 /** What one row says about reaching its seat while it is idle. */
 export type SeatWake = {
   /** The class a send measures: `push`, `between-turns`, `typed-wake`, `pull-on-turn` or `none`. */
   class: DeliveryClass;
+  /** The seat's channel was withdrawn: its pushes went unanswered while it sat idle. */
+  channel_not_proven?: true;
   /** Whether a message can reach the seat while it sits idle (`wakeableWhileIdle`). */
   wakeable: boolean;
   /** The seat's records bind the conversation its runtime queue is addressed by. */
@@ -139,7 +144,18 @@ export type SeatWakeReading = {
 export function seatWakeReadingOf(input: SeatWakeInput): SeatWakeReading {
   const delivery = seatDeliveryClass(input);
   const dropDir = seatMailDirIn(input.dir, input.session, input.seat);
-  const listener = inboxLive(dropDir, input.root, input.session, input.seat).live;
+  const listening = inboxLive(dropDir, input.root, input.session, input.seat);
+  const listener = listening.live;
+  // The channel's standing, read only where a listener declares one: a withdrawal is one small
+  // file, and the proving acks are read only when it stands.
+  const home = input.home;
+  const withdrawn = home !== undefined && listening.live && listening.listener.channel === true
+    && channelWithdrawal(dropDir, listenerKeyOf(listening.listener), () => {
+      const key = messageKeyState(home);
+      return key.kind === 'key' && listening.live
+        ? offerAcks(dropDir, listenerKeyOf(listening.listener), { root: input.root, session: input.session, seat: input.seat, key: key.key })
+        : [];
+    }, input.now.getTime()) !== null;
   let oldest: number | null = null;
   let unreadCount: number | null = null;
   let legacyCount = 0;
@@ -178,6 +194,7 @@ export function seatWakeReadingOf(input: SeatWakeInput): SeatWakeReading {
       unread: unreadCount,
       oldest_unread_seconds: oldest,
       ...(legacyCount > 0 ? { legacy_unsigned: legacyCount } : {}),
+      ...(withdrawn ? { channel_not_proven: true as const } : {}),
       ...(input.history === undefined ? {} : wakeHealthOf(input.history, input.seat, input.now)),
     },
     words: delivery.words,
@@ -207,6 +224,12 @@ export function unconfirmedPushNote(seat: string, wake: SeatWake): string | null
   return `${seat}: not confirmed — ${count}the oldest was pushed ${wakeAge(age)} ago and no read receipt came back; a push is not a read, and it is offered again until the seat acknowledges it`;
 }
 
+/** The note for a seat whose channel was withdrawn: its push is no route until an ack restores it. */
+export function channelNotProvenNote(seat: string, wake: SeatWake): string | null {
+  if (wake.channel_not_proven !== true) return null;
+  return `${seat}: channel not proven: pushed messages went unacknowledged while it sat idle; messages go by typed pointer until an acknowledged offer restores it`;
+}
+
 /**
  * The cell `team status` and `team seats` print. The class is the word; a `!` marks the seat a
  * message cannot wake, so a table scan finds it before an unread drop stacks up. The notes keep
@@ -218,6 +241,7 @@ export function unconfirmedPushNote(seat: string, wake: SeatWake): string | null
 export function wakeCell(wake: SeatWake): string {
   const notes: string[] = [];
   if (wake.endpoint && !wake.conversation) notes.push('endpoint, no bound conversation');
+  if (wake.channel_not_proven === true) notes.push('channel not proven');
   if (wake.listener) notes.push('inbox');
   if (wake.oldest_unread_seconds !== null) notes.push(`unread ${wakeAge(wake.oldest_unread_seconds)}`);
   if (wake.legacy_unsigned !== undefined) notes.push(`${String(wake.legacy_unsigned)} unsigned old drop(s), not served`);

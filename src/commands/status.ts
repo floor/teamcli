@@ -81,7 +81,7 @@ import { realSources as realProjectSources, type ProjectSources, type ProjectVie
 import * as projectRegistry from '../registry/projects.ts';
 import { APPROVAL_REPAIR, compare, orderAndAnnotateDifferences } from '../status/compare.ts';
 import type { Comparison, Difference, Live, WatchDaemonReading } from '../status/compare.ts';
-import { seatWakeReadingOf, unconfirmedPushNote, wakeAge, wakeCell, type SeatWake, type SeatWakeReading } from '../status/wake.ts';
+import { seatWakeReadingOf, unconfirmedPushNote, wakeAge, wakeCell, type SeatWake, type SeatWakeReading, channelNotProvenNote } from '../status/wake.ts';
 import { queuedSwaps, swapLine } from '../swap/queue.ts';
 import { blindDifferences, renderSeatsTable, seatRegistryRows, type SeatRegistryRow } from './seats.ts';
 import { readBacklogDepth, readQueueDepths, type QueueDepths } from '../queues.ts';
@@ -862,6 +862,8 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
       // A pushed message with no receipt past the channel's deadline is said, in its own words.
       const unconfirmed = unconfirmedPushNote(name, reading.wake);
       if (unconfirmed !== null) comparison.notes.push(unconfirmed);
+      const notProven = channelNotProvenNote(name, reading.wake);
+      if (notProven !== null) comparison.notes.push(notProven);
       // A typed wake can find the composer busy, so its seat's stall is still reported.
       if (reading.wake.wakeable && reading.wake.class !== 'typed-wake') continue;
       const windowSeconds = unreadWindowSeconds(declared, reading.wake.class);
