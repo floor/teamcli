@@ -580,6 +580,20 @@ function copyFirstLine(sender: CopySender, n: number | null, text: string): stri
   return preview === '' ? copyHead(sender, n) : `${copyHead(sender, n)} ${preview}`;
 }
 
+/** A copy's number as its re-send wording reads it: a seat's first read of a message it was
+ *  pushed is not a re-send, because nothing went out again; it keeps its number. */
+function resendNumber(n: number, read: boolean): number {
+  return read ? 1 : n;
+}
+
+/** Whether a read about to be numbered is the seat's first read of the message: no earlier copy
+ *  was a read. A second read is the seat seeing it again, and its copy says it is a re-send; a
+ *  history that cannot be read counts as not first. */
+export function isFirstRead(dropDir: string, id: string): boolean {
+  const legs = copyLegs(dropDir, id);
+  return legs !== 'unknown' && !legs.includes('read');
+}
+
 /** The readable first line of one message for a reader outside a seat (a client, its bridge): the
  *  verified sender and the start of what it says, exactly as a seat's delivered copy opens. */
 export function messageFirstLine(sender: CopySender, text: string): string {
@@ -630,13 +644,14 @@ function senderLineOf(text: string, sender: CopySender): { line: string; body: s
  * that the preview would pass keeps the sender on the first line and drops only the preview, so
  * the preview never changes which leg can carry a body.
  */
-export function wrapCopy(text: string, id: string, n: number, sender: CopySender, ack: string = ackLine(id), limit?: number): string {
+export function wrapCopy(text: string, id: string, n: number, sender: CopySender, ack: string = ackLine(id), limit?: number, read = false): string {
   const moved = senderLineOf(text, sender);
   const carried = moved === null ? text : moved.body;
-  const close = `${deliveryHeader(id, n)}${moved === null ? '' : `${FROM_MARK}${moved.line}`}\n${ack}`;
-  const whole = `${copyFirstLine(sender, n, text)}\n\n${carried}\n\n${close}`;
+  const header = read ? `message ${id} · delivery ${String(n)}` : deliveryHeader(id, n);
+  const close = `${header}${moved === null ? '' : `${FROM_MARK}${moved.line}`}\n${ack}`;
+  const whole = `${copyFirstLine(sender, resendNumber(n, read), text)}\n\n${carried}\n\n${close}`;
   if (limit === undefined || Buffer.byteLength(whole, 'utf8') <= limit) return whole;
-  return `${copyHead(sender, n)}\n\n${carried}\n\n${close}`;
+  return `${copyHead(sender, resendNumber(n, read))}\n\n${carried}\n\n${close}`;
 }
 
 /** The copy's text with its first line, delivery line and ack line taken off again, for a check
@@ -664,8 +679,9 @@ export function unwrapCopy(text: string, id: string): string {
 export function copyFor(text: string, dropDir: string, id: string, stamped: boolean, leg: CopyLeg, sender: () => CopySender): string {
   if (!stamped) return text;
   const who = sender();
+  const firstRead = leg === 'read' && isFirstRead(dropDir, id);
   const n = takeCopyNumber(dropDir, id, leg);
-  if (n !== null) return wrapCopy(text, id, n, who);
+  if (n !== null) return wrapCopy(text, id, n, who, undefined, undefined, firstRead);
   const moved = senderLineOf(text, who);
   const carried = moved === null ? text : moved.body;
   return `${copyFirstLine(who, null, text)}\n\n${carried}\n\nmessage ${id} · delivery not recorded — this may be a re-send${moved === null ? '' : `${FROM_MARK}${moved.line}`}\n${ackLine(id)}`;

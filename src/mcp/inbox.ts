@@ -1,4 +1,4 @@
-import { copyFor, takeCopyNumber, wrapCopy } from '../queue/handover.ts';
+import { copyFor, isFirstRead, takeCopyNumber, wrapCopy } from '../queue/handover.ts';
 import { hostedCommit } from '../host/request-scope.ts';
 import type { KeyObject } from 'node:crypto';
 // The seat's inbox: the drop folder `team send` already writes, read from the seat's own side.
@@ -965,8 +965,9 @@ export function readMessage(
   const numberedCopy = (): string | null => {
     if (!stampedRecord) return body;
     const sender = copySender(payload.from, { record: payload, home, root: target.root });
+    const firstRead = isFirstRead(target.dropDir, id);
     const n = takeCopyNumber(target.dropDir, id, 'read');
-    return n === null ? null : wrapCopy(body, id, n, sender);
+    return n === null ? null : wrapCopy(body, id, n, sender, undefined, undefined, firstRead);
   };
   const historyUnwritable = (): InboxRead => ({
     ok: false,

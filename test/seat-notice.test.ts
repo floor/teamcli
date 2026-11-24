@@ -417,6 +417,29 @@ describe('stuck is not idle', () => {
   });
 });
 
+describe('a seat herdr lists without its name', () => {
+  test('is not called exited while its recorded pane still runs a CLI', async () => {
+    // After a reboot herdr can list a seat's CLI on its recorded pane with no name: the pass finds
+    // no agent by the seat's name, but the CLI is there.
+    const w = world({ recordedPaneRunsCli: (name) => name === 'a' });
+    const unnamed = seat('a', { running: false, quiet: false, recorded: 'ready' });
+    await w.at(T0, [seat('lead'), unnamed]);
+    await w.at(T0 + EXITED_CONFIRM_MS, [seat('lead'), unnamed]);
+    await w.at(T0 + EXITED_CONFIRM_MS + 60_000, [seat('lead'), unnamed]);
+    expect(w.sent).toEqual([]);
+  });
+
+  test('is called exited when its recorded pane runs no CLI', async () => {
+    const w = world({ recordedPaneRunsCli: () => false });
+    const gone = seat('a', { running: false, quiet: false, recorded: 'ready' });
+    await w.at(T0, [seat('lead'), gone]);
+    await w.at(T0 + EXITED_CONFIRM_MS, [seat('lead'), gone]);
+    expect(w.sent).toHaveLength(1);
+    expect(w.sent[0]!.body).toContain('a is stuck since');
+    expect(w.sent[0]!.body).toContain('its CLI has exited');
+  });
+});
+
 describe('a trouble the older notice only kept in the lead\'s inbox', () => {
   test('is not written to the lead again; the main orchestrator hears the lead was not reached', async () => {
     const w = world({ toldElsewhere: () => 'kept' });
