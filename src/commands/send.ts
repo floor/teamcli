@@ -5,6 +5,8 @@ import { typedPaneProof, type TypedPaneSources } from '../launch/identity.ts';
 import { processStartOf } from '../launch/codex-endpoint.ts';
 import { readProcessParent } from '../process-parent-adapter.ts';
 import { channelFlagDropped, claudeAdapterRoot, TYPED_REQUESTED } from '../queue/resend.ts';
+import { channelWithdrawal } from '../queue/channel-liveness.ts';
+import { listenerKeyOf, offerAcks } from '../comms/offer.ts';
 import { ensureFolder } from '../queue/durable.ts';
 import { deferHosted, hostedCommit, hostedFallbackPoint } from '../host/request-scope.ts';
 import { exposeBody, exposurePointer as pointerFor } from '../queue/exposure.ts';
@@ -1310,7 +1312,8 @@ function resolveWalkOrder(input: WalkOrderInput): WalkOrderPlan {
   const inboxFirst = input.cli === 'claude-code' && chainNamesInboxFirst(input.rawChain);
   if ((channelProbe !== null || inboxFirst) && !human) {
     const probe = channelProbe ?? inboxLive(dropDir, input.root, input.session, input.seat, input.build?.());
-    const connected = probe.live === true && probe.listener.channel === true && !channelFlagDropped(input.root, input.session, input.seat);
+    const connected = probe.live === true && probe.listener.channel === true && !channelFlagDropped(input.root, input.session, input.seat)
+      && !channelWithdrawnFor(input, dropDir, probe);
     if (connected && !declaredWithWake.includes('channel')) declaredWithWake.unshift('channel');
     // A chain led by the retired inbox word resolves to the drop leg alone, which nothing reads
     // while the seat is idle. When its channel is not proven (a dark root, a listener that is not
@@ -1373,12 +1376,16 @@ function resolveWalkOrder(input: WalkOrderInput): WalkOrderPlan {
   // This holds on every root and for a seat with a webhook too: the channel leg leaves the walk.
   const listening = channelProbe !== null && channelProbe.live === true && channelProbe.listener.channel === true;
   const flagDropped = !human && listening && channelFlagDropped(input.root, input.session, input.seat);
-  if (flagDropped && eventLegs.includes('channel')) eventLegs.splice(eventLegs.indexOf('channel'), 1);
+  // A channel whose pushes went unanswered on an idle seat (src/queue/channel-liveness.ts) is not
+  // walked either. Its server still pushes what lands, so a working channel can earn its proof.
+  const withdrawn = !human && listening && !flagDropped && channelWithdrawnFor(input, dropDir, channelProbe);
+  const channelOff = flagDropped || withdrawn;
+  if (channelOff && eventLegs.includes('channel')) eventLegs.splice(eventLegs.indexOf('channel'), 1);
   if (adapterRoot) {
-    eventLegs.splice(0, eventLegs.length, ...(listening && !flagDropped ? ['channel', 'drop'] as WalkLeg[] : ['drop'] as WalkLeg[]));
+    eventLegs.splice(0, eventLegs.length, ...(listening && !channelOff ? ['channel', 'drop'] as WalkLeg[] : ['drop'] as WalkLeg[]));
     typingSetAside.splice(0, typingSetAside.length);
   }
-  const channelSkip = flagDropped ? CHANNEL_FLAG_DROPPED : channelSkip0;
+  const channelSkip = flagDropped ? CHANNEL_FLAG_DROPPED : withdrawn ? CHANNEL_WITHDRAWN : channelSkip0;
   const noEventAdapter = !human && !eventLegs.some((leg) => leg !== 'drop' && leg !== 'webhook');
   const chosen: readonly WalkLeg[] = human ? (webhookWalked ? ['webhook', 'drop'] : ['drop']) : eventLegs;
   return {
@@ -2119,7 +2126,7 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
     staleChannel, channelSkip, human, typedWake, walkingTyped, webhookWalked, webhookReason,
     typingSetAside, chosen,
   } = plan;
-  if (channelSkip === CHANNEL_FLAG_DROPPED) report.channelNote = CHANNEL_FLAG_DROPPED;
+  if (channelSkip === CHANNEL_FLAG_DROPPED || channelSkip === CHANNEL_WITHDRAWN) report.channelNote = channelSkip;
   // A direct-only walk (the watch's idle dispatch) is a wake or nothing: only a route that
   // reaches a live receiver stays. The native leg types and the drop leg is a stored copy rather
   // than a wake, so neither is attempted. The profile-gated typed wake stays when the plan walks
@@ -2383,6 +2390,9 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   }
   if (!human) {
     for (const leg of typingSetAside) failures.push(`${leg}: ${NO_PANE_MESSAGING}`);
+    // Named on the history line: the main orchestrator's last-resort pointer counts it as the push
+    // that did not take the message (src/send/main-pane-fallback.ts).
+    if (plan.channelSkip === CHANNEL_WITHDRAWN) failures.push(`channel: ${CHANNEL_WITHDRAWN}`);
     // A profile that declares a typed wake but whose order leaves the typed leg out: the wake
     // cannot run, and the words a fallback prints say that rather than implying one was tried.
     if (typedWake !== null && !walkingTyped) {
@@ -3642,6 +3652,19 @@ function nativeIneligibleReason(cli: string, handoffEligible: boolean): string |
 /** The channel's reason, and the ending's note, for a Claude seat whose process carries no channel
  *  flag (`channelFlagDropped`): the push is not walked, and the watch's pointer reaches the seat. */
 export const CHANNEL_FLAG_DROPPED = 'its channel is not a working push: the process in its pane was not started from its launch line (a terminal-host resume drops the channel flag); the watch types a pointer when the seat is idle and its pane takes one';
+
+/** The channel's reason, and the ending's note, for a seat whose channel was withdrawn. */
+export const CHANNEL_WITHDRAWN = 'its channel is not proven: pushed messages went unacknowledged while the seat sat idle; the watch types a pointer when the seat is idle and its pane takes one';
+
+/** Whether the live listener's channel stands withdrawn. The acks are read only when it does. */
+function channelWithdrawnFor(input: { root: string; home: string; session: string; seat: string; now: () => Date }, dropDir: string, probe: InboxLiveness | null): boolean {
+  if (probe === null || probe.live !== true) return false;
+  const listenerKey = listenerKeyOf(probe.listener);
+  return channelWithdrawal(dropDir, listenerKey, () => {
+    const key = messageKeyState(input.home);
+    return key.kind === 'key' ? offerAcks(dropDir, listenerKey, { root: input.root, session: input.session, seat: input.seat, key: key.key }) : [];
+  }, input.now().getTime()) !== null;
+}
 
 /** Why a receiving Claude seat's development channel is not the first leg its walk takes, or
  *  null when the walk carries it. The three words the walk reads in this order: the launch's own
@@ -6258,6 +6281,9 @@ export async function walkReplyDelivery(input: {
   const { human, ordered, typingSetAside, typedWake, walkingTyped, socketWord, inbound, heldStanding, chosen } = plan;
   if (!human) {
     for (const leg of typingSetAside) failures.push(`${leg}: ${NO_PANE_MESSAGING}`);
+    // Named on the history line: the main orchestrator's last-resort pointer counts it as the push
+    // that did not take the message (src/send/main-pane-fallback.ts).
+    if (plan.channelSkip === CHANNEL_WITHDRAWN) failures.push(`channel: ${CHANNEL_WITHDRAWN}`);
     // A retired `mcp-inbox` word never reaches this walk either: the chain that feeds
     // `resolveWalkOrder` drops it (src/send/delivery.ts), so there is no leg to name.
   } else {
