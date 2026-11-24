@@ -9,6 +9,7 @@ import { CARRIED_BRIEF_READ_BY, recordCarriedBrief } from '../../src/launch/carr
 import { codexLineModel, STANDING_THREAD_MARK, startStandingThread } from '../../src/launch/codex-standing-thread.ts';
 import type { RpcCall, RpcSession } from '../../src/launch/codex-thread-release.ts';
 import { executePlan, type Host } from '../../src/launch/execute.ts';
+import { mailFirstTurn } from '../../src/launch/first-turn.ts';
 import { GENERAL_BRIEF, GENERAL_BRIEF_SHA256, generalBriefRecord } from '../../src/launch/general-brief.ts';
 import { MAIL_FIRST_TURN, type Step } from '../../src/launch/plan.ts';
 import { listUnread, receiptPath, writeListener, type InboxListener } from '../../src/mcp/inbox.ts';
@@ -203,14 +204,49 @@ describe('mail that lands during the launch', () => {
     return { root, home, drops };
   }
 
-  test('starts a turn on the thread once the inbox is up', async () => {
+  test('starts a turn on the thread once the inbox is up, carrying the mail itself', async () => {
     const { root, home, drops } = bed();
     const turns: { threadId: string; text: string }[] = [];
     const host = hostOf({ ran: [], said: [], endpointWords: [], clock: (() => { let at = 0; return () => { at += 1000; return at; }; })(), home });
     host.paneRun = () => { mail(root, home, drops); return writeListener(drops, listenerOf(root)); };
     host.standingTurn = async (one) => { turns.push({ threadId: one.threadId, text: one.text }); return { ok: true }; };
     await executePlan(launchSteps({ awaitInbox: root }), 'acme', host);
-    expect(turns).toEqual([{ threadId: THREAD, text: MAIL_FIRST_TURN }]);
+    expect(turns.map((turn) => turn.threadId)).toEqual([THREAD]);
+    // The seat answers from this turn: the message's own copy, not a pointer to go and read it.
+    const text = turns[0]!.text;
+    expect(text).toContain('hello');
+    expect(text).toContain('team ack 33333333');
+    expect(text).not.toContain(MAIL_FIRST_TURN);
+    // A copy is not a read: the message stays unread until the seat settles it.
+    expect(listUnread(drops, { to: 'coder', root, session: 'acme' }, home).map((one) => one.id)).toEqual(['33333333-4444-4555-8666-777777777777']);
+  });
+
+  test('the seat is recorded ready before its inbox is looked at for the first turn', async () => {
+    // A send reads the seat's stage after writing its drop. A seat still starting holds the
+    // message for this turn; a ready one is woken by the send. Ready first closes the gap.
+    const { root, home, drops } = bed();
+    const events: string[] = [];
+    const host = hostOf({ ran: [], said: [], endpointWords: [], clock: (() => { let at = 0; return () => { at += 1000; return at; }; })(), home });
+    host.paneRun = () => writeListener(drops, listenerOf(root));
+    host.record = (seat, patch) => {
+      if (patch.stage === undefined) return;
+      events.push(`${seat}:${patch.stage}`);
+      // The message lands the moment the seat reads as ready, as a send racing the launch would.
+      if (patch.stage === 'ready') mail(root, home, drops);
+    };
+    host.standingTurn = async (one) => { events.push(`turn:${one.text.includes('hello') ? 'mail' : 'other'}`); return { ok: true }; };
+    await executePlan(launchSteps({ awaitInbox: root }), 'acme', host);
+    expect(events.filter((event) => event === 'coder:ready' || event.startsWith('turn:'))).toEqual(['coder:ready', 'turn:mail']);
+  });
+
+  test('copies that pass the turn\'s limit are left to the inbox, and the turn says mail waits', () => {
+    const { root, home, drops } = bed();
+    mail(root, home, drops);
+    const whole = mailFirstTurn(root, 'acme', 'coder', home);
+    expect(whole).toContain('hello');
+    expect(mailFirstTurn(root, 'acme', 'coder', home, 16)).toBe(MAIL_FIRST_TURN);
+    expect(mailFirstTurn(root, 'acme', 'coder', home, Buffer.byteLength(whole!, 'utf8'))).toBe(whole);
+    expect(mailFirstTurn(root, 'acme', 'coder', home, Buffer.byteLength(whole!, 'utf8') - 1)).toBe(MAIL_FIRST_TURN);
   });
 
   test('an empty inbox starts no turn, and a launch that already has its prompt starts no second one', async () => {

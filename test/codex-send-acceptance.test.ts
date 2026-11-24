@@ -64,6 +64,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { runSend, type SendHost } from '../src/commands/send.ts';
 import { entitiesPath } from '../src/entities.ts';
+import { acquireRunLock } from '../src/launch/run-lock.ts';
 import { resolveLobby } from '../src/lobby/gate.ts';
 import { writeListener } from '../src/mcp/inbox.ts';
 import { listDrops } from '../src/commands/drops.ts';
@@ -910,6 +911,46 @@ describe('the ordinary send native leg (Codex)', () => {
     if (recorded !== undefined) expect(recorded.requests).toEqual([]);
     expect(markerOf(scene).attempts).toEqual(nativeThenDropAttempts(reason));
   }
+});
+
+/** A swap or restart replaces the seat's CLI under the session's run lock, and records the seat
+ *  `launched` until its new CLI is ready. A message sent in that window is held for the launch,
+ *  which hands it to the new CLI as its first turn: nothing reaches a CLI that is still starting. */
+describe('a send while the seat is being launched', () => {
+  const activeThread = (threadId: string) => ({ id: threadId, status: { type: 'active', activeFlags: [] }, canAcceptDirectInput: true });
+  async function sendDuring(scene: Scene, runLockHeld: boolean): Promise<{ code: number; out: string; err: string; calls: string[][]; requests: unknown[] }> {
+    const lock = runLockHeld ? acquireRunLock(scene.dir, SESSION) : null;
+    if (lock !== null && 'held' in lock) throw new Error('the scene could not take the run lock');
+    const server = await startAppServer(join(scene.codexHome, 'app-server-control', 'app-server-control.sock'), activeThread);
+    try {
+      const sent = await sendWith(scene, server);
+      return { ...sent, requests: server.requests };
+    } finally {
+      lock?.release();
+    }
+  }
+  const dropIds = (scene: Scene): string[] => readdirSync(scene.dropDir).filter((name) => /^[0-9a-f-]{36}$/.test(name));
+
+  test('is held: no call reaches the starting CLI, the drop is kept, and the send says the launch delivers it', async () => {
+    const scene = makeScene();
+    recordSeatState(scene, { stage: 'launched' });
+    const sent = await sendDuring(scene, true);
+    expect(sent.code, sent.err).toBe(0);
+    expect(withoutSendId(sent.out)).toContain(`${SEAT}: queued: its CLI is starting; its launch hands this message to it once it is ready; do not resend`);
+    expect(sent.calls).toEqual([]);
+    expect(sent.requests).toEqual([]);
+    expect(dropIds(scene)).toHaveLength(1);
+  });
+
+  test('a launched record with no live run, and a ready seat while a run holds the lock, are sent as before', async () => {
+    for (const [stage, runLockHeld] of [['launched', false], ['ready', true]] as const) {
+      const scene = makeScene();
+      recordSeatState(scene, { stage });
+      const sent = await sendDuring(scene, runLockHeld);
+      expect(sent.out, `${stage} ${String(runLockHeld)}`).not.toContain('its CLI is starting');
+      expect(sent.calls.filter((call) => call[0] === 'queue'), `${stage} ${String(runLockHeld)}`).toHaveLength(1);
+    }
+  });
 });
 
 /** The implied walk: no level declares an order, so the receiving Codex seat's own
