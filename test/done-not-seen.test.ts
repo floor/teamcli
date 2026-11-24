@@ -73,7 +73,7 @@ describe('team status', () => {
     now: () => NOW,
   });
 
-  test('a done seat reads as finished, not yet seen, in the table and the document; an idle one reads idle', async () => {
+  test('a done seat reads as finished, not yet seen in the table; the document keeps done and says seen: false', async () => {
     const dir = project();
     const table = testIo(dir, { kind: 'owner' });
     await runStatus([], table, { ...sources('done'), home: dir });
@@ -82,7 +82,12 @@ describe('team status', () => {
     const doc = testIo(dir, { kind: 'owner' });
     await runStatus(['--json'], doc, { ...sources('done'), home: dir });
     const row = (JSON.parse(doc.out) as { rows: { name: string; state: string }[] }).rows.find((one) => one.name === 'codex-acme');
-    expect(row?.state.startsWith(DONE_WORDS)).toBe(true);
+    expect(row?.state).toBe('done, parked');
+    expect((row as { seen?: boolean } | undefined)?.seen).toBe(false);
+    const idleDoc = testIo(dir, { kind: 'owner' });
+    await runStatus(['--json'], idleDoc, { ...sources('idle'), home: dir });
+    const idleRow = (JSON.parse(idleDoc.out) as { rows: { name: string; state: string; seen?: boolean }[] }).rows.find((one) => one.name === 'codex-acme');
+    expect(idleRow).toMatchObject({ state: 'idle, parked', seen: true });
     const idle = testIo(dir, { kind: 'owner' });
     await runStatus([], idle, { ...sources('idle'), home: dir });
     expect(idle.out).toMatch(/codex-acme\s+idle/);

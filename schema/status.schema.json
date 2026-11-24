@@ -115,6 +115,9 @@
                   "typed"
                 ]
               },
+              "seen": {
+                "type": "boolean"
+              },
               "launch_line": {
                 "type": [
                   "string",

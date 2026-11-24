@@ -904,7 +904,7 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
       if (ci === null) continue;
       if (ci.state === 'waiting') {
         comparison.notes.push(`${row.name}: waiting on CI for #${String(ci.pr)} (${ci.repo}) since ${ci.since}`);
-        if (!json && /^(idle|done)\b/.test(row.state)) row.state = row.state.replace(/^(idle|done)/, 'waiting on CI');
+        if (!json && /^(idle|done|finished, not yet seen)\b/.test(row.state)) row.state = row.state.replace(/^(idle|done|finished, not yet seen)/, 'waiting on CI');
       } else {
         comparison.notes.push(`${row.name}: the CI wait for #${String(ci.pr)} (${ci.repo}) was lost: its watcher stopped before CI ended; run team wait ci ${String(ci.pr)} again`);
       }
@@ -926,6 +926,7 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
           ...(extra ? { id: extra.id } : row.id ? { id: row.id } : {}),
           ...(extra ? { role: extra.role, nickname: extra.nickname ?? null, cli: extra.cli } : {}),
           state: row.stored ?? row.state,
+          ...(row.seen !== undefined ? { seen: row.seen } : {}),
           model: row.model,
           ...(extra ? { effort: extra.effort, last_active: extra.last_active } : {}),
           pane: row.pane,

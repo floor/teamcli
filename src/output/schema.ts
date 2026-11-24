@@ -361,6 +361,7 @@ export const STATUS_OUTPUT_SCHEMA: CommandSchemaSpec = {
               last_active: { type: ['string', 'null'] },
               pane: { type: 'string', minLength: 1 },
               reach: { type: 'string', enum: ['socket', 'typed'] },
+              seen: { type: 'boolean' },
               launch_line: { type: ['string', 'null'] },
               seat_state: { type: 'string' },
               seat_state_source: { type: 'string' },
