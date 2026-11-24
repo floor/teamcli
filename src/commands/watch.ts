@@ -2834,7 +2834,14 @@ function foldedWatchEvents(
 
 /** One blocked episode waiting on a daemon notice. `id` is the episode's start. `sent` is
  *  set only after a send succeeds, so a refusal keeps this same id for the next pass. */
-type PendingBlockedNotice = { body: string; id: string; sent: boolean };
+type PendingBlockedNotice = { body: string; id: string; sent: boolean; kept?: true };
+
+/** A notice the send did not deliver but kept in the lead's inbox: the record stands and the lead
+ *  reads it when it is reached, so it is not written again under the same id (a retry is refused),
+ *  and the seat notice does not write a second one there. */
+function keptInInbox(text: string): boolean {
+  return /; kept in \S+'s inbox/.test(text);
+}
 
 /** A hosted watch's blocked episodes: one daemon notice per episode, to the team's lead and
  *  to nobody else. A seat the dispatcher owns is not among them. The notice id is the
@@ -2915,7 +2922,10 @@ async function sendSeatNotices(
       },
       leaseOf: (seat) => liveLeases(root, now().getTime()).find((lease) => lease.seat === seat)?.id ?? null,
       main: () => readEntityOrchestrator(home, teamIdOf(root)),
-      toldElsewhere: (seat, cause) => (cause === 'dialog' || cause === 'login' ? prompted?.[seat]?.sent === true : blocked?.[seat]?.sent === true),
+      toldElsewhere: (seat, cause) => {
+        const held = cause === 'dialog' || cause === 'login' ? prompted?.[seat] : blocked?.[seat];
+        return held?.sent === true ? true : held?.kept === true ? 'kept' : false;
+      },
       send: async (target, body, id) => {
         const sent = await sendDaemonDirect(
           { reminder: 'seat-notice', due: now().toISOString(), recipients: [target], notice: 'seat-status' },
@@ -2975,7 +2985,7 @@ async function sendHostedBlockedEpisodes(
   // not take to a dialog is told again, with what the dialog is. The same cause stays quiet.
   const deliverPrompt = async (seat: string, body: string, id: string): Promise<void> => {
     const held = prompts[seat];
-    if (held !== undefined && held.id === id && (held.sent || held.tries >= PROMPT_NOTICE_TRIES)) return;
+    if (held !== undefined && held.id === id && (held.sent || held.kept === true || held.tries >= PROMPT_NOTICE_TRIES)) return;
     // The seat notice already told the lead of this dialog: one trouble, one message.
     if (seatNoticeTold(dir, session, seat, ['dialog', 'login'])) {
       prompts[seat] = { id, body, sent: true, tries: 1 };
@@ -2983,12 +2993,12 @@ async function sendHostedBlockedEpisodes(
     }
     const tries = held !== undefined && held.id === id ? held.tries + 1 : 1;
     const sent = await sendNotice(body, id);
-    prompts[seat] = { id, body, sent: sent.ok, tries };
+    prompts[seat] = { id, body, sent: sent.ok, tries, ...(!sent.ok && keptInInbox(sent.text) ? { kept: true as const } : {}) };
     if (!sent.ok) logLine(dir, 'watch', 'watch', `${seat}: the prompt notice was not sent — ${sent.text}`, now());
   };
   const deliver = async (seat: string, body: string, id: string): Promise<void> => {
     const held = pending[seat];
-    if (held !== undefined && held.id === id && held.sent) return;
+    if (held !== undefined && held.id === id && (held.sent || held.kept === true)) return;
     if (seatNoticeTold(dir, session, seat, ['unsent', 'limit', 'api-error', 'exited'])) {
       pending[seat] = { body, id, sent: true };
       return;
@@ -3006,7 +3016,7 @@ async function sendHostedBlockedEpisodes(
       );
       if (sent.ok) pending[seat] = { body, id, sent: true };
       else {
-        pending[seat] = { body, id, sent: false };
+        pending[seat] = { body, id, sent: false, ...(keptInInbox(sent.text) ? { kept: true as const } : {}) };
         logLine(dir, 'watch', 'watch', `${seat}: the blocked episode was not sent — ${sent.text}`, now());
       }
     } catch (error) {
@@ -3044,7 +3054,7 @@ async function sendHostedBlockedEpisodes(
   for (const seat of Object.keys(pending)) {
     if (seen.has(seat) || suppressed.has(seat)) continue;
     const held = pending[seat];
-    if (held === undefined || held.sent) continue;
+    if (held === undefined || held.sent || held.kept === true) continue;
     if (episodes?.[seat]?.open !== true) continue;
     await deliver(seat, held.body, held.id);
   }
@@ -3352,7 +3362,7 @@ async function sendHostedClimbs(
 
 /** One prompt notice: its id names the seat, the cause's digest and the pass that said the spell.
  *  `tries` caps the retries of a notice whose send did not succeed. A seat keeps its latest one. */
-type PendingPromptNotice = { id: string; body: string; sent: boolean; tries: number };
+type PendingPromptNotice = { id: string; body: string; sent: boolean; tries: number; kept?: true };
 
 const PROMPT_NOTICE_TRIES = 5;
 
