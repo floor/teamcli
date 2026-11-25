@@ -13,7 +13,10 @@ keys of the owner's entity record, `<entity>.names.unique`, `<entity>.reminders`
     team config edit
 
 `<path>` is dotted keys into the record. Under a list, a segment names the item by its `name`, or
-by its index: `project`, `watch.unread_after`, `seats.lead.model`, `seats.0.cli`. `<value>` is
+by its index: `project`, `watch.unread_after`, `seats.lead.model`, `seats.0.cli`. A `set` at the
+index one past the last item appends (`rules.<length>`); an index further on is refused. A
+`--request` is checked whole first: a path the record cannot take, or a change that would not
+validate, is refused before any card is recorded. `<value>` is
 read as YAML — a number, `true`, a one-line `[list]` or `{map}` — and otherwise as text.
 `edit` opens the record as YAML in `$VISUAL` (else `$EDITOR`, else `vi`), and writes it back when
 the editor exits 0 and the edited text validates.

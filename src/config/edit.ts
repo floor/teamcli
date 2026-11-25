@@ -185,8 +185,27 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
   let auditRule = 'owner-only';
   let auditClient = rawIo.general?.clientId;
   if (rawIo.general !== undefined) auditRule = `general-grant:${rawIo.general.grantId}`;
+  // A request is checked whole before its card is recorded: a path the record cannot take, or a
+  // record the change would leave invalid, is refused here, and the owner is never asked about it.
+  if (args.flags.has('request') && (verb === 'set' || verb === 'unset') && parsed !== null) {
+    const value: YamlValue | undefined = verb === 'set' ? parseValue(rawValue as string) : undefined;
+    const pre = withValue(parsed, path, value);
+    if (!pre.ok) {
+      refuse(io, json, 'config', { id: 'config.path', message: `${rawPath}: ${pre.why}; nothing was written and no request was recorded`, repair: null });
+      // exit: config.path
+      return 1;
+    }
+    if (pre.changed) {
+      const after = validateTeamFile(editedRecordText(text, path, value, pre.root).text, { home, root });
+      if (!after.ok) {
+        refuse(io, json, 'config', { id: 'config.invalid', message: `the change does not validate, and no request was recorded: ${after.errors.map((p) => (p.line ? `line ${p.line}: ` : '') + p.message).join('; ')}`, repair: null });
+        // exit: config.invalid
+        return 1;
+      }
+    }
+  }
   if (args.flags.has('request') || args.values.approval !== undefined) {
-    const step = ownerSeatStep('config', 'team-config', argv, { request: args.flags.has('request'), approval: args.values.approval, dry: false, json, reason: args.values.reason }, io, { home, root, ...(sources.now ? { now: sources.now } : {}), ...(sources.ownerSeatStore ? { ownerSeatStore: sources.ownerSeatStore } : {}), ...(sources.present !== undefined ? { present: sources.present } : {}) }, [root]);
+    const step = ownerSeatStep('config', 'team-config', argv, { request: args.flags.has('request'), approval: args.values.approval, dry: false, json, reason: args.values.reason, devGate: path[0] === 'trust' ? 'trust' : 'record' }, io, { home, root, ...(sources.now ? { now: sources.now } : {}), ...(sources.ownerSeatStore ? { ownerSeatStore: sources.ownerSeatStore } : {}), ...(sources.present !== undefined ? { present: sources.present } : {}) }, [root]);
     if (step.kind === 'requested') {
       // exit: config.approval-requested
       return 0;

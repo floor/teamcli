@@ -230,6 +230,34 @@ describe('send, down and bus through the owner seat', () => {
 });
 
 describe('config set through the owner seat', () => {
+  test('rules.<length> appends; an index past the end is refused before any card is recorded', async () => {
+    const p = place();
+    const env = { ...process.env, TEAM_CONFIG_SOURCE: 'file' };
+    const sources = { home: p.home, env, now: () => NOW, ownerSeatStore: p.store };
+    const file = join(p.root, '.agents', 'team.yaml');
+    writeFileSync(file, `${readFileSync(file, 'utf8').replace(/^rules:[\s\S]*?(?=^\S)/m, '')}rules:\n  - first rule\n  - second rule\n`);
+    const before = readFileSync(file, 'utf8');
+    const cards = (): number => (existsSync(actionRequestsFolder(p.home)) ? readdirSync(actionRequestsFolder(p.home)).filter((name) => /^oa_[0-9a-f]{24}\.json$/.test(name)).length : 0);
+
+    const past = ioOf(p.root, detached);
+    expect(await runConfig(['set', 'rules.3', 'too far', '--request'], past, sources)).toBe(1);
+    expect(past.err + past.out).toContain('rules.3');
+    expect(past.err + past.out).toContain('past the end');
+    expect(cards()).toBe(0);
+    // A change that does not validate is refused before its card too.
+    const invalid = ioOf(p.root, detached);
+    expect(await runConfig(['set', 'format', '9', '--request'], invalid, sources)).toBe(1);
+    expect(cards()).toBe(0);
+    expect(readFileSync(file, 'utf8')).toBe(before);
+
+    const appended = ioOf(p.root, owner);
+    expect(await runConfig(['set', 'rules.2', 'third rule'], appended, sources), appended.err + appended.out).toBe(0);
+    expect(readFileSync(file, 'utf8')).toContain('third rule');
+    const read = ioOf(p.root, owner);
+    expect(await runConfig(['get', 'rules.2'], read, sources)).toBe(0);
+    expect(read.out.trim()).toBe('third rule');
+  });
+
   test('--request records the card and writes nothing, even when Touch ID could sign', async () => {
     const p = place();
     const env = { ...process.env, TEAM_CONFIG_SOURCE: 'file' };
