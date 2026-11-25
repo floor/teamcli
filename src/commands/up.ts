@@ -2759,7 +2759,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     ? { kind: 'admitted' as const }
     : clientUp !== null && (args.flags.has('request') || args.values.approval !== undefined)
     ? (refuse(io, json, 'up', { id: 'up.approval-refused', message: '--client and the owner-seat door are two doors: pass one', repair: null }), { kind: 'refused' as const })
-    : ownerSeatStep('up', 'team-up', argv, { request: args.flags.has('request'), approval: args.values.approval, dry, json, reason: args.values.reason }, io, sources, [charterTargetOf(io.cwd, args.values.file)]);
+    : ownerSeatStep('up', 'team-up', argv, { request: args.flags.has('request'), approval: args.values.approval, dry, json, reason: args.values.reason, devGate: 'all' }, io, sources, [charterTargetOf(io.cwd, args.values.file)]);
   let seatStep = ownerFlagsFirst ? { kind: 'pass' as const } : ownerSeatDoor();
   if (seatStep.kind === 'requested') return approvalRequested();
   if (seatStep.kind === 'refused') return approvalRefused();

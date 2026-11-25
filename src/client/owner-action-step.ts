@@ -17,7 +17,7 @@ import { systemOwnerSeatKeyStore, type OwnerSeatKeyStore } from './owner-seat.ts
 import { findRoot } from '../file/load.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import type { TeamFile } from '../file/types.ts';
-import { ownerSubjectProof } from '../dev_mode.ts';
+import { devModeOwnerLift, ownerSubjectProof } from '../dev_mode.ts';
 import { abandonGateOf, leadsCommandExcluded, leadsOwnTeamAdmits, leadsOwnTeamAtCwd } from '../leads-authority.ts';
 import { readTeams } from '../registry/teams.ts';
 import type { Io } from '../io.ts';
@@ -108,6 +108,35 @@ function leadsAdmissionAt(
   });
 }
 
+/** Whether dev mode's owner lift admits the caller to this gate in every folder the run changes,
+ *  asked exactly as the command's own run asks it. Nothing is logged: no run happens here. */
+function devModeAdmitsRequest(
+  io: Io,
+  home: string,
+  command: string,
+  gate: string,
+  sources: OwnerSeatSources,
+  targets: readonly string[],
+  now: Date,
+): boolean {
+  const roots = targets.length > 0 ? [...targets] : [sources.root ?? findRoot(io.cwd)].filter((one): one is string => one !== null);
+  if (roots.length === 0) return false;
+  for (const root of roots) {
+    let loaded: ReturnType<typeof readTeamConfig>;
+    try {
+      loaded = readTeamConfig(root, { home });
+    } catch {
+      return false;
+    }
+    if (!loaded.ok) return false;
+    const lift = devModeOwnerLift(io, {
+      command, gate, refusal: 'an owner card was asked', home, team: loaded.team, root: loaded.root, dir: dirname(loaded.path), now, audit: 'later',
+    });
+    if (!lift.lifted) return false;
+  }
+  return true;
+}
+
 /** `--request` and `--approval <id>` for one command. `none` when neither was passed.
  *  `targets` are the folders the command will change. The charter is asked for every one of
  *  them; an empty list is no charter admission and never falls back to the caller's cwd.
@@ -116,7 +145,12 @@ export function ownerSeatStep(
   command: 'up' | 'add' | 'import' | 'send' | 'down' | 'bus' | 'approvals' | 'forget' | 'config' | 'client' | 'development-mode',
   action: OwnerAction,
   argv: readonly string[],
-  ask: { request: boolean; approval: string | undefined; dry: boolean; json: boolean; reason?: string; gate?: string },
+  ask: {
+    request: boolean; approval: string | undefined; dry: boolean; json: boolean; reason?: string; gate?: string;
+    /** The gate the command's own run asks dev mode to lift (`devModeOwnerLift`). With it, a
+     *  `--request` from a caller dev mode would admit records no card and says to run it. */
+    devGate?: string;
+  },
   io: Io,
   sources: OwnerSeatSources,
   targets: readonly string[] = [],
@@ -163,6 +197,18 @@ export function ownerSeatStep(
   // look a team up for it. Abandon is the same: the reserved table's gate, when the caller
   // names one, is not this door's to open. `--request` records the card and writes nothing,
   // even when the default rule would have admitted the run.
+  // Dev mode already admits this caller to this gate: a card would ask the owner for a run that
+  // needs no answer. Nothing is recorded, and the refusal names the line to run instead. An
+  // owner-reserved gate is never lifted, so its card is still recorded.
+  if (ask.request && ask.devGate !== undefined && !ownerCaller && command !== 'development-mode'
+    && devModeAdmitsRequest(io, home, command, ask.devGate, sources, targets, now)) {
+    refuse(io, ask.json, command, {
+      id: `${command}.approval-refused`,
+      message: 'dev mode admits this call: run it without --request',
+      repair: `team ${command} ${rerunWords(argv).join(' ')}`.trim(),
+    });
+    return { kind: 'refused' };
+  }
   const gate = 'gate' in ask ? ask.gate : abandonGateOf(command, argv.includes('--abandon'));
   const leads = ask.request || leadsCommandExcluded(command, gate) ? null : leadsAdmissionAt(io, home, command, sources, targets, now);
   if (leads !== null) {

@@ -439,7 +439,6 @@ export const OWNER_RESERVED_GATES: readonly { command: string; gate: string }[] 
   { command: 'remove', gate: 'abandon-seat' },
   { command: 'down', gate: 'abandon-team' },
   { command: 'add', gate: 'restore-seat' },
-  { command: 'forget', gate: 'forget' },
   { command: 'grant', gate: 'grant' },
   { command: 'delegate', gate: 'delegate' },
   { command: 'revoke', gate: 'revoke' },

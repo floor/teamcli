@@ -95,6 +95,8 @@ admission is the one name the file resolves as its lead.
   power, dev mode on or off, and never this admission
 - `team check --repair`
 - `team remove --abandon`, `team down --abandon`
+- `team forget` — every team in the list must admit the caller: a team's placed lead for its own
+  team, the main orchestrator for the teams under it
 - `team broker`, `team tempo`
 - `team daemon install`, `team daemon restart`, `team daemon uninstall`, `team daemon fault-watch`
   — `team daemon run` is not this gate, and no mode admits a seat to it
@@ -129,6 +131,12 @@ profile's tested `1.2.16` to `1.4.2`, closes and relaunches anyway, with `team r
 <the reading>; dev mode continues` on stderr and the level appended as above. The profile's
 tested range never widens; every other CLI and version, and every run with dev mode off, keeps
 the refusal.
+
+**No owner card for a run it already admits.** A `--request` for one of these gates, from a caller
+dev mode admits to it, records no card: it refuses with `dev mode admits this call: run it without
+--request`, exit 1, and names the line to run. This covers `team config set` and `unset`, `team
+add`, `team up` and `team forget`. A gate dev mode never lifts — the owner-reserved ones below,
+`team config set trust`, putting a removed seat back with `team add` — still records its card.
 
 Every lift logs its warning with the command and the caller, and every one carries the
 `dev mode continues` clause except `down`'s caller-placement line under a policy or the machine

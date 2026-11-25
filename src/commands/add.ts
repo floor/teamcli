@@ -1256,7 +1256,9 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     if (line) return refusePretrust(io, json, built.name, line, dry);
   }
   if (requesting) {
-    const askedStep = ownerSeatStep('add', 'team-add', argv, { request: true, approval: undefined, dry, json, reason: args.values.reason }, io, { ...sources, root }, [root]);
+    // The gate the run itself asks dev mode for: putting a seat back stays owner-reserved.
+    const devGate = !temporary && !runTeam.seats.some((seat) => seat.name === (args.rest[0] ?? '')) && args.values.like === undefined ? 'restore-seat' : 'caller';
+    const askedStep = ownerSeatStep('add', 'team-add', argv, { request: true, approval: undefined, dry, json, reason: args.values.reason, devGate }, io, { ...sources, root }, [root]);
     if (askedStep.kind === 'requested') {
       // exit: add.approval-requested
       return 0;
