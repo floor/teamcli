@@ -25,9 +25,11 @@
 // This module is inside the comms boundary: only the legs and the deliberate readers call it,
 // and no other module writes under `.exposures/` (test/handover-boundary.test.ts).
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createExclusive, ensureFolder } from './durable.ts';
 import { seatFolderOf } from '../send/drop-folder.ts';
+import { readTeams } from '../registry/teams.ts';
 
 export const EXPOSURES = '.exposures';
 
@@ -559,9 +561,50 @@ function cappedPreview(line: string): string {
   return line;
 }
 
+/** An absolute or home-relative file path of three segments or more: `/a/b/c`, `~/a/b`. A path
+ *  inside a URL is not one: the character before it is part of the URL. */
+const PREVIEW_PATH = /(?<![\w.:/~-])(?:~\/|\/)(?:[^\s/`'"()<>[\]{}]+\/){2,}[^\s/`'"()<>[\]{}]*/gu;
+
+/** The folders the machine's teams live in (each registered root's parent), longest first, read
+ *  once per process. A preview shows a path under one of them relative to it: `briefs/x.md`, not
+ *  the machine's whole path. Unreadable registry: none, and the paths only lose the home folder. */
+let previewWorkspaces: string[] | null = null;
+
+function workspacesForPreview(): string[] {
+  if (previewWorkspaces !== null) return previewWorkspaces;
+  const parents = new Set<string>();
+  try {
+    for (const team of Object.values(readTeams(process.env.HOME ?? homedir()))) {
+      if (typeof team.root === 'string' && team.root.startsWith('/')) parents.add(dirname(team.root));
+    }
+  } catch {
+    // The preview never fails a delivery: no workspaces, paths shortened by the home folder only.
+  }
+  previewWorkspaces = [...parents].filter((folder) => folder.split('/').length > 2).sort((a, b) => b.length - a.length);
+  return previewWorkspaces;
+}
+
+/** For tests: the workspaces the preview uses instead of the registry's; null reads it again. */
+export function setPreviewWorkspacesForTest(folders: string[] | null): void {
+  previewWorkspaces = folders === null ? null : [...folders].sort((a, b) => b.length - a.length);
+}
+
+/** A path in the preview, without the machine's part: relative to the workspace it sits in
+ *  (`briefs/material/report.md`), or from the home folder (`~/.config/team/x`). The preview is
+ *  what a reader sees on one line; the whole text, with the whole path, follows below it. */
+function shortPath(path: string): string {
+  const home = process.env.HOME ?? homedir();
+  const full = path.startsWith('~/') ? `${home}${path.slice(1)}` : path;
+  for (const folder of workspacesForPreview()) {
+    if (full.startsWith(`${folder}/`)) return full.slice(folder.length + 1);
+  }
+  return home !== '' && full.startsWith(`${home}/`) ? `~/${full.slice(home.length + 1)}` : path;
+}
+
 /** The start of the text a copy carries, as one line: without its signed sender line and reader
  *  line, with line breaks, control and invisible format characters gone so a body cannot start a
- *  line of its own or reorder what is shown, and capped at `COPY_PREVIEW_MAX` characters. */
+ *  line of its own or reorder what is shown, file paths without the machine's part, and capped
+ *  at `COPY_PREVIEW_MAX` characters. */
 function copyPreview(text: string, sender: CopySender): string {
   const firstBreak = text.indexOf('\n');
   const opening = firstBreak < 0 ? text : text.slice(0, firstBreak);
@@ -571,6 +614,7 @@ function copyPreview(text: string, sender: CopySender): string {
   return cappedPreview((endsWithReader ? content.slice(0, reader) : content)
     .replace(/\p{Cf}/gu, '')
     .replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, ' ')
+    .replace(PREVIEW_PATH, shortPath)
     .trim());
 }
 
