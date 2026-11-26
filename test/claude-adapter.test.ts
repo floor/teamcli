@@ -891,6 +891,30 @@ describe('round 1: a lead\'s pointer goes through the guarded typed seam', () =>
     expect(lines).toHaveLength(1);
     expectPointer(lines[0], 'lead');
   });
+
+  // 2026-11-26, material: a lead's pointer ended uncertain with its line in the box and the watch
+  // log said nothing about it. Every lead wake outcome is one line with its reason.
+  test('a lead\'s pointer that was not delivered writes one watch line with its reason', async () => {
+    const at = place();
+    stampedTo(at, 'lead', ID, null);
+    const lines: string[] = [];
+    const scene = pass(at, new Date(Date.now() + 1_000), lines, { seat: 'lead' });
+    const said: string[] = [];
+    scene.say = (text) => { said.push(text); };
+    const why = 'the pane did not take the Enter; no further Enter was pressed; the line was taken back out of the box';
+    scene.sources.typedWake = async (_pane, line, _cli, _session, options) => {
+      if (options?.beforeEachKey !== undefined && !options.beforeEachKey()) throw new Error('the fixture pane must pass its proof');
+      if (options?.beforeFirstKey !== undefined && !options.beforeFirstKey()) throw new Error('the fixture attempt must emit');
+      lines.push(line);
+      return { delivered: false, typed: true, tries: 0, reason: why };
+    };
+    await wakeUnreadDrops(scene, { unreadAfter: 600 });
+    expect(lines).toHaveLength(1);
+    const told = said.filter((text) => text.startsWith('lead: ') && text.includes('wake'));
+    expect(told).toHaveLength(1);
+    expect(told[0]).toContain('was not delivered');
+    expect(told[0]).toContain(why);
+  });
 });
 
 describe('round 1: a pointer needs a positively active floor and an enforcing attempt', () => {

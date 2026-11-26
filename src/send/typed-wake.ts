@@ -469,6 +469,8 @@ async function withdrawLine(
   const input = profileFor(cli)?.input ?? null;
   if (input === null || host.key === undefined) return null;
   const flat = (text: string): string => text.replace(/\s+/g, '');
+  /** Whether a refused per-key proof was already asked again during this take-back. */
+  let reproved = false;
   for (let pressed = 0; ; pressed += 1) {
     const screen = await host.read(pane);
     if (screen === null) return { removed: false, note: 'the box could not be read, so the line may still be in it' };
@@ -481,8 +483,21 @@ async function withdrawLine(
     const working = readScreen(cli, screen).kind === 'working' || readScreen(cli, screen, WAKE_SCREEN).kind === 'working';
     const keys = input.clearWorking ?? (working ? null : input.clear);
     if (keys === null || keys.length === 0) return { removed: false, note: 'no key is measured to clear the box on this screen; the line was left in it' };
-    for (const key of keys) {
-      if (!(await host.key(pane, key))) return { removed: false, note: 'the pane did not take the clear key; the line may still be in the box' };
+    let refusedFirst = false;
+    for (const [at, key] of keys.entries()) {
+      if (await host.key(pane, key)) continue;
+      // A per-key proof that refused the first key of a press is asked again once: a proof that
+      // passes now re-reads the box from the top, so the press goes only onto exactly the line.
+      if (at === 0 && !reproved && await reopenFence(host)) {
+        refusedFirst = true;
+        break;
+      }
+      return { removed: false, note: 'the pane did not take the clear key; the line may still be in the box' };
+    }
+    if (refusedFirst) {
+      reproved = true;
+      pressed -= 1;
+      continue;
     }
     await host.wait(settleMs);
   }
@@ -554,16 +569,23 @@ export async function clearLeftoverWake(
  *  key and every later one (the pane takes nothing more). Reads pass through. */
 function keyFenced(host: TypedWakeHost, gate?: () => boolean, each?: () => boolean): TypedWakeHost {
   let state: 'closed' | 'open' | 'refused' = gate === undefined ? 'open' : 'closed';
+  /** Set when the one-shot gate itself refused: that answer is final and is never asked again. */
+  let gateRefused = false;
+  let gateOpened = gate === undefined;
   const pass = (): boolean => {
     if (state === 'refused') return false;
     if (each !== undefined && !each()) {
       state = 'refused';
       return false;
     }
-    if (state === 'closed') state = gate!() ? 'open' : 'refused';
+    if (state === 'closed') {
+      state = gate!() ? 'open' : 'refused';
+      if (state === 'open') gateOpened = true;
+      else gateRefused = true;
+    }
     return state === 'open';
   };
-  return {
+  const fenced: TypedWakeHost = {
     read: (pane) => host.read(pane),
     wait: (ms) => host.wait(ms),
     type: (pane, text) => (pass() ? host.type(pane, text) : false),
@@ -571,6 +593,40 @@ function keyFenced(host: TypedWakeHost, gate?: () => boolean, each?: () => boole
     ...(host.prompt === undefined ? {} : { prompt: (pane: string, text: string) => (pass() ? host.prompt!(pane, text) : false) }),
     ...(host.key === undefined ? {} : { key: (pane: string, key: string) => (pass() ? host.key!(pane, key) : false) }),
   };
+  // A per-key proof that refused is asked again, only on the wake's own request and only after the
+  // gate opened: the one-shot gate's own refusal is final. Every key after a reopen still passes
+  // the proof again, as every key always does.
+  reopeners.set(fenced, async () => {
+    if (state !== 'refused') return true;
+    if (gateRefused || !gateOpened || each === undefined) return false;
+    for (let look = 0; look < REPROVE_LOOKS; look += 1) {
+      await host.wait(REPROVE_WAIT_MS);
+      if (each()) {
+        state = 'open';
+        return true;
+      }
+    }
+    return false;
+  });
+  return fenced;
+}
+
+/** How many times a per-key proof that refused after the wake's line was typed is asked again,
+ *  and the wait before each ask. A Claude lead's foreground set holds short-lived children (tool
+ *  shells, its status line, sub-agents) that can come and go during one ancestry walk, so one
+ *  failed walk is not proof the pane changed hands; a proof that keeps failing still sends nothing. */
+const REPROVE_LOOKS = 3;
+const REPROVE_WAIT_MS = 250;
+
+/** The reopen of each fenced host, by the host keyFenced returned. */
+const reopeners = new WeakMap<TypedWakeHost, () => Promise<boolean>>();
+
+/** Asks a fenced host's per-key proof again after it refused. True when keys may go again (the
+ *  fence was open, or the proof passed now); false for an unfenced host's refusal or a gate that
+ *  refused, and for a proof that failed every time it was asked. */
+async function reopenFence(host: TypedWakeHost): Promise<boolean> {
+  const reopen = reopeners.get(host);
+  return reopen === undefined ? false : reopen();
 }
 
 async function walkTypedWake(
@@ -617,6 +673,8 @@ async function walkTypedWake(
   let previous: string | null = null;
   let previousHeld = false;
   let settleLooks = 0;
+  /** Whether this wake already asked a refused per-key proof again before an Enter. */
+  let reproved = false;
   if (heldAtFirstLook) {
     await host.wait(enterSettleMs);
     const reread = await host.read(pane);
@@ -854,6 +912,19 @@ async function walkTypedWake(
     }
     // Muse and Antigravity submit with Enter. The host's enter is that key, not Return.
     if (!(await host.enter(pane))) {
+      // A per-key proof that refused this Enter after the line was in the box is asked again,
+      // once per wake (2026-11-26: a lead's line sat unsent because one ancestry walk failed).
+      // A proof that passes now starts the Enter's guard over: two fresh looks must agree that
+      // the box holds exactly the line and no turn runs, or no Enter goes and the take-back
+      // below handles the line.
+      if (!reproved && putKeys() && options.emptyBoxOnly !== true && await reopenFence(host)) {
+        reproved = true;
+        previous = null;
+        previousHeld = false;
+        settleLooks = 0;
+        screen = await host.read(pane);
+        continue;
+      }
       return { delivered: false, typed: putKeys(), tries, reason: 'the pane did not take the Enter; no further Enter was pressed' };
     }
     tries += 1;
