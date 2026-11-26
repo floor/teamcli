@@ -1697,6 +1697,10 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
           settleLineClear(dropDir);
         }
         settleTypedRequest(pointerIds, typed, leadLine !== line, at);
+        // Every lead wake outcome is one line with its reason: a typed wake the module could not
+        // confirm is told here, and only a confirmed one is told as delivered below.
+        const undelivered = !pushed && typed !== null && !typed.delivered;
+        if (undelivered && !typed.typed) scene.say(`${seat.name}: a message from ${payload.from} was unread and the typed wake line was not delivered (${typed.reason})`, false);
         if (!pushed && (typed === null || !typed.typed)) {
           for (const id of reserved) release(wakePath(dropDir, id));
           continue;
@@ -1730,7 +1734,9 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
             ...failedLeg(message.id),
           });
           scene.say(
-            `${seat.name}: a message from ${payload.from} was unread and one wake was delivered; it counts when the read receipt appears`,
+            undelivered
+              ? `${seat.name}: a message from ${payload.from} was unread and its typed wake line was not confirmed (${typed!.reason}); it counts when the read receipt appears`
+              : `${seat.name}: a message from ${payload.from} was unread and one wake was delivered; it counts when the read receipt appears`,
             false,
           );
         }
@@ -1798,6 +1804,10 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
         let ownership: string | undefined;
         let typed = await scene.sources.typedWake?.(pane, typedLine, seat.cli, scene.session, {
           beforeEachKey: () => {
+            // The newest proof decides: a refusal the wake asked again and that passed now is not
+            // the wake's reason, and does not strand the pointer.
+            refusal = undefined;
+            ownership = undefined;
             if (!paneStillSeats(scene, seat.name, pane, adapterPointer, why => { refusal = why; ownership = why; })) return false;
             if (adapterPointer && !floorActive(scene.root, home)) { refusal = 'the queue floor is no longer active'; return false; }
             if (adapterPointer && !pointerPermittedNow()) { refusal = 'the typed pointer is no longer permitted'; return false; }
@@ -1832,6 +1842,9 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
           continue;
         }
         if (!typed.delivered) {
+          // A lead's wake outcome is always told, as a delivered one is below: an undelivered
+          // pointer whose line may sit in the box was the one outcome the log never named.
+          if (leadSeat) scene.say(`${seat.name}: a message from ${payload.from} was unread and the typed wake line was not delivered (${typed.reason})`, false);
           // Nothing the module could confirm. A wake that put no key into the pane spent nothing:
           // its reservations go back and every message keeps its one wake. Once a socket
           // delivery's line was typed, its re-wake has fired (ADR `message-path`, D3): the
