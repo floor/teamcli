@@ -233,18 +233,19 @@ async function ask(w: ReturnType<typeof world>, seat: string, args: string[], ca
   const code = await runMcp(['setup', seat, ...args], io, w.sources);
   return { code, out: io.out, err: io.err };
 }
-test('a placed seat is refused by the config editor on a dry run and a real run, and another seat is refused', async () => {
+test('the placed lead passes the config editor on a dry run and a real run (its own record), and another seat is refused', async () => {
   const w = world(); place(w.root, 'alpha', PANE); const before = snapshot(w.base);
   const own = await setup(w, ['--dry-run', '--json'], { kind: 'seat', name: 'alpha', pane: PANE, session: SESSION });
-  expect(own.code, own.err + own.out).toBe(1); expect(JSON.parse(own.out).error.id).toBe('mcp.setup-config');
+  expect(own.code, own.err + own.out).toBe(0);
   const off = await setup(w, ['--off', '--dry-run', '--json'], { kind: 'seat', name: 'alpha', pane: PANE, session: SESSION });
-  expect(off.code, off.err + off.out).toBe(1); expect(JSON.parse(off.out).error.id).toBe('mcp.setup-config');
+  expect(off.code, off.err + off.out).toBe(0);
   const real = await setup(w, ['--json'], { kind: 'seat', name: 'alpha', pane: PANE, session: SESSION });
-  expect(real.code, real.err + real.out).toBe(1); expect(JSON.parse(real.out).error.id).toBe('mcp.setup-config');
-  expect(snapshot(w.base)).toEqual(before);
+  expect(real.code, real.err + real.out).toBe(0);
+  const written = snapshot(w.base);
   const other = await setup(w, ['--dry-run', '--json'], { kind: 'seat', name: 'beta', pane: PANE, session: SESSION });
   expect(other.code, other.err + other.out).toBe(1); expect(JSON.parse(other.out).error.id).toBe('mcp.setup-caller');
-  expect(snapshot(w.base)).toEqual(before);
+  expect(snapshot(w.base)).toEqual(written);
+  expect(written).not.toEqual(before);
 });
 test('a seat whose record already holds the calling pane keeps placement and does not register', async () => {
   const kept = crew();
@@ -309,10 +310,9 @@ test('a placed lead under dev mode is admitted, and another team or a renamed pa
   const asLeadReal = await ask(lead, 'worker', ['--json'], { kind: 'seat', name: 'lead', pane: 'pane-lead', session: SESSION });
   expect(asLeadReal.code, asLeadReal.err + asLeadReal.out).toBe(0);
   const ops = crew(); place(ops.root, 'ops', 'pane-ops'); const opsBefore = snapshot(ops.base);
+  // The team's placed operator edits its own team's record too (leads.authority own-team).
   const asOps = await ask(ops, 'worker', ['--dry-run', '--json'], { kind: 'seat', name: 'ops', pane: 'pane-ops', session: SESSION });
-  expect(asOps.code, asOps.err + asOps.out).toBe(1); expect(JSON.parse(asOps.out).error.id).toBe('mcp.setup-config');
-  const asOpsReal = await ask(ops, 'worker', ['--json'], { kind: 'seat', name: 'ops', pane: 'pane-ops', session: SESSION });
-  expect(asOpsReal.code, asOpsReal.err + asOpsReal.out).toBe(1); expect(JSON.parse(asOpsReal.out).error.id).toBe('mcp.setup-config');
+  expect(asOps.code, asOps.err + asOps.out).toBe(0);
   expect(snapshot(ops.base)).toEqual(opsBefore);
   const stranger = crew(); const before = snapshot(stranger.base);
   const otherTeam = await ask(stranger, 'worker', ['--dry-run', '--json'], { kind: 'seat', name: 'worker', pane: PANE, session: 'other-team' });
