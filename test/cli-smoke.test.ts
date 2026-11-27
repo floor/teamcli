@@ -47,6 +47,7 @@ const allCommandNames = Array.from(
  */
 export const EXCUSED_SIDE_EFFECT_COMMANDS: Record<string, string> = {
   alarms: 'export marks the machine outbox read, and pull reads another machine over ssh; a cold run would reach the network',
+  'remote-main': 'allow records an owner request, and send, reply, export and ack are run over ssh by another machine of the entity',
   git: 'runs git against GitHub with the entity\'s token from the keychain; a cold run would reach the network',
   gh: 'runs the gh CLI against GitHub with the entity\'s token from the keychain; a cold run would reach the network',
   ack: "writes one signed read receipt into the addressee's folder",

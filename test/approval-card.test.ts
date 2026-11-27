@@ -92,6 +92,9 @@ describe('the approval card', () => {
       } else if (action === 'team-entity-config') {
         // An entity's record is the entity's, not a team's.
         expect(scope).toBe('Entity demo · changes its record');
+      } else if (action === 'team-remote-main') {
+        // The entity's main orchestrator of another machine is the entity's word too.
+        expect(scope).toBe('Entity demo · reached over ssh');
       } else {
         expect(scope.startsWith('Team demo · '), `${action}: ${scope}`).toBe(true);
         expect(scope === 'Team demo · no permission change', `${action}: ${scope}`).toBe(!CHANGING.has(action));

@@ -102,6 +102,17 @@ export type SendGrantRecord = { name: string; from: string; to: string; expires:
  *  Only `verified` records admit; the other two let a refusal name the record and its re-issue. */
 export type SendGrantRead = SendGrantRecord & { state: 'verified' | 'unsigned' | 'bad-signature' };
 
+/** The entity's main orchestrator of another machine, as a send's admission names it: a non-seat
+ *  sender of this machine, set only by `team remote-main send` (src/remote-main/admit.ts). */
+export type RemoteMainSender = { remoteMain: true; entity: string; seat: string; team: string; machine: string };
+
+/** The `from` a record of the remote main orchestrator carries: a reserved word no seat name
+ *  takes, so a reply to it is routed to the main orchestrator outbox (src/remote-main/outbox.ts). */
+export const REMOTE_MAIN_FROM = 'remote-main';
+
+/** The rule a remote main orchestrator's send is admitted by. Never asked by `admitSend`. */
+export const REMOTE_MAIN_RULE = "the entity's main orchestrator on another machine, by its owner-signed record, over ssh";
+
 /** The reserved receiver word: `orchestrator@<entity>` names the lead seat of a team of the
  *  sender's own entity, in `to`, and nothing else. */
 export const ORCHESTRATOR_RECEIVER = 'orchestrator';
@@ -486,8 +497,11 @@ function teamSpelled(id: string, spelled: string, teams: AdmitTeams, nowMs: numb
  * `sender_name` word (`src/send/names.ts`), so a person sees a nickname or `seat@team` where an
  * earlier build printed `agt_…`.
  */
-export function senderHeader(caller: SendSide | 'owner' | 'watch' | 'daemon', rule: string, naming: SenderNaming = defaultNaming()): string {
+export function senderHeader(caller: SendSide | RemoteMainSender | 'owner' | 'watch' | 'daemon', rule: string, naming: SenderNaming = defaultNaming()): string {
   if (caller === 'owner') return `from the owner — admitted by: ${rule}\n`;
+  // The entity's main orchestrator of another machine: its seat, team and machine, never a
+  // registry id of this machine (it has none here).
+  if (typeof caller === 'object' && 'remoteMain' in caller) return `from ${caller.seat}@${caller.team} (${caller.machine}), the main orchestrator of entity ${caller.entity} — admitted by: ${rule}\n`;
   // The watch's own direct-work principal: a non-seat sender, named by its reserved word so no
   // reader mistakes it for the owner or for the lead's seat.
   if (caller === 'watch') return `from the watch — admitted by: ${rule}\n`;

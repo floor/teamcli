@@ -73,7 +73,9 @@ import { crossTeamsFor } from '../send/cross-teams.ts';
 import { realSources as realProjectSources, type ProjectSources } from './projects.ts';
 import { livePlacement } from '../send/placement.ts';
 import { socketAddressOf, type SocketAddress } from '../send/address.ts';
-import { admitSend, RULE_SUMMARY, sendGrantFor, senderHeader, teamOf, unverifiedGrantFor, type AdmitContext, type AdmitProjects, type AdmitTeam, type AdmitTeams, type DeclaredSender, type ReplyContext, type SendSide } from '../send/admit.ts';
+import { admitSend, REMOTE_MAIN_FROM, REMOTE_MAIN_RULE, RULE_SUMMARY, sendGrantFor, senderHeader, teamOf, unverifiedGrantFor, type AdmitContext, type AdmitProjects, type AdmitTeam, type AdmitTeams, type DeclaredSender, type RemoteMainSender, type ReplyContext, type SendSide } from '../send/admit.ts';
+import type { RemoteMainRun } from '../remote-main/route.ts';
+import { crossMachineSend } from '../remote-main/send-hook.ts';
 import { deliverCompose } from '../send/compose.ts';
 import { readSendGrantReads, unverifiedSendGrantRefusal } from '../send/grants.ts';
 import { appendHistory } from '../send/history.ts';
@@ -434,6 +436,22 @@ export type DaemonSendPrincipal = {
   notice?: 'stuck-child' | 'seat-blocked' | 'drops-archived' | 'seat-status';
 };
 
+/**
+ * The entity's main orchestrator of another machine, for one send that arrived over ssh. It is
+ * established only by `team remote-main send` after `admitRemoteMain` verified the owner-signed
+ * remote-main record and the sshd ancestry (src/remote-main/admit.ts): no ordinary placement
+ * yields it. Admission admits a declared seat of a team of that entity on this machine and
+ * nothing else; `recheck` asks the same admission again before every transport.
+ */
+export type RemoteMainSendPrincipal = {
+  entity: string;
+  /** The orchestrator's seat and team on the machine it runs on, and that machine's name. */
+  seat: string;
+  team: string;
+  machine: string;
+  recheck(): { ok: true } | { ok: false; why: string };
+};
+
 export type SendHost = {
   /** Internal ordinary drift notice: stable timestamp/id, and no recursive lead notification. */
   modelDriftNotice?: { at: string; admitted?(): void };
@@ -530,6 +548,11 @@ export type SendHost = {
    *  `sendDaemonDirect`. Absent, no daemon send is possible: the ordinary placement never yields
    *  this kind. */
   daemon?: DaemonSendPrincipal;
+  /** The remote main orchestrator's principal, set only by `team remote-main send`. */
+  remoteMain?: RemoteMainSendPrincipal;
+  /** Runs one command on another machine of the entity over this user's ssh (the Mac side of
+   *  the remote main orchestrator). Absent: the real ssh (src/remote-main/route.ts). */
+  remoteRun?: RemoteMainRun;
   /** Optional process runner override for the `headless-resume` leg (`gemini` / `cursor-agent`). */
   headlessResumeSpawn?: HeadlessResumeSpawn;
   /** The Codex native route a reply's (and a re-send's) walk takes. Absent (the real host), the
@@ -1779,6 +1802,22 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
     timeoutS = seconds;
   }
 
+  // A `<seat>@<team>` no team of this machine answers may be a team of another machine of the
+  // entity, or the entity's main orchestrator of another machine (FLO-1665): asked only for an
+  // ordinary caller, and null for every send that is not that route's.
+  if (internalCallerOf(host) === null) {
+    const unsupported = file !== undefined || brief !== undefined ? 'a send across machines carries the message on its own line only (no --file or --brief)'
+      : wait ? 'a send across machines does not wait for the answer (no --wait); the answer comes back through the alarm pull'
+        : args.flags.has('dry-run') ? 'a send across machines has no dry run' : null;
+    const crossed = await crossMachineSend({
+      io, home: host.home, now: host.now(), spec: seatName, words, json,
+      ...(args.values.subject === undefined ? {} : { subject: args.values.subject }),
+      unsupported,
+      ...(host.ownerSeatStore === undefined ? {} : { ownerSeatStore: host.ownerSeatStore }),
+      ...(host.remoteRun === undefined ? {} : { remoteRun: host.remoteRun }),
+    });
+    if (crossed !== null) return crossed;
+  }
   const pro = prologue(io, host, seatName, firstTarget);
   if ('ended' in pro) {
     if (pro.ended === 'configuration') return configuration(io, pro.message, report);
@@ -2700,7 +2739,8 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
     // state record that now names another process, or a heartbeat that stopped answering ends the
     // walk here with nothing further staged, typed or dialled. An answer that throws is a refusal,
     // never consent. Every other run reads no daemon guard at all.
-    const daemonIdentity = host.daemon === undefined ? null : guardRefusal(directGuard);
+    // The remote main orchestrator's admission is asked again the same way (FLO-1665).
+    const daemonIdentity = host.daemon === undefined && host.remoteMain === undefined ? null : guardRefusal(directGuard);
     if (daemonIdentity !== null) {
       failures.push(`${leg}: refused: ${daemonIdentity.why}`);
       markLeg(leg, 'refused', daemonIdentity.why);
@@ -3996,7 +4036,7 @@ function fallbackAfterNative(
  *  daemon are named by their reserved words alone, and a declared sender the store holds no
  *  record for carries none. */
 export function senderIdOf(admission: Admission): string | null {
-  if (!admission.ok || admission.sender === 'owner' || admission.sender === 'watch' || admission.sender === 'daemon') return null;
+  if (!admission.ok || admission.sender === 'owner' || admission.sender === 'watch' || admission.sender === 'daemon' || 'remoteMain' in admission.sender) return null;
   return 'id' in admission.sender ? admission.sender.id : null;
 }
 
@@ -7552,6 +7592,10 @@ function daemonCaller(): Caller {
 function internalCallerOf(host: SendHost): Caller | null {
   if (host.watch !== undefined) return watchCaller(host.watch);
   if (host.daemon !== undefined) return daemonCaller();
+  if (host.remoteMain !== undefined) {
+    const { entity, seat, team, machine } = host.remoteMain;
+    return { kind: 'remote-main', entity, seat, team, machine };
+  }
   return null;
 }
 
@@ -7571,7 +7615,7 @@ function daemonContext(host: SendHost, root: string): { principal: DaemonSendPri
  *  for the watch's own direct-work principal, `daemon` for the daemon's reminder principal, or
  *  `owner` for every other non-seat. */
 function senderLabelOf(caller: Caller): string {
-  return caller.kind === 'seat' ? caller.name : caller.kind === 'watch' ? 'watch' : caller.kind === 'daemon' ? 'daemon' : 'owner';
+  return caller.kind === 'seat' ? caller.name : caller.kind === 'watch' ? 'watch' : caller.kind === 'daemon' ? 'daemon' : caller.kind === 'remote-main' ? REMOTE_MAIN_FROM : 'owner';
 }
 
 /** One direct route's recheck, read as a refusal on any refusal or throw: a guard that cannot
@@ -7597,7 +7641,7 @@ function guardRefusal(guard: (() => { ok: true } | { ok: false; why: string }) |
 function composedGuard(host: SendHost): (() => { ok: true } | { ok: false; why: string }) | undefined {
   const principal = host.watch;
   if (principal === undefined) {
-    const daemon = host.daemon;
+    const daemon = host.remoteMain ?? host.daemon;
     if (daemon === undefined) return host.direct?.guard;
     const narrowing = host.direct?.guard;
     return () => {
@@ -7649,7 +7693,7 @@ function declaredPlacementProblem(caller: Caller, name: string, at: SeatStanding
 /** Why the send is admitted, and the rule that admitted it — or why it is not. A refusal carries
  *  `grantInvalid` when it is the send-grant refusal proper: a record names the pair but is not
  *  signed by the owner, so the words name the record and the line that re-issues it signed. */
-export type Admission = { ok: true; rule: string; sender: Agent | DeclaredSender | 'owner' | 'watch' | 'daemon' } | { ok: false; why: string; grantInvalid?: boolean };
+export type Admission = { ok: true; rule: string; sender: Agent | DeclaredSender | RemoteMainSender | 'owner' | 'watch' | 'daemon' } | { ok: false; why: string; grantInvalid?: boolean };
 
 /**
  * The authority rule for this send: `admitSend`, over the registry's own records, default deny.
@@ -7708,6 +7752,7 @@ export function admissionOf(
   if (caller.kind === 'owner') return { ok: true, rule: 'the owner', sender: 'owner' };
   if (caller.kind === 'watch') return watchAdmissionOf(caller, team, target, seatName, watch);
   if (caller.kind === 'daemon') return daemonAdmissionOf(team, target, seatName, daemon);
+  if (caller.kind === 'remote-main') return remoteMainAdmissionOf(caller, team, target, seatName);
   const record = recordFor(home, team.session, caller.kind === 'seat' ? caller.name : '');
   // A record is bound to a call only where the call stands as it: the record's own seat, running,
   // on the pane the record holds, in its session, and on the pane the state records for that seat
@@ -7910,6 +7955,39 @@ function daemonAdmissionOf(
     return { ok: false, why: `${seat}: the pane is a person's, and the daemon addresses seats only` };
   }
   return { ok: true, rule: "the daemon's reminder authority", sender: 'daemon' };
+}
+
+/**
+ * The remote main orchestrator's own admission (FLO-1665). Its authority is the owner-signed
+ * remote-main record and the sshd ancestry `team remote-main send` verified before this run began
+ * (src/remote-main/admit.ts), asked again before every transport. It admits what the entity's main
+ * orchestrator rule admits on its own machine — any declared seat of a team of its entity — and
+ * nothing else: another entity's team, the owner, or a resolved address outside the loaded team.
+ */
+function remoteMainAdmissionOf(
+  caller: Extract<Caller, { kind: 'remote-main' }>,
+  team: TeamFile,
+  target: Pick<Target, 'team' | 'agent'> | null,
+  seatName: string,
+): Admission {
+  if (team.entity === undefined || team.entity === null || team.entity !== caller.entity) {
+    return { ok: false, why: `team ${team.project} is not a team of entity ${caller.entity}; the main orchestrator of another machine reaches its own entity's teams only` };
+  }
+  if (target !== null) {
+    if (target.team.project !== team.project || target.agent.reach.session !== team.session || seatName !== target.agent.reach.seat) {
+      return { ok: false, why: `${seatName}: the main orchestrator of another machine addresses a declared seat of the loaded team by its own name` };
+    }
+  }
+  const seat = target === null ? seatName : target.agent.reach.seat;
+  if (seat === 'owner') return { ok: false, why: 'owner: the main orchestrator of another machine addresses a seat, never the owner' };
+  if (!team.seats.some((entry) => entry.name === seat)) {
+    return { ok: false, why: `${seat}: it is not a declared seat of team ${team.project}; the file's seats are ${seatList(team)}` };
+  }
+  return {
+    ok: true,
+    rule: REMOTE_MAIN_RULE,
+    sender: { remoteMain: true, entity: caller.entity, seat: caller.seat, team: caller.team, machine: caller.machine },
+  };
 }
 
 /** Whether two paths name the same place canonically; an unreadable side is not the same place. */
