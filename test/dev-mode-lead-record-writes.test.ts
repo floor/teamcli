@@ -383,3 +383,45 @@ test('grant, delegate and revoke: the placed lead is refused with the variable o
   expect(teamFile(root)).not.toContain('grant:');
   expect(teamFile(root)).not.toContain('delegates:');
 });
+
+// --- a machine pinned from another one ------------------------------------------------------
+// The team's own record is the team's on every machine (owner, 2026-11-27): the placed lead's
+// `record` gate keeps dev mode where the owner signs elsewhere. `trust`, other seats and other
+// gates keep the pinned machine's refusal.
+
+test('config set on a pinned machine: the placed lead edits its own record under dev mode, with the warning and audit line', async () => {
+  const { ownerSeatPinFile } = await import('../src/client/owner-pin-path.ts');
+  const { root, home } = repo();
+  mkdirSync(join(home, '.config', 'team'), { recursive: true });
+  writeFileSync(ownerSeatPinFile(home), 'pinned');
+  expect(devModeState({ env: { TEAMCLI_DEV_MODE: '1' } }, { home }).on).toBe(false);
+  const ran = await config(root, home, LEAD, { TEAMCLI_DEV_MODE: '1' });
+  expect(ran.code).toBe(0);
+  expect(ran.err).toBe(`warning: ${CONFIG_LINE}; dev mode continues\n`);
+  expect(teamFile(root)).toContain('inbound: accept');
+  expect(logOf(root)).toContain('admitted as lead');
+  // Dev mode off on the same pinned machine: refused, byte for byte.
+  const off = repo();
+  mkdirSync(join(off.home, '.config', 'team'), { recursive: true });
+  writeFileSync(ownerSeatPinFile(off.home), 'pinned');
+  const refused = await config(off.root, off.home, LEAD, {});
+  expect(refused.code).toBe(1);
+  expect(refused.err).toBe(`team config: ${CONFIG_LINE}\n`);
+});
+
+test('config on a pinned machine: a worker is refused, and trust stays the owner\'s for the lead too', async () => {
+  const { ownerSeatPinFile } = await import('../src/client/owner-pin-path.ts');
+  const { root, home } = repo();
+  mkdirSync(join(home, '.config', 'team'), { recursive: true });
+  writeFileSync(ownerSeatPinFile(home), 'pinned');
+  const before = teamFile(root);
+  const worker = await config(root, home, WORKER, { TEAMCLI_DEV_MODE: '1' });
+  expect(worker.code).toBe(1);
+  expect(worker.err).not.toContain('dev mode continues');
+  const io = testIo(root, LEAD as never);
+  io.env = { TEAMCLI_DEV_MODE: '1' };
+  const code = await runConfig(['set', 'trust.0', '/elsewhere'], io, { home, env: io.env, now: () => NOW });
+  expect(code).toBe(1);
+  expect(io.err).not.toContain('dev mode continues');
+  expect(teamFile(root)).toBe(before);
+});

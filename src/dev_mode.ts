@@ -492,12 +492,19 @@ export function devModeOwnerLift(
   // Owner-reserved actions refuse every caller but the owner. That answer is not a warning:
   // dev mode is not consulted, and nothing is written.
   if (ownerReservedGate(options.command, options.gate)) return NO_LIFT(caller);
-  const state = devModeState(io, {
+  // A team's own record (its rules, seats, labels and launch lines) belongs to the team, on every
+  // machine (owner, 2026-11-27: "there is no reason I should sign a card"). So the `record` gate of
+  // `team config` keeps dev mode on a machine pinned from another one, for the placed lead the
+  // proof below still requires; `trust` stays reserved above, and every other gate keeps the
+  // pinned machine's answer.
+  const ownRecord = options.command === 'config' && options.gate === 'record';
+  const stateContext = {
     ...(options.home !== undefined ? { home: options.home } : {}),
     team: options.team,
     root: options.root,
     ...(options.now !== undefined ? { now: options.now } : {}),
-  });
+  };
+  const state = ownRecord ? devModeStateAt(io, stateContext) : devModeState(io, stateContext);
   if (!state.on) return NO_LIFT(caller);
   const proof = ownerSubjectProof(io, options);
   if (proof === null) return NO_LIFT(caller);
