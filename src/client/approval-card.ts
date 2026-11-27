@@ -136,6 +136,13 @@ export function ownerActionChange(action: string, words: readonly string[] | und
       changeShort: `${verb} ${key} to a value of ${value.length} characters, digest ${shortDigest(JSON.stringify({ path, value, file: file ?? null }))}, shown in full on screen`,
     };
   }
+  if (action === 'team-remote-main') {
+    const entity = boundValue(words, 'entity') ?? '';
+    const seat = boundValue(words, 'seat') ?? '';
+    const from = boundValue(words, 'from-machine') ?? '';
+    const change = `let ${quoted(seat)} on machine ${quoted(from)}, the main orchestrator of entity ${quoted(entity)}, send to and read for this machine's teams of that entity, over this account's ssh only`;
+    return { change, changeShort: `${seat} on ${from}, over ssh, digest ${shortDigest(JSON.stringify({ entity, seat, from }))}` };
+  }
   if (action === 'team-daemon') {
     const verb = words[0] ?? '';
     const home = boundValue(words, 'home');
@@ -306,6 +313,9 @@ function scopeOf(actions: readonly string[], team: string, machine?: string): st
   }
   if (actions.length === 1 && actions[0] === 'team-entity-config') {
     return machine === undefined ? msg('card.scope.entity', { team }) : msg('card.scope.entity.machine', { team, machine });
+  }
+  if (actions.length === 1 && actions[0] === 'team-remote-main') {
+    return machine === undefined ? msg('card.scope.remote-main', { team }) : msg('card.scope.remote-main.machine', { team, machine });
   }
   const changes = [...new Set(actions.filter((action) => CHANGED.has(action)).map((action) => msg(`card.change.${action}` as MessageId)))];
   if (changes.length === 0) return machine === undefined ? msg('card.scope.team', { team }) : msg('card.scope.team.machine', { team, machine });

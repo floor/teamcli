@@ -58,7 +58,7 @@ export type { OwnerAction, OwnerActionParams, OwnerActionRecord };
  * kept for one, and a rule that names one admits nothing; only a signed answer to the request
  * itself runs it, on every machine.
  */
-export const EXACT_ANSWER_ACTIONS: ReadonlySet<OwnerAction> = new Set<OwnerAction>(['team-entity-config', 'team-daemon']);
+export const EXACT_ANSWER_ACTIONS: ReadonlySet<OwnerAction> = new Set<OwnerAction>(['team-entity-config', 'team-daemon', 'team-remote-main']);
 
 function exactOnly(actions: readonly OwnerAction[]): boolean {
   return actions.some((action) => EXACT_ANSWER_ACTIONS.has(action));
@@ -144,6 +144,7 @@ const ACTION_WORDS: Record<OwnerAction, string> = {
   'development-mode': "set the machine's development mode",
   'team-entity-config': "change an entity's record",
   'team-daemon': 'change the machine daemon',
+  'team-remote-main': "let the entity's main orchestrator on another machine reach this machine's teams",
 };
 
 /** The card for `team migrate`: team, project, seat count, and the canonical-record hash the signature binds. */
@@ -169,7 +170,7 @@ export function ownerActionSummary(p: OwnerActionParams): string {
   if (card !== null) return card;
   // A request bound outside a repository: the machine daemon of one home, or one entity's record
   // in the owner's file. It names that home or file folder, and no team.
-  if (p.actions.length === 1 && (p.actions[0] === 'team-daemon' || p.actions[0] === 'team-entity-config')) {
+  if (p.actions.length === 1 && (p.actions[0] === 'team-daemon' || p.actions[0] === 'team-entity-config' || p.actions[0] === 'team-remote-main')) {
     const action = p.actions[0];
     const words = p.words?.[action] ?? [];
     const what = `${ACTION_WORDS[action]}${words.length > 0 ? ` (${words.join(' ')})` : ''}`;

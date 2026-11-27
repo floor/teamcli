@@ -48,6 +48,11 @@ export type Caller =
   // seat, it never falls back to the owner label, and it may never address the owner or a
   // person's pane.
   | { kind: 'daemon' }
+  // The entity's main orchestrator of another machine, on a call that arrived over ssh: set only
+  // by `team remote-main send` after `admitRemoteMain` verified the owner-signed record and the
+  // sshd ancestry (src/remote-main/admit.ts), and never returned by `placeCaller`. A non-seat
+  // sender: admission judges it by its own branch, and it may never address the owner.
+  | { kind: 'remote-main'; entity: string; seat: string; team: string; machine: string }
   // `pinned` marks the one unplaced reading that stands where the owner stood: a process outside
   // herdr with no agent parent, on a machine whose owner seat is pinned from another machine
   // (`PINNED_TERMINAL_REASON`). Dev mode lifts nothing for it (src/dev_mode.ts).
@@ -689,6 +694,7 @@ export function describeCaller(caller: Caller): string {
   }
   if (caller.kind === 'watch') return 'the watch';
   if (caller.kind === 'daemon') return 'the daemon';
+  if (caller.kind === 'remote-main') return `${caller.seat}@${caller.team} on ${caller.machine}, the main orchestrator of entity ${caller.entity}`;
   return `unplaced (${caller.reason})`;
 }
 
@@ -704,6 +710,7 @@ export function logTag(caller: Caller): string {
   if (caller.kind === 'pane') return caller.session === undefined ? caller.pane : `${caller.session}/${caller.pane}`;
   if (caller.kind === 'watch') return 'watch';
   if (caller.kind === 'daemon') return 'daemon';
+  if (caller.kind === 'remote-main') return `${caller.seat}@${caller.team}(${caller.machine})`;
   return caller.name;
 }
 

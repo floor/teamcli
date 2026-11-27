@@ -598,6 +598,38 @@ function buildGates(): Record<string, Gate> {
       kind: 'any-caller',
       why: 'it reads another machine\'s alarm outbox over this user\'s own ssh access and writes only alarms whose signature verifies against the pinned machine key, as runtime records in the entity orchestrator\'s mailbox',
     },
+    'remote-main': {
+      kind: 'any-caller',
+      why: 'the entity\'s main orchestrator of another machine: allow writes its record only on the owner\'s signed answer, revoke refuses a seat, and send, reply, export and ack admit only a call that arrived over ssh, named in a record that verifies against this machine\'s owner key',
+    },
+    'remote-main:allow': {
+      kind: 'any-caller',
+      why: 'an agent may ask, but the record is written only with --approval on the owner\'s signed answer to exactly that entity, seat and machine; a plain run writes nothing',
+    },
+    'remote-main:show': {
+      kind: 'any-caller',
+      why: 'it reads the record and says whether it verifies; it writes nothing',
+    },
+    'remote-main:revoke': {
+      kind: 'any-caller',
+      why: 'it moves the record aside so it admits nothing; the command refuses a seat',
+    },
+    'remote-main:send': {
+      kind: 'any-caller',
+      why: 'admitted only for a call over ssh, with no terminal host or agent of this machine between, that names the verified record\'s entity, seat and machine; the send is the ordinary one, to a declared seat of that entity\'s teams',
+    },
+    'remote-main:reply': {
+      kind: 'any-caller',
+      why: 'admitted as send is; it answers a seat that wrote to the main orchestrator outbox',
+    },
+    'remote-main:export': {
+      kind: 'any-caller',
+      why: 'admitted as send is; it prints the main orchestrator outbox of the entity, signed by this machine\'s key',
+    },
+    'remote-main:ack': {
+      kind: 'any-caller',
+      why: 'admitted as send is; it marks outbox messages the other machine wrote into the orchestrator\'s mailbox',
+    },
     'approvals:export': {
       kind: 'any-caller',
       why: 'it writes a waiting request of a machine whose owner seat is pinned to a file; the request grants nothing until the owner signs an answer on the machine that holds the signers',

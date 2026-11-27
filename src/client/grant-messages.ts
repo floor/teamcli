@@ -102,6 +102,10 @@ const EN = {
   'card.scope.entity.machine': 'Entity {team} on {machine} · changes its record',
   'card.scope.daemon': 'This machine · the machine daemon',
   'card.scope.daemon.machine': 'Machine {machine} · the machine daemon',
+  // The entity's main orchestrator on another machine, admitted here over ssh (src/remote-main/).
+  'card.what.team-remote-main': "add the entity's main orchestrator of another machine",
+  'card.scope.remote-main': 'Entity {team} · reached over ssh',
+  'card.scope.remote-main.machine': 'Entity {team} on {machine} · reached over ssh',
   'card.title.development-mode': 'Set the development mode',
   'card.title.development-mode.local-fast': 'Turn on fast local development',
   'card.title.development-mode.pr-per-change': 'Use a pull request for every change',

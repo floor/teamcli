@@ -3729,6 +3729,252 @@ Usage:
 | --- | --- | --- |
 | `seat` | no | no |
 
+## `remote-main`
+
+Hidden: no
+
+Usage:
+
+    team remote-main allow --entity <entity> --seat <address> --from-machine <name> --request [--reason <text>] [--json]
+    team remote-main allow --entity <entity> --seat <address> --from-machine <name> --approval <request-id> [--json]
+    team remote-main show --entity <entity> [--json]
+    team remote-main revoke --entity <entity> [--json]
+    team remote-main send <address> [<message>] --entity <entity> --as <address> --from-machine <name> [--stdin] [--subject <text>] [--json]
+    team remote-main reply <id> [<message>] --entity <entity> --as <address> --from-machine <name> [--stdin] [--json]
+    team remote-main export --entity <entity> --as <address> --from-machine <name> [--json]
+    team remote-main ack <id...> --entity <entity> --as <address> --from-machine <name> [--json]
+
+### Who may run it
+
+`any-caller` — the entity's main orchestrator of another machine: allow writes its record only on the owner's signed answer, revoke refuses a seat, and send, reply, export and ack admit only a call that arrived over ssh, named in a record that verifies against this machine's owner key
+
+### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--general` | yes | no | no |
+| `--help` | no | no | no |
+| `--key` | yes | no | no |
+| `-h` | no | no | yes |
+
+### Positionals
+
+None.
+
+### `ack`
+
+Hidden: no
+
+Usage:
+
+    team remote-main ack <id...> --entity <entity> --as <address> --from-machine <name> [--json]
+
+#### Who may run it
+
+`any-caller` — admitted as send is; it marks outbox messages the other machine wrote into the orchestrator's mailbox
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--as` | yes | no | no |
+| `--entity` | yes | no | no |
+| `--from-machine` | yes | no | no |
+| `--general` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--key` | yes | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+| Name | Optional | Repeatable |
+| --- | --- | --- |
+| `id...` | no | no |
+
+### `allow`
+
+Hidden: no
+
+Usage:
+
+    team remote-main allow --entity <entity> --seat <address> --from-machine <name> --request [--reason <text>] [--json]
+    team remote-main allow --entity <entity> --seat <address> --from-machine <name> --approval <request-id> [--json]
+
+#### Who may run it
+
+`any-caller` — an agent may ask, but the record is written only with --approval on the owner's signed answer to exactly that entity, seat and machine; a plain run writes nothing
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--approval` | yes | no | no |
+| `--entity` | yes | no | no |
+| `--from-machine` | yes | no | no |
+| `--general` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--key` | yes | no | no |
+| `--reason` | yes | no | no |
+| `--request` | no | no | no |
+| `--seat` | yes | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+None.
+
+### `export`
+
+Hidden: no
+
+Usage:
+
+    team remote-main export --entity <entity> --as <address> --from-machine <name> [--json]
+
+#### Who may run it
+
+`any-caller` — admitted as send is; it prints the main orchestrator outbox of the entity, signed by this machine's key
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--as` | yes | no | no |
+| `--entity` | yes | no | no |
+| `--from-machine` | yes | no | no |
+| `--general` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--key` | yes | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+None.
+
+### `reply`
+
+Hidden: no
+
+Usage:
+
+    team remote-main reply <id> [<message>] --entity <entity> --as <address> --from-machine <name> [--stdin] [--json]
+
+#### Who may run it
+
+`any-caller` — admitted as send is; it answers a seat that wrote to the main orchestrator outbox
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--as` | yes | no | no |
+| `--entity` | yes | no | no |
+| `--from-machine` | yes | no | no |
+| `--general` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--key` | yes | no | no |
+| `--stdin` | no | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+| Name | Optional | Repeatable |
+| --- | --- | --- |
+| `id` | no | no |
+| `message` | yes | no |
+
+### `revoke`
+
+Hidden: no
+
+Usage:
+
+    team remote-main revoke --entity <entity> [--json]
+
+#### Who may run it
+
+`any-caller` — it moves the record aside so it admits nothing; the command refuses a seat
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--entity` | yes | no | no |
+| `--general` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--key` | yes | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+None.
+
+### `send`
+
+Hidden: no
+
+Usage:
+
+    team remote-main send <address> [<message>] --entity <entity> --as <address> --from-machine <name> [--stdin] [--subject <text>] [--json]
+
+#### Who may run it
+
+`any-caller` — admitted only for a call over ssh, with no terminal host or agent of this machine between, that names the verified record's entity, seat and machine; the send is the ordinary one, to a declared seat of that entity's teams
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--as` | yes | no | no |
+| `--entity` | yes | no | no |
+| `--from-machine` | yes | no | no |
+| `--general` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--key` | yes | no | no |
+| `--stdin` | no | no | no |
+| `--subject` | yes | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+| Name | Optional | Repeatable |
+| --- | --- | --- |
+| `address` | no | no |
+| `message` | yes | no |
+
+### `show`
+
+Hidden: no
+
+Usage:
+
+    team remote-main show --entity <entity> [--json]
+
+#### Who may run it
+
+`any-caller` — it reads the record and says whether it verifies; it writes nothing
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--entity` | yes | no | no |
+| `--general` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--key` | yes | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+None.
+
 ## `remove`
 
 Hidden: no

@@ -28,6 +28,8 @@ import { hasJsonFlag, writeJson, writeJsonError } from '../output/index.ts';
 import { resolveAlarmSources } from '../policy/alarm-sources.ts';
 import { alarmSourcesValueProblem, parseAlarmSourcesValue } from '../settings/alarm-sources.ts';
 import { readTeams } from '../registry/teams.ts';
+import { pullMainOutbox, type MainPullResult } from '../remote-main/pull.ts';
+import { realRemoteMainRun, type RemoteMainRun } from '../remote-main/route.ts';
 import { homedir, hostname } from 'node:os';
 
 export const USAGE = `Usage: team alarms export [--json]
@@ -45,7 +47,14 @@ Exits 0 when done, 1 when refused or a machine could not be read, 2 when the inv
 /** Runs one command on a remote machine: the output, or why it failed. */
 export type RemoteRun = (target: string, args: readonly string[]) => { ok: true; stdout: string } | { ok: false; why: string };
 
-export type AlarmsSources = { home: string; now: () => Date; remote: RemoteRun };
+export type AlarmsSources = {
+  home: string;
+  now: () => Date;
+  remote: RemoteRun;
+  /** The `team remote-main` call the pull makes for each entity's main orchestrator outbox
+   *  (FLO-1665). Absent: no outbox is pulled (the real sources set the real ssh). */
+  remoteMain?: RemoteMainRun;
+};
 
 /** The remote side runs the installed `team` from the user's own bin folders. */
 function sshRun(target: string, args: readonly string[]): { ok: true; stdout: string } | { ok: false; why: string } {
@@ -60,7 +69,7 @@ function sshRun(target: string, args: readonly string[]): { ok: true; stdout: st
   }
 }
 
-export const realAlarmsSources: AlarmsSources = { home: homedir(), now: () => new Date(), remote: sshRun };
+export const realAlarmsSources: AlarmsSources = { home: homedir(), now: () => new Date(), remote: sshRun, remoteMain: realRemoteMainRun };
 
 export const alarms: Command = (argv, io) => runAlarms(argv, io, realAlarmsSources);
 export default alarms;
@@ -110,15 +119,24 @@ export async function runAlarms(argv: string[], io: Io, sources: AlarmsSources):
     const named = args.values.node;
     const from = args.values.from;
     if ((named === undefined) !== (from === undefined)) return invocation(out, '--node and --from go together', json);
-    let nodes: { node: string; target: string }[];
+    let nodes: { node: string; target: string; entities: string[] }[];
     if (named !== undefined && from !== undefined) {
       const parsed = parseAlarmSourcesValue(`${named}=${from}`);
       if (parsed === null || parsed.length !== 1) return invocation(out, alarmSourcesValueProblem(`${named}=${from}`) ?? 'not a machine name and ssh target', json);
-      nodes = parsed;
+      nodes = parsed.map((one) => ({ ...one, entities: localEntities(sources.home) }));
     } else {
-      nodes = configuredNodes(sources.home, sources.now());
+      nodes = configuredMachines(sources.home, sources.now());
     }
-    const results = nodes.map((one) => pullOne(sources, one.node, one.target));
+    // Each machine's alarms, then, for each entity that lists it, its main orchestrator outbox.
+    // A machine that cannot answer the second (an older build there) keeps its alarms: the
+    // outbox's own error is on the line and does not fail the pull.
+    const results = nodes.map((one) => ({
+      ...pullOne(sources, one.node, one.target),
+      main: sources.remoteMain === undefined ? [] : one.entities.map((entity) => pullMainOutbox({
+        home: sources.home, node: one.node, target: one.target, entity, run: sources.remoteMain!,
+        pin: { read: () => readPin(sources.home, one.node)?.public_key ?? null, make: (key) => writePin(sources.home, one.node, { public_key: key, pinned_at: sources.now().toISOString(), owner_signed: false }) },
+      })),
+    }));
     if (json) writeJson(out, 'team.alarms.pull', { format: 1, standing: ALARM_PIN_STANDING, machines: results });
     else if (results.length === 0) out.stdout('no machine is configured: no entity sets alarm-sources\n');
     else for (const one of results) out.stdout(`${pullLine(one)}\n`);
@@ -131,19 +149,32 @@ export async function runAlarms(argv: string[], io: Io, sources: AlarmsSources):
 
 /** The machines every entity on this machine names in its alarm-sources policy, once each. */
 export function configuredNodes(home: string, now: Date): { node: string; target: string }[] {
-  let entities: string[] = [];
+  return configuredMachines(home, now).map(({ node, target }) => ({ node, target }));
+}
+
+/** The entities this machine's teams name. */
+function localEntities(home: string): string[] {
   try {
-    entities = [...new Set(Object.values(readTeams(home)).map((team) => team.entity).filter((entity): entity is string => entity !== null))].sort();
+    return [...new Set(Object.values(readTeams(home)).map((team) => team.entity).filter((entity): entity is string => entity !== null))].sort();
   } catch {
     return [];
   }
-  const seen = new Map<string, string>();
-  for (const entity of entities) {
+}
+
+/** The machines of each entity (its alarm-sources policy: the machines whose alarm outbox and
+ *  main orchestrator outbox this machine pulls), once each, with the entities that list it. */
+export function configuredMachines(home: string, now: Date): { node: string; target: string; entities: string[] }[] {
+  const seen = new Map<string, { target: string; entities: string[] }>();
+  for (const entity of localEntities(home)) {
     const sources = resolveAlarmSources(home, entity, now);
     if (!sources.ok) continue;
-    for (const one of sources.nodes) if (!seen.has(one.node)) seen.set(one.node, one.target);
+    for (const one of sources.nodes) {
+      const held = seen.get(one.node);
+      if (held === undefined) seen.set(one.node, { target: one.target, entities: [entity] });
+      else if (!held.entities.includes(entity)) held.entities.push(entity);
+    }
   }
-  return [...seen.entries()].map(([node, target]) => ({ node, target }));
+  return [...seen.entries()].map(([node, held]) => ({ node, target: held.target, entities: held.entities }));
 }
 
 export type PullResult = { node: string; imported: number; already: number; refused: string[]; acked: number; pin: 'pinned' | 'matched' | 'mismatch' | null; error: string | null };
@@ -257,11 +288,14 @@ export function alarmNoticeId(node: string, alarmId: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
-function pullLine(one: PullResult): string {
+function pullLine(one: PullResult & { main?: MainPullResult[] }): string {
   const pin = one.pin === 'pinned' ? `; key pinned now (${ALARM_PIN_STANDING})` : one.pin === 'matched' ? `; ${ALARM_PIN_STANDING}` : '';
-  if (one.error !== null) return `${one.node}: ${one.error}`;
+  const main = (one.main ?? []).filter((entry) => entry.allowed !== false).map((entry) => entry.error !== null
+    ? `; main orchestrator outbox of ${entry.entity}: ${entry.error}`
+    : `; messages for ${entry.entity}: ${String(entry.imported)} imported, ${String(entry.already)} already in the mailbox, ${String(entry.acked)} acknowledged${entry.refused.length === 0 ? '' : `, refused: ${entry.refused.join('; ')}`}`).join('');
+  if (one.error !== null) return `${one.node}: ${one.error}${main}`;
   const refused = one.refused.length === 0 ? '' : `; refused: ${one.refused.join('; ')}`;
-  return `${one.node}: ${String(one.imported)} imported, ${String(one.already)} already in the mailbox, ${String(one.acked)} acknowledged${refused}${pin}`;
+  return `${one.node}: ${String(one.imported)} imported, ${String(one.already)} already in the mailbox, ${String(one.acked)} acknowledged${refused}${pin}${main}`;
 }
 
 function invocation(io: Io, message: string, json: boolean): number {

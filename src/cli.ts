@@ -11,6 +11,7 @@ import { description, homepage, license, version } from './version.ts';
 export const commands: Record<string, () => Promise<{ default: Command; USAGE: string }>> = {
   analyse: () => import('./commands/analyse.ts'),
   alarms: () => import('./commands/alarms.ts'),
+  'remote-main': () => import('./commands/remote-main.ts'),
   brief: () => import('./commands/brief.ts'),
   check: () => import('./commands/check.ts'),
   checkpoint: () => import('./commands/checkpoint.ts'),
