@@ -301,12 +301,12 @@ describe('a lead clears its own team\'s stopped mark', () => {
     expect(recordText(p)).toContain('stopped: true');
   });
 
-  test('the lead is refused every other key: only the stopped mark is its to lift', async () => {
+  test('the lead edits its own team\'s other keys too: the record is its team\'s (owner, 2026-11-27)', async () => {
     const p = place(false, STOPPED_TEAM);
     placed(p.root, leadCaller);
     const io = ioOf(p.root, leadCaller);
-    expect(await runConfig(['unset', 'seats.worker.inbound'], io, sourcesOf(p))).toBe(1);
-    expect(io.err).toContain("only the owner edits the team's record");
-    expect(recordText(p)).toContain('inbound: hold');
+    expect(await runConfig(['unset', 'seats.worker.inbound'], io, sourcesOf(p))).toBe(0);
+    expect(io.err).not.toContain("only the owner edits the team's record");
+    expect(recordText(p)).not.toContain('inbound: hold');
   });
 });

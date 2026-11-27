@@ -82,6 +82,10 @@ seats:
   recordSeat(root, 'worker', 'pane2');
   execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root, env: gitEnv(), stdio: 'ignore' });
   keyOf(home);
+  // These scenes are dev mode's: the team asks the owner (`leads.authority: owner-asks`), so only
+  // dev mode lifts the gate. The default, `own-team`, is test/config-lead-own-record.test.ts.
+  const asks = writePolicySet(home, { level: 'team', target: root, teamRoot: root, name: 'leads.authority', value: 'owner-asks' }, { now: NOW });
+  if (!asks.ok) throw new Error(JSON.stringify(asks));
   return { root, home };
 }
 

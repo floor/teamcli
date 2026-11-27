@@ -167,13 +167,14 @@ function audits(home: string): string[] {
 // --- the lead of its own team ----------------------------------------------------------------
 
 describe('a team record changed without a card', () => {
-  test('the placed lead changes its own team\'s seat under local-fast: warning, audit, no card', async () => {
+  test('the placed lead changes its own team\'s seat as its own team\'s power: no dev-mode warning, no card', async () => {
     const at = world();
     const ran = await config(at, LEAD, 'seats.worker.model', 'Claude Sonnet');
     expect(ran.code).toBe(0);
-    expect(ran.err).toBe(`warning: ${CONFIG_LINE} lead; dev mode continues (dev-mode on at machine level)\n`);
+    // The team's own record is the lead's (`leads.authority: own-team`, the default): dev mode
+    // is not what admits it, so it prints no dev-mode warning (owner, 2026-11-27).
+    expect(ran.err).not.toContain('dev mode continues');
     expect(readFileSync(at.file, 'utf8')).toContain('    model: Claude Sonnet\n');
-    expect(logOf(at)).toContain(`config [lead] warning: ${CONFIG_LINE} lead; dev mode continues (dev-mode on at machine level); admitted as lead\n`);
     // The lift writes an audit line, never a card: the owner is not asked for a seat change.
     expect(cards(at.home)).toEqual([]);
   });
@@ -318,7 +319,7 @@ describe('the main orchestrator and the teams around it', () => {
     const at = families();
     const ran = await configAt(at.targetRoot, at.home, MILL, 'seats.worker.model', 'Claude Sonnet');
     expect(ran.code).toBe(0);
-    expect(ran.err).toBe(`warning: ${CONFIG_LINE} mill; dev mode continues\n`);
+    expect(ran.err).not.toContain(CONFIG_LINE);
   });
 });
 

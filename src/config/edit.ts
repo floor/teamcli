@@ -28,6 +28,7 @@ import {
 import { charterGate, passCharterOwner } from '../charter/check.ts';
 import { devModeOwnerLiftAtCwd } from '../dev_mode.ts';
 import { gateVerdict } from '../permissions/who.ts';
+import { leadsOwnTeamAdmits } from '../leads-authority.ts';
 import { findRoot, TEAM_FILE } from '../file/load.ts';
 import { labelPersona, nicknameProblem, SEAT_NAME } from '../file/sections/seats.ts';
 import { readTeamText, teamTextTarget, writeTeamText } from '../file/team-text.ts';
@@ -272,7 +273,10 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
     // `team restart` makes when it revives that seat. Every other key, verb and seat keeps the
     // owner door. This allowance is the team's own power, not dev mode's: it takes no warning
     // and leaves no audit line, and it reaches no further than the one key it names.
-    if (!isOwner(caller) && !liftsStopped(caller, verb, path, rawIo, root, home, sources)) {
+    const ownTeam = isOwner(caller) ? null : leadEditsOwnRecord(caller, verb, path, rawIo, root, home, sources);
+    if (ownTeam !== null) {
+      auditRule = `leads-own-team:${ownTeam}`;
+    } else if (!isOwner(caller) && !liftsStopped(caller, verb, path, rawIo, root, home, sources)) {
       const message = `only the owner edits the team's record, from a terminal outside herdr; this call is ${describeCaller(caller)}`;
       // Dev mode's owner admission for exactly this gate, read through the one resolver the
       // sibling owner-only writers use: a placed orchestrator continues with the warning and
@@ -568,6 +572,42 @@ function syncSeatNames(
  * map admits it in. Every other key, verb, seat and caller is not this allowance and keeps the
  * owner door.
  */
+/**
+ * The team's own record is the team's (`leads.authority`, default `own-team`): its placed lead
+ * and operator set and unset its rules, seats, labels and launch lines with no owner card and no
+ * dev mode, on every machine (owner, 2026-11-27: "a lead should be able to edit its own team even
+ * when dev mode is off"). `trust` and the `orchestrator` key stay the owner's, as does every
+ * other team's record: the proof is this record's own seat on the pane its state records.
+ * `owner-asks` restores the owner door. Returns the admitted role, or null.
+ */
+function leadEditsOwnRecord(
+  caller: Caller,
+  verb: string | undefined,
+  path: RecordPath,
+  io: Pick<Io, 'env' | 'stdinIsTTY' | 'caller' | 'callerSources'>,
+  root: string,
+  home: string,
+  sources: ConfigSources,
+): 'lead' | 'operator' | null {
+  if ((verb !== 'set' && verb !== 'unset') || caller.kind !== 'seat') return null;
+  if (path.length === 0 || path[0] === 'trust' || path[0] === 'orchestrator' || path[0] === 'coordinator') return null;
+  const loaded = readTeamConfig(root, { home, ...(sources.env === undefined ? {} : { env: sources.env }) });
+  if (!loaded.ok) return null;
+  const dir = join(root, '.agents');
+  const judged = judgeCallerIn(io, dir, loaded.team);
+  const admitted = leadsOwnTeamAdmits({
+    caller: judged.caller,
+    team: loaded.team,
+    teamFile: loaded.team,
+    at: standingOf(dir, judged.session, judged.caller),
+    home,
+    root,
+    command: 'config',
+    now: sources.now?.() ?? new Date(),
+  });
+  return admitted?.role ?? null;
+}
+
 function liftsStopped(
   caller: Caller,
   verb: string | undefined,
