@@ -113,6 +113,10 @@ const ALLOWED: ReadonlyArray<{ literal: RegExp; why: string }> = [
   { literal: /^team migrate\$\{keepFile \? ' --keep-file' : ''\} --approval \$\{id\}$/, why: "migrate's replay line names the owner-seat door's --approval flag" },
   { literal: /^team migrate: owner-seat request \$\{id\} recorded; \$\{where\}\\n\$\{made\.text\}\\nwaiting for the signed approval\\n$/, why: "migrate shows the owner-seat card and waits for the signature" },
   { literal: /^--dry-run checks an answered request: pass --approval <request-id>$/, why: "batch's dry run names the owner-seat door's --approval flag" },
+  // `team register`'s owner-seat form of the re-attach: its invocation and its one refusal name
+  // the door's own flags.
+  { literal: /^--request (?:files a card and runs nothing: --dry-run belongs to --approval|and --approval ask for a re-attach: name the pane with --pane)$/, why: "register's invocation refusals name the owner-seat door's --request and --approval flags" },
+  { literal: /^--request and --approval ask the owner to re-attach a seat whose record lost its pane; \$\{why\}; nothing was asked$/, why: "register refuses the owner-seat form where there is no re-attach to ask for" },
   { literal: /^--approval runs the recorded batch and takes no --do$/, why: "batch's --approval runs the recorded list and takes no further command" },
   // `approvals` and `init`'s two owner doors, in role words: only the owner revokes a standing
   // rule or changes an approval mode, and this call is refused. Neither tells the caller to

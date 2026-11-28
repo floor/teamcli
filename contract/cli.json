@@ -7250,6 +7250,12 @@
       "flags": [
         {
           "hidden": false,
+          "name": "--approval",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
           "name": "--dry-run",
           "repeatable": false,
           "takesValue": false
@@ -7286,6 +7292,18 @@
         },
         {
           "hidden": false,
+          "name": "--reason",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
+          "name": "--request",
+          "repeatable": false,
+          "takesValue": false
+        },
+        {
+          "hidden": false,
           "name": "--session",
           "repeatable": false,
           "takesValue": true
@@ -7308,7 +7326,9 @@
       ],
       "subcommands": [],
       "usage": [
-        "team register <seat> [--session <name>] [--pane <id>] [--dry-run] [--json]"
+        "team register <seat> [--session <name>] [--pane <id>] [--dry-run] [--json]",
+        "team register <seat> --pane <id> --request [--reason <text>] [--json]",
+        "team register <seat> --pane <id> --approval <oa_id> [--dry-run] [--json]"
       ],
       "who": {
         "gate": "owner-or-own-team",

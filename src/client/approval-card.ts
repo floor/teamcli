@@ -10,6 +10,7 @@
 // page's folded details. Nothing here decides what is signed or what is admitted.
 
 import { createHash } from 'node:crypto';
+import { homedir } from 'node:os';
 import { msg, type MessageId } from './grant-messages.ts';
 import type { OwnerActionParams } from './owner-action.ts';
 import { sendGrantNameOf } from '../send/grant-name.ts';
@@ -85,6 +86,11 @@ function quoted(value: string): string {
   return JSON.stringify(value).replace(/[\u007f-\u009f\u2028\u2029]/g, (one) => `\\u${one.charCodeAt(0).toString(16).padStart(4, '0')}`);
 }
 
+/** A name or a path shown as it is when it holds only plain characters, else as a JSON string. */
+function bare(value: string): string {
+  return /^[A-Za-z0-9~/:._@+-]+$/.test(value) ? value : quoted(value);
+}
+
 /** One line as a terminal shows it: every control character written as an escape. */
 export function displayLine(line: string): string {
   return line.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, (one) => `\\u${one.charCodeAt(0).toString(16).padStart(4, '0')}`);
@@ -155,6 +161,24 @@ export function ownerActionChange(action: string, words: readonly string[] | und
     return {
       change: `let ${quoted(from)} send to ${quoted(to)} until ${quoted(expires)}, ${named}`,
       changeShort: `${quoted(from)} to ${quoted(to)} until ${quoted(expires)}, digest ${shortDigest(JSON.stringify({ name, from, to, expires }))}`,
+    };
+  }
+  if (action === 'team-register-reattach') {
+    // The pane, the folder its CLI runs in, the seat and the team: what the owner's own
+    // re-attach would record. The process identity and the team id are bound beside them, and a
+    // run whose live pane no longer reads the same is refused.
+    const project = bare(boundValue(words, 'project') ?? '');
+    const seat = bare(boundValue(words, 'seat') ?? '');
+    const pane = bare(boundValue(words, 'pane') ?? '');
+    const full = boundValue(words, 'folder') ?? '';
+    // The folder under the reader's home is shown from `~`, so a seat folder fits the prompt; a
+    // folder anywhere else is shown whole.
+    const home = homedir();
+    const folder = home !== '' && home !== '/' && full.startsWith(`${home}/`) ? `~${full.slice(home.length)}` : full;
+    const last = full.split('/').filter((one) => one !== '').pop() ?? full;
+    return {
+      change: `record pane ${pane} (its CLI in ${bare(folder)}) as seat ${seat} of team ${project}`,
+      changeShort: `record pane ${pane} (its CLI in …/${bare(last)}) as seat ${seat} of team ${project}, digest ${shortDigest(JSON.stringify(words))}`,
     };
   }
   if (action === 'team-daemon') {
@@ -333,6 +357,9 @@ function scopeOf(actions: readonly string[], team: string, machine?: string): st
   }
   if (actions.length === 1 && actions[0] === 'team-send-grant') {
     return machine === undefined ? msg('card.scope.send-grant') : msg('card.scope.send-grant.machine', { machine });
+  }
+  if (actions.length === 1 && actions[0] === 'team-register-reattach') {
+    return machine === undefined ? msg('card.scope.register-reattach', { team }) : msg('card.scope.register-reattach.machine', { team, machine });
   }
   const changes = [...new Set(actions.filter((action) => CHANGED.has(action)).map((action) => msg(`card.change.${action}` as MessageId)))];
   if (changes.length === 0) return machine === undefined ? msg('card.scope.team', { team }) : msg('card.scope.team.machine', { team, machine });

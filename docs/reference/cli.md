@@ -3623,6 +3623,8 @@ Hidden: no
 Usage:
 
     team register <seat> [--session <name>] [--pane <id>] [--dry-run] [--json]
+    team register <seat> --pane <id> --request [--reason <text>] [--json]
+    team register <seat> --pane <id> --approval <oa_id> [--dry-run] [--json]
 
 ### Who may run it
 
@@ -3632,12 +3634,15 @@ Usage:
 
 | Flag | Takes a value | Repeatable | Hidden |
 | --- | --- | --- | --- |
+| `--approval` | yes | no | no |
 | `--dry-run` | no | no | no |
 | `--general` | yes | no | no |
 | `--help` | no | no | no |
 | `--json` | no | no | no |
 | `--key` | yes | no | no |
 | `--pane` | yes | no | no |
+| `--reason` | yes | no | no |
+| `--request` | no | no | no |
 | `--session` | yes | no | no |
 | `-h` | no | no | yes |
 
