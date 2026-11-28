@@ -126,7 +126,9 @@ describe('the shipped launcher', () => {
     const env = shippedEnv('vibe', { role: 'builder', rulesFile: path });
     expect(env).toContain('VIBE_OUTSIDE_WORKDIR=deny');
     const grants = env.filter((word) => word.includes('ALLOWLIST'));
-    expect(grants).toEqual([`'VIBE_TOOLS__READ_FILE__ALLOWLIST=["vibe-path:exact:${path}"]'`]);
+    expect(grants).toEqual([`VIBE_TOOLS__READ_FILE__ALLOWLIST='["vibe-path:exact:${path}"]'`]);
+    // The name and its `=` stand unquoted, so the shell reads an assignment, not a command name.
+    expect(grants[0]).toMatch(/^VIBE_TOOLS__READ_FILE__ALLOWLIST='/);
     // A path the word could not hold safely gets no grant, and no seat without a file gets one.
     expect(vibeRulesGrant("/home/o'wner/rules/x.md")).toBeNull();
     expect(vibeRulesGrant('/home/owner/../rules/x.md')).toBeNull();

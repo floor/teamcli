@@ -193,7 +193,7 @@ function vibe(options: ShippedOptions): LauncherDefinition {
 }
 
 /** The paths a rules grant may name: absolute, and only the characters a rules file's path is
- *  ever built of (src/launch/rules-file.ts), so the single-quoted word holds no quote of its own. */
+ *  ever built of (src/launch/rules-file.ts), so the single-quoted value holds no quote of its own. */
 const VIBE_GRANTABLE = /^\/[A-Za-z0-9._/@+-]+$/;
 
 /** The shell word that lets Vibe's read tool open exactly one file outside the folder, or null
@@ -205,7 +205,9 @@ const VIBE_GRANTABLE = /^\/[A-Za-z0-9._/@+-]+$/;
  *  the outside-the-folder refusal. The shell, the write and edit tools get no grant. */
 export function vibeRulesGrant(path: string | undefined): string | null {
   if (path === undefined || !VIBE_GRANTABLE.test(path) || path.split('/').includes('..')) return null;
-  return `'VIBE_TOOLS__READ_FILE__ALLOWLIST=["vibe-path:exact:${path}"]'`;
+  // Only the value is quoted: a shell reads `NAME=value` as an assignment only when the name and
+  // the `=` stand unquoted, and a fully quoted word is run as a command instead.
+  return `VIBE_TOOLS__READ_FILE__ALLOWLIST='["vibe-path:exact:${path}"]'`;
 }
 
 /** The Vibe settings a seat runs with, as the CLI's own `VIBE_<KEY>` variables: they rank above
