@@ -40,7 +40,13 @@ export type GuardRule =
   | 'git-branch-force-delete'
   | 'npm-publish'
   | 'github-actions'
-  | 'github-comment-delete';
+  | 'github-comment-delete'
+  | 'unparseable-substitution'
+  | 'unparseable-zsh-flags'
+  | 'unparseable-chain';
+
+/** The repair every unparseable-shape refusal names (docs: practice/command-guard-unparseable.md). */
+const UNPARSEABLE = 'split this into simple commands, one per call, or write the steps to a script file and run `bash <file>`';
 
 /** What a denied command is and what the model is told instead. */
 export type GuardMatch = { rule: GuardRule; guidance: string };
@@ -63,6 +69,9 @@ const GUIDANCE: Record<GuardRule, string> = {
   'npm-publish': 'refused in team seats: the release moves only on the owner\'s word',
   'github-actions': 'refused in team seats: the actions-commands policy does not allow that Actions command',
   'github-comment-delete': 'refused in team seats: post a superseding comment instead',
+  'unparseable-substitution': `refused in team seats: process substitution (\`<(…)\` or \`>(…)\`) makes Claude Code stop for a person; ${UNPARSEABLE}`,
+  'unparseable-zsh-flags': `refused in team seats: a zsh parameter flag (\`\${(…)…}\`) makes Claude Code stop for a person; ${UNPARSEABLE}`,
+  'unparseable-chain': `refused in team seats: a long chain of commands that overwrites a file makes Claude Code stop for a person; ${UNPARSEABLE}`,
 };
 
 /** One segment of a shell command line: its words, and whether a `|` put it after another. */
@@ -820,10 +829,92 @@ export function lineRunsGh(line: string): boolean {
  * It matches commands, never words: a sentence in a quote, a heredoc body or a `team send` body
  * only ever sits in the arguments of the command that carries it.
  */
+/** Top-level command breaks (`;`, `&&`, `||`, `&`, a newline) a line may hold, alongside a file
+ *  overwrite, before it is the long chain Claude Code cannot read with certainty. Seven segments
+ *  or more with a `>` into a file is refused; a short `a && b && c`, any pipeline, and a long
+ *  chain that writes no file all pass. */
+const CHAIN_BREAKS = 5;
+
+/**
+ * The shapes that make Claude Code stop and ask a person whether it read a Bash line the way the
+ * shell will — asked even with permissions bypassed, so an unattended seat freezes. Measured on
+ * 2026-11-28: a line with process substitution, zsh array flags and `git show HEAD:f > f` inside a
+ * long `;` chain. The scan is narrow: quotes and escapes are honoured (a `<(` inside quotes is
+ * text), heredoc bodies are not read (a script written to a file stays allowed), and `$(…)` or a
+ * `( … )` subshell holds its own breaks. Nothing is rewritten: the line is allowed or refused.
+ */
+export function unparseableShape(line: string): GuardRule | null {
+  const text = withoutHeredocBodies(line);
+  let quote: '"' | "'" | null = null;
+  let escaped = false;
+  let depth = 0;
+  let breaks = 0;
+  let overwrite = false;
+  for (let at = 0; at < text.length; at += 1) {
+    const char = text[at]!;
+    const next = text[at + 1] ?? '';
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (quote === "'") {
+      if (char === "'") quote = null;
+      continue;
+    }
+    if (char === '\\') {
+      escaped = true;
+      continue;
+    }
+    // A zsh flag is expanded inside double quotes too.
+    if (char === '$' && next === '{' && text[at + 2] === '(') return 'unparseable-zsh-flags';
+    if (quote === '"') {
+      if (char === '"') quote = null;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      continue;
+    }
+    if ((char === '<' || char === '>') && next === '(') return 'unparseable-substitution';
+    if (char === '(') {
+      depth += 1;
+      continue;
+    }
+    if (char === ')') {
+      depth = Math.max(0, depth - 1);
+      continue;
+    }
+    if (depth > 0) continue;
+    if (char === ';' || char === '\n') {
+      breaks += 1;
+      continue;
+    }
+    if ((char === '&' && next === '&') || (char === '|' && next === '|')) {
+      breaks += 1;
+      at += 1;
+      continue;
+    }
+    if (char === '&' && text[at - 1] !== '>' && text[at - 1] !== '<' && next !== '>' && text[at - 1] !== '|') {
+      breaks += 1;
+      continue;
+    }
+    if (char === '>') {
+      // `>>` appends, `>&2` and `2>&1` duplicate a descriptor; `&>` and `>` overwrite a file
+      // unless the file is /dev/null.
+      if (next === '>' || next === '&' || text[at - 1] === '>') continue;
+      const target = /^\s*([^\s;&|<>()]+)/.exec(text.slice(at + 1))?.[1] ?? '';
+      if (target !== '' && target !== '/dev/null') overwrite = true;
+    }
+  }
+  return breaks > CHAIN_BREAKS && overwrite ? 'unparseable-chain' : null;
+}
+
 export function refusedByGuard(
   line: string,
   actions: readonly ActionsCommand[] = ACTIONS_COMMANDS_DEFAULT,
 ): GuardMatch | null {
+  const shape = unparseableShape(line);
+  if (shape !== null) return { rule: shape, guidance: GUIDANCE[shape] };
   const parsed = segments(withoutHeredocBodies(line));
   for (let at = 0; at < parsed.length; at++) {
     const segment = parsed[at]!;
