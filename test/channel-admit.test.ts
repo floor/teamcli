@@ -26,6 +26,8 @@ import { registerAgent, type Agent } from '../src/registry/agents.ts';
 import { upsertProject } from '../src/registry/projects.ts';
 import { readTeams, setTeamProjectMembership, teamIdOf, teamsFile, upsertTeam } from '../src/registry/teams.ts';
 import { SEAT_STATUS_RULE } from '../src/send/main-pane-fallback.ts';
+import { REMOTE_MAIN_FROM, REMOTE_MAIN_RULE } from '../src/send/admit.ts';
+import { remoteMainPath } from '../src/remote-main/record.ts';
 import { signRecord, type RecordPayload } from '../src/send/record.ts';
 import { testIo } from './helpers.ts';
 
@@ -708,6 +710,44 @@ describe('the daemon\'s seat-status notice', () => {
     expect(notice(local, 'worker', SEAT_STATUS_RULE).ok).toBe(false);
     expect(notice(local, 'lead', "the daemon's drops-archive notice").ok).toBe(false);
     expect(notice(local, 'lead', SEAT_STATUS_RULE, local.worker.id).ok).toBe(false);
+  });
+});
+
+describe('the main orchestrator of another machine', () => {
+  // `team remote-main send` signs such a record only after it verified the owner-signed record and
+  // the sshd ancestry; the push must then hand it to the seat, or no message from the other machine
+  // is ever pushed (FLO-1665: every one was held as "no push receipt").
+  const remote = (local: FixtureTeam & { home: string }, seat: 'lead' | 'worker', rule = REMOTE_MAIN_RULE, fromId: string | null = null) => admitChannelDelivery({
+    payload: { from: REMOTE_MAIN_FROM, from_id: fromId, to: seat, to_id: local[seat].id, rule },
+    home: local.home,
+    root: local.root,
+    session: local.session,
+    seat,
+    team: local.team,
+  });
+  const allow = (home: string, entity: string): void => {
+    const path = remoteMainPath(home, entity);
+    mkdirSync(join(path, '..'), { recursive: true });
+    writeFileSync(path, '{}');
+  };
+
+  test('reaches any declared seat of a team of its entity while the record is in place', () => {
+    const { base, home } = createHome();
+    const local = { ...createTeam(base, home, 'alpha', 'org'), home };
+    allow(home, 'org');
+    expect(remote(local, 'lead')).toEqual({ ok: true, rule: REMOTE_MAIN_RULE });
+    expect(remote(local, 'worker')).toEqual({ ok: true, rule: REMOTE_MAIN_RULE });
+  });
+
+  test('is refused with no record in place, on a team of no entity, under another rule, or naming an agent', () => {
+    const { base, home } = createHome();
+    const local = { ...createTeam(base, home, 'alpha', 'org'), home };
+    expect(remote(local, 'lead').ok).toBe(false);
+    allow(home, 'org');
+    expect(remote(local, 'lead', "a seat to its own team's orchestrator").ok).toBe(false);
+    expect(remote(local, 'lead', REMOTE_MAIN_RULE, local.worker.id).ok).toBe(false);
+    const plain = { ...createTeam(base, home, 'beta'), home };
+    expect(remote(plain, 'lead').ok).toBe(false);
   });
 });
 

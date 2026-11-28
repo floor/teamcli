@@ -9,13 +9,13 @@ import { projectIdOfTeam } from '../dev_mode.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import type { TeamFile } from '../file/types.ts';
 import { GENERAL_BRIEF_FROM, GENERAL_BRIEF_RULE } from '../launch/general-brief.ts';
-import { readdirSync, readFileSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { KeyObject } from 'node:crypto';
 import { agentFolderStamp, getAgent, isAgentId, type Agent } from '../registry/agents.ts';
 import { list as listProjects } from '../registry/projects.ts';
 import { getTeam, teamIdOf } from '../registry/teams.ts';
-import { admitSend, sendGrantFor, type AdmitContext, type AdmitProjects, type AdmitTeam, type AdmitTeams, type ReplyContext, type SendSide } from '../send/admit.ts';
+import { admitSend, REMOTE_MAIN_FROM, REMOTE_MAIN_RULE, sendGrantFor, type AdmitContext, type AdmitProjects, type AdmitTeam, type AdmitTeams, type ReplyContext, type SendSide } from '../send/admit.ts';
 import { eventThresholdsInForce } from '../policy/thresholds.ts';
 import { readSendGrantReads } from '../send/grants.ts';
 import { closeFile, readClose, readSealedRecord, recordAuthOfSealed, recordNameOk, sameFolder, verifyClose, type RecordPayload } from '../send/record.ts';
@@ -25,6 +25,7 @@ import { seatDropDir, sessionMailDir } from '../queue/mail-tree.ts';
 import { seatFolderOf } from '../send/drop-folder.ts';
 import { isChannelProbe } from '../queue/channel-probe.ts';
 import { SEAT_STATUS_RULE } from '../send/main-pane-fallback.ts';
+import { remoteMainPath } from '../remote-main/record.ts';
 
 export type ChannelAdmission = { ok: true; rule: string } | { ok: false; why: string };
 
@@ -87,6 +88,30 @@ export function admitChannelDelivery(input: {
     && input.team.orchestrator === input.seat
   ) {
     return { ok: true, rule: SEAT_STATUS_RULE };
+  }
+  // The entity's main orchestrator of another machine (FLO-1665): `team remote-main send` signed
+  // this record after it verified the owner-signed remote-main record and the sshd ancestry, and
+  // admitted the target as a declared seat of a team of that entity. The push asks again what it
+  // can without the owner's key: the receiving team is of an entity, the record of that entity is
+  // still in place (a revoke moves it aside), and the seat is a declared seat (checked above).
+  if (
+    input.payload.from === REMOTE_MAIN_FROM
+    && input.payload.from_id === null
+    && input.payload.rule === REMOTE_MAIN_RULE
+  ) {
+    const entity = input.team.entity;
+    if (entity === undefined || entity === null) {
+      return { ok: false, why: `team ${input.team.project} names no entity; a remote main orchestrator reaches its own entity's teams only` };
+    }
+    if (input.seat === OWNER_MAILBOX) return { ok: false, why: 'owner: the main orchestrator of another machine addresses a seat, never the owner' };
+    let inPlace = false;
+    try {
+      inPlace = lstatSync(remoteMainPath(input.home, entity)).isFile();
+    } catch {
+      inPlace = false;
+    }
+    if (!inPlace) return { ok: false, why: `no remote main orchestrator record is in place for entity ${entity}` };
+    return { ok: true, rule: REMOTE_MAIN_RULE };
   }
   if (input.payload.from_id === null) {
     return { ok: false, why: `the signed record names no agent id for ${JSON.stringify(input.payload.from)}` };
