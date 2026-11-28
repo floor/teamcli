@@ -111,6 +111,11 @@ const EN = {
   'card.what.team-send-grant': 'issue a send grant',
   'card.scope.send-grant': 'This machine · lets one sender reach one receiver',
   'card.scope.send-grant.machine': 'Machine {machine} · lets one sender reach one receiver',
+  // A seat whose record lost its pane, re-attached to the pane it runs in (`team register --pane
+  // --request`): the change line names the pane, its folder, the seat and the team.
+  'card.what.team-register-reattach': "re-attach a seat's pane",
+  'card.scope.register-reattach': "Team {team} · records one seat's pane",
+  'card.scope.register-reattach.machine': "Team {team} on {machine} · records one seat's pane",
   'card.title.development-mode': 'Set the development mode',
   'card.title.development-mode.local-fast': 'Turn on fast local development',
   'card.title.development-mode.pr-per-change': 'Use a pull request for every change',

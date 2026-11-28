@@ -24,7 +24,7 @@ const ROOT = '/synthetic/repo';
 const WORDS = ['set', 'seats.lead', '{"role":"builder","cli":"fake"}'];
 
 /** The first word of every title: an action verb, in plain words. */
-const VERBS = ['Add', 'Approve', 'Change', 'Create', 'Forget', 'Import', 'Install', 'Issue', 'Migrate', 'Remove', 'Restart', 'Revoke', 'Send', 'Set', 'Start', 'Stop', 'Test', 'Turn', 'Use'];
+const VERBS = ['Add', 'Approve', 'Change', 'Create', 'Forget', 'Import', 'Install', 'Issue', 'Migrate', 'Re-attach', 'Remove', 'Restart', 'Revoke', 'Send', 'Set', 'Start', 'Stop', 'Test', 'Turn', 'Use'];
 
 /** The kinds whose answer changes more than the team's own running state. */
 const CHANGING = new Set(['team-create', 'team-import', 'team-migrate', 'team-config', 'team-revoke-approval', 'team-general-grant']);
@@ -98,6 +98,9 @@ describe('the approval card', () => {
       } else if (action === 'team-send-grant') {
         // A send grant lives in this machine's grants folder, no team's.
         expect(scope).toBe('This machine · lets one sender reach one receiver');
+      } else if (action === 'team-register-reattach') {
+        // A re-attach writes one seat's record of the team: its pane and process identity.
+        expect(scope).toBe("Team demo · records one seat's pane");
       } else {
         expect(scope.startsWith('Team demo · '), `${action}: ${scope}`).toBe(true);
         expect(scope === 'Team demo · no permission change', `${action}: ${scope}`).toBe(!CHANGING.has(action));

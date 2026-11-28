@@ -58,7 +58,7 @@ export type { OwnerAction, OwnerActionParams, OwnerActionRecord };
  * kept for one, and a rule that names one admits nothing; only a signed answer to the request
  * itself runs it, on every machine.
  */
-export const EXACT_ANSWER_ACTIONS: ReadonlySet<OwnerAction> = new Set<OwnerAction>(['team-entity-config', 'team-daemon', 'team-remote-main', 'team-send-grant']);
+export const EXACT_ANSWER_ACTIONS: ReadonlySet<OwnerAction> = new Set<OwnerAction>(['team-entity-config', 'team-daemon', 'team-remote-main', 'team-send-grant', 'team-register-reattach']);
 
 function exactOnly(actions: readonly OwnerAction[]): boolean {
   return actions.some((action) => EXACT_ANSWER_ACTIONS.has(action));
@@ -146,6 +146,7 @@ const ACTION_WORDS: Record<OwnerAction, string> = {
   'team-daemon': 'change the machine daemon',
   'team-remote-main': "let the entity's main orchestrator on another machine reach this machine's teams",
   'team-send-grant': 'issue a send grant',
+  'team-register-reattach': "re-attach a seat's pane",
 };
 
 /** The card for `team migrate`: team, project, seat count, and the canonical-record hash the signature binds. */
