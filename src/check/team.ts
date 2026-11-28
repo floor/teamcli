@@ -59,7 +59,7 @@ import { isLeadSeat, relaunchRepair } from '../file/sections/lead.ts';
 import { displayAgent, labelPersona, LEAD_NAME, seatNickname, workspaceLabel } from '../file/sections/seats.ts';
 import { inboxRegistration } from '../mcp/register.ts';
 import type { LoadResult, Problem, Seat, TeamFile } from '../file/types.ts';
-import { agentList, hasCustomHerdrRun, foregroundArgv0, PANE_WINDOW, paneProcesses, paneProcessesOf, paneProcessInfo, paneRead, reportDisplayAgent, sessionList, sessionRunning, SIDEBAR_TTL_CAP_MS, workspaceList, workspacePanes, workspaceRename, type PaneProcesses } from '../herdr.ts';
+import { agentList, hasCustomHerdrRun, foregroundArgv0, PANE_WINDOW, paneProcesses, paneProcessesOf, paneProcessInfo, paneRead, reportDisplayAgent, sessionList, sessionRunning, SIDEBAR_TTL_CAP_MS, workspaceList, workspacePanes, workspaceRename, paneCwd, type PaneProcesses } from '../herdr.ts';
 import { sidebarPolicy } from '../settings/sidebar-policy.ts';
 import type { Io } from '../io.ts';
 import { GENERAL_BRIEF_SHA256, briefBindingOf, currentBriefClaim, generalBriefRecord } from '../launch/general-brief.ts';
@@ -70,6 +70,8 @@ import { logLine } from '../log.ts';
 import { resolveLobby } from '../lobby/gate.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
 import { ownStartFolderProblem, placedStartFolders, seatCwdRefusal } from '../worktree/place.ts';
+import { orphanLine, orphanRepair } from '../launch/orphan-panes.ts';
+import { declaredOrphanSeats, teamSeatOrphans, teamPlaces } from '../launch/orphan-records.ts';
 import { listUnread } from '../mcp/inbox.ts';
 import {
   collapseNotes,
@@ -216,6 +218,9 @@ export type CheckSources = {
   /** The panes in a workspace (`pane list --workspace`). Wired in `realCheckSources`; a scene
    *  stands in for it. */
   workspacePanes?: (session: string, workspace: string) => readonly string[] | null;
+  /** The folder a pane was started in (`pane get`'s cwd). Absent: the adapter's, under a scene's
+   *  own terminal host. */
+  paneCwd?: (session: string, pane: string) => string | null;
   /** A pane's process identity (`pane process-info --pane`). Wired in `realCheckSources`; a scene
    *  stands in for it. */
   processes?: (session: string, pane: string) => PaneProcesses | null;
@@ -723,6 +728,7 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
     }
     return on;
   };
+  const seatOrphanPanes = seatOrphanDifferences(team, state, live, root, sources.home, session, sources);
   comparison.differences = orderAndAnnotateDifferences([
     // A seat the check names itself in its own stuck-prompt line is not named again in
     // `compare()`'s plain words: one line per held seat, the richer one.
@@ -768,7 +774,10 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
     ...rulesFileDifferences(standing, team, root, sources.home, rulesOriginOf(current.source)),
     ...launchLineDifferences(team, root, sources.home ?? homedir(), sources.launchPlace ?? realLaunchPlace()),
     ...staleDifferences(stale),
-    ...unrecordedWorkspaceDifferences(team, state, live, root, sources.home, session, sources),
+    ...unrecordedWorkspaceDifferences(team, state, live, root, sources.home, session, sources, seatOrphanPanes.workspaces),
+    // A workspace `team` made for one of this team's seats that no record names any more: one
+    // line per pane, with the launch that closes it. Read-only.
+    ...seatOrphanPanes.differences,
     // A live agent CLI no pane holds: named with its pid, age and the record it answers to, with
     // the team's own close where a state record or the daemon's start proves it the team's.
     ...(orphans?.differences ?? []),
@@ -1108,6 +1117,52 @@ function collectDelegatePanes(
 }
 
 /**
+ * The orphaned seat panes of this team (src/launch/orphan-panes.ts): a workspace `team` made for a
+ * declared seat — its title, every pane started in a place the team starts seats — that no record of any team in
+ * the session names. One difference per pane, naming the pane, its workspace and the folder, and
+ * the launch that closes it. Read-only: the check closes nothing; `team up` and `team restart`
+ * close a seat's orphans before its launch, each re-proved first. Not part of `--repair`, which
+ * writes records and sidebar lines only and never closes a pane a process runs in.
+ */
+function seatOrphanDifferences(
+  team: TeamFile,
+  state: SessionState,
+  live: Live,
+  root: string,
+  home: string | undefined,
+  session: string,
+  sources: CheckSources,
+): { differences: Difference[]; workspaces: Set<string> } {
+  const none = { differences: [], workspaces: new Set<string>() };
+  if (!live.running || live.workspaces.length === 0) return none;
+  if (sources.workspacePanes === undefined && !hasCustomHerdrRun()) return none;
+  const readPanes = sources.workspacePanes ?? ((s: string, w: string) => workspacePanes(w, s === 'default' ? undefined : s));
+  const readCwd = sources.paneCwd ?? ((s: string, pane: string) => paneCwd(pane, s === 'default' ? undefined : s));
+  const seats = declaredOrphanSeats({ ...team, session }, root, home, state);
+  const orphans = teamSeatOrphans({
+    places: teamPlaces({ ...team, session }, root, home),
+    declared: team.seats,
+    root,
+    home,
+    session,
+    state,
+    seats,
+    reads: {
+      workspaces: live.workspaces,
+      agents: live.agents,
+      workspacePanes: (workspace) => readPanes(session, workspace), paneCwd: (pane) => readCwd(session, pane),
+    },
+  });
+  return {
+    differences: orphans.flatMap((orphan) => orphan.panes.map((pane) => ({
+      what: orphanLine(orphan, pane),
+      repair: orphanRepair(orphan.seat),
+    }))),
+    workspaces: new Set(orphans.map((orphan) => orphan.workspace)),
+  };
+}
+
+/**
  * Workspaces in `session` that no team record names and whose panes are all bare shells, read
  * fresh through the terminal host role (`pane list --workspace` and `pane process-info --pane`).
  * Read-only: `team check` never closes an unrecorded workspace, because it may belong to the
@@ -1123,6 +1178,8 @@ function unrecordedWorkspaceDifferences(
   home: string | undefined,
   session: string,
   sources: CheckSources,
+  /** Seat orphans, named on their own line with their own repair: not named twice. */
+  seatOrphans: ReadonlySet<string> = new Set(),
 ): Difference[] {
   if (!live.running || live.workspaces.length === 0) return [];
   if (
@@ -1177,7 +1234,7 @@ function unrecordedWorkspaceDifferences(
 
   const out: Difference[] = [];
   for (const workspace of live.workspaces) {
-    if (recordedWorkspaces.has(workspace.id)) continue;
+    if (recordedWorkspaces.has(workspace.id) || seatOrphans.has(workspace.id)) continue;
     recordedWorkspaces.add(workspace.id);
     const panes = readPanes(session, workspace.id);
     if (panes === null || panes.length === 0) continue;

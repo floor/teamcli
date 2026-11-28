@@ -271,6 +271,19 @@ export function paneForegroundCwd(pane: string, session?: string): string | null
   }
 }
 
+// The folder a pane was started in: `pane get`'s `cwd`, which keeps the start folder where
+// `foreground_cwd` follows the program. A bare shell whose CLI exited has no agent row to carry a
+// cwd, and this is the reading that says where its pane stands. Null when herdr can't say.
+export function paneCwd(pane: string, session?: string): string | null {
+  try {
+    const result = run(['pane', 'get', pane], session) as { pane?: { cwd?: unknown } };
+    const cwd = result.pane?.cwd;
+    return typeof cwd === 'string' && cwd !== '' ? cwd : null;
+  } catch {
+    return null;
+  }
+}
+
 // Whether a pane's foreground program is back to the shell, from a `pane process-info` result:
 // true when a foreground process is the pane's own shell process, false when none is, and null
 // when herdr can't say — no process info, no `shell_pid` (an older herdr), an empty or

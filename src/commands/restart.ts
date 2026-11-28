@@ -62,6 +62,7 @@ import {
   typeText,
   workspaceClose,
   workspaceCreate,
+  paneCwd,
   workspaceList,
   workspacePanes,
   type HerdrAgent,
@@ -125,6 +126,7 @@ import { realSources as downSources, stateOfPane } from './down.ts';
 import { stopRunning, type RemoveSources } from './remove.ts';
 import type { Launch } from './up.ts';
 import { codexThreadFreeFor, shippedCodexThreadWait } from '../launch/codex-thread-release.ts';
+import { declaredSeatFolders, teamSeatOrphans, teamPlaces } from '../launch/orphan-records.ts';
 import { writeSelfRestartRequest } from '../launch/self-restart.ts';
 
 export const USAGE = `Usage: team restart <seat> [--abandon] [--fresh] [--resume <cli-session-id>] [--resolve-launch] [--dry-run] [--session <name>] [--file <path>] [--json]
@@ -147,7 +149,8 @@ export type RestartSources = RemoveSources & {
   /** Socket discovery folders; tests provide synthetic folders. */
   sockets?: string | readonly string[];
   sessionState(session: string): 'absent' | 'running' | 'stopped' | null;
-  workspaces(session: string): { id: string }[] | null;
+  /** The session's workspaces; `label` is the title herdr holds, when the reading carries it. */
+  workspaces(session: string): { id: string; label?: string }[] | null;
   upLaunch: Launch;
   doctor: DoctorSources;
   machine?: (root: string) => Machine;
@@ -190,6 +193,7 @@ const realUpLaunch: Launch = {
   },
   agents: (session) => agentList(aim(session)),
   workspacePanes: (session, workspace) => workspacePanes(workspace, aim(session)),
+  paneCwd: (session, pane) => paneCwd(pane, aim(session)),
   paneText: (session, pane) => paneRead(pane, 200, aim(session)),
   typeText: (session, pane, text) => typeText(pane, text, aim(session)),
   pressEnter: (session, pane) => pressEnter(pane, aim(session)),
@@ -207,7 +211,7 @@ export const realSources: RestartSources = {
   sessionState,
   workspaces(session) {
     const listed = workspaceList(aim(session));
-    return listed === null ? null : listed.map((workspace) => ({ id: workspace.id }));
+    return listed === null ? null : listed.map((workspace) => ({ id: workspace.id, label: workspace.label }));
   },
   foreground: (session, pane) => paneForeground(pane, aim(session)),
   foregroundCwd: (session, pane) => paneForegroundCwd(pane, aim(session)),
@@ -1189,6 +1193,26 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
   if (input.next !== undefined) planSeat.vendor = next.vendor;
   const tree = worktreeOf(recordedSession, next.name);
   if (tree !== undefined) planSeat.worktree = tree.path;
+  // The workspaces `team` made for this seat that no record names any more: the plan closes them
+  // before its launch, each re-proved immediately before the close. The pane this restart stops,
+  // and every pane a record names, is never one of them.
+  const orphans = teamSeatOrphans({
+    places: teamPlaces({ ...team, session }, root, home),
+    declared: team.seats,
+    root,
+    home,
+    session,
+    state: recordedSession,
+    seats: [{ name: next.name, folders: [planSeat.cwd, planSeat.worktree, ...declaredSeatFolders({ ...team, session }, next, root, home, recordedSession)] }],
+    alsoNamed: { panes: [inspected.agent?.pane], workspaces: [inspected.agent?.workspace] },
+    keep: new Set(out.env.HERDR_PANE_ID === undefined || out.env.HERDR_PANE_ID === '' ? [] : [out.env.HERDR_PANE_ID]),
+    reads: {
+      workspaces: sources.workspaces(session)?.map((one) => ({ id: one.id, label: one.label ?? '' })) ?? null,
+      agents,
+      workspacePanes: (workspace) => sources.upLaunch.workspacePanes?.(session, workspace) ?? null, paneCwd: (pane) => sources.upLaunch.paneCwd?.(session, pane) ?? null,
+    },
+  });
+  if (orphans.length > 0) planSeat.orphans = orphans.map(({ seat: _seat, ...orphan }) => orphan);
   if (resolveLaunch && input.resume !== undefined) planSeat.resolveSession = input.resume;
   // A shipped launcher's resolved line names no conversation of its own: without this, a restart
   // that logs "resuming" starts the seat blank. A launcher file's line keeps its own resume block.
@@ -1778,6 +1802,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       inLobby: planSeat.lobby === true,
       records,
       doctor: sources.doctor,
+      workspaces: (s) => sources.workspaces(s)?.map((one) => ({ id: one.id, label: one.label ?? '' })) ?? null,
       ...(expectedBrief === undefined ? {} : { brief: expectedBrief }),
     });
     // The roster line this relaunch needs before its CLI starts when it starts from the
@@ -2327,6 +2352,8 @@ function hostOf(input: {
   inLobby: boolean;
   records: Progress;
   doctor: DoctorSources;
+  /** The session's workspaces with their titles, read fresh: an orphan's close re-proves its title. */
+  workspaces?: (session: string) => { id: string; label: string }[] | null;
   /** The claim this launch's general seat brief was delivered at, with the digest and the stage
    *  the delivery finalized it to. `record` writes the pane diagnostics onto the state's claim
    *  only while every field still matches: a claim a recovery or a replacement delivery wrote in
@@ -2425,7 +2452,9 @@ function hostOf(input: {
     kill: () => false,
     agentPanes: launch.agentPanes,
     agentList: launch.agents,
+    ...(input.workspaces === undefined ? {} : { workspaces: input.workspaces }),
     workspacePanes: launch.workspacePanes ? (s, workspace) => launch.workspacePanes!(s, workspace) : undefined,
+    ...(launch.paneCwd === undefined ? {} : { paneCwd: launch.paneCwd }),
     classify: (_name, pane, cli) => launchKind(readScreen(cli, launch.paneText(session, pane) ?? undefined).kind),
     // The one dialog a launch answers itself (src/launch/channel-dialog.ts).
     channelDialogKey: (_name, pane) => launch.pressEnter?.(session, pane) ?? false,
