@@ -89,7 +89,7 @@ export function admitChannelDelivery(input: {
   ) {
     return { ok: true, rule: SEAT_STATUS_RULE };
   }
-  // The entity's main orchestrator of another machine (FLO-1665): `team remote-main send` signed
+  // The entity's main orchestrator of another machine: `team remote-main send` signed
   // this record after it verified the owner-signed remote-main record and the sshd ancestry, and
   // admitted the target as a declared seat of a team of that entity. The push asks again what it
   // can without the owner's key: the receiving team is of an entity, the record of that entity is

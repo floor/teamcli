@@ -716,7 +716,7 @@ describe('the daemon\'s seat-status notice', () => {
 describe('the main orchestrator of another machine', () => {
   // `team remote-main send` signs such a record only after it verified the owner-signed record and
   // the sshd ancestry; the push must then hand it to the seat, or no message from the other machine
-  // is ever pushed (FLO-1665: every one was held as "no push receipt").
+  // is ever pushed (every one was held as "no push receipt").
   const remote = (local: FixtureTeam & { home: string }, seat: 'lead' | 'worker', rule = REMOTE_MAIN_RULE, fromId: string | null = null) => admitChannelDelivery({
     payload: { from: REMOTE_MAIN_FROM, from_id: fromId, to: seat, to_id: local[seat].id, rule },
     home: local.home,
