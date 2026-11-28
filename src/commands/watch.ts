@@ -60,6 +60,7 @@ import { listUnacked } from './messages.ts';
 import { wakeTrigger, wakeWordsFor, type WakeWords } from '../send/wake.ts';
 import { clearLeftoverWake, deliverTypedWake, herdrTypedWakeHost, type LeftoverClear, type TypedWakeResult } from '../send/typed-wake.ts';
 import { runSeatNotices, SEAT_NOTICE_DEFAULT_SECONDS, SEAT_NOTICE_POLICY, seatNoticeTold } from '../watch/seat-notice.ts';
+import { applyBlockingNotices, blockingSeatOf } from '../watch/blocking-notice.ts';
 import { lastFinishedTurn, probedTurn } from '../watch/seat-notice-wake.ts';
 import { labelSweep } from '../watch/label-tick.ts';
 import { newMemory, NUDGE_TEXT, ownUnsent, pass, ringText, type MailboxWaiting, type Memory } from '../watch/pass.ts';
@@ -1800,6 +1801,19 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         // notices, never an owner push. The owner's immediacy list batches what arrives on the
         // bus (`OwnerDelivery`), not these; a report that is also published as an event is
         // recorded once there and not rung a second time.
+        // A quota wall is told once, and again only when its sentence changes or the seat is back
+        // at work: the check's in-memory key drops on a flicker, a bus gap or a restart, and the
+        // durable ledger beside the seat notices keeps the same wall from going out again.
+        if (!foreign) {
+          const blocking = applyBlockingNotices(dir, {
+            session,
+            reports: result.reports,
+            seats: passSeats.map((seat) => blockingSeatOf(seat, new Set(workingSinceNow.keys()))),
+            now: sources.now().getTime(),
+          });
+          result.reports = blocking.reports;
+          for (const line of blocking.logs) logLine(dir, 'watch', 'watch', line, sources.now());
+        }
         const reportTs = sources.now().toISOString();
         // One line per sentence: a report addressed to two recipients (a rate limit goes to the
         // operator and to the owner) is two reports with one text, and the log and the ring say
@@ -2749,6 +2763,19 @@ export function watchReportEvent(
       reason: report.text,
     };
   }
+  // A quota wall that ended: the seat is working again, and the open rate-limit prompt clears.
+  if (prefix === 'rate-limit-cleared') {
+    return {
+      ts,
+      kind: 'seat.unblocked',
+      session,
+      record_id: `watch:rate-limit-cleared:${seat}:${ts}`,
+      seat,
+      subject: seat,
+      prompt: 'rate limit',
+      reason: report.text,
+    };
+  }
   if (prefix === 'prompt-escalated') {
     return {
       ts,
@@ -3072,6 +3099,12 @@ async function sendHostedBlockedEpisodes(
       const digest = createHash('sha256').update(`${cause}\n${event.reason ?? ''}`).digest('hex').slice(0, 12);
       const spell = ts.replace(/[^0-9A-Za-z]/g, '');
       await deliverPrompt(event.seat, body, `blocked-episode-${event.seat}-${digest}-${spell}`);
+      continue;
+    }
+    // A quota wall the lead was told of has ended: one line says the seat is working again.
+    if (event.kind === 'seat.unblocked' && event.record_id.startsWith('watch:rate-limit-cleared:')) {
+      const sent = await sendNotice(event.reason ?? `${event.seat} is working again`, `quota-cleared-${event.seat}-${ts.replace(/[^0-9A-Za-z]/g, '')}`);
+      if (!sent.ok) logLine(dir, 'watch', 'watch', `${event.seat}: the working-again notice was not sent — ${sent.text}`, now());
       continue;
     }
     if (event.kind !== 'seat.blocked') continue;
