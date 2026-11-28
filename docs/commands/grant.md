@@ -12,6 +12,8 @@ for the shared grants folder rather than the current team, and is described belo
     team grant <seat> --scope <act,...> [--dry-run] [--json]
     team grant <seat|@team> --capabilities <cap,...> [--scope <path,...>] [--expires <date>] [--name <stem>] [--dry-run] [--json]
     team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] [--dry-run] [--json]
+    team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] --request [--reason <text>] [--json]
+    team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] --approval <request-id> [--dry-run] [--json]
     team grant --client <client-id> --entity <entity> --public-key <file> [--inbox] [--expires <ISO|never>] [--json]
     team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --up [--down] [--expires <ISO|never>] [--json]
     team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --up [--down] --request [--expires <ISO|never>] [--json]
@@ -54,6 +56,36 @@ the same name under another extension stays in the folder, admits nothing, and i
 unsigned. It is owner-only, like every grant form, and a general grant that carries `grant` admits
 it with no prompt. A dry run refuses exactly what a write
 refuses and prints the record it would write.
+
+### A send grant the owner approves on the owner seat
+
+A seat that needs a send grant asks for it, and the owner approves it with Touch ID (or a passkey)
+on the owner page, with no terminal:
+
+    team grant --send --from builder@floor --to orchestrator@floor --expires 2027-06-01T00:00:00Z \
+      --request --reason "the builder reports to the lead"
+
+`--request` validates the record exactly as the owner's own run does — the same pair spellings,
+expiry rules and name — and then records an owner-seat request (`oa_…`, the kind
+[`team config set --request`](config.md) and `team remote-main allow --request` record) and drops its card in the owner seat inbox. It writes nothing else: no grant, nothing in
+the grants folder. Any caller may file it; the card names who asked and the `--reason`. The card
+reads "Issue a send grant", with the scope "This machine · lets one sender reach one receiver" and
+the exact change it signs: the sender, the receiver, the expiry and the record's name. The owner
+answers **Approve once** or **Deny** on the owner page; a send grant keeps no standing rule, so
+**Always allow** is not offered and an `always` answer is refused.
+
+Once the owner approved it, the seat runs the line the request printed:
+
+    team grant --send --from builder@floor --to orchestrator@floor --expires 2027-06-01T00:00:00Z \
+      --approval oa_…
+
+It writes exactly the record the owner's own run writes — the same name, fields and signature with
+the owner's approval key — and spends the approval once. The approval is bound to the name, the
+pair and the expiry: a run whose flags validate to any other words is refused and writes nothing,
+and so is a run before the owner answered, after a denial, after the request expired, or a second
+run with the same approval. `--dry-run` with `--approval` checks the answer without spending it
+and prints the record it would write. A charter that blocks `grant` refuses a caller that is not
+the owner in both forms. Without `--request` or `--approval` the form stays owner-only.
 
 In the third form `--public-key` reads the public side of a client key pair written by
 [`team client`](client.md) `keygen` — `client.pub`, or `client.key`, whose public half is derived.
@@ -232,7 +264,9 @@ the team's placed orchestrator standing on the pane its state records, under the
 every named owner-only gate uses ([development mode](development-mode.md)). The owner's own path
 is untouched and no other seat is admitted. An agent, seat, delegate or caller without a terminal
 is refused before the team file is read. A grant or delegate cannot authorize this command, and
-`--dry-run` has the same requirement as a write.
+`--dry-run` has the same requirement as a write. The one exception is the owner-seat form of
+`--send` ([above](#a-send-grant-the-owner-approves-on-the-owner-seat)): any caller files the
+request, and only the owner's signed answer to it lets the `--approval` run write the grant.
 
 ## What it changes
 

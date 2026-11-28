@@ -1893,6 +1893,8 @@ Usage:
     team grant <seat> --scope <act,...> [--dry-run] [--json]
     team grant <seat|@team> --capabilities <cap,...> [--scope <path,...>] [--expires <date>] [--name <stem>] [--dry-run] [--json]
     team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] [--dry-run] [--json]
+    team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] --request [--reason <text>] [--json]
+    team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] --approval <request-id> [--dry-run] [--json]
     team grant --client <client-id> --entity <entity> --public-key <file> [--team <team>] [--seat <seat>] [--expires <ISO|never>] [--inbox] [--allow-grant] [--grant-entity <entity,...>] [--grant-project <project-id,...>] [--grant-team <team,...>] [--json]
     team grant --client <client-id> --entity <entity> --public-key <file> --request [--team <team>] [--seat <seat>] [--expires <ISO|never>] [--inbox] [--allow-grant] [--grant-entity <entity,...>] [--grant-project <project-id,...>] [--grant-team <team,...>] [--json]
     team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --up [--down] [--expires <ISO|never>] [--json]
@@ -1926,6 +1928,7 @@ Usage:
 | `--add-owner-signer` | no | no | no |
 | `--allow-grant` | no | no | no |
 | `--answer` | yes | no | no |
+| `--approval` | yes | no | no |
 | `--approvals` | no | no | no |
 | `--approve` | yes | no | no |
 | `--approve-as-owner-seat` | yes | no | no |
@@ -1956,6 +1959,7 @@ Usage:
 | `--name` | yes | no | no |
 | `--owner-seat-inbox` | no | no | no |
 | `--public-key` | yes | no | no |
+| `--reason` | yes | no | no |
 | `--request` | no | no | no |
 | `--revoke-approval` | yes | no | no |
 | `--rp-id` | yes | no | no |

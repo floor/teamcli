@@ -1265,14 +1265,15 @@ function devModeDifferences(
   return { differences: out, notes: marked > 0 ? [`${pluralCount(marked, 'seat')} recorded under dev mode`] : [] };
 }
 
-/** The actions a card may still ask for while dev mode is on: a change to the general grant, and
- *  the loosening of a security policy (the machine's own `development-mode` record). Every other
+/** The actions a card may still ask for while dev mode is on: a change to the general grant, the
+ *  loosening of a security policy (the machine's own `development-mode` record), and a send grant,
+ *  whose gate dev mode never lifts. Every other
  *  pending request for this team is policy drift there — the lift already admits the record edit a
  *  card would ask for, and a seat model, CLI or label change is never carded under it. */
-const LIFT_CARD_ACTIONS: readonly string[] = ['team-general-grant', 'development-mode'];
+const LIFT_CARD_ACTIONS: readonly string[] = ['team-general-grant', 'development-mode', 'team-send-grant'];
 
 /**
- * Pending owner cards for this team while dev mode is on, other than the two actions that may
+ * Pending owner cards for this team while dev mode is on, other than the actions that may
  * still be carded. A request that expired or was answered is not pending and is not this
  * finding's; a request for another folder is another team's. Read-only: the check names the card
  * and the action it asks for, and the repair is to answer it or let it expire.

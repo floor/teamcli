@@ -106,6 +106,11 @@ const EN = {
   'card.what.team-remote-main': "add the entity's main orchestrator of another machine",
   'card.scope.remote-main': 'Entity {team} · reached over ssh',
   'card.scope.remote-main.machine': 'Entity {team} on {machine} · reached over ssh',
+  // One owner-signed send grant in the home's grants folder (src/send/grants.ts): one sender may
+  // reach one receiver until the grant's expiry. The card's change line names the pair and the date.
+  'card.what.team-send-grant': 'issue a send grant',
+  'card.scope.send-grant': 'This machine · lets one sender reach one receiver',
+  'card.scope.send-grant.machine': 'Machine {machine} · lets one sender reach one receiver',
   'card.title.development-mode': 'Set the development mode',
   'card.title.development-mode.local-fast': 'Turn on fast local development',
   'card.title.development-mode.pr-per-change': 'Use a pull request for every change',

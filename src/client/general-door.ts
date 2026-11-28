@@ -96,7 +96,7 @@ export const VALUED: Readonly<Record<string, readonly string[]>> = {
   fallback: [],
   feed: ['audit', 'briefs', 'limit', 'seat'],
   forget: ['approval', 'reason'],
-  grant: ['answer', 'approve-as-owner-seat', 'approve', 'assertion', 'at', 'bundle', 'capabilities', 'client', 'code', 'credential-id', 'deny', 'entity', 'execute', 'expires', 'from', 'grant-entity', 'grant-project', 'grant-team', 'name', 'public-key', 'revoke-approval', 'rp-id', 'scope', 'seat', 'signer-public-key', 'signer', 'team', 'to', 'type', 'via'],
+  grant: ['answer', 'approval', 'approve-as-owner-seat', 'approve', 'assertion', 'at', 'bundle', 'capabilities', 'client', 'code', 'credential-id', 'deny', 'entity', 'execute', 'expires', 'from', 'grant-entity', 'grant-project', 'grant-team', 'name', 'public-key', 'reason', 'revoke-approval', 'rp-id', 'scope', 'seat', 'signer-public-key', 'signer', 'team', 'to', 'type', 'via'],
   hold: ['client', 'team', 'until'],
   import: ['approval'],
   init: ['approval-mode', 'approve-as-owner-seat', 'assertion', 'execute', 'from-archive', 'reason', 'revoke-approval', 'scope', 'signer'],

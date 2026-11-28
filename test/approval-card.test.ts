@@ -95,6 +95,9 @@ describe('the approval card', () => {
       } else if (action === 'team-remote-main') {
         // The entity's main orchestrator of another machine is the entity's word too.
         expect(scope).toBe('Entity demo · reached over ssh');
+      } else if (action === 'team-send-grant') {
+        // A send grant lives in this machine's grants folder, no team's.
+        expect(scope).toBe('This machine · lets one sender reach one receiver');
       } else {
         expect(scope.startsWith('Team demo · '), `${action}: ${scope}`).toBe(true);
         expect(scope === 'Team demo · no permission change', `${action}: ${scope}`).toBe(!CHANGING.has(action));

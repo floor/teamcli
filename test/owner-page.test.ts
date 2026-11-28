@@ -283,6 +283,8 @@ describe('owner page', () => {
       'development-mode': 'Set the development mode',
       'team-entity-config': "Change an entity's record",
       'team-daemon': 'Change the machine daemon',
+      'team-remote-main': "Add the entity's main orchestrator of another machine",
+      'team-send-grant': 'Issue a send grant',
     };
     for (const action of OWNER_ACTIONS) {
       const card = ownerPageRequest({
@@ -293,8 +295,9 @@ describe('owner page', () => {
       });
       expect(card.title).toBe(titles[action] ?? '');
       expect(card.description).not.toMatch(/oui|non|Always allow/);
-      // A migration, an entity's record and the machine daemon offer no standing rule.
-      expect(card.onceOnly).toBe(action === 'team-migrate' || action === 'team-entity-config' || action === 'team-daemon');
+      // A migration, an entity's record, the machine daemon, a remote main orchestrator and a send
+      // grant offer no standing rule.
+      expect(card.onceOnly).toBe(action === 'team-migrate' || action === 'team-entity-config' || action === 'team-daemon' || action === 'team-remote-main' || action === 'team-send-grant');
     }
     const migration = ownerPageRequest({
       request_id: `oa_${'cd'.repeat(12)}`,
