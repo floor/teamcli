@@ -3307,7 +3307,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
             reads: {
               workspaces: sources.workspaces?.(session) ?? null,
               agents,
-              workspacePanes: (workspace) => sources.launch?.workspacePanes?.(session, workspace) ?? null, paneCwd: (pane) => sources.launch?.paneCwd?.(session, pane) ?? null,
+              workspacePanes: (workspace) => sources.launch?.workspacePanes?.(session, workspace) ?? null, paneCwd: (pane) => sources.launch?.paneCwd?.(session, pane) ?? null, processes: (pane) => sources.launch?.processInfo?.(session, pane) ?? null, foreground: (pane) => sources.launch?.foreground(session, pane) ?? null,
             },
           }).flatMap((orphan) => orphan.panes));
       const unknown = agents.filter(
@@ -4103,7 +4103,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       reads: {
         workspaces: sources.workspaces?.(session) ?? null,
         agents: sources.agents(session),
-        workspacePanes: (workspace) => sources.launch?.workspacePanes?.(session, workspace) ?? null, paneCwd: (pane) => sources.launch?.paneCwd?.(session, pane) ?? null,
+        workspacePanes: (workspace) => sources.launch?.workspacePanes?.(session, workspace) ?? null, paneCwd: (pane) => sources.launch?.paneCwd?.(session, pane) ?? null, processes: (pane) => sources.launch?.processInfo?.(session, pane) ?? null, foreground: (pane) => sources.launch?.foreground(session, pane) ?? null,
       },
     });
     for (const seat of looked) {

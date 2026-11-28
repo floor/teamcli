@@ -70,8 +70,8 @@ import { logLine } from '../log.ts';
 import { resolveLobby } from '../lobby/gate.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
 import { ownStartFolderProblem, placedStartFolders, seatCwdRefusal } from '../worktree/place.ts';
-import { orphanLine, orphanRepair } from '../launch/orphan-panes.ts';
-import { declaredOrphanSeats, teamSeatOrphans, teamPlaces } from '../launch/orphan-records.ts';
+import { orphanLine, orphanRepair, seatPaneLine, seatPaneRepair } from '../launch/orphan-panes.ts';
+import { declaredOrphanSeats, teamSeatReading, teamPlaces } from '../launch/orphan-records.ts';
 import { listUnread } from '../mcp/inbox.ts';
 import {
   collapseNotes,
@@ -1138,8 +1138,9 @@ function seatOrphanDifferences(
   if (sources.workspacePanes === undefined && !hasCustomHerdrRun()) return none;
   const readPanes = sources.workspacePanes ?? ((s: string, w: string) => workspacePanes(w, s === 'default' ? undefined : s));
   const readCwd = sources.paneCwd ?? ((s: string, pane: string) => paneCwd(pane, s === 'default' ? undefined : s));
+  const readProcesses = sources.processes ?? ((s: string, pane: string) => paneProcesses(pane, s === 'default' ? undefined : s));
   const seats = declaredOrphanSeats({ ...team, session }, root, home, state);
-  const orphans = teamSeatOrphans({
+  const { orphans, seatPanes } = teamSeatReading({
     places: teamPlaces({ ...team, session }, root, home),
     declared: team.seats,
     root,
@@ -1151,14 +1152,20 @@ function seatOrphanDifferences(
       workspaces: live.workspaces,
       agents: live.agents,
       workspacePanes: (workspace) => readPanes(session, workspace), paneCwd: (pane) => readCwd(session, pane),
+      processes: (pane) => readProcesses(session, pane),
+      foreground: (pane) => foregroundArgv0(paneProcessInfo(pane, session === 'default' ? undefined : session)),
     },
   });
   return {
-    differences: orphans.flatMap((orphan) => orphan.panes.map((pane) => ({
-      what: orphanLine(orphan, pane),
-      repair: orphanRepair(orphan.seat),
-    }))),
-    workspaces: new Set(orphans.map((orphan) => orphan.workspace)),
+    differences: [
+      ...orphans.flatMap((orphan) => orphan.panes.map((pane) => ({
+        what: orphanLine(orphan, pane),
+        repair: orphanRepair(orphan.seat),
+      }))),
+      // The seat itself on a pane its record lost: named for the re-attach, never for a close.
+      ...seatPanes.map((one) => ({ what: seatPaneLine(one), repair: seatPaneRepair(one) })),
+    ],
+    workspaces: new Set([...orphans.map((orphan) => orphan.workspace), ...seatPanes.map((one) => one.workspace)]),
   };
 }
 
