@@ -27,7 +27,9 @@ const TAIL_LINES = 6;
 // any other row between it and the box — later prose, a completion row, a prompt echo — is not
 // the live tail, and a prompt echo (`❯ …`, typed text) never is.
 const CLAUDE_WRAP_ROWS = 8;
-const BOX_RULE = /^─{3,}$/;
+// The box's rules as the profile's composer reads them: an unbroken run, or one that carries the
+// seat's label near its end (`──── Eumaeus ─`, md3io's operator, 2026-11-28).
+const BOX_RULE = /^[─━]{8,}(?: [^─━]+ [─━]+)?$/;
 const WRAP_ROW = /^\s{4,}\S/;
 const HEAD_ROW = /^\s*[⎿⏺●]/;
 const ECHO_ROW = /^[❯>](?:\s|$)/;

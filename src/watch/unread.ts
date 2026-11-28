@@ -117,7 +117,7 @@ import { liveChannelCopy, noteAttemptOutcome, withdrawAttempt } from '../queue/h
 import { liveFloorActors } from '../queue/floor-actors.ts';
 import { queuePlaceOf } from '../queue/append.ts';
 import { readState, readStateShared } from '../state.ts';
-import { firstHoldOfPause, wakePauseOf, wakePauseWords } from './wake-pause.ts';
+import { endHold, firstHold, firstHoldOfPause, heldScreenKey, wakePauseOf, wakePauseWords, wakeScreenWords } from './wake-pause.ts';
 import { typedPaneProof } from '../launch/identity.ts';
 import { readScreen } from './screen.ts';
 import { seatDropDir, seatMailDirIn } from '../queue/mail-tree.ts';
@@ -1490,7 +1490,16 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     // is not idle or done must never keep it from being said: a seat behind an unrecognised
     // prompt whose host word was `unknown` was never reported, and its messages were lost in
     // silence. A recognised screen still meets the status rule below.
-    const kind = readScreen(seat.cli, screen).kind;
+    const reading = readScreen(seat.cli, screen);
+    const kind = reading.kind;
+    // A wall or a provider error holds the wake (the gate below types into an idle box only); the
+    // hold is logged once while it lasts, and an idle or unsent box ends it.
+    const heldBy = heldScreenKey(reading);
+    if (heldBy !== null) {
+      if (firstHold(dropDir, heldBy)) logLine(join(scene.root, '.agents'), 'watch', seat.name, wakeScreenWords(reading, fresh.length), scene.now);
+      continue;
+    }
+    if (kind === 'idle' || kind === 'unsent') endHold(dropDir);
     // A busy word past its bound (`UNACKED_BUSY_WORD_MS`): a screen that reads as an empty idle
     // prompt outranks the word for the pointer a stamped message is owed, and for nothing else.
     // A `blocked` word is never outranked: it can name a dialog the screen reading has not placed.

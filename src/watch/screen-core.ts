@@ -400,9 +400,33 @@ const RESET_PHRASES: { kind: Reset['kind']; pattern: RegExp }[] = [
   { kind: 'at', pattern: /\b[Tt]ry again at\s+([^│|]+?)\.?\s*(?:[│|]\s*)?$/ },
 ];
 
+/** A GLM refusal's bracketed reset, read across the rows the pane wrapped it onto: the live
+ *  frame on 2026-11-28 broke the row after the date, so the row alone read `2026-11-29` and lost
+ *  the time. Only the bracketed form is joined — it says where the time ends — so a clock wrapped
+ *  off an unbracketed sentence stays unread, as before. */
+const BRACKETED_RESET = /Your limit will reset at\s+([^\]│|]+?)\.?\s*\]/;
+
+function bracketedResetOf(lines: string[], at: number, region?: Set<number>): Reset | null {
+  if (!/Your limit will reset/.test(lines[at] ?? '')) return null;
+  let joined = (lines[at] ?? '').trimEnd();
+  for (let next = at + 1; next <= at + 3 && next < lines.length; next++) {
+    if (region !== undefined && !region.has(next)) break;
+    const row = lines[next] ?? '';
+    if (!/^\s+\S/.test(row)) break;
+    joined = `${joined} ${row.trim()}`;
+    const found = BRACKETED_RESET.exec(joined)?.[1]?.trim();
+    if (found) return { kind: 'at', value: found };
+  }
+  return null;
+}
+
 function resetOf(lines: string[], region?: Set<number>): Reset | null {
   for (const [at, line] of lines.entries()) {
     if (region !== undefined && !region.has(at)) continue;
+    if (!BRACKETED_RESET.test(line)) {
+      const wrapped = bracketedResetOf(lines, at, region);
+      if (wrapped !== null) return wrapped;
+    }
     for (const phrase of RESET_PHRASES) {
       const found = phrase.pattern.exec(line);
       const value = found?.[1]?.trim();

@@ -3968,6 +3968,12 @@ describe('a seat out of quota or with a full context takes no typed wake', () =>
       expect(one.typed).toEqual([]);
       expect(one.enters).toBe(0);
       expect(existsSync(wakePath(dropDir, UNREAD_A))).toBe(false);
+      // The hold is in the log once, however many passes it lasts; an idle box ends it, and the
+      // next wall is logged again.
+      await wakeUnreadDrops(sceneOf(made, team, one, [], { sources: scripts(one, true), live: liveWith('helper', 'helper-pane'), now: new Date(NOW.getTime() + MIN) }), { unreadAfter: N });
+      const heldLines = (): string[] => readFileSync(join(made.dir, 'team.log'), 'utf8').split('\n').filter((line) => line.includes('typed wakes held: the screen reads rate limit'));
+      expect(heldLines()).toHaveLength(1);
+      expect(heldLines()[0]).toContain('1 unread message stays in the inbox');
     });
   }
 });

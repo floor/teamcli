@@ -9,7 +9,7 @@ import { providerError } from '../src/watch/checks/provider-error.ts';
 import { readScreen, type Screen } from '../src/watch/screen.ts';
 import { seatReadingOf } from '../src/watch/seat-notice.ts';
 import { firstHoldOfPause, wakePauseOf } from '../src/watch/wake-pause.ts';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { claudeBox } from './helpers.ts';
@@ -22,6 +22,12 @@ const GLM_FULL_WRAPPED = [
   '     [1310][Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-11-29 16:33:28]',
   '     [20261128064658cbdff62381d941a7] · /clear to start fresh',
 ].join('\n');
+// The row as the live frame broke it on 2026-11-28: after the date, so the time sat on the next
+// row and the reset read `2026-11-29` alone.
+const GLM_FULL_DATE_WRAP = [
+  '  ⎿  Prompt is too long · automatic compaction failed: API Error: Request rejected (429) · [1310][Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-11-29',
+  '     16:33:28][20261128064658cbdff62381d941a7] · /clear to start fresh',
+].join('\n');
 const GLM_LIMIT = '  ⎿  API Error: Request rejected (429) · [1310][Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-11-29 16:33:28][20261128064658cbdff62381d941a7]';
 const FULL = '  ⎿  Prompt is too long · automatic compaction failed: API Error: 500 {"type":"error","error":{"type":"api_error"}}';
 
@@ -30,7 +36,7 @@ const RESET = { kind: 'at', value: '2026-11-29 16:33:28' } as const;
 
 describe('the CLI\'s own error row under the prompt echo', () => {
   test('out of quota with a full context: a wall, its zone-less reset read as printed', () => {
-    for (const row of [GLM_FULL, GLM_FULL_WRAPPED]) {
+    for (const row of [GLM_FULL, GLM_FULL_WRAPPED, GLM_FULL_DATE_WRAP]) {
       const screen = readScreen('claude-code', pane(row));
       expect(screen).toEqual({ kind: 'rate limit', reset: RESET, reason: 'context full and out of quota: compaction failed on the usage limit' });
     }
@@ -51,6 +57,17 @@ describe('the CLI\'s own error row under the prompt echo', () => {
     // A body the seat read through a tool, with its answer after it: the turn went on.
     expect(readScreen('claude-code', pane('⏺ Bash(team drops --read)', GLM_FULL, '', '⏺ Read it; the sender quotes an error.')).kind).toBe('idle');
     expect(readScreen('claude-code', pane('⏺ Bash(team drops --read)', FULL, '', '⏺ Done.')).kind).toBe('idle');
+  });
+});
+
+describe('the Kimi seat whose every turn fails on its model', () => {
+  // md3io's operator on 2026-11-28 (the pane as read, branch and folder renamed): each wake got
+  // "There's an issue with the selected model (k3-256k)" seven rows from the bottom, under a box
+  // whose opening rule carries the seat's label, so the reading was an idle prompt.
+  const KIMI = readFileSync(new URL('./fixtures/claude-code/model-fault-kimi-ansi.txt', import.meta.url), 'utf8');
+
+  test('the screen reads as a provider error on the model, never idle', () => {
+    expect(readScreen('claude-code', KIMI)).toEqual({ kind: 'provider error', reason: 'model' });
   });
 });
 

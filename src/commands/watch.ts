@@ -1784,10 +1784,16 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         // bus (`OwnerDelivery`), not these; a report that is also published as an event is
         // recorded once there and not rung a second time.
         const reportTs = sources.now().toISOString();
+        // One line per sentence: a report addressed to two recipients (a rate limit goes to the
+        // operator and to the owner) is two reports with one text, and the log and the ring say
+        // it once, ringing when either copy would.
+        const reportLines = new Map<string, boolean>();
         for (const report of result.reports) {
           if (report.to === 'owner') ownerTold.add(report.text);
-          tell(report.text, report.to === 'owner' || !args.flags.has('no-notify'));
+          const notify = report.to === 'owner' || !args.flags.has('no-notify');
+          reportLines.set(report.text, (reportLines.get(report.text) ?? false) || notify);
         }
+        for (const [text, notify] of reportLines) tell(text, notify);
         for (const item of result.cantWork ?? []) {
           // The lead's copy is a signed record in the lead's mailbox and, when this team has
           // a parent, in that orchestrator's. The report loop above already printed the line;

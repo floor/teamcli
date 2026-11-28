@@ -7,12 +7,12 @@
 // is who resumes the team, and its own pane is where that word arrives. A lead paused on its own
 // (`team pause <lead>`) is held like any other seat.
 //
-// The hold is said once per pause period in the team log, never once per pass: a dot-named record
-// beside the seat's mail keeps the instant of the pause that was logged, so a later pause (a new
-// instant) is logged again.
+// The hold is said once per hold period in the team log, never once per pass: a dot-named record
+// beside the seat's mail keeps the hold that was logged (the pause's instant, or the screen that
+// holds the wake: a usage or context wall, a provider error), so a later hold is logged again.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { renameSync, writeFileSync } from '../host/guarded-fs.ts';
+import { renameSync, unlinkSync, writeFileSync } from '../host/guarded-fs.ts';
 import type { PauseRecord } from '../state.ts';
 
 export type WakePause = { scope: 'seat' | 'team'; pause: PauseRecord };
@@ -31,29 +31,58 @@ export function wakePauseOf(
   return null;
 }
 
-/** The dot-named record of the pause whose hold was last logged: never read as a message. */
-export function wakePausePath(dropDir: string): string {
-  return join(dropDir, '.wake-pause.json');
+/** The dot-named record of the hold last logged for this seat (a pause, or a screen that takes no
+ *  wake): never read as a message. */
+export function wakeHoldPath(dropDir: string): string {
+  return join(dropDir, '.wake-hold.json');
 }
 
-/** True when this pause's hold has not been logged yet, and records it as logged. An unwritable
+/** True when this hold (`key`) has not been logged yet, and records it as logged. One record per
+ *  seat: a different hold is logged again, and so is the same one after `endHold`. An unwritable
  *  record says the hold again next pass rather than never. */
-export function firstHoldOfPause(dropDir: string, held: WakePause): boolean {
-  const path = wakePausePath(dropDir);
-  const key = `${held.scope}:${held.pause.at}`;
+export function firstHold(dropDir: string, key: string): boolean {
+  const path = wakeHoldPath(dropDir);
   try {
-    if ((JSON.parse(readFileSync(path, 'utf8')) as { pause?: unknown }).pause === key) return false;
+    if ((JSON.parse(readFileSync(path, 'utf8')) as { hold?: unknown }).hold === key) return false;
   } catch {
     // No record yet, or one that cannot be read: this is the first hold.
   }
   const next = `${path}.${String(process.pid)}.tmp`;
   try {
-    writeFileSync(next, `${JSON.stringify({ pause: key })}\n`, { mode: 0o600 });
+    writeFileSync(next, `${JSON.stringify({ hold: key })}\n`, { mode: 0o600 });
     renameSync(next, path);
   } catch {
     // Said again next pass.
   }
   return true;
+}
+
+/** The hold is over (the seat is wakeable again): the next hold is logged. */
+export function endHold(dropDir: string): void {
+  try {
+    unlinkSync(wakeHoldPath(dropDir));
+  } catch {
+    // Nothing was held.
+  }
+}
+
+/** True when this pause's hold has not been logged yet. A later pause (a new instant) is logged
+ *  again. */
+export function firstHoldOfPause(dropDir: string, held: WakePause): boolean {
+  return firstHold(dropDir, `pause:${held.scope}:${held.pause.at}`);
+}
+
+/** The screens that hold a wake and are logged as held: a usage or context wall and a provider
+ *  error. Dialogs and unrecognised screens have reports of their own. */
+export function heldScreenKey(screen: { kind: string; reason?: string }): string | null {
+  if (screen.kind !== 'rate limit' && screen.kind !== 'provider error') return null;
+  return `screen:${screen.kind}:${screen.reason ?? ''}`;
+}
+
+/** The team-log line for a wake a screen held. */
+export function wakeScreenWords(screen: { kind: string; reason?: string }, unread: number): string {
+  const what = screen.reason === undefined ? screen.kind : `${screen.kind}: ${screen.reason}`;
+  return `typed wakes held: the screen reads ${what}; ${String(unread)} unread message${unread === 1 ? ' stays' : 's stay'} in the inbox`;
 }
 
 /** The team-log line for a held wake. */

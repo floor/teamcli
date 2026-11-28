@@ -305,6 +305,35 @@ test('status shows a full context and a paused seat whose wakes are held', async
   const rows = JSON.parse(json.out).rows as { name: string; state: string }[];
   expect(rows.find((row) => row.name === 'first')?.state).toBe('blocked (context full: compaction failed, needs a fresh start)');
   expect(rows.find((row) => row.name === 'second')?.state).toBe('idle, paused — wakes held');
+  // A turn that failed on its model (md3io's Kimi seat, 2026-11-28): blocked, never finished.
+  live.screens['second:pane'] = readFileSync(new URL('./fixtures/claude-code/model-fault-kimi-ansi.txt', import.meta.url), 'utf8');
+  live.agents.find((agent) => agent.name === 'second')!.status = 'done';
+  const again = testIo(root, { kind: 'owner' });
+  await runStatus(['--file', file, '--json'], again, sources);
+  expect((JSON.parse(again.out).rows as { name: string; state: string }[]).find((row) => row.name === 'second')?.state).toBe('blocked (model error), paused — wakes held');
   // Out of quota as well: the reset the row names, read as printed (it carries no zone).
   expect(rows.find((row) => row.name === 'lead')?.state).toBe('blocked (context full and out of quota: compaction failed on the usage limit, resets at 2026-11-29 16:33:28)');
+});
+
+test('a report addressed to two recipients is one line in the log', async () => {
+  // Seen live on 2026-11-28: a rate limit is reported to the operator and to the owner, and the
+  // watch logged the same sentence twice in the same millisecond. It is one line now.
+  const wall = `❯ team: 1 unread message waiting\n  ⎿  API Error: Request rejected (429) · [1310][Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-11-29 16:33:28][x]\n\n${idle}`;
+  live.screens['second:pane'] = wall;
+  let now = 0;
+  let tick = 0;
+  const sources: WatchSources = withHostedLoop({
+    live: () => live, machine: () => machine, standing: () => verifiedOf(team, text, root), readChecks: () => [],
+    screen: (pane) => live.screens[pane] ?? null,
+    status: (pane) => live.agents.find((agent) => agent.pane === pane)?.status ?? null,
+    foreground: () => ['claude'], typeText: () => true, pressEnter: () => true,
+    sleep: async (ms) => { now += ms; }, notify: () => {}, now: () => new Date(now),
+    wait: async () => { tick++; now += 1000; return tick < 3; },
+    alive: () => false, pid: 987654321, home,
+  });
+  const io = testIo(root, { kind: 'owner' });
+  expect(await runWatch(['--file', file, '--no-notify'], io, sources), io.err).toBe(0);
+  const log = readFileSync(join(root, '.agents/team.log'), 'utf8').split('\n').filter((line) => line.includes('second is out of quota'));
+  expect(log).toHaveLength(1);
+  expect(log[0]).toContain('resets at 2026-11-29 16:33:28');
 });

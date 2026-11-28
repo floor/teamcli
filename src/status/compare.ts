@@ -508,7 +508,11 @@ export function compare(
       // finished work.
       const failingStatus = screen.kind === 'provider error' && screen.reason === 'repeated-api-error'
         && (agent.status === 'idle' || agent.status === 'done') ? screen.status : undefined;
-      const word = switchReason !== undefined || failingStatus !== undefined ? 'blocked' : theirWord ? screenWord(screen) : agent.status;
+      // A turn that failed on the model itself (a launch or model fault): herdr's done is the prompt
+      // coming back after the error, never finished work.
+      const modelFault = screen.kind === 'provider error' && screen.reason === 'model'
+        && (agent.status === 'idle' || agent.status === 'done');
+      const word = switchReason !== undefined || failingStatus !== undefined || modelFault ? 'blocked' : theirWord ? screenWord(screen) : agent.status;
       // `done` is as free as `idle`: delivery types into either one (`deliver.ts`), and the
       // watch's unsent check covers both (`pass.ts`). The report reads them the same way.
       const quiet = word === 'idle' || word === 'done';
@@ -524,7 +528,7 @@ export function compare(
       // else about the seat moves — no verdict, no difference.
       const unread = quiet && screen.kind === 'unknown';
       const quotaOut = quiet && switchReason === undefined ? quotaOutText(screen) : null;
-      const mark = failingStatus !== undefined ? ` (API Error ${failingStatus} on repeated turns)` : isUnsent ? ' (unsent text)' : unread ? ' (screen not recognised)' : switchReason !== undefined && switchReason !== 'out of tokens' ? ` (${switchReason}${screen.kind === 'rate limit' && screen.reset !== null ? `, resets ${screen.reset.kind} ${screen.reset.value}` : ''})` : '';
+      const mark = failingStatus !== undefined ? ` (API Error ${failingStatus} on repeated turns)` : modelFault ? ' (model error)' : isUnsent ? ' (unsent text)' : unread ? ' (screen not recognised)' : switchReason !== undefined && switchReason !== 'out of tokens' ? ` (${switchReason}${screen.kind === 'rate limit' && screen.reset !== null ? `, resets ${screen.reset.kind} ${screen.reset.value}` : ''})` : '';
       // Out of tokens replaces herdr's idle or done. A profile wall that already named a reset
       // keeps its own quota word.
       const tokens = outOfTokensState(screen);
