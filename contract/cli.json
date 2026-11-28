@@ -4133,7 +4133,7 @@
         "team grant --deny <request-id> [--json]",
         "team grant --add-owner-seat --team <team> --signer <name> [--entity <entity>] [--json]",
         "team grant --add-owner-signer --signer <name> --type <mac-keystore|webauthn> [--signer-public-key <hex>] [--credential-id <id>] [--rp-id <id>] [--json]",
-        "team grant --approve-as-owner-seat <request-id> <oui|always|non> [--signer <name>] [--assertion <file>] [--at <ISO>] [--json]",
+        "team grant --approve-as-owner-seat <gr_…|oa_…> <oui|always|non> [--signer <name>] [--assertion <file>] [--at <ISO>] [--json]",
         "team grant --owner-seat-inbox [--json]",
         "team grant --approvals [--json]",
         "team grant --revoke-approval <rule-id> [--json]",

@@ -70,9 +70,26 @@ expiry rules and name — and then records an owner-seat request (`oa_…`, the 
 [`team config set --request`](config.md) and `team remote-main allow --request` record) and drops its card in the owner seat inbox. It writes nothing else: no grant, nothing in
 the grants folder. Any caller may file it; the card names who asked and the `--reason`. The card
 reads "Issue a send grant", with the scope "This machine · lets one sender reach one receiver" and
-the exact change it signs: the sender, the receiver, the expiry and the record's name. The owner
-answers **Approve once** or **Deny** on the owner page; a send grant keeps no standing rule, so
-**Always allow** is not offered and an `always` answer is refused.
+the exact change it signs: the sender, the receiver, the expiry and the record's name (a default
+name, which follows from the pair, reads "under its default name"). A send grant keeps no standing
+rule, so **Always allow** is not offered and an `always` answer is refused.
+
+On the owner's Mac the request is answered with the native Touch ID prompt, no page needed:
+
+    team grant --approve-as-owner-seat oa_… oui [--signer mac]
+
+It signs with the owner seat's `mac-keystore` signer through the same answer function the owner
+page calls, so the answer file is the page's and `--approval` accepts it unchanged. The prompt's
+reason is the card: its title, its scope and its exact change, e.g. `Issue a send grant — This
+machine · lets one sender reach one receiver — let "builder@floor" send to "orchestrator@floor"
+until "2027-06-01T00:00:00Z", under its default name`. The card is also printed whole on stderr
+first. When the change does not fit the prompt (a long chosen name), the prompt carries only its
+short form with a digest, and a run without a terminal on stderr signs nothing and points to the
+owner page; `non` is never held back for that. The same form answers every `oa_…` request
+(`team config set --request`, `team add --request`, `team remote-main allow --request`, …), with
+`always` only where the action keeps a rule; a team request (`tc_…`) is answered with
+`team init --approve-as-owner-seat`. `--at` belongs to grant requests and is refused here.
+Elsewhere the owner answers **Approve once** or **Deny** on the owner page.
 
 Once the owner approved it, the seat runs the line the request printed:
 

@@ -44,6 +44,7 @@ import {
   type GrantRequest,
   type RevocationRequest,
 } from './grants.ts';
+import { sendGrantNameOf } from '../send/grant-name.ts';
 import { planSendGrant, writeSendGrant } from '../send/grants.ts';
 
 /** A `team grant <seat|@team> --capabilities …` invocation, as far as its flags. */
@@ -317,22 +318,6 @@ export function runSendGrant(rawIo: Io, edit: SendGrantEdit, options: AuthorityE
     io.stdout('grant: updated\n');
   }
   return 'ok';
-}
-
-/** The default name of a send grant: the pair as one slug, `seat-at-team-to-seat-at-team`, with
- *  the file-name alphabet and the 64-character cap. A pair whose slug empties falls back to a
- *  fixed word; the writer still checks it against the folder. */
-function sendGrantNameOf(from: string, to: string): string {
-  const slug = (side: string): string =>
-    side
-      .trim()
-      .toLowerCase()
-      .replace(/@/g, '-at-')
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '');
-  const joined = `${slug(from)}-to-${slug(to)}`.replace(/-+$/g, '');
-  if (joined === '' || joined === '-to-') return 'send-grant';
-  return joined.slice(0, 64).replace(/-+$/g, '') || 'send-grant';
 }
 
 /** Writes the revocation of the standing grant `edit.name`, or explains what a write would do. */

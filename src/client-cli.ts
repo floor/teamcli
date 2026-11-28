@@ -40,6 +40,10 @@ import { charterGate, passCharterOwner } from './charter/check.ts';
 import { createRequestLink } from './client/request-link.ts';
 import { approveAsOwnerSeat, GRANT_CHOICES, type PendingUpBinding, answerPendingGrant, approvalRuleFolders, confirmationLine, autoApprovePendingGrant, createPendingGrant, denyPendingGrant, executePendingGrant, grantEmissionOf, grantPrompt, listApprovalRules, matchingApprovalRule, oneTimeCodeAdapter, pendingGrantFolders, pendingSummary, presentToOwnerSeat, revokeApprovalRule, type OwnerNotifier, type PendingGrantParams } from './client/emission.ts';
 import { ownerAdmitsRecord, type OwnerRecordAdmission, type OwnerSeatSources } from './client/owner-action-step.ts';
+import { answerCard, cardWhole, ownerActionCard, promptCarriesChange } from './client/approval-card.ts';
+import { answerChoiceOf } from './client/emission.ts';
+import { approveOwnerAction, OWNER_ACTION_ID_PATTERN, readOwnerActionRecord } from './client/owner-action.ts';
+import { TEAM_CREATE_ID_PATTERN } from './client/team-create.ts';
 import type { Io } from './io.ts';
 import { plainText } from './launch/plain.ts';
 import { writeJson, writeJsonError } from './output/index.ts';
@@ -760,9 +764,18 @@ export function assertionFile(path: string | undefined, cwd: string): { authenti
   return undefined;
 }
 
-/** `team grant --approve-as-owner-seat <id> <word>`: signed by the owner seat's key (user presence). */
+/** `team grant --approve-as-owner-seat <id> <word>`: signed by the owner seat's key (user presence).
+ *  A grant request (gr_) and an owner-action request (oa_) are both answered here; a team request
+ *  (tc_) is answered by `team init --approve-as-owner-seat`. */
 export function runOwnerSeatApproveMode(rawIo: Io, io: Io, requestId: string, word: string, json: boolean, home: string, approval: GrantApprovalOptions = {}, args?: Args): 'ok' | 'refused' {
   const assertion = assertionFile(args?.values.assertion, io.cwd);
+  const refuse = (why: string): 'refused' => {
+    if (json) writeJsonError(rawIo, 'grant.refused', plainText(why), null);
+    else io.stderr(`team grant: ${why}\n`);
+    return 'refused';
+  };
+  if (TEAM_CREATE_ID_PATTERN.test(requestId)) return refuse(`${requestId} is a team request: answer it with team init --approve-as-owner-seat ${requestId} <oui|always|non>`);
+  if (OWNER_ACTION_ID_PATTERN.test(requestId)) return runOwnerActionApprove(rawIo, io, requestId, word, json, home, approval, args, assertion, refuse);
   const result = approveAsOwnerSeat(home, requestId, word, approval.ownerSeatStore ?? systemOwnerSeatKeyStore(), approval.now, {
     ...(args?.values.signer !== undefined ? { signer: args.values.signer } : {}),
     ...(assertion !== undefined ? { assertion } : {}),
@@ -775,6 +788,48 @@ export function runOwnerSeatApproveMode(rawIo: Io, io: Io, requestId: string, wo
   }
   if (json) writeJson(io, 'team.grant', { format: 1 as const, dry_run: false, status: 'updated' as const, action_summary: `grant: owner seat answered ${result.choice}`, project: null, session: null, target: requestId });
   else io.stdout(`grant: owner seat answered ${result.choice}\nrequest: ${requestId}\nsummary: ${result.summary}\n`);
+  return 'ok';
+}
+
+/**
+ * An owner-action request (oa_) answered natively: the same `approveOwnerAction` the owner page
+ * calls, so the signed answer, its file and its always rule are the page's own, and the run with
+ * `--approval <id>` accepts it unchanged. The device key's prompt is the card: its title, its
+ * scope and its exact change. The card is printed whole first; when the prompt can carry only the
+ * change's short form and this run has no terminal to show the whole, nothing is signed and the
+ * owner answers on the owner page. A denial admits nothing, so it is never held back for that.
+ */
+function runOwnerActionApprove(
+  rawIo: Io,
+  io: Io,
+  requestId: string,
+  word: string,
+  json: boolean,
+  home: string,
+  approval: GrantApprovalOptions,
+  args: Args | undefined,
+  assertion: ReturnType<typeof assertionFile>,
+  refuse: (why: string) => 'refused',
+): 'ok' | 'refused' {
+  if (args?.values.at !== undefined) return refuse(`--at belongs to a grant request; an answer to ${requestId} is dated when it is signed`);
+  const record = readOwnerActionRecord(home, requestId);
+  if (typeof record === 'string') return refuse(record);
+  const choice = answerChoiceOf(word);
+  if (choice === null) return refuse(`"${word}" is not an answer: oui/approved/yes, always, or non/deny`);
+  const card = answerCard(ownerActionCard(record.params), choice);
+  if (assertion === undefined && choice !== 'deny' && !promptCarriesChange(card) && io.stderrIsTTY !== true) {
+    return refuse(`request ${requestId} changes more than the confirmation prompt can show, and this run has no terminal to show it whole: run it at a terminal, or answer it on the owner page; nothing was signed`);
+  }
+  io.stderr(`team grant: the confirmation that follows answers request ${requestId}: ${cardWhole(card)}\n`);
+  const result = approveOwnerAction(home, requestId, word, approval.ownerSeatStore ?? systemOwnerSeatKeyStore(), approval.now ?? new Date(), {
+    ...(args?.values.signer !== undefined ? { signer: args.values.signer } : {}),
+    ...(assertion !== undefined ? { assertion } : {}),
+    expect: record.params_sha256,
+  });
+  if (!result.ok) return refuse(result.why);
+  const next = result.choice === 'deny' ? 'nothing runs' : `the asking command runs again with --approval ${requestId}`;
+  if (json) writeJson(io, 'team.grant', { format: 1 as const, dry_run: false, status: 'updated' as const, action_summary: `grant: owner seat answered ${result.choice}`, project: null, session: null, target: requestId, ...(result.ruleId !== undefined ? { rule_id: result.ruleId } : {}) });
+  else io.stdout(`grant: owner seat answered ${result.choice}\nrequest: ${requestId}\nsummary: ${cardWhole(card)}\nnext: ${next}\n`);
   return 'ok';
 }
 

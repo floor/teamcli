@@ -12,6 +12,7 @@
 import { createHash } from 'node:crypto';
 import { msg, type MessageId } from './grant-messages.ts';
 import type { OwnerActionParams } from './owner-action.ts';
+import { sendGrantNameOf } from '../send/grant-name.ts';
 import { namesPinnedGrant, parsePinnedGrantWords } from './pinned-grant-words.ts';
 import type { TeamCreateParams } from './team-create.ts';
 
@@ -148,8 +149,11 @@ export function ownerActionChange(action: string, words: readonly string[] | und
     const from = boundValue(words, 'from') ?? '';
     const to = boundValue(words, 'to') ?? '';
     const expires = boundValue(words, 'expires') ?? '';
+    // The default name follows from the pair alone, so the line says so instead of spelling it:
+    // the whole change then fits the Touch ID prompt. A chosen name is always spelled.
+    const named = name === sendGrantNameOf(from, to) ? 'under its default name' : `as send grant ${quoted(name)}`;
     return {
-      change: `let ${quoted(from)} send to ${quoted(to)} until ${quoted(expires)}, as send grant ${quoted(name)}`,
+      change: `let ${quoted(from)} send to ${quoted(to)} until ${quoted(expires)}, ${named}`,
       changeShort: `${quoted(from)} to ${quoted(to)} until ${quoted(expires)}, digest ${shortDigest(JSON.stringify({ name, from, to, expires }))}`,
     };
   }

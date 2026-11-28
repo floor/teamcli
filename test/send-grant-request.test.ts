@@ -74,7 +74,8 @@ describe('team grant --send --request', () => {
     const card = ownerActionCard(record.params);
     expect(card.title).toBe('Issue a send grant');
     expect(card.scope).toBe('This machine · lets one sender reach one receiver');
-    expect(card.change).toBe(`let "builder@floor" send to "orchestrator@floor" until "${FUTURE}", as send grant "${NAME}"`);
+    // The default name follows from the pair, so the line says so and fits the Touch ID prompt.
+    expect(card.change).toBe(`let "builder@floor" send to "orchestrator@floor" until "${FUTURE}", under its default name`);
     expect(card.question).toContain('the builder reports to the lead');
     // The owner seat's inbox holds the card, with the same words.
     const inbox = ownerSeatMessages(s.home).map((message) => message.text).join('\n');
@@ -215,5 +216,116 @@ describe('the direct form stays owner-only', () => {
     const { code, io } = await run(s, ['--approvals', '--approval', `oa_${'ab'.repeat(12)}`]);
     expect(code).toBe(2);
     expect(io.err).toContain('--approval belongs to the owner-seat form of --send');
+  });
+});
+
+describe('team grant --approve-as-owner-seat <oa_id>: the native Touch ID answer', () => {
+  const PROMPT = `Issue a send grant — This machine · lets one sender reach one receiver — let "builder@floor" send to "orchestrator@floor" until "${FUTURE}", under its default name`;
+
+  async function nativeAnswer(s: Scene, id: string, word: string, extra: string[] = [], io: TestIo = testIo(s.cwd, { kind: 'owner' })): Promise<{ code: number; io: TestIo }> {
+    const code = await runGrant(['--approve-as-owner-seat', id, word, ...extra], io, { home: s.home, now: NOW, ownerSeatStore: s.store });
+    return { code, io };
+  }
+
+  function seatAnswer(s: Scene, id: string): Record<string, unknown> {
+    return JSON.parse(readFileSync(join(actionRequestsFolder(s.home), `${id}.seat-answer.json`), 'utf8')) as Record<string, unknown>;
+  }
+
+  test('oui signs under a prompt that is the card, and the --approval run writes the page answer\'s record', async () => {
+    const s = scene();
+    const id = await fileRequest(s);
+    const native = await nativeAnswer(s, id, 'oui', ['--signer', 'mac']);
+    expect(native.code, native.io.err).toBe(0);
+    expect(native.io.out).toContain('grant: owner seat answered once');
+    expect(native.io.out).toContain(`--approval ${id}`);
+    // The one prompt the device key raised: the title, the scope and the exact change, whole.
+    expect(s.store.prompts).toEqual([PROMPT]);
+    expect(native.io.err).toContain('under its default name');
+    const nativeAnswerFile = seatAnswer(s, id);
+
+    const first = await run(s, [...PAIR, '--approval', id]);
+    expect(first.code, first.io.err).toBe(0);
+    const file = join(grantsFolder(s.home), `${NAME}.json`);
+    const byNative = readFileSync(file, 'utf8');
+
+    // The same request answered through the page's own route (`approveOwnerAction`, which the
+    // owner page calls) writes an answer of the same form, and the run writes the same bytes.
+    rmSync(file);
+    const pageId = await fileRequest(s);
+    expect(approveOwnerAction(s.home, pageId, 'oui', s.store, NOW, { signer: 'mac' })).toMatchObject({ ok: true, choice: 'once' });
+    const pageAnswerFile = seatAnswer(s, pageId);
+    expect(Object.keys(nativeAnswerFile).sort()).toEqual(Object.keys(pageAnswerFile).sort());
+    const strip = (signed: Record<string, unknown>) => ({ ...(signed.answer as Record<string, unknown>), request_id: '', params_sha256: '' });
+    expect(strip(nativeAnswerFile)).toEqual(strip(pageAnswerFile));
+    expect(s.store.prompts.at(-1)).toBe(PROMPT);
+    const second = await run(s, [...PAIR, '--approval', pageId]);
+    expect(second.code, second.io.err).toBe(0);
+    expect(readFileSync(file, 'utf8')).toBe(byNative);
+  });
+
+  test('non denies: signed, and the --approval run writes nothing', async () => {
+    const s = scene();
+    const id = await fileRequest(s);
+    const native = await nativeAnswer(s, id, 'non');
+    expect(native.code, native.io.err).toBe(0);
+    expect(native.io.out).toContain('grant: owner seat answered deny');
+    expect(native.io.out).toContain('nothing runs');
+    expect(s.store.prompts).toHaveLength(1);
+    const { code, io } = await run(s, [...PAIR, '--approval', id]);
+    expect(code).toBe(1);
+    expect(io.err).toContain('denied');
+    expect(sendRecords(s.home)).toEqual([]);
+  });
+
+  test('always is refused before any prompt: a send grant keeps no standing rule', async () => {
+    const s = scene();
+    const id = await fileRequest(s);
+    const native = await nativeAnswer(s, id, 'always');
+    expect(native.code).toBe(1);
+    expect(native.io.err).toContain('answered once or denied');
+    expect(s.store.prompts).toEqual([]);
+  });
+
+  test('a request edited on disk before the answer is refused, and nothing is signed', async () => {
+    const s = scene();
+    const id = await fileRequest(s);
+    const path = join(actionRequestsFolder(s.home), `${id}.json`);
+    const doc = JSON.parse(readFileSync(path, 'utf8'));
+    doc.params.words['team-send-grant'] = ['name=wide', 'from=builder@floor', 'to=orchestrator@floor', `expires=${FUTURE}`];
+    writeFileSync(path, JSON.stringify(doc, null, 2));
+    const native = await nativeAnswer(s, id, 'oui');
+    expect(native.code).toBe(1);
+    expect(s.store.prompts).toEqual([]);
+    expect(existsSync(join(actionRequestsFolder(s.home), `${id}.seat-answer.json`))).toBe(false);
+  });
+
+  test('a change the prompt cannot carry whole is signed only where a terminal shows it whole', async () => {
+    const s = scene();
+    const id = await fileRequest(s, ['--name', `a-chosen-name-${'x'.repeat(40)}`]);
+    const record = readOwnerActionRecord(s.home, id);
+    if (typeof record === 'string') throw new Error(record);
+    expect(ownerActionCard(record.params).change).toContain('as send grant "a-chosen-name-');
+    const blind = await nativeAnswer(s, id, 'oui');
+    expect(blind.code).toBe(1);
+    expect(blind.io.err).toContain('answer it on the owner page');
+    expect(s.store.prompts).toEqual([]);
+    const terminal = testIo(s.cwd, { kind: 'owner' });
+    terminal.stderrIsTTY = true;
+    const shown = await nativeAnswer(s, id, 'oui', [], terminal);
+    expect(shown.code, shown.io.err).toBe(0);
+    expect(shown.io.err).toContain('as send grant "a-chosen-name-');
+    expect(s.store.prompts).toHaveLength(1);
+  });
+
+  test('a team request id is pointed at team init, and --at is refused for an owner-action id', async () => {
+    const s = scene();
+    const team = await nativeAnswer(s, `tc_${'ab'.repeat(12)}`, 'oui');
+    expect(team.code).toBe(1);
+    expect(team.io.err).toContain('team init --approve-as-owner-seat');
+    const id = await fileRequest(s);
+    const dated = await nativeAnswer(s, id, 'oui', ['--at', NOW.toISOString()]);
+    expect(dated.code).toBe(1);
+    expect(dated.io.err).toContain('--at belongs to a grant request');
+    expect(s.store.prompts).toEqual([]);
   });
 });
