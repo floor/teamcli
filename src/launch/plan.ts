@@ -214,7 +214,7 @@ export type Op =
        *  message sent then waits its turn in the CLI's queue. */
       readyWhileWorking?: string;
       /** A waiting seat herdr does not name exactly once: left out, nothing launched. */
-      resumeGap?: 'none' | 'many';
+      resumeGap?: 'none' | 'many' | 'held';
     }
   | {
       do: 'rename';
@@ -558,7 +558,7 @@ export interface UpSeat {
   waiting?: WaitingRecord;
   waitingLaunched?: LaunchedIdentity;
   /** Set when a waiting seat has no single herdr agent of its name: the resume is left out. */
-  resumeGap?: 'none' | 'many';
+  resumeGap?: 'none' | 'many' | 'held';
   /** The waiting seat's recorded pane, when the host no longer lists it. The seat is launched
    *  in a fresh workspace, and this id is the one line that says the old pane was replaced. */
   replacedPane?: string;

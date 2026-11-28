@@ -1099,7 +1099,11 @@ function seatPlan(
     }
     const named = known.filter((agent) => agent.name === seat.name);
     const paneListed = recorded.pane !== undefined && known.some((agent) => agent.pane === recorded.pane);
-    if (named.length === 0 && recorded.pane && !paneListed) {
+    // A CLI herdr has no agent kind for can be left out of the agent list while its pane is
+    // still there: a recorded pane whose process the host still reads is present, never a pane
+    // to launch beside. The pause proves it the seat's from fresh reads before anything acts.
+    const paneAnswers = reading !== undefined && reading !== null;
+    if (named.length === 0 && recorded.pane && !paneListed && !paneAnswers) {
       // The old workspace stays when the host still lists it. A listed workspace still holds
       // a pane — herdr closes a workspace with its last pane — so it is named, not closed.
       const leftWorkspace = recorded.workspace !== undefined
@@ -1108,20 +1112,29 @@ function seatPlan(
         : undefined;
       return { ...planned, replacedPane: recorded.pane, ...(leftWorkspace ? { leftWorkspace } : {}) };
     }
-    // A seat waiting for trust is found by its recorded pane even before herdr names it; the
-    // pause verifies the pane, workspace label and process before finishing it.
-    const onRecorded =
-      recorded.waiting.classification === 'trust' && recorded.pane !== undefined && named.length <= 1
-        ? known.find((agent) => agent.pane === recorded.pane && (agent.name === null || agent.name === seat.name))
-        : undefined;
+    // A seat waiting at any dialog is found by its recorded pane even before herdr names it: a
+    // seat is named only once it reaches its prompt, so a dialog met at launch (trust, a
+    // question, a permission) leaves the pane unnamed, or unlisted for a CLI herdr has no agent
+    // kind for. The pause verifies the pane, workspace label and process before acting on it.
+    const recordedEntry = recorded.pane === undefined ? undefined : known.find((agent) => agent.pane === recorded.pane);
+    // Trust keeps its rule that the recorded pane wins over one other pane of its name; any
+    // other dialog is found there only while no pane carries its name.
+    const byRecorded = recorded.waiting.classification === 'trust' ? named.length <= 1 : named.length === 0;
+    const onRecorded = recorded.pane !== undefined && byRecorded
+      ? recordedEntry !== undefined
+        ? (recordedEntry.name === null || recordedEntry.name === seat.name ? recordedEntry : undefined)
+        : paneAnswers && recorded.workspace !== undefined ? { pane: recorded.pane, workspace: recorded.workspace } : undefined
+      : undefined;
     const live = onRecorded ?? (named.length === 1 ? named[0] : undefined);
+    // Its recorded pane is still there under another seat's name: not gone, and not this seat's.
+    const held = recordedEntry !== undefined && recordedEntry.name !== null && recordedEntry.name !== seat.name;
     return {
       ...planned,
       ...(recorded.stage ? { stage: recorded.stage } : {}),
       ...(live ? { pane: live.pane, workspace: live.workspace ?? recorded.workspace } : {}),
       waiting: recorded.waiting,
       ...(recorded.launched ? { waitingLaunched: recorded.launched } : {}),
-      ...(live ? {} : { resumeGap: named.length === 0 ? 'none' as const : 'many' as const }),
+      ...(live ? {} : { resumeGap: named.length > 1 ? 'many' as const : held ? 'held' as const : 'none' as const }),
     };
   }
   // A record with no process identity cannot prove its pane. A bare shell or another model is

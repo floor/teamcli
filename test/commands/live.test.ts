@@ -3246,7 +3246,7 @@ describe('team up, a session that was restored', () => {
       workspaces: () => [{ id: 'synthetic-ws-2', label: 'deepseek-acme · implementer' }, { id: 'synthetic-ws-3', label: 'deepseek-acme-2 · implementer' }],
     }, made));
     expect(code).toBe(1);
-    expect(io.out).toContain('claude-coordinator-acme: left out: its waiting pane is gone\n');
+    expect(io.out).toContain('claude-coordinator-acme: left out: the multiplexer names another seat in its recorded pane; nothing renamed, nothing closed, the state as it was\n');
     // The pane is never read, nothing is renamed and nothing is closed — the refusal is the
     // whole of what happens. The forged record and the seat that really owns the pane both
     // stand exactly as the file had them.

@@ -2111,7 +2111,9 @@ export async function executePlan(
               kind: 'left out',
               reason: op.resumeGap === 'many'
                 ? 'herdr lists more than one agent of this name; left as it is'
-                : 'its waiting pane is gone',
+                : op.resumeGap === 'held'
+                  ? 'the multiplexer names another seat in its recorded pane; nothing renamed, nothing closed, the state as it was'
+                  : 'its waiting pane is gone',
             },
             op.resumeGap === 'none' ? `  its record still names it; ${op.repairLine}, clears it\n` : '',
           );
