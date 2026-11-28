@@ -105,7 +105,7 @@ import { wakeTrigger, wakeWordsFor, type WakeWords } from '../send/wake.ts';
 import { DELIVERY_LEGS } from '../settings/inherit.ts';
 import { messageKeyState } from '../store/keys.ts';
 import { MailPass, STUCK_MARKER } from './mail-pass.ts';
-import { passPaneProcesses, passPaneScreen, passPaneScreenAsync, passPaneStatus, type RetryScene } from './retry.ts';
+import { notePassScreen, passPaneProcesses, passPaneScreen, passPaneScreenAsync, passPaneStatus, type RetryScene } from './retry.ts';
 import { climbUnreadLead } from './status-events.ts';
 import { attemptGate, incarnationOf, prepareAttemptAs, sentWakeLines, tokenText, type GateOutcome } from '../queue/wake-attempt.ts';
 import { deactivate, floorPass } from '../queue/floor.ts';
@@ -157,6 +157,10 @@ function windowForSeat(window: UnreadWindow, seat: Seat): number {
  *  either way. */
 export type UnreadOptions = UnreadWindow & {
   noNudge?: boolean;
+  /** No key at all goes into any pane this pass (`--no-nudge`, a team hold): the housekeeping
+   *  that takes TeamCLI's own leftovers out is held too. `noNudge` alone (an unverified pace)
+   *  holds the wakes, not the housekeeping. */
+  keysHeld?: boolean;
   /** Seats this pass already rang with their message-display line: the ring and the unread wake
    *  now type the same line, so a seat rung this pass is not woken a second time. */
   rung?: ReadonlySet<string>;
@@ -965,6 +969,63 @@ function paneStillSeats(scene: RetryScene, seatName: string, pane: string, conve
   }
 }
 
+/** The terminal host's own agent list, read fresh, names exactly this seat on exactly this pane,
+ *  and the seat on no other pane. */
+function paneNamesSeat(scene: RetryScene, seatName: string, pane: string): boolean {
+  const owner = scene.sources.keyOwner;
+  if (owner === undefined) return true;
+  try {
+    const agents = owner.agents(scene.session);
+    if (agents === null) return false;
+    const onPane = agents.filter((agent) => agent.pane === pane);
+    return onPane.length === 1 && onPane[0]?.name === seatName && agents.filter((agent) => agent.name === seatName).length === 1;
+  } catch {
+    return false;
+  }
+}
+
+/** Fallback screen reads the housekeeping may add to one pass for panes the pass did not read. */
+const HOUSEKEEPING_READS = 2;
+
+/**
+ * TeamCLI's own leftovers, taken out of every seat's box at the start of the unread pass: the
+ * exit text a typed stop left, or an own wake line. Housekeeping, not a wake: it does not wait for
+ * mail being due, a resume, a presence reading, a live typed route or a verified pace. Seen live on
+ * 2026-11-28: every md3io GPT seat held weeks-old mail too old to be retried, so the clear behind
+ * the wake path was never reached, and a paused team's seats were never reached either. Only an
+ * idle or done seat is looked at; a pane the pass did not read gets at most `HOUSEKEEPING_READS`
+ * fallback reads, inside the pass's own read budget.
+ */
+export async function clearOwnLeftovers(scene: RetryScene, home: string): Promise<void> {
+  let reads = 0;
+  for (const seat of scene.team.seats) {
+    if (seat.human === true || seat.stopped === true || isMainOrchestrator(scene.team, seat.name)) continue;
+    const agents = scene.live.agents.filter((agent) => agent.name === seat.name);
+    const agent = agents.length === 1 ? agents[0] : undefined;
+    if (agent === undefined || agent.pane === scene.ownPane) continue;
+    // The pass's own agent list word: a housekeeping look asks the host nothing more.
+    if (agent.status !== 'idle' && agent.status !== 'done') continue;
+    let screen: string | null;
+    if (agent.pane in scene.live.screens) screen = scene.live.screens[agent.pane] ?? null;
+    else if (scene.live.processes === undefined && scene.sources.screenAsync === undefined) {
+      // A direct scene with no snapshot: one read, kept for the rest of the pass to see.
+      screen = scene.sources.screen(agent.pane, scene.session);
+      notePassScreen(scene, agent.pane, screen);
+    } else {
+      if (reads >= HOUSEKEEPING_READS) continue;
+      reads += 1;
+      screen = await passPaneScreenAsync(scene, agent.pane);
+    }
+    if (screen === null) continue;
+    const dropDir = seatMailDirIn(scene.dir, scene.session, seat.name);
+    const adapterSeat = claudeAdapterRoot(seat.cli, scene.root, home, seat.webhook !== undefined);
+    // An own wake line is left to the wake below when mail may wait: it takes the line out and
+    // types nothing over it this pass. The exit text never waits.
+    const mailWaits = scene.mail === undefined || scene.mail.unread(seat.name).length > 0;
+    await clearLeftoverExit(scene, seat, dropDir, adapterSeat, mailWaits, home, screen);
+  }
+}
+
 /**
  * The exit text a stop typed and never confirmed — `/exit` under Codex's slash popup, from
  * 2026-11-22 until stops stopped typing (src/launch/stop-signal.ts) — still sitting in a seat's box.
@@ -973,12 +1034,12 @@ function paneStillSeats(scene: RetryScene, seatName: string, pane: string, conve
  * record beside the seat's mail), under the seat lock and the per-key pane proof, and the outcome
  * is logged once. A person's pane and the main orchestrator's are never keyed.
  */
-async function clearLeftoverExit(scene: RetryScene, seat: Seat, dropDir: string, adapterSeat: boolean, mailWaits: boolean, home: string): Promise<void> {
+async function clearLeftoverExit(scene: RetryScene, seat: Seat, dropDir: string, adapterSeat: boolean, mailWaits: boolean, home: string, read?: string | null): Promise<void> {
   if (seat.human === true || isMainOrchestrator(scene.team, seat.name)) return;
   const agents = scene.live.agents.filter((agent) => agent.name === seat.name);
   const pane = agents.length === 1 ? agents[0]?.pane : undefined;
   if (pane === undefined || pane === scene.ownPane) return;
-  const screen = passPaneScreen(scene, pane);
+  const screen = read === undefined ? passPaneScreen(scene, pane) : read;
   if (screen === null || readScreen(seat.cli, screen).kind !== 'unsent') return;
   // The exit text always; an own wake line only when no mail waits, since the wake below takes
   // its own leftover out before typing again. A rules line is left for its launch to report.
@@ -996,8 +1057,13 @@ async function clearLeftoverExit(scene: RetryScene, seat: Seat, dropDir: string,
     } catch {
       return;
     }
+    // The pane must still be the seat's before each key: the launch proof, or — for a pane the
+    // terminal host restored, whose pids the record no longer names — the host's own agent list
+    // naming exactly this seat on exactly this pane. The box holds only TeamCLI's text either way.
+    let refusedWhy: string | null = null;
     const clearing = {
-      beforeEachKey: () => paneStillSeats(scene, seat.name, pane, adapterSeat),
+      beforeEachKey: () => paneStillSeats(scene, seat.name, pane, adapterSeat, (why) => { refusedWhy = why; })
+        || paneNamesSeat(scene, seat.name, pane),
       claim: (one: string) => claimLineClear(dropDir, one),
       // The CLI's own frame may leave empty rows in the box under the line (Codex 6.1).
       emptyRows: true as const,
@@ -1008,8 +1074,14 @@ async function clearLeftoverExit(scene: RetryScene, seat: Seat, dropDir: string,
     if (cleared === null || cleared.repeat === true) return;
     // A line taken out, or no key reached the pane: the clear is given back for a later leftover.
     if (cleared.removed || !cleared.pressed) settleLineClear(dropDir);
-    // Said when a key reached the pane, so a pane that refuses its key is not logged each pass.
-    if (!cleared.pressed) return;
+    // A refused key is said once while it lasts, never each pass and never silently.
+    if (!cleared.pressed) {
+      const why = refusedWhy ?? cleared.note;
+      if (firstHold(dropDir, `own-clear-refused:${why}`, '.own-clear-refused.json')) {
+        logLine(join(scene.root, '.agents'), 'watch', seat.name, `its box holds TeamCLI's own ${own.kind === 'exit' ? `exit text (${exit})` : 'wake line'}; the clear was refused: ${why}`, scene.now);
+      }
+      return;
+    }
     const what = own.kind === 'exit'
       ? `its box held this CLI's exit text (${exit}), left by an earlier typed stop: ${cleared.note}`
       : `its box held TeamCLI's own wake line, not submitted: ${cleared.note}`;
@@ -1210,6 +1282,9 @@ function tellFloorDark(scene: RetryScene, home: string, body: string, activatedA
 export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions): Promise<void> {
   const home = scene.home;
   if (home === undefined) return;
+  // Housekeeping first: a watch that types nothing at all (`--no-nudge`, a team hold) presses no
+  // key either; every other pass takes TeamCLI's own leftovers out, wakes or none.
+  if (options.keysHeld !== true) await clearOwnLeftovers(scene, home);
   if (options.noNudge === true) return;
   const pendingOwned = options.heldDropRetry !== false;
   const key = messageKeyState(home);
@@ -1315,8 +1390,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     // after `team resume` serves it. The hold is logged once per pause (src/watch/wake-pause.ts).
     const pausedHold = wakePauseOf(pauseState(), seat.name, isLeadSeat(scene, seat.name) || isMainOrchestrator(scene.team, seat.name));
     if (pausedHold !== null) {
-      // Taking TeamCLI's own leftover out of the box is not work: it does not wait for a resume.
-      await clearLeftoverExit(scene, seat, seatMailDirIn(scene.dir, scene.session, seat.name), claudeAdapterRoot(seat.cli, scene.root, home, seat.webhook !== undefined), false, home);
+      // TeamCLI's own leftover was already taken out above (`clearOwnLeftovers`): that is not work.
       const waitingNow = mail.unread(seat.name).length;
       if (waitingNow > 0 && firstHoldOfPause(seatMailDirIn(scene.dir, scene.session, seat.name), pausedHold)) {
         logLine(join(scene.root, '.agents'), 'watch', seat.name, wakePauseWords(pausedHold, waitingNow), scene.now);
@@ -1405,10 +1479,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     // A box holding exactly a line TeamCLI typed (the exit text of a typed stop, an own wake line)
     // is its own leftover, never a person's draft. A seat with no mail has it cleared here, once
     // and logged once; a seat with mail has it taken out by the wake below, before any new line.
-    if (unread.length === 0 && fresh.length === 0) {
-      await clearLeftoverExit(scene, seat, dropDir, adapterSeat, false, home);
-      continue;
-    }
+    if (unread.length === 0 && fresh.length === 0) continue;
     // The seat's class is read only for a seat something waits at: the window is the one its
     // delivery class earns, and a seat with nothing unread costs no read.
     const leadWindow = scene.team.watch.leadUnreadAfter;

@@ -40,8 +40,8 @@ export function wakeHoldPath(dropDir: string): string {
 /** True when this hold (`key`) has not been logged yet, and records it as logged. One record per
  *  seat: a different hold is logged again, and so is the same one after `endHold`. An unwritable
  *  record says the hold again next pass rather than never. */
-export function firstHold(dropDir: string, key: string): boolean {
-  const path = wakeHoldPath(dropDir);
+export function firstHold(dropDir: string, key: string, name = '.wake-hold.json'): boolean {
+  const path = join(dropDir, name);
   try {
     if ((JSON.parse(readFileSync(path, 'utf8')) as { hold?: unknown }).hold === key) return false;
   } catch {

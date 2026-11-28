@@ -2072,7 +2072,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
                 },
               }),
             },
-            { unreadAfter: inForce.unreadAfter, seatWindow: unreadWindowOf, rung, heldDropRetry, ...(quiet || !paceVerified ? { noNudge: true } : {}) },
+            { unreadAfter: inForce.unreadAfter, seatWindow: unreadWindowOf, rung, heldDropRetry, ...(quiet || !paceVerified ? { noNudge: true } : {}), ...(quiet || foreign ? { keysHeld: true } : {}) },
           );
           reportUnreadDrops(
             { dir, session, root, home: sources.home, team, live, processes, readOptions, ownPane, sources, now: sources.now(), say, ...(mail === undefined ? {} : { mail }),

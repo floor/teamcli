@@ -654,6 +654,65 @@ describe('wakeUnreadDrops', () => {
       expect(calls).toEqual([]);
     });
 
+    // The live conditions of 2026-11-28 after aa2744f19: every md3io GPT seat held weeks-old mail
+    // too old to be retried, so the wake path that took the leftover out was never reached; the
+    // floor team was paused. The clear is housekeeping and runs ahead of all of that.
+    const OLD = 23 * 24 * 60 * MIN;
+    const leftoverRun = async (setup: (made: World) => void, options: Partial<Parameters<typeof wakeUnreadDrops>[1]> = {}, extra: Partial<RetrySources> = {}, live?: Live) => {
+      const { made, team } = codexLead();
+      const dropDir = seedMessage(made, 'acme', 'lead', UNREAD_A, 'from the owner\n\nweeks old', new Date(NOW.getTime() - OLD));
+      // Woken long ago and never read: its one wake is spent, so no wake is due for it again.
+      writeFileSync(wakePath(dropDir, UNREAD_A), `${JSON.stringify({ id: UNREAD_A, at: new Date(NOW.getTime() - OLD).toISOString(), state: 'typed' })}\n`);
+      setup(made);
+      const one = pane(LIVE_EXIT);
+      const keys: string[] = [];
+      const calls: { line: string; emptyBoxOnly?: true }[] = [];
+      const sources = { ...withClear(liveBindings(one, calls, []), one, keys, true), ...extra };
+      const scene = sceneOf(made, team, one, [], { sources, ...(live === undefined ? {} : { live }) });
+      await wakeUnreadDrops(scene, { unreadAfter: N, ...options });
+      return { made, keys, calls, one };
+    };
+
+    test('a seat whose only mail is weeks old still has its leftover cleared', async () => {
+      const at = await leftoverRun(() => {});
+      expect(at.keys).toEqual(['ctrl+u', 'ctrl+k']);
+      expect(at.calls).toEqual([]);
+    });
+
+    test('a seat of a paused team, or one its presence holds, still has its leftover cleared', async () => {
+      const paused = await leftoverRun((made) => updateState(made.dir, (state) => {
+        state.pause = { by: 'owner', at: '2026-10-17T03:00:00.000Z', stops: [{ seat: 'helper' }] };
+        state.seat_pauses = { lead: { by: 'owner', at: '2026-10-17T03:00:00.000Z', stops: [{ seat: 'lead' }] } };
+      }));
+      expect(paused.keys).toEqual(['ctrl+u', 'ctrl+k']);
+      const { made, team } = codexLead();
+      const one = pane(LIVE_EXIT);
+      const keys: string[] = [];
+      seedMessage(made, 'acme', 'helper', UNREAD_B, 'for the helper', new Date(NOW.getTime() - MIN));
+      await wakeUnreadDrops({ ...sceneOf(made, team, one, [], { sources: withClear(liveBindings(one, [], []), one, keys, true) }), nativeHeld: new Set(['lead']) }, { unreadAfter: N });
+      expect(keys).toEqual(['ctrl+u', 'ctrl+k']);
+    });
+
+    test('an unverified pace holds the wakes, not the clear; a watch that types nothing holds both', async () => {
+      expect((await leftoverRun(() => {}, { noNudge: true })).keys).toEqual(['ctrl+u', 'ctrl+k']);
+      expect((await leftoverRun(() => {}, { noNudge: true, keysHeld: true })).keys).toEqual([]);
+    });
+
+    test('a pane the host names for the seat is cleared though its launch proof fails; neither is refused, logged once', async () => {
+      const named = { agents: () => [{ name: 'lead', pane: 'w1:p1' }], processes: () => null, processStart: () => null };
+      expect((await leftoverRun(() => {}, {}, { keyOwner: named })).keys).toEqual(['ctrl+u', 'ctrl+k']);
+      const nobody = { agents: () => [], processes: () => null, processStart: () => null };
+      const { made, team } = codexLead();
+      seedMessage(made, 'acme', 'lead', UNREAD_A, 'weeks old', new Date(NOW.getTime() - OLD));
+      const one = pane(LIVE_EXIT);
+      const keys: string[] = [];
+      const sources = { ...withClear(liveBindings(one, [], []), one, keys, true), keyOwner: nobody };
+      for (let pass = 0; pass < 3; pass++) await wakeUnreadDrops(sceneOf(made, team, one, [], { sources }), { unreadAfter: N });
+      expect(keys).toEqual([]);
+      const refused = readFileSync(join(made.dir, 'team.log'), 'utf8').split('\n').filter((line) => line.includes('the clear was refused'));
+      expect(refused).toHaveLength(1);
+    });
+
     test('a person\'s draft that starts with the exit text is not cleared', async () => {
       const { made, team } = codexLead();
       seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nfor the helper', new Date(NOW.getTime() - MIN));

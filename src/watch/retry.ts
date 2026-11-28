@@ -152,10 +152,26 @@ export function passPaneStatus(scene: RetryScene, pane: string, agentStatus?: st
 
 const fallbackScreens = new WeakMap<Live, Map<string, string | null>>();
 
+/** Screens a direct scene (no snapshot) already read once this pass, by scene: the later look at
+ *  the same pane in the same pass sees that read, and the next pass reads again. */
+const sceneScreens = new WeakMap<RetryScene, Map<string, string | null>>();
+
+/** Keeps one direct read for the rest of this scene's pass. */
+export function notePassScreen(scene: RetryScene, pane: string, screen: string | null): void {
+  let held = sceneScreens.get(scene);
+  if (held === undefined) {
+    held = new Map();
+    sceneScreens.set(scene, held);
+  }
+  held.set(pane, screen);
+}
+
 /** The pane's visible screen from the pass's live snapshot when present, falling back to
  *  `sources.screen` only for minimal test scenes whose `live` snapshot omits pane readings. */
 export function passPaneScreen(scene: RetryScene, pane: string): string | null {
   if (pane in scene.live.screens) return scene.live.screens[pane] ?? null;
+  const noted = sceneScreens.get(scene);
+  if (noted !== undefined && noted.has(pane)) return noted.get(pane) ?? null;
   const cached = fallbackScreens.get(scene.live);
   if (cached !== undefined && cached.has(pane)) return cached.get(pane) ?? null;
   if (scene.live.processes !== undefined || scene.sources.screenAsync !== undefined) return null;
@@ -166,6 +182,8 @@ export function passPaneScreen(scene: RetryScene, pane: string): string | null {
  *  awaited `sources.screenAsync` read per pass when the snapshot screen map omits the pane. */
 export async function passPaneScreenAsync(scene: RetryScene, pane: string): Promise<string | null> {
   if (pane in scene.live.screens) return scene.live.screens[pane] ?? null;
+  const noted = sceneScreens.get(scene);
+  if (noted !== undefined && noted.has(pane)) return noted.get(pane) ?? null;
   let cached = fallbackScreens.get(scene.live);
   if (cached !== undefined && cached.has(pane)) return cached.get(pane) ?? null;
   if (scene.sources.screenAsync !== undefined) {
