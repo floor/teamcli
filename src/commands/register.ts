@@ -25,9 +25,10 @@ import { noteLaunchedPane } from '../file/launched-file.ts';
 import { withoutFileOffer } from '../file/load.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import { displayAgent, workspaceLabel } from '../file/sections/seats.ts';
-import type { Seat } from '../file/types.ts';
+import type { Seat, TeamFile } from '../file/types.ts';
 import { entityGrantAdmits, grantGate, logGranted } from '../grant.ts';
-import { agentList, agentRename, agentStatus, paneForeground, paneProcesses, paneRead, reportDisplayAgent, sessionState, SIDEBAR_TTL_CAP_MS, workspaceRename, type HerdrAgent, type PaneProcesses, type SessionState } from '../herdr.ts';
+import { agentList, agentRename, agentStatus, paneCwd, paneForeground, paneProcesses, paneRead, reportDisplayAgent, sessionState, SIDEBAR_TTL_CAP_MS, workspaceList, workspacePanes, workspaceRename, type HerdrAgent, type PaneProcesses, type SessionState } from '../herdr.ts';
+import { declaredSeatFolders, teamPlaces, teamSeatReading } from '../launch/orphan-records.ts';
 import { sidebarPolicy } from '../settings/sidebar-policy.ts';
 import { cleanedIo, type Command, type Io } from '../io.ts';
 import { reportedLiveAgent } from '../launch/agent.ts';
@@ -50,7 +51,7 @@ import { registerLaunch } from '../registry/sync.ts';
 import { teamIdOf } from '../registry/teams.ts';
 import { refreshAgentAddress } from '../send/address.ts';
 import { nativePushBindingFor } from '../send/push.ts';
-import { emptySession, mintSeatId, readState, seatOfFile, updateState, type SeatState } from '../state.ts';
+import { emptySession, mintSeatId, readState, seatOfFile, updateState, type SeatState, type SessionState as StateSession } from '../state.ts';
 import { approvalStanding, type Standing } from '../store/store.ts';
 import { readScreen, type Screen } from '../watch/screen.ts';
 
@@ -96,6 +97,12 @@ export type RegisterSources = {
   /** The approval standing a waiting-for-trust seat's rules file is written under. */
   standing?: (root: string) => Standing;
   agentStatus?: (session: string, pane: string) => string | null;
+  /** The session's workspaces with their titles, the panes in one, and the folder a pane was
+   *  started in: what proves a seat whose record lost its pane is the pane `--pane` names
+   *  (src/launch/orphan-panes.ts). Left out, no such re-attach is made and the record refuses. */
+  workspaces?: (session: string) => { id: string; label: string }[] | null;
+  workspacePanes?: (session: string, workspace: string) => string[] | null;
+  paneCwd?: (session: string, pane: string) => string | null;
   now: () => Date;
 };
 
@@ -112,6 +119,9 @@ export const realSources: RegisterSources = {
   renameAgent: realRename,
   standing: (root) => approvalStanding(root, homedir()),
   agentStatus: (session, pane) => agentStatus(pane, session),
+  workspaces: (session) => workspaceList(session),
+  workspacePanes: (session, workspace) => workspacePanes(workspace, session),
+  paneCwd: (session, pane) => paneCwd(pane, session),
   now: () => new Date(),
 };
 
@@ -649,8 +659,14 @@ export async function runRegister(argv: string[], io: Io, sources: RegisterSourc
   if (holder !== undefined) return paneTakenRefused(io, json, pane, holder[0], session);
 
   // A record that names another pane — or no pane at all, a launch this command did not finish —
-  // is not overwritten from here: that is the owner's `team down`, then `team up`.
-  if (held !== undefined && held.pane !== pane) {
+  // is not overwritten from here: that is the owner's `team down`, then `team up`. One case is
+  // re-attached instead: the record names no live pane (none, or one the host lists nowhere —
+  // what a host restore can leave), and the pane `--pane` names is the seat itself by the same
+  // test `team check` reads it by: under the seat's title, in the seat's own folder, running the
+  // seat's CLI, not a bare shell, and claimed by no record (src/launch/orphan-panes.ts).
+  const reattach = held !== undefined && held.pane !== pane && paneArg !== undefined
+    && lostSeatPane(sources, team, root, session, recorded, seat, pane);
+  if (held !== undefined && held.pane !== pane && !reattach) {
     return recordedRefused(io, json, name, pane, held.pane);
   }
 
@@ -686,6 +702,50 @@ export async function runRegister(argv: string[], io: Io, sources: RegisterSourc
   const rootContinuity = seatProcessVerdict(held?.launched, procs);
   if (rootContinuity !== 'same' && !mayLaunchSeats(walked)) {
     return launchOnlyRefused(io, json, name, pane, dry, unblockRoot(args.values));
+  }
+
+  // The seat itself, on a pane its record lost: the record takes the pane back — its pane, its
+  // workspace, the process identity in front of it, and the conversation herdr reports there —
+  // and herdr names the pane as the seat. Nothing else is written, and the pane is not touched:
+  // no key, no line, no close, no relaunch.
+  if (reattach && held !== undefined) {
+    const workspace = listed?.workspace ?? workspaceOfPane(sources, session, pane);
+    const line = `${plainLine(name)}: ${dry ? 'would re-attach' : 're-attached'} — pane ${plainLine(pane)}; its record named ${held.pane === undefined ? 'no pane' : `pane ${plainLine(held.pane)}, which the host lists nowhere`}; ${dry ? 'the pane would be named' : 'the pane was named'} ${plainLine(name)}, nothing ${dry ? 'would be' : 'was'} launched or closed`;
+    if (!dry) {
+      const now = sources.now();
+      const renamed = listed?.name === name || (sources.renameAgent ?? realRename)(session, pane, name);
+      if (!renamed) logLine(dir, 'register', callerLabel(walked), `the pane was not named ${name}: herdr did not take the rename`, now);
+      updateState(dir, (state) => {
+        const current = (state.sessions[session] ??= emptySession());
+        const carried = current.seats[name] ?? held;
+        current.seats[name] = {
+          ...carried,
+          pane,
+          ...(workspace === undefined ? {} : { workspace }),
+          launched: identity,
+          ...(listed?.session ? { agent_session: listed.session } : {}),
+        };
+      });
+      logLine(dir, 'register', callerLabel(walked), `${name}: re-attached — pane ${pane}${workspace === undefined ? '' : ` in workspace ${workspace}`}`, now);
+    }
+    if (json) {
+      writeJson(io, 'team.register', {
+        format: 1,
+        dry_run: dry,
+        status: dry ? 'dry-run' : 'reattached',
+        action_summary: dry ? 'dry run: nothing was run' : line,
+        project: team.project,
+        session,
+        seat: name,
+        pane,
+        ...(dry ? { plan: [{ step: 'register', seat: name, detail: line, prefix: '+' }] } : {}),
+        notes: jsonNotes,
+      });
+    } else {
+      out.stdout(`${line}\n`);
+    }
+    // exit: register.ready
+    return 0;
   }
 
   // Already recorded on this pane, and ready: the seat is not relaunched and its screen is not
@@ -1121,4 +1181,44 @@ function relabel(
     sources.reportDisplayAgent ?? ((s, p, text, ttl = SIDEBAR_TTL_CAP_MS) => reportDisplayAgent(p, text, s, ttl))
   )(session, pane, display, ttlMs);
   if (!reported) out.stdout(`${plainLine(name)}: its display was not reported\n`);
+}
+
+/** Whether the seat's record names no live pane and `pane` is the seat itself by the test
+ *  `team check` reads it by (src/launch/orphan-panes.ts). A reading the host cannot give is no. */
+function lostSeatPane(
+  sources: RegisterSources,
+  team: TeamFile,
+  root: string,
+  session: string,
+  recorded: StateSession,
+  seat: Seat,
+  pane: string,
+): boolean {
+  if (sources.workspaces === undefined || sources.workspacePanes === undefined) return false;
+  const reading = teamSeatReading({
+    declared: team.seats,
+    root,
+    home: sources.home,
+    session,
+    state: recorded,
+    seats: [{ name: seat.name, folders: declaredSeatFolders({ ...team, session }, seat, root, sources.home, recorded) }],
+    places: teamPlaces({ ...team, session }, root, sources.home),
+    reads: {
+      workspaces: sources.workspaces(session),
+      agents: sources.agents(session),
+      workspacePanes: (workspace) => sources.workspacePanes?.(session, workspace) ?? null,
+      paneCwd: (one) => sources.paneCwd?.(session, one) ?? null,
+      processes: (one) => sources.processInfo(session, one),
+      foreground: (one) => sources.foreground?.(session, one) ?? null,
+    },
+  });
+  return reading.seatPanes.some((one) => one.seat === seat.name && one.pane === pane);
+}
+
+/** The workspace the host lists a pane in, read from the workspaces' own pane lists. */
+function workspaceOfPane(sources: RegisterSources, session: string, pane: string): string | undefined {
+  for (const workspace of sources.workspaces?.(session) ?? []) {
+    if (sources.workspacePanes?.(session, workspace.id)?.includes(pane) === true) return workspace.id;
+  }
+  return undefined;
 }
