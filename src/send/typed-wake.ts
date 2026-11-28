@@ -553,11 +553,14 @@ export async function clearLeftoverWake(
   if (line === undefined) return null;
   await host.wait(settleMs);
   if (!sitting(await host.read(pane), line)) return null;
-  if (options.claim !== undefined && !options.claim(line)) {
+  // The exit key's attempt is its own: a clear an earlier build spent on the wake line's keys
+  // (which Codex ignores under its slash popup) does not use up this one.
+  const byExitKey = exitKey !== null && line === exitText;
+  if (options.claim !== undefined && !options.claim(byExitKey ? `${line} (${exitKey})` : line)) {
     return { line, removed: false, pressed: false, repeat: true, note: 'the line already had its one clear; no key was pressed' };
   }
   const fenced = options.beforeEachKey === undefined ? host : keyFenced(host, undefined, options.beforeEachKey);
-  if (exitKey !== null && line === exitText) return clearByExitKey(host, fenced, pane, cli, line, exitKey, settleMs, options.emptyRows === true);
+  if (byExitKey) return clearByExitKey(host, fenced, pane, cli, line, exitKey, settleMs, options.emptyRows === true);
   if (keys.length === 0) return { line, removed: false, pressed: false, note: 'the profile names no clear key for this line; no key was pressed' };
   let pressed = false;
   for (const key of keys) {

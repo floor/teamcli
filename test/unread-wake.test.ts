@@ -644,6 +644,20 @@ describe('wakeUnreadDrops', () => {
       expect(said.filter((line) => line.includes('exit text (/exit)'))).toEqual([]);
     });
 
+    test('a clear an earlier build spent on ctrl+u and ctrl+k does not use up the exit key\'s one attempt', async () => {
+      const { made, team } = codexLead();
+      seedMessage(made, 'acme', 'helper', UNREAD_A, 'for the helper', new Date(NOW.getTime() - MIN));
+      const leadDir = seatMailDirIn(made.dir, 'acme', 'lead');
+      mkdirSync(leadDir, { recursive: true });
+      // What 3b02127bd left on all six live seats: the one clear taken for `/exit`, not settled.
+      writeFileSync(wakeClearPath(leadDir), `${JSON.stringify({ line: '/exit' })}\n`);
+      const one = pane(LIVE_EXIT);
+      const keys: string[] = [];
+      await wakeUnreadDrops(sceneOf(made, team, one, [], { sources: withClear(liveBindings(one, [], []), one, keys, true) }), { unreadAfter: N });
+      expect(keys).toEqual(BACKSPACES);
+      expect(one.screen).toBe(CODEX_IDLE);
+    });
+
     test('anything else in the box mid-clear stops it at once', async () => {
       const { made, team } = codexLead();
       seedMessage(made, 'acme', 'helper', UNREAD_A, 'for the helper', new Date(NOW.getTime() - MIN));
