@@ -220,6 +220,19 @@ export function boxHoldsTextAndEmptyRow(cli: string, text: string, screen: strin
   return box !== null && box.first === text && box.rows.length === 1 && box.rows[0] === '';
 }
 
+/** Whether the box shows exactly `text` on its input row and nothing but empty rows under it —
+ *  the frame Codex 6.1 left after a typed stop's `/exit` under its slash popup, measured live on
+ *  2026-11-28 (`› /exit`, two blank rows, the status row; the profile's one frame row taken, one
+ *  empty row left inside the box). The empty rows are the CLI's own frame, never typed text: a
+ *  row that holds anything makes this false. False for a box that is not readable. */
+export function boxHoldsTextAndEmptyRows(cli: string, text: string, screen: string | undefined, options?: ScreenOptions): boolean {
+  if (screen === undefined) return false;
+  if (readFoldMark(cli, screen)) return false;
+  if (readScreen(cli, screen, options).kind !== 'unsent') return false;
+  const box = readBox(cli, screen, options);
+  return box !== null && box.first === text && box.rows.every((row) => row.trim() === '');
+}
+
 /** How long an exit typing waits, on a profile that declares `exit_completion`, between the box
  *  reading back as the exit text and the Enter, so the CLI's own completion row has settled.
  *  Muse Code 1.4.14, measured on a scratch pane (echo provider): the row appears about 21 ms

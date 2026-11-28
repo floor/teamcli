@@ -414,6 +414,13 @@
       "provenance": "constructed"
     },
     {
+      "file": "codex/2026-11-28/exit-leftover-ansi.txt",
+      "cli": "codex",
+      "classify": "unsent",
+      "composer": "unsent",
+      "provenance": "capture"
+    },
+    {
       "file": "codex/0.157.0/blank-middle.txt",
       "cli": "codex",
       "classify": "unsent",

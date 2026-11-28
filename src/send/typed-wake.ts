@@ -16,7 +16,7 @@ import { typedWakeMaxFor } from './readable-wake.ts';
 // line, and the profile's `working` rule is the acknowledgement.
 import { writeFileSync } from '../host/guarded-fs.ts';
 import { agentPromptAsync, paneReadAsync, pressEnterAsync, sendKeyAsync, typeTextAsync } from '../herdr.ts';
-import { boxHoldsText } from '../launch/deliver.ts';
+import { boxHoldsText, boxHoldsTextAndEmptyRows } from '../launch/deliver.ts';
 import { captureDraft, dropPathOf, keepDraft, keepSeatDraft } from './deliver.ts';
 import { profileFor, WAKE_IDLE_SETTLE_FLOOR_MS, WAKE_IDLE_SETTLE_MS } from '../profiles/profile.ts';
 import { classifyComposer, readBox, readScreen, screenData } from '../watch/screen.ts';
@@ -532,7 +532,7 @@ export async function clearLeftoverWake(
   pane: string,
   cli: string,
   lines: readonly string[],
-  options: { settleMs?: number; beforeEachKey?: () => boolean; claim?: (line: string) => boolean } = {},
+  options: { settleMs?: number; beforeEachKey?: () => boolean; claim?: (line: string) => boolean; emptyRows?: true } = {},
 ): Promise<LeftoverClear | null> {
   const settleMs = options.settleMs ?? WAKE_ENTER_SETTLE_MS;
   const input = profileFor(cli)?.input ?? null;
@@ -540,7 +540,8 @@ export async function clearLeftoverWake(
   if (keys.length === 0 || host.key === undefined) return null;
   const sitting = (screen: string | null, line: string): boolean => screen !== null
     && readScreen(cli, screen, WAKE_SCREEN).kind === 'unsent'
-    && boxHoldsText(cli, line, screen);
+    // `emptyRows`: the line may stand above empty rows of the CLI's own frame (src/watch/own-box.ts).
+    && (boxHoldsText(cli, line, screen) || (options.emptyRows === true && boxHoldsTextAndEmptyRows(cli, line, screen)));
   const first = await host.read(pane);
   const line = lines.find((one) => sitting(first, one));
   if (line === undefined) return null;

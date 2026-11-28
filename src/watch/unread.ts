@@ -987,7 +987,6 @@ async function clearLeftoverExit(scene: RetryScene, seat: Seat, dropDir: string,
   const own = ownBoxText(seat.cli, seat.name, screen, recorded);
   if (own === null || own.kind === 'rules' || (own.kind === 'wake' && mailWaits)) return;
   const exit = own.text;
-  if (!boxHoldsText(seat.cli, exit, screen)) return;
   const lock = acquireSeatLock(scene.dir, scene.session, seat.name);
   if (!('release' in lock)) return;
   try {
@@ -1000,6 +999,8 @@ async function clearLeftoverExit(scene: RetryScene, seat: Seat, dropDir: string,
     const clearing = {
       beforeEachKey: () => paneStillSeats(scene, seat.name, pane, adapterSeat),
       claim: (one: string) => claimLineClear(dropDir, one),
+      // The CLI's own frame may leave empty rows in the box under the line (Codex 6.1).
+      emptyRows: true as const,
     };
     const cleared = scene.sources.clearWakeLine !== undefined
       ? await scene.sources.clearWakeLine(pane, seat.cli, scene.session, [exit], clearing)
@@ -1314,6 +1315,8 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     // after `team resume` serves it. The hold is logged once per pause (src/watch/wake-pause.ts).
     const pausedHold = wakePauseOf(pauseState(), seat.name, isLeadSeat(scene, seat.name) || isMainOrchestrator(scene.team, seat.name));
     if (pausedHold !== null) {
+      // Taking TeamCLI's own leftover out of the box is not work: it does not wait for a resume.
+      await clearLeftoverExit(scene, seat, seatMailDirIn(scene.dir, scene.session, seat.name), claudeAdapterRoot(seat.cli, scene.root, home, seat.webhook !== undefined), false, home);
       const waitingNow = mail.unread(seat.name).length;
       if (waitingNow > 0 && firstHoldOfPause(seatMailDirIn(scene.dir, scene.session, seat.name), pausedHold)) {
         logLine(join(scene.root, '.agents'), 'watch', seat.name, wakePauseWords(pausedHold, waitingNow), scene.now);
@@ -1607,6 +1610,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
         const clearing = {
           beforeEachKey: () => paneStillSeats(scene, seat.name, pane, adapterSeat),
           claim: (one: string) => claimLineClear(dropDir, one),
+          emptyRows: true as const,
         };
         const leftover = scene.sources.clearWakeLine !== undefined
           ? await scene.sources.clearWakeLine(pane, seat.cli, scene.session, lines, clearing)

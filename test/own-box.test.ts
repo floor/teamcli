@@ -41,6 +41,16 @@ describe('what TeamCLI typed, proven by its exact form or its record', () => {
     expect(ownBoxText('codex', 'builder', boxed(line))).toBeNull();
   });
 
+  test('the live Codex frame of 2026-11-28 (`› /exit`, two blank rows, the status row) is TeamCLI\'s own exit text', () => {
+    // Six GPT seats showed this after f5cef8123 was installed, and status still read "unsent text":
+    // the empty frame row in the box made the capture refuse the box.
+    const live = readFileSync(new URL('./fixtures/codex/2026-11-28/exit-leftover-ansi.txt', import.meta.url), 'utf8');
+    expect(ownBoxText('codex', 'builder-codex-1', live)).toEqual({ kind: 'exit', text: '/exit' });
+    // The same frame with a word on its empty row is a draft.
+    const drafted = live.replace(/(\/exit[^\n]*\n[^\n]*\x1b\[48;2;65;69;76m) /, '$1x');
+    expect(ownBoxText('codex', 'builder-codex-1', drafted)).toBeNull();
+  });
+
   test('an empty box and an unreadable screen are nobody\'s', () => {
     expect(ownBoxText('codex', 'builder', null)).toBeNull();
     expect(ownBoxText('codex', 'builder', '')).toBeNull();

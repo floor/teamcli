@@ -13,6 +13,7 @@
 import { readFileSync } from 'node:fs';
 import { profileFor } from '../profiles/profile.ts';
 import { captureDraft } from '../send/deliver.ts';
+import { readBox } from './screen.ts';
 import { isOwnWakeLine } from '../send/typed-wake.ts';
 import { rulesFileHash } from '../launch/rules-file.ts';
 
@@ -35,8 +36,13 @@ function rulesLineProven(text: string): boolean {
 export function ownBoxText(cli: string, seat: string, screen: string | null | undefined, recorded: () => readonly string[] = () => []): { kind: OwnBox; text: string } | null {
   if (screen === null || screen === undefined || screen === '') return null;
   const drawn = captureDraft(cli, screen);
-  if (!('text' in drawn)) return null;
-  const text = drawn.text.trim();
+  // The capture refuses a box drawn over more than one row, since a soft wrap cannot be told
+  // from a newline there. A box whose other rows are all empty holds only its input row: the
+  // CLI's own frame, as Codex 6.1 draws it under `› /exit` (2026-11-28).
+  const box = 'text' in drawn ? null : readBox(cli, screen);
+  const only = box !== null && box.rows.every((row) => row.trim() === '') ? box.first : null;
+  if (!('text' in drawn) && only === null) return null;
+  const text = ('text' in drawn ? drawn.text : only!).trim();
   if (text === '') return null;
   const exit = profileFor(cli)?.exit ?? null;
   if (exit !== null && text === exit) return { kind: 'exit', text };

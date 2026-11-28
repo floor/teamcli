@@ -618,6 +618,42 @@ describe('wakeUnreadDrops', () => {
       expect(at.calls).toHaveLength(1);
     });
 
+    // The live Codex frame of 2026-11-28: `› /exit` over an empty frame row, then the status row.
+    const LIVE_EXIT = readFileSync(new URL('./fixtures/codex/2026-11-28/exit-leftover-ansi.txt', import.meta.url), 'utf8');
+
+    test('the live Codex leftover frame is cleared with no mail waiting', async () => {
+      const { made, team } = codexLead();
+      seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nfor the helper', new Date(NOW.getTime() - MIN));
+      const one = pane(LIVE_EXIT);
+      const keys: string[] = [];
+      const sources = withClear(liveBindings(one, [], []), one, keys, true);
+      await wakeUnreadDrops(sceneOf(made, team, one, [], { sources }), { unreadAfter: N });
+      expect(keys).toEqual(['ctrl+u', 'ctrl+k']);
+    });
+
+    test('the live Codex leftover frame is cleared with mail waiting, before the wake', async () => {
+      const at = leadScene(LIVE_EXIT);
+      await at.run();
+      expect(at.keys).toEqual(['ctrl+u', 'ctrl+k']);
+      expect(at.calls).toEqual([]);
+    });
+
+    test('a paused seat\'s leftover exit text is cleared without waiting for the resume', async () => {
+      const { made, team } = codexLead();
+      seedMessage(made, 'acme', 'lead', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+      updateState(made.dir, (state) => {
+        state.seat_pauses = { lead: { by: 'owner', at: '2026-10-17T03:00:00.000Z', stops: [{ seat: 'lead' }] } };
+      });
+      const one = pane(LIVE_EXIT);
+      const keys: string[] = [];
+      const calls: { line: string; emptyBoxOnly?: true }[] = [];
+      const sources = withClear(liveBindings(one, calls, []), one, keys, true);
+      await wakeUnreadDrops(sceneOf(made, team, one, [], { sources }), { unreadAfter: N });
+      expect(keys).toEqual(['ctrl+u', 'ctrl+k']);
+      // The pause still holds the wake itself.
+      expect(calls).toEqual([]);
+    });
+
     test('a person\'s draft that starts with the exit text is not cleared', async () => {
       const { made, team } = codexLead();
       seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nfor the helper', new Date(NOW.getTime() - MIN));

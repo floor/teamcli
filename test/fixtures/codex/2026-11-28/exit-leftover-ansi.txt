@@ -1,0 +1,10 @@
+[0m[2m  Worked for 1m 14s • Nov 27 at 01:42                                                                                                                                                       [0m
+ 
+[0m[2m• [0mYou have 2 usage limit resets available. Run /usage to use one.
+ 
+[0m[48;2;65;69;76m                                                                                                                                                                                            [0m
+[0m[1m[48;2;65;69;76m›[0m[48;2;65;69;76m /exit                                                                                                                                                                                     [0m
+[0m[48;2;65;69;76m                                                                                                                                                                                            [0m
+[0m[48;2;65;69;76m                                                                                                                                                                                            [0m
+  [0m[38;2;246;226;183mGPT-6.1-Sol high[0m[38;2;169;170;173m · [0m[38;2;242;181;144mContext 53% left[0m[38;2;169;170;173m · [0m[38;2;233;144;169mweekly 73% left[0m
+ 
