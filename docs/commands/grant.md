@@ -44,8 +44,11 @@ grant does not expire. `--name` sets the record's file name; without it the name
 
 The `--send` form writes a send grant: the owner-signed record [`team send`](send.md) reads when
 no rule admits a pair. `--from` is the sender — an agent id, `seat@team` or `session/seat` — and
-`--to` the receiver in the same spellings, a bare seat, or the reserved `orchestrator@<entity>`,
-the lead seat of a team of the sender's own entity. `--expires` is required: an ISO-8601 UTC
+`--to` the receiver in the same spellings, a bare seat, or the lead address: `lead@<team>`, that
+team's lead, or `lead@<entity>`, any team lead of the sender's own entity — the seat holding
+`leads`, whatever its name, and never another entity's. `orchestrator@<team>` is the plain seat
+named `orchestrator`; a record written before this form (no `version`) keeps reading
+`orchestrator@<name>` as the lead. The record is written with `"version": 2`. `--expires` is required: an ISO-8601 UTC
 timestamp, `YYYY-MM-DDTHH:MM:SS[.SSS]Z`, in the future and at most 365 days ahead — any other
 spelling, and a date the calendar does not have, are refused. `--name` sets the record's file
 name; without it the name is the pair as one slug, `seat-at-team-to-seat-at-team`. The record is
@@ -62,7 +65,7 @@ refuses and prints the record it would write.
 A seat that needs a send grant asks for it, and the owner approves it with Touch ID (or a passkey)
 on the owner page, with no terminal:
 
-    team grant --send --from builder@floor --to orchestrator@floor --expires 2027-06-01T00:00:00Z \
+    team grant --send --from builder@floor --to lead@floor --expires 2027-06-01T00:00:00Z \
       --request --reason "the builder reports to the lead"
 
 `--request` validates the record exactly as the owner's own run does — the same pair spellings,
@@ -81,7 +84,7 @@ On the owner's Mac the request is answered with the native Touch ID prompt, no p
 It signs with the owner seat's `mac-keystore` signer through the same answer function the owner
 page calls, so the answer file is the page's and `--approval` accepts it unchanged. The prompt's
 reason is the card: its title, its scope and its exact change, e.g. `Issue a send grant — This
-machine · lets one sender reach one receiver — let "builder@floor" send to "orchestrator@floor"
+machine · lets one sender reach one receiver — let "builder@floor" send to "lead@floor"
 until "2027-06-01T00:00:00Z", under its default name`. The card is also printed whole on stderr
 first. When the change does not fit the prompt (a long chosen name), the prompt carries only its
 short form with a digest, and a run without a terminal on stderr signs nothing and points to the
@@ -93,7 +96,7 @@ Elsewhere the owner answers **Approve once** or **Deny** on the owner page.
 
 Once the owner approved it, the seat runs the line the request printed:
 
-    team grant --send --from builder@floor --to orchestrator@floor --expires 2027-06-01T00:00:00Z \
+    team grant --send --from builder@floor --to lead@floor --expires 2027-06-01T00:00:00Z \
       --approval oa_…
 
 It writes exactly the record the owner's own run writes — the same name, fields and signature with

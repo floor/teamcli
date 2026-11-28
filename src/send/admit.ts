@@ -94,7 +94,18 @@ export type SendGrant = { name: string };
  * `readSendGrants`'; deciding whether a record admits this pair is `sendGrantFor`, which reads
  * no file and no clock of its own.
  */
-export type SendGrantRecord = { name: string; from: string; to: string; expires: string };
+export type SendGrantRecord = {
+  name: string;
+  from: string;
+  to: string;
+  expires: string;
+  /** Set on a record signed before the lead address existed in grants (a record with no
+   *  `version`, signed under `team-send-grant-v1`) whose `to` is `orchestrator@<name>`: that word
+   *  was then reserved for the team lead, and such a record keeps that reading. Absent on every
+   *  record `team grant --send` writes now (`version: 2`, its own signature domain), where
+   *  `orchestrator@<team>` is the plain seat address. */
+  legacyOrchestrator?: true;
+};
 
 /** One send-shaped record as the reader classified it: `verified` when the signature checks out
  *  under the owner's approval key, `unsigned` when the file carries none, `bad-signature` when it
@@ -113,9 +124,27 @@ export const REMOTE_MAIN_FROM = 'remote-main';
 /** The rule a remote main orchestrator's send is admitted by. Never asked by `admitSend`. */
 export const REMOTE_MAIN_RULE = "the entity's main orchestrator on another machine, by its owner-signed record, over ssh";
 
-/** The reserved receiver word: `orchestrator@<entity>` names the lead seat of a team of the
- *  sender's own entity, in `to`, and nothing else. */
+/** The reserved receiver word of a grant's `to`: `lead@<name>` names a lead seat of the sender's
+ *  own entity — that team's lead when `<name>` is a team, any team's lead when it is the entity —
+ *  read through `leadSeat`, never a seat that happens to be named `lead` (no file may name one). */
+export const LEAD_RECEIVER = 'lead';
+
+/** The word older records reserved in the lead's place: `orchestrator@<name>` in a record written
+ *  before the lead address (`legacyOrchestrator`) is read as `lead@<name>`. In a record written now
+ *  it is the plain seat address, the seat named `orchestrator` of team `<name>`. */
 export const ORCHESTRATOR_RECEIVER = 'orchestrator';
+
+/** The receiver a record names, in today's words: `lead@<name>` for an older record's reserved
+ *  `orchestrator@<name>`, the record's own `to` otherwise. Both readings of the older word — the
+ *  entity's leads, or one team's lead — are exactly the lead address's, so nothing an existing
+ *  record admits changes; a re-issue line and a rename re-sign write this spelling, so a record
+ *  re-written under the new version keeps the meaning it was signed with. */
+export function grantReceiver(grant: Pick<SendGrantRecord, 'to' | 'legacyOrchestrator'>): string {
+  if (grant.legacyOrchestrator === true && grant.to.startsWith(`${ORCHESTRATOR_RECEIVER}@`)) {
+    return `${LEAD_RECEIVER}@${grant.to.slice(ORCHESTRATOR_RECEIVER.length + 1)}`;
+  }
+  return grant.to;
+}
 
 /**
  * A side of a send that admission can judge without the registry: the seat a command has already
@@ -387,7 +416,7 @@ export function sendGrantFor(
     const expMs = Date.parse(grant.expires);
     if (!Number.isFinite(expMs) || nowMs >= expMs) continue;
     if (!grantFromNames(grant.from, caller, teams, nowMs)) continue;
-    if (!grantToNames(grant.to, target, caller, teams, nowMs)) continue;
+    if (!grantToNames(grantReceiver(grant), target, caller, teams, nowMs)) continue;
     return { name: grant.name };
   }
   return undefined;
@@ -414,7 +443,7 @@ export function unverifiedGrantFor(
     const expMs = Date.parse(grant.expires);
     if (!Number.isFinite(expMs) || nowMs >= expMs) continue;
     if (!grantFromNames(grant.from, caller, teams, nowMs)) continue;
-    if (!grantToNames(grant.to, target, caller, teams, nowMs)) continue;
+    if (!grantToNames(grantReceiver(grant), target, caller, teams, nowMs)) continue;
     return grant;
   }
   return undefined;
@@ -434,10 +463,12 @@ function grantFromNames(from: string, caller: SendSide, teams: AdmitTeams, nowMs
   return false;
 }
 
-/** Whether a grant's `to` names this receiver: an agent id, `seat@team`, `session/seat`, a bare
- *  seat, which only the caller's own team makes unambiguous — or `orchestrator@<name>`, a lead
- *  seat of the sender's own entity: any team's lead when `<name>` is the entity, that team's lead
- *  when `<name>` is a team of it (the reading `team send` gives the same words). */
+/** Whether a grant's receiver (`grantReceiver`) names this target: an agent id, `seat@team`,
+ *  `session/seat`, a bare seat, which only the caller's own team makes unambiguous — or
+ *  `lead@<name>`, a lead seat of the sender's own entity: any team's lead when `<name>` is the
+ *  entity, that team's lead when `<name>` is a team of it (the reading `team send` gives the same
+ *  words). `orchestrator@<team>` is a plain seat address here; an older record's reserved
+ *  spelling of it reaches this function already read as `lead@<name>`. */
 function grantToNames(to: string, target: SendSide, caller: SendSide, teams: AdmitTeams, nowMs: number): boolean {
   if (to.startsWith('agt_')) return 'reach' in target && target.id === to;
   const at = to.lastIndexOf('@');
@@ -447,16 +478,17 @@ function grantToNames(to: string, target: SendSide, caller: SendSide, teams: Adm
     // The reserved receiver word binds to the sender's entity: the word is the entity's own lead
     // seat, read through `leadSeat` on the target's team, and it resolves only inside the entity
     // the caller's team names. Another entity, a team with no entity, and a non-lead target all
-    // refuse — and the word never falls back to the older `seat@team` reading, so a record cannot
-    // spell another entity's lead through it.
-    if (seat === ORCHESTRATOR_RECEIVER) {
+    // refuse — and the word never falls back to a `seat@team` reading, so a record cannot spell
+    // another entity's lead through it, nor reach a seat by the name `lead`.
+    if (seat === LEAD_RECEIVER) {
       const entity = teams[teamOf(caller)]?.entity ?? null;
       const targetTeam = teams[teamOf(target)];
-      if (entity === null || targetTeam?.entity !== entity || seatOf(target) !== leadSeat(targetTeam)) return false;
-      // `orchestrator@<entity>`: the lead of any team of the sender's entity.
+      const lead = leadSeat(targetTeam);
+      if (entity === null || targetTeam?.entity !== entity || lead === null || seatOf(target) !== lead) return false;
+      // `lead@<entity>`: the lead of any team of the sender's entity.
       if (spelled === entity) return true;
-      // `orchestrator@<team>`: that team's lead, read as `team send` reads the same words. Still
-      // bound to the sender's entity above, so another entity's lead is never reached this way.
+      // `lead@<team>`: that team's lead, read as `team send` reads the same words. Still bound to
+      // the sender's entity above, so another entity's lead is never reached this way.
       return teamSpelled(teamOf(target), spelled, teams, nowMs);
     }
     return seatOf(target) === seat && teamSpelled(teamOf(target), spelled, teams, nowMs);

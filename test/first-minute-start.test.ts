@@ -73,7 +73,7 @@ describe('team start without the admission door', () => {
       send: async (input: { lead: string; builder: string; body: string }) => {
         sends += 1;
         expect(input).toEqual({
-          lead: 'lead',
+          lead: 'orchestrator',
           builder: 'builder',
           body: 'send the builder its first task now',
         });

@@ -554,16 +554,23 @@ same folder the standing create-grants live in), naming the pair it admits and w
 
 ```json
 {
-  "send": { "from": "builder-1@labs", "to": "orchestrator@<entity>" },
+  "version": 2,
+  "send": { "from": "builder-1@labs", "to": "lead@<entity>" },
   "expires": "2026-10-17T00:00:00Z",
   "signature": "9f2c…"
 }
 ```
 
 `from` is the sender's agent id, `seat@team` or `session/seat`. `to` is the receiver in the same
-spellings, a bare seat (the sender's own team's), or the reserved `orchestrator@<entity>`: the lead
-seat of a team of the sender's own entity, resolved at the target's team, and never a team of
-another entity. The file's stem is the record's name; the send's header and dry run print it.
+spellings, a bare seat (the sender's own team's), or the reserved lead address: `lead@<team>` is
+that team's lead and `lead@<entity>` any team lead of the entity — the seat holding `leads`,
+whatever its name, never a seat named `lead`, and only inside the sender's own entity (another
+entity's lead is refused). `orchestrator@<team>` is the plain seat address, the seat named
+`orchestrator` of that team. A record with no `version` was written before the lead address
+(signed under `team-send-grant-v1`) and keeps the reading it was signed with: its
+`orchestrator@<name>` is read as `lead@<name>`, and the re-issue line prints it so. The version is
+bound by the signature, so editing it out of a record, or into one, leaves a record that does not
+verify. The file's stem is the record's name; the send's header and dry run print it.
 
 The record is read only once the rules above have refused, and it admits the send only when its
 `from` names the caller's own agent record — a grant naming another agent never admits this
