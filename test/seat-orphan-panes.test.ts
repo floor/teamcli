@@ -23,7 +23,7 @@ import { runRestart, type RestartSources } from '../src/commands/restart.ts';
 import { runUp, type Launch, type UpSources } from '../src/commands/up.ts';
 import { loadTeamFile } from '../src/file/load.ts';
 import { setCaptureExec, setHerdrRun, setPaneExec, type HerdrAgent, type PaneProcesses } from '../src/herdr.ts';
-import { reproveOrphan, seatOrphans, type OrphanReads } from '../src/launch/orphan-panes.ts';
+import { reproveOrphan, seatOrphanReading, seatOrphans, type OrphanReads } from '../src/launch/orphan-panes.ts';
 import { lobbyOf } from '../src/lobby/recorded.ts';
 import { emptySession, readState, updateState } from '../src/state.ts';
 import { approvalStanding, storePath, writeApproval } from '../src/store/store.ts';
@@ -151,7 +151,42 @@ type ScenePane = {
   /** False: herdr lists no agent in the pane (a shell whose CLI exited), so no agent row carries
    *  its cwd and only the pane's own start folder says where it stands. */
   agent?: false;
+  /** The program in front, as herdr reports it: herdr's agent word and the foreground name. */
+  program?: string;
 };
+
+/**
+ * After a host restore (seen 2026-11-28): the seat's record lost its pane, and the seat itself
+ * still runs, idle, in its own folder under its own title — unnamed, claimed by no record. It is
+ * the seat, never an orphan. Beside it, the real leftovers: a bare shell in the seat's folder, a
+ * CLI in the team root (a shared place), and another program in the seat's folder.
+ */
+function lostRecordScene(): Scene {
+  const workspaces = new Map<string, string>([
+    ['ws-lead', LEAD],
+    ['ws-live', SEAT],
+    ['ws-shell', SEAT],
+    ['ws-shared', SEAT],
+    ['ws-other', SEAT],
+  ]);
+  const panes = new Map<string, ScenePane>([
+    ['pane-lead', { workspace: 'ws-lead', name: LEAD, cwd: root, process: { shell: 100, foreground: [200] }, screen: SONNET_IDLE, status: 'idle' }],
+    ['pane-live', { workspace: 'ws-live', name: null, cwd: folder, process: { shell: 110, foreground: [210] }, screen: SONNET_IDLE, status: 'idle' }],
+    ['pane-shell', { workspace: 'ws-shell', name: null, cwd: folder, process: { shell: 120, foreground: [120] }, screen: SHELL_PROMPT, status: 'unknown', agent: false }],
+    ['pane-shared', { workspace: 'ws-shared', name: null, cwd: root, process: { shell: 130, foreground: [230] }, screen: SONNET_IDLE, status: 'idle' }],
+    ['pane-other', { workspace: 'ws-other', name: null, cwd: folder, process: { shell: 140, foreground: [240] }, screen: '', status: 'unknown', agent: false, program: 'python3' }],
+  ]);
+  return { workspaces, panes };
+}
+
+/** The seat's record keeps no pane: what a host restore can leave. */
+function dropRecordedPane(): void {
+  updateState(dir, (state) => {
+    const held = state.sessions[SESSION]!.seats[SEAT]!;
+    delete held.pane;
+    delete held.workspace;
+  });
+}
 
 type Scene = { workspaces: Map<string, string>; panes: Map<string, ScenePane> };
 
@@ -223,7 +258,7 @@ function scene(others: string | null = SEAT): { workspaces: Map<string, string>;
 function agentsOf(panes: Map<string, ScenePane>): HerdrAgent[] {
   return [...panes.entries()].filter(([, p]) => p.agent !== false).map(([pane, p]) => ({
     name: p.name,
-    agent: 'claude',
+    agent: p.program ?? 'claude',
     pane,
     workspace: p.workspace,
     status: p.status,
@@ -243,6 +278,12 @@ const doctorOf = (): DoctorSources => ({
 
 describe('the orphan reading', () => {
   const reads = (world = scene(null)): OrphanReads => ({
+    processes: (pane) => world.panes.get(pane)?.process ?? null,
+    foreground: (pane) => {
+      const p = world.panes.get(pane);
+      if (p === undefined) return null;
+      return p.process.foreground.map((pid) => (pid === p.process.shell ? 'zsh' : p.program ?? 'claude'));
+    },
     workspaces: [...world.workspaces.entries()].map(([id, label]) => ({ id, label })),
     agents: agentsOf(world.panes),
     workspacePanes: (workspace) => [...world.panes.entries()].filter(([, p]) => p.workspace === workspace).map(([id]) => id),
@@ -297,6 +338,33 @@ describe('the orphan reading', () => {
     expect(seatOrphans({ seats, declared, named: named(), reads: shellReads() })).toEqual([]);
   });
 
+  test("the seat's own pane, lost from its record, is the seat and never an orphan", () => {
+    const world = lostRecordScene();
+    const seat = { name: SEAT, label: SEAT, folders: [folder], cli: 'claude-code', processNames: ['claude'], recorded: {} };
+    const reading = seatOrphanReading({
+      seats: [seat], declared, named: { panes: new Set(['pane-lead']), workspaces: new Set(['ws-lead']) },
+      places: [root], reads: { ...reads(world), paneCwd: (pane) => world.panes.get(pane)?.cwd ?? null },
+    });
+    expect(reading.seatPanes).toEqual([{ seat: SEAT, pane: 'pane-live', workspace: 'ws-live', label: SEAT, folder, alone: true }]);
+    expect(reading.orphans.map((o) => o.workspace)).toEqual(['ws-shell', 'ws-shared', 'ws-other']);
+    // While the record names a live pane, the same CLI is a leftover beside it.
+    const recorded = seatOrphanReading({
+      seats: [{ ...seat, recorded: { pane: 'pane-lead' } }], declared, named: { panes: new Set(['pane-lead']), workspaces: new Set(['ws-lead']) },
+      places: [root], reads: { ...reads(world), paneCwd: (pane) => world.panes.get(pane)?.cwd ?? null },
+    });
+    expect(recorded.seatPanes).toEqual([]);
+    expect(recorded.orphans.map((o) => o.workspace)).toContain('ws-live');
+    // Two such panes: either could be the seat, and neither is closed.
+    world.workspaces.set('ws-live-2', SEAT);
+    world.panes.set('pane-live-2', { ...world.panes.get('pane-live')!, workspace: 'ws-live-2' });
+    const two = seatOrphanReading({
+      seats: [seat], declared, named: { panes: new Set(['pane-lead']), workspaces: new Set(['ws-lead']) },
+      places: [root], reads: { ...reads(world), paneCwd: (pane) => world.panes.get(pane)?.cwd ?? null },
+    });
+    expect(two.seatPanes.map((one) => [one.pane, one.alone])).toEqual([['pane-live', false], ['pane-live-2', false]]);
+    expect(two.orphans.map((o) => o.workspace)).toEqual(['ws-shell', 'ws-shared', 'ws-other']);
+  });
+
   test('a workspace holding one pane that is not an orphan is not offered', () => {
     const world = scene(null);
     world.panes.set('pane-orphan-1b', { ...world.panes.get('pane-orphan-1')!, cwd: root });
@@ -349,7 +417,7 @@ function checkOn(world: Scene): { out: string; lines: string[]; closed: string[]
     if (args[0] === 'pane' && args[1] === 'process-info' && args[2] === '--pane') {
       const p = world.panes.get(args[3] ?? '');
       if (p === undefined) return null;
-      return { process_info: { shell_pid: p.process.shell, foreground_processes: p.process.foreground.map((pid) => ({ pid, argv0: pid === p.process.shell ? 'zsh' : 'claude' })) } };
+      return { process_info: { shell_pid: p.process.shell, foreground_processes: p.process.foreground.map((pid) => ({ pid, argv0: pid === p.process.shell ? 'zsh' : p.program ?? 'claude' })) } };
     }
     if (args[0] === 'workspace' && args[1] === 'close') {
       closed.push(args[2] ?? '');
@@ -456,7 +524,11 @@ function upWorld(world: Scene = scene()): { sources: UpSources; closed: string[]
     paneCwd: (_session, pane) => panes.get(pane)?.cwd ?? null,
     paneText: (_session, pane) => panes.get(pane)?.screen ?? null,
     agentStatus: (_session, pane) => panes.get(pane)?.status ?? null,
-    foreground: (_session, pane) => (panes.has(pane) ? ['claude'] : null),
+    foreground: (_session, pane) => {
+      const p = panes.get(pane);
+      if (p === undefined) return null;
+      return p.process.foreground.map((pid) => (pid === p.process.shell ? 'zsh' : p.program ?? 'claude'));
+    },
     shellBack: (_session, pane) => {
       const p = panes.get(pane);
       return p === undefined ? null : p.process.foreground.every((pid) => pid === p.process.shell);
@@ -524,6 +596,34 @@ describe('team up closes the seat orphans before its launch', () => {
   });
 });
 
+describe("a seat whose record lost its pane", () => {
+  test("team check names the seat's own pane for the re-attach, and the leftovers as orphans", () => {
+    dropRecordedPane();
+    const { out, lines, closed } = checkOn(lostRecordScene());
+    expect(out).toContain(`difference: ${SEAT}: pane pane-live in workspace ws-live (${SEAT}) is the seat's pane, not recorded: it runs the seat's CLI in ${folder} while the seat's record names no live pane; never closed as an orphan`);
+    expect(out).toContain(`  repair: team register ${SEAT} --pane pane-live re-attaches it`);
+    expect(lines.map((line) => /orphaned pane (\S+)/.exec(line)?.[1])).toEqual(['pane-shell', 'pane-shared', 'pane-other']);
+    expect(closed).toEqual([]);
+  });
+
+  test('team up never closes it', async () => {
+    dropRecordedPane();
+    const world = upWorld(lostRecordScene());
+    const io = testIo(root, { kind: 'owner' });
+    await runUp([], io, world.sources);
+    expect(world.closed).not.toContain('ws-live');
+  });
+
+  test('team restart never closes it', async () => {
+    dropRecordedPane();
+    const world = restartWorld(lostRecordScene());
+    const io = testIo(root, { kind: 'owner' });
+    await runRestart([SEAT], io, world.sources);
+    expect(world.closed).not.toContain('ws-live');
+    expect(`${io.out}${io.err}`).not.toContain('its orphaned workspace ws-live');
+  });
+});
+
 describe('team up after a host restart', () => {
   test("closes the seat-titled bare shells at an empty prompt in the team's places, and nothing else", async () => {
     const teamLobby = lobbyOf(home, root, { project: 'orphan-check', session: SESSION });
@@ -538,8 +638,8 @@ describe('team up after a host restart', () => {
 });
 
 /** The `team restart` world: the restart lifecycle's own fakes, over the scene's host. */
-function restartWorld(): { sources: RestartSources; closed: string[]; events: string[] } {
-  const { workspaces, panes } = scene(null);
+function restartWorld(world: Scene = scene(null)): { sources: RestartSources; closed: string[]; events: string[] } {
+  const { workspaces, panes } = world;
   const closed: string[] = [];
   const events: string[] = [];
   let shelled = false;

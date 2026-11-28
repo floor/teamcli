@@ -8,7 +8,8 @@ import { readTeams } from '../registry/teams.ts';
 import { readState, recordedStartFolder, worktreeOf, type SessionState } from '../state.ts';
 import { seatStart } from '../worktree/place.ts';
 import { lobbyOf, type LobbySeed } from '../lobby/recorded.ts';
-import { ownFolders, recordNames, seatOrphans, type OrphanReads, type RecordNames, type SeatOrphan } from './orphan-panes.ts';
+import { ownFolders, recordNames, seatOrphanReading, type OrphanReads, type RecordNames, type SeatOrphan, type UnrecordedSeatPane } from './orphan-panes.ts';
+import { profileFor } from '../profiles/index.ts';
 
 /** The panes and workspaces this team's record of the session names, and every other registered
  *  team's record of the same session. A team whose record cannot be read adds nothing. */
@@ -37,8 +38,14 @@ export function sessionRecordsOfTeams(home: string | undefined, root: string, se
  * folders; the folder its record keeps is added. `alsoNamed` is what the caller's own run is about
  * to adopt, reuse or repair, which is never closed as an orphan.
  */
-export function teamSeatOrphans(input: {
-  declared: readonly Pick<Seat, 'name' | 'role' | 'label' | 'labelWritten' | 'human'>[];
+export function teamSeatOrphans(input: Parameters<typeof teamSeatReading>[0]): SeatOrphan[] {
+  return teamSeatReading(input).orphans;
+}
+
+/** The orphans of the named seats, and apart from them each pane that is the seat itself while
+ *  its record names no live pane (src/launch/orphan-panes.ts). */
+export function teamSeatReading(input: {
+  declared: readonly Pick<Seat, 'name' | 'role' | 'label' | 'labelWritten' | 'human' | 'cli'>[];
   root: string;
   home: string | undefined;
   session: string;
@@ -50,7 +57,7 @@ export function teamSeatOrphans(input: {
    *  seat's leftover too. */
   places?: readonly (string | undefined)[];
   reads: OrphanReads;
-}): SeatOrphan[] {
+}): { orphans: SeatOrphan[]; seatPanes: UnrecordedSeatPane[] } {
   const declared = input.declared.map((seat) => ({
     name: seat.name,
     label: workspaceLabel(seat),
@@ -60,14 +67,21 @@ export function teamSeatOrphans(input: {
     const owner = declared.find((one) => one.name === seat.name);
     if (owner === undefined || owner.human === true) return [];
     const record = input.state?.seats[seat.name];
-    return [{ name: seat.name, label: owner.label, folders: ownFolders(input.root, [...seat.folders, recordedStartFolder(record)]) }];
+    const cli = input.declared.find((one) => one.name === seat.name)?.cli;
+    return [{
+      name: seat.name,
+      label: owner.label,
+      folders: ownFolders(input.root, [...seat.folders, recordedStartFolder(record)]),
+      ...(cli === undefined ? {} : { cli, processNames: profileFor(cli)?.processNames ?? [] }),
+      ...(record === undefined ? {} : { recorded: { ...(record.pane === undefined ? {} : { pane: record.pane }), ...(record.workspace === undefined ? {} : { workspace: record.workspace }) } }),
+    }];
   });
-  if (seats.length === 0) return [];
+  if (seats.length === 0) return { orphans: [], seatPanes: [] };
   const named = sessionRecordsOfTeams(input.home, input.root, input.session, input.state);
   for (const pane of input.alsoNamed?.panes ?? []) if (pane !== undefined && pane !== '') named.panes.add(pane);
   for (const workspace of input.alsoNamed?.workspaces ?? []) if (workspace !== undefined && workspace !== '') named.workspaces.add(workspace);
   const places = ownFolders(input.root, input.places ?? []);
-  return seatOrphans({ seats, declared, named, places, ...(input.keep === undefined ? {} : { keep: input.keep }), reads: input.reads });
+  return seatOrphanReading({ seats, declared, named, places, ...(input.keep === undefined ? {} : { keep: input.keep }), reads: input.reads });
 }
 
 /** A declared seat's own folders as the file and the session's record place it: where `up` would

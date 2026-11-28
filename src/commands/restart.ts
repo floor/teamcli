@@ -1209,7 +1209,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     reads: {
       workspaces: sources.workspaces(session)?.map((one) => ({ id: one.id, label: one.label ?? '' })) ?? null,
       agents,
-      workspacePanes: (workspace) => sources.upLaunch.workspacePanes?.(session, workspace) ?? null, paneCwd: (pane) => sources.upLaunch.paneCwd?.(session, pane) ?? null,
+      workspacePanes: (workspace) => sources.upLaunch.workspacePanes?.(session, workspace) ?? null, paneCwd: (pane) => sources.upLaunch.paneCwd?.(session, pane) ?? null, processes: (pane) => sources.upLaunch.processInfo?.(session, pane) ?? null, foreground: (pane) => sources.upLaunch.foreground(session, pane),
     },
   });
   if (orphans.length > 0) planSeat.orphans = orphans.map(({ seat: _seat, ...orphan }) => orphan);
