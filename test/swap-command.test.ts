@@ -1,6 +1,7 @@
 // `team swap` at its edges: the rule's own proposal, an aimed target, the queue record in the
 // state, the owner's force, the cancel, and the wait the resolved policy chain gives it
 // (Policies rules 10 and 11).
+import { stopIoFor } from './helpers/stop-io.ts';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -35,10 +36,8 @@ const CODEX_IDLE = readFileSync(new URL('./fixtures/codex/0.161.0/idle.txt', imp
 const CODEX_LUNA_IDLE = readFileSync(new URL('./fixtures/codex/0.161.0/idle.txt', import.meta.url), 'utf8')
   .replace('gpt-5.6-terra', 'gpt-6-luna')
   .replace('GPT-5.6-Terra', 'GPT-6-Luna');
-const CODEX_EXIT_TYPED = readFileSync(new URL('./fixtures/codex/0.161.0/exit-typed.txt', import.meta.url), 'utf8');
 const GROK_IDLE = readFileSync(new URL('./fixtures/grok/1.0.52/idle.txt', import.meta.url), 'utf8');
 const GROK_FAST_IDLE = GROK_IDLE.replaceAll('Grok 4.7 (high)', 'Grok 4.7 Fast (high)');
-const GROK_EXIT_TYPED = readFileSync(new URL('./fixtures/grok/1.0.52/exit-typed.txt', import.meta.url), 'utf8');
 const GROK_SESSION = '7c2e9a14-6b0d-4f83-9a21-0d5e8c3b71a6';
 
 const TEAM = `format: 1
@@ -184,6 +183,8 @@ type FakeHerdr = {
     runs: string[];
     /** The panes an Enter went to, after their launch. */
     enters: string[];
+    /** Each signal the stop sent, as `pid:SIGNAL`. */
+    signals: string[];
     /** Each inbox registration the launch made, as its own arguments. */
     inboxes: [string, string, string, string, string | undefined][];
   };
@@ -212,8 +213,6 @@ function fakeHerdr(
     argv0?: string;
     /** The old pane's idle capture, when it is not Claude's. */
     oldScreen?: string;
-    /** The old pane once `/exit` has been typed, so the stop can read that text back. */
-    exitScreen?: string;
     /** The doctor version this CLI's tested range accepts. */
     doctorVersion?: string;
     /** Each new pane's own screen, in the order they are made; past the list, `newScreen`. */
@@ -224,7 +223,7 @@ function fakeHerdr(
     closeProofs?: boolean;
   } = {},
 ): FakeHerdr {
-  const did = { typed: [] as string[], closed: [] as string[], runs: [] as string[], enters: [] as string[], inboxes: [] as [string, string, string, string, string | undefined][] };
+  const did = { typed: [] as string[], closed: [] as string[], runs: [] as string[], enters: [] as string[], signals: [] as string[], inboxes: [] as [string, string, string, string, string | undefined][] };
   let clock = NOW.getTime();
   const now = (): Date => new Date(clock);
   // A handover turn that is still finishing when its file lands: the old pane reads `working`
@@ -289,7 +288,7 @@ function fakeHerdr(
     typeText(_session, pane, text) {
       did.typed.push(text);
       if (pane === 'pane-old') {
-        boxedText = opts.exitScreen !== undefined && text.includes('/exit') ? opts.exitScreen : (opts.oldScreen === undefined ? claudeBox(text) : boxedText);
+        boxedText = opts.oldScreen === undefined ? claudeBox(text) : boxedText;
       }
       return true;
     },
@@ -303,6 +302,13 @@ function fakeHerdr(
     stopSession: () => true,
     deleteSession: () => true,
     kill: () => true,
+    // The stop types nothing: it signals the old pane's CLI, which leaves it at its shell.
+    stopIo: stopIoFor(join(root, '.agents'), {
+      running: (pane) => (pane === 'pane-old' ? !shelled : newPanes.has(pane)),
+      end: (pane) => { if (pane === 'pane-old') shelled = true; },
+      name: opts.argv0 ?? 'claude',
+      signals: did.signals,
+    }),
     sleep,
     now,
   };
@@ -1078,7 +1084,6 @@ describe('team swap now and --run', () => {
       seat: 'helper',
       argv0: 'codex',
       oldScreen: CODEX_IDLE,
-      exitScreen: CODEX_EXIT_TYPED,
       newScreen: CODEX_LUNA_IDLE,
       doctorVersion: '0.161.0',
     });
@@ -1089,6 +1094,9 @@ describe('team swap now and --run', () => {
     expect(log).toContain('helper: resuming session ses_codex on the new declaration');
     expect(log).toContain('resumed session ses_codex');
     expect(world.did.typed.join('\n')).not.toContain('write a handover');
+    // The old Codex was stopped by its signal: no exit text was typed under its slash popup.
+    expect(world.did.typed).not.toContain('/exit');
+    expect(world.did.signals).toEqual(['11:SIGTERM']);
   });
 
   test('a recorded Grok session on an unchanged CLI resumes with -r <id>', async () => {
@@ -1106,7 +1114,6 @@ describe('team swap now and --run', () => {
       seat: 'grok',
       argv0: 'grok',
       oldScreen: GROK_IDLE,
-      exitScreen: GROK_EXIT_TYPED,
       newScreen: GROK_FAST_IDLE,
       doctorVersion: '1.0.52',
     });
@@ -1117,6 +1124,8 @@ describe('team swap now and --run', () => {
     expect(log).toContain(`grok: resuming session ${GROK_SESSION} on the new declaration`);
     expect(log).toContain(`resumed session ${GROK_SESSION}`);
     expect(world.did.typed.join('\n')).not.toContain('write a handover');
+    expect(world.did.typed).not.toContain('/exit');
+    expect(world.did.signals).toEqual(['11:SIGTERM']);
   });
 
   test('a swap to another CLI queues the target recipe and names the handover file', async () => {
@@ -1330,7 +1339,7 @@ describe.skipIf(managedClaudeSettings() !== null)('a swap decides the Claude sig
     return world;
   };
   const settingsOf = (seat: string): string => cliHookSettingsPath(join(root, '.agents'), 'acme', seat)!;
-  const codexPane = { argv0: 'codex', oldScreen: CODEX_IDLE, exitScreen: CODEX_EXIT_TYPED };
+  const codexPane = { argv0: 'codex', oldScreen: CODEX_IDLE };
 
   test('Codex to Claude on the shipped launcher: the route is in the file and the token on the line', async () => {
     place();
@@ -1420,7 +1429,7 @@ describe.skipIf(managedClaudeSettings() !== null)('a swap whose launch does not 
   const SIGN_IN = 'Session expired. Please sign in to authenticate your account.\n';
   const HAIKU_IDLE = CLAUDE_IDLE.replaceAll('Opus 5.5', 'Haiku 4.5');
   const toClaude = ['helper', 'claude-code', '--model', 'Claude Haiku', '--version', '4.5'];
-  const codexPane = { seat: 'helper', argv0: 'codex', oldScreen: CODEX_IDLE, exitScreen: CODEX_EXIT_TYPED, closeProofs: true };
+  const codexPane = { seat: 'helper', argv0: 'codex', oldScreen: CODEX_IDLE, closeProofs: true };
   const teamText = () => readFileSync(join(root, '.agents', 'team.yaml'), 'utf8');
   const settingsOf = (seat: string): string => cliHookSettingsPath(join(root, '.agents'), 'acme', seat)!;
   const tokenStore: SecretStore = {

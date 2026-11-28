@@ -324,6 +324,7 @@ describe('codex mcp serve epoch across launch, restore, and reload', () => {
     });
 
     const typed: string[] = [];
+    const signals: string[] = [];
     const runs: { pane: string; command: string }[] = [];
     const managedCalls: { dir: string; seat: string; config?: string[] }[] = [];
     let exited = false;
@@ -364,6 +365,24 @@ describe('codex mcp serve epoch across launch, restore, and reload', () => {
         if (pane === PANE && exited) return { shell: LIVE_PROCESS.shell, foreground: [LIVE_PROCESS.shell] };
         return LIVE_PROCESS;
       },
+      // The stop types nothing: the pane's own Codex pid is signalled and the pane is its shell.
+      stopIo: (session, pane, seat) => {
+        let at = 0;
+        const paneNow = () => launch.processInfo!(session, pane);
+        return {
+          processes: paneNow,
+          startOf: () => null,
+          readProcess: (pid) => ({ ppid: pid === LIVE_PROCESS.shell ? 1 : LIVE_PROCESS.shell, name: pid === LIVE_PROCESS.shell ? 'zsh' : 'codex' }),
+          namedHere: () => agents().some((agent) => agent.pane === pane && agent.name === seat),
+          signal(pid, signal) {
+            signals.push(`${pid}:${signal}`);
+            if (pane === PANE) exited = true;
+            return true;
+          },
+          sleep: async (ms) => { at += ms; },
+          now: () => at,
+        };
+      },
       codexEndpoint: {
         async managed(input): Promise<ManagedEndpointRead> {
           managedCalls.push({ dir: input.dir, seat: input.seat, ...(input.config === undefined ? {} : { config: input.config }) });
@@ -401,7 +420,9 @@ describe('codex mcp serve epoch across launch, restore, and reload', () => {
 
     const io = testIo(root, { kind: 'owner' });
     expect(await runUp([], io, upSources), io.out + io.err).toBe(0);
-    expect(typed).toEqual(['/exit']);
+    // The stop types nothing: the live Codex pid gets one SIGTERM.
+    expect(typed).toEqual([]);
+    expect(signals).toEqual([`${LIVE_PROCESS.foreground.find((pid) => pid !== LIVE_PROCESS.shell)}:SIGTERM`]);
     const seatRuns = runs.filter((run) => run.pane === PANE);
     expect(seatRuns).toHaveLength(1);
     expect(seatRuns[0]!.command).toContain(`resume ${THREAD}`);

@@ -64,7 +64,7 @@ describe('the Kimi seat whose every turn fails on its model', () => {
   // md3io's operator on 2026-11-28 (the pane as read, branch and folder renamed): each wake got
   // "There's an issue with the selected model (k3-256k)" seven rows from the bottom, under a box
   // whose opening rule carries the seat's label, so the reading was an idle prompt.
-  const KIMI = readFileSync(new URL('./fixtures/claude-code/model-fault-kimi-ansi.txt', import.meta.url), 'utf8');
+  const KIMI = readFileSync(new URL('./fixtures/fallback-reads/claude-code/model-fault-kimi-ansi.txt', import.meta.url), 'utf8');
 
   test('the screen reads as a provider error on the model, never idle', () => {
     expect(readScreen('claude-code', KIMI)).toEqual({ kind: 'provider error', reason: 'model' });

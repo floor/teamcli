@@ -3,6 +3,7 @@
 // open record as `owner-stop`. The file is append-only past the history log's rotation cap,
 // a registry that cannot be read is a note in the run's log, and `team sessions` reads the
 // records the commands left, grouping them by model, team and entity.
+import { stopIoFor } from './helpers/stop-io.ts';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -208,6 +209,11 @@ function makeWorld(root: string): World {
     stopSession: () => true,
     deleteSession: () => true,
     kill: () => true,
+    // A stop types nothing: it signals the seat's CLI, which then leaves its pane.
+    stopIo: stopIoFor(join(root, '.agents'), {
+      running: (pane) => slots.get(pane)?.running === true,
+      end: (pane) => { const slot = slots.get(pane); if (slot) slot.running = false; },
+    }),
     sleep: async () => {},
     now: () => NOW,
   };

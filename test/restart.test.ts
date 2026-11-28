@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { stopIoFor } from './helpers/stop-io.ts';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative } from 'node:path';
@@ -42,23 +43,20 @@ import { assertJsonErrorShape, assertMatchesOutputSchema } from './helpers/outpu
 
 const NOW = new Date('2026-10-16T02:00:00Z');
 const IDLE = CLAUDE_IDLE;
-// The old pane's own Codex screens: idle before the stop, its composer holding `/exit` after the
-// one text this scene types. Captured from codex 0.161.0, the version its launch line declares.
+// The old pane's own Codex screen: idle until the stop signals its CLI (nothing is typed into it).
+// Captured from codex 0.161.0, the version its launch line declares.
 const CODEX_OLD_IDLE = readFileSync(new URL('./fixtures/codex/0.161.0/idle.txt', import.meta.url), 'utf8');
-const CODEX_EXIT_TYPED = readFileSync(new URL('./fixtures/codex/0.161.0/exit-typed.txt', import.meta.url), 'utf8');
 // The same screen naming this scene's recipe: model GPT Sol, version 6.1.
 const CODEX_NEW_IDLE = CODEX_OLD_IDLE.replace('gpt-5.6-terra', 'gpt-6.1-sol').replace('GPT-5.6-Terra', 'GPT-6.1-Sol');
 // Cursor's own idle screen, captured from cursor-agent 2026.10.01: the relaunched pane must draw
 // a prompt this version reads as ready for a cursor seat to have launched.
 const CURSOR_IDLE = readFileSync(new URL('./fixtures/cursor/2026.10.01/idle.txt', import.meta.url), 'utf8');
-// Antigravity's own screens: idle before the stop, `/exit` in the composer after the one text
-// this scene types. The footer names Gemini Flash 3.8, the model this scene's file declares.
+// Antigravity's own idle screen, until the stop signals its CLI. The footer names Gemini Flash
+// 3.8, the model this scene's file declares.
 const AGY_IDLE = readFileSync(new URL('./fixtures/antigravity/1.2.16/idle.txt', import.meta.url), 'utf8');
-const AGY_EXIT_TYPED = readFileSync(new URL('./fixtures/antigravity/1.2.16/exit-typed.txt', import.meta.url), 'utf8');
 const AGY_CONVERSATION = 'b4b1b021-e8af-4213-9b7e-470b233b712f';
 // Grok's own screens. The idle footer names Grok 4.7, the model this scene's file declares.
 const GROK_IDLE = readFileSync(new URL('./fixtures/grok/1.0.52/idle.txt', import.meta.url), 'utf8');
-const GROK_EXIT_TYPED = readFileSync(new URL('./fixtures/grok/1.0.52/exit-typed.txt', import.meta.url), 'utf8');
 const GROK_SESSION = '7c2e9a14-6b0d-4f83-9a21-0d5e8c3b71a6';
 
 const TEAM_YAML = `format: 1
@@ -444,9 +442,9 @@ function makeHarness(
   } = {},
 ): {
   sources: RestartSources;
-  did: { typed: string[]; pasted: string[]; closed: string[]; created: number; runs: string[] };
+  did: { typed: string[]; pasted: string[]; closed: string[]; created: number; runs: string[]; signals: string[] };
 } {
-  const did = { typed: [] as string[], pasted: [] as string[], closed: [] as string[], created: 0, runs: [] as string[] };
+  const did = { typed: [] as string[], pasted: [] as string[], closed: [] as string[], created: 0, runs: [] as string[], signals: [] as string[] };
   let workerAlive = opts.initialRunning ?? true;
   let boxedText = opts.workerScreen === 'unsent' ? claudeBox(opts.workerDraft ?? 'draft') : claudeBox('');
   let shelled = false;
@@ -507,6 +505,17 @@ function makeHarness(
     stopSession: () => true,
     deleteSession: () => true,
     kill: () => true,
+    // The stop types nothing: it signals the worker's verified CLI, which leaves to its shell.
+    stopIo: stopIoFor(fixture.dir, {
+      running: (pane) => pane !== 'pane-old' || (workerAlive && !shelled),
+      end: (pane) => { if (pane === 'pane-old') shelled = true; },
+      signals: did.signals,
+      // The process name the scene's foreground reports: the CLI it declares.
+      name: opts.foregroundArgv0 ?? 'claude',
+      // The pane's pids as the scene's own launch reads them: a host-restored pane runs pids
+      // its record does not name, and the restart's proof is made on this reading.
+      processes: (pane, session) => upLaunch.processInfo?.(session, pane),
+    }),
     sleep: async () => {},
     now: () => NOW,
   };
@@ -687,8 +696,12 @@ describe('team restart <seat>', () => {
     });
     const { sources, did } = makeHarness(fixture);
     let exited = false;
-    const typeText = sources.launch!.typeText;
-    sources.launch!.typeText = (session, pane, text) => { if (text === '/exit') exited = true; return typeText(session, pane, text); };
+    // The stop types nothing: the moment the worker's CLI is signalled is its exit.
+    const stopIo = sources.launch!.stopIo!;
+    sources.launch!.stopIo = (session, pane, seat) => {
+      const io = stopIo(session, pane, seat);
+      return { ...io, signal: (pid, signal) => { exited = true; return io.signal(pid, signal); } };
+    };
     // Before the exit the CLI is in front; after it only the shell (pid 300) is, until the
     // relaunch runs in the same pane and a new CLI (302) is in front again.
     sources.upLaunch.processInfo = () => (exited && did.runs.length === 0 ? { shell: 300, foreground: [300] } : { shell: 300, foreground: [exited ? 302 : 301] });
@@ -697,7 +710,9 @@ describe('team restart <seat>', () => {
 
     const code = await runRestart(['worker'], io, sources);
     expect(code, io.err).toBe(0);
-    expect(did.typed).toContain('/exit');
+    // Nothing is typed for the stop: the CLI got SIGTERM.
+    expect(did.typed).toEqual([]);
+    expect(did.signals.some((one) => one.endsWith(':SIGTERM'))).toBe(true);
     expect(did.closed).toEqual([]);
     expect(did.created).toBe(0);
     expect(readState(fixture.dir).sessions.acme?.seats.worker?.pane).toBe('pane-old');
@@ -716,8 +731,12 @@ describe('team restart <seat>', () => {
     });
     const { sources, did } = makeHarness(fixture);
     let exited = false;
-    const typeText = sources.launch!.typeText;
-    sources.launch!.typeText = (session, pane, text) => { if (text === '/exit') exited = true; return typeText(session, pane, text); };
+    // The stop types nothing: the moment the worker's CLI is signalled is its exit.
+    const stopIo = sources.launch!.stopIo!;
+    sources.launch!.stopIo = (session, pane, seat) => {
+      const io = stopIo(session, pane, seat);
+      return { ...io, signal: (pid, signal) => { exited = true; return io.signal(pid, signal); } };
+    };
     sources.upLaunch.processInfo = () => (exited && did.runs.length === 0 ? { shell: 300, foreground: [300] } : { shell: 300, foreground: [exited ? 302 : 301] });
     sources.upLaunch.workspacePanes = (_session, workspace) => (workspace === 'ws-old' ? ['pane-old'] : []);
     const io = testIo(fixture.root, { kind: 'owner' });
@@ -736,8 +755,12 @@ describe('team restart <seat>', () => {
     });
     const { sources, did } = makeHarness(fixture);
     let exited = false;
-    const typeText = sources.launch!.typeText;
-    sources.launch!.typeText = (session, pane, text) => { if (text === '/exit') exited = true; return typeText(session, pane, text); };
+    // The stop types nothing: the moment the worker's CLI is signalled is its exit.
+    const stopIo = sources.launch!.stopIo!;
+    sources.launch!.stopIo = (session, pane, seat) => {
+      const io = stopIo(session, pane, seat);
+      return { ...io, signal: (pid, signal) => { exited = true; return io.signal(pid, signal); } };
+    };
     sources.upLaunch.processInfo = () => (exited && did.runs.length === 0 ? { shell: 300, foreground: [300] } : { shell: 300, foreground: [exited ? 302 : 301] });
     sources.upLaunch.workspacePanes = (_session, workspace) => (workspace === 'ws-old' ? ['pane-old'] : []);
     const io = testIo(fixture.root, { kind: 'owner' });
@@ -761,7 +784,8 @@ describe('team restart <seat>', () => {
 
     const code = await runRestart(['worker'], io, sources);
     expect(code).toBe(0);
-    expect(did.typed).toEqual(['/exit']);
+    expect(did.typed).toEqual([]);
+    expect(did.signals.some((one) => one.endsWith(':SIGTERM'))).toBe(true);
     expect(did.closed).toEqual(['ws-old']);
     expect(did.created).toBe(1);
     expect(io.out).toContain('worker: input box: empty\n');
@@ -872,7 +896,7 @@ describe('team restart <seat>', () => {
         agent.pane.startsWith('pane-new') ? { ...agent, agent: 'codex' } : agent
       ));
       run.sources.screenText = (_session, pane) =>
-        pane === 'pane-old' ? (run.did.typed.length > 0 ? CODEX_EXIT_TYPED : CODEX_OLD_IDLE) : CODEX_NEW_IDLE;
+        pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
       return { fixture, run, io: testIo(fixture.root, { kind: 'owner' }) };
     }
 
@@ -1672,7 +1696,8 @@ describe('team restart <seat>', () => {
       // The write cleared that seat's mark and no other: the fixture's own signed-off seat stands.
       expect(seatIsStopped(storedTeam(fixture.root, fixture.home)?.text ?? '', 'parked-seat')).toBe(true);
       expect(readFileSync(fixture.file, 'utf8')).toBe(fixture.yaml);
-      expect(did.typed).toEqual(['/exit']);
+      expect(did.typed).toEqual([]);
+      expect(did.signals.some((one) => one.endsWith(':SIGTERM'))).toBe(true);
       expect(did.closed).toEqual(['ws-old']);
       expect(did.created).toBe(1);
       const after = readState(fixture.dir).sessions.acme?.seats.worker;
@@ -1869,7 +1894,8 @@ describe('team restart <seat>', () => {
     cwdTargetForReach(fixture, head, io);
 
     expect(await runRestart(['orchestrator'], io, sources), io.err).toBe(0);
-    expect(did.typed).toEqual(['/exit']);
+    expect(did.typed).toEqual([]);
+    expect(did.signals.some((one) => one.endsWith(':SIGTERM'))).toBe(true);
     expect(did.closed).toEqual(['ws-old']);
     expect(did.created).toBe(1);
     expect(io.out).toContain('team restart: restarted orchestrator; pane pane-old -> pane-new\n');
@@ -1921,7 +1947,8 @@ describe('team restart <seat>', () => {
     cwdTargetForReach(fixture, head, io);
 
     expect(await runRestart(['orchestrator'], io, sources), io.err).toBe(0);
-    expect(did.typed).toEqual(['/exit']);
+    expect(did.typed).toEqual([]);
+    expect(did.signals.some((one) => one.endsWith(':SIGTERM'))).toBe(true);
     expect(did.closed).toEqual(['ws-old']);
     expect(did.created).toBe(1);
     expect(io.out).toContain('team restart: restarted orchestrator; pane pane-old -> pane-new\n');
@@ -2032,7 +2059,8 @@ describe('team restart <seat>', () => {
       const io = testIo(fixture.root);
       io.callerSources = sharedFleetSources({ headPane: 'pane-main', headRoot: head.root, targetRoot: fixture.root });
       expect(await runRestart(['orchestrator@acme'], io, sources), io.err).toBe(0);
-      expect(did.typed).toEqual(['/exit']);
+      expect(did.typed).toEqual([]);
+      expect(did.signals.some((one) => one.endsWith(':SIGTERM'))).toBe(true);
       expect(did.closed).toEqual(['ws-old']);
       expect(did.created).toBe(1);
       expect(io.out).toContain('team restart: restarted orchestrator; pane pane-old -> pane-new\n');
@@ -2864,7 +2892,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     run.sources.upLaunch.processInfo = () => ({ shell: 300, foreground: [301] });
     // The old pane draws Codex's own screens around the one exit text the stop types.
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? CODEX_EXIT_TYPED : CODEX_OLD_IDLE) : CODEX_NEW_IDLE;
+      pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
     expect(await runRestart(['worker'], io, run.sources), io.err).toBe(0);
@@ -2908,7 +2936,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     // The old pane draws Codex's own screens around the one exit text the stop types; the new
     // pane draws the idle prompt, but herdr lists no session for it.
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? CODEX_EXIT_TYPED : CODEX_OLD_IDLE) : CODEX_NEW_IDLE;
+      pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
     expect(await runRestart(['worker'], io, run.sources), io.err).toBe(0);
@@ -2973,7 +3001,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     };
     run.sources.upLaunch.processInfo = () => ({ shell: 300, foreground: [301] });
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? CODEX_EXIT_TYPED : CODEX_OLD_IDLE) : CODEX_NEW_IDLE;
+      pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
     expect(await runRestart(['worker'], io, run.sources), io.err).toBe(0);
@@ -3024,7 +3052,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     } as unknown as NonNullable<Launch['codexEndpoint']>;
     run.sources.upLaunch.processInfo = () => ({ shell: 300, foreground: [301] });
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? CODEX_EXIT_TYPED : CODEX_OLD_IDLE) : CODEX_NEW_IDLE;
+      pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
     const before = readState(fixture.dir).sessions.acme?.seats.worker;
     const io = testIo(fixture.root, { kind: 'owner' });
 
@@ -3053,7 +3081,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     } as unknown as NonNullable<Launch['codexEndpoint']>;
     run.sources.upLaunch.processInfo = () => ({ shell: 300, foreground: [301] });
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? CODEX_EXIT_TYPED : CODEX_OLD_IDLE) : CODEX_NEW_IDLE;
+      pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
     await runRestart(['worker'], io, run.sources);
@@ -3080,7 +3108,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     } as unknown as NonNullable<Launch['codexEndpoint']>;
     run.sources.upLaunch.processInfo = () => ({ shell: 300, foreground: [301] });
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? CODEX_EXIT_TYPED : CODEX_OLD_IDLE) : CODEX_NEW_IDLE;
+      pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
     const code = await runRestart(['worker'], io, run.sources);
@@ -3104,7 +3132,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     });
     run.sources.upLaunch.processInfo = () => ({ shell: 300, foreground: [301] });
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? CODEX_EXIT_TYPED : CODEX_OLD_IDLE) : CODEX_NEW_IDLE;
+      pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
     expect(await runRestart(['worker'], io, run.sources), io.err).toBe(0);
@@ -3123,7 +3151,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     run.sources.upLaunch.processInfo = () => ({ shell: 101, foreground: [201] });
     const io = testIo(fixture.root, { kind: 'owner' });
 
-    expect(await runRestart(['worker'], io, run.sources)).toBe(0);
+    expect(await runRestart(['worker'], io, run.sources), io.err + io.out).toBe(0);
     expect(run.did.closed).toContain('ws-old');
     expect(run.did.runs.join('\n')).toContain('claude --model claude-opus-5-5 --resume ses_keep');
     expect(run.did.runs.join('\n')).toContain(CHANNEL_FLAG);
@@ -3150,7 +3178,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     // The old pane draws its exit text once the stop types it; the new pane draws the idle
     // prompt this declaration's model names.
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? CODEX_EXIT_TYPED : CODEX_OLD_IDLE) : CODEX_NEW_IDLE;
+      pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
     expect(await runRestart(['worker'], io, run.sources)).toBe(0);
@@ -3180,7 +3208,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     run.sources.upLaunch.processInfo = () => ({ shell: 101, foreground: [201] });
     run.sources.doctor = { ...run.sources.doctor, version: () => '1.4.2' };
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? AGY_EXIT_TYPED : AGY_IDLE) : AGY_IDLE;
+      pane === 'pane-old' ? AGY_IDLE : AGY_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
     expect(await runRestart(['worker'], io, run.sources)).toBe(0);
@@ -3209,7 +3237,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     run.sources.upLaunch.processInfo = () => ({ shell: 101, foreground: [201] });
     run.sources.doctor = { ...run.sources.doctor, version: () => '1.4.2' };
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? AGY_EXIT_TYPED : AGY_IDLE) : AGY_IDLE;
+      pane === 'pane-old' ? AGY_IDLE : AGY_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
     expect(await runRestart(['worker'], io, run.sources)).toBe(0);
@@ -3236,7 +3264,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     run.sources.upLaunch.processInfo = () => ({ shell: 101, foreground: [201] });
     run.sources.doctor = { ...run.sources.doctor, version: () => '1.0.52' };
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? GROK_EXIT_TYPED : GROK_IDLE) : GROK_IDLE;
+      pane === 'pane-old' ? GROK_IDLE : GROK_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
     expect(await runRestart(['worker'], io, run.sources)).toBe(0);
@@ -3317,7 +3345,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     run.sources.upLaunch.processInfo = () => ({ shell: 101, foreground: [201] });
     run.sources.doctor = { ...run.sources.doctor, version: () => '1.0.52' };
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? GROK_EXIT_TYPED : GROK_IDLE) : GROK_IDLE;
+      pane === 'pane-old' ? GROK_IDLE : GROK_IDLE;
     mkdirSync(join(fixture.root, 'web'), { recursive: true });
     const io = testIo(fixture.root, { kind: 'owner' });
     expect(await runRestart(['worker'], io, run.sources)).toBe(1);
@@ -3348,7 +3376,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     expect(readState(fixture.dir).sessions.acme?.seats.worker?.start_cwd).toBe(join(fixture.root, 'web'));
   });
 
-  /** The Grok seat at pane-old, its CLI (200) in front until /exit is typed; then the pane stands
+  /** The Grok seat at pane-old, its CLI (200) in front until it is signalled; then the pane stands
    *  at its shell (100) until a relaunch runs there and draws Grok's idle prompt. */
   function grokKeptPane(yaml: string, startCwd: (fixture: Fixture) => string) {
     const scene = seeded({
@@ -3358,9 +3386,10 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     const { fixture, run } = scene;
     updateState(fixture.dir, (state) => { state.sessions.acme!.seats.worker!.start_cwd = startCwd(fixture); });
     run.sources.doctor = { ...run.sources.doctor, version: () => '1.0.52' };
-    const exited = () => run.did.typed.length > 0;
+    // The stop types nothing: the worker's CLI has exited once it was signalled.
+    const exited = () => run.did.signals.length > 0;
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (exited() && run.did.runs.length === 0 ? GROK_EXIT_TYPED : GROK_IDLE) : GROK_IDLE;
+      pane === 'pane-old' ? GROK_IDLE : GROK_IDLE;
     run.sources.upLaunch.processInfo = (_session, pane) =>
       (pane === 'pane-old' && exited() && run.did.runs.length === 0 ? { shell: 100, foreground: [100] } : { shell: 100, foreground: [200] });
     const paneText = run.sources.upLaunch.paneText;
@@ -3415,7 +3444,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     run.sources.upLaunch.processInfo = () => ({ shell: 101, foreground: [201] });
     run.sources.doctor = { ...run.sources.doctor, version: () => '1.0.52' };
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? GROK_EXIT_TYPED : GROK_IDLE) : GROK_IDLE;
+      pane === 'pane-old' ? GROK_IDLE : GROK_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
     expect(await runRestart(['worker'], io, run.sources)).toBe(0);
@@ -3649,7 +3678,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     });
     run.sources.upLaunch.processInfo = () => ({ shell: 101, foreground: [201] });
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? CODEX_EXIT_TYPED : CODEX_OLD_IDLE) : CODEX_NEW_IDLE;
+      pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
     expect(await runRestart(['worker'], io, run.sources)).toBe(0);
@@ -3689,7 +3718,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
       stop: () => ({ stopped: true }),
     } as unknown as NonNullable<Launch['codexEndpoint']>;
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? CODEX_EXIT_TYPED : CODEX_OLD_IDLE) : CODEX_NEW_IDLE;
+      pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
     expect(await runRestart(['worker'], io, run.sources)).toBe(0);
@@ -3835,7 +3864,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     });
     run.sources.upLaunch.processInfo = () => ({ shell: 100, foreground: [200] });
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? CODEX_EXIT_TYPED : CODEX_OLD_IDLE) : CODEX_NEW_IDLE;
+      pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
     expect(await runRestart(['worker'], io, run.sources)).toBe(0);
@@ -3855,7 +3884,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     });
     run.sources.upLaunch.processInfo = () => ({ shell: 101, foreground: [201] });
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? CODEX_EXIT_TYPED : CODEX_OLD_IDLE) : CODEX_NEW_IDLE;
+      pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
     expect(await runRestart(['worker'], io, run.sources)).toBe(0);
@@ -3878,7 +3907,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     });
     run.sources.upLaunch.processInfo = () => ({ shell: 101, foreground: [201] });
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? CODEX_EXIT_TYPED : CODEX_OLD_IDLE) : CODEX_NEW_IDLE;
+      pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
     const code = await runRestart(['worker', '--abandon'], io, run.sources);
@@ -3918,7 +3947,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     const { fixture, run } = seeded({ registry: 'ses_codex', declaredCli: 'codex', workerSession: 'ses_codex', launched: true });
     run.sources.upLaunch.processInfo = () => ({ shell: 101, foreground: [201] });
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? CODEX_EXIT_TYPED : CODEX_OLD_IDLE) : CODEX_NEW_IDLE;
+      pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
     expect(await runRestart(['worker', '--abandon'], io, run.sources)).toBe(0);
@@ -3948,7 +3977,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
       ...(agent.pane.startsWith('pane-new') ? { agent: 'codex', session: 'ses_fresh' } : {}),
     }));
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? CODEX_EXIT_TYPED : CODEX_OLD_IDLE) : CODEX_NEW_IDLE;
+      pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
     expect(await runRestart(['worker', '--fresh'], io, run.sources)).toBe(0);
@@ -3972,7 +4001,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     });
     run.sources.upLaunch.processInfo = () => ({ shell: 101, foreground: [201] });
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? CODEX_EXIT_TYPED : CODEX_OLD_IDLE) : CODEX_NEW_IDLE;
+      pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
     expect(await runRestart(['worker', '--fresh'], io, run.sources), io.err + io.out).toBe(0);
@@ -4495,93 +4524,131 @@ describe('independent checks: restart --fresh', () => {
   });
 });
 
-describe('independent checks: restart clears unsent /exit on refused or swallowed Enter', () => {
-  test('refused or swallowed Enter during restart clears our /exit with exit_clear and leaves the seat running', async () => {
+describe('independent checks: a restart stops its seat without typing', () => {
+  // From 2026-11-22 the stop typed the CLI's exit text, and under Codex's slash popup the Enter
+  // never sent it: the seat was left "not back at its shell" with `/exit` in its box. The stop now
+  // signals the verified CLI process; nothing goes into the pane.
+  const readyWorker = (fixture: Fixture, launched?: { shell: number; cli: number[] }): void => {
+    updateState(fixture.dir, (state) => {
+      (state.sessions.acme ??= emptySession()).seats.worker = {
+        stage: 'ready',
+        pane: 'pane-old',
+        workspace: 'ws-old',
+        id: 'seat_0123456789ab',
+        ...(launched === undefined ? {} : { launched }),
+      };
+    });
+  };
+  /** The harness's stop io with some signals the scripted CLI survives, or a pane whose shell is
+   *  not the one the record names. */
+  const scripted = (sources: RestartSources, did: { signals: string[] }, options: { ignores?: string[]; shell?: number }): void => {
+    const stopIo = sources.launch!.stopIo!;
+    sources.launch!.stopIo = (session, pane, seat) => {
+      const io = stopIo(session, pane, seat);
+      return {
+        ...io,
+        ...(options.shell === undefined ? {} : {
+          processes: () => {
+            const read = io.processes();
+            return read === null ? null : { shell: options.shell!, foreground: read.foreground.map((pid) => (pid === read.shell ? options.shell! : pid)) };
+          },
+        }),
+        signal: (pid, signal) => {
+          if (!(options.ignores ?? []).includes(signal)) return io.signal(pid, signal);
+          did.signals.push(`${pid}:${signal}`);
+          return true;
+        },
+      };
+    };
+  };
+
+  test('a pane whose Enter is refused or swallowed (Codex\'s slash popup) still ends at its shell: no text, no Enter, no key', async () => {
     for (const mode of ['refused', 'swallowed'] as const) {
       const fixture = makeFixture();
-      updateState(fixture.dir, (state) => {
-        (state.sessions.acme ??= emptySession()).seats.worker = {
-          stage: 'ready',
-          pane: 'pane-old',
-          workspace: 'ws-old',
-          id: 'seat_0123456789ab',
-        };
-      });
+      readyWorker(fixture);
       const { sources, did } = makeHarness(fixture);
       const keysSent: string[] = [];
       let enterCalls = 0;
-      let screenBox = claudeBox('');
-      sources.screenText = () => screenBox;
-      sources.launch!.typeText = (_session, _pane, text) => {
-        did.typed.push(text);
-        screenBox = claudeBox(text);
-        return true;
-      };
       sources.launch!.pressEnter = () => {
         enterCalls += 1;
-        // Refused Enter returns false; swallowed Enter returns true without emptying the box or exiting to zsh.
         return mode === 'swallowed';
       };
       sources.launch!.sendKey = (_session, _pane, key) => {
         keysSent.push(key);
-        if (key === 'ctrl+c') screenBox = claudeBox('');
         return true;
       };
-
       const io = testIo(fixture.root, { kind: 'owner' });
-      expect(await runRestart(['worker'], io, sources), mode).toBe(1);
-      expect(did.typed, mode).toEqual(['/exit']);
-      expect(enterCalls, mode).toBe(1);
-      expect(keysSent, mode).toEqual(['ctrl+c']);
-      expect(did.closed, mode).toEqual([]);
-      expect(did.created, mode).toBe(0);
-      expect(io.out, mode).toContain(
-        'worker: its exit was not confirmed; the text was cleared; left running (team restart worker --abandon closes it)\n',
-      );
-      expect(io.err, mode).toBe('team restart: worker could not be stopped; left as it is\n');
+      expect(await runRestart(['worker'], io, sources), `${mode}: ${io.err}`).toBe(0);
+      expect(did.typed, mode).toEqual([]);
+      expect(enterCalls, mode).toBe(0);
+      expect(keysSent, mode).toEqual([]);
+      expect(did.signals, mode).toEqual(['11:SIGTERM']);
+      expect(io.out, mode).toContain('team restart: restarted worker');
     }
   });
 
-  test('person typing into the box or adding a continuation row after /exit during restart is never cleared', async () => {
-    for (const boxAfterEnter of [claudeBox('my own draft'), claudeBox('/exit now'), claudeBox('/exit\n  second row')]) {
+  test('a CLI that survives SIGTERM gets one SIGKILL, to the same verified pid', async () => {
+    const fixture = makeFixture();
+    readyWorker(fixture, { shell: 300, cli: [301] });
+    const { sources, did } = makeHarness(fixture);
+    scripted(sources, did, { ignores: ['SIGTERM'] });
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker'], io, sources), io.err).toBe(0);
+    expect(did.typed).toEqual([]);
+    expect(did.signals).toEqual(['301:SIGTERM', '301:SIGKILL']);
+  });
+
+  test('a CLI that survives both signals is left as it is, with nothing typed', async () => {
+    const fixture = makeFixture();
+    readyWorker(fixture, { shell: 300, cli: [301] });
+    const { sources, did } = makeHarness(fixture);
+    scripted(sources, did, { ignores: ['SIGTERM', 'SIGKILL'] });
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker'], io, sources)).toBe(1);
+    expect(did.typed).toEqual([]);
+    expect(did.signals).toEqual(['301:SIGTERM', '301:SIGKILL']);
+    expect(did.closed).toEqual([]);
+    expect(did.created).toBe(0);
+    expect(io.err).toBe('team restart: worker could not be stopped; left as it is\n');
+  });
+
+  test('a pane whose shell is not the recorded one is refused: no pid is signalled', async () => {
+    const fixture = makeFixture();
+    readyWorker(fixture, { shell: 300, cli: [301] });
+    const { sources, did } = makeHarness(fixture);
+    scripted(sources, did, { shell: 999 });
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker'], io, sources)).toBe(1);
+    expect(did.signals).toEqual([]);
+    expect(did.typed).toEqual([]);
+    expect(did.closed).toEqual([]);
+    expect(io.out).toContain('the pane shell is not the recorded shell; nothing was signalled');
+  });
+
+  test('a person\'s draft in the box is never cleared or typed over: one row is carried over, more rows refuse the stop', async () => {
+    for (const draft of ['my own draft', '/exit now']) {
       const fixture = makeFixture();
-      updateState(fixture.dir, (state) => {
-        (state.sessions.acme ??= emptySession()).seats.worker = {
-          stage: 'ready',
-          pane: 'pane-old',
-          workspace: 'ws-old',
-          id: 'seat_0123456789ab',
-        };
-      });
-      const { sources, did } = makeHarness(fixture);
+      readyWorker(fixture);
+      const { sources, did } = makeHarness(fixture, { workerScreen: 'unsent', workerDraft: draft });
       const keysSent: string[] = [];
-      let screenBox = claudeBox('');
-      sources.screenText = () => screenBox;
-      sources.launch!.typeText = (_session, _pane, text) => {
-        did.typed.push(text);
-        screenBox = claudeBox(text);
-        return true;
-      };
-      sources.launch!.pressEnter = () => {
-        screenBox = boxAfterEnter;
-        return false;
-      };
       sources.launch!.sendKey = (_session, _pane, key) => {
         keysSent.push(key);
         return true;
       };
-
       const io = testIo(fixture.root, { kind: 'owner' });
-      expect(await runRestart(['worker'], io, sources)).toBe(1);
-      expect(did.typed).toEqual(['/exit']);
-      expect(keysSent).toEqual([]);
-      expect(did.closed).toEqual([]);
-      expect(did.created).toBe(0);
-      expect(io.out).toContain(
-        'worker: its exit was not confirmed; the exit text was typed and not sent; left running (team restart worker --abandon closes it)\n',
-      );
-      expect(io.err).toBe('team restart: worker could not be stopped; left as it is\n');
+      expect(await runRestart(['worker'], io, sources), `${draft}: ${io.err}`).toBe(0);
+      expect(did.typed, draft).toEqual([]);
+      expect(keysSent, draft).toEqual([]);
+      expect(did.pasted, draft).toEqual([`\x1b[200~${draft}\x1b[201~`]);
     }
+    const fixture = makeFixture();
+    readyWorker(fixture);
+    const { sources, did } = makeHarness(fixture, { workerScreen: 'unsent', workerDraft: '/exit\n  second row' });
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker'], io, sources)).toBe(1);
+    expect(did.typed).toEqual([]);
+    expect(did.signals).toEqual([]);
+    expect(did.closed).toEqual([]);
   });
 });
 

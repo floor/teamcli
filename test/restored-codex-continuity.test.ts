@@ -80,7 +80,7 @@ function makeFixture(): Fixture {
   return { base, root, home, file, dir, yaml };
 }
 
-type Did = { typed: string[]; pasted: string[]; closed: string[]; created: number; runs: string[] };
+type Did = { typed: string[]; pasted: string[]; closed: string[]; created: number; runs: string[]; signals: string[] };
 
 /** The injected reads a restart takes: one old Codex pane, herdr's listing, and a launcher that
  *  paints the new pane as the CLI's own idle screen. The restored process has different pids
@@ -89,7 +89,7 @@ function makeHarness(
   fixture: Fixture,
   opts: { liveSession: string; oldName?: string | null },
 ): { sources: RestartSources; did: Did } {
-  const did: Did = { typed: [], pasted: [], closed: [], created: 0, runs: [] };
+  const did: Did = { typed: [], pasted: [], closed: [], created: 0, runs: [], signals: [] };
   let workerAlive = true;
   let oldText = IDLE;
   let shelled = false;
@@ -132,6 +132,25 @@ function makeHarness(
     stopSession: () => true,
     deleteSession: () => true,
     kill: () => true,
+    // The stop types nothing: it signals the restored pane's own CLI pid (101/201, never the
+    // record's pre-restore 100/200); the host names the seat there only while it lists that name.
+    stopIo: (_session, pane, seat) => {
+      let at = 0;
+      const paneNow = () => (pane === 'pane-old' && shelled ? { shell: 101, foreground: [101] } : { shell: 101, foreground: [201] });
+      return {
+        processes: paneNow,
+        startOf: () => null,
+        readProcess: (pid) => ({ ppid: pid === 101 ? 1 : 101, name: pid === 101 ? 'zsh' : 'codex' }),
+        namedHere: () => currentAgents().some((agent) => agent.pane === pane && agent.name === seat),
+        signal(pid, signal) {
+          did.signals.push(`${pid}:${signal}`);
+          if (pane === 'pane-old') shelled = true;
+          return true;
+        },
+        sleep: async (ms) => { at += ms; },
+        now: () => at,
+      };
+    },
     sleep: async () => {},
     now: () => NOW,
   };

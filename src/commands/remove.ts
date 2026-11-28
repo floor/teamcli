@@ -34,6 +34,7 @@ import { logLine } from '../log.ts';
 import { profileFor } from '../profiles/index.ts';
 import { reachProjectionNote, writeReachProjection } from '../reach/projection.ts';
 import { emptySession, readState, updateState, withLock } from '../state.ts';
+import { stopSeatProcess } from '../launch/stop-signal.ts';
 import { registerEnd } from '../registry/sync.ts';
 import { keyExit, paneStillRunning, realSources as downSources, stateOf, stateOfPane, typeExit, type DownSources } from './down.ts';
 import { boxHoldsText } from '../launch/deliver.ts';
@@ -724,7 +725,9 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
     const holdsExit = where === 'unsent' && profile !== null
       && profile.exit !== null
       && boxHoldsText(cli, profile.exit, sources.screenText(session, agent.pane, cli), { cwd: liveCwd ?? undefined, home: sources.home });
-    const clearable = holdsExit && profile?.exitClear !== null;
+    // A box holding exactly the exit text is TeamCLI's own leftover: the stop signals the process
+    // and types nothing, so no clearing key is needed for it.
+    const clearable = holdsExit;
     // A lead is never left running under another name: its swap stops a free seat or nothing.
     leave = !abandon && !lead && !ownerRun && where !== 'free' && where !== 'exited' && where !== 'working' && !clearable
       && (agent.status === 'idle' || agent.status === 'done');
@@ -848,7 +851,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
         processNames: profile?.processNames ?? [],
         cli,
       });
-      const exitInBox = where === 'unsent' && profile !== null && profile.exitClear !== null && profile.exit !== null
+      const exitInBox = where === 'unsent' && profile !== null && profile.exit !== null
         && boxHoldsText(cli, profile.exit, sources.screenText(session, agent.pane, cli), { cwd: liveCwd ?? undefined, home: sources.home });
       const stopped = await stopRunning({
         io: noteIo,
@@ -1123,6 +1126,14 @@ export async function stopRunning(input: {
         sleep: sources.sleep ?? launch.sleep,
         now: () => sources.now().getTime(),
       }, seat.cli, text);
+    },
+    async endCli(sessionName, pane, seatName, cli, seconds, proven) {
+      // As in `down`: nothing is typed; the seat's own CLI process, proven against its record,
+      // is signalled (src/launch/stop-signal.ts).
+      const stopIo = launch.stopIo?.(sessionName, pane, seatName);
+      if (stopIo === undefined) return { ok: false, why: 'this run cannot read or signal a CLI process' };
+      const record = readState(input.dir).sessions[session]?.seats[seatName];
+      return stopSeatProcess(record, profileFor(cli)?.processNames ?? [], seconds, stopIo, proven);
     },
     async pressKeys(sessionName, pane, cli, keys) {
       // As in `down`: the whole key sequence is `keyExit`'s.

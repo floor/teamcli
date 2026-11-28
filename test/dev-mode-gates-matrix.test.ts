@@ -45,6 +45,7 @@ import type { Machine } from '../src/watch/machine.ts';
 import type { Screen } from '../src/watch/screen.ts';
 import { config } from './check/fixtures.ts';
 import { claudeBox, CLAUDE_IDLE, gitEnv, testIo, recordRenames } from './helpers.ts';
+import { stopIoFor } from './helpers/stop-io.ts';
 
 const IDLE = CLAUDE_IDLE;
 const NOW = new Date('2026-10-15T12:00:00Z');
@@ -410,6 +411,7 @@ function removeWorld(home: string, screen: Screen = { kind: 'idle' }, status = '
     stopSession: () => false,
     deleteSession: () => false,
     kill: () => false,
+    stopIo: stopIoFor(() => join(home, 'no-team-record'), { running: (pane) => running[0] === true || (!sent && running[0] !== false), end: (pane) => { sent = true; running[0] = false; } }),
     sleep: async (ms) => { clock += ms; },
     now: () => new Date(clock),
   };

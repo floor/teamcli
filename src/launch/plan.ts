@@ -2,7 +2,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { mkdirSync } from '../host/guarded-fs.ts';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { ownStartFolderProblem, type StartFolder, type OwnStartFolderInput } from '../worktree/place.ts';
-import { DISPLAY_AGENT_SOURCE } from '../herdr.ts';
+import { DISPLAY_AGENT_SOURCE, type PaneProcesses } from '../herdr.ts';
 import { MAIL_FIRST_TURN } from './rules-file.ts';
 import { selfRunner } from '../mcp/register.ts';
 import { channelLaunchFallback, channelStart, claudeChannelSeat, type ChannelLaunchScope } from '../mcp/launch-config.ts';
@@ -384,6 +384,21 @@ export type Op =
       pane: string;
       cli: string;
       keys: readonly string[];
+      closeUnasked?: boolean;
+      workspace?: string;
+      unasked?: string;
+    }
+  | {
+      /** Ends the seat's CLI process (src/launch/stop-signal.ts): the verified pid gets SIGTERM,
+       *  the pane is waited on for `seconds`, then that same pid gets at most one SIGKILL. Nothing
+       *  is typed into the pane. */
+      do: 'end';
+      seat: string;
+      pane: string;
+      cli: string;
+      seconds: number;
+      /** The pane reading the caller proved (see `DownSeat.proven`). */
+      proven?: PaneProcesses;
       closeUnasked?: boolean;
       workspace?: string;
       unasked?: string;
@@ -1977,12 +1992,11 @@ export function upPlan(input: UpInput): Step[] {
         if (ownLine) {
           steps.push({
             kind: 'run',
-            argv: profile.exit !== null
-              ? herdr(session, 'pane', 'run', repair.pane, profile.exit)
-              : herdr(session, 'pane', 'send-keys', repair.pane, ...profile.exitKeys),
+            // Nothing is typed: the proven CLI process is signalled (src/launch/stop-signal.ts).
+            argv: ['kill', '-TERM', `<${seat.name} CLI pid>`],
             note: ownLine.endpoint === true
-              ? 'its recorded Codex endpoint is not live; exited in place and launched again here with its own endpoint'
-              : 'its pane holds the bare restored CLI, not its launch line; exited in place and launched again here',
+              ? 'its recorded Codex endpoint is not live; its CLI is ended in place, nothing typed, and launched again here with its own endpoint'
+              : 'its pane holds the bare restored CLI, not its launch line; its CLI is ended in place, nothing typed, and launched again here',
             do: {
               do: 'relaunch',
               seat: seat.name,
@@ -2374,6 +2388,10 @@ export interface DownSeat {
   /** The caller's `--abandon` takes a pane herdr names as this seat but whose process cannot be
    *  tied to the launch: close its workspace, type nothing — no key, no exit text, no draft. */
   unproven?: true;
+  /** The pane reading the caller proved is this seat's though its pids are not the record's (a
+   *  restart's conversation proof of a seat the terminal host restored): the stop signals the CLI
+   *  on that reading. */
+  proven?: PaneProcesses;
   /** `--abandon` only: the profile's safe keys that answer the prompt this pane shows, or the
    *  clearing key for a box holding unsent text. */
   answerKeys?: readonly string[];
@@ -2542,52 +2560,35 @@ export function downPlan(input: DownInput): Step[] {
           do: { do: 'close', seat: seat.name, workspace: seat.workspace },
         });
         continue;
-      } else if (!(seat.state === 'unsent' && seat.exitInBox && profile.exitClear !== null)) {
-        // A key-exit profile has no exit text, so no box can hold it: `exitInBox` is false
-        // for it at every read.
-        // An unsent box holding exactly the exit text, on a CLI with no key for it, is named:
-        // the owner sends it or clears it. A framed exit question already on screen is named
-        // for what it is: this run never asked it. Every other not-free seat keeps its own line.
+      } else if (!(seat.state === 'unsent' && seat.exitInBox)) {
+        // A box holding exactly this CLI's exit text is TeamCLI's own leftover, never a
+        // person's draft: the stop below ends the process with nothing typed, so it goes on.
+        // A framed exit question already on screen is named for what it is: this run never
+        // asked it. Every other not-free seat keeps its own line: a draft or a dialog is left.
         steps.push({
           kind: 'skip',
           text: seat.atExitQuestion
             ? `${seat.name}: sits at its own exit question; left running (team down --abandon closes it)`
-            : seat.state === 'unsent' && seat.exitInBox && profile.exit !== null
-              ? `${seat.name}: holds this CLI's exit text (${profile.exit}) unsent in its input box; left running (the owner sends it or clears it in its pane)`
-              : `${seat.name}: ${LEFT[seat.state]}; left running`,
+            : `${seat.name}: ${LEFT[seat.state]}; left running`,
         });
         left++;
         continue;
       }
-      // (An answered seat, above, goes on to the exit below.)
-      // The box already holds exactly this exit text and the profile carries the key: the
-      // typing step below clears it first and then asks the seat to exit exactly as on an
-      // empty box.
+      // (An answered seat, above, goes on to the stop below.)
     }
-    // The printed command is `pane run`. The live step types with `typeText` and `pressEnter`:
-    // `/exit` has to go into the idle prompt, and the screen is read again before the Enter.
-    // A seat that arrives holding its exit text gets the clearing key before the typing.
+    // The stop types nothing: the CLI process team launched is verified and signalled
+    // (src/launch/stop-signal.ts). The printed command names the signal; the pid is read and
+    // proven by the live step, never at plan time.
     const asked = {
       ...(input.closeUnasked ? { closeUnasked: true, workspace: seat.workspace } : {}),
       ...(input.unasked ? { unasked: input.unasked } : {}),
     };
-    if (profile.exit !== null) {
-      steps.push({
-        kind: 'run',
-        argv: herdr(session, 'pane', 'run', seat.pane, profile.exit),
-        ...(seat.exitInBox && profile.exitClear !== null
-          ? { note: `its box already holds this exit text; it is cleared first (${profile.exitClear})` }
-          : {}),
-        do: { do: 'type', seat: seat.name, pane: seat.pane, text: profile.exit, ...asked },
-      });
-    } else {
-      steps.push({
-        kind: 'run',
-        argv: herdr(session, 'pane', 'send-keys', seat.pane, ...profile.exitKeys),
-        note: `its CLI takes no exit text: ${profile.exitKeys.join(' then ')} at its idle screen`,
-        do: { do: 'keys', seat: seat.name, pane: seat.pane, cli: profile.cli, keys: profile.exitKeys, ...asked },
-      });
-    }
+    steps.push({
+      kind: 'run',
+      argv: ['kill', '-TERM', `<${seat.name} CLI pid>`],
+      note: `nothing is typed: its verified CLI process gets SIGTERM, then at most one SIGKILL after ${profile.exitTimeout} s`,
+      do: { do: 'end', seat: seat.name, pane: seat.pane, cli: profile.cli, seconds: profile.exitTimeout, ...(seat.proven === undefined ? {} : { proven: seat.proven }), ...asked },
+    });
     steps.push({
       kind: 'wait',
       text: `until ${seat.name}'s pane is back at its shell (${profile.exitTimeout} s at most); on a time-out it is left as it is`,

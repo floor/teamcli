@@ -9,7 +9,8 @@
 // All terminal readings, screens and clocks are synthetic; no live terminal host, CLI or
 // process signal is invoked.
 import { describe, expect, test } from 'bun:test';
-import type { HerdrAgent } from '../src/herdr.ts';
+import type { HerdrAgent, PaneProcesses } from '../src/herdr.ts';
+import { stopSeatProcess } from '../src/launch/stop-signal.ts';
 import { CLAUDE_IDLE } from './helpers.ts';
 import { executePlan, type Host, type ScreenKind } from '../src/launch/execute.ts';
 import type { Step } from '../src/launch/plan.ts';
@@ -56,6 +57,8 @@ type World = {
   run?: (command: string) => void;
   /** What a press does; its presence puts `pressEnter` on the host. */
   press?: () => boolean;
+  /** What a stop signal does to the scene's CLI; its presence puts `endCli` on the host. */
+  end?: () => void;
 };
 
 function sceneOf(world: World) {
@@ -65,6 +68,7 @@ function sceneOf(world: World) {
   // the naming step proves that listed name before the seat can reach ready.
   let named = false;
   const presses: number[] = [];
+  const signals: string[] = [];
   const finals: string[] = [];
   const logs: string[] = [];
   const host: Host = {
@@ -95,6 +99,26 @@ function sceneOf(world: World) {
     shellBack: () => world.shellBack(),
     agentStatus: () => null,
     ...(world.type === undefined ? {} : { typeText: () => world.type!() }),
+    // The stop types nothing: the pane's own CLI pid, on the reading the relaunch proved, is
+    // signalled (src/launch/stop-signal.ts), and the scene's CLI then leaves.
+    ...(world.end === undefined ? {} : {
+      endCli: async (_session: string, pane: string, seat: string, _cli: string, seconds: number, proven?: PaneProcesses | null) => {
+        const paneNow = () => world.process?.() ?? ({ shell: SHELL, foreground: [SHELL] });
+        return stopSeatProcess(undefined, ['claude'], seconds, {
+          processes: paneNow,
+          startOf: () => null,
+          readProcess: (pid) => ({ ppid: pid === paneNow().shell ? 1 : paneNow().shell, name: pid === paneNow().shell ? 'zsh' : 'claude' }),
+          namedHere: () => (world.agents?.() ?? []).some((agent) => agent.pane === pane && agent.name === seat),
+          signal: (pid, signal) => {
+            signals.push(`${pid}:${signal}`);
+            world.end!();
+            return true;
+          },
+          sleep: async (ms) => { clock += ms; },
+          now: () => clock,
+        }, proven);
+      },
+    }),
     ...(world.press === undefined ? {} : {
       pressEnter: () => {
         presses.push(clock);
@@ -119,7 +143,7 @@ function sceneOf(world: World) {
       logs.push(what);
     },
   };
-  return { host, presses, finals, logs, start, at: () => clock };
+  return { host, presses, signals, finals, logs, start, at: () => clock };
 }
 
 /** Item 2's relaunch: a launch in the recorded pane with its restored identity, the idle wait,
@@ -333,14 +357,17 @@ describe('an own-line relaunch launches in the same pane, so its wait reads it t
     let phase: Phase = 'cli';
     let typed: string | null = null;
     const scene = sceneOf({
-      type: () => true,
       run: (command) => {
         typed = command;
         phase = 'typed';
       },
       press: () => {
-        phase = phase === 'cli' ? 'bare' : 'running';
+        phase = 'running';
         return true;
+      },
+      // The stop's signal ends the bare CLI: the pane is its shell alone.
+      end: () => {
+        if (phase === 'cli') phase = 'bare';
       },
       agents: () => (phase === 'cli'
         ? [{ name: null, agent: 'claude', pane: PANE, workspace: WS, status: 'idle', cwd: null, session: SES }]
@@ -363,10 +390,12 @@ describe('an own-line relaunch launches in the same pane, so its wait reads it t
       shellBack: () => phase === 'bare' || phase === 'typed',
     });
     await executePlan(relaunchSteps(), 'acme', scene.host);
-    // The exit's own Enter comes first, in the relaunch step; the second is the wait's.
-    expect(scene.presses).toHaveLength(2);
-    expect(scene.presses[1]! - scene.start).toBeGreaterThanOrEqual(10_000);
-    expect(scene.presses[1]! - scene.start).toBeLessThanOrEqual(20_000);
+    // The exit is a signal, never a key: one SIGTERM to the restored CLI. The one Enter is the
+    // wait's, for the launch line the shell left unsubmitted.
+    expect(scene.signals).toEqual([`${NEW_CLI}:SIGTERM`]);
+    expect(scene.presses).toHaveLength(1);
+    expect(scene.presses[0]! - scene.start).toBeGreaterThanOrEqual(10_000);
+    expect(scene.presses[0]! - scene.start).toBeLessThanOrEqual(20_000);
     expect(scene.finals.join('\n')).toContain('worker: ready');
     expect(scene.finals.join('\n')).not.toContain('shows no CLI prompt');
     expect(scene.logs.some((line) => line.includes('pressed Enter again'))).toBe(true);

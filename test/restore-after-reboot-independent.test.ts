@@ -620,9 +620,10 @@ const CHANNEL_STEP = 'its channel did not reconnect; the one step is to open /mc
 /** An idle channel seat whose listener never answers, or the same seat while it is working.
  *  The recorded line is the file's channel launch. A working seat keeps the conversation the
  *  record names, so the pane stays proven while it is busy. */
-function channelHost(made: Restored, now: Date, busy: boolean): { sources: UpSources; runs: string[]; typed: string[] } {
+function channelHost(made: Restored, now: Date, busy: boolean): { sources: UpSources; runs: string[]; typed: string[]; signals: string[] } {
   const runs: string[] = [];
   const typed: string[] = [];
+  const signals: string[] = [];
   let exited = false;
   updateState(made.dir, (state) => {
     const session = state.sessions[SESSION] ?? (state.sessions[SESSION] = emptySession());
@@ -694,6 +695,24 @@ function channelHost(made: Restored, now: Date, busy: boolean): { sources: UpSou
       if (pane === BEFORE) return { shell: 100, foreground: [200] };
       return null;
     },
+    // The stop types nothing: it signals the restored pane's own CLI pid (191, never the
+    // record's pre-restore 190); the host names the seat there only as it lists it.
+    stopIo: (session, pane, seat) => {
+      let at = 0;
+      return {
+        processes: () => launch.processInfo!(session, pane),
+        startOf: () => null,
+        readProcess: (pid) => ({ ppid: pid === 91 ? 1 : 91, name: pid === 91 ? 'zsh' : 'claude' }),
+        namedHere: () => [pebble, cobble].some((agent) => agent.pane === pane && agent.name === seat),
+        signal(pid, signal) {
+          signals.push(`${pid}:${signal}`);
+          if (pane === SAME) exited = true;
+          return true;
+        },
+        sleep: async (ms) => { at += ms; },
+        now: () => at,
+      };
+    },
     now: () => now,
     sleep: async () => {},
   };
@@ -709,6 +728,7 @@ function channelHost(made: Restored, now: Date, busy: boolean): { sources: UpSou
   return {
     runs,
     typed,
+    signals,
     sources: {
       sessionRunning: () => true,
       sessionState: () => 'running',
@@ -747,7 +767,9 @@ test('an idle channel seat with no live channel is relaunched from its recorded 
   const launched = host.runs.filter((command) => command.includes(CHANNEL_FLAG));
   expect(launched).toHaveLength(1);
   expect(launched[0]).toContain(CHANNEL_LAUNCH);
-  expect(host.typed).toEqual(['/exit']);
+  // The stop types nothing: the restored CLI is signalled.
+  expect(host.typed).toEqual([]);
+  expect(host.signals).toEqual(['191:SIGTERM']);
   const live = inboxLive(drop, made.root, SESSION, 'pebble');
   expect(live.live).toBe(true);
   if (live.live) expect(live.listener.channel).toBe(true);

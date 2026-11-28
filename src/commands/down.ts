@@ -59,6 +59,7 @@ import { abandonAnswerKeys, clearPresses, isNotStartedScreen } from '../profiles
 import { logLine } from '../log.ts';
 import { seatProcessVerdict } from '../launch/identity.ts';
 import { emptySession, readState, updateState, type SeatState } from '../state.ts';
+import { liveStopIo, stopSeatProcess, type StopIo } from '../launch/stop-signal.ts';
 import { forgetLaunchedPane } from '../file/launched-file.ts';
 import { readBox, readScreen, stopReading, type Screen, type ScreenOptions } from '../watch/screen.ts';
 import { processCommandOf, processStartOf, watchLaunchOf, watchStopRead } from '../watch/pane.ts';
@@ -145,6 +146,9 @@ export type DownLaunch = {
   /** Clears the session this run stopped, so a later `up` starts from the beginning. */
   deleteSession(session: string): boolean;
   kill(pid: number): boolean;
+  /** The readers and the signal the stop uses on one seat's pane (src/launch/stop-signal.ts).
+   *  Absent: this run cannot end a CLI process, and the seat is left as it is. */
+  stopIo?(session: string, pane: string, seat: string): StopIo;
   sleep(ms: number): Promise<void>;
   now(): Date;
 };
@@ -177,6 +181,7 @@ const realLaunch: DownLaunch = {
       return false;
     }
   },
+  stopIo: liveStopIo,
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   now: () => new Date(),
 };
@@ -1652,6 +1657,13 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
           sleep: sources.sleep ?? launch.sleep,
           now: () => sources.now().getTime(),
         }, cli, text);
+      },
+      async endCli(sessionName, pane, seat, cli, seconds, proven) {
+        // Nothing is typed: the seat's own CLI process, proven against its record, is signalled.
+        const io = launch.stopIo?.(sessionName, pane, seat);
+        if (io === undefined) return { ok: false, why: 'this run cannot read or signal a CLI process' };
+        const record = readState(dir).sessions[session]?.seats[seat];
+        return stopSeatProcess(record, profileFor(cli)?.processNames ?? [], seconds, io, proven);
       },
       async pressKeys(sessionName, pane, cli, keys) {
         // As `typeLine`: the whole key sequence — the caller check, the fresh idle reading, the

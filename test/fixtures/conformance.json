@@ -337,13 +337,6 @@
       "provenance": "constructed"
     },
     {
-      "file": "claude-code/model-fault-kimi-ansi.txt",
-      "cli": "claude-code",
-      "classify": "idle",
-      "composer": "idle",
-      "provenance": "capture"
-    },
-    {
       "file": "claude-code/rate-limit.txt",
       "cli": "claude-code",
       "classify": "rate limit",

@@ -27,6 +27,7 @@ import { existsSync } from 'node:fs';
 import { discardFixtures } from './fixture-cleanup.ts';
 import { CLAUDE_IDLE, claudeBox, gitEnv, testIo } from './helpers.ts';
 import { assertJsonErrorShape } from './helpers/output.ts';
+import { stopIoFor } from './helpers/stop-io.ts';
 
 const NOW = new Date('2026-11-04T12:00:00Z');
 const EARLIER = new Date('2026-11-04T10:00:00Z');
@@ -226,6 +227,8 @@ function makeHarness(fixture: Fixture): Harness {
     stopSession: () => true,
     deleteSession: () => true,
     kill: () => true,
+    // The stop types nothing: it signals the seat's CLI, which then leaves its pane.
+    stopIo: stopIoFor(fixture.dir, { running: (pane) => !shelled.has(pane), end: (pane) => { shelled.add(pane); } }),
     sleep: async () => {},
     now: () => NOW,
   };

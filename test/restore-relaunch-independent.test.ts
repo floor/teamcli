@@ -208,10 +208,12 @@ type Trace = {
   runs: { pane: string; command: string }[];
   closed: string[];
   created: string[];
+  /** Every stop signal, as `pid:SIGNAL`. */
+  signals: string[];
 };
 
 function hostFor(made: Scene, face: Face = {}): { sources: UpSources; trace: Trace } {
-  const trace: Trace = { typed: [], runs: [], closed: [], created: [] };
+  const trace: Trace = { typed: [], runs: [], closed: [], created: [], signals: [] };
   const { spec } = made;
   let exited = false;
   const madePanes = new Map<string, string>();
@@ -294,6 +296,24 @@ function hostFor(made: Scene, face: Face = {}): { sources: UpSources; trace: Tra
       if (pane === spec.pane) return RESTORED;
       return { shell: RESTORED.shell, foreground: [201] };
     },
+    // The stop types nothing: it signals the restored pane's own CLI pid (the pane's reading,
+    // never the record's pre-restore pids); the host names the seat there only as it lists it.
+    stopIo: (session, pane, seat) => {
+      let at = 0;
+      return {
+        processes: () => launch.processInfo!(session, pane),
+        startOf: () => null,
+        readProcess: (pid) => ({ ppid: pid === RESTORED.shell ? 1 : RESTORED.shell, name: pid === RESTORED.shell ? 'zsh' : 'claude' }),
+        namedHere: () => agents().some((agent) => agent.pane === pane && agent.name === seat),
+        signal(pid, signal) {
+          trace.signals.push(`${pid}:${signal}`);
+          if (pane === spec.pane) exited = true;
+          return true;
+        },
+        sleep: async (ms) => { at += ms; },
+        now: () => at,
+      };
+    },
     sleep: async () => {},
     now: () => NOW,
   };
@@ -372,7 +392,8 @@ test('a GLM seat restored as plain claude is exited and relaunched from its reco
   const host = hostFor(made);
   const io = testIo(made.root, { kind: 'owner' });
   expect(await runUp([], io, host.sources), `${io.out}\n${io.err}`).toBe(0);
-  expect(host.trace.typed).toEqual(['/exit']);
+  expect(host.trace.typed).toEqual([]);
+  expect(host.trace.signals).toEqual(['201:SIGTERM']);
   expect(host.trace.closed).toEqual([]);
   const runs = seatRuns(host.trace);
   expect(runs).toHaveLength(1);

@@ -306,7 +306,7 @@ test('status shows a full context and a paused seat whose wakes are held', async
   expect(rows.find((row) => row.name === 'first')?.state).toBe('blocked (context full: compaction failed, needs a fresh start)');
   expect(rows.find((row) => row.name === 'second')?.state).toBe('idle, paused — wakes held');
   // A turn that failed on its model (md3io's Kimi seat, 2026-11-28): blocked, never finished.
-  live.screens['second:pane'] = readFileSync(new URL('./fixtures/claude-code/model-fault-kimi-ansi.txt', import.meta.url), 'utf8');
+  live.screens['second:pane'] = readFileSync(new URL('./fixtures/fallback-reads/claude-code/model-fault-kimi-ansi.txt', import.meta.url), 'utf8');
   live.agents.find((agent) => agent.name === 'second')!.status = 'done';
   const again = testIo(root, { kind: 'owner' });
   await runStatus(['--file', file, '--json'], again, sources);
@@ -336,4 +336,26 @@ test('a report addressed to two recipients is one line in the log', async () => 
   const log = readFileSync(join(root, '.agents/team.log'), 'utf8').split('\n').filter((line) => line.includes('second is out of quota'));
   expect(log).toHaveLength(1);
   expect(log[0]).toContain('resets at 2026-11-29 16:33:28');
+});
+
+test('status names TeamCLI\'s own leftover exit text, and a person\'s draft as unsent text', async () => {
+  // A typed stop's `/exit` left in a box (2026-11-22 on) is TeamCLI's own, never a person's input.
+  live.screens['first:pane'] = claudeBox('/exit');
+  live.screens['second:pane'] = claudeBox('/exit after the tests pass');
+  const sources = { live: () => live, branch: () => 'main', standing: () => verifiedOf(team, text, root), now: () => new Date(), home };
+  const json = testIo(root, { kind: 'owner' });
+  await runStatus(['--file', file, '--json'], json, sources);
+  const rows = JSON.parse(json.out).rows as { name: string; state: string }[];
+  expect(rows.find((row) => row.name === 'first')?.state).toBe("idle (TeamCLI's own exit text, left by an earlier typed stop; the watch clears it)");
+  expect(rows.find((row) => row.name === 'second')?.state).toBe('idle (unsent text)');
+});
+
+test('the watch pass reports a person\'s draft, never TeamCLI\'s own leftover exit text', () => {
+  live.screens['first:pane'] = claudeBox('/exit');
+  live.screens['second:pane'] = claudeBox('a draft somebody is writing');
+  const memory = newMemory();
+  cycle(memory, 0);
+  const later = cycle(memory, (team.watch.unsentAfter + 1) * 1000).reports.map((report) => report.key);
+  expect(later).toContain('unsent:second');
+  expect(later).not.toContain('unsent:first');
 });

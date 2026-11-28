@@ -53,9 +53,12 @@ function relaunch(endpoint: boolean): Step[] {
 }
 
 let typed = 0;
+/** The stops the relaunch asked for, with the pane reading it proved. A stop types nothing. */
+let ended: { pane: string; proven: unknown }[] = [];
 
 function world(cwd: string): { host: Host; renames: () => number; records: { seat: string; patch: Record<string, unknown> }[]; said: string[] } {
   typed = 0;
+  ended = [];
   let renames = 0;
   let taken = false;
   const records: { seat: string; patch: Record<string, unknown> }[] = [];
@@ -76,6 +79,10 @@ function world(cwd: string): { host: Host; renames: () => number; records: { sea
     sendKey: () => {
       typed += 1;
       return false;
+    },
+    endCli: async (_session, pane, _seat, _cli, _seconds, proven) => {
+      ended.push({ pane, proven });
+      return { ok: false, why: 'the scene stops here' };
     },
     renameAgent: () => {
       renames += 1;
@@ -152,13 +159,16 @@ for (const endpoint of [true, false]) {
   test(`${kind} with fresh evidence still proving the change reaches the exit`, async () => {
     const made = world(OWN);
     await executePlan(relaunch(endpoint), SESSION, made.host, { restoreWorktree: () => evidence() });
-    expect(typed).toBeGreaterThan(0);
+    // The exit is the stop: nothing typed, the CLI ended on the pane reading the relaunch proved.
+    expect(typed).toBe(0);
+    expect(ended).toEqual([{ pane: PANE, proven: { shell: 101, foreground: [201] } }]);
   });
 
   test(`${kind}: a folder that left the seat's worktree since the plan types nothing`, async () => {
     const made = world(OTHER);
     await executePlan(relaunch(endpoint), SESSION, made.host, { restoreWorktree: () => evidence() });
     expect(typed).toBe(0);
+    expect(ended).toEqual([]);
     expect(made.said.join('')).toContain('left out');
   });
 
@@ -166,11 +176,13 @@ for (const endpoint of [true, false]) {
     const made = world(OWN);
     await executePlan(relaunch(endpoint), SESSION, made.host, { restoreWorktree: () => evidence({ paneClaimed: true }) });
     expect(typed).toBe(0);
+    expect(ended).toEqual([]);
   });
 
   test(`${kind}: no fresh evidence types nothing`, async () => {
     const made = world(OWN);
     await executePlan(relaunch(endpoint), SESSION, made.host);
     expect(typed).toBe(0);
+    expect(ended).toEqual([]);
   });
 }

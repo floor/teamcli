@@ -340,6 +340,28 @@ function restartSources(w: World): RestartSources {
     stopSession: () => true,
     deleteSession: () => true,
     kill: () => true,
+    // The stop types nothing: the pane's verified CLI pid is signalled and the pane is back at
+    // its shell, as the Enter on a typed exit used to leave it.
+    stopIo: (_session, pane) => ({
+      processes: () => upLaunch.processInfo!(SESSION, pane),
+      startOf: (pid) => w.births.get(pid) ?? null,
+      readProcess: (pid) => {
+        const ppid = w.parents.get(pid);
+        return ppid === undefined ? null : { ppid, name: 'claude' };
+      },
+      namedHere: () => w.panes.get(pane)?.name !== null,
+      signal: (pid) => {
+        const one = w.panes.get(pane);
+        if (one === undefined || one.cli !== pid) return false;
+        one.cli = 0;
+        one.box = undefined;
+        one.screen = '';
+        one.session = null;
+        return true;
+      },
+      sleep: async (ms) => { w.clock += ms; },
+      now: () => w.clock,
+    }),
     sleep: async () => {},
     now: () => new Date(w.clock),
   };

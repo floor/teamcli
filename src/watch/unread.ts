@@ -64,7 +64,7 @@ import { appendDeliverySync } from '../queue/append.ts';
 import { queueLog } from '../queue/log.ts';
 import { createHash, type KeyObject } from 'node:crypto';
 import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, readdirSync, realpathSync, readFileSync } from 'node:fs';
-import { openSync, renameSync, unlinkSync, writeFileSync } from '../host/guarded-fs.ts';
+import { mkdirSync, openSync, renameSync, unlinkSync, writeFileSync } from '../host/guarded-fs.ts';
 import { dirname, join } from 'node:path';
 import { appendEvent } from '../bus/log.ts';
 import { nudgeBus } from '../bus/server.ts';
@@ -117,6 +117,7 @@ import { liveChannelCopy, noteAttemptOutcome, withdrawAttempt } from '../queue/h
 import { liveFloorActors } from '../queue/floor-actors.ts';
 import { queuePlaceOf } from '../queue/append.ts';
 import { readState, readStateShared } from '../state.ts';
+import { ownBoxText } from './own-box.ts';
 import { endHold, firstHold, firstHoldOfPause, heldScreenKey, wakePauseOf, wakePauseWords, wakeScreenWords } from './wake-pause.ts';
 import { typedPaneProof } from '../launch/identity.ts';
 import { readScreen } from './screen.ts';
@@ -965,6 +966,60 @@ function paneStillSeats(scene: RetryScene, seatName: string, pane: string, conve
 }
 
 /**
+ * The exit text a stop typed and never confirmed — `/exit` under Codex's slash popup, from
+ * 2026-11-22 until stops stopped typing (src/launch/stop-signal.ts) — still sitting in a seat's box.
+ * Only a box that holds exactly the profile's exit text and nothing else is touched: a person's
+ * draft, or any other text, is left. The profile's clear keys are pressed once (the one-clear
+ * record beside the seat's mail), under the seat lock and the per-key pane proof, and the outcome
+ * is logged once. A person's pane and the main orchestrator's are never keyed.
+ */
+async function clearLeftoverExit(scene: RetryScene, seat: Seat, dropDir: string, adapterSeat: boolean, mailWaits: boolean, home: string): Promise<void> {
+  if (seat.human === true || isMainOrchestrator(scene.team, seat.name)) return;
+  const agents = scene.live.agents.filter((agent) => agent.name === seat.name);
+  const pane = agents.length === 1 ? agents[0]?.pane : undefined;
+  if (pane === undefined || pane === scene.ownPane) return;
+  const screen = passPaneScreen(scene, pane);
+  if (screen === null || readScreen(seat.cli, screen).kind !== 'unsent') return;
+  // The exit text always; an own wake line only when no mail waits, since the wake below takes
+  // its own leftover out before typing again. A rules line is left for its launch to report.
+  const recorded = (): string[] => sentWakeLines({ root: scene.root, session: scene.session, seat: seat.name, incarnation: seatIncarnation(scene.dir, scene.session, seat.name, pane) }, home)
+    .map((line) => line.replace(/ \[w:[0-9a-f]{4}\]$/, ''));
+  const own = ownBoxText(seat.cli, seat.name, screen, recorded);
+  if (own === null || own.kind === 'rules' || (own.kind === 'wake' && mailWaits)) return;
+  const exit = own.text;
+  if (!boxHoldsText(seat.cli, exit, screen)) return;
+  const lock = acquireSeatLock(scene.dir, scene.session, seat.name);
+  if (!('release' in lock)) return;
+  try {
+    // The one-clear record lives beside the seat's mail; a seat that never had mail has no folder.
+    try {
+      mkdirSync(dropDir, { recursive: true, mode: 0o700 });
+    } catch {
+      return;
+    }
+    const clearing = {
+      beforeEachKey: () => paneStillSeats(scene, seat.name, pane, adapterSeat),
+      claim: (one: string) => claimLineClear(dropDir, one),
+    };
+    const cleared = scene.sources.clearWakeLine !== undefined
+      ? await scene.sources.clearWakeLine(pane, seat.cli, scene.session, [exit], clearing)
+      : await clearLeftoverWake(leadWakeHost(scene, pane), pane, seat.cli, [exit], clearing);
+    if (cleared === null || cleared.repeat === true) return;
+    // A line taken out, or no key reached the pane: the clear is given back for a later leftover.
+    if (cleared.removed || !cleared.pressed) settleLineClear(dropDir);
+    // Said when a key reached the pane, so a pane that refuses its key is not logged each pass.
+    if (!cleared.pressed) return;
+    const what = own.kind === 'exit'
+      ? `its box held this CLI's exit text (${exit}), left by an earlier typed stop: ${cleared.note}`
+      : `its box held TeamCLI's own wake line, not submitted: ${cleared.note}`;
+    scene.say(`${seat.name}: ${what}`, false);
+    logLine(join(scene.root, '.agents'), 'watch', seat.name, what, scene.now);
+  } finally {
+    lock.release();
+  }
+}
+
+/**
  * The last-resort pointer into the main orchestrator's pane (src/send/main-pane-fallback.ts): the
  * oldest unread message that passes the shared check gets one line, naming how many wait. The
  * check runs on the pass's screen, again under the seat lock on a fresh read, and the typed walk
@@ -1344,7 +1399,13 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     // A lead's clocks for messages settled since are removed, so no pass tends them again.
     const waiting = leadSeat ? mail.waitingIds(seat.name) : undefined;
     if (waiting !== undefined) rearmLeadEpisodes(dropDir, null, new Set([...waiting, ...fresh.map((one) => one.id)]));
-    if (unread.length === 0 && fresh.length === 0) continue;
+    // A box holding exactly a line TeamCLI typed (the exit text of a typed stop, an own wake line)
+    // is its own leftover, never a person's draft. A seat with no mail has it cleared here, once
+    // and logged once; a seat with mail has it taken out by the wake below, before any new line.
+    if (unread.length === 0 && fresh.length === 0) {
+      await clearLeftoverExit(scene, seat, dropDir, adapterSeat, false, home);
+      continue;
+    }
     // The seat's class is read only for a seat something waits at: the window is the one its
     // delivery class earns, and a seat with nothing unread costs no read.
     const leadWindow = scene.team.watch.leadUnreadAfter;
@@ -1558,7 +1619,11 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
         return true;
       };
       if (kind === 'unsent' && seat.human !== true
-        && await tookOutLeftover(sentWakeLines({ root: scene.root, session: scene.session, seat: seat.name, incarnation: seatIncarnation(scene.dir, scene.session, seat.name, pane) }, home))) continue;
+        && await tookOutLeftover([
+          ...sentWakeLines({ root: scene.root, session: scene.session, seat: seat.name, incarnation: seatIncarnation(scene.dir, scene.session, seat.name, pane) }, home),
+          // A typed stop's exit text left unsent is TeamCLI's own too (src/watch/own-box.ts).
+          ...(profileFor(seat.cli)?.exit == null ? [] : [profileFor(seat.cli)!.exit!]),
+        ])) continue;
       // The oldest due message that verifies supplies the audit: the read the trigger names
       // serves the whole folder, and the history line says which message the wake was for. A
       // message that does not verify cannot be read, so it neither earns a wake nor spends one,

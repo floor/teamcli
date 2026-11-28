@@ -42,6 +42,7 @@ import {
 import { minutes } from './check.ts';
 import { attention } from './checks/attention.ts';
 import { outOfTokens } from './checks/out-of-tokens.ts';
+import { ownBoxText } from './own-box.ts';
 import { providerError } from './checks/provider-error.ts';
 import { approval } from './checks/approval.ts';
 import { budget } from './checks/budget.ts';
@@ -591,6 +592,10 @@ export function pass({
       ...(seat?.role === undefined ? {} : { role: seat.role }),
       attention: attentionOf(screen, agent.status, quiet, theirWord),
       dialogText: questionText(cli, pane),
+      ...(() => {
+        const own = screen.kind === 'unsent' ? ownBoxText(cli, name, pane) : null;
+        return own === null ? {} : { ownBox: own.kind };
+      })(),
       // The observation is read off the pane, except for a wrapper: Claude Code prints its own
       // default family whatever the launcher selected, so the model that seat runs is the
       // declaration it was launched from — the registry's signing where a record names one, the

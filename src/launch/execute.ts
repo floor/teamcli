@@ -22,6 +22,7 @@ import { GROK_SANDBOX_UNAPPLIED, grokSandboxUnapplied, grokStartFolderProblem, s
 import { writeCursorCommandDeny } from './grok-command-deny.ts';
 import { readWithPs } from '../caller.ts';
 import { launchedIdentity, paneHoldsOnlyShell, replacedSeat, seatProcessVerdict, type LaunchedIdentity } from './identity.ts';
+import type { StopOutcome } from './stop-signal.ts';
 import { paneInOwnWorktree, restoreProof, type RestoreWorktree } from './restore-proof.ts';
 import type { CliWatcher } from './cli-hook.ts';
 import { appendOnLaunchLine } from './cli-scope.ts';
@@ -167,6 +168,10 @@ export type Host = {
   recordSidebarReload?(session: string, rows: readonly (readonly string[])[], indicators: string): void;
   /** Sets the workspace title. False is reported in one line and does not leave the seat out. */
   renameWorkspace?(session: string, workspace: string, label: string): boolean;
+  /** Ends the seat's CLI process on `pane` without typing (src/launch/stop-signal.ts): the
+   *  verified pid gets SIGTERM, then at most one SIGKILL after `seconds`. Absent: a run that
+   *  cannot signal leaves the seat as it is. */
+  endCli?(session: string, pane: string, seat: string, cli: string, seconds: number, proven?: PaneProcesses | null): Promise<StopOutcome>;
   /** The live exit typing; see `ExitTyping`. May wait: the pane draws typed text late, and the
    *  reading that decides the Enter or the clearing key waits for it. */
   typeLine(session: string, pane: string, text: string): ExitTyping | Promise<ExitTyping>;
@@ -3020,6 +3025,20 @@ export async function executePlan(
         }
         break;
       }
+      case 'end': {
+        // The stop types nothing: the verified CLI process is signalled (src/launch/stop-signal.ts).
+        if (!host.endCli) {
+          unasked(op, 'this run cannot end a CLI process; left as it is', 'this run cannot end a CLI process; its workspace was closed');
+          break;
+        }
+        const ended = await host.endCli(session, op.pane, op.seat, op.cli, op.seconds, op.proven);
+        if (!ended.ok) {
+          unasked(op, `${ended.why}; left as it is`, `${ended.why}; its workspace was closed`);
+          break;
+        }
+        host.log(op.seat, ended.how === 'kill' ? `its CLI did not end on SIGTERM in ${op.seconds} s; pid ${ended.pid ?? '?'} got SIGKILL` : ended.how === 'term' ? `its CLI ended on SIGTERM (pid ${ended.pid ?? '?'}); nothing was typed` : 'its CLI had already ended');
+        break;
+      }
       case 'gone': {
         // A profile herdr cannot report is never in the agent list, so the list would answer
         // "gone" before the key was pressed. The pane's own foreground process is the reading
@@ -3209,59 +3228,25 @@ export async function executePlan(
           if (ready?.ok) ready.lease.release();
           preparedChannels.delete(op.seat);
         };
-        // The CLI's own way out, exactly as its profile measured it: the exit word and Enter,
-        // or the profile's keys at its idle screen. Nothing else is typed into the pane. The
-        // screen is read again immediately before the word, again immediately before Enter, and
-        // again before each further key: a dialog that appeared in between takes nothing.
+        // The CLI is ended, never typed into: its own process, proven against the seat's
+        // record, gets SIGTERM, and at most one SIGKILL after the profile's exit time
+        // (src/launch/stop-signal.ts). The conversation is on disk as the CLI writes it, so the
+        // launch after this resumes it exactly as it did after a typed exit. The idle reading
+        // above still stands: a dialog, a draft or a running turn is never ended here.
         let refused: string | null = null;
-        const idlePrompt = (): boolean => screenKind() === 'idle';
-        if (locked) {
-          // One fresh frame and one fresh process reading, immediately before the key: the same
-          // structure on that frame, and the pane still running the process the proof read.
-          const frame = host.paneText?.(session, op.pane) ?? null;
-          const processBefore = host.processInfo?.(session, op.pane) ?? null;
-          if (!lockedFrame(frame) || JSON.stringify(processBefore) !== JSON.stringify(processNow)) {
-            refused = 'its screen or its process changed before the exit key; nothing typed';
-          } else if (!(host.sendKey?.(session, op.pane, 'q') ?? false)) refused = 'its exit was not sent; left as it is';
-        } else if (profile.exit !== null) {
-          const exitWord = profile.exit;
-          if (!idlePrompt()) {
-            refused = 'is not at an idle prompt; nothing typed';
-          } else {
-            const typed = await host.typeText?.(session, op.pane, exitWord);
-            if (typed !== true) {
-              refused = 'its exit was not typed; left as it is';
-            } else {
-              // One fresh frame. Idle: the word is not drawn yet. Unsent: that same frame's
-              // composer rows are exactly the exit word. A working turn, a transcript mention,
-              // or any other draft does not get Enter.
-              const frame = host.paneText?.(session, op.pane) ?? undefined;
-              const frameKind = launchKind(readScreen(op.cli, frame).kind);
-              // The exit word not drawn yet on a provider-error screen reads as that error; only a
-              // launcher-bypass repair, and only with an empty composer, counts it as idle.
-              const beforeEnter = frameKind === 'provider error' && op.launcherBypass === true && composerEmpty(frame)
-                ? 'idle'
-                : frameKind;
-              const composerIsExit = beforeEnter === 'unsent' && boxHoldsText(op.cli, exitWord, frame);
-              const pressed = (beforeEnter === 'idle' || composerIsExit) && (await host.pressEnter?.(session, op.pane)) === true;
-              if (!pressed) {
-                refused = beforeEnter === 'idle' || composerIsExit
-                  ? 'its exit was not typed; left as it is'
-                  : 'is not at an idle prompt; the exit was not confirmed';
-              }
-            }
-          }
+        if (!host.endCli) {
+          refused = 'this run cannot end a CLI process; left as it is';
+        } else if (locked && (!lockedFrame(host.paneText?.(session, op.pane) ?? null)
+          || JSON.stringify(host.processInfo?.(session, op.pane) ?? null) !== JSON.stringify(processNow))) {
+          // The lock screen is read fresh once more, with the process: a draft or a dialog that
+          // took its place since the plan is never ended.
+          refused = 'its screen or its process changed before the stop; nothing was signalled';
         } else {
-          for (const key of profile.exitKeys) {
-            if (!idlePrompt()) {
-              refused = 'is not at an idle prompt; nothing typed';
-              break;
-            }
-            if (!(host.sendKey?.(session, op.pane, key) ?? false)) {
-              refused = 'its exit was not sent; left as it is';
-              break;
-            }
-          }
+          // The pane this op proved above (its conversation, or the launcher-bypass structure):
+          // a seat the terminal host restored runs pids its record does not name.
+          const ended = await host.endCli(session, op.pane, op.seat, op.cli, profile.exitTimeout, processNow);
+          if (!ended.ok) refused = `${ended.why}; left as it is`;
+          else if (ended.how === 'kill') host.log(op.seat, `its CLI did not end on SIGTERM in ${profile.exitTimeout} s; pid ${ended.pid ?? '?'} got SIGKILL`);
         }
         if (refused !== null) {
           releasePrepared();

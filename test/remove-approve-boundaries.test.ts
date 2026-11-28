@@ -30,6 +30,7 @@ import { storePath, writeApproval } from '../src/store/store.ts';
 import type { Machine } from '../src/watch/machine.ts';
 import { CLAUDE_IDLE, claudeBox, gitEnv, testIo, recordRenames } from './helpers.ts';
 import { intoRegistry, storedTeam, underRegistry } from './helpers/registry-team.ts';
+import { stopIoFor } from './helpers/stop-io.ts';
 
 const NOW = new Date('2026-10-15T11:30:00Z');
 const OLD = new Date('2026-09-01T09:00:00Z');
@@ -489,6 +490,7 @@ describe('the everyday commands with an old approval record on disk', () => {
       stopSession: () => true,
       deleteSession: () => true,
       kill: () => true,
+      stopIo: stopIoFor(() => dir, { running: (pane) => !gone.has(pane), end: (pane) => { gone.add(pane); } }),
       sleep: async (ms: number) => {
         clock += ms;
       },

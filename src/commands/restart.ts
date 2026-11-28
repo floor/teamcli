@@ -1,4 +1,4 @@
-import { evictHerdrAgentList, evictHerdrPaneProcessInfo } from '../herdr.ts';
+import { evictHerdrAgentList, evictHerdrPaneProcessInfo, type PaneProcesses } from '../herdr.ts';
 import { claudeTokenSeats } from '../settings/claude-auth-policy.ts';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { chmodSync, mkdirSync, unlinkSync } from '../host/guarded-fs.ts';
@@ -1546,6 +1546,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
             // A doubt pane the caller's `--abandon` takes is closed without typing: nothing is
             // read from it, no exit text is sent, and no key answers whatever is in front.
             ...(stopObs.taken === true ? { unproven: true as const } : {}),
+            ...(stopObs.proven === undefined ? {} : { proven: stopObs.proven }),
           },
           keep: false,
           // An unrecognised screen on a seat herdr calls idle is closed, not typed into: `abandon`
@@ -2032,6 +2033,8 @@ type InspectedSeat =
       settingsDialog?: true;
       /** The pane was a `replaced` doubt the caller's `--abandon` takes: close it without typing. */
       taken?: boolean;
+      /** The pane reading this inspection proved is the seat's, when its pids are not the record's. */
+      proven?: PaneProcesses;
     };
 
 function inspectSeat(
@@ -2097,6 +2100,10 @@ function inspectSeat(
   if (doubted && restored === undefined) {
     return { kind: 'replaced', takeable: listedOnRecorded !== undefined };
   }
+  // A pane this inspection proved is the seat's although its pids are not the record's (the
+  // registry-bound conversation, or the restore proof): the stop signals the CLI on that very
+  // reading (src/launch/stop-signal.ts), never on the stale record.
+  const provenOf = (): { proven?: PaneProcesses } => (verdict === 'replaced' && proc !== null && (continuity === 'restored' || restored !== undefined) ? { proven: proc } : {});
 
   const matched = agents.filter((item) => item.name === name);
   if (matched.length > 1) {
@@ -2104,7 +2111,7 @@ function inspectSeat(
   }
   const agent = matched[0] ?? restored;
   if (!agent) {
-    return { kind: 'ok', agent: undefined, where: 'free', exitInBox: false, atExitQuestion: false, brokenScreen: false };
+    return { kind: 'ok', ...provenOf(), agent: undefined, where: 'free', exitInBox: false, atExitQuestion: false, brokenScreen: false };
   }
 
   const liveCwd = sources.foregroundCwd ? sources.foregroundCwd(session, agent.pane) : null;
@@ -2120,7 +2127,7 @@ function inspectSeat(
     recordedSession: continuitySession,
     status: agent.status,
   })) {
-    return { kind: 'ok', agent, where: 'unknown', exitInBox: false, atExitQuestion: false, brokenScreen: false, settingsDialog: true };
+    return { kind: 'ok', ...provenOf(), agent, where: 'unknown', exitInBox: false, atExitQuestion: false, brokenScreen: false, settingsDialog: true };
   }
   const where = stateOfPane(agent.status, screen, {
     foreground: sources.foreground(session, agent.pane),
@@ -2150,7 +2157,7 @@ function inspectSeat(
   // it. The unread screen is advice on the pre-close line, never a block.
   if (where === 'unknown' && unreadIdle(agent.status)) {
     return {
-      kind: 'ok',
+      kind: 'ok', ...provenOf(),
       agent,
       where,
       exitInBox: false,
@@ -2171,7 +2178,7 @@ function inspectSeat(
       const capture = raw === undefined ? { why: 'but its screen could not be read' } : captureDraft(declared.cli, raw);
       if ('text' in capture) {
         return {
-          kind: 'ok',
+          kind: 'ok', ...provenOf(),
           agent,
           where,
           exitInBox: false,
@@ -2205,7 +2212,7 @@ function inspectSeat(
   }
 
   return {
-    kind: 'ok',
+    kind: 'ok', ...provenOf(),
     agent,
     where,
     exitInBox: clearable,

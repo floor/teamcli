@@ -143,6 +143,7 @@ import { declaredInboundOf, inboundStaleReason } from '../send/inbound.ts';
 import { defaultSocketsDirs, liveSocketOf } from '../send/address.ts';
 import { approvalStanding, type Ceilings, type Standing } from '../store/store.ts';
 import { forgetLaunchedPane, noteLaunchedPane } from '../file/launched-file.ts';
+import { liveStopIo, stopSeatProcess, type StopIo } from '../launch/stop-signal.ts';
 import { emptySession, liveHold, mintSeatId, pidAlive, readState, seatOfFile, carriedStartFolderProblem, keptStartFolder, recordedStartFolder, retireCarriedStartFolder, updateState, worktreeOf, type RetainedSeat, type SeatState, type WaitingRecord } from '../state.ts';
 import { seatBudget } from '../budgets/gate.ts';
 import { loadReadings, loadSpendReadings } from '../budgets/readings.ts';
@@ -293,6 +294,9 @@ export type Launch = {
   paneText(session: string, pane: string): string | null;
   typeText?(session: string, pane: string, text: string): boolean;
   pressEnter?(session: string, pane: string): boolean;
+  /** The readers and the signal a relaunch's stop uses on one seat's pane
+   *  (src/launch/stop-signal.ts). Absent: the relaunch cannot end the CLI and leaves the seat. */
+  stopIo?(session: string, pane: string, seat: string): StopIo;
   /** The profile's one clearing key. Absent: a failed rules read-back leaves the line. */
   sendKey?(session: string, pane: string, key: string): boolean;
   agentStatus?(session: string, pane: string): string | null;
@@ -423,6 +427,7 @@ const realLaunch: Launch = {
   paneText: (session, pane) => paneRead(pane, 200, aim(session)),
   typeText: (session, pane, text) => typeText(pane, text, aim(session)),
   pressEnter: (session, pane) => pressEnter(pane, aim(session)),
+  stopIo: liveStopIo,
   sendKey: (session, pane, key) => sendKey(pane, key, aim(session)),
   agentStatus: (session, pane) => agentStatus(pane, aim(session)),
   foreground: (session, pane) => paneForeground(pane, aim(session)),
@@ -4824,6 +4829,16 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
           }
         : {}),
       typeLine: () => false,
+      // A relaunch ends the seat's CLI without typing: its own process, proven against its
+      // record, is signalled (src/launch/stop-signal.ts).
+      ...(launch.stopIo
+        ? {
+            endCli: async (s: string, pane: string, seat: string, cli: string, seconds: number, proven?: PaneProcesses | null) => {
+              const record = readState(dir).sessions[s]?.seats[seat];
+              return stopSeatProcess(record, profileFor(cli)?.processNames ?? [], seconds, launch.stopIo!(s, pane, seat), proven);
+            },
+          }
+        : {}),
       // The bare restored CLI's exit, typed in place by a wrapper seat's relaunch: the same two
       // raw calls `deliverRules` types with, with no read-back — the exit's own step reads the
       // pane's process after it, not the screen before it.

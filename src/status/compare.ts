@@ -27,6 +27,7 @@ import { pluralCount, type DifferenceWho } from '../output/text.ts';
 import { continuitySessionOf } from '../registry/resume.ts';
 import { watchLabel } from '../watch/pane.ts';
 import { outOfTokensState } from '../quota/token-fallback.ts';
+import { ownBoxText, ownBoxWords } from '../watch/own-box.ts';
 import { readScreen, screenWord, type Screen } from '../watch/screen.ts';
 import { launchModelWhenUnread, modelDiffers, recordSignedModel, runningModel, seatModel, wrapperSeat } from './statusline.ts';
 
@@ -516,7 +517,10 @@ export function compare(
       // `done` is as free as `idle`: delivery types into either one (`deliver.ts`), and the
       // watch's unsent check covers both (`pass.ts`). The report reads them the same way.
       const quiet = word === 'idle' || word === 'done';
-      const isUnsent = quiet && screen.kind === 'unsent';
+      // A box holding exactly a line TeamCLI typed is its own leftover, not a person's input
+      // (src/watch/own-box.ts): the row names it, and it is never `blocked: unsent input`.
+      const ownBox = quiet && screen.kind === 'unsent' ? ownBoxText(seat.cli, seat.name, screenText) : null;
+      const isUnsent = quiet && screen.kind === 'unsent' && ownBox === null;
       const unsentSince = recorded?.unsent_since === undefined ? NaN : Date.parse(recorded.unsent_since);
       // Held past `unsent_after`, with a drop still queued: the row is this state, never idle.
       const blockedUnsent = isUnsent
@@ -528,7 +532,7 @@ export function compare(
       // else about the seat moves — no verdict, no difference.
       const unread = quiet && screen.kind === 'unknown';
       const quotaOut = quiet && switchReason === undefined ? quotaOutText(screen) : null;
-      const mark = failingStatus !== undefined ? ` (API Error ${failingStatus} on repeated turns)` : modelFault ? ' (model error)' : isUnsent ? ' (unsent text)' : unread ? ' (screen not recognised)' : switchReason !== undefined && switchReason !== 'out of tokens' ? ` (${switchReason}${screen.kind === 'rate limit' && screen.reset !== null ? `, resets ${screen.reset.kind} ${screen.reset.value}` : ''})` : '';
+      const mark = failingStatus !== undefined ? ` (API Error ${failingStatus} on repeated turns)` : modelFault ? ' (model error)' : ownBox !== null ? ` (${ownBoxWords(ownBox.kind)}; the watch clears it)` : isUnsent ? ' (unsent text)' : unread ? ' (screen not recognised)' : switchReason !== undefined && switchReason !== 'out of tokens' ? ` (${switchReason}${screen.kind === 'rate limit' && screen.reset !== null ? `, resets ${screen.reset.kind} ${screen.reset.value}` : ''})` : '';
       // Out of tokens replaces herdr's idle or done. A profile wall that already named a reset
       // keeps its own quota word.
       const tokens = outOfTokensState(screen);

@@ -591,6 +591,43 @@ describe('wakeUnreadDrops', () => {
       });
     }
 
+    // From 2026-11-22 a typed stop's `/exit` could stay unsent under Codex's slash popup. A box
+    // holding exactly the exit text is TeamCLI's own leftover: the watch clears it on its next
+    // pass, mail or none, once, and logs it once. A person's draft that merely starts with it is
+    // never touched.
+    test('a leftover exit text alone in the box is cleared once, with no mail waiting, and logged once', async () => {
+      const { made, team } = codexLead();
+      // Another seat's message makes the home's signing key; the lead itself has no mail.
+      seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nfor the helper', new Date(NOW.getTime() - MIN));
+      const one = pane(boxed('/exit'));
+      const keys: string[] = [];
+      const said: string[] = [];
+      const sources = withClear(liveBindings(one, [], []), one, keys, false);
+      for (let pass = 0; pass < 3; pass++) await wakeUnreadDrops(sceneOf(made, team, one, said, { sources }), { unreadAfter: N });
+      expect(keys).toEqual(['ctrl+u', 'ctrl+k']);
+      const told = readFileSync(join(made.dir, 'team.log'), 'utf8').split('\n').filter((line) => line.includes("its box held this CLI's exit text (/exit)"));
+      expect(told).toHaveLength(1);
+    });
+
+    test('with mail waiting, the leftover exit text is taken out before the wake, and the empty box then wakes it', async () => {
+      const at = leadScene(boxed('/exit'));
+      await at.run();
+      expect(at.keys).toEqual(['ctrl+u', 'ctrl+k']);
+      expect(at.calls).toEqual([]);
+      await at.run();
+      expect(at.calls).toHaveLength(1);
+    });
+
+    test('a person\'s draft that starts with the exit text is not cleared', async () => {
+      const { made, team } = codexLead();
+      seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nfor the helper', new Date(NOW.getTime() - MIN));
+      const one = pane(boxed('/exit the loop first, then rerun'));
+      const keys: string[] = [];
+      const sources = withClear(liveBindings(one, [], []), one, keys, true);
+      await wakeUnreadDrops(sceneOf(made, team, one, [], { sources }), { unreadAfter: N });
+      expect(keys).toEqual([]);
+    });
+
     test('the wake limit holds its retry, and names the value', async () => {
       const at = leadScene(CODEX_IDLE);
       const wrote = writePolicySet(at.made.home, { level: 'team', target: teamIdOf(at.made.root), teamRoot: at.made.root, name: 'wake-limit', value: 2 }, { now: NOW });
