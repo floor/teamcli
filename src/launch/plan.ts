@@ -1746,6 +1746,9 @@ export function upPlan(input: UpInput): Step[] {
         ...(seat.version === undefined ? {} : { version: seat.version }),
         ...(seat.model === undefined ? {} : { model: seat.model }),
         ...(seat.vendor === undefined ? {} : { vendor: seat.vendor }),
+        // The file its first message tells it to read, which a CLI that refuses paths outside
+        // its folder is let read on its own (Vibe's `outside_workdir = deny`).
+        ...(rulesLine !== undefined && seat.rulesFile !== undefined ? { rulesFile: seat.rulesFile.path } : {}),
       };
       // A Claude Code seat on another provider takes its entity's launch account. Its key word is
       // the machine's secret store's own lookup of the account's entry; a store that has none on
