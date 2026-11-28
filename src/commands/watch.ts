@@ -1,4 +1,6 @@
 import { currentClaimIn, sealRecoveredRead } from '../mcp/inbox.ts';
+import { guardProblemsOf } from '../launch/guard-check.ts';
+import { cliHookLegacySettingsPath as guardLegacySettingsPath, cliHookSettingsPath as guardSettingsPath } from '../launch/cli-hook.ts';
 import { SOCKET_OFF_ON_ACTIVE, socketSuppressed } from '../queue/floor.ts';
 import { realHost as realAckHost, runAck } from './ack.ts';
 import { runDrops } from './drops.ts';
@@ -1655,6 +1657,17 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           // The out-of-tokens mark lives beside the state, so a later send can skip the seat
           // after this pass has left the pane.
           agentsDir: dir,
+          // The command guard each running Claude Code seat's settings file runs: a hook on a
+          // retained runtime copy, or none, is told once to the lead (src/launch/guard-check.ts).
+          ...(sources.home === undefined ? {} : {
+            guardProblems: Object.fromEntries(Object.entries(guardProblemsOf({
+              seats: team.seats,
+              launchLineOf: (seat) => state.seats[seat]?.launch_line,
+              running: (seat) => live.agents.some((agent) => agent.name === seat),
+              settingsOf: (seat) => [guardSettingsPath(dir, session, seat), guardLegacySettingsPath(dir, session, seat)],
+              home: sources.home,
+            })).map(([seat, found]) => [seat, found.words])),
+          }),
         });
         // The pass computes on a snapshot read before the lock and returns its result outside
         // it: a long pass never keeps another command out of the state. Only the merge of its

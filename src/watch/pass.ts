@@ -42,6 +42,7 @@ import {
 import { minutes } from './check.ts';
 import { attention } from './checks/attention.ts';
 import { outOfTokens } from './checks/out-of-tokens.ts';
+import { commandGuard } from './checks/command-guard.ts';
 import { ownBoxText } from './own-box.ts';
 import { providerError } from './checks/provider-error.ts';
 import { approval } from './checks/approval.ts';
@@ -218,7 +219,7 @@ export type SeatCantWork = {
 // order is the core's: a seat's wrong model is reported before its permission prompt, and every
 // seat before the team. Disabling a check in the `watch` section in force takes it out of the
 // run, except the six that can't be turned off.
-export const SEAT_CHECKS: SeatCheck[] = [missing, restored, modelDrift, modelRule, attention, providerError, outOfTokens, unsent, idle];
+export const SEAT_CHECKS: SeatCheck[] = [missing, restored, modelDrift, modelRule, attention, providerError, outOfTokens, unsent, commandGuard, idle];
 export const TEAM_CHECKS: TeamCheck[] = [extra, teamIdle, promptEscalation, approval, load, memoryCheck, disk, swapGrowth, budget];
 
 // The one exclusive reading of a seat's screen and herdr status. herdr can report a seat at a
@@ -354,6 +355,10 @@ export type PassInput = {
    * unavailable mark there. Omitted, that check only reports.
    */
   agentsDir?: string;
+  /** Running Claude Code seats whose settings file does not run the current command guard, with
+   *  the sentence for each (src/launch/guard-check.ts): read by the caller, which knows the
+   *  session and the files. Absent, nothing is reported. */
+  guardProblems?: Readonly<Record<string, string>> | null;
 };
 
 // One pass of the watch. Pure: it reads what it is handed and changes only `memory`.
@@ -392,6 +397,7 @@ export function pass({
   onUnsent,
   onObservations,
   agentsDir,
+  guardProblems = null,
 }: PassInput): PassResult {
   const reports: Report[] = [];
   const current = new Set<string>();
@@ -592,6 +598,7 @@ export function pass({
       ...(seat?.role === undefined ? {} : { role: seat.role }),
       attention: attentionOf(screen, agent.status, quiet, theirWord),
       dialogText: questionText(cli, pane),
+      ...(guardProblems?.[name] === undefined ? {} : { guardProblem: guardProblems[name] }),
       ...(() => {
         const own = screen.kind === 'unsent' ? ownBoxText(cli, name, pane) : null;
         return own === null ? {} : { ownBox: own.kind };

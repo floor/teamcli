@@ -20,6 +20,7 @@
 // (`supportsCliHook`). Nothing under the owner's CLI home is read or written: the settings file
 // is one this run names on the seat's launch line, and the hooks take nothing from the CLI's
 // stdin — no session id, no transcript path, no environment.
+import { guardHookProblem, guardProblemWords } from './guard-check.ts';
 import { claudeRouteEnv, routedSettingsText } from '../settings/claude-auth.ts';
 import { logLine } from '../log.ts';
 import { shippedClaudeSettings } from '../launchers/shipped.ts';
@@ -754,8 +755,12 @@ export function installCliHooks(
   root: string = dirname(dir),
   /** The CLI a hook command runs; see `cliHookSettings`. Callers leave it to this build. */
   runner?: string | null,
+  /** Where the run's own output takes a line: a Claude Code seat whose file landed without the
+   *  current command guard is said there and in the team log, never left silent. */
+  say?: (line: string) => void,
 ): Record<string, string> {
   const landed = writeCliHooks(dir, session, seats, guard, root, runner);
+  if (guard !== undefined) sayUnguarded(dir, seats, landed, guard.home, say);
   // Every launch path comes through here. A seat this run starts without the route, and whose
   // file was not rewritten (a CLI with no generated file, a line with its own settings), must not
   // leave the route behind in the file an earlier declaration wrote.
@@ -763,6 +768,27 @@ export function installCliHooks(
     .filter((seat) => seat.fresh === true && seat.human !== true && seat.claudeRoute !== true && landed[seat.name] === undefined)
     .map((seat) => seat.name));
   return landed;
+}
+
+/** Every Claude Code seat whose freshly written settings file does not run the current command
+ *  guard (src/launch/guard-check.ts) — a launch whose guard path could not be named writes none —
+ *  is said in the team log and on the run's output, never left silent. */
+export function sayUnguarded(
+  dir: string,
+  seats: readonly { name: string; cli: string }[],
+  landed: Readonly<Record<string, string>>,
+  home: string,
+  say?: (line: string) => void,
+): void {
+  for (const seat of seats) {
+    const path = landed[seat.name];
+    if (path === undefined || seat.cli !== 'claude-code') continue;
+    const problem = guardHookProblem(path, home);
+    if (problem === null) continue;
+    const line = guardProblemWords(seat.name, problem);
+    logLine(dir, 'launch', seat.name, line);
+    say?.(line);
+  }
 }
 
 function writeCliHooks(

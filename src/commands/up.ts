@@ -4673,6 +4673,9 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       session,
       hookSeats(launchedSeats).filter((seat) => launched.has(seat.name)),
       { project: team.project, root, home: sources.home },
+      undefined,
+      undefined,
+      (line) => (json ? out.stderr(`${line}\n`) : out.stdout(`${line}\n`)),
     );
     for (const name of Object.keys(cliHooks)) {
       if (installed[name] === undefined) {

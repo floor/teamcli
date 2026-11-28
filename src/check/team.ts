@@ -14,6 +14,8 @@
 // and a caller that does not pass as one of the three gets one fixed sentence and nothing else,
 // whatever failed underneath — a loader error, a refused standing, herdr's silence, an aimed flag
 // and every caller detail among them (the two-phase rule, §4).
+import { guardProblemsOf } from '../launch/guard-check.ts';
+import { cliHookLegacySettingsPath, cliHookSettingsPath } from '../launch/cli-hook.ts';
 import { existsSync, readdirSync, readSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, isAbsolute, relative, resolve } from 'node:path';
@@ -736,6 +738,7 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
     ...startFolderDifferences(team, state, root, sources.home ?? homedir(), session),
     ...seatCwdDifferences(team, state, root),
     ...featureDifferences(team, state, desktopOf),
+    ...guardHookDifferences(team, state, live, dir, session, sources.home ?? homedir()),
     ...unmanagedCodexServerDifferences(team, state, live, dir, session, continuityIds, sources, desktopOf),
     ...rosterDifferences(team, state, live, root, sources.home),
     ...registryDifferences(team, root, sources.home),
@@ -1949,6 +1952,24 @@ function labelDrifts(
 // process's command line, and a record that holds no line says unknown rather than a guess. The
 // repair is the relaunch that writes the pinned line; a seat the state does not record was not
 // left running by this session and is not named.
+/** A running Claude Code seat whose settings file does not run the current command guard: a hook
+ *  that names a retained daemon runtime copy, one whose script is gone, or a file with no guard
+ *  (src/launch/guard-check.ts). The file is the one the seat's recorded launch line names, else
+ *  the one TeamCLI wrote for it; a seat on its own line's settings alone is not read. */
+function guardHookDifferences(team: TeamFile, state: SessionState, live: Live, dir: string, session: string, home: string): Difference[] {
+  const found = guardProblemsOf({
+    seats: team.seats,
+    launchLineOf: (seat) => state.seats[seat]?.launch_line,
+    running: (seat) => live.agents.some((agent) => agent.name === seat),
+    settingsOf: (seat) => [cliHookSettingsPath(dir, session, seat), cliHookLegacySettingsPath(dir, session, seat)],
+    home,
+  });
+  return Object.entries(found).map(([seat, { words }]) => ({
+    what: words.slice(0, words.lastIndexOf('; relaunch this seat')),
+    repair: `relaunch this seat: team restart ${seat}`,
+  }));
+}
+
 function featureDifferences(team: TeamFile, state: SessionState, desktopOf: (seat: string) => boolean = () => true): Difference[] {
   const out: Difference[] = [];
   for (const seat of team.seats) {

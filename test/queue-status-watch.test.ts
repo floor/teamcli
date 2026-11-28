@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { verifiedOf } from '../src/approve/approval.ts';
 import { runStatus } from '../src/commands/status.ts';
+import { cliHookSettingsPath } from '../src/launch/cli-hook.ts';
 import { runWatch, type WatchSources } from '../src/commands/watch.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import type { TeamFile } from '../src/file/types.ts';
@@ -358,4 +359,31 @@ test('the watch pass reports a person\'s draft, never TeamCLI\'s own leftover ex
   const later = cycle(memory, (team.watch.unsentAfter + 1) * 1000).reports.map((report) => report.key);
   expect(later).toContain('unsent:second');
   expect(later).not.toContain('unsent:first');
+});
+
+test('the watch tells the lead once of a running seat whose settings file carries no command guard', async () => {
+  // A seat launched with a settings file that names no guard (src/launch/guard-check.ts): only a
+  // relaunch gives it the installed guard, and the lead hears it once, not every pass.
+  const unguarded = cliHookSettingsPath(join(root, '.agents'), 'acme', 'second')!;
+  mkdirSync(join(unguarded, '..'), { recursive: true });
+  writeFileSync(unguarded, JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'true' }] }] } }));
+  updateState(join(root, '.agents'), (state) => {
+    const session = (state.sessions.acme ??= emptySession());
+    session.seats.second = { stage: 'ready', pane: 'second:pane', workspace: 'second', launch_line: `claude --settings ${unguarded}` } as never;
+  });
+  let now = 0;
+  let tick = 0;
+  const sources: WatchSources = withHostedLoop({
+    live: () => live, machine: () => machine, standing: () => verifiedOf(team, text, root), readChecks: () => [],
+    screen: (pane) => live.screens[pane] ?? null,
+    status: (pane) => live.agents.find((agent) => agent.pane === pane)?.status ?? null,
+    foreground: () => ['claude'], typeText: () => true, pressEnter: () => true,
+    sleep: async (ms) => { now += ms; }, notify: () => {}, now: () => new Date(now),
+    wait: async () => { tick++; now += 1000; return tick < 3; },
+    alive: () => false, pid: 987654321, home,
+  });
+  const io = testIo(root, { kind: 'owner' });
+  expect(await runWatch(['--file', file, '--no-notify'], io, sources), io.err).toBe(0);
+  const told = readFileSync(join(root, '.agents/team.log'), 'utf8').split('\n').filter((line) => line.includes('second: its settings file carries no command guard; relaunch this seat (team restart second)'));
+  expect(told).toHaveLength(1);
 });

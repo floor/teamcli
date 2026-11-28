@@ -137,6 +137,9 @@ export type SeatObservation = {
   // A box that reads as unsent and holds exactly a line TeamCLI typed (src/watch/own-box.ts): its
   // own leftover, never a person's draft. Absent for every other screen.
   ownBox?: 'exit' | 'wake' | 'rules';
+  // The seat's settings file does not run the current command guard (src/launch/guard-check.ts):
+  // the sentence for its lead. Absent when it does, or when the caller did not read it.
+  guardProblem?: string;
   // The model the seat's screen shows it running, when it has a file seat and the screen says.
   model: { model: string; version: string } | null;
   history: SeatHistory;
@@ -229,6 +232,7 @@ export const CHECK_NAMES = [
   'provider-error',
   'out-of-tokens',
   'unsent',
+  'command-guard',
   'idle',
   'extra',
   'team-idle',
