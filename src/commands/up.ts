@@ -145,6 +145,7 @@ import { approvalStanding, type Ceilings, type Standing } from '../store/store.t
 import { forgetLaunchedPane, noteLaunchedPane } from '../file/launched-file.ts';
 import { liveStopIo, stopSeatProcess, type StopIo } from '../launch/stop-signal.ts';
 import { pauseText } from '../state.ts';
+import { ownBoxText } from '../watch/own-box.ts';
 import { emptySession, liveHold, mintSeatId, pidAlive, readState, seatOfFile, carriedStartFolderProblem, keptStartFolder, recordedStartFolder, retireCarriedStartFolder, updateState, worktreeOf, type RetainedSeat, type SeatState, type WaitingRecord } from '../state.ts';
 import { seatBudget } from '../budgets/gate.ts';
 import { loadReadings, loadSpendReadings } from '../budgets/readings.ts';
@@ -661,8 +662,8 @@ function modelDrift(
  *  Null when the screen is free or was not read: that seat is left with the cannot-tie line.
  *  `working` separates a running turn — left to finish, reported as skipped working — from a
  *  box holding unsent text, which is a refusal. */
-function replacedScreenRefusal(
-  seat: Seat,
+export function replacedScreenRefusal(
+  seat: Pick<Seat, 'name' | 'cli'>,
   pane: string,
   screenOf: (pane: string) => string | null,
   status: string | undefined,
@@ -676,7 +677,11 @@ function replacedScreenRefusal(
       working: true,
     };
   }
-  if (kind === 'unsent') {
+  // A box holding exactly a line TeamCLI typed (src/watch/own-box.ts) — a typed stop's `/exit`,
+  // an own wake line — is TeamCLI's leftover, the same reading `team status` and the watch use:
+  // no person's text stands in the way, and the watch takes it out. Seen 2026-11-28: `team up`
+  // refused to rename tester-codex back over its own `/exit`, while the clear waited on the name.
+  if (kind === 'unsent' && ownBoxText(seat.cli, seat.name, text) === null) {
     return {
       why: `the process in its pane holds unsent text; nothing closed (send or clear it there, or run team remove ${seat.name})`,
       working: false,

@@ -494,8 +494,9 @@ test('a wrapper pane that is working or holds unsent text is left as it is, befo
   expect(seatState()?.launched).toEqual(RECORD.launched);
   expect(seatState()?.pane).toBe(PANE);
 
-  // An unsent box is a refusal: the run exits 1 and nothing is typed into it either.
-  const unsent = sources({ screen: claudeBox('/exit') });
+  // An unsent box is a refusal: the run exits 1 and nothing is typed into it either. (A box
+  // holding only TeamCLI's own `/exit` is not unsent text: src/watch/own-box.ts.)
+  const unsent = sources({ screen: claudeBox('a draft of mine') });
   const denied = testIo(root, { kind: 'owner' });
   expect(await runUp([], denied, unsent.sources)).toBe(1);
   expect(denied.err).toContain(
