@@ -1663,6 +1663,10 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             guardProblems: Object.fromEntries(Object.entries(guardProblemsOf({
               seats: team.seats,
               launchLineOf: (seat) => state.seats[seat]?.launch_line,
+    cliStartOf: (seat) => {
+      const starts = state.seats[seat]?.launched?.cli_start;
+      return starts === undefined || starts.length === 0 ? undefined : Math.min(...starts);
+    },
               running: (seat) => live.agents.some((agent) => agent.name === seat),
               settingsOf: (seat) => [guardSettingsPath(dir, session, seat), guardLegacySettingsPath(dir, session, seat)],
               home: sources.home,

@@ -10,7 +10,7 @@
 //   named, `stableHookPath` null), or the script it names is gone.
 // The repair is the same for both: relaunch the seat, and its new file names the installed guard.
 // The reading names paths only; the command's other words (project, seat) are not reported.
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
 import { daemonRuntimeRoot } from '../daemon/paths.ts';
 
@@ -102,14 +102,51 @@ export function guardProblemsOf(input: {
   running: (seat: string) => boolean;
   settingsOf: (seat: string) => readonly (string | null)[];
   home: string;
+  /** The recorded start (epoch ms) of the seat's CLI, when the launch record has one. */
+  cliStartOf?: (seat: string) => number | undefined;
+  /** A file's last change (epoch ms), or null. Absent: read from disk. */
+  mtimeOf?: (path: string) => number | null;
 }): Record<string, { problem: GuardProblem; words: string }> {
   const out: Record<string, { problem: GuardProblem; words: string }> = {};
+  const mtimeOf = input.mtimeOf ?? ((path: string): number | null => {
+    try {
+      return statSync(path).mtimeMs;
+    } catch {
+      return null;
+    }
+  });
   for (const seat of input.seats) {
     if (seat.stopped === true || seat.human === true || seat.cli !== 'claude-code' || !input.running(seat.name)) continue;
-    const path = seatSettingsPath(input.launchLineOf(seat.name), input.settingsOf(seat.name));
-    if (path === null) continue;
-    const problem = guardHookProblem(path, input.home);
-    if (problem !== null) out[seat.name] = { problem, words: guardProblemWords(seat.name, problem) };
+    const candidates = input.settingsOf(seat.name);
+    const line = input.launchLineOf(seat.name);
+    const chosen = seatSettingsPath(line, candidates);
+    if (chosen === null) continue;
+    const there = candidates.filter((path): path is string => path !== null && existsSync(path));
+    const named = line !== undefined && there.some((path) => words(line).includes(path) || words(line).includes(`--settings=${path}`));
+    // Which file a running CLI read is proven by its line naming it, or by the file being the one
+    // this build wrote for that very launch: changed within the launch window before the CLI's
+    // recorded start. Otherwise every file TeamCLI wrote for the seat is a file it may run with —
+    // the floor orchestrator, 2026-11-28: launched before the files moved on 2026-11-12, its
+    // session restored by the host on 2026-11-28, with a current file written on 2026-11-14 that
+    // its session never read and the old one still naming a runtime copy.
+    const start = input.cliStartOf?.(seat.name);
+    const at = mtimeOf(chosen);
+    const wroteForThisLaunch = start !== undefined && at !== null && at <= start + LAUNCH_SLACK_MS && at >= start - LAUNCH_WINDOW_MS;
+    const judged = named || wroteForThisLaunch || there.length <= 1 ? [chosen] : [chosen, ...there.filter((path) => path !== chosen)];
+    for (const path of judged) {
+      const problem = guardHookProblem(path, input.home);
+      if (problem === null) continue;
+      const words = path === chosen
+        ? guardProblemWords(seat.name, problem)
+        : guardProblemWords(seat.name, problem).replace(`${seat.name}: `, `${seat.name}: its session may run the older settings file ${path}, which TeamCLI wrote before 2026-11-12 and no record proves unused: `);
+      out[seat.name] = { problem, words };
+      break;
+    }
   }
   return out;
 }
+
+/** How long before a CLI's recorded start the launch writes its settings file, at most, and how
+ *  late the record's one-second start reading may fall after the write. */
+const LAUNCH_WINDOW_MS = 10 * 60_000;
+const LAUNCH_SLACK_MS = 2_000;

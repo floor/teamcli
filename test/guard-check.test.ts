@@ -98,6 +98,35 @@ describe('the seats a check and the watch name', () => {
     expect(found.orchestrator?.words).toBe(`orchestrator: its command guard runs a retained daemon runtime copy (${at.copy}), not the installed build; relaunch this seat (team restart orchestrator)`);
   });
 
+  test('a session the host restored may still run the older file: both files are judged', () => {
+    // The floor orchestrator on 2026-11-28: its legacy file (written 2026-11-02, before the move
+    // to the machine folder) runs the guard from a runtime copy; a current file written on
+    // 2026-11-14 names the installed build; its CLI started 2026-11-28 02:30Z, restored by the host,
+    // and its recorded line names no settings file. The shape is that real file's.
+    const at = world();
+    const legacyCommand = `/opt/homebrew/Cellar/node/26.8.1/bin/node ${at.copy} --project floor --root /work/floor --home ${at.home} --session floor --seat orchestrator`;
+    const machine = at.file('machine', settings(`/opt/homebrew/Cellar/node/26.8.1/bin/node ${at.installed} --project floor --root /work/floor --home ${at.home} --session floor --seat orchestrator`));
+    const legacy = at.file('legacy', settings(legacyCommand));
+    const times: Record<string, number> = { [machine]: Date.parse('2026-11-14T15:43:00Z'), [legacy]: Date.parse('2026-11-02T04:00:00Z') };
+    const read = (cliStart: number) => guardProblemsOf({
+      seats: [{ name: 'orchestrator', cli: 'claude-code' }],
+      launchLineOf: () => 'claude --model claude-opus-5-5 --dangerously-skip-permissions',
+      running: () => true,
+      settingsOf: () => [machine, legacy],
+      home: at.home,
+      cliStartOf: () => cliStart,
+      mtimeOf: (path) => times[path] ?? null,
+    });
+    const restored = read(Date.parse('2026-11-28T02:30:39Z'));
+    expect(restored.orchestrator?.problem).toEqual({ kind: 'runtime-copy', script: at.copy });
+    expect(restored.orchestrator?.words).toContain(`orchestrator: its session may run the older settings file ${legacy}`);
+    expect(restored.orchestrator?.words).toContain('relaunch this seat (team restart orchestrator)');
+    // Launched by TeamCLI with the current file, written just before the CLI started: the older
+    // file is not the one it runs, and nothing is named.
+    times[machine] = Date.parse('2026-11-28T02:30:30Z');
+    expect(read(Date.parse('2026-11-28T02:30:39Z'))).toEqual({});
+  });
+
   test('the watch tells the team\'s lead once while it stands', () => {
     const active = new Set<string>();
     const ctx = {

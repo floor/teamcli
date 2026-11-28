@@ -1960,6 +1960,10 @@ function guardHookDifferences(team: TeamFile, state: SessionState, live: Live, d
   const found = guardProblemsOf({
     seats: team.seats,
     launchLineOf: (seat) => state.seats[seat]?.launch_line,
+    cliStartOf: (seat) => {
+      const starts = state.seats[seat]?.launched?.cli_start;
+      return starts === undefined || starts.length === 0 ? undefined : Math.min(...starts);
+    },
     running: (seat) => live.agents.some((agent) => agent.name === seat),
     settingsOf: (seat) => [cliHookSettingsPath(dir, session, seat), cliHookLegacySettingsPath(dir, session, seat)],
     home,
