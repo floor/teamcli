@@ -290,3 +290,21 @@ test('temporary seats also have queue depths and rate-limit state', async () => 
   await runStatus(['--file', file, '--json'], io, { live: () => live, branch: () => 'main', standing: () => verifiedOf(team, text, root), now: () => new Date(), home });
   expect(JSON.parse(io.out).rows.find((row: { name: string }) => row.name === 'helper')).toMatchObject({ queue_depth: 1, state: 'blocked: quota, resets at 11:00, temporary' });
 });
+
+test('status shows a full context and a paused seat whose wakes are held', async () => {
+  // The two screens that hold a typed wake read as what they are, never as a free prompt, and a
+  // paused seat's row says its wakes wait for the resume (src/watch/wake-pause.ts).
+  live.screens['first:pane'] = `❯ team: 2 unread messages waiting\n  ⎿  Prompt is too long · automatic compaction failed: API Error: 500 boom\n\n${idle}`;
+  live.screens['lead:pane'] = `❯ team: 1 unread message waiting\n  ⎿  Prompt is too long · automatic compaction failed: API Error: Request rejected (429) · [1310][Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-11-29 16:33:28][x] · /clear to start fresh\n\n${idle}`;
+  updateState(join(root, '.agents'), (state) => {
+    state.seat_pauses = { second: { by: 'lead', at: '2026-11-26T11:59:46Z', stops: [{ seat: 'second' }] } };
+  });
+  const sources = { live: () => live, branch: () => 'main', standing: () => verifiedOf(team, text, root), now: () => new Date(), home };
+  const json = testIo(root, { kind: 'owner' });
+  await runStatus(['--file', file, '--json'], json, sources);
+  const rows = JSON.parse(json.out).rows as { name: string; state: string }[];
+  expect(rows.find((row) => row.name === 'first')?.state).toBe('blocked (context full: compaction failed, needs a fresh start)');
+  expect(rows.find((row) => row.name === 'second')?.state).toBe('idle, paused — wakes held');
+  // Out of quota as well: the reset the row names, read as printed (it carries no zone).
+  expect(rows.find((row) => row.name === 'lead')?.state).toBe('blocked (context full and out of quota: compaction failed on the usage limit, resets at 2026-11-29 16:33:28)');
+});

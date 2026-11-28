@@ -388,6 +388,10 @@ function kindOfStage(name: StageName): Screen['kind'] {
  *  time stops at the box's closing border. The value stays the printed text: no instant is
  *  parsed and no zone is assumed. */
 const RESET_PHRASES: { kind: Reset['kind']; pattern: RegExp }[] = [
+  // A GLM endpoint's refusal brackets the sentence: `[Weekly/Monthly Limit Exhausted. Your limit
+  // will reset at 2026-11-29 16:33:28][<request id>] · /clear to start fresh`. The time ends at
+  // the bracket; it carries no zone, and none is assumed.
+  { kind: 'at', pattern: /Your limit will reset at\s+([^\]│|]+?)\.?\s*\]/ },
   { kind: 'at', pattern: /Your limit will reset at\s+([^│|]+?)\.?\s*(?:[│|]\s*)?$/ },
   { kind: 'at', pattern: /Access resets at\s+([^│|]+?)\.?\s*(?:[│|]\s*)?$/ },
   { kind: 'in', pattern: /Resets in\s+([^│|]+?)\.?\s*(?:[│|]\s*)?$/ },

@@ -79,7 +79,10 @@ export function seatReadingOf(
   if (seat.working || nativeWorking.has(seat.name)) return { kind: 'working' };
   if (screen.kind === 'rate limit') {
     const reset = screen.reset === null ? '' : ` (resets ${screen.reset.value})`;
-    return { kind: 'stuck', cause: 'limit', text: `a usage limit screen is up${reset}` };
+    // A rule that names what the screen needs (a full context, a model switch) says that, not
+    // a bare usage limit: the lead's repair differs.
+    const what = screen.reason === undefined || screen.reason === 'out of tokens' ? 'a usage limit screen is up' : `its screen reads ${screen.reason}`;
+    return { kind: 'stuck', cause: 'limit', text: `${what}${reset}` };
   }
   if (screen.kind === 'provider error') {
     const status = screen.status === undefined ? '' : ` (${screen.status})`;

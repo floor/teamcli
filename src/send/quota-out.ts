@@ -17,7 +17,7 @@ import { readScreen, type Reset } from '../watch/screen.ts';
 
 /** The wall a pane's text shows. `reset` is the displayed text with the preposition the CLI's
  *  own sentence uses, or null when the screen names no time. */
-export type QuotaOut = { reset: Reset | null; outOfTokens?: true };
+export type QuotaOut = { reset: Reset | null; outOfTokens?: true; reason?: string };
 
 /** The wall a pane's text shows, or null. `text` is the pane as the terminal host reads it;
  *  undefined or null is no read at all, and never a wall. A rate-limit reading stands. The
@@ -29,7 +29,7 @@ export function quotaOutOf(cli: string, text: string | null | undefined): QuotaO
   const screen = readScreen(cli, text);
   if (screen.kind !== 'rate limit') return null;
   if (screen.reason === 'out of tokens') return { reset: null, outOfTokens: true };
-  return { reset: screen.reset };
+  return screen.reason === undefined ? { reset: screen.reset } : { reset: screen.reset, reason: screen.reason };
 }
 
 /** The refusal's detail: the account the seat spends when the file names one (its own
@@ -40,6 +40,11 @@ export function quotaOutDetail(seat: { account?: string | null; vendor?: string 
   if (quota.outOfTokens === true) return TOKEN_SKIP;
   const account = seat?.account ?? seat?.vendor ?? '';
   const on = account === '' ? '' : ` on ${account}`;
+  // A rule that names what the screen needs (a full context) says that instead of a bare quota.
+  if (quota.reason !== undefined) {
+    const reset = quota.reset === null ? '' : `, resets ${quota.reset.kind} ${quota.reset.value}`;
+    return `${quota.reason}${on}${reset}; nothing was sent`;
+  }
   if (quota.reset === null) return `quota out${on}; the screen names no reset time; nothing was sent`;
   return `quota out${on}, resets ${quota.reset.kind} ${quota.reset.value}; nothing was sent`;
 }

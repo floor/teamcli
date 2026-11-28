@@ -42,6 +42,8 @@ import type { Problem, Seat, TeamFile } from '../file/types.ts';
 import { entityGrantAdmits, readEntityCreateGrants } from '../grant.ts';
 import { agentList, agentListAsync, foregroundArgv0, PANE_WINDOW, paneProcessesOf, paneProcessInfo, paneProcessInfoAsync, paneRead, paneReadAsync, sessionRunning, sessionRunningAsync, workspaceList, workspaceListAsync, type HerdrAgent, type HerdrReadOptions, type HerdrWorkspace, type PaneProcesses } from '../herdr.ts';
 import { cleanedIo, type Command, type Io } from '../io.ts';
+import { wakePauseOf } from '../watch/wake-pause.ts';
+import { isMainOrchestrator } from '../send/main-pane-fallback.ts';
 import { emptySession, holdText, liveHold, liveProcs, pauseText, pidAlive, readState, type HoldRecord, type PauseRecord, type QueuedSwap, type SessionState } from '../state.ts';
 import { keyFingerprint, keyState } from '../store/keys.ts';
 import { approvalStanding, type Standing } from '../store/store.ts';
@@ -702,6 +704,13 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
   comparison.notes.unshift(...Object.entries(seatPauses)
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([seat, record]) => `seat paused: ${seat} (${pauseText(record)})`));
+  // The row says it too: a paused seat takes no typed wake, so its mail waits (src/watch/wake-pause.ts).
+  // A team-wide pause leaves the lead and the operator wakeable, as the watch does.
+  for (const row of comparison.rows) {
+    if (row.state === 'stopped') continue;
+    const exempt = row.name === team.orchestrator || row.name === team.operator || isMainOrchestrator(team, row.name);
+    if (wakePauseOf(whole, row.name, exempt) !== null) row.state = `${row.state}, paused — wakes held`;
+  }
   // The swaps this project waits on, in seat order: the same line `team swap` prints, so the
   // reading says what each one waits for before the proc records below.
   const swaps = queuedSwaps(whole);

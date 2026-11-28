@@ -524,7 +524,7 @@ export function compare(
       // else about the seat moves — no verdict, no difference.
       const unread = quiet && screen.kind === 'unknown';
       const quotaOut = quiet && switchReason === undefined ? quotaOutText(screen) : null;
-      const mark = failingStatus !== undefined ? ` (API Error ${failingStatus} on repeated turns)` : isUnsent ? ' (unsent text)' : unread ? ' (screen not recognised)' : switchReason !== undefined && switchReason !== 'out of tokens' ? ` (${switchReason})` : '';
+      const mark = failingStatus !== undefined ? ` (API Error ${failingStatus} on repeated turns)` : isUnsent ? ' (unsent text)' : unread ? ' (screen not recognised)' : switchReason !== undefined && switchReason !== 'out of tokens' ? ` (${switchReason}${screen.kind === 'rate limit' && screen.reset !== null ? `, resets ${screen.reset.kind} ${screen.reset.value}` : ''})` : '';
       // Out of tokens replaces herdr's idle or done. A profile wall that already named a reset
       // keeps its own quota word.
       const tokens = outOfTokensState(screen);

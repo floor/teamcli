@@ -3874,3 +3874,100 @@ describe('RFC event-comms E2: a ready seat\'s current launch brief is offered on
     expect(existsSync(wakePath(brief.dropDir, brief.id))).toBe(false);
   });
 });
+
+describe('a paused seat takes no typed wake', () => {
+  // Seen live on 2026-11-28: a seat its lead had paused was typed a pointer every pass, and every
+  // one failed on its full, out-of-quota conversation. A pause means "take nothing new": the mail
+  // stays in the inbox, the hold is logged once per pause, and the first pass after the resume
+  // wakes the seat as before.
+  const PAUSE = { by: 'lead', at: '2026-10-17T03:00:00.000Z', stops: [{ seat: 'helper' }] };
+  const logOf = (made: World): string[] => {
+    const path = join(made.dir, 'team.log');
+    return existsSync(path) ? readFileSync(path, 'utf8').split('\n').filter((line) => line.includes('typed wakes held')) : [];
+  };
+  const scene = (made: World, team: ReturnType<typeof teamOf>, calls: { pane: string; line: string; cli: string; session: string }[], now: Date) => {
+    const one = pane(MUSE_IDLE);
+    return sceneOf(made, team, one, [], { sources: typedSources(one, typedSeam([TYPED_DELIVERED], calls)), live: liveWith('helper', 'helper-pane'), now });
+  };
+
+  test('a seat paused on its own is not typed into, the hold is logged once, and a resume wakes it', async () => {
+    const made = world();
+    const team = teamOf(typedTeamText(made.root, lobbyDir(made.home), 'muse'));
+    const dropDir = seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+    updateState(made.dir, (state) => {
+      state.seat_pauses = { helper: PAUSE };
+    });
+    const calls: { pane: string; line: string; cli: string; session: string }[] = [];
+
+    await wakeUnreadDrops(scene(made, team, calls, NOW), { unreadAfter: N });
+    await wakeUnreadDrops(scene(made, team, calls, new Date(NOW.getTime() + 5 * MIN)), { unreadAfter: N });
+
+    expect(calls).toEqual([]);
+    expect(existsSync(wakePath(dropDir, UNREAD_A))).toBe(false);
+    // The message is still unread: nothing was taken from the inbox.
+    expect(listUnread(dropDir, { to: 'helper', root: made.root, session: 'acme', lead: team.orchestrator }, made.home).map((one) => one.id)).toEqual([UNREAD_A]);
+    // One line for the pause, however many passes held it.
+    const held = logOf(made);
+    expect(held).toHaveLength(1);
+    expect(held[0]).toContain('the seat is paused');
+    expect(held[0]).toContain('1 unread message stays in the inbox');
+
+    updateState(made.dir, (state) => {
+      delete state.seat_pauses;
+    });
+    await wakeUnreadDrops(scene(made, team, calls, new Date(NOW.getTime() + 10 * MIN)), { unreadAfter: N });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.line).toContain('team drops --read');
+  });
+
+  test('a team-wide pause holds a worker\'s wake but never the lead\'s', async () => {
+    const made = world();
+    const team = teamOf(typedTeamText(made.root, lobbyDir(made.home), 'muse'));
+    seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+    updateState(made.dir, (state) => {
+      state.pause = { ...PAUSE, stops: [{ seat: 'lead' }, { seat: 'helper' }] };
+    });
+    const calls: { pane: string; line: string; cli: string; session: string }[] = [];
+    await wakeUnreadDrops(scene(made, team, calls, NOW), { unreadAfter: N });
+    expect(calls).toEqual([]);
+    expect(logOf(made)[0]).toContain('the team is paused');
+
+    // The lead's own pane still takes its wake: it is who resumes the team.
+    const lead = world();
+    const leadTeam = teamOf(teamText(lead.root, lobbyDir(lead.home)));
+    updateState(lead.dir, (state) => {
+      state.sessions.acme = { seats: { lead: { stage: 'ready' as const, pane: 'w1:p1', agent_session: 'one-launch' } } } as never;
+      state.pause = { ...PAUSE, stops: [{ seat: 'lead' }, { seat: 'helper' }] };
+    });
+    seedMessage(lead, 'acme', 'lead', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+    const one = pane(claudeBox(''));
+    await wakeUnreadDrops(sceneOf(lead, leadTeam, one, [], { sources: scripts(one, true) }), { unreadAfter: N });
+    expect(logOf(lead)).toEqual([]);
+    expect(one.typed.length + one.enters).toBeGreaterThan(0);
+  });
+});
+
+describe('a seat out of quota or with a full context takes no typed wake', () => {
+  // The pane tester-glm showed on 2026-11-28, over and over: the pointer echoed at the prompt and,
+  // under it, the CLI's own error row. Every wake typed into it failed the same way.
+  const ECHO = '❯ team: 11 unread messages waiting — read them all with: team drops --read --seat helper [w:9cfb]';
+  const GLM = '  ⎿  Prompt is too long · automatic compaction failed: API Error: Request rejected (429) · [1310][Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-11-29 16:33:28][20261128064658cbdff62381d941a7] · /clear to start fresh';
+  const FULL = '  ⎿  Prompt is too long · automatic compaction failed: API Error: 500 {"type":"error"}';
+
+  for (const [name, row] of [['out of quota', GLM], ['context full', FULL]] as const) {
+    test(`${name}: the seat's screen is not an idle prompt, and no wake is typed`, async () => {
+      const made = world();
+      const team = teamOf(teamText(made.root, lobbyDir(made.home)).replace('operator: helper\n', 'operator: lead\n'));
+      updateState(made.dir, (state) => {
+        state.sessions.acme = { seats: { helper: { stage: 'ready' as const, pane: 'helper-pane', agent_session: 'one-launch' } } } as never;
+      });
+      const dropDir = seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+      const one = pane(`${ECHO}\n${row}\n\n${claudeBox('')}`);
+      expect(readScreen('claude-code', one.screen ?? '').kind).toBe('rate limit');
+      await wakeUnreadDrops(sceneOf(made, team, one, [], { sources: scripts(one, true), live: liveWith('helper', 'helper-pane') }), { unreadAfter: N });
+      expect(one.typed).toEqual([]);
+      expect(one.enters).toBe(0);
+      expect(existsSync(wakePath(dropDir, UNREAD_A))).toBe(false);
+    });
+  }
+});

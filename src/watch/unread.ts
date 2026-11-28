@@ -116,7 +116,8 @@ import { listenerKeyOf } from '../comms/offer.ts';
 import { liveChannelCopy, noteAttemptOutcome, withdrawAttempt } from '../queue/handover.ts';
 import { liveFloorActors } from '../queue/floor-actors.ts';
 import { queuePlaceOf } from '../queue/append.ts';
-import { readState } from '../state.ts';
+import { readState, readStateShared } from '../state.ts';
+import { firstHoldOfPause, wakePauseOf, wakePauseWords } from './wake-pause.ts';
 import { typedPaneProof } from '../launch/identity.ts';
 import { readScreen } from './screen.ts';
 import { seatDropDir, seatMailDirIn } from '../queue/mail-tree.ts';
@@ -1215,6 +1216,18 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     settleRequested = null;
     await settle?.();
   };
+  // The project's pause records, read once for the pass and only when a seat reaches the check.
+  // A state that cannot be read holds nothing: the pause is a narrowing, never a new way to fail.
+  let pauses: ReturnType<typeof readStateShared> | null | undefined;
+  const pauseState = (): ReturnType<typeof readStateShared> | null => {
+    if (pauses !== undefined) return pauses;
+    try {
+      pauses = readStateShared(scene.dir);
+    } catch {
+      pauses = null;
+    }
+    return pauses;
+  };
   for (const seat of scene.team.seats) {
     await settleNow();
     // A person's drop is read by a person, and nothing is typed into a human's pane.
@@ -1241,6 +1254,17 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
       heldByWord = true;
     }
     if (options.rung?.has(seat.name) === true) continue;
+    // A paused seat, or a seat of a paused team (its lead and the main orchestrator aside), is
+    // neither woken nor offered its mail again: the mail stays in the inbox and the first pass
+    // after `team resume` serves it. The hold is logged once per pause (src/watch/wake-pause.ts).
+    const pausedHold = wakePauseOf(pauseState(), seat.name, isLeadSeat(scene, seat.name) || isMainOrchestrator(scene.team, seat.name));
+    if (pausedHold !== null) {
+      const waitingNow = mail.unread(seat.name).length;
+      if (waitingNow > 0 && firstHoldOfPause(seatMailDirIn(scene.dir, scene.session, seat.name), pausedHold)) {
+        logLine(join(scene.root, '.agents'), 'watch', seat.name, wakePauseWords(pausedHold, waitingNow), scene.now);
+      }
+      continue;
+    }
     // E7b (R3.4): the one re-send scheduler, for every stamped record of the seat that is not
     // settled, through the seat's current adapter. The ladders below never see a stamped record.
     const requested = scene.resendStamped === undefined ? new Map<string, number>() : await resendStampedDrops(scene, seat, key.key, nowMs);

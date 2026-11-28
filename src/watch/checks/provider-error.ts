@@ -36,7 +36,7 @@ function textOf(name: string, account: string | null, state: Held): string {
     return `${name} is not done: its turns keep failing with API Error ${state.status ?? ''}. Nothing was restarted; a resume carries the same conversation, a fresh restart does not: team restart ${name} --fresh`;
   }
   if (state.kind === 'provider error') return `${name} shows a provider error: connection lost, and no capture names a retry`;
-  if (state.reason !== undefined) return `${name} ${state.reason}`;
+  if (state.reason !== undefined) return `${name} ${state.reason}${state.reset ? `, resets ${state.reset.kind} ${state.reset.value}` : ''}`;
   const on = account === null ? '' : ` on ${account}`;
   if (state.reset) return `${name} is out of quota${on}: usage limit, resets ${state.reset.kind} ${state.reset.value}`;
   return `${name} is out of quota${on}: usage limit, and the screen names no reset time`;
