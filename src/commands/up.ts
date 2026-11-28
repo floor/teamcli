@@ -144,6 +144,7 @@ import { defaultSocketsDirs, liveSocketOf } from '../send/address.ts';
 import { approvalStanding, type Ceilings, type Standing } from '../store/store.ts';
 import { forgetLaunchedPane, noteLaunchedPane } from '../file/launched-file.ts';
 import { liveStopIo, stopSeatProcess, type StopIo } from '../launch/stop-signal.ts';
+import { pauseText } from '../state.ts';
 import { emptySession, liveHold, mintSeatId, pidAlive, readState, seatOfFile, carriedStartFolderProblem, keptStartFolder, recordedStartFolder, retireCarriedStartFolder, updateState, worktreeOf, type RetainedSeat, type SeatState, type WaitingRecord } from '../state.ts';
 import { seatBudget } from '../budgets/gate.ts';
 import { loadReadings, loadSpendReadings } from '../budgets/readings.ts';
@@ -3958,6 +3959,24 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     ...(human ? { human: true as const } : {}),
     ...(fresh.includes(name) ? { fresh: true as const } : {}),
   }));
+  // An automatic restore pass never stops or relaunches a seat of a paused team, or a seat paused
+  // on its own: a pause means take nothing new, and a relaunch is new work. Seen 2026-11-28: the
+  // daemon's restore pass after a restart ended two idle Codex seats of the paused floor team for
+  // an own-line relaunch, and the relaunch did not run. The seat is left exactly as it is, and the
+  // log says why; `team up <seat>` after `team resume` repairs it.
+  if (internal?.restore === true) {
+    const whole = readState(dir);
+    for (let at = seats.length - 1; at >= 0; at -= 1) {
+      const seat = seats[at]!;
+      // A seat this plan would stop, close or start (`planStartsProcess`).
+      if (!planStartsProcess(seat)) continue;
+      const pause = whole.seat_pauses?.[seat.name] ?? whole.pause;
+      if (pause === undefined) continue;
+      // Out of this run's plan altogether: no step of it touches the seat or its pane.
+      seats.splice(at, 1);
+      logLine(dir, 'up', callerLabel(caller), `${seat.name}: left as it is: ${pauseText(pause)}; a restore pass does not stop, relaunch or start a paused seat (team up ${seat.name} after team resume)`, sources.now?.() ?? new Date());
+    }
+  }
   let cliHooks = plannedCliHooks(dir, session, hookSeats());
   const planSidebar =
     sources.hostSessions !== undefined ||

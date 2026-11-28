@@ -431,6 +431,12 @@ test('a launch that does not run after the exit keeps the seat on its pane, not 
   expect(seatState()?.launched).toEqual(RECORD.launched);
   expect(seatState()?.agent_session).toBe(SESSION_ID);
   expect(findAgent(home, { team: teamIdOf(root), seat: SEAT })?.lifecycle).toBe('running');
+  // The run ended the CLI and could not launch it again: said loudly, with the way back, in the
+  // run's output and in the team log, never as an ordinary skip.
+  const loud = `its CLI was ended for the relaunch, and the relaunch did not run:`;
+  expect(io.out + io.err).toContain(loud);
+  expect(io.out + io.err).toContain(`the seat is not running — restart it: team restart ${SEAT}`);
+  expect(readFileSync(join(dir, 'team.log'), 'utf8')).toContain(loud);
 });
 
 test('a seat whose launch line is the CLI itself is still adopted in place', async () => {
@@ -666,4 +672,24 @@ test("the orchestrator's restored pane is left unless the run names it", async (
   expect(named.trace.typed).toEqual([]);
   expect(named.trace.signals).toEqual(['201:SIGTERM']);
   expect(seatRuns(named.trace)[0]?.pane).toBe(PANE);
+});
+
+test('the daemon\'s restore pass leaves a seat of a paused team exactly as it is', async () => {
+  // 2026-11-28: after a daemon restart the restore pass ended two idle Codex seats of the paused
+  // floor team for an own-line relaunch, and they were left dead. A pause means nothing new: the
+  // restore pass neither stops nor relaunches such a seat, and says why in the log.
+  setup(WRAPPER);
+  record(WRAPPER, { ...RECORD, agent_session: SESSION_ID });
+  updateState(dir, (state) => {
+    state.pause = { by: 'orchestrator', at: '2026-11-25T10:00:00.000Z', stops: [{ seat: SEAT }] };
+  });
+  const made = sources();
+  const io = testIo(root, { kind: 'owner' });
+  await runUp([], io, made.sources, { restore: true });
+  expect(made.trace.signals).toEqual([]);
+  expect(made.trace.typed).toEqual([]);
+  expect(seatRuns(made.trace)).toEqual([]);
+  expect(made.trace.closed).toEqual([]);
+  expect(seatState()?.launched).toEqual(RECORD.launched);
+  expect(readFileSync(join(dir, 'team.log'), 'utf8')).toContain(`${SEAT}: left as it is: paused since 2026-11-25T10:00:00.000Z by orchestrator; a restore pass does not stop, relaunch or start a paused seat`);
 });

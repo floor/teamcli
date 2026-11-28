@@ -22,9 +22,12 @@ export function bareShellEmptyPrompt(text: string | null | undefined, host: stri
   const short = host.split('.')[0] ?? '';
   if (short !== '' && (last === `${short}%` || last === `${short}#`)) return true;
   if (lines.length < 2) return false;
-  const prompt = lines[lines.length - 1]!;
+  // The prompt line is the glyph alone. The shell may draw it away from the line's start — on
+  // 2026-11-28 a pane whose CLI TeamCLI had just ended by signal drew `❯` at the far right under
+  // its folder line, after zsh's job notice and partial-line marker — so blanks before the glyph
+  // are the terminal's, never typed text; anything after the glyph still is.
+  const prompt = lines[lines.length - 1]!.replace(/^\s+/u, '');
   const folder = lines[lines.length - 2]!;
-  // The prompt line is the glyph alone, at the line's start, as the shell draws it.
   if (!PRIMARY.has(prompt)) return false;
   // The line above names the folder the shell stands in.
   return /^(~|\/)/u.test(folder);

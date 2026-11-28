@@ -1025,10 +1025,17 @@ export async function executePlan(
   // own words as one line. The log's line is the record's words, with one exception: §7 writes
   // the stopped-cleanly record's log line as `<seat>: stopped cleanly`, without the `left out:`
   // the terminal line and §3's record keep.
-  const final = (seat: string, record: FinalRecord, detail = '') => {
+  const final = (seat: string, given: FinalRecord, detail = '') => {
     if (logged.has(seat)) return;
     logged.add(seat);
     lastProgress.delete(seat);
+    // A seat this run ended for its relaunch and then did not launch is down because of this run:
+    // that is said in so many words, with the way back, never as an ordinary skip.
+    const why = relaunched.get(seat);
+    const record: FinalRecord = given.kind === 'left out' && (why === 'own-line' || why === 'endpoint' || why === 'drift')
+      ? { ...given, reason: `its CLI was ended for the relaunch, and the relaunch did not run: ${given.reason}; the seat is not running — restart it: team restart ${seat}` }
+      : given;
+    if (record !== given) host.log(seat, record.kind === 'left out' ? record.reason : '');
     const clean = cleanRecord(record);
     // The restore bucket reads what the run settled on: ready seats are survivors (or repairs,
     // decided by `finishReady`), and every other record carries the words a refusal is said in.

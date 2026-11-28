@@ -86,6 +86,13 @@ describe('an empty shell prompt, read from the screen', () => {
     expect(bareShellEmptyPrompt('~/Code/acme\n❯\n\n')).toBe(true);
     expect(bareShellEmptyPrompt('~/Code/floor/md3.io main *1 ?1\n❯   ')).toBe(true);
     expect(bareShellEmptyPrompt('/tmp/x\n%')).toBe(true);
+    // The pane TeamCLI's signal stop left on 2026-11-28 (operator-3, floor): zsh's job notice on
+    // Codex's last row, its partial-line marker, the folder line with the right prompt, and `❯`
+    // drawn at the far right. Blanks before the glyph are the terminal's; it is an empty prompt.
+    const afterStop = readFileSync(new URL('./fixtures/shell/after-signal-stop-ansi.txt', import.meta.url), 'utf8');
+    expect(bareShellEmptyPrompt(afterStop)).toBe(true);
+    expect(bareShellEmptyPrompt('~/Code/acme\n      ❯')).toBe(true);
+    expect(bareShellEmptyPrompt('~/Code/acme\n      ❯ echo hi')).toBe(false);
     // A glyph closing typed text, a continuation prompt, a prompt with words before it.
     expect(bareShellEmptyPrompt('~/Code/acme\n❯ echo #')).toBe(false);
     expect(bareShellEmptyPrompt('~/Code/acme\n❯ cat >')).toBe(false);
