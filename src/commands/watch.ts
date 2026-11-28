@@ -208,7 +208,7 @@ export type WatchSources = {
   sendKey?(pane: string, key: string, session: string): boolean;
   /** The one key path besides the typed wake: one clear of a box holding exactly the seat's own
    *  wake line (`clearLeftoverWake`). The raw `sendKey` stays refused. */
-  clearWakeLine?(pane: string, cli: string, session: string, lines: readonly string[], options: { beforeEachKey?: () => boolean; claim?: (line: string) => boolean; emptyRows?: true }): Promise<LeftoverClear | null>;
+  clearWakeLine?(pane: string, cli: string, session: string, lines: readonly string[], options: { beforeEachKey?: () => boolean; claim?: (line: string) => boolean; emptyRows?: true; exitClear?: true }): Promise<LeftoverClear | null>;
   /** The profile-gated typed wake (src/send/typed-wake.ts), bound to one session: the unread
    *  pass's one typing seam, reached only for a seat whose profile declares a typed wake and
    *  whose retry is on. The raw writers above stay refused. */

@@ -18,7 +18,7 @@ import { writeFileSync } from '../host/guarded-fs.ts';
 import { agentPromptAsync, paneReadAsync, pressEnterAsync, sendKeyAsync, typeTextAsync } from '../herdr.ts';
 import { boxHoldsText, boxHoldsTextAndEmptyRows } from '../launch/deliver.ts';
 import { captureDraft, dropPathOf, keepDraft, keepSeatDraft } from './deliver.ts';
-import { profileFor, WAKE_IDLE_SETTLE_FLOOR_MS, WAKE_IDLE_SETTLE_MS } from '../profiles/profile.ts';
+import { clearPresses, profileFor, WAKE_IDLE_SETTLE_FLOOR_MS, WAKE_IDLE_SETTLE_MS } from '../profiles/profile.ts';
 import { classifyComposer, readBox, readScreen, screenData } from '../watch/screen.ts';
 import { POLL_MS } from './native.ts';
 
@@ -532,12 +532,18 @@ export async function clearLeftoverWake(
   pane: string,
   cli: string,
   lines: readonly string[],
-  options: { settleMs?: number; beforeEachKey?: () => boolean; claim?: (line: string) => boolean; emptyRows?: true } = {},
+  options: { settleMs?: number; beforeEachKey?: () => boolean; claim?: (line: string) => boolean; emptyRows?: true; exitClear?: true } = {},
 ): Promise<LeftoverClear | null> {
   const settleMs = options.settleMs ?? WAKE_ENTER_SETTLE_MS;
-  const input = profileFor(cli)?.input ?? null;
+  const profile = profileFor(cli);
+  const input = profile?.input ?? null;
+  // `exitClear`: a line that is the profile's exit text is taken out with the profile's own
+  // `exit_clear` key — measured live on Codex, where ctrl+u left `/exit` under the slash popup and one
+  // backspace per character cleared it (src/profiles/codex.yaml).
   const keys = input?.clearWorking ?? input?.clear ?? [];
-  if (keys.length === 0 || host.key === undefined) return null;
+  const exitText = profile?.exit ?? null;
+  const exitKey = options.exitClear === true && exitText !== null ? profile?.exitClear ?? null : null;
+  if ((exitKey === null && keys.length === 0) || host.key === undefined) return null;
   const sitting = (screen: string | null, line: string): boolean => screen !== null
     && readScreen(cli, screen, WAKE_SCREEN).kind === 'unsent'
     // `emptyRows`: the line may stand above empty rows of the CLI's own frame (src/watch/own-box.ts).
@@ -551,6 +557,8 @@ export async function clearLeftoverWake(
     return { line, removed: false, pressed: false, repeat: true, note: 'the line already had its one clear; no key was pressed' };
   }
   const fenced = options.beforeEachKey === undefined ? host : keyFenced(host, undefined, options.beforeEachKey);
+  if (exitKey !== null && line === exitText) return clearByExitKey(host, fenced, pane, cli, line, exitKey, settleMs, options.emptyRows === true);
+  if (keys.length === 0) return { line, removed: false, pressed: false, note: 'the profile names no clear key for this line; no key was pressed' };
   let pressed = false;
   for (const key of keys) {
     if (!(await fenced.key!(pane, key))) {
@@ -563,6 +571,57 @@ export async function clearLeftoverWake(
   if (after === null) return { line, removed: false, pressed, note: 'the box could not be read after the clear; no further key was pressed' };
   if (emptyBox(cli, after)) return { line, removed: true, pressed, note: 'the line was taken back out of the box' };
   return { line, removed: false, pressed, note: 'the line did not leave the box after one clear; no further key was pressed' };
+}
+
+/**
+ * The exit text taken out with the profile's `exit_clear` key, once per character for a
+ * backspace (`clearPresses`). Before each key the box is read again and must hold exactly what
+ * the keys so far leave — the text, then one character shorter each time — and the pane must
+ * still be the seat's (the fence): anything else stops the clear at once, with no further key.
+ * The note names the keys that reached the pane, so a log line proves what was pressed.
+ */
+async function clearByExitKey(
+  host: TypedWakeHost,
+  fenced: TypedWakeHost,
+  pane: string,
+  cli: string,
+  line: string,
+  key: string,
+  settleMs: number,
+  emptyRows: boolean,
+): Promise<LeftoverClear> {
+  const presses = clearPresses(key, line);
+  const chars = [...line];
+  // The first look is the whole box: exactly the text, over at most the frame's empty rows. After
+  // a key, the input row alone must read as what the keys left: the CLI may draw its slash popup
+  // under a shortened `/exi`, rows it draws itself, never typed text.
+  const holds = (screen: string | null, text: string, first: boolean): boolean => {
+    if (screen === null || readScreen(cli, screen, WAKE_SCREEN).kind !== 'unsent') return false;
+    if (first) return boxHoldsText(cli, text, screen) || (emptyRows && boxHoldsTextAndEmptyRows(cli, text, screen));
+    return readBox(cli, screen)?.first === text;
+  };
+  const words = (count: number): string => (count === 0 ? 'no key' : `${key} ×${String(count)}`);
+  let pressed = 0;
+  for (let at = 0; at < presses.length; at += 1) {
+    // What the box holds before this key: the whole text, less one character per backspace sent.
+    const expected = key === 'backspace' ? chars.slice(0, chars.length - at).join('') : line;
+    const now = at === 0 ? await host.read(pane) : (await host.wait(settleMs), await host.read(pane));
+    if (at > 0 && now !== null && emptyBox(cli, now)) {
+      return { line, removed: true, pressed: true, note: `the line was taken back out of the box (${words(pressed)})` };
+    }
+    if (!holds(now, expected, at === 0)) {
+      return { line, removed: false, pressed: pressed > 0, note: `the box no longer held what the clear left (${words(pressed)}); no further key was pressed` };
+    }
+    if (!(await fenced.key!(pane, presses[at]!))) {
+      return { line, removed: false, pressed: pressed > 0, note: `the pane did not take the clear key (${words(pressed)}); the line may still be in the box` };
+    }
+    pressed += 1;
+  }
+  await host.wait(settleMs);
+  const after = await host.read(pane);
+  if (after === null) return { line, removed: false, pressed: true, note: `the box could not be read after the clear (${words(pressed)}); no further key was pressed` };
+  if (emptyBox(cli, after)) return { line, removed: true, pressed: true, note: `the line was taken back out of the box (${words(pressed)})` };
+  return { line, removed: false, pressed: true, note: `the line did not leave the box after one clear (${words(pressed)}); no further key was pressed` };
 }
 
 /** The host with every key path behind two gates: `each` is asked before every key of any kind,

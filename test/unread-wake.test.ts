@@ -60,7 +60,7 @@ import { getPolicySpec } from '../src/policy/types.ts';
 import type { TypedWakeResult } from '../src/send/typed-wake.ts';
 import { unrecognisedScreenPath } from '../src/send/unrecognised-screen.ts';
 import { seatMailDirIn } from '../src/queue/mail-tree.ts';
-import { readScreen } from '../src/watch/screen.ts';
+import { readBox, readScreen } from '../src/watch/screen.ts';
 import { claudeBox, testIo } from './helpers.ts';
 
 const NOW = new Date('2026-10-17T04:00:00.000Z');
@@ -532,16 +532,30 @@ describe('wakeUnreadDrops', () => {
     const CODEX_DIALOG = readFileSync(new URL('./fixtures/codex/0.167.0/permission.txt', import.meta.url), 'utf8');
     const OWN_LINE = 'team: 7 unread messages waiting — read them all with: team drops --read --seat lead';
     const boxed = (text: string): string => CODEX_UNSENT.replace('Fix the failing test', text);
+    // The Codex box as measured live (src/profiles/codex.yaml): ctrl+u and ctrl+k empty a plain
+    // draft, but a box that starts with `/` (the slash popup's text) ignores them; a backspace
+    // takes one character off the end. `clears` false: the box ignores every key.
     const withClear = (sources: RetrySources, one: Pane, keys: string[], clears: boolean): RetrySources => ({
       ...sources,
       clearWakeLine: (pane, cli, _session, lines, options) => clearLeftoverWake({
         read: () => one.screen,
         type: () => { throw new Error('a clear never types'); },
         enter: () => { throw new Error('a clear never submits'); },
-        key: (_pane, key) => { keys.push(key); if (clears) one.screen = CODEX_IDLE; return true; },
+        key: (_pane, key) => {
+          keys.push(key);
+          if (!clears || one.screen === null) return true;
+          const text = readBox('codex', one.screen)?.first ?? '';
+          if (key === 'backspace' && text !== '') {
+            const shorter = text.slice(0, -1);
+            const at = one.screen.lastIndexOf(text);
+            one.screen = shorter === '' ? CODEX_IDLE : `${one.screen.slice(0, at)}${shorter}${one.screen.slice(at + text.length)}`;
+          } else if ((key === 'ctrl+u' || key === 'ctrl+k') && !text.startsWith('/')) one.screen = CODEX_IDLE;
+          return true;
+        },
         wait: async () => {},
       }, pane, cli, lines, { ...options, settleMs: 1 }),
     });
+    const BACKSPACES = ['backspace', 'backspace', 'backspace', 'backspace', 'backspace'];
     const leadScene = (box: string, clears = true) => {
       const { made, team } = codexLead();
       const dropDir = seedMessage(made, 'acme', 'lead', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
@@ -604,15 +618,61 @@ describe('wakeUnreadDrops', () => {
       const said: string[] = [];
       const sources = withClear(liveBindings(one, [], []), one, keys, false);
       for (let pass = 0; pass < 3; pass++) await wakeUnreadDrops(sceneOf(made, team, one, said, { sources }), { unreadAfter: N });
-      expect(keys).toEqual(['ctrl+u', 'ctrl+k']);
+      // A box that ignores every key: the first backspace leaves `/exit`, not `/exi`, so the clear
+      // stops there, once, and says which keys reached the pane.
+      expect(keys).toEqual(['backspace']);
       const told = readFileSync(join(made.dir, 'team.log'), 'utf8').split('\n').filter((line) => line.includes("its box held this CLI's exit text (/exit)"));
       expect(told).toHaveLength(1);
+      expect(told[0]).toContain('(backspace ×1); no further key was pressed');
+    });
+
+    test('a Codex box that ignores ctrl+u and ctrl+k is emptied by one backspace per character, and the keys are logged once under the seat', async () => {
+      const { made, team } = codexLead();
+      seedMessage(made, 'acme', 'helper', UNREAD_A, 'for the helper', new Date(NOW.getTime() - MIN));
+      const one = pane(LIVE_EXIT);
+      const keys: string[] = [];
+      const said: string[] = [];
+      const sources = withClear(liveBindings(one, [], []), one, keys, true);
+      await wakeUnreadDrops(sceneOf(made, team, one, said, { sources }), { unreadAfter: N });
+      expect(keys).toEqual(BACKSPACES);
+      expect(one.screen).toBe(CODEX_IDLE);
+      const log = readFileSync(join(made.dir, 'team.log'), 'utf8').split('\n').filter((line) => line.includes("exit text (/exit)"));
+      expect(log).toHaveLength(1);
+      expect(log[0]).toContain('[lead]');
+      expect(log[0]).toContain('the line was taken back out of the box (backspace ×5)');
+      // Said once, in the log under the seat: no second `[watch]` echo of the same clear.
+      expect(said.filter((line) => line.includes('exit text (/exit)'))).toEqual([]);
+    });
+
+    test('anything else in the box mid-clear stops it at once', async () => {
+      const { made, team } = codexLead();
+      seedMessage(made, 'acme', 'helper', UNREAD_A, 'for the helper', new Date(NOW.getTime() - MIN));
+      const one = pane(LIVE_EXIT);
+      const keys: string[] = [];
+      const sources: RetrySources = {
+        ...liveBindings(one, [], []),
+        clearWakeLine: (pane, cli, _session, lines, options) => clearLeftoverWake({
+          read: () => one.screen,
+          type: () => { throw new Error('a clear never types'); },
+          enter: () => { throw new Error('a clear never submits'); },
+          key: (_pane, key) => {
+            keys.push(key);
+            // Each backspace takes one character off; right after the second one a person types.
+            const text = readBox('codex', one.screen ?? '')?.first ?? '';
+            one.screen = LIVE_EXIT.replace('/exit', keys.length === 2 ? `${text.slice(0, -1)} and more` : text.slice(0, -1));
+            return true;
+          },
+          wait: async () => {},
+        }, pane, cli, lines, { ...options, settleMs: 1 }),
+      };
+      await wakeUnreadDrops(sceneOf(made, team, one, [], { sources }), { unreadAfter: N });
+      expect(keys).toEqual(['backspace', 'backspace']);
     });
 
     test('with mail waiting, the leftover exit text is taken out before the wake, and the empty box then wakes it', async () => {
       const at = leadScene(boxed('/exit'));
       await at.run();
-      expect(at.keys).toEqual(['ctrl+u', 'ctrl+k']);
+      expect(at.keys).toEqual(BACKSPACES);
       expect(at.calls).toEqual([]);
       await at.run();
       expect(at.calls).toHaveLength(1);
@@ -628,13 +688,13 @@ describe('wakeUnreadDrops', () => {
       const keys: string[] = [];
       const sources = withClear(liveBindings(one, [], []), one, keys, true);
       await wakeUnreadDrops(sceneOf(made, team, one, [], { sources }), { unreadAfter: N });
-      expect(keys).toEqual(['ctrl+u', 'ctrl+k']);
+      expect(keys).toEqual(BACKSPACES);
     });
 
     test('the live Codex leftover frame is cleared with mail waiting, before the wake', async () => {
       const at = leadScene(LIVE_EXIT);
       await at.run();
-      expect(at.keys).toEqual(['ctrl+u', 'ctrl+k']);
+      expect(at.keys).toEqual(BACKSPACES);
       expect(at.calls).toEqual([]);
     });
 
@@ -649,7 +709,7 @@ describe('wakeUnreadDrops', () => {
       const calls: { line: string; emptyBoxOnly?: true }[] = [];
       const sources = withClear(liveBindings(one, calls, []), one, keys, true);
       await wakeUnreadDrops(sceneOf(made, team, one, [], { sources }), { unreadAfter: N });
-      expect(keys).toEqual(['ctrl+u', 'ctrl+k']);
+      expect(keys).toEqual(BACKSPACES);
       // The pause still holds the wake itself.
       expect(calls).toEqual([]);
     });
@@ -675,7 +735,7 @@ describe('wakeUnreadDrops', () => {
 
     test('a seat whose only mail is weeks old still has its leftover cleared', async () => {
       const at = await leftoverRun(() => {});
-      expect(at.keys).toEqual(['ctrl+u', 'ctrl+k']);
+      expect(at.keys).toEqual(BACKSPACES);
       expect(at.calls).toEqual([]);
     });
 
@@ -684,23 +744,23 @@ describe('wakeUnreadDrops', () => {
         state.pause = { by: 'owner', at: '2026-10-17T03:00:00.000Z', stops: [{ seat: 'helper' }] };
         state.seat_pauses = { lead: { by: 'owner', at: '2026-10-17T03:00:00.000Z', stops: [{ seat: 'lead' }] } };
       }));
-      expect(paused.keys).toEqual(['ctrl+u', 'ctrl+k']);
+      expect(paused.keys).toEqual(BACKSPACES);
       const { made, team } = codexLead();
       const one = pane(LIVE_EXIT);
       const keys: string[] = [];
       seedMessage(made, 'acme', 'helper', UNREAD_B, 'for the helper', new Date(NOW.getTime() - MIN));
       await wakeUnreadDrops({ ...sceneOf(made, team, one, [], { sources: withClear(liveBindings(one, [], []), one, keys, true) }), nativeHeld: new Set(['lead']) }, { unreadAfter: N });
-      expect(keys).toEqual(['ctrl+u', 'ctrl+k']);
+      expect(keys).toEqual(BACKSPACES);
     });
 
     test('an unverified pace holds the wakes, not the clear; a watch that types nothing holds both', async () => {
-      expect((await leftoverRun(() => {}, { noNudge: true })).keys).toEqual(['ctrl+u', 'ctrl+k']);
+      expect((await leftoverRun(() => {}, { noNudge: true })).keys).toEqual(BACKSPACES);
       expect((await leftoverRun(() => {}, { noNudge: true, keysHeld: true })).keys).toEqual([]);
     });
 
     test('a pane the host names for the seat is cleared though its launch proof fails; neither is refused, logged once', async () => {
       const named = { agents: () => [{ name: 'lead', pane: 'w1:p1' }], processes: () => null, processStart: () => null };
-      expect((await leftoverRun(() => {}, {}, { keyOwner: named })).keys).toEqual(['ctrl+u', 'ctrl+k']);
+      expect((await leftoverRun(() => {}, {}, { keyOwner: named })).keys).toEqual(BACKSPACES);
       const nobody = { agents: () => [], processes: () => null, processStart: () => null };
       const { made, team } = codexLead();
       seedMessage(made, 'acme', 'lead', UNREAD_A, 'weeks old', new Date(NOW.getTime() - OLD));

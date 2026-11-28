@@ -1067,6 +1067,8 @@ async function clearLeftoverExit(scene: RetryScene, seat: Seat, dropDir: string,
       claim: (one: string) => claimLineClear(dropDir, one),
       // The CLI's own frame may leave empty rows in the box under the line (Codex 6.1).
       emptyRows: true as const,
+      // The exit text goes out with the profile's `exit_clear` key, once per character.
+      exitClear: true as const,
     };
     const cleared = scene.sources.clearWakeLine !== undefined
       ? await scene.sources.clearWakeLine(pane, seat.cli, scene.session, [exit], clearing)
@@ -1085,7 +1087,7 @@ async function clearLeftoverExit(scene: RetryScene, seat: Seat, dropDir: string,
     const what = own.kind === 'exit'
       ? `its box held this CLI's exit text (${exit}), left by an earlier typed stop: ${cleared.note}`
       : `its box held TeamCLI's own wake line, not submitted: ${cleared.note}`;
-    scene.say(`${seat.name}: ${what}`, false);
+    // One line, under the seat: the watch's own echo of it would log the same clear twice.
     logLine(join(scene.root, '.agents'), 'watch', seat.name, what, scene.now);
   } finally {
     lock.release();
@@ -1682,6 +1684,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
           beforeEachKey: () => paneStillSeats(scene, seat.name, pane, adapterSeat),
           claim: (one: string) => claimLineClear(dropDir, one),
           emptyRows: true as const,
+          exitClear: true as const,
         };
         const leftover = scene.sources.clearWakeLine !== undefined
           ? await scene.sources.clearWakeLine(pane, seat.cli, scene.session, lines, clearing)
