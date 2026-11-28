@@ -336,6 +336,12 @@ for (const flags of [['--retie'], []] as const) {
     await runUp([...flags], io, made.sources);
     expect(made.trace.renamed).toEqual([]);
     expect(touchedSeat(made.trace)).toEqual({ created: [], closed: [], typed: [], runs: [] });
+    // Said, never a bare "nothing was run" (tester-codex, floor, 2026-11-28): the dry run and the
+    // run both name the seat, its pane and why it was not renamed back.
+    const dry = testIo(root, { kind: 'owner' });
+    await runUp([...flags, '--dry-run'], dry, sources('ses_other', { name: null, processes: SAME }).sources);
+    expect(dry.out).toContain(`${SEAT}: its host name is gone from ${PANE}, where its own launched process still runs, and the pane was not renamed back: its pane holds another conversation`);
+    expect(io.out + io.err).toContain('the pane was not renamed back');
   });
 }
 

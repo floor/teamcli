@@ -13,7 +13,7 @@ export const missing: SeatCheck = {
   name: 'missing',
   run(seat, ctx) {
     const seen = ctx.memory<Record<string, true>>('missing-seen', () => ({}));
-    const told = ctx.memory<Record<string, 'absent' | 'gone'>>('missing-told', () => ({}));
+    const told = ctx.memory<Record<string, 'absent' | 'gone' | 'unnamed'>>('missing-told', () => ({}));
     if (seat.running) {
       seen[seat.name] = true;
       delete told[seat.name];
@@ -25,14 +25,17 @@ export const missing: SeatCheck = {
     }
     const wasRunning = Boolean(seen[seat.name]) || seat.recorded === 'named' || seat.recorded === 'ready';
     if (wasRunning) seen[seat.name] = true;
-    const kind = wasRunning ? 'gone' : 'absent';
+    // Its recorded pane still runs its own launched process, unnamed: not gone, only unnamed.
+    const kind = seat.unnamedPane !== undefined ? 'unnamed' : wasRunning ? 'gone' : 'absent';
     if (told[seat.name] === kind) return [];
     told[seat.name] = kind;
     return [{
       key: `missing:${seat.name}`,
-      text: wasRunning
-        ? `${seat.name} was running and is gone (its pane closed, or its CLI ended)`
-        : `${seat.name} is in the file and is not running`,
+      text: kind === 'unnamed'
+        ? `${seat.name} lost its herdr name: its own launched process still runs in ${seat.unnamedPane}; team up ${seat.name} renames it back`
+        : wasRunning
+          ? `${seat.name} was running and is gone (its pane closed, or its CLI ended)`
+          : `${seat.name} is in the file and is not running`,
       to: 'operator',
     }];
   },

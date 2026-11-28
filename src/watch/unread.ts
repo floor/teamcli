@@ -119,7 +119,7 @@ import { queuePlaceOf } from '../queue/append.ts';
 import { readState, readStateShared } from '../state.ts';
 import { ownBoxText } from './own-box.ts';
 import { endHold, firstHold, firstHoldOfPause, heldScreenKey, wakePauseOf, wakePauseWords, wakeScreenWords } from './wake-pause.ts';
-import { typedPaneProof } from '../launch/identity.ts';
+import { seatProcessVerdict, typedPaneProof } from '../launch/identity.ts';
 import { readScreen } from './screen.ts';
 import { seatDropDir, seatMailDirIn } from '../queue/mail-tree.ts';
 import { backoffMs } from '../queue/handover.ts';
@@ -984,6 +984,32 @@ function paneNamesSeat(scene: RetryScene, seatName: string, pane: string): boole
   }
 }
 
+/** The seat's recorded pane, listed unnamed (or under this seat's name) and named for no other
+ *  seat, still runs the very process the seat's launch recorded: its recorded shell, and its
+ *  recorded CLI pids at their recorded births. The proof a pane that lost its host name still
+ *  gives; no conversation id is read. */
+function paneRunsRecordedLaunch(scene: RetryScene, seatName: string, pane: string): boolean {
+  const owner = scene.sources.keyOwner;
+  if (owner === undefined) return true;
+  try {
+    const held = readState(scene.dir).sessions[scene.session]?.seats[seatName];
+    if (held?.pane !== pane || held.launched === undefined) return false;
+    const agents = owner.agents(scene.session);
+    if (agents === null) return false;
+    const onPane = agents.filter((agent) => agent.pane === pane);
+    if (onPane.length !== 1 || (onPane[0]?.name !== null && onPane[0]?.name !== undefined && onPane[0]?.name !== seatName)) return false;
+    if (agents.some((agent) => agent.name === seatName && agent.pane !== pane)) return false;
+    const processes = owner.processes(pane, scene.session);
+    if (processes === null || seatProcessVerdict(held.launched, processes) !== 'same') return false;
+    if (held.pane_shell_start !== undefined && owner.processStart(processes.shell) !== held.pane_shell_start) return false;
+    const starts = held.launched.cli_start;
+    if (starts === undefined || starts.length !== held.launched.cli.length) return false;
+    return held.launched.cli.every((pid, at) => !processes.foreground.includes(pid) || owner.processStart(pid) === starts[at]);
+  } catch {
+    return false;
+  }
+}
+
 /** Fallback screen reads the housekeeping may add to one pass for panes the pass did not read. */
 const HOUSEKEEPING_READS = 2;
 
@@ -998,10 +1024,26 @@ const HOUSEKEEPING_READS = 2;
  */
 export async function clearOwnLeftovers(scene: RetryScene, home: string): Promise<void> {
   let reads = 0;
+  let records: Record<string, { pane?: string }> | null | undefined;
+  const recordOf = (name: string): { pane?: string } | undefined => {
+    if (records === undefined) {
+      try {
+        records = readState(scene.dir).sessions[scene.session]?.seats ?? null;
+      } catch {
+        records = null;
+      }
+    }
+    return records?.[name];
+  };
   for (const seat of scene.team.seats) {
     if (seat.human === true || seat.stopped === true || isMainOrchestrator(scene.team, seat.name)) continue;
     const agents = scene.live.agents.filter((agent) => agent.name === seat.name);
-    const agent = agents.length === 1 ? agents[0] : undefined;
+    // A pane the host restored without its name (status: `wrong name`) is still the seat's on its
+    // recorded pane: the host lists it unnamed there, and the key fence proves the launch's own
+    // process still runs in it (`paneRunsRecordedLaunch`).
+    const recordedPane = agents.length === 0 ? recordOf(seat.name)?.pane : undefined;
+    const unnamed = recordedPane === undefined ? [] : scene.live.agents.filter((agent) => agent.pane === recordedPane && (agent.name === null || agent.name === undefined));
+    const agent = agents.length === 1 ? agents[0] : unnamed.length === 1 ? unnamed[0] : undefined;
     if (agent === undefined || agent.pane === scene.ownPane) continue;
     // The pass's own agent list word: a housekeeping look asks the host nothing more.
     if (agent.status !== 'idle' && agent.status !== 'done') continue;
@@ -1022,7 +1064,7 @@ export async function clearOwnLeftovers(scene: RetryScene, home: string): Promis
     // An own wake line is left to the wake below when mail may wait: it takes the line out and
     // types nothing over it this pass. The exit text never waits.
     const mailWaits = scene.mail === undefined || scene.mail.unread(seat.name).length > 0;
-    await clearLeftoverExit(scene, seat, dropDir, adapterSeat, mailWaits, home, screen);
+    await clearLeftoverExit(scene, seat, dropDir, adapterSeat, mailWaits, home, screen, agent.pane);
   }
 }
 
@@ -1034,10 +1076,10 @@ export async function clearOwnLeftovers(scene: RetryScene, home: string): Promis
  * record beside the seat's mail), under the seat lock and the per-key pane proof, and the outcome
  * is logged once. A person's pane and the main orchestrator's are never keyed.
  */
-async function clearLeftoverExit(scene: RetryScene, seat: Seat, dropDir: string, adapterSeat: boolean, mailWaits: boolean, home: string, read?: string | null): Promise<void> {
+async function clearLeftoverExit(scene: RetryScene, seat: Seat, dropDir: string, adapterSeat: boolean, mailWaits: boolean, home: string, read?: string | null, onPane?: string): Promise<void> {
   if (seat.human === true || isMainOrchestrator(scene.team, seat.name)) return;
   const agents = scene.live.agents.filter((agent) => agent.name === seat.name);
-  const pane = agents.length === 1 ? agents[0]?.pane : undefined;
+  const pane = onPane ?? (agents.length === 1 ? agents[0]?.pane : undefined);
   if (pane === undefined || pane === scene.ownPane) return;
   const screen = read === undefined ? passPaneScreen(scene, pane) : read;
   if (screen === null || readScreen(seat.cli, screen).kind !== 'unsent') return;
@@ -1063,7 +1105,8 @@ async function clearLeftoverExit(scene: RetryScene, seat: Seat, dropDir: string,
     let refusedWhy: string | null = null;
     const clearing = {
       beforeEachKey: () => paneStillSeats(scene, seat.name, pane, adapterSeat, (why) => { refusedWhy = why; })
-        || paneNamesSeat(scene, seat.name, pane),
+        || paneNamesSeat(scene, seat.name, pane)
+        || paneRunsRecordedLaunch(scene, seat.name, pane),
       claim: (one: string) => claimLineClear(dropDir, one),
       // The CLI's own frame may leave empty rows in the box under the line (Codex 6.1).
       emptyRows: true as const,

@@ -140,6 +140,9 @@ export type SeatObservation = {
   // The seat's settings file does not run the current command guard (src/launch/guard-check.ts):
   // the sentence for its lead. Absent when it does, or when the caller did not read it.
   guardProblem?: string;
+  // No agent answers to the seat's name, but its recorded pane is listed unnamed and still runs
+  // the process its launch recorded: the pane lost its host name. Absent otherwise.
+  unnamedPane?: string;
   // The model the seat's screen shows it running, when it has a file seat and the screen says.
   model: { model: string; version: string } | null;
   history: SeatHistory;

@@ -483,7 +483,16 @@ export function pass({
     if (!agent) {
       delete memory.history[name];
       delete memory.seatLabels[name];
+      // The host may list the seat's recorded pane with no name (a restore drops names) while the
+      // launch's own process still runs there: that seat lost its name, it is not gone.
+      const held = state.seats[name];
+      const unnamed = held?.pane === undefined ? undefined
+        : live.agents.find((candidate) => candidate.pane === held.pane && (candidate.name === null || candidate.name === undefined));
+      const unnamedPane = unnamed !== undefined && seatProcessVerdict(held?.launched, (processes ?? live.processes)?.[unnamed.pane] ?? null) === 'same'
+        ? unnamed.pane
+        : undefined;
       observations.push({
+        ...(unnamedPane === undefined ? {} : { unnamedPane }),
         name,
         seat,
         rule: rule !== null && rule.ok ? rule.breaches.get(name) : undefined,

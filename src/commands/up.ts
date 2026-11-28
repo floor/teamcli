@@ -1941,6 +1941,9 @@ function seatPlan(
           recordedSession: continuitySession ?? undefined,
           screen: screenOf(recorded.pane),
           allowSame: true,
+          // A conversation the CLI moved to in the seat's own worktree is still this seat's: a
+          // Codex `resume` reports a new thread id (tester-codex, floor, 2026-11-28).
+          ...(restoreWorktree === undefined ? {} : { worktree: restoreWorktree }),
         });
         const next = launchedIdentity(processes[seat.name] ?? null);
         if (proof.kind !== 'none' && next !== null) {
@@ -1959,6 +1962,17 @@ function seatPlan(
               sameProcess: true,
               ...(proof.kind === 'session' && continuitySession !== null ? { session: continuitySession } : {}),
             },
+          };
+        }
+        // The proof refused: said, never a silent "nothing was run". The record stays ready and
+        // nothing is renamed, launched, typed or closed.
+        if (proof.kind === 'none') {
+          return {
+            ...planned,
+            stage: 'ready',
+            pane: recorded.pane,
+            workspace: recorded.workspace,
+            unidentifiedHold: `its host name is gone from ${recorded.pane}, where its own launched process still runs, and the pane was not renamed back: ${proof.why}`,
           };
         }
       }

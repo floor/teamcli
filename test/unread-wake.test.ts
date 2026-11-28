@@ -658,6 +658,32 @@ describe('wakeUnreadDrops', () => {
       expect(one.screen).toBe(CODEX_IDLE);
     });
 
+    test('a seat whose pane lost its host name still has its leftover cleared, on its own launched process', async () => {
+      // tester-codex (floor, 2026-11-28): status `wrong name`, its Codex alive with `› /exit`.
+      const { made, team } = codexLead();
+      seedMessage(made, 'acme', 'helper', UNREAD_A, 'for the helper', new Date(NOW.getTime() - MIN));
+      updateState(made.dir, (state) => {
+        state.sessions.acme = { seats: { lead: { stage: 'ready', pane: 'w1:p1', workspace: 'w1', launched: { shell: 70, cli: [71], cli_start: [500] }, pane_shell: 70 } } } as never;
+      });
+      const live: Live = { running: true, agents: [{ name: null, agent: 'codex', pane: 'w1:p1', workspace: 'w1', status: 'idle', cwd: null }], workspaces: [], screens: {} };
+      const owner = (cliStart: number) => ({
+        agents: () => [{ name: null, pane: 'w1:p1' }] as never,
+        processes: () => ({ shell: 70, foreground: [71] }),
+        processStart: (pid: number) => (pid === 71 ? cliStart : 1),
+      });
+      const run = async (cliStart: number) => {
+        const one = pane(LIVE_EXIT);
+        const keys: string[] = [];
+        const sources = { ...withClear(liveBindings(one, [], []), one, keys, true), keyOwner: owner(cliStart) };
+        await wakeUnreadDrops(sceneOf(made, team, one, [], { sources, live }), { unreadAfter: N });
+        return keys;
+      };
+      expect(await run(500)).toEqual(BACKSPACES);
+      // The same pid at another birth is another process: refused, no key.
+      rmSync(join(seatMailDirIn(made.dir, 'acme', 'lead'), '.wake-clear.json'), { force: true });
+      expect(await run(999)).toEqual([]);
+    });
+
     test('anything else in the box mid-clear stops it at once', async () => {
       const { made, team } = codexLead();
       seedMessage(made, 'acme', 'helper', UNREAD_A, 'for the helper', new Date(NOW.getTime() - MIN));

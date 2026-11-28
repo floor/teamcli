@@ -387,3 +387,20 @@ test('the watch tells the lead once of a running seat whose settings file carrie
   const told = readFileSync(join(root, '.agents/team.log'), 'utf8').split('\n').filter((line) => line.includes('second: its settings file carries no command guard; relaunch this seat (team restart second)'));
   expect(told).toHaveLength(1);
 });
+
+test('a seat whose pane lost its host name is reported unnamed, not gone', () => {
+  // tester-codex (floor, 2026-11-28): the watch said "was running and is gone" while its own
+  // launched Codex still ran in its recorded pane, unnamed after a host restore.
+  const second = live.agents.find((agent) => agent.name === 'second')!;
+  second.name = null;
+  live.processes = { [second.pane]: { shell: 70, foreground: [71] } };
+  const state = emptySession();
+  state.seats.second = { stage: 'ready', pane: second.pane, workspace: 'second', launched: { shell: 70, cli: [71] } } as never;
+  const result = pass({ team, watch: team.watch, state, live, machine, now: 0, memory: newMemory(), queueDepths: { lead: 0, first: 0, second: 0 }, queueBacklog: null });
+  const said = result.reports.filter((report) => report.key === 'missing:second').map((report) => report.text);
+  expect(said).toEqual([`second lost its herdr name: its own launched process still runs in ${second.pane}; team up second renames it back`]);
+  // Another process on that pane is still a seat that is gone.
+  live.processes = { [second.pane]: { shell: 70, foreground: [72] } };
+  const other = pass({ team, watch: team.watch, state, live, machine, now: 0, memory: newMemory(), queueDepths: { lead: 0, first: 0, second: 0 }, queueBacklog: null });
+  expect(other.reports.filter((report) => report.key === 'missing:second').map((report) => report.text)).toEqual(['second was running and is gone (its pane closed, or its CLI ended)']);
+});
