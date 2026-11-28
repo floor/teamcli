@@ -76,7 +76,10 @@ export function seatReadingOf(
     default:
       break;
   }
-  if (seat.working || nativeWorking.has(seat.name)) return { kind: 'working' };
+  // A limit screen is read at the composer, so it is the pane's current state: a herdr or native
+  // "working" over it is a turn that failed into the same wall, not work. Read as working, each
+  // such blip would end the wall and start a new idle episode, and a new notice.
+  if ((seat.working || nativeWorking.has(seat.name)) && screen.kind !== 'rate limit') return { kind: 'working' };
   if (screen.kind === 'rate limit') {
     const reset = screen.reset === null ? '' : ` (resets ${screen.reset.value})`;
     // A rule that names what the screen needs (a full context, a model switch) says that, not
@@ -258,6 +261,10 @@ export type SeatNoticeInput = {
   /** When `main` names nobody: keeps the notice in this machine's alarm outbox for the entity's
    *  orchestrator on another machine. `none` when no outbox applies (the team names no entity). */
   keepRemote?(seat: string, body: string, id: string): 'queued' | 'none' | 'failed';
+  /** Whether the quota ledger holds a wall for this seat that the lead was already told of. While
+   *  it does, neither a limit notice nor an idle one is sent for the seat: the wall is one
+   *  episode, and the ledger's own "working again" ends it. */
+  walled?(seat: string): boolean;
   /** Whether the watch's older blocked or prompt notice already told the lead of this trouble. */
   toldElsewhere?(seat: string, cause: StuckCause): boolean | 'kept';
   /** Whether the seat's recorded pane still runs a CLI that herdr lists without another seat's
@@ -349,6 +356,12 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
   if (idleDue.length > 0 || stuckDue.length > 0) {
     const entries = input.history();
     for (const [name, one] of idleDue) {
+      // A seat behind a wall the lead already heard of is not news when it idles again.
+      if (input.walled?.(name) === true) {
+        delete one.boot;
+        one.told = true;
+        continue;
+      }
       // A launch's own turn is no finished work, unless a message reached the seat since it started.
       if (one.boot === true) {
         delete one.boot;
@@ -372,6 +385,10 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
     }
     for (const [name, one] of stuckDue) {
       const stuck = one.stuck!;
+      if (stuck.cause === 'limit' && input.walled?.(name) === true) {
+        stuck.told = true;
+        continue;
+      }
       // The older notice names no restart command, so an exited seat always gets this one.
       const elsewhere = stuck.cause === 'exited' ? false : input.toldElsewhere?.(name, stuck.cause) ?? false;
       if (elsewhere === true) {

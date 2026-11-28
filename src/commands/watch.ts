@@ -60,7 +60,7 @@ import { listUnacked } from './messages.ts';
 import { wakeTrigger, wakeWordsFor, type WakeWords } from '../send/wake.ts';
 import { clearLeftoverWake, deliverTypedWake, herdrTypedWakeHost, type LeftoverClear, type TypedWakeResult } from '../send/typed-wake.ts';
 import { runSeatNotices, SEAT_NOTICE_DEFAULT_SECONDS, SEAT_NOTICE_POLICY, seatNoticeTold } from '../watch/seat-notice.ts';
-import { applyBlockingNotices, blockingSeatOf } from '../watch/blocking-notice.ts';
+import { applyBlockingNotices, blockingSeatOf, walledSeat } from '../watch/blocking-notice.ts';
 import { lastFinishedTurn, probedTurn } from '../watch/seat-notice-wake.ts';
 import { labelSweep } from '../watch/label-tick.ts';
 import { newMemory, NUDGE_TEXT, ownUnsent, pass, ringText, type MailboxWaiting, type Memory } from '../watch/pass.ts';
@@ -2982,6 +2982,7 @@ async function sendSeatNotices(
       leaseOf: (seat) => liveLeases(root, now().getTime()).find((lease) => lease.seat === seat)?.id ?? null,
       main: () => readEntityOrchestrator(home, teamIdOf(root)),
       keepRemote: (seat, body, id) => keepSeatNoticeRemote({ home, root, project: team.project, seat, id, text: body, at: now().toISOString() }),
+      walled: (seat) => walledSeat(dir, session, seat),
       toldElsewhere: (seat, cause) => {
         const held = cause === 'dialog' || cause === 'login' ? prompted?.[seat] : blocked?.[seat];
         return held?.sent === true ? true : held?.kept === true ? 'kept' : false;

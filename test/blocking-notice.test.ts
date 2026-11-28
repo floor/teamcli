@@ -32,7 +32,11 @@ function wall(name: string, reset = '2026-11-29 16:33:28', working = false): Sea
 }
 
 function busy(name: string): SeatObservation {
-  return { name, running: true, working: true, stopped: false, parked: false, screen: { kind: 'idle' } as Screen } as SeatObservation;
+  return { name, running: true, working: true, stopped: false, parked: false, screen: { kind: 'working' } as Screen } as SeatObservation;
+}
+
+function idle(name: string): SeatObservation {
+  return { name, running: true, working: false, stopped: false, parked: false, screen: { kind: 'idle' } as Screen } as SeatObservation;
 }
 
 /** The pass's once-rule, in memory: a key not named in a pass is dropped at its end. */
@@ -132,6 +136,42 @@ describe('a quota wall is reported once', () => {
     expect(event?.kind).toBe('seat.unblocked');
     expect(event?.seat).toBe('seat-a');
     expect(event?.reason).toBe('seat-a is working again');
+  });
+
+  test('herdr working over the wall for minutes is no recovery, and the wall is not told again', () => {
+    const dir = watchDir();
+    const rule = onceRule();
+    const told: Report[] = [];
+    told.push(...quota(runPass(dir, rule, [wall('seat-a'), wall('seat-b')], T0).reports));
+    // Herdr says working for four minutes while both screens still show the wall: the check
+    // stays quiet and drops its key; the ledger must hold.
+    for (let at = 1; at <= 8; at += 1) {
+      told.push(...quota(runPass(dir, rule, [wall('seat-a', undefined, true), wall('seat-b', undefined, true)], T0 + at * STEP).reports));
+    }
+    told.push(...quota(runPass(dir, rule, [wall('seat-a'), wall('seat-b')], T0 + 9 * STEP).reports));
+    expect(told.map((report) => report.key)).toEqual([
+      'rate-limit:seat-a', 'rate-limit:seat-a:owner', 'rate-limit:seat-b', 'rate-limit:seat-b:owner',
+    ]);
+    expect(readBlockingLedger(dir).sessions.s?.['seat-a']).toBeDefined();
+  });
+
+  test('herdr working alone over a screen without the wall is no recovery either', () => {
+    const dir = watchDir();
+    runPass(dir, onceRule(), [wall('seat-a')], T0);
+    const herdrOnly = { ...idle('seat-a'), working: true, screen: { kind: 'unknown' } as unknown as Screen } as SeatObservation;
+    for (let at = 1; at <= 8; at += 1) expect(quota(runPass(dir, onceRule(), [herdrOnly], T0 + at * STEP).reports)).toEqual([]);
+  });
+
+  test('a turn seen running and finished at a clean prompt ends the wall at once', () => {
+    const dir = watchDir();
+    const rule = onceRule();
+    runPass(dir, rule, [wall('seat-a')], T0);
+    expect(quota(runPass(dir, rule, [busy('seat-a')], T0 + 10_000).reports)).toEqual([]);
+    expect(quota(runPass(dir, rule, [idle('seat-a')], T0 + 20_000).reports).map((report) => report.text)).toEqual(['seat-a is working again']);
+    // A clean prompt with no turn seen first is no evidence.
+    const other = watchDir();
+    runPass(other, onceRule(), [wall('seat-a')], T0);
+    expect(quota(runPass(other, onceRule(), [idle('seat-a')], T0 + 10_000).reports)).toEqual([]);
   });
 
   test('a wall that still holds is logged at most once an hour, however often the check repeats it', () => {

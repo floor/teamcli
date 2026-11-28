@@ -7,8 +7,11 @@
 //   the reset it names. The same sentence is no new report; the pass that reads it logs at most one
 //   line an hour saying it still holds.
 // - A different sentence (a new reset time, another condition) is a new report.
-// - The seat seen working for a confirmed stretch (a flicker is not a recovery) ends the wall,
-//   with one report saying so. A stopped or parked seat drops its entry without one.
+// - The wall ends only on positive evidence with the wall gone from the screen: a turn seen
+//   running and finished at a clean prompt, or the screen's own turn (or the CLI's native word)
+//   running for a confirmed stretch. Herdr's status alone is never it. One report says so. A
+//   stopped or parked seat drops its entry without one.
+// - While the ledger holds a wall, the seat notices send no limit or idle notice for that seat.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { renameSync, writeFileSync } from '../host/guarded-fs.ts';
@@ -33,7 +36,12 @@ export type BlockingEntry = {
 
 export type BlockingLedger = { v: 1; sessions: Record<string, Record<string, BlockingEntry>> };
 
-export type BlockingSeat = { name: string; state: 'working' | 'off' | 'other' };
+export type BlockingSeat = { name: string; state: 'wall' | 'working' | 'idle' | 'off' | 'other' };
+
+/** Whether the ledger holds a wall for this seat: one the lead was told of, not yet ended. */
+export function walledSeat(dir: string, session: string, seat: string): boolean {
+  return readBlockingLedger(dir).sessions[session]?.[seat] !== undefined;
+}
 
 export function blockingNoticePath(dir: string): string {
   return join(dir, 'blocking-notices.json');
@@ -69,10 +77,16 @@ function seatOf(key: string): string | null {
   return seat === '' ? null : seat;
 }
 
-/** What one observation says about a wall's end. */
+/** What one observation says about a wall's end. The wall's own screen outranks every working
+ *  word: a herdr "working" over it (a wake that failed into the same limit, a spinner) is the
+ *  wall, and the check, which stays quiet while herdr says working, has not dropped it. Work is
+ *  only ever the screen's own turn or the CLI's native word, never herdr's status alone. */
 export function blockingSeatOf(seat: SeatObservation, nativeWorking: ReadonlySet<string>): BlockingSeat {
   if (seat.stopped || seat.parked) return { name: seat.name, state: 'off' };
-  if (seat.running && (seat.working || nativeWorking.has(seat.name))) return { name: seat.name, state: 'working' };
+  if (!seat.running) return { name: seat.name, state: 'other' };
+  if (seat.screen.kind === 'rate limit') return { name: seat.name, state: 'wall' };
+  if (seat.screen.kind === 'working' || nativeWorking.has(seat.name)) return { name: seat.name, state: 'working' };
+  if (seat.screen.kind === 'idle' && !seat.working) return { name: seat.name, state: 'idle' };
   return { name: seat.name, state: 'other' };
 }
 
@@ -127,9 +141,17 @@ export function foldBlockingReports(
       delete held[seat];
       continue;
     }
-    if (state !== 'working') continue;
-    entry.workingSince ??= input.now;
-    if (input.now - entry.workingSince < CLEAR_CONFIRM_MS) continue;
+    // The wall still on the screen: whatever else this pass read, the wall holds.
+    if (state === 'wall') {
+      delete entry.workingSince;
+      continue;
+    }
+    // The end is positive evidence with the wall gone from the screen: a turn seen running and
+    // finished at a clean prompt, or a turn running for the confirmed stretch.
+    const finished = state === 'idle' && entry.workingSince !== undefined;
+    if (state === 'working') entry.workingSince ??= input.now;
+    const confirmed = state === 'working' && input.now - (entry.workingSince as number) >= CLEAR_CONFIRM_MS;
+    if (!finished && !confirmed) continue;
     delete held[seat];
     reports.push({ key: `${CLEARED_PREFIX}${seat}`, text: `${seat} is working again`, to: 'operator' });
   }

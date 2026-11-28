@@ -643,3 +643,30 @@ describe('the event wake', () => {
     expect(presenceLeftWorking(join(session, 'nothing.json'))).toBe(false);
   });
 });
+
+describe('one quota wall is one notice', () => {
+  const limit = { screen: { kind: 'rate limit', reset: { kind: 'at', value: '2026-11-29 16:33:28' }, reason: 'context full and out of quota: compaction failed on the usage limit' } as unknown as Screen };
+  const walled = (name: string): SeatObservation => seat(name, limit);
+  // Herdr says working over the same wall: a wake that failed into it, or a spinner.
+  const blip = (name: string): SeatObservation => seat(name, { ...limit, working: true, quiet: false });
+
+  test('herdr working blips over the wall start no new idle episode and repeat nothing', async () => {
+    const w = world();
+    for (let at = 0; at < 20; at += 1) {
+      const a = at % 4 === 2 ? blip('a') : walled('a');
+      await w.at(T0 + at * 30_000, [seat('lead'), a]);
+    }
+    expect(w.sent).toHaveLength(1);
+    expect(w.sent[0]!.body).toContain('a is stuck');
+  });
+
+  test('a wall the quota ledger already told sends no limit or idle notice', async () => {
+    const w = world({ walled: (name) => name === 'a' });
+    await w.at(T0, [seat('lead'), working('a')]);
+    for (let at = 1; at < 20; at += 1) {
+      const a = at % 4 === 2 ? working('a') : walled('a');
+      await w.at(T0 + at * 30_000, [seat('lead'), a]);
+    }
+    expect(w.sent).toEqual([]);
+  });
+});
