@@ -997,7 +997,12 @@ function paneRunsRecordedLaunch(scene: RetryScene, seatName: string, pane: strin
     const agents = owner.agents(scene.session);
     if (agents === null) return false;
     const onPane = agents.filter((agent) => agent.pane === pane);
-    if (onPane.length !== 1 || (onPane[0]?.name !== null && onPane[0]?.name !== undefined && onPane[0]?.name !== seatName)) return false;
+    // The live owner reading spells an unnamed pane `''` (src/commands/watch.ts `keyOwner`), the
+    // pass's own list `null`: both are no name. Seen 2026-11-28: the `''` read as another name,
+    // and tester-codex's clear was refused although its own launch still ran there.
+    const nameOnPane = onPane[0]?.name;
+    const unnamed = nameOnPane === null || nameOnPane === undefined || nameOnPane === '';
+    if (onPane.length !== 1 || (!unnamed && nameOnPane !== seatName)) return false;
     if (agents.some((agent) => agent.name === seatName && agent.pane !== pane)) return false;
     const processes = owner.processes(pane, scene.session);
     if (processes === null || seatProcessVerdict(held.launched, processes) !== 'same') return false;

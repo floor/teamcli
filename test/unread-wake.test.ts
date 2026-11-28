@@ -666,8 +666,9 @@ describe('wakeUnreadDrops', () => {
         state.sessions.acme = { seats: { lead: { stage: 'ready', pane: 'w1:p1', workspace: 'w1', launched: { shell: 70, cli: [71], cli_start: [500] }, pane_shell: 70 } } } as never;
       });
       const live: Live = { running: true, agents: [{ name: null, agent: 'codex', pane: 'w1:p1', workspace: 'w1', status: 'idle', cwd: null }], workspaces: [], screens: {} };
+      // The live owner reading spells the unnamed pane `''`, as the watch's own `keyOwner` does.
       const owner = (cliStart: number) => ({
-        agents: () => [{ name: null, pane: 'w1:p1' }] as never,
+        agents: () => [{ name: '', pane: 'w1:p1' }],
         processes: () => ({ shell: 70, foreground: [71] }),
         processStart: (pid: number) => (pid === 71 ? cliStart : 1),
       });
