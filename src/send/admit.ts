@@ -435,8 +435,9 @@ function grantFromNames(from: string, caller: SendSide, teams: AdmitTeams, nowMs
 }
 
 /** Whether a grant's `to` names this receiver: an agent id, `seat@team`, `session/seat`, a bare
- *  seat, which only the caller's own team makes unambiguous — or the reserved
- *  `orchestrator@<entity>`, the lead seat of a team of the sender's own entity. */
+ *  seat, which only the caller's own team makes unambiguous — or `orchestrator@<name>`, a lead
+ *  seat of the sender's own entity: any team's lead when `<name>` is the entity, that team's lead
+ *  when `<name>` is a team of it (the reading `team send` gives the same words). */
 function grantToNames(to: string, target: SendSide, caller: SendSide, teams: AdmitTeams, nowMs: number): boolean {
   if (to.startsWith('agt_')) return 'reach' in target && target.id === to;
   const at = to.lastIndexOf('@');
@@ -451,10 +452,12 @@ function grantToNames(to: string, target: SendSide, caller: SendSide, teams: Adm
     if (seat === ORCHESTRATOR_RECEIVER) {
       const entity = teams[teamOf(caller)]?.entity ?? null;
       const targetTeam = teams[teamOf(target)];
-      return entity !== null
-        && spelled === entity
-        && targetTeam?.entity === entity
-        && seatOf(target) === leadSeat(targetTeam);
+      if (entity === null || targetTeam?.entity !== entity || seatOf(target) !== leadSeat(targetTeam)) return false;
+      // `orchestrator@<entity>`: the lead of any team of the sender's entity.
+      if (spelled === entity) return true;
+      // `orchestrator@<team>`: that team's lead, read as `team send` reads the same words. Still
+      // bound to the sender's entity above, so another entity's lead is never reached this way.
+      return teamSpelled(teamOf(target), spelled, teams, nowMs);
     }
     return seatOf(target) === seat && teamSpelled(teamOf(target), spelled, teams, nowMs);
   }

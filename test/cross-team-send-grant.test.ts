@@ -345,6 +345,25 @@ describe('team send: the entity-bound send grant', () => {
     expect(existsSync(join(w.otherDir, 'send-drops'))).toBe(false);
   });
 
+  test('orchestrator@<team> names that team\'s lead, as team send reads it; not its other seats', async () => {
+    const w = world();
+    signSendRecord(w.home, 'builder-to-teamcli-lead', { from: 'builder@floor', to: 'orchestrator@teamcli', expires: FUTURE });
+    const lead = sendAsBuilder(w, 'lead@teamcli', ['--dry-run']);
+    expect(await lead.code).toBe(0);
+    expect(`${lead.out()}${lead.err()}`).toContain('admitted by: an owner-signed grant naming send (builder-to-teamcli-lead)');
+    const other = sendAsBuilder(w, 'builder-1@teamcli');
+    expect(await other.code).toBe(1);
+    expect(other.err()).toContain('no rule admits it');
+  });
+
+  test('orchestrator@<team> of another entity is still refused', async () => {
+    const w = world();
+    signSendRecord(w.home, 'builder-to-other-team', { from: 'builder@floor', to: 'orchestrator@other', expires: FUTURE });
+    const { code, err } = sendAsBuilder(w, 'orchestrator@other');
+    expect(await code).toBe(1);
+    expect(err()).toContain('no rule admits it');
+  });
+
   test('an expired record admits nothing, signed or not', async () => {
     const w = world();
     signSendRecord(w.home, 'lapsed', { from: 'builder@floor', to: 'orchestrator@floor', expires: PAST });
