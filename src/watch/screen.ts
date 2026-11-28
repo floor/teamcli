@@ -191,7 +191,7 @@ export function withOutOfTokens(cli: string, text: string, screen: Screen, optio
   }
   if (!outOfTokensTail(cli, text)) return screen;
   if (limitTailIsHistory(data, text, options)) return screen;
-  const value = outOfTokensReset(text);
+  const value = outOfTokensReset(text, cli);
   return { kind: 'rate limit', reset: value === null ? null : { kind: 'at', value }, reason: 'out of tokens' };
 }
 
