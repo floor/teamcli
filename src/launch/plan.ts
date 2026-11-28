@@ -275,6 +275,12 @@ export type Op =
    *  says why. */
   | { do: 'close-leftover'; seat: string; pane: string; workspace: string; cli?: string }
   /**
+   * A workspace `team` made for this seat (its title) that no seat record names any more, every
+   * pane in a place the team starts seats (src/launch/orphan-panes.ts). Closed before the seat's own steps, only
+   * when a fresh reading immediately before the close proves it again; left otherwise, with why.
+   */
+  | { do: 'close-orphan'; seat: string; workspace: string; label: string; panes: string[]; folder: string; cli?: string }
+  /**
    * A workspace a seat vacated — a stopped seat's record, a record the file no longer declares,
    * or the workspace a host-moved seat left — is closed only from readings taken immediately
    * before the close. It closes when its pane list, its panes' processes, the agent names, the
@@ -578,6 +584,10 @@ export interface UpSeat {
    * waits until the seat's own record reads ready on a pane other than `pane`.
    */
   sweep?: { workspace: string; pane?: string; replaced?: true };
+  /** Workspaces `team` made for this seat (its title) that no record names, each pane in a place
+   *  the team starts seats (src/launch/orphan-panes.ts): closed before the seat's own steps, each re-proved
+   *  immediately before its close. */
+  orphans?: readonly { workspace: string; label: string; panes: string[]; folder: string }[];
   /** The seat works in worktrees: it waits in the lobby until a brief names its worktree. */
   lobby?: boolean;
   /**
@@ -1256,6 +1266,19 @@ export function upPlan(input: UpInput): Step[] {
         },
       });
       continue;
+    }
+    // The seat's orphaned workspaces close before anything else of the seat runs: a second copy
+    // of the seat in the sidebar is never left beside the one this run launches or keeps. A
+    // workspace this seat's own plan reuses, repairs, adopts or sweeps is never among them.
+    const ownWorkspaces = new Set([seat.workspace, seat.repair?.workspace, seat.adopted?.workspace, seat.closeLeftover?.workspace, seat.sweep?.workspace, seat.restored?.workspace]);
+    for (const orphan of seat.orphans ?? []) {
+      if (ownWorkspaces.has(orphan.workspace)) continue;
+      steps.push({
+        kind: 'run',
+        argv: herdr(session, 'workspace', 'close', orphan.workspace),
+        note: `an orphaned workspace of ${seat.name} (${orphan.panes.join(', ')} in ${orphan.folder}, named by no seat record); closed only if a fresh reading proves it again`,
+        do: { do: 'close-orphan', seat: seat.name, workspace: orphan.workspace, label: orphan.label, panes: [...orphan.panes], folder: orphan.folder, cli: seat.cli },
+      });
     }
     const profile = profileFor(seat.cli);
     if (!profile) {

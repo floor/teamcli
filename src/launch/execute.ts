@@ -62,6 +62,7 @@ import { codexThreadLockedScreen } from './codex-thread-release.ts';
 const CODEX_RESUME_ID = /\bresume\s+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/;
 import type { SessionEndReason } from '../sessions/registry.ts';
 import { endpointCleanupHost } from './endpoint-cleanup.ts';
+import { reproveOrphan } from './orphan-panes.ts';
 
 export type ScreenKind =
   | 'idle'
@@ -235,6 +236,9 @@ export type Host = {
   /** Pane ids in a workspace as herdr lists them now; null when the list can't be read. The repair
    *  step checks that the workspace holds only the seat's pane before closing it. */
   workspacePanes?(session: string, workspace: string): string[] | null;
+  /** The folder a pane was started in (`pane get`'s cwd); absent: an orphan with no agent row
+   *  has no folder to prove and stays. */
+  paneCwd?(session: string, pane: string): string | null;
   /** The session's workspaces with their labels as herdr lists them now; null when unreadable.
    *  The waiting proof compares the pane's workspace label with the seat's launch label. */
   workspaces?(session: string): { id: string; label: string }[] | null;
@@ -3666,6 +3670,55 @@ export async function executePlan(
         }
         host.say(`${op.seat}: its recorded workspace ${op.workspace} was closed\n`);
         host.log(op.seat, `its recorded workspace ${op.workspace} was closed`);
+        break;
+      }
+      case 'close-orphan': {
+        // A workspace `team` made for this seat that no record names: every reading the close is
+        // judged by is taken here, immediately before it, never from the plan's. The close is the
+        // host's own workspace close, as every seat workspace's; nothing is typed or signalled.
+        const said = (what: string) => {
+          host.say(`${op.seat}: its orphaned workspace ${op.workspace} ${what}\n`);
+          host.log(op.seat, `its orphaned workspace ${op.workspace} (${op.panes.join(', ')} in ${op.folder}) ${what}`);
+        };
+        const reads = {
+          workspaces: host.workspaces?.(session) ?? null,
+          agents: host.agentList?.(session) ?? null,
+          workspacePanes: (workspace: string) => host.workspacePanes?.(session, workspace) ?? null,
+          paneCwd: (pane: string) => host.paneCwd?.(session, pane) ?? null,
+        };
+        const keep = new Set(host.callerPane === undefined ? [] : [host.callerPane]);
+        let why = reproveOrphan(op, reads, host.seatStates?.(session) ?? null, keep);
+        // Nothing anyone is using is closed: a shell whose CLI exited closes only at an empty
+        // prompt with nothing typed, and a CLI only when its screen is neither working nor
+        // holding unsent text.
+        for (const pane of why === null ? op.panes : []) {
+          const process = host.processInfo?.(session, pane) ?? null;
+          if (process === null) {
+            why = `holds a pane (${pane}) that could not be read`;
+            break;
+          }
+          if (paneHoldsOnlyShell(process)) {
+            if (!bareShellEmptyPrompt(host.paneText?.(session, pane) ?? null)) {
+              why = `holds a pane (${pane}) not proven to be an empty shell prompt`;
+              break;
+            }
+            continue;
+          }
+          const kind = host.classify(session, pane, op.cli ?? '');
+          if (kind === 'working' || kind === 'unsent') {
+            why = `holds a pane (${pane}) whose screen is ${kind === 'working' ? 'working' : 'holding unsent text'}`;
+            break;
+          }
+        }
+        if (why !== null) {
+          said(`was left as it is: ${why}`);
+          break;
+        }
+        if (!host.closeWorkspace(session, op.workspace)) {
+          said('did not close; left as it is');
+          break;
+        }
+        said('was closed');
         break;
       }
       case 'sweep': {

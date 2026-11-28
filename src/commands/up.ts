@@ -64,6 +64,7 @@ import {
   startServer,
   workspaceClose,
   workspaceCreate,
+  paneCwd,
   workspaceList,
   workspacePanes,
   type ConfigReload,
@@ -162,6 +163,7 @@ import { registerInbox, type InboxRegistration } from '../mcp/register.ts';
 import { expiryPhrase } from '../client/duration-policy.ts';
 import { hostedCommit } from '../host/request-scope.ts';
 import { callerPaneIdentity, isCallerPane } from '../launch/caller-pane.ts';
+import { declaredOrphanSeats, declaredSeatFolders, teamSeatOrphans, teamPlaces } from '../launch/orphan-records.ts';
 import { seatDropDir } from '../queue/mail-tree.ts';
 
 // What `up` reads from outside the file, so tests can stand in for it.
@@ -293,6 +295,9 @@ export type Launch = {
   agents(session: string): HerdrAgent[] | null;
   /** Pane ids in a workspace as herdr lists them now; null when the list can't be read. */
   workspacePanes?(session: string, workspace: string): string[] | null;
+  /** The folder a pane was started in (`pane get`'s cwd); absent: an orphan with no agent row
+   *  has no folder to prove and stays. */
+  paneCwd?(session: string, pane: string): string | null;
   paneText(session: string, pane: string): string | null;
   typeText?(session: string, pane: string, text: string): boolean;
   pressEnter?(session: string, pane: string): boolean;
@@ -426,6 +431,7 @@ const realLaunch: Launch = {
   },
   agents: (session) => agentList(aim(session)),
   workspacePanes: (session, workspace) => workspacePanes(workspace, aim(session)),
+  paneCwd: (session, pane) => paneCwd(pane, aim(session)),
   paneText: (session, pane) => paneRead(pane, 200, aim(session)),
   typeText: (session, pane, text) => typeText(pane, text, aim(session)),
   pressEnter: (session, pane) => pressEnter(pane, aim(session)),
@@ -3284,6 +3290,26 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       // off the name's shape alone (`leftoverName`, beside the mint), never off this file: a
       // leftover is skipped the way the two pane sets above are, left running and un-managed,
       // and every other unrecorded name still refuses below.
+      // An orphaned seat pane — a workspace this team made for one of its seats, every pane in
+      // that seat's folder, named by no record (src/launch/orphan-panes.ts) — is the team's own
+      // leftover, which this run closes before the seat's launch; it does not refuse the run. A
+      // restore pass and `--retie` read it as before.
+      const orphanPanes = new Set(internal?.restore === true || internal?.restoreMissingOnly === true || retie
+        ? []
+        : teamSeatOrphans({
+            places: teamPlaces({ ...team, session }, root, sources.home),
+            declared: team.seats,
+            root,
+            home: sources.home,
+            session,
+            state: readState(dir).sessions[session],
+            seats: declaredOrphanSeats({ ...team, session }, root, sources.home, readState(dir).sessions[session]),
+            reads: {
+              workspaces: sources.workspaces?.(session) ?? null,
+              agents,
+              workspacePanes: (workspace) => sources.launch?.workspacePanes?.(session, workspace) ?? null, paneCwd: (pane) => sources.launch?.paneCwd?.(session, pane) ?? null,
+            },
+          }).flatMap((orphan) => orphan.panes));
       const unknown = agents.filter(
         (agent) =>
           !(agent.name && Object.hasOwn(recorded, agent.name)) &&
@@ -3292,7 +3318,8 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
           !launchedPanes.has(agent.pane) &&
           !restorePanes.has(agent.pane) &&
           !conversationPanes.has(agent.pane) &&
-          !restoreWorkspaces.has(agent.workspace),
+          !restoreWorkspaces.has(agent.workspace) &&
+          !orphanPanes.has(agent.pane),
       );
       if (unknown.length) {
         refusals.push({
@@ -4040,6 +4067,48 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     for (const seat of seats) {
       const raw = rawAgentSession(dir, session, seat.name);
       if (raw !== undefined) seat.resolveSession = raw;
+    }
+  }
+  // The workspaces `team` made for a seat this run starts or keeps that no record names any more
+  // (src/launch/orphan-panes.ts): the plan closes each before the seat's own steps, re-proved
+  // immediately before the close. A restore pass and `--retie` close none: a host restart's
+  // panes are the restore's to adopt, and a retie closes nothing.
+  if (internal?.restore !== true && internal?.restoreMissingOnly !== true && !retie && state === 'running') {
+    const orphanCaller = 'pane' in caller && caller.pane !== undefined && caller.pane !== ''
+      ? caller.pane
+      : (io.env.HERDR_PANE_ID !== undefined && io.env.HERDR_PANE_ID !== '' ? io.env.HERDR_PANE_ID : undefined);
+    const looked = seats.filter((seat) => !seat.human && !seat.stopped && seat.grantKeep === undefined
+      && seat.restoreKeep === undefined && seat.retieSkip === undefined);
+    const orphans = teamSeatOrphans({
+      places: teamPlaces({ ...team, session }, root, sources.home),
+      declared: team.seats,
+      root,
+      home: sources.home,
+      session,
+      state: recorded,
+      seats: looked.map((seat) => {
+        const declaredSeat = team.seats.find((one) => one.name === seat.name);
+        const declaredFolders = declaredSeat === undefined ? [] : declaredSeatFolders({ ...team, session }, declaredSeat, root, sources.home, recorded);
+        return { name: seat.name, folders: [seat.cwd, seat.worktree, seat.startCwd, ...declaredFolders] };
+      }),
+      // What this run is about to adopt, reuse, repair or sweep is never an orphan.
+      alsoNamed: {
+        panes: seats.flatMap((seat) => [seat.pane, seat.adopted?.pane, seat.repair?.pane, seat.closeLeftover?.pane, seat.sweep?.pane, seat.restored?.pane]),
+        workspaces: [
+          ...seats.flatMap((seat) => [seat.workspace, seat.adopted?.workspace, seat.repair?.workspace, seat.closeLeftover?.workspace, seat.sweep?.workspace, seat.restored?.workspace]),
+          ...vacated.map((one) => one.workspace),
+        ],
+      },
+      keep: new Set(orphanCaller === undefined ? [] : [orphanCaller]),
+      reads: {
+        workspaces: sources.workspaces?.(session) ?? null,
+        agents: sources.agents(session),
+        workspacePanes: (workspace) => sources.launch?.workspacePanes?.(session, workspace) ?? null, paneCwd: (pane) => sources.launch?.paneCwd?.(session, pane) ?? null,
+      },
+    });
+    for (const seat of looked) {
+      const own = orphans.filter((orphan) => orphan.seat === seat.name).map(({ seat: _seat, ...orphan }) => orphan);
+      if (own.length > 0) seat.orphans = own;
     }
   }
   // A restore, including one that only repairs a feature-settings dialog, never opens a
@@ -4975,6 +5044,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
         return Object.fromEntries(Object.entries(seats).filter(([name, seat]) => seatOfFile(name, seat, declared)));
       },
       workspacePanes: launch.workspacePanes ? (session, workspace) => launch.workspacePanes!(session, workspace) : undefined,
+      ...(launch.paneCwd === undefined ? {} : { paneCwd: launch.paneCwd }),
       classify: (name, pane, cli) => launchKind(readScreen(cli, launch.paneText(name, pane) ?? undefined).kind),
       paneText: (session, pane) => launch.paneText(session, pane),
       foreground: (session, pane) => launch.foreground(session, pane),
