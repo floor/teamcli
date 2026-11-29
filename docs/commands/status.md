@@ -53,7 +53,7 @@ screen is read there), and presence (`seat_presence`, `presence`, and the feed's
 | Field | Value |
 | --- | --- |
 | `state` | `working`, `ready`, `blocked`, `draft`, `exited`, `not_running` or `unknown` |
-| `reason` | while `blocked`: `dialog`, `usage`, `context_full`, `model_error` or `other`; else `null`. A reader treats a code it does not know as `other` |
+| `reason` | while `blocked`: `dialog`, `usage`, `context_full`, `model_error` or `other`; while `unknown`: `unread` where the seat looks idle and nothing proved its input box empty, so a draft or a dialog may be there; else `null`. `ready` is said only of a box read empty. A reader treats a code it does not know as `other` |
 | `reason_text` | the words for a person, or `null`; they may be reworded |
 | `since` | when the state began, ISO 8601, where something recorded it (the draft's first sighting, the wall's first report, the seat's own live presence); else `null` |
 
@@ -88,7 +88,9 @@ seat while it holds the seat's conversation, or, where no conversation is known 
 it is the pane the state recorded and runs the seat's own CLI: how the process started is launch
 history, never a row state. A pane that runs another conversation or another CLI, whose records
 disagree, or whose seat starts through a launcher and names no conversation, reads `unknown` with
-a difference: `team restart <seat> --abandon` for a seat that is not a lead while herdr still
+a difference. Another conversation on the recorded pane is repaired with what `team restart <seat>
+--dry-run` names ([the way back](restart.md), which closes nothing), or by looking at the pane for
+a lead's. The rest: `team restart <seat> --abandon` for a seat that is not a lead while herdr still
 names that seat on the pane the state recorded, `look at the pane` where it does not, and, for a
 lead's own seat, a note naming what the pane runs and no difference at all. The flag is named in
 the repair, never assumed: a plain restart only leaves that pane as it is, and `--abandon` is

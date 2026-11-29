@@ -6,7 +6,7 @@ import { limitStateOf, type LimitContext, type LimitState } from '../quota/limit
 import { herdrUnreliable } from '../profiles/index.ts';
 import { ownBoxText } from '../watch/own-box.ts';
 import { boxUnderError, readScreen, screenWord, type Screen, type ScreenOptions } from '../watch/screen.ts';
-import type { ConditionReason, SeatCondition } from './seat-condition.ts';
+import { UNREAD_TEXT, type ConditionReason, type SeatCondition } from './seat-condition.ts';
 import { plainLine } from '../launch/plain.ts';
 import { wakeAge } from './wake.ts';
 
@@ -52,6 +52,11 @@ export function rowGone(state: string): boolean {
 const DIALOG_KINDS: ReadonlySet<Screen['kind']> = new Set<Screen['kind']>([
   'permission', 'plan approval', 'confirmation', 'login', 'trust', 'question', 'exit question', 'vendor notice', 'feedback survey',
 ]);
+
+/** Whether a screen waits on a person or a key. */
+export function isDialogScreen(screen: Screen): boolean {
+  return DIALOG_KINDS.has(screen.kind);
+}
 
 /**
  * What a screen says about its seat, before any word of the terminal host.
@@ -141,6 +146,8 @@ export type SeatStateReading = {
   /** Why it is blocked, and since when the state stands, where something recorded it. */
   reason?: ConditionReason;
   since?: string;
+  /** It looks idle, and nothing this pass read proved its box empty. */
+  unread?: true;
 };
 
 const HERDR_WORDS: ReadonlySet<string> = new Set(['', 'idle', 'done', 'working', 'blocked']);
@@ -183,14 +190,17 @@ export function readSeatState(input: {
     if (past) return { state: `ready: limit reset, unproven${reading.contextFull ? '; context full' : ''}`, screen, ownBox };
     // herdr's word stands over a screen no profile reads, and the row says so.
     const unread = screen.kind === 'unknown' && input.screenText !== undefined && input.screenText.trim() !== '';
-    return { state: unread ? 'ready: screen not recognised' : 'ready', screen, ownBox };
+    // Only a box read empty (or holding TeamCLI's own line) is proof; the word stands either way.
+    const proved = screen.kind === 'idle' || ownBox !== null;
+    return { state: unread ? 'ready: screen not recognised' : 'ready', screen, ownBox, ...(proved ? {} : { unread: true as const }) };
   }
   return { state: 'unknown', screen, ownBox: null, ...odd };
 }
 
 /** A row's state for a machine. The word is the row's own closed-set word; the reason is the code
  *  its reading gave, never read back out of the prose. */
-export function conditionOfRow(row: { state: string; reason?: ConditionReason; since?: string }): SeatCondition {
+export function conditionOfRow(row: { state: string; reason?: ConditionReason; since?: string; unread?: true }): SeatCondition {
+  if (row.unread === true) return { state: 'unknown', reason: 'unread', reason_text: UNREAD_TEXT, since: row.since ?? null };
   const word = stateWordOf(row.state);
   const state = word === 'stopped' || word === 'not running' ? 'not_running'
     : word === null || word === 'elsewhere' ? 'unknown' : word;

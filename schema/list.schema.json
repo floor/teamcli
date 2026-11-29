@@ -158,6 +158,7 @@
                             "context_full",
                             "model_error",
                             "other",
+                            "unread",
                             null
                           ]
                         },

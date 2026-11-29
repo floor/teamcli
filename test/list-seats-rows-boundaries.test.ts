@@ -50,7 +50,7 @@ describe('the --seats rows and roster keys', () => {
     expect(await runList(['--seats', '--json'], ioJson, sources)).toBe(0);
     const roster = (JSON.parse(ioJson.out) as { rows: ListSeatsRow[] }).rows[0]!.roster;
     expect(roster[0]).toEqual({ name: 'seen', status: null, id: null, cli: null, model: null, pane: null, seat_condition: { state: 'unknown', reason: null, reason_text: null, since: null } });
-    expect(roster[1]).toEqual({ name: 'brief', status: 'idle', seat_condition: { state: 'ready', reason: null, reason_text: null, since: null } });
+    expect(roster[1]).toEqual({ name: 'brief', status: 'idle', seat_condition: { state: 'unknown', reason: 'unread', reason_text: 'idle; its input box was not read', since: null } });
     expect(roster[2]).toEqual({ name: 'odd', status: 'working', id: null, pane: 'w9:p3', seat_condition: { state: 'working', reason: null, reason_text: null, since: null } });
   });
 
@@ -96,7 +96,7 @@ describe('the --seats rows and roster keys', () => {
     expect(row.seats).toBe('1');
     expect(row.activity).toBe('1 ready / 0 working / 0 waiting / 0 stopped');
     expect(row.active).toEqual({ ready: 1, working: 0, waiting: 0, stopped: 0 });
-    expect(row.roster).toEqual([{ name: 'hush', status: 'idle', pane: 'w9:p2', seat_condition: { state: 'ready', reason: null, reason_text: null, since: null } }]);
+    expect(row.roster).toEqual([{ name: 'hush', status: 'idle', pane: 'w9:p2', seat_condition: { state: 'unknown', reason: 'unread', reason_text: 'idle; its input box was not read', since: null } }]);
   });
 
   test('a running session whose roster cannot be read shows "?" and no seat rows', async () => {

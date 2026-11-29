@@ -74,6 +74,8 @@ export type Row = {
   /** Why a blocked row is blocked, and since when the row's state stands, where it is recorded. */
   reason?: ConditionReason;
   since?: string;
+  /** It looks idle, and nothing this pass read proved its box empty. */
+  unread?: true;
   start_cwd?: string;
   /** How a send would reach this seat: over the session's socket in its pane, else typed. Set
    *  only when the caller named the route's files (`ReachRoute`); a caller with no readings to
@@ -535,7 +537,7 @@ export function compare(
         rows.push({ name: seat.name, ...idField, untrusted: true, state: 'unknown', model: '-', pane: agent.pane });
         differences.push({
           what: `${seat.name}: its pane runs conversation ${agent.session}, and its record names ${recordedSession}`,
-          repair: isLeadSeat(team, seat.name) || recorded?.pane !== agent.pane ? 'look at the pane' : `team restart ${seat.name} --abandon`,
+          repair: isLeadSeat(team, seat.name) || recorded?.pane !== agent.pane ? 'look at the pane' : `team restart ${seat.name} --dry-run names the way back`,
           ...(isLeadSeat(team, seat.name) ? {} : { needs: 'approve' as const }),
         });
         continue;
@@ -673,6 +675,7 @@ export function compare(
         state: `${reading.state}${seat.parked ? ', parked' : ''}`,
         ...(reading.reason === undefined ? {} : { reason: reading.reason }),
         ...(reading.since === undefined ? {} : { since: reading.since }),
+        ...(reading.unread === undefined ? {} : { unread: true as const }),
         legacy: verdict === 'replaced' && (continuity !== 'restored' || agent.name !== seat.name) ? LEGACY_RESTORED
           : agent.name !== seat.name ? LEGACY_WRONG_NAME
             : legacyLive({ cli: seat.cli, name: seat.name, status: agent.status, screenText, parked: seat.parked, blockedUnsent }),
@@ -878,6 +881,7 @@ export function compare(
         state: `${reading.state}, temporary`,
         ...(reading.reason === undefined ? {} : { reason: reading.reason }),
         ...(reading.since === undefined ? {} : { since: reading.since }),
+        ...(reading.unread === undefined ? {} : { unread: true as const }),
         legacy: legacyTemporary(likeCli, agent.status, live.screens[agent.pane]),
         model: tempModel,
         pane: agent.pane,

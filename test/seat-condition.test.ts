@@ -9,7 +9,7 @@ import { validateTeamFile } from '../src/file/validate.ts';
 import { STATUS_OUTPUT_SCHEMA } from '../src/output/schema.ts';
 import { emptySession, updateState, type SeatState } from '../src/state.ts';
 import type { Live } from '../src/status/compare.ts';
-import { CONDITION_REASONS, CONDITION_STATES, conditionOfPresence, conditionOfRoster, withPresenceSince, type SeatCondition } from '../src/status/seat-condition.ts';
+import { CONDITION_REASONS, CONDITION_STATES, UNREAD_TEXT, conditionOfPresence, conditionOfRoster, withPresenceSince, type SeatCondition } from '../src/status/seat-condition.ts';
 import { conditionOfRow } from '../src/status/state-reading.ts';
 import { blockingNoticePath } from '../src/watch/blocking-notice.ts';
 import { verifiedOf } from '../src/approve/approval.ts';
@@ -102,6 +102,9 @@ describe('one scene per state', () => {
     ['blocked: context_full', { screen: FULL }, { state: 'blocked', reason: 'context_full', reason_text: 'context full and out of quota: compaction failed on the usage limit, resets at 2026-11-29 16:33:28', since: null }, 'blocked: context full and out of quota: compaction failed on the usage limit, resets at 2026-11-29 16:33:28', { state: 'blocked (context full and out of quota: compaction failed on the usage limit, resets at 2026-11-29 16:33:28)' }],
     ['blocked: model_error', { status: 'done', screen: KIMI }, { state: 'blocked', reason: 'model_error', reason_text: 'model error', since: null }, 'blocked: model error', { state: 'blocked (model error)' }],
     ['blocked: other', { status: 'done', screen: FAILING }, { state: 'blocked', reason: 'other', reason_text: 'API Error 400 on repeated turns', since: null }, 'blocked: API Error 400 on repeated turns', { state: 'blocked (API Error 400 on repeated turns)' }],
+    ['an idle word and no screen', {}, { state: 'unknown', reason: 'unread', reason_text: UNREAD_TEXT, since: null }, 'ready', {}],
+    ['an empty capture', { screen: '' }, { state: 'unknown', reason: 'unread', reason_text: UNREAD_TEXT, since: null }, 'ready', {}],
+    ['a capture scrolled back over its box', { screen: 'an old line of the transcript\nand another' }, { state: 'unknown', reason: 'unread', reason_text: UNREAD_TEXT, since: null }, 'ready: screen not recognised', {}],
     ['a recorded wait', { record: { stage: 'launched', waiting: { state: 'waiting-owner', classification: 'trust', since: SEEN, pane: 'w2:p1' } as never } }, { state: 'blocked', reason: 'dialog', reason_text: 'waiting for owner (trust)', since: null }, 'blocked: waiting for owner (trust)', { state: 'waiting-owner' }],
   ] as const) {
     test(name, async () => {
@@ -125,13 +128,16 @@ describe('presence and list rows', () => {
   const since = '2026-11-28T09:00:00.000Z';
   test('a live projection is the same shape, and one nothing vouches for is unknown', () => {
     expect(conditionOfPresence({ state: 'working', since, live: true })).toEqual({ state: 'working', reason: null, reason_text: null, since });
-    expect(conditionOfPresence({ state: 'idle', since, live: true }).state).toBe('ready');
+    expect(conditionOfPresence({ state: 'idle', since, live: true })).toEqual({ state: 'unknown', reason: 'unread', reason_text: UNREAD_TEXT, since });
     expect(conditionOfPresence({ state: 'gone', since, live: true }).state).toBe('exited');
     expect(conditionOfPresence({ state: 'waiting-for-a-person', since, live: true })).toMatchObject({ state: 'blocked', reason: 'dialog' });
     expect(conditionOfPresence({ state: 'working', since, live: false })).toMatchObject({ state: 'unknown', since: null });
   });
 
   test('presence dates a condition only where it says the same state', () => {
+    const ready: SeatCondition = { state: 'ready', reason: null, reason_text: null, since: null };
+    expect(withPresenceSince(ready, { state: 'idle', since, live: true })).toEqual({ ...ready, since });
+    expect(withPresenceSince(conditionOfRoster('idle'), { state: 'idle', since, live: true }).since).toBe(since);
     const working: SeatCondition = { state: 'working', reason: null, reason_text: null, since: null };
     expect(withPresenceSince(working, { state: 'working', since, live: true }).since).toBe(since);
     expect(withPresenceSince(working, { state: 'idle', since, live: true }).since).toBeNull();
@@ -144,7 +150,8 @@ describe('presence and list rows', () => {
       const condition = conditionOfRoster(word);
       expect(CONDITION_STATES).toContain(condition.state);
       if (condition.state === 'blocked') expect(CONDITION_REASONS).toContain(condition.reason!);
-      else expect(condition.reason).toBeNull();
+      else expect(condition.reason).toBe(['ready', 'idle', 'done'].includes(word ?? '') ? 'unread' : null);
+      expect(condition.state).not.toBe('ready');
     }
   });
 });
