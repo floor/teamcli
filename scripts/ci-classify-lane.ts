@@ -89,6 +89,8 @@ export const CAREFUL_RULES: readonly LaneRule[] = [
   {
     name: 'core-entrypoints-and-state',
     patterns: exactFiles([
+      // Picks the runtime the installed command runs under.
+      'bin/team',
       'src/cli.ts',
       'src/client-cli.ts',
       'src/index.ts',
@@ -133,6 +135,8 @@ export const CAREFUL_RULES: readonly LaneRule[] = [
       'src/config',
       'src/conformance',
       'src/daemon',
+      // The change feed: who may read it, and what each line carries.
+      'src/events',
       'src/file',
       // The send host: its effect guard, request scope, peer check and supervisor.
       'src/host',
