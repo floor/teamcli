@@ -231,14 +231,14 @@ describe('a readable first line', () => {
   test('the posted reply opens with who wrote it and the start of the message, then names the reply', async () => {
     const w = await world();
     expect((await pass(w)).code).toBe(0);
-    plantReply(w, uuid(41), at(0), 'Atlas, wake test, token abc123.\nAnswer with pong.');
+    plantReply(w, uuid(41), at(0), 'Lead, wake test, token abc123.\nAnswer with pong.');
     expect((await pass(w)).code).toBe(0);
     const body = String(received[received.length - 1]?.doc.body);
     const lines = body.split('\n');
-    expect(lines[0]).toMatch(/^orchestrator(?: @\S+)?: Atlas, wake test, token abc123\. Answer with pong\.$/);
+    expect(lines[0]).toMatch(/^orchestrator(?: @\S+)?: Lead, wake test, token abc123\. Answer with pong\.$/);
     expect(lines[1]).toBe('');
     expect(lines[2]).toBe(`TeamCLI reply ${uuid(41)} at ${at(0)}`);
-    expect(body).toContain('Atlas, wake test, token abc123.\nAnswer with pong.');
+    expect(body).toContain('Lead, wake test, token abc123.\nAnswer with pong.');
   });
 
   test('the client\'s own reading carries the same first line', async () => {

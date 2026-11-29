@@ -19,8 +19,8 @@ import { testIo, type TestIo } from './helpers.ts';
 
 const NOW = new Date('2026-11-28T10:00:00.000Z');
 const FUTURE = '2027-06-01T00:00:00.000Z';
-const PAIR = ['--send', '--from', 'builder@floor', '--to', 'orchestrator@floor', '--expires', FUTURE];
-const NAME = 'builder-at-floor-to-orchestrator-at-floor';
+const PAIR = ['--send', '--from', 'builder@acme', '--to', 'orchestrator@acme', '--expires', FUTURE];
+const NAME = 'builder-at-acme-to-orchestrator-at-acme';
 
 const cleanups: (() => void)[] = [];
 afterEach(() => { while (cleanups.length > 0) cleanups.pop()?.(); });
@@ -70,17 +70,17 @@ describe('team grant --send --request', () => {
     const record = readOwnerActionRecord(s.home, id);
     if (typeof record === 'string') throw new Error(record);
     expect(record.params.actions).toEqual(['team-send-grant']);
-    expect(record.params.words?.['team-send-grant']).toEqual([`name=${NAME}`, 'from=builder@floor', 'to=orchestrator@floor', `expires=${FUTURE}`]);
+    expect(record.params.words?.['team-send-grant']).toEqual([`name=${NAME}`, 'from=builder@acme', 'to=orchestrator@acme', `expires=${FUTURE}`]);
     const card = ownerActionCard(record.params);
     expect(card.title).toBe('Issue a send grant');
     expect(card.scope).toBe('This machine · lets one sender reach one receiver');
     // The default name follows from the pair, so the line says so and fits the Touch ID prompt.
-    expect(card.change).toBe(`let "builder@floor" send to "orchestrator@floor" until "${FUTURE}", under its default name`);
+    expect(card.change).toBe(`let "builder@acme" send to "orchestrator@acme" until "${FUTURE}", under its default name`);
     expect(card.question).toContain('the builder reports to the lead');
     // The owner seat's inbox holds the card, with the same words.
     const inbox = ownerSeatMessages(s.home).map((message) => message.text).join('\n');
     expect(inbox).toContain(id);
-    expect(inbox).toContain('to=orchestrator@floor');
+    expect(inbox).toContain('to=orchestrator@acme');
     expect(inbox).toContain(`expires=${FUTURE}`);
   });
 
@@ -96,7 +96,7 @@ describe('team grant --send --request', () => {
 
   test('an invalid pair or expiry is refused before any card is filed', async () => {
     const s = scene();
-    const { code, io } = await run(s, ['--send', '--from', 'builder@floor', '--to', 'orchestrator@floor', '--expires', '2099-01-01T00:00:00.000Z', '--request']);
+    const { code, io } = await run(s, ['--send', '--from', 'builder@acme', '--to', 'orchestrator@acme', '--expires', '2099-01-01T00:00:00.000Z', '--request']);
     expect(code).toBe(2);
     expect(io.err).toContain('more than a year ahead');
     expect(existsSync(actionRequestsFolder(s.home)) ? readdirSync(actionRequestsFolder(s.home)).filter((name) => name.startsWith('oa_')) : []).toEqual([]);
@@ -137,7 +137,7 @@ describe('team grant --send --approval <id>', () => {
     const id = await fileRequest(s);
     expect(approveOwnerAction(s.home, id, 'oui', s.store, NOW)).toMatchObject({ ok: true, choice: 'once' });
     // The Touch ID prompt is the card: it carries the pair and the expiry.
-    expect(s.store.prompts.at(-1)).toContain('"orchestrator@floor"');
+    expect(s.store.prompts.at(-1)).toContain('"orchestrator@acme"');
     expect(s.store.prompts.at(-1)).toContain(FUTURE);
     const dry = await run(s, [...PAIR, '--approval', id, '--dry-run']);
     expect(dry.code, dry.io.err).toBe(0);
@@ -147,7 +147,7 @@ describe('team grant --send --approval <id>', () => {
     const first = await run(s, [...PAIR, '--approval', id]);
     expect(first.code, first.io.err).toBe(0);
     expect(first.io.out).toContain('grant: updated');
-    expect(readSendGrants(s.home)).toEqual([{ name: NAME, from: 'builder@floor', to: 'orchestrator@floor', expires: FUTURE }]);
+    expect(readSendGrants(s.home)).toEqual([{ name: NAME, from: 'builder@acme', to: 'orchestrator@acme', expires: FUTURE }]);
     const file = join(grantsFolder(s.home), `${NAME}.json`);
     const approved = readFileSync(file, 'utf8');
 
@@ -169,9 +169,9 @@ describe('team grant --send --approval <id>', () => {
     const id = await fileRequest(s);
     expect(approveOwnerAction(s.home, id, 'oui', s.store, NOW)).toMatchObject({ ok: true });
     const others = [
-      ['--send', '--from', 'builder@floor', '--to', 'orchestrator@floor', '--expires', '2027-06-02T00:00:00.000Z'],
-      ['--send', '--from', 'builder@floor', '--to', 'lead@teamcli', '--expires', FUTURE],
-      ['--send', '--from', 'architect@floor', '--to', 'orchestrator@floor', '--expires', FUTURE],
+      ['--send', '--from', 'builder@acme', '--to', 'orchestrator@acme', '--expires', '2027-06-02T00:00:00.000Z'],
+      ['--send', '--from', 'builder@acme', '--to', 'lead@web', '--expires', FUTURE],
+      ['--send', '--from', 'architect@acme', '--to', 'orchestrator@acme', '--expires', FUTURE],
       [...PAIR, '--name', 'another-name'],
     ];
     for (const argv of others) {
@@ -190,7 +190,7 @@ describe('team grant --send --approval <id>', () => {
     expect(approveOwnerAction(s.home, id, 'oui', s.store, NOW)).toMatchObject({ ok: true });
     const path = join(actionRequestsFolder(s.home), `${id}.json`);
     const doc = JSON.parse(readFileSync(path, 'utf8'));
-    const words = ['name=wide', 'from=builder@floor', 'to=orchestrator@floor', `expires=${FUTURE}`];
+    const words = ['name=wide', 'from=builder@acme', 'to=orchestrator@acme', `expires=${FUTURE}`];
     doc.params.words['team-send-grant'] = words;
     doc.params.args['team-send-grant'] = actionArgsHash('team-send-grant', words);
     doc.params_sha256 = ownerActionHash(doc.params);
@@ -220,7 +220,7 @@ describe('the direct form stays owner-only', () => {
 });
 
 describe('team grant --approve-as-owner-seat <oa_id>: the native Touch ID answer', () => {
-  const PROMPT = `Issue a send grant — This machine · lets one sender reach one receiver — let "builder@floor" send to "orchestrator@floor" until "${FUTURE}", under its default name`;
+  const PROMPT = `Issue a send grant — This machine · lets one sender reach one receiver — let "builder@acme" send to "orchestrator@acme" until "${FUTURE}", under its default name`;
 
   async function nativeAnswer(s: Scene, id: string, word: string, extra: string[] = [], io: TestIo = testIo(s.cwd, { kind: 'owner' })): Promise<{ code: number; io: TestIo }> {
     const code = await runGrant(['--approve-as-owner-seat', id, word, ...extra], io, { home: s.home, now: NOW, ownerSeatStore: s.store });
@@ -291,7 +291,7 @@ describe('team grant --approve-as-owner-seat <oa_id>: the native Touch ID answer
     const id = await fileRequest(s);
     const path = join(actionRequestsFolder(s.home), `${id}.json`);
     const doc = JSON.parse(readFileSync(path, 'utf8'));
-    doc.params.words['team-send-grant'] = ['name=wide', 'from=builder@floor', 'to=orchestrator@floor', `expires=${FUTURE}`];
+    doc.params.words['team-send-grant'] = ['name=wide', 'from=builder@acme', 'to=orchestrator@acme', `expires=${FUTURE}`];
     writeFileSync(path, JSON.stringify(doc, null, 2));
     const native = await nativeAnswer(s, id, 'oui');
     expect(native.code).toBe(1);
