@@ -929,7 +929,9 @@ function waitsForPrompt(said: string): boolean {
   return said.includes('pane_send_failed') && said.includes('canonical mode');
 }
 
-export function paneRun(pane: string, command: string, session?: string): boolean {
+/** `once`: the line is offered a single time. A pane a CLI ran in before was proven at an empty prompt
+ *  right before this send; offered again later, the line could follow a person's text there. */
+export function paneRun(pane: string, command: string, session?: string, once = false): boolean {
   hostedCommit('herdr paneRun');
   const deadline = Date.now() + PANE_RUN_PROMPT_WAIT_MS;
   for (;;) {
@@ -952,7 +954,7 @@ export function paneRun(pane: string, command: string, session?: string): boolea
       refused = out;
     }
     // The shell is still starting: the same line is offered again once it is at its prompt.
-    if (!waitsForPrompt(refused) || Date.now() >= deadline) return false;
+    if (once || !waitsForPrompt(refused) || Date.now() >= deadline) return false;
     blockFor(PANE_RUN_RETRY_MS);
   }
 }

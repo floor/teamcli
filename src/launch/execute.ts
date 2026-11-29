@@ -103,7 +103,8 @@ export type Host = {
    */
   confirmLobby?(): LobbyRefusal | null;
   createWorkspace(session: string, cwd: string, label: string): { pane: string; workspace: string } | null;
-  paneRun(session: string, pane: string, command: string): boolean;
+  /** Types a launch line and sends it. `once`: never offered again, for a pane that was reused. */
+  paneRun(session: string, pane: string, command: string, once?: boolean): boolean;
   /**
    * Starts (or reuses) the managed Codex app-server endpoint for this seat and records it on the
    * seat's current presence binding, just before the launch command runs. `dir` is the state
@@ -2076,8 +2077,8 @@ export async function executePlan(
             ? 'its channel lease was no longer current'
             : shellWhy !== null
               ? `its shell in pane ${here.pane} ${shellWhy}, so nothing was typed there; clear it, then team restart ${op.seat}`
-            : !host.paneRun(session, here.pane, launch.command)
-              ? `the terminal host did not take the line in pane ${here.pane}`
+            : !(reusedPanes.has(op.seat) ? host.paneRun(session, here.pane, launch.command, true) : host.paneRun(session, here.pane, launch.command))
+              ? `the terminal host did not take the line in pane ${here.pane}${reusedPanes.has(op.seat) ? `, so nothing was typed there; team restart ${op.seat}` : ''}`
               : null;
         if (notRun !== null || !here) {
           // The fresh-start fallback is logged with its real outcome, never as a launch that
@@ -2361,7 +2362,9 @@ export async function executePlan(
               }
               if (!guardRestore(op.seat)) return;
               // The line is another one into the pane its CLI just left: the shell is proven empty.
-              const shellWhy = shellTakesNoLine(op.seat, here.pane);
+              // It is sent once: a refusal is never offered again without that proof.
+              const shellWhy = shellTakesNoLine(op.seat, here.pane)
+                ?? (host.paneRun(session, here.pane, relaunch.command, true) ? null : 'did not take the line');
               if (shellWhy !== null) {
                 host.log(op.seat, `its recorded conversation was not found by the CLI; no fresh launch was typed: its shell ${shellWhy}`);
                 hold(op.seat, `${op.seat}: its recorded conversation was not found by the CLI, and its shell in pane ${here.pane} ${shellWhy}, so nothing was typed there; clear it, then team restart ${op.seat}\n`);
@@ -2370,31 +2373,29 @@ export async function executePlan(
                 outcome = 'ended';
                 break;
               }
-              if (host.paneRun(session, here.pane, relaunch.command)) {
-                hold(op.seat, `${op.seat}: its recorded conversation was not found by the CLI; launched a fresh one\n`);
-                // The runtime refusal is logged too: the pane's own error text never reaches the
-                // log, so this line is the log's only record that the resume fell back.
-                host.log(op.seat, 'its recorded conversation was not found by the CLI; launched a fresh one');
-                launchedCommands.set(op.seat, relaunch.command);
-                // A new launch asks its development-channels question again, and may be answered
-                // once more: the mark is per launch, not per seat.
-                channelDialogAnswered.delete(op.seat);
-                if (relaunch.sessionId !== undefined) launchSessions.set(op.seat, relaunch.sessionId);
-                else launchSessions.delete(op.seat);
-                shellBackSince = null;
-                shellBackFirst = null;
-                // A line typed now is a new one: its own echo, its own submission, and its own
-                // one guarded Enter.
-                launchEchoSeen = false;
-                launchSubmitted = false;
-                launchSittingSince = null;
-                launchEnterAgain = false;
-                shellBackAfterSubmit = 0;
-                deadline = host.now() + op.seconds * 1000;
-                await sharedSleep(pollMs);
-                if (stopped || closing()) break;
-                continue;
-              }
+              hold(op.seat, `${op.seat}: its recorded conversation was not found by the CLI; launched a fresh one\n`);
+              // The runtime refusal is logged too: the pane's own error text never reaches the
+              // log, so this line is the log's only record that the resume fell back.
+              host.log(op.seat, 'its recorded conversation was not found by the CLI; launched a fresh one');
+              launchedCommands.set(op.seat, relaunch.command);
+              // A new launch asks its development-channels question again, and may be answered
+              // once more: the mark is per launch, not per seat.
+              channelDialogAnswered.delete(op.seat);
+              if (relaunch.sessionId !== undefined) launchSessions.set(op.seat, relaunch.sessionId);
+              else launchSessions.delete(op.seat);
+              shellBackSince = null;
+              shellBackFirst = null;
+              // A line typed now is a new one: its own echo, its own submission, and its own
+              // one guarded Enter.
+              launchEchoSeen = false;
+              launchSubmitted = false;
+              launchSittingSince = null;
+              launchEnterAgain = false;
+              shellBackAfterSubmit = 0;
+              deadline = host.now() + op.seconds * 1000;
+              await sharedSleep(pollMs);
+              if (stopped || closing()) break;
+              continue;
             }
           }
           const at = host.now();

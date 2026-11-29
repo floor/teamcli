@@ -131,7 +131,7 @@ const realLaunch: Launch = {
   startServer: () => false,
   sessionUp: () => null,
   createWorkspace: (session, cwd, label) => workspaceCreate(cwd, label, aim(session)),
-  paneRun: (session, pane, command) => paneRun(pane, command, aim(session)),
+  paneRun: (session, pane, command, once) => paneRun(pane, command, aim(session), once),
   registerInbox: (cli, seat, cwd, session, teamFile) =>
     registerInbox({ cli, seat, cwd, session, ...(teamFile === undefined ? {} : { file: teamFile }) }),
   codexEndpoint: {
@@ -793,7 +793,7 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
       agentStatus: (current, pane) => launch.agentStatus?.(current, pane) ?? null,
       agentPanes: (current) => launch.agentPanes(current),
       createWorkspace: (current, cwd, label) => launch.createWorkspace(current, cwd, label),
-      paneRun: (current, pane, command) => launch.paneRun(current, pane, command),
+      paneRun: (current, pane, command, once) => launch.paneRun(current, pane, command, once),
       home: sources.home ?? homedir(),
       ...(launch.codexEndpoint === undefined
         ? {}

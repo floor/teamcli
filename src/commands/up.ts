@@ -258,7 +258,7 @@ export type Launch = {
   startServer(session: string): boolean;
   sessionUp(session: string): boolean | null;
   createWorkspace(session: string, cwd: string, label: string): { pane: string; workspace: string } | null;
-  paneRun(session: string, pane: string, command: string): boolean;
+  paneRun(session: string, pane: string, command: string, once?: boolean): boolean;
   /** Registers the seat's team inbox with its CLI, in the seat's folder, before its launch
    *  command. `session` is the launch's own, which narrows the registry to the team the seat is
    *  on; `teamFile` is the team file the run read, absent for a registry team's launch, whose
@@ -410,7 +410,7 @@ const realLaunch: Launch = {
   startServer,
   sessionUp: sessionRunning,
   createWorkspace: (session, cwd, label) => workspaceCreate(cwd, label, aim(session)),
-  paneRun: (session, pane, command) => paneRun(pane, command, aim(session)),
+  paneRun: (session, pane, command, once) => paneRun(pane, command, aim(session), once),
   registerInbox: (cli, seat, cwd, session, teamFile) =>
     registerInbox({ cli, seat, cwd, session, ...(teamFile === undefined ? {} : { file: teamFile }) }),
   codexEndpoint: {

@@ -774,6 +774,28 @@ describe('team restart <seat>', () => {
     });
   }
 
+  test('a pane kept for the relaunch is sent its line once: a refusal is named with the way on, and nothing is sent again', async () => {
+    const fixture = makeFixture();
+    const folder = join(fixture.home, '.config', 'team', 'lobby', 'worker');
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    updateState(fixture.dir, (state) => {
+      (state.sessions.acme ??= emptySession()).seats.worker = { stage: 'ready', pane: 'pane-old', workspace: 'ws-old', id: 'seat_0123456789ab', start_cwd: folder };
+    });
+    const { sources, did } = makeHarness(fixture, { paneRunFails: true });
+    const exited = () => did.signals.length > 0;
+    sources.upLaunch.processInfo = () => (exited() ? { shell: 300, foreground: [300] } : { shell: 300, foreground: [301] });
+    sources.upLaunch.paneText = (_session, pane) => (pane === 'pane-old' && exited() ? '~/acme\n❯ ' : IDLE);
+    sources.upLaunch.workspacePanes = (_session, workspace) => (workspace === 'ws-old' ? ['pane-old'] : []);
+    const once: (boolean | undefined)[] = [];
+    const run = sources.upLaunch.paneRun;
+    sources.upLaunch.paneRun = (session, pane, command, only) => { once.push(only); return run(session, pane, command); };
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker'], io, sources)).toBe(1);
+    expect(once).toEqual([true]);
+    expect(did.closed).toEqual([]);
+    expect(io.err + io.out).toContain('did not take the line in pane pane-old, so nothing was typed there; team restart worker');
+  });
+
   test('a legacy relative folder on record is read against the team root before it is compared', async () => {
     // The record holds the lobby folder relative to the team root, as an older version wrote it.
     // The runner's own working folder is not the root, so read against it the folder would differ.

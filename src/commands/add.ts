@@ -119,7 +119,7 @@ const realLaunch: Launch = {
   startServer,
   sessionUp: sessionRunning,
   createWorkspace: (session, cwd, label) => workspaceCreate(cwd, label, aim(session)),
-  paneRun: (session, pane, command) => paneRun(pane, command, aim(session)),
+  paneRun: (session, pane, command, once) => paneRun(pane, command, aim(session), once),
   registerInbox: (cli, seat, cwd, session, teamFile) =>
     registerInbox({ cli, seat, cwd, session, ...(teamFile === undefined ? {} : { file: teamFile }) }),
   codexEndpoint: {

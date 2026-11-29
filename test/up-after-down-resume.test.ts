@@ -479,6 +479,31 @@ test('a resume the CLI refuses at runtime is launched again fresh in the same pa
   expect(made.trace.typed).toEqual([]);
 });
 
+test('a fresh launch after a refused resume is sent once; a refusal is named with the way on', async () => {
+  recordDown({ id: HANDLE, agent_session: SES_A });
+  const made = makeWorld(null);
+  const launch = made.sources.launch!;
+  const run = launch.paneRun;
+  const once: (boolean | undefined)[] = [];
+  launch.paneRun = (session, pane, command, only) => {
+    if (!/\/src\/cli\.ts (watch|bus)\b/.test(command)) once.push(only);
+    if (!/--resume/.test(command) && once.length === 2) return false;
+    const ok = run(session, pane, command);
+    if (/--resume/.test(command)) {
+      const held = made.panes.get(pane)!;
+      held.screen = `${command}\nNo conversation found with session ID: ${SES_A}\n~/acme\n❯ `;
+      held.session = null;
+      held.status = 'unknown';
+      held.process = { shell: 100, foreground: [100] };
+    }
+    return ok;
+  };
+  const io = testIo(root, { kind: 'owner' });
+  expect(await runUp([], io, made.sources)).toBe(1);
+  expect(once).toEqual([undefined, true]);
+  expect(io.out + io.err).toContain('so nothing was typed there; clear it, then team restart worker');
+});
+
 test('a resume the CLI refuses is not launched again into a shell that holds text', async () => {
   recordDown({ id: HANDLE, agent_session: SES_A });
   const made = makeWorld(null);
