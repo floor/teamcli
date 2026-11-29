@@ -170,7 +170,7 @@ describe('doctor and status cleaning', () => {
       const rowLine = io.out.split('\n').find((line) => line.includes('claude-coordinator-acme')) ?? '';
       // The row ends with the wake cell: this seat records no endpoint, no bound conversation
       // and no live listener, so a message cannot wake it while it is idle.
-      expect(rowLine).toBe('  claude-coordinator-acme  working  Claude Opus 5.5      pane-a  typed  !pull-on-turn');
+      expect(rowLine).toBe('  claude-coordinator-acme  working      Claude Opus 5.5      pane-a  typed  !pull-on-turn');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

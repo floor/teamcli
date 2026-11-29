@@ -6,6 +6,8 @@ import { limitStateOf, type LimitContext, type LimitState } from '../quota/limit
 import { herdrUnreliable } from '../profiles/index.ts';
 import { ownBoxText } from '../watch/own-box.ts';
 import { boxUnderError, readScreen, screenWord, type Screen, type ScreenOptions } from '../watch/screen.ts';
+import type { ConditionReason, SeatCondition } from './seat-condition.ts';
+import { plainLine } from '../launch/plain.ts';
 import { wakeAge } from './wake.ts';
 
 /**
@@ -102,24 +104,27 @@ export function endedOnError(reading: SeatCause): boolean {
  * model fault and a repeated API error stand once the prompt is back (`quiet`) or the word is
  * already `blocked`; a dialog stands unless a turn is running.
  */
-function blockedReason(reading: SeatCause, base: string): string | null {
+function blockedReason(reading: SeatCause, base: string): { text: string; code: ConditionReason } | null {
   const { screen } = reading;
   const settled = base === 'idle' || base === 'done' || base === 'blocked';
   if (screen.kind === 'rate limit') {
     if (reading.cause !== 'quota') return null;
     const again = reading.limit === 'raised' ? ', refused again after its reset' : '';
     const reset = screen.reset === null ? '' : `, resets ${screen.reset.kind} ${screen.reset.value}${again}`;
-    if (screen.reason !== undefined) return `${screen.reason}${reset}`;
+    if (screen.reason !== undefined) {
+      const code = reading.contextFull ? 'context_full' : screen.reason === 'out of tokens' ? 'usage' : 'other';
+      return { text: `${screen.reason}${reset}`, code };
+    }
     if (!settled) return null;
-    return screen.reset === null ? 'quota, no reset time named' : `quota${reset}`;
+    return { text: screen.reset === null ? 'quota, no reset time named' : `quota${reset}`, code: 'usage' };
   }
   if (screen.kind === 'provider error' && settled) {
-    if (screen.reason === 'repeated-api-error') return `API Error ${screen.status ?? '?'} on repeated turns`;
-    if (screen.reason === 'model') return 'model error';
-    return base === 'blocked' ? 'provider error' : null;
+    if (screen.reason === 'repeated-api-error') return { text: `API Error ${screen.status ?? '?'} on repeated turns`, code: 'other' };
+    if (screen.reason === 'model') return { text: 'model error', code: 'model_error' };
+    return base === 'blocked' ? { text: 'provider error', code: 'other' } : null;
   }
-  if (reading.cause === 'dialog' && base !== 'working') return `dialog (${screen.kind})`;
-  if (base === 'blocked' && reading.limit !== 'unproven') return 'dialog';
+  if (reading.cause === 'dialog' && base !== 'working') return { text: `dialog (${screen.kind})`, code: 'dialog' };
+  if (base === 'blocked' && reading.limit !== 'unproven') return { text: 'dialog', code: 'dialog' };
   return null;
 }
 
@@ -133,6 +138,9 @@ export type SeatStateReading = {
   draft?: number | null;
   ownBox: ReturnType<typeof ownBoxText>;
   odd?: string;
+  /** Why it is blocked, and since when the state stands, where something recorded it. */
+  reason?: ConditionReason;
+  since?: string;
 };
 
 const HERDR_WORDS: ReadonlySet<string> = new Set(['', 'idle', 'done', 'working', 'blocked']);
@@ -148,13 +156,18 @@ export function readSeatState(input: {
 }): SeatStateReading {
   const reading = readSeatCause(input.cli, input.screenText, input.limits);
   const { screen } = reading;
+  // The host's word is matched as it is printed: control characters are never part of a word.
+  const status = plainLine(input.status);
   const past = reading.limit === 'unproven';
   // A profile herdr cannot report is read from its screen; a wall past its reset is its prompt.
-  const base = !herdrUnreliable(input.cli) ? input.status : past ? 'idle' : screenWord(screen);
+  const base = !herdrUnreliable(input.cli) ? status : past ? 'idle' : screenWord(screen);
   // A herdr word outside its own set is said in a note, unless the profile's screen stands for it.
-  const odd = (herdrUnreliable(input.cli) && screen.kind !== 'unknown') || HERDR_WORDS.has(input.status) ? {} : { odd: input.status };
+  const odd = (herdrUnreliable(input.cli) && screen.kind !== 'unknown') || HERDR_WORDS.has(status) ? {} : { odd: status };
   const reason = blockedReason(reading, base);
-  if (reason !== null) return { state: `blocked: ${reason}`, screen, ownBox: null, ...odd };
+  if (reason !== null) {
+    const wall = screen.kind === 'rate limit' && screen.reset !== null ? input.limits?.seenAt?.(screen.reset.value) ?? null : null;
+    return { state: `blocked: ${reason.text}`, screen, ownBox: null, reason: reason.code, ...(wall === null ? {} : { since: new Date(wall).toISOString() }), ...odd };
+  }
   if (base === 'working') return { state: 'working', screen, ownBox: null };
   if (base === 'idle' || base === 'done' || past) {
     // The box under a wall past its reset is read as the box it is.
@@ -165,7 +178,7 @@ export function readSeatState(input: {
     if (holdsText && ownBox === null) {
       const since = input.unsentSince === undefined ? NaN : Date.parse(input.unsentSince);
       const age = Number.isNaN(since) ? null : Math.max(0, Math.floor((input.now.getTime() - since) / 1000));
-      return { state: `draft ${age === null ? '?' : wakeAge(age)}`, screen, draft: age, ownBox: null };
+      return { state: `draft ${age === null ? '?' : wakeAge(age)}`, screen, draft: age, ownBox: null, ...(Number.isNaN(since) ? {} : { since: new Date(since).toISOString() }) };
     }
     if (past) return { state: `ready: limit reset, unproven${reading.contextFull ? '; context full' : ''}`, screen, ownBox };
     // herdr's word stands over a screen no profile reads, and the row says so.
@@ -173,4 +186,19 @@ export function readSeatState(input: {
     return { state: unread ? 'ready: screen not recognised' : 'ready', screen, ownBox };
   }
   return { state: 'unknown', screen, ownBox: null, ...odd };
+}
+
+/** A row's state for a machine. The word is the row's own closed-set word; the reason is the code
+ *  its reading gave, never read back out of the prose. */
+export function conditionOfRow(row: { state: string; reason?: ConditionReason; since?: string }): SeatCondition {
+  const word = stateWordOf(row.state);
+  const state = word === 'stopped' || word === 'not running' ? 'not_running'
+    : word === null || word === 'elsewhere' ? 'unknown' : word;
+  const text = /^[a-z ]+: (.+)$/.exec(row.state.replace(/(?:, (?:parked|temporary|paused))+$/, ''))?.[1] ?? null;
+  return {
+    state,
+    reason: state === 'blocked' ? row.reason ?? 'other' : null,
+    reason_text: text,
+    since: row.since ?? null,
+  };
 }

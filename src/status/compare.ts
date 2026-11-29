@@ -31,7 +31,9 @@ import { watchLabel } from '../watch/pane.ts';
 import type { LimitContext } from '../quota/limit-reset.ts';
 import { ownBoxWords } from '../watch/own-box.ts';
 import { readScreen } from '../watch/screen.ts';
-import { readSeatState } from './state-reading.ts';
+import { LEGACY_RESTORED, LEGACY_WRONG_NAME, legacyLive, legacyTemporary, type LegacyWords } from './legacy-words.ts';
+import type { ConditionReason, SeatCondition } from './seat-condition.ts';
+import { conditionOfRow, readSeatState } from './state-reading.ts';
 import { launchModelWhenUnread, modelDiffers, recordSignedModel, runningModel, seatModel, wrapperSeat } from './statusline.ts';
 
 // What herdr shows of a session. `screens` holds a pane's visible text, where it could be read;
@@ -63,6 +65,15 @@ export type Row = {
   /** The recorded wait's own name (`waiting-owner`, `trust-sent-recovery`,
    *  `question-sent-recovery`), on a row that shows one. */
   stored?: string;
+  /** A pause holds this seat's typed wakes: the row ends in `, paused`. */
+  paused?: true;
+  /** Deprecated words the documents keep for one build (src/status/legacy-words.ts). */
+  legacy?: LegacyWords;
+  /** The seat's state for a machine (src/status/seat-condition.ts). `compare` sets it on every row. */
+  condition?: SeatCondition;
+  /** Why a blocked row is blocked, and since when the row's state stands, where it is recorded. */
+  reason?: ConditionReason;
+  since?: string;
   start_cwd?: string;
   /** How a send would reach this seat: over the session's socket in its pane, else typed. Set
    *  only when the caller named the route's files (`ReachRoute`); a caller with no readings to
@@ -143,13 +154,14 @@ function waitingView(
   recorded: SeatState | undefined,
   trust: boolean,
   lead = false,
-): { state: string; stored: string; difference: Difference } | null {
+): { state: string; stored: string; reason: ConditionReason; difference: Difference } | null {
   const waiting = recorded?.waiting;
   if (!waiting) return null;
   if (waiting.state === 'trust-sent-recovery') {
     return {
       state: 'blocked: trust sent; recovery required',
       stored: 'trust-sent-recovery',
+      reason: 'dialog',
       difference: {
         what: `${name}: trust sent; recovery required`,
         repair: 'team up',
@@ -163,6 +175,7 @@ function waitingView(
     return {
       state: 'blocked: question sent; recovery required',
       stored: 'question-sent-recovery',
+      reason: 'dialog',
       difference: {
         what: `${name}: question sent; recovery required`,
         repair: `team answer ${name} question`,
@@ -184,6 +197,7 @@ function waitingView(
   return {
     state: `blocked: ${phrase}`,
     stored: 'waiting-owner',
+    reason: waiting.classification === 'rate limit' ? 'usage' : waiting.classification === 'provider error' ? 'other' : 'dialog',
     difference: {
       what: `${name}: ${phrase}`,
       repair,
@@ -278,7 +292,7 @@ export function bindSeats(
   for (const seat of team.seats) {
     if (bound.has(seat.name)) continue;
     // herdr's own name is its word for the pane: it is taken whatever else this pass bound.
-    const named = live.agents.find((agent) => agent.name === seat.name && !taken.has(agent.pane));
+    const named = live.agents.find((agent) => agent.name === seat.name);
     if (named !== undefined) bind(seat.name, named, 'name');
   }
   // The start folder is a tie-break only where it is the seat's alone: a lobby or the team root
@@ -585,7 +599,7 @@ export function compare(
       // repair that already says the pane runs no CLI.
       const model = shell ? seat.display : modelOf(seat, agent, live, differences, notes, team, unidentified, registered);
       if (seat.cli === 'codex' && agent.status !== 'working' && featureDialog(live.screens[agent.pane] ?? null)) {
-        rows.push({ name: seat.name, ...idField, state: 'blocked: dialog (Codex settings)', model, pane: agent.pane,
+        rows.push({ name: seat.name, ...idField, state: 'blocked: dialog (Codex settings)', reason: 'dialog', legacy: { state: 'Codex settings dialog' }, model, pane: agent.pane,
           ...(recorded?.start_cwd ? { start_cwd: recorded.start_cwd } : {}) });
         differences.push({ what: `${seat.name}: Codex settings dialog`,
           repair: isLeadSeat(team, seat.name) ? relaunchRepair(team, seat.name, 'plain') : `team restart ${seat.name}` });
@@ -616,6 +630,7 @@ export function compare(
           ...idField,
           state: held.state,
           stored: held.stored,
+          reason: held.reason,
           model,
           pane: agent.pane,
           ...(recorded?.start_cwd ? { start_cwd: recorded.start_cwd } : {}),
@@ -656,6 +671,11 @@ export function compare(
         name: seat.name,
         ...idField,
         state: `${reading.state}${seat.parked ? ', parked' : ''}`,
+        ...(reading.reason === undefined ? {} : { reason: reading.reason }),
+        ...(reading.since === undefined ? {} : { since: reading.since }),
+        legacy: verdict === 'replaced' && (continuity !== 'restored' || agent.name !== seat.name) ? LEGACY_RESTORED
+          : agent.name !== seat.name ? LEGACY_WRONG_NAME
+            : legacyLive({ cli: seat.cli, name: seat.name, status: agent.status, screenText, parked: seat.parked, blockedUnsent }),
         model,
         pane: agent.pane,
         ...(recorded?.start_cwd ? { start_cwd: recorded.start_cwd } : {}),
@@ -775,6 +795,7 @@ export function compare(
         ...idField,
         state: waiting.state,
         stored: waiting.stored,
+        reason: waiting.reason,
         model: seat.display,
         pane: held,
         ...(recorded?.start_cwd ? { start_cwd: recorded.start_cwd } : {}),
@@ -834,6 +855,7 @@ export function compare(
           ...idField,
           state: held.state,
           stored: held.stored,
+          reason: held.reason,
           model: tempModel,
           pane: agent.pane,
           ...(recorded.start_cwd ? { start_cwd: recorded.start_cwd } : {}),
@@ -854,6 +876,9 @@ export function compare(
         name,
         ...idField,
         state: `${reading.state}, temporary`,
+        ...(reading.reason === undefined ? {} : { reason: reading.reason }),
+        ...(reading.since === undefined ? {} : { since: reading.since }),
+        legacy: legacyTemporary(likeCli, agent.status, live.screens[agent.pane]),
         model: tempModel,
         pane: agent.pane,
         ...(recorded.start_cwd ? { start_cwd: recorded.start_cwd } : {}),
@@ -981,6 +1006,7 @@ export function compare(
     }
   }
 
+  for (const row of rows) row.condition = conditionOfRow(row);
   return { rows, differences, notes };
 }
 
