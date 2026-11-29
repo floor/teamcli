@@ -108,7 +108,8 @@ async function closeFailedPane(input: SwapLaunchInput, keep: (said: string) => v
         const seat = { seat: name, cli, pane, workspace, proven: true };
         // A CLI still in front is closed only at the trust dialog its launch stopped at, or ended at
         // its own empty box, and either only over the process this failed launch itself recorded:
-        // none, or the record of the CLI it replaced, is no proof, and nothing is signalled. Then, and
+        // none, or the record of the CLI it replaced, is no proof, and nothing is signalled. Nor is it where
+        // the workspace holds any other pane. Then, and
         // for a line that never ran, the pane must be its own shell at a proven empty prompt.
         const inFront = !paneHoldsOnlyShell(stop?.processes() ?? null);
         if (inFront && (held.launched === undefined || JSON.stringify(held.launched) === JSON.stringify(input.recorded?.launched))) {
@@ -116,7 +117,7 @@ async function closeFailedPane(input: SwapLaunchInput, keep: (said: string) => v
         }
         let why = await closeProblem(seat, stop, agents, held, inFront ? (text) => readScreen(cli, text).kind === 'trust' : false);
         if (why !== null && inFront) {
-          const ended = await endSeatCli(stop, seat, { agents, screen: () => sources.screenText(session, pane, cli), home }, held, profileFor(cli)?.exitTimeout ?? 10);
+          const ended = await endSeatCli(stop, seat, { agents, screen: () => sources.screenText(session, pane, cli), home, panes: () => stop?.panesOf?.(workspace) ?? null }, held, profileFor(cli)?.exitTimeout ?? 10);
           if (ended.ok) why = await closeProblem(seat, stop, agents, held);
         }
         if (why !== null) return `${workspace}: ${why}`;

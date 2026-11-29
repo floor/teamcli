@@ -63,6 +63,8 @@ export type GuardReads = {
   /** Whether the frame's box holds exactly the person's draft the caller saved and gives back: it
    *  stands for the empty box of a SIGTERM, never of a SIGKILL, and waives no other check. */
   savedDraft?(screen: string): boolean;
+  /** The panes of the seat's workspace, for a caller that signals only a CLI alone there. */
+  panes?(): string[] | null;
 };
 
 /** Whether the host's word lets a seat be taken for resting: idle or done, or any word for a
@@ -110,6 +112,9 @@ export function signalProblem(signal: 'SIGTERM' | 'SIGKILL', seat: GuardSeat, re
   if (seat.byConversation === true && (!seat.conversation || entry.session !== seat.conversation || agents.filter((agent) => agent.session === seat.conversation).length !== 1)) {
     return 'its pane is not shown to run the conversation its record names';
   }
+  const shared = reads.panes === undefined ? null : sharedWorkspace(seat.pane, reads.panes());
+  if (shared !== null) return shared.why;
+  if (reads.panes !== undefined && seat.workspace !== undefined && agents.some((agent) => agent.workspace === seat.workspace && agent.pane !== seat.pane)) return 'its workspace holds another pane';
   const status = reads.status === undefined ? entry.status : reads.status();
   if (entry.status === 'working' || entry.status === 'blocked') return `it is no longer free (${entry.status})`;
   if (!restingStatus(status, seat.cli)) return `it is no longer free (${status === 'working' ? 'working' : `herdr reports ${status ?? 'no status'}`})`;
@@ -232,6 +237,13 @@ export async function closeProblem(
   }
 }
 
+/** Why a workspace is not this one pane's alone, or null. */
+export function sharedWorkspace(pane: string, panes: string[] | null): { why: string; settles: boolean } | null {
+  if (panes === null) return { why: 'the panes of its workspace cannot be read', settles: true };
+  if (!panes.includes(pane)) return { why: 'its workspace does not list its pane any more', settles: false };
+  return panes.length === 1 ? null : { why: 'its workspace holds another pane', settles: false };
+}
+
 function closeReading(
   seat: GuardSeat & { workspace: string },
   stop: StopIo,
@@ -247,10 +259,8 @@ function closeReading(
   if (listed === null) return no("the host's agent list cannot be read", true);
   if (listed.some((agent) => agent.pane === seat.pane && agent.workspace !== '' && agent.workspace !== seat.workspace)) return no('its pane is in another workspace now');
   if (listed.some((agent) => (agent.pane === seat.pane || agent.workspace === seat.workspace) && agent.name !== null && agent.name !== seat.seat && agent.name !== seat.title)) return no('its workspace is named for another seat now');
-  const panes = panesOf(seat.workspace);
-  if (panes === null) return no('the panes of its workspace cannot be read', true);
-  if (!panes.includes(seat.pane)) return no('its workspace does not list its pane any more');
-  if (panes.length !== 1) return no('its workspace holds another pane');
+  const shared = sharedWorkspace(seat.pane, panesOf(seat.workspace));
+  if (shared !== null) return shared;
   const processes = stop.processes();
   if (notStarted) {
     // Nothing ran, but a CLI is in front: it must be the very process the launch recorded.

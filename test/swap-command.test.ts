@@ -1600,6 +1600,31 @@ describe.skipIf(managedClaudeSettings() !== null)('a swap whose launch does not 
     });
   }
 
+  test('a sibling seat in the workspace: the failed launch\'s idle CLI at its empty box gets no signal, and nothing closes', async () => {
+    for (const panes of [['pane-new-1', 'pane-sibling'], ['pane-sibling'], [], null]) {
+      place();
+      const world = withStore(fakeHerdr({ ...codexPane, newScreens: [HAIKU_IDLE] }));
+      const presetRestart: NonNullable<SwapCommandOptions['presetRestart']> = async (input) => {
+        expect(input.declare?.().ok).toBe(true);
+        const made = world.sources.upLaunch.createWorkspace('acme', root, 'helper') as { pane: string; workspace: string };
+        world.sources.upLaunch.paneRun('acme', made.pane, 'claude');
+        updateState(join(root, '.agents'), (state) => {
+          (state.sessions.acme ??= { seats: {}, worktrees: {} }).seats.helper = { stage: 'launched', pane: made.pane, workspace: made.workspace, launched: { shell: 100, cli: [101] } };
+        });
+        return { kind: 'not-ready', message: 'helper did not reach a ready prompt' };
+      };
+      // The sibling is there before and after the signal would go; the close alone never saw it.
+      let reads = 0;
+      stopped(world, { panesOf: () => { reads += 1; return panes; } });
+      const ran = await swap(toClaude, OWNER, { sources: world.sources, presetRestart });
+      expect(ran.code).toBe(1);
+      expect(reads).toBeGreaterThan(0);
+      expect(world.did.signals).toEqual([]);
+      expect(world.did.closed).toEqual([]);
+      expect(ran.err).toContain('The pane it left is still open and no key was pressed');
+    }
+  });
+
   test('a reused old workspace is never closed by the rollback', async () => {
     place();
     const world = withStore(fakeHerdr({ ...codexPane, newScreens: [CODEX_IDLE] }));
