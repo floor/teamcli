@@ -17,6 +17,7 @@ import {
 import type { CheckContext, Report, SeatObservation } from '../src/watch/check.ts';
 import { providerError } from '../src/watch/checks/provider-error.ts';
 import type { Screen } from '../src/watch/screen.ts';
+import { limitContextOf, wallOf } from '../src/quota/limit-reset.ts';
 
 const REASON = 'context full and out of quota: compaction failed on the usage limit';
 
@@ -203,6 +204,34 @@ describe('a quota wall is reported once', () => {
     ]);
     expect(again(T0 + 5 * STEP, T0 + 11 * STEP)).toEqual([]);
     expect(readBlockingLedger(dir).sessions.s?.['seat-a']?.since).toBe(T0);
+  });
+
+  test('a wall read again after a clean prompt is another wall: it owes nothing to the spent wake, and is told by no second notice', () => {
+    const dir = watchDir();
+    const rule = onceRule();
+    runPass(dir, rule, [wall('seat-a', '5h')], T0);
+    // A fast recovery: no turn is seen, only the prompt without the wall.
+    expect(quota(runPass(dir, rule, [idle('seat-a')], T0 + STEP).reports)).toEqual([]);
+    const again = applyBlockingNotices(dir, {
+      session: 's', reports: providerError.run(wall('seat-a', '5h'), onceRule().ctx), seats: [blockingSeatOf(wall('seat-a', '5h'), new Set())],
+      now: T0 + 2 * STEP, raised: new Map([['seat-a', T0]]),
+    });
+    expect(again.reports).toEqual([]);
+    runPass(dir, rule, [wall('seat-a', '5h')], T0 + 3 * STEP);
+    expect(readBlockingLedger(dir).sessions.s?.['seat-a']).toMatchObject({ since: T0, wallSince: T0 + 2 * STEP });
+    const reading = limitContextOf(dir, 's', 'seat-a', T0 + 4 * STEP);
+    expect(reading.seenAt?.('5h')).toBe(T0 + 2 * STEP);
+    expect(wallOf({ kind: 'in', value: '5h' }, reading)).not.toBe(wallOf({ kind: 'in', value: '5h' }, { now: T0, seenAt: () => T0 }));
+  });
+
+  test('a turn over the wall, or a screen nothing places, opens no other wall', () => {
+    const dir = watchDir();
+    const rule = onceRule();
+    runPass(dir, rule, [wall('seat-a', '5h')], T0);
+    runPass(dir, rule, [{ ...idle('seat-a'), screen: { kind: 'unknown' } as Screen }], T0 + STEP);
+    runPass(dir, rule, [wall('seat-a', '5h', true)], T0 + 2 * STEP);
+    runPass(dir, rule, [wall('seat-a', '5h')], T0 + 3 * STEP);
+    expect(readBlockingLedger(dir).sessions.s?.['seat-a']).not.toHaveProperty('wallSince');
   });
 
   test('a stopped seat drops its wall without a notice, and other reports pass untouched', () => {

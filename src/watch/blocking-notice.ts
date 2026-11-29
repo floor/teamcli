@@ -39,6 +39,11 @@ export type BlockingEntry = {
   workingSince?: number;
   /** The wake past this wall's reset that was refused again, as already reported. */
   raisedAt?: number;
+  /** When a clean prompt with the wall gone was last seen: no proof the wall ended, and the next
+   *  wall is another episode. */
+  goneAt?: number;
+  /** When the wall now held was first read, where it followed such a prompt. */
+  wallSince?: number;
 };
 
 export type BlockingLedger = { v: 1; sessions: Record<string, Record<string, BlockingEntry>> };
@@ -140,10 +145,19 @@ export function foldBlockingReports(
     fresh.add(seat);
     reports.push(report);
   }
+  const states = new Map(input.seats.map((seat) => [seat.name, seat.state]));
+  for (const [seat, entry] of Object.entries(held)) {
+    const state = states.get(seat);
+    if (state === 'idle') entry.goneAt ??= input.now;
+    if (entry.goneAt !== undefined && (state === 'wall' || walls.has(seat))) {
+      entry.wallSince = input.now;
+      delete entry.goneAt;
+    }
+  }
   // The check says the same wall once, so a refusal after its reset is told from the ledger.
   for (const [seat, woken] of input.raised ?? []) {
     const entry = held[seat];
-    if (entry === undefined || fresh.has(seat) || entry.raisedAt === woken) continue;
+    if (entry === undefined || fresh.has(seat) || entry.raisedAt === woken || entry.wallSince === input.now) continue;
     entry.raisedAt = woken;
     entry.loggedAt = input.now;
     const text = `${entry.condition}${RAISED_WORDS}`;
@@ -158,7 +172,6 @@ export function foldBlockingReports(
       entry.loggedAt = input.now;
     }
   }
-  const states = new Map(input.seats.map((seat) => [seat.name, seat.state]));
   for (const seat of Object.keys(held)) {
     if (walls.has(seat)) continue;
     const state = states.get(seat);

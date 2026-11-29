@@ -227,7 +227,7 @@ export function limitContextOf(dir: string, session: string, seat: string, now: 
     now,
     seenAt: (reset) => {
       const entry = readBlockingLedger(dir).sessions[session]?.[seat];
-      if (entry !== undefined && entry.condition.includes(reset)) return entry.since;
+      if (entry !== undefined && entry.condition.includes(reset)) return entry.wallSince ?? entry.since;
       const mark = tokenMarkSeen(dir, seat);
       return mark !== null && mark.reset === reset ? mark.since : null;
     },
