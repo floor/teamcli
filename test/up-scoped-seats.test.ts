@@ -395,6 +395,21 @@ test("a seat whose launched process still runs short of ready, unseen by herdr, 
   made.sources.launch!.agents = () => [];
   const dry = testIo(root, { kind: 'owner' });
   expect(await runUp(['--dry-run'], dry, made.sources), dry.out + dry.err).toBe(0);
-  expect(dry.out).toContain(`${SEAT}: its launched process still runs in pane ${PANE} but never reached ready; nothing typed into it (team restart ${SEAT} relaunches it)`);
+  expect(dry.out).toContain(`${SEAT}: its launched process still runs in pane ${PANE} but never reached ready; nothing typed into it (team restart ${SEAT} --abandon closes it and relaunches it)`);
   expect(dry.out).not.toContain(`pane run ${PANE}`);
+});
+
+test('a ready seat whose launched process still runs, unseen by herdr, is never launched beside', async () => {
+  record();
+  retainHelper();
+  for (const flags of [['--dry-run'], []]) {
+    const made = sources(SESSION_ID, { processes: SAME });
+    made.sources.agents = () => [];
+    made.sources.launch!.agents = () => [];
+    const io = testIo(root, { kind: 'owner' });
+    await runUp(flags, io, made.sources);
+    expect(io.out + io.err).toContain(`its launched process still runs in pane ${PANE}, which the host lists as no agent; nothing launched beside it`);
+    expect(made.trace.runs.filter((run) => JSON.stringify(run).includes('claude'))).toEqual([]);
+    expect(io.out).not.toContain(`workspace create --cwd ${SEAT}`);
+  }
 });

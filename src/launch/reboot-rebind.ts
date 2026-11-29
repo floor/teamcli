@@ -18,9 +18,10 @@
 // Anything weaker is refused. The caller has already proven the pane's place (the live agent is
 // uniquely placed on the recorded pane, named for this seat or unnamed) and re-reads it after.
 import { launchedIdentity, seatProcessVerdict, type LaunchedIdentity } from './identity.ts';
-import { reportedLiveAgent } from './agent.ts';
+import { reportedAgentIsCli, reportedLiveAgent } from './agent.ts';
 import { profileFor } from '../profiles/index.ts';
-import type { PaneProcesses } from '../herdr.ts';
+import type { HerdrAgent, PaneProcesses } from '../herdr.ts';
+import type { SeatState } from '../state.ts';
 import type { ProcessParent } from '../process-parent-adapter.ts';
 
 /** Clock granularity of a process start reading (one second) plus a small margin. */
@@ -185,4 +186,30 @@ export function rebootRebindProof(input: RebootRebindInput): RebootRebind {
     return no('the pane does not hold the recorded launched CLI process, and its live shell is not a later start than the recorded launch');
   }
   return { ok: true, launched: next, shell: next.shell, shellStart, tree };
+}
+
+/**
+ * The host's one entry on the seat's recorded pane, listed under no name, while the launch's own
+ * process is proven in front of it (`sameGeneration`, births read): the seat, its name dropped by
+ * the host. Undefined where any of it is not so: another CLI or workspace, the seat's name on
+ * another pane, or another seat's record of this one.
+ */
+export function ownProcessEntry(input: {
+  name: string;
+  cli: string;
+  recorded: Pick<SeatState, 'pane' | 'workspace' | 'launched' | 'pane_shell_start'>;
+  agents: readonly HerdrAgent[];
+  processes: PaneProcesses | null;
+  startOf: (pid: number) => number | null;
+  records: Readonly<Record<string, Pick<SeatState, 'pane'>>>;
+}): HerdrAgent | undefined {
+  const { name, recorded, agents } = input;
+  if (recorded.pane === undefined || agents.some((one) => one.name === name)) return undefined;
+  if (Object.entries(input.records).some(([other, held]) => other !== name && held.pane === recorded.pane)) return undefined;
+  const on = agents.filter((one) => one.pane === recorded.pane);
+  const entry = on[0];
+  if (on.length !== 1 || entry === undefined || (entry.name !== null && entry.name !== '')) return undefined;
+  if (recorded.workspace !== undefined && entry.workspace !== '' && entry.workspace !== recorded.workspace) return undefined;
+  if (!reportedAgentIsCli(entry.agent, input.cli, profileFor(input.cli)?.processNames ?? [])) return undefined;
+  return sameGeneration(recorded.launched, recorded.pane_shell_start, input.processes, input.startOf) ? entry : undefined;
 }

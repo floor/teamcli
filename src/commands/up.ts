@@ -1996,7 +1996,7 @@ function seatPlan(
             stage: 'ready',
             pane: recorded.pane,
             workspace: recorded.workspace,
-            unidentifiedHold: `its host name is gone from ${recorded.pane}, where its own launched process still runs, and the pane was not renamed back: ${proof.why}`,
+            unidentifiedHold: `its host name is gone from ${recorded.pane}, where its own launched process still runs, and the pane was not renamed back: ${proof.why} (team up --rebind ${seat.name} names it and records its conversation where its process proves it)`,
           };
         }
       }
@@ -2006,6 +2006,17 @@ function seatPlan(
         stage: 'ready',
         ...(listed ? { pane: listed.pane, workspace: listed.workspace } : {}),
         ...restartNote(team, seat, recorded, home, root, session, worktree),
+      };
+    }
+    // Nothing the host lists is the seat, and its launch's own process still runs on its pane: a live
+    // CLI is never launched beside.
+    if (verdict === 'same' && recorded.pane && recorded.workspace) {
+      return {
+        ...planned,
+        stage: 'ready',
+        pane: recorded.pane,
+        workspace: recorded.workspace,
+        unidentifiedHold: `its launched process still runs in pane ${recorded.pane}, which the host lists as no agent; nothing launched beside it (look at the pane)`,
       };
     }
     return planned;
@@ -2022,7 +2033,7 @@ function seatPlan(
       pane: recorded.pane,
       workspace: recorded.workspace,
       agentLive: true,
-      liveHold: `its launched process still runs in pane ${recorded.pane} but never reached ready; nothing typed into it (team restart ${seat.name} relaunches it)`,
+      liveHold: `its launched process still runs in pane ${recorded.pane} but never reached ready; nothing typed into it (team restart ${seat.name} --abandon closes it and relaunches it)`,
     };
   }
   const workspaceLive =

@@ -585,6 +585,50 @@ describe('one-seat rebind while the recorded CLI is working', () => {
     expect(seatOf(WORKER)?.agent_session).toBe(SES);
   });
 
+  describe('the recorded process, by its births, proves an unnamed or socketless pane', () => {
+    const born = (over: { agents?: HerdrAgent[]; starts?: (pid: number) => number | null; processes?: PaneProcesses } = {}) => {
+      const made = ready();
+      unlinkSync(join(sockets, '200.sock'));
+      updateState(dir, (file) => { Object.assign(file.sessions[SESSION]!.seats[WORKER]!, { launched: { ...RECORDED, cli_start: [7] }, pane_shell: RECORDED.shell, pane_shell_start: 6 }); });
+      made.sources.launch!.processStartOf = over.starts ?? ((pid) => (pid === RECORDED.shell ? 6 : 7));
+      if (over.processes !== undefined) made.sources.launch!.processInfo = () => over.processes!;
+      if (over.agents !== undefined) made.sources.launch!.agents = () => over.agents!;
+      return made;
+    };
+    const row = (over: Partial<HerdrAgent> = {}): HerdrAgent => ({ ...liveAgent(WORKER, PANE, SPACE), name: null, session: next, ...over });
+
+    test('an unnamed pane is named back, and its new conversation recorded', async () => {
+      const made = born({ agents: [row()] });
+      const io = testIo(root, { kind: 'owner' });
+      expect(await runUp(['--rebind', WORKER], io, made.sources), said(io)).toBe(0);
+      expect(seatOf(WORKER)?.agent_session).toBe(next);
+      expect(findAgent(home, { team: teamIdOf(root), seat: WORKER })?.reach.agent_session).toBe(next);
+      expect(io.out).toContain('its pane is named back');
+    });
+    for (const [name, over] of [
+      ['a birth that differs', { agents: [row()], starts: () => 9 }],
+      ['a birth that cannot be read', { agents: [row()], starts: () => null }],
+      ['another process in front', { agents: [row()], processes: { shell: 100, foreground: [999] } }],
+      ['a pane of another CLI', { agents: [row({ agent: 'codex' })] }],
+      ['a pane named for another seat', { agents: [row({ name: SPARE })] }],
+      ['another pane named for the seat', { agents: [row(), row({ name: WORKER, pane: TWO_PANE, session: 'x' })] }],
+      ['a conversation another pane reports too', { agents: [row(), row({ name: SPARE, pane: TWO_PANE })] }],
+    ] as const) {
+      test(`${name} refuses, and changes nothing`, async () => {
+        const made = born(over as never);
+        expect(await runUp(['--rebind', WORKER], testIo(root, { kind: 'owner' }), made.sources)).toBe(1);
+        expect(seatOf(WORKER)?.agent_session).toBe(SES);
+        expect(findAgent(home, { team: teamIdOf(root), seat: WORKER })?.reach.agent_session).toBe(SES);
+      });
+    }
+    test('a pane another seat\'s record names refuses', async () => {
+      const made = born({ agents: [row()] });
+      updateState(dir, (file) => { file.sessions[SESSION]!.seats[SPARE] = { stage: 'ready', pane: PANE, workspace: SPACE }; });
+      expect(await runUp(['--rebind', WORKER], testIo(root, { kind: 'owner' }), made.sources)).toBe(1);
+      expect(seatOf(WORKER)?.agent_session).toBe(SES);
+    });
+  });
+
   test('an unproved socket cannot rebind the seat', async () => {
     const made = ready();
     unlinkSync(join(sockets, '200.sock'));

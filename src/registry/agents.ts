@@ -481,10 +481,12 @@ export function recordProvenSeatConversation(
   dir: string,
   held: SeatState,
   conversation: string,
-  address: string,
+  address: string | null,
   live?: () => boolean,
+  /** The recorded launch lines that followed the conversation, written with it. */
+  lines?: { launch?: string; launch_line?: string },
 ): boolean {
-  if (!isAgentId(expected.id) || expected.cli !== 'claude-code' || expected.lifecycle !== 'running'
+  if (!isAgentId(expected.id) || (expected.cli !== 'claude-code' && address !== null) || expected.lifecycle !== 'running'
     || !conversation.trim() || /[\x00-\x1f\x7f]/.test(conversation)
     || !held.launched || held.pane !== expected.reach.pane
     || !held.agent_session || held.agent_session !== expected.reach.agent_session
@@ -498,7 +500,7 @@ export function recordProvenSeatConversation(
       || current.reach.seat !== expected.reach.seat || current.reach.pane !== expected.reach.pane
       || current.reach.agent_session !== expected.reach.agent_session
       || current.reach.address !== expected.reach.address || current.provenance.seq !== expected.provenance.seq) return false;
-    const next = patchedAgent(current, { reach: { agent_session: conversation, address } });
+    const next = patchedAgent(current, { reach: { agent_session: conversation, address }, ...(lines?.launch === undefined ? {} : { launch: lines.launch }) });
     const problem = invalid(next);
     if (problem) throw new Error(`cannot update ${expected.id}: ${problem}`);
     const written = updateState(dir, (state) => {
@@ -507,6 +509,7 @@ export function recordProvenSeatConversation(
       // The caller's live proof, read again inside both locks, right before the first change.
       if (live !== undefined && !live()) return false;
       seat.agent_session = conversation;
+      if (lines?.launch_line !== undefined) seat.launch_line = lines.launch_line;
       return true;
     }, { writeWhen: (result) => result });
     if (!written) return false;

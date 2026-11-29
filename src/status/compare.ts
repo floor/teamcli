@@ -242,7 +242,7 @@ export type SeatBinding = {
    *  binds the seat to; `name`: herdr names the pane for the seat; `folder`: the pane runs the
    *  seat's CLI in the seat's own start folder, which no other seat shares; `workspace`: the
    *  pane stands in the workspace the state recorded for the seat. */
-  by: 'conversation' | 'name' | 'folder' | 'workspace';
+  by: 'conversation' | 'name' | 'process' | 'folder' | 'workspace';
 };
 
 /**
@@ -296,6 +296,20 @@ export function bindSeats(
     // herdr's own name is its word for the pane: it is taken whatever else this pass bound.
     const named = live.agents.find((agent) => agent.name === seat.name);
     if (named !== undefined) bind(seat.name, named, 'name');
+  }
+  // The host can drop a pane's name while the launch's own process runs on (a `/clear` does, and the
+  // conversation is then another): that process in front of the recorded pane is the seat.
+  for (const seat of team.seats) {
+    if (bound.has(seat.name)) continue;
+    const recorded = state.seats[seat.name];
+    if (recorded?.pane === undefined || recorded.launched === undefined) continue;
+    if (Object.entries(state.seats).some(([other, held]) => other !== seat.name && held.pane === recorded.pane)) continue;
+    const on = live.agents.filter((agent) => agent.pane === recorded.pane);
+    const agent = on[0];
+    if (on.length !== 1 || agent === undefined || taken.has(agent.pane) || !unnamed(agent)) continue;
+    if (recorded.workspace !== undefined && agent.workspace !== '' && agent.workspace !== recorded.workspace) continue;
+    if (agent.agent !== null && agent.agent !== '' && !reportedAgentIsCli(agent.agent, seat.cli, profileFor(seat.cli)?.processNames ?? [])) continue;
+    if (seatProcessVerdict(recorded.launched, live.processes?.[agent.pane] ?? null) === 'same') bind(seat.name, agent, 'process');
   }
   // The start folder is a tie-break only where it is the seat's alone: a lobby or the team root
   // that several seats start in names none of them.
@@ -533,7 +547,17 @@ export function compare(
           && (binding.by === 'folder' || recorded?.pane === agent.pane) && runsSeatCli(seat, agent, live));
       // The conversation is the seat's identity: a pane that runs another one is not the seat, even
       // with the launch's own process still in front. `team restart` refuses it the same way.
-      if (verdict !== 'replaced' && otherConversation) {
+      // Its own launch's process in front of its recorded pane is the seat, whatever conversation the
+      // CLI moved to: the pane's state is its state, and the rebind records the conversation.
+      const ownProcess = verdict === 'same' && recorded?.pane === agent.pane;
+      if (ownProcess && otherConversation) {
+        differences.push({
+          what: `${seat.name}: its pane runs conversation ${agent.session}, and its record names ${recordedSession}${agent.name === seat.name ? '' : `; the agent in ${agent.pane} is unnamed`}`,
+          repair: `team up --rebind ${seat.name}`,
+          needs: 'approve',
+        });
+      }
+      if (verdict !== 'replaced' && otherConversation && !ownProcess) {
         rows.push({ name: seat.name, ...idField, untrusted: true, state: 'unknown', model: '-', pane: agent.pane });
         differences.push({
           what: `${seat.name}: its pane runs conversation ${agent.session}, and its record names ${recordedSession}`,
@@ -574,7 +598,7 @@ export function compare(
       // The pane is the seat's by its conversation, folder or workspace, and herdr has lost the
       // seat's name for it. A recorded launch on its own pane that the restore proof holds is
       // re-tied by `team up` (name and records both); any other is put right by the rename.
-      if (agent.name !== seat.name) {
+      if (agent.name !== seat.name && !(ownProcess && otherConversation)) {
         const proof = recorded?.launched === undefined ? null
           : restoreProofAt(seat, recorded, live, agent.pane, recordedSession, route === undefined ? undefined : restoreWorktreeOf(team, route.root, state, seat.name));
         differences.push(proof !== null && proof.kind !== 'none'
@@ -804,6 +828,17 @@ export function compare(
         ...(recorded?.start_cwd ? { start_cwd: recorded.start_cwd } : {}),
       });
       differences.push(waiting.difference);
+      continue;
+    }
+    // The launch's own process still in front of the recorded pane is a live CLI, whatever the host
+    // lists: nothing here may start another beside it.
+    if (recorded?.pane !== undefined && seatProcessVerdict(recorded.launched, live.processes?.[recorded.pane] ?? null) === 'same') {
+      const on = live.agents.find((agent) => agent.pane === recorded.pane);
+      rows.push({ name: seat.name, ...idField, untrusted: true, state: 'unknown', model: '-', pane: recorded.pane });
+      differences.push({
+        what: `${seat.name}: its launched process still runs in ${recorded.pane}, which the host lists ${on === undefined ? 'as no agent' : on.name ? `as "${on.name}"` : 'as another agent'}`,
+        repair: 'look at the pane',
+      });
       continue;
     }
     rows.push({

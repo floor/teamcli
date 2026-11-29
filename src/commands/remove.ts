@@ -1095,6 +1095,8 @@ export async function stopRunning(input: {
   closeRecord?: Parameters<typeof closeProblem>[3];
   /** The caller's proof of a pane the record does not name (`bindPane`). */
   binding?: Extract<PaneBinding, { kind: 'proven' }>;
+  /** The caller proved the pane by its launch's own process; the host lists it under no name. */
+  unnamed?: true;
 }): Promise<boolean> {
   const launch = input.sources.launch;
   if (!launch) {
@@ -1128,6 +1130,7 @@ export async function stopRunning(input: {
         seat: seatName, cli, pane,
         workspace: seat.workspace,
         ...(input.binding?.by === 'conversation' ? { byConversation: true } : {}),
+        ...(input.unnamed === true ? { proven: true } : {}),
         conversation: input.conversation === undefined ? record?.agent_session : input.conversation ?? undefined,
       }, {
         agents: () => freshAgents(sources, sessionName),

@@ -76,7 +76,8 @@ where one exists, the copy stored with its launch where none does — against th
 herdr reports for each pane. The two records must agree: a record for another team, seat, CLI or
 herdr session, or a state naming another session than the record, binds nothing, and a state's
 copy never overrules a record it disagrees with. Where no pane holds that conversation, herdr's
-name for the seat binds it, then the pane running the seat's CLI in the seat's own start folder
+name for the seat binds it, then its launch's own process, still in front of the recorded pane whose
+name the host dropped (a `/clear` drops it), then the pane running the seat's CLI in the seat's own start folder
 (a folder no other seat starts in), then a pane in the workspace the state recorded that carries
 no other conversation. A pane id binds a seat only inside the session that recorded it, never
 alone. A pane bound so that lost its herdr name is read as the seat, and the difference is
@@ -86,11 +87,12 @@ when another pane wears the seat's name.
 A pane herdr resumed after a restart — a new shell pid, a process `team` did not launch — is the
 seat while it holds the seat's conversation, or, where no conversation is known on one side, while
 it is the pane the state recorded and runs the seat's own CLI: how the process started is launch
-history, never a row state. A pane that runs another conversation or another CLI, whose records
+history, never a row state. The launch's own process in front of the recorded pane is always the seat, its state
+its screen's: another conversation there is a difference, repaired with `team up --rebind <seat>`.
+A seat whose launched process lives is never `not running`: one the host lists as no agent reads
+`unknown`, and the difference names the pane. A restored pane that runs another conversation or another CLI, whose records
 disagree, or whose seat starts through a launcher and names no conversation, reads `unknown` with
-a difference. Another conversation on the recorded pane is repaired with what `team restart <seat>
---dry-run` names ([the way back](restart.md), which closes nothing), or by looking at the pane for
-a lead's. The rest: `team restart <seat> --abandon` for a seat that is not a lead while herdr still
+a difference: `team restart <seat> --abandon` for a seat that is not a lead while herdr still
 names that seat on the pane the state recorded, `look at the pane` where it does not, and, for a
 lead's own seat, a note naming what the pane runs and no difference at all. The flag is named in
 the repair, never assumed: a plain restart only leaves that pane as it is, and `--abandon` is

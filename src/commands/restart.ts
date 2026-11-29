@@ -84,6 +84,8 @@ import { currentCodexRecipe } from '../launch/features.ts';
 import { featureDialogClose } from '../launch/reboot.ts';
 import { plainLine, plainText } from '../launch/plain.ts';
 import { proveSeatRebind } from './up-rebind.ts';
+import { ownProcessEntry } from '../launch/reboot-rebind.ts';
+import { processStartOf } from '../watch/pane.ts';
 import { formatPlan, registryLaunches, upPlan, type DownSeat, type Step, type UpSeat } from '../launch/plan.ts';
 import { seatDesktopControl } from '../launch/desktop-control.ts';
 import { launcherCoverRefusal } from '../launch/launcher-cover.ts';
@@ -1133,7 +1135,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
 
   // Inspect the target seat's current pane before any preflight or stop.
   let continuitySession = input.command === 'restart' ? (input.continuity ?? input.resume) : undefined;
-  const inspected = inspectSeat(session, name, declared, recordedSeat, agents, abandon, owner, sources, input.broken === true, input.command === 'restart', continuitySession);
+  const inspected = inspectSeat(session, name, declared, recordedSeat, agents, abandon, owner, sources, input.broken === true, input.command === 'restart', continuitySession, readState(dir).sessions[session]?.seats ?? {});
   if (inspected.kind === 'replaced') return { kind: 'replaced', takeable: inspected.takeable };
   if (inspected.kind === 'abandon-working') return { kind: 'abandon-working' };
   // A seat whose conversation changed in place (a `/clear`) has a way back that loses nothing: the
@@ -1415,7 +1417,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
         logLine(dir, 'restart', callerText, said, sources.now());
       }
     }
-    const rechecked = inspectSeat(session, name, declared, freshRecorded, freshAgents, abandon, owner, sources, input.broken === true, input.command === 'restart', continuitySession);
+    const rechecked = inspectSeat(session, name, declared, freshRecorded, freshAgents, abandon, owner, sources, input.broken === true, input.command === 'restart', continuitySession, readState(dir).sessions[session]?.seats ?? {});
     if (rechecked.kind === 'replaced') return { kind: 'replaced', takeable: rechecked.takeable };
     if (rechecked.kind === 'abandon-working') return { kind: 'abandon-working' };
     if (rechecked.kind === 'busy') return input.selfRequest !== undefined ? deferredOf(busyText(rechecked)) : { kind: 'busy', message: busyText(rechecked) };
@@ -1561,7 +1563,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
         if (handoverPath === undefined && checkpoint !== null) handoverAsked = checkpoint.path;
         const fresh = sources.agents(session);
         if (fresh === null) return { kind: 'herdr' };
-        const seen = inspectSeat(session, name, declared, readState(dir).sessions[session]?.seats[name], fresh, abandon, owner, sources, input.broken === true, input.command === 'restart', continuitySession);
+        const seen = inspectSeat(session, name, declared, readState(dir).sessions[session]?.seats[name], fresh, abandon, owner, sources, input.broken === true, input.command === 'restart', continuitySession, readState(dir).sessions[session]?.seats ?? {});
         if (seen.kind === 'replaced') return { kind: 'replaced', takeable: seen.takeable };
         if (seen.kind === 'abandon-working') return { kind: 'abandon-working' };
         if (seen.kind === 'busy') return input.selfRequest !== undefined ? deferredOf(busyText(seen)) : { kind: 'busy', message: busyText(seen) };
@@ -1640,6 +1642,8 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
           keepPane: !closesDialog,
           conversation: boundConversation() ?? null,
           ...(binding?.kind === 'proven' ? { binding } : {}),
+          // Its launch's own process proved it: the host's missing name is no other seat's.
+          ...(stopObs.agent.name === null && stopObs.proven === undefined ? { unnamed: true as const } : {}),
           ...(closeRecord() === undefined ? {} : { closeRecord: closeRecord() }),
           // The one-row draft copied above, exactly, stands for an empty box: the copy is pasted back.
           ...(draftText === undefined || draftCopy === undefined ? {} : { savedDraft: draftText }),
@@ -2146,6 +2150,7 @@ function inspectSeat(
    *  box to the seat's own work — the queue stands and the swap waits, never typing over it. */
   draftCapture = true,
   continuitySession?: string,
+  records: Readonly<Record<string, SeatState>> = {},
 ): InspectedSeat {
   const proc = recorded?.launched && recorded.pane && sources.upLaunch.processInfo
     ? sources.upLaunch.processInfo(session, recorded.pane)
@@ -2204,7 +2209,25 @@ function inspectSeat(
   if (matched.length > 1) {
     return { kind: 'busy', message: `${name}: herdr lists more than one agent of this name; left as it is` };
   }
-  const agent = matched[0] ?? restored;
+  // The host can drop the seat's name while its launch's own process runs on (a `/clear` does). That
+  // process, at its births, in front of the recorded pane is the seat; where that is not proven, a
+  // live recorded process is never launched beside.
+  const own = matched.length === 0 && restored === undefined && recorded?.pane !== undefined && verdict === 'same'
+    ? ownProcessEntry({ name, cli: declared.cli, recorded, agents, processes: proc, startOf: sources.upLaunch.processStartOf ?? processStartOf, records })
+    : undefined;
+  // Only the caller's `--abandon` takes one the host lists as no agent, or otherwise: its recorded
+  // workspace is closed, and never a pane named for another seat or recorded by one.
+  const onPane = agents.find((one) => one.pane === recorded?.pane);
+  const abandoned = abandon && own === undefined && matched.length === 0 && restored === undefined && verdict === 'same'
+    && recorded?.pane !== undefined && recorded.workspace !== undefined && (onPane === undefined || onPane.name === null)
+    && (onPane === undefined || onPane.workspace === recorded.workspace)
+    && !Object.entries(records).some(([other, held]) => other !== name && held.pane === recorded.pane)
+    ? onPane ?? { name: null, agent: null, pane: recorded.pane, workspace: recorded.workspace, status: 'unknown', cwd: null }
+    : undefined;
+  if (matched.length === 0 && restored === undefined && verdict === 'same' && own === undefined && abandoned === undefined) {
+    return { kind: 'busy', message: `${name}: a process of its launch's pid is in front of ${recorded?.pane ?? 'its pane'}, and it is not proven its launch's there (the host lists the pane ${agents.some((one) => one.pane === recorded?.pane) ? 'otherwise than its record' : 'as no agent'}, or its birth differs); left as it is, nothing launched beside it (look at the pane; team up --rebind ${name} ties it where its proof holds, and team restart ${name} --abandon closes it)` };
+  }
+  const agent = matched[0] ?? restored ?? own ?? abandoned;
   // The conversation the records bind is the seat's: a pane that runs another one is not the seat
   // to stop, even with the launch's own process still in front, and a resume would start the
   // other. Only an explicit `--abandon` takes it.
@@ -2212,7 +2235,7 @@ function inspectSeat(
   if (agent !== undefined && !abandon && bound !== undefined && bound !== '' && agent.session !== undefined && agent.session !== '' && agent.session !== bound) {
     return {
       kind: 'busy',
-      message: `${name}: its pane runs conversation ${plainLine(agent.session)}, and its record names ${plainLine(bound)}; left as it is`,
+      message: `${name}: its pane runs conversation ${plainLine(agent.session)}, and its record names ${plainLine(bound)}${agent.name === null ? `; the agent in ${agent.pane} is unnamed` : ''}; left as it is`,
       otherConversation: { live: agent.session, recorded: bound },
     };
   }

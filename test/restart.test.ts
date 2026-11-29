@@ -4440,6 +4440,56 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     expect(run.did.runs.join('\n')).not.toContain('ses_keep');
   });
 
+  for (const [name, launch, declared, ends] of [
+    ['TeamCLI\'s own selection on the recorded line', 'claude --model claude-opus-5-5 --resume ses_keep', undefined, true],
+    ['an older selection on the recorded line', 'claude --model claude-opus-5-5 --resume ses_older', undefined, true],
+    ['a person\'s own selection in the declared line', 'claude --model claude-opus-5-5 --resume ses_pinned', 'claude --model claude-opus-5-5 --resume ses_pinned', false],
+  ] as const) {
+    test(`a cleared seat with ${name}: rebind names it and records the new conversation, and ${ends ? 'the restart after it resumes that one' : 'says what the restart needs'}`, async () => {
+      const { fixture, run } = seeded({ registry: 'ses_keep', state: 'ses_keep', launched: true, launch, ...(declared === undefined ? {} : { yaml: TEAM_YAML.replace(/(name: worker[\s\S]*?launch: ).*/, `$1${declared}`) }) });
+      registerDefaultChannel(fixture);
+      updateState(fixture.dir, (state) => { Object.assign(state.sessions.acme!.seats.worker!, { launched: { shell: 100, cli: [200], cli_start: [1] }, pane_shell: 100, pane_shell_start: 1, launch_line: launch }); });
+      run.sources.sockets = join(fixture.base, 'no-socks');
+      let exited = false;
+      const stopIo = run.sources.launch!.stopIo!;
+      run.sources.launch!.stopIo = (session, pane, seat) => {
+        const io = stopIo(session, pane, seat);
+        return { ...io, signal: (pid, sent) => { exited = true; return io.signal(pid, sent); } };
+      };
+      run.sources.upLaunch.processInfo = (_session, pane) => (pane === 'pane-old' ? { shell: 100, foreground: [exited ? 100 : 200] } : { shell: 700, foreground: [701] });
+      run.sources.upLaunch.processStartOf = () => 1;
+      const given: { name: string | null } = { name: null };
+      const rename = run.sources.upLaunch.renameAgent;
+      run.sources.upLaunch.renameAgent = (session, pane, to) => { if (pane === 'pane-old') { given.name = to; return true; } return rename(session, pane, to); };
+      for (const host of [run.sources, run.sources.upLaunch]) {
+        const listed = host.agents.bind(host);
+        host.agents = (session: string) => (listed(session) ?? []).map((one) => (one.pane === 'pane-old' ? { ...one, name: given.name, session: 'ses_live' } : one));
+      }
+      const refused = testIo(fixture.root, { kind: 'owner' });
+      expect(await runRestart(['worker'], refused, run.sources)).toBe(1);
+      expect(run.did.created).toBe(0);
+      const up = testIo(fixture.root, { kind: 'owner' });
+      expect(await runUp(['--rebind', 'worker'], up, { ...run.sources, launch: run.sources.upLaunch } as never), up.err).toBe(0);
+      expect(up.out).toContain('rebound to the live conversation');
+      expect(given.name).toBe('worker');
+      const record = findAgent(fixture.home, { team: teamIdOf(fixture.root), seat: 'worker' })!;
+      expect(record.reach.agent_session).toBe('ses_live');
+      expect(readState(fixture.dir).sessions.acme?.seats.worker?.agent_session).toBe('ses_live');
+      const io = testIo(fixture.root, { kind: 'owner' });
+      if (ends) {
+        expect(record.launch).not.toContain('--resume');
+        expect(await runRestart(['worker'], io, run.sources), io.err).toBe(0);
+        expect(run.did.runs.join('\n')).toContain('--resume ses_live');
+        expect(run.did.signals).toEqual(['200:SIGTERM']);
+      } else {
+        expect(up.out).toContain('its declared launch line names a conversation of its own');
+        expect(record.launch).toBe(launch);
+        expect(await runRestart(['worker'], io, run.sources)).toBe(1);
+        expect(run.did.signals).toEqual([]);
+      }
+    });
+  }
+
   test('an in-place conversation change names the rebind exactly when its proof holds, and the restart after it resumes the live one', async () => {
     const { fixture, run } = seeded({ registry: 'ses_keep', state: 'ses_keep', launched: true });
     registerDefaultChannel(fixture);
@@ -5058,6 +5108,71 @@ describe('independent checks: a restart stops its seat without typing', () => {
     expect(did.signals).toEqual([]);
     expect(did.closed).toEqual([]);
     expect(io.out).toContain('its pane runs another conversation than its record names; nothing was signalled');
+  });
+
+  // After `/clear` the host drops the seat's name and reports a new conversation; pane, shell and
+  // process are the record's (2026-11-29).
+  const cleared = (over: { session?: string; birth?: number; listed?: boolean; workspace?: string; agent?: string } = {}) => {
+    const fixture = makeFixture();
+    updateState(fixture.dir, (state) => {
+      (state.sessions.acme ??= emptySession()).seats.worker = { stage: 'ready', pane: 'pane-old', workspace: 'ws-old', id: 'seat_0123456789ab', launched: { shell: 300, cli: [301], cli_start: [1] }, pane_shell: 300, pane_shell_start: 1, agent_session: 'ses_keep' };
+    });
+    const run = makeHarness(fixture);
+    let exited = false;
+    const stopIo = run.sources.launch!.stopIo!;
+    run.sources.launch!.stopIo = (session, pane, seat) => {
+      const io = stopIo(session, pane, seat);
+      return { ...io, signal: (pid, sent) => { exited = true; return io.signal(pid, sent); } };
+    };
+    run.sources.upLaunch.processInfo = (_session, pane) => (pane === 'pane-old' ? { shell: 300, foreground: [exited ? 300 : 301] } : { shell: 700, foreground: [701] });
+    run.sources.upLaunch.processStartOf = () => over.birth ?? 1;
+    for (const host of [run.sources, run.sources.upLaunch]) {
+      const listed = host.agents.bind(host);
+      host.agents = (session: string) => (listed(session) ?? []).flatMap((one) => (one.pane !== 'pane-old' ? [one] : over.listed === false ? []
+        : [{ ...one, name: null, ...(over.workspace === undefined ? {} : { workspace: over.workspace }), ...(over.agent === undefined ? {} : { agent: over.agent }), ...(over.session === undefined ? {} : { session: over.session }) }]));
+    }
+    return { fixture, run };
+  };
+
+  test('an unnamed agent over the seat\'s own live process is the seat: it is stopped through the guard, and no copy is made beside it', async () => {
+    for (const session of [undefined, 'ses_keep']) {
+      const { fixture, run } = cleared(session === undefined ? {} : { session });
+      const io = testIo(fixture.root, { kind: 'owner' });
+      expect(await runRestart(['worker'], io, run.sources), io.err).toBe(0);
+      expect(run.did.signals).toEqual(['301:SIGTERM']);
+      expect(run.did.closed).toEqual(['ws-old']);
+      expect(run.did.created).toBe(1);
+    }
+  });
+
+  for (const [name, over, said] of [
+    ['in another conversation', { session: 'ses_new' }, 'its pane runs conversation ses_new, and its record names ses_keep'],
+    ['of another birth', { birth: 2 }, 'is not proven its launch\'s'],
+    ['listed in another workspace', { workspace: 'ws-else' }, 'is not proven its launch\'s'],
+    ['listed as another CLI', { agent: 'codex' }, 'is not proven its launch\'s'],
+    ['the host lists as no agent', { listed: false }, 'is not proven its launch\'s'],
+  ] as const) {
+    test(`a live recorded process ${name}: refused with the way on, and nothing is launched beside it`, async () => {
+      const { fixture, run } = cleared(over);
+      const dry = testIo(fixture.root, { kind: 'owner' });
+      expect(await runRestart(['worker', '--dry-run'], dry, run.sources)).toBe(1);
+      const io = testIo(fixture.root, { kind: 'owner' });
+      expect(await runRestart(['worker'], io, run.sources)).toBe(1);
+      expect(io.err).toContain(said);
+      expect(io.err).toContain('worker');
+      expect(run.did.signals).toEqual([]);
+      expect(run.did.closed).toEqual([]);
+      expect(run.did.created).toBe(0);
+      expect(run.did.runs).toEqual([]);
+    });
+  }
+
+  test('--abandon closes a live recorded process the host lists as no agent, and starts the seat once', async () => {
+    const { fixture, run } = cleared({ listed: false });
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker', '--abandon'], io, run.sources), io.err).toBe(0);
+    expect(run.did.closed).toEqual(['ws-old']);
+    expect(run.did.created).toBe(1);
   });
 
   test('--abandon starts such a seat again, and closes its workspace only while its pane is still listed as the seat', async () => {

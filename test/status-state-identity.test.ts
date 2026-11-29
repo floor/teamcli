@@ -187,18 +187,48 @@ describe('IDENTITY: a seat is bound by its conversation, its name, then its own 
     expect(result.differences.map((one) => one.what).join('\n')).not.toContain('not the one team launched');
   });
 
-  test('a pane whose own process runs another conversation is unknown, and its repair closes nothing', () => {
+  test('the recorded process in front of the recorded pane is the seat: another conversation, or a name the host dropped, is a difference with the repair that works', () => {
+    // After `/clear` the host lists the pane under no name and a new conversation (2026-11-29).
+    for (const [name, cleared, what] of [
+      ['worker-codex', false, 'worker-codex: its pane runs conversation conv-elsewhere, and its record names conv-builder'],
+      [null, true, 'worker-codex: its pane runs conversation conv-elsewhere, and its record names conv-builder; the agent in w3C:p1 is unnamed'],
+    ] as const) {
+      const live = fleetLive();
+      live.agents = live.agents.map((one) => (one.pane === 'w3C:p1' ? { ...one, name, session: 'conv-elsewhere' } : one));
+      live.processes!['w3C:p1'] = { shell: 400, foreground: [401] };
+      live.screens['w3C:p1'] = CODEX_IDLE;
+      const result = run(fleet(), live);
+      expect(rowOf(result, 'worker-codex'), String(cleared)).toMatchObject({ state: 'ready', pane: 'w3C:p1' });
+      expect(result.differences.find((one) => one.what === what)?.repair, what).toBe('team up --rebind worker-codex');
+    }
+    // A lead's own seat is the same: the rebind closes nothing.
     const live = fleetLive();
-    live.agents = live.agents.map((one) => (one.pane === 'w3C:p1' || one.pane === 'w2P:p1' ? { ...one, session: 'conv-elsewhere' } : one));
-    live.processes!['w3C:p1'] = { shell: 400, foreground: [401] };
+    live.agents = live.agents.map((one) => (one.pane === 'w2P:p1' ? { ...one, name: null, session: 'conv-elsewhere' } : one));
     live.processes!['w2P:p1'] = { shell: 100, foreground: [101] };
     const result = run(fleet(), live);
-    expect(rowOf(result, 'worker-codex')).toMatchObject({ state: 'unknown', untrusted: true, model: '-', pane: 'w3C:p1' });
-    expect(result.differences.find((one) => one.what === 'worker-codex: its pane runs conversation conv-elsewhere, and its record names conv-builder')?.repair)
-      .toBe('team restart worker-codex --dry-run names the way back');
-    // A lead is never restarted alone.
-    expect(rowOf(result, 'orchestrator')).toMatchObject({ state: 'unknown', untrusted: true });
-    expect(result.differences.find((one) => one.what.startsWith('orchestrator: its pane runs conversation'))?.repair).toBe('look at the pane');
+    expect(rowOf(result, 'orchestrator')).toMatchObject({ state: 'working', pane: 'w2P:p1' });
+    expect(result.differences.find((one) => one.what.startsWith('orchestrator: its pane runs conversation'))?.repair).toBe('team up --rebind orchestrator');
+  });
+
+  test('a seat whose recorded process lives is never not running, whatever the host lists', () => {
+    const live = fleetLive();
+    live.agents = live.agents.filter((one) => one.pane !== 'w3C:p1');
+    live.processes!['w3C:p1'] = { shell: 400, foreground: [401] };
+    const result = run(fleet(), live);
+    expect(rowOf(result, 'worker-codex')).toMatchObject({ state: 'unknown', pane: 'w3C:p1' });
+    expect(result.differences.find((one) => one.what.startsWith('worker-codex: its launched process still runs in w3C:p1'))).toBeDefined();
+    // Another process, another seat's name, another CLI, or another seat's record is no such proof.
+    for (const change of [
+      (l: Live) => { l.processes!['w3C:p1'] = { shell: 400, foreground: [999] }; },
+      (l: Live) => { l.agents = l.agents.map((one) => (one.pane === 'w3C:p1' ? { ...one, name: 'worker-glm2' } : one)); },
+      (l: Live) => { l.agents = l.agents.map((one) => (one.pane === 'w3C:p1' ? { ...one, agent: 'claude' } : one)); },
+    ]) {
+      const other = fleetLive();
+      other.agents = other.agents.map((one) => (one.pane === 'w3C:p1' ? { ...one, name: null, session: 'conv-elsewhere' } : one));
+      other.processes!['w3C:p1'] = { shell: 400, foreground: [401] };
+      change(other);
+      expect(bindSeats(teamFile(), fleet(), other).get('worker-codex')?.by).not.toBe('process');
+    }
   });
 
   test('a pane that runs another CLI than the seat\'s is unknown, and no state is read from it', () => {
