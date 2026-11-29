@@ -4244,11 +4244,28 @@ describe('a seat whose usage wall is past its own reset', () => {
     await run(made, one, PAST, typed);
     expect(typed).toHaveLength(1);
     expect(typed[0]).toContain('team drops --read');
-    expect(readLimitWake(dropDir)).toEqual({ reset: 'at Oct 23rd, 2026 3:05 PM', at: PAST.getTime() });
+    expect(readLimitWake(dropDir)?.at).toBe(PAST.getTime());
 
     // The turn was refused again: the same wall is on the screen, and no later pass types at it.
     for (const minutes of [1, 5, 60]) await run(made, one, new Date(PAST.getTime() + minutes * MIN), typed);
     expect(typed).toHaveLength(1);
+  });
+
+  test('a relaunched seat at the same wall has a wake of its own', async () => {
+    const made = world();
+    const launch = (shell: number): void => updateState(made.dir, (state) => {
+      state.sessions.acme = { seats: { helper: { stage: 'ready' as const, pane: 'helper-pane', workspace: 'ws', launched: { shell, cli: [shell + 1] } } } } as never;
+    });
+    launch(100);
+    seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+    const one = pane(WALL);
+    const typed: string[] = [];
+    await run(made, one, PAST, typed);
+    await run(made, one, new Date(PAST.getTime() + 60 * MIN), typed);
+    expect(typed).toHaveLength(1);
+    launch(200);
+    await run(made, one, new Date(PAST.getTime() + 120 * MIN), typed);
+    expect(typed).toHaveLength(2);
   });
 
   test('a person\'s text under the old wall takes no key', async () => {

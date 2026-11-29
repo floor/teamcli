@@ -16,6 +16,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { mkdirSync, renameSync, writeFileSync } from '../host/guarded-fs.ts';
 import { seatMailDirIn } from '../queue/mail-tree.ts';
+import { readState } from '../state.ts';
 import { readBlockingLedger } from '../watch/blocking-notice.ts';
 import { boxUnderError, readScreen, type Reset, type Screen } from '../watch/screen.ts';
 import { tokenMarkSeen } from './token-fallback.ts';
@@ -29,9 +30,12 @@ export type LimitContext = {
   seenAt?: (reset: string) => number | null;
   /** The one wake typed past a reset, when one ran. */
   woken?: LimitWake | null;
+  /** The seat's launch, as one word: a relaunched seat's wake is its own. */
+  launch?: string;
 };
 
-export type LimitWake = { reset: string; at: number };
+/** `wall`: the wall's episode and the launch it was read on (`wallOf`). */
+export type LimitWake = { wall: string; at: number };
 
 /** How long after its wake an unchanged wall counts as a new refusal. */
 export const LIMIT_WAKE_GRACE_MS = 2 * 60 * 1000;
@@ -46,6 +50,14 @@ const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', '
 /** The reset's printed text, with the preposition its sentence uses. */
 export function resetKey(reset: Reset): string {
   return `${reset.kind} ${reset.value}`;
+}
+
+/** The one wall a wake is spent on: the reset's printed text, the episode it belongs to, and the
+ *  seat's launch. A dated reset is its own episode. A clock with no date, or a span, is printed
+ *  the same by the next wall, so it carries the instant this one was first read. */
+export function wallOf(reset: Reset, context: LimitContext): string {
+  const seen = resetInstant(reset, null) === null ? context.seenAt?.(reset.value) ?? null : null;
+  return JSON.stringify([resetKey(reset), seen, context.launch ?? null]);
 }
 
 /** Minutes ahead of UTC a printed zone names, or null for none this reader knows. */
@@ -120,12 +132,11 @@ export function resetInstant(reset: Reset, seenAt: number | null): number | null
 export function limitStateOf(cli: string, text: string | null | undefined, screen: Screen, context: LimitContext | undefined): LimitState {
   if (screen.kind !== 'rate limit') return 'none';
   if (context === undefined || screen.reset === null || typeof text !== 'string') return 'holds';
-  const key = resetKey(screen.reset);
   const at = resetInstant(screen.reset, context.seenAt?.(screen.reset.value) ?? null);
   if (at === null || context.now < at) return 'holds';
   if (boxUnderError(cli, text) === 'unknown') return 'holds';
   const woken = context.woken ?? null;
-  return woken !== null && woken.reset === key && context.now - woken.at >= LIMIT_WAKE_GRACE_MS ? 'raised' : 'unproven';
+  return woken !== null && woken.wall === wallOf(screen.reset, context) && context.now - woken.at >= LIMIT_WAKE_GRACE_MS ? 'raised' : 'unproven';
 }
 
 /** Whether a pane's text shows a wall past its own reset, unproven. */
@@ -162,25 +173,24 @@ export function limitWakePath(mailDir: string): string {
 
 export function readLimitWake(mailDir: string): LimitWake | null {
   try {
-    const parsed = JSON.parse(readFileSync(limitWakePath(mailDir), 'utf8')) as { reset?: unknown; at?: unknown };
-    return typeof parsed.reset === 'string' && typeof parsed.at === 'number' && Number.isFinite(parsed.at)
-      ? { reset: parsed.reset, at: parsed.at }
+    const parsed = JSON.parse(readFileSync(limitWakePath(mailDir), 'utf8')) as { wall?: unknown; at?: unknown };
+    return typeof parsed.wall === 'string' && typeof parsed.at === 'number' && Number.isFinite(parsed.at)
+      ? { wall: parsed.wall, at: parsed.at }
       : null;
   } catch {
     return null;
   }
 }
 
-/** Records the one wake for this reset, before its first key. False when it already ran, or when
+/** Records the one wake for this wall (`wallOf`), before its first key. False when it already ran, or when
  *  the record cannot be written: no wake is typed then. */
-export function claimLimitWake(mailDir: string, reset: Reset, now: number): boolean {
-  const key = resetKey(reset);
-  if (readLimitWake(mailDir)?.reset === key) return false;
+export function claimLimitWake(mailDir: string, wall: string, now: number): boolean {
+  if (readLimitWake(mailDir)?.wall === wall) return false;
   const path = limitWakePath(mailDir);
   const next = `${path}.${String(process.pid)}.tmp`;
   try {
     mkdirSync(mailDir, { recursive: true });
-    writeFileSync(next, `${JSON.stringify({ reset: key, at: now })}\n`, { mode: 0o600 });
+    writeFileSync(next, `${JSON.stringify({ wall, at: now })}\n`, { mode: 0o600 });
     renameSync(next, path);
     return true;
   } catch {
@@ -200,6 +210,16 @@ export function releaseLimitWake(mailDir: string): void {
   }
 }
 
+/** The seat's recorded launch as one word, or the empty word for none or an unreadable record. */
+function launchOf(dir: string, session: string, seat: string): string {
+  try {
+    const held = readState(dir).sessions[session]?.seats[seat];
+    return held === undefined ? '' : JSON.stringify([held.pane ?? null, held.launched ?? null, held.pane_shell ?? null, held.pane_shell_start ?? null]);
+  } catch {
+    return '';
+  }
+}
+
 /** One seat's context: when its wall was first read, by the ledger (a profile's wall) or the
  *  out-of-tokens mark (any other), and the one wake already typed past it. */
 export function limitContextOf(dir: string, session: string, seat: string, now: number): LimitContext {
@@ -212,5 +232,6 @@ export function limitContextOf(dir: string, session: string, seat: string, now: 
       return mark !== null && mark.reset === reset ? mark.since : null;
     },
     woken: readLimitWake(seatMailDirIn(dir, session, seat)),
+    launch: launchOf(dir, session, seat),
   };
 }

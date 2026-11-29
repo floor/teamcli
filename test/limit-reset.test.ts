@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runSend } from '../src/commands/send.ts';
 import {
-  claimLimitWake, LIMIT_WAKE_GRACE_MS, limitContextOf, limitStateOf, pastWall, readLimitWake, releaseLimitWake, resetInstant, resetKey,
+  claimLimitWake, LIMIT_WAKE_GRACE_MS, limitContextOf, limitStateOf, pastWall, readLimitWake, releaseLimitWake, resetInstant, wallOf,
   type LimitContext,
 } from '../src/quota/limit-reset.ts';
 import { recordTokenMark, tokenUnavailable } from '../src/quota/token-fallback.ts';
@@ -92,11 +92,11 @@ describe('a wall past its reset', () => {
   });
 
   test('the one wake ran and the same wall still stands: it is raised again', () => {
-    const woken = { reset: resetKey(RESET), at: LATE };
+    const woken = { wall: wallOf(RESET, { now: LATE }), at: LATE };
     expect(state(LIMIT_ROW, { now: LATE + LIMIT_WAKE_GRACE_MS - 1, woken })).toBe('ready: limit reset, unproven');
     expect(state(LIMIT_ROW, { now: LATE + LIMIT_WAKE_GRACE_MS, woken })).toBe('blocked: quota, resets at 2026-11-29 16:33:28, refused again after its reset');
     // A wake for another reset says nothing about this one.
-    expect(state(LIMIT_ROW, { now: LATE + HOUR, woken: { reset: 'at 2026-11-22 16:33:28', at: LATE } })).toBe('ready: limit reset, unproven');
+    expect(state(LIMIT_ROW, { now: LATE + HOUR, woken: { wall: wallOf(at('2026-11-22 16:33:28'), { now: LATE }), at: LATE } })).toBe('ready: limit reset, unproven');
   });
 
   test('a running turn is working, and a person\'s text under the old refusal is a draft', () => {
@@ -115,7 +115,7 @@ describe('a wall past its reset', () => {
     expect(quotaOutOf('claude-code', pane(LIMIT_ROW), { now: LATE - 1 })).toEqual({ reset: { kind: 'at', value: '2026-11-29 16:33:28' } });
     expect(quotaOutOf('claude-code', pane(LIMIT_ROW), { now: LATE })).toBeNull();
     expect(quotaOutOf('claude-code', pane(LIMIT_ROW))).not.toBeNull();
-    expect(quotaOutOf('claude-code', pane(LIMIT_ROW), { now: LATE + HOUR, woken: { reset: resetKey(RESET), at: LATE } })).not.toBeNull();
+    expect(quotaOutOf('claude-code', pane(LIMIT_ROW), { now: LATE + HOUR, woken: { wall: wallOf(RESET, { now: LATE }), at: LATE } })).not.toBeNull();
   });
 
   test('the wake reads its box without this refusal, and only this one', () => {
@@ -178,15 +178,32 @@ describe('what is known of one seat\'s wall', () => {
     expect(limitContextOf(dir, 's', 'worker', now).seenAt?.('3:05 PM')).toBe(now - 50);
   });
 
+  test('the next wall that prints the same span is another wall, and so is one on another launch', () => {
+    const span: Reset = { kind: 'in', value: '5h' };
+    const first: LimitContext = { now: 0, seenAt: () => 0, launch: 'one' };
+    const woken = { wall: wallOf(span, first), at: 5 * HOUR };
+    const wall = { kind: 'rate limit', reset: span } as const;
+    const read = (context: LimitContext) => limitStateOf('codex', CODEX_WALL, wall, context);
+    expect(read({ ...first, now: 5 * HOUR + LIMIT_WAKE_GRACE_MS, woken })).toBe('raised');
+    // The seat worked; a day later it meets the same sentence, first read then.
+    const later = { now: 30 * HOUR, seenAt: () => 24 * HOUR, launch: 'one', woken };
+    expect(read(later)).toBe('unproven');
+    expect(wallOf(span, later)).not.toBe(woken.wall);
+    expect(read({ ...first, now: 6 * HOUR, launch: 'two', woken })).toBe('unproven');
+    // A dated reset is its own episode: reading it again later opens no second wake.
+    expect(wallOf(RESET, { now: 0, seenAt: () => 1 })).toBe(wallOf(RESET, { now: 0, seenAt: () => 2 }));
+  });
+
   test('one wake per reset, and one given back that pressed no key', () => {
     const mail = seatMailDirIn(agentsDir(), 's', 'worker');
-    expect(claimLimitWake(mail, RESET, 5)).toBe(true);
-    expect(claimLimitWake(mail, RESET, 6)).toBe(false);
-    expect(readLimitWake(mail)).toEqual({ reset: resetKey(RESET), at: 5 });
-    expect(claimLimitWake(mail, at('2026-12-06 16:33:28'), 7)).toBe(true);
+    const wall = wallOf(RESET, { now: 0 });
+    expect(claimLimitWake(mail, wall, 5)).toBe(true);
+    expect(claimLimitWake(mail, wall, 6)).toBe(false);
+    expect(readLimitWake(mail)).toEqual({ wall, at: 5 });
+    expect(claimLimitWake(mail, wallOf(at('2026-12-06 16:33:28'), { now: 0 }), 7)).toBe(true);
     releaseLimitWake(mail);
     expect(readLimitWake(mail)).toBeNull();
-    expect(claimLimitWake(mail, RESET, 8)).toBe(true);
+    expect(claimLimitWake(mail, wall, 8)).toBe(true);
   });
 
   test('a mark whose reset is past stops no send', () => {

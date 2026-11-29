@@ -22,6 +22,7 @@ import { signReceiptPayload, signRecord, writeReceipt } from '../src/send/record
 import type { Live } from '../src/status/compare.ts';
 import type { RetryScene, RetrySources } from '../src/watch/retry.ts';
 import { readScreen } from '../src/watch/screen.ts';
+import { NO_STEP_TURN_MS } from '../src/watch/unread.ts';
 import { reportStuckSeats, wakeLinesPath } from '../src/watch/unread.ts';
 import { appendHistory } from '../src/send/history.ts';
 
@@ -185,7 +186,7 @@ function liveWith(status = 'idle', agents = true): Live {
 
 /** What the watch measured about a native presence it could not prove: the channel's own reason
  *  and the projection it last showed. */
-type StalePresence = { word: string; state: string; since: string };
+type StalePresence = { word: string; state: string; since: string; noStep?: true };
 
 type Reading = {
   now?: Date;
@@ -466,7 +467,8 @@ test('an unhealthy presence channel is named with its reason and the state it la
 
 // Seen 2026-11-28: a seat an hour into one turn was reported as "presence channel unhealthy".
 describe('a CLI proven mid-turn is no channel alarm', () => {
-  const stale = { word: 'presence channel unhealthy (transport-error)', state: 'working', since: new Date(NOW.getTime() - 60 * MIN).toISOString() };
+  const NO_STEP = 'presence channel unhealthy (no presence step finished inside the liveness window)';
+  const stale: StalePresence = { word: NO_STEP, state: 'working', since: new Date(NOW.getTime() - 60 * MIN).toISOString(), noStep: true };
   const told = (screen: string | null, status: string, over: Partial<StalePresence> = {}): string[] => {
     const made = world();
     fourHeld(made);
@@ -484,9 +486,24 @@ describe('a CLI proven mid-turn is no channel alarm', () => {
   });
 
   test('herdr\'s word alone is no proof, and neither is it over a screen that shows no turn', () => {
-    expect(told(null, 'working', { state: 'idle' })[0]).toContain('presence channel unhealthy (transport-error)');
-    expect(told(ANTIGRAVITY_IDLE, 'working')[0]).toContain('presence channel unhealthy (transport-error)');
-    expect(told(null, 'idle')[0]).toContain('presence channel unhealthy (transport-error)');
+    expect(told(null, 'working', { state: 'idle' })[0]).toContain(NO_STEP);
+    expect(told(ANTIGRAVITY_IDLE, 'working')[0]).toContain(NO_STEP);
+    expect(told(null, 'idle')[0]).toContain(NO_STEP);
+  });
+
+  test('a failure that was measured is reported while the turn runs', () => {
+    const { noStep: _none, ...measured } = stale;
+    for (const screen of [ANTIGRAVITY_WORKING, null]) {
+      const made = world();
+      fourHeld(made);
+      report(made, teamOf(made), pane(screen, 'working'), [], { status: 'working', stale: { ...measured, word: 'presence channel unhealthy (transport-error)' } });
+      expect(leadNotices(made)[0]).toContain('presence channel unhealthy (transport-error)');
+    }
+  });
+
+  test('past the bound, and with no instant to age, the alarm is raised', () => {
+    expect(told(ANTIGRAVITY_WORKING, 'working', { since: new Date(NOW.getTime() - NO_STEP_TURN_MS).toISOString() })[0]).toContain(NO_STEP);
+    expect(told(ANTIGRAVITY_WORKING, 'working', { since: 'unknown' })[0]).toContain(NO_STEP);
   });
 });
 

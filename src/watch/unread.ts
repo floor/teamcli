@@ -118,7 +118,7 @@ import { liveFloorActors } from '../queue/floor-actors.ts';
 import { queuePlaceOf } from '../queue/append.ts';
 import { readState, readStateShared } from '../state.ts';
 import { ownBoxText } from './own-box.ts';
-import { claimLimitWake, limitContextOf, limitStateOf, pastWall, releaseLimitWake, resetKey } from '../quota/limit-reset.ts';
+import { claimLimitWake, limitContextOf, limitStateOf, pastWall, releaseLimitWake, wallOf } from '../quota/limit-reset.ts';
 import { endHold, firstHold, firstHoldOfPause, heldScreenKey, wakePauseOf, wakePauseWords, wakeScreenWords } from './wake-pause.ts';
 import { seatProcessVerdict, typedPaneProof } from '../launch/identity.ts';
 import { readScreen } from './screen.ts';
@@ -1677,10 +1677,10 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     const shownReading = readScreen(seat.cli, shown);
     const past = shownReading.kind === 'rate limit' && shownReading.reset !== null
       && limitStateOf(seat.cli, shown, shownReading, limits) === 'unproven'
-      && limits.woken?.reset !== resetKey(shownReading.reset)
+      && limits.woken?.wall !== wallOf(shownReading.reset, limits)
       ? shownReading.reset : undefined;
     const screen = past === undefined ? shown : pastWall(seat.cli, shown, past);
-    const spendLimitWake = (): boolean => past === undefined || claimLimitWake(dropDir, past, nowMs);
+    const spendLimitWake = (): boolean => past === undefined || claimLimitWake(dropDir, wallOf(past, limits), nowMs);
     // The screen is classified before the host's status word is consulted. An unrecognised
     // screen is the one reading the lead is owed once the message is due, and a host word that
     // is not idle or done must never keep it from being said: a seat behind an unrecognised
@@ -2649,7 +2649,11 @@ function closeStuckEpisode(mail: MailPass, dropDir: string): void {
 /** What the stuck report reads, once per pass: the seats whose proven presence says a turn is
  *  running (with the instant the word began), the age past which that word is no longer a live
  *  turn, and the native readings the proof refused, with the words the notice uses. */
-export type StuckStalePresence = { word: string; state: string; since: string };
+export type StuckStalePresence = { word: string; state: string; since: string; noStep?: true };
+
+/** How long a running turn explains a window with no presence step. Past it the alarm is raised
+ *  whatever the screen shows: a turn that long with no step is a channel to look at. */
+export const NO_STEP_TURN_MS = 2 * 60 * 60 * 1000;
 
 export type StuckReading = {
   workingSince: ReadonlyMap<string, string>;
@@ -2739,9 +2743,12 @@ export function reportStuckSeats(scene: RetryScene, window: UnreadWindow, readin
     } else {
       const stale = reading.stalePresence?.get(seat.name);
       if (stale !== undefined) {
-        // A channel the pass could not prove says nothing about a CLI that is proven mid-turn: a
-        // long turn is no alarm about its channel. The unread report still owes the lead the mail.
-        if (cliProvenWorking(scene, seat, stale)) continue;
+        // A window with no presence step says nothing about a CLI that is proven mid-turn: a long
+        // turn is no alarm about its channel, for as long as `NO_STEP_TURN_MS` from the word it
+        // last showed. A failure that was measured is reported while the turn runs. The unread
+        // report still owes the lead the mail.
+        const shownFor = nowMs - Date.parse(stale.since);
+        if (stale.noStep === true && shownFor >= 0 && shownFor < NO_STEP_TURN_MS && cliProvenWorking(scene, seat, stale)) continue;
         reason = {
           class: 'presence',
           kind: 'unproven',
