@@ -205,6 +205,10 @@ export function notStartedFrame(cli: string, text: string | null): boolean {
   return tail.length === rows.length && rows.every((row, at) => row.test(tail[at]!));
 }
 
+/** Whether a close is of a CLI that never ran anything: by the profile's own not-started screen, or
+ *  by the caller's reading of a startup dialog its launch stopped at. */
+export type NotStarted = boolean | ((screen: string) => boolean);
+
 /** A shell that has just taken its pane back draws its prompt a moment later: a reading that can
  *  settle is taken again this often, this far apart, before it is a refusal. */
 const CLOSE_TRIES = 5;
@@ -218,7 +222,7 @@ export async function closeProblem(
   stop: StopIo | undefined,
   agents: () => HerdrAgent[] | null,
   record: (StopRecord & { pane?: string; workspace?: string }) | undefined,
-  notStarted = false,
+  notStarted: NotStarted = false,
 ): Promise<string | null> {
   if (stop === undefined || stop.shellText === undefined || stop.panesOf === undefined) return 'its workspace cannot be read';
   for (let attempt = 1; ; attempt += 1) {
@@ -235,7 +239,7 @@ function closeReading(
   panesOf: (workspace: string) => string[] | null,
   agents: () => HerdrAgent[] | null,
   record: (StopRecord & { pane?: string; workspace?: string }) | undefined,
-  notStarted: boolean,
+  notStarted: NotStarted,
 ): { why: string; settles: boolean } | null {
   const no = (why: string, settles = false) => ({ why, settles });
   if (record !== undefined && ((record.pane !== undefined && record.pane !== seat.pane) || (record.workspace !== undefined && record.workspace !== seat.workspace))) return no('its record names another pane now');
@@ -251,7 +255,8 @@ function closeReading(
   if (notStarted) {
     // Nothing ran, but a CLI is in front: it must be the very process the launch recorded.
     if (record?.launched === undefined || stopTarget(record, profileFor(seat.cli)?.processNames ?? [], stop).kind !== 'target') return no('its process is not the one its launch recorded');
-    if (!notStartedFrame(seat.cli, shellText())) return no('its screen is not its not-started one any more');
+    const frame = shellText();
+    if (!(typeof notStarted === 'function' ? frame !== null && notStarted(frame) : notStartedFrame(seat.cli, frame))) return no('its screen is not its not-started one any more');
     // The dialog was read: what it stands on is proven once more, the process last. Where the host
     // reports no conversation, that proven process stands for it.
     const now = agents();

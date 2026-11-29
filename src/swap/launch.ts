@@ -11,7 +11,10 @@ import { readTeamText, writeTeamText } from '../file/team-text.ts';
 import type { Seat } from '../file/types.ts';
 import { holdSeatSettings } from '../launch/cli-hook.ts';
 import { namedLaunchDialog } from '../launch/named-dialog.ts';
-import { closeTarget } from '../launch/pause.ts';
+import { paneHoldsOnlyShell } from '../launch/identity.ts';
+import { closeProblem, endSeatCli } from '../launch/stop-guard.ts';
+import { readScreen } from '../watch/screen.ts';
+import { freshAgents } from '../commands/down.ts';
 import { acquireRunLockWithin } from '../launch/run-lock.ts';
 import { logLine } from '../log.ts';
 import { profileFor, supportsSessionResume } from '../profiles/profile.ts';
@@ -79,10 +82,10 @@ function stopWords(cli: string, classification: string | undefined, folder: stri
   return `it stopped at a ${classification} dialog from ${label}${where}; nothing was answered. Open ${label} there yourself to see it, then run the swap again.`;
 }
 
-/** Closes the pane the failed launch left, proven the seat's and with no key sent, and takes its
- *  record off, under the session's run lock. A pane that cannot be proven stays exactly as it is,
- *  and the reason is returned. */
-async function closeFailedPane(input: SwapLaunchInput): Promise<string | null> {
+/** Closes the pane the failed launch left, where the one close guard lets it (src/launch/stop-guard.ts)
+ *  and with no key sent, and takes its record off, under the session's run lock. A refusal leaves the
+ *  workspace exactly as it is, and the reason is returned. */
+async function closeFailedPane(input: SwapLaunchInput, keep: (said: string) => void): Promise<string | null> {
   const { dir, session, name, sources, home, team, root, callerText } = input;
   const lock = await acquireRunLockWithin(dir, session, { sleep: (ms) => sources.upLaunch.sleep(ms) });
   if ('held' in lock) return "another run holds the session's run lock";
@@ -91,36 +94,32 @@ async function closeFailedPane(input: SwapLaunchInput): Promise<string | null> {
     if (held === undefined) return null;
     if (held.pane !== undefined) {
       const pane = held.pane;
-      const panesOf = (workspace: string) => sources.upLaunch.workspacePanes?.(session, workspace) ?? null;
       const listed = sources.agents(session);
       if (listed === null) return 'the terminal host cannot be read';
       // A CLI that ended leaves its pane at a shell, which herdr lists as no agent: the pane still
       // stands in the workspace the launch recorded, and it is that pane the proof below reads.
-      const inWorkspace = held.workspace !== undefined && panesOf(held.workspace)?.includes(pane) === true;
+      const inWorkspace = held.workspace !== undefined && sources.upLaunch.workspacePanes?.(session, held.workspace)?.includes(pane) === true;
       if (listed.some((agent) => agent.pane === pane) || inWorkspace) {
-        const shown = listed.some((agent) => agent.pane === pane)
-          ? listed
-          : [...listed, { name: null, agent: '', pane, workspace: held.workspace!, status: 'unknown', cwd: '' }];
-        const process = sources.upLaunch.processInfo?.(session, pane) ?? null;
-        // A launch that never ran, or a CLI that already ended, leaves the pane at its own shell:
-        // there is no process left to protect, so that shell stands as the identity the close
-        // proves. A pane whose shell is not the one this launch recorded keeps its refusal.
-        const atOwnShell = process !== null && process.foreground.every((pid) => pid === process.shell)
-          && (held.launched === undefined || held.launched.shell === process.shell);
-        const launched = atOwnShell ? { shell: process.shell, cli: [process.shell] } : held.launched;
-        const target = closeTarget({
-          agents: () => shown,
-          workspacePanes: panesOf,
-          process: () => process,
-        }, {
-          seat: name,
-          pane,
-          ...(held.workspace === undefined ? {} : { workspace: held.workspace }),
-          repairLine: `team restart ${name}`,
-          ...(launched === undefined ? {} : { launched }),
-        });
-        if ('problem' in target) return target.problem.reason;
-        if (!sources.upLaunch.closeWorkspace(session, target.workspace)) return 'its workspace did not close';
+        const workspace = held.workspace ?? listed.find((agent) => agent.pane === pane)?.workspace;
+        if (workspace === undefined) return 'its workspace is not recorded';
+        const cli = input.next.cli;
+        const stop = sources.launch?.stopIo?.(session, pane, name);
+        const agents = () => freshAgents(sources, session);
+        const seat = { seat: name, cli, pane, workspace, proven: true };
+        // A CLI still in front is closed only at the trust dialog its launch stopped at, over that
+        // launch's own process; or it is ended as any seat's is, at its own empty box. Then, and
+        // for a line that never ran, the pane must be its own shell at a proven empty prompt.
+        const inFront = !paneHoldsOnlyShell(stop?.processes() ?? null);
+        let why = await closeProblem(seat, stop, agents, held, inFront ? (text) => readScreen(cli, text).kind === 'trust' : false);
+        if (why !== null && inFront) {
+          const ended = await endSeatCli(stop, seat, { agents, screen: () => sources.screenText(session, pane, cli), home }, held, profileFor(cli)?.exitTimeout ?? 10);
+          if (ended.ok) why = await closeProblem(seat, stop, agents, held);
+        }
+        if (why !== null) return why;
+        // The seat's own earlier workspace, reused for the launch, is never this rollback's to close.
+        if (input.recorded?.workspace === workspace || input.agents.some((agent) => agent.name === name && agent.workspace === workspace)) {
+          keep(`${workspace} is left open: it is the seat's own earlier workspace`);
+        } else if (!sources.upLaunch.closeWorkspace(session, workspace)) return 'its workspace did not close';
       }
     }
     if (held.codex_endpoint !== undefined) sources.upLaunch.codexEndpoint?.stop({ dir, session, seat: name });
@@ -202,7 +201,7 @@ export async function performSwapLaunch(
 
   const declaration = putBack();
   const settings = settingsBack();
-  const stuck = await closeFailedPane(input);
+  const stuck = await closeFailedPane(input, (line) => said.push(`Its workspace ${line}.`));
   if (stuck !== null) said.push(`The pane it left is still open and no key was pressed (${stuck}).`);
 
   if (!declaration.ok) {
