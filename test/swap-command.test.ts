@@ -1568,6 +1568,38 @@ describe.skipIf(managedClaudeSettings() !== null)('a swap whose launch does not 
     });
   }
 
+  for (const [name, launched] of [
+    ['no recorded process', undefined],
+    ['the record of the CLI it replaced', { shell: 100, cli: [101] }],
+  ] as const) {
+    test(`a failed launch with ${name}: a CLI now in front of its pane gets no signal, and its workspace stays open, named`, async () => {
+      place();
+      const world = withStore(fakeHerdr({ ...codexPane, newScreens: [HAIKU_IDLE] }));
+      const before = launched === undefined ? undefined : { shell: launched.shell, cli: [...launched.cli] };
+      if (before !== undefined) {
+        updateState(join(root, '.agents'), (state) => {
+          (state.sessions.acme ??= { seats: {}, worktrees: {} }).seats.helper = { stage: 'ready', pane: 'pane-old', workspace: 'ws-old', launched: before };
+        });
+      }
+      const presetRestart: NonNullable<SwapCommandOptions['presetRestart']> = async (input) => {
+        expect(input.declare?.().ok).toBe(true);
+        const made = world.sources.upLaunch.createWorkspace('acme', root, 'helper') as { pane: string; workspace: string };
+        // The host took no line; somebody then started the same CLI there, idle at an empty box.
+        world.sources.upLaunch.paneRun('acme', made.pane, 'claude');
+        updateState(join(root, '.agents'), (state) => {
+          (state.sessions.acme ??= { seats: {}, worktrees: {} }).seats.helper = { stage: 'launched', pane: made.pane, workspace: made.workspace, pane_shell: 100, ...(before === undefined ? {} : { launched: before }) };
+        });
+        return { kind: 'not-ready', message: 'helper did not reach a ready prompt' };
+      };
+      const ran = await swap(toClaude, OWNER, { sources: world.sources, presetRestart });
+      expect(ran.code).toBe(1);
+      expect(world.did.signals).toEqual([]);
+      expect(world.did.closed).toEqual([]);
+      expect(ran.err).toContain('The pane it left is still open and no key was pressed');
+      expect(ran.err).toContain('ws-new-1');
+    });
+  }
+
   test('a reused old workspace is never closed by the rollback', async () => {
     place();
     const world = withStore(fakeHerdr({ ...codexPane, newScreens: [CODEX_IDLE] }));

@@ -106,16 +106,20 @@ async function closeFailedPane(input: SwapLaunchInput, keep: (said: string) => v
         const stop = sources.launch?.stopIo?.(session, pane, name);
         const agents = () => freshAgents(sources, session);
         const seat = { seat: name, cli, pane, workspace, proven: true };
-        // A CLI still in front is closed only at the trust dialog its launch stopped at, over that
-        // launch's own process; or it is ended as any seat's is, at its own empty box. Then, and
+        // A CLI still in front is closed only at the trust dialog its launch stopped at, or ended at
+        // its own empty box, and either only over the process this failed launch itself recorded:
+        // none, or the record of the CLI it replaced, is no proof, and nothing is signalled. Then, and
         // for a line that never ran, the pane must be its own shell at a proven empty prompt.
         const inFront = !paneHoldsOnlyShell(stop?.processes() ?? null);
+        if (inFront && (held.launched === undefined || JSON.stringify(held.launched) === JSON.stringify(input.recorded?.launched))) {
+          return `the process in front of ${workspace} is not proven this launch's`;
+        }
         let why = await closeProblem(seat, stop, agents, held, inFront ? (text) => readScreen(cli, text).kind === 'trust' : false);
         if (why !== null && inFront) {
           const ended = await endSeatCli(stop, seat, { agents, screen: () => sources.screenText(session, pane, cli), home }, held, profileFor(cli)?.exitTimeout ?? 10);
           if (ended.ok) why = await closeProblem(seat, stop, agents, held);
         }
-        if (why !== null) return why;
+        if (why !== null) return `${workspace}: ${why}`;
         // The seat's own earlier workspace, reused for the launch, is never this rollback's to close.
         if (input.recorded?.workspace === workspace || input.agents.some((agent) => agent.name === name && agent.workspace === workspace)) {
           keep(`${workspace} is left open: it is the seat's own earlier workspace`);
