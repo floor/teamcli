@@ -17,6 +17,7 @@ import { readState } from '../../src/state.ts';
 import { CHANNEL_FLAG, CHANNEL_SERVER, withoutChannel } from '../../src/mcp/channel.ts';
 import type { Key } from '../../src/launch/terminal.ts';
 import { testIo, CLAUDE_IDLE } from '../helpers.ts';
+import { stopIoFor } from '../helpers/stop-io.ts';
 
 const FLAG = CHANNEL_FLAG;
 const PAIR = `${FLAG} server:${CHANNEL_SERVER}`;
@@ -355,7 +356,15 @@ describe('team up, restored seat with no registered channel root', () => {
     const run = made.launch.paneRun.bind(made.launch);
     made.launch.paneRun = (session, pane, command) => { if (pane === 'synthetic-ws-93:p1') restoredPhase = 'relaunched'; return run(session, pane, command); };
     made.launch.typeText = (_session, pane, text) => { keys.push(`type ${pane} ${text}`); return true; };
-    made.launch.pressEnter = (_session, pane) => { keys.push(`enter ${pane}`); if (pane === 'synthetic-ws-93:p1') restoredPhase = 'shell'; return true; };
+    made.launch.pressEnter = (_session, pane) => { keys.push(`enter ${pane}`); return true; };
+    // The stop types nothing: it signals the bare restored CLI, and the pane is back at its shell.
+    const signals: string[] = [];
+    made.launch.stopIo = stopIoFor(join(root, '.agents'), {
+      running: () => restoredPhase === 'running',
+      end: () => { restoredPhase = 'shell'; },
+      processes: (pane, session) => made.launch.processInfo!(session, pane),
+      signals,
+    });
 
     const io = testIo(root, { kind: 'owner' });
     const code = await runUp(
@@ -386,10 +395,11 @@ describe('team up, restored seat with no registered channel root', () => {
     expect(io.out).toContain('deepseek-acme: ready\n');
     expect(io.err).toContain('its pane held the bare restored CLI, not its launch line; exited in place and launched again in the same pane');
     expect(`${io.out}${io.err}`).not.toContain('deepseek-acme: left out');
-    // Identity and no-close guards: the stranger CLI is exited in the seat's own pane, the
+    // Identity and no-close guards: the stranger CLI is signalled in the seat's own pane, the
     // recorded line re-runs there, and no workspace is closed.
     expect(made.closes).toEqual([]);
-    expect(keys).toEqual(['type synthetic-ws-93:p1 /exit', 'enter synthetic-ws-93:p1']);
+    expect(keys).toEqual([]);
+    expect(signals).toEqual(['500:SIGTERM']);
     const relaunched = made.runs.find(({ pane }) => pane === 'synthetic-ws-93:p1');
     expect(relaunched).toBeDefined();
     expect(relaunched?.command).toContain('team-deepseek');

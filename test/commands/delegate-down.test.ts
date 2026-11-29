@@ -18,6 +18,7 @@ import { storePath, writeApproval } from '../../src/store/store.ts';
 import type { HerdrAgent } from '../../src/herdr.ts';
 import { emptySession, updateState } from '../../src/state.ts';
 import { claudeBox, testIo } from '../helpers.ts';
+import { stopIoFor } from '../helpers/stop-io.ts';
 
 const EXAMPLE = readFileSync(new URL('../fixtures/example.yaml', import.meta.url), 'utf8');
 const NOW = new Date('2026-10-06T10:00:00Z');
@@ -94,7 +95,9 @@ function rig(overrides: Partial<DownSources> = {}, caller: Caller = CALLER) {
   const audits: { dir: string; pane: string; command: string; now: Date }[] = [];
   const typed: string[] = [];
   const keys: string[] = [];
-  let box = claudeBox('');
+  const signals: string[] = [];
+  // The panes whose CLI the stop has ended.
+  const ended = new Set<string>();
   // Every session the command reads, at the two questions that name one.
   const read: string[] = [];
   const sources: DownSources = {
@@ -102,20 +105,18 @@ function rig(overrides: Partial<DownSources> = {}, caller: Caller = CALLER) {
     agents: (session) => { read.push(session); return RUNNING.map((name) => agent(name)); },
     alive: () => false,
     screen: () => ({ kind: 'idle' }),
-    // The pane is physical, as the live harness models it: the empty idle box before any
-    // typing, the box holding the typed text after one, empty again after the clearing key
-    // or a delivered Enter — each sends the text out of the box, and the read-back the exit
-    // typing confirms against is what the pane would really show.
-    screenText: () => box,
+    // Every pane shows the empty idle box: a stop types nothing into it.
+    screenText: () => claudeBox(''),
     status: () => 'idle',
     foreground: () => ['claude'],
     now: () => NOW,
     sleep: async () => {},
     home,
     launch: {
-      typeText: (_session, _pane, text) => { typed.push(text); box = claudeBox(text); return true; },
-      sendKey: (_session, _pane, key) => { keys.push(key); box = claudeBox(''); return true; },
-      pressEnter: () => { box = claudeBox(''); return true; },
+      typeText: (_session, _pane, text) => { typed.push(text); return true; },
+      sendKey: (_session, _pane, key) => { keys.push(key); return true; },
+      pressEnter: () => true,
+      stopIo: stopIoFor(join(root, '.agents'), { running: (pane) => !ended.has(pane), end: (pane) => { ended.add(pane); }, signals }),
       agentPanes: () => [],
       closeWorkspace: () => true,
       stopSession: () => true,
@@ -129,7 +130,7 @@ function rig(overrides: Partial<DownSources> = {}, caller: Caller = CALLER) {
     audit: (dir, pane, command, now = NOW) => { audits.push({ dir, pane, command, now }); },
     ...rest,
   };
-  return { io, sources, gateCalls, audits, typed, keys, read, run: (argv: string[] = []) => runDown(argv, io, sources) };
+  return { io, sources, gateCalls, audits, typed, keys, signals, ended, read, run: (argv: string[] = []) => runDown(argv, io, sources) };
 }
 
 /** A gate that refuses the given id, and fails the test if it is asked at all. */
@@ -152,7 +153,8 @@ describe('a file with no delegate', () => {
     expect(withGate.io.out).toBe(plain.io.out);
     expect(withGate.io.err).toBe(plain.io.err);
     expect(withGate.io.err).toBe(`team down: ${ORDINARY}\n`);
-    expect(withGate.io.out).not.toContain('/exit');
+    expect(withGate.io.out).not.toContain('kill -TERM');
+    expect(withGate.signals).toEqual([]);
   });
 
   test('a dry run keeps today\'s would-refuse line and plan, and the gate is never asked', async () => {
@@ -160,13 +162,13 @@ describe('a file with no delegate', () => {
     const r = rig({ gate: neverAsked });
     expect(await r.run(['--dry-run'])).toBe(1);
     expect(r.io.out).toContain(`! down would refuse: ${ORDINARY}\n`);
-    expect(r.io.out).toContain('claude-coordinator-acme:p1 /exit');
+    expect(r.io.out).toContain("kill -TERM '<claude-coordinator-acme CLI pid>'");
   });
 
   test('the owner asks nothing', async () => {
     const r = rig({ gate: neverAsked }, { kind: 'owner' });
     expect(await r.run(['--dry-run'])).toBe(0);
-    expect(r.io.out).toContain('claude-coordinator-acme:p1 /exit');
+    expect(r.io.out).toContain("kill -TERM '<claude-coordinator-acme CLI pid>'");
   });
 
   // A lead seat keeps its own authority with a delegates section in the file: the ordinary rule
@@ -222,7 +224,7 @@ describe('a file with no delegate', () => {
     const r = rig({ gate: () => PASSED }, { ...COORDINATOR, session: 'work' });
     expect(await r.run(['--dry-run'])).toBe(0);
     expect(r.gateCalls.length).toBe(1);
-    for (const name of RUNNING) expect(r.io.out).toContain(`${name}:p1 /exit`);
+    for (const name of RUNNING) expect(r.io.out).toContain(`kill -TERM '<${name} CLI pid>'`);
     expect(r.io.out).not.toContain('left running');
   });
 });
@@ -232,7 +234,7 @@ describe('a delegated down', () => {
     const r = rig({ gate: () => PASSED });
     expect(await r.run(['--dry-run'])).toBe(0);
     expect(r.io.err).toBe('');
-    for (const name of RUNNING) expect(r.io.out).toContain(`${name}:p1 /exit`);
+    for (const name of RUNNING) expect(r.io.out).toContain(`kill -TERM '<${name} CLI pid>'`);
     // The delegate's plan keeps nobody back, coordinator and operator included.
     expect(r.io.out).not.toContain('left running');
     expect(r.audits).toEqual([]);
@@ -252,7 +254,9 @@ describe('a delegated down', () => {
     const r = rig({ gate: () => PASSED });
     expect(await r.run()).toBe(0);
     expect(r.io.err).toBe('');
-    expect(r.typed).toEqual(['/exit', '/exit', '/exit']);
+    expect(r.signals).toEqual(['11:SIGTERM', '11:SIGTERM', '11:SIGTERM']);
+    expect([...r.ended].sort()).toEqual(RUNNING.map((name) => `${name}:p1`).sort());
+    expect(r.typed).toEqual([]);
     expect(r.audits).toEqual([{ dir: join(root, '.agents'), pane: PANE, command: 'down', now: NOW }]);
   });
 
@@ -297,6 +301,7 @@ describe('a delegated down', () => {
     expect(r.io.out).toBe('session acme-web is not running: nothing to stop\n');
     expect(r.gateCalls).toEqual([]);
     expect(r.typed).toEqual([]);
+    expect(r.signals).toEqual([]);
     expect(r.audits).toEqual([]);
   });
 
@@ -341,7 +346,9 @@ describe('a delegated down', () => {
     });
     expect(await r.run(['--wait'])).toBe(0);
     expect(r.gateCalls[0]!.flags).toContain('wait');
-    expect(r.typed).toEqual(['/exit', '/exit', '/exit']);
+    expect(r.signals).toEqual(['11:SIGTERM', '11:SIGTERM', '11:SIGTERM']);
+    expect([...r.ended].sort()).toEqual(RUNNING.map((name) => `${name}:p1`).sort());
+    expect(r.typed).toEqual([]);
     expect(r.audits.length).toBe(1);
   });
 });
@@ -353,6 +360,7 @@ describe('a delegate\'s refused flags', () => {
     expect(r.io.err).toBe(`team down: ${flagText('abandon')}\n`);
     expect(r.io.out).toBe('');
     expect(r.typed).toEqual([]);
+    expect(r.signals).toEqual([]);
     expect(r.audits).toEqual([]);
   });
 
@@ -361,7 +369,7 @@ describe('a delegate\'s refused flags', () => {
     expect(await r.run(['--dry-run', '--abandon'])).toBe(1);
     const [first = '', ...rest] = r.io.out.split('\n');
     expect(first).toBe(`! down would refuse: ${flagText('abandon')}`);
-    expect(r.io.out).toContain('/exit');
+    expect(r.io.out).toContain('kill -TERM');
     expect(rest.join('\n')).not.toContain('abandon');
     expect(r.audits).toEqual([]);
   });
@@ -441,7 +449,7 @@ describe('a refused gate', () => {
     const dry = rig({ gate: refusing('down.delegate', GATE_DOWN) });
     expect(await dry.run(['--dry-run'])).toBe(1);
     expect(dry.io.out).toContain(`! down would refuse: ${GATE_DOWN}\n`);
-    expect(dry.io.out).toContain('/exit');
+    expect(dry.io.out).toContain('kill -TERM');
   });
 
   test('an unlisted down is refused, and its plan is still the delegate\'s', async () => {
@@ -478,7 +486,7 @@ describe('the live file is the only delegate authority', () => {
     const r = rig({ gate: neverAsked });
     expect(await r.run()).toBe(1);
     expect(r.io.out).toContain('using the copy of');
-    expect(r.io.out).not.toContain('/exit');
+    expect(r.io.out).not.toContain('kill -TERM');
     expect(r.io.err).toBe(`team down: ${ORDINARY}\n`);
   });
 

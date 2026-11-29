@@ -17,6 +17,7 @@ import { loadTeamFile } from '../../src/file/load.ts';
 import type { Machine } from '../../src/watch/machine.ts';
 import { hostedLoop } from '../helpers/hosted-watch.ts';
 import { capturedPaneEntry, capturedProcessInfo, capturedWorkspaceEntry, claudeBox, testIo } from '../helpers.ts';
+import { stopIoFor } from '../helpers/stop-io.ts';
 
 const EXAMPLE = readFileSync(join(import.meta.dir, '../fixtures/example.yaml'), 'utf8');
 const NOW = new Date('2026-10-03T14:02:00Z');
@@ -251,12 +252,15 @@ describe('remove --keep', () => {
     );
     const closed: string[] = [];
     let sent = false;
-    let box = claudeBox('');
+    const typed: string[] = [];
+    const signals: string[] = [];
     let clock = NOW.getTime();
     const launch: DownLaunch = {
-      typeText: (_session, _pane, text) => { box = claudeBox(text); return true; },
-      sendKey: () => { box = claudeBox(''); return true; },
-      pressEnter: () => { sent = true; return true; },
+      typeText: (_session, _pane, text) => { typed.push(text); return true; },
+      sendKey: () => true,
+      pressEnter: () => true,
+      // The stop signals the seat's CLI, with nothing typed, and it leaves its pane.
+      stopIo: stopIoFor(join(dir, '.agents'), { running: () => !sent, end: () => { sent = true; }, signals }),
       agentPanes: () => ['synthetic-ws-1:p1'],
       closeWorkspace: (_session, workspace) => { closed.push(workspace); return true; },
       stopSession: () => false,
@@ -271,7 +275,7 @@ describe('remove --keep', () => {
       agents: () => [{ name: 'worker', agent: 'claude', pane: 'synthetic-ws-1:p1', workspace: 'synthetic-ws-1', status: 'idle', cwd: null }],
       alive: () => false,
       screen: () => ({ kind: 'idle' }),
-      screenText: () => box,
+      screenText: () => claudeBox(''),
       status: () => 'idle',
       now: () => new Date(clock),
       sleep: async (ms) => { clock += ms; },
@@ -286,6 +290,8 @@ describe('remove --keep', () => {
     const removed = testIo(dir, { kind: 'owner' });
     const removedCode = await runRemove(['worker', '--keep', '--file', join(dir, '.agents/team.yaml')], removed, sources);
     expect({ code: removedCode, err: removed.err, out: removed.out }).toMatchObject({ code: 0 });
+    expect(signals).toEqual(['11:SIGTERM']);
+    expect(typed).toEqual([]);
     expect(closed).toEqual(['synthetic-ws-1']);
     expect(readState(join(dir, '.agents')).sessions.acme?.watch).toMatchObject({ pane: 'synthetic-ws-9:p1', workspace: 'synthetic-ws-9' });
   });

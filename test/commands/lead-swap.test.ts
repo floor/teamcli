@@ -20,6 +20,7 @@ import { writePolicySet } from '../../src/policy/index.ts';
 import { storePath, writeApproval } from '../../src/store/store.ts';
 import type { Screen } from '../../src/watch/screen.ts';
 import { claudeBox, testIo } from '../helpers.ts';
+import { stopIoFor } from '../helpers/stop-io.ts';
 
 const SEAT = (name: string, role: string): string => `  - role: ${role}
     name: ${name}
@@ -70,18 +71,21 @@ function record(name: string, pane: string, workspace: string, id?: string): voi
 }
 
 function world(screen: Screen = { kind: 'idle' }, status = 'idle'): {
-  sources: RemoveSources; typed: string[]; closed: string[]; agents: HerdrAgent[];
+  sources: RemoveSources; typed: string[]; signals: string[]; closed: string[]; agents: HerdrAgent[];
 } {
   const typed: string[] = [];
   const closed: string[] = [];
   let sent = false;
-  let box: string | undefined = claudeBox('');
+  const signals: string[] = [];
+  const box: string | undefined = claudeBox('');
   const agents: HerdrAgent[] = [];
   clock = 0;
   const launch: DownLaunch = {
-    typeText: (_s, _p, text) => { typed.push(text); box = claudeBox(text); return true; },
-    sendKey: () => { box = claudeBox(''); return true; },
-    pressEnter: () => { sent = true; return true; },
+    typeText: (_s, _p, text) => { typed.push(text); return true; },
+    sendKey: () => true,
+    pressEnter: () => true,
+    // The stop signals the seat's CLI, with nothing typed, and it leaves its pane.
+    stopIo: (...at) => stopIoFor(join(dir, '.agents'), { running: () => !sent, end: () => { sent = true; }, signals })(...at),
     agentPanes: () => agents.map((agent) => agent.pane),
     closeWorkspace: (_s, workspace) => { closed.push(workspace); return true; },
     stopSession: () => false,
@@ -103,7 +107,7 @@ function world(screen: Screen = { kind: 'idle' }, status = 'idle'): {
     launch,
     foreground: () => (sent ? [] : ['claude']),
   };
-  return { sources, typed, closed, agents };
+  return { sources, typed, signals, closed, agents };
 }
 
 function listed(made: ReturnType<typeof world>, name: string, pane: string, workspace: string, status = 'idle'): void {
@@ -141,7 +145,8 @@ describe('swapping a lead seat', () => {
     // The file is byte for byte the approved one: no `stopped:` on the lead, nothing re-signed.
     expect(readFileSync(file, 'utf8')).toBe(BASE);
     expect(validateTeamFile(readFileSync(file, 'utf8')).ok).toBe(true);
-    expect(made.typed).toEqual(['/exit']);
+    expect(made.signals).toEqual(['11:SIGTERM']);
+    expect(made.typed).toEqual([]);
     expect(made.closed).toEqual(['w0']);
     const session = readState(join(dir, '.agents')).sessions.acme;
     expect(session?.seats.lead).toBeUndefined();
