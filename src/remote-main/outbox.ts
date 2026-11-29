@@ -1,4 +1,4 @@
-// The main orchestrator outbox (FLO-1665): messages a seat on this machine writes to the entity's
+// The main orchestrator outbox: messages a seat on this machine writes to the entity's
 // main orchestrator when that orchestrator runs on another machine — a reply to a message it sent
 // here, or a team lead's own send to it. Beside the alarm outbox and kept the same way: one record
 // per id, signed with this machine's message key (the key the pulling machine already pins for the

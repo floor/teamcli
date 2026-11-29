@@ -1,4 +1,4 @@
-// FLO-1665: the entity's main orchestrator on one machine reaches the entity's teams on another,
+// The entity's main orchestrator on one machine reaches the entity's teams on another,
 // and their answers come back. Two synthetic homes stand for the two machines: "the server" holds
 // team `vlist` of entity `floor` and the owner-signed remote-main record; "the Mac" holds the
 // entity's main team `floor`, lead `chief`, and names the server in `alarm-sources`. Every

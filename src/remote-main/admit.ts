@@ -1,4 +1,4 @@
-// The one admission of the entity's main orchestrator of another machine (FLO-1665). Every verb
+// The one admission of the entity's main orchestrator of another machine. Every verb
 // of `team remote-main` that acts for it (send, reply, export, ack) asks this, and admits only
 // when ALL of these hold:
 //

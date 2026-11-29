@@ -1803,7 +1803,7 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   }
 
   // A `<seat>@<team>` no team of this machine answers may be a team of another machine of the
-  // entity, or the entity's main orchestrator of another machine (FLO-1665): asked only for an
+  // entity, or the entity's main orchestrator of another machine: asked only for an
   // ordinary caller, and null for every send that is not that route's.
   if (internalCallerOf(host) === null) {
     const unsupported = file !== undefined || brief !== undefined ? 'a send across machines carries the message on its own line only (no --file or --brief)'
@@ -2739,7 +2739,7 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
     // state record that now names another process, or a heartbeat that stopped answering ends the
     // walk here with nothing further staged, typed or dialled. An answer that throws is a refusal,
     // never consent. Every other run reads no daemon guard at all.
-    // The remote main orchestrator's admission is asked again the same way (FLO-1665).
+    // The remote main orchestrator's admission is asked again the same way.
     const daemonIdentity = host.daemon === undefined && host.remoteMain === undefined ? null : guardRefusal(directGuard);
     if (daemonIdentity !== null) {
       failures.push(`${leg}: refused: ${daemonIdentity.why}`);
@@ -7958,7 +7958,7 @@ function daemonAdmissionOf(
 }
 
 /**
- * The remote main orchestrator's own admission (FLO-1665). Its authority is the owner-signed
+ * The remote main orchestrator's own admission. Its authority is the owner-signed
  * remote-main record and the sshd ancestry `team remote-main send` verified before this run began
  * (src/remote-main/admit.ts), asked again before every transport. It admits what the entity's main
  * orchestrator rule admits on its own machine — any declared seat of a team of its entity — and

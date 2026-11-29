@@ -598,7 +598,7 @@ export async function runReply(argv: string[], io: Io, host: ReplyHost): Promise
     return clientThread ? clientRefused(io, json, why) : refused(io, json, why);
   }
 
-  // A message pulled from a team on another machine of the entity (FLO-1665): the answer goes back
+  // A message pulled from a team on another machine of the entity: the answer goes back
   // over ssh, as one `team remote-main reply` on that machine, which admits it by its own record.
   // Only the placed entity main orchestrator answers so; the record names where it came from.
   if (answered.rule === REMOTE_PULL_RULE && answered.from_id === null && !close) {
@@ -618,7 +618,7 @@ export async function runReply(argv: string[], io: Io, host: ReplyHost): Promise
     return reportRemote(io, 'reply', origin.node, ran);
   }
 
-  // A message the entity's main orchestrator of another machine sent here (FLO-1665): the answer
+  // A message the entity's main orchestrator of another machine sent here: the answer
   // cannot be written into a folder of this machine, so it is kept, signed, in the main
   // orchestrator outbox, which that orchestrator's machine pulls into its mailbox once. Only the
   // seat it was sent to answers it, standing on its own pane, and only while the owner-signed
