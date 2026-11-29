@@ -541,6 +541,29 @@ describe('a fresh launch after a refused resume, in a reused pane', () => {
 });
 
 describe('a pane the host restored after a restart', () => {
+  for (const [name, births, sent] of [
+    ['a first birth read that fails, then reads', [null, 9_000], true],
+    ['a birth that never reads', [null], true],
+    ['a first birth read that fails, then one that changes', [null, 9_000, 9_001], false],
+    ['a birth that changes', [9_000, 9_001], false],
+  ] as const) {
+    test(`${name}: ${sent ? 'one send' : 'nothing is typed'}`, async () => {
+      const runs: string[] = [];
+      const scene = sceneOf({
+        run: (command) => { runs.push(command); },
+        screen: () => (runs.length === 0 ? EMPTY_SHELL : IDLE_SCREEN),
+        classify: () => (runs.length === 0 ? 'unknown' : 'idle'),
+        foreground: () => (runs.length === 0 ? ['fixture-shell'] : ['claude']),
+        shellBack: () => runs.length === 0,
+      });
+      let reads = 0;
+      scene.host.processStartOf = () => births[Math.min(reads++, births.length - 1)] ?? null;
+      await executePlan(stepsOf(30), 'acme', scene.host);
+      expect(runs).toHaveLength(sent ? 1 : 0);
+      expect(scene.finals.join('\n').includes('worker: ready')).toBe(sent);
+    });
+  }
+
   // The shell is new by nature: the record names the shell and births of before the restart.
   for (const [name, prompt] of [['a themed prompt', '~/acme\n❯ '], ['the captured frame after a stop', readFileSync(new URL('./fixtures/shell/after-signal-stop-ansi.txt', import.meta.url), 'utf8')]] as const) {
     test(`at ${name}, with another shell than the record's, takes its line`, async () => {

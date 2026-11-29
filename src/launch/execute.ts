@@ -1144,7 +1144,11 @@ export async function executePlan(
       if (now === null) return 'could not be read';
       if (!paneHoldsOnlyShell(now)) return 'has a process in front of it';
       if (kept !== undefined && now.shell !== kept.shell) return 'is not the shell its CLI exited to';
-      return kept !== undefined && bornOf(now.shell) !== kept.born ? 'is not the shell its CLI exited to' : null;
+      if (kept === undefined) return null;
+      const born = bornOf(now.shell);
+      // A first birth read that failed is taken again here, and pinned: from then on it must stand.
+      if (kept.born === null) kept.born = born;
+      return born !== kept.born ? 'is not the shell its CLI exited to' : null;
     };
     const before = own();
     if (before !== null) return before;
