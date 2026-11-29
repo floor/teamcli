@@ -1,6 +1,7 @@
 # team remove
 
-Takes one seat out of the team: asks it to exit, waits for its pane to come back to its shell,
+Takes one seat out of the team: ends its CLI by signal with nothing typed, waits for its pane to
+come back to its shell,
 closes its workspace, and edits the file so the seat is not started again. `--keep` leaves the seat
 in the file as `stopped: true`; a seat that is busy — working, blocked at a prompt, at its own exit
 question, on a screen the profile does not recognise, or holding unsent text — is left as it is,
@@ -82,8 +83,8 @@ seat out of the team and leaves its pane running: nothing typed, the workspace l
 pane's agent renamed so it no longer answers the seat's name.
 
 A seat whose profile says herdr cannot report it (`herdr_status: unreliable`) is free when the
-profile's own screen reads idle, so the owner's removal stops it on its profile's exit key as it
-stops any free seat.
+profile's own screen reads idle, so the owner's removal stops it as it stops any free
+seat.
 
 ## Output and exit codes
 

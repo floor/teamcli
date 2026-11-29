@@ -38,10 +38,11 @@ free — idle, with an empty input box — so a working, blocked or half-typed s
 and named. A pane whose CLI has exited — its own shell back in front of it, and no CLI process in
 its foreground list — is not asked: it is closed, and its line says the CLI had exited. A seat
 already showing its own framed exit question is blocked the same way: this run
-sends no key to it. A box that holds exactly this CLI's exit text — an earlier run typed it and
-never confirmed it — is not half-typed text: when the profile carries the one key that empties a
-box, the text is cleared with it and the exit typed fresh, and when it does not, the seat is left
-running with the text named. `--dry-run` prints the plan and runs nothing.
+sends nothing to it. A box that holds exactly this CLI's exit text is TeamCLI's own leftover, not
+half-typed text: the seat is stopped as a free one. The stop types nothing. It signals the CLI
+process the launch recorded (`src/launch/stop-signal.ts`): `SIGTERM`, the profile's exit time, then
+at most one `SIGKILL` to that same process. The pane is read again right before the signal, and a
+seat that is no longer free then is left running. `--dry-run` prints the plan and runs nothing.
 
 An edit of the live file that has not been approved does not change who is stopped: the copy in
 force still names the seats it named when it was approved, with those seats' CLIs.
@@ -56,7 +57,7 @@ foreground processes. Writes `.agents/team.state.json` (the seats it stopped are
 bus workspace it closed has its record cleared). A stopped seat's handle, its last activity and
 the conversation it ran are kept under the session's `retained_seats`, so the next `up` can resume
 that conversation; a temporary seat retains nothing. It also writes
-`.agents/team.log`, and, through herdr: the exit in each pane, the workspaces it closes, the
+`.agents/team.log`, the stop signal to each seat's CLI, and, through herdr: the workspaces it closes, the
 session it stops and the stopped session it clears — its own, just stopped. A seat whose state
 records a managed endpoint for the presence binding it holds now is stopped through it before its
 record goes — the same ownership proof `team remove` uses, with the record still there at the stop
@@ -153,16 +154,15 @@ deleted, so `down` clears the one it has itself just stopped, retrying while her
 it running, and the next `up` starts from the beginning. A clear that does not happen prints
 `session <session>: stopped; it did not clear`, and `down` still exits 0: the stop itself
 succeeded. A later `up` clears a stopped session this team's state records and goes on. A seat
-this run asked whose exit could not be typed or confirmed, or whose exit was sent and which
+whose CLI could not be proven or signalled, that was no longer free at the signal, or that
 did not leave within the wait, prints that, and that `team down --abandon` closes it; with
 `--abandon` the same run closes its workspace and the line says so. A seat already sitting at
 its own exit question is not that case: it is left, and the line says so and that `--abandon`
 closes it; with the owner's `--abandon` it is closed as every seat that cannot be asked is
 closed, and nothing is typed. A seat it does not stop prints one
-`  skip` line and is named in the last line instead of the session being stopped. A seat whose box
-already holds its exit text, on a CLI with a clearing key, is stopped as a free seat is — the
-clearing key runs first — and a dry run says so in a note under its typing step:
-`its box already holds this exit text; it is cleared first (<key>)`.
+`  skip` line and is named in the last line instead of the session being stopped. A dry run
+prints the signal as `kill -TERM '<seat CLI pid>'`: the process is read and proven by the live
+step.
 
     claude-beacon: is working (`--wait` waits for it); left running
     session beacon: not stopped, 1 agent left in it
@@ -173,7 +173,7 @@ clearing key runs first — and a dry run says so in a note under its typing ste
 | `<seat>: is blocked at a prompt, which \`team never answers\`; left running` | a permission dialog, a trust question or a question: only its owner answers it |
 | `<seat>: sits at its own exit question; left running (team down --abandon closes it)` | the pane already shows this CLI's framed exit question, left by an earlier stop: this run sends no key |
 | `<seat>: holds unsent text in its input box; left running` | half-typed text would be lost |
-| `<seat>: holds this CLI's exit text (<exit>) unsent in its input box; left running (the owner sends it or clears it in its pane)` | the box holds an earlier run's unconfirmed exit text, and the CLI has no key that empties a box |
+| `<seat>: it is no longer free (<reading>); nothing was signalled; left as it is (team down --abandon closes it)` | a turn, a dialog or a draft appeared after the plan was made |
 | `<seat>: shows a screen the profile does not recognise; left running` | nothing is typed into a screen it can't read; this line stands while the CLI is still the pane's foreground — a pane whose CLI has exited is closed instead (above) |
 | `<seat>: the state doesn't say which CLI it runs, so it can't be asked to exit; left running (`team down --abandon` closes it without typing)` | the state predates the CLI record and the file no longer names the seat: nothing links its pane to a profile, so its owner closes it |
 | `<seat>: left running; only the owner stops the orchestrator's or the operator's seat` | a seat's own call, and this is the orchestrator or the operator, whatever herdr calls its pane |

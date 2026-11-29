@@ -232,6 +232,7 @@ a day: a 1 MB log holds ≈40 days of that, and three are kept, ≈5 months.
 | `<seat> is blocked, and its screen is not one the watch recognises` | herdr says blocked and the screen says nothing the watch knows |
 | `<seat>: herdr reports the status "<status>"` | a status that is neither idle, done, working nor blocked; a seat whose profile says herdr cannot report it is read from its screen, so this is said only when that screen cannot be read either |
 | `<seat> holds text in its input box that was never sent` | unsent text for `watch.unsent_after`; the watch types nothing, so no pass sends or clears anything a box holds |
+| `<seat>: <what its command guard is>; relaunch this seat (team restart <seat>)` | a Claude Code seat whose settings file runs a retained copy of the command guard, names one that is gone, or has none (`command-guard`); told to its lead once while it stands |
 | `<seat> has been idle since the watch started` | quiet for `watch.idle_first`, and never seen working (reported to its lead once; repeated every `watch.idle_repeat` when set) |
 | `<seat> has been idle for <n> minutes` | quiet for `watch.idle_first` since its last turn (reported to its lead once per idle period; repeated every `watch.idle_repeat` when set) |
 | `<seat> has been idle for <n> minutes — reported to the owner` (or `… since the watch started — reported to the owner`) | the same idle period, quiet for `watch.idle_owner`: said once per idle period, and it is the owner's |
@@ -802,6 +803,6 @@ seats:
 ```console
 $ team up ; echo "exit $?"
 team up: line 9: watch.checks can't turn off attention: attention, missing, model-drift, model-rule, prompt-escalation, approval always run
-team up: line 10: unknown check "disks" in watch.checks: the checks are missing, restored, model-drift, model-rule, attention, provider-error, out-of-tokens, unsent, idle, extra, team-idle, prompt-escalation, approval, load, memory, disk, swap-growth, budget
+team up: line 10: unknown check "disks" in watch.checks: the checks are missing, restored, model-drift, model-rule, attention, provider-error, out-of-tokens, unsent, command-guard, idle, extra, team-idle, prompt-escalation, approval, load, memory, disk, swap-growth, budget
 exit 2
 ```
