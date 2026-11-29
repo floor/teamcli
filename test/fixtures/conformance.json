@@ -421,7 +421,7 @@
       "provenance": "capture"
     },
     {
-      "file": "codex/2026-11-28/idle-agents-hint-ansi.txt",
+      "file": "exit-typing/codex-idle-agents-hint-ansi.txt",
       "cli": "codex",
       "classify": "idle",
       "composer": "idle",

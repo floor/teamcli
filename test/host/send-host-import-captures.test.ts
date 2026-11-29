@@ -248,6 +248,8 @@ const MUTABLE: Record<string, string> = {
   'src/send/record.ts: UNNAMED_READER': 'constant',
   'src/session-names.ts: INHERITED_SESSION_NAMES': 'constant',
   'src/state.ts: readStateCalls': 'process',
+  'src/status/state-reading.ts: DIALOG_KINDS': 'constant',
+  'src/status/state-reading.ts: HERDR_WORDS': 'constant',
   // Keyed by the state file's inode, size and times, and by its text inside the racy margin.
   'src/state.ts: sharedStates': 'content',
   'src/watch/screen-core.ts: SCREEN_KINDS': 'constant',

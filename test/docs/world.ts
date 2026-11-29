@@ -511,15 +511,21 @@ export function createWorld(input: { team: TeamFile | null; spec: Spec; root: st
   };
 
   const shelled = new Set<string>();
+  const stops = new Map<string, ReturnType<typeof stopIoFor>>();
   const downLaunch: DownLaunch = {
     typeText: action.typeText,
     sendKey: () => true,
     pressEnter: action.pressEnter,
     // The stop signals the seat's CLI, with nothing typed, and the pane is back at its shell.
-    stopIo: (session, pane, seat) => stopIoFor(dir, {
-      running: (at) => !shelled.has(at),
-      end: (at) => { shelled.add(at); },
-    }, agentOf(pane)?.cli ?? 'claude-code')(session, pane, seat),
+    stopIo: (session, pane, seat) => {
+      // One scripted process per pane: it outlives the record a stop drops.
+      const io = stops.get(pane) ?? stopIoFor(dir, {
+        running: (at) => !shelled.has(at),
+        end: (at) => { shelled.add(at); },
+      }, agentOf(pane)?.cli ?? 'claude-code');
+      stops.set(pane, io);
+      return io(session, pane, seat);
+    },
     agentPanes: action.agentPanes,
     closeWorkspace: action.closeWorkspace,
     stopSession(_session: string) {

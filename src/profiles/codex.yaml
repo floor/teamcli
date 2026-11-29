@@ -406,7 +406,7 @@ screen:
       line: '^…\s*$'
       # A later build draws its agents hint at the end of the status row itself, after the
       # figures: `GPT-6.1-Sol high · Context 52% left · weekly 73% left · ← for agents`, the
-      # pane's last row (codex/2026-11-28/idle-agents-hint-ansi.txt). Read
+      # pane's last row (exit-typing/codex-idle-agents-hint-ansi.txt). Read
       # by its grammar, as the `% left` ending is.
       except: '…|L:|% (?:left|used)$|% (?:left|used)\s*·\s*←\s*for agents\s*$|⚠ \d+ warnings?\s*·\s*f2 to view\s*$'
       # 0.167.0 with no context figure and no account warning draws only the model and the

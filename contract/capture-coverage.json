@@ -196,7 +196,7 @@
     },
     "codex": {
       "idle": {
-        "real": 9,
+        "real": 10,
         "constructed": 7,
         "undocumented": 0
       },
@@ -5592,6 +5592,12 @@
       "file": "exit-typing/codex-exit-leftover-ansi.txt",
       "cli": "codex",
       "kind": "unsent",
+      "provenance": "capture"
+    },
+    {
+      "file": "exit-typing/codex-idle-agents-hint-ansi.txt",
+      "cli": "codex",
+      "kind": "idle",
       "provenance": "capture"
     },
     {

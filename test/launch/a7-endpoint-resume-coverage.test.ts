@@ -423,16 +423,23 @@ describe('a managed restart of a seat whose pane still runs the recorded convers
     expect(io.err).not.toContain('starts a fresh Codex thread');
   });
 
-  test('a pane running another conversation is restarted fresh: the recorded thread is never launched beside it', async () => {
+  test('a pane running another conversation is left as it is, and --abandon restarts it fresh: the recorded thread is never launched beside it', async () => {
     const { fixture, run, configs } = recorded({ liveSession: 'ses_other' });
-    const io = testIo(fixture.root, { kind: 'owner' });
+    const left = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker'], left, run.sources)).toBe(1);
+    // The refusal line names what was seen; nothing is stopped and nothing is launched.
+    expect(left.err).toContain('team restart: worker: not resuming its recorded session (its live agent session is not the recorded one)');
+    expect(left.err).toContain(`its pane runs conversation ses_other, and its record names ${RECORDED}; left as it is`);
+    expect(run.did.signals).toEqual([]);
+    expect(run.did.closed).toEqual([]);
+    expect(run.did.runs).toEqual([]);
+    expect(configs).toEqual([]);
 
-    expect(await runRestart(['worker'], io, run.sources)).toBe(0);
-    // The refusal line names what was seen, and the launch line carries no resume at all.
-    expect(io.err).toContain('team restart: worker: not resuming its recorded session (its live agent session is not the recorded one)');
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker', '--abandon'], io, run.sources), io.err).toBe(0);
     expect(run.did.closed).toContain('ws-old');
     expect(run.did.typed).toEqual([]);
-    expect(run.did.signals).toEqual(['201:SIGTERM']);
+    // The launch line carries no resume at all.
     expect(run.did.runs).toHaveLength(1);
     const command = run.did.runs[0] ?? '';
     expect(command.match(/(?:^|\s)resume(?=\s|$)/g)).toBeNull();

@@ -19,7 +19,7 @@ const fixture = (path: string) => readFileSync(new URL(`./fixtures/${path}`, imp
 // A Cursor pane idle at its prompt on Grok 4.7 (captured 2026-11-20).
 const CURSOR_IDLE = fixture('cursor/2026.11.20/idle-task-edited.txt');
 // A Codex pane at its prompt whose status row ends in the agents hint (2026-11-28).
-const CODEX_AGENTS_HINT = fixture('codex/2026-11-28/idle-agents-hint-ansi.txt');
+const CODEX_AGENTS_HINT = fixture('exit-typing/codex-idle-agents-hint-ansi.txt');
 // A Codex pane holding TeamCLI's own leftover `/exit` (2026-11-28).
 const CODEX_OWN_EXIT = fixture('exit-typing/codex-exit-leftover-ansi.txt');
 const CODEX_UNSENT = fixture('codex/0.167.0/unsent.txt');
