@@ -35,8 +35,7 @@ import { profileFor } from '../profiles/index.ts';
 import { reachProjectionNote, writeReachProjection } from '../reach/projection.ts';
 import { emptySession, readState, updateState, withLock } from '../state.ts';
 import { registerEnd } from '../registry/sync.ts';
-import { endSeatCli, keyExit, paneStillRunning, realSources as downSources, stateOf, stateOfPane, typeExit, type DownSources } from './down.ts';
-import { boxHoldsText } from '../launch/deliver.ts';
+import { boxHoldsOwnExit, endSeatCli, keyExit, paneStillRunning, realSources as downSources, stateOf, stateOfPane, typeExit, type DownSources } from './down.ts';
 import { removeRulesFile } from '../launch/rules-file.ts';
 import { resetCliHookState } from '../launch/cli-hook.ts';
 import { acquireRunLock, runLockText } from '../launch/run-lock.ts';
@@ -721,9 +720,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
       processNames: profile?.processNames ?? [],
       cli,
     });
-    const holdsExit = where === 'unsent' && profile !== null
-      && profile.exit !== null
-      && boxHoldsText(cli, profile.exit, sources.screenText(session, agent.pane, cli), { cwd: liveCwd ?? undefined, home: sources.home });
+    const holdsExit = where === 'unsent' && boxHoldsOwnExit(cli, sources.screenText(session, agent.pane, cli), { cwd: liveCwd ?? undefined, home: sources.home });
     // A box holding exactly the exit text is TeamCLI's own leftover: the stop signals the process
     // and types nothing, so no clearing key is needed for it.
     const clearable = holdsExit;
@@ -850,8 +847,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
         processNames: profile?.processNames ?? [],
         cli,
       });
-      const exitInBox = where === 'unsent' && profile !== null && profile.exit !== null
-        && boxHoldsText(cli, profile.exit, sources.screenText(session, agent.pane, cli), { cwd: liveCwd ?? undefined, home: sources.home });
+      const exitInBox = where === 'unsent' && boxHoldsOwnExit(cli, sources.screenText(session, agent.pane, cli), { cwd: liveCwd ?? undefined, home: sources.home });
       const stopped = await stopRunning({
         io: noteIo,
         dir, session, sources, logCommand: 'remove', caller: whoText,

@@ -5940,6 +5940,27 @@ describe('team down, live', () => {
     expect(io.out).toContain('deepseek-acme: stopped\n');
   });
 
+  test("the live Codex leftover frame is TeamCLI's own and is stopped; a word on its empty row is a draft", async () => {
+    const live = readFileSync(new URL('../fixtures/exit-typing/codex-exit-leftover-ansi.txt', import.meta.url), 'utf8');
+    const drafted = live.replace(/(\/exit[^\n]*\n[^\n]*\x1b\[48;2;65;69;76m) /, '$1x');
+    expect(drafted).not.toBe(live);
+    for (const [frame, ended] of [[live, true], [drafted, false]] as const) {
+      const run = harness(readScreen('codex', frame));
+      run.cli.name = 'codex';
+      run.setBox(frame);
+      const io = testIo(root, { kind: 'owner' });
+      const code = await runDown(FILE, io, run.sourcesOf({
+        agents: () => [{ ...agent('codex-acme', 'synthetic-ws-3:p1', 'idle'), agent: 'codex' }],
+      }));
+      expect(code).toBe(0);
+      expect(run.signals).toEqual(ended ? ['11:SIGTERM'] : []);
+      expect(run.closed).toEqual(ended ? ['synthetic-ws-3'] : []);
+      expect(run.typed).toEqual([]);
+      expect(run.keys).toEqual([]);
+      if (!ended) expect(io.out).toContain('codex-acme: holds unsent text in its input box; left running\n');
+    }
+  });
+
   test('a dry run of a box holding the exit text names the signal, and skips nothing for it', async () => {
     const run = harness({ kind: 'unsent' });
     run.setBox(claudeBox('/exit'));

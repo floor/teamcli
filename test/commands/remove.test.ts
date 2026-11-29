@@ -384,6 +384,41 @@ describe('team remove', () => {
     expect(readFileSync(file, 'utf8')).not.toContain('name: worker');
   });
 
+  test("the live Codex leftover frame is TeamCLI's own, and the removal proceeds", async () => {
+    const live = readFileSync(new URL('../fixtures/exit-typing/codex-exit-leftover-ansi.txt', import.meta.url), 'utf8');
+    writeFileSync(file, FILE.replace(
+      `  - role: implementer
+    name: worker
+    label: worker
+    cli: claude-code
+    vendor: anthropic
+    model: Claude Opus
+    version: "5.5"
+    launch: claude --model claude-opus-5-5`,
+      `  - role: implementer
+    name: worker
+    label: worker
+    cli: codex
+    vendor: openai
+    model: GPT Sol
+    version: "6"
+    display: GPT-6 Sol
+    launch: codex -m gpt-6-sol -c model_reasoning_effort=high`,
+    ));
+    approveCurrent();
+    const made = world(readScreen('codex', live));
+    made.cli.name = 'codex';
+    made.sources.screenText = () => live;
+    made.sources.foreground = () => (made.signals.length > 0 ? [] : ['codex']);
+    made.agents.push({ name: 'worker', agent: 'codex', pane: 'w1:p1', workspace: 'w1', status: 'idle', cwd: null });
+    const io = testIo(dir, owner);
+    expect(await runRemove(['worker', '--file', file], io, made.sources)).toBe(0);
+    expect(made.signals).toEqual(['11:SIGTERM']);
+    expect(made.typed).toEqual([]);
+    expect(made.keys).toEqual([]);
+    expect(made.closed).toEqual(['w1']);
+  });
+
   test('a leftover exit text on Antigravity is no obstacle to the stop, and the removal proceeds', async () => {
     // The box already holds `/exit`: the seat is signalled and removed as on an empty box.
     writeFileSync(file, FILE.replace(

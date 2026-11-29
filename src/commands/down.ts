@@ -62,6 +62,7 @@ import { emptySession, readState, updateState, type SeatState } from '../state.t
 import { liveStopIo, stopSeatProcess, type StopIo, type StopOutcome, type StopRecord } from '../launch/stop-signal.ts';
 import { forgetLaunchedPane } from '../file/launched-file.ts';
 import { readBox, readScreen, stopReading, type Screen, type ScreenOptions } from '../watch/screen.ts';
+import { ownBoxText } from '../watch/own-box.ts';
 import { processCommandOf, processStartOf, watchLaunchOf, watchStopRead } from '../watch/pane.ts';
 import { processWorkingFolderOf } from '../watch/process-adapter.ts';
 import { hasJsonFlag, planStepsOf, refuse, writeJson, type PlanStep } from '../output/index.ts';
@@ -639,6 +640,15 @@ export async function keyExit(io: ExitIo, cli: string, keys: readonly string[]):
   return true;
 }
 
+/** Whether an unsent box holds exactly the profile's exit text: TeamCLI's own leftover, by the
+ *  watch's own reading (src/watch/own-box.ts, which takes the CLI's empty frame rows for what they
+ *  are) or by the exact read-back with the pane's folder. Any other text is a draft. */
+export function boxHoldsOwnExit(cli: string, text: string | undefined, opts: ScreenOptions): boolean {
+  const exit = profileFor(cli)?.exit ?? null;
+  if (exit === null) return false;
+  return boxHoldsText(cli, exit, text, opts) || ownBoxText(cli, '', text)?.kind === 'exit';
+}
+
 /**
  * The live stop of one seat's CLI, shared by `down` and `remove`. Free was decided when the plan
  * was built, and an earlier seat's stop can take its whole exit time before this one: the pane is
@@ -667,7 +677,7 @@ export async function endSeatCli(
     const text = io.screen();
     const screen = readScreen(cli, text, opts);
     const now = stateOf(io.status() ?? 'unknown', screen, cli);
-    const ownExit = now === 'unsent' && profile !== null && profile.exit !== null && boxHoldsText(cli, profile.exit, text, opts);
+    const ownExit = now === 'unsent' && boxHoldsOwnExit(cli, text, opts);
     if (now !== 'free' && !ownExit) {
       return { ok: false, why: `it is no longer free (${now === 'working' ? 'working' : `its screen reads ${stopReading(screen).kind}`}); nothing was signalled` };
     }
@@ -1486,12 +1496,10 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
     // A profile's not-started startup screen (Codex's daemon dialog): nothing ran in the pane, so
     // it is closed like an exited CLI — its workspace closed, nothing typed, no option chosen.
     if (reading === 'unknown' && isNotStartedScreen(profile, sources.screenText(session, agent.pane, cli))) reading = 'exited';
-    // An unsent box that holds exactly the profile's exit text — an earlier run typed it and
-    // never confirmed it — is named as such either way: the profile's one clearing key decides
-    // whether this run empties it and asks again (the plan's run step) or the owner does (its
-    // skip line). Anything else unsent keeps the ordinary unsent line.
-    const exitInBox = reading === 'unsent' && profile !== null && profile.exit !== null
-      && boxHoldsText(cli, profile.exit, sources.screenText(session, agent.pane, cli), { cwd: liveCwd ?? undefined, home: sources.home });
+    // An unsent box that holds exactly the profile's exit text is TeamCLI's own leftover and no
+    // obstacle to the stop. Anything else unsent keeps the ordinary unsent line.
+    const exitInBox = reading === 'unsent'
+      && boxHoldsOwnExit(cli, sources.screenText(session, agent.pane, cli), { cwd: liveCwd ?? undefined, home: sources.home });
     // `--abandon` only: a prompt the profile answers itself, or a box of unsent text saved under
     // `.agents/abandoned-input/` and then cleared, so the seat can be asked to exit and close fully.
     let abandonPlan: { answerKeys?: readonly string[]; unsentText?: string; saveTo?: string } = {};
