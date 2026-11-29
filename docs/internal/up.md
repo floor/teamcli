@@ -162,7 +162,8 @@ resume <id>` for Codex, `--conversation=<id>` appended to the launch line for An
 `-r <id>` appended to the launch line for Grok. A pane
 that names no session, or one that is not the record's, launches
 without a resume id. Nothing is typed, the seat is not renamed, and it
-keeps its name. A box that holds unsent text does not stop the close. The record stays
+keeps its name. A box that holds unsent text, or cannot
+be read, stops the close (`its screen reads unsent`): the close asks the stop guard. The record stays
 `<seat>: ready`, and the detail says `  its model drifted; closed without input and launched
 again`. A seat herdr reports working, or whose screen shows a running turn, is not closed: the
 record stays `<seat>: ready` and the detail names the caller's own way, `  its model drifted;

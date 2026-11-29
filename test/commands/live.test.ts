@@ -6985,7 +6985,45 @@ describe('team up, a ready seat whose model drifted', () => {
     expect(io.out).not.toContain('workspace close synthetic-ws-92');
   });
 
-  test('an idle seat holding unsent text is closed without input and launched again', async () => {
+  // Before the cross-lab review of 2026-11-29 a person's text in the box did not stop this close.
+  for (const [name, frame, status] of [
+    ['a draft', () => terra().replace('› Ask Codex to do anything', '› hello'), 'idle'],
+    ['a box that cannot be read', () => `${terra().split('\n').slice(0, 8).join('\n')}\n`, 'idle'],
+    ['an idle screen the host calls working', () => terra(), 'working'],
+  ] as const) {
+    test(`a drifted seat with ${name} is not closed, and nothing is typed`, async () => {
+      readyState();
+      await approve();
+      const made = world();
+      made.session = 'running';
+      made.launch.processInfo = (_session, pane) =>
+        (pane === 'synthetic-ws-91:p1' ? { shell: 420, foreground: [420, 421] } : { shell: 410, foreground: [410, 411] });
+      let planned = false;
+      made.launch.agents = () => [lead(), { ...codex(), status: planned ? status : 'idle' }];
+      made.launch.paneText = (_session, pane) => {
+        if (pane !== 'synthetic-ws-92:p1') return IDLE;
+        // The plan reads the drifted seat at its empty box; the close reads what it became.
+        return planned ? frame() : terra();
+      };
+      const keys: string[] = [];
+      made.launch.typeText = () => { keys.push('type'); return true; };
+      made.launch.pressEnter = () => { keys.push('enter'); return true; };
+      const info = made.launch.processInfo;
+      let reads = 0;
+      made.launch.processInfo = (session, pane) => {
+        if (pane === 'synthetic-ws-92:p1') { reads += 1; if (reads > 1) planned = true; }
+        return info(session, pane);
+      };
+      const io = testIo(root, { kind: 'owner' });
+      await runUp(FILE, io, sources({ sessionState: () => 'running', agents: () => [lead(), codex()], doctor: doctor() }, made));
+      expect(planned).toBe(true);
+      expect(made.closes).toEqual([]);
+      expect(keys).toEqual([]);
+      expect(readState(join(root, '.agents')).sessions['acme-web']?.seats['codex-acme']?.pane).toBe('synthetic-ws-92:p1');
+    });
+  }
+
+  test('an idle seat with an empty box is closed without input and launched again', async () => {
     readyState();
     await approve();
     // The open record of the session the repair is about to close: the drift repair replaces a
@@ -6998,7 +7036,7 @@ describe('team up, a ready seat whose model drifted', () => {
       home, root, team: parsed.team, session: 'acme-web', seat: codexSeat, pane: 'synthetic-ws-92:p1', now: NOW,
     });
     if (!('id' in seeded)) throw new Error(seeded.note);
-    const unsent = terra().replace('› Ask Codex to do anything', '› hello');
+    const drifted = terra();
     const captured = readFileSync(join(import.meta.dir, '../fixtures/codex/0.157.0/idle.txt'), 'utf8');
     const matched = fileModel(captured);
     const made = world(() => matched);
@@ -7026,7 +7064,7 @@ describe('team up, a ready seat whose model drifted', () => {
     };
     const read = made.launch.paneText;
     made.launch.paneText = (session, pane) => {
-      if (pane === 'synthetic-ws-92:p1') return unsent;
+      if (pane === 'synthetic-ws-92:p1') return drifted;
       if (pane === 'synthetic-ws-91:p1') return IDLE;
       if (pane === codexPane) return pasted ? boxed() : matched;
       return read(session, pane);

@@ -3509,6 +3509,25 @@ export async function executePlan(
             refuse('its screen is not idle or done; nothing closed', true);
             break;
           }
+          // The close ends a live CLI: it asks what a signal asks (src/launch/stop-guard.ts). A
+          // person's text in the box, or a box that cannot be read, is never closed over.
+          const conversation = host.seatStates?.(session)?.[op.seat]?.agent_session;
+          const guarded = signalProblem('SIGTERM', {
+            seat: op.seat, cli: op.cli, pane: op.pane, workspace: op.workspace, proven: true,
+            ...(conversation === undefined ? {} : { conversation }),
+          }, {
+            agents: () => (host.agentList ? host.agentList(session) : null),
+            screen: () => host.paneText?.(session, op.pane),
+            home: host.home,
+          });
+          if (guarded !== null) {
+            refuse(`${guarded}; nothing closed`, true);
+            break;
+          }
+          if (seatProcessVerdict(op.launched, host.processInfo?.(session, op.pane)) !== 'same') {
+            refuse('the process in its pane is not the one team launched; nothing closed', true);
+            break;
+          }
         } else if (verdict === 'same') {
           provedRestored.add(op.seat);
           dropped.add(op.seat);

@@ -653,7 +653,7 @@ function modelDrift(
   if (isLeadSeat(team, seat.name)) {
     return { kind: 'refuse', detail: `its model drifted; lead seat is not cycled in place (${relaunchRepair(team, seat.name, 'plain')})` };
   }
-  // Idle or done, including a box that holds unsent text. A dialog is not closed from here,
+  // Idle or done. The close itself asks the stop guard, which refuses a person's text. A dialog is not closed from here,
   // and neither is a screen this version does not classify.
   if ((listed.status === 'idle' || listed.status === 'done') && (kind === 'idle' || kind === 'unsent')) {
     return { kind: 'cycle', way };
