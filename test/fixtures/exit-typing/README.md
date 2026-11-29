@@ -35,6 +35,12 @@ reads the box between the send and the Enter and only presses Enter on the secon
   Enter must never go to, and the first row that differs is `/exit now`. Captured the same way,
   in the same pane as the pair above (its previous text cleared with the profile's `ctrl+c`).
 
+One frame is from another day: the tail of a live Codex seat's pane on 2026-11-28, ANSI kept, its
+Codex version not recorded. It names no path, account or seat.
+
+- `codex-exit-leftover-ansi.txt`: an idle Codex pane with `/exit` left unsent by a typed stop: the
+  input row, two empty box rows, the status row. Reads `unsent`.
+
 ## A seat with background work
 
 Both screens are from a Claude Code seat that had run a background shell (`sleep 600` through the

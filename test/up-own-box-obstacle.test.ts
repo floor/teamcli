@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import { replacedScreenRefusal } from '../src/commands/up.ts';
 
 const UNSENT = readFileSync(new URL('./fixtures/codex/0.167.0/unsent.txt', import.meta.url), 'utf8');
-const LIVE_EXIT = readFileSync(new URL('./fixtures/codex/2026-11-28/exit-leftover-ansi.txt', import.meta.url), 'utf8');
+const LIVE_EXIT = readFileSync(new URL('./fixtures/exit-typing/codex-exit-leftover-ansi.txt', import.meta.url), 'utf8');
 const boxed = (text: string): string => UNSENT.replace('Fix the failing test', text);
 const seat = { name: 'tester-codex', cli: 'codex' };
 const refusal = (screen: string) => replacedScreenRefusal(seat, 'w5P:p1', () => screen, 'idle');

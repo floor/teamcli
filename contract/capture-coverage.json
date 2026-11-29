@@ -206,7 +206,7 @@
         "undocumented": 0
       },
       "unsent": {
-        "real": 20,
+        "real": 21,
         "constructed": 2,
         "undocumented": 0
       },
@@ -5585,6 +5585,12 @@
     {
       "file": "exit-typing/claude-code-unsent-ansi.txt",
       "cli": "claude-code",
+      "kind": "unsent",
+      "provenance": "capture"
+    },
+    {
+      "file": "exit-typing/codex-exit-leftover-ansi.txt",
+      "cli": "codex",
       "kind": "unsent",
       "provenance": "capture"
     },
