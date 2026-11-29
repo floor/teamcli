@@ -2655,10 +2655,23 @@ export type StuckReading = {
   stalePresence?: ReadonlyMap<string, StuckStalePresence>;
 };
 
+/** Whether this pass proves the seat's CLI mid-turn: its screen draws a running turn, or, where
+ *  the pass read no screen (a hosted pass skips the one of a seat herdr calls working), herdr's
+ *  word and the projection the seat last showed both say so. Either word alone is no proof. */
+function cliProvenWorking(scene: RetryScene, seat: RetryScene['team']['seats'][number], stale: StuckStalePresence): boolean {
+  const agents = scene.live.agents.filter((agent) => agent.name === seat.name);
+  const agent = agents.length === 1 ? agents[0] : undefined;
+  if (agent === undefined || agent.pane === scene.ownPane) return false;
+  const screen = passPaneScreen(scene, agent.pane);
+  if (screen !== null) return readScreen(seat.cli, screen).kind === 'working';
+  return agent.status === 'working' && stale.state === 'working';
+}
+
 /**
  * The stuck-episode report. A seat whose oldest unread drop has waited past twice its window is
  * named to the lead once per episode, unless a proven working presence younger than the
- * configured bound (`watch.stuck_after`, 15 minutes by default) says a turn is running. Nothing
+ * configured bound (`watch.stuck_after`, 15 minutes by default) says a turn is running, or the
+ * pass proves the CLI itself mid-turn while its presence is the part it cannot prove. Nothing
  * else excuses it: not a recognised screen, not an unproven or unhealthy presence, not a stale
  * projection, and not a pending retry. It runs for every non-human, non-stopped seat regardless
  * of the native hold, because those are exactly the states that keep the wake path from ever
@@ -2723,6 +2736,9 @@ export function reportStuckSeats(scene: RetryScene, window: UnreadWindow, readin
     } else {
       const stale = reading.stalePresence?.get(seat.name);
       if (stale !== undefined) {
+        // A channel the pass could not prove says nothing about a CLI that is proven mid-turn: a
+        // long turn is no alarm about its channel. The unread report still owes the lead the mail.
+        if (cliProvenWorking(scene, seat, stale)) continue;
         reason = {
           class: 'presence',
           kind: 'unproven',

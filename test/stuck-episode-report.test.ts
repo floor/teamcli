@@ -7,7 +7,7 @@
 //
 // Red first: the recognised-screen and unproven-presence scenes below fail on the 0.5.12 report;
 // the pane is a scripted screen and no live session is touched.
-import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -31,6 +31,7 @@ const MIN = 60_000;
 /** The shipped `watch.stuck_after` default, in seconds: 15 minutes. */
 const T = 900;
 
+const ANTIGRAVITY_WORKING = readFileSync(new URL('./fixtures/antigravity/1.2.16/working.txt', import.meta.url), 'utf8');
 const ANTIGRAVITY_IDLE = readFileSync(
   new URL('./fixtures/antigravity/1.4.2/idle.txt', import.meta.url),
   'utf8',
@@ -461,6 +462,32 @@ test('an unhealthy presence channel is named with its reason and the state it la
   expect(first[0]).not.toContain('screen not recognised');
   expect(one.typed).toEqual([]);
   expect(one.enters).toBe(0);
+});
+
+// Seen 2026-11-28: a seat an hour into one turn was reported as "presence channel unhealthy".
+describe('a CLI proven mid-turn is no channel alarm', () => {
+  const stale = { word: 'presence channel unhealthy (transport-error)', state: 'working', since: new Date(NOW.getTime() - 60 * MIN).toISOString() };
+  const told = (screen: string | null, status: string, over: Partial<StalePresence> = {}): string[] => {
+    const made = world();
+    fourHeld(made);
+    report(made, teamOf(made), pane(screen, status), [], { status, stale: { ...stale, ...over } });
+    return leadNotices(made);
+  };
+
+  test('its screen draws the running turn', () => {
+    expect(readScreen('antigravity', ANTIGRAVITY_WORKING).kind).toBe('working');
+    expect(told(ANTIGRAVITY_WORKING, 'working')).toEqual([]);
+  });
+
+  test('no screen was read, and herdr and the last projection both say working', () => {
+    expect(told(null, 'working')).toEqual([]);
+  });
+
+  test('herdr\'s word alone is no proof, and neither is it over a screen that shows no turn', () => {
+    expect(told(null, 'working', { state: 'idle' })[0]).toContain('presence channel unhealthy (transport-error)');
+    expect(told(ANTIGRAVITY_IDLE, 'working')[0]).toContain('presence channel unhealthy (transport-error)');
+    expect(told(null, 'idle')[0]).toContain('presence channel unhealthy (transport-error)');
+  });
 });
 
 test('a pull-only seat with old runtime notices is named once, not once per message', () => {
