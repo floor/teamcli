@@ -22,7 +22,7 @@ import type { Io } from '../io.ts';
 import type { UpSources } from './up.ts';
 
 export function proveSeatRebind(input: {
-  root: string; dir: string; session: string; seat: Seat; sources: UpSources;
+  root: string; dir: string; session: string; seat: Seat; sources: Pick<UpSources, 'home' | 'launch' | 'sockets'>;
 }) {
   const { root, dir, session, seat, sources } = input;
   const fail = (why: string) => ({ ok: false as const, why });
@@ -120,7 +120,7 @@ type FinalPane = {
  * foreground, births and process tree exactly as about to be recorded. Null when it all holds,
  * else why not.
  */
-function finalPaneHolds(input: FinalPane, sources: UpSources): string | null {
+function finalPaneHolds(input: FinalPane, sources: Pick<UpSources, 'launch'>): string | null {
   const launch = sources.launch;
   if (launch === undefined) return 'this call has no live pane reader';
   const aim = input.session === 'default' ? undefined : input.session;

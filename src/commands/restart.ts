@@ -77,11 +77,13 @@ import { readLoadedCodexThreads, type CodexLoadedThreadsRead } from '../daemon/p
 import { inspectRecordedCodexEndpoint } from '../daemon/presence/endpoint-record.ts';
 import { GENERAL_BRIEF_SHA256, currentBriefEpochs, deliverBriefForAttribution, walkBriefDeliveries } from '../launch/general-brief.ts';
 import { installCliHooks, plannedCliHooks, resetCliHookState } from '../launch/cli-hook.ts';
-import { launchedIdentity, replacedSeat, seatProcessVerdict } from '../launch/identity.ts';
+import { bareShellEmptyPrompt } from '../launch/bare-shell.ts';
+import { launchedIdentity, paneHoldsOnlyShell, replacedSeat, seatProcessVerdict } from '../launch/identity.ts';
 import { launchRefusal, readEntityModelRule } from '../launch/model-guard.ts';
 import { currentCodexRecipe } from '../launch/features.ts';
 import { featureDialogClose } from '../launch/reboot.ts';
 import { plainLine, plainText } from '../launch/plain.ts';
+import { proveSeatRebind } from './up-rebind.ts';
 import { formatPlan, registryLaunches, upPlan, type DownSeat, type Step, type UpSeat } from '../launch/plan.ts';
 import { seatDesktopControl } from '../launch/desktop-control.ts';
 import { launcherCoverRefusal } from '../launch/launcher-cover.ts';
@@ -118,7 +120,7 @@ import { findTeams, readTeams, teamIdOf, type TeamRecord } from '../registry/tea
 import { parseSpec } from '../send/resolve.ts';
 import { launchLimit, readMachine, readingsText, type Machine, type SwapSample } from '../watch/machine.ts';
 import { watchLabel } from '../watch/pane.ts';
-import { endedOnError, readSeatCause } from '../status/state-reading.ts';
+import { endedOnError, isDialogScreen, readSeatCause } from '../status/state-reading.ts';
 import { readScreen } from '../watch/screen.ts';
 import { placedStartFolders, seatStart } from '../worktree/place.ts';
 import { blocksLaunch, doctorFindings, realSources as doctorSources, type DoctorSources } from './doctor.ts';
@@ -667,6 +669,9 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
   // The agent record's launch line after `--fresh` strips a pinned resume. The run that follows
   // starts from this line, not from the line that still named the conversation.
   let clearedLaunch: string | undefined;
+  // The write that clears it from the agent record: made once the stop is accepted, so a refused
+  // restart changes no record.
+  let clearPin: (() => void) | undefined;
   // The pane's continuity is proven by the session the registry binds to the seat, whatever
   // resume form the new launch line can carry: a CLI with none has no resume id, and its
   // state copy may predate the id a restore kept. The live agent's session must still be the
@@ -749,10 +754,10 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
           ? boundSession.recorded.agentId
           : '';
       if (stripped !== null && agentId !== '') {
-        if (!dry) {
+        clearPin = () => {
           updateAgent(home, agentId, { launch: stripped, reach: { agent_session: null } });
           logLine(dir, 'restart', describeCaller(caller), `${name}: cleared the pinned conversation from its agent record`, sources.now());
-        }
+        };
         clearedLaunch = stripped;
       }
     }
@@ -880,6 +885,7 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
       : boundSession.kind === 'bound' && boundSession.recorded.launch
         ? { registryLaunch: boundSession.recorded.launch }
         : {}),
+    ...(clearPin === undefined ? {} : { stopped: clearPin }),
     ...(args.flags.has('resolve-launch') ? { resolveLaunch: true } : {}),
     now: sources.now,
     sources,
@@ -1028,6 +1034,9 @@ export type PerformInput = {
   /** The handover path the new conversation reads first. Only a file already written there is
    *  used: nothing is typed into the old conversation to ask for one. */
   handover?: { path: string };
+  /** Called once the stop is accepted (or there was nothing to stop), before any launch: what the
+   *  caller's own choice writes to the records. A refused run never calls it. */
+  stopped?: () => void;
   /** Writes the team file's new declaration, after the old pane is closed and before the hooks
    *  and the launch — the launch reads the file's own words. A failure is a truthful abort: the
    *  sequence ends before the hooks, the brief and the launch, and the caller reports it as a
@@ -1127,7 +1136,12 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
   const inspected = inspectSeat(session, name, declared, recordedSeat, agents, abandon, owner, sources, input.broken === true, input.command === 'restart', continuitySession);
   if (inspected.kind === 'replaced') return { kind: 'replaced', takeable: inspected.takeable };
   if (inspected.kind === 'abandon-working') return { kind: 'abandon-working' };
-  if (inspected.kind === 'busy') return input.selfRequest !== undefined ? deferredOf(inspected.message) : { kind: 'busy', message: inspected.message };
+  // A seat whose conversation changed in place (a `/clear`) has a way back that loses nothing: the
+  // proven rebind, named only when its proof holds now, or its recorded conversation resumed in
+  // its own CLI.
+  const busyText = (seen: Extract<InspectedSeat, { kind: 'busy' }>): string => seen.otherConversation === undefined ? seen.message
+    : `${seen.message} (${conversationWay({ root, dir, session, seat: declared, sources: { home, launch: sources.upLaunch, ...(sources.sockets === undefined ? {} : { sockets: sources.sockets }) } }, seen.otherConversation)})`;
+  if (inspected.kind === 'busy') return input.selfRequest !== undefined ? deferredOf(busyText(inspected)) : { kind: 'busy', message: busyText(inspected) };
 
   // Preflight the relaunch before stopping the seat so a preflight refusal leaves the seat running.
   const profile = profileFor(next.cli);
@@ -1404,7 +1418,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     const rechecked = inspectSeat(session, name, declared, freshRecorded, freshAgents, abandon, owner, sources, input.broken === true, input.command === 'restart', continuitySession);
     if (rechecked.kind === 'replaced') return { kind: 'replaced', takeable: rechecked.takeable };
     if (rechecked.kind === 'abandon-working') return { kind: 'abandon-working' };
-    if (rechecked.kind === 'busy') return input.selfRequest !== undefined ? deferredOf(rechecked.message) : { kind: 'busy', message: rechecked.message };
+    if (rechecked.kind === 'busy') return input.selfRequest !== undefined ? deferredOf(busyText(rechecked)) : { kind: 'busy', message: busyText(rechecked) };
     if (input.selfRequest !== undefined) {
       if (freshRecorded?.pane !== input.selfRequest.pane || JSON.stringify(freshRecorded.launched ?? null) !== input.selfRequest.launched
         || freshRecorded.agent_session !== input.selfRequest.conversation) {
@@ -1519,7 +1533,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
         const seen = inspectSeat(session, name, declared, readState(dir).sessions[session]?.seats[name], fresh, abandon, owner, sources, input.broken === true, input.command === 'restart', continuitySession);
         if (seen.kind === 'replaced') return { kind: 'replaced', takeable: seen.takeable };
         if (seen.kind === 'abandon-working') return { kind: 'abandon-working' };
-        if (seen.kind === 'busy') return input.selfRequest !== undefined ? deferredOf(seen.message) : { kind: 'busy', message: seen.message };
+        if (seen.kind === 'busy') return input.selfRequest !== undefined ? deferredOf(busyText(seen)) : { kind: 'busy', message: busyText(seen) };
         // A self-restart's strict rule governs the last observation before the stop, too.
         if (input.selfRequest !== undefined) {
           const strict = selfStrictProblem(name, input.selfRequest, seen);
@@ -1560,6 +1574,13 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
         }, declared.cli);
         return changed === undefined;
       };
+      const killable = (): boolean => {
+        const pane = stopObs.agent?.pane;
+        const screen = pane === undefined ? undefined : sources.screen(session, pane, declared.cli);
+        const waits = screen === undefined || screen.kind === 'unsent' || isDialogScreen(screen);
+        if (waits) changed = `its screen reads ${screen?.kind ?? 'nothing'} after the stop signal`;
+        return !waits;
+      };
       const hostLaunch = sources.launch;
       const hostStop = hostLaunch?.stopIo;
       const atClose: RestartSources['launch'] = hostLaunch === undefined ? undefined : {
@@ -1568,7 +1589,25 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
         ...(hostStop === undefined ? {} : {
           stopIo: (at: string, pane: string, seat: string) => {
             const live = hostStop(at, pane, seat);
-            return { ...live, signal: (pid: number, sent: 'SIGTERM' | 'SIGKILL') => (sent === 'SIGKILL' || unchanged()) && live.signal(pid, sent) };
+            return {
+              ...live,
+              // The target is proven once more after the last screen read, for either signal: the
+              // same pid, at its birth, still in front of the same shell. The one SIGKILL follows a
+              // CLI that is leaving, so its screen may have changed; a person's text or a dialog
+              // there still stops it.
+              signal: (pid: number, sent: 'SIGTERM' | 'SIGKILL') => {
+                const shell = live.processes()?.shell;
+                const born = live.startOf(pid);
+                if (sent === 'SIGTERM' ? !unchanged() : !abandon && !killable()) return false;
+                evictHerdrPaneProcessInfo(pane, aim(session));
+                const now = live.processes();
+                if (now === null || now.shell !== shell || !now.foreground.includes(pid) || live.startOf(pid) !== born) {
+                  changed = 'its CLI process changed before the signal';
+                  return false;
+                }
+                return live.signal(pid, sent);
+              },
+            };
           },
         }),
       };
@@ -1612,6 +1651,13 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       // The pane kept at its shell is the relaunch's: its shell's identity binds the launch to
       // it. One whose stop closed it (or whose shell cannot be read) relaunches in a new
       // workspace, as before.
+      const afterStop = (kept: HerdrAgent): string | undefined => {
+        evictHerdrAgentList(aim(session));
+        evictHerdrPaneProcessInfo(kept.pane, aim(session));
+        // The stop's own reading: the one that said the CLI had exited, taken again.
+        const processes = hostStop === undefined ? sources.upLaunch.processInfo?.(session, kept.pane) ?? null : hostStop(session, kept.pane, name).processes();
+        return shellCloseProblem(sources.upLaunch, session, kept, name, processes);
+      };
       const keptPane = stopObs.agent !== undefined && !closesWithoutAsking ? stopObs.agent : undefined;
       const keptShell = keptPane === undefined ? null : sources.upLaunch.processInfo?.(session, keptPane.pane) ?? null;
       // At a bare shell herdr names the shell itself as the foreground process.
@@ -1628,9 +1674,21 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
         // pane after the seat was already stopped.
         const recordedFolder = recordedStartFolder(freshRecorded);
         if (recordedFolder !== undefined) planSeat.startCwd = recordedFolder;
-      } else if (keptPane !== undefined && !sources.upLaunch.closeWorkspace(session, keptPane.workspace)) {
-        return { kind: 'busy', message: `${name} did not close its old pane; left as it is${keptAt(draftCopy)}` };
-      } else if (keptPane === undefined && stopObs.agent && sources.upLaunch.agentPanes(session)?.includes(stopObs.agent.pane)) {
+      } else if (keptPane !== undefined) {
+        // Its CLI has exited, and the shell it left may be somebody's by now: without `--abandon`
+        // it is closed only where nothing else runs in the workspace and nothing is typed there.
+        const used = abandon ? undefined : afterStop(keptPane);
+        if (used !== undefined) {
+          // The stop dropped the seat's record; the workspace is still its, so the record stays.
+          if (freshRecorded !== undefined) {
+            updateState(dir, (file) => { (file.sessions[session] ??= emptySession()).seats[name] ??= freshRecorded; });
+          }
+          return { kind: 'busy', message: `${name}: its CLI exited, and its workspace ${keptPane.workspace} ${used}; left open, nothing launched (team restart ${name} --abandon starts it again, and closes that workspace while its pane is still listed as the seat)${keptAt(draftCopy)}` };
+        }
+        if (!sources.upLaunch.closeWorkspace(session, keptPane.workspace)) {
+          return { kind: 'busy', message: `${name} did not close its old pane; left as it is${keptAt(draftCopy)}` };
+        }
+      } else if (stopObs.agent && sources.upLaunch.agentPanes(session)?.includes(stopObs.agent.pane)) {
         return { kind: 'busy', message: `${name} did not close its old pane; left as it is${keptAt(draftCopy)}` };
       }
       let priorPane = freshRecorded?.pane;
@@ -1662,6 +1720,8 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       const machineProblemNow = machineRefusal();
       if (machineProblemNow) return { kind: 'not-ready', message: machineProblemNow };
     }
+
+    input.stopped?.();
 
     // The team file's new declaration lands after the old pane is closed and before the hooks
     // and the launch, which reads the file's own words. A write that fails is a truthful abort:
@@ -2060,7 +2120,8 @@ type InspectedSeat =
   /** `takeable`: herdr names this seat on the recorded pane, so `--abandon` would replace it. */
   | { kind: 'replaced'; takeable: boolean }
   | { kind: 'abandon-working' }
-  | { kind: 'busy'; message: string }
+  /** `otherConversation`: its pane runs another conversation than its records name. */
+  | { kind: 'busy'; message: string; otherConversation?: { live: string; recorded: string } }
   | {
       kind: 'ok';
       agent: HerdrAgent | undefined;
@@ -2160,7 +2221,11 @@ function inspectSeat(
   // other. Only an explicit `--abandon` takes it.
   const bound = (draftCapture ? continuitySession : undefined) ?? recorded?.agent_session;
   if (agent !== undefined && !abandon && bound !== undefined && bound !== '' && agent.session !== undefined && agent.session !== '' && agent.session !== bound) {
-    return { kind: 'busy', message: `${name}: its pane runs conversation ${plainLine(agent.session)}, and its record names ${plainLine(bound)}; left as it is (team restart ${name} --abandon closes it)` };
+    return {
+      kind: 'busy',
+      message: `${name}: its pane runs conversation ${plainLine(agent.session)}, and its record names ${plainLine(bound)}; left as it is`,
+      otherConversation: { live: agent.session, recorded: bound },
+    };
   }
   if (!agent) {
     return { kind: 'ok', ...provenOf(), agent: undefined, where: 'free', exitInBox: false, atExitQuestion: false, brokenScreen: false };
@@ -2272,6 +2337,50 @@ function inspectSeat(
     brokenScreen,
     taken: takeable,
   };
+}
+
+/** What brings back a seat whose conversation changed in place: `team up --rebind` exactly when
+ *  its own proof holds for the live conversation now; else the recorded conversation, resumed in
+ *  the seat's CLI. */
+function conversationWay(
+  proof: Parameters<typeof proveSeatRebind>[0],
+  seen: { live: string; recorded: string },
+): string {
+  const name = plainLine(proof.seat.name);
+  const proven = proveSeatRebind(proof);
+  if (proven.ok && proven.conversation === seen.live) return `team up --rebind ${name} records the conversation it runs now, then run this again`;
+  return `resume conversation ${plainLine(seen.recorded)} in the seat's own CLI, then run this again; team restart ${name} --abandon closes it instead`;
+}
+
+/** Why a workspace is not the seat's pane alone, or undefined when it is. A host that cannot list
+ *  panes at all is not asked. */
+function otherPanes(launch: Launch, session: string, workspace: string, pane: string): string | undefined {
+  if (launch.workspacePanes === undefined) return undefined;
+  const panes = launch.workspacePanes(session, workspace);
+  if (panes === null) return 'could not be read';
+  // An empty workspace holds nothing of anyone's.
+  return panes.every((one) => one === pane) ? undefined : 'holds other panes';
+}
+
+/** Text typed at a shell's prompt: a glyph, then words right after it. A right-hand prompt stands
+ *  further off, and is not typed text. */
+const TYPED_AT_PROMPT = /(?:[❯$]|(?<!\d)[%#]) {1,2}\S/u;
+
+/** Why the workspace of a seat whose CLI has exited is not closed, or undefined when only its own
+ *  bare shell is left there. Every reading is taken here, right before the close. */
+function shellCloseProblem(launch: Launch, session: string, kept: HerdrAgent, name: string, process: PaneProcesses | null): string | undefined {
+  const panes = otherPanes(launch, session, kept.workspace, kept.pane);
+  if (panes !== undefined) return panes;
+  if (process === null) return 'holds a pane whose process could not be read';
+  if (!paneHoldsOnlyShell(process)) return 'holds a process in front of its shell';
+  const listed = launch.agents(session);
+  if (listed === null) return 'holds a pane whose name could not be read';
+  if (listed.some((one) => one.pane === kept.pane && one.name !== null && one.name !== name)) return 'holds a pane named for another seat';
+  const text = launch.paneText(session, kept.pane);
+  if (text === null) return 'holds a shell whose prompt could not be read';
+  const last = plainText(text).split('\n').map((line) => line.trimEnd()).filter((line) => line.trim() !== '').at(-1) ?? '';
+  if (!bareShellEmptyPrompt(text) && TYPED_AT_PROMPT.test(last)) return 'holds a shell with text at its prompt';
+  return undefined;
 }
 
 /** Why the pane about to be closed is no longer what the run decided on, or undefined when the

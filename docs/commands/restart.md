@@ -22,12 +22,25 @@ A seat whose last turn ended in a model, provider or quota error is not at a pro
 box empty, or showing only the CLI's own placeholder, its workspace is closed without typing and
 the seat is launched again. The pane, its conversation, its screen and its status are read once
 more where the close or the signal happens, for every restart without `--abandon`: a missing or
-changed reading refuses, and nothing is closed. It is the reading `team status` shows as `blocked: model error` or
+changed reading refuses, and nothing is closed. The process a signal goes to is proven again after
+that reading, and the one SIGKILL that may follow is not sent while the screen holds text or a
+dialog, or cannot be captured. It is the reading `team status` shows as `blocked: model error` or
 `blocked: quota`. Text in that box, a running turn, a box that cannot be read, and every real
 dialog (a permission, login or trust question) are left as they are.
 
 A pane that runs another conversation than the one the seat's records name is left as it is, even
-with the launch's own process in front; `--abandon` takes it.
+with the launch's own process in front (a `/clear` there starts one). The refusal names the way
+back: `team up --rebind <seat>` when its proof holds at that moment (a named Claude Code seat, with
+its launch's process in front and a live socket), and then the restart resumes the conversation the
+pane runs; otherwise resume the recorded conversation in the seat's own CLI, then restart.
+`--abandon` closes the pane instead.
+
+A CLI that exits into a folder other than the seat's start folder has its workspace closed, and so
+has one whose shell could not be read for the relaunch. Without `--abandon` that close is made on
+fresh readings: another pane in the workspace, a process in front of the shell, another seat's name,
+text at the shell's prompt, or a reading that fails leaves the workspace open, names it and keeps
+the seat's record. `--abandon` then starts the seat again, and closes that workspace while its pane
+is still listed as the seat. A prompt this build does not recognise as holding text counts as empty.
 
 Before anything is typed into the relaunched seat, the run delivers the general seat brief: the
 session's `briefs` records a fresh incarnation and runtime epoch, the brief's sha256 and the
@@ -306,7 +319,8 @@ dropped before the launch, or the caller's `--fresh` or `--abandon`.
 
 `--fresh` asks for a new conversation: the recorded one is not resumed, the launch runs without a
 resume argument, and the id the new pane reports becomes the seat's recorded conversation, so the
-next default restart resumes it. A `leads` seat runs it as it runs any restart, and the caller is
+next default restart resumes it. A conversation its launch record pins is cleared from that record
+once the stop is accepted: a refused restart changes no record. A `leads` seat runs it as it runs any restart, and the caller is
 not asked anything first. It decides the conversation only: a working seat, a stuck pane and every
 other pane refusal stand exactly as they do for a plain restart, and `--abandon` remains the flag
 that replaces a stuck pane.
