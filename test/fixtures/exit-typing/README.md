@@ -2,6 +2,8 @@
 
 What `team down` and `team remove` see between typing an exit text and the Enter, captured on
 2026-10-06 to prove `typeExit` (src/commands/down.ts) against real screens.
+Stops type nothing any more (src/launch/stop-signal.ts) and `typeExit` is gone; the captures now
+prove what the live stop reads (`endSeatCli`).
 
 Captured with herdr 0.7.1, `pane read <pane> --source visible --lines 200 --format ansi` — the
 call and window `down`'s own screen reader makes (`paneRead(pane, 200, session)`), CRLF folded to

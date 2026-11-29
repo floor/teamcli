@@ -91,19 +91,6 @@ export function launchKind(kind: Screen['kind']): ScreenKind {
 }
 
 /** What a live `up` or `down` can do, apart from deciding it. Tests stand in for all of it. */
-/** What one live exit typing ended in. `true`: the box read back as the typed text and the
- *  Enter was pressed. `false`: nothing was confirmed, nothing was sent — the step's own line.
- *  `'no-agent'`: the CLI was not the pane's foreground process when a key was due. `'cleared'`:
- *  the text did not read back, and the profile's one clearing key emptied the box. `{ left }`:
- *  the text was not confirmed and the box was left holding something; `left` is the line that
- *  says what is in the box now. */
-export type ExitTyping = boolean | 'no-agent' | 'cleared' | { left: string };
-
-/** What one live key exit ended in. `true`: every key was pressed at the seat's idle screen.
- *  `false`: the screen was not the CLI's idle one and nothing was pressed — the step's own
- *  line. `'no-agent'`: the CLI was not the pane's foreground process when a key was due. */
-export type ExitKeys = boolean | 'no-agent';
-
 export type Host = {
   startServer(session: string): boolean;
   sessionUp(session: string): boolean | null;
@@ -177,9 +164,8 @@ export type Host = {
    *  null when it is still the seat's and its pane is at its idle shell. Absent: not asked (a
    *  stop that keeps the pane for a relaunch). */
   vacatedProblem?(session: string, seat: string, pane: string, workspace: string): string | null;
-  /** The live exit typing; see `ExitTyping`. May wait: the pane draws typed text late, and the
-   *  reading that decides the Enter or the clearing key waits for it. */
-  typeLine(session: string, pane: string, text: string): ExitTyping | Promise<ExitTyping>;
+  /** Types one line into a pane. No step of a stop types. */
+  typeLine(session: string, pane: string, text: string): boolean | Promise<boolean>;
   /** Types text into the pane's box, with no read-back and no Enter: the bare restored CLI's
    *  own exit word (`profile.exit`), typed by a wrapper seat's relaunch. False when the text
    *  was not typed; the caller then presses no Enter. */
@@ -196,9 +182,6 @@ export type Host = {
   /** The one key that answers that dialog: Enter, which confirms its marked first option.
    *  Absent: `pressEnter`, where the host has it; a host with neither answers nothing. */
   channelDialogKey?(session: string, pane: string): boolean | Promise<boolean>;
-  /** The live key exit, for a CLI whose TUI takes no exit text: the profile's keys, pressed at
-   *  the seat's idle screen only; see `ExitKeys`. Present where a seat can be stopped. */
-  pressKeys?(session: string, pane: string, cli: string, keys: readonly string[]): ExitKeys | Promise<ExitKeys>;
   /** One raw key into a pane, for `--abandon`'s prompt answers. Absent: the answer is skipped. */
   sendKey?(session: string, pane: string, key: string): boolean;
   /** Writes the unsent text `--abandon` saves; absent, it is written with node:fs. */
@@ -3001,51 +2984,6 @@ export async function executePlan(
         host.log('bus', 'started');
         break;
       }
-      case 'type': {
-        const typed = await host.typeLine(session, op.pane, op.text);
-        if (typed === 'no-agent') {
-          unasked(op, 'no live agent in its pane; its exit was not typed', 'no live agent in its pane; its workspace was closed');
-          break;
-        }
-        if (typed === 'cleared') {
-          unasked(
-            op,
-            'its exit was not confirmed; the text was cleared; left running',
-            'its exit was not confirmed; its workspace was closed',
-          );
-          break;
-        }
-        if (typeof typed === 'object') {
-          unasked(op, typed.left, 'its exit was not confirmed; its workspace was closed');
-          break;
-        }
-        if (!typed) {
-          unasked(op, 'its exit was not typed; left as it is', 'its exit was not typed; its workspace was closed');
-        }
-        break;
-      }
-      case 'keys': {
-        // A key-exit profile: the seat leaves on its own keys at its idle screen. A run with no
-        // way to press one — a command that only closes panes — reports the seat as it does a
-        // failed typing, naming the key it could not press.
-        if (!host.pressKeys) {
-          unasked(
-            op,
-            `its CLI leaves on a key (${op.keys.join(' then ')}); this run cannot press one; left as it is`,
-            `its CLI leaves on a key (${op.keys.join(' then ')}); its workspace was closed`,
-          );
-          break;
-        }
-        const pressed = await host.pressKeys(session, op.pane, op.cli, op.keys);
-        if (pressed === 'no-agent') {
-          unasked(op, 'no live agent in its pane; its exit key was not pressed', 'no live agent in its pane; its workspace was closed');
-          break;
-        }
-        if (!pressed) {
-          unasked(op, 'its exit key was not pressed; left as it is', 'its exit key was not pressed; its workspace was closed');
-        }
-        break;
-      }
       case 'end': {
         // The stop types nothing: the verified CLI process is signalled (src/launch/stop-signal.ts).
         if (!host.endCli) {
@@ -3908,7 +3846,7 @@ export async function executePlan(
 
   const hasDownStep = steps.some((step) => {
     const kind = step.do?.do;
-    return kind === 'type' || kind === 'gone' || kind === 'close';
+    return kind === 'end' || kind === 'gone' || kind === 'close';
   });
 
   if (!parallel || hasDownStep) {

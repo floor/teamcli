@@ -10,7 +10,7 @@ import { launchCommand, versionVerdict } from '../../src/profiles/profile.ts';
 import { canShowModel, launchModelWhenUnread, runningModel } from '../../src/status/statusline.ts';
 import { classifyComposer, readScreen, screenData } from '../../src/watch/screen.ts';
 import { boxHoldsText } from '../../src/launch/deliver.ts';
-import { type ExitIo, typeExit } from '../../src/commands/down.ts';
+import { stopFrame } from '../helpers/stop-frame.ts';
 import { upPlan } from '../../src/launch/plan.ts';
 
 const fixture = (name: string) => readFileSync(new URL(`../fixtures/grok/1.0.50/${name}.txt`, import.meta.url), 'utf8');
@@ -164,82 +164,6 @@ function boxed(text: string, base = fixture('idle')): string {
   return base.replace(bare, `${row}${' '.repeat(51 - row.length - 1)}│`);
 }
 
-describe('Grok exit typing', () => {
-  /** A pane whose screen follows its two captures: the idle box until `/exit` has been typed
-   *  and the pane has drawn it — herdr's send returns before the pane renders, so the drawing
-   *  is the sleep — and the exit-typed capture from then on. A delivered Enter sends the text
-   *  out of the box, and the pane past it is the idle capture again — a shape the two-frame
-   *  fake could not draw. Every key is recorded with the reading it went out on. */
-  function exitPane() {
-    let typed = false;
-    let drawn = false;
-    let entered = false;
-    let clock = 1_000_000;
-    const sent: { key: string; holds: boolean }[] = [];
-    const types: string[] = [];
-    const screen = () => (entered ? fixture('idle') : typed && drawn ? fixture('exit-typed') : fixture('idle'));
-    const send = (key: string) => {
-      sent.push({ key, holds: boxHoldsText('grok', '/exit', screen()) });
-      if (key === 'enter') entered = true;
-      return true;
-    };
-    const io: ExitIo = {
-      typeText: (line) => { types.push(line); typed = true; return true; },
-      sendKey: send,
-      pressEnter: () => send('enter'),
-      screen,
-      status: () => 'idle',
-      foreground: () => ['grok'],
-      sleep: async (ms) => { drawn = true; clock += ms; },
-      now: () => clock,
-    };
-    return { io, sent, types };
-  }
-
-  test('the exit text is typed once into the idle box and entered on the drawing that holds it', async () => {
-    const pane = exitPane();
-    expect(await typeExit(pane.io, 'grok', '/exit')).toBe(true);
-    expect(pane.types).toEqual(['/exit']);
-    expect(pane.sent).toEqual([{ key: 'enter', holds: true }]);
-  });
-
-  test('a box left holding /exit from an earlier stop is cleared with ctrl+u first, then typed and entered', async () => {
-    // The pane starts on the exit-typed capture. The profile's clearing key empties it; the
-    // cleared pane is taken to draw the idle box again (the ctrl+u probe's clearing is quoted
-    // in the fixtures README), the text is typed fresh, and the fresh Enter sends it out of
-    // the box — the pane past it draws the idle box again.
-    let cleared = false;
-    let typed = false;
-    let drawn = false;
-    let entered = false;
-    let clock = 1_000_000;
-    const sent: { key: string; holds: boolean }[] = [];
-    const types: string[] = [];
-    const screen = () => (entered ? fixture('idle') : !cleared || !drawn ? fixture('exit-typed') : typed ? fixture('exit-typed') : fixture('idle'));
-    const io: ExitIo = {
-      typeText: (line) => { types.push(line); typed = true; return true; },
-      sendKey: (key) => {
-        sent.push({ key, holds: boxHoldsText('grok', '/exit', screen()) });
-        if (key === 'ctrl+u') cleared = true;
-        return true;
-      },
-      pressEnter: () => {
-        sent.push({ key: 'enter', holds: boxHoldsText('grok', '/exit', screen()) });
-        entered = true;
-        return true;
-      },
-      screen,
-      status: () => 'idle',
-      foreground: () => ['grok'],
-      sleep: async (ms) => { drawn = true; clock += ms; },
-      now: () => clock,
-    };
-    expect(await typeExit(io, 'grok', '/exit')).toBe(true);
-    expect(sent).toEqual([{ key: 'ctrl+u', holds: true }, { key: 'enter', holds: true }]);
-    expect(types).toEqual(['/exit']);
-  });
-});
-
 describe('the plan launches grok with its rules on the line', () => {
   test('no first message is typed: the launch command carries the rules and the wait is the profile\'s 90 s', () => {
     const plan = upPlan({
@@ -293,5 +217,13 @@ describe('the plan launches grok with its rules on the line', () => {
       .toBe(`AGENT_UNATTENDED=1 zsh /home/owner/as-floor.sh grok --model grok-4.7 -r ${id} ${FLAGS} --rules Rules.`);
     expect(commandOf('zsh -lc "grok --model grok-4.7"', { resume: id }))
       .toBe(`AGENT_UNATTENDED=1 zsh -lc "grok --model grok-4.7 -r ${id} ${FLAGS} --rules Rules."`);
+  });
+});
+
+describe('the stop of a grok seat', () => {
+  test('its idle box and a box holding the exit text are ended by one SIGTERM', async () => {
+    expect((await stopFrame('grok', fixture('idle'))).signals).toEqual(['11:SIGTERM']);
+    expect((await stopFrame('grok', fixture('exit-typed'))).signals).toEqual(['11:SIGTERM']);
+    expect((await stopFrame('grok', fixture('exit-typed'), { status: 'working' })).signals).toEqual([]);
   });
 });

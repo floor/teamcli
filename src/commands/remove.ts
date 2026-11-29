@@ -26,7 +26,6 @@ import { validateTeamFile } from '../file/validate.ts';
 import { approvalStanding, type Standing } from '../store/store.ts';
 import { agentRename, paneForeground, paneForegroundCwd } from '../herdr.ts';
 import type { Command, Io } from '../io.ts';
-import { reportedLiveAgent } from '../launch/agent.ts';
 import { executePlan, launchKind } from '../launch/execute.ts';
 import type { Host } from '../launch/execute.ts';
 import { downPlan, type DownSeat } from '../launch/plan.ts';
@@ -35,7 +34,7 @@ import { profileFor } from '../profiles/index.ts';
 import { reachProjectionNote, writeReachProjection } from '../reach/projection.ts';
 import { emptySession, readState, updateState, withLock } from '../state.ts';
 import { registerEnd } from '../registry/sync.ts';
-import { boxHoldsOwnExit, endSeatCli, keyExit, paneStillRunning, realSources as downSources, restingStatus, stateOf, stateOfPane, vacatedProblem, typeExit, type DownSources } from './down.ts';
+import { boxHoldsOwnExit, endSeatCli, paneStillRunning, realSources as downSources, restingStatus, stateOf, stateOfPane, vacatedProblem, type DownSources } from './down.ts';
 import { removeRulesFile } from '../launch/rules-file.ts';
 import { resetCliHookState } from '../launch/cli-hook.ts';
 import { acquireRunLock, runLockText } from '../launch/run-lock.ts';
@@ -1107,22 +1106,7 @@ export async function stopRunning(input: {
     sessionUp: () => true,
     createWorkspace: () => null,
     paneRun: () => false,
-    async typeLine(sessionName, pane, text) {
-      // As in `down`: the whole sequence — the pre-existing box, the typing, the read-back, the
-      // Enter, and the clearing key an unconfirmed read-back can send — is `typeExit`'s.
-      return typeExit({
-        typeText: (line) => launch.typeText(sessionName, pane, line),
-        sendKey: (key) => launch.sendKey(sessionName, pane, key),
-        pressEnter: () => launch.pressEnter(sessionName, pane),
-        screen: () => sources.screenText(sessionName, pane, seat.cli),
-        status: () => sources.status(sessionName, pane),
-        foreground: () => sources.foreground(sessionName, pane),
-        foregroundCwd: () => (sources.foregroundCwd ? sources.foregroundCwd(sessionName, pane) : null),
-        home: sources.home,
-        sleep: sources.sleep ?? launch.sleep,
-        now: () => sources.now().getTime(),
-      }, seat.cli, text);
-    },
+    typeLine: () => false,
     async endCli(sessionName, pane, seatName, cli, seconds, proven) {
       // As in `down`: nothing is typed; the seat's own CLI process, proven against its record,
       // is signalled (src/launch/stop-signal.ts).
@@ -1134,21 +1118,6 @@ export async function stopRunning(input: {
         foregroundCwd: () => (sources.foregroundCwd ? sources.foregroundCwd(sessionName, pane) : null),
         home: sources.home,
       }, record, cli, seconds, proven);
-    },
-    async pressKeys(sessionName, pane, cli, keys) {
-      // As in `down`: the whole key sequence is `keyExit`'s.
-      return keyExit({
-        typeText: (line) => launch.typeText(sessionName, pane, line),
-        sendKey: (key) => launch.sendKey(sessionName, pane, key),
-        pressEnter: () => launch.pressEnter(sessionName, pane),
-        screen: () => sources.screenText(sessionName, pane, cli),
-        status: () => sources.status(sessionName, pane),
-        foreground: () => sources.foreground(sessionName, pane),
-        foregroundCwd: () => (sources.foregroundCwd ? sources.foregroundCwd(sessionName, pane) : null),
-        home: sources.home,
-        sleep: sources.sleep ?? launch.sleep,
-        now: () => sources.now().getTime(),
-      }, cli, keys);
     },
     // A stop that keeps the pane closes nothing: its relaunch proves the pane itself.
     ...(input.keepPane === true ? {} : {

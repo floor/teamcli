@@ -373,28 +373,6 @@ export type Op =
    *  workspace carries its pane and workspace here; the plan made no new workspace for it. */
   | { do: 'bus'; label: string; command: string; pane?: string; workspace?: string }
   | {
-      do: 'type';
-      seat: string;
-      pane: string;
-      text: string;
-      /** Close the workspace when this ask fails. The owner's `--abandon`. */
-      closeUnasked?: boolean;
-      workspace?: string;
-      /** What the failure line names when the seat is left: `team down --abandon closes it`. */
-      unasked?: string;
-    }
-  | {
-      /** A CLI that exits by key: the keys are pressed in order at its idle screen. */
-      do: 'keys';
-      seat: string;
-      pane: string;
-      cli: string;
-      keys: readonly string[];
-      closeUnasked?: boolean;
-      workspace?: string;
-      unasked?: string;
-    }
-  | {
       /** Ends the seat's CLI process (src/launch/stop-signal.ts): the verified pid gets SIGTERM,
        *  the pane is waited on for `seconds`, then that same pid gets at most one SIGKILL. Nothing
        *  is typed into the pane. */
