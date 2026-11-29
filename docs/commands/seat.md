@@ -134,7 +134,7 @@ $ team seat claude-keeper ; echo "exit $?"
   session       beacon
   role          coordinator
   id            seat_0123456789ab
-  status        missing
+  status        not running
   state         done
   source        process
   pane          -
@@ -211,7 +211,7 @@ $ team seat claude-keeper --json ; echo "exit $?"
     "cli": "claude-code",
     "model": "Claude Opus 5.5",
     "effort": "max",
-    "status": "missing",
+    "status": "not running",
     "state": "done",
     "state_source": "process",
     "last_active": "2026-10-04T08:58:00.000Z",

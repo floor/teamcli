@@ -421,6 +421,13 @@
       "provenance": "capture"
     },
     {
+      "file": "codex/2026-11-28/idle-agents-hint-ansi.txt",
+      "cli": "codex",
+      "classify": "idle",
+      "composer": "idle",
+      "provenance": "capture"
+    },
+    {
       "file": "codex/0.157.0/blank-middle.txt",
       "cli": "codex",
       "classify": "unsent",

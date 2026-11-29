@@ -36,7 +36,7 @@ import { stateThresholds } from '../settings/resolve.ts';
 import { machineLiveness, watchWords } from '../settings/declared.ts';
 import { entityLiveness } from '../entities.ts';
 import { emptySession, isSeatId, liveHold, pauseText, readState, type PauseRecord, type SessionState } from '../state.ts';
-import { compare, type Comparison, type Difference, type Live } from '../status/compare.ts';
+import { compare, rowGone, type Comparison, type Difference, type Live } from '../status/compare.ts';
 import { seatWakeOf, wakeCell, type SeatWake } from '../status/wake.ts';
 import { waitOrStop } from '../wait.ts';
 import { realSources as realStatusSources, type StatusSources } from './status.ts';
@@ -142,6 +142,9 @@ export type SeatRegistryRow = {
   model: string;
   effort: string | null;
   status: string;
+  /** The comparison could not tie the pane's process to the seat: its hook file is not this
+   *  seat's record either. */
+  untrusted?: true;
   /** The seat's own reading (src/labels/state.ts): what it is doing, and from which
    *  source — beside `status`, which is the comparison's phrase about the record. */
   state: SeatStateWord;
@@ -270,18 +273,14 @@ export function seatRegistryRows(
     // seat. An agent named as another seat is that seat's, never this one's: a stale pane record
     // must not report this seat's state from another seat's pane. Its screen is the seat's
     // screen either way, and it is not read as blind.
-    const recordedPane = recorded?.pane;
-    const agent = live.agents.find((candidate) => candidate.name === row.name)
-      ?? (recordedPane !== undefined
-        ? live.agents.find((candidate) =>
-            candidate.pane === recordedPane
-            && !team.seats.some((other) => other.name === candidate.name))
-        : undefined);
+    // The comparison bound the row's pane (by conversation, name, own folder or workspace): the
+    // agent in that pane is the seat's, and no second lookup may pick another.
+    const agent = row.pane === '-' ? undefined : live.agents.find((candidate) => candidate.pane === row.pane);
     // A pane `team` did not launch is not this seat's process: the comparison says `restored, not
     // launched by team`, and neither that process's screen nor herdr's word for it is the seat's.
     // Its reading is what TeamCLI's own records say and nothing else — unknown, untrusted. The
     // state hook is left unread with it: its file belongs to the process this seat launched.
-    const untrusted = row.state === 'restored, not launched by team';
+    const untrusted = row.untrusted === true;
     const screenText = agent && !untrusted && live.screens[agent.pane] !== undefined ? live.screens[agent.pane] : undefined;
     // The seat's own hook reading, when its CLI is one whose launch this team can give a settings
     // file: the state file the CLI writes at turn start and turn end. Only read from the project
@@ -316,7 +315,7 @@ export function seatRegistryRows(
     // The trace is TeamCLI's own (src/labels/traces.ts) beside the record's carried-forward
     // `last_active`.
     const goneByFile = declared?.stopped === true || retained !== undefined;
-    const goneOnPurpose = row.state === 'missing' || row.state === 'stopped'
+    const goneOnPurpose = rowGone(row.state)
       || (goneByFile && agent === undefined);
     const trace = traceSources === undefined
       ? recorded?.last_active ?? retained?.last_active ?? null
@@ -390,6 +389,7 @@ export function seatRegistryRows(
       model: row.model,
       effort,
       status: row.state,
+      ...(untrusted ? { untrusted: true as const } : {}),
       state: reading.state,
       state_source: reading.source,
       ...(reading.presence !== undefined ? { presence: reading.presence } : {}),

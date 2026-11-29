@@ -180,7 +180,7 @@ describe('a seat with a conversation and a turn', () => {
       + '  session       acme\n'
       + '  role          coordinator\n'
       + '  id            -\n'
-      + '  status        idle\n'
+      + '  status        ready\n'
       + '  state         idle\n'
       + '  source        cli-hook\n'
       + '  pane          w1:p1\n'
@@ -217,7 +217,7 @@ describe('a seat with neither', () => {
       + '  session       acme\n'
       + '  role          implementer\n'
       + '  id            -\n'
-      + '  status        missing\n'
+      + '  status        not running\n'
       + '  state         done\n'
       + '  source        process\n'
       + '  pane          -\n'
@@ -262,7 +262,7 @@ describe('--json', () => {
         cli: 'claude-code',
         model: 'Claude Opus 5.5',
         effort: 'high',
-        status: 'idle',
+        status: 'ready',
         state: 'working',
         state_source: 'cli-hook',
         last_active: NOW.toISOString(),

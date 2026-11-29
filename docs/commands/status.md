@@ -14,52 +14,55 @@ Shows the team as it stands: one line per seat with what the session's herdr sho
 that repairs it. It changes nothing but the owner's `last_valid` copy of the file it read; a run that
 is not the owner's writes nothing at all.
 
-A row's state is herdr's word, with up to one reading the screen adds. herdr's `done` reads
-`finished, not yet seen`: the seat finished its turn and no person has focused its pane since, and
-it becomes `idle` once one does. The words are for people only: delivery, wakes, lead notices,
-restores and swaps treat `done` exactly as `idle`, in the table and in `--json` alike. A quiet seat holding text
-in its input box reads `(unsent text)`, a quiet seat on a screen its profile cannot read reads
-`(screen not recognised)`, and a quiet seat stopped on its provider's usage limit reads `(rate
-limit on <account>, resets at <time>)` — the pool the seat spends, its own `account:` or its
-vendor when it names none, and the reset the screen gives when it gives one.
+A row's STATE is one word from a closed set, and each word has one source:
+
+- `working` and `ready`: the CLI is busy, or idle at its prompt — herdr's word. herdr's `done`
+  (a finished turn nobody has looked at) is `ready`: delivery, wakes, lead notices, restores and
+  swaps treat it exactly as idle, and so does the row, in the table and in `--json` alike.
+- `blocked: <reason>`: a usage wall (`quota, resets at <time>`, `out of tokens`, or a full
+  context the CLI names), `model error`, `API Error <code> on repeated turns`, a `dialog
+  (<kind>)`, or a recorded wait for the owner. The screen is read over its whole last turn, not a
+  fixed count of rows.
+- `draft <age>`: the box holds a person's text, with the age the watch recorded (`draft ?` before
+  a pass has seen it). A draft is a difference only once it is older than the team's
+  `unsent_after` while a message waits for the seat. TeamCLI's own leftover text is never a
+  draft: the row reads `ready`, a note names the leftover, and the watch clears it.
+- `exited`: the pane is back at its shell.
+- `not running`: no pane holds the seat.
+- `unknown`: no source answered, or the pane runs another CLI than the seat's — the one state
+  that says to look at the pane.
+
+A row adds `, parked`, `, temporary` or `, paused` after its word; a paused seat takes no typed
+wake, so its mail waits.
 
 For a seat whose profile says herdr cannot report it (`herdr_status: unreliable`), the word is
-the screen's instead of herdr's: the idle table, or a box holding text, reads `idle`; a running
-turn reads `working`; any other screen the profile reads reads `blocked`; and a screen the
-profile cannot read keeps herdr's `unknown`, with the note that names herdr's word. The same
-reading decides the quiet a mark above needs, and `team check` and the watch take their state and
-attention from it too.
+the screen's instead of herdr's: the idle table reads `ready`, a running turn `working`, any other
+screen the profile reads `blocked`, and a screen the profile cannot read `unknown`. `team check`
+and the watch take their state and attention from the same reading.
 
-A seat's model is the one its screen names, checked against the file's. A screen that names none
-is a note, never a difference: the column shows the seat's declared display marked
-`(declared, unread)` — the registry record's declaration when one exists, otherwise the file's or
+A seat's model is the one its CLI reports on its screen, checked against the file's. A screen
+that names none is never a difference: the column shows the declared model with a trailing `?`
+— the registry record's declaration when one exists, otherwise the launch line's, the file's or
 the state's retained one — so the value is never presented as a reading the screen confirmed.
 
-A pane that no longer holds the process `team` launched is not by itself a difference: when a
-program `team` did not launch is in front and the agent session the seat's records bind — its
-registry record where one exists, the copy stored with its launch where none does — is the
-session the pane reports now — a herdr restart brings the pane back under a new shell pid — the
-row is the ordinary one. The two records must agree: a record for another team, seat, CLI or
+Each pass binds a seat to its pane by the conversation its records bind — its registry record
+where one exists, the copy stored with its launch where none does — against the `agent_session`
+herdr reports for each pane. The two records must agree: a record for another team, seat, CLI or
 herdr session, or a state naming another session than the record, binds nothing, and a state's
-copy never overrules a record it disagrees with. Otherwise a pane with no CLI left reads `missing`
-(the CLI ended, or a restore left the shell in front) and a pane fronted by any other program
-reads `restored, not launched by team`; both carry a difference, and the second's model is `-`,
-never the file's.
+copy never overrules a record it disagrees with. Where no pane holds that conversation, herdr's
+name for the seat binds it, then the pane running the seat's CLI in the seat's own start folder
+(a folder no other seat starts in), then a pane in the workspace the state recorded that carries
+no other conversation. A pane bound so that lost its herdr name is read as the seat, and the
+difference is `<seat>: the agent in <pane> is unnamed`, repaired with the rename.
 
-That pane is not silent, though: when the seat's launch line starts a launcher — a program other
-than the CLI's own binary, or a file that says the launcher chooses the model — a seat that is
-not a lead adds a difference of its own, `<seat>: its launch line starts a launcher, and the
-process in its pane is not the one team launched`, repaired with `team restart <seat>` while that
-session still ties the pane to the seat; the row stays the one the live session gives it. A
-lead's own seat is never restarted alone, so its line is a note and not a difference: `<seat>:
-started by a launcher; team cannot tell its process from the one it launched`, with no command
-that stops the team. And a pane nothing ties is repaired the same way — `team restart <seat>
---abandon` for a seat that is not a lead while herdr still names that seat on the pane the state
-recorded, `look at the pane` where it does not, and, for a lead's own seat, a note naming what the
-pane runs and no difference at all — when its screen names a model the file does not carry, or
-its launch line starts a launcher; a pane it can say nothing about is repaired by looking at it.
-The flag is named in the repair, never assumed: a plain restart only leaves that pane as it is,
-and `--abandon` is what takes the process in front. Nothing either report says starts a seat.
+A pane herdr resumed after a restart — a new shell pid, a process `team` did not launch — is the
+seat while it runs the seat's own CLI: how the process started is launch history, never a row
+state. A pane that runs another CLI, or a program herdr reports as no agent, reads `unknown` with
+a difference: `team restart <seat> --abandon` for a seat that is not a lead while herdr still
+names that seat on the pane the state recorded, `look at the pane` where it does not, and, for a
+lead's own seat, a note naming what the pane runs and no difference at all. The flag is named in
+the repair, never assumed: a plain restart only leaves that pane as it is, and `--abandon` is
+what takes the process in front. Nothing either report says starts a seat.
 
 A seat no source has heard from past the blind threshold — five minutes shipped, tightened by the
 machine, an entity, a project, the team or the seat, and opened again only by a project — counts
@@ -392,9 +395,9 @@ line says where the figure was read in plain words, with its age:
 ```console
 $ team status ; echo "exit $?"
 team beacon, session "beacon"
-  SEAT           STATE    MODEL            PANE   REACH  WAKE
-  claude-keeper  missing  Claude Opus 5.5  -      typed  !pull-on-turn
-  claude-beacon  working  Claude Opus 5.5  pane1  typed  !pull-on-turn
+  SEAT           STATE        MODEL            PANE   REACH  WAKE
+  claude-keeper  not running  Claude Opus 5.5  -      typed  !pull-on-turn
+  claude-beacon  working      Claude Opus 5.5  pane1  typed  !pull-on-turn
 budgets:
   openai  session  left 40%  used 60%  resets in 44m  -  read 2m ago  estimated  fresh
   openai  daily  left 70%  used 30%  resets not printed  claude-beacon  last seen 40m ago  read from a seat’s status bar (fallback)  stale

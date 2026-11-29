@@ -404,7 +404,11 @@ screen:
     # nothing follows it.
     status_below:
       line: '^…\s*$'
-      except: '…|L:|% (?:left|used)$|⚠ \d+ warnings?\s*·\s*f2 to view\s*$'
+      # A later build draws its agents hint at the end of the status row itself, after the
+      # figures: `GPT-6.1-Sol high · Context 52% left · weekly 73% left · ← for agents`, the
+      # pane's last row (codex/2026-11-28/idle-agents-hint-ansi.txt, md3io, 2026-11-28). Read
+      # by its grammar, as the `% left` ending is.
+      except: '…|L:|% (?:left|used)$|% (?:left|used)\s*·\s*←\s*for agents\s*$|⚠ \d+ warnings?\s*·\s*f2 to view\s*$'
       # 0.167.0 with no context figure and no account warning draws only the model and the
       # workspace, then its own hint while the box is empty, and nothing under the row. Only
       # that row, as the pane's last line under the input row.

@@ -164,7 +164,7 @@ describe('effort drift', () => {
     expect(out).toContain(`  repair: ${SEAT_REPAIR('agy-acme')}\n`);
     expect(out).not.toContain('running Gemini Argon 4');
     // An effort alone does not move the model column: the model on the pane is still the file's.
-    expect(out).toMatch(/agy-acme\s+idle\s+Gemini 4 Argon\s+w5:p1/);
+    expect(out).toMatch(/agy-acme\s+ready\s+Gemini 4 Argon\s+w5:p1/);
     expect(out).not.toContain('(file:');
     expect(out).toContain('1 difference');
     expect(code).toBe(1);

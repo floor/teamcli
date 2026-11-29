@@ -1,0 +1,265 @@
+// `team status`'s STATE and IDENTITY, read from the screens and the pane list herdr gave on
+// 2026-11-28 after the Mac reboot (team material and md3io; paths, branches and repository text
+// taken out). Each seat's STATE is one word of a closed set (src/status/compare.ts
+// `STATE_WORDS`), and a seat is bound to its pane by its conversation id first, its herdr name
+// next, and its own start folder as the tie-break. No live pane is read.
+import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import type { TeamFile } from '../src/file/types.ts';
+import { validateTeamFile } from '../src/file/validate.ts';
+import type { HerdrAgent } from '../src/herdr.ts';
+import { emptySession, type SessionState } from '../src/state.ts';
+import { bindSeats, compare, stateWordOf, STATE_WORDS, type Live } from '../src/status/compare.ts';
+import { claudeBox } from './helpers.ts';
+
+const NOW = new Date('2026-11-28T10:00:00Z');
+const SOCKETS = '/nonexistent/team-status-state-identity-sockets';
+
+const fixture = (path: string) => readFileSync(new URL(`./fixtures/${path}`, import.meta.url), 'utf8');
+// A Cursor pane idle at its prompt on Grok 4.7 (captured 2026-11-20).
+const CURSOR_IDLE = fixture('cursor/2026.11.20/idle-task-edited.txt');
+// A Codex pane at its prompt whose status row ends in the agents hint (md3io builder, 2026-11-28).
+const CODEX_AGENTS_HINT = fixture('codex/2026-11-28/idle-agents-hint-ansi.txt');
+// A Codex pane holding TeamCLI's own leftover `/exit` (floor tester-codex, 2026-11-28).
+const CODEX_OWN_EXIT = fixture('codex/2026-11-28/exit-leftover-ansi.txt');
+const CODEX_UNSENT = fixture('codex/0.167.0/unsent.txt');
+const CODEX_IDLE = fixture('codex/0.167.0/idle.txt');
+// md3io's Kimi operator: every turn fails on its model (2026-11-28).
+const KIMI_FAULT = fixture('fallback-reads/claude-code/model-fault-kimi-ansi.txt');
+// material's GLM seats: the prompt echo, then the CLI's own 429 row under it (2026-11-28).
+const GLM_WALL = `${[
+  '❯ team: 11 unread messages waiting — read them all with: team drops --read --seat tester-glm [w:9cfb]',
+  '  ⎿  Prompt is too long · automatic compaction failed: API Error: Request rejected (429) · [1310][Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-11-29 16:33:28][20261128064658cbdff62381d941a7] · /clear to start fresh',
+].join('\n')}\n\n${claudeBox('')}`;
+
+function teamFile(): TeamFile {
+  const result = validateTeamFile(`format: 1
+project: material
+session: material
+operator: operator
+workspace:
+  mode: shared
+seats:
+  - role: coordinator
+    name: orchestrator
+    leads: true
+    cli: claude-code
+    vendor: anthropic
+    model: Claude Opus
+    version: "5.5"
+    launch: claude --model claude-opus-5-5
+  - role: operator
+    name: operator
+    cli: codex
+    vendor: openai
+    model: GPT Sol
+    version: "6.1"
+    launch: codex -m gpt-6.1-sol
+  - role: implementer
+    name: implementer-grok-2
+    cli: cursor
+    vendor: xai
+    model: Grok
+    version: "4.7"
+    launch: cursor-agent --model grok-4.7-high
+  - role: implementer
+    name: implementer-glm
+    cli: claude-code
+    vendor: zhipu
+    model: GLM
+    version: "5.3"
+    launch: claude --model glm-5.3
+  - role: builder
+    name: builder-codex
+    cli: codex
+    vendor: openai
+    model: GPT Sol
+    version: "6.1"
+    launch: codex -m gpt-6.1-sol
+`);
+  if (!result.ok) throw new Error(JSON.stringify(result.errors));
+  return result.team;
+}
+
+// The material records as the state held them on 2026-11-28: implementer-grok-2 was relaunched
+// and never reached ready, so its record names no pane and no conversation; the lead and the
+// operator start in the team root, so that folder is no seat's alone.
+function material(): SessionState {
+  const state = emptySession();
+  state.seats.orchestrator = { stage: 'ready', pane: 'w2P:p1', workspace: 'w2P', launched: { shell: 100, cli: [101] }, agent_session: 'conv-orchestrator', start_cwd: '<root>' };
+  state.seats.operator = { stage: 'ready', pane: 'w35:p1', workspace: 'w35', launched: { shell: 200, cli: [201] }, agent_session: 'conv-operator', start_cwd: '<root>' };
+  state.seats['implementer-grok-2'] = { stage: 'launched', start_cwd: '<worktrees>/seat-implementer-grok-2' };
+  state.seats['implementer-glm'] = { stage: 'ready', pane: 'w2M:p1', workspace: 'w2M', launched: { shell: 300, cli: [301] }, agent_session: 'conv-glm', start_cwd: '<worktrees>/seat-implementer-glm' };
+  state.seats['builder-codex'] = { stage: 'ready', pane: 'w3C:p1', workspace: 'w3C', launched: { shell: 400, cli: [401] }, agent_session: 'conv-builder', start_cwd: '<lobby>/lobby-material' };
+  return state;
+}
+
+const agent = (over: Partial<HerdrAgent> & Pick<HerdrAgent, 'pane'>): HerdrAgent => ({
+  name: null, agent: null, workspace: over.pane.split(':')[0] ?? '', status: 'idle', cwd: null, ...over,
+});
+
+// herdr's pane list as it read after the reboot: every pane resumed by herdr itself (new pids),
+// and implementer-grok-2's Cursor pane listed with no name, in the seat's own worktree.
+function materialLive(overrides: { screens?: Record<string, string>; agents?: HerdrAgent[] } = {}): Live {
+  const agents = overrides.agents ?? [
+    agent({ name: 'orchestrator', agent: 'claude', pane: 'w2P:p1', status: 'working', cwd: '<root>', session: 'conv-orchestrator' }),
+    agent({ name: 'operator', agent: 'codex', pane: 'w35:p1', status: 'done', cwd: '<root>', session: 'conv-operator' }),
+    agent({ agent: 'cursor', pane: 'w34:p1', status: 'idle', cwd: '<worktrees>/seat-implementer-grok-2', session: 'conv-cursor-new' }),
+    agent({ name: 'implementer-glm', agent: 'claude', pane: 'w2M:p1', status: 'idle', cwd: '<worktrees>/seat-implementer-glm', session: 'conv-glm' }),
+    agent({ name: 'builder-codex', agent: 'codex', pane: 'w3C:p1', status: 'done', cwd: '<lobby>/lobby-material', session: 'conv-builder' }),
+  ];
+  const resumed = Object.fromEntries(agents.map((one, i) => [one.pane, { shell: 900 + i * 10, foreground: [901 + i * 10] }]));
+  // The foreground program names the pane reading carries beside the pids.
+  const processName: Record<string, string> = { claude: 'claude', codex: 'codex', cursor: 'cursor-agent' };
+  const foreground = Object.fromEntries(agents.map((one) => [one.pane, [processName[one.agent ?? ''] ?? '']]));
+  return {
+    running: true,
+    agents,
+    workspaces: agents.map((one) => ({ id: one.workspace, label: one.name ?? '' })),
+    screens: {
+      'w2P:p1': claudeBox(''),
+      'w35:p1': CODEX_IDLE,
+      'w34:p1': CURSOR_IDLE,
+      'w2M:p1': GLM_WALL,
+      'w3C:p1': CODEX_AGENTS_HINT,
+      ...overrides.screens,
+    },
+    processes: resumed,
+    foreground,
+  };
+}
+
+function run(state: SessionState, live: Live, queued?: ReadonlySet<string>) {
+  const team = teamFile();
+  return compare(team, team.session, state, live, NOW, team.watch, SOCKETS, false, undefined, undefined, undefined, undefined, queued);
+}
+
+const rowOf = (result: ReturnType<typeof run>, name: string) => result.rows.find((row) => row.name === name);
+
+describe('IDENTITY: a seat is bound by its conversation, its name, then its own folder', () => {
+  test('implementer-grok-2, alive and unnamed in its own worktree, is bound by its folder, never missing', () => {
+    const result = run(material(), materialLive());
+    expect(rowOf(result, 'implementer-grok-2')).toMatchObject({ state: 'ready', model: 'Grok 4.7', pane: 'w34:p1' });
+    // Its pane is the seat's, so it is no stray, and the one difference is the lost name.
+    const lines = result.differences.map((one) => one.what).join('\n');
+    expect(lines).not.toContain('is running and is not in the file');
+    expect(lines).not.toContain('implementer-grok-2 is in the file and is not running');
+    expect(lines).toContain('implementer-grok-2: the agent in w34:p1 is unnamed');
+  });
+
+  test('a folder two seats start in binds neither of them', () => {
+    const state = material();
+    const live = materialLive();
+    // The lead's pane lost its name: the team root is shared with the operator, so the folder
+    // is no proof, and only the conversation can bind it.
+    live.agents = live.agents.map((one) => (one.pane === 'w2P:p1' ? { ...one, name: null } : one));
+    expect(bindSeats(teamFile(), state, live).get('orchestrator')).toMatchObject({ by: 'conversation' });
+    const noConversation = material();
+    delete noConversation.seats.orchestrator!.agent_session;
+    const bound = bindSeats(teamFile(), noConversation, { ...live, agents: live.agents.map((one) => (one.pane === 'w2P:p1' ? { ...one, workspace: 'other' } : one)) });
+    expect(bound.get('orchestrator')).toBeUndefined();
+  });
+
+  test('a conversation wins over a name another pane wears', () => {
+    const live = materialLive();
+    // herdr resumed the GLM conversation in w9 unnamed; a fresh pane in w2M wears the name.
+    live.agents = [
+      ...live.agents.filter((one) => one.pane !== 'w2M:p1'),
+      agent({ agent: 'claude', pane: 'w9:p1', status: 'idle', session: 'conv-glm' }),
+      agent({ name: 'implementer-glm', agent: 'claude', pane: 'w2M:p1', status: 'idle', session: 'conv-other' }),
+    ];
+    live.screens['w9:p1'] = GLM_WALL;
+    // A seat with no recorded launch: the conversation alone binds it, wherever it moved.
+    const state = material();
+    delete state.seats['implementer-glm']!.launched;
+    expect(bindSeats(teamFile(), state, live).get('implementer-glm')).toMatchObject({ by: 'conversation', agent: { pane: 'w9:p1' } });
+    // A recorded launch is tied off its name only on its own pane, by the restore proof.
+    expect(bindSeats(teamFile(), material(), live).get('implementer-glm')).toMatchObject({ by: 'name', agent: { pane: 'w2M:p1' } });
+  });
+
+  test('a pane herdr resumed with new pids and the seat\'s own CLI is the seat, never "restored, not launched by team"', () => {
+    const result = run(material(), materialLive());
+    for (const row of result.rows) expect(row.state).not.toContain('restored');
+    expect(rowOf(result, 'orchestrator')).toMatchObject({ state: 'working', pane: 'w2P:p1' });
+    expect(result.differences.map((one) => one.what).join('\n')).not.toContain('not the one team launched');
+  });
+
+  test('a pane that runs another CLI than the seat\'s is unknown, and no state is read from it', () => {
+    const live = materialLive();
+    live.agents = live.agents.map((one) => (one.pane === 'w35:p1' ? { ...one, agent: 'claude', session: 'conv-elsewhere' } : one));
+    expect(rowOf(run(material(), live), 'operator')).toMatchObject({ state: 'unknown', untrusted: true });
+  });
+});
+
+describe('STATE: one word from the closed set', () => {
+  test('herdr\'s done is ready, in the table and the document alike', () => {
+    const result = run(material(), materialLive());
+    expect(rowOf(result, 'operator')?.state).toBe('ready');
+    expect(rowOf(result, 'builder-codex')?.state).toBe('ready');
+    for (const row of result.rows) expect(row.state).not.toContain('finished, not yet seen');
+  });
+
+  test('a GLM seat at its 429 wall reads blocked with the reset, never idle', () => {
+    expect(rowOf(run(material(), materialLive()), 'implementer-glm')?.state)
+      .toBe('blocked: context full and out of quota: compaction failed on the usage limit, resets at 2026-11-29 16:33:28');
+  });
+
+  test('a seat whose every turn fails on its model reads blocked: model error', () => {
+    const live = materialLive({ screens: { 'w2M:p1': KIMI_FAULT } });
+    expect(rowOf(run(material(), live), 'implementer-glm')?.state).toBe('blocked: model error');
+  });
+
+  test('TeamCLI\'s own leftover text is never a draft: the row is ready, a note names the leftover', () => {
+    const live = materialLive({ screens: { 'w35:p1': CODEX_OWN_EXIT } });
+    const result = run(material(), live);
+    expect(rowOf(result, 'operator')?.state).toBe('ready');
+    expect(result.notes.join('\n')).toContain("operator: its box holds TeamCLI's own exit text");
+    expect(result.differences.map((one) => one.what).join('\n')).not.toContain('draft');
+  });
+
+  test('a person\'s text is a draft with its age; a difference only past the unsent limit with a message waiting', () => {
+    const state = material();
+    state.seats.operator!.unsent_since = new Date(NOW.getTime() - 25 * 60_000).toISOString();
+    const live = materialLive({ screens: { 'w35:p1': CODEX_UNSENT } });
+    const alone = run(state, live);
+    expect(rowOf(alone, 'operator')?.state).toBe('draft 25m');
+    expect(alone.differences.map((one) => one.what).join('\n')).not.toContain('operator');
+    const waiting = run(state, live, new Set(['operator']));
+    const line = waiting.differences.find((one) => one.what.startsWith('operator:'));
+    expect(line?.what).toBe('operator: a draft has sat in its input box for 25m while a message waits for it');
+    expect(line?.what).not.toContain('nothing is typed there');
+    // No watch pass recorded when the text appeared: the age is unknown, and says so.
+    delete state.seats.operator!.unsent_since;
+    expect(rowOf(run(state, live), 'operator')?.state).toBe('draft ?');
+  });
+
+  test('a pane back at its shell is exited; a seat with no pane is not running', () => {
+    const live = materialLive();
+    live.processes!['w3C:p1'] = { shell: 950, foreground: [950] };
+    live.agents = live.agents.filter((one) => one.pane !== 'w34:p1');
+    const result = run(material(), live);
+    expect(rowOf(result, 'builder-codex')?.state).toBe('exited');
+    expect(rowOf(result, 'implementer-grok-2')).toMatchObject({ state: 'not running', pane: '-' });
+  });
+
+  test('every row of every scene starts with a word of the closed set', () => {
+    for (const result of [run(material(), materialLive()), run(material(), materialLive({ screens: { 'w35:p1': CODEX_UNSENT } }))]) {
+      for (const row of result.rows) expect(STATE_WORDS as readonly string[]).toContain(stateWordOf(row.state) ?? row.state);
+    }
+  });
+});
+
+describe('MODEL: the one the CLI reports; the declaration with a trailing ? only when unread', () => {
+  test('a Codex status row that ends in the agents hint names its model', () => {
+    expect(rowOf(run(material(), materialLive()), 'builder-codex')?.model).toBe('GPT Sol 6.1');
+  });
+
+  test('a screen naming no model shows the declaration with ?, never "(declared, unread)" or -', () => {
+    const result = run(material(), materialLive());
+    expect(rowOf(result, 'implementer-glm')?.model).toBe('GLM 5.3?');
+    for (const row of result.rows) {
+      expect(row.model).not.toContain('declared, unread');
+      expect(row.model).not.toBe('-');
+    }
+  });
+});

@@ -377,7 +377,7 @@ function refuseNoSeat(io: Io, json: boolean, seatName: string, project: string):
 /** The newest hook reading inside the day, and only the seat's own: a pane `team` did not launch
  *  is read by `seatRegistryRows` the same way, and its hook file is not this seat's record. */
 function turnOf(row: SeatRegistryRow, dir: string, session: string, now: Date): Turn | null {
-  if (row.status === 'restored, not launched by team' || !supportsCliHook(row.cli)) return null;
+  if (row.untrusted === true || !supportsCliHook(row.cli)) return null;
   const hook = readCliHook(dir, session, row.name);
   if (hook === null) return null;
   const wrote = Date.parse(hook.since);

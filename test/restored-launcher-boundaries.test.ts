@@ -322,17 +322,18 @@ describe('a restored seat outside its launcher, in status, check and doctor', ()
     };
   }
 
-  test('a lead\'s own seat: a note in status, no difference in status or check, and no restart in doctor', async () => {
+  // Since the status design of 2026-11-28 a pane herdr resumed on the seat's own CLI is the seat,
+  // and how its process started is launch history: neither reading names the launcher.
+  test('a lead\'s own seat: no launcher line in status, no difference in status or check, and no restart in doctor', async () => {
     // The coordinator — both `coordinator` and `operator` name it — started through a launcher.
     const s = scene(example.replace('    launch: claude --model claude-opus-5-5', '    launch: team-claude'), 'claude-coordinator-acme', 'w1');
     try {
       const statusIo = testIo(s.dir, { kind: 'owner' });
       const statusCode = await runStatus(['--file', s.file], statusIo, statusSources(s));
-      // The seat is still the running one — the reading is a note, not a difference, and starts
-      // nothing. No command in it stops the team.
+      // The seat is still the running one, and nothing starts it. No command in it stops the team.
       expect(statusCode).toBe(0);
       expect(statusIo.out).toMatch(/claude-coordinator-acme\s+working\s+Claude Opus 5\.5\s+w1:p1/);
-      expect(statusIo.out).toContain(`note: ${leadNote('claude-coordinator-acme')}\n`);
+      expect(statusIo.out).not.toContain(leadNote('claude-coordinator-acme'));
       expect(statusIo.out).toEndWith('no differences\n');
       expect(statusIo.out).not.toContain('difference:');
       expect(statusIo.out).not.toContain('team restart');
@@ -359,24 +360,20 @@ describe('a restored seat outside its launcher, in status, check and doctor', ()
     }
   });
 
-  test('an ordinary seat: the per-seat restart in status and check, and no restart in doctor', async () => {
+  test('an ordinary seat: no launcher difference in status or check, and no restart in doctor', async () => {
     const s = scene(example, 'deepseek-acme', 'w3');
     try {
-      const block = 'difference: deepseek-acme: its launch line starts a launcher, and the process in its pane is not the one team launched\n'
-        + '  repair: team restart deepseek-acme\n'
-        + '  who: the team\'s lead\n';
       const statusIo = testIo(s.dir, { kind: 'owner' });
       const statusCode = await runStatus(['--file', s.file], statusIo, statusSources(s));
-      expect(statusCode).toBe(1);
-      expect(statusIo.out).toContain(block);
-      expect(statusIo.out).toContain('1 difference\n');
+      expect(statusCode).toBe(0);
+      expect(statusIo.out).not.toContain('starts a launcher');
+      expect(statusIo.out).toEndWith('no differences\n');
       expect(statusIo.out).not.toContain('team down, then team up');
 
       const checkIo = testIo(s.dir, { kind: 'owner' });
       const checkCode = await check(['--file', s.file], checkIo, loadConfig, checkSources(s));
-      expect(checkCode).toBe(1);
-      expect(checkIo.out).toContain(block);
-      expect(checkIo.out).toContain('1 difference\n');
+      expect(checkCode).toBe(0);
+      expect(checkIo.out).not.toContain('starts a launcher');
       expect(checkIo.out).not.toContain('team down, then team up');
 
       // Doctor names the launcher and stops at the model warning: the repair is the reading's,

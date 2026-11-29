@@ -83,7 +83,7 @@ import { continuityIdsOf } from '../registry/resume.ts';
 import { activeSeatsOf, realListSources, type ActiveSeatsSummary, type ListSources, type RosterSeat } from './list.ts';
 import { realSources as realProjectSources, type ProjectSources, type ProjectView } from './projects.ts';
 import * as projectRegistry from '../registry/projects.ts';
-import { APPROVAL_REPAIR, compare, orderAndAnnotateDifferences } from '../status/compare.ts';
+import { APPROVAL_REPAIR, compare, orderAndAnnotateDifferences, rowGone, stateWordOf } from '../status/compare.ts';
 import type { Comparison, Difference, Live, WatchDaemonReading } from '../status/compare.ts';
 import { seatWakeReadingOf, unconfirmedPushNote, wakeAge, wakeCell, type SeatWake, type SeatWakeReading, channelNotProvenNote } from '../status/wake.ts';
 import { queuedSwaps, swapLine } from '../swap/queue.ts';
@@ -704,12 +704,13 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
   comparison.notes.unshift(...Object.entries(seatPauses)
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([seat, record]) => `seat paused: ${seat} (${pauseText(record)})`));
-  // The row says it too: a paused seat takes no typed wake, so its mail waits (src/watch/wake-pause.ts).
-  // A team-wide pause leaves the lead and the operator wakeable, as the watch does.
+  // The row says it too, inside its STATE: a paused seat takes no typed wake, so its mail waits
+  // (src/watch/wake-pause.ts). A team-wide pause leaves the lead and the operator wakeable, as the
+  // watch does.
   for (const row of comparison.rows) {
-    if (row.state === 'stopped') continue;
+    if (rowGone(row.state)) continue;
     const exempt = row.name === team.orchestrator || row.name === team.operator || isMainOrchestrator(team, row.name);
-    if (wakePauseOf(whole, row.name, exempt) !== null) row.state = `${row.state}, paused — wakes held`;
+    if (wakePauseOf(whole, row.name, exempt) !== null) row.state = `${row.state}, paused`;
   }
   // The swaps this project waits on, in seat order: the same line `team swap` prints, so the
   // reading says what each one waits for before the proc records below.
@@ -830,11 +831,8 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
     ? comparison.rows
     : comparison.rows.filter((row) => row.state !== 'stopped');
 
-  // The seats whose own screen reads as holding text in the input box. The note below repeats
-  // that as a sentence and adds the one thing the reading can promise about it: nothing was
-  // typed there. A hint drawn in a colour the profile does not know reads the same way, so the
-  // line never tells a person to clear a box.
-  const holdsText = new Set(visibleRows.filter((row) => row.state.includes(' (unsent text)')).map((row) => row.name));
+  // The seats whose box holds a person's draft: the stall note below says so beside the wait.
+  const holdsText = new Set(visibleRows.filter((row) => stateWordOf(row.state) === 'draft').map((row) => row.name));
 
   // The compact table's wakeability reading, one read per row it shows. The expanded table gets
   // the same fact from `seatRegistryRows` (`wake: true` above), so the two can never disagree;
@@ -892,7 +890,7 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
         : reading.words.replace(/^queued; /, '');
       const retry = reading.watchWake && !typed ? " the watch's typed retry has not delivered for it;" : '';
       const count = reading.wake.unread === null ? '' : `${String(reading.wake.unread)} unread; `;
-      const holding = holdsText.has(name) ? 'its input box reads as holding text; nothing is typed there; ' : '';
+      const holding = holdsText.has(name) ? 'its input box holds a draft; ' : '';
       comparison.notes.push(`${name}: queued, not woken — ${count}${holding}its oldest unread drop has waited ${wakeAge(age)}, past the ${String(windowSeconds)}s unread window;${retry} ${waits}`);
     }
   }
@@ -913,7 +911,7 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
       if (ci === null) continue;
       if (ci.state === 'waiting') {
         comparison.notes.push(`${row.name}: waiting on CI for #${String(ci.pr)} (${ci.repo}) since ${ci.since}`);
-        if (!json && /^(idle|done|finished, not yet seen)\b/.test(row.state)) row.state = row.state.replace(/^(idle|done|finished, not yet seen)/, 'waiting on CI');
+        if (!json && stateWordOf(row.state) === 'ready') row.state = row.state.replace(/^ready/, 'ready, waiting on CI');
       } else {
         comparison.notes.push(`${row.name}: the CI wait for #${String(ci.pr)} (${ci.repo}) was lost: its watcher stopped before CI ended; run team wait ci ${String(ci.pr)} again`);
       }
@@ -934,8 +932,7 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
           name: row.name,
           ...(extra ? { id: extra.id } : row.id ? { id: row.id } : {}),
           ...(extra ? { role: extra.role, nickname: extra.nickname ?? null, cli: extra.cli } : {}),
-          state: row.stored ?? row.state,
-          ...(row.seen !== undefined ? { seen: row.seen } : {}),
+          state: row.state,
           model: row.model,
           ...(extra ? { effort: extra.effort, last_active: extra.last_active } : {}),
           pane: row.pane,

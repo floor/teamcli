@@ -52,6 +52,9 @@ const ANSI_STYLE: TtyStyle = {
     if (trimmed === 'stopped' || trimmed === '-' || trimmed === '--' || trimmed === 'note') return ANSI_STYLE.dim(state);
     if (
       trimmed === 'missing'
+      || trimmed === 'exited'
+      || trimmed.startsWith('not running')
+      || trimmed === 'unknown'
       || trimmed === 'wrong name'
       || trimmed === 'miss'
       || trimmed === 'MISS'
@@ -65,7 +68,9 @@ const ANSI_STYLE: TtyStyle = {
       || trimmed.startsWith('waiting')
       || trimmed.startsWith('trust sent')
       || trimmed.includes('(unsent text)')
-      || trimmed.startsWith('blocked: quota')
+      || trimmed.startsWith('blocked')
+      || trimmed.startsWith('draft ')
+      || trimmed.endsWith(', paused')
       || trimmed.includes('(rate limit')
       || trimmed.includes('(screen not recognised)')
       || trimmed.endsWith(', parked')
@@ -74,6 +79,8 @@ const ANSI_STYLE: TtyStyle = {
     }
     if (
       trimmed === 'working'
+      || trimmed === 'ready'
+      || trimmed === 'ready, temporary'
       || trimmed === 'idle'
       || trimmed === 'done'
       || trimmed === 'ok'

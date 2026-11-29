@@ -1,10 +1,11 @@
 // team check's line for a seat the terminal host restored, read through the same proof `team up`
 // adopts with. Four readings, one per answer the proof can give:
 //
-// - the proof holds: the difference names the re-tie `team up` makes, and the row is kept;
-// - the proof fails at something a reader can act on (another conversation): that reason is the
-//   difference, and no command is offered that could adopt it;
-// - the pane never came back: the missing row says the CLI did not come back after a restore;
+// - the proof holds: the seat is read where it stands (STATE from herdr and the screen), and the
+//   difference names the re-tie `team up` makes;
+// - the pane carries another conversation than the seat's: no tie, the row is `unknown`, the
+//   reason is the difference, and no command is offered that could adopt it;
+// - the pane never came back: the `not running` row says the CLI did not come back after a restore;
 // - the seat was never launched, or nothing is running: today's line and repair are unchanged.
 //
 // The restore reading is also driven through the check's shipped live sources in its own process,
@@ -142,22 +143,22 @@ afterEach(() => {
 });
 
 describe('a restored seat the proof holds', () => {
-  test('the recorded conversation on the pane: the difference names the re-tie team up makes', async () => {
+  test('the recorded conversation on the pane: the seat is read there, and the difference names the re-tie', async () => {
     record({ stage: 'ready', pane: PANE, workspace: SPACE, launched: { shell: 20, cli: [22] }, agent_session: 'ses_kept' });
     const { code, doc } = await readStatus(world({ worker: { session: 'ses_kept' } }));
     expect(code).toBe(1);
-    expect(doc.rows.find((row) => row.name === 'worker')?.state).toBe('restored, not launched by team');
+    expect(doc.rows.find((row) => row.name === 'worker')?.state).toBe('ready');
     const difference = differenceFor(doc, 'worker');
     expect(difference?.what).toBe("worker was restored by the terminal host; its pane holds the seat's conversation — team up re-ties it");
     expect(difference?.repair).toBe('team up');
     expect(difference?.who).toBe("the team's lead");
   });
 
-  test('no session on either side, the declared CLI alone and idle: the weak proof names it', async () => {
+  test('no session on either side, the declared CLI alone and idle: the weak proof binds it too', async () => {
     record({ stage: 'ready', pane: PANE, workspace: SPACE, launched: { shell: 20, cli: [22] } });
     const { code, doc } = await readStatus(world());
     expect(code).toBe(1);
-    expect(doc.rows.find((row) => row.name === 'worker')?.state).toBe('restored, not launched by team');
+    expect(doc.rows.find((row) => row.name === 'worker')?.state).toBe('ready');
     const difference = differenceFor(doc, 'worker');
     expect(difference?.what).toBe("worker was restored by the terminal host; its pane holds the seat's declared CLI — team up re-ties it");
     expect(difference?.repair).toBe('team up');
@@ -169,7 +170,7 @@ describe('a restored seat the proof refuses', () => {
     record({ stage: 'ready', pane: PANE, workspace: SPACE, launched: { shell: 20, cli: [22] }, agent_session: 'ses_kept' });
     const { code, doc } = await readStatus(world({ worker: { session: 'ses_other' } }));
     expect(code).toBe(1);
-    expect(doc.rows.find((row) => row.name === 'worker')?.state).toBe('restored, not launched by team');
+    expect(doc.rows.find((row) => row.name === 'worker')?.state).toBe('unknown');
     const difference = differenceFor(doc, 'worker');
     expect(difference?.what).toBe("worker: its pane holds another conversation (ses_other; the record's launch ran ses_kept)");
     expect(difference?.repair).toBe('look at the pane');
@@ -177,11 +178,11 @@ describe('a restored seat the proof refuses', () => {
 });
 
 describe('a seat whose CLI did not come back', () => {
-  test('the recorded pane is not listed at all: the missing row says the CLI did not come back', async () => {
+  test('the recorded pane is not listed at all: the not-running row says the CLI did not come back', async () => {
     record({ stage: 'ready', pane: PANE, workspace: SPACE, launched: { shell: 20, cli: [22] } });
     const { code, doc } = await readStatus(world({ worker: null }));
     expect(code).toBe(1);
-    expect(doc.rows.find((row) => row.name === 'worker')?.state).toBe('missing');
+    expect(doc.rows.find((row) => row.name === 'worker')?.state).toBe('not running');
     const difference = differenceFor(doc, 'worker');
     expect(difference?.what).toBe('worker was running and its CLI did not come back (the terminal host restored the session without it)');
     expect(difference?.repair).toBe('team up');
@@ -217,7 +218,7 @@ describe('a seat whose CLI did not come back', () => {
 });
 
 describe("the check's own live read", () => {
-  test('a pane the host restored without a name reaches the proof through the shipped sources', async () => {
+  test('a pane the host restored without a name is bound through the shipped sources', async () => {
     const proc = Bun.spawn(['bun', 'test/check-restore-live-run.ts'], {
       cwd: new URL('..', import.meta.url).pathname,
       stdout: 'pipe',
@@ -229,5 +230,6 @@ describe("the check's own live read", () => {
     expect(exit, err || out).toBe(0);
     const parsed = JSON.parse(out) as { code: number; out: string };
     expect(parsed.out).toContain("worker was restored by the terminal host; its pane holds the seat's declared CLI — team up re-ties it");
+    expect(parsed.out).not.toContain('restored, not launched by team');
   });
 });
