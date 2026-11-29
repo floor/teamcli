@@ -602,7 +602,10 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
   const recordedSession = readState(dir).sessions[session] ?? emptySession();
   const recordedSeat = recordedSession.seats[name];
   const standingOn = (who: Caller | null): string | null =>
-    who !== null && who.kind === 'seat' && recordedSeat?.pane !== undefined && who.pane === recordedSeat.pane ? who.name : null;
+    who !== null && who.kind === 'seat' && recordedSeat?.pane !== undefined && who.pane === recordedSeat.pane
+      // A pane id is one session's own: the same id in another session is another pane. A caller
+      // placed in no session is held as possibly this one's.
+      && (who.session === undefined || who.session === session) ? who.name : null;
   const onRecordedPane = standingOn(caller) ?? standingOn(mainOrchestrator);
   const byName = caller.kind === 'seat' && mainOrchestrator === null && caller.name === name ? caller.name : null;
   const selfName = onRecordedPane ?? byName;

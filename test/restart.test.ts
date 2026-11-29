@@ -2066,6 +2066,34 @@ describe('team restart <seat>', () => {
       expect(io.out).toContain('team restart: restarted orchestrator; pane pane-old -> pane-new\n');
     });
 
+    // Pane ids are one session's own: the main orchestrator in pane-old of session `floor` is not
+    // the seat the target's state records in pane-old of session `acme` (seen 2026-11-28).
+    test("the caller's pane id, in another session, is not the target's recorded pane", async () => {
+      const { fixture, head } = addressWorld();
+      recordMainOrchestrator(head.dir, head.session, 'pane-old');
+      const perSession = (session?: string): CallerSources => ({
+        ancestors: () => [{ pid: 501, name: 'zsh' }, { pid: 500, name: 'herdr' }],
+        agents: () => [{ name: 'orchestrator', agent: 'claude-code', pane: 'pane-old', workspace: 'ws-old', status: 'idle', cwd: session === 'floor' ? head.root : fixture.root }],
+        paneRootPid: (pane) => (pane === 'pane-old' && session !== 'acme' ? 501 : null),
+        env: {},
+        stdinIsTTY: false,
+      });
+      const { sources, did } = makeHarness(fixture, { workerName: 'orchestrator' });
+      const io = testIo(fixture.root);
+      io.callerSources = perSession;
+      expect(await runRestart(['orchestrator@acme', '--dry-run'], io, sources), io.err).toBe(0);
+      expect(io.out).toContain('stop orchestrator in pane-old (free)\n');
+      expect(io.out + io.err).not.toContain('cannot restart its own recorded pane');
+
+      // The same seat on the same pane of its own session is still its own.
+      const own = makeHarness(fixture, { workerName: 'orchestrator' });
+      const ownIo = testIo(head.root);
+      ownIo.callerSources = perSession;
+      expect(await runRestart(['orchestrator'], ownIo, own.sources)).toBe(1);
+      expect(ownIo.err).toContain('cannot restart its own recorded pane');
+      expect(did.closed).toEqual([]);
+    });
+
     test('a head-team seat that is not the main orchestrator is refused the address, dev mode included', async () => {
       const { fixture } = addressWorld();
       const { sources, did } = makeHarness(fixture, { workerName: 'orchestrator' });
