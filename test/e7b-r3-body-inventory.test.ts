@@ -79,6 +79,9 @@ describe('revision 3: the body-write inventory', () => {
       'src/send/endpoint-notice.ts': 1,
       'src/watch/unread.ts': 3,
       'src/commands/watch.ts': 1,
+      // The pull of another machine's main orchestrator outbox: an unstamped signed record, staged
+      // under its delivery entry (appendDeliverySync), in the orchestrator's own mail folder.
+      'src/remote-main/pull.ts': 1,
       // Seat-identity and body-free bookkeeping: the listener marker, the wake mark, the fallback
       // facts, a restart's draft of its own launch line.
       'src/mcp/inbox.ts': 1,
@@ -96,7 +99,7 @@ describe('revision 3: the body-write inventory', () => {
       'src/watch/native.ts', // written through ensureRecord, then writeRecord
     ]);
     // The unstamped-only writers above never stamp.
-    for (const path of ['src/send/endpoint-notice.ts', 'src/watch/unread.ts', 'src/commands/watch.ts']) {
+    for (const path of ['src/send/endpoint-notice.ts', 'src/watch/unread.ts', 'src/commands/watch.ts', 'src/remote-main/pull.ts']) {
       expect(code(byPath.get(path) as string)).not.toContain('stampedPayload(');
     }
   });
