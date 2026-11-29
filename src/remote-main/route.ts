@@ -1,4 +1,4 @@
-// The source machine's half of the remote main orchestrator (FLO-1665): on the machine the entity's
+// The source machine's half of the remote main orchestrator: on the machine the entity's
 // main orchestrator runs on (the Mac), a send or a reply to a team that lives on another machine of
 // the entity goes over this user's own ssh, as one `team remote-main …` call on that machine,
 // which admits it again by its own record and ancestry and runs the ordinary send there.
@@ -19,6 +19,7 @@ import { entityOrchestratorOf } from '../bus/seats.ts';
 import { defaultMachineName } from '../client/owner-pin.ts';
 import { machineConfigDir } from '../daemon/paths.ts';
 import { mkdirSync, renameSync, writeFileSync } from '../host/guarded-fs.ts';
+import { hostedCommit } from '../host/request-scope.ts';
 import type { Io } from '../io.ts';
 import { plainLine } from '../launch/plain.ts';
 import { resolveAlarmSources } from '../policy/alarm-sources.ts';
@@ -50,6 +51,7 @@ export function shellWord(word: string): string {
 const SSH_NOISE = /post-quantum|vulnerable|upgraded|openssh\.com\/pq/i;
 
 export const realRemoteMainRun: RemoteMainRun = (target, args, stdin) => {
+  hostedCommit('node:child_process.spawnSync');
   const run = spawnSync('ssh', remoteMainSshArgv(target, args), { input: stdin, encoding: 'utf8', timeout: 60_000, stdio: ['pipe', 'pipe', 'pipe'] });
   const stderr = (run.stderr ?? '').split('\n').filter((line) => !SSH_NOISE.test(line)).join('\n');
   if (run.error !== undefined) {
