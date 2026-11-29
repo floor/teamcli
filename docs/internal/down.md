@@ -42,7 +42,16 @@ sends nothing to it. A box that holds exactly this CLI's exit text is TeamCLI's 
 half-typed text: the seat is stopped as a free one. The stop types nothing. It signals the CLI
 process the launch recorded (`src/launch/stop-signal.ts`): `SIGTERM`, the profile's exit time, then
 at most one `SIGKILL` to that same process. The pane is read again right before the signal, and a
-seat that is no longer free then is left running. `--dry-run` prints the plan and runs nothing.
+seat that is no longer free then is left running. The one guard (`src/launch/stop-guard.ts`) answers
+every signal and every close from readings taken right there, and refuses on any that is missing: a
+signal needs the seat's one listed pane, its recorded conversation, an idle or done host word and the
+CLI's own empty box; a `SIGKILL` needs all of it again; a close needs the one pane, its own shell of
+the same birth, alone, at a proven empty prompt. The prompts it proves are a folder line above a bare
+glyph, and the stock zsh and bash prompts of this machine. A pane the state records but the host has
+not named, or titled otherwise, is stopped and closed the same way. Two exact frames stand in for a
+box, and waive nothing else: Codex's whole "open in another app" screen for a relaunch's `SIGTERM`,
+and Codex's whole daemon dialog, over the process its launch recorded, for the close. `--abandon` is
+the explicit way past all of it. `--dry-run` prints the plan and runs nothing.
 
 An edit of the live file that has not been approved does not change who is stopped: the copy in
 force still names the seats it named when it was approved, with those seats' CLIs.

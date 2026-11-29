@@ -22,7 +22,7 @@
 // The stop is SIGTERM, then a wait for the pane to be back at its shell within the profile's exit
 // time, then at most one SIGKILL to that same verified pid. A CLI keeps its conversation on disk as
 // it goes, so a resume after a signal reads the same conversation as one after a typed exit.
-import { agentList, evictHerdrAgentList, evictHerdrPaneProcessInfo, paneProcesses, paneRead, workspacePanes, type PaneProcesses } from '../herdr.ts';
+import { agentList, evictHerdrAgentList, evictHerdrPaneProcessInfo, paneForegroundCwd, paneProcesses, paneRead, workspacePanes, type PaneProcesses } from '../herdr.ts';
 import { processNameMatches } from '../clis.ts';
 import { readWithPs } from '../caller.ts';
 import { hostedCommit } from '../host/request-scope.ts';
@@ -49,6 +49,8 @@ export type StopIo = {
   signal(pid: number, signal: 'SIGTERM' | 'SIGKILL'): boolean;
   /** The pane's text now, for the close's shell prompt (src/launch/stop-guard.ts). Absent: no close. */
   shellText?(): string | null;
+  /** The folder the pane's shell stands in, for a prompt that draws it. */
+  shellCwd?(): string | null;
   /** The panes a workspace holds now, or null. Absent: no close. */
   panesOf?(workspace: string): string[] | null;
   sleep(ms: number): Promise<void>;
@@ -112,7 +114,8 @@ export function stopTarget(record: StopRecord | undefined, processNames: readonl
     const pid = cli[0]!;
     return { kind: 'target', pid, start: born(pid) ?? io.startOf(pid) };
   }
-  return treeTarget(pane, processNames, io);
+  // A recorded shell of a pane the record names ties the pane; the guard asks the host's name.
+  return treeTarget(pane, processNames, io, recordedShell === undefined);
 }
 
 /** The pane's one foreground process that is a direct child of its shell under the CLI's process
@@ -202,6 +205,7 @@ export function liveStopIo(session: string, pane: string, seat: string): StopIo 
       return (agentList(aim) ?? []).some((agent) => agent.pane === pane && agent.name === seat);
     },
     shellText: () => paneRead(pane, 200, aim),
+    shellCwd: () => paneForegroundCwd(pane, aim),
     panesOf: (workspace) => workspacePanes(workspace, aim),
     signal(pid, signal) {
       if (pid <= 1 || pid === process.pid) return false;

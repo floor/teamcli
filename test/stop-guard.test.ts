@@ -3,10 +3,11 @@
 // process, pane or host is read.
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
+import { hostname, userInfo } from 'node:os';
 import type { HerdrAgent, PaneProcesses } from '../src/herdr.ts';
-import { closeProblem, signalProblem, type GuardReads } from '../src/launch/stop-guard.ts';
+import { bareShellEmptyPrompt } from '../src/launch/bare-shell.ts';
+import { closeProblem, notStartedFrame, signalProblem, type GuardReads } from '../src/launch/stop-guard.ts';
 import { profileFor } from '../src/profiles/index.ts';
-import { classifyComposer, readScreen } from '../src/watch/screen.ts';
 import { claudeBox } from './helpers.ts';
 import { stopFrame } from './helpers/stop-frame.ts';
 
@@ -87,15 +88,46 @@ describe('a signal', () => {
     }
   });
 
-  test('an error screen is free only over an empty box that is read', () => {
-    for (const [cli, name] of [['claude-code', 'claude-code/provider-error.txt'], ['claude-code', 'claude-code/rate-limit.txt']] as const) {
-      const frame = fixture(name);
-      const kind = readScreen(cli, frame).kind;
-      expect(['provider error', 'rate limit']).toContain(kind);
-      const empty = classifyComposer(cli, frame.split('\n')).kind === 'idle';
-      expect(ask('SIGTERM', { screen: () => frame }) === null, name).toBe(empty);
-      expect(ask('SIGKILL', { screen: () => frame }) === null, name).toBe(empty);
-    }
+  // Expectations written by hand from the frames, never read back from the reader.
+  const errors: [string, string, boolean][] = [
+    ['a provider error over an empty box', fixture('claude-code/provider-error.txt'), true],
+    ['a usage wall over an empty box', fixture('claude-code/rate-limit.txt'), true],
+    ['a completed error over an empty box (captured)', fixture('claude-code/completed-error-empty-box-capture.txt'), true],
+    ['a provider error over a draft', fixture('claude-code/provider-error.txt').replace('❯ \n', '❯ half a thought\n'), false],
+    ['a usage wall over a draft', fixture('claude-code/rate-limit.txt').replace('❯ \n', '❯ half a thought\n'), false],
+    ['a provider error over the exit text', fixture('claude-code/provider-error.txt').replace('❯ \n', '❯ /exit\n'), false],
+    ['a provider error with its box cut off', fixture('claude-code/provider-error.txt').split('\n').slice(0, -7).join('\n'), false],
+  ];
+  for (const [label, frame, free] of errors) {
+    test(`${label} is ${free ? '' : 'not '}free`, () => {
+      expect(ask('SIGTERM', { screen: () => frame }) === null).toBe(free);
+      expect(ask('SIGKILL', { screen: () => frame }) === null).toBe(free);
+    });
+  }
+  test("Gemini's exhausted-quota dialog (captured) and Codex's lock screen (captured) hold no box: no signal", async () => {
+    expect((await stopFrame('gemini', fixture('gemini/0.64.0/rate-limit.txt'))).signals).toEqual([]);
+    expect((await stopFrame('codex', fixture('codex/0.167.0/thread-locked.txt'))).signals).toEqual([]);
+  });
+
+  test('a known no-composer frame stands for the empty box of a SIGTERM alone, and waives nothing else', () => {
+    const locked: Partial<GuardReads> = { screen: () => 'the frame', noComposer: (text) => text === 'the frame' };
+    expect(ask('SIGTERM', locked)).toBeNull();
+    expect(ask('SIGKILL', locked)).not.toBeNull();
+    expect(ask('SIGTERM', { ...locked, screen: () => 'another frame' })).not.toBeNull();
+    expect(ask('SIGTERM', { ...locked, screen: () => null })).not.toBeNull();
+    expect(ask('SIGTERM', { ...locked, agents: () => [entry(), entry()] })).not.toBeNull();
+    expect(ask('SIGTERM', { ...locked, agents: () => [entry({ session: 'other' })] })).not.toBeNull();
+    for (const status of ['unknown', 'working', '', null]) expect(ask('SIGTERM', { ...locked, status: () => status })).not.toBeNull();
+  });
+
+  test('a seat the host names on two panes gets no signal', () => {
+    for (const signal of ['SIGTERM', 'SIGKILL'] as const) expect(ask(signal, { agents: () => [entry(), entry({ pane: 'p2', workspace: 'w2' })] })).not.toBeNull();
+  });
+
+  test('a pane its record claims under another title is that title alone', () => {
+    const titled = { ...seat, title: 'Codex' };
+    expect(signalProblem('SIGTERM', titled, reads({ agents: () => [entry({ name: 'Codex' })] }))).toBeNull();
+    expect(signalProblem('SIGTERM', titled, reads({ agents: () => [entry({ name: 'Claude' })] }))).not.toBeNull();
   });
 
   test('a pane its caller proved may be unnamed, and no other seat\'s', () => {
@@ -107,10 +139,10 @@ describe('a signal', () => {
 
 describe('the close of a workspace', () => {
   const SHELL: PaneProcesses = { shell: 10, foreground: [10] };
-  const close = (over: { agents?: HerdrAgent[] | null; panes?: string[] | null; processes?: () => PaneProcesses | null; text?: string | null; record?: object; notStarted?: boolean; cli?: string } = {}) => closeProblem(
+  const close = (over: { agents?: HerdrAgent[] | null; panes?: string[] | null; processes?: () => PaneProcesses | null; text?: string | null; record?: object; notStarted?: boolean; cli?: string; startOf?: (pid: number) => number | null; readProcess?: (pid: number) => { ppid: number; name: string } | null } = {}) => closeProblem(
     { seat: 'worker', cli: over.cli ?? 'claude-code', pane: 'p1', workspace: 'w1' },
     {
-      processes: over.processes ?? (() => SHELL), startOf: () => 1, readProcess: () => null, namedHere: () => true, signal: () => false,
+      processes: over.processes ?? (() => SHELL), startOf: over.startOf ?? (() => 1), readProcess: over.readProcess ?? (() => null), namedHere: () => true, signal: () => false,
       shellText: () => (over.text === undefined ? '~/acme\n❯ ' : over.text), panesOf: () => (over.panes === undefined ? ['p1'] : over.panes),
       sleep: async () => {}, now: () => 0,
     },
@@ -139,11 +171,79 @@ describe('the close of a workspace', () => {
     let n = 0;
     expect(await close({ processes: () => (n++ % 2 === 0 ? SHELL : { shell: 10, foreground: [10, 12] }) })).not.toBeNull();
   });
+  test('another shell, or the same pid of another birth, after the prompt was read leaves it', async () => {
+    let n = 0;
+    expect(await close({ processes: () => (n++ % 2 === 0 ? SHELL : { shell: 12, foreground: [12] }) })).not.toBeNull();
+    let b = 0;
+    expect(await close({ startOf: () => b++ % 2 })).not.toBeNull();
+    expect(await close({ startOf: () => null })).not.toBeNull();
+    expect(await close({ record: { pane_shell: 10, pane_shell_start: 7 }, startOf: () => 8 })).not.toBeNull();
+  });
+
+  const DIALOG = ['', '  Background server has incompatible feature settings', '', '  The running background server was started with different feature settings.', '',
+    '› 1. Run without daemon this time', '  2. Restart with these settings', '  3. Cancel', '', '  Press enter to confirm or esc to cancel'].join('\n');
+  const CODEX = { shell: 10, foreground: [10, 11] };
+  const launched = { launched: { shell: 10, cli: [11], cli_start: [1] }, pane_shell: 10 };
+  const codex = { cli: 'codex', notStarted: true, processes: () => CODEX, readProcess: () => ({ ppid: 10, name: 'codex' }) };
+  test("Codex's whole daemon dialog over its launched process admits the close", async () => {
+    expect(await close({ ...codex, text: DIALOG, record: launched })).toBeNull();
+  });
+  test('the dialog over any other process, with no launch record, or not whole, leaves it', async () => {
+    expect(await close({ ...codex, text: DIALOG })).not.toBeNull();
+    expect(await close({ ...codex, text: DIALOG, record: { launched: { shell: 10, cli: [99] } } })).not.toBeNull();
+    expect(await close({ ...codex, text: DIALOG, record: launched, readProcess: () => ({ ppid: 10, name: 'vim' }) })).not.toBeNull();
+    for (const text of [`${DIALOG}\n› my words`, `${DIALOG}\n• Working`, DIALOG.replace('  3. Cancel\n', ''), `> ${DIALOG.trim()}\nquoted`, DIALOG.replace('  2.', '  > 2.')]) {
+      expect(notStartedFrame('codex', text), text).toBe(false);
+      expect(await close({ ...codex, text, record: launched })).not.toBeNull();
+    }
+  });
+
   test('a prompt drawn a moment later is taken', async () => {
     let n = 0;
     expect(await close({ processes: () => (n++ < 2 ? { shell: 10, foreground: [10, 12] } : SHELL) })).toBeNull();
   });
   test('no reading of the workspace at all leaves it', async () => {
     expect(await closeProblem({ seat: 'worker', cli: 'codex', pane: 'p1', workspace: 'w1' }, undefined, () => [], undefined)).not.toBeNull();
+  });
+});
+
+describe('the empty prompts of the machines', () => {
+  const at = (text: string, over: { host?: string; cwd?: string | null; user?: { name: string; home: string } } = {}) => bareShellEmptyPrompt(
+    text, over.host ?? 'box.example.net', over.cwd === undefined ? '/home/dev/acme' : over.cwd, over.user ?? { name: 'dev', home: '/home/dev' });
+  // No capture of it is in the repository: built from the documented default of Debian and Ubuntu,
+  // PS1='\\u@\\h:\\w\\$ ', plain and with the colours and window title their .bashrc adds.
+  test("bash's stock prompt, this user, host and folder, alone", () => {
+    expect(at('dev@box:~/acme$ ')).toBe(true);
+    expect(at('Resume this session\n[1]+  Terminated  codex\ndev@box:~/acme$')).toBe(true);
+    expect(at('\x1b[01;32mdev@box\x1b[00m:\x1b[01;34m~/acme\x1b[00m$ ')).toBe(true);
+    expect(at('dev@box:~$ ', { cwd: '/home/dev' })).toBe(true);
+    expect(at('dev@box:/srv/acme$ ', { cwd: '/srv/acme' })).toBe(true);
+    expect(at('root@box:~# ', { cwd: '/root', user: { name: 'root', home: '/root' } })).toBe(true);
+  });
+  test('typed text, a continuation, another host, user, folder or glyph, or an unread folder never is', () => {
+    for (const text of ['dev@box:~/acme$ ls', 'dev@box:~/acme$ cat <<EOF\n> ', 'dev@box:~/acme$ echo $', '> ', 'dev@other:~/acme$ ', 'root@box:~/acme# ', 'eve@box:~/acme$ ', 'dev@box:~/other$ ', 'dev@box:~/acme# ', 'dev@box:~/acme', 'x dev@box:~/acme$ ', 'dev@box.example.net:~/acme$ ', 'dev@box:~/acme$ \nrunning']) {
+      expect(at(text), text).toBe(false);
+    }
+    expect(at('dev@box:~/acme$ ', { cwd: null })).toBe(false);
+    expect(at('dev@box:~/acmé$ ', { cwd: '/home/developer/acme' })).toBe(false);
+    expect(at('dev@box:~eloper$ ', { cwd: '/home/developer' })).toBe(false);
+  });
+  test('the two-line themed prompt (captured) still passes; a draft or a continuation in it never does', () => {
+    const themed = fixture('shell/after-signal-stop-ansi.txt');
+    expect(at(themed)).toBe(true);
+    expect(at(themed.replace('❯', '❯ ls'))).toBe(false);
+    expect(at(`${themed.trimEnd()} cat <<EOF\nheredoc> `)).toBe(false);
+    expect(at(`${themed}\n> `)).toBe(false);
+  });
+  test('the close reads the folder it proves the prompt by', async () => {
+    const name = userInfo().username;
+    const text = `${name}@${hostname().split('.')[0]}:/srv/acme${name === 'root' ? '#' : '$'} `;
+    const bash = (cwd: string | null) => closeProblem({ seat: 'worker', cli: 'codex', pane: 'p1', workspace: 'w1' }, {
+      processes: () => ({ shell: 10, foreground: [10] }), startOf: () => 1, readProcess: () => null, namedHere: () => true, signal: () => false,
+      shellText: () => text, shellCwd: () => cwd, panesOf: () => ['p1'], sleep: async () => {}, now: () => 0,
+    }, () => [], undefined);
+    expect(await bash('/srv/acme')).toBeNull();
+    expect(await bash('/srv/other')).not.toBeNull();
+    expect(await bash(null)).not.toBeNull();
   });
 });

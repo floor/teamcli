@@ -2477,6 +2477,15 @@ export function downPlan(input: DownInput): Step[] {
       left++;
       continue;
     }
+    // Every close below proves the pane again, whatever the caller inferred: only the explicit
+    // `--abandon` of an admitted caller (`closeUnasked`) does not ask.
+    const vacated = input.closeUnasked ? {} : {
+      vacated: {
+        pane: seat.pane,
+        ...(input.unasked ? { unasked: input.unasked } : {}),
+        ...(seat.notStarted ? { notStarted: true as const } : {}),
+      },
+    };
     // A pane herdr names as this seat, whose process is not the launched one, and which the
     // caller's `--abandon` takes: its conversation is not this run's to answer, so nothing is
     // typed into it. The workspace close ends whatever is in front.
@@ -2490,6 +2499,7 @@ export function downPlan(input: DownInput): Step[] {
           seat: seat.name,
           workspace: seat.workspace,
           said: 'its process is not the launched one; its workspace was closed without typing',
+          ...vacated,
         },
       });
       continue;
@@ -2498,6 +2508,22 @@ export function downPlan(input: DownInput): Step[] {
       const said = seat.title
         ? `titled ${seat.title}, not its seat name; the state records its pane and workspace, so its workspace was closed`
         : 'created for this seat and never named; its workspace was closed';
+      // A CLI may run there: it is stopped as any seat's, by its record and the same guard, and the
+      // workspace closes only once it is proven left.
+      const profile = profileFor(seat.cli);
+      if (profile && !input.closeUnasked) {
+        steps.push({
+          kind: 'run',
+          argv: ['kill', '-TERM', `<${seat.name} CLI pid>`],
+          note: `nothing is typed: its verified CLI process gets SIGTERM, then at most one SIGKILL after ${profile.exitTimeout} s`,
+          do: { do: 'end', seat: seat.name, pane: seat.pane, cli: profile.cli, seconds: profile.exitTimeout, ...(input.unasked ? { unasked: input.unasked } : {}) },
+        });
+        steps.push({
+          kind: 'wait',
+          text: `until ${seat.name}'s pane is back at its shell (${profile.exitTimeout} s at most); on a time-out it is left as it is`,
+          do: { do: 'gone', seat: seat.name, pane: seat.pane, cli: profile.cli, seconds: profile.exitTimeout, ...(input.unasked ? { unasked: input.unasked } : {}) },
+        });
+      }
       steps.push({
         kind: 'run',
         argv: herdr(session, 'workspace', 'close', seat.workspace),
@@ -2509,18 +2535,11 @@ export function downPlan(input: DownInput): Step[] {
           seat: seat.name,
           workspace: seat.workspace,
           said,
+          ...vacated,
         },
       });
       continue;
     }
-    // Every close below of a seat whose CLI has left proves the pane again; `--abandon` does not ask.
-    const vacated = input.closeUnasked || input.abandon ? {} : {
-      vacated: {
-        pane: seat.pane,
-        ...(input.unasked ? { unasked: input.unasked } : {}),
-        ...(seat.notStarted ? { notStarted: true as const } : {}),
-      },
-    };
     const profile = profileFor(seat.cli);
     if (!profile) {
       if (input.abandon) {
@@ -2528,7 +2547,7 @@ export function downPlan(input: DownInput): Step[] {
           kind: 'run',
           argv: herdr(session, 'workspace', 'close', seat.workspace),
           note: 'abandoned: nothing was typed',
-          do: { do: 'close', seat: seat.name, workspace: seat.workspace },
+          do: { do: 'close', seat: seat.name, workspace: seat.workspace, ...vacated },
         });
         continue;
       }
@@ -2574,7 +2593,7 @@ export function downPlan(input: DownInput): Step[] {
           kind: 'run',
           argv: herdr(session, 'workspace', 'close', seat.workspace),
           note: 'abandoned: nothing was typed',
-          do: { do: 'close', seat: seat.name, workspace: seat.workspace },
+          do: { do: 'close', seat: seat.name, workspace: seat.workspace, ...vacated },
         });
         continue;
       } else if (!(seat.state === 'unsent' && seat.exitInBox)) {

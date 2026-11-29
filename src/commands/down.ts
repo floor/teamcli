@@ -1296,6 +1296,16 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
     const now = () => sources.now();
     // The lines the plan's own steps print as they run: the last one is the run's outcome.
     const said: string[] = [];
+    // What the plan knows of the seat's pane: its workspace, and the host's word for it where the
+    // state's own record claims a pane the host has not named, or titled otherwise.
+    const claimOf = (name: string) => {
+      const planned = seats.find((one) => one.name === name);
+      return {
+        workspace: planned?.workspace,
+        ...(planned?.unnamed ? { proven: true } : {}),
+        ...(planned?.title === undefined ? {} : { title: planned.title }),
+      };
+    };
     const host: Host = {
       startServer: () => false,
       sessionUp: () => true,
@@ -1307,7 +1317,7 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
         const record = readState(dir).sessions[session]?.seats[seat];
         return endSeatCli(launch.stopIo?.(sessionName, pane, seat), {
           seat, cli, pane,
-          workspace: seats.find((one) => one.name === seat)?.workspace,
+          ...claimOf(seat),
           conversation: record?.agent_session,
         }, {
           agents: () => freshAgents(sources, sessionName),
@@ -1318,7 +1328,7 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
         }, record, seconds, proven);
       },
       closeProblem: (sessionName, seat, at) => closeProblem(
-        { seat, cli: seats.find((one) => one.name === seat)?.cli ?? '', pane: at.pane, workspace: at.workspace },
+        { seat, cli: seats.find((one) => one.name === seat)?.cli ?? '', pane: at.pane, ...claimOf(seat), workspace: at.workspace },
         launch.stopIo?.(sessionName, at.pane, seat),
         () => freshAgents(sources, sessionName),
         readState(dir).sessions[session]?.seats[seat],

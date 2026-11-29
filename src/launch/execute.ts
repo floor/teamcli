@@ -162,7 +162,7 @@ export type Host = {
    *  right before each signal. Absent: a run that cannot signal leaves the seat as it is. */
   endCli?(session: string, pane: string, seat: string, cli: string, seconds: number, proven?: PaneProcesses | null, refusal?: (signal: 'SIGTERM' | 'SIGKILL') => string | null): Promise<StopOutcome>;
   /** Why the workspace of a seat whose CLI has left may not be closed, read right before that
-   *  close (src/launch/stop-guard.ts). Absent: not asked (a stop that keeps its pane). */
+   *  close (src/launch/stop-guard.ts). Absent: a close that must be proven is refused. */
   closeProblem?(session: string, seat: string, at: { pane: string; workspace: string; notStarted?: boolean }): Promise<string | null>;
   /** Types one line into a pane. No step of a stop types. */
   typeLine(session: string, pane: string, text: string): boolean | Promise<boolean>;
@@ -3218,18 +3218,14 @@ export async function executePlan(
             if (again.kind !== proof.kind || (again.kind === 'session' && again.rebound?.to !== (proof.kind === 'session' ? proof.rebound?.to : undefined))) {
               return 'its conversation changed since it was proven';
             }
-            const free = signalProblem(signal, { seat: op.seat, cli: op.cli, pane: op.pane, workspace: op.workspace, proven: true }, {
+            return signalProblem(signal, { seat: op.seat, cli: op.cli, pane: op.pane, workspace: op.workspace, proven: true }, {
               agents: () => agents,
               screen: () => host.paneText?.(session, op.pane),
               home: host.home,
+              // Codex's "open in another app" frame has no box at all: that whole frame stands for
+              // the empty box of the SIGTERM, and waives nothing else.
+              ...(locked ? { noComposer: lockedFrame } : {}),
             });
-            // Codex's "open in another app" frame has no box at all: that exact whole frame is its
-            // own proof for the SIGTERM, and never for a SIGKILL.
-            if (free !== null && locked && signal === 'SIGTERM' && lockedFrame(host.paneText?.(session, op.pane) ?? null)) {
-              const word = agents?.find((agent) => agent.pane === op.pane)?.status;
-              return word === 'working' || word === 'blocked' ? `it is no longer free (${word})` : null;
-            }
-            return free;
           };
           const ended = await host.endCli(session, op.pane, op.seat, op.cli, profile.exitTimeout, processNow, refusal);
           if (!ended.ok) refused = `${ended.why}; left as it is`;
@@ -3557,7 +3553,9 @@ export async function executePlan(
       }
       case 'close': {
         // The pane may have been given away or occupied since the plan: it is read again here.
-        const kept = op.vacated === undefined ? null : await host.closeProblem?.(session, op.seat, { pane: op.vacated.pane, workspace: op.workspace, notStarted: op.vacated.notStarted }) ?? null;
+        const kept = op.vacated === undefined ? null
+          : host.closeProblem === undefined ? 'this run cannot prove its workspace'
+            : await host.closeProblem(session, op.seat, { pane: op.vacated.pane, workspace: op.workspace, notStarted: op.vacated.notStarted });
         if (kept !== null) {
           unasked({ seat: op.seat, unasked: op.vacated?.unasked }, `${kept}; its workspace was not closed`, '');
           break;

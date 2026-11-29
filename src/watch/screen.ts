@@ -156,6 +156,18 @@ export function classifyComposer(cli: string | ScreenData, lines: string[], opti
   return composeLines(data, linesFor(data, lines), options);
 }
 
+/** What the CLI's own input box holds under a provider error or a usage wall drawn above it:
+ *  `idle` (empty, or its own placeholder), `unsent`, or `unknown` where no box can be read. Every
+ *  other reading of the composer refuses under such a row, so that nothing types from it; this one
+ *  answers only whether a person's text stands in the box. */
+export function boxUnderError(cli: string, text: string, options?: ScreenOptions): 'idle' | 'unsent' | 'unknown' {
+  const data = DATA[cli];
+  if (data === undefined || text === '') return 'unknown';
+  const { provider_error: _error, rate_limit: _limit, ...rest } = data;
+  const kind = composeLines(rest as ScreenData, linesFor(data, text.split('\n')), options).kind;
+  return kind === 'idle' || kind === 'unsent' ? kind : 'unknown';
+}
+
 // The core's history condition through its public composer and status-row readers: a
 // readable current prompt and quota left in every displayed window. A missing reading keeps
 // the tail eligible for the fallback; a profile, custom rule or floor verdict is kept below.

@@ -8,19 +8,26 @@
 // continuation prompt (`>`), a glyph closing typed text (`❯ echo #`, `❯ cat >`), no text, or any
 // other shape is not proof, and the caller leaves the pane alone. The one other shape is zsh's
 // stock prompt on a machine with no prompt theme: this machine's short name and the glyph, alone
-// on the last line (`server% `, `server# ` for root). Typed text after it is not this shape.
-import { hostname } from 'node:os';
+// on the last line (`server% `, `server# ` for root), or bash's stock one as Debian and Ubuntu
+// ship it (`\u@\h:\w\$ `): this user, this machine's short name and the pane's own folder, `~` for
+// the home, then `$` (`#` for root), alone on the last line. It is proven only where the caller
+// reads that folder. Typed text after either is not its shape.
+import { homedir, hostname, userInfo } from 'node:os';
 import { plainText } from './plain.ts';
 
 /** The primary prompt glyphs. `>` is the shell's continuation prompt and is never one. */
 const PRIMARY = new Set(['❯', '$', '%', '#']);
 
-export function bareShellEmptyPrompt(text: string | null | undefined, host: string = hostname()): boolean {
+export function bareShellEmptyPrompt(text: string | null | undefined, host: string = hostname(), cwd: string | null = null, user: { name: string; home: string } = { name: userInfo().username, home: homedir() }): boolean {
   if (typeof text !== 'string' || text === '') return false;
   const lines = plainText(text).split('\n').map((line) => line.replace(/\s+$/u, '')).filter((line) => line.trim() !== '');
   const last = lines[lines.length - 1];
   const short = host.split('.')[0] ?? '';
   if (short !== '' && (last === `${short}%` || last === `${short}#`)) return true;
+  if (short !== '' && cwd !== null && cwd.startsWith('/') && user.name !== '') {
+    const drawn = cwd === user.home ? '~' : cwd.startsWith(`${user.home}/`) ? `~${cwd.slice(user.home.length)}` : cwd;
+    if (last === `${user.name}@${short}:${drawn}${user.name === 'root' ? '#' : '$'}`) return true;
+  }
   if (lines.length < 2) return false;
   // The prompt line is the glyph alone. The shell may draw it away from the line's start — on
   // 2026-11-28 a pane whose CLI TeamCLI had just ended by signal drew `❯` at the far right under

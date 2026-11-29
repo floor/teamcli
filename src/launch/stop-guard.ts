@@ -11,16 +11,22 @@
 // - The close of a workspace: it holds the seat's one pane and nothing else, no other seat is named
 //   there, and that pane is the seat's own shell alone at a proven empty prompt.
 //
+// Two exact frames stand in for a box. Codex's "open in another app" screen has no composer: that
+// whole frame admits a relaunch's SIGTERM. Codex's daemon dialog is drawn before anything ran: that
+// whole frame, over the launch's own recorded process, admits the close. Neither waives a check of
+// the pane, the name, the conversation or the host's word.
+//
 // The process itself is proven in stop-signal.ts, before this guard is asked and again after it.
 // `--abandon` is the explicit way past all three: its callers close the workspace on a refusal.
 import type { HerdrAgent } from '../herdr.ts';
+import { stripSgr } from '../ansi.ts';
 import { herdrUnreliable, isNotStartedScreen, profileFor } from '../profiles/profile.ts';
 import { ownBoxText } from '../watch/own-box.ts';
-import { classifyComposer, readScreen, stopReading, type ScreenOptions } from '../watch/screen.ts';
+import { boxUnderError, classifyComposer, readScreen, stopReading, type ScreenOptions } from '../watch/screen.ts';
 import { bareShellEmptyPrompt } from './bare-shell.ts';
 import { boxHoldsText } from './deliver.ts';
 import { paneHoldsOnlyShell } from './identity.ts';
-import { stopSeatProcess, type StopIo, type StopOutcome, type StopRecord } from './stop-signal.ts';
+import { stopSeatProcess, stopTarget, type StopIo, type StopOutcome, type StopRecord } from './stop-signal.ts';
 import type { PaneProcesses } from '../herdr.ts';
 
 /** The seat a stop is asked for. */
@@ -34,6 +40,8 @@ export type GuardSeat = {
   conversation?: string;
   /** The caller proved the pane by other means: a pane the host has not named is still it. */
   proven?: boolean;
+  /** The host's name for a pane the caller's record claims for this seat under another title. */
+  title?: string;
 };
 
 /** Fresh readings of the seat's pane. Each is taken when the guard asks, never before. */
@@ -44,6 +52,9 @@ export type GuardReads = {
   status?(): string | null;
   foregroundCwd?(): string | null;
   home?: string;
+  /** A whole frame the caller knows to hold no composer and nothing to lose: it stands for the
+   *  empty box of a SIGTERM, never of a SIGKILL, and waives no other check. */
+  noComposer?(screen: string): boolean;
 };
 
 /** Whether the host's word lets a seat be taken for resting: idle or done, or any word for a
@@ -67,8 +78,9 @@ function frameProof(cli: string, text: string | null | undefined, opts: ScreenOp
   const screen = readScreen(cli, text, opts);
   const kind = stopReading(screen).kind;
   if (kind === 'working') return { kind: 'no', reads: 'working' };
-  const box = classifyComposer(cli, text.split('\n'), opts).kind;
-  if (box === 'idle' && (kind === 'idle' || kind === 'provider error' || kind === 'rate limit')) return { kind: 'empty' };
+  if (kind === 'provider error' || kind === 'rate limit') {
+    if (boxUnderError(cli, text, opts) === 'idle') return { kind: 'empty' };
+  } else if (kind === 'idle' && classifyComposer(cli, text.split('\n'), opts).kind === 'idle') return { kind: 'empty' };
   if (kind === 'unsent' && boxHoldsOwnExit(cli, text, opts)) return { kind: 'own' };
   return { kind: 'no', reads: `its screen reads ${kind}` };
 }
@@ -80,7 +92,9 @@ export function signalProblem(signal: 'SIGTERM' | 'SIGKILL', seat: GuardSeat, re
   const listed = agents.filter((agent) => agent.pane === seat.pane);
   if (listed.length !== 1) return listed.length === 0 ? 'the host does not list its pane any more' : 'the host lists its pane more than once';
   const entry = listed[0]!;
-  if (entry.name !== seat.seat && !(seat.proven === true && entry.name === null)) return 'the host does not name this seat on its pane';
+  if (agents.filter((agent) => agent.name === seat.seat).length > 1) return 'the host names this seat on more than one pane';
+  const own = entry.name === seat.seat || (seat.title !== undefined && entry.name === seat.title) || (seat.proven === true && entry.name === null);
+  if (!own) return 'the host does not name this seat on its pane';
   if (seat.workspace !== undefined && entry.workspace !== '' && entry.workspace !== seat.workspace) return 'its pane is in another workspace now';
   if (seat.conversation !== undefined && seat.conversation !== '' && entry.session !== undefined && entry.session !== '' && entry.session !== seat.conversation) {
     return 'its pane runs another conversation than its record names';
@@ -89,7 +103,9 @@ export function signalProblem(signal: 'SIGTERM' | 'SIGKILL', seat: GuardSeat, re
   if (entry.status === 'working' || entry.status === 'blocked') return `it is no longer free (${entry.status})`;
   if (!restingStatus(status, seat.cli)) return `it is no longer free (${status === 'working' ? 'working' : `herdr reports ${status ?? 'no status'}`})`;
   const cwd = reads.foregroundCwd === undefined ? entry.cwd : reads.foregroundCwd();
-  const proof = frameProof(seat.cli, reads.screen(), { cwd, home: reads.home });
+  const frame = reads.screen();
+  if (signal === 'SIGTERM' && typeof frame === 'string' && reads.noComposer?.(frame) === true) return null;
+  const proof = frameProof(seat.cli, frame, { cwd, home: reads.home });
   if (proof.kind === 'no') return `it is no longer free (${proof.reads})`;
   if (signal === 'SIGKILL' && proof.kind !== 'empty') return 'its screen shows no empty box';
   return null;
@@ -110,6 +126,28 @@ export async function endSeatCli(
   if (paneHoldsOnlyShell(stop.processes())) return { ok: true, how: 'gone' };
   const asked = { ...seat, proven: seat.proven === true || (proven !== undefined && proven !== null) };
   return stopSeatProcess(record, profileFor(seat.cli)?.processNames ?? [], seconds, stop, proven, (signal) => signalProblem(signal, asked, reads));
+}
+
+/** Codex's daemon dialog, whole: the last rows of the frame, in order, and nothing under them. The
+ *  option marker may stand on any option; every other row is exact. */
+const NOT_STARTED_ROWS: Record<string, readonly RegExp[]> = {
+  codex: [
+    /^Background server has incompatible feature settings$/u,
+    /^The running background server was started with different feature settings\.$/u,
+    /^(?:› )?1\. Run without daemon this time$/u,
+    /^(?:› )?2\. Restart with these settings$/u,
+    /^(?:› )?3\. Cancel$/u,
+    /^Press enter to confirm or esc to cancel$/u,
+  ],
+};
+
+/** Whether the frame is the CLI's whole not-started screen and nothing else stands under it. */
+export function notStartedFrame(cli: string, text: string | null): boolean {
+  const rows = NOT_STARTED_ROWS[cli];
+  if (rows === undefined || text === null || !isNotStartedScreen(profileFor(cli), text)) return false;
+  const drawn = stripSgr(text).split('\n').map((row) => row.trim()).filter((row) => row !== '');
+  const tail = drawn.slice(-rows.length);
+  return tail.length === rows.length && rows.every((row, at) => row.test(tail[at]!));
 }
 
 /** A shell that has just taken its pane back draws its prompt a moment later: a reading that can
@@ -149,20 +187,27 @@ function closeReading(
   const listed = agents();
   if (listed === null) return no("the host's agent list cannot be read", true);
   if (listed.some((agent) => agent.pane === seat.pane && agent.workspace !== '' && agent.workspace !== seat.workspace)) return no('its pane is in another workspace now');
-  if (listed.some((agent) => (agent.pane === seat.pane || agent.workspace === seat.workspace) && agent.name !== null && agent.name !== seat.seat)) return no('its workspace is named for another seat now');
+  if (listed.some((agent) => (agent.pane === seat.pane || agent.workspace === seat.workspace) && agent.name !== null && agent.name !== seat.seat && agent.name !== seat.title)) return no('its workspace is named for another seat now');
   const panes = panesOf(seat.workspace);
   if (panes === null) return no('the panes of its workspace cannot be read', true);
   if (!panes.includes(seat.pane)) return no('its workspace does not list its pane any more');
   if (panes.length !== 1) return no('its workspace holds another pane');
-  if (notStarted) {
-    return isNotStartedScreen(profileFor(seat.cli), shellText() ?? undefined) ? null : no('its screen is not its not-started one any more');
-  }
   const processes = stop.processes();
-  if (!paneHoldsOnlyShell(processes)) return no('its pane is not its idle shell any more', true);
-  const shell = record?.pane_shell ?? record?.launched?.shell;
-  if (shell !== undefined && processes?.shell !== shell) return no('its pane holds another shell than the recorded one');
-  if (!bareShellEmptyPrompt(shellText())) return no('its shell is not at a proven empty prompt', true);
-  // The frame was read after the process: a job started in between is in front again.
-  if (!paneHoldsOnlyShell(stop.processes())) return no('its pane is not its idle shell any more', true);
+  if (notStarted) {
+    // Nothing ran, but a CLI is in front: it must be the very process the launch recorded.
+    if (record?.launched === undefined || stopTarget(record, profileFor(seat.cli)?.processNames ?? [], stop).kind !== 'target') return no('its process is not the one its launch recorded');
+    return notStartedFrame(seat.cli, shellText()) ? null : no('its screen is not its not-started one any more');
+  }
+  if (processes === null || !paneHoldsOnlyShell(processes)) return no('its pane is not its idle shell any more', true);
+  const recorded = record?.pane_shell ?? record?.launched?.shell;
+  if (recorded !== undefined && processes.shell !== recorded) return no('its pane holds another shell than the recorded one');
+  const born = stop.startOf(processes.shell);
+  if (born === null) return no("its shell's start cannot be read", true);
+  if (record?.pane_shell_start !== undefined && born !== record.pane_shell_start) return no('its shell was not born at the recorded instant');
+  if (!bareShellEmptyPrompt(shellText(), undefined, stop.shellCwd?.() ?? null)) return no('its shell is not at a proven empty prompt', true);
+  // The frame was read after the process: the same shell, of the same birth, must still be alone.
+  const after = stop.processes();
+  if (after === null || after.shell !== processes.shell || !paneHoldsOnlyShell(after)) return no('its pane is not its idle shell any more', true);
+  if (stop.startOf(after.shell) !== born) return no('its shell changed while it was read', true);
   return null;
 }

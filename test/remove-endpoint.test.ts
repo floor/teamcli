@@ -10,7 +10,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { approvalOf } from '../src/approve/approval.ts';
-import { realSources as downSources, type DownLaunch } from '../src/commands/down.ts';
+import { type DownLaunch } from '../src/commands/down.ts';
 import { stopIoFor } from './helpers/stop-io.ts';
 import { runRemove, type RemoveSources } from '../src/commands/remove.ts';
 import { loadTeamFile } from '../src/file/load.ts';
@@ -144,7 +144,7 @@ function sourcesOf(
 ): { sources: RemoveSources; calls: StopSeen[] } {
   const calls: StopSeen[] = [];
   const sources: RemoveSources = {
-    ...downSources,
+    alive: () => false,
     home: place.home,
     sessionRunning: () => false,
     agents: () => [],

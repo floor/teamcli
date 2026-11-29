@@ -31,7 +31,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { dirname, join } from 'node:path';
 import { approvalOf } from '../../src/approve/approval.ts';
 import { runRemove, type RemoveSources } from '../../src/commands/remove.ts';
-import { realSources as downSources, type DownLaunch } from '../../src/commands/down.ts';
+import { type DownLaunch } from '../../src/commands/down.ts';
 import type { CodexEndpointRecord } from '../../src/daemon/presence/endpoint-record.ts';
 import { loadTeamFile } from '../../src/file/load.ts';
 import { seatIsStopped } from '../../src/file/lines.ts';
@@ -654,7 +654,7 @@ function removeSources(
 ): { sources: RemoveSources; calls: string[] } {
   const calls: string[] = [];
   const sources: RemoveSources = {
-    ...downSources,
+    alive: () => false,
     home: at.home,
     sessionRunning: () => false,
     agents: () => [],

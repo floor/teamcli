@@ -10,7 +10,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { approvalOf } from '../src/approve/approval.ts';
 import type { DoctorSources } from '../src/commands/doctor.ts';
-import { realSources as downSources } from '../src/commands/down.ts';
 import { runRemove, type RemoveSources } from '../src/commands/remove.ts';
 import { runUp, type Launch, type UpSources } from '../src/commands/up.ts';
 import { loadTeamFile } from '../src/file/load.ts';
@@ -577,7 +576,7 @@ test('team remove sweeps the workspace of a seat the host no longer lists', asyn
     [PANE, { workspace: SPACE, process: bare(RECORDED.shell) }],
   ]);
   const sources: RemoveSources = {
-    ...downSources,
+    alive: () => false,
     home,
     sessionRunning: () => true,
     agents: () => [],
@@ -625,7 +624,7 @@ test('team remove --keep does not mark a seat stopped while its unnamed pane sti
     [PANE, { workspace: SPACE, process: { shell: RECORDED.shell, foreground: [RECORDED.shell + 1] } }],
   ]);
   const sources: RemoveSources = {
-    ...downSources,
+    alive: () => false,
     home,
     sessionRunning: () => true,
     agents: () => [],
@@ -672,7 +671,7 @@ test('team remove leaves a human owner pane unswept', async () => {
   recordReady(LEAD, HUMAN_PANE, HUMAN_SPACE);
   const closed: string[] = [];
   const sources: RemoveSources = {
-    ...downSources,
+    alive: () => false,
     home,
     sessionRunning: () => true,
     agents: () => [],

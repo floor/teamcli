@@ -854,7 +854,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
         dir, session, sources, logCommand: 'remove', caller: whoText,
         seat: {
           name, cli, pane: agent.pane, workspace: agent.workspace,
-          state: copySeat ? (where === 'free' ? 'free' : where) : 'blocked',
+          state: where,
           // The leave above already steps over a human's pane; the mark keeps this call from
           // typing into one even if a later path reaches it.
           ...(human ? { human: true as const } : {}),
@@ -862,7 +862,9 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
           ...(screen.kind === 'exit question' ? { atExitQuestion: true } : {}),
         },
         keep: args.flags.has('keep'),
-        abandon: copySeat ? abandon && where !== 'free' : true,
+        // Only an admitted, explicit `--abandon` forces a close. A seat absent from the declaration
+        // reaches this stop under that flag alone, and has no CLI to ask by.
+        abandon: abandon && (where !== 'free' || copySeat === undefined),
         closeUnasked: abandon,
         unasked: `team remove ${name} --abandon closes it`,
       });
@@ -1083,6 +1085,9 @@ export async function stopRunning(input: {
   sources: RemoveSources;
   logCommand: string;
   caller: string;
+  /** The conversation the caller binds the pane to; null binds none. Absent: the record's, and
+   *  none for a restart (`keepPane`), which binds by its own rule. */
+  conversation?: string | null;
 }): Promise<boolean> {
   const launch = input.sources.launch;
   if (!launch) {
@@ -1115,8 +1120,7 @@ export async function stopRunning(input: {
       return endSeatCli(launch.stopIo?.(sessionName, pane, seatName), {
         seat: seatName, cli, pane,
         workspace: seat.workspace,
-        // A restart holds its pane to a conversation by its own rule.
-        ...(input.keepPane === true ? {} : { conversation: record?.agent_session }),
+        conversation: input.conversation === undefined ? input.keepPane === true ? undefined : record?.agent_session : input.conversation ?? undefined,
       }, {
         agents: () => freshAgents(sources, sessionName),
         screen: () => sources.screenText(sessionName, pane, cli),
@@ -1125,16 +1129,14 @@ export async function stopRunning(input: {
         home: sources.home,
       }, record, seconds, proven);
     },
-    // A stop that keeps the pane closes nothing: its relaunch proves the pane itself.
-    ...(input.keepPane === true ? {} : {
-      closeProblem: (sessionName: string, seatName: string, at: { pane: string; workspace: string; notStarted?: boolean }) => closeProblem(
-        { seat: seatName, cli: seat.cli, pane: at.pane, workspace: at.workspace },
-        launch.stopIo?.(sessionName, at.pane, seatName),
-        () => freshAgents(sources, sessionName),
-        readState(input.dir).sessions[session]?.seats[seatName],
-        at.notStarted,
-      ),
-    }),
+    // A restart proves and closes by its own rule (`keepPane`); every other stop is guarded here.
+    closeProblem: async (_session, seatName, at) => (input.keepPane === true ? null : closeProblem(
+      { seat: seatName, cli: seat.cli, pane: at.pane, workspace: at.workspace },
+      launch.stopIo?.(session, at.pane, seatName),
+      () => freshAgents(sources, session),
+      readState(input.dir).sessions[session]?.seats[seatName],
+      at.notStarted,
+    )),
     renameAgent: () => false,
     closeWorkspace: input.keepPane === true && !input.abandon && input.closeUnasked !== true ? () => true : launch.closeWorkspace,
     stopSession: () => false,
