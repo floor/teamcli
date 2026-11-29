@@ -7,7 +7,7 @@
 // that cannot carry the conversation types nothing, a working or unsent pane is left where it
 // stands before any key is typed, and a drifted model on a pane whose name the restore cleared
 // keeps the conversation the records name. All of it is synthetic: no live host, no CLI.
-import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -445,6 +445,58 @@ test('a draft that appears at the last reading before the stop is never signalle
   expect(drafted.made.trace.typed).toEqual([]);
   expect(seatRuns(drafted.made.trace)).toEqual([]);
   expect(io.out + io.err).toContain('is not at an idle prompt; nothing was signalled');
+});
+
+describe('the stop of a relaunch asks the host again', () => {
+  /** A run in which the host's answer changes once the stop has begun (`at: 'stop'`), or once the
+   *  SIGTERM has gone out to a CLI that ignores it (`at: 'term'`). */
+  async function moved(at: 'stop' | 'term', change: (entry: HerdrAgent) => HerdrAgent | null | 'unreadable') {
+    setup(WRAPPER);
+    record(WRAPPER, { ...RECORD, agent_session: SESSION_ID });
+    const made = sources(at === 'term' ? { process: RESTORED } : {});
+    const launch = made.sources.launch!;
+    let on = false;
+    const agents = launch.agents!;
+    launch.agents = (session) => {
+      const list = agents(session);
+      if (!on || list === null) return list;
+      const changed = list.map(change);
+      return changed.includes('unreadable') ? null : changed.filter((one): one is HerdrAgent => one !== null && one !== 'unreadable');
+    };
+    const stopIo = launch.stopIo!;
+    launch.stopIo = (...args) => {
+      if (at === 'stop') on = true;
+      const io = stopIo(...args);
+      return { ...io, signal: (pid, signal) => { const sent = io.signal(pid, signal); if (at === 'term') on = true; return sent; } };
+    };
+    const io = testIo(root, { kind: 'owner' });
+    const code = await runUp([], io, made.sources);
+    return { code, trace: made.trace, out: io.out + io.err };
+  }
+  const changes: [string, (entry: HerdrAgent) => HerdrAgent | null | 'unreadable'][] = [
+    ['a turn started', (entry) => ({ ...entry, status: 'working' })],
+    ['it is blocked', (entry) => ({ ...entry, status: 'blocked' })],
+    ['it runs another conversation', (entry) => ({ ...entry, session: 'another-conversation' })],
+    ['its pane is named for another seat', (entry) => ({ ...entry, name: 'stranger' })],
+    ['its pane is gone', () => null],
+    ['the list cannot be read', () => 'unreadable'],
+  ];
+  for (const [label, change] of changes) {
+    test(`${label}: nothing is signalled`, async () => {
+      const run = await moved('stop', change);
+      expect(run.code).toBe(1);
+      expect(run.trace.signals).toEqual([]);
+      expect(run.trace.closed).toEqual([]);
+      expect(seatRuns(run.trace)).toEqual([]);
+    });
+    test(`${label} after the SIGTERM: no SIGKILL`, async () => {
+      const run = await moved('term', change);
+      expect(run.code).toBe(1);
+      expect(run.trace.signals).toEqual(['201:SIGTERM']);
+      expect(run.trace.closed).toEqual([]);
+      expect(seatRuns(run.trace)).toEqual([]);
+    });
+  }
 });
 
 test('a launch that does not run after the exit keeps the seat on its pane, not a closed record', async () => {

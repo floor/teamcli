@@ -155,18 +155,24 @@ async function backAtShell(io: StopIo, seconds: number): Promise<boolean> {
 }
 
 /** Ends the seat's CLI: SIGTERM, a wait of `seconds` for the shell, then one SIGKILL to the same
- *  verified pid and a short wait. Nothing is typed. A refusal signals nothing. */
-export async function stopSeatProcess(record: StopRecord | undefined, processNames: readonly string[], seconds: number, io: StopIo, proven?: PaneProcesses | null): Promise<StopOutcome> {
+ *  verified pid and a short wait. Nothing is typed. A refusal signals nothing. `refusal` is the
+ *  caller's own proof of the seat, asked right before each of the two signals: a reason it names
+ *  ends the stop there. */
+export async function stopSeatProcess(record: StopRecord | undefined, processNames: readonly string[], seconds: number, io: StopIo, proven?: PaneProcesses | null, refusal?: () => string | null): Promise<StopOutcome> {
   const target = stopTarget(record, processNames, io, proven);
   if (target.kind === 'gone') return { ok: true, how: 'gone' };
   if (target.kind === 'refused') return { ok: false, why: `${target.why}; nothing was signalled` };
+  const before = refusal?.() ?? null;
+  if (before !== null) return { ok: false, why: `${before}; nothing was signalled` };
   if (!stillTarget(target, io)) return { ok: false, why: 'the CLI process changed before the signal; nothing was signalled' };
   if (!io.signal(target.pid, 'SIGTERM')) {
     if (await backAtShell(io, 1)) return { ok: true, how: 'term', pid: target.pid };
     return { ok: false, why: `the stop signal to pid ${target.pid} could not be sent` };
   }
   if (await backAtShell(io, seconds)) return { ok: true, how: 'term', pid: target.pid };
-  // One escalation, to that same process only.
+  // One escalation, to that same process only, and only while the caller's proof still stands.
+  const still = refusal?.() ?? null;
+  if (still !== null) return { ok: false, why: `${still}; pid ${target.pid} got SIGTERM and no SIGKILL` };
   if (!stillTarget(target, io)) {
     if (await backAtShell(io, 1)) return { ok: true, how: 'term', pid: target.pid };
     return { ok: false, why: `pid ${target.pid} left, and the pane was not back at its shell in ${seconds} s` };

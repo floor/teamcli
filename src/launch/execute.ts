@@ -170,9 +170,13 @@ export type Host = {
   /** Sets the workspace title. False is reported in one line and does not leave the seat out. */
   renameWorkspace?(session: string, workspace: string, label: string): boolean;
   /** Ends the seat's CLI process on `pane` without typing (src/launch/stop-signal.ts): the
-   *  verified pid gets SIGTERM, then at most one SIGKILL after `seconds`. Absent: a run that
-   *  cannot signal leaves the seat as it is. */
-  endCli?(session: string, pane: string, seat: string, cli: string, seconds: number, proven?: PaneProcesses | null): Promise<StopOutcome>;
+   *  verified pid gets SIGTERM, then at most one SIGKILL after `seconds`. `refusal` is asked
+   *  right before each signal. Absent: a run that cannot signal leaves the seat as it is. */
+  endCli?(session: string, pane: string, seat: string, cli: string, seconds: number, proven?: PaneProcesses | null, refusal?: () => string | null): Promise<StopOutcome>;
+  /** Why the workspace a stopped seat leaves may not be closed, read right before that close:
+   *  null when it is still the seat's and its pane is at its idle shell. Absent: not asked (a
+   *  stop that keeps the pane for a relaunch). */
+  vacatedProblem?(session: string, seat: string, pane: string, workspace: string): string | null;
   /** The live exit typing; see `ExitTyping`. May wait: the pane draws typed text late, and the
    *  reading that decides the Enter or the clearing key waits for it. */
   typeLine(session: string, pane: string, text: string): ExitTyping | Promise<ExitTyping>;
@@ -3122,18 +3126,21 @@ export async function executePlan(
         // A conversation change is proved again exactly as an adoption proves it: from the
         // recorded binding, with the worktree and claim evidence read again now.
         const rebound = op.rebound;
-        const worktreeNow = rebound === undefined ? undefined : options?.restoreWorktree?.(op.seat, op.pane);
-        const proof = restoreProof({
-          seat: { name: op.seat, cli: op.cli },
-          recorded: { stage: 'ready', pane: op.pane, workspace: op.workspace, launched: op.launched },
-          agents: agentsNow,
-          process: processNow,
-          foreground: host.foreground?.(session, op.pane) ?? null,
-          recordedSession: rebound === undefined ? op.session : rebound.from,
-          screen: host.paneText?.(session, op.pane) ?? null,
-          ...(op.endpoint === true ? { allowSame: true } : {}),
-          ...(worktreeNow === undefined ? {} : { worktree: worktreeNow }),
-        });
+        const proofOf = (agents: HerdrAgent[] | null, process: PaneProcesses | null) => {
+          const worktree = rebound === undefined ? undefined : options?.restoreWorktree?.(op.seat, op.pane);
+          return restoreProof({
+            seat: { name: op.seat, cli: op.cli },
+            recorded: { stage: 'ready', pane: op.pane, workspace: op.workspace, launched: op.launched },
+            agents,
+            process,
+            foreground: host.foreground?.(session, op.pane) ?? null,
+            recordedSession: rebound === undefined ? op.session : rebound.from,
+            screen: host.paneText?.(session, op.pane) ?? null,
+            ...(op.endpoint === true ? { allowSame: true } : {}),
+            ...(worktree === undefined ? {} : { worktree }),
+          });
+        };
+        const proof = proofOf(agentsNow, processNow);
         if (rebound !== undefined && (proof.kind !== 'session' || proof.rebound?.to !== rebound.to)) {
           held = true;
           dropped.add(op.seat);
@@ -3264,7 +3271,19 @@ export async function executePlan(
         } else {
           // The pane this op proved above (its conversation, or the launcher-bypass structure):
           // a seat the terminal host restored runs pids its record does not name.
-          const ended = await host.endCli(session, op.pane, op.seat, op.cli, profile.exitTimeout, processNow);
+          // Asked right before each signal: the host still gives this pane to the seat, on the same
+          // proof and conversation, and calls no turn or prompt on it.
+          const refusal = (): string | null => {
+            const agents = host.agentList?.(session) ?? null;
+            const again = proofOf(agents, host.processInfo?.(session, op.pane) ?? null);
+            if (again.kind === 'none') return again.why;
+            if (again.kind !== proof.kind || (again.kind === 'session' && again.rebound?.to !== (proof.kind === 'session' ? proof.rebound?.to : undefined))) {
+              return 'its conversation changed since it was proven';
+            }
+            const status = agents?.find((agent) => agent.pane === op.pane)?.status;
+            return status === 'working' || status === 'blocked' ? `is ${status}` : null;
+          };
+          const ended = await host.endCli(session, op.pane, op.seat, op.cli, profile.exitTimeout, processNow, refusal);
           if (!ended.ok) refused = `${ended.why}; left as it is`;
           else if (ended.how === 'kill') host.log(op.seat, `its CLI did not end on SIGTERM in ${profile.exitTimeout} s; pid ${ended.pid ?? '?'} got SIGKILL`);
         }
@@ -3589,6 +3608,12 @@ export async function executePlan(
         break;
       }
       case 'close': {
+        // The pane a stop left may have been given away or occupied since: it is read again here.
+        const kept = op.stopped === undefined ? null : host.vacatedProblem?.(session, op.seat, op.stopped.pane, op.workspace) ?? null;
+        if (kept !== null) {
+          unasked({ seat: op.seat, workspace: op.workspace, closeUnasked: op.stopped?.closeUnasked, unasked: op.stopped?.unasked }, `${kept}; its workspace was not closed`, `${kept}; its workspace was closed`);
+          break;
+        }
         if (!host.closeWorkspace(session, op.workspace)) {
           held = true;
           finish(op.seat, 'its workspace did not close');

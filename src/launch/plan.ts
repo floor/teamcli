@@ -428,6 +428,9 @@ export type Op =
       /** What the seat's line says instead of `stopped`. The bare-shell close names what it
        *  saw in the pane. */
       said?: string;
+      /** The close follows this run's own stop of the seat's CLI in `pane`: the pane is proven
+       *  vacated again right before it (`Host.vacatedProblem`). */
+      stopped?: { pane: string; closeUnasked?: boolean; unasked?: string };
     }
   | {
       /** `--abandon` only: answer the seat's prompt with the profile's safe keys, after saving
@@ -2623,7 +2626,16 @@ export function downPlan(input: DownInput): Step[] {
     steps.push({
       kind: 'run',
       argv: herdr(session, 'workspace', 'close', seat.workspace),
-      do: { do: 'close', seat: seat.name, workspace: seat.workspace },
+      do: {
+        do: 'close',
+        seat: seat.name,
+        workspace: seat.workspace,
+        stopped: {
+          pane: seat.pane,
+          ...(input.closeUnasked ? { closeUnasked: true } : {}),
+          ...(input.unasked ? { unasked: input.unasked } : {}),
+        },
+      },
     });
   }
 
