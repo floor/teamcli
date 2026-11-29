@@ -69,7 +69,7 @@ import {
 } from '../herdr.ts';
 import { cleanedIo, type Command, type Io } from '../io.ts';
 import { maybeAutoOrder, realAutoOrderSources } from '../launch/auto-order.ts';
-import { boxHoldsText, deliverRules, fileRefusalOf, type Refusal } from '../launch/deliver.ts';
+import { deliverRules, fileRefusalOf, type Refusal } from '../launch/deliver.ts';
 import { executePlan, launchKind, type Host } from '../launch/execute.ts';
 import { codexEndpointPreflight, launchCodexEndpoint, stopSeatCodexEndpoint } from '../launch/codex-endpoint.ts';
 import { bindCodexSeatThread } from '../launch/codex-thread-binding.ts';
@@ -77,8 +77,8 @@ import { readLoadedCodexThreads, type CodexLoadedThreadsRead } from '../daemon/p
 import { inspectRecordedCodexEndpoint } from '../daemon/presence/endpoint-record.ts';
 import { GENERAL_BRIEF_SHA256, currentBriefEpochs, deliverBriefForAttribution, walkBriefDeliveries } from '../launch/general-brief.ts';
 import { installCliHooks, plannedCliHooks, resetCliHookState } from '../launch/cli-hook.ts';
-import { bareShellEmptyPrompt } from '../launch/bare-shell.ts';
-import { launchedIdentity, paneHoldsOnlyShell, replacedSeat, seatProcessVerdict } from '../launch/identity.ts';
+import { boxHoldsOwnExit, closeProblem, restingStatus } from '../launch/stop-guard.ts';
+import { launchedIdentity, replacedSeat, seatProcessVerdict } from '../launch/identity.ts';
 import { launchRefusal, readEntityModelRule } from '../launch/model-guard.ts';
 import { currentCodexRecipe } from '../launch/features.ts';
 import { featureDialogClose } from '../launch/reboot.ts';
@@ -120,11 +120,11 @@ import { findTeams, readTeams, teamIdOf, type TeamRecord } from '../registry/tea
 import { parseSpec } from '../send/resolve.ts';
 import { launchLimit, readMachine, readingsText, type Machine, type SwapSample } from '../watch/machine.ts';
 import { watchLabel } from '../watch/pane.ts';
-import { endedOnError, isDialogScreen, readSeatCause } from '../status/state-reading.ts';
+import { endedOnError, readSeatCause } from '../status/state-reading.ts';
 import { readScreen } from '../watch/screen.ts';
 import { placedStartFolders, seatStart } from '../worktree/place.ts';
 import { blocksLaunch, doctorFindings, realSources as doctorSources, type DoctorSources } from './doctor.ts';
-import { realSources as downSources, stateOfPane } from './down.ts';
+import { freshAgents as agentsNow, realSources as downSources, stateOfPane } from './down.ts';
 import { stopRunning, type RemoveSources } from './remove.ts';
 import type { Launch } from './up.ts';
 import { codexThreadFreeFor, shippedCodexThreadWait } from '../launch/codex-thread-release.ts';
@@ -1479,6 +1479,32 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     let handoverPath: string | undefined;
     let handoverAsked: string | undefined;
     let stopObs: Extract<InspectedSeat, { kind: 'ok' }> = rechecked;
+    // Every signal and every close below asks the one stop guard (src/launch/stop-guard.ts) on
+    // readings of its own; only the explicit `--abandon` goes past it. The conversation is the one
+    // the records bind, or the one this run decided on where they bind none.
+    const boundConversation = () => [input.command === 'restart' ? continuitySession : undefined, freshRecorded?.agent_session, stopObs.agent?.session]
+      .find((one) => one !== undefined && one !== '');
+    // What the pane's shell and process are proven against: the seat's record, or the reading a
+    // restored pane was proven by.
+    const closeRecord = () => {
+      // A record of another pane says nothing of this one, which the host names for the seat.
+      if (stopObs.proven === undefined || stopObs.agent === undefined) return freshRecorded?.pane === undefined || freshRecorded.pane === stopObs.agent?.pane ? freshRecorded : undefined;
+      const launched = launchedIdentity(stopObs.proven);
+      return { pane: stopObs.agent.pane, workspace: stopObs.agent.workspace, pane_shell: stopObs.proven.shell, ...(launched === null ? {} : { launched }) };
+    };
+    const closeRefused = async (at: { pane: string; workspace: string }): Promise<string | null> => (abandon ? null : closeProblem(
+      { seat: name, cli: declared.cli, pane: at.pane, workspace: at.workspace },
+      sources.launch?.stopIo?.(session, at.pane, name),
+      () => agentsNow(sources, session),
+      closeRecord(),
+    ));
+    const leftOpen = (workspace: string, why: string): { kind: 'busy'; message: string } => {
+      // The stop dropped the seat's record; the workspace is still its, so the record stays.
+      if (freshRecorded !== undefined) {
+        updateState(dir, (file) => { (file.sessions[session] ??= emptySession()).seats[name] ??= freshRecorded; });
+      }
+      return { kind: 'busy', message: `${name}: its CLI exited, and its workspace ${workspace} is left open (${why}); nothing launched (team restart ${name} --abandon starts it again, and closes that workspace while its pane is still listed as the seat)${keptAt(draftCopy)}` };
+    };
 
     if (rechecked.agent) {
       // Print the three pre-close facts before stopping or closing the seat's workspace. Under
@@ -1559,65 +1585,16 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       // A pane herdr still lists is stopped; one it no longer lists is not typed into, and the
       // old record is cleared below either way.
       let stopped = true;
-      // The last word before the first effect: the same pane, conversation, screen and status, read
-      // again where the close or the signal happens. A missing or changed reading refuses there;
-      // only an explicit `--abandon` closes whatever it finds.
-      let changed: string | undefined;
-      const unchanged = (): boolean => {
-        if (abandon) return true;
-        changed = closeProblem(stopObs, draftText, () => {
-          evictHerdrAgentList(aim(session));
-          if (stopObs.agent) evictHerdrPaneProcessInfo(stopObs.agent.pane, aim(session));
-          const listed = sources.agents(session);
-          return listed === null ? null
-            : inspectSeat(session, name, declared, readState(dir).sessions[session]?.seats[name], listed, abandon, owner, sources, input.broken === true, input.command === 'restart', continuitySession);
-        }, declared.cli);
-        return changed === undefined;
-      };
-      const killable = (): boolean => {
-        const pane = stopObs.agent?.pane;
-        const screen = pane === undefined ? undefined : sources.screen(session, pane, declared.cli);
-        const waits = screen === undefined || screen.kind === 'unsent' || isDialogScreen(screen);
-        if (waits) changed = `its screen reads ${screen?.kind ?? 'nothing'} after the stop signal`;
-        return !waits;
-      };
-      const hostLaunch = sources.launch;
-      const hostStop = hostLaunch?.stopIo;
-      const atClose: RestartSources['launch'] = hostLaunch === undefined ? undefined : {
-        ...hostLaunch,
-        closeWorkspace: (at, workspace) => unchanged() && hostLaunch.closeWorkspace(at, workspace),
-        ...(hostStop === undefined ? {} : {
-          stopIo: (at: string, pane: string, seat: string) => {
-            const live = hostStop(at, pane, seat);
-            return {
-              ...live,
-              // The target is proven once more after the last screen read, for either signal: the
-              // same pid, at its birth, still in front of the same shell. The one SIGKILL follows a
-              // CLI that is leaving, so its screen may have changed; a person's text or a dialog
-              // there still stops it.
-              signal: (pid: number, sent: 'SIGTERM' | 'SIGKILL') => {
-                const shell = live.processes()?.shell;
-                const born = live.startOf(pid);
-                if (sent === 'SIGTERM' ? !unchanged() : !abandon && !killable()) return false;
-                evictHerdrPaneProcessInfo(pane, aim(session));
-                const now = live.processes();
-                if (now === null || now.shell !== shell || !now.foreground.includes(pid) || live.startOf(pid) !== born) {
-                  changed = 'its CLI process changed before the signal';
-                  return false;
-                }
-                return live.signal(pid, sent);
-              },
-            };
-          },
-        }),
-      };
-      const closesWithoutAsking = (abandon || stopObs.brokenScreen || stopObs.settingsDialog === true || draftCopy !== undefined) && stopObs.where !== 'free';
+      // Only the explicit flag closes without asking. A settings dialog is closed by the guard's own
+      // proof of it; every other reading is a stop by signal.
+      const closesWithoutAsking = abandon && stopObs.where !== 'free';
+      const closesDialog = stopObs.settingsDialog === true && !abandon;
       if (stopObs.agent) {
         stopped = await stopRunning({
           io: noteIo,
           dir,
           session,
-          sources: { ...sources, launch: atClose },
+          sources,
           logCommand: input.command,
           caller: who,
           seat: {
@@ -1625,7 +1602,8 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
             cli: declared.cli,
             pane: stopObs.agent.pane,
             workspace: stopObs.agent.workspace,
-            state: stopObs.where === 'free' ? 'free' : stopObs.where,
+            state: closesDialog ? 'exited' : !abandon && (stopObs.brokenScreen || draftCopy !== undefined) ? 'free' : stopObs.where,
+            ...(closesDialog ? { notStarted: true as const } : {}),
             ...(stopObs.exitInBox ? { exitInBox: true } : {}),
             ...(stopObs.atExitQuestion ? { atExitQuestion: true } : {}),
             // A doubt pane the caller's `--abandon` takes is closed without typing: nothing is
@@ -1634,31 +1612,26 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
             ...(stopObs.proven === undefined ? {} : { proven: stopObs.proven }),
           },
           keep: false,
-          // `abandon` says "close without typing" here, and the owner's own `--abandon` stays what
-          // it was. A broken screen (rate limit or provider error) gets the same close: nothing is typed
-          // into a pane whose conversation cannot answer.
+          // `abandon` says "close without asking" here: the caller's explicit flag, never a reading.
           abandon: closesWithoutAsking,
           closeUnasked: abandon,
           // A clean exit leaves the pane at its shell and the relaunch below runs there, so the
           // workspace keeps its place in the sidebar instead of moving to the end.
-          keepPane: true,
+          keepPane: !closesDialog,
+          conversation: boundConversation() ?? null,
+          ...(closeRecord() === undefined ? {} : { closeRecord: closeRecord() }),
+          // The one-row draft copied above, exactly, stands for an empty box: the copy is pasted back.
+          ...(draftText === undefined || draftCopy === undefined ? {} : { savedDraft: draftText }),
           unasked: `team ${input.command} ${name} --abandon closes it`,
         });
       }
       if (!stopped) {
-        return { kind: 'busy', message: `${name} ${changed === undefined ? 'could not be stopped' : `changed before the stop (${changed})`}; left as it is${keptAt(draftCopy)}` };
+        return { kind: 'busy', message: `${name} could not be stopped; left as it is${keptAt(draftCopy)}` };
       }
       // The pane kept at its shell is the relaunch's: its shell's identity binds the launch to
       // it. One whose stop closed it (or whose shell cannot be read) relaunches in a new
       // workspace, as before.
-      const afterStop = (kept: HerdrAgent): string | undefined => {
-        evictHerdrAgentList(aim(session));
-        evictHerdrPaneProcessInfo(kept.pane, aim(session));
-        // The stop's own reading: the one that said the CLI had exited, taken again.
-        const processes = hostStop === undefined ? sources.upLaunch.processInfo?.(session, kept.pane) ?? null : hostStop(session, kept.pane, name).processes();
-        return shellCloseProblem(sources.upLaunch, session, kept, name, processes);
-      };
-      const keptPane = stopObs.agent !== undefined && !closesWithoutAsking ? stopObs.agent : undefined;
+      const keptPane = stopObs.agent !== undefined && !closesWithoutAsking && !closesDialog ? stopObs.agent : undefined;
       const keptShell = keptPane === undefined ? null : sources.upLaunch.processInfo?.(session, keptPane.pane) ?? null;
       // At a bare shell herdr names the shell itself as the foreground process.
       const atShell = keptShell !== null && keptShell.foreground.every((pid) => pid === keptShell.shell);
@@ -1675,16 +1648,9 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
         const recordedFolder = recordedStartFolder(freshRecorded);
         if (recordedFolder !== undefined) planSeat.startCwd = recordedFolder;
       } else if (keptPane !== undefined) {
-        // Its CLI has exited, and the shell it left may be somebody's by now: without `--abandon`
-        // it is closed only where nothing else runs in the workspace and nothing is typed there.
-        const used = abandon ? undefined : afterStop(keptPane);
-        if (used !== undefined) {
-          // The stop dropped the seat's record; the workspace is still its, so the record stays.
-          if (freshRecorded !== undefined) {
-            updateState(dir, (file) => { (file.sessions[session] ??= emptySession()).seats[name] ??= freshRecorded; });
-          }
-          return { kind: 'busy', message: `${name}: its CLI exited, and its workspace ${keptPane.workspace} ${used}; left open, nothing launched (team restart ${name} --abandon starts it again, and closes that workspace while its pane is still listed as the seat)${keptAt(draftCopy)}` };
-        }
+        // Its CLI has exited, and the shell it left may be somebody's by now.
+        const why = await closeRefused(keptPane);
+        if (why !== null) return leftOpen(keptPane.workspace, why);
         if (!sources.upLaunch.closeWorkspace(session, keptPane.workspace)) {
           return { kind: 'busy', message: `${name} did not close its old pane; left as it is${keptAt(draftCopy)}` };
         }
@@ -1847,6 +1813,8 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     if (reused !== undefined && plan.some((step) => step.do?.do === 'refuse' && step.do.seat === name)) {
       delete planSeat.repair;
       delete planSeat.startCwd;
+      const why = await closeRefused(reused);
+      if (why !== null) return leftOpen(reused.workspace, why);
       if (!sources.upLaunch.closeWorkspace(session, reused.workspace)) {
         return { kind: 'busy', message: `${name} did not close its old pane; left as it is${keptAt(draftCopy)}` };
       }
@@ -2252,14 +2220,10 @@ function inspectSeat(
     processNames: profile?.processNames ?? [],
     cli: declared.cli,
   });
-  const holdsExit = where === 'unsent'
-    && profile !== null
-    && profile.exit !== null
-    && boxHoldsText(declared.cli, profile.exit, sources.screenText(session, agent.pane, declared.cli), {
-      cwd: liveCwd ?? undefined,
-      home: sources.home,
-    });
-  const clearable = holdsExit && profile?.exitClear !== null;
+  const holdsExit = where === 'unsent' && restingStatus(agent.status, declared.cli)
+    && boxHoldsOwnExit(declared.cli, sources.screenText(session, agent.pane, declared.cli), { cwd: liveCwd ?? undefined, home: sources.home });
+  // Nothing is typed to clear it: the stop signals the process.
+  const clearable = holdsExit;
   // A broken seat is closed without typing: the screen is at the CLI's rate limit or provider
   // error and the caller observed it (`broken`), so the pane cannot run a turn and cannot answer
   // an exit. The screen is read again here, so a seat that recovered between the observation and
@@ -2350,63 +2314,6 @@ function conversationWay(
   const proven = proveSeatRebind(proof);
   if (proven.ok && proven.conversation === seen.live) return `team up --rebind ${name} records the conversation it runs now, then run this again`;
   return `resume conversation ${plainLine(seen.recorded)} in the seat's own CLI, then run this again; team restart ${name} --abandon closes it instead`;
-}
-
-/** Why a workspace is not the seat's pane alone, or undefined when it is. A host that cannot list
- *  panes at all is not asked. */
-function otherPanes(launch: Launch, session: string, workspace: string, pane: string): string | undefined {
-  if (launch.workspacePanes === undefined) return undefined;
-  const panes = launch.workspacePanes(session, workspace);
-  if (panes === null) return 'could not be read';
-  // An empty workspace holds nothing of anyone's.
-  return panes.every((one) => one === pane) ? undefined : 'holds other panes';
-}
-
-/** Text typed at a shell's prompt: a glyph, then words right after it. A right-hand prompt stands
- *  further off, and is not typed text. */
-const TYPED_AT_PROMPT = /(?:[❯$]|(?<!\d)[%#]) {1,2}\S/u;
-
-/** Why the workspace of a seat whose CLI has exited is not closed, or undefined when only its own
- *  bare shell is left there. Every reading is taken here, right before the close. */
-function shellCloseProblem(launch: Launch, session: string, kept: HerdrAgent, name: string, process: PaneProcesses | null): string | undefined {
-  const panes = otherPanes(launch, session, kept.workspace, kept.pane);
-  if (panes !== undefined) return panes;
-  if (process === null) return 'holds a pane whose process could not be read';
-  if (!paneHoldsOnlyShell(process)) return 'holds a process in front of its shell';
-  const listed = launch.agents(session);
-  if (listed === null) return 'holds a pane whose name could not be read';
-  if (listed.some((one) => one.pane === kept.pane && one.name !== null && one.name !== name)) return 'holds a pane named for another seat';
-  const text = launch.paneText(session, kept.pane);
-  if (text === null) return 'holds a shell whose prompt could not be read';
-  const last = plainText(text).split('\n').map((line) => line.trimEnd()).filter((line) => line.trim() !== '').at(-1) ?? '';
-  if (!bareShellEmptyPrompt(text) && TYPED_AT_PROMPT.test(last)) return 'holds a shell with text at its prompt';
-  return undefined;
-}
-
-/** Why the pane about to be closed is no longer what the run decided on, or undefined when the
- *  same reading stands. `read` is a fresh inspection, null when the host could not answer. */
-function closeProblem(
-  decided: Extract<InspectedSeat, { kind: 'ok' }>,
-  draft: string | undefined,
-  read: () => InspectedSeat | null,
-  cli: string,
-): string | undefined {
-  const now = read();
-  if (now === null) return 'the pane list could not be read';
-  if (now.kind === 'busy') return now.message;
-  if (now.kind !== 'ok') return 'its pane no longer reads as the seat';
-  if (now.agent === undefined || decided.agent === undefined) return 'its pane is no longer listed';
-  if (now.agent.pane !== decided.agent.pane || now.agent.workspace !== decided.agent.workspace) return 'its pane moved';
-  if (now.agent.session !== decided.agent.session) return 'its conversation changed';
-  const rest = (status: string): string => (status === 'done' ? 'idle' : status);
-  if (rest(now.agent.status) !== rest(decided.agent.status)) return `herdr now reports it ${now.agent.status}`;
-  if (now.where !== decided.where || now.brokenScreen !== decided.brokenScreen || now.settingsDialog !== decided.settingsDialog
-    || now.exitInBox !== decided.exitInBox || now.atExitQuestion !== decided.atExitQuestion) return `its screen now reads ${now.where}`;
-  if (draft !== undefined) {
-    const held = now.draftScreen === undefined ? null : captureDraft(cli, now.draftScreen);
-    if (held === null || !('text' in held) || held.text !== draft) return 'the text in its box changed';
-  }
-  return undefined;
 }
 
 type Running = { name: string; vendor: string; temporary: boolean };

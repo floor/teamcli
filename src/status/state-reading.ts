@@ -53,11 +53,6 @@ const DIALOG_KINDS: ReadonlySet<Screen['kind']> = new Set<Screen['kind']>([
   'permission', 'plan approval', 'confirmation', 'login', 'trust', 'question', 'exit question', 'vendor notice', 'feedback survey',
 ]);
 
-/** Whether a screen waits on a person or a key. */
-export function isDialogScreen(screen: Screen): boolean {
-  return DIALOG_KINDS.has(screen.kind);
-}
-
 /**
  * What a screen says about its seat, before any word of the terminal host.
  *

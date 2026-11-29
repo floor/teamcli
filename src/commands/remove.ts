@@ -34,6 +34,7 @@ import { profileFor } from '../profiles/index.ts';
 import { reachProjectionNote, writeReachProjection } from '../reach/projection.ts';
 import { emptySession, readState, updateState, withLock } from '../state.ts';
 import { registerEnd } from '../registry/sync.ts';
+import { captureDraft } from '../send/deliver.ts';
 import { boxHoldsOwnExit, closeProblem, endSeatCli, restingStatus } from '../launch/stop-guard.ts';
 import { freshAgents, paneStillRunning, realSources as downSources, stateOf, stateOfPane, type DownSources } from './down.ts';
 import { removeRulesFile } from '../launch/rules-file.ts';
@@ -1085,9 +1086,13 @@ export async function stopRunning(input: {
   sources: RemoveSources;
   logCommand: string;
   caller: string;
-  /** The conversation the caller binds the pane to; null binds none. Absent: the record's, and
-   *  none for a restart (`keepPane`), which binds by its own rule. */
+  /** The conversation the caller binds the pane to; null binds none. Absent: the record's. */
   conversation?: string | null;
+  /** The text of the person's draft the caller saved and gives back: exactly that draft, nothing
+   *  else, does not hold the stop. */
+  savedDraft?: string;
+  /** What the close proves the pane against. Absent: the state's record. */
+  closeRecord?: Parameters<typeof closeProblem>[3];
 }): Promise<boolean> {
   const launch = input.sources.launch;
   if (!launch) {
@@ -1120,21 +1125,23 @@ export async function stopRunning(input: {
       return endSeatCli(launch.stopIo?.(sessionName, pane, seatName), {
         seat: seatName, cli, pane,
         workspace: seat.workspace,
-        conversation: input.conversation === undefined ? input.keepPane === true ? undefined : record?.agent_session : input.conversation ?? undefined,
+        conversation: input.conversation === undefined ? record?.agent_session : input.conversation ?? undefined,
       }, {
         agents: () => freshAgents(sources, sessionName),
         screen: () => sources.screenText(sessionName, pane, cli),
         status: () => sources.status(sessionName, pane),
         foregroundCwd: () => (sources.foregroundCwd ? sources.foregroundCwd(sessionName, pane) : null),
         home: sources.home,
+        ...(input.savedDraft === undefined ? {} : { savedDraft: (text: string) => { const held = captureDraft(cli, text); return 'text' in held && held.text === input.savedDraft; } }),
       }, record, seconds, proven);
     },
-    // A restart proves and closes by its own rule (`keepPane`); every other stop is guarded here.
+    // A pane kept for a relaunch closes nothing here: the restart asks this guard itself before its
+    // own closes. Every other stop is guarded here.
     closeProblem: async (_session, seatName, at) => (input.keepPane === true ? null : closeProblem(
       { seat: seatName, cli: seat.cli, pane: at.pane, workspace: at.workspace },
       launch.stopIo?.(session, at.pane, seatName),
       () => freshAgents(sources, session),
-      readState(input.dir).sessions[session]?.seats[seatName],
+      input.closeRecord ?? readState(input.dir).sessions[session]?.seats[seatName],
       at.notStarted,
     )),
     renameAgent: () => false,

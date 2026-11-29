@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { stopIoFor } from './helpers/stop-io.ts';
+import type { StopIo } from '../src/launch/stop-signal.ts';
+import { exitedStopIo, stopIoFor } from './helpers/stop-io.ts';
 import { runUp } from '../src/commands/up.ts';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
@@ -1619,6 +1620,7 @@ describe('team restart <seat>', () => {
     const GLM_FULL = '  ⎿  Prompt is too long · automatic compaction failed: API Error: Request rejected (429) · [1310][Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-11-29 16:33:28][20261128064658cbdff62381d941a7] · /clear to start fresh';
     const GLM = (box: string): string => `${GLM_ECHO}\n${GLM_FULL}\n\n${claudeBox(box)}`;
     const CONNECTION = readFileSync(new URL('./fixtures/claude-code/provider-error.txt', import.meta.url), 'utf8');
+    const PERMISSION = readFileSync(new URL('./fixtures/claude-code/2.1.289/permission-create-ansi.txt', import.meta.url), 'utf8');
     const BLOCKED = 'team restart: worker is blocked at a prompt, which team never answers; left as it is\n';
 
     for (const [name, text] of [
@@ -1642,7 +1644,7 @@ describe('team restart <seat>', () => {
     // The last inspection is not the close: the machine and endpoint checks run between them.
     for (const [name, text, change] of [
       ['a person types', GLM(''), (run: ReturnType<typeof makeHarness>) => { run.sources.screen = () => readScreen('claude-code', GLM('wait')); run.sources.screenText = () => GLM('wait'); }],
-      ['a permission dialog opens', GLM(''), (run: ReturnType<typeof makeHarness>) => { run.sources.screen = () => ({ kind: 'permission' }); }],
+      ['a permission dialog opens', GLM(''), (run: ReturnType<typeof makeHarness>) => { run.sources.screen = () => ({ kind: 'permission' }); run.sources.screenText = () => PERMISSION; }],
       ['the screen cannot be read', KIMI, (run: ReturnType<typeof makeHarness>) => { run.sources.screen = () => ({ kind: 'unknown' }); run.sources.screenText = () => undefined; }],
       ['a turn starts', KIMI, (run: ReturnType<typeof makeHarness>) => { const listed = run.sources.agents; run.sources.agents = (at) => (listed(at) ?? []).map((one) => (one.name === 'worker' ? { ...one, status: 'working' } : one)); }],
       ['the conversation changes', GLM(''), (run: ReturnType<typeof makeHarness>) => { const listed = run.sources.agents; run.sources.agents = (at) => (listed(at) ?? []).map((one) => (one.name === 'worker' ? { ...one, session: 'ses_other' } : one)); }],
@@ -1651,7 +1653,7 @@ describe('team restart <seat>', () => {
     ] as const) {
       test(`${name} between the last inspection and the close: nothing is closed or signalled`, async () => {
         const runFixture = makeFixture();
-        const run = makeHarness(runFixture, { ...(text === undefined ? {} : { workerText: text }) });
+        const run = makeHarness(runFixture, { workerSession: 'ses_kept', ...(text === undefined ? {} : { workerText: text }) });
         let reads = 0;
         run.sources.machine = () => {
           reads += 1;
@@ -1661,7 +1663,8 @@ describe('team restart <seat>', () => {
         const io = testIo(runFixture.root, { kind: 'owner' });
         expect(await runRestart(['worker'], io, run.sources)).toBe(1);
         expect(reads).toBe(2);
-        expect(io.err).toContain('worker changed before the stop');
+        expect(io.err).toContain('worker could not be stopped; left as it is');
+        expect(io.out).toContain('; nothing was signalled');
         expect(run.did.closed).toEqual([]);
         expect(run.did.signals).toEqual([]);
         expect(run.did.created).toBe(0);
@@ -2700,6 +2703,7 @@ describe('team restart <seat>', () => {
     const gone = makeHarness(goneFixture, { workerScreen: 'unknown' });
     gone.sources.foreground = () => ['zsh'];
     gone.sources.shellBack = () => true;
+    gone.sources.launch!.stopIo = exitedStopIo(goneFixture.dir);
     gone.sources.upLaunch.processInfo = () => ({ shell: 100, foreground: [100] });
     const goneIo = testIo(goneFixture.root, { kind: 'owner' });
     expect(await runRestart(['worker'], goneIo, gone.sources), goneIo.err).toBe(0);
@@ -4681,7 +4685,7 @@ describe('independent checks: restart --fresh', () => {
         let reads = 0;
         left.sources.machine = () => {
           reads += 1;
-          if (reads === 2) left.sources.screen = () => ({ kind: 'permission' });
+          if (reads === 2) left.sources.screenText = () => claudeBox('my words');
           return ROOMY;
         };
       }
@@ -4768,13 +4772,13 @@ describe('independent checks: a restart stops its seat without typing', () => {
     };
   };
 
-  /** The stop proves the exit on its own reading; a later one, at the close, reads `front`. */
-  const after = (sources: RestartSources, front: { shell: number; foreground: number[] } | null): void => {
+  /** The stop proves the exit on its own reading; every later one, at the close, reads `at`. */
+  const after = (sources: RestartSources, at: Partial<StopIo>): void => {
     const stopIo = sources.launch!.stopIo!;
     let exited = false;
     sources.launch!.stopIo = (session, pane, seat) => {
       const io = stopIo(session, pane, seat);
-      if (exited) return { ...io, processes: () => front };
+      if (exited) return { ...io, ...at };
       return { ...io, signal: (pid, signal) => { exited = true; return io.signal(pid, signal); } };
     };
   };
@@ -4817,7 +4821,7 @@ describe('independent checks: a restart stops its seat without typing', () => {
 
   // Second cross-lab review of 2026-11-29: the screen read before a signal takes time, and the
   // process that was proven before it may not be the one in front after it.
-  for (const [name, stays] of [['leaves the front', { shell: 300, foreground: [300, 302] }], ['cannot be read', null]] as const) {
+  for (const [name, stays] of [['leaves the front', { shell: 300, foreground: [300, 302] }], ['is under another shell', { shell: 305, foreground: [305, 301] }], ['cannot be read', null]] as const) {
     test(`a target that ${name} during the last screen read is not signalled`, async () => {
       const fixture = makeFixture();
       readyWorker(fixture, { shell: 300, cli: [301] });
@@ -4829,8 +4833,8 @@ describe('independent checks: a restart stops its seat without typing', () => {
         const io = stopIo(session, pane, seat);
         return { ...io, processes: () => { stopping = true; return moved ? (stays === null ? null : { ...stays, foreground: [...stays.foreground] }) : io.processes(); } };
       };
-      const screen = sources.screen;
-      sources.screen = (...args) => { if (stopping) moved = true; return screen(...args); };
+      const screenText = sources.screenText;
+      sources.screenText = (...args) => { if (stopping) moved = true; return screenText(...args); };
       const io = testIo(fixture.root, { kind: 'owner' });
       expect(await runRestart(['worker'], io, sources)).toBe(1);
       expect(moved).toBe(true);
@@ -4840,14 +4844,14 @@ describe('independent checks: a restart stops its seat without typing', () => {
     });
   }
 
-  for (const kind of ['unsent', 'permission'] as const) {
-    test(`a screen that reads ${kind} after SIGTERM is not killed`, async () => {
+  for (const [kind, frame] of [['a draft', claudeBox('my words')], ['nothing', ''], ['a permission dialog', readFileSync(new URL('./fixtures/claude-code/2.1.289/permission-create-ansi.txt', import.meta.url), 'utf8')]] as const) {
+    test(`a screen that shows ${kind} after SIGTERM is not killed`, async () => {
       const fixture = makeFixture();
       readyWorker(fixture, { shell: 300, cli: [301] });
       const { sources, did } = makeHarness(fixture);
       scripted(sources, did, { ignores: ['SIGTERM'] });
-      const screen = sources.screen;
-      sources.screen = (...args) => (did.signals.length > 0 ? { kind } : screen(...args));
+      const screenText = sources.screenText;
+      sources.screenText = (...args) => (did.signals.length > 0 ? frame : screenText(...args));
       const io = testIo(fixture.root, { kind: 'owner' });
       expect(await runRestart(['worker'], io, sources)).toBe(1);
       expect(did.signals).toEqual(['301:SIGTERM']);
@@ -4859,11 +4863,11 @@ describe('independent checks: a restart stops its seat without typing', () => {
   // The close that follows the exit (another start folder, or a shell that was not read) is made
   // on readings of its own.
   for (const [name, why, change] of [
-    ['a process in front of the shell', 'holds a process in front of its shell', (s: RestartSources) => after(s, { shell: 300, foreground: [300, 400] })],
-    ['a shell read that fails', 'holds a pane whose process could not be read', (s: RestartSources) => after(s, null)],
-    ['a second pane in the workspace', 'holds other panes', (s: RestartSources) => { s.upLaunch.workspacePanes = () => ['pane-old', 'pane-mine']; }],
-    ['a workspace that cannot be read', 'could not be read', (s: RestartSources) => { s.upLaunch.workspacePanes = () => null; }],
-    ['text at the prompt', 'holds a shell with text at its prompt', (s: RestartSources) => { s.upLaunch.paneText = () => '~/acme\n❯ git status'; }],
+    ['a process in front of the shell', 'its pane is not its idle shell any more', (s: RestartSources) => after(s, { processes: () => ({ shell: 300, foreground: [300, 400] }) })],
+    ['a shell read that fails', 'its pane is not its idle shell any more', (s: RestartSources) => after(s, { processes: () => null })],
+    ['a sibling pane', 'its workspace holds another pane', (s: RestartSources) => after(s, { panesOf: () => ['pane-old', 'pane-mine'] })],
+    ['a pane list that cannot be read', 'the panes of its workspace cannot be read', (s: RestartSources) => after(s, { panesOf: () => null })],
+    ['a new shell draft', 'its shell is not at a proven empty prompt', (s: RestartSources) => after(s, { shellText: () => '~/acme\n❯ git status' })],
   ] as const) {
     test(`an exited seat's workspace with ${name} is left open and named; the record stays`, async () => {
       const fixture = makeFixture();
@@ -4875,17 +4879,67 @@ describe('independent checks: a restart stops its seat without typing', () => {
       expect(did.signals).toEqual(['301:SIGTERM']);
       expect(did.closed).toEqual([]);
       expect(did.created).toBe(0);
-      expect(io.err).toContain(`its workspace ws-old ${why}; left open, nothing launched`);
+      expect(io.err).toContain(`its workspace ws-old is left open (${why}); nothing launched`);
       expect(readState(fixture.dir).sessions.acme?.seats.worker).toMatchObject({ pane: 'pane-old', id: 'seat_0123456789ab' });
     });
   }
+
+  test('a saved draft whose workspace holds a sibling pane closes nothing, and its copy is named', async () => {
+    const fixture = makeFixture();
+    readyWorker(fixture, { shell: 300, cli: [301] });
+    const { sources, did } = makeHarness(fixture, { workerScreen: 'unsent', workerDraft: 'my own draft' });
+    after(sources, { panesOf: () => ['pane-old', 'pane-mine'] });
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker'], io, sources)).toBe(1);
+    expect(did.signals).toEqual(['301:SIGTERM']);
+    expect(did.closed).toEqual([]);
+    expect(io.err).toContain('its workspace holds another pane');
+    const copy = join(fixture.dir, 'restart-drafts', 'acme', 'worker.draft');
+    expect(io.err).toContain(copy);
+    expect(readFileSync(copy, 'utf8')).toContain('my own draft');
+  });
+
+  test('a draft that changes after it was saved is not signalled', async () => {
+    const fixture = makeFixture();
+    readyWorker(fixture, { shell: 300, cli: [301] });
+    const { sources, did } = makeHarness(fixture, { workerScreen: 'unsent', workerDraft: 'my own draft' });
+    let reads = 0;
+    sources.machine = () => { reads += 1; if (reads === 2) sources.screenText = () => claudeBox('my own draft, longer'); return ROOMY; };
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker'], io, sources)).toBe(1);
+    expect(reads).toBe(2);
+    expect(did.signals).toEqual([]);
+    expect(did.closed).toEqual([]);
+  });
+
+  test('a pane that switches from the bound conversation after preflight is not signalled', async () => {
+    const fixture = makeFixture();
+    updateState(fixture.dir, (state) => {
+      (state.sessions.acme ??= emptySession()).seats.worker = { stage: 'ready', pane: 'pane-old', workspace: 'ws-old', id: 'seat_0123456789ab', launched: { shell: 300, cli: [301] }, agent_session: 'ses_keep' };
+    });
+    // The host reports no conversation until the switch: only the record binds one.
+    const { sources, did } = makeHarness(fixture);
+    const listed = sources.agents;
+    let reads = 0;
+    sources.machine = () => {
+      reads += 1;
+      if (reads === 2) sources.agents = (at) => (listed(at) ?? []).map((one) => (one.name === 'worker' ? { ...one, session: 'ses_other' } : one));
+      return ROOMY;
+    };
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker'], io, sources)).toBe(1);
+    expect(reads).toBe(2);
+    expect(did.signals).toEqual([]);
+    expect(did.closed).toEqual([]);
+    expect(io.out).toContain('its pane runs another conversation than its record names; nothing was signalled');
+  });
 
   test('--abandon starts such a seat again, and closes its workspace only while its pane is still listed as the seat', async () => {
     for (const listed of [true, false]) {
       const fixture = makeFixture();
       readyWorker(fixture, { shell: 300, cli: [301] });
       const { sources, did } = makeHarness(fixture);
-      after(sources, { shell: 300, foreground: [300, 400] });
+      after(sources, { processes: () => ({ shell: 300, foreground: [300, 400] }) });
       expect(await runRestart(['worker'], testIo(fixture.root, { kind: 'owner' }), sources)).toBe(1);
       expect(did.closed).toEqual([]);
       for (const host of [sources, sources.upLaunch]) {

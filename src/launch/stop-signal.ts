@@ -58,7 +58,7 @@ export type StopIo = {
 };
 
 export type StopTarget =
-  | { kind: 'target'; pid: number; start: number | null }
+  | { kind: 'target'; pid: number; start: number | null; shell: number }
   | { kind: 'gone' }
   | { kind: 'refused'; why: string };
 
@@ -107,12 +107,12 @@ export function stopTarget(record: StopRecord | undefined, processNames: readonl
     if (recorded.length === 0) return refused('no process the launch recorded is in front of the pane shell');
     const anchor = launched.cli_anchor;
     if (anchor !== undefined && recorded.includes(anchor) && io.readProcess(anchor)?.ppid === pane.shell) {
-      return { kind: 'target', pid: anchor, start: born(anchor) ?? io.startOf(anchor) };
+      return { kind: 'target', pid: anchor, start: born(anchor) ?? io.startOf(anchor), shell: pane.shell };
     }
     const cli = recorded.filter(named);
     if (cli.length !== 1) return refused(cli.length === 0 ? 'no recorded process runs under the CLI\'s process names' : 'more than one recorded process runs under the CLI\'s process names');
     const pid = cli[0]!;
-    return { kind: 'target', pid, start: born(pid) ?? io.startOf(pid) };
+    return { kind: 'target', pid, start: born(pid) ?? io.startOf(pid), shell: pane.shell };
   }
   // A recorded shell of a pane the record names ties the pane; the guard asks the host's name.
   return treeTarget(pane, processNames, io, recordedShell === undefined);
@@ -130,13 +130,13 @@ function treeTarget(pane: PaneProcesses, processNames: readonly string[], io: St
   });
   if (cli.length !== 1) return refused(cli.length === 0 ? 'no process in front of the pane shell runs under the CLI\'s process names' : 'more than one process in front of the pane shell runs under the CLI\'s process names');
   const pid = cli[0]!;
-  return { kind: 'target', pid, start: io.startOf(pid) };
+  return { kind: 'target', pid, start: io.startOf(pid), shell: pane.shell };
 }
 
-/** The same pid, still the same process: in front of the same pane, at the same birth. */
-function stillTarget(target: { pid: number; start: number | null }, io: StopIo): boolean {
+/** The same pid, still the same process: in front of the same shell of the pane, at the same birth. */
+function stillTarget(target: { pid: number; start: number | null; shell: number }, io: StopIo): boolean {
   const pane = io.processes();
-  if (pane === null || !pane.foreground.includes(target.pid)) return false;
+  if (pane === null || pane.shell !== target.shell || !pane.foreground.includes(target.pid)) return false;
   return target.start === null || io.startOf(target.pid) === target.start;
 }
 

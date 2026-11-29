@@ -5,7 +5,8 @@
 // - SIGTERM: the host lists this pane once, for this seat (or unnamed, where the caller proved the
 //   pane), in its workspace, on the recorded conversation where both sides name one; the host's
 //   word is idle or done (a profile the host cannot report is read from its screen); and the
-//   screen shows the CLI's own empty box, or exactly TeamCLI's own leftover exit text. A provider
+//   screen shows the CLI's own empty box, or exactly TeamCLI's own leftover exit text, or exactly
+//   the draft a restart saved and pastes back. A provider
 //   error, a usage limit and a signed-out notice count as free only over an empty box.
 // - SIGKILL: the same, read again; only an empty box will do. A CLI that cannot show one stays.
 // - The close of a workspace: it holds the seat's one pane and nothing else, no other seat is named
@@ -55,6 +56,9 @@ export type GuardReads = {
   /** A whole frame the caller knows to hold no composer and nothing to lose: it stands for the
    *  empty box of a SIGTERM, never of a SIGKILL, and waives no other check. */
   noComposer?(screen: string): boolean;
+  /** Whether the frame's box holds exactly the person's draft the caller saved and gives back: it
+   *  stands for the empty box of a SIGTERM, never of a SIGKILL, and waives no other check. */
+  savedDraft?(screen: string): boolean;
 };
 
 /** Whether the host's word lets a seat be taken for resting: idle or done, or any word for a
@@ -105,6 +109,7 @@ export function signalProblem(signal: 'SIGTERM' | 'SIGKILL', seat: GuardSeat, re
   const cwd = reads.foregroundCwd === undefined ? entry.cwd : reads.foregroundCwd();
   const frame = reads.screen();
   if (signal === 'SIGTERM' && typeof frame === 'string' && reads.noComposer?.(frame) === true) return null;
+  if (signal === 'SIGTERM' && typeof frame === 'string' && reads.savedDraft?.(frame) === true && stopReading(readScreen(seat.cli, frame, { cwd, home: reads.home })).kind === 'unsent') return null;
   const proof = frameProof(seat.cli, frame, { cwd, home: reads.home });
   if (proof.kind === 'no') return `it is no longer free (${proof.reads})`;
   if (signal === 'SIGKILL' && proof.kind !== 'empty') return 'its screen shows no empty box';

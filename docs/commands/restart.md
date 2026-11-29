@@ -5,7 +5,7 @@ turn and context facts, asks a free seat to exit and waits for its pane to retur
 closes its workspace, and launches the seat again in a fresh workspace. A seat that is busy —
 working, blocked at a prompt, at its own exit question, or holding unsent text — is left as it is
 unless `--abandon` is given. Unsent text is the exception: an idle seat holding it is restarted,
-its text copied under the state folder before the close and pasted back into the new pane's box
+its text copied under the state folder before the stop and pasted back into the new pane's box
 as soon as the seat's prompt is ready. An unsent box is copied only when it draws one row: a box
 drawn over more than one row cannot be told from a one-line draft the composer word-wrapped, so
 it is left as it is rather than pasted back with a break the person never typed. Where the CLI
@@ -19,8 +19,8 @@ or `--abandon` closes it. A CLI proven to have exited is restarted. A seat whose
 profile's exit key there.
 
 A seat whose last turn ended in a model, provider or quota error is not at a prompt: with its input
-box empty, or showing only the CLI's own placeholder, its workspace is closed without typing and
-the seat is launched again. The pane, its conversation, its screen and its status are read once
+box empty, or showing only the CLI's own placeholder, it is stopped as an idle seat is and launched
+again. The pane, its conversation, its screen and its status are read once
 more where the close or the signal happens, for every restart without `--abandon`: a missing or
 changed reading refuses, and nothing is closed. The process a signal goes to is proven again after
 that reading, and the one SIGKILL that may follow is not sent while the screen holds text or a
@@ -36,11 +36,13 @@ pane runs; otherwise resume the recorded conversation in the seat's own CLI, the
 `--abandon` closes the pane instead.
 
 A CLI that exits into a folder other than the seat's start folder has its workspace closed, and so
-has one whose shell could not be read for the relaunch. Without `--abandon` that close is made on
-fresh readings: another pane in the workspace, a process in front of the shell, another seat's name,
-text at the shell's prompt, or a reading that fails leaves the workspace open, names it and keeps
-the seat's record. `--abandon` then starts the seat again, and closes that workspace while its pane
-is still listed as the seat. A prompt this build does not recognise as holding text counts as empty.
+has one whose shell could not be read for the relaunch. Every signal and every close asks the one
+stop guard `team down` and `team remove` ask ([down](down.md)), on readings of its own: the pane's
+name, workspace, conversation, status and box for a signal; for a close, one pane alone in the
+workspace at its own shell's proven empty prompt. Where the close is refused the workspace stays
+open and is named, and the seat's record is kept. `--abandon` then starts the seat again, and closes
+that workspace while its pane is still listed as the seat. Where the host reports no conversation
+for the pane, the signal may pass.
 
 Before anything is typed into the relaunched seat, the run delivers the general seat brief: the
 session's `briefs` records a fresh incarnation and runtime epoch, the brief's sha256 and the

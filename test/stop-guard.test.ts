@@ -7,6 +7,7 @@ import { hostname, userInfo } from 'node:os';
 import type { HerdrAgent, PaneProcesses } from '../src/herdr.ts';
 import { bareShellEmptyPrompt } from '../src/launch/bare-shell.ts';
 import { closeProblem, notStartedFrame, signalProblem, type GuardReads } from '../src/launch/stop-guard.ts';
+import { stopSeatProcess } from '../src/launch/stop-signal.ts';
 import { profileFor } from '../src/profiles/index.ts';
 import { claudeBox } from './helpers.ts';
 import { stopFrame } from './helpers/stop-frame.ts';
@@ -118,6 +119,33 @@ describe('a signal', () => {
     expect(ask('SIGTERM', { ...locked, agents: () => [entry(), entry()] })).not.toBeNull();
     expect(ask('SIGTERM', { ...locked, agents: () => [entry({ session: 'other' })] })).not.toBeNull();
     for (const status of ['unknown', 'working', '', null]) expect(ask('SIGTERM', { ...locked, status: () => status })).not.toBeNull();
+  });
+
+  test('a draft the caller saved stands for the empty box of a SIGTERM alone, exactly, and waives nothing else', () => {
+    const saved: Partial<GuardReads> = { screen: () => claudeBox('my words'), savedDraft: (text) => text === claudeBox('my words') };
+    expect(ask('SIGTERM', saved)).toBeNull();
+    expect(ask('SIGKILL', saved)).not.toBeNull();
+    expect(ask('SIGTERM', { ...saved, screen: () => claudeBox('my words, and more') })).not.toBeNull();
+    // Only a box that reads as unsent text: a dialog or a running turn is never a saved draft.
+    for (const frame of [fixture('claude-code/2.1.289/permission-create-ansi.txt'), '', 'x']) {
+      expect(ask('SIGTERM', { screen: () => frame, savedDraft: () => true }), frame.slice(0, 20)).not.toBeNull();
+    }
+    expect(ask('SIGTERM', { ...saved, agents: () => [entry({ session: 'other' })] })).not.toBeNull();
+    expect(ask('SIGTERM', { ...saved, agents: () => [entry({ name: 'other' })] })).not.toBeNull();
+    for (const status of ['unknown', 'working', '', null]) expect(ask('SIGTERM', { ...saved, status: () => status })).not.toBeNull();
+  });
+
+  test('a target whose pane shell changes while the guard reads gets no signal, for either signal', async () => {
+    for (const ignores of [[], ['SIGTERM']] as const) {
+      const signals: string[] = [];
+      let shell = 10;
+      const outcome = await stopSeatProcess(undefined, ['claude'], 1, {
+        processes: () => ({ shell, foreground: [shell, 11] }), startOf: () => 1, readProcess: (pid) => ({ ppid: pid === 11 ? shell : 1, name: 'claude' }),
+        namedHere: () => true, signal: (pid, sent) => { signals.push(`${pid}:${sent}`); return true; }, sleep: async () => {}, now: () => 0,
+      }, null, (sent) => { if (ignores.length === 0 || sent === 'SIGKILL') shell = 20; return null; });
+      expect(outcome.ok).toBe(false);
+      expect(signals).toEqual(ignores.length === 0 ? [] : ['11:SIGTERM']);
+    }
   });
 
   test('a seat the host names on two panes gets no signal', () => {

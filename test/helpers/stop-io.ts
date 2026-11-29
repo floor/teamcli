@@ -39,8 +39,14 @@ function recordOf(dir: string | (() => string), session: string, seat: string): 
 /** The `stopIo` a fake DownLaunch or UpLaunch carries. `dir` is the team folder whose state the
  *  stop reads its record from; `cli` scripts the pane. */
 export function stopIoFor(dir: string | (() => string), cli: FakeCli, cliName = 'claude-code'): (session: string, pane: string, seat: string) => StopIo {
+  // The process outlives its record: a stop that drops the record leaves the same shell.
+  const kept = new Map<string, StopRecord>();
   return (session, pane, seat) => {
-    const record = () => recordOf(dir, session, seat);
+    const record = () => {
+      const now = recordOf(dir, session, seat);
+      if (now !== undefined) kept.set(`${session}/${pane}/${seat}`, now);
+      return now ?? kept.get(`${session}/${pane}/${seat}`);
+    };
     const own = () => cli.processes?.(pane, session) ?? null;
     const shellOf = () => own()?.shell ?? record()?.pane_shell ?? record()?.launched?.shell ?? 10;
     const cliPids = () => {
