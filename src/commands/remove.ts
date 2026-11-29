@@ -34,9 +34,8 @@ import { logLine } from '../log.ts';
 import { profileFor } from '../profiles/index.ts';
 import { reachProjectionNote, writeReachProjection } from '../reach/projection.ts';
 import { emptySession, readState, updateState, withLock } from '../state.ts';
-import { stopSeatProcess } from '../launch/stop-signal.ts';
 import { registerEnd } from '../registry/sync.ts';
-import { keyExit, paneStillRunning, realSources as downSources, stateOf, stateOfPane, typeExit, type DownSources } from './down.ts';
+import { endSeatCli, keyExit, paneStillRunning, realSources as downSources, stateOf, stateOfPane, typeExit, type DownSources } from './down.ts';
 import { boxHoldsText } from '../launch/deliver.ts';
 import { removeRulesFile } from '../launch/rules-file.ts';
 import { resetCliHookState } from '../launch/cli-hook.ts';
@@ -1130,10 +1129,14 @@ export async function stopRunning(input: {
     async endCli(sessionName, pane, seatName, cli, seconds, proven) {
       // As in `down`: nothing is typed; the seat's own CLI process, proven against its record,
       // is signalled (src/launch/stop-signal.ts).
-      const stopIo = launch.stopIo?.(sessionName, pane, seatName);
-      if (stopIo === undefined) return { ok: false, why: 'this run cannot read or signal a CLI process' };
       const record = readState(input.dir).sessions[session]?.seats[seatName];
-      return stopSeatProcess(record, profileFor(cli)?.processNames ?? [], seconds, stopIo, proven);
+      return endSeatCli({
+        stop: launch.stopIo?.(sessionName, pane, seatName),
+        screen: () => sources.screenText(sessionName, pane, cli),
+        status: () => sources.status(sessionName, pane),
+        foregroundCwd: () => (sources.foregroundCwd ? sources.foregroundCwd(sessionName, pane) : null),
+        home: sources.home,
+      }, record, cli, seconds, proven);
     },
     async pressKeys(sessionName, pane, cli, keys) {
       // As in `down`: the whole key sequence is `keyExit`'s.

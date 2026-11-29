@@ -57,9 +57,9 @@ import { approvalStanding, type Standing } from '../store/store.ts';
 import { herdrUnreliable, profileFor } from '../profiles/index.ts';
 import { abandonAnswerKeys, clearPresses, isNotStartedScreen } from '../profiles/profile.ts';
 import { logLine } from '../log.ts';
-import { seatProcessVerdict } from '../launch/identity.ts';
+import { paneHoldsOnlyShell, seatProcessVerdict } from '../launch/identity.ts';
 import { emptySession, readState, updateState, type SeatState } from '../state.ts';
-import { liveStopIo, stopSeatProcess, type StopIo } from '../launch/stop-signal.ts';
+import { liveStopIo, stopSeatProcess, type StopIo, type StopOutcome, type StopRecord } from '../launch/stop-signal.ts';
 import { forgetLaunchedPane } from '../file/launched-file.ts';
 import { readBox, readScreen, stopReading, type Screen, type ScreenOptions } from '../watch/screen.ts';
 import { processCommandOf, processStartOf, watchLaunchOf, watchStopRead } from '../watch/pane.ts';
@@ -637,6 +637,42 @@ export async function keyExit(io: ExitIo, cli: string, keys: readonly string[]):
     pressed++;
   }
   return true;
+}
+
+/**
+ * The live stop of one seat's CLI, shared by `down` and `remove`. Free was decided when the plan
+ * was built, and an earlier seat's stop can take its whole exit time before this one: the pane is
+ * read again here, with nothing between the reading and the signal. A turn that started, a dialog
+ * or a draft that appeared since is left as it is, exactly as the plan leaves one; only a seat
+ * still free, or a box holding exactly TeamCLI's own exit text, is signalled. A pane already back
+ * at its shell has no CLI to ask and draws no screen to read.
+ */
+export async function endSeatCli(
+  io: {
+    stop: StopIo | undefined;
+    screen(): string | undefined;
+    status(): string | null;
+    foregroundCwd(): string | null;
+    home?: string;
+  },
+  record: StopRecord | undefined,
+  cli: string,
+  seconds: number,
+  proven?: PaneProcesses | null,
+): Promise<StopOutcome> {
+  if (io.stop === undefined) return { ok: false, why: 'this run cannot read or signal a CLI process' };
+  const profile = profileFor(cli);
+  if (!paneHoldsOnlyShell(io.stop.processes())) {
+    const opts: ScreenOptions = { cwd: io.foregroundCwd(), home: io.home };
+    const text = io.screen();
+    const screen = readScreen(cli, text, opts);
+    const now = stateOf(io.status() ?? 'unknown', screen, cli);
+    const ownExit = now === 'unsent' && profile !== null && profile.exit !== null && boxHoldsText(cli, profile.exit, text, opts);
+    if (now !== 'free' && !ownExit) {
+      return { ok: false, why: `it is no longer free (${now === 'working' ? 'working' : `its screen reads ${stopReading(screen).kind}`}); nothing was signalled` };
+    }
+  }
+  return stopSeatProcess(record, profile?.processNames ?? [], seconds, io.stop, proven);
 }
 
 /** This seat's pane when the state records that pane and that workspace for exactly one seat.
@@ -1660,10 +1696,14 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
       },
       async endCli(sessionName, pane, seat, cli, seconds, proven) {
         // Nothing is typed: the seat's own CLI process, proven against its record, is signalled.
-        const io = launch.stopIo?.(sessionName, pane, seat);
-        if (io === undefined) return { ok: false, why: 'this run cannot read or signal a CLI process' };
         const record = readState(dir).sessions[session]?.seats[seat];
-        return stopSeatProcess(record, profileFor(cli)?.processNames ?? [], seconds, io, proven);
+        return endSeatCli({
+          stop: launch.stopIo?.(sessionName, pane, seat),
+          screen: () => sources.screenText(sessionName, pane, cli),
+          status: () => sources.status(sessionName, pane),
+          foregroundCwd: () => (sources.foregroundCwd ? sources.foregroundCwd(sessionName, pane) : null),
+          home: sources.home,
+        }, record, cli, seconds, proven);
       },
       async pressKeys(sessionName, pane, cli, keys) {
         // As `typeLine`: the whole key sequence — the caller check, the fresh idle reading, the
