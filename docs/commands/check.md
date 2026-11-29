@@ -343,9 +343,8 @@ needs no card, so one still waiting means the card and the policy in force disag
 A session the terminal host restored comes back with its panes and conversations but without the
 names the launch gave them. Each seat is read against its own recorded pane with the same proof
 [`team up`](up.md#a-seat-the-terminal-host-restored) adopts with, so the check and the repair
-cannot disagree about what "restored" means. A pane that holds a process team did not launch
-reads `restored, not launched by team` with `-` in the model column; a pane back at its shell
-reads `missing`. Each finding is a difference like any other, repair and who included:
+cannot disagree about what "restored" means. A pane that holds a process nothing ties to the seat
+reads `unknown` with `-` in the model column; a pane back at its shell reads `exited`. Each finding is a difference like any other, repair and who included:
 
 | What the pane holds | The difference | `repair:` |
 | --- | --- | --- |

@@ -193,7 +193,7 @@ describe('a profile herdr cannot report reads its state from the screen', () => 
     const stateOfSeat = (at: Live, name: string) =>
       compare(julesTeam(), 'jules-web', emptySession(), at).rows.find((row) => row.name === name)?.state;
     const atIdle = compare(julesTeam(), 'jules-web', emptySession(), julesLive(capture('idle')));
-    expect(atIdle.rows.map((row) => row.state)).toEqual(['idle', 'idle']);
+    expect(atIdle.rows.map((row) => row.state)).toEqual(['ready', 'ready']);
     // The only notes left are the version ones: the TUI's screens name no model. Herdr's
     // `unknown` adds none.
     expect(atIdle.notes.filter((note) => note.includes('herdr reports'))).toEqual([]);
@@ -201,7 +201,7 @@ describe('a profile herdr cannot report reads its state from the screen', () => 
     expect(atIdle.differences.some((difference) => difference.what.startsWith('jules-'))).toBe(false);
     expect(stateOfSeat(julesLive(capture('working')), 'jules-acme')).toBe('working');
     // A completed card is the profile's idle: the next send walks back to the table.
-    expect(stateOfSeat(julesLive(capture('done')), 'jules-acme')).toBe('idle');
+    expect(stateOfSeat(julesLive(capture('done')), 'jules-acme')).toBe('ready');
   });
 
   test('a screen no profile reads keeps herdr\'s unknown and its note', () => {

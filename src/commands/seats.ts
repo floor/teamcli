@@ -277,8 +277,8 @@ export function seatRegistryRows(
     // The comparison bound the row's pane (by conversation, name, own folder or workspace): the
     // agent in that pane is the seat's, and no second lookup may pick another.
     const agent = row.pane === '-' ? undefined : live.agents.find((candidate) => candidate.pane === row.pane);
-    // A pane `team` did not launch is not this seat's process: the comparison says `restored, not
-    // launched by team`, and neither that process's screen nor herdr's word for it is the seat's.
+    // A pane the comparison cannot tie is not this seat's process: the row says `unknown`, and
+    // neither that process's screen nor herdr's word for it is the seat's.
     // Its reading is what TeamCLI's own records say and nothing else — unknown, untrusted. The
     // state hook is left unread with it: its file belongs to the process this seat launched.
     const untrusted = row.untrusted === true;

@@ -209,12 +209,14 @@ export function orderAndAnnotateDifferences(differences: Difference[]): Differen
 
 export { STATE_WORDS, rowGone, stateWordOf, type StateWord } from './state-reading.ts';
 
-/** Whether the program in a pane is the seat's own CLI, by herdr's kind or, where herdr names
- *  none, by the foreground program's name. Neither known is no proof. */
+/** Whether the program in a pane is the seat's own CLI, by herdr's kind and the foreground
+ *  program's name, wherever each is known. Neither known is no proof. */
 function runsSeatCli(seat: Seat, agent: HerdrAgent, live: Live): boolean {
   const names = profileFor(seat.cli)?.processNames ?? [];
-  if (agent.agent !== null && agent.agent !== '') return reportedAgentIsCli(agent.agent, seat.cli, names);
-  return (live.foreground?.[agent.pane] ?? []).some((name) => processNameMatches(name, names));
+  const front = live.foreground?.[agent.pane] ?? [];
+  const inFront = front.some((name) => processNameMatches(name, names));
+  if (agent.agent === null || agent.agent === '') return inFront;
+  return reportedAgentIsCli(agent.agent, seat.cli, names) && (front.length === 0 || inFront);
 }
 
 /** How a pass found a seat's pane. */
@@ -265,7 +267,12 @@ export function bindSeats(
     const conversation = continuitySessionOf(continuityIds, seat.name, recorded?.agent_session);
     if (conversation === undefined || conversation === '') continue;
     const found = live.agents.filter((agent) => !taken.has(agent.pane) && agent.session === conversation
-      && (agent.name === seat.name || (foreign(agent) && runsSeatCli(seat, agent, live))));
+      && (agent.name === seat.name
+        // The recorded pane answers to the proof `team up` reads; a pane the conversation moved to
+        // has no launch record to answer to, so its own CLI there is what ties it.
+        || (recorded?.launched !== undefined && recorded.pane !== agent.pane
+          ? foreign(agent) && runsSeatCli(seat, agent, live)
+          : tieable(seat, agent))));
     if (found.length === 1) bind(seat.name, found[0] as HerdrAgent, 'conversation');
   }
   for (const seat of team.seats) {

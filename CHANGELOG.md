@@ -11,6 +11,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `team init --request` works on a machine whose owner seat is pinned from another machine. It records an owner-action request, carried with `team approvals export`, `sign` and `answer` as any other, and `team init --execute <id>` creates the team once. The answer is bound to the machine, root, team name, HEAD and window; `--then-up` is carried the same way. A machine with its own owner seat is unchanged.
 
+### Changed
+
+- `team status` STATE is one word of a closed set: `working`, `ready`, `blocked: <reason>`, `draft <age>`, `exited`, `not running` or `unknown`, with `, parked`, `, temporary` or `, paused` after it. The document carries the same words; `done`, `idle`, `missing`, `wrong name`, `finished, not yet seen`, `restored, not launched by team` and the `seen` field are gone. A draft is a difference only once it outlasts `unsent_after` while a message waits.
+- A seat is bound to its pane by its conversation first, wherever that runs in the session; then by its herdr name on the recorded pane, its own start folder, or its recorded workspace.
+
+### Fixed
+
+- `team restart` no longer refuses a seat whose last turn ended in a model, provider or quota error as "blocked at a prompt": with the box empty or holding the CLI's own placeholder it is closed without typing and launched again. Dialogs, a person's text, a running turn and an unreadable box still refuse.
+- `team restart` compared pane ids without their session: a lead in a pane of one session was refused the seat in the same pane id of another session as its own.
+- A usage wall no longer holds a seat after its own reset: `team status` reads `ready: limit reset, unproven`, sends are allowed, and one typed wake may run; the same refusal after that wake raises it again. A time with no zone is read late.
+- The watch no longer reports "presence channel unhealthy" for a seat whose CLI is proven mid-turn.
+
 ## [0.5.24] - 2026-11-23
 
 ### Added

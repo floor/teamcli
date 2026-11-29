@@ -244,7 +244,7 @@ left as it is, the seat is out of the run, and `up` exits 1 with one record:
 
 This comparison is wrong in the safe direction, but it is wrong: a CLI that replaces its own
 process — an updater that re-executes, a wrapper that hands over — changes the foreground pids, and
-the seat then reads `restored, not launched by team` although nothing was restored. `up` closes
+the seat then reads `unknown` although nothing was restored. `up` closes
 that pane without input and launches the seat fresh, and the conversation in it is lost. The record
 holds every pid the launch left in front, and accepts the seat while **any** recorded pid is still
 there; no reading of a CLI after its first message was taken when this record was made, though a

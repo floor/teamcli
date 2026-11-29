@@ -135,6 +135,8 @@ export type SeatStateReading = {
   odd?: string;
 };
 
+const HERDR_WORDS: ReadonlySet<string> = new Set(['', 'idle', 'done', 'working', 'blocked']);
+
 export function readSeatState(input: {
   cli: string;
   name: string;
@@ -149,8 +151,10 @@ export function readSeatState(input: {
   const past = reading.limit === 'unproven';
   // A profile herdr cannot report is read from its screen; a wall past its reset is its prompt.
   const base = !herdrUnreliable(input.cli) ? input.status : past ? 'idle' : screenWord(screen);
+  // A herdr word outside its own set is said in a note, unless the profile's screen stands for it.
+  const odd = (herdrUnreliable(input.cli) && screen.kind !== 'unknown') || HERDR_WORDS.has(input.status) ? {} : { odd: input.status };
   const reason = blockedReason(reading, base);
-  if (reason !== null) return { state: `blocked: ${reason}`, screen, ownBox: null };
+  if (reason !== null) return { state: `blocked: ${reason}`, screen, ownBox: null, ...odd };
   if (base === 'working') return { state: 'working', screen, ownBox: null };
   if (base === 'idle' || base === 'done' || past) {
     // The box under a wall past its reset is read as the box it is.
@@ -168,10 +172,5 @@ export function readSeatState(input: {
     const unread = screen.kind === 'unknown' && input.screenText !== undefined && input.screenText.trim() !== '';
     return { state: unread ? 'ready: screen not recognised' : 'ready', screen, ownBox };
   }
-  return {
-    state: 'unknown',
-    screen,
-    ownBox: null,
-    ...(base !== '' && base !== 'unknown' ? { odd: base } : {}),
-  };
+  return { state: 'unknown', screen, ownBox: null, ...odd };
 }
