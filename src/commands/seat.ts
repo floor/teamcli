@@ -35,6 +35,8 @@ import { runRename } from './rename.ts';
 import { runRestart } from './restart.ts';
 import { readAllSessions, type SessionRecord } from '../sessions/registry.ts';
 import { emptySession, liveHold, readState } from '../state.ts';
+import { conditionOfPresence } from '../status/seat-condition.ts';
+import { conditionOfRow } from '../status/state-reading.ts';
 import { limitContextOf } from '../quota/limit-reset.ts';
 import { compare } from '../status/compare.ts';
 import { costText, shortStamp } from './sessions.ts';
@@ -342,7 +344,7 @@ export async function runSeat(argv: string[], rawIo: Io, sources: SeatSources = 
         ['session', session],
         ['role', row.role],
         ['id', row.id ?? '-'],
-        ['status', row.stored ?? row.status],
+        ['status', row.status],
         ['state', row.blind ? `${row.state} (blind)` : row.state],
         ['source', row.state_source],
         ['pane', row.pane ?? '-'],
@@ -397,14 +399,17 @@ function statusJson(row: SeatRegistryRow): Record<string, unknown> {
     cli: row.cli,
     model: row.model,
     effort: row.effort,
-    status: row.stored ?? row.status,
+    // Deprecated, kept for one build: the words of before the closed set (legacy-words.ts).
+    status: row.legacy_status ?? row.status,
+    status_text: row.status,
+    seat_condition: row.condition ?? conditionOfRow({ state: row.status }),
     state: row.state,
     state_source: row.state_source,
     ...(row.blind ? { blind: true as const } : {}),
     last_active: row.last_active,
     pane: row.pane,
     launch_line: row.launch_line,
-    ...(row.presence !== undefined ? { presence: row.presence } : {}),
+    ...(row.presence !== undefined ? { presence: { ...row.presence, seat_condition: conditionOfPresence(row.presence) } } : {}),
     ...(row.presence_unreadable === true ? { presence_unreadable: true as const } : {}),
   };
 }

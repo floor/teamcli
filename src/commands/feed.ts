@@ -1,3 +1,4 @@
+import { conditionOfPresence } from '../status/seat-condition.ts';
 import { lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -827,6 +828,8 @@ function presenceJson(item: Extract<FeedItem, { kind: 'presence' }>): Record<str
     session: event.session,
     seat: event.seat,
     state: event.state,
+    // A transition as the seat's runtime told it: the word is the one it changed to, then.
+    seat_condition: conditionOfPresence({ state: event.state, since: event.ts, live: true }),
     event: event.event,
     source: event.source,
     binding: event.binding,

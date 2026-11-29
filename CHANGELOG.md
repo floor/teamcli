@@ -13,7 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `team status` STATE is one word of a closed set: `working`, `ready`, `blocked: <reason>`, `draft <age>`, `exited`, `not running` or `unknown`, with `, parked`, `, temporary` or `, paused` after it. The document carries the same words; `done`, `idle`, `missing`, `wrong name`, `finished, not yet seen`, `restored, not launched by team` and the `seen` field are gone. A draft is a difference only once it outlasts `unsent_after` while a message waits.
+- `team status` STATE is one word of a closed set: `working`, `ready`, `blocked: <reason>`, `draft <age>`, `exited`, `not running` or `unknown`, with `, parked`, `, temporary` or `, paused` after it. The tables print these words only. A draft is a difference only once it outlasts `unsent_after` while a message waits.
+- `--json` rows of `team status`, `team seats`, `team seat` and `team list --seats`, and presence, carry `seat_condition` (`state`, `reason`, `reason_text`, `since`): the seat's state for a machine, in stable words. `state_text` and `status_text` hold the table's words. `state` and `seen` of `team status`, and `status` of `team seats` and `team seat`, keep the earlier words for one build and are deprecated.
+- `team restart` closes nothing it cannot read: an unread or scrolled-back screen of a live CLI, and a pane that runs another conversation than the recorded one, wait for a readable capture or `--abandon`, and the pane is read again where the close or the signal happens.
 - A seat is bound to its pane by its conversation first, wherever that runs in the session; then by its herdr name on the recorded pane, its own start folder, or its recorded workspace.
 
 ### Fixed
@@ -21,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `team restart` no longer refuses a seat whose last turn ended in a model, provider or quota error as "blocked at a prompt": with the box empty or holding the CLI's own placeholder it is closed without typing and launched again. Dialogs, a person's text, a running turn and an unreadable box still refuse.
 - `team restart` compared pane ids without their session: a lead in a pane of one session was refused the seat in the same pane id of another session as its own.
 - A usage wall no longer holds a seat after its own reset: `team status` reads `ready: limit reset, unproven`, sends are allowed, and one typed wake may run; the same refusal after that wake raises it again. A time with no zone is read late.
-- The watch no longer reports "presence channel unhealthy" for a seat whose CLI is proven mid-turn.
+- The watch no longer reports "presence channel unhealthy" for a seat whose CLI is proven mid-turn when all it measured is that no presence step finished in the window, for up to two hours; a measured failure is still reported.
 
 ## [0.5.24] - 2026-11-23
 

@@ -209,7 +209,7 @@ async function readSeat(name: string, world: Live | null = live()): Promise<{ co
 }
 
 type StatusDoc = {
-  rows: Array<{ name: string; state: string }>;
+  rows: Array<{ name: string; state: string; state_text: string }>;
   differences: Array<{ what: string; repair: string; who: string }>;
 };
 
@@ -257,7 +257,7 @@ describe('writer-06: a Codex seat recognized through the registry binding alone'
     const status = doc.status as Record<string, unknown>;
     expect(status.name).toBe('writer-06');
     expect(status.cli).toBe('codex');
-    expect(status.status).toBe('ready');
+    expect(status.status_text).toBe('ready');
     expect(status.state).toBe('idle');
     expect(status.pane).toBe('w1:p1');
     expect(status.model).not.toBe('-');
@@ -270,7 +270,7 @@ describe('architect: a Claude Code seat recognized through the state copy', () =
     expect(code).toBe(0);
     const status = doc.status as Record<string, unknown>;
     expect(status.cli).toBe('claude-code');
-    expect(status.status).toBe('ready');
+    expect(status.status_text).toBe('ready');
     expect(status.state).toBe('idle');
     expect(status.pane).toBe('w2:p1');
   });
@@ -281,7 +281,7 @@ describe('a Codex seat whose live conversation is not the recorded one', () => {
     const { code, doc } = await readSeat('codex-reviewer');
     expect(code).toBe(0);
     const status = doc.status as Record<string, unknown>;
-    expect(status.status).toBe(DOUBT);
+    expect(status.status_text).toBe(DOUBT);
     expect(status.state).toBe('unknown');
     expect(status.model).toBe('-');
     expect(status.pane).toBe('w3:p1');
@@ -290,7 +290,7 @@ describe('a Codex seat whose live conversation is not the recorded one', () => {
   test('status names the same doubt and the repair that really runs', async () => {
     const { code, doc } = await readStatus(live());
     expect(code).toBe(1);
-    expect(rowOf(doc, 'codex-reviewer')?.state).toBe(DOUBT);
+    expect(rowOf(doc, 'codex-reviewer')?.state_text).toBe(DOUBT);
     const repair = doc.differences.find((difference) => difference.repair === 'team restart codex-reviewer --abandon');
     expect(repair).toBeDefined();
     expect(repair?.what).toContain('codex-reviewer runs GPT Terra 5.6');
@@ -306,14 +306,14 @@ describe('reviewer-agent: a Cursor seat the registry does not bind', () => {
     const { code, doc } = await readSeat('reviewer-agent');
     expect(code).toBe(0);
     const status = doc.status as Record<string, unknown>;
-    expect(status.status).toBe('ready');
+    expect(status.status_text).toBe('ready');
     expect(status.model).not.toBe('-');
   });
 
   test('a screen no profile reads is said in the row, and the model is marked unread', async () => {
     const { doc } = await readStatus(live({ cursorScreen: CURSOR_UNREAD }));
-    const row = rowOf(doc, 'reviewer-agent') as { state: string; model?: string } | undefined;
-    expect(row?.state).toBe('ready: screen not recognised');
+    const row = rowOf(doc, 'reviewer-agent') as { state_text: string; model?: string } | undefined;
+    expect(row?.state_text).toBe('ready: screen not recognised');
     expect(row?.model).toContain('(declared, unread)');
     expect(doc.differences.find((entry) => entry.what.startsWith('reviewer-agent:'))).toBeUndefined();
   });
@@ -327,7 +327,7 @@ describe('reviewer-agent: a Cursor seat the registry does not bind', () => {
     expect(code).toBe(0);
     const status = doc.status as Record<string, unknown>;
     expect(status.cli).toBe('cursor');
-    expect(status.status).toBe('ready');
+    expect(status.status_text).toBe('ready');
     expect(status.state).toBe('idle');
     expect(status.pane).toBe('fixture:reviewer');
   });

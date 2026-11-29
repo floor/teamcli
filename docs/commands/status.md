@@ -19,7 +19,7 @@ A row's STATE is one word from a closed set, and each word has one source:
 - `working` and `ready`: the CLI is busy, or idle at its prompt — herdr's word, and
   `ready: screen not recognised` when the screen under it is one the profile cannot read. herdr's `done`
   (a finished turn nobody has looked at) is `ready`: delivery, wakes, lead notices, restores and
-  swaps treat it exactly as idle, and so does the row, in the table and in `--json` alike.
+  swaps treat it exactly as idle, and so does the row.
 - `blocked: <reason>`: a usage wall (`quota, resets at <time>`, `out of tokens`, or a full
   context the CLI names), `model error`, `API Error <code> on repeated turns`, a `dialog
   (<kind>)`, or a recorded wait for the owner. The screen is read over its whole last turn, not a
@@ -41,6 +41,25 @@ A row's STATE is one word from a closed set, and each word has one source:
 
 A row adds `, parked`, `, temporary` or `, paused` after its word; a paused seat takes no typed
 wake, so its mail waits.
+
+### `seat_condition`, for a machine
+
+Every `--json` row carries `seat_condition`, the same state with stable words, beside `state_text`
+(the table's STATE). `team seats --json` and `team seat --json` carry it on the seat (with
+`status_text`), `team list --seats --json` on each roster seat (from the agent list's word alone: no
+screen is read there), and presence (`seat_presence`, `presence`, and the feed's
+`presence.changed` events) inside its own object.
+
+| Field | Value |
+| --- | --- |
+| `state` | `working`, `ready`, `blocked`, `draft`, `exited`, `not_running` or `unknown` |
+| `reason` | while `blocked`: `dialog`, `usage`, `context_full`, `model_error` or `other`; else `null`. A reader treats a code it does not know as `other` |
+| `reason_text` | the words for a person, or `null`; they may be reworded |
+| `since` | when the state began, ISO 8601, where something recorded it (the draft's first sighting, the wall's first report, the seat's own live presence); else `null` |
+
+Deprecated, kept for one build so that a reader and a writer of different builds agree: a status
+row's `state` and `seen`, and `status` in `team seats` and `team seat`, hold the words of before the
+closed set (`idle`, `done`, `missing`, `wrong name`, `waiting-owner`, `idle (unsent text)`, …). The tables print the new words only.
 
 For a seat whose profile says herdr cannot report it (`herdr_status: unreliable`), the word is
 the screen's instead of herdr's: the idle table reads `ready`, a running turn `working`, any other

@@ -86,8 +86,9 @@ describe('team status', () => {
       const doc = testIo(dir, { kind: 'owner' });
       await runStatus(['--json'], doc, { ...sources(status), home: dir });
       const row = (JSON.parse(doc.out) as { rows: { name: string; state: string; seen?: boolean }[] }).rows.find((one) => one.name === 'codex-acme');
-      expect(row?.state).toBe('ready, parked');
-      expect(row?.seen).toBeUndefined();
+      expect(row).toMatchObject({ state_text: 'ready, parked', seat_condition: { state: 'ready', reason: null } });
+      // Deprecated, kept for one build: herdr's own word and whether a person has seen the turn.
+      expect(row).toMatchObject({ state: `${status}, parked`, seen: status === 'idle' });
     }
   });
 });

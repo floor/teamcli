@@ -1,3 +1,4 @@
+import { SEAT_CONDITION_SCHEMA } from '../status/seat-condition.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdirSync, writeFileSync } from '../host/guarded-fs.ts';
 import { dirname, join } from 'node:path';
@@ -304,6 +305,7 @@ const PRESENCE_PROVENANCE_SCHEMA: JsonSchema = {
     event: { type: 'string', enum: ['turn-start', 'turn-end', 'human-wait', 'session-end'] },
     since: { type: 'string', minLength: 1 },
     live: { type: 'boolean' },
+    seat_condition: SEAT_CONDITION_SCHEMA,
   },
 };
 
@@ -355,13 +357,15 @@ export const STATUS_OUTPUT_SCHEMA: CommandSchemaSpec = {
               role: { type: 'string' },
               nickname: { type: ['string', 'null'] },
               cli: { type: 'string' },
-              state: { type: 'string', minLength: 1 },
+              state: { type: 'string', minLength: 1, description: 'deprecated, kept for one build: read seat_condition' },
+              state_text: { type: 'string', minLength: 1 },
+              seat_condition: SEAT_CONDITION_SCHEMA,
               model: { type: 'string', minLength: 1 },
               effort: { type: ['string', 'null'] },
               last_active: { type: ['string', 'null'] },
               pane: { type: 'string', minLength: 1 },
               reach: { type: 'string', enum: ['socket', 'typed'] },
-              seen: { type: 'boolean' },
+              seen: { type: 'boolean', description: 'deprecated, kept for one build' },
               launch_line: { type: ['string', 'null'] },
               seat_state: { type: 'string' },
               seat_state_source: { type: 'string' },
@@ -525,7 +529,9 @@ export const SEATS_OUTPUT_SCHEMA: CommandSchemaSpec = {
           cli: { type: 'string', minLength: 1 },
           model: { type: 'string', minLength: 1 },
           effort: { type: ['string', 'null'] },
-          status: { type: 'string', minLength: 1 },
+          status: { type: 'string', minLength: 1, description: 'deprecated, kept for one build: read seat_condition' },
+          status_text: { type: 'string', minLength: 1 },
+          seat_condition: SEAT_CONDITION_SCHEMA,
           state: { type: 'string', minLength: 1 },
           state_source: { type: 'string', minLength: 1 },
           presence: PRESENCE_PROVENANCE_SCHEMA,
@@ -771,6 +777,7 @@ export const LIST_OUTPUT_SCHEMA: CommandSchemaSpec = {
                   properties: {
                     name: { type: ['string', 'null'] },
                     status: { type: ['string', 'null'] },
+                    seat_condition: SEAT_CONDITION_SCHEMA,
                     id: { type: ['string', 'null'] },
                     role: { type: ['string', 'null'] },
                     cli: { type: ['string', 'null'] },
@@ -1595,6 +1602,7 @@ export const FEED_OUTPUT_SCHEMA: CommandSchemaSpec = {
               session: { type: 'string' },
               seat: { type: 'string' },
               state: { type: 'string', enum: [...PRESENCE_STATES] },
+              seat_condition: SEAT_CONDITION_SCHEMA,
               event: { type: 'string', enum: [...PRESENCE_EVENTS] },
               source: { type: 'string', enum: [...PRESENCE_WRITER_SOURCES] },
               // The launch binding the transition was written under.
@@ -3071,7 +3079,9 @@ export const SEAT_OUTPUT_SCHEMA: CommandSchemaSpec = {
         cli: { type: 'string', minLength: 1 },
         model: { type: ['string', 'null'] },
         effort: { type: ['string', 'null'] },
-        status: { type: 'string', minLength: 1 },
+        status: { type: 'string', minLength: 1, description: 'deprecated, kept for one build: read seat_condition' },
+        status_text: { type: 'string', minLength: 1 },
+        seat_condition: SEAT_CONDITION_SCHEMA,
         state: { type: 'string', minLength: 1 },
         state_source: { type: 'string', minLength: 1 },
         blind: { type: 'boolean', const: true },

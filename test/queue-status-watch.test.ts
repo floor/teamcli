@@ -304,16 +304,16 @@ test('status shows a full context and a paused seat whose wakes are held', async
   const json = testIo(root, { kind: 'owner' });
   await runStatus(['--file', file, '--json'], json, sources);
   const rows = JSON.parse(json.out).rows as { name: string; state: string }[];
-  expect(rows.find((row) => row.name === 'first')?.state).toBe('blocked: context full: compaction failed, needs a fresh start');
-  expect(rows.find((row) => row.name === 'second')?.state).toBe('ready, paused');
+  expect(rows.find((row) => row.name === 'first')?.state).toBe('blocked (context full: compaction failed, needs a fresh start)');
+  expect(rows.find((row) => row.name === 'second')?.state).toBe('idle, paused — wakes held');
   // A turn that failed on its model (md3io's Kimi seat, 2026-11-28): blocked, never finished.
   live.screens['second:pane'] = readFileSync(new URL('./fixtures/fallback-reads/claude-code/model-fault-kimi-ansi.txt', import.meta.url), 'utf8');
   live.agents.find((agent) => agent.name === 'second')!.status = 'done';
   const again = testIo(root, { kind: 'owner' });
   await runStatus(['--file', file, '--json'], again, sources);
-  expect((JSON.parse(again.out).rows as { name: string; state: string }[]).find((row) => row.name === 'second')?.state).toBe('blocked: model error, paused');
+  expect((JSON.parse(again.out).rows as { name: string; state: string }[]).find((row) => row.name === 'second')?.state).toBe('blocked (model error), paused — wakes held');
   // Out of quota as well: the reset the row names, read as printed (it carries no zone).
-  expect(rows.find((row) => row.name === 'lead')?.state).toBe('blocked: context full and out of quota: compaction failed on the usage limit, resets at 2026-11-29 16:33:28');
+  expect(rows.find((row) => row.name === 'lead')?.state).toBe('blocked (context full and out of quota: compaction failed on the usage limit, resets at 2026-11-29 16:33:28)');
 });
 
 test('a report addressed to two recipients is one line in the log', async () => {
@@ -339,7 +339,7 @@ test('a report addressed to two recipients is one line in the log', async () => 
   expect(log[0]).toContain('resets at 2026-11-29 16:33:28');
 });
 
-test('status reads TeamCLI\'s own leftover exit text as ready with a note, and a person\'s text as a draft', async () => {
+test('status names TeamCLI\'s own leftover exit text, and a person\'s draft as unsent text', async () => {
   // A typed stop's `/exit` left in a box (2026-11-22 on) is TeamCLI's own, never a person's input.
   live.screens['first:pane'] = claudeBox('/exit');
   live.screens['second:pane'] = claudeBox('/exit after the tests pass');
@@ -347,9 +347,8 @@ test('status reads TeamCLI\'s own leftover exit text as ready with a note, and a
   const json = testIo(root, { kind: 'owner' });
   await runStatus(['--file', file, '--json'], json, sources);
   const rows = JSON.parse(json.out).rows as { name: string; state: string }[];
-  expect(rows.find((row) => row.name === 'first')?.state).toBe('ready');
-  expect(JSON.parse(json.out).notes).toContain("first: its box holds TeamCLI's own exit text, left by an earlier typed stop; the watch clears it");
-  expect(rows.find((row) => row.name === 'second')?.state).toMatch(/^draft /);
+  expect(rows.find((row) => row.name === 'first')?.state).toBe("idle (TeamCLI's own exit text, left by an earlier typed stop; the watch clears it)");
+  expect(rows.find((row) => row.name === 'second')?.state).toBe('idle (unsent text)');
 });
 
 test('the watch pass reports a person\'s draft, never TeamCLI\'s own leftover exit text', () => {

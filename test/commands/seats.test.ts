@@ -359,6 +359,8 @@ describe('team seats', () => {
       model: 'Claude Opus 5.5',
       effort: 'high',
       status: 'working',
+      status_text: 'working',
+      seat_condition: { state: 'working', reason: null, reason_text: null, since: null },
       // The seat's own reading, beside `status`: the fresh trace (12s before NOW) over the
       // idle screen, the table's STATE and SOURCE columns.
       state: 'working',
@@ -384,6 +386,8 @@ describe('team seats', () => {
       model: 'Grok 4.7',
       effort: null,
       status: 'stopped',
+      status_text: 'stopped',
+      seat_condition: { state: 'not_running', reason: null, reason_text: null, since: null },
       // A retained seat is done (its process is gone), never judged blind: the table's reading.
       state: 'done',
       state_source: 'process',
@@ -442,7 +446,8 @@ describe('team seats', () => {
     const statusRow = statusDoc.rows.find((row) => row.name === 'deepseek-acme')!;
     // `state` keeps its published meaning on a status row — the comparison's phrase about the
     // record — so the reading rides beside it as seat_state/seat_state_source.
-    expect(statusRow.state).toBe('blocked: dialog');
+    expect(statusRow.state).toBe('blocked');
+    expect(statusRow).toMatchObject({ state_text: 'blocked: dialog', seat_condition: { state: 'blocked', reason: 'dialog' } });
     expect(statusRow).toMatchObject({ seat_state: 'unknown', seat_state_source: 'none', blind: true });
     // Without --all the expanded columns stay out, and the reading is on the row anyway.
     expect(Object.keys(statusRow)).not.toContain('role');
@@ -566,7 +571,7 @@ describe('the reading against a live herdr', () => {
   });
 
   test('a process team did not launch is untrusted: no observed state', async () => {
-    // The comparison calls deepseek-acme `unknown`: the process in its
+    // The comparison calls deepseek-acme `unknown` (`restored, not launched by team` in the deprecated word): the process in its
     // pane is not the one the launch recorded. Its screen and herdr's working word are not the
     // seat's — the reading is TeamCLI's own records, and nothing else: unknown, blind by age.
     updateState(join(dir, '.agents'), (state) => {
@@ -578,7 +583,8 @@ describe('the reading against a live herdr', () => {
     expect(await runSeats(['--file', file, '--json'], io, statusSources)).toBe(0);
     const doc = JSON.parse(io.out) as SeatsJson;
     const row = doc.seats.find((s) => s.name === 'deepseek-acme')!;
-    expect(row.status).toBe('unknown');
+    expect(row.status).toBe('restored, not launched by team');
+    expect(row).toMatchObject({ status_text: 'unknown', seat_condition: { state: 'unknown', reason: null } });
     expect(row.state).toBe('unknown');
     expect(row.state_source).toBe('none');
     expect(row.blind).toBe(true);

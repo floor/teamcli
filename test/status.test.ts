@@ -1020,14 +1020,15 @@ describe('team status', () => {
       // The watch the state records, after the seats' notes: `status` lists it on every run.
       'watch: pane not recorded, pid 1, last heartbeat 60s ago',
     ]);
-    // `state` is the row's STATE, the same closed-set word the table prints; each row also
+    // `state` and `seen` are the deprecated words, byte for byte as they published; `state_text`
+    // is the table's STATE and `seat_condition` the same for a machine; each row also
     // carries the seat's own reading beside it, seat_state/seat_state_source — the expanded
     // table's STATE and SOURCE columns — and no `blind` key here: every row reads a word.
     expect(doc.rows).toEqual([
-      { name: 'claude-coordinator-acme', state: 'working', seat_state: 'idle', seat_state_source: 'cli', seat_wake: PULL_ONLY, model: 'Claude Opus 5.5', pane: paneOf(built(), 'claude-coordinator-acme') },
-      { name: 'codex-acme', state: 'ready, parked', seat_state: 'idle', seat_state_source: 'herdr', seat_wake: TYPED_WAKE, model: 'GPT-6 Sol (declared, unread)', pane: paneOf(built(), 'codex-acme') },
-      { name: 'deepseek-acme', state: 'ready', seat_state: 'done', seat_state_source: 'herdr', seat_wake: PULL_ONLY, model: 'DeepSeek V4.1 Flash (declared, unread)', pane: paneOf(built(), 'deepseek-acme') },
-      { name: 'deepseek-acme-2', state: 'ready', seat_state: 'idle', seat_state_source: 'herdr', seat_wake: PULL_ONLY, model: 'DeepSeek V4.1 Flash (declared, unread)', pane: paneOf(built(), 'deepseek-acme-2') },
+      { name: 'claude-coordinator-acme', state: 'working', state_text: 'working', seat_condition: { state: 'working', reason: null, reason_text: null, since: null }, seat_state: 'idle', seat_state_source: 'cli', seat_wake: PULL_ONLY, model: 'Claude Opus 5.5', pane: paneOf(built(), 'claude-coordinator-acme') },
+      { name: 'codex-acme', state: 'idle (screen not recognised), parked', seen: true, state_text: 'ready, parked', seat_condition: { state: 'ready', reason: null, reason_text: null, since: null }, seat_state: 'idle', seat_state_source: 'herdr', seat_wake: TYPED_WAKE, model: 'GPT-6 Sol (declared, unread)', pane: paneOf(built(), 'codex-acme') },
+      { name: 'deepseek-acme', state: 'done (screen not recognised)', seen: false, state_text: 'ready', seat_condition: { state: 'ready', reason: null, reason_text: null, since: null }, seat_state: 'done', seat_state_source: 'herdr', seat_wake: PULL_ONLY, model: 'DeepSeek V4.1 Flash (declared, unread)', pane: paneOf(built(), 'deepseek-acme') },
+      { name: 'deepseek-acme-2', state: 'idle (screen not recognised)', seen: true, state_text: 'ready', seat_condition: { state: 'ready', reason: null, reason_text: null, since: null }, seat_state: 'idle', seat_state_source: 'herdr', seat_wake: PULL_ONLY, model: 'DeepSeek V4.1 Flash (declared, unread)', pane: paneOf(built(), 'deepseek-acme-2') },
     ]);
   });
 
@@ -1417,7 +1418,8 @@ describe('a model the screen cannot show', () => {
     expect(out).toMatch(/codex-acme\s+ready, parked\s+GPT-6 Sol \(declared, unread\)\s+w2:p1/);
     const doc = JSON.parse((await status('--json')).out);
     expect(doc.rows.find((row: { name: string }) => row.name === 'cursor-acme')).toMatchObject({
-      state: 'ready: screen not recognised',
+      state: 'idle (screen not recognised)',
+      state_text: 'ready: screen not recognised',
       model: 'gemini 4 argon (declared, unread)',
       pane: 'w10:p1',
     });
@@ -1466,7 +1468,9 @@ describe('a pane that no longer holds the process team launched', () => {
     // even while herdr still lists the agent in the pane.
     expect(doc.rows.find((row: { name: string }) => row.name === 'codex-acme')).toEqual({
       name: 'codex-acme',
-      state: 'exited',
+      state: 'missing',
+      state_text: 'exited',
+      seat_condition: { state: 'exited', reason: null, reason_text: null, since: null },
       seat_state: 'done',
       seat_state_source: 'process',
       seat_wake: TYPED_WAKE,
@@ -1516,7 +1520,9 @@ describe('a pane that no longer holds the process team launched', () => {
     // threshold the stale record is blind, which counts as not working.
     expect(doc.rows.find((row: { name: string }) => row.name === 'codex-acme')).toEqual({
       name: 'codex-acme',
-      state: 'unknown',
+      state: 'restored, not launched by team',
+      state_text: 'unknown',
+      seat_condition: { state: 'unknown', reason: null, reason_text: null, since: null },
       seat_state: 'unknown',
       seat_state_source: 'none',
       seat_wake: TYPED_WAKE,

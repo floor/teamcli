@@ -83,6 +83,9 @@ import { continuityIdsOf } from '../registry/resume.ts';
 import { activeSeatsOf, realListSources, type ActiveSeatsSummary, type ListSources, type RosterSeat } from './list.ts';
 import { realSources as realProjectSources, type ProjectSources, type ProjectView } from './projects.ts';
 import * as projectRegistry from '../registry/projects.ts';
+import { legacyDocumentWord, legacyOf } from '../status/legacy-words.ts';
+import { conditionOfPresence, withPresenceSince, type SeatCondition } from '../status/seat-condition.ts';
+import { conditionOfRow } from '../status/state-reading.ts';
 import { limitContextOf } from '../quota/limit-reset.ts';
 import { APPROVAL_REPAIR, compare, orderAndAnnotateDifferences, rowGone, stateWordOf } from '../status/compare.ts';
 import type { Comparison, Difference, Live, WatchDaemonReading } from '../status/compare.ts';
@@ -361,7 +364,13 @@ export interface StatusJson {
      *  null when it writes none. */
     nickname?: string | null;
     cli?: string;
+    /** Deprecated, with `seen`: the words of before STATE became a closed set, for one build. */
     state: string;
+    seen?: boolean;
+    /** The table's STATE. */
+    state_text: string;
+    /** The seat's state for a machine (src/status/seat-condition.ts). */
+    seat_condition: SeatCondition;
     model: string;
     effort?: string | null;
     last_active?: string | null;
@@ -373,7 +382,7 @@ export interface StatusJson {
     seat_state_source?: StateSource;
     /** The native projection behind the reading, canonical word and provenance kept beside the
      *  legacy words; `live` false is last known, shown as itself. */
-    seat_presence?: PresenceObservation;
+    seat_presence?: PresenceObservation & { seat_condition: SeatCondition };
     /** The projection exists but this build cannot read it: unknown, from presence. */
     seat_presence_unreadable?: true;
     /** Whether a message can reach the seat while it is idle, and the facts behind the class
@@ -711,7 +720,9 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
   for (const row of comparison.rows) {
     if (rowGone(row.state)) continue;
     const exempt = row.name === team.orchestrator || row.name === team.operator || isMainOrchestrator(team, row.name);
-    if (wakePauseOf(whole, row.name, exempt) !== null) row.state = `${row.state}, paused`;
+    if (wakePauseOf(whole, row.name, exempt) === null) continue;
+    row.state = `${row.state}, paused`;
+    row.paused = true;
   }
   // The swaps this project waits on, in seat order: the same line `team swap` prints, so the
   // reading says what each one waits for before the proc records below.
@@ -933,13 +944,17 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
           name: row.name,
           ...(extra ? { id: extra.id } : row.id ? { id: row.id } : {}),
           ...(extra ? { role: extra.role, nickname: extra.nickname ?? null, cli: extra.cli } : {}),
-          state: row.state,
+          // Deprecated, kept for one build: the words of before the closed set (legacy-words.ts).
+          state: legacyDocumentWord(row),
+          ...(legacyOf(row).seen === undefined ? {} : { seen: legacyOf(row).seen }),
+          state_text: row.state,
+          seat_condition: withPresenceSince(row.condition ?? conditionOfRow(row), found?.presence),
           model: row.model,
           ...(extra ? { effort: extra.effort, last_active: extra.last_active } : {}),
           pane: row.pane,
           ...(extra ? { launch_line: extra.launch_line } : {}),
           ...(found ? { seat_state: found.state, seat_state_source: found.state_source } : {}),
-          ...(found?.presence !== undefined ? { seat_presence: found.presence } : {}),
+          ...(found?.presence !== undefined ? { seat_presence: { ...found.presence, seat_condition: conditionOfPresence(found.presence) } } : {}),
           ...(found?.presence_unreadable === true ? { seat_presence_unreadable: true as const } : {}),
           ...(found?.wake !== undefined ? { seat_wake: found.wake } : {}),
           ...(found?.blind ? { blind: true as const } : {}),

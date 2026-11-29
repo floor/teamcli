@@ -372,7 +372,7 @@ test('the strong proof still adopts a seat whose conversation ties, and status r
   const row = doc.rows.find((entry) => entry.name === SEAT);
   expect(code, statusIo.out).toBe(0);
   expect(doc.notes.some((line) => line.includes('running in the daemon'))).toBe(true);
-  expect(row?.state).toBe('ready');
+  expect(row?.state).toBe('idle');
   expect(row?.model.toLowerCase()).toBe('grok 4.7');
 });
 

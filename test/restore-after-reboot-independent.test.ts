@@ -473,7 +473,7 @@ test('a lead on the Codex settings dialog stays open and status names the dialog
     differences: { what: string; repair: string }[];
   };
   expect(report.rows.find((row) => row.name === 'cobble')).toMatchObject({
-    state: 'blocked: dialog (Codex settings)', pane: AFTER,
+    state: 'Codex settings dialog', pane: AFTER,
   });
   expect(report.differences.find((row) => row.what === 'cobble: Codex settings dialog')).toBeDefined();
 });

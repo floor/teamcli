@@ -1773,7 +1773,7 @@ describe('team answer', () => {
     const json = testIo(root, { kind: 'owner' });
     expect(await runStatus([...FILE, '--json'], json, sources)).toBe(1);
     const row = (JSON.parse(json.out) as { rows: { name: string; state: string }[] }).rows.find((item) => item.name === 'lead');
-    expect(row?.state).toBe('blocked: waiting for owner (trust)');
+    expect(row?.state).toBe('waiting-owner');
 
     // A waiting lead asks its parent orchestrator even when the trust grant changes.
     revokeTrust(home);

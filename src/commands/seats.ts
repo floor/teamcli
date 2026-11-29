@@ -36,6 +36,9 @@ import { stateThresholds } from '../settings/resolve.ts';
 import { machineLiveness, watchWords } from '../settings/declared.ts';
 import { entityLiveness } from '../entities.ts';
 import { emptySession, isSeatId, liveHold, pauseText, readState, type PauseRecord, type SessionState } from '../state.ts';
+import { legacyDocumentWord } from '../status/legacy-words.ts';
+import { conditionOfPresence, withPresenceSince, type SeatCondition } from '../status/seat-condition.ts';
+import { conditionOfRow } from '../status/state-reading.ts';
 import { limitContextOf } from '../quota/limit-reset.ts';
 import { compare, rowGone, type Comparison, type Difference, type Live } from '../status/compare.ts';
 import { seatWakeOf, wakeCell, type SeatWake } from '../status/wake.ts';
@@ -143,6 +146,10 @@ export type SeatRegistryRow = {
   model: string;
   effort: string | null;
   status: string;
+  /** Deprecated: the word the documents carried as `status` before the closed set. */
+  legacy_status?: string;
+  /** The seat's state for a machine (src/status/seat-condition.ts). */
+  condition?: SeatCondition;
   /** The comparison could not tie the pane's process to the seat: its hook file is not this
    *  seat's record either. */
   untrusted?: true;
@@ -187,7 +194,10 @@ export interface SeatsJson {
     cli: string;
     model: string;
     effort: string | null;
+    /** Deprecated, for one build. */
     status: string;
+    status_text: string;
+    seat_condition: SeatCondition;
     /** The seat's own reading (src/labels/state.ts), the table's STATE and SOURCE columns,
      *  beside `status`, which is the comparison's phrase about the record. */
     state: SeatStateWord;
@@ -390,6 +400,8 @@ export function seatRegistryRows(
       model: row.model,
       effort,
       status: row.state,
+      legacy_status: legacyDocumentWord(row),
+      condition: withPresenceSince(row.condition ?? conditionOfRow(row), reading.presence),
       ...(untrusted ? { untrusted: true as const } : {}),
       state: reading.state,
       state_source: reading.source,
@@ -646,7 +658,10 @@ export async function runSeats(argv: string[], io: Io, sources: SeatsSources = r
           cli: row.cli,
           model: row.model,
           effort: row.effort,
-          status: row.stored ?? row.status,
+          // Deprecated, kept for one build: the words of before the closed set (legacy-words.ts).
+          status: row.legacy_status ?? row.status,
+          status_text: row.status,
+          seat_condition: row.condition ?? conditionOfRow({ state: row.status }),
           state: row.state,
           state_source: row.state_source,
           ...(row.blind ? { blind: true as const } : {}),
@@ -655,7 +670,7 @@ export async function runSeats(argv: string[], io: Io, sources: SeatsSources = r
           launch_line: row.launch_line,
           ...(row.dev_mode === true ? { dev_mode: true } : {}),
           ...(row.start_cwd ? { start_cwd: row.start_cwd } : {}),
-          ...(row.presence !== undefined ? { presence: row.presence } : {}),
+          ...(row.presence !== undefined ? { presence: { ...row.presence, seat_condition: conditionOfPresence(row.presence) } } : {}),
           ...(row.presence_unreadable === true ? { presence_unreadable: true as const } : {}),
           ...(row.wake !== undefined ? { wake: row.wake } : {}),
         })),
