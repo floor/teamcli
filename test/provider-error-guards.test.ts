@@ -117,9 +117,39 @@ describe('nothing is typed into a provider error or a rate limit', () => {
     expect(refusal.at(-1)?.row).toBe(NO_PANE_MESSAGING);
   });
 
-  test('a seat whose screen reads a provider error or a rate limit at the stop gets no signal', async () => {
+  // An explicit stop may end a seat whose last turn ended in an error or a limit, over a box proven
+  // empty. Nothing is ever typed there, and a choice or a person's text is never ended.
+  test('at the stop, a choice dialog gets no signal, whatever row is drawn over it', async () => {
     expect((await stopFrame('codex', codexModelSwitch)).signals).toEqual([]);
-    for (const next of screens) expect((await stopFrame('claude-code', next)).signals).toEqual([]);
+    const captures = Object.values(JSON.parse(readFileSync(new URL('./fixtures/conformance.json', import.meta.url), 'utf8')) as Record<string, unknown>)
+      .find(Array.isArray) as { file: string; cli: string; classify: string }[];
+    const waits = new Set(['permission', 'trust', 'question', 'plan approval', 'confirmation', 'exit question', 'vendor notice', 'feedback survey']);
+    const dialogs = captures.filter((one) => waits.has(one.classify));
+    expect(dialogs.length).toBeGreaterThan(80);
+    for (const one of dialogs) {
+      const frame = readFileSync(new URL(`./fixtures/${one.file}`, import.meta.url), 'utf8');
+      expect((await stopFrame(one.cli, frame)).signals, one.file).toEqual([]);
+    }
+  });
+
+  test('at the stop, an error or a limit over typed text or an unread box gets no signal', async () => {
+    for (const row of [lost, limit]) {
+      const error = row.split('\n')[0]!;
+      for (const frame of [`${error}\n${claudeBox('half a thought')}`, `${error}\n${claudeBox('/exit')}`, `${error}\n`, `${error}\n${claudeBox('').split('\n').slice(0, 1).join('\n')}\n`]) {
+        expect((await stopFrame('claude-code', frame)).signals, frame).toEqual([]);
+      }
+    }
+  });
+
+  test('at the stop, an error or a limit over an empty box is ended: SIGTERM first, SIGKILL only by the guard', async () => {
+    for (const frame of screens) {
+      expect((await stopFrame('claude-code', frame)).signals).toEqual(['11:SIGTERM']);
+      expect((await stopFrame('claude-code', frame, { ignores: ['SIGTERM'] })).signals).toEqual(['11:SIGTERM', '11:SIGKILL']);
+      for (const after of [frame.replace(claudeBox(''), claudeBox('half a thought')), '', codexModelSwitch]) {
+        let reads = 0;
+        expect((await stopFrame('claude-code', () => (reads++ === 0 ? frame : after), { ignores: ['SIGTERM'] })).signals, after).toEqual(['11:SIGTERM']);
+      }
+    }
   });
 
   test('a launch that finds one stops and types nothing', async () => {
