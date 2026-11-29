@@ -170,10 +170,12 @@ would archive to ~/.config/team/archive/beacon-<hash>-20261004T090000Z:
   send-drops (1 file)
 dry run: nothing was archived
 would stop the team:
-+ herdr --session beacon pane run w1:p1 /exit
++ kill -TERM '<claude-keeper CLI pid>'
+    (nothing is typed: its verified CLI process gets SIGTERM, then at most one SIGKILL after 30 s)
   wait until claude-keeper's pane is back at its shell (30 s at most); on a time-out it is left as it is
 + herdr --session beacon workspace close w1
-+ herdr --session beacon pane run w2:p1 /exit
++ kill -TERM '<claude-beacon CLI pid>'
+    (nothing is typed: its verified CLI process gets SIGTERM, then at most one SIGKILL after 30 s)
   wait until claude-beacon's pane is back at its shell (30 s at most); on a time-out it is left as it is
 + herdr --session beacon workspace close w2
 + herdr session stop beacon

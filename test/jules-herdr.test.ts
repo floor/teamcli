@@ -1,13 +1,14 @@
 // herdr 0.7.1 reports a jules pane as no agent, and `unknown` after the rename, while the TUI
 // runs (the profile's comment has the capture). A seat whose profile says its herdr status is
 // unreliable is read from its screen alone: the idle table is free, so `down`, `restart` and
-// `remove` stop it as they stop any free seat, and the one exit key is pressed at that table.
+// `remove` stop it as they stop any free seat, by signal.
 // The screens are the captured 0.1.42 fixtures, and the reading goes through the shipped
 // profile, not a stand-in.
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { keyExit, stateOf, stateOfPane, type ExitIo } from '../src/commands/down.ts';
+import { stateOf, stateOfPane } from '../src/commands/down.ts';
+import { stopFrame } from './helpers/stop-frame.ts';
 import { activeSeatsOf, rosterStatus } from '../src/commands/list.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import type { HerdrAgent } from '../src/herdr.ts';
@@ -33,23 +34,6 @@ function julesPane(over: Partial<{ foreground: string[] | null; shellBack: boole
     shellBack: false,
     processNames: [...julesNames],
     cli: 'jules',
-    ...over,
-  };
-}
-
-function ioOf(screen: () => string, keys: string[], over: Partial<ExitIo> = {}): ExitIo {
-  return {
-    typeText: () => false,
-    sendKey: (key) => {
-      keys.push(key);
-      return true;
-    },
-    pressEnter: () => false,
-    screen,
-    status: () => 'unknown',
-    foreground: () => ['jules'],
-    sleep: async () => {},
-    now: () => 0,
     ...over,
   };
 }
@@ -89,33 +73,12 @@ describe('a profile herdr cannot report is read from its screen', () => {
   });
 });
 
-describe('the jules exit key at a pane herdr reports unknown', () => {
-  test('one ctrl+c at the idle table is the stop', async () => {
-    const keys: string[] = [];
-    expect(await keyExit(ioOf(() => capture('idle'), keys), 'jules', ['ctrl+c'])).toBe(true);
-    expect(keys).toEqual(['ctrl+c']);
-  });
-
-  test('the working card takes no key', async () => {
-    const keys: string[] = [];
-    expect(await keyExit(ioOf(() => capture('working'), keys), 'jules', ['ctrl+c'])).toBe(false);
-    expect(keys).toEqual([]);
-  });
-
-  test('a pane whose foreground is not the CLI takes no key', async () => {
-    const keys: string[] = [];
-    const io = ioOf(() => capture('idle'), keys, { foreground: () => ['zsh'] });
-    expect(await keyExit(io, 'jules', ['ctrl+c'])).toBe('no-agent');
-    expect(keys).toEqual([]);
-  });
-
-  test('nothing but ctrl+c is ever sent, even at a table that reads idle', async () => {
-    const keys: string[] = [];
-    const profile = profileFor('jules');
-    if (profile === null) throw new Error('the jules profile did not load');
-    expect(profile.exitKeys).toEqual(['ctrl+c']);
-    await keyExit(ioOf(() => capture('idle'), keys), 'jules', profile.exitKeys);
-    expect(keys.some((key) => /ctrl[+-]d/i.test(key))).toBe(false);
+describe('the stop of a jules pane herdr reports unknown', () => {
+  test('the idle table is ended by one SIGTERM; a working card and another program get no signal', async () => {
+    expect((await stopFrame('jules', capture('idle'), { status: 'unknown' })).signals).toEqual(['11:SIGTERM']);
+    expect((await stopFrame('jules', capture('working'), { status: 'unknown' })).signals).toEqual([]);
+    expect((await stopFrame('jules', capture('idle'), { status: 'unknown', process: 'zsh' })).signals).toEqual([]);
+    expect(profileFor('jules')?.exitKeys).toEqual(['ctrl+c']);
   });
 });
 

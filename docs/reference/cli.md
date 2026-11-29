@@ -3761,9 +3761,7 @@ Usage:
 
 | Flag | Takes a value | Repeatable | Hidden |
 | --- | --- | --- | --- |
-| `--general` | yes | no | no |
 | `--help` | no | no | no |
-| `--key` | yes | no | no |
 | `-h` | no | no | yes |
 
 ### Positionals
@@ -3789,10 +3787,8 @@ Usage:
 | `--as` | yes | no | no |
 | `--entity` | yes | no | no |
 | `--from-machine` | yes | no | no |
-| `--general` | yes | no | no |
 | `--help` | no | no | no |
 | `--json` | no | no | no |
-| `--key` | yes | no | no |
 | `-h` | no | no | yes |
 
 #### Positionals
@@ -3821,10 +3817,8 @@ Usage:
 | `--approval` | yes | no | no |
 | `--entity` | yes | no | no |
 | `--from-machine` | yes | no | no |
-| `--general` | yes | no | no |
 | `--help` | no | no | no |
 | `--json` | no | no | no |
-| `--key` | yes | no | no |
 | `--reason` | yes | no | no |
 | `--request` | no | no | no |
 | `--seat` | yes | no | no |
@@ -3853,10 +3847,8 @@ Usage:
 | `--as` | yes | no | no |
 | `--entity` | yes | no | no |
 | `--from-machine` | yes | no | no |
-| `--general` | yes | no | no |
 | `--help` | no | no | no |
 | `--json` | no | no | no |
-| `--key` | yes | no | no |
 | `-h` | no | no | yes |
 
 #### Positionals
@@ -3882,10 +3874,8 @@ Usage:
 | `--as` | yes | no | no |
 | `--entity` | yes | no | no |
 | `--from-machine` | yes | no | no |
-| `--general` | yes | no | no |
 | `--help` | no | no | no |
 | `--json` | no | no | no |
-| `--key` | yes | no | no |
 | `--stdin` | no | no | no |
 | `-h` | no | no | yes |
 
@@ -3913,10 +3903,8 @@ Usage:
 | Flag | Takes a value | Repeatable | Hidden |
 | --- | --- | --- | --- |
 | `--entity` | yes | no | no |
-| `--general` | yes | no | no |
 | `--help` | no | no | no |
 | `--json` | no | no | no |
-| `--key` | yes | no | no |
 | `-h` | no | no | yes |
 
 #### Positionals
@@ -3942,10 +3930,8 @@ Usage:
 | `--as` | yes | no | no |
 | `--entity` | yes | no | no |
 | `--from-machine` | yes | no | no |
-| `--general` | yes | no | no |
 | `--help` | no | no | no |
 | `--json` | no | no | no |
-| `--key` | yes | no | no |
 | `--stdin` | no | no | no |
 | `--subject` | yes | no | no |
 | `-h` | no | no | yes |
@@ -3974,10 +3960,8 @@ Usage:
 | Flag | Takes a value | Repeatable | Hidden |
 | --- | --- | --- | --- |
 | `--entity` | yes | no | no |
-| `--general` | yes | no | no |
 | `--help` | no | no | no |
 | `--json` | no | no | no |
-| `--key` | yes | no | no |
 | `-h` | no | no | yes |
 
 #### Positionals

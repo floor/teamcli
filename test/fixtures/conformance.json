@@ -414,7 +414,7 @@
       "provenance": "constructed"
     },
     {
-      "file": "codex/2026-11-28/exit-leftover-ansi.txt",
+      "file": "exit-typing/codex-exit-leftover-ansi.txt",
       "cli": "codex",
       "classify": "unsent",
       "composer": "unsent",

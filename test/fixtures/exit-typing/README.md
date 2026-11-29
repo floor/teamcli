@@ -2,6 +2,8 @@
 
 What `team down` and `team remove` see between typing an exit text and the Enter, captured on
 2026-10-06 to prove `typeExit` (src/commands/down.ts) against real screens.
+Stops type nothing any more (src/launch/stop-signal.ts) and `typeExit` is gone; the captures now
+prove what the live stop reads (`endSeatCli`).
 
 Captured with herdr 0.7.1, `pane read <pane> --source visible --lines 200 --format ansi` — the
 call and window `down`'s own screen reader makes (`paneRead(pane, 200, session)`), CRLF folded to
@@ -34,6 +36,12 @@ reads the box between the send and the Enter and only presses Enter on the secon
   an argument. Reads `unsent`, but the box does not read back as `/exit`: this is the screen the
   Enter must never go to, and the first row that differs is `/exit now`. Captured the same way,
   in the same pane as the pair above (its previous text cleared with the profile's `ctrl+c`).
+
+One frame is from another day: the tail of a live Codex seat's pane on 2026-11-28, ANSI kept, its
+Codex version not recorded. It names no path, account or seat.
+
+- `codex-exit-leftover-ansi.txt`: an idle Codex pane with `/exit` left unsent by a typed stop: the
+  input row, two empty box rows, the status row. Reads `unsent`.
 
 ## A seat with background work
 

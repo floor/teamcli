@@ -721,7 +721,7 @@ describe('wakeUnreadDrops', () => {
     });
 
     // The live Codex frame of 2026-11-28: `› /exit` over an empty frame row, then the status row.
-    const LIVE_EXIT = readFileSync(new URL('./fixtures/codex/2026-11-28/exit-leftover-ansi.txt', import.meta.url), 'utf8');
+    const LIVE_EXIT = readFileSync(new URL('./fixtures/exit-typing/codex-exit-leftover-ansi.txt', import.meta.url), 'utf8');
 
     test('the live Codex leftover frame is cleared with no mail waiting', async () => {
       const { made, team } = codexLead();

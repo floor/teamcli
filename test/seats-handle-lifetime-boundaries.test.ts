@@ -24,7 +24,7 @@ import { storePath, writeApproval } from '../src/store/store.ts';
 import type { Live } from '../src/status/compare.ts';
 import type { Machine } from '../src/watch/machine.ts';
 import { CLAUDE_IDLE, claudeBox, gitEnv, testIo, recordRenames } from './helpers.ts';
-import { stopIoFor } from './helpers/stop-io.ts';
+import { stopIoFor, exitedStopIo } from './helpers/stop-io.ts';
 
 const NOW = new Date('2026-10-15T12:30:00Z');
 const IDLE = CLAUDE_IDLE;
@@ -211,6 +211,7 @@ function removeSources(agents: HerdrAgent[]): RemoveSources {
     stopSession: () => false,
     deleteSession: () => false,
     kill: () => false,
+    stopIo: exitedStopIo('/nonexistent'),
     sleep: async () => {},
     now: () => NOW,
   };

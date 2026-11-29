@@ -142,6 +142,14 @@ const MUTABLE: Record<string, string> = {
   // E6: the hosted watch's floor-pass throttle (one pass a minute per root, this process only),
   // and the receipt store's fixed set of terminal kinds.
   'src/queue/floor.ts: lastFloorPass': 'process',
+  // Since when this process has read a root's actor list as unreadable, on an unbroken run of its
+  // own floor checks (no hosted line makes one): keyed by the root, ended by a readable list.
+  'src/queue/floor.ts: actorsUnreadableSince': 'process',
+  'src/queue/handover.ts: previewWorkspaces': 'test',
+  'src/quota/token-fallback.ts: API_ERROR_PASSES': 'constant',
+  'src/send/main-pane-fallback.ts: PUSH_LEGS': 'constant',
+  // Keyed by one wake's own fenced host object, dropped with it.
+  'src/send/typed-wake.ts: reopeners': 'content',
   // The ids this process itself stamped.
   'src/queue/mail-tree.ts: stampedHere': 'process',
   'src/queue/receipt-store.ts: TERMINAL': 'constant',

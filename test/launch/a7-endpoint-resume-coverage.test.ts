@@ -27,6 +27,7 @@ import { teamIdOf } from '../../src/registry/teams.ts';
 import { readState, updateState } from '../../src/state.ts';
 import { emptySession } from '../../src/state.ts';
 import { gitEnv, testIo } from '../helpers.ts';
+import { stopIoFor } from '../helpers/stop-io.ts';
 
 const NOW = new Date('2026-10-31T09:00:00Z');
 const STATE_DIR = '/tmp/acme/.agents';
@@ -41,7 +42,6 @@ const RESUMED = withResume('codex', LINE, RECORDED) as string;
 const IDLE = readFileSync(new URL('../fixtures/codex/0.161.0/idle.txt', import.meta.url), 'utf8')
   .replace('gpt-5.6-terra', 'gpt-6.1-sol')
   .replace('GPT-5.6-Terra', 'GPT-6.1-Sol');
-const EXIT_TYPED = readFileSync(new URL('../fixtures/codex/0.161.0/exit-typed.txt', import.meta.url), 'utf8');
 
 describe('the launch seam starts the endpoint from the resumed command', () => {
   type Seen = { dir: string; session: string; seat: string; cwd?: string; config?: string[]; pane?: string };
@@ -177,7 +177,7 @@ function makeFixture(): Fixture {
   return { base, root, home, file, dir };
 }
 
-type Did = { typed: string[]; pasted: string[]; closed: string[]; created: number; runs: string[] };
+type Did = { signals: string[]; typed: string[]; pasted: string[]; closed: string[]; created: number; runs: string[] };
 
 /** A synthetic restart world: one recorded Codex pane whose process is still the one team
  *  launched, a registry binding, and a launcher that paints the new pane as the CLI's own idle
@@ -187,7 +187,7 @@ function makeHarness(
   fixture: Fixture,
   opts: { liveSession?: string; phantomSession?: string; endpoint?: { configs: (string[] | undefined)[] } },
 ): { sources: RestartSources; did: Did } {
-  const did: Did = { typed: [], pasted: [], closed: [], created: 0, runs: [] };
+  const did: Did = { typed: [], signals: [], pasted: [], closed: [], created: 0, runs: [] };
   let workerAlive = true;
   let oldText = IDLE;
   let shelled = false;
@@ -224,14 +224,13 @@ function makeHarness(
   const downLaunch: DownLaunch = {
     typeText(_session, _pane, text) {
       did.typed.push(text);
-      oldText = text === '/exit' ? EXIT_TYPED : IDLE.replace('› Ask Codex to do anything', `› ${text}`);
+      oldText = IDLE.replace('› Ask Codex to do anything', `› ${text}`);
       return true;
     },
     sendKey: () => true,
-    pressEnter() {
-      shelled = true;
-      return true;
-    },
+    pressEnter: () => true,
+    // The stop signals the recorded CLI, with nothing typed, and the pane is back at its shell.
+    stopIo: stopIoFor(fixture.dir, { running: () => !shelled, end: () => { shelled = true; }, signals: did.signals, name: 'codex' }),
     agentPanes: () => currentAgents().map((agent) => agent.pane),
     closeWorkspace(_session, workspace) {
       did.closed.push(workspace);
@@ -395,6 +394,8 @@ describe('a managed restart of a seat whose pane still runs the recorded convers
     expect(await runRestart(['worker'], io, run.sources)).toBe(0);
     expect(io.err).toBe('');
     expect(run.did.closed).toContain('ws-old');
+    expect(run.did.typed).toEqual([]);
+    expect(run.did.signals).toEqual(['201:SIGTERM']);
     // One launch, selecting exactly the recorded thread, with the permission flags shed.
     expect(run.did.runs).toHaveLength(1);
     const command = run.did.runs[0] ?? '';
@@ -430,6 +431,8 @@ describe('a managed restart of a seat whose pane still runs the recorded convers
     // The refusal line names what was seen, and the launch line carries no resume at all.
     expect(io.err).toContain('team restart: worker: not resuming its recorded session (its live agent session is not the recorded one)');
     expect(run.did.closed).toContain('ws-old');
+    expect(run.did.typed).toEqual([]);
+    expect(run.did.signals).toEqual(['201:SIGTERM']);
     expect(run.did.runs).toHaveLength(1);
     const command = run.did.runs[0] ?? '';
     expect(command.match(/(?:^|\s)resume(?=\s|$)/g)).toBeNull();

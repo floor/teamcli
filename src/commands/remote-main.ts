@@ -1,4 +1,4 @@
-// `team remote-main`: the entity's main orchestrator of another machine (FLO-1665).
+// `team remote-main`: the entity's main orchestrator of another machine.
 //
 // On a machine that runs some of an entity's teams while the entity's main orchestrator runs on
 // another machine (a server, with the orchestrator on the Mac):

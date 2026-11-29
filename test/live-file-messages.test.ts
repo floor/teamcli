@@ -117,6 +117,16 @@ const ALLOWED: ReadonlyArray<{ literal: RegExp; why: string }> = [
   // the door's own flags.
   { literal: /^--request (?:files a card and runs nothing: --dry-run belongs to --approval|and --approval ask for a re-attach: name the pane with --pane)$/, why: "register's invocation refusals name the owner-seat door's --request and --approval flags" },
   { literal: /^--request and --approval ask the owner to re-attach a seat whose record lost its pane; \$\{why\}; nothing was asked$/, why: "register refuses the owner-seat form where there is no re-attach to ask for" },
+  // An answered request run again, the carried request's export, and the owner-seat form of a send
+  // grant: each names the door's own `--approval` flag or the `approvals` command.
+  { literal: /^run the command again with --approval \$\{id\}$/, why: "approvals answer's next step names the owner-seat door's --approval flag" },
+  { literal: /^team approvals export \$\{made\.record\.request_id\} --out <file>$/, why: "init's next step on a pinned machine names the approvals command that carries its request" },
+  { literal: /^--\$\{args\.values\.approval !== undefined \? 'approval' : 'reason'\} belongs to the owner-seat form of --send: /, why: "grant's invocation refusal names the owner-seat door's flags" },
+  { literal: /^\$\{pin\.why\}; no owner-seat approval is possible on this machine$/, why: "init's refusal where the pinned owner seat cannot be read: the owner's answer to one request" },
+  { literal: /^on this machine --execute writes the skeleton the owner approved; it takes no --restore or --from-archive$/, why: "init on a pinned machine: the owner's answer to one carried request, not an approval copy" },
+  // `team remote-main allow`: the owner's signed answer to one request, and its refusal id.
+  { literal: /^only the owner's signed answer allows a main orchestrator of another machine: run this with --request, then with --approval <id> once the owner answered$/, why: "remote-main allow names the owner-seat door's flags" },
+  { literal: /^remote-main\.approval-refused$/, why: "remote-main's owner-seat refusal id, a key in the JSON envelope" },
   { literal: /^--approval runs the recorded batch and takes no --do$/, why: "batch's --approval runs the recorded list and takes no further command" },
   // `approvals` and `init`'s two owner doors, in role words: only the owner revokes a standing
   // rule or changes an approval mode, and this call is refused. Neither tells the caller to

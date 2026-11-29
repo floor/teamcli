@@ -565,11 +565,14 @@ function cappedPreview(line: string): string {
  *  inside a URL is not one: the character before it is part of the URL. */
 const PREVIEW_PATH = /(?<![\w.:/~-])(?:~\/|\/)(?:[^\s/`'"()<>[\]{}]+\/){2,}[^\s/`'"()<>[\]{}]*/gu;
 
-/** The folders the machine's teams live in (each registered root's parent), longest first, read
- *  once per process. A preview shows a path under one of them relative to it: `briefs/x.md`, not
- *  the machine's whole path. Unreadable registry: none, and the paths only lose the home folder. */
+/** Tests only: the workspaces the preview uses instead of the registry's. */
 let previewWorkspaces: string[] | null = null;
 
+/** The folders the machine's teams live in (each registered root's parent), longest first, read
+ *  from the registry each time, whose parse cache keeps that cheap: a long-lived process sees a
+ *  team registered after it started. A preview shows a path under one of them relative to it:
+ *  `briefs/x.md`, not the machine's whole path. Unreadable registry: none, and the paths only lose
+ *  the home folder. */
 function workspacesForPreview(): string[] {
   if (previewWorkspaces !== null) return previewWorkspaces;
   const parents = new Set<string>();
@@ -580,8 +583,7 @@ function workspacesForPreview(): string[] {
   } catch {
     // The preview never fails a delivery: no workspaces, paths shortened by the home folder only.
   }
-  previewWorkspaces = [...parents].filter((folder) => folder.split('/').length > 2).sort((a, b) => b.length - a.length);
-  return previewWorkspaces;
+  return [...parents].filter((folder) => folder.split('/').length > 2).sort((a, b) => b.length - a.length);
 }
 
 /** For tests: the workspaces the preview uses instead of the registry's; null reads it again. */

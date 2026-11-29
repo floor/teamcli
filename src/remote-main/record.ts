@@ -1,4 +1,4 @@
-// The remote main orchestrator (FLO-1665): an entity's main orchestrator runs on one machine (the
+// The remote main orchestrator: an entity's main orchestrator runs on one machine (the
 // Mac) and some of its teams on another (a server). On the server, this record is the owner's
 // signed word that one seat of the other machine is the entity's main orchestrator here: it names
 // the entity, the seat (`<seat>@<team>`) and the machine it runs on.

@@ -373,28 +373,6 @@ export type Op =
    *  workspace carries its pane and workspace here; the plan made no new workspace for it. */
   | { do: 'bus'; label: string; command: string; pane?: string; workspace?: string }
   | {
-      do: 'type';
-      seat: string;
-      pane: string;
-      text: string;
-      /** Close the workspace when this ask fails. The owner's `--abandon`. */
-      closeUnasked?: boolean;
-      workspace?: string;
-      /** What the failure line names when the seat is left: `team down --abandon closes it`. */
-      unasked?: string;
-    }
-  | {
-      /** A CLI that exits by key: the keys are pressed in order at its idle screen. */
-      do: 'keys';
-      seat: string;
-      pane: string;
-      cli: string;
-      keys: readonly string[];
-      closeUnasked?: boolean;
-      workspace?: string;
-      unasked?: string;
-    }
-  | {
       /** Ends the seat's CLI process (src/launch/stop-signal.ts): the verified pid gets SIGTERM,
        *  the pane is waited on for `seconds`, then that same pid gets at most one SIGKILL. Nothing
        *  is typed into the pane. */
@@ -428,6 +406,9 @@ export type Op =
       /** What the seat's line says instead of `stopped`. The bare-shell close names what it
        *  saw in the pane. */
       said?: string;
+      /** The close of a seat whose CLI has left: proven again right before it
+       *  (`Host.closeProblem`). Absent on an `--abandon` close, the explicit way past it. */
+      vacated?: { pane: string; unasked?: string; notStarted?: true };
     }
   | {
       /** `--abandon` only: answer the seat's prompt with the profile's safe keys, after saving
@@ -2402,6 +2383,8 @@ export interface DownSeat {
   /** The seat's box holds exactly the profile's exit text — left by an earlier run that never
    *  confirmed it — and the profile carries the key that empties the box. */
   exitInBox?: boolean;
+  /** The pane shows the profile's not-started screen: nothing ran there. */
+  notStarted?: true;
   /** The pane already shows this CLI's framed exit question. This run did not ask it. */
   atExitQuestion?: boolean;
   /** Herdr has not named this pane. The state records it for this seat: close it, type nothing,
@@ -2494,6 +2477,15 @@ export function downPlan(input: DownInput): Step[] {
       left++;
       continue;
     }
+    // Every close below proves the pane again, whatever the caller inferred: only the explicit
+    // `--abandon` of an admitted caller (`closeUnasked`) does not ask.
+    const vacated = input.closeUnasked ? {} : {
+      vacated: {
+        pane: seat.pane,
+        ...(input.unasked ? { unasked: input.unasked } : {}),
+        ...(seat.notStarted ? { notStarted: true as const } : {}),
+      },
+    };
     // A pane herdr names as this seat, whose process is not the launched one, and which the
     // caller's `--abandon` takes: its conversation is not this run's to answer, so nothing is
     // typed into it. The workspace close ends whatever is in front.
@@ -2507,6 +2499,7 @@ export function downPlan(input: DownInput): Step[] {
           seat: seat.name,
           workspace: seat.workspace,
           said: 'its process is not the launched one; its workspace was closed without typing',
+          ...vacated,
         },
       });
       continue;
@@ -2515,6 +2508,22 @@ export function downPlan(input: DownInput): Step[] {
       const said = seat.title
         ? `titled ${seat.title}, not its seat name; the state records its pane and workspace, so its workspace was closed`
         : 'created for this seat and never named; its workspace was closed';
+      // A CLI may run there: it is stopped as any seat's, by its record and the same guard, and the
+      // workspace closes only once it is proven left.
+      const profile = profileFor(seat.cli);
+      if (profile && !input.closeUnasked) {
+        steps.push({
+          kind: 'run',
+          argv: ['kill', '-TERM', `<${seat.name} CLI pid>`],
+          note: `nothing is typed: its verified CLI process gets SIGTERM, then at most one SIGKILL after ${profile.exitTimeout} s`,
+          do: { do: 'end', seat: seat.name, pane: seat.pane, cli: profile.cli, seconds: profile.exitTimeout, ...(input.unasked ? { unasked: input.unasked } : {}) },
+        });
+        steps.push({
+          kind: 'wait',
+          text: `until ${seat.name}'s pane is back at its shell (${profile.exitTimeout} s at most); on a time-out it is left as it is`,
+          do: { do: 'gone', seat: seat.name, pane: seat.pane, cli: profile.cli, seconds: profile.exitTimeout, ...(input.unasked ? { unasked: input.unasked } : {}) },
+        });
+      }
       steps.push({
         kind: 'run',
         argv: herdr(session, 'workspace', 'close', seat.workspace),
@@ -2526,6 +2535,7 @@ export function downPlan(input: DownInput): Step[] {
           seat: seat.name,
           workspace: seat.workspace,
           said,
+          ...vacated,
         },
       });
       continue;
@@ -2537,7 +2547,7 @@ export function downPlan(input: DownInput): Step[] {
           kind: 'run',
           argv: herdr(session, 'workspace', 'close', seat.workspace),
           note: 'abandoned: nothing was typed',
-          do: { do: 'close', seat: seat.name, workspace: seat.workspace },
+          do: { do: 'close', seat: seat.name, workspace: seat.workspace, ...vacated },
         });
         continue;
       }
@@ -2570,7 +2580,7 @@ export function downPlan(input: DownInput): Step[] {
           kind: 'run',
           argv: herdr(session, 'workspace', 'close', seat.workspace),
           note: 'its CLI had exited; closed without typing',
-          do: { do: 'close', seat: seat.name, workspace: seat.workspace, said: 'its CLI had exited; its workspace was closed' },
+          do: { do: 'close', seat: seat.name, workspace: seat.workspace, said: 'its CLI had exited; its workspace was closed', ...vacated },
         });
         continue;
       }
@@ -2583,7 +2593,7 @@ export function downPlan(input: DownInput): Step[] {
           kind: 'run',
           argv: herdr(session, 'workspace', 'close', seat.workspace),
           note: 'abandoned: nothing was typed',
-          do: { do: 'close', seat: seat.name, workspace: seat.workspace },
+          do: { do: 'close', seat: seat.name, workspace: seat.workspace, ...vacated },
         });
         continue;
       } else if (!(seat.state === 'unsent' && seat.exitInBox)) {
@@ -2623,7 +2633,12 @@ export function downPlan(input: DownInput): Step[] {
     steps.push({
       kind: 'run',
       argv: herdr(session, 'workspace', 'close', seat.workspace),
-      do: { do: 'close', seat: seat.name, workspace: seat.workspace },
+      do: {
+        do: 'close',
+        seat: seat.name,
+        workspace: seat.workspace,
+        ...vacated,
+      },
     });
   }
 

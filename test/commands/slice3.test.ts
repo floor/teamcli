@@ -806,10 +806,12 @@ describe('team down', () => {
     expect(run.code).toBe(0);
     expect(run.out).toBe(
       [
-        '+ herdr --session acme-web pane run claude-coordinator-acme:p1 /exit',
+        "+ kill -TERM '<claude-coordinator-acme CLI pid>'",
+        '    (nothing is typed: its verified CLI process gets SIGTERM, then at most one SIGKILL after 30 s)',
         "  wait until claude-coordinator-acme's pane is back at its shell (30 s at most); on a time-out it is left as it is",
         '+ herdr --session acme-web workspace close claude-coordinator-acme',
-        '+ herdr --session acme-web pane run deepseek-acme:p1 /exit',
+        "+ kill -TERM '<deepseek-acme CLI pid>'",
+        '    (nothing is typed: its verified CLI process gets SIGTERM, then at most one SIGKILL after 30 s)',
         "  wait until deepseek-acme's pane is back at its shell (30 s at most); on a time-out it is left as it is",
         '+ herdr --session acme-web workspace close deepseek-acme',
         '  skip deepseek-acme-2: is working (`--wait` waits for it); left running',
@@ -833,7 +835,7 @@ describe('team down', () => {
     );
     const lead = await down(['--dry-run'], COORDINATOR);
     expect(lead.out).toStartWith(
-      "  skip claude-coordinator-acme: left running; only the owner stops the orchestrator's or the operator's seat\n+ herdr --session acme-web pane run deepseek-acme:p1 /exit\n",
+      "  skip claude-coordinator-acme: left running; only the owner stops the orchestrator's or the operator's seat\n+ kill -TERM '<deepseek-acme CLI pid>'\n",
     );
     expect(lead.out).not.toContain('! down would refuse');
 
@@ -915,14 +917,14 @@ describe('team down', () => {
       screen: () => ({ kind: 'permission' }),
     });
     expect(blocked.out).toContain('deepseek-acme: is blocked at a prompt, which `team` never answers; left running');
-    expect(blocked.out).not.toContain('pane run deepseek-acme');
+    expect(blocked.out).not.toContain('<deepseek-acme CLI pid>');
 
     const unsent = await down(['--dry-run'], OWNER, {
       agents: () => [agent('deepseek-acme', 'idle')],
       screen: () => ({ kind: 'unsent' }),
     });
     expect(unsent.out).toContain('deepseek-acme: holds unsent text in its input box; left running');
-    expect(unsent.out).not.toContain('pane run deepseek-acme');
+    expect(unsent.out).not.toContain('<deepseek-acme CLI pid>');
   });
 
   test('a Cursor queue screen is working: its pane is not typed into', async () => {
@@ -936,7 +938,7 @@ describe('team down', () => {
       screen: () => queued,
     });
     expect(run.out).toContain('deepseek-acme: is working (`--wait` waits for it); left running');
-    expect(run.out).not.toContain('pane run deepseek-acme');
+    expect(run.out).not.toContain('<deepseek-acme CLI pid>');
   });
 
   test('--dry-run on a session that is not running, or a silent herdr', async () => {

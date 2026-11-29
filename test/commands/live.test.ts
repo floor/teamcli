@@ -26,6 +26,7 @@ import { validateTeamFile } from '../../src/file/validate.ts';
 import { watchLabel } from '../../src/watch/pane.ts';
 import { GENERAL_BRIEF_SHA256, currentBriefClaim, generalBriefBody, generalBriefId } from '../../src/launch/general-brief.ts';
 import { agyMismatchedFrame, CLAUDE_IDLE, claudeBox, testIo } from '../helpers.ts';
+import { stopIoFor, type FakeCli, exitedStopIo } from '../helpers/stop-io.ts';
 
 const EXAMPLE = readFileSync(join(import.meta.dir, '../fixtures/example.yaml'), 'utf8').replace('parked: true', 'stopped: true');
 const fine: Machine = { loadPerCore: 1, memoryFree: 50, diskFree: 200e9, swapTotal: 9e9, swapFree: 8e9, swapUsed: 1e9, pressure: 'normal' };
@@ -2459,7 +2460,15 @@ describe('team up, a session that was restored', () => {
       return pane === 'synthetic-ws-93:p1' ? IDLE : text(session, pane);
     };
     made.launch.typeText = (_session, pane, text) => { keys.push(`type ${pane} ${text}`); return true; };
-    made.launch.pressEnter = (_session, pane) => { keys.push(`enter ${pane}`); if (pane === 'synthetic-ws-93:p1') restoredPhase = 'shell'; return true; };
+    made.launch.pressEnter = (_session, pane) => { keys.push(`enter ${pane}`); return true; };
+    // The stop types nothing: it signals the bare restored CLI, and the pane is back at its shell.
+    const signals: string[] = [];
+    made.launch.stopIo = stopIoFor(join(root, '.agents'), {
+      running: () => restoredPhase === 'running',
+      end: () => { restoredPhase = 'shell'; },
+      processes: (pane, session) => read(session, pane),
+      signals,
+    });
 
     const io = testIo(root, { kind: 'owner' });
     const code = await runUp(
@@ -2482,8 +2491,8 @@ describe('team up, a session that was restored', () => {
 
     expect(code, io.out + io.err).toBe(0);
     // The shell's own pane is launched in again — nothing is created or closed for it. The pane
-    // that holds the bare CLI stays in its workspace: only its exit word is typed, then its
-    // recorded launch runs in that same pane. The
+    // that holds the bare CLI stays in its workspace: its CLI is signalled with nothing typed, then
+    // its recorded launch runs in that same pane. The
     // coordinator's name is still in the agent list; that does not keep a shell.
     expect(made.closes).toEqual([]);
     const before = (at: string, n: number) => calls.slice(0, calls.indexOf(at)).slice(-n);
@@ -2495,7 +2504,8 @@ describe('team up, a session that was restored', () => {
     expect(before(`run ${coord}`, 1)).toEqual([`process ${coord}`]);
     expect(calls).not.toContain('close synthetic-ws-91');
     expect(calls).not.toContain('close synthetic-ws-93');
-    expect(keys).toEqual(['type synthetic-ws-93:p1 /exit', 'enter synthetic-ws-93:p1']);
+    expect(keys).toEqual([]);
+    expect(signals).toEqual(['500:SIGTERM']);
     expect(made.runs.filter(({ pane }) => untouched.includes(pane)).map(({ pane }) => pane)).toEqual(['synthetic-ws-93:p1']);
     expect(made.runs.find(({ pane }) => pane === coord)?.command).toContain('--append-system-prompt');
     expect(made.runs.find(({ pane }) => pane === coord)?.command).toContain('Agent: Claude Opus 5.5 · project coordinator');
@@ -2549,7 +2559,7 @@ describe('team up, a session that was restored', () => {
     made.seed('synthetic-ws-92:p1', terra, true);
     made.seed('synthetic-ws-93:p1', IDLE, true);
     made.session = 'running';
-    // The deepseek pane goes back to its shell once its exit word is entered.
+    // The deepseek pane goes back to its shell once its CLI is signalled.
     let deepseekExited = false;
     made.launch.processInfo = (_session, pane) => {
       if (pane === 'synthetic-ws-92:p1') return { shell: 800, foreground: [801] };
@@ -2571,8 +2581,6 @@ describe('team up, a session that was restored', () => {
     const read = made.launch.paneText;
     made.launch.paneText = (session, pane) => (pane === codexPane && holding ? boxed() : read(session, pane));
     made.launch.typeText = (_session, pane, text) => {
-      // The deepseek seat's exit word: its own pane, read back as typed below.
-      if (pane === 'synthetic-ws-93:p1') { keys.push(`type ${text}`); deepseekExited = text === '/exit'; return true; }
       codexPane = pane;
       typedLine = text;
       holding = true;
@@ -2581,6 +2589,13 @@ describe('team up, a session that was restored', () => {
     };
     made.launch.pressEnter = () => { holding = false; status = 'working'; keys.push('enter'); return true; };
     made.launch.agentStatus = (_session, pane) => (pane === codexPane ? status : 'idle');
+    const signals: string[] = [];
+    made.launch.stopIo = stopIoFor(join(root, '.agents'), {
+      running: (pane) => pane === 'synthetic-ws-93:p1' && !deepseekExited,
+      end: () => { deepseekExited = true; },
+      processes: (pane, session) => made.launch.processInfo!(session, pane),
+      signals,
+    });
     // The execute pass re-reads the host's agent list directly before the close; once synthetic-ws-92 is
     // closed the seat is gone from it, as herdr would report. Names this run's own renames put
     // on the panes it launches ride along: the repaired codex seat is named in its new pane.
@@ -2622,11 +2637,13 @@ describe('team up, a session that was restored', () => {
     expect(relaunched).toHaveLength(1);
     expect(relaunched[0]?.command).toContain('resume kept');
     // The deepseek seat runs through a launcher (`team-deepseek`) that the host's restore did not
-    // re-run (its pids are not the ones team launched): it is exited in place and launched again
+    // re-run (its pids are not the ones team launched): its CLI is signalled in place and launched again
     // through its own line, its conversation resumed (17 Nov restart; review round 3).
     const deepseek = made.runs.filter(({ pane, command }) => pane === 'synthetic-ws-93:p1' && command.includes('team-deepseek'));
     expect(deepseek).toHaveLength(1);
     expect(deepseek[0]?.command).toContain('--resume kept');
+    expect(signals).toEqual(['901:SIGTERM']);
+    expect(codexPane).not.toBe('synthetic-ws-93:p1');
     expect(io.err).not.toContain('  restored; left as it is\n');
     const seats = readState(join(root, '.agents')).sessions['acme-web']?.seats ?? {};
     expect(seats['codex-acme']).toMatchObject({ stage: 'ready' });
@@ -4638,6 +4655,7 @@ test('a mismatched model leaves its pane recorded, and the corrected file lets u
     },
     deleteSession: () => true,
     kill: () => true,
+    stopIo: exitedStopIo(join(root, '.agents')),
     sleep: async () => {},
     now: () => NOW,
   };
@@ -5439,30 +5457,27 @@ describe('team down, live', () => {
     const killed: number[] = [];
     const stopped: string[] = [];
     const deleted: string[] = [];
+    const signals: string[] = [];
     let clock = NOW.getTime();
     let gone = false;
     let current = status;
     let onSleep = () => {};
-    // What the pane shows: the empty idle box before any typing, the box with the typed
-    // text after one, as the CLI renders it — and the empty box again once the Enter has
-    // been delivered, for a delivered Enter sends the text out of the box.
+    // What the pane shows. A stop types nothing, so nothing but `setBox` draws into it.
     let box: string | undefined = claudeBox('');
     let clearFails = false;
+    // The seat's CLI as the stop reads and signals it: a SIGTERM ends it, and it leaves its pane.
+    const cli: FakeCli = { running: () => !gone, end: () => { gone = true; }, signals };
     const launch: DownLaunch = {
       typeText(_session, _pane, text) {
         typed.push(text);
-        box = claudeBox(text);
         return true;
       },
       sendKey(_session, _pane, key) {
         keys.push(key);
-        box = claudeBox('');
         return true;
       },
       pressEnter() {
         entered.push('enter');
-        gone = true;
-        box = claudeBox('');
         return true;
       },
       agentPanes: () => (gone ? [] : ['synthetic-ws-3:p1']),
@@ -5482,6 +5497,7 @@ describe('team down, live', () => {
         killed.push(pid);
         return true;
       },
+      stopIo: stopIoFor(join(root, '.agents'), cli),
       sleep: async (ms) => {
         clock += ms;
         onSleep();
@@ -5511,6 +5527,8 @@ describe('team down, live', () => {
       killed,
       stopped,
       deleted,
+      signals,
+      cli,
       launch,
       sourcesOf,
       setStatus: (value: string) => {
@@ -5531,31 +5549,32 @@ describe('team down, live', () => {
     };
   }
 
-  test('an agent that exits between the text and the Enter is not sent the Enter', async () => {
+  test('an agent that exits between the plan and the stop is not signalled, and its pane is closed', async () => {
     const run = harness({ kind: 'idle' });
-    let live = true;
-    run.launch.typeText = (_session, _pane, text) => {
-      run.typed.push(text);
-      live = false;
-      return true;
-    };
+    run.cli.running = () => false;
+    run.launch.agentPanes = () => [];
     const io = testIo(root, { kind: 'owner' });
-    const code = await runDown(FILE, io, run.sourcesOf({ foreground: () => (live ? ['claude'] : ['zsh']) }));
-    expect(code).toBe(1);
-    expect(run.typed).toEqual(['/exit']);
+    const code = await runDown(FILE, io, run.sourcesOf());
+    expect(code).toBe(0);
+    expect(run.signals).toEqual([]);
+    expect(run.typed).toEqual([]);
     expect(run.entered).toEqual([]);
-    expect(io.out).toContain('deepseek-acme: no live agent in its pane; its exit was not typed (team down --abandon closes it)\n');
+    expect(run.closed).toEqual(['synthetic-ws-3']);
   });
 
-  test('a pane with no live agent is not typed into', async () => {
+  test('a pane with no live agent is neither typed into nor signalled', async () => {
+    // What is in front of the pane's shell is not the seat's CLI: nothing is signalled, and the
+    // pane is left for its owner.
     const run = harness({ kind: 'idle' });
+    run.cli.name = 'vim';
     const io = testIo(root, { kind: 'owner' });
-    const code = await runDown(FILE, io, run.sourcesOf({ foreground: () => ['zsh'] }));
+    const code = await runDown(FILE, io, run.sourcesOf({ foreground: () => ['vim'] }));
     expect(code).toBe(1);
+    expect(run.signals).toEqual([]);
     expect(run.typed).toEqual([]);
     expect(run.entered).toEqual([]);
     expect(run.closed).toEqual([]);
-    expect(io.out).toContain('deepseek-acme: no live agent in its pane; its exit was not typed (team down --abandon closes it)\n');
+    expect(io.out).toContain("deepseek-acme: no process in front of the pane shell runs under the CLI's process names; nothing was signalled; left as it is (team down --abandon closes it)\n");
   });
 
   test('a seat whose CLI exited — its shell back in front — is closed by one run, and the session stops', async () => {
@@ -5564,6 +5583,7 @@ describe('team down, live', () => {
     // which is exactly why the screen alone can never tell this from a live CLI. One run closes
     // the workspace, stops and clears the session, and types nothing — no `--abandon`.
     const run = harness({ kind: 'unknown' });
+    run.cli.running = () => false;
     const io = testIo(root, { kind: 'owner' });
     const code = await runDown(FILE, io, run.sourcesOf({ foreground: () => ['zsh'], shellBack: () => true }));
     expect(code).toBe(0);
@@ -5583,6 +5603,7 @@ describe('team down, live', () => {
     // An idle-looking capture cannot make a pane whose shell is back read as a live seat, just
     // as an unrecognised capture cannot make it read as one. The foreground list holds no CLI.
     const run = harness({ kind: 'idle' });
+    run.cli.running = () => false;
     const io = testIo(root, { kind: 'owner' });
     const code = await runDown(FILE, io, run.sourcesOf({ foreground: () => ['zsh'], shellBack: () => true }));
     expect(code).toBe(0);
@@ -5636,13 +5657,15 @@ describe('team down, live', () => {
     expect(io.out).toContain('its CLI had exited; closed without typing');
   });
 
-  test('types the exit only when the screen is idle, then closes the workspace', async () => {
+  test('signals the CLI only when the screen is idle, types nothing, then closes the workspace', async () => {
     const run = harness({ kind: 'idle' });
     const io = testIo(root, { kind: 'owner' });
     const code = await runDown(FILE, io, run.sourcesOf());
     expect(code).toBe(0);
-    expect(run.typed).toEqual(['/exit']);
-    expect(run.entered).toEqual(['enter']);
+    expect(run.signals).toEqual(['11:SIGTERM']);
+    expect(run.typed).toEqual([]);
+    expect(run.keys).toEqual([]);
+    expect(run.entered).toEqual([]);
     expect(run.closed).toEqual(['synthetic-ws-3']);
     expect(run.stopped).toEqual(['acme-web']);
     expect(io.out).toContain('deepseek-acme: stopped\n');
@@ -5650,10 +5673,10 @@ describe('team down, live', () => {
     expect(readFileSync(join(root, '.agents/team.log'), 'utf8')).toContain('deepseek-acme: stopped');
   });
 
-  test('a jules seat herdr reports unknown is free at its idle table, and stops on ctrl+c', async () => {
+  test('a jules seat herdr reports unknown is free at its idle table, and stops on the signal', async () => {
     // herdr 0.7.1 reports a jules pane as no agent, and `unknown` after the rename. The profile
     // says its herdr status is unreliable, so the screen module's idle table is the reading: the
-    // seat is free, one ctrl+c is pressed at that table, and the pane's own process says it left.
+    // seat is free, its CLI is signalled with no key pressed, and the pane's own process says it left.
     const julesIdle = readFileSync(join(import.meta.dir, '../fixtures/jules/0.1.42/idle.txt'), 'utf8');
     writeFileSync(
       join(root, '.agents/team.yaml'),
@@ -5674,19 +5697,15 @@ describe('team down, live', () => {
     liveSeat = 'jules-acme';
     const run = harness(readScreen('jules', julesIdle), 'unknown');
     run.setBox(julesIdle);
-    let sent = false;
-    run.launch.sendKey = (_session, _pane, key) => {
-      run.keys.push(key);
-      sent = true;
-      return true;
-    };
+    run.cli.name = 'jules';
     const io = testIo(root, { kind: 'owner' });
     const code = await runDown(FILE, io, run.sourcesOf({
       status: () => 'unknown',
-      foreground: () => (sent ? ['zsh'] : ['jules']),
+      foreground: () => (run.signals.length > 0 ? ['zsh'] : ['jules']),
     }));
     expect(code).toBe(0);
-    expect(run.keys).toEqual(['ctrl+c']);
+    expect(run.keys).toEqual([]);
+    expect(run.signals).toEqual(['11:SIGTERM']);
     expect(run.closed).toEqual(['synthetic-ws-3']);
     expect(run.stopped).toEqual(['acme-web']);
     expect(io.out).toContain('jules-acme: stopped\n');
@@ -5757,25 +5776,22 @@ describe('team down, live', () => {
     expect(run.deleted).toEqual([]);
   });
 
-  test('holds Enter when the status turns working after the text', async () => {
+  test('a turn that starts after the plan is not signalled', async () => {
     const run = harness({ kind: 'idle' });
-    let looks = 0;
     const io = testIo(root, { kind: 'owner' });
     const code = await runDown(
       FILE,
       io,
-      run.sourcesOf({
-        status: () => {
-          looks += 1;
-          return looks <= 2 ? 'idle' : 'working';
-        },
-      }),
+      // The agent list reads idle when the plan is built; the pane reads working at the stop.
+      run.sourcesOf({ status: () => 'working' }),
     );
     expect(code).toBe(1);
-    expect(run.typed).toEqual(['/exit']);
+    expect(run.signals).toEqual([]);
+    expect(run.typed).toEqual([]);
     expect(run.entered).toEqual([]);
     expect(run.closed).toEqual([]);
-    expect(io.out).toContain('deepseek-acme: its exit was not typed; left as it is (team down --abandon closes it)\n');
+    expect(run.stopped).toEqual([]);
+    expect(io.out).toContain('deepseek-acme: it is no longer free (working); nothing was signalled; left as it is (team down --abandon closes it)\n');
   });
 
   test('a seat already at the framed exit question is not asked', async () => {
@@ -5814,9 +5830,10 @@ describe('team down, live', () => {
     expect(io.out).not.toContain('its workspace was closed');
   });
 
-  test('abandon closes a seat whose exit could not be typed, and the session still stops', async () => {
+  test('abandon closes a seat whose stop signal could not be sent, and the session still stops', async () => {
     const run = harness({ kind: 'idle' });
-    run.launch.typeText = () => false;
+    const stopIo = run.launch.stopIo!;
+    run.launch.stopIo = (...at) => ({ ...stopIo(...at), signal: () => false });
     const io = testIo(root, { kind: 'owner' });
     const code = await runDown(['--abandon', ...FILE], io, run.sourcesOf());
     expect(code).toBe(0);
@@ -5824,241 +5841,294 @@ describe('team down, live', () => {
     expect(run.entered).toEqual([]);
     expect(run.closed).toEqual(['synthetic-ws-3']);
     expect(run.stopped).toEqual(['acme-web']);
-    expect(io.out).toContain('deepseek-acme: its exit was not typed; its workspace was closed\n');
+    expect(io.out).toContain('deepseek-acme: the stop signal to pid 11 could not be sent; its workspace was closed\n');
     expect(io.out).toContain('session acme-web: stopped and cleared\n');
     expect(io.out).not.toContain('herdr session delete');
   });
 
-  test('a pinned Codex permission after the exit text gets no Enter', async () => {
+  test('a pinned Codex permission that appears after the plan gets no signal', async () => {
     const pinnedRaw = readFileSync(new URL('../fixtures/codex/0.157.0/permission-pinned.txt', import.meta.url), 'utf8');
     const codexIdle = readFileSync(new URL('../fixtures/codex/0.157.0/idle.txt', import.meta.url), 'utf8');
     const run = harness({ kind: 'idle' });
-    // The pane is idle before the typing; the dialog is what it shows after it. The dialog hides
-    // the box, not the text typed a moment ago, so the run reports what the screen was reading —
-    // not "its exit was not typed", which the typed text in the box contradicts.
-    let raw = codexIdle;
-    run.launch.typeText = (_session, _pane, text) => {
-      run.typed.push(text);
-      raw = pinnedRaw;
-      return true;
-    };
+    run.cli.name = 'codex';
     const io = testIo(root, { kind: 'owner' });
     const code = await runDown(FILE, io, run.sourcesOf({
-      screen: () => readScreen('codex', raw),
-      screenText: () => raw,
+      // The pane is idle when the plan is built; the dialog is what it shows at the stop.
+      screen: () => readScreen('codex', codexIdle),
+      screenText: () => pinnedRaw,
       agents: () => [{ ...agent('codex-acme', 'synthetic-ws-3:p1', 'idle'), agent: 'codex' }],
     }));
     expect(code).toBe(1);
-    expect(run.typed).toEqual(['/exit']);
+    expect(run.signals).toEqual([]);
+    expect(run.typed).toEqual([]);
     expect(run.entered).toEqual([]);
     expect(run.closed).toEqual([]);
     expect(run.stopped).toEqual([]);
-    expect(io.out).toContain('codex-acme: its exit was not confirmed; the screen was reading permission before the Enter; left running (team down --abandon closes it)\n');
+    expect(io.out).toContain('codex-acme: it is no longer free (its screen reads permission); nothing was signalled; left as it is (team down --abandon closes it)\n');
   });
 
-  test('a rule-looking row after the exit text gets no Enter', async () => {
+  test('a rule-looking row after the exit text gets no signal', async () => {
     // The pane draws `/exit` and then one more indented row of forty ─ inside the box, before
     // its closing rule. The pane draws content rows at the text's own column, and the closing
     // rule is the window's last rule row, an unbroken run of ─ from the pane's first column
     // (unsent-typed-ansi.txt): the extra row is content the exit text does not have, so the
-    // box does not hold it. The exit is typed, and not sent.
+    // box is not TeamCLI's own leftover. It appeared after the plan, and the seat is left.
     const run = harness({ kind: 'idle' });
-    let shown = claudeBox('');
-    run.launch.typeText = (_session, _pane, text) => {
-      run.typed.push(text);
-      shown = claudeBox([text, '─'.repeat(40)].join('\n'));
-      return true;
-    };
-    const io = testIo(root, { kind: 'owner' });
-    const code = await runDown(FILE, io, run.sourcesOf({ screenText: () => shown }));
-    expect(code).toBe(1);
-    expect(run.typed).toEqual(['/exit']);
-    expect(run.entered).toEqual([]);
-    expect(run.closed).toEqual([]);
-    expect(run.keys).toEqual([]);
-    expect(io.out).toContain('deepseek-acme: its exit was not confirmed; its box holds text that is not only the exit text (first row that differs: ────────────────────────────────────────); nothing more was sent; left running (team down --abandon closes it)\n');
-  });
-
-  test('a prompt-glyph continuation row after the exit text gets no Enter', async () => {
-    // The round-6 reproduction on the exit path: the box holds the person's own text and then
-    // a continuation row carrying only the prompt glyph, and the pane appends `/exit` after
-    // the glyph. The input row is the box's first row under its opening rule, so the box does
-    // not read back as the exit text — read by glyph it did, and the exit and the person's
-    // text were submitted together. The exit is typed, and not sent.
-    const run = harness({ kind: 'idle' });
-    let shown = claudeBox('');
-    run.launch.typeText = (_session, _pane, text) => {
-      run.typed.push(text);
-      shown = claudeBox(`person text\n❯ ${text}`);
-      return true;
-    };
-    const io = testIo(root, { kind: 'owner' });
-    const code = await runDown(FILE, io, run.sourcesOf({ screenText: () => shown }));
-    expect(code).toBe(1);
-    expect(run.typed).toEqual(['/exit']);
-    expect(run.entered).toEqual([]);
-    expect(run.keys).toEqual([]);
-    expect(run.closed).toEqual([]);
-    expect(io.out).toContain('deepseek-acme: its exit was not confirmed; its box holds text that is not only the exit text (first row that differs: person text); nothing more was sent; left running (team down --abandon closes it)\n');
-  });
-
-  test('a second glyph row at the prompt column after the exit text gets no Enter', async () => {
-    // The 0.2.1 boundary on the exit path, in Codex's shape: the pane holds the person's own
-    // text and then a row carrying the prompt at the input row's own column, and the read-back
-    // before 0.2.1 took that lowest row for the input — the exit text read back, the Enter went
-    // in, and the person's text was submitted with it. No capture draws a person's continuation
-    // at the prompt column (Codex's are indented two columns), so the shape fails closed: the
-    // exit is typed, and not sent.
-    const codexIdle = readFileSync(new URL('../fixtures/codex/0.157.0/idle.txt', import.meta.url), 'utf8');
-    const run = harness({ kind: 'idle' });
-    let shown = codexIdle;
-    run.launch.typeText = (_session, _pane, text) => {
-      run.typed.push(text);
-      shown = codexIdle.replace('› Ask Codex to do anything', `› person text\n› ${text}`);
-      return true;
-    };
     const io = testIo(root, { kind: 'owner' });
     const code = await runDown(FILE, io, run.sourcesOf({
-      screenText: () => shown,
+      screenText: () => claudeBox(['/exit', '─'.repeat(40)].join('\n')),
+    }));
+    expect(code).toBe(1);
+    expect(run.signals).toEqual([]);
+    expect(run.typed).toEqual([]);
+    expect(run.entered).toEqual([]);
+    expect(run.keys).toEqual([]);
+    expect(run.closed).toEqual([]);
+    expect(io.out).toContain('deepseek-acme: it is no longer free (its screen reads unsent); nothing was signalled; left as it is (team down --abandon closes it)\n');
+  });
+
+  test('a prompt-glyph continuation row with the exit text gets no signal', async () => {
+    // The box holds the person's own text and then a continuation row carrying the prompt glyph
+    // and `/exit`. The input row is the box's first row under its opening rule, so the box does
+    // not read back as the exit text: it is a person's draft, and the stop would lose it.
+    const run = harness({ kind: 'idle' });
+    const io = testIo(root, { kind: 'owner' });
+    const code = await runDown(FILE, io, run.sourcesOf({
+      screenText: () => claudeBox('person text\n❯ /exit'),
+    }));
+    expect(code).toBe(1);
+    expect(run.signals).toEqual([]);
+    expect(run.typed).toEqual([]);
+    expect(run.entered).toEqual([]);
+    expect(run.keys).toEqual([]);
+    expect(run.closed).toEqual([]);
+    expect(io.out).toContain('deepseek-acme: it is no longer free (its screen reads unsent); nothing was signalled; left as it is (team down --abandon closes it)\n');
+  });
+
+  test('a second glyph row at the prompt column with the exit text gets no signal', async () => {
+    // The pane holds the person's own text and then a row carrying the prompt at the input row's
+    // own column. No capture draws a person's continuation at the prompt column (Codex's are
+    // indented two columns), so the shape fails closed: the seat is not signalled.
+    const codexIdle = readFileSync(new URL('../fixtures/codex/0.157.0/idle.txt', import.meta.url), 'utf8');
+    const run = harness({ kind: 'idle' });
+    run.cli.name = 'codex';
+    const io = testIo(root, { kind: 'owner' });
+    const code = await runDown(FILE, io, run.sourcesOf({
+      screenText: () => codexIdle.replace('› Ask Codex to do anything', '› person text\n› /exit'),
       agents: () => [{ ...agent('codex-acme', 'synthetic-ws-3:p1', 'idle'), agent: 'codex' }],
     }));
     expect(code).toBe(1);
-    expect(run.typed).toEqual(['/exit']);
+    expect(run.signals).toEqual([]);
+    expect(run.typed).toEqual([]);
     expect(run.entered).toEqual([]);
+    expect(run.keys).toEqual([]);
     expect(run.closed).toEqual([]);
-    expect(io.out).toContain('codex-acme: its exit was not typed; left as it is (team down --abandon closes it)\n');
+    expect(io.out).toContain('codex-acme: it is no longer free (its screen reads unknown); nothing was signalled; left as it is (team down --abandon closes it)\n');
   });
 
-  // The leftover exit text: an earlier `down` typed `/exit`, read it back, and never pressed
-  // Enter — a stop mid-sequence leaves the text in the box. This run never types onto it and
-  // never sends it: with the profile's one clearing key it empties the box first and types the
-  // exit fresh, on the same read-back proof as an empty box; without a key the seat is named
-  // and left for its owner.
-  test('a box already holding the exit text is cleared with the profile key, typed fresh, and stopped', async () => {
+  // The leftover exit text: a `down` that typed `/exit` and never confirmed its Enter left the
+  // text in the box. It is TeamCLI's own, never a person's draft: the stop signals the CLI, with
+  // no key pressed and nothing typed or sent.
+  test('a box already holding the exit text is stopped with no key and no typing', async () => {
     const run = harness({ kind: 'unsent' });
     run.setBox(claudeBox('/exit'));
     const io = testIo(root, { kind: 'owner' });
     const code = await runDown(FILE, io, run.sourcesOf());
     expect(code).toBe(0);
-    expect(run.keys).toEqual(['ctrl+c']);
-    expect(run.typed).toEqual(['/exit']);
-    expect(run.entered).toEqual(['enter']);
+    expect(run.signals).toEqual(['11:SIGTERM']);
+    expect(run.keys).toEqual([]);
+    expect(run.typed).toEqual([]);
+    expect(run.entered).toEqual([]);
     expect(run.closed).toEqual(['synthetic-ws-3']);
     expect(io.out).toContain('deepseek-acme: stopped\n');
   });
 
-  test('a dry run notes the clearing key on the run step, and skips nothing for it', async () => {
+  test("the live Codex leftover frame is TeamCLI's own and is stopped; a word on its empty row is a draft", async () => {
+    const live = readFileSync(new URL('../fixtures/exit-typing/codex-exit-leftover-ansi.txt', import.meta.url), 'utf8');
+    const drafted = live.replace(/(\/exit[^\n]*\n[^\n]*\x1b\[48;2;65;69;76m) /, '$1x');
+    expect(drafted).not.toBe(live);
+    for (const [frame, ended] of [[live, true], [drafted, false]] as const) {
+      const run = harness(readScreen('codex', frame));
+      run.cli.name = 'codex';
+      run.setBox(frame);
+      const io = testIo(root, { kind: 'owner' });
+      const code = await runDown(FILE, io, run.sourcesOf({
+        agents: () => [{ ...agent('codex-acme', 'synthetic-ws-3:p1', 'idle'), agent: 'codex' }],
+      }));
+      expect(code).toBe(0);
+      expect(run.signals).toEqual(ended ? ['11:SIGTERM'] : []);
+      expect(run.closed).toEqual(ended ? ['synthetic-ws-3'] : []);
+      expect(run.typed).toEqual([]);
+      expect(run.keys).toEqual([]);
+      if (!ended) expect(io.out).toContain('codex-acme: holds unsent text in its input box; left running\n');
+    }
+  });
+
+  test.each(['working', 'blocked', 'unknown', null] as const)('a leftover exit text never overrides a host status of %p at the stop', async (status) => {
+    const run = harness({ kind: 'unsent' });
+    run.setBox(claudeBox('/exit'));
+    const io = testIo(root, { kind: 'owner' });
+    const code = await runDown(FILE, io, run.sourcesOf({ status: () => status }));
+    expect(code).toBe(1);
+    expect(run.signals).toEqual([]);
+    expect(run.closed).toEqual([]);
+    expect(run.stopped).toEqual([]);
+  });
+
+  test('a seat the host calls working when the plan is built is left, whatever its box holds', async () => {
+    const run = harness({ kind: 'unsent' }, 'working');
+    run.setBox(claudeBox('/exit'));
+    const io = testIo(root, { kind: 'owner' });
+    expect(await runDown(FILE, io, run.sourcesOf())).toBe(0);
+    expect(run.signals).toEqual([]);
+    expect(run.closed).toEqual([]);
+  });
+
+  /** The pane's process readings as a scene moves them: `at(n)` says whether the n-th reading
+   *  shows the shell alone. */
+  function readings(run: ReturnType<typeof harness>, shellAlone: (reading: number) => boolean): void {
+    let n = 0;
+    const stopIo = run.launch.stopIo!;
+    run.launch.stopIo = (...at) => ({
+      ...stopIo(...at),
+      processes: () => (shellAlone(n++) ? { shell: 10, foreground: [10] } : { shell: 10, foreground: [10, 11] }),
+    });
+  }
+
+  test('a first reading of the shell alone authorises no signal: a CLI back in front is left, and not closed', async () => {
+    const run = harness({ kind: 'idle' });
+    run.launch.agentPanes = () => [];
+    // A suspended job: the shell alone at the first reading, the CLI back at every later one.
+    readings(run, (n) => n === 0);
+    const io = testIo(root, { kind: 'owner' });
+    expect(await runDown(FILE, io, run.sourcesOf())).toBe(1);
+    expect(run.signals).toEqual([]);
+    expect(run.closed).toEqual([]);
+    expect(run.stopped).toEqual([]);
+    expect(io.out).toContain('deepseek-acme: its pane is not its idle shell any more; its workspace was not closed (team down --abandon closes it)\n');
+  });
+
+  test('a pane occupied again after the stop is not closed', async () => {
+    const run = harness({ kind: 'idle' });
+    let ended = false;
+    run.cli.end = () => { ended = true; };
+    run.launch.agentPanes = () => [];
+    // The shell alone until the stop has read it, then another program in front.
+    let after = 0;
+    const stopIo = run.launch.stopIo!;
+    run.launch.stopIo = (...at) => ({
+      ...stopIo(...at),
+      processes: () => (ended && after++ === 0 ? { shell: 10, foreground: [10] } : { shell: 10, foreground: [10, 11] }),
+    });
+    const io = testIo(root, { kind: 'owner' });
+    expect(await runDown(FILE, io, run.sourcesOf())).toBe(1);
+    expect(run.signals).toEqual(['11:SIGTERM']);
+    expect(run.closed).toEqual([]);
+    expect(run.stopped).toEqual([]);
+  });
+
+  test.each(['another seat', 'another workspace', 'unreadable'] as const)('a pane the host gives to %s after the stop is not closed', async (how) => {
+    const run = harness({ kind: 'idle' });
+    const io = testIo(root, { kind: 'owner' });
+    const agents = () => {
+      if (run.signals.length === 0) return [seat()];
+      if (how === 'unreadable') return null;
+      return how === 'another seat'
+        ? [agent('stranger', 'synthetic-ws-3:p1')]
+        : [{ ...agent('deepseek-acme', 'synthetic-ws-3:p1'), workspace: 'synthetic-ws-8' }];
+    };
+    expect(await runDown(FILE, io, run.sourcesOf({ agents }))).toBe(1);
+    expect(run.signals).toEqual(['11:SIGTERM']);
+    expect(run.closed).toEqual([]);
+    expect(run.stopped).toEqual([]);
+  });
+
+  test('abandon still closes a workspace that cannot be proven after the stop', async () => {
+    const run = harness({ kind: 'idle' });
+    const io = testIo(root, { kind: 'owner' });
+    const agents = () => (run.signals.length === 0 ? [seat()] : null);
+    expect(await runDown(['--abandon', ...FILE], io, run.sourcesOf({ agents }))).toBe(0);
+    expect(run.closed).toEqual(['synthetic-ws-3']);
+  });
+
+  test('a dry run of a box holding the exit text names the signal, and skips nothing for it', async () => {
     const run = harness({ kind: 'unsent' });
     run.setBox(claudeBox('/exit'));
     const io = testIo(root, { kind: 'owner' });
     const code = await runDown(['--dry-run', ...FILE], io, run.sourcesOf());
     expect(code).toBe(0);
     expect(run.typed).toEqual([]);
-    expect(io.out).toContain('+ herdr --session acme-web pane run synthetic-ws-3:p1 /exit\n');
-    expect(io.out).toContain('    (its box already holds this exit text; it is cleared first (ctrl+c))\n');
+    expect(run.signals).toEqual([]);
+    expect(io.out).toContain("+ kill -TERM '<deepseek-acme CLI pid>'\n");
+    expect(io.out).toContain('    (nothing is typed: its verified CLI process gets SIGTERM, then at most one SIGKILL after ');
+    expect(io.out).not.toContain('pane run synthetic-ws-3:p1');
     expect(io.out).not.toContain('left running');
     expect(io.out).toContain('dry run: nothing was run\n');
   });
 
-  test('a clearing key the pane does not take leaves the leftover text, and nothing is typed onto it', async () => {
+  test('a leftover exit text that became a person\'s draft by the stop is not signalled', async () => {
     const run = harness({ kind: 'unsent' });
-    run.setBox(claudeBox('/exit'));
-    // The key is delivered and the pane keeps showing the text: the run gives up before any
-    // typing, and the leftover stays for its owner.
-    run.launch.sendKey = (_session, _pane, key) => {
-      run.keys.push(key);
-      return true;
-    };
+    // The plan reads the exit text alone; a person types on before the stop.
+    let reads = 0;
     const io = testIo(root, { kind: 'owner' });
-    const code = await runDown(FILE, io, run.sourcesOf());
+    const code = await runDown(FILE, io, run.sourcesOf({
+      screenText: () => (reads++ === 0 ? claudeBox('/exit') : claudeBox('/exit and my own words')),
+    }));
     expect(code).toBe(1);
-    expect(run.keys).toEqual(['ctrl+c']);
+    expect(run.signals).toEqual([]);
+    expect(run.keys).toEqual([]);
     expect(run.typed).toEqual([]);
     expect(run.entered).toEqual([]);
     expect(run.closed).toEqual([]);
-    expect(io.out).toContain('deepseek-acme: its box already held this exit text; the clearing key (ctrl+c) left the screen reading unsent; left running (team down --abandon closes it)\n');
+    expect(io.out).toContain('deepseek-acme: it is no longer free (its screen reads unsent); nothing was signalled; left as it is (team down --abandon closes it)\n');
   });
 
-  test('a half-drawn exit text that completes before the clearing key is cleared, and the seat left running', async () => {
-    // The pane drew only the first rows of the text by the read-back, and finished the draw
-    // while herdr answered the caller check that precedes the key: the key goes to a box that
-    // holds exactly the text and empties it. The Enter is not sent after a clearing key — the
-    // seat is left running, with the box empty again.
+  test('a box holding only a part of the exit text at the stop is not signalled', async () => {
+    // Only exactly the exit text is TeamCLI's own leftover; any other text is a draft.
     const run = harness({ kind: 'idle' });
-    run.launch.typeText = (_session, _pane, text) => {
-      run.typed.push(text);
-      run.setBox(claudeBox('exi'));
-      return true;
-    };
-    // The caller check before the clearing key is the sixth read of the foreground — the plan's
-    // own opening classification, the opening check, the check before the typing, after the
-    // typing, after the draw wait, then this one.
-    let looks = 0;
     const io = testIo(root, { kind: 'owner' });
     const code = await runDown(FILE, io, run.sourcesOf({
-      foreground: () => {
-        looks += 1;
-        if (looks === 6) run.setBox(claudeBox('/exit'));
-        return ['claude'];
-      },
+      screenText: () => claudeBox('exi'),
     }));
     expect(code).toBe(1);
-    expect(run.typed).toEqual(['/exit']);
-    expect(run.keys).toEqual(['ctrl+c']);
+    expect(run.signals).toEqual([]);
+    expect(run.typed).toEqual([]);
     expect(run.entered).toEqual([]);
+    expect(run.keys).toEqual([]);
     expect(run.closed).toEqual([]);
-    expect(io.out).toContain('deepseek-acme: its exit was not confirmed; the text was cleared; left running (team down --abandon closes it)\n');
+    expect(io.out).toContain('deepseek-acme: it is no longer free (its screen reads unsent); nothing was signalled; left as it is (team down --abandon closes it)\n');
   });
 
-  test('a text the pane never drew is left empty, and the seat left running', async () => {
+  test('a CLI that does not end on SIGTERM gets one SIGKILL to the same pid, with nothing typed', async () => {
     const run = harness({ kind: 'idle' });
-    run.launch.typeText = (_session, _pane, text) => {
-      run.typed.push(text);
-      return true;
-    };
+    run.cli.ignores = ['SIGTERM'];
+    const io = testIo(root, { kind: 'owner' });
+    const code = await runDown(FILE, io, run.sourcesOf());
+    expect(code).toBe(0);
+    expect(run.signals).toEqual(['11:SIGTERM', '11:SIGKILL']);
+    expect(run.typed).toEqual([]);
+    expect(run.keys).toEqual([]);
+    expect(run.entered).toEqual([]);
+    expect(run.closed).toEqual(['synthetic-ws-3']);
+    expect(io.out).toContain('deepseek-acme: stopped\n');
+  });
+
+  test('an undelivered stop signal leaves the seat as it is', async () => {
+    const run = harness({ kind: 'idle' });
+    const stopIo = run.launch.stopIo!;
+    run.launch.stopIo = (...at) => ({ ...stopIo(...at), signal: () => false });
     const io = testIo(root, { kind: 'owner' });
     const code = await runDown(FILE, io, run.sourcesOf());
     expect(code).toBe(1);
-    expect(run.typed).toEqual(['/exit']);
+    expect(run.typed).toEqual([]);
     expect(run.keys).toEqual([]);
     expect(run.entered).toEqual([]);
     expect(run.closed).toEqual([]);
-    expect(io.out).toContain('deepseek-acme: its exit was not confirmed; the pane never drew the typed text; its box is empty; left running (team down --abandon closes it)\n');
+    expect(io.out).toContain('deepseek-acme: the stop signal to pid 11 could not be sent; left as it is (team down --abandon closes it)\n');
   });
 
-  test('an undelivered clearing key leaves the text in the box for its owner', async () => {
-    const run = harness({ kind: 'idle' });
-    run.launch.typeText = (_session, _pane, text) => {
-      run.typed.push(text);
-      run.setBox(claudeBox('exi'));
-      return true;
-    };
-    run.launch.sendKey = (_session, _pane, key) => {
-      run.keys.push(key);
-      return false;
-    };
-    // The pane finishes the draw at the caller check before the clearing key, as in the test
-    // above: the sixth read of the foreground.
-    let looks = 0;
-    const io = testIo(root, { kind: 'owner' });
-    const code = await runDown(FILE, io, run.sourcesOf({
-      foreground: () => {
-        looks += 1;
-        if (looks === 6) run.setBox(claudeBox('/exit'));
-        return ['claude'];
-      },
-    }));
-    expect(code).toBe(1);
-    expect(run.typed).toEqual(['/exit']);
-    expect(run.keys).toEqual(['ctrl+c']);
-    expect(run.entered).toEqual([]);
-    expect(run.closed).toEqual([]);
-    expect(io.out).toContain('deepseek-acme: its exit was not confirmed; the clearing key (ctrl+c) was not delivered; the text was left; left running (team down --abandon closes it)\n');
-  });
-
-  test('a leftover exit text on Antigravity is cleared with the profile key, typed fresh, and stopped', async () => {
-    // The box already holds `/exit`. The profile's one key empties it, the exit is typed
-    // fresh, and the seat is stopped as on an empty box.
+  test('a leftover exit text on Antigravity is stopped with no key and no typing', async () => {
+    // The box already holds `/exit`: the seat is stopped as on an empty box.
     writeFileSync(join(root, '.agents/team.yaml'), EXAMPLE.replace(
       /  - role: implementer\n    name: deepseek-acme[\s\S]*?count: 2[^\n]*\n/,
       ['  - role: implementer', '    name: gemini-acme', '    cli: antigravity', '    vendor: google',
@@ -6066,27 +6136,18 @@ describe('team down, live', () => {
     ));
     await approve();
     const exitTyped = readFileSync(new URL('../fixtures/antigravity/1.2.16/exit-typed.txt', import.meta.url), 'utf8');
-    const idle = readFileSync(new URL('../fixtures/antigravity/1.2.16/idle.txt', import.meta.url), 'utf8');
     const run = harness(readScreen('antigravity', exitTyped));
     run.setBox(exitTyped);
-    run.launch.sendKey = (_session, _pane, key) => {
-      run.keys.push(key);
-      run.setBox(idle);
-      return true;
-    };
-    run.launch.typeText = (_session, _pane, text) => {
-      run.typed.push(text);
-      run.setBox(exitTyped);
-      return true;
-    };
+    run.cli.name = 'agy';
     const io = testIo(root, { kind: 'owner' });
     const code = await runDown(FILE, io, run.sourcesOf({
       agents: () => [agent('gemini-acme', 'synthetic-ws-3:p1', 'idle')],
     }));
     expect(code).toBe(0);
-    expect(run.keys).toEqual(['ctrl+u']);
-    expect(run.typed).toEqual(['/exit']);
-    expect(run.entered).toEqual(['enter']);
+    expect(run.signals).toEqual(['11:SIGTERM']);
+    expect(run.keys).toEqual([]);
+    expect(run.typed).toEqual([]);
+    expect(run.entered).toEqual([]);
     expect(run.closed).toEqual(['synthetic-ws-3']);
     expect(io.out).toContain('gemini-acme: stopped\n');
   });
@@ -6199,12 +6260,12 @@ describe('team down, live', () => {
   });
 
   test.each(['close-short', 'close-long', 'open-short'] as const)(
-    'an Antigravity box whose two rules differ in width gets no exit Enter (%s)',
+    'an Antigravity box whose two rules differ in width gets no stop signal (%s)',
     async (shape) => {
       // The round-7 reproduction on the exit path: the seat is Antigravity's, and the pane
       // shows a two-rule frame whose rules disagree in width — a frame that cannot be
-      // established. Without the width check the window read unsent after the typing, the
-      // read-back held, and the Enter was sent with it. The exit is typed, and not sent.
+      // established. Without the width check the window would read as the exit text alone, and
+      // the seat would be taken for TeamCLI's own leftover. It is not signalled.
       writeFileSync(join(root, '.agents/team.yaml'), EXAMPLE.replace(
         /  - role: implementer\n    name: deepseek-acme[\s\S]*?count: 2[^\n]*\n/,
         ['  - role: implementer', '    name: gemini-acme', '    cli: antigravity', '    vendor: google',
@@ -6213,22 +6274,19 @@ describe('team down, live', () => {
       await approve();
       const run = harness({ kind: 'idle' });
       const idle = readFileSync(new URL('../fixtures/antigravity/1.2.16/idle.txt', import.meta.url), 'utf8');
-      let shown = idle;
-      run.launch.typeText = (_session, _pane, text) => {
-        run.typed.push(text);
-        shown = agyMismatchedFrame(shape, text);
-        return true;
-      };
+      run.cli.name = 'agy';
       const io = testIo(root, { kind: 'owner' });
       const code = await runDown(FILE, io, run.sourcesOf({
-        screenText: () => shown,
+        screen: () => readScreen('antigravity', idle),
+        screenText: () => agyMismatchedFrame(shape, '/exit'),
         agents: () => [agent('gemini-acme', 'synthetic-ws-3:p1', 'idle')],
       }));
       expect(code).toBe(1);
-      expect(run.typed).toEqual(['/exit']);
+      expect(run.signals).toEqual([]);
+      expect(run.typed).toEqual([]);
       expect(run.entered).toEqual([]);
       expect(run.closed).toEqual([]);
-      expect(io.out).toContain('gemini-acme: its exit was not typed; left as it is (team down --abandon closes it)\n');
+      expect(io.out).toContain('; nothing was signalled; left as it is (team down --abandon closes it)\n');
     });
 
   test('does not type into a permission prompt', async () => {
@@ -6258,8 +6316,7 @@ describe('team down, live', () => {
 
   test('a seat that does not leave is left as it is', async () => {
     // The pane host keeps reporting the seat's pane however the stop went, so the departure
-    // never confirms. The harness's own Enter stands: the text went out of the box, and what
-    // never happens is the leaving.
+    // never confirms.
     const run = harness({ kind: 'idle' });
     run.launch.agentPanes = () => ['synthetic-ws-3:p1'];
     const io = testIo(root, { kind: 'owner' });
@@ -6305,7 +6362,8 @@ describe('team down, live', () => {
     const code = await runDown(['--wait', ...FILE], io, run.sourcesOf());
     expect(waits).toBeGreaterThan(0);
     expect(code).toBe(0);
-    expect(run.typed).toEqual(['/exit']);
+    expect(run.typed).toEqual([]);
+    expect(run.signals).toEqual(['11:SIGTERM']);
   });
 
   // The live file renamed the seat after the copy was approved. The stop list is the live file, so
@@ -6329,23 +6387,26 @@ describe('team down, live', () => {
     const io = testIo(root, { kind: 'owner' });
     const code = await runDown(FILE, io, run.sourcesOf());
     expect(code).toBe(0);
-    expect(run.typed).toEqual(['/exit']);
-    expect(run.entered).toEqual(['enter']);
+    expect(run.signals).toEqual(['11:SIGTERM']);
+    expect(run.typed).toEqual([]);
+    expect(run.entered).toEqual([]);
     expect(run.closed).toEqual(['synthetic-ws-3']);
     expect(run.stopped).toEqual(['acme-web']);
     expect(io.out).toContain('relay-acme: stopped\n');
   });
 
-  test('a renamed seat with no live agent in its pane is not typed into', async () => {
+  test('a renamed seat with no live agent in its pane is neither typed into nor signalled', async () => {
     renamedSeat('claude-code');
     const run = harness({ kind: 'idle' });
+    run.cli.name = 'vim';
     const io = testIo(root, { kind: 'owner' });
-    const code = await runDown(FILE, io, run.sourcesOf({ foreground: () => ['zsh'] }));
+    const code = await runDown(FILE, io, run.sourcesOf({ foreground: () => ['vim'] }));
+    expect(run.signals).toEqual([]);
     expect(code).toBe(1);
     expect(run.typed).toEqual([]);
     expect(run.entered).toEqual([]);
     expect(run.closed).toEqual([]);
-    expect(io.out).toContain('relay-acme: no live agent in its pane; its exit was not typed (team down --abandon closes it)\n');
+    expect(io.out).toContain("relay-acme: no process in front of the pane shell runs under the CLI's process names; nothing was signalled; left as it is (team down --abandon closes it)\n");
   });
 
   test('a renamed seat at a permission prompt is not typed into', async () => {
@@ -6367,8 +6428,9 @@ describe('team down, live', () => {
     const io = testIo(root, { kind: 'owner' });
     const code = await runDown(FILE, io, run.sourcesOf());
     expect(code).toBe(0);
-    expect(run.typed).toEqual(['/exit']);
-    expect(run.entered).toEqual(['enter']);
+    expect(run.signals).toEqual(['11:SIGTERM']);
+    expect(run.typed).toEqual([]);
+    expect(run.entered).toEqual([]);
     expect(run.closed).toEqual(['synthetic-ws-3']);
     expect(io.out).toContain('relay-acme: stopped\n');
   });

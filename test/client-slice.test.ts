@@ -1245,8 +1245,8 @@ function walkHost(
 }
 
 /** The receiving team's history, oldest first. */
-function walkHistory(w: WalkWorld): HistoryEntry[] {
-  const read = readHistory('floor', w.teamRoot, w.home);
+function walkHistory(w: WalkWorld, project = 'floor'): HistoryEntry[] {
+  const read = readHistory(project, w.teamRoot, w.home);
   if (!read.ok) throw new Error(read.reason);
   return read.entries;
 }
@@ -1363,8 +1363,13 @@ describe('the client send walk', () => {
     { cli: 'codex', launch: 'codex', idle: 'codex/0.161.0/idle.txt', working: 'codex/0.161.0/working.txt', composer: '› Ask Codex to do anything' },
     { cli: 'grok', launch: 'grok', idle: 'grok/1.0.70/idle.txt', working: 'grok/1.0.52/working.txt', composer: null },
   ] as const) {
-    test(`a ${scene.cli} seat takes the client drop through its profile's typed wake, as a seat send does`, async () => {
-      const w = walkFixture(`walk-${scene.cli}`);
+    for (const main of [false, true]) test(main
+      ? `a ${scene.cli} main orchestrator's pane takes no typed line for a client drop: it waits in the inbox`
+      : `a ${scene.cli} seat takes the client drop through its profile's typed wake, as a seat send does`, async () => {
+      const w = walkFixture(`walk-${scene.cli}${main ? '-main' : ''}`);
+      // A team whose project is the entity makes its orchestrator the main orchestrator, whose
+      // pane only the watch may type into; a team with its own project has an ordinary seat.
+      if (!main) writeFileSync(join(w.dir, 'team.yaml'), readFileSync(join(w.dir, 'team.yaml'), 'utf8').replace('project: floor\n', 'project: beacon\n'));
       const file = join(w.dir, 'team.yaml');
       writeFileSync(file, readFileSync(file, 'utf8').replace('cli: claude-code', `cli: ${scene.cli}`).replace('launch: claude', `launch: ${scene.launch}`).replace('vendor: anthropic', `vendor: ${scene.cli === 'codex' ? 'openai' : 'xai'}`));
       const idle = readFileSync(join(import.meta.dir, 'fixtures', scene.idle), 'utf8');
@@ -1388,6 +1393,15 @@ describe('the client send walk', () => {
       const host = { ...walkHost(w), typedWake: () => pane, wakeVerifyMs: 50, wakePollMs: 1 } as unknown as WalkHost;
       const io = capture(w, { caller: owner });
       expect(await runSend(clientArgs(w), io.io, host)).toBe(0);
+      if (main) {
+        expect(typed).toEqual([]);
+        expect(prompted).toEqual([]);
+        expect(enters).toBe(0);
+        expect(host.frames).toEqual([]);
+        expect(walkHistory(w).at(-1)).toMatchObject({ via: 'drop', outcome: 'queued, not woken' });
+        expect(readFileSync(join(w.dir, LOG_FILE), 'utf8')).toContain("the main orchestrator's pane takes a typed line only as the watch's last resort");
+        return;
+      }
       expect(io.out()).toBe('sent: orchestrator@floor (drop drop-1)\n');
       // Codex types its one line and presses Enter; Grok's profile submits by agent prompt.
       if (scene.cli === 'codex') {
@@ -1399,7 +1413,7 @@ describe('the client send walk', () => {
       }
       expect(reads).toBeGreaterThan(0);
       expect(host.frames).toEqual([]);
-      expect(walkHistory(w).at(-1)).toMatchObject({ via: 'typed', outcome: 'delivered (typed wake)' });
+      expect(walkHistory(w, 'beacon').at(-1)).toMatchObject({ via: 'typed', outcome: 'delivered (typed wake)' });
       expect(readFileSync(join(w.dir, LOG_FILE), 'utf8')).toContain('orchestrator: delivered (typed wake) for client drop drop-1');
     });
   }

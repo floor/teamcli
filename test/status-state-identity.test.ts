@@ -21,7 +21,7 @@ const CURSOR_IDLE = fixture('cursor/2026.11.20/idle-task-edited.txt');
 // A Codex pane at its prompt whose status row ends in the agents hint (2026-11-28).
 const CODEX_AGENTS_HINT = fixture('codex/2026-11-28/idle-agents-hint-ansi.txt');
 // A Codex pane holding TeamCLI's own leftover `/exit` (2026-11-28).
-const CODEX_OWN_EXIT = fixture('codex/2026-11-28/exit-leftover-ansi.txt');
+const CODEX_OWN_EXIT = fixture('exit-typing/codex-exit-leftover-ansi.txt');
 const CODEX_UNSENT = fixture('codex/0.167.0/unsent.txt');
 const CODEX_IDLE = fixture('codex/0.167.0/idle.txt');
 // A Kimi seat: every turn fails on its model (2026-11-28).

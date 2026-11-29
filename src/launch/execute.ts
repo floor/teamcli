@@ -44,6 +44,7 @@ import {
 } from './pause.ts';
 import { plainPaneText, plainText } from './plain.ts';
 import { bareShellEmptyPrompt } from './bare-shell.ts';
+import { signalProblem } from './stop-guard.ts';
 import { unreadIdle } from './unread.ts';
 import { recordWhat, cleanRecord, classificationOf, type Classification, type FinalRecord, type ProgressState } from './progress.ts';
 import type { LobbyRefusal } from '../lobby/gate.ts';
@@ -91,19 +92,6 @@ export function launchKind(kind: Screen['kind']): ScreenKind {
 }
 
 /** What a live `up` or `down` can do, apart from deciding it. Tests stand in for all of it. */
-/** What one live exit typing ended in. `true`: the box read back as the typed text and the
- *  Enter was pressed. `false`: nothing was confirmed, nothing was sent — the step's own line.
- *  `'no-agent'`: the CLI was not the pane's foreground process when a key was due. `'cleared'`:
- *  the text did not read back, and the profile's one clearing key emptied the box. `{ left }`:
- *  the text was not confirmed and the box was left holding something; `left` is the line that
- *  says what is in the box now. */
-export type ExitTyping = boolean | 'no-agent' | 'cleared' | { left: string };
-
-/** What one live key exit ended in. `true`: every key was pressed at the seat's idle screen.
- *  `false`: the screen was not the CLI's idle one and nothing was pressed — the step's own
- *  line. `'no-agent'`: the CLI was not the pane's foreground process when a key was due. */
-export type ExitKeys = boolean | 'no-agent';
-
 export type Host = {
   startServer(session: string): boolean;
   sessionUp(session: string): boolean | null;
@@ -170,12 +158,14 @@ export type Host = {
   /** Sets the workspace title. False is reported in one line and does not leave the seat out. */
   renameWorkspace?(session: string, workspace: string, label: string): boolean;
   /** Ends the seat's CLI process on `pane` without typing (src/launch/stop-signal.ts): the
-   *  verified pid gets SIGTERM, then at most one SIGKILL after `seconds`. Absent: a run that
-   *  cannot signal leaves the seat as it is. */
-  endCli?(session: string, pane: string, seat: string, cli: string, seconds: number, proven?: PaneProcesses | null): Promise<StopOutcome>;
-  /** The live exit typing; see `ExitTyping`. May wait: the pane draws typed text late, and the
-   *  reading that decides the Enter or the clearing key waits for it. */
-  typeLine(session: string, pane: string, text: string): ExitTyping | Promise<ExitTyping>;
+   *  verified pid gets SIGTERM, then at most one SIGKILL after `seconds`. `refusal` is asked
+   *  right before each signal. Absent: a run that cannot signal leaves the seat as it is. */
+  endCli?(session: string, pane: string, seat: string, cli: string, seconds: number, proven?: PaneProcesses | null, refusal?: (signal: 'SIGTERM' | 'SIGKILL') => string | null): Promise<StopOutcome>;
+  /** Why the workspace of a seat whose CLI has left may not be closed, read right before that
+   *  close (src/launch/stop-guard.ts). Absent: a close that must be proven is refused. */
+  closeProblem?(session: string, seat: string, at: { pane: string; workspace: string; notStarted?: boolean }): Promise<string | null>;
+  /** Types one line into a pane. No step of a stop types. */
+  typeLine(session: string, pane: string, text: string): boolean | Promise<boolean>;
   /** Types text into the pane's box, with no read-back and no Enter: the bare restored CLI's
    *  own exit word (`profile.exit`), typed by a wrapper seat's relaunch. False when the text
    *  was not typed; the caller then presses no Enter. */
@@ -192,9 +182,6 @@ export type Host = {
   /** The one key that answers that dialog: Enter, which confirms its marked first option.
    *  Absent: `pressEnter`, where the host has it; a host with neither answers nothing. */
   channelDialogKey?(session: string, pane: string): boolean | Promise<boolean>;
-  /** The live key exit, for a CLI whose TUI takes no exit text: the profile's keys, pressed at
-   *  the seat's idle screen only; see `ExitKeys`. Present where a seat can be stopped. */
-  pressKeys?(session: string, pane: string, cli: string, keys: readonly string[]): ExitKeys | Promise<ExitKeys>;
   /** One raw key into a pane, for `--abandon`'s prompt answers. Absent: the answer is skipped. */
   sendKey?(session: string, pane: string, key: string): boolean;
   /** Writes the unsent text `--abandon` saves; absent, it is written with node:fs. */
@@ -1034,8 +1021,9 @@ export async function executePlan(
     logged.add(seat);
     lastProgress.delete(seat);
     // A seat this run ended for its relaunch and then did not launch is down because of this run:
-    // that is said in so many words, with the way back, never as an ordinary skip.
-    const why = relaunched.get(seat);
+    // that is said in so many words, with the way back, never as an ordinary skip. One whose line
+    // did run (a timeout, a dialog) may well be running, and keeps its own record.
+    const why = ranLines.has(seat) ? undefined : relaunched.get(seat);
     const record: FinalRecord = given.kind === 'left out' && (why === 'own-line' || why === 'endpoint' || why === 'drift')
       ? { ...given, reason: `its CLI was ended for the relaunch, and the relaunch did not run: ${given.reason}; the seat is not running — restart it: team restart ${seat}` }
       : given;
@@ -1123,6 +1111,8 @@ export async function executePlan(
   // launched. Any other end of that seat keeps its own record, and the close is what the plan
   // and the state already show.
   const relaunched = new Map<string, 'gone' | 'replaced' | 'drift' | 'own-line' | 'endpoint'>();
+  // The seats whose pane took their launch line in this run.
+  const ranLines = new Set<string>();
   // The conversation id each launch is known to carry: the `--session-id` it minted, or the id its
   // line resumes. The seat state records it (and the registry's reach from it), so the next
   // relaunch can resume it when herdr's reading after the launch has none (herdr's reading, when present, wins).
@@ -2072,6 +2062,7 @@ export async function executePlan(
           final(op.seat, { kind: 'left out', reason: `its launch command did not run (${notRun}); left at launched` });
           break;
         }
+        ranLines.add(op.seat);
         // The line attached to a thread holding the general brief: no wake is owed for it, and the
         // signed read says so. A launch that fell back to a first turn owes the ordinary read.
         if (standingThreads.has(op.seat) && op.codexEndpoint !== undefined && op.standingRoot !== undefined) {
@@ -2993,51 +2984,6 @@ export async function executePlan(
         host.log('bus', 'started');
         break;
       }
-      case 'type': {
-        const typed = await host.typeLine(session, op.pane, op.text);
-        if (typed === 'no-agent') {
-          unasked(op, 'no live agent in its pane; its exit was not typed', 'no live agent in its pane; its workspace was closed');
-          break;
-        }
-        if (typed === 'cleared') {
-          unasked(
-            op,
-            'its exit was not confirmed; the text was cleared; left running',
-            'its exit was not confirmed; its workspace was closed',
-          );
-          break;
-        }
-        if (typeof typed === 'object') {
-          unasked(op, typed.left, 'its exit was not confirmed; its workspace was closed');
-          break;
-        }
-        if (!typed) {
-          unasked(op, 'its exit was not typed; left as it is', 'its exit was not typed; its workspace was closed');
-        }
-        break;
-      }
-      case 'keys': {
-        // A key-exit profile: the seat leaves on its own keys at its idle screen. A run with no
-        // way to press one — a command that only closes panes — reports the seat as it does a
-        // failed typing, naming the key it could not press.
-        if (!host.pressKeys) {
-          unasked(
-            op,
-            `its CLI leaves on a key (${op.keys.join(' then ')}); this run cannot press one; left as it is`,
-            `its CLI leaves on a key (${op.keys.join(' then ')}); its workspace was closed`,
-          );
-          break;
-        }
-        const pressed = await host.pressKeys(session, op.pane, op.cli, op.keys);
-        if (pressed === 'no-agent') {
-          unasked(op, 'no live agent in its pane; its exit key was not pressed', 'no live agent in its pane; its workspace was closed');
-          break;
-        }
-        if (!pressed) {
-          unasked(op, 'its exit key was not pressed; left as it is', 'its exit key was not pressed; its workspace was closed');
-        }
-        break;
-      }
       case 'end': {
         // The stop types nothing: the verified CLI process is signalled (src/launch/stop-signal.ts).
         if (!host.endCli) {
@@ -3118,18 +3064,21 @@ export async function executePlan(
         // A conversation change is proved again exactly as an adoption proves it: from the
         // recorded binding, with the worktree and claim evidence read again now.
         const rebound = op.rebound;
-        const worktreeNow = rebound === undefined ? undefined : options?.restoreWorktree?.(op.seat, op.pane);
-        const proof = restoreProof({
-          seat: { name: op.seat, cli: op.cli },
-          recorded: { stage: 'ready', pane: op.pane, workspace: op.workspace, launched: op.launched },
-          agents: agentsNow,
-          process: processNow,
-          foreground: host.foreground?.(session, op.pane) ?? null,
-          recordedSession: rebound === undefined ? op.session : rebound.from,
-          screen: host.paneText?.(session, op.pane) ?? null,
-          ...(op.endpoint === true ? { allowSame: true } : {}),
-          ...(worktreeNow === undefined ? {} : { worktree: worktreeNow }),
-        });
+        const proofOf = (agents: HerdrAgent[] | null, process: PaneProcesses | null) => {
+          const worktree = rebound === undefined ? undefined : options?.restoreWorktree?.(op.seat, op.pane);
+          return restoreProof({
+            seat: { name: op.seat, cli: op.cli },
+            recorded: { stage: 'ready', pane: op.pane, workspace: op.workspace, launched: op.launched },
+            agents,
+            process,
+            foreground: host.foreground?.(session, op.pane) ?? null,
+            recordedSession: rebound === undefined ? op.session : rebound.from,
+            screen: host.paneText?.(session, op.pane) ?? null,
+            ...(op.endpoint === true ? { allowSame: true } : {}),
+            ...(worktree === undefined ? {} : { worktree }),
+          });
+        };
+        const proof = proofOf(agentsNow, processNow);
         if (rebound !== undefined && (proof.kind !== 'session' || proof.rebound?.to !== rebound.to)) {
           held = true;
           dropped.add(op.seat);
@@ -3254,10 +3203,31 @@ export async function executePlan(
           // The lock screen is read fresh once more, with the process: a draft or a dialog that
           // took its place since the plan is never ended.
           refused = 'its screen or its process changed before the stop; nothing was signalled';
+        } else if (!locked && screenKind() !== 'idle') {
+          // Read again after the channel was prepared, with nothing between it and the signal.
+          refused = 'is not at an idle prompt; nothing was signalled';
         } else {
           // The pane this op proved above (its conversation, or the launcher-bypass structure):
           // a seat the terminal host restored runs pids its record does not name.
-          const ended = await host.endCli(session, op.pane, op.seat, op.cli, profile.exitTimeout, processNow);
+          // Asked right before each signal: the host still gives this pane to the seat, on the same
+          // proof and conversation, and calls no turn or prompt on it.
+          const refusal = (signal: 'SIGTERM' | 'SIGKILL'): string | null => {
+            const agents = host.agentList?.(session) ?? null;
+            const again = proofOf(agents, host.processInfo?.(session, op.pane) ?? null);
+            if (again.kind === 'none') return again.why;
+            if (again.kind !== proof.kind || (again.kind === 'session' && again.rebound?.to !== (proof.kind === 'session' ? proof.rebound?.to : undefined))) {
+              return 'its conversation changed since it was proven';
+            }
+            return signalProblem(signal, { seat: op.seat, cli: op.cli, pane: op.pane, workspace: op.workspace, proven: true }, {
+              agents: () => agents,
+              screen: () => host.paneText?.(session, op.pane),
+              home: host.home,
+              // Codex's "open in another app" frame has no box at all: that whole frame stands for
+              // the empty box of the SIGTERM, and waives nothing else.
+              ...(locked ? { noComposer: lockedFrame } : {}),
+            });
+          };
+          const ended = await host.endCli(session, op.pane, op.seat, op.cli, profile.exitTimeout, processNow, refusal);
           if (!ended.ok) refused = `${ended.why}; left as it is`;
           else if (ended.how === 'kill') host.log(op.seat, `its CLI did not end on SIGTERM in ${profile.exitTimeout} s; pid ${ended.pid ?? '?'} got SIGKILL`);
         }
@@ -3582,6 +3552,14 @@ export async function executePlan(
         break;
       }
       case 'close': {
+        // The pane may have been given away or occupied since the plan: it is read again here.
+        const kept = op.vacated === undefined ? null
+          : host.closeProblem === undefined ? 'this run cannot prove its workspace'
+            : await host.closeProblem(session, op.seat, { pane: op.vacated.pane, workspace: op.workspace, notStarted: op.vacated.notStarted });
+        if (kept !== null) {
+          unasked({ seat: op.seat, unasked: op.vacated?.unasked }, `${kept}; its workspace was not closed`, '');
+          break;
+        }
         if (!host.closeWorkspace(session, op.workspace)) {
           held = true;
           finish(op.seat, 'its workspace did not close');
@@ -3876,7 +3854,7 @@ export async function executePlan(
 
   const hasDownStep = steps.some((step) => {
     const kind = step.do?.do;
-    return kind === 'type' || kind === 'gone' || kind === 'close';
+    return kind === 'end' || kind === 'gone' || kind === 'close';
   });
 
   if (!parallel || hasDownStep) {

@@ -1,4 +1,4 @@
-// The source machine's pull of a remote main orchestrator outbox (FLO-1665), run by the alarm
+// The source machine's pull of a remote main orchestrator outbox, run by the alarm
 // pull for every machine an entity lists in `alarm-sources`: one `team remote-main export` over
 // ssh, each message checked against the machine key pinned for that machine's alarms, written
 // into the entity main orchestrator's own mailbox as a signed record under an id derived from the

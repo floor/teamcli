@@ -11,7 +11,8 @@ import type { HerdrAgent, PaneProcesses } from '../../src/herdr.ts';
 import type { LaunchedIdentity } from '../../src/launch/identity.ts';
 import { installKey } from '../../src/store/keys.ts';
 import { emptySession, readState, updateState, type SeatState } from '../../src/state.ts';
-import { testIo } from '../helpers.ts';
+import { claudeBox, testIo } from '../helpers.ts';
+import { stopIoFor } from '../helpers/stop-io.ts';
 
 const EXAMPLE = readFileSync(join(import.meta.dir, '../fixtures/example.yaml'), 'utf8');
 const FILE = ['--file', '.agents/team.yaml'];
@@ -65,9 +66,12 @@ async function down(
   agents: HerdrAgent[],
   processes?: (pane: string) => PaneProcesses | null,
   caller: Caller = OWNER,
+  over: { screen?: string; panes?: string[] | null } = {},
 ) {
   const io = testIo(root, caller);
   const closed: string[] = [];
+  const signals: string[] = [];
+  const ended = new Set<string>();
   let running = true;
   const launch: DownLaunch = {
     typeText: () => false,
@@ -84,6 +88,8 @@ async function down(
     },
     deleteSession: () => true,
     kill: () => true,
+    // The pane's CLI ends on the stop's signal and leaves its shell.
+    stopIo: stopIoFor(join(root, '.agents'), { running: (pane) => !ended.has(pane), end: (pane) => { ended.add(pane); }, signals, ...(over.panes === undefined ? {} : { panes: over.panes }) }),
     sleep: async () => {},
     now: () => NOW,
   };
@@ -92,16 +98,16 @@ async function down(
     agents: () => agents,
     alive: () => false,
     screen: () => ({ kind: 'idle' }),
-    screenText: () => undefined,
+    screenText: () => over.screen ?? claudeBox(''),
     status: () => 'idle',
-    foreground: () => null,
+    foreground: (_session, pane) => (ended.has(pane) ? ['zsh'] : null),
     now: () => NOW,
     home,
     launch,
     ...(processes ? { processes: (_session, pane) => processes(pane) } : {}),
   };
   const code = await runDown(caller.kind === 'owner' ? [...argv, ...FILE] : argv, io, sources);
-  return { code, out: io.out, err: io.err, closed, seats: readState(join(root, '.agents')).sessions['acme-web']?.seats ?? {} };
+  return { code, out: io.out, err: io.err, closed, signals, seats: readState(join(root, '.agents')).sessions['acme-web']?.seats ?? {} };
 }
 
 describe('an unnamed pane this team recorded', () => {
@@ -136,10 +142,33 @@ describe('an unnamed pane this team recorded', () => {
     });
     const run = await down([], [unnamed('seat-1', 'ws-1'), unnamed('seat-2', 'ws-2')]);
     expect(run.code).toBe(0);
+    expect(run.signals).toEqual(['11:SIGTERM', '11:SIGTERM']);
     expect(run.closed).toEqual(['ws-1', 'ws-2']);
     expect(run.seats).toEqual({});
     expect(run.out).toContain('session acme-web: stopped and cleared\n');
     expect(run.out).not.toContain('not stopped, 2 agents left');
+  });
+
+  test('a never-named or titled pane whose CLI holds a draft or a dialog, or whose workspace holds another pane, is left', async () => {
+    const draft = claudeBox('half a thought');
+    const dialog = readFileSync(join(import.meta.dir, '../fixtures/claude-code/2.1.289/permission-create-ansi.txt'), 'utf8');
+    for (const agent of [unnamed('seat-1', 'ws-1'), titled('Codex', 'seat-1', 'ws-1')]) {
+      for (const screen of [draft, dialog, '', 'garbled']) {
+        writeSeats({ 'deepseek-acme': recorded('seat-1', 'ws-1') });
+        const run = await down([], [agent], undefined, OWNER, { screen });
+        expect(run.signals).toEqual([]);
+        expect(run.closed).toEqual([]);
+        expect(run.seats['deepseek-acme']?.pane).toBe('seat-1');
+        const forced = await down(['--abandon'], [agent], undefined, OWNER, { screen });
+        expect(forced.closed).toEqual(['ws-1']);
+      }
+      for (const panes of [['seat-1', 'sibling'], null]) {
+        writeSeats({ 'deepseek-acme': recorded('seat-1', 'ws-1') });
+        const run = await down([], [agent], undefined, OWNER, { panes });
+        expect(run.closed).toEqual([]);
+        expect(run.seats['deepseek-acme']?.pane).toBe('seat-1');
+      }
+    }
   });
 
   test('a pane made outside team stays, and the output names it', async () => {
@@ -169,6 +198,7 @@ describe('an unnamed pane this team recorded', () => {
     });
     const run = await down([], [titled('Codex', 'seat-1', 'ws-1'), titled('Claude', 'seat-2', 'ws-2')]);
     expect(run.code).toBe(0);
+    expect(run.signals).toEqual(['11:SIGTERM', '11:SIGTERM']);
     expect(run.closed).toEqual(['ws-1', 'ws-2']);
     expect(run.seats).toEqual({});
     expect(run.out).toContain('deepseek-acme: titled Codex, not its seat name; the state records its pane and workspace, so its workspace was closed\n');

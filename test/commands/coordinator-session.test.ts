@@ -26,6 +26,7 @@ import { GENERAL_BRIEF_SHA256, generalBriefBody, generalBriefId } from '../../sr
 import { lobbyDir } from '../../src/lobby/gate.ts';
 import { storePath, writeApproval } from '../../src/store/store.ts';
 import { CLAUDE_IDLE, claudeBox, testIo, type TestIo, recordRenames } from '../helpers.ts';
+import { stopIoFor } from '../helpers/stop-io.ts';
 
 const SESSION = 'acme-web';
 const OTHER = 'other-web';
@@ -1455,10 +1456,10 @@ type RepairCase = 'live' | 'gone' | 'pane-gone' | 'no-pane';
 
 function repairWorld(kase: RepairCase): { down: DownSources; up: UpSources; stopSeat: () => void } {
   let running = true;
-  const panes = new Map<string, { cli: string; live: boolean; sent: boolean }>();
-  if (kase === 'live' || kase === 'no-pane') panes.set('w9:p1', { cli: 'claude', live: true, sent: false });
-  if (kase !== 'no-pane') panes.set('w4:p1', { cli: 'claude', live: true, sent: false });
-  if (kase === 'live' || kase === 'gone') panes.set('w1:p1', { cli: 'claude', live: false, sent: false });
+  const panes = new Map<string, { cli: string; live: boolean }>();
+  if (kase === 'live' || kase === 'no-pane') panes.set('w9:p1', { cli: 'claude', live: true });
+  if (kase !== 'no-pane') panes.set('w4:p1', { cli: 'claude', live: true });
+  if (kase === 'live' || kase === 'gone') panes.set('w1:p1', { cli: 'claude', live: false });
   const rows = (): HerdrAgent[] =>
     [...panes]
       .filter(([, one]) => one.live)
@@ -1468,32 +1469,25 @@ function repairWorld(kase: RepairCase): { down: DownSources; up: UpSources; stop
     agents: () => rows(),
     alive: () => false,
     screen: () => ({ kind: 'idle' }),
-    // The pane's box, physically: the empty box at the prompt, the typed text after a typing,
-    // empty again after the one clearing key.
-    screenText: (_session, pane) => claudeBox(panes.get(pane)?.sent ? '/exit' : ''),
+    // Every pane shows the empty box: a stop types nothing into it.
+    screenText: () => claudeBox(''),
     status: () => 'idle',
     // A stopped pane falls back to its shell, so the stop's wait sees the seat leave.
     foreground: (_session, pane) => (panes.get(pane)?.live ? [panes.get(pane)?.cli ?? 'claude'] : []),
     now: () => new Date(0),
     home,
     launch: {
-      typeText: (_session, pane, text) => {
-        const one = panes.get(pane);
-        if (!one?.live) return false;
-        one.sent = text === '/exit';
-        return true;
-      },
-      sendKey: (_session, pane) => {
-        const one = panes.get(pane);
-        if (one) one.sent = false;
-        return true;
-      },
-      pressEnter: (_session, pane) => {
-        const one = panes.get(pane);
-        if (!one?.sent) return false;
-        one.live = false;
-        return true;
-      },
+      typeText: () => false,
+      sendKey: () => false,
+      pressEnter: () => false,
+      // The stop signals the pane's CLI, with nothing typed, and the pane is back at its shell.
+      stopIo: stopIoFor(join(dir, '.agents'), {
+        running: (pane) => panes.get(pane)?.live === true,
+        end: (pane) => {
+          const one = panes.get(pane);
+          if (one) one.live = false;
+        },
+      }),
       agentPanes: () => [...panes].filter(([, one]) => one.live).map(([pane]) => pane),
       closeWorkspace: (_session, workspace) => {
         for (const [pane] of [...panes]) if (pane.startsWith(`${workspace}:`)) panes.delete(pane);

@@ -169,6 +169,7 @@ export const TRUST_CAPTURES: readonly string[] = [
   "codex codex/0.167.0/trust.txt",
   "codex codex/0.167.0/unsent.txt",
   "codex codex/0.167.0/working.txt",
+  "codex exit-typing/codex-exit-leftover-ansi.txt",
   "codex exit-typing/codex-idle-ansi.txt",
   "codex exit-typing/codex-unsent-ansi.txt",
   "cursor cursor/2026.10.01/bordered-after-exit.txt",
