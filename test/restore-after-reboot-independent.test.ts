@@ -687,7 +687,8 @@ function channelHost(made: Restored, now: Date, busy: boolean): { sources: UpSou
       if (workspace === 'ws-cobble') return [BEFORE];
       return null;
     },
-    paneText: () => CLAUDE_IDLE,
+    // Its CLI gone, the pane is its shell at an empty prompt until a line runs there.
+    paneText: (_session, pane) => (pane === SAME && exited && !runs.some((command) => command.includes(CHANNEL_FLAG)) ? '~/acme\n❯ ' : CLAUDE_IDLE),
     foreground: (_session, pane) => (pane === SAME ? ['claude'] : pane === BEFORE ? ['codex'] : null),
     processInfo: (_session, pane) => {
       if (pane === SAME && exited) return { shell: 91, foreground: [91] };

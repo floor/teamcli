@@ -285,7 +285,7 @@ function makeWorld(
     // a scene that empties the foreground names none.
     foreground: (_session, pane) => {
       const held = panes.get(pane);
-      return held === undefined ? null : held.process.foreground.map((pid) => (pid === held.process.shell ? 'zsh' : 'claude'));
+      return held === undefined ? null : held.process.foreground.map(() => 'claude');
     },
     shellBack: () => false,
     processInfo: (_session, pane) => panes.get(pane)?.process ?? null,
@@ -452,12 +452,12 @@ test('a resume the CLI refuses at runtime is launched again fresh in the same pa
     const ok = run(session, pane, command);
     if (/--resume/.test(command)) {
       const held = made.panes.get(pane)!;
-      held.screen = `${command}\nNo conversation found with session ID: ${SES_A}\n~/acme\n❯ `;
+      held.screen = `${command}\nNo conversation found with session ID: ${SES_A}\n❯ `;
       held.session = null;
       held.status = 'unknown';
-      // The CLI printed the error and exited: the shell alone is in front, at its empty prompt,
-      // and the relaunch may type.
-      held.process = { shell: 100, foreground: [100] };
+      // The CLI printed the error and exited: the pane's processes name no CLI, so the shell is
+      // back and the relaunch may type.
+      held.process = { shell: 100, foreground: [] };
     }
     return ok;
   };
@@ -477,53 +477,4 @@ test('a resume the CLI refuses at runtime is launched again fresh in the same pa
     'up [owner] worker: its recorded conversation was not found by the CLI; launched a fresh one',
   );
   expect(made.trace.typed).toEqual([]);
-});
-
-test('a fresh launch after a refused resume is sent once; a refusal is named with the way on', async () => {
-  recordDown({ id: HANDLE, agent_session: SES_A });
-  const made = makeWorld(null);
-  const launch = made.sources.launch!;
-  const run = launch.paneRun;
-  const once: (boolean | undefined)[] = [];
-  launch.paneRun = (session, pane, command, only) => {
-    if (!/\/src\/cli\.ts (watch|bus)\b/.test(command)) once.push(only);
-    if (!/--resume/.test(command) && once.length === 2) return false;
-    const ok = run(session, pane, command);
-    if (/--resume/.test(command)) {
-      const held = made.panes.get(pane)!;
-      held.screen = `${command}\nNo conversation found with session ID: ${SES_A}\n~/acme\n❯ `;
-      held.session = null;
-      held.status = 'unknown';
-      held.process = { shell: 100, foreground: [100] };
-    }
-    return ok;
-  };
-  const io = testIo(root, { kind: 'owner' });
-  expect(await runUp([], io, made.sources)).toBe(1);
-  expect(once).toEqual([undefined, true]);
-  expect(io.out + io.err).toContain('so nothing was typed there; clear it, then team restart worker');
-});
-
-test('a resume the CLI refuses is not launched again into a shell that holds text', async () => {
-  recordDown({ id: HANDLE, agent_session: SES_A });
-  const made = makeWorld(null);
-  const launch = made.sources.launch!;
-  const run = launch.paneRun;
-  launch.paneRun = (session, pane, command) => {
-    const ok = run(session, pane, command);
-    if (/--resume/.test(command)) {
-      const held = made.panes.get(pane)!;
-      held.screen = `${command}\nNo conversation found with session ID: ${SES_A}\n~/acme\n❯ git status`;
-      held.session = null;
-      held.status = 'unknown';
-      held.process = { shell: 100, foreground: [100] };
-    }
-    return ok;
-  };
-  const io = testIo(root, { kind: 'owner' });
-  expect(await runUp([], io, made.sources)).toBe(1);
-  expect(workerRuns(made.trace, seatState()?.pane)).toHaveLength(1);
-  expect(made.trace.typed).toEqual([]);
-  expect(io.out + io.err).toContain('clear it, then team restart worker');
-  expect(readFileSync(join(dir, 'team.log'), 'utf8')).toContain('no fresh launch was typed: its shell is not at a proven empty prompt');
 });

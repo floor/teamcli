@@ -42,7 +42,7 @@ import { defaultLabel, validateTeamFile } from '../file/validate.ts';
 import { recheckLobby, verifyLobby, type FsReader, type LobbyRefusal, type LobbySeen } from '../lobby/gate.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
 import {
-  agentList, agentRename, agentStatus, paneForeground, paneProcesses, paneRead, paneRun, paneShellBack, pressEnter, reportDisplayAgent, sendKey, sessionRunning,
+  agentList, agentRename, agentStatus, paneCwd, paneForeground, paneProcesses, paneRead, paneRun, paneShellBack, pressEnter, reportDisplayAgent, sendKey, sessionRunning,
   sessionState, SIDEBAR_TTL_CAP_MS, startServer, typeText, workspaceClose, workspaceCreate, workspaceList, workspacePanes,
   type HerdrAgent, type PaneProcesses,
 } from '../herdr.ts';
@@ -137,6 +137,7 @@ const realLaunch: Launch = {
   },
   agents: (session) => agentList(aim(session)),
   workspacePanes: (session, workspace) => workspacePanes(workspace, aim(session)),
+  paneCwd: (session, pane) => paneCwd(pane, aim(session)),
   paneText: (session, pane) => paneRead(pane, 200, aim(session)),
   typeText: (session, pane, text) => typeText(pane, text, aim(session)),
   pressEnter: (session, pane) => pressEnter(pane, aim(session)),
@@ -1928,6 +1929,7 @@ function hostOf(input: {
       });
       return delivered === false && stopped.why !== null ? stopped.why : delivered;
     },
+    ...(launch.paneCwd === undefined ? {} : { paneCwd: launch.paneCwd }),
     renameAgent: launch.renameAgent,
     closeWorkspace: launch.closeWorkspace,
     stopSession: () => false,

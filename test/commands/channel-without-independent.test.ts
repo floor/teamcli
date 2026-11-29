@@ -353,6 +353,9 @@ describe('team up, restored seat with no registered channel root', () => {
     ];
     made.launch.agents = () => [...new Map([...agents, ...liveNames(made)].map((entry) => [entry.pane, entry])).values()];
     const keys: string[] = [];
+    // A pane at its bare shell shows an empty prompt until a line runs there.
+    const text = made.launch.paneText;
+    made.launch.paneText = (session, pane) => (!made.runs.some((one) => one.pane === pane) && (pane === 'synthetic-ws-91:p1' || (pane === 'synthetic-ws-93:p1' && restoredPhase === 'shell')) ? '~/acme\n❯ ' : text(session, pane));
     const run = made.launch.paneRun.bind(made.launch);
     made.launch.paneRun = (session, pane, command) => { if (pane === 'synthetic-ws-93:p1') restoredPhase = 'relaunched'; return run(session, pane, command); };
     made.launch.typeText = (_session, pane, text) => { keys.push(`type ${pane} ${text}`); return true; };

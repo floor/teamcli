@@ -245,7 +245,8 @@ function sources(scene: Scene = {}): { sources: UpSources; trace: Trace } {
     agentPanes: () => [PANE],
     agents,
     workspacePanes: (_session, workspace) => (workspace === SPACE ? [PANE] : null),
-    paneText: () => (relaunched ? CLEAN : scene.screen ?? IDLE),
+    // Its CLI gone, the pane is its shell at an empty prompt until a line runs there.
+    paneText: () => (exited ? '~/acme\n❯ ' : relaunched ? CLEAN : scene.screen ?? IDLE),
     foreground: () => (exited ? ['zsh'] : ['claude']),
     processInfo: (_session, pane) => {
       if (pane === PANE) {

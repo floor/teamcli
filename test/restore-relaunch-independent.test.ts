@@ -287,7 +287,8 @@ function hostFor(made: Scene, face: Face = {}): { sources: UpSources; trace: Tra
       return madeSpaces.get(workspace) ?? null;
     },
     paneText: (_session, pane) => {
-      if (pane === spec.pane) return face.screen ?? CLAUDE_IDLE;
+      // Its CLI gone, the pane is its shell at an empty prompt until a line runs there.
+      if (pane === spec.pane) return exited ? '~/acme\n❯ ' : face.screen ?? CLAUDE_IDLE;
       return madePanes.get(pane) ?? CLAUDE_IDLE;
     },
     foreground: () => ['claude'],

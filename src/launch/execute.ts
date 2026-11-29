@@ -2361,10 +2361,11 @@ export async function executePlan(
                 host.log(op.seat, relaunch.notice);
               }
               if (!guardRestore(op.seat)) return;
-              // The line is another one into the pane its CLI just left: the shell is proven empty.
-              // It is sent once: a refusal is never offered again without that proof.
-              const shellWhy = shellTakesNoLine(op.seat, here.pane)
-                ?? (host.paneRun(session, here.pane, relaunch.command, true) ? null : 'did not take the line');
+              // A reused pane takes another line only at its proven empty shell, and once. A workspace
+              // made for this launch keeps the reading above: its CLI is gone.
+              const again = reusedPanes.has(op.seat);
+              const shellWhy = again ? shellTakesNoLine(op.seat, here.pane)
+                ?? (host.paneRun(session, here.pane, relaunch.command, true) ? null : 'did not take the line') : null;
               if (shellWhy !== null) {
                 host.log(op.seat, `its recorded conversation was not found by the CLI; no fresh launch was typed: its shell ${shellWhy}`);
                 hold(op.seat, `${op.seat}: its recorded conversation was not found by the CLI, and its shell in pane ${here.pane} ${shellWhy}, so nothing was typed there; clear it, then team restart ${op.seat}\n`);
@@ -2373,29 +2374,31 @@ export async function executePlan(
                 outcome = 'ended';
                 break;
               }
-              hold(op.seat, `${op.seat}: its recorded conversation was not found by the CLI; launched a fresh one\n`);
-              // The runtime refusal is logged too: the pane's own error text never reaches the
-              // log, so this line is the log's only record that the resume fell back.
-              host.log(op.seat, 'its recorded conversation was not found by the CLI; launched a fresh one');
-              launchedCommands.set(op.seat, relaunch.command);
-              // A new launch asks its development-channels question again, and may be answered
-              // once more: the mark is per launch, not per seat.
-              channelDialogAnswered.delete(op.seat);
-              if (relaunch.sessionId !== undefined) launchSessions.set(op.seat, relaunch.sessionId);
-              else launchSessions.delete(op.seat);
-              shellBackSince = null;
-              shellBackFirst = null;
-              // A line typed now is a new one: its own echo, its own submission, and its own
-              // one guarded Enter.
-              launchEchoSeen = false;
-              launchSubmitted = false;
-              launchSittingSince = null;
-              launchEnterAgain = false;
-              shellBackAfterSubmit = 0;
-              deadline = host.now() + op.seconds * 1000;
-              await sharedSleep(pollMs);
-              if (stopped || closing()) break;
-              continue;
+              if (again || host.paneRun(session, here.pane, relaunch.command)) {
+                hold(op.seat, `${op.seat}: its recorded conversation was not found by the CLI; launched a fresh one\n`);
+                // The runtime refusal is logged too: the pane's own error text never reaches the
+                // log, so this line is the log's only record that the resume fell back.
+                host.log(op.seat, 'its recorded conversation was not found by the CLI; launched a fresh one');
+                launchedCommands.set(op.seat, relaunch.command);
+                // A new launch asks its development-channels question again, and may be answered
+                // once more: the mark is per launch, not per seat.
+                channelDialogAnswered.delete(op.seat);
+                if (relaunch.sessionId !== undefined) launchSessions.set(op.seat, relaunch.sessionId);
+                else launchSessions.delete(op.seat);
+                shellBackSince = null;
+                shellBackFirst = null;
+                // A line typed now is a new one: its own echo, its own submission, and its own
+                // one guarded Enter.
+                launchEchoSeen = false;
+                launchSubmitted = false;
+                launchSittingSince = null;
+                launchEnterAgain = false;
+                shellBackAfterSubmit = 0;
+                deadline = host.now() + op.seconds * 1000;
+                await sharedSleep(pollMs);
+                if (stopped || closing()) break;
+                continue;
+              }
             }
           }
           const at = host.now();

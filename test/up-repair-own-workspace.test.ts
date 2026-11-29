@@ -315,8 +315,11 @@ afterEach(() => {
 
 test('a pane the host still shows at its shell is relaunched in that same pane', async () => {
   recordReady();
-  // The shell is back in the seat's own pane: its recorded shell in front, no CLI, no name.
+  // The shell is back in the seat's own pane: its recorded shell in front, no CLI, no name, at an
+  // empty prompt.
   const made = makeWorld({ process: { shell: 100, foreground: [100] } });
+  const text = made.sources.launch!.paneText;
+  made.sources.launch!.paneText = (session, pane) => (pane === PANE && made.trace.runs.length === 0 ? '~/acme\n❯ ' : text(session, pane));
   const io = testIo(root, { kind: 'owner' });
   expect(await runUp([], io, made.sources), `up said:\n${io.out}\n${io.err}`).toBe(0);
 

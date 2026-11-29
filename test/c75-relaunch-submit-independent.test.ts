@@ -8,6 +8,7 @@
 //
 // All terminal readings, screens and clocks are synthetic; no live terminal host, CLI or
 // process signal is invoked.
+import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'bun:test';
 import type { HerdrAgent, PaneProcesses } from '../src/herdr.ts';
 import { stopSeatProcess } from '../src/launch/stop-signal.ts';
@@ -494,4 +495,69 @@ describe('the extra Enter is guarded by the pane, not only by the box', () => {
     expect(scene.presses).toEqual([]);
     expect(scene.finals.join('\n')).toContain('worker: left out: timeout');
   });
+});
+
+describe('a fresh launch after a refused resume, in a reused pane', () => {
+  const RESUME = 'claude --resume ses_a1b2c3d4e5f6';
+  const refusedAt = (prompt: string) => {
+    const runs: string[] = [];
+    const scene = sceneOf({
+      run: (command) => { runs.push(command); },
+      screen: () => (runs.length === 0 ? EMPTY_SHELL : runs.length === 1 ? `${RESUME}\nNo conversation found with session ID: ses_a1b2c3d4e5f6\n${prompt}` : IDLE_SCREEN),
+      classify: () => (runs.length === 2 ? 'idle' : 'unknown'),
+      foreground: () => (runs.length === 2 ? ['claude'] : ['fixture-shell']),
+      shellBack: () => runs.length !== 2,
+    });
+    const once: (boolean | undefined)[] = [];
+    const run = scene.host.paneRun;
+    scene.host.paneRun = (session, pane, command, only) => { once.push(only); return run(session, pane, command, only); };
+    return { scene, runs, once };
+  };
+
+  test('is typed once, at the same shell at an empty prompt', async () => {
+    const { scene, runs, once } = refusedAt('~/acme\n❯ ');
+    await executePlan(stepsOf(30, RESUME), 'acme', scene.host);
+    expect(runs).toHaveLength(2);
+    expect(runs[1]).not.toContain('--resume');
+    expect(once).toEqual([true, true]);
+  });
+
+  test('is never typed over text at the prompt, and the seat is named with the way on', async () => {
+    const { scene, runs } = refusedAt('~/acme\n❯ git status');
+    await executePlan(stepsOf(30, RESUME), 'acme', scene.host);
+    expect(runs).toHaveLength(1);
+    expect(scene.logs.join('\n')).toContain('no fresh launch was typed: its shell is not at a proven empty prompt');
+  });
+
+  test('a line the host refuses is not sent again', async () => {
+    const { scene, runs, once } = refusedAt('~/acme\n❯ ');
+    const run = scene.host.paneRun;
+    scene.host.paneRun = (session, pane, command, only) => { if (runs.length === 1) { once.push(only); return false; } return run(session, pane, command, only); };
+    await executePlan(stepsOf(30, RESUME), 'acme', scene.host);
+    expect(runs).toHaveLength(1);
+    expect(once).toEqual([true, true]);
+    expect(scene.logs.join('\n')).toContain('did not take the line');
+  });
+});
+
+describe('a pane the host restored after a restart', () => {
+  // The shell is new by nature: the record names the shell and births of before the restart.
+  for (const [name, prompt] of [['a themed prompt', '~/acme\n❯ '], ['the captured frame after a stop', readFileSync(new URL('./fixtures/shell/after-signal-stop-ansi.txt', import.meta.url), 'utf8')]] as const) {
+    test(`at ${name}, with another shell than the record's, takes its line`, async () => {
+      const runs: string[] = [];
+      const scene = sceneOf({
+        run: (command) => { runs.push(command); },
+        screen: () => (runs.length === 0 ? prompt : IDLE_SCREEN),
+        classify: () => (runs.length === 0 ? 'unknown' : 'idle'),
+        foreground: () => (runs.length === 0 ? ['fixture-shell'] : ['claude']),
+        shellBack: () => runs.length === 0,
+        process: () => ({ shell: 7_001, foreground: [7_001] }),
+      });
+      scene.host.processStartOf = () => 9_000;
+      scene.host.seatStates = () => ({ worker: { stage: 'ready', pane: PANE, workspace: WS, launched: { shell: SHELL, cli: [CLI], cli_start: [1] }, pane_shell: SHELL, pane_shell_start: 1 } });
+      await executePlan(stepsOf(30), 'acme', scene.host);
+      expect(runs).toHaveLength(1);
+      expect(scene.finals.join('\n')).toContain('worker: ready');
+    });
+  }
 });

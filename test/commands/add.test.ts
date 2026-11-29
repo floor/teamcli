@@ -1214,7 +1214,11 @@ describe('team add', () => {
     const listed: HerdrAgent = { name: 'worker', agent: 'claude', pane: 'w9:p1', workspace: 'w9', status: 'idle', cwd: null, session: 'kept' };
     made.launch.agents = () => [listed];
     const text = made.launch.paneText;
-    made.launch.paneText = (session, pane) => (pane === 'w9:p1' ? IDLE : text(session, pane));
+    // At its bare shell the pane shows an empty prompt, until the line runs there.
+    let ran = false;
+    made.launch.paneText = (session, pane) => (pane !== 'w9:p1' ? text(session, pane) : ran ? IDLE : '~/acme\n❯ ');
+    const run = made.launch.paneRun;
+    made.launch.paneRun = (session, pane, command, once) => { if (pane === 'w9:p1') ran = true; return run(session, pane, command, once); };
     const io = testIo(project, owner);
     const code = await runAdd(['worker'], io, sources(made, {
       sessionState: () => 'running',
