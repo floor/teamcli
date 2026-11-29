@@ -592,6 +592,10 @@ export function paneExcerpt(text: string | null, command: string, limit = 6): st
   return lines.slice(start).map((line) => `  | ${line}\n`).join('');
 }
 
+/** How often, and how far apart, a reused pane's shell is read for its empty prompt. */
+const SHELL_PROOF_TRIES = 6;
+const SHELL_PROOF_MS = 500;
+
 async function until(
   seconds: number,
   pace: number,
@@ -1123,6 +1127,29 @@ export async function executePlan(
   // idle wait that follows reads the line it typed for submission, gives a line still sitting
   // at the prompt one more guarded Enter, and takes its end from the foreground.
   const reusedPanes = new Set<string>();
+  // The shell each reused pane was proven back at: the launch line goes to that very shell.
+  const reusedShells = new Map<string, { shell: number; born: number | null }>();
+  const bornOf = (pid: number): number | null => (host.processStartOf ?? processStartOf)(pid);
+  const keepShell = (seat: string, pane: string): void => {
+    const shell = host.processInfo?.(session, pane)?.shell;
+    if (shell !== undefined) reusedShells.set(seat, { shell, born: bornOf(shell) });
+  };
+  /** Why no launch line may be typed into a pane whose CLI was there before, or null: its own shell
+   *  alone, the same one at the same birth, at a proven empty prompt with the process read after it. */
+  const shellTakesNoLine = (seat: string, pane: string): string | null => {
+    const kept = reusedShells.get(seat);
+    const own = (): string | null => {
+      const now = host.processInfo?.(session, pane) ?? null;
+      if (now === null) return 'could not be read';
+      if (!paneHoldsOnlyShell(now)) return 'has a process in front of it';
+      if (kept !== undefined && now.shell !== kept.shell) return 'is not the shell its CLI exited to';
+      return kept !== undefined && bornOf(now.shell) !== kept.born ? 'is not the shell its CLI exited to' : null;
+    };
+    const before = own();
+    if (before !== null) return before;
+    if (!bareShellEmptyPrompt(host.paneText?.(session, pane) ?? null, undefined, host.paneCwd?.(session, pane) ?? null)) return 'is not at a proven empty prompt';
+    return own();
+  };
   // A channel pair prepared before an in-place relaunch exits the CLI. The launch step uses
   // this lease; a relaunch that does not reach that launch releases it.
   const preparedChannels = new Map<string, ReturnType<typeof prepareChannelConfig>>();
@@ -1823,6 +1850,7 @@ export async function executePlan(
           }
           // `gone`: the seat's own pane is bare at its shell, and the launch line runs there.
           reusedPanes.add(op.seat);
+          keepShell(op.seat, op.pane);
         }
         if (op.notice) {
           hold(op.seat, `${op.seat}: ${op.notice}\n`);
@@ -2020,6 +2048,11 @@ export async function executePlan(
         launchedCommands.set(op.seat, launch.command);
         if (op.recordLine !== undefined) recordLines.set(op.seat, op.recordLine);
         launchedThisRun.add(op.seat);
+        // A shell that has just taken its pane back draws its prompt a moment later: waited for here,
+        // and proven once more right before the line below.
+        if (here && reusedPanes.has(op.seat)) {
+          for (let attempt = 1; attempt < SHELL_PROOF_TRIES && shellTakesNoLine(op.seat, here.pane) !== null; attempt++) await host.sleep(SHELL_PROOF_MS);
+        }
         let channelCurrent = true;
         try { if (channel?.ok) channel.lease.check(); } catch { channelCurrent = false; }
         if (!guardRestore(op.seat)) break;
@@ -2036,10 +2069,13 @@ export async function executePlan(
         if (!guardRestore(op.seat)) break;
         // Each way the line can fail to run is named: one sentence for three causes hid which
         // one a stale pane hit (the Kimi and DeepSeek testers, 2026-11-12).
+        const shellWhy = here && channelCurrent && reusedPanes.has(op.seat) ? shellTakesNoLine(op.seat, here.pane) : null;
         const notRun = !here
           ? 'no pane was found for it'
           : !channelCurrent
             ? 'its channel lease was no longer current'
+            : shellWhy !== null
+              ? `its shell in pane ${here.pane} ${shellWhy}, so nothing was typed there; clear it, then team restart ${op.seat}`
             : !host.paneRun(session, here.pane, launch.command)
               ? `the terminal host did not take the line in pane ${here.pane}`
               : null;
@@ -2324,6 +2360,16 @@ export async function executePlan(
                 host.log(op.seat, relaunch.notice);
               }
               if (!guardRestore(op.seat)) return;
+              // The line is another one into the pane its CLI just left: the shell is proven empty.
+              const shellWhy = shellTakesNoLine(op.seat, here.pane);
+              if (shellWhy !== null) {
+                host.log(op.seat, `its recorded conversation was not found by the CLI; no fresh launch was typed: its shell ${shellWhy}`);
+                hold(op.seat, `${op.seat}: its recorded conversation was not found by the CLI, and its shell in pane ${here.pane} ${shellWhy}, so nothing was typed there; clear it, then team restart ${op.seat}\n`);
+                endedRead = screen;
+                endedFor = Math.round((host.now() - startedAt) / 1000);
+                outcome = 'ended';
+                break;
+              }
               if (host.paneRun(session, here.pane, relaunch.command)) {
                 hold(op.seat, `${op.seat}: its recorded conversation was not found by the CLI; launched a fresh one\n`);
                 // The runtime refusal is logged too: the pane's own error text never reaches the
@@ -3290,6 +3336,7 @@ export async function executePlan(
         // that follows reads the line it typed for submission and takes its end from the
         // foreground, exactly as for a launch that reuses a recorded pane.
         reusedPanes.add(op.seat);
+        keepShell(op.seat, op.pane);
         relaunched.set(op.seat, op.endpoint === true ? 'endpoint' : 'own-line');
         break;
       }

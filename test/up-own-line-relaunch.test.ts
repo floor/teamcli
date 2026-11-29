@@ -270,7 +270,8 @@ function sources(scene: Scene = {}): { sources: UpSources; trace: Trace } {
       if (workspace === WORKSPACE) return [PANE];
       return madeSpaces.get(workspace) ?? null;
     },
-    paneText: (_session, pane) => (pane === PANE && scene.screen !== undefined ? scene.screen : made.get(pane) ?? CLAUDE_IDLE),
+    // Its CLI gone, the pane is its shell at an empty prompt until a line runs there.
+    paneText: (_session, pane) => (pane === PANE && exited ? '~/acme\n❯ ' : pane === PANE && scene.screen !== undefined ? scene.screen : made.get(pane) ?? CLAUDE_IDLE),
     foreground: () => (scene.foreground === undefined ? ['claude'] : scene.foreground),
     processInfo: (_session, pane) => {
       if (pane === PANE && scene.process !== undefined) return scene.process;

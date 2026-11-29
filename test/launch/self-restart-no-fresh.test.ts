@@ -25,7 +25,7 @@ function scene() {
     paneRun: (_session, _pane, command) => {
       runs.push(command);
       // The CLI prints its refusal and exits: the pane is back at its shell.
-      if (command.includes('--resume')) screen = `~ > ${command}\nNo conversation found with session ID: ${CONV}\n~ >\n`;
+      if (command.includes('--resume')) screen = `~ > ${command}\nNo conversation found with session ID: ${CONV}\n~/acme\n❯ \n`;
       return true;
     },
     typeLine: () => false,

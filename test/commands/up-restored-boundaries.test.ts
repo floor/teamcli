@@ -443,6 +443,7 @@ describe('team up, a restored session: boundaries', () => {
     const made = world();
     // The shell is in front on the recorded pane: gone, whatever the agent list and session say.
     made.launch.processInfo = (_session, pane) => (pane === 'worker-pane' ? { shell: 900, foreground: [900] } : sameProcess(pane));
+    made.launch.paneText = (_session, pane) => (pane === RECORDED_PANE && !made.runs.some((run) => run.pane === RECORDED_PANE) ? '~/acme\n❯ ' : IDLE);
     // The name is still listed on the recorded pane, carrying the stored session. Nothing in
     // that reading makes the bare shell live.
     const live = () => list().map((a) => (a.name === 'deepseek-acme' ? { ...a, session: 'kept' } : a));
@@ -562,7 +563,9 @@ describe('team up, a restored session: boundaries', () => {
     const live = () => list().map((a) => (a.name === 'deepseek-acme' ? { ...a, session: 'kept' } : a));
     made.launch.agents = live;
     made.launch.paneText = (_session, pane) =>
-      pane === RECORDED_PANE ? IDLE.replace('Opus 5.5 · Acme billing', 'deepseek-v4.1-flash · API Usage Billing') : IDLE;
+      (pane !== RECORDED_PANE ? IDLE
+        : exited && !made.runs.some((run) => run.pane === RECORDED_PANE) ? '~/acme\n❯ '
+          : IDLE.replace('Opus 5.5 · Acme billing', 'deepseek-v4.1-flash · API Usage Billing'));
     const keys: string[] = [];
     made.launch.typeText = (_session, _pane, text) => { keys.push(`type ${text}`); return true; };
     made.launch.pressEnter = () => { keys.push('enter'); return true; };

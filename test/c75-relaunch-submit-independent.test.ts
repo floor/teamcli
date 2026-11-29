@@ -23,6 +23,8 @@ const WS = 'ws-restored';
 const SHELL = 700;
 const CLI = 900;
 const PROMPT = '~ ❯';
+/** The shell before any line: its folder, then its glyph alone. The line is typed only there. */
+const EMPTY_SHELL = '~/acme\n❯ \n';
 const IDLE_SCREEN = 'stand-in is up\n❯\n';
 const OLD_SHELL = 410;
 const OLD_CLI = 411;
@@ -225,7 +227,7 @@ describe('a relaunch whose Enters do not land is not left silently at launched',
         running = true;
         return true;
       },
-      screen: () => (running ? IDLE_SCREEN : typed !== null ? wrappedEcho(typed) : `${PROMPT}\n`),
+      screen: () => (running ? IDLE_SCREEN : typed !== null ? wrappedEcho(typed) : EMPTY_SHELL),
       classify: () => (running ? 'idle' : 'unknown'),
       foreground: () => (running ? ['claude'] : ['fixture-shell']),
       shellBack: () => !running,
@@ -248,7 +250,7 @@ describe('a relaunch whose Enters do not land is not left silently at launched',
         typed = command;
       },
       press: () => true,
-      screen: () => (typed !== null ? unsentEcho(typed) : `${PROMPT}\n`),
+      screen: () => (typed !== null ? unsentEcho(typed) : EMPTY_SHELL),
       classify: () => 'unknown',
       foreground: () => ['fixture-shell'],
       shellBack: () => true,
@@ -271,7 +273,7 @@ describe('the end of a relaunch is judged by the foreground, not a fixed echo bu
         typed = command;
       },
       press: () => true,
-      screen: () => (typed !== null ? `${PROMPT} ${typed}\nzsh: command not found: claude\n${PROMPT}\n` : `${PROMPT}\n`),
+      screen: () => (typed !== null ? `${PROMPT} ${typed}\nzsh: command not found: claude\n${PROMPT}\n` : EMPTY_SHELL),
       classify: () => 'unknown',
       foreground: () => ['fixture-shell'],
       shellBack: () => true,
@@ -296,7 +298,7 @@ describe('the end of a relaunch is judged by the foreground, not a fixed echo bu
         typed = command;
       },
       press: () => true,
-      screen: () => (started() ? IDLE_SCREEN : typed !== null ? wrappedEcho(typed) : `${PROMPT}\n`),
+      screen: () => (started() ? IDLE_SCREEN : typed !== null ? wrappedEcho(typed) : EMPTY_SHELL),
       classify: () => {
         polls += 1;
         return started() ? 'idle' : 'unknown';
@@ -313,10 +315,11 @@ describe('the end of a relaunch is judged by the foreground, not a fixed echo bu
   test('a line whose echo cannot be found is never given an Enter, and the wait times out', async () => {
     // A pane read that shows no echo of the launch line is a box that cannot be read: pressing
     // Enter into it would be typing blind.
+    let ran = false;
     const scene = sceneOf({
-      run: () => {},
+      run: () => { ran = true; },
       press: () => true,
-      screen: () => 'restarted\n~ ❯\n',
+      screen: () => (ran ? 'restarted\n~ ❯\n' : EMPTY_SHELL),
       classify: () => 'unknown',
       foreground: () => ['fixture-shell'],
       shellBack: () => true,
@@ -336,7 +339,7 @@ describe('the end of a relaunch is judged by the foreground, not a fixed echo bu
         typed = command;
       },
       press: () => true,
-      screen: () => (typed !== null ? unsentEcho(typed) : `${PROMPT}\n`),
+      screen: () => (typed !== null ? unsentEcho(typed) : EMPTY_SHELL),
       classify: () => 'unknown',
       foreground: () => ['fixture-shell'],
       shellBack: () => false,
@@ -381,8 +384,8 @@ describe('an own-line relaunch launches in the same pane, so its wait reads it t
         // Enter follows the exit word only when that word is drawn, or the composer is idle and empty of it.
         // `❯\n` is neither. This composer is idle, so the word is not drawn yet and the Enter still goes.
         if (phase === 'cli') return CLAUDE_IDLE;
-        if (phase === 'bare') return `${PROMPT}\n`;
-        if (phase === 'typed') return typed !== null ? wrappedEcho(typed) : `${PROMPT}\n`;
+        if (phase === 'bare') return EMPTY_SHELL;
+        if (phase === 'typed') return typed !== null ? wrappedEcho(typed) : EMPTY_SHELL;
         return IDLE_SCREEN;
       },
       classify: () => (phase === 'running' || phase === 'cli' ? 'idle' : 'unknown'),
@@ -414,7 +417,7 @@ describe('a wrapped echo is read from its rows, not from one truncated row', () 
         running = true;
         return true;
       },
-      screen: () => (running ? IDLE_SCREEN : typed !== null ? shortTailEcho(typed) : `${PROMPT}\n`),
+      screen: () => (running ? IDLE_SCREEN : typed !== null ? shortTailEcho(typed) : EMPTY_SHELL),
       classify: () => (running ? 'idle' : 'unknown'),
       foreground: () => (running ? ['claude'] : ['zsh']),
       shellBack: () => !running,
@@ -439,7 +442,7 @@ describe('a wrapped echo is read from its rows, not from one truncated row', () 
         running = true;
         return true;
       },
-      screen: () => (running ? IDLE_SCREEN : typed !== null ? wrappedEcho(typed) : `${PROMPT}\n`),
+      screen: () => (running ? IDLE_SCREEN : typed !== null ? wrappedEcho(typed) : EMPTY_SHELL),
       classify: () => (running ? 'idle' : 'unknown'),
       foreground: () => (running ? ['claude'] : ['zsh']),
       shellBack: () => !running,
@@ -462,7 +465,7 @@ describe('the extra Enter is guarded by the pane, not only by the box', () => {
       agents: () => (typed === null
         ? []
         : [{ name: 'intruder', agent: 'claude', pane: PANE, workspace: WS, status: 'idle', cwd: null }]),
-      screen: () => (typed !== null ? wrappedEcho(typed) : `${PROMPT}\n`),
+      screen: () => (typed !== null ? wrappedEcho(typed) : EMPTY_SHELL),
       classify: () => 'unknown',
       foreground: () => ['zsh'],
       shellBack: () => true,
@@ -482,7 +485,7 @@ describe('the extra Enter is guarded by the pane, not only by the box', () => {
       process: () => (typed === null
         ? { shell: SHELL, foreground: [SHELL] }
         : { shell: SHELL, foreground: [SHELL, CLI] }),
-      screen: () => (typed !== null ? wrappedEcho(typed) : `${PROMPT}\n`),
+      screen: () => (typed !== null ? wrappedEcho(typed) : EMPTY_SHELL),
       classify: () => 'unknown',
       foreground: () => ['zsh'],
       shellBack: () => true,

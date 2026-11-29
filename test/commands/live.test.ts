@@ -2382,6 +2382,12 @@ describe('team up, one run at a time', () => {
 // another program is left, unless its agent session is the one stored at launch, in which case
 // the seat is kept and the stored pids become the ones the pane holds now. A seat still holding
 // its recorded process is skipped as ready.
+/** A pane at its bare shell shows an empty prompt until a line runs there: the line is typed only then. */
+function bareShell(made: World, pane: string, at: () => boolean = () => true): void {
+  const read = made.launch.paneText;
+  made.launch.paneText = (session, shown) => (shown === pane && at() && !made.runs.some((run) => run.pane === pane) ? '~/acme\n❯ ' : read(session, shown));
+}
+
 describe('team up, a session that was restored', () => {
   test('four seats: one same, one gone, one replaced, one whose pane is missing', async () => {
     writeFileSync(join(root, '.agents/team.yaml'), makeExample(base, root, EXAMPLE.replace('stopped: true\n', 'parked: true\n')));
@@ -2459,6 +2465,8 @@ describe('team up, a session that was restored', () => {
       calls.push(`paneText ${pane}`);
       return pane === 'synthetic-ws-93:p1' ? IDLE : text(session, pane);
     };
+    bareShell(made, 'synthetic-ws-91:p1');
+    bareShell(made, 'synthetic-ws-93:p1', () => restoredPhase === 'shell');
     made.launch.typeText = (_session, pane, text) => { keys.push(`type ${pane} ${text}`); return true; };
     made.launch.pressEnter = (_session, pane) => { keys.push(`enter ${pane}`); return true; };
     // The stop types nothing: it signals the bare restored CLI, and the pane is back at its shell.
@@ -2580,6 +2588,7 @@ describe('team up, a session that was restored', () => {
     };
     const read = made.launch.paneText;
     made.launch.paneText = (session, pane) => (pane === codexPane && holding ? boxed() : read(session, pane));
+    bareShell(made, 'synthetic-ws-93:p1', () => deepseekExited);
     made.launch.typeText = (_session, pane, text) => {
       codexPane = pane;
       typedLine = text;
@@ -2856,6 +2865,7 @@ describe('team up, a session that was restored', () => {
     await approve();
     const made = restored();
     const coord = restoredState['claude-coordinator-acme'].pane;
+    bareShell(made, coord);
     const read = made.launch.processInfo!;
     made.launch.processInfo = (session, pane) => (pane === coord ? { shell: 420, foreground: [420] } : read(session, pane));
     // The name is listed on a pane team did not record — a reused id, or another agent renamed.
@@ -2883,6 +2893,7 @@ describe('team up, a session that was restored', () => {
     await approve();
     const made = restored();
     const coord = restoredState['claude-coordinator-acme'].pane;
+    bareShell(made, coord);
     const read = made.launch.processInfo!;
     made.launch.processInfo = (session, pane) => (pane === coord ? { shell: 420, foreground: [420] } : read(session, pane));
     // The host names the seat on its recorded pane but under another workspace id. The pane is
@@ -2906,6 +2917,7 @@ describe('team up, a session that was restored', () => {
     await approve();
     const made = restored();
     const coord = restoredState['claude-coordinator-acme'].pane;
+    bareShell(made, coord);
     const read = made.launch.processInfo!;
     made.launch.processInfo = (session, pane) => (pane === coord ? { shell: 420, foreground: [420] } : read(session, pane));
     // The recorded workspace holds another pane beside the seat's. A reuse closes nothing, so

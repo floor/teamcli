@@ -44,6 +44,10 @@ open and is named, and the seat's record is kept. `--abandon` then starts the se
 that workspace while its pane is still listed as the seat. Where the host reports no conversation
 for the pane, the signal may pass.
 
+A launch line goes into a pane a CLI ran in only once its shell is proven: the same shell, of the
+same birth, alone, at an empty prompt, read right before the line. Otherwise nothing is typed, the
+seat stays stopped, and the line names the pane and `team restart <seat>`.
+
 Before anything is typed into the relaunched seat, the run delivers the general seat brief: the
 session's `briefs` records a fresh incarnation and runtime epoch, the brief's sha256 and the
 record's expected id, and the signed drop is posted at exactly that id. The relaunch's turn-start

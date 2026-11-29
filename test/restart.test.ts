@@ -711,6 +711,7 @@ describe('team restart <seat>', () => {
     // Before the exit the CLI is in front; after it only the shell (pid 300) is, until the
     // relaunch runs in the same pane and a new CLI (302) is in front again.
     sources.upLaunch.processInfo = () => (exited && did.runs.length === 0 ? { shell: 300, foreground: [300] } : { shell: 300, foreground: [exited ? 302 : 301] });
+    sources.upLaunch.paneText = (_session, pane) => (pane === 'pane-old' && exited && did.runs.length === 0 ? '~/acme\n❯ ' : IDLE);
     sources.upLaunch.workspacePanes = (_session, workspace) => (workspace === 'ws-old' ? ['pane-old'] : []);
     const io = testIo(fixture.root, { kind: 'owner' });
 
@@ -724,6 +725,54 @@ describe('team restart <seat>', () => {
     expect(readState(fixture.dir).sessions.acme?.seats.worker?.pane).toBe('pane-old');
     expect(readState(fixture.dir).sessions.acme?.seats.worker?.start_cwd).toBe(folder);
   });
+
+  for (const [name, at] of [
+    ['a draft at its prompt', { text: '~/acme\n❯ git status' }],
+    ['no readable prompt', { text: null }],
+    ['a continuation prompt', { text: '~/acme\n❯ cat <<EOF\nheredoc>' }],
+    ['a job started while the prompt was read', { job: true }],
+    ['another shell than the one its CLI exited to', { shell: 305 }],
+    ['a shell of another birth', { birth: true }],
+  ] as const) {
+    test(`a pane kept for the relaunch that shows ${name} takes no line: the seat stays stopped, and is named with the way on`, async () => {
+      const fixture = makeFixture();
+      const s = at as { text?: string | null; job?: boolean; shell?: number; birth?: boolean };
+      const folder = join(fixture.home, '.config', 'team', 'lobby', 'worker');
+      mkdirSync(folder, { recursive: true, mode: 0o700 });
+      updateState(fixture.dir, (state) => {
+        (state.sessions.acme ??= emptySession()).seats.worker = { stage: 'ready', pane: 'pane-old', workspace: 'ws-old', id: 'seat_0123456789ab', start_cwd: folder };
+      });
+      const { sources, did } = makeHarness(fixture);
+      let exited = false;
+      let shown = 0;
+      const stopIo = sources.launch!.stopIo!;
+      sources.launch!.stopIo = (session, pane, seat) => {
+        const io = stopIo(session, pane, seat);
+        return { ...io, signal: (pid, signal) => { exited = true; return io.signal(pid, signal); } };
+      };
+      sources.upLaunch.processInfo = () => {
+        if (!exited) return { shell: 300, foreground: [301] };
+        if (shown > 0 && s.job === true) return { shell: 300, foreground: [300, 400] };
+        const shell = shown > 0 && s.shell !== undefined ? s.shell : 300;
+        return { shell, foreground: [shell] };
+      };
+      sources.upLaunch.processStartOf = () => (shown > 0 && s.birth === true ? 2 : 1);
+      sources.upLaunch.workspacePanes = (_session, workspace) => (workspace === 'ws-old' ? ['pane-old'] : []);
+      sources.upLaunch.paneText = (_session, pane) => {
+        if (pane !== 'pane-old' || !exited) return IDLE;
+        shown += 1;
+        return s.text === undefined ? '~/acme\n❯ ' : s.text;
+      };
+      const io = testIo(fixture.root, { kind: 'owner' });
+      expect(await runRestart(['worker'], io, sources)).toBe(1);
+      expect(did.signals).toEqual(['301:SIGTERM']);
+      expect(did.runs).toEqual([]);
+      expect(did.typed).toEqual([]);
+      expect(did.closed).toEqual([]);
+      expect(io.err + io.out).toContain('its shell in pane pane-old');
+      expect(io.err + io.out).toContain('team restart worker');
+    });
+  }
 
   test('a legacy relative folder on record is read against the team root before it is compared', async () => {
     // The record holds the lobby folder relative to the team root, as an older version wrote it.
@@ -744,6 +793,7 @@ describe('team restart <seat>', () => {
       return { ...io, signal: (pid, signal) => { exited = true; return io.signal(pid, signal); } };
     };
     sources.upLaunch.processInfo = () => (exited && did.runs.length === 0 ? { shell: 300, foreground: [300] } : { shell: 300, foreground: [exited ? 302 : 301] });
+    sources.upLaunch.paneText = (_session, pane) => (pane === 'pane-old' && exited && did.runs.length === 0 ? '~/acme\n❯ ' : IDLE);
     sources.upLaunch.workspacePanes = (_session, workspace) => (workspace === 'ws-old' ? ['pane-old'] : []);
     const io = testIo(fixture.root, { kind: 'owner' });
     expect(process.cwd()).not.toBe(realpathSync(fixture.root));
@@ -768,6 +818,7 @@ describe('team restart <seat>', () => {
       return { ...io, signal: (pid, signal) => { exited = true; return io.signal(pid, signal); } };
     };
     sources.upLaunch.processInfo = () => (exited && did.runs.length === 0 ? { shell: 300, foreground: [300] } : { shell: 300, foreground: [exited ? 302 : 301] });
+    sources.upLaunch.paneText = (_session, pane) => (pane === 'pane-old' && exited && did.runs.length === 0 ? '~/acme\n❯ ' : IDLE);
     sources.upLaunch.workspacePanes = (_session, workspace) => (workspace === 'ws-old' ? ['pane-old'] : []);
     const io = testIo(fixture.root, { kind: 'owner' });
     expect(await runRestart(['worker'], io, sources), io.err).toBe(0);
@@ -3542,7 +3593,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     run.sources.upLaunch.processInfo = (_session, pane) =>
       (pane === 'pane-old' && exited() && run.did.runs.length === 0 ? { shell: 100, foreground: [100] } : { shell: 100, foreground: [200] });
     const paneText = run.sources.upLaunch.paneText;
-    run.sources.upLaunch.paneText = (session, pane) => (pane === 'pane-old' && run.did.runs.length > 0 ? GROK_IDLE : paneText(session, pane));
+    run.sources.upLaunch.paneText = (session, pane) => (pane !== 'pane-old' ? paneText(session, pane) : run.did.runs.length > 0 ? GROK_IDLE : exited() ? '~/acme\n❯ ' : paneText(session, pane));
     run.sources.upLaunch.workspacePanes = (_session, workspace) => (workspace === 'ws-old' ? ['pane-old'] : []);
     return scene;
   }

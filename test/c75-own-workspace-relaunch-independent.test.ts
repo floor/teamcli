@@ -461,6 +461,7 @@ describe('1. paneHoldsOnlyShell and restored pane at its shell relaunched in pla
       oldPane: {
         name: null,
         process: { shell: 199, foreground: [199] },
+        screen: '~/acme\n❯ ',
       },
     });
 
@@ -502,6 +503,7 @@ describe('1. paneHoldsOnlyShell and restored pane at its shell relaunched in pla
       oldPane: {
         name: null,
         process: { shell: RECORDED_PIDS.shell, foreground: [RECORDED_PIDS.shell] },
+        screen: '~/acme\n❯ ',
       },
     });
     const io = testIo(root, { kind: 'owner' });
@@ -593,6 +595,7 @@ describe('2. a pane holding a live CLI or an unsent line is never typed into', (
       oldPane: {
         name: null,
         process: { shell: RECORDED_PIDS.shell, foreground: [RECORDED_PIDS.shell] },
+        screen: '~/acme\n❯ ',
       },
     });
     const baseProcessInfo = world.sources.launch!.processInfo!;
@@ -625,6 +628,7 @@ describe('2. a pane holding a live CLI or an unsent line is never typed into', (
       oldPane: {
         name: null,
         process: { shell: RECORDED_PIDS.shell, foreground: [RECORDED_PIDS.shell] },
+        screen: '~/acme\n❯ ',
       },
     });
     const baseProcessInfo = world.sources.launch!.processInfo!;
