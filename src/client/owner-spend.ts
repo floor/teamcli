@@ -33,7 +33,7 @@ import { mkdirSync, openSync, writeSync } from '../host/guarded-fs.ts';
 import { join } from 'node:path';
 // Only the leaf rules: the helper's program is bundled from this file, and nothing it loads reads
 // a file of TeamCLI's own or the caller's at its start.
-import { carriedAnswerTimeProblem, carriedBindingProblem, carriedRequestTimeProblem, ownerActionRecordOf, OWNER_ACTION_ID_PATTERN, OWNER_ACTIONS, type OwnerAction, type OwnerActionRecord } from './owner-request-record.ts';
+import { carriedAnswerTimeProblem, carriedBindingProblem, carriedRequestTimeProblem, headApproved, ownerActionRecordOf, OWNER_ACTION_ID_PATTERN, OWNER_ACTIONS, type OwnerAction, type OwnerActionRecord } from './owner-request-record.ts';
 import { CARRIED_FILE_MAX_BYTES, readOwnerPinIn, verifyPinnedOwnerAnswer, type OwnerPin } from './owner-pin-verify.ts';
 import { ACCOUNT_NAME_PATTERN, sharedOwnerStateFor, type OwnerStateRead } from './owner-pin-path.ts';
 import type { SignedOwnerAnswer } from './owner-signature.ts';
@@ -110,7 +110,7 @@ export function judgeSpend(raw: unknown, pin: OwnerPin, account: string, now: Da
   if (!p.actions.includes(ask.action)) return { ok: false, why: `request ${id} does not approve ${ask.action} (it names ${p.actions.join(', ')})` };
   if (p.root !== ask.root) return { ok: false, why: `request ${id} is for ${p.root}, not ${ask.root}` };
   if (p.team !== ask.team) return { ok: false, why: `request ${id} is for team "${p.team}", not "${ask.team}"` };
-  if (p.head !== null && p.head !== ask.head) return { ok: false, why: `request ${id} was approved at another HEAD` };
+  if (!headApproved(p, ask.action, ask.head)) return { ok: false, why: `request ${id} was approved at another HEAD` };
   if (p.args[ask.action] !== ask.args_sha256) return { ok: false, why: `request ${id} was approved for other ${ask.action} arguments` };
   const signed = raw.answer as unknown as SignedOwnerAnswer;
   const verified = verifyPinnedOwnerAnswer(pin, signed);

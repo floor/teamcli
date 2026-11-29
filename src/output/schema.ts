@@ -830,6 +830,7 @@ export const INIT_OUTPUT_SCHEMA: CommandSchemaSpec = buildActionSchemaSpec({
     restored: { type: 'boolean' },
     request_id: { type: 'string', minLength: 1 },
     text: { type: 'string' },
+    next: { type: 'string' },
     approved_by: { type: 'string' },
     rule_id: { type: 'string' },
     rules: { type: 'array', items: { type: 'object' } },

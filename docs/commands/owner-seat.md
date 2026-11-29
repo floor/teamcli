@@ -81,8 +81,8 @@ See [owner-seat setup](../owner-seat-setup.md) for the morning checklist.
   spent once in this machine's approval ledger. A request that names no machine or another
   machine, carries no signed window or no words, is refused here; the signer machine never runs
   a request that names another machine.
-- **Which commands take the answer.** `team import`, `migrate`, `up` (and `init` bundled with
-  it), `add`, `send`, `down`, `bus`, `forget`, `approvals revoke`, `batch`, `team config` (a
+- **Which commands take the answer.** `team init` (with `--execute <id>` in place of
+  `--approval <id>`), `team import`, `migrate`, `up`, `add`, `send`, `down`, `bus`, `forget`, `approvals revoke`, `batch`, `team config` (a
   team's record, and an entity's own record: `<entity>.root`, `.worktrees`, `.names.unique`,
   `.reminders`, `.rules`, and a project's rules), `team daemon install|uninstall`,
   `team development-mode` and `team client general-grant` read `--request` and
