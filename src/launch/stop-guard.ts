@@ -41,6 +41,8 @@ export type GuardSeat = {
   conversation?: string;
   /** The caller proved the pane by other means: a pane the host has not named is still it. */
   proven?: boolean;
+  /** The conversation alone proves the pane: a host that reports none, or reports it twice, refuses. */
+  byConversation?: boolean;
   /** The host's name for a pane the caller's record claims for this seat under another title. */
   title?: string;
 };
@@ -102,6 +104,9 @@ export function signalProblem(signal: 'SIGTERM' | 'SIGKILL', seat: GuardSeat, re
   if (seat.workspace !== undefined && entry.workspace !== '' && entry.workspace !== seat.workspace) return 'its pane is in another workspace now';
   if (seat.conversation !== undefined && seat.conversation !== '' && entry.session !== undefined && entry.session !== '' && entry.session !== seat.conversation) {
     return 'its pane runs another conversation than its record names';
+  }
+  if (seat.byConversation === true && (!seat.conversation || entry.session !== seat.conversation || agents.filter((agent) => agent.session === seat.conversation).length !== 1)) {
+    return 'its pane is not shown to run the conversation its record names';
   }
   const status = reads.status === undefined ? entry.status : reads.status();
   if (entry.status === 'working' || entry.status === 'blocked') return `it is no longer free (${entry.status})`;
@@ -201,7 +206,19 @@ function closeReading(
   if (notStarted) {
     // Nothing ran, but a CLI is in front: it must be the very process the launch recorded.
     if (record?.launched === undefined || stopTarget(record, profileFor(seat.cli)?.processNames ?? [], stop).kind !== 'target') return no('its process is not the one its launch recorded');
-    return notStartedFrame(seat.cli, shellText()) ? null : no('its screen is not its not-started one any more');
+    if (!notStartedFrame(seat.cli, shellText())) return no('its screen is not its not-started one any more');
+    // The dialog was read: what it stands on is proven once more, the process last. Where the host
+    // reports no conversation, that proven process stands for it.
+    const now = agents();
+    if (now === null) return no("the host's agent list cannot be read");
+    const on = now.filter((agent) => agent.pane === seat.pane);
+    const host = on[0];
+    if (on.length !== 1 || host === undefined || now.filter((agent) => agent.name === seat.seat).length > 1) return no('the host does not list its pane once');
+    if (host.name !== seat.seat && !(seat.title !== undefined && host.name === seat.title) && !(seat.proven === true && host.name === null)) return no('the host does not name this seat on its pane');
+    if (host.workspace !== '' && host.workspace !== seat.workspace) return no('its pane is in another workspace now');
+    if (seat.conversation !== undefined && seat.conversation !== '' && host.session !== undefined && host.session !== '' && host.session !== seat.conversation) return no('its pane runs another conversation than its record names');
+    if (host.status === 'working' || host.status.trim() === '') return no(`it is no longer free (${host.status === '' ? 'no status' : host.status})`);
+    return stopTarget(record, profileFor(seat.cli)?.processNames ?? [], stop).kind === 'target' ? null : no('its process is not the one its launch recorded');
   }
   if (processes === null || !paneHoldsOnlyShell(processes)) return no('its pane is not its idle shell any more', true);
   const recorded = record?.pane_shell ?? record?.launched?.shell;

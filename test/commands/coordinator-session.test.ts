@@ -1540,10 +1540,100 @@ async function gateRun(world: { down: DownSources }, pane: string): Promise<{ co
 }
 
 describe('the another-pane repair', () => {
+  /** The live world with a record of the coordinator's launch on `w1:p1`, read by the stop. */
+  const conflict = (over: { record?: object; seats?: object; session?: string; processes?: { readonly shell: number; readonly foreground: readonly number[] }; birth?: number | null } = {}) => {
+    writeFileSync(stateFile, `${JSON.stringify({ format: 1, sessions: { [SESSION]: { worktrees: {}, seats: { ...STATE.sessions[SESSION]!.seats, [COORDINATOR]: { stage: 'ready', pane: COORDINATOR_PANE, workspace: 'w1', ...over.record }, ...over.seats } } } }, null, 2)}\n`);
+    const world = repairWorld('live');
+    const listed = world.down.agents;
+    world.down.agents = (session) => (listed(session) ?? []).map((one) => (one.pane === 'w9:p1' && over.session !== undefined ? { ...one, session: over.session } : one));
+    const signals: string[] = [];
+    const closed: string[] = [];
+    const launch = world.down.launch!;
+    const stopIo = launch.stopIo!;
+    const close = launch.closeWorkspace;
+    launch.closeWorkspace = (session, workspace) => { closed.push(workspace); return close(session, workspace); };
+    launch.stopIo = (session, pane, seat) => {
+      const io = stopIo(session, pane, seat);
+      return {
+        ...io,
+        ...(pane !== 'w9:p1' || over.processes === undefined ? {} : { processes: () => {
+          const live = world.down.agents(SESSION)?.some((one) => one.pane === 'w9:p1') === true;
+          return live ? { shell: over.processes!.shell, foreground: [...over.processes!.foreground] } : { shell: over.processes!.shell, foreground: [over.processes!.shell] };
+        }, readProcess: (pid: number) => (pid === over.processes!.shell ? { ppid: 1, name: 'zsh' } : { ppid: over.processes!.shell, name: 'claude' }) }),
+        ...(over.birth === undefined ? {} : { startOf: () => over.birth! }),
+        signal: (pid, sent) => { signals.push(`${pane}:${sent}`); return io.signal(pid, sent); },
+      };
+    };
+    const stop = async (argv: string[] = []) => { const io = testIo(dir, { kind: 'owner' }); return { code: await runDown(argv, io, world.down), text: io.out + io.err }; };
+    return { world, signals, closed, stop };
+  };
+  const LAUNCHED = { launched: { shell: 40, cli: [41], cli_start: [7] }, pane_shell: 40, pane_shell_start: 7 };
+
+  test('a record of another pane with nothing else to prove this one: no signal, no close, and the way that works is named', async () => {
+    const { world, signals, closed, stop } = conflict();
+    const left = await stop();
+    expect(left.code).toBe(1);
+    expect(left.text).toContain(`${COORDINATOR}: its record names pane ${COORDINATOR_PANE}, and nothing proves w9:p1 is its`);
+    expect(left.text).toContain('--abandon');
+    expect(signals.filter((one) => one.startsWith('w9:p1'))).toEqual([]);
+    expect(closed).not.toContain('w9');
+    // The way named: the seat's workspace closes, the session stops, and `up` records it afresh.
+    const forced = await stop(['--abandon']);
+    expect(forced.code, forced.text).toBe(0);
+    const upped = testIo(dir, { kind: 'owner' });
+    expect(await runUp(['--file', '.agents/team.yaml'], upped, world.up)).toBe(0);
+  });
+  for (const [name, over] of [
+    ['its conversation', { record: { agent_session: 'kept' }, session: 'kept' }],
+    ['its launch\'s own process', { record: LAUNCHED, processes: { shell: 40, foreground: [40, 41] }, birth: 7 }],
+  ] as const) {
+    test(`${name} on the live pane proves it: down stops it`, async () => {
+      const { signals, stop } = conflict(over);
+      const done = await stop();
+      expect(done.code, done.text).toBe(0);
+      expect(signals).toContain('w9:p1:SIGTERM');
+    });
+  }
+  for (const [name, over] of [
+    ['another conversation', { record: { agent_session: 'kept' }, session: 'other' }],
+    ['another process', { record: LAUNCHED, processes: { shell: 50, foreground: [50, 51] }, birth: 7 }],
+    ['a birth that cannot be read', { record: LAUNCHED, processes: { shell: 40, foreground: [40, 41] }, birth: null }],
+    ['a pane another seat\'s record claims', { record: { agent_session: 'kept' }, session: 'kept', seats: { [SEAT]: { stage: 'ready', pane: 'w9:p1' } } }],
+  ] as const) {
+    test(`${name} is refused: no signal and no close`, async () => {
+      const { signals, closed, stop } = conflict(over);
+      expect((await stop()).code).toBe(1);
+      expect(signals.filter((one) => one.startsWith('w9:p1'))).toEqual([]);
+      expect(closed).not.toContain('w9');
+    });
+  }
+  test('a record that moves to another pane after the plan is refused, even with its conversation there', async () => {
+    const { world, signals, closed, stop } = conflict({ record: { pane: 'w9:p1', workspace: 'w9', agent_session: 'kept' }, session: 'kept' });
+    const stopIo = world.down.launch!.stopIo!;
+    let moved = false;
+    const text = world.down.screen;
+    // The plan has read the state by the time it reads the first screen.
+    world.down.screen = (...args) => {
+      if (!moved) {
+        moved = true;
+        const state = JSON.parse(readFileSync(stateFile, 'utf8'));
+        state.sessions[SESSION].seats[COORDINATOR] = { ...state.sessions[SESSION].seats[COORDINATOR], pane: 'w1:p1', workspace: 'w1' };
+        writeFileSync(stateFile, JSON.stringify(state));
+      }
+      return text(...args);
+    };
+    expect(stopIo).toBeDefined();
+    expect((await stop()).code).toBe(1);
+    expect(moved).toBe(true);
+    expect(signals.filter((one) => one.startsWith('w9:p1'))).toEqual([]);
+    expect(closed).not.toContain('w9');
+  });
+
   for (const kase of ['live', 'gone', 'pane-gone'] as const) {
     test(`the ${kase} case: the named sequence ends with the caller passing the gate`, async () => {
-      writeFileSync(stateFile, `${JSON.stringify(STATE, null, 2)}\n`);
-      const world = repairWorld(kase);
+      // The live seat is proven by its conversation: a record of another pane alone is not enough.
+      const world = kase === 'live' ? conflict({ record: { agent_session: 'kept' }, session: 'kept' }).world : repairWorld(kase);
+      if (kase !== 'live') writeFileSync(stateFile, `${JSON.stringify(STATE, null, 2)}\n`);
       // Before the sequence: the caller on the pane its seat really runs on reads the refusal
       // under test — the gate that is about to be repaired.
       const before = await gateRun(world, 'w9:p1');

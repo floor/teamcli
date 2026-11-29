@@ -1138,7 +1138,7 @@ export async function stopRunning(input: {
     // A pane kept for a relaunch closes nothing here: the restart asks this guard itself before its
     // own closes. Every other stop is guarded here.
     closeProblem: async (_session, seatName, at) => (input.keepPane === true ? null : closeProblem(
-      { seat: seatName, cli: seat.cli, pane: at.pane, workspace: at.workspace },
+      { seat: seatName, cli: seat.cli, pane: at.pane, workspace: at.workspace, ...(seat.proven === undefined ? {} : { proven: true }), conversation: input.conversation === undefined ? readState(input.dir).sessions[session]?.seats[seatName]?.agent_session : input.conversation ?? undefined },
       launch.stopIo?.(session, at.pane, seatName),
       () => freshAgents(sources, session),
       input.closeRecord ?? readState(input.dir).sessions[session]?.seats[seatName],

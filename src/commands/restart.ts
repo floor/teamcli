@@ -1489,8 +1489,10 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     const closeRecord = () => {
       // A record of another pane says nothing of this one, which the host names for the seat.
       if (stopObs.proven === undefined || stopObs.agent === undefined) return freshRecorded?.pane === undefined || freshRecorded.pane === stopObs.agent?.pane ? freshRecorded : undefined;
-      const launched = launchedIdentity(stopObs.proven);
-      return { pane: stopObs.agent.pane, workspace: stopObs.agent.workspace, pane_shell: stopObs.proven.shell, ...(launched === null ? {} : { launched }) };
+      const startOf = sources.launch?.stopIo?.(session, stopObs.agent.pane, name).startOf;
+      const launched = launchedIdentity(stopObs.proven, startOf);
+      const born = startOf?.(stopObs.proven.shell) ?? null;
+      return { pane: stopObs.agent.pane, workspace: stopObs.agent.workspace, pane_shell: stopObs.proven.shell, ...(born === null ? {} : { pane_shell_start: born }), ...(launched === null ? {} : { launched }) };
     };
     const closeRefused = async (at: { pane: string; workspace: string }): Promise<string | null> => (abandon ? null : closeProblem(
       { seat: name, cli: declared.cli, pane: at.pane, workspace: at.workspace },

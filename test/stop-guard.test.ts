@@ -214,7 +214,32 @@ describe('the close of a workspace', () => {
   const launched = { launched: { shell: 10, cli: [11], cli_start: [1] }, pane_shell: 10 };
   const codex = { cli: 'codex', notStarted: true, processes: () => CODEX, readProcess: () => ({ ppid: 10, name: 'codex' }) };
   test("Codex's whole daemon dialog over its launched process admits the close", async () => {
-    expect(await close({ ...codex, text: DIALOG, record: launched })).toBeNull();
+    expect(await close({ ...codex, text: DIALOG, record: launched, agents: [entry()] })).toBeNull();
+  });
+  test('the process, the conversation and the host word are proven again after the dialog was read', async () => {
+    const at = (over: { processes?: PaneProcesses; agents?: HerdrAgent[] | null; birth?: number | null } = {}) => {
+      let read = false;
+      return closeProblem(
+        { seat: 'worker', cli: 'codex', pane: 'p1', workspace: 'w1', conversation: 'kept' },
+        {
+          processes: () => (read && over.processes !== undefined ? over.processes : CODEX), startOf: () => (read && over.birth !== undefined ? over.birth : 1),
+          readProcess: () => ({ ppid: 10, name: 'codex' }), namedHere: () => true, signal: () => false,
+          shellText: () => { read = true; return DIALOG; }, panesOf: () => ['p1'], sleep: async () => {}, now: () => 0,
+        },
+        () => (read && over.agents !== undefined ? over.agents : [entry({ session: 'kept' })]), launched, true,
+      );
+    };
+    expect(await at()).toBeNull();
+    // Where the host reports no conversation, the proven process stands.
+    expect(await at({ agents: [entry()] })).toBeNull();
+    expect(await at({ processes: { shell: 10, foreground: [10, 12] } })).not.toBeNull();
+    expect(await at({ processes: { shell: 10, foreground: [10] } })).not.toBeNull();
+    expect(await at({ birth: null })).not.toBeNull();
+    expect(await at({ birth: 2 })).not.toBeNull();
+    for (const agents of [null, [], [entry(), entry()], [entry({ session: 'other' })], [entry({ name: 'other' })], [entry({ name: null })], [entry({ workspace: 'w2' })], [entry({ status: 'working' })], [entry({ status: '' })],
+      [entry(), entry({ pane: 'p2', workspace: 'w2' })]]) {
+      expect(await at({ agents }), JSON.stringify(agents)).not.toBeNull();
+    }
   });
   test('the dialog over any other process, with no launch record, or not whole, leaves it', async () => {
     expect(await close({ ...codex, text: DIALOG })).not.toBeNull();
