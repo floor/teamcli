@@ -196,6 +196,19 @@ test('a wildcard grant never admits start as the owner', async () => {
   expect(readFileSync(all, 'utf8')).toContain('"*"');
 });
 
+test('a wildcard grant never runs remote-main, whatever its verb', async () => {
+  for (const verb of ['allow', 'show', 'revoke', 'send', 'reply', 'export', 'ack']) {
+    const ran = await run(['remote-main', verb, '--entity', 'lab', '--general', all, '--key', a.path]);
+    expect(ran.code).toBe(1);
+    expect(ran.err).toContain('team remote-main declines general grants');
+    expect(ran.err).not.toContain('admitted by general grant');
+    expect(ran.out).toBe('');
+  }
+  const json = await run(['remote-main', 'revoke', '--entity', 'lab', '--json', '--general', all, '--key', a.path]);
+  expect(json.code).toBe(1);
+  expect(JSON.parse(json.out).error.id).toBe('team.general-refused');
+});
+
 test('every command is a general-grant op or explicitly refused, never both', () => {
   for (const name of Object.keys(commands)) {
     expect(Number((GENERAL_OPS as readonly string[]).includes(name)) + Number(GENERAL_REFUSED_COMMANDS.has(name))).toBe(1);

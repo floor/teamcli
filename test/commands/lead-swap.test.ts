@@ -163,6 +163,7 @@ describe('swapping a lead seat', () => {
     expect(await runRemove(['lead', '--keep', '--file', file], io, made.sources)).toBe(1);
     expect(io.err).toContain('lead is working; left as it is');
     expect(made.typed).toEqual([]);
+    expect(made.signals).toEqual([]);
     expect(made.closed).toEqual([]);
     expect(readState(join(dir, '.agents')).sessions.acme?.swapping).toBeUndefined();
   });
@@ -175,6 +176,8 @@ describe('swapping a lead seat', () => {
     expect(await runRemove(['lead', '--keep', '--file', file], io, made.sources)).toBe(1);
     expect(io.err).toContain('holds unsent text');
     expect(made.typed).toEqual([]);
+    expect(made.signals).toEqual([]);
+    expect(made.closed).toEqual([]);
     expect(readState(join(dir, '.agents')).sessions.acme?.swapping).toBeUndefined();
   });
 
@@ -187,6 +190,8 @@ describe('swapping a lead seat', () => {
     expect(await runRemove(['lead', '--keep'], io, made.sources)).toBe(1);
     expect(io.err).toContain("lead can't swap its own seat");
     expect(made.typed).toEqual([]);
+    expect(made.signals).toEqual([]);
+    expect(made.closed).toEqual([]);
     expect(readFileSync(file, 'utf8')).toBe(GRANTED);
   });
 
@@ -218,6 +223,8 @@ describe('swapping a lead seat', () => {
     expect(await runRemove(['op', '--keep'], io, made.sources)).toBe(1);
     expect(io.err).toBe("team remove: only the owner, the granted seat or an approved delegate swaps the orchestrator's or the operator's seat: the file grants nothing\n");
     expect(made.typed).toEqual([]);
+    expect(made.signals).toEqual([]);
+    expect(made.closed).toEqual([]);
   });
 
   test('a grant without swap does not admit it', async () => {
@@ -230,6 +237,7 @@ describe('swapping a lead seat', () => {
     const io = testIo(dir, lead);
     expect(await runRemove(['op', '--keep'], io, made.sources)).toBe(1);
     expect(io.err).toContain('the grant does not list `swap`');
+    expect(made.signals).toEqual([]);
     expect(made.closed).toEqual([]);
   });
 

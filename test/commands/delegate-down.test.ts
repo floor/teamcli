@@ -98,6 +98,8 @@ function rig(overrides: Partial<DownSources> = {}, caller: Caller = CALLER) {
   const signals: string[] = [];
   // The panes whose CLI the stop has ended.
   const ended = new Set<string>();
+  // The workspaces closed and the sessions stopped or cleared.
+  const closed: string[] = [];
   // Every session the command reads, at the two questions that name one.
   const read: string[] = [];
   const sources: DownSources = {
@@ -118,9 +120,9 @@ function rig(overrides: Partial<DownSources> = {}, caller: Caller = CALLER) {
       pressEnter: () => true,
       stopIo: stopIoFor(join(root, '.agents'), { running: (pane) => !ended.has(pane), end: (pane) => { ended.add(pane); }, signals }),
       agentPanes: () => [],
-      closeWorkspace: () => true,
-      stopSession: () => true,
-      deleteSession: () => true,
+      closeWorkspace: (_session, workspace) => { closed.push(workspace); return true; },
+      stopSession: (session) => { closed.push(`stop ${session}`); return true; },
+      deleteSession: (session) => { closed.push(`delete ${session}`); return true; },
       kill: () => true,
       sleep: async () => {},
       now: () => NOW,
@@ -130,7 +132,7 @@ function rig(overrides: Partial<DownSources> = {}, caller: Caller = CALLER) {
     audit: (dir, pane, command, now = NOW) => { audits.push({ dir, pane, command, now }); },
     ...rest,
   };
-  return { io, sources, gateCalls, audits, typed, keys, signals, ended, read, run: (argv: string[] = []) => runDown(argv, io, sources) };
+  return { io, sources, gateCalls, audits, typed, keys, signals, ended, closed, read, run: (argv: string[] = []) => runDown(argv, io, sources) };
 }
 
 /** A gate that refuses the given id, and fails the test if it is asked at all. */
@@ -214,6 +216,8 @@ describe('a file with no delegate', () => {
     // A refused caller writes no audit line, whatever the gate said, and nothing is typed.
     expect(r.audits).toEqual([]);
     expect(r.typed).toEqual([]);
+    expect(r.signals).toEqual([]);
+    expect(r.closed).toEqual([]);
   });
 
   test('a pane named like the coordinator but standing elsewhere is a delegate, and keeps nobody', async () => {
@@ -445,6 +449,8 @@ describe('a refused gate', () => {
     expect(real.io.err).toBe(`team down: ${GATE_DOWN}\n`);
     expect(real.io.err).not.toContain(ORDINARY);
     expect(real.typed).toEqual([]);
+    expect(real.signals).toEqual([]);
+    expect(real.closed).toEqual([]);
 
     const dry = rig({ gate: refusing('down.delegate', GATE_DOWN) });
     expect(await dry.run(['--dry-run'])).toBe(1);
@@ -456,6 +462,8 @@ describe('a refused gate', () => {
     const real = rig({ gate: refusing('down.delegate-command', GATE_COMMAND) });
     expect(await real.run()).toBe(1);
     expect(real.io.err).toBe(`team down: ${GATE_COMMAND}\n`);
+    expect(real.signals).toEqual([]);
+    expect(real.closed).toEqual([]);
 
     const dry = rig({ gate: refusing('down.delegate-command', GATE_COMMAND) });
     expect(await dry.run(['--dry-run'])).toBe(1);
