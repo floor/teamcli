@@ -110,6 +110,19 @@ describe('a signal', () => {
     expect((await stopFrame('codex', fixture('codex/0.167.0/thread-locked.txt'))).signals).toEqual([]);
   });
 
+  test('every captured frame that waits for an answer gets no signal, whatever row is drawn over it', async () => {
+    const manifest = JSON.parse(fixture('conformance.json')) as { fixtures?: { file: string; cli: string; classify: string }[] } | { file: string; cli: string; classify: string }[];
+    const entries = (Array.isArray(manifest) ? manifest : Object.values(manifest).find(Array.isArray) as never[]) as { file: string; cli: string; classify: string }[];
+    const waits = new Set(['permission', 'trust', 'question', 'plan approval', 'confirmation', 'exit question', 'vendor notice', 'feedback survey']);
+    const dialogs = entries.filter((one) => waits.has(one.classify) && profileFor(one.cli) !== null);
+    expect(dialogs.length).toBeGreaterThan(80);
+    for (const one of dialogs) expect((await stopFrame(one.cli, fixture(one.file))).signals, one.file).toEqual([]);
+    // Codex's rate-limit model switch, drawn under its own limit row: a choice, never an empty box.
+    const choice = "Approaching rate limits\nSwitch to gpt-6-luna for lower credit usage?\n\n\n› 1. Switch to gpt-6-luna                   Fast and affordable model for easier tasks.\n  2. Keep current model\n  3. Keep current model (never show again)  Hide future rate limit reminders about switching models\n\n  enter select · esc back\n";
+    for (const signal of ['SIGTERM', 'SIGKILL'] as const) expect(signalProblem(signal, { ...seat, cli: 'codex' }, reads({ screen: () => choice })), signal).not.toBeNull();
+    expect((await stopFrame('codex', choice)).signals).toEqual([]);
+  });
+
   test('a known no-composer frame stands for the empty box of a SIGTERM alone, and waives nothing else', () => {
     const locked: Partial<GuardReads> = { screen: () => 'the frame', noComposer: (text) => text === 'the frame' };
     expect(ask('SIGTERM', locked)).toBeNull();
