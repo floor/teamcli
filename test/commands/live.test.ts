@@ -5961,6 +5961,93 @@ describe('team down, live', () => {
     }
   });
 
+  test.each(['working', 'blocked', 'unknown', null] as const)('a leftover exit text never overrides a host status of %p at the stop', async (status) => {
+    const run = harness({ kind: 'unsent' });
+    run.setBox(claudeBox('/exit'));
+    const io = testIo(root, { kind: 'owner' });
+    const code = await runDown(FILE, io, run.sourcesOf({ status: () => status }));
+    expect(code).toBe(1);
+    expect(run.signals).toEqual([]);
+    expect(run.closed).toEqual([]);
+    expect(run.stopped).toEqual([]);
+  });
+
+  test('a seat the host calls working when the plan is built is left, whatever its box holds', async () => {
+    const run = harness({ kind: 'unsent' }, 'working');
+    run.setBox(claudeBox('/exit'));
+    const io = testIo(root, { kind: 'owner' });
+    expect(await runDown(FILE, io, run.sourcesOf())).toBe(0);
+    expect(run.signals).toEqual([]);
+    expect(run.closed).toEqual([]);
+  });
+
+  /** The pane's process readings as a scene moves them: `at(n)` says whether the n-th reading
+   *  shows the shell alone. */
+  function readings(run: ReturnType<typeof harness>, shellAlone: (reading: number) => boolean): void {
+    let n = 0;
+    const stopIo = run.launch.stopIo!;
+    run.launch.stopIo = (...at) => ({
+      ...stopIo(...at),
+      processes: () => (shellAlone(n++) ? { shell: 10, foreground: [10] } : { shell: 10, foreground: [10, 11] }),
+    });
+  }
+
+  test('a first reading of the shell alone authorises no signal: a CLI back in front is left, and not closed', async () => {
+    const run = harness({ kind: 'idle' });
+    run.launch.agentPanes = () => [];
+    // A suspended job: the shell alone at the first reading, the CLI back at every later one.
+    readings(run, (n) => n === 0);
+    const io = testIo(root, { kind: 'owner' });
+    expect(await runDown(FILE, io, run.sourcesOf())).toBe(1);
+    expect(run.signals).toEqual([]);
+    expect(run.closed).toEqual([]);
+    expect(run.stopped).toEqual([]);
+    expect(io.out).toContain('deepseek-acme: its pane is not its idle shell any more; its workspace was not closed (team down --abandon closes it)\n');
+  });
+
+  test('a pane occupied again after the stop is not closed', async () => {
+    const run = harness({ kind: 'idle' });
+    let ended = false;
+    run.cli.end = () => { ended = true; };
+    run.launch.agentPanes = () => [];
+    // The shell alone until the stop has read it, then another program in front.
+    let after = 0;
+    const stopIo = run.launch.stopIo!;
+    run.launch.stopIo = (...at) => ({
+      ...stopIo(...at),
+      processes: () => (ended && after++ === 0 ? { shell: 10, foreground: [10] } : { shell: 10, foreground: [10, 11] }),
+    });
+    const io = testIo(root, { kind: 'owner' });
+    expect(await runDown(FILE, io, run.sourcesOf())).toBe(1);
+    expect(run.signals).toEqual(['11:SIGTERM']);
+    expect(run.closed).toEqual([]);
+    expect(run.stopped).toEqual([]);
+  });
+
+  test.each(['another seat', 'another workspace', 'unreadable'] as const)('a pane the host gives to %s after the stop is not closed', async (how) => {
+    const run = harness({ kind: 'idle' });
+    const io = testIo(root, { kind: 'owner' });
+    const agents = () => {
+      if (run.signals.length === 0) return [seat()];
+      if (how === 'unreadable') return null;
+      return how === 'another seat'
+        ? [agent('stranger', 'synthetic-ws-3:p1')]
+        : [{ ...agent('deepseek-acme', 'synthetic-ws-3:p1'), workspace: 'synthetic-ws-8' }];
+    };
+    expect(await runDown(FILE, io, run.sourcesOf({ agents }))).toBe(1);
+    expect(run.signals).toEqual(['11:SIGTERM']);
+    expect(run.closed).toEqual([]);
+    expect(run.stopped).toEqual([]);
+  });
+
+  test('abandon still closes a workspace that cannot be proven after the stop', async () => {
+    const run = harness({ kind: 'idle' });
+    const io = testIo(root, { kind: 'owner' });
+    const agents = () => (run.signals.length === 0 ? [seat()] : null);
+    expect(await runDown(['--abandon', ...FILE], io, run.sourcesOf({ agents }))).toBe(0);
+    expect(run.closed).toEqual(['synthetic-ws-3']);
+  });
+
   test('a dry run of a box holding the exit text names the signal, and skips nothing for it', async () => {
     const run = harness({ kind: 'unsent' });
     run.setBox(claudeBox('/exit'));

@@ -419,6 +419,34 @@ describe('team remove', () => {
     expect(made.closed).toEqual(['w1']);
   });
 
+  test.each(['working', 'blocked', 'unknown', null] as const)('a leftover exit text never overrides a host status of %p at the stop', async (status) => {
+    const made = world({ kind: 'unsent' });
+    made.sources.screenText = () => claudeBox('/exit');
+    made.sources.status = () => status;
+    made.agents.push({ name: 'worker', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'idle', cwd: null });
+    const io = testIo(dir, owner);
+    expect(await runRemove(['worker', '--file', file], io, made.sources)).toBe(1);
+    expect(made.signals).toEqual([]);
+    expect(made.closed).toEqual([]);
+    expect(readFileSync(file, 'utf8')).toContain('name: worker');
+  });
+
+  test('a pane whose CLI is back in front after a reading of the shell alone is neither signalled nor closed', async () => {
+    const made = world();
+    made.agents.push({ name: 'worker', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'idle', cwd: null });
+    const launch = made.sources.launch!;
+    const stopIo = launch.stopIo!;
+    let n = 0;
+    launch.stopIo = (...at) => ({ ...stopIo(...at), processes: () => (n++ === 0 ? { shell: 10, foreground: [10] } : { shell: 10, foreground: [10, 11] }) });
+    let planned = false;
+    made.sources.foreground = () => (planned ? [] : ((planned = n > 0), ['claude']));
+    const io = testIo(dir, owner);
+    expect(await runRemove(['worker', '--file', file], io, made.sources)).toBe(1);
+    expect(made.signals).toEqual([]);
+    expect(made.closed).toEqual([]);
+    expect(readFileSync(file, 'utf8')).toContain('name: worker');
+  });
+
   test('a leftover exit text on Antigravity is no obstacle to the stop, and the removal proceeds', async () => {
     // The box already holds `/exit`: the seat is signalled and removed as on an empty box.
     writeFileSync(file, FILE.replace(
