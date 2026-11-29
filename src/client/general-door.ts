@@ -118,7 +118,7 @@ export const VALUED: Readonly<Record<string, readonly string[]>> = {
   projects: [],
   queue: ['assignee', 'commit', 'id', 'priority', 'version'],
   raise: [],
-  register: ['pane', 'session'],
+  register: ['approval', 'pane', 'reason', 'session'],
   release: ['file'],
   reload: ['client', 'file', 'team'],
   remove: ['client', 'file', 'session', 'team'],
@@ -350,7 +350,7 @@ export function generalDoor(name: string, rest: string[], io: Io, now: Date = ne
       ? 'the owner, or a placed lead of this team, runs team launchers through its ordinary admission; a general grant never admits it'
       : name === 'queues'
         ? 'a general grant runs team queues status, activate and prove only; deactivate and reader are the owner\'s'
-      : name === 'ping' || name === 'names'
+      : name === 'ping' || name === 'names' || name === 'remote-main'
         ? `team ${name} declines general grants: run it without --general, under its ordinary admission`
         : `only the owner runs team ${name}, from a terminal outside a team session; a general grant never admits it`;
     return { kind: 'refused', why, json };

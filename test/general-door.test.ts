@@ -204,8 +204,9 @@ test('every command is a general-grant op or explicitly refused, never both', ()
   // and gh act with the entity's own GitHub token, which no grant holder is; queues runs only its
   // status, activate and prove verbs under a wildcard grant, ping's sends run where no grant rides along, and names writes the
   // entity's seat nicknames, an owner-level record edit. alarms moves alarms between machines
-  // under the user's own ssh access and machine key, which no grant holder is.
-  expect([...GENERAL_REFUSED_COMMANDS]).toEqual(['start', 'launchers', 'git', 'gh', 'queues', 'ping', 'names', 'alarms']);
+  // under the user's own ssh access and machine key, which no grant holder is. remote-main's record
+  // is the owner's signed answer, and its verbs are admitted by ssh.
+  expect([...GENERAL_REFUSED_COMMANDS]).toEqual(['start', 'launchers', 'git', 'gh', 'queues', 'ping', 'names', 'alarms', 'remote-main']);
   expect(GENERAL_OPS as readonly string[]).not.toContain('start');
 });
 

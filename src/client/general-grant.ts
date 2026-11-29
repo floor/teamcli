@@ -27,8 +27,9 @@ export const GENERAL_GRANT_DOMAIN = 'team-general-grant-v1';
 // grant never runs it either. names writes the entity's seat nicknames, an owner-level record
 // edit: no general grant runs it.
 // alarms moves alarms between machines under this user's own ssh access and machine key: no grant
-// runs it.
-export const GENERAL_REFUSED_COMMANDS: ReadonlySet<string> = new Set(['start', 'launchers', 'git', 'gh', 'queues', 'ping', 'names', 'alarms']);
+// runs it. remote-main names the entity's main orchestrator of another machine: the owner's signed
+// answer writes that record, and its verbs are admitted by ssh, never by a grant.
+export const GENERAL_REFUSED_COMMANDS: ReadonlySet<string> = new Set(['start', 'launchers', 'git', 'gh', 'queues', 'ping', 'names', 'alarms', 'remote-main']);
 /** The `team queues` verbs a wildcard general grant admits. Without them a pinned machine, where
  *  no terminal is the owner's, could never turn the delivery floor on. Each is either read-only or
  *  guarded by activation's own proof. The rollback (`deactivate`) and `reader` stay the owner's. */
