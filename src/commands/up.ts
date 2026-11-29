@@ -316,6 +316,8 @@ export type Launch = {
   /** The instant a process started, read beside the create when the pane's shell is known;
    *  absent: the run reads the process table itself. */
   processStartOf?(pid: number): number | null;
+  /** One process's parent and command name; absent: the run reads the process table itself. */
+  readProcess?(pid: number): { ppid: number; name: string } | null;
   /** Pid, parent and birth read together, for the restart rebind's process tree; absent: the
    *  run reads the process table itself. */
   processParent?(pid: number): ProcessParent | null;
@@ -2033,7 +2035,7 @@ function seatPlan(
       pane: recorded.pane,
       workspace: recorded.workspace,
       agentLive: true,
-      liveHold: `its launched process still runs in pane ${recorded.pane} but never reached ready; nothing typed into it (team restart ${seat.name} --abandon closes it and relaunches it)`,
+      liveHold: `its launched process still runs in pane ${recorded.pane} but never reached ready; nothing typed into it (team restart ${seat.name} --abandon closes it and relaunches it where its launch is proven there)`,
     };
   }
   const workspaceLive =

@@ -586,10 +586,11 @@ describe('one-seat rebind while the recorded CLI is working', () => {
   });
 
   describe('the recorded process, by its births, proves an unnamed or socketless pane', () => {
-    const born = (over: { agents?: HerdrAgent[]; starts?: (pid: number) => number | null; processes?: PaneProcesses } = {}) => {
+    const born = (over: { agents?: HerdrAgent[]; tree?: (pid: number) => { ppid: number; name: string } | null; record?: object; starts?: (pid: number) => number | null; processes?: PaneProcesses } = {}) => {
       const made = ready();
       unlinkSync(join(sockets, '200.sock'));
-      updateState(dir, (file) => { Object.assign(file.sessions[SESSION]!.seats[WORKER]!, { launched: { ...RECORDED, cli_start: [7] }, pane_shell: RECORDED.shell, pane_shell_start: 6 }); });
+      updateState(dir, (file) => { Object.assign(file.sessions[SESSION]!.seats[WORKER]!, { launched: { ...RECORDED, cli_start: [7] }, pane_shell: RECORDED.shell, pane_shell_start: 6, ...over.record }); });
+      made.sources.launch!.readProcess = over.tree ?? ((pid) => (pid === 200 ? { ppid: 100, name: 'claude' } : pid === 100 ? { ppid: 1, name: 'zsh' } : { ppid: 100, name: 'claude' }));
       made.sources.launch!.processStartOf = over.starts ?? ((pid) => (pid === RECORDED.shell ? 6 : 7));
       if (over.processes !== undefined) made.sources.launch!.processInfo = () => over.processes!;
       if (over.agents !== undefined) made.sources.launch!.agents = () => over.agents!;
@@ -608,6 +609,10 @@ describe('one-seat rebind while the recorded CLI is working', () => {
     for (const [name, over] of [
       ['a birth that differs', { agents: [row()], starts: () => 9 }],
       ['a birth that cannot be read', { agents: [row()], starts: () => null }],
+      ['its helper left beside another CLI', { agents: [row()], record: { launched: { shell: 100, cli: [200, 201], cli_start: [7, 7] } }, processes: { shell: 100, foreground: [201, 999] } }],
+      ['its CLI beside another CLI', { agents: [row()], processes: { shell: 100, foreground: [200, 999] } }],
+      ['a pid that is no longer the CLI', { agents: [row()], tree: () => ({ ppid: 100, name: 'vim' }) }],
+      ['no recorded births', { agents: [row()], record: { launched: RECORDED } }],
       ['another process in front', { agents: [row()], processes: { shell: 100, foreground: [999] } }],
       ['a pane of another CLI', { agents: [row({ agent: 'codex' })] }],
       ['a pane named for another seat', { agents: [row({ name: SPARE })] }],
@@ -621,6 +626,17 @@ describe('one-seat rebind while the recorded CLI is working', () => {
         expect(findAgent(home, { team: teamIdOf(root), seat: WORKER })?.reach.agent_session).toBe(SES);
       });
     }
+    test('the proof is taken again at the final write', async () => {
+      const made = born({ agents: [row()] });
+      let asked = 0;
+      const read = made.sources.launch!.readProcess!;
+      // The first proof holds; the one inside the write reads another process there.
+      made.sources.launch!.readProcess = (pid) => { if (pid === 200) asked += 1; return pid === 200 && asked > 2 ? { ppid: 100, name: 'vim' } : read(pid); };
+      expect(await runUp(['--rebind', WORKER], testIo(root, { kind: 'owner' }), made.sources)).toBe(1);
+      expect(asked).toBeGreaterThan(2);
+      expect(seatOf(WORKER)?.agent_session).toBe(SES);
+      expect(findAgent(home, { team: teamIdOf(root), seat: WORKER })?.reach.agent_session).toBe(SES);
+    });
     test('a pane another seat\'s record names refuses', async () => {
       const made = born({ agents: [row()] });
       updateState(dir, (file) => { file.sessions[SESSION]!.seats[SPARE] = { stage: 'ready', pane: PANE, workspace: SPACE }; });

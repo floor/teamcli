@@ -51,6 +51,10 @@ export type Live = {
   /** What is known of one seat's usage wall beside its screen (src/quota/limit-reset.ts). Absent,
    *  a wall holds until its screen drops it. */
   limits?: (seat: string) => LimitContext;
+  /** Whether a seat's own launch is proven in front of its recorded pane (`ownLaunchInFront`), its
+   *  births read. Asked only of a pane whose pids are the record's and whose name or conversation is
+   *  not. Absent: nothing is proven. */
+  ownLaunch?: (recorded: SeatState, cli: string, processes: PaneProcesses | null) => boolean;
 };
 
 export type Row = {
@@ -235,6 +239,12 @@ function runsSeatCli(seat: Seat, agent: HerdrAgent, live: Live): boolean {
   return reportedAgentIsCli(agent.agent, seat.cli, names) && (front.length === 0 || inFront);
 }
 
+/** Whether the seat's own launch is proven in front of its recorded pane, births read. */
+function provenOwn(seat: Seat, recorded: SeatState, live: Live): boolean {
+  const processes = recorded.pane === undefined ? null : live.processes?.[recorded.pane] ?? null;
+  return seatProcessVerdict(recorded.launched, processes) === 'same' && live.ownLaunch?.(recorded, seat.cli, processes) === true;
+}
+
 /** How a pass found a seat's pane. */
 export type SeatBinding = {
   agent: HerdrAgent;
@@ -309,7 +319,7 @@ export function bindSeats(
     if (on.length !== 1 || agent === undefined || taken.has(agent.pane) || !unnamed(agent)) continue;
     if (recorded.workspace !== undefined && agent.workspace !== '' && agent.workspace !== recorded.workspace) continue;
     if (agent.agent !== null && agent.agent !== '' && !reportedAgentIsCli(agent.agent, seat.cli, profileFor(seat.cli)?.processNames ?? [])) continue;
-    if (seatProcessVerdict(recorded.launched, live.processes?.[agent.pane] ?? null) === 'same') bind(seat.name, agent, 'process');
+    if (provenOwn(seat, recorded, live)) bind(seat.name, agent, 'process');
   }
   // The start folder is a tie-break only where it is the seat's alone: a lobby or the team root
   // that several seats start in names none of them.
@@ -549,7 +559,7 @@ export function compare(
       // with the launch's own process still in front. `team restart` refuses it the same way.
       // Its own launch's process in front of its recorded pane is the seat, whatever conversation the
       // CLI moved to: the pane's state is its state, and the rebind records the conversation.
-      const ownProcess = verdict === 'same' && recorded?.pane === agent.pane;
+      const ownProcess = verdict === 'same' && recorded?.pane === agent.pane && (otherConversation || agent.name !== seat.name) && provenOwn(seat, recorded, live);
       if (ownProcess && otherConversation) {
         differences.push({
           what: `${seat.name}: its pane runs conversation ${agent.session}, and its record names ${recordedSession}${agent.name === seat.name ? '' : `; the agent in ${agent.pane} is unnamed`}`,
@@ -834,9 +844,10 @@ export function compare(
     // lists: nothing here may start another beside it.
     if (recorded?.pane !== undefined && seatProcessVerdict(recorded.launched, live.processes?.[recorded.pane] ?? null) === 'same') {
       const on = live.agents.find((agent) => agent.pane === recorded.pane);
+      claimed.add(recorded.pane);
       rows.push({ name: seat.name, ...idField, untrusted: true, state: 'unknown', model: '-', pane: recorded.pane });
       differences.push({
-        what: `${seat.name}: its launched process still runs in ${recorded.pane}, which the host lists ${on === undefined ? 'as no agent' : on.name ? `as "${on.name}"` : 'as another agent'}`,
+        what: `${seat.name}: its launched process still runs in ${recorded.pane}, which the host lists ${on === undefined ? 'as no agent' : on.name ? `as "${on.name}"` : 'under no name'}; not proven its launch's there`,
         repair: 'look at the pane',
       });
       continue;

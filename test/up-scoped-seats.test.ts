@@ -395,7 +395,7 @@ test("a seat whose launched process still runs short of ready, unseen by herdr, 
   made.sources.launch!.agents = () => [];
   const dry = testIo(root, { kind: 'owner' });
   expect(await runUp(['--dry-run'], dry, made.sources), dry.out + dry.err).toBe(0);
-  expect(dry.out).toContain(`${SEAT}: its launched process still runs in pane ${PANE} but never reached ready; nothing typed into it (team restart ${SEAT} --abandon closes it and relaunches it)`);
+  expect(dry.out).toContain(`${SEAT}: its launched process still runs in pane ${PANE} but never reached ready; nothing typed into it (team restart ${SEAT} --abandon closes it and relaunches it where its launch is proven there)`);
   expect(dry.out).not.toContain(`pane run ${PANE}`);
 });
 

@@ -3,16 +3,17 @@
 // proof and the existing fenced dual-store writer; this module admits no caller itself.
 import { evictHerdrAgentList, evictHerdrPaneProcessInfo } from '../herdr.ts';
 import { reportedAgentIsCli } from '../launch/agent.ts';
-import { seatProcessVerdict, type LaunchedIdentity } from '../launch/identity.ts';
+import { seatProcessVerdict } from '../launch/identity.ts';
 import { profileFor } from '../profiles/index.ts';
 import { namedResumeTarget, withoutResume } from '../profiles/profile.ts';
 import { acquireRunLock, runLockText } from '../launch/run-lock.ts';
 import { logLine } from '../log.ts';
 import { refuse, writeJson } from '../output/index.ts';
 import { findAgent, recordProvenSeatConversation, recordRebootRebind } from '../registry/agents.ts';
-import { launchTreeStands, rebootRebindProof, restartedGeneration, sameGeneration, type RebootRebind } from '../launch/reboot-rebind.ts';
+import { launchTreeStands, ownLaunchInFront, rebootRebindProof, restartedGeneration, sameGeneration, type LaunchRecord, type RebootRebind } from '../launch/reboot-rebind.ts';
 import { readProcessParent } from '../process-parent-adapter.ts';
 import { processStartOf } from '../watch/pane.ts';
+import { readWithPs } from '../caller.ts';
 import { teamIdOf } from '../registry/teams.ts';
 import { liveSocketOf, defaultSocketsDirs } from '../send/address.ts';
 import { declaredInboundOf, inboundStaleReason } from '../send/inbound.ts';
@@ -91,10 +92,11 @@ export function proveSeatRebind(input: {
   // launch and the declared CLI in front — ties its pane. A pane that lost its name needs that
   // same strength: the recorded pid in front is not shown to be this seat's pane by a name.
   // Its launch's own process, at the births the record holds, is the seat wherever the host names
-  // no one: no socket and no name is needed beside it. A record without those births proves by pids
-  // alone, and keeps the two rules below.
+  // no one: no socket and no name is needed beside it (`ownLaunchInFront`). Anything less keeps the
+  // two rules below.
   const records = readState(dir).sessions[session]?.seats ?? {};
-  const byBirth = reboot === null && held.launched?.cli_start !== undefined && held.pane_shell_start !== undefined
+  const readProcess = launch.readProcess ?? readWithPs;
+  const byBirth = reboot === null && ownLaunchInFront({ cli: seat.cli, recorded: held, processes: measured, startOf, readProcess })
     && held.workspace !== undefined && reports[0]?.workspace === held.workspace
     && !Object.entries(records).some(([other, one]) => other !== seat.name && one.pane === held.pane);
   if (reboot === null && !byBirth && seat.cli !== 'claude-code') {
@@ -109,7 +111,7 @@ export function proveSeatRebind(input: {
   // A restored pane may not have its channel back yet: the rebind ties the pane and clears the
   // dead address, and the next register or send re-reads the socket. A live pid needs a socket.
   if (!socketOk && reboot === null && !byBirth) return fail('the pane has no live socket with a current inbound declaration');
-  const final: FinalPane = { session, pane: held.pane, seat: seat.name, unnamed, agentKind: reports[0]?.agent ?? null, conversation, reboot, ...(byBirth ? { byBirth: { launched: held.launched!, shellStart: held.pane_shell_start! } } : {}) };
+  const final: FinalPane = { session, pane: held.pane, seat: seat.name, unnamed, agentKind: reports[0]?.agent ?? null, conversation, reboot, ...(byBirth ? { byBirth: { cli: seat.cli, recorded: held } } : {}) };
   const changed = finalPaneHolds(final, sources);
   if (changed !== null) return fail(changed);
   return { ok: true as const, agent, held, conversation, address: socketOk && seat.cli === 'claude-code' ? address : null, reboot, unnamed, byBirth, final };
@@ -119,7 +121,7 @@ type FinalPane = {
   session: string; pane: string; seat: string; unnamed: boolean; agentKind: string | null; conversation: string;
   reboot: Extract<RebootRebind, { ok: true }> | null;
   /** The launch's own process and births, read again at the final check. */
-  byBirth?: { launched: LaunchedIdentity; shellStart: number };
+  byBirth?: { cli: string; recorded: LaunchRecord };
 };
 
 /**
@@ -149,7 +151,7 @@ function finalPaneHolds(input: FinalPane, sources: Pick<UpSources, 'launch'>): s
   if (reboot === null && input.byBirth === undefined) return null;
   evictHerdrPaneProcessInfo(input.pane, aim);
   if (reboot === null) {
-    return sameGeneration(input.byBirth!.launched, input.byBirth!.shellStart, launch.processInfo?.(input.session, input.pane) ?? null, launch.processStartOf ?? processStartOf)
+    return ownLaunchInFront({ ...input.byBirth!, processes: launch.processInfo?.(input.session, input.pane) ?? null, startOf: launch.processStartOf ?? processStartOf, readProcess: launch.readProcess ?? readWithPs })
       ? null : 'the pane\'s launched process changed while its proof was being read';
   }
   const now = launch.processInfo?.(input.session, input.pane) ?? null;

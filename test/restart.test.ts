@@ -4458,6 +4458,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
       };
       run.sources.upLaunch.processInfo = (_session, pane) => (pane === 'pane-old' ? { shell: 100, foreground: [exited ? 100 : 200] } : { shell: 700, foreground: [701] });
       run.sources.upLaunch.processStartOf = () => 1;
+      run.sources.upLaunch.readProcess = (pid) => (pid === 200 ? { ppid: 100, name: 'claude' } : { ppid: 1, name: 'zsh' });
       const given: { name: string | null } = { name: null };
       const rename = run.sources.upLaunch.renameAgent;
       run.sources.upLaunch.renameAgent = (session, pane, to) => { if (pane === 'pane-old') { given.name = to; return true; } return rename(session, pane, to); };
@@ -5112,10 +5113,10 @@ describe('independent checks: a restart stops its seat without typing', () => {
 
   // After `/clear` the host drops the seat's name and reports a new conversation; pane, shell and
   // process are the record's (2026-11-29).
-  const cleared = (over: { session?: string; birth?: number; listed?: boolean; workspace?: string; agent?: string } = {}) => {
+  const cleared = (over: { session?: string; birth?: number; listed?: boolean; workspace?: string; agent?: string; legacy?: boolean; beside?: number } = {}) => {
     const fixture = makeFixture();
     updateState(fixture.dir, (state) => {
-      (state.sessions.acme ??= emptySession()).seats.worker = { stage: 'ready', pane: 'pane-old', workspace: 'ws-old', id: 'seat_0123456789ab', launched: { shell: 300, cli: [301], cli_start: [1] }, pane_shell: 300, pane_shell_start: 1, agent_session: 'ses_keep' };
+      (state.sessions.acme ??= emptySession()).seats.worker = { stage: 'ready', pane: 'pane-old', workspace: 'ws-old', id: 'seat_0123456789ab', launched: { shell: 300, cli: [301], ...(over.legacy === true ? {} : { cli_start: [1] }) }, pane_shell: 300, pane_shell_start: 1, agent_session: 'ses_keep' };
     });
     const run = makeHarness(fixture);
     let exited = false;
@@ -5124,8 +5125,9 @@ describe('independent checks: a restart stops its seat without typing', () => {
       const io = stopIo(session, pane, seat);
       return { ...io, signal: (pid, sent) => { exited = true; return io.signal(pid, sent); } };
     };
-    run.sources.upLaunch.processInfo = (_session, pane) => (pane === 'pane-old' ? { shell: 300, foreground: [exited ? 300 : 301] } : { shell: 700, foreground: [701] });
+    run.sources.upLaunch.processInfo = (_session, pane) => (pane === 'pane-old' ? { shell: 300, foreground: exited ? [300] : [301, ...(over.beside === undefined ? [] : [over.beside])] } : { shell: 700, foreground: [701] });
     run.sources.upLaunch.processStartOf = () => over.birth ?? 1;
+    run.sources.upLaunch.readProcess = (pid) => (pid === 301 ? { ppid: 300, name: 'claude' } : pid === 302 ? { ppid: 300, name: 'claude' } : { ppid: 1, name: 'zsh' });
     for (const host of [run.sources, run.sources.upLaunch]) {
       const listed = host.agents.bind(host);
       host.agents = (session: string) => (listed(session) ?? []).flatMap((one) => (one.pane !== 'pane-old' ? [one] : over.listed === false ? []
@@ -5151,6 +5153,8 @@ describe('independent checks: a restart stops its seat without typing', () => {
     ['listed in another workspace', { workspace: 'ws-else' }, 'is not proven its launch\'s'],
     ['listed as another CLI', { agent: 'codex' }, 'is not proven its launch\'s'],
     ['the host lists as no agent', { listed: false }, 'is not proven its launch\'s'],
+    ['whose record holds no births', { legacy: true }, 'is not proven its launch\'s'],
+    ['beside another CLI', { beside: 302 }, 'is not proven its launch\'s'],
   ] as const) {
     test(`a live recorded process ${name}: refused with the way on, and nothing is launched beside it`, async () => {
       const { fixture, run } = cleared(over);
@@ -5159,13 +5163,43 @@ describe('independent checks: a restart stops its seat without typing', () => {
       const io = testIo(fixture.root, { kind: 'owner' });
       expect(await runRestart(['worker'], io, run.sources)).toBe(1);
       expect(io.err).toContain(said);
-      expect(io.err).toContain('worker');
+      if (!('session' in over)) expect(io.err).toMatch(/close it by hand/);
       expect(run.did.signals).toEqual([]);
       expect(run.did.closed).toEqual([]);
       expect(run.did.created).toBe(0);
       expect(run.did.runs).toEqual([]);
     });
   }
+
+  for (const [name, over] of [['another birth', { birth: 2 }], ['no recorded births', { legacy: true }], ['another CLI beside it', { beside: 302 }], ['another birth, unlisted', { birth: 2, listed: false }]] as const) {
+    test(`--abandon never closes an unnamed pane with ${name}`, async () => {
+      const { fixture, run } = cleared(over);
+      const io = testIo(fixture.root, { kind: 'owner' });
+      expect(await runRestart(['worker', '--abandon'], io, run.sources)).toBe(1);
+      expect(run.did.closed).toEqual([]);
+      expect(run.did.signals).toEqual([]);
+      expect(run.did.created).toBe(0);
+      expect(io.err).toContain('close it by hand');
+    });
+  }
+
+  test('a proof that fails after the decision stops the signal and the close', async () => {
+    for (const flags of [[], ['--abandon']]) {
+      const { fixture, run } = cleared();
+      let reads = 0;
+      run.sources.machine = () => {
+        reads += 1;
+        if (reads === 2) run.sources.upLaunch.processStartOf = () => 2;
+        return ROOMY;
+      };
+      const io = testIo(fixture.root, { kind: 'owner' });
+      expect(await runRestart(['worker', ...flags], io, run.sources)).toBe(1);
+      expect(reads).toBe(2);
+      expect(run.did.signals).toEqual([]);
+      expect(run.did.closed).toEqual([]);
+      expect(run.did.created).toBe(0);
+    }
+  });
 
   test('--abandon closes a live recorded process the host lists as no agent, and starts the seat once', async () => {
     const { fixture, run } = cleared({ listed: false });

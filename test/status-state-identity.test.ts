@@ -197,6 +197,7 @@ describe('IDENTITY: a seat is bound by its conversation, its name, then its own 
       live.agents = live.agents.map((one) => (one.pane === 'w3C:p1' ? { ...one, name, session: 'conv-elsewhere' } : one));
       live.processes!['w3C:p1'] = { shell: 400, foreground: [401] };
       live.screens['w3C:p1'] = CODEX_IDLE;
+      live.ownLaunch = () => true;
       const result = run(fleet(), live);
       expect(rowOf(result, 'worker-codex'), String(cleared)).toMatchObject({ state: 'ready', pane: 'w3C:p1' });
       expect(result.differences.find((one) => one.what === what)?.repair, what).toBe('team up --rebind worker-codex');
@@ -205,9 +206,26 @@ describe('IDENTITY: a seat is bound by its conversation, its name, then its own 
     const live = fleetLive();
     live.agents = live.agents.map((one) => (one.pane === 'w2P:p1' ? { ...one, name: null, session: 'conv-elsewhere' } : one));
     live.processes!['w2P:p1'] = { shell: 100, foreground: [101] };
+    live.ownLaunch = () => true;
     const result = run(fleet(), live);
     expect(rowOf(result, 'orchestrator')).toMatchObject({ state: 'working', pane: 'w2P:p1' });
     expect(result.differences.find((one) => one.what.startsWith('orchestrator: its pane runs conversation'))?.repair).toBe('team up --rebind orchestrator');
+  });
+
+  test('a recorded pid whose launch is not proven in front reads unknown, with the hold and no rebind offer', () => {
+    for (const own of [undefined, () => false]) {
+      for (const name of [null, 'worker-codex'] as const) {
+        const live = fleetLive();
+        live.agents = live.agents.map((one) => (one.pane === 'w3C:p1' ? { ...one, name, session: 'conv-elsewhere' } : one));
+        live.processes!['w3C:p1'] = { shell: 400, foreground: [401] };
+        if (own !== undefined) live.ownLaunch = own;
+        const result = run(fleet(), live);
+        expect(rowOf(result, 'worker-codex')).toMatchObject({ state: 'unknown', untrusted: true, pane: 'w3C:p1' });
+        const said = result.differences.filter((one) => one.what.startsWith('worker-codex: '));
+        expect(said.length).toBeGreaterThan(0);
+        expect(said.map((one) => one.repair).join(' ')).not.toContain('--rebind');
+      }
+    }
   });
 
   test('a seat whose recorded process lives is never not running, whatever the host lists', () => {
@@ -226,6 +244,7 @@ describe('IDENTITY: a seat is bound by its conversation, its name, then its own 
       const other = fleetLive();
       other.agents = other.agents.map((one) => (one.pane === 'w3C:p1' ? { ...one, name: null, session: 'conv-elsewhere' } : one));
       other.processes!['w3C:p1'] = { shell: 400, foreground: [401] };
+      other.ownLaunch = () => true;
       change(other);
       expect(bindSeats(teamFile(), fleet(), other).get('worker-codex')?.by).not.toBe('process');
     }

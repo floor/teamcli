@@ -76,7 +76,7 @@ where one exists, the copy stored with its launch where none does — against th
 herdr reports for each pane. The two records must agree: a record for another team, seat, CLI or
 herdr session, or a state naming another session than the record, binds nothing, and a state's
 copy never overrules a record it disagrees with. Where no pane holds that conversation, herdr's
-name for the seat binds it, then its launch's own process, still in front of the recorded pane whose
+name for the seat binds it, then its own launch, proven by its births in front of the recorded pane whose
 name the host dropped (a `/clear` drops it), then the pane running the seat's CLI in the seat's own start folder
 (a folder no other seat starts in), then a pane in the workspace the state recorded that carries
 no other conversation. A pane id binds a seat only inside the session that recorded it, never
@@ -87,8 +87,9 @@ when another pane wears the seat's name.
 A pane herdr resumed after a restart — a new shell pid, a process `team` did not launch — is the
 seat while it holds the seat's conversation, or, where no conversation is known on one side, while
 it is the pane the state recorded and runs the seat's own CLI: how the process started is launch
-history, never a row state. The launch's own process in front of the recorded pane is always the seat, its state
+history, never a row state. The seat's own launch, proven by its births in front of the recorded pane, is the seat, its state
 its screen's: another conversation there is a difference, repaired with `team up --rebind <seat>`.
+Unproven, it reads `unknown` and no rebind is offered.
 A seat whose launched process lives is never `not running`: one the host lists as no agent reads
 `unknown`, and the difference names the pane. A restored pane that runs another conversation or another CLI, whose records
 disagree, or whose seat starts through a launcher and names no conversation, reads `unknown` with

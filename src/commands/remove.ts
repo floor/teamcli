@@ -1095,8 +1095,9 @@ export async function stopRunning(input: {
   closeRecord?: Parameters<typeof closeProblem>[3];
   /** The caller's proof of a pane the record does not name (`bindPane`). */
   binding?: Extract<PaneBinding, { kind: 'proven' }>;
-  /** The caller proved the pane by its launch's own process; the host lists it under no name. */
-  unnamed?: true;
+  /** The pane is listed under no name: the caller's proof that its own launch is in front, asked
+   *  again right before each signal. */
+  unnamed?: () => boolean;
 }): Promise<boolean> {
   const launch = input.sources.launch;
   if (!launch) {
@@ -1130,7 +1131,7 @@ export async function stopRunning(input: {
         seat: seatName, cli, pane,
         workspace: seat.workspace,
         ...(input.binding?.by === 'conversation' ? { byConversation: true } : {}),
-        ...(input.unnamed === true ? { proven: true } : {}),
+        ...(input.unnamed === undefined ? {} : { proven: true }),
         conversation: input.conversation === undefined ? record?.agent_session : input.conversation ?? undefined,
       }, {
         agents: () => freshAgents(sources, sessionName),
@@ -1138,6 +1139,7 @@ export async function stopRunning(input: {
         status: () => sources.status(sessionName, pane),
         foregroundCwd: () => (sources.foregroundCwd ? sources.foregroundCwd(sessionName, pane) : null),
         home: sources.home,
+        ...(input.unnamed === undefined ? {} : { owned: input.unnamed }),
         ...(input.savedDraft === undefined ? {} : { savedDraft: (text: string) => { const held = captureDraft(cli, text); return 'text' in held && held.text === input.savedDraft; } }),
       }, input.binding?.record ?? record, seconds, proven);
     },

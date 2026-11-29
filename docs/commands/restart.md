@@ -31,13 +31,16 @@ dialog (a permission, login or trust question) are left as they are.
 A pane that runs another conversation than the one the seat's records name is left as it is, even
 with the launch's own process in front (a `/clear` there starts one, and the host drops the pane's
 name). The refusal names the way back: `team up --rebind <seat>` when its proof holds at that moment
-(the launch's own process at its recorded births, for any CLI and an unnamed pane too), and then the
+(the seat's own launch proven in front, for any CLI and an unnamed pane too), and then the
 restart resumes the conversation the pane runs; otherwise resume the recorded conversation in the
 seat's own CLI, then restart. `--abandon` closes the pane instead.
 
-An unnamed agent over the launch's own live process is the seat: the restart stops it through the
-guard. Where that process is not proven, or the host lists the pane as no agent, the restart refuses
-and launches nothing beside it; `--abandon` closes it.
+An unnamed agent over the seat's own launch is the seat: the restart stops it through the guard. That
+launch is proven by one reading, taken again right before each effect: the recorded shell and the
+recorded CLI itself in front, each at its recorded birth, and no other CLI beside it. Where it is not
+proven the restart refuses, launches nothing beside it and names the manual way (name the pane in the
+terminal host, or close it by hand); `--abandon` never closes such a pane. A proven one the host
+lists as no agent is closed by `--abandon` alone.
 
 A CLI that exits into a folder other than the seat's start folder has its workspace closed, and so
 has one whose shell could not be read for the relaunch. Every signal and every close asks the one

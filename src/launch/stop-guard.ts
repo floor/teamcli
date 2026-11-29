@@ -65,6 +65,8 @@ export type GuardReads = {
   savedDraft?(screen: string): boolean;
   /** The panes of the seat's workspace, for a caller that signals only a CLI alone there. */
   panes?(): string[] | null;
+  /** Whether an unnamed pane still runs the seat's own launch (`ownLaunchInFront`). */
+  owned?(): boolean;
 };
 
 /** Whether the host's word lets a seat be taken for resting: idle or done, or any word for a
@@ -112,6 +114,7 @@ export function signalProblem(signal: 'SIGTERM' | 'SIGKILL', seat: GuardSeat, re
   if (seat.byConversation === true && (!seat.conversation || entry.session !== seat.conversation || agents.filter((agent) => agent.session === seat.conversation).length !== 1)) {
     return 'its pane is not shown to run the conversation its record names';
   }
+  if (reads.owned !== undefined && !reads.owned()) return 'its launch is not proven in front of its pane';
   const shared = reads.panes === undefined ? null : sharedWorkspace(seat.pane, reads.panes());
   if (shared !== null) return shared.why;
   if (reads.panes !== undefined && seat.workspace !== undefined && agents.some((agent) => agent.workspace === seat.workspace && agent.pane !== seat.pane)) return 'its workspace holds another pane';

@@ -40,6 +40,9 @@ import { leftoverDifferences, leftoverNote } from '../file/team-config.ts';
 import { isParseError } from '../file/load.ts';
 import type { Problem, Seat, TeamFile } from '../file/types.ts';
 import { entityGrantAdmits, readEntityCreateGrants } from '../grant.ts';
+import { readWithPs } from '../caller.ts';
+import { ownLaunchInFront } from '../launch/reboot-rebind.ts';
+import { processStartOf } from '../watch/pane.ts';
 import { agentList, agentListAsync, foregroundArgv0, PANE_WINDOW, paneProcessesOf, paneProcessInfo, paneProcessInfoAsync, paneRead, paneReadAsync, sessionRunning, sessionRunningAsync, workspaceList, workspaceListAsync, type HerdrAgent, type HerdrReadOptions, type HerdrWorkspace, type PaneProcesses } from '../herdr.ts';
 import { cleanedIo, type Command, type Io } from '../io.ts';
 import { wakePauseOf } from '../watch/wake-pause.ts';
@@ -170,6 +173,10 @@ export function standingSource(home: string): StatusSources['standing'] {
   return (root) => approvalStanding(root, home);
 }
 
+/** The own-launch proof over the machine's process table: pids, births, parents and names only. */
+const ownLaunch: NonNullable<Live['ownLaunch']> = (recorded, cli, processes) =>
+  ownLaunchInFront({ cli, recorded, processes, startOf: processStartOf, readProcess: readWithPs });
+
 export const realSources: StatusSources = {
   // The watch's own read-only snapshot, the same function its dispatcher uses, so who is idle and
   // what is takeable cannot differ between the two readers.
@@ -220,7 +227,7 @@ export const realSources: StatusSources = {
       const screen = paneRead(held.pane, PANE_WINDOW, session);
       if (screen !== null) screens[held.pane] = screen;
     }
-    return { running: true, agents, workspaces, screens, processes, foreground };
+    return { running: true, agents, workspaces, screens, processes, foreground, ownLaunch };
   },
   branch(path) {
     try {
@@ -338,7 +345,7 @@ export async function liveAsync(
     next = (at + 1) % agents.length;
   }
   return {
-    live: { running: true, agents, workspaces, screens, processes, foreground },
+    live: { running: true, agents, workspaces, screens, processes, foreground, ownLaunch },
     next,
     cut,
   };
