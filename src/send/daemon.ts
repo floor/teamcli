@@ -44,6 +44,7 @@ import { classify, readScreen } from '../watch/screen.ts';
 import { nativeAllowsTyping, prefetchPresence, presenceSeatOf, presenceVerdict } from '../watch/presence.ts';
 import { appendHistory, type HistoryEntry } from './history.ts';
 import { bindPane, deliverTrigger, draftNote, TRIGGER_TAKEN_NOTE } from './deliver.ts';
+import { limitContextOf, pastLimitOf } from '../quota/limit-reset.ts';
 import { tokenUnavailable } from '../quota/token-fallback.ts';
 import { quotaOutDetail, quotaOutOf } from './quota-out.ts';
 import { dropMessage, TRIGGER_MAX, triggerLine, type NativePane } from './native.ts';
@@ -1374,8 +1375,9 @@ async function executeQueuedSend(
   // is written on a wall that still holds: no history line, no pending record; the sender's
   // refusal is the caller's to make.
   const wallText = await hostPaneText(host, team.session, pane);
-  const wall = quotaOutOf(configured.cli, wallText);
-  const marked = wall === null ? tokenUnavailable(dir, seatName) : null;
+  const limits = limitContextOf(dir, team.session, seatName, host.now().getTime());
+  const wall = quotaOutOf(configured.cli, wallText, limits);
+  const marked = wall === null && !pastLimitOf(configured.cli, wallText, limits) ? tokenUnavailable(dir, seatName) : null;
   if (wall !== null || marked !== null) {
     return {
       v: 1,

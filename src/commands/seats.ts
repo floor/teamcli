@@ -36,6 +36,7 @@ import { stateThresholds } from '../settings/resolve.ts';
 import { machineLiveness, watchWords } from '../settings/declared.ts';
 import { entityLiveness } from '../entities.ts';
 import { emptySession, isSeatId, liveHold, pauseText, readState, type PauseRecord, type SessionState } from '../state.ts';
+import { limitContextOf } from '../quota/limit-reset.ts';
 import { compare, rowGone, type Comparison, type Difference, type Live } from '../status/compare.ts';
 import { seatWakeOf, wakeCell, type SeatWake } from '../status/wake.ts';
 import { waitOrStop } from '../wait.ts';
@@ -611,7 +612,7 @@ export async function runSeats(argv: string[], io: Io, sources: SeatsSources = r
       const agent = findAgent(sources.home!, { team: teamIdOf(root), seat: seat.name });
       return agent ? [[seat.name, { ...agent.signing, cli: agent.cli, launch: agent.launch }] as const] : [];
     }));
-    const comparison = compare(team, session, state, live, now, watchInForceOf(standing, team), undefined, false, signing, continuityIds);
+    const comparison = compare(team, session, state, { ...live, limits: (seat) => limitContextOf(dir, session, seat, now.getTime()) }, now, watchInForceOf(standing, team), undefined, false, signing, continuityIds);
     // One fresh daemon health probe per pass: the same answer decides whether this session's
     // presence projections are live. No persisted status word is consulted — an absent
     // verdict leaves every projection last known, never dropped.

@@ -58,6 +58,7 @@ import { cliHookStatePath, reportedModel } from '../launch/cli-hook.ts';
  *  unread pass wakes the seat again when the wake did not land. */
 const HANDED_WAIT_MS = 0;
 import { logLine } from '../log.ts';
+import { limitContextOf, pastLimitOf } from '../quota/limit-reset.ts';
 import { markAfterReading, tokenMark } from '../quota/out-of-tokens.ts';
 import { messageKeyOf } from '../store/keys.ts';
 import { seatCanWork, type CantWorkReason } from '../watch/seat-can-work.ts';
@@ -780,10 +781,12 @@ function workBlock(
     : pane === undefined ? null : host.native.paneText?.(session, pane) ?? null;
   const screen = raw ?? { kind: 'idle' as const };
   // A stored mark does not outlive a clear reading of this pane taken after it.
-  const marked = markAfterReading(stored, cli, { text: raw, at: readAt });
+  const limits = limitContextOf(dir, session, seat, host.now().getTime());
+  const past = pastLimitOf(cli, raw, limits);
+  const marked = past ? undefined : markAfterReading(stored, cli, { text: raw, at: readAt });
   // A usage wall is the detector's out-of-tokens reason. The old preflight returned
   // on its own, before this reading, and a cross-team send must judge the recipient.
-  const wall = typeof raw === 'string' && raw !== '' ? quotaOutOf(cli, raw) : null;
+  const wall = typeof raw === 'string' && raw !== '' ? quotaOutOf(cli, raw, limits) : null;
   const tokens = marked ?? (wall !== null ? { reason: 'out of tokens' as const } : undefined);
   const recorded = canRead ? seatStateOf(dir, session, seat)?.launched : undefined;
   const verdict = seatCanWork({
@@ -3580,7 +3583,8 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
       ? (preflightScreen ?? null)
       : host.native.paneText?.(to.session, found.pane);
     const recorded = seatStateOf(to.dir, to.session, to.seat)?.launched;
-    const marked = markAfterReading(
+    const past = pastLimitOf(to.cli, preScreen, limitContextOf(to.dir, to.session, to.seat, host.now().getTime()));
+    const marked = past ? undefined : markAfterReading(
       host.tokens ? host.tokens(to.session, to.seat, to.dir) : tokenMark(to.dir, to.seat),
       to.cli,
       { text: preScreen, at: preAt },

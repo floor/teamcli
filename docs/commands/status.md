@@ -24,6 +24,12 @@ A row's STATE is one word from a closed set, and each word has one source:
   context the CLI names), `model error`, `API Error <code> on repeated turns`, a `dialog
   (<kind>)`, or a recorded wait for the owner. The screen is read over its whole last turn, not a
   fixed count of rows.
+  Once the wall's own reset time is past the row reads `ready: limit reset, unproven` (with
+  `; context full` when the conversation is full as well): sends are allowed and one typed wake
+  may run, and if the same refusal still stands after it the row is blocked again, `refused again
+  after its reset`. A printed time is read late: with no time zone it passes only once it has
+  passed everywhere, and a clock with no date, or a span, is counted from when the watch first
+  read it.
 - `draft <age>`: the box holds a person's text, with the age the watch recorded (`draft ?` before
   a pass has seen it). A draft is a difference only once it is older than the team's
   `unsent_after` while a message waits for the seat. TeamCLI's own leftover text is never a

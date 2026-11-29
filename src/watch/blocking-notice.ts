@@ -11,6 +11,8 @@
 //   running and finished at a clean prompt, or the screen's own turn (or the CLI's native word)
 //   running for a confirmed stretch. Herdr's status alone is never it. One report says so. A
 //   stopped or parked seat drops its entry without one.
+// - A wall past its own reset that refuses its one wake (src/quota/limit-reset.ts) is told again,
+//   once for that wake. Its `since` stands: the reset is counted from it.
 // - While the ledger holds a wall, the seat notices send no limit or idle notice for that seat.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -22,6 +24,9 @@ export const STILL_HOLDS_MS = 60 * 60 * 1000;
 /** How long a seat must be seen working before its wall counts as cleared. */
 export const CLEAR_CONFIRM_MS = 60 * 1000;
 
+/** What a wall that outlived its own reset adds to its sentence. */
+const RAISED_WORDS = ' (refused again after that reset: a wake ran and the limit still stands)';
+
 const PREFIX = 'rate-limit:';
 export const CLEARED_PREFIX = 'rate-limit-cleared:';
 
@@ -32,6 +37,8 @@ export type BlockingEntry = {
   loggedAt: number;
   /** The first pass since the wall was last read that saw the seat working. */
   workingSince?: number;
+  /** The wake past this wall's reset that was refused again, as already reported. */
+  raisedAt?: number;
 };
 
 export type BlockingLedger = { v: 1; sessions: Record<string, Record<string, BlockingEntry>> };
@@ -92,13 +99,23 @@ export function blockingSeatOf(seat: SeatObservation, nativeWorking: ReadonlySet
 
 const clock = (at: number): string => `${new Date(at).toISOString().slice(11, 16)}Z`;
 
+export type BlockingInput = {
+  session: string;
+  reports: readonly Report[];
+  seats: readonly BlockingSeat[];
+  now: number;
+  /** The seats whose wall was refused again after its reset, each with that wake's instant
+   *  (src/quota/limit-reset.ts): the same sentence is told once more, with those words. */
+  raised?: ReadonlyMap<string, number>;
+};
+
 export type BlockingFold = { reports: Report[]; logs: string[]; changed: boolean };
 
 /** One pass over the ledger: the reports to keep, the log lines to write, and whether the ledger
  *  changed. Pure apart from `ledger`, which it updates in place. */
 export function foldBlockingReports(
   ledger: BlockingLedger,
-  input: { session: string; reports: readonly Report[]; seats: readonly BlockingSeat[]; now: number },
+  input: BlockingInput,
 ): BlockingFold {
   const before = JSON.stringify(ledger.sessions[input.session] ?? {});
   const held = (ledger.sessions[input.session] ??= {});
@@ -122,6 +139,15 @@ export function foldBlockingReports(
     held[seat] = { condition: report.text, since: input.now, loggedAt: input.now };
     fresh.add(seat);
     reports.push(report);
+  }
+  // The check says the same wall once, so a refusal after its reset is told from the ledger.
+  for (const [seat, woken] of input.raised ?? []) {
+    const entry = held[seat];
+    if (entry === undefined || fresh.has(seat) || entry.raisedAt === woken) continue;
+    entry.raisedAt = woken;
+    entry.loggedAt = input.now;
+    const text = `${entry.condition}${RAISED_WORDS}`;
+    reports.push({ key: `${PREFIX}${seat}`, text, to: 'operator' }, { key: `${PREFIX}${seat}:owner`, text, to: 'owner' });
   }
   for (const [seat, text] of walls) {
     if (fresh.has(seat)) continue;
@@ -162,7 +188,7 @@ export function foldBlockingReports(
 /** Reads the ledger in `dir`, folds this pass into it, and writes it back when it changed. */
 export function applyBlockingNotices(
   dir: string,
-  input: { session: string; reports: readonly Report[]; seats: readonly BlockingSeat[]; now: number },
+  input: BlockingInput,
 ): Omit<BlockingFold, 'changed'> {
   const ledger = readBlockingLedger(dir);
   const fold = foldBlockingReports(ledger, input);

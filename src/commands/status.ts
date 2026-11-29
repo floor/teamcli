@@ -83,6 +83,7 @@ import { continuityIdsOf } from '../registry/resume.ts';
 import { activeSeatsOf, realListSources, type ActiveSeatsSummary, type ListSources, type RosterSeat } from './list.ts';
 import { realSources as realProjectSources, type ProjectSources, type ProjectView } from './projects.ts';
 import * as projectRegistry from '../registry/projects.ts';
+import { limitContextOf } from '../quota/limit-reset.ts';
 import { APPROVAL_REPAIR, compare, orderAndAnnotateDifferences, rowGone, stateWordOf } from '../status/compare.ts';
 import type { Comparison, Difference, Live, WatchDaemonReading } from '../status/compare.ts';
 import { seatWakeReadingOf, unconfirmedPushNote, wakeAge, wakeCell, type SeatWake, type SeatWakeReading, channelNotProvenNote } from '../status/wake.ts';
@@ -650,7 +651,7 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
         recordedPidAlive: (sources.alive ?? pidAlive)(recordedWatch.pid),
       };
   const comparison = compare(
-    team, session, state, live, now,
+    team, session, state, { ...live, limits: (seat) => limitContextOf(dir, session, seat, now.getTime()) }, now,
     watchInForceOf(standing, team),
     undefined,
     // The owner's live grant, read fresh: the `team answer` repair line appears only while the

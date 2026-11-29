@@ -128,6 +128,12 @@ export function limitStateOf(cli: string, text: string | null | undefined, scree
   return woken !== null && woken.reset === key && context.now - woken.at >= LIMIT_WAKE_GRACE_MS ? 'raised' : 'unproven';
 }
 
+/** Whether a pane's text shows a wall past its own reset, unproven. */
+export function pastLimitOf(cli: string, text: string | null | undefined, context: LimitContext): boolean {
+  if (typeof text !== 'string' || text === '') return false;
+  return limitStateOf(cli, text, readScreen(cli, text), context) === 'unproven';
+}
+
 /** A pane's text with the transcript above its input box blanked, when all that stands in the way
  *  of its box is a wall naming exactly this reset; the text itself otherwise. The one wake past a
  *  reset reads its pane through this, so the old refusal does not hold it, and a new one (another

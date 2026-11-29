@@ -133,6 +133,7 @@ import {
 } from '../settings/inherit.ts';
 import { deliveryOrder, resolveOrderSetting } from '../settings/resolve.ts';
 import { emptySession, liveHold, pidAlive, readState, recordedStartFolder, seatOfFile, updateState, type SeatState, type SessionState, type State } from '../state.ts';
+import { limitContextOf } from '../quota/limit-reset.ts';
 import { compare, orderAndAnnotateDifferences, paneShowsSeat, seatRecordsOf, socketLegOf, type Difference, type Live } from '../status/compare.ts';
 import { observeLabel } from '../labels/observe.ts';
 import { toolTrace } from '../labels/traces.ts';
@@ -672,7 +673,7 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
     team,
     session,
     state,
-    live,
+    { ...live, limits: (seat) => limitContextOf(dir, session, seat, sources.now().getTime()) },
     sources.now(),
     inForce,
     undefined,

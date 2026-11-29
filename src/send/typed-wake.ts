@@ -19,7 +19,8 @@ import { agentPromptAsync, paneReadAsync, pressEnterAsync, sendKeyAsync, typeTex
 import { boxHoldsText, boxHoldsTextAndEmptyRows } from '../launch/deliver.ts';
 import { captureDraft, dropPathOf, keepDraft, keepSeatDraft } from './deliver.ts';
 import { clearPresses, profileFor, WAKE_IDLE_SETTLE_FLOOR_MS, WAKE_IDLE_SETTLE_MS } from '../profiles/profile.ts';
-import { classifyComposer, readBox, readScreen, screenData } from '../watch/screen.ts';
+import { pastWall } from '../quota/limit-reset.ts';
+import { classifyComposer, readBox, readScreen, screenData, type Reset } from '../watch/screen.ts';
 import { POLL_MS } from './native.ts';
 
 /** The wake keeps the eight-row cluster. A close, relaunch, or skip reads a working phrase anywhere. */
@@ -118,6 +119,9 @@ export type TypedWakeOptions = {
    *  `beforeFirstKey`): a false answer sends no key, then or later, and the wake ends there. The
    *  caller's proof that the pane still belongs to the seat. */
   beforeEachKey?: () => boolean;
+  /** The reset of a wall that is past it (src/quota/limit-reset.ts): the one wake allowed there
+   *  reads the pane without that refusal. Any other wall, dialog or turn stops it as ever. */
+  past?: Reset;
   /** Set, the result says `lineWritten` when the wake put its own line into the pane. */
   reportLine?: true;
   /** The gap between the two idle reads. Defaults to the profile's own `typed_wake_settle_ms`,
@@ -362,6 +366,18 @@ async function restoreDraft(
  * A dialog, a box that still holds text, or a screen that cannot be read keeps the draft in
  * the seat directory. A box that cannot be copied is left as it was and the wake line is not typed.
  */
+/** The pane read without a wall that is past its reset, when the caller named one. */
+function readPastWall(host: TypedWakeHost, cli: string, past: Reset | undefined): TypedWakeHost {
+  if (past === undefined) return host;
+  return {
+    ...host,
+    read: async (pane) => {
+      const text = await host.read(pane);
+      return text === null ? null : pastWall(cli, text, past);
+    },
+  };
+}
+
 export async function deliverLeadTypedWake(
   host: TypedWakeHost,
   pane: string,
@@ -369,6 +385,7 @@ export async function deliverLeadTypedWake(
   cli: string,
   options: TypedWakeOptions = {},
 ): Promise<TypedWakeResult> {
+  host = readPastWall(host, cli, options.past);
   // Every key this wake may press, the draft-clearing keys included, waits behind the attempt's
   // `emitted` step (rfc-event-comms §5, E6).
   if (options.beforeFirstKey !== undefined || options.beforeEachKey !== undefined) host = keyFenced(host, options.beforeFirstKey, options.beforeEachKey);
@@ -403,7 +420,7 @@ export async function deliverLeadTypedWake(
   }
   // The host is fenced once above, for the draft keys and the wake alike: the inner wake gets no
   // second fence, so the one-shot step runs once and the per-key proof once per key.
-  const { beforeFirstKey: _first, beforeEachKey: _each, ...inner } = options;
+  const { beforeFirstKey: _first, beforeEachKey: _each, past: _past, ...inner } = options;
   const result = await deliverTypedWake(host, pane, line, cli, inner);
   if (draft !== null) {
     const restored = await restoreDraft(host, pane, cli, line, draft, options);
@@ -430,6 +447,7 @@ export async function deliverTypedWake(
     return { delivered: false, typed: false, tries: 0, reason: `the wake does not fit ${String(max)} bytes; nothing was typed` };
   }
   const marks: WakeMarks = {};
+  host = readPastWall(host, cli, options.past);
   const fenced = options.beforeFirstKey === undefined && options.beforeEachKey === undefined ? host : keyFenced(host, options.beforeFirstKey, options.beforeEachKey);
   const result = await walkTypedWake(fenced, pane, line, cli, options, marks);
   const { lineWritten, ...rest } = marks;

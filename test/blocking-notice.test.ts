@@ -187,6 +187,24 @@ describe('a quota wall is reported once', () => {
     expect(logs[0]).toContain('still holds since 18:00Z');
   });
 
+  test('a wall refused again after its reset is told once more, for that wake, and its first reading stands', () => {
+    const dir = watchDir();
+    const rule = onceRule();
+    runPass(dir, rule, [wall('seat-a')], T0);
+    const again = (woken: number, at: number) => {
+      const reports = providerError.run(wall('seat-a'), rule.ctx);
+      rule.finish();
+      return applyBlockingNotices(dir, { session: 's', reports, seats: [blockingSeatOf(wall('seat-a'), new Set())], now: at, raised: new Map([['seat-a', woken]]) }).reports;
+    };
+    const told = again(T0 + 5 * STEP, T0 + 10 * STEP);
+    expect(told.map((report) => `${report.to}: ${report.text}`)).toEqual([
+      `operator: seat-a ${REASON}, resets at 2026-11-29 16:33:28 (refused again after that reset: a wake ran and the limit still stands)`,
+      `owner: seat-a ${REASON}, resets at 2026-11-29 16:33:28 (refused again after that reset: a wake ran and the limit still stands)`,
+    ]);
+    expect(again(T0 + 5 * STEP, T0 + 11 * STEP)).toEqual([]);
+    expect(readBlockingLedger(dir).sessions.s?.['seat-a']?.since).toBe(T0);
+  });
+
   test('a stopped seat drops its wall without a notice, and other reports pass untouched', () => {
     const dir = watchDir();
     runPass(dir, onceRule(), [wall('seat-a')], T0);

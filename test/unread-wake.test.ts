@@ -47,6 +47,7 @@ import { defaultWatch } from '../src/file/sections/watch.ts';
 import { declaredUnreadAfter, UNREAD_AFTER_PULL_SECONDS, UNREAD_AFTER_WAKEABLE_SECONDS, unreadWindowSeconds } from '../src/watch/rhythm.ts';
 import { wakeAttemptOf } from '../src/watch/wake-attempt.ts';
 import { incarnationOf, prepareAttemptAs } from '../src/queue/wake-attempt.ts';
+import { readLimitWake } from '../src/quota/limit-reset.ts';
 import { reportStuckSeats, reportUnreadDrops, reportedPath, wakeBackoffMs, wakeLinesPath, wakeRetryDelayMs, WAKE_SLOW_MAX_AGE_MS, wakePath, wakeTryPath, wakeUnreadDrops } from '../src/watch/unread.ts';
 import { wakeClearPath, wakeHoldOf } from '../src/watch/wake-limit.ts';
 import { nativeHeldSeats } from '../src/watch/idle-work.ts';
@@ -4209,4 +4210,64 @@ describe('a seat out of quota or with a full context takes no typed wake', () =>
       expect(heldLines()[0]).toContain('1 unread message stays in the inbox');
     });
   }
+});
+
+describe('a seat whose usage wall is past its own reset', () => {
+  // The Codex plan message, with the dated clock it prints; no zone, so it is read late.
+  const WALL = ['You’ve hit your usage limit for 5h. Switch to another model now, or try again at Oct 23rd, 2026 3:05 PM.', '', '› ', '', '  GPT-6.1-Sol ultra · Context 100% left · weekly 0% left'].join('\n');
+  const PAST = new Date('2026-10-24T04:00:00Z');
+
+  /** One pass over a Codex seat at that wall; the wake is the shipped one, its keys kept here. */
+  async function run(made: World, one: Pane, now: Date, typed: string[]): Promise<void> {
+    const team = teamOf(typedTeamText(made.root, lobbyDir(made.home), 'codex'));
+    const sources = typedSources(one, (at, line, cli, _session, options) => deliverTypedWake({
+      read: () => one.screen,
+      type: (_pane, text) => { typed.push(text); one.screen = (one.screen ?? '').replace(/^›\s*$/m, `› ${text}`); return true; },
+      enter: () => { one.enters += 1; one.screen = WALL; return true; },
+      key: () => true,
+      wait: async () => {},
+    }, at, line, cli, { ...options, verifyMs: 1, pollMs: 1 }));
+    await wakeUnreadDrops(sceneOf(made, team, one, [], { sources, live: liveWith('helper', 'helper-pane'), now }), { unreadAfter: N });
+  }
+
+  test('before it, no wake; past it, one wake and no second while the wall stands', async () => {
+    const made = world();
+    const dropDir = seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+    const one = pane(WALL);
+    const typed: string[] = [];
+    expect(readScreen('codex', WALL).kind).toBe('rate limit');
+    // Its clock has passed here, and not yet everywhere: the zone is unknown, so it holds.
+    await run(made, one, new Date('2026-10-24T03:04:00Z'), typed);
+    expect(typed).toEqual([]);
+    expect(readLimitWake(dropDir)).toBeNull();
+
+    await run(made, one, PAST, typed);
+    expect(typed).toHaveLength(1);
+    expect(typed[0]).toContain('team drops --read');
+    expect(readLimitWake(dropDir)).toEqual({ reset: 'at Oct 23rd, 2026 3:05 PM', at: PAST.getTime() });
+
+    // The turn was refused again: the same wall is on the screen, and no later pass types at it.
+    for (const minutes of [1, 5, 60]) await run(made, one, new Date(PAST.getTime() + minutes * MIN), typed);
+    expect(typed).toHaveLength(1);
+  });
+
+  test('a person\'s text under the old wall takes no key', async () => {
+    const made = world();
+    seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+    const typed: string[] = [];
+    const one = pane(WALL.replace('› \n', '› keep this thought\n'));
+    await run(made, one, PAST, typed);
+    expect(typed).toEqual([]);
+    expect(one.enters).toBe(0);
+  });
+
+  test('a paused seat stays held past its reset', async () => {
+    const made = world();
+    updateState(made.dir, (state) => { state.seat_pauses = { helper: { at: NOW.toISOString(), by: 'lead', stops: [{ seat: 'helper' }] } } as never; });
+    const dropDir = seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+    const typed: string[] = [];
+    await run(made, pane(WALL), PAST, typed);
+    expect(typed).toEqual([]);
+    expect(readLimitWake(dropDir)).toBeNull();
+  });
 });

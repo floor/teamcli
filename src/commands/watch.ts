@@ -70,7 +70,8 @@ import { promoteInboxDrops, retryHeldDrops } from '../watch/retry.ts';
 import { expirePendingNative } from '../watch/native.ts';
 import { confirmTakenDrops } from '../watch/taken.ts';
 import { reportStuckSeats, reportUnreadDrops, wakeUnreadDrops } from '../watch/unread.ts';
-import { readScreen } from '../watch/screen.ts';
+import { limitContextOf, readLimitWake } from '../quota/limit-reset.ts';
+import { readScreen, type Reset } from '../watch/screen.ts';
 import { dispatchIdleWork, type IdleDispatchResult, type WorkPush } from '../watch/dispatch.ts';
 import type { BrokerWorkSnapshot, BrokerWorkSource } from '../idle_work.ts';
 import { nativeHeldSeats, presenceUnproven, presenceIdleSince, presenceWorkingSince, type PresenceUnproven } from '../watch/idle-work.ts';
@@ -213,7 +214,7 @@ export type WatchSources = {
   /** The profile-gated typed wake (src/send/typed-wake.ts), bound to one session: the unread
    *  pass's one typing seam, reached only for a seat whose profile declares a typed wake and
    *  whose retry is on. The raw writers above stay refused. */
-  typedWake?(pane: string, line: string, cli: string, session: string, options?: { beforeFirstKey?: () => boolean; beforeEachKey?: () => boolean; reportLine?: true; emptyBoxOnly?: true }): Promise<TypedWakeResult>;
+  typedWake?(pane: string, line: string, cli: string, session: string, options?: { beforeFirstKey?: () => boolean; beforeEachKey?: () => boolean; reportLine?: true; emptyBoxOnly?: true; past?: Reset }): Promise<TypedWakeResult>;
   // Sleeps between the typing of the nudge and the read-back that decides the Enter — the
   // bounded draw wait the exit typing and delivery make (settleScreen). Required: a watch whose
   // delivery reads back the instant it typed, with nothing to wait on, is the fault itself.
@@ -1624,7 +1625,8 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           machineAccounts,
           signing,
           continuityIds,
-          team, state, live, machine, now, memory,
+          team, state, machine, now, memory,
+          live: { ...live, limits: (seat) => limitContextOf(dir, session, seat, now) },
           queueDepths,
           queueBacklog,
           // The team's pause is the project's, not this session's: every watch of the project
@@ -1810,6 +1812,10 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             reports: result.reports,
             seats: passSeats.map((seat) => blockingSeatOf(seat, new Set(workingSinceNow.keys()))),
             now: sources.now().getTime(),
+            raised: new Map(passSeats.flatMap((seat) => {
+              const woken = seat.limit === 'raised' ? readLimitWake(seatMailDirIn(dir, session, seat.name)) : null;
+              return woken === null ? [] : [[seat.name, woken.at] as const];
+            })),
           });
           result.reports = blocking.reports;
           for (const line of blocking.logs) logLine(dir, 'watch', 'watch', line, sources.now());

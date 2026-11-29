@@ -21,8 +21,9 @@ import { basename, dirname, join } from 'node:path';
 import { stripSgr } from '../ansi.ts';
 import { boxHoldsText } from '../launch/deliver.ts';
 import { profileFor, type InputBlock } from '../profiles/profile.ts';
-import { classify, classifyComposer, readBox, readFoldMark, readScreen } from '../watch/screen.ts';
+import { classify, classifyComposer, readBox, readFoldMark, readScreen, type Reset } from '../watch/screen.ts';
 import { dropMessage, POLL_MS, SETTLE_MS, sawSubmission, type NativePane } from './native.ts';
+import { pastWall } from '../quota/limit-reset.ts';
 import { quotaOutOf } from './quota-out.ts';
 
 /** The most Enters one delivery presses. */
@@ -556,6 +557,9 @@ export type DeliverOptions = {
    *  file, and the transcript's drop id is read from its name. Absent, the line's own path is
    *  taken (`Read <path> and do that.`), and a line naming none gets neither. */
   dropPath?: string;
+  /** The reset of a wall that is past it (src/quota/limit-reset.ts): the one wake allowed there
+   *  reads the pane without that refusal. */
+  past?: Reset;
 };
 
 /**
@@ -592,6 +596,11 @@ export async function deliverTrigger(
 ): Promise<DeliverResult> {
   // No pane messaging: this trigger is never typed (src/send/no-pane-messaging.ts).
   if (NO_PANE_MESSAGING_ON) return { outcome: 'unreachable', tries: 0, reason: NO_PANE_MESSAGING };
+  const { past } = options;
+  if (past !== undefined) {
+    const bare = host;
+    host = { ...bare, ...(bare.readAnsi === undefined ? {} : { readAnsi: (at) => { const text = bare.readAnsi!(at); return text === null ? null : pastWall(profile, text, past); } }) };
+  }
   const before = host.status(pane);
   if (before === null) return { outcome: 'unreachable', tries: 0, reason: "the seat's status could not be read" };
   // The drop this line is for: the caller's own when the receipt-writing trigger names no path,

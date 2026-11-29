@@ -1,0 +1,190 @@
+// A usage wall once its own reset is past (src/quota/limit-reset.ts): never a clean word, never
+// read early. The wall rows are the ones the panes drew on 2026-11-28 (a GLM endpoint's refusal,
+// its time printed with no zone) and the Codex plan message the profile's captures carry.
+import { afterEach, describe, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runSend } from '../src/commands/send.ts';
+import {
+  claimLimitWake, LIMIT_WAKE_GRACE_MS, limitContextOf, limitStateOf, pastWall, readLimitWake, releaseLimitWake, resetInstant, resetKey,
+  type LimitContext,
+} from '../src/quota/limit-reset.ts';
+import { recordTokenMark, tokenUnavailable } from '../src/quota/token-fallback.ts';
+import { quotaOutOf } from '../src/send/quota-out.ts';
+import { seatMailDirIn } from '../src/queue/mail-tree.ts';
+import { readSeatState } from '../src/status/state-reading.ts';
+import { blockingNoticePath } from '../src/watch/blocking-notice.ts';
+import { readScreen, type Reset } from '../src/watch/screen.ts';
+import { claudeBox } from './helpers.ts';
+import { fake, NOW, owner, quietNative, world } from './send-native-fixtures.ts';
+
+const at = (value: string): Reset => ({ kind: 'at', value });
+const utc = (text: string): number => Date.parse(text);
+const HOUR = 3_600_000;
+
+const ECHO = '❯ team: 11 unread messages waiting — read them all with: team drops --read --seat worker [w:9cfb]';
+const FULL_ROW = '  ⎿  Prompt is too long · automatic compaction failed: API Error: Request rejected (429) · [1310][Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-11-29 16:33:28][20261128064658cbdff62381d941a7] · /clear to start fresh';
+const LIMIT_ROW = '  ⎿  API Error: Request rejected (429) · [1310][Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-11-29 16:33:28][20261128064658cbdff62381d941a7]';
+const pane = (row: string, box = ''): string => `${ECHO}\n${row}\n\n${claudeBox(box)}`;
+const RESET = at('2026-11-29 16:33:28');
+// The same clock, in the zone furthest behind UTC.
+const LATE = utc('2026-11-30T04:33:28Z');
+
+const CODEX_WALL = ['You’ve hit your usage limit for 5h. Switch to another model now, or try again at 3:05 PM.', '', '› ', '', '  GPT-6.1-Sol ultra · Context 100% left · weekly 0% left'].join('\n');
+
+const dirs: string[] = [];
+const cleanups: (() => void)[] = [];
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  for (const cleanup of cleanups.splice(0)) cleanup();
+});
+function agentsDir(): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'limit-reset-')));
+  dirs.push(dir);
+  return dir;
+}
+
+function ledger(dir: string, session: string, seat: string, condition: string, since: number): void {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(blockingNoticePath(dir), JSON.stringify({ v: 1, sessions: { [session]: { [seat]: { condition, since, loggedAt: since } } } }));
+}
+
+describe('the latest instant a printed reset can be', () => {
+  for (const [name, reset, seenAt, expected] of [
+    ['a date and clock with no zone is read in the zone furthest behind', RESET, null, LATE],
+    ['a date and clock in UTC', at('2026-11-29 16:33:28 UTC'), null, utc('2026-11-29T16:33:28Z')],
+    ['a date and clock with an offset', at('2026-11-29T16:33:28+02:00'), null, utc('2026-11-29T14:33:28Z')],
+    ['a zone nothing here knows is read late, never early', at('2026-11-29 16:33:28 CET'), null, LATE],
+    ['a worded date', at('Oct 23rd, 2026 3:05 PM'), null, utc('2026-10-24T03:05:00Z')],
+    ['a clock with an offset is the next one after the wall was first read', at('2:10 PM GMT+2'), utc('2026-11-28T11:00:00Z'), utc('2026-11-28T12:10:00Z')],
+    ['the same clock, the wall first read after it, is the next day\'s', at('2:10 PM GMT+2'), utc('2026-11-28T12:30:00Z'), utc('2026-11-29T12:10:00Z')],
+    ['a clock with no zone is a day after the wall was first read', at('11:00'), utc('2026-11-28T10:59:00Z'), utc('2026-11-29T10:59:00Z')],
+    ['a span is counted from the first reading', { kind: 'in', value: '47h31m' } as Reset, 0, 47 * HOUR + 31 * 60_000],
+    ['a clock nobody saw drawn is never placed', at('11:00'), null, null],
+    ['a span nobody saw drawn is never placed', { kind: 'in', value: '2h' } as Reset, null, null],
+    ['words that name no time are never placed', at('the end of your billing period'), 0, null],
+    ['a day that does not exist is never placed', at('2026-02-31 10:00'), null, null],
+  ] as const) {
+    test(name, () => expect(resetInstant(reset, seenAt)).toBe(expected));
+  }
+});
+
+describe('a wall past its reset', () => {
+  const state = (row: string, context: LimitContext | undefined, box = '', status = 'idle'): string => readSeatState({
+    cli: 'claude-code', name: 'worker', status, screenText: pane(row, box), unsentSince: undefined, now: new Date(context?.now ?? 0),
+    ...(context === undefined ? {} : { limits: context }),
+  }).state;
+
+  test('it holds until the latest instant its time can be, and then reads limit reset, unproven', () => {
+    expect(state(LIMIT_ROW, { now: LATE - 1 })).toBe('blocked: quota, resets at 2026-11-29 16:33:28');
+    expect(state(LIMIT_ROW, { now: LATE })).toBe('ready: limit reset, unproven');
+    expect(state(LIMIT_ROW, undefined)).toBe('blocked: quota, resets at 2026-11-29 16:33:28');
+  });
+
+  test('a full context is said separately, before and after', () => {
+    expect(state(FULL_ROW, { now: LATE - 1 })).toBe('blocked: context full and out of quota: compaction failed on the usage limit, resets at 2026-11-29 16:33:28');
+    expect(state(FULL_ROW, { now: LATE })).toBe('ready: limit reset, unproven; context full');
+    // A compaction that failed on anything else names no reset: nothing passes.
+    expect(state('  ⎿  Prompt is too long · automatic compaction failed: API Error: 500 {"type":"error"}', { now: LATE + 1000 * HOUR }))
+      .toBe('blocked: context full: compaction failed, needs a fresh start');
+  });
+
+  test('the one wake ran and the same wall still stands: it is raised again', () => {
+    const woken = { reset: resetKey(RESET), at: LATE };
+    expect(state(LIMIT_ROW, { now: LATE + LIMIT_WAKE_GRACE_MS - 1, woken })).toBe('ready: limit reset, unproven');
+    expect(state(LIMIT_ROW, { now: LATE + LIMIT_WAKE_GRACE_MS, woken })).toBe('blocked: quota, resets at 2026-11-29 16:33:28, refused again after its reset');
+    // A wake for another reset says nothing about this one.
+    expect(state(LIMIT_ROW, { now: LATE + HOUR, woken: { reset: 'at 2026-11-22 16:33:28', at: LATE } })).toBe('ready: limit reset, unproven');
+  });
+
+  test('a running turn is working, and a person\'s text under the old refusal is a draft', () => {
+    expect(state(LIMIT_ROW, { now: LATE }, '', 'working')).toBe('working');
+    expect(state(LIMIT_ROW, { now: LATE }, 'keep this thought')).toBe('draft ?');
+  });
+
+  test('a wall with no input box under it holds', () => {
+    const text = `${LIMIT_ROW}\n`;
+    const wall = { kind: 'rate limit', reset: RESET } as const;
+    expect(limitStateOf('claude-code', text, wall, { now: LATE + HOUR })).toBe('holds');
+    expect(limitStateOf('claude-code', pane(LIMIT_ROW), wall, { now: LATE + HOUR })).toBe('unproven');
+  });
+
+  test('a send is refused while it holds and allowed once it is past', () => {
+    expect(quotaOutOf('claude-code', pane(LIMIT_ROW), { now: LATE - 1 })).toEqual({ reset: { kind: 'at', value: '2026-11-29 16:33:28' } });
+    expect(quotaOutOf('claude-code', pane(LIMIT_ROW), { now: LATE })).toBeNull();
+    expect(quotaOutOf('claude-code', pane(LIMIT_ROW))).not.toBeNull();
+    expect(quotaOutOf('claude-code', pane(LIMIT_ROW), { now: LATE + HOUR, woken: { reset: resetKey(RESET), at: LATE } })).not.toBeNull();
+  });
+
+  test('the wake reads its box without this refusal, and only this one', () => {
+    for (const row of [LIMIT_ROW, FULL_ROW]) {
+      expect(readScreen('claude-code', pastWall('claude-code', pane(row), RESET)).kind).toBe('idle');
+      expect(readScreen('claude-code', pastWall('claude-code', pane(row, 'a thought'), RESET)).kind).toBe('unsent');
+      const next = pane(row.replace('2026-11-29', '2026-12-06'));
+      expect(pastWall('claude-code', next, RESET)).toBe(next);
+    }
+    const clean = claudeBox('');
+    expect(pastWall('claude-code', clean, RESET)).toBe(clean);
+  });
+});
+
+describe('what is known of one seat\'s wall', () => {
+  test('the ledger says when a wall was first read; the mark says it for a wall the ledger does not hold', () => {
+    const dir = agentsDir();
+    const now = NOW.getTime();
+    expect(limitContextOf(dir, 's', 'worker', now).seenAt?.('3:05 PM')).toBeNull();
+    recordTokenMark(dir, 'worker', { vendor: 'openai', held: 'task', at: now - 5, reset: '3:05 PM' });
+    recordTokenMark(dir, 'worker', { vendor: 'openai', held: 'task', at: now, reset: '3:05 PM' });
+    expect(limitContextOf(dir, 's', 'worker', now).seenAt?.('3:05 PM')).toBe(now - 5);
+    expect(limitContextOf(dir, 's', 'worker', now).seenAt?.('4:05 PM')).toBeNull();
+    ledger(dir, 's', 'worker', 'worker is out of quota: usage limit, resets at 3:05 PM', now - 50);
+    expect(limitContextOf(dir, 's', 'worker', now).seenAt?.('3:05 PM')).toBe(now - 50);
+  });
+
+  test('one wake per reset, and one given back that pressed no key', () => {
+    const mail = seatMailDirIn(agentsDir(), 's', 'worker');
+    expect(claimLimitWake(mail, RESET, 5)).toBe(true);
+    expect(claimLimitWake(mail, RESET, 6)).toBe(false);
+    expect(readLimitWake(mail)).toEqual({ reset: resetKey(RESET), at: 5 });
+    expect(claimLimitWake(mail, at('2026-12-06 16:33:28'), 7)).toBe(true);
+    releaseLimitWake(mail);
+    expect(readLimitWake(mail)).toBeNull();
+    expect(claimLimitWake(mail, RESET, 8)).toBe(true);
+  });
+
+  test('a mark whose reset is past stops no send', () => {
+    const dir = agentsDir();
+    recordTokenMark(dir, 'worker', { vendor: 'openai', held: 'task', at: 1, reset: '3:05 PM' });
+    expect(tokenUnavailable(dir, 'worker')).not.toBeNull();
+    recordTokenMark(dir, 'worker', { vendor: 'openai', held: 'task', at: 2, reset: '3:05 PM', past: true });
+    expect(tokenUnavailable(dir, 'worker')).toBeNull();
+  });
+});
+
+describe('team send to a seat at its wall', () => {
+  async function send(since: number): Promise<{ err: string; out: string; typed: string[] }> {
+    const made = world(['typed']);
+    cleanups.push(made.cleanup);
+    ledger(made.dir, 'acme', 'native', 'native is out of quota: usage limit, resets at 3:05 PM', since);
+    const typed: string[] = [];
+    const host = fake(made, {
+      agents: () => [{ name: 'native', pane: 'p1' }],
+      native: { ...quietNative(), status: () => 'idle', paneText: () => CODEX_WALL },
+      typedWake: () => ({ read: () => CODEX_WALL, type: (_pane, text) => { typed.push(text); return true; }, enter: () => true, wait: async () => {} }),
+    });
+    const io = owner(made.root);
+    await runSend(['native', 'a note'], io, host);
+    return { err: io.err, out: io.out, typed };
+  }
+
+  test('a wall read two hours ago refuses it', async () => {
+    expect((await send(NOW.getTime() - 2 * HOUR)).err).toContain('not delivered: out of tokens');
+  });
+
+  test('a wall whose clock has come round everywhere does not, and the send itself types nothing past it', async () => {
+    const sent = await send(NOW.getTime() - 25 * HOUR);
+    expect(sent.err + sent.out).not.toContain('out of tokens');
+    expect(sent.typed).toEqual([]);
+  });
+});

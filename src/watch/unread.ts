@@ -118,6 +118,7 @@ import { liveFloorActors } from '../queue/floor-actors.ts';
 import { queuePlaceOf } from '../queue/append.ts';
 import { readState, readStateShared } from '../state.ts';
 import { ownBoxText } from './own-box.ts';
+import { claimLimitWake, limitContextOf, limitStateOf, pastWall, releaseLimitWake, resetKey } from '../quota/limit-reset.ts';
 import { endHold, firstHold, firstHoldOfPause, heldScreenKey, wakePauseOf, wakePauseWords, wakeScreenWords } from './wake-pause.ts';
 import { seatProcessVerdict, typedPaneProof } from '../launch/identity.ts';
 import { readScreen } from './screen.ts';
@@ -1666,10 +1667,20 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     const pane = found === scene.ownPane ? undefined : found;
     if (pane === undefined) continue;
     const status = passPaneStatus(scene, pane, agent?.status);
-    const screen = await passPaneScreenAsync(scene, pane);
+    const shown = await passPaneScreenAsync(scene, pane);
     // A box that cannot be read is not typed into. The delivery below reads it again; this is
     // only the pass's own look, so a dialog is never entered and a busy seat is not nudged.
-    if (screen === null) continue;
+    if (shown === null) continue;
+    // A wall past its own reset takes one wake, and this pass reads the pane without it. The wake
+    // is spent at its first key (`spendLimitWake`); once it ran, the wall holds as it did before.
+    const limits = limitContextOf(scene.dir, scene.session, seat.name, nowMs);
+    const shownReading = readScreen(seat.cli, shown);
+    const past = shownReading.kind === 'rate limit' && shownReading.reset !== null
+      && limitStateOf(seat.cli, shown, shownReading, limits) === 'unproven'
+      && limits.woken?.reset !== resetKey(shownReading.reset)
+      ? shownReading.reset : undefined;
+    const screen = past === undefined ? shown : pastWall(seat.cli, shown, past);
+    const spendLimitWake = (): boolean => past === undefined || claimLimitWake(dropDir, past, nowMs);
     // The screen is classified before the host's status word is consulted. An unrecognised
     // screen is the one reading the lead is owed once the message is due, and a host word that
     // is not idle or done must never keep it from being said: a seat behind an unrecognised
@@ -1900,9 +1911,10 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
           : leadSeam
             ? await scene.sources.typedWake!(pane, leadLine, seat.cli, scene.session, {
                 beforeEachKey: () => paneStillSeats(scene, seat.name, pane),
-                beforeFirstKey: () => leadHandle === null || leadHandle.emit(),
+                beforeFirstKey: () => spendLimitWake() && (leadHandle === null || leadHandle.emit()),
                 reportLine: true,
                 emptyBoxOnly: true,
+                ...(past === undefined ? {} : { past }),
               })
             : await deliverLeadTypedWake(leadWakeHost(scene, pane), pane, leadLine, seat.cli, {
               now: () => scene.now.getTime(),
@@ -1912,8 +1924,9 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
               // The shared typed path's proof before every key; the attempt's `emitted` before
               // the first.
               beforeEachKey: () => paneStillSeats(scene, seat.name, pane),
-              beforeFirstKey: () => leadHandle === null || leadHandle.emit(),
+              beforeFirstKey: () => spendLimitWake() && (leadHandle === null || leadHandle.emit()),
               reportLine: true,
+              ...(past === undefined ? {} : { past }),
             });
         if (typed !== null) leadHandle?.settle(typed);
         if (leadSeam && typed?.typed === true) {
@@ -2038,10 +2051,12 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
             return true;
           },
           beforeFirstKey: () => {
+            if (!spendLimitWake()) { refusal = 'the one wake past the limit reset could not be recorded'; return false; }
             if (handle !== null && !handle.emit()) { refusal = 'the wake attempt could not be emitted'; return false; }
             return true;
           },
           reportLine: true,
+          ...(past === undefined ? {} : { past }),
         });
         if (typed !== undefined && refusal !== undefined) typed = { ...typed, reason: `${typed.reason}; ${refusal}` };
         if (adapterPointer && typed !== undefined) {
@@ -2132,11 +2147,17 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
         }
         continue;
       }
+      if (!spendLimitWake()) {
+        for (const id of reserved) release(wakePath(dropDir, id));
+        continue;
+      }
       const result = await deliverTrigger(hostOf(scene, pane), pane, line, seat.cli, {
         submitHeld: true,
         dropPath: liveRecordPath(dropDir, message.id),
         receipt,
+        ...(past === undefined ? {} : { past }),
       });
+      if (past !== undefined && result.typed !== true && result.tries === 0) releaseLimitWake(dropDir);
       // `held` left the box as it was, and `not-submitted` left the trigger in it for the next
       // Enter: neither put a line the seat could act on, so a typed seat's reservations go back
       // and a later pass inside the window may still wake. A delivery that wrote nothing to the

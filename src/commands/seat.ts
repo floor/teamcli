@@ -35,6 +35,7 @@ import { runRename } from './rename.ts';
 import { runRestart } from './restart.ts';
 import { readAllSessions, type SessionRecord } from '../sessions/registry.ts';
 import { emptySession, liveHold, readState } from '../state.ts';
+import { limitContextOf } from '../quota/limit-reset.ts';
 import { compare } from '../status/compare.ts';
 import { costText, shortStamp } from './sessions.ts';
 import {
@@ -245,7 +246,7 @@ export async function runSeat(argv: string[], rawIo: Io, sources: SeatSources = 
     seats: team.seats,
     states: state.seats,
   });
-  const comparison = compare(team, session, state, live, now, watchInForceOf(sources.standing(root), team), undefined, false, undefined, continuityIds);
+  const comparison = compare(team, session, state, { ...live, limits: (seat) => limitContextOf(dir, session, seat, now.getTime()) }, now, watchInForceOf(sources.standing(root), team), undefined, false, undefined, continuityIds);
   // One fresh daemon health probe for this display: its route verdict is the only thing that
   // makes a projection live. Default closed, never a persisted status word.
   const health = sources.daemonHealth === undefined || sources.home === undefined
