@@ -504,6 +504,7 @@
               "provider-error",
               "out-of-tokens",
               "unsent",
+              "command-guard",
               "idle",
               "extra",
               "team-idle",
