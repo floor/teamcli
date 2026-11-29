@@ -1695,6 +1695,9 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
       if (firstHold(dropDir, heldBy)) logLine(join(scene.root, '.agents'), 'watch', seat.name, wakeScreenWords(reading, fresh.length), scene.now);
       continue;
     }
+    // Past a reset the wake goes to an empty box only, on every typed path: text under the old
+    // refusal is nobody's to clear, the lead's legacy path included.
+    if (past !== undefined && kind !== 'idle') continue;
     if (kind === 'idle' || kind === 'unsent') endHold(dropDir);
     // A busy word past its bound (`UNACKED_BUSY_WORD_MS`): a screen that reads as an empty idle
     // prompt outranks the word for the pointer a stamped message is owed, and for nothing else.

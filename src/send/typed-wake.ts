@@ -393,6 +393,11 @@ export async function deliverLeadTypedWake(
   const kind = screen === null ? 'unreadable' : readScreen(cli, screen).kind;
   const holdsLine = screen !== null && boxHoldsText(cli, line, screen);
   let draft: string | null = null;
+  // Past a reset nothing has shown the CLI takes a line again: no key of any kind goes to a box
+  // that does not read empty now, and no text is captured or cleared out of one.
+  if (options.past !== undefined && kind !== 'idle') {
+    return { delivered: false, typed: false, tries: 0, reason: `the box under a limit past its reset read ${kind}, not empty; nothing was typed` };
+  }
   if (kind === 'unsent' && !holdsLine) {
     const captured = screen === null ? { why: 'the screen could not be read' } : captureDraft(cli, screen);
     if (!('text' in captured)) {
@@ -420,7 +425,7 @@ export async function deliverLeadTypedWake(
   }
   // The host is fenced once above, for the draft keys and the wake alike: the inner wake gets no
   // second fence, so the one-shot step runs once and the per-key proof once per key.
-  const { beforeFirstKey: _first, beforeEachKey: _each, past: _past, ...inner } = options;
+  const { beforeFirstKey: _first, beforeEachKey: _each, ...inner } = options;
   const result = await deliverTypedWake(host, pane, line, cli, inner);
   if (draft !== null) {
     const restored = await restoreDraft(host, pane, cli, line, draft, options);
@@ -453,7 +458,7 @@ export async function deliverTypedWake(
   const { lineWritten, ...rest } = marks;
   // The watch never leaves its own text in a composer: a line this wake wrote and did not see
   // submitted (or a receipt that came while it still sat) is taken back out of the box.
-  const back = options.emptyBoxOnly !== true && lineWritten === true && (!result.delivered || result.reason === RECEIPT_REASON)
+  const back = options.emptyBoxOnly !== true && options.past === undefined && lineWritten === true && (!result.delivered || result.reason === RECEIPT_REASON)
     ? await withdrawLine(fenced, pane, cli, line, options.enterSettleMs ?? WAKE_ENTER_SETTLE_MS)
     : null;
   const written = lineWritten === true && (result.delivered || back?.removed !== true);
@@ -738,7 +743,7 @@ async function walkTypedWake(
     firstScreen = await host.read(pane);
     first = seenOf(cli, firstScreen);
   }
-  if (options.emptyBoxOnly === true && first !== 'idle') {
+  if ((options.emptyBoxOnly === true || options.past !== undefined) && first !== 'idle') {
     return { delivered: false, typed: false, tries: 0, reason: `the first read showed ${first}, not an empty idle prompt; nothing was typed` };
   }
   // The line may already be in the box — a wake child killed after typing, a wake asked twice,
@@ -998,7 +1003,7 @@ async function walkTypedWake(
       // A proof that passes now starts the Enter's guard over: two fresh looks must agree that
       // the box holds exactly the line and no turn runs, or no Enter goes and the take-back
       // below handles the line.
-      if (!reproved && putKeys() && options.emptyBoxOnly !== true && await reopenFence(host)) {
+      if (!reproved && putKeys() && options.emptyBoxOnly !== true && options.past === undefined && await reopenFence(host)) {
         reproved = true;
         previous = null;
         previousHeld = false;

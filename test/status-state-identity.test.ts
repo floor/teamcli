@@ -187,6 +187,20 @@ describe('IDENTITY: a seat is bound by its conversation, its name, then its own 
     expect(result.differences.map((one) => one.what).join('\n')).not.toContain('not the one team launched');
   });
 
+  test('a pane whose own process runs another conversation is unknown, and restart is offered only with --abandon', () => {
+    const live = fleetLive();
+    live.agents = live.agents.map((one) => (one.pane === 'w3C:p1' || one.pane === 'w2P:p1' ? { ...one, session: 'conv-elsewhere' } : one));
+    live.processes!['w3C:p1'] = { shell: 400, foreground: [401] };
+    live.processes!['w2P:p1'] = { shell: 100, foreground: [101] };
+    const result = run(fleet(), live);
+    expect(rowOf(result, 'worker-codex')).toMatchObject({ state: 'unknown', untrusted: true, model: '-', pane: 'w3C:p1' });
+    expect(result.differences.find((one) => one.what === 'worker-codex: its pane runs conversation conv-elsewhere, and its record names conv-builder')?.repair)
+      .toBe('team restart worker-codex --abandon');
+    // A lead is never restarted alone.
+    expect(rowOf(result, 'orchestrator')).toMatchObject({ state: 'unknown', untrusted: true });
+    expect(result.differences.find((one) => one.what.startsWith('orchestrator: its pane runs conversation'))?.repair).toBe('look at the pane');
+  });
+
   test('a pane that runs another CLI than the seat\'s is unknown, and no state is read from it', () => {
     const live = fleetLive();
     live.agents = live.agents.map((one) => (one.pane === 'w35:p1' ? { ...one, agent: 'claude', session: 'conv-elsewhere' } : one));

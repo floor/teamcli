@@ -611,6 +611,11 @@ export async function deliverTrigger(
   const start = look(host, pane, line, profile);
   if (start.state === 'dialog') return dialogStop(start.kind, 0);
 
+  // Past a reset only an empty box takes the line: nothing is captured, cleared or submitted there.
+  if (past !== undefined && start.state !== 'empty') {
+    return { outcome: 'held', tries: 0, reason: 'the box under a limit past its reset was not read empty; nothing was typed', ...(boxOf(start, line) === undefined ? {} : { box: boxOf(start, line)! }) };
+  }
+
   // The draft this delivery moves out of the box and puts back: its rows, the copy it was kept
   // in, and what the receipt says. `restored` is set only when the text was read back in place;
   // a failed restore is never retried into a box that may hold part of it.

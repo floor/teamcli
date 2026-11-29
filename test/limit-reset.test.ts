@@ -13,6 +13,7 @@ import {
 import { recordTokenMark, tokenUnavailable } from '../src/quota/token-fallback.ts';
 import { quotaOutOf } from '../src/send/quota-out.ts';
 import { seatMailDirIn } from '../src/queue/mail-tree.ts';
+import { deliverLeadTypedWake, deliverTypedWake, type TypedWakeHost } from '../src/send/typed-wake.ts';
 import { readSeatState } from '../src/status/state-reading.ts';
 import { blockingNoticePath } from '../src/watch/blocking-notice.ts';
 import { readScreen, type Reset } from '../src/watch/screen.ts';
@@ -127,6 +128,41 @@ describe('a wall past its reset', () => {
     const clean = claudeBox('');
     expect(pastWall('claude-code', clean, RESET)).toBe(clean);
   });
+});
+
+// Cross-lab review of 2026-11-29: the lead's legacy wake captures and clears a draft. Past a reset
+// nothing has shown the CLI takes a line again, so no key of any kind goes to a box that holds text.
+describe('a typed wake past a reset', () => {
+  const past = { past: RESET, settleMs: 1, enterSettleMs: 1, pollMs: 1, ackSettleMs: 1, verifyMs: 1, rereadMs: 1 };
+  function paneHost(reads: string[]): { host: TypedWakeHost; keys: string[] } {
+    const keys: string[] = [];
+    let at = 0;
+    return {
+      keys,
+      host: {
+        read: () => reads[Math.min(at++, reads.length - 1)] ?? null,
+        type: (_pane, text) => { keys.push(`type ${text}`); return true; },
+        enter: () => { keys.push('enter'); return true; },
+        prompt: () => { keys.push('prompt'); return true; },
+        key: (_pane, key) => { keys.push(key); return true; },
+        wait: async () => {},
+      },
+    };
+  }
+
+  for (const [name, wake] of [['the lead\'s legacy wake', deliverLeadTypedWake], ['the shared wake', deliverTypedWake]] as const) {
+    test(`${name} presses nothing into a box that holds a person's text`, async () => {
+      const { host, keys } = paneHost([pane(LIMIT_ROW, 'a thought nobody sent')]);
+      expect(await wake(host, 'p1', 'the wake line', 'claude-code', past)).toMatchObject({ delivered: false, typed: false });
+      expect(keys).toEqual([]);
+    });
+
+    test(`${name} presses nothing when the text comes between its own looks`, async () => {
+      const { host, keys } = paneHost([pane(LIMIT_ROW), pane(LIMIT_ROW), pane(LIMIT_ROW, 'a thought')]);
+      expect(await wake(host, 'p1', 'the wake line', 'claude-code', past)).toMatchObject({ delivered: false });
+      expect(keys.filter((key) => !key.startsWith('type '))).toEqual([]);
+    });
+  }
 });
 
 describe('what is known of one seat\'s wall', () => {

@@ -515,6 +515,17 @@ export function compare(
       const sameSeat = continuity === 'restored' || binding.by === 'conversation'
         || (!otherConversation && !refused && !usesLauncher(seat)
           && (binding.by === 'folder' || recorded?.pane === agent.pane) && runsSeatCli(seat, agent, live));
+      // The conversation is the seat's identity: a pane that runs another one is not the seat, even
+      // with the launch's own process still in front. `team restart` refuses it the same way.
+      if (verdict !== 'replaced' && otherConversation) {
+        rows.push({ name: seat.name, ...idField, untrusted: true, state: 'unknown', model: '-', pane: agent.pane });
+        differences.push({
+          what: `${seat.name}: its pane runs conversation ${agent.session}, and its record names ${recordedSession}`,
+          repair: isLeadSeat(team, seat.name) || recorded?.pane !== agent.pane ? 'look at the pane' : `team restart ${seat.name} --abandon`,
+          ...(isLeadSeat(team, seat.name) ? {} : { needs: 'approve' as const }),
+        });
+        continue;
+      }
       if (verdict === 'replaced' && !sameSeat) {
         const found = cannotTie(seat, agent.pane, live.screens[agent.pane], team, recorded?.pane === agent.pane,
           restoreProofAt(seat, recorded, live, agent.pane, recordedSession, route === undefined ? undefined : restoreWorktreeOf(team, route.root, state, seat.name)));
