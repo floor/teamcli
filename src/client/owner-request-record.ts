@@ -158,6 +158,16 @@ export function carriedBindingProblem(record: OwnerActionRecord): string | null 
   return null;
 }
 
+/**
+ * Whether the repository's HEAD is the one the request was approved at. A request that names no
+ * HEAD binds none, except the creation of a team carried between machines: a repository with no
+ * commit then is bound to still having none.
+ */
+export function headApproved(p: OwnerActionParams, action: OwnerAction, head: string | null): boolean {
+  if (p.head === null && !(action === 'team-create' && p.machine !== undefined)) return true;
+  return p.head === head;
+}
+
 /** How far ahead of a reader's clock a request may say it was made, or an answer that it was
  *  given: two machines' clocks differ a little, never by more. */
 export const OWNER_CLOCK_SKEW_MS = 2 * 60 * 1000;

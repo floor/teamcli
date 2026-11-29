@@ -51,7 +51,8 @@ On a machine whose owner seat is pinned from another machine, owner requests tra
 Export writes one waiting request of this machine to a file. Sign, on the machine that holds
 the owner's signers, records that request, shows its card (signed at once with --answer, or on
 the owner page) and writes the signed answer to a file. Answer, back on the pinned machine, checks that
-answer against the pinned owner seat and records it; the command then runs with --approval <id>.
+answer against the pinned owner seat and records it; the command then runs with --approval <id>
+(team init with --execute <id>).
 
 Exits 0 when the rules are listed, the details are printed, the rules are revoked, a request
 is recorded, a file is written or an answer is recorded, 1 when the details, the revoke or a
@@ -305,9 +306,17 @@ function answerRequest(io: Io, json: boolean, home: string, now: Date, store: Ow
   const once = accepted.choice === 'always' ? ' (on this machine it admits this request once; no standing rule is kept here)' : '';
   if (json) io.stdout(`${JSON.stringify({ format: 1, status: 'answered', request_id: accepted.id, choice: accepted.choice, signer: accepted.signer, owner_seat: fingerprintText(accepted.fingerprint) })}\n`);
   else if (accepted.choice === 'deny') io.stdout(`team approvals: the owner denied request ${accepted.id} (signed by ${accepted.signer}, pinned owner seat ${fingerprintText(accepted.fingerprint)}); nothing runs\n`);
-  else io.stdout(`team approvals: request ${accepted.id} answered ${accepted.choice} by ${accepted.signer}, verified against the pinned owner seat ${fingerprintText(accepted.fingerprint)}${once}\nrun the command again with --approval ${accepted.id}\n`);
+  else io.stdout(`team approvals: request ${accepted.id} answered ${accepted.choice} by ${accepted.signer}, verified against the pinned owner seat ${fingerprintText(accepted.fingerprint)}${once}\n${runAgain(accepted.record)}\n`);
   // exit: approvals.answered
   return 0;
+}
+
+/** How the answered request runs: `team init` takes its id as `--execute`, every other command as `--approval`. */
+function runAgain(record: OwnerActionRecord): string {
+  const id = record.request_id;
+  const actions = record.params.actions;
+  if (!actions.includes('team-create')) return `run the command again with --approval ${id}`;
+  return `run team init --execute ${id}${actions.includes('team-up') ? `, then team up --approval ${id}` : ''}`;
 }
 
 /** The audit entries written for `id`, by file name, oldest name first. Reading only. */

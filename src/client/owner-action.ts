@@ -39,6 +39,7 @@ import {
   carriedAnswerTimeProblem,
   carriedBindingProblem,
   carriedRequestTimeProblem,
+  headApproved,
   OWNER_ACTION_ID_PATTERN,
   OWNER_ACTION_TTL_MS,
   OWNER_ACTIONS,
@@ -773,7 +774,7 @@ export function admitOwnerAction(home: string, id: string, ask: OwnerActionAsk, 
   if (bundled !== null) return { ok: false, why: bundled };
   if (p.root !== canonicalRoot(ask.root)) return { ok: false, why: `request ${id} is for ${p.root}, not this repository` };
   if (p.team !== ask.team) return { ok: false, why: `request ${id} is for team "${p.team}", not "${ask.team}"` };
-  if (p.head !== null && p.head !== ask.head) return { ok: false, why: `request ${id} was approved at HEAD ${p.head.slice(0, 12)}; HEAD is now ${ask.head?.slice(0, 12) ?? 'unknown'}` };
+  if (!headApproved(p, ask.action, ask.head)) return { ok: false, why: `request ${id} was approved at HEAD ${p.head?.slice(0, 12) ?? 'none (no commit)'}; HEAD is now ${ask.head?.slice(0, 12) ?? 'unknown'}` };
   if (p.args[ask.action] !== actionArgsHash(ask.action, ask.words)) return { ok: false, why: `request ${id} was approved for other ${ask.action} arguments` };
   const deadline = answerDeadline(home, actionRequestsFolder(home), id, windowOf(record), store, now, OWNER_ACTION_TTL_MS);
   if (deadline <= now.getTime()) return { ok: false, why: `request ${id} expired at ${record.expires_at}` };

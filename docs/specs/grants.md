@@ -290,7 +290,7 @@ Neither type is preferred. The entity policies `owner-signers` (a list of signer
 
 A non-owner (an agent) cannot create a team on its own. The flow:
 
-1. `team init --request [--json]` creates a pending request `tc_…` in `~/.config/team/action-requests`. It is bound to a hash of {kind `team-create`, repository realpath, team name, HEAD} and expires after 15 minutes. It is delivered to the owner seat inbox. The request is refused when no owner seat is registered.
+1. `team init --request [--json]` creates a pending request `tc_…` in `~/.config/team/action-requests`. It is bound to a hash of {kind `team-create`, repository realpath, team name, HEAD} and expires after 15 minutes. It is delivered to the owner seat inbox. The request is refused when no owner seat is registered. On a machine whose owner seat is pinned from another machine it records an owner-action request (`oa_…`, action `team-create`) instead, which is carried with `team approvals export`, `sign` and `answer` and run with step 3; no `tc_…` request is admitted there.
 2. The owner runs `team init --approve-as-owner-seat <id> oui|always|non [--signer <name>] [--assertion <file>]`. This signs an answer with kind `team-create`.
 3. `team init --execute <id>` re-verifies the signature against the pinned signer key and the policy. It checks that the repository matches, claims the request (single use), writes an audit entry in `~/.config/team/action-audit`, and then writes `team config`.
 

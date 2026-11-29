@@ -7,6 +7,11 @@
 // action kind `team-create` whose scope (the parent folder) holds the repository. Nothing else
 // approves: no chat text, no file an agent writes without an owner signer's signature. A rule
 // never covers a grant: its signed `kind` is `team-create`.
+//
+// All of that is a machine with its own owner seat. On a machine whose owner seat is pinned from
+// another machine, `team init` records an owner-action request instead (src/client/owner-action.ts),
+// which is already bound to the machine, carried between machines and spent in the machine's
+// ledger: one verification path there, and nothing in this file admits a creation on it.
 
 import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
@@ -16,6 +21,7 @@ import { basename, dirname, join } from 'node:path';
 import { answerCard, cardPrompt, teamCreateCard } from './approval-card.ts';
 import { answerChoiceOf, approvalRuleExpired } from './emission.ts';
 import { presentOwnerRequest } from './owner-page-link.ts';
+import { ownerMachinePinned } from './owner-pin-path.ts';
 import { answerDeadline, deliverToOwnerSeat, readOwnerSeat, signOwnerAnswer, verifyOwnerAnswer, type AnswerWindow, type OwnerSeatAnswer, type OwnerSeatKeyStore, type SignedOwnerAnswer } from './owner-seat.ts';
 import { readSecurityProfile, ruleRelaxed } from '../security/profile.ts';
 
@@ -251,6 +257,9 @@ export function revokeTeamCreateRule(home: string, ruleId: string): { ok: true }
  * scope holds the repository. Claims the request single-use and writes an audit entry.
  */
 export function admitTeamCreate(home: string, id: string, root: string, store: OwnerSeatKeyStore, now: Date = new Date()): { ok: true; via: 'owner-seat' | 'rule' | 'policy' | 'security-profile'; ruleId?: string; signer: string } | { ok: false; why: string } {
+  // Neither a local seat's answer, a standing rule, an approval mode nor a relaxed profile stands
+  // in for the pinned owner seat.
+  if (ownerMachinePinned(home)) return { ok: false, why: `this machine's owner seat is pinned from another machine, and request ${id} cannot be answered for it; record the creation again with team init --request` };
   const record = readTeamCreateRecord(home, id);
   if (typeof record === 'string') return { ok: false, why: record };
   if (record.params.root !== canonicalRoot(root)) return { ok: false, why: `request ${id} is for ${record.params.root}, not this repository` };
