@@ -1638,6 +1638,35 @@ describe('team restart <seat>', () => {
       }
     }
 
+    // The last inspection is not the close: the machine and endpoint checks run between them.
+    for (const [name, text, change] of [
+      ['a person types', GLM(''), (run: ReturnType<typeof makeHarness>) => { run.sources.screen = () => readScreen('claude-code', GLM('wait')); run.sources.screenText = () => GLM('wait'); }],
+      ['a permission dialog opens', GLM(''), (run: ReturnType<typeof makeHarness>) => { run.sources.screen = () => ({ kind: 'permission' }); }],
+      ['the screen cannot be read', KIMI, (run: ReturnType<typeof makeHarness>) => { run.sources.screen = () => ({ kind: 'unknown' }); run.sources.screenText = () => undefined; }],
+      ['a turn starts', KIMI, (run: ReturnType<typeof makeHarness>) => { const listed = run.sources.agents; run.sources.agents = (at) => (listed(at) ?? []).map((one) => (one.name === 'worker' ? { ...one, status: 'working' } : one)); }],
+      ['the conversation changes', GLM(''), (run: ReturnType<typeof makeHarness>) => { const listed = run.sources.agents; run.sources.agents = (at) => (listed(at) ?? []).map((one) => (one.name === 'worker' ? { ...one, session: 'ses_other' } : one)); }],
+      ['the pane list cannot be read', GLM(''), (run: ReturnType<typeof makeHarness>) => { run.sources.agents = () => null; }],
+      ['a person types into an idle seat', undefined, (run: ReturnType<typeof makeHarness>) => { run.sources.screen = () => ({ kind: 'unsent' }); run.sources.screenText = () => claudeBox('wait'); }],
+    ] as const) {
+      test(`${name} between the last inspection and the close: nothing is closed or signalled`, async () => {
+        const runFixture = makeFixture();
+        const run = makeHarness(runFixture, { ...(text === undefined ? {} : { workerText: text }) });
+        let reads = 0;
+        run.sources.machine = () => {
+          reads += 1;
+          if (reads === 2) change(run);
+          return { loadPerCore: 0.1, memoryFree: 90, diskFree: 900e9, swapTotal: 9e9, swapFree: 9e9, swapUsed: 0 };
+        };
+        const io = testIo(runFixture.root, { kind: 'owner' });
+        expect(await runRestart(['worker'], io, run.sources)).toBe(1);
+        expect(reads).toBe(2);
+        expect(io.err).toContain('worker changed before the stop');
+        expect(run.did.closed).toEqual([]);
+        expect(run.did.signals).toEqual([]);
+        expect(run.did.created).toBe(0);
+      });
+    }
+
     test('a person\'s text in the box under the error is refused, and named as text', async () => {
       const runFixture = makeFixture();
       const run = makeHarness(runFixture, { workerText: GLM('keep this thought'), workerStatus: 'idle' });
@@ -2625,39 +2654,55 @@ describe('team restart <seat>', () => {
     expect(readState(fixture.dir).sessions.acme?.seats.worker?.pane).toBe('pane-new');
   });
 
-  test('an unread screen on a seat herdr calls idle does not block a lead: closed without typing, then restarted', async () => {
-    const fixture = makeFixture();
-    updateState(fixture.dir, (state) => {
-      const session = (state.sessions.acme ??= emptySession());
-      session.seats.worker = { stage: 'ready', pane: 'pane-old', workspace: 'ws-old' };
-      session.seats.lead = { stage: 'ready', pane: 'pane-lead', workspace: 'ws-lead' };
-    });
-    const { sources, did } = makeHarness(fixture, { workerScreen: 'unknown' });
-    const io = testIo(fixture.root, { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'acme' });
-    const code = await runRestart(['worker'], io, sources);
-    expect(code, io.err).toBe(0);
-    // The workspace is closed without a typed exit: the screen is not recognised.
-    expect(did.typed).toEqual([]);
-    expect(did.closed).toEqual(['ws-old']);
-    expect(did.created).toBe(1);
-    expect(io.out).toContain('worker: input box: not read (the screen is not recognised)\n');
-    expect(io.out).toContain('worker: screen: not recognised; herdr reports it idle; the workspace is closed without typing into it\n');
-    expect(io.out).toContain('team restart: restarted worker; pane pane-old -> pane-new\n');
-    expect(readState(fixture.dir).sessions.acme?.seats.worker?.pane).toBe('pane-new');
-  });
+  // A live CLI whose box cannot be read may hold a person's text or a dialog: herdr's idle word
+  // closes nothing (cross-lab review of 2026-11-29). Before, such a seat was closed unread.
+  for (const [what, set] of [
+    ['an unrecognised screen', { workerScreen: 'unknown' as const }],
+    ['a screen that could not be captured', { workerText: '' }],
+  ] as const) {
+    for (const status of ['idle', 'done']) {
+      test(`${what} on a live seat herdr calls ${status} is left as it is, and --abandon closes it`, async () => {
+        const unreadFixture = makeFixture();
+        updateState(unreadFixture.dir, (state) => {
+          const session = (state.sessions.acme ??= emptySession());
+          session.seats.worker = { stage: 'ready', pane: 'pane-old', workspace: 'ws-old' };
+          session.seats.lead = { stage: 'ready', pane: 'pane-lead', workspace: 'ws-lead' };
+        });
+        const lead = { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'acme' } as const;
+        const left = makeHarness(unreadFixture, { ...set, workerStatus: status });
+        const io = testIo(unreadFixture.root, lead);
+        expect(await runRestart(['worker'], io, left.sources)).toBe(1);
+        expect(io.err).toContain('worker shows a screen the profile does not recognise; left as it is (run this again once its screen can be read, or team restart worker --abandon closes its workspace without typing)');
+        expect(left.did.closed).toEqual([]);
+        expect(left.did.signals).toEqual([]);
+        const dryIo = testIo(unreadFixture.root, lead);
+        expect(await runRestart(['worker', '--dry-run'], dryIo, left.sources)).toBe(1);
 
-  test('a dry run on an unread screen says how the workspace is closed', async () => {
-    const fixture = makeFixture();
-    updateState(fixture.dir, (state) => {
-      (state.sessions.acme ??= emptySession()).seats.worker = { stage: 'ready', pane: 'pane-old', workspace: 'ws-old' };
-    });
-    const { sources, did } = makeHarness(fixture, { workerScreen: 'unknown' });
-    const io = testIo(fixture.root, { kind: 'owner' });
-    expect(await runRestart(['worker', '--dry-run'], io, sources)).toBe(0);
-    expect(io.out).toContain('stop worker in pane-old (unknown)\n');
-    expect(io.out).toContain('worker: screen: not recognised; herdr reports it idle; the workspace is closed without typing into it\n');
-    expect(did.closed).toEqual([]);
-    expect(did.created).toBe(0);
+        const taken = makeHarness(unreadFixture, { ...set, workerStatus: status });
+        const takenIo = testIo(unreadFixture.root, lead);
+        expect(await runRestart(['worker', '--abandon'], takenIo, taken.sources), takenIo.err).toBe(0);
+        expect(taken.did.typed).toEqual([]);
+        expect(taken.did.closed).toEqual(['ws-old']);
+        expect(takenIo.out).toContain('worker: input box: not read (the screen is not recognised)\n');
+      });
+    }
+  }
+
+  test('a scrolled-back live seat is left as it is, and one whose CLI exited is restarted', async () => {
+    const scrolledFixture = makeFixture();
+    const scrolled = makeHarness(scrolledFixture);
+    scrolled.sources.screen = () => ({ kind: 'scroll back' });
+    const io = testIo(scrolledFixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker'], io, scrolled.sources)).toBe(1);
+    expect(scrolled.did.closed).toEqual([]);
+    const goneFixture = makeFixture();
+    const gone = makeHarness(goneFixture, { workerScreen: 'unknown' });
+    gone.sources.foreground = () => ['zsh'];
+    gone.sources.shellBack = () => true;
+    gone.sources.upLaunch.processInfo = () => ({ shell: 100, foreground: [100] });
+    const goneIo = testIo(goneFixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker'], goneIo, gone.sources), goneIo.err).toBe(0);
+    expect(gone.did.created + gone.did.runs.length).toBeGreaterThan(0);
   });
 
   test('--json: a restarted seat is the team.restart document, its working lines collapsed to notes', async () => {
@@ -3941,7 +3986,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     run.sources.upLaunch.processInfo = () => ({ shell: 101, foreground: [201] });
     const io = testIo(fixture.root, { kind: 'owner' });
 
-    expect(await runRestart(['worker', '--abandon'], io, run.sources)).toBe(0);
+    expect(await runRestart(['worker', '--abandon'], io, run.sources), io.err).toBe(0);
     // The stop is made and the record's own line runs, with no resume word on it.
     expect(run.did.closed).toContain('ws-old');
     expect(run.did.runs.join('\n')).toContain('cursor-agent --model cursor-model');
@@ -3953,18 +3998,16 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     // Seen live: the record carried no conversation, the line ran `codex … resume <id>`, and the
     // context line said "without passing the old transcript". The line says what it runs.
     const { fixture, run } = seeded({
-      registry: 'ses_codex',
       declaredCli: 'codex',
-      workerSession: 'ses_live',
       launched: true,
-      launch: 'codex -m gpt-6.1-sol resume ses_pinned',
+      yaml: CODEX_TEAM_YAML.replace('launch: codex -m gpt-6.1-sol', 'launch: codex -m gpt-6.1-sol resume ses_pinned'),
     });
     run.sources.upLaunch.processInfo = () => ({ shell: 100, foreground: [200] });
     run.sources.screenText = (_session, pane) =>
       pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
-    expect(await runRestart(['worker'], io, run.sources)).toBe(0);
+    expect(await runRestart(['worker'], io, run.sources), io.err).toBe(0);
     expect(run.did.runs.join('\n')).toContain('resume ses_pinned');
     expect(io.out).toContain('and resumes conversation ses_pinned, named in its launch line');
     expect(io.out).not.toContain('without passing the old transcript');
@@ -4047,7 +4090,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
       pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
-    expect(await runRestart(['worker', '--abandon'], io, run.sources)).toBe(0);
+    expect(await runRestart(['worker', '--abandon'], io, run.sources), io.err).toBe(0);
     expect(run.did.closed).toContain('ws-old');
     expect(run.did.runs.join('\n')).not.toMatch(/(?:^|\s)resume(?=\s|$)/);
     expect(run.did.runs.join('\n')).toContain('codex -m gpt-6.1-sol');
@@ -4236,7 +4279,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     run.sources.screenText = (_session, pane) => (pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE);
     const io = testIo(fixture.root, { kind: 'owner' });
 
-    expect(await runRestart(['worker', '--abandon'], io, run.sources)).toBe(0);
+    expect(await runRestart(['worker', '--abandon'], io, run.sources), io.err).toBe(0);
     expect(run.did.typed).toEqual([]);
     expect(run.did.closed).toContain('ws-old');
     expect(run.did.runs.join('\n')).toContain('codex -m gpt-6.1-sol');
@@ -4293,23 +4336,26 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     expect(io.err).toContain('worker: not resuming its recorded session (the record ran codex, the seat now declares claude-code)');
   });
 
-  test('a live pane running another conversation is never resumed', async () => {
-    const { fixture, run } = seeded({ registry: 'ses_keep', state: 'ses_keep' });
-    // The pane on the recorded endpoint says it is running a different conversation: resuming the
-    // recorded one would put two live copies of the seat's history beside each other.
+  // Before the cross-lab review of 2026-11-29 the seat was closed and started fresh: the pane was
+  // not the recorded seat's conversation, and it was stopped as if it were.
+  test('a live pane running another conversation is left as it is, whatever process is in front; --abandon takes it', async () => {
+    const { fixture, run } = seeded({ registry: 'ses_keep', state: 'ses_keep', launched: true });
+    run.sources.upLaunch.processInfo = () => ({ shell: 100, foreground: [200] });
     const listed = run.sources.agents;
     run.sources.agents = (session) => (listed(session) ?? []).map((agent) => (
       agent.name === 'worker' && agent.pane === 'pane-old' ? { ...agent, session: 'ses_live' } : agent
     ));
+    for (const argv of [['worker'], ['worker', '--fresh']]) {
+      const io = testIo(fixture.root, { kind: 'owner' });
+      expect(await runRestart(argv, io, run.sources)).toBe(1);
+      expect(io.err).toContain('worker: its pane runs conversation ses_live, and its record names ses_keep; left as it is (team restart worker --abandon closes it)');
+      expect(run.did.closed).toEqual([]);
+      expect(run.did.signals).toEqual([]);
+    }
     const io = testIo(fixture.root, { kind: 'owner' });
-
-    expect(await runRestart(['worker'], io, run.sources)).toBe(0);
-    expect(run.did.runs.join('\n')).not.toContain('--resume');
-    expect(io.err).toContain('worker: not resuming its recorded session (its live agent session is not the recorded one)');
-    // The context line repeats the reason the run gave: it never reads as a silent fresh start.
-    expect(io.out).toContain(
-      'worker: context: relaunch runs "claude --model claude-opus-5-5" in its own pane once the CLI exits (a new workspace if the pane does not return to its shell) without passing the old transcript; not resuming its recorded conversation (its live agent session is not the recorded one)\n',
-    );
+    expect(await runRestart(['worker', '--abandon'], io, run.sources), io.err).toBe(0);
+    expect(run.did.closed).toContain('ws-old');
+    expect(run.did.runs.join('\n')).not.toContain('--resume ses_live');
   });
 
   test('a record that changes between the caller\'s read and the run lock is not resumed', async () => {

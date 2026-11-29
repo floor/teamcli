@@ -12,17 +12,22 @@ it is left as it is rather than pasted back with a break the person never typed.
 has no measured input
 keys, or the box cannot be copied faithfully (behind a paste chip, over more than one drawn row,
 a row the reader cannot read),
-the seat is left as it is. A screen the profile does not recognise is advice, not a block: when
-herdr reports the seat idle or done, the workspace is closed without typing into it, and the run
-says the screen was not read. A seat whose profile says herdr cannot report it
+the seat is left as it is. A screen the profile does not recognise, cannot capture, or reads as
+scrolled back over its box closes nothing: the seat is left as it is until its screen can be read,
+or `--abandon` closes it. A CLI proven to have exited is restarted. A seat whose profile says herdr cannot report it
 (`herdr_status: unreliable`) is free when its own screen reads idle, and it is stopped on its
 profile's exit key there.
 
 A seat whose last turn ended in a model, provider or quota error is not at a prompt: with its input
 box empty, or showing only the CLI's own placeholder, its workspace is closed without typing and
-the seat is launched again. It is the reading `team status` shows as `blocked: model error` or
+the seat is launched again. The pane, its conversation, its screen and its status are read once
+more where the close or the signal happens, for every restart without `--abandon`: a missing or
+changed reading refuses, and nothing is closed. It is the reading `team status` shows as `blocked: model error` or
 `blocked: quota`. Text in that box, a running turn, a box that cannot be read, and every real
 dialog (a permission, login or trust question) are left as they are.
+
+A pane that runs another conversation than the one the seat's records name is left as it is, even
+with the launch's own process in front; `--abandon` takes it.
 
 Before anything is typed into the relaunched seat, the run delivers the general seat brief: the
 session's `briefs` records a fresh incarnation and runtime epoch, the brief's sha256 and the
