@@ -78,13 +78,13 @@ function signerMachine(signers: string[] = ['mac']) {
   mkdirSync(join(home, '.config', 'team'), { recursive: true });
   keyOf(home);
   const store = fakeStore();
-  const seat = registerOwnerSeat(home, { team: 'floor', signer: 'mac' }, store, NOW);
+  const seat = registerOwnerSeat(home, { team: 'studio', signer: 'mac' }, store, NOW);
   if (!seat.ok) throw new Error(seat.why);
   for (const name of signers.slice(1)) {
     const added = addOwnerSigner(home, { signer: name, type: 'mac-keystore' }, store, NOW);
     if (!added.ok) throw new Error(added.why);
   }
-  const wrote = writePolicySet(home, { level: 'entity', target: 'floor', name: 'owner-signers', value: ['mac'] }, { now: NOW });
+  const wrote = writePolicySet(home, { level: 'entity', target: 'studio', name: 'owner-signers', value: ['mac'] }, { now: NOW });
   if (!wrote.ok) throw new Error(wrote.why);
   return { home, store };
 }
@@ -327,8 +327,8 @@ describe('refusals write nothing', () => {
     const id = (JSON.parse(asked.io.out) as { request_id: string }).request_id;
     const record = readOwnerActionRecord(server.home, id) as OwnerActionRecord;
     // The signer machine's policy widened after the pin; the pin still names `mac` alone.
-    expect(writePolicySet(mac.home, { level: 'entity', target: 'floor', name: 'owner-signers', value: ['mac', 'spare'] }, { now: NOW }).ok).toBe(true);
-    const signed = signOwnerAnswer(mac.home, { kind: 'owner-action', request_id: id, params_sha256: record.params_sha256, choice: 'once', team: 'floor', seat: 'owner', at: NOW.toISOString() }, 'spare', mac.store, 'test');
+    expect(writePolicySet(mac.home, { level: 'entity', target: 'studio', name: 'owner-signers', value: ['mac', 'spare'] }, { now: NOW }).ok).toBe(true);
+    const signed = signOwnerAnswer(mac.home, { kind: 'owner-action', request_id: id, params_sha256: record.params_sha256, choice: 'once', team: 'studio', seat: 'owner', at: NOW.toISOString() }, 'spare', mac.store, 'test');
     if (!signed.ok) throw new Error(signed.why);
     writeFileSync(join(actionRequestsFolder(server.home), `${id}.seat-answer.json`), JSON.stringify(signed.signed));
     const run = await runs(server.home, server.root, ['--execute', id], LATER(MINUTE));
