@@ -153,7 +153,7 @@ is not a rollback.
 | `team swap: only the owner runs this, from a terminal outside herdr or its own seat` | 1 |
 | `team swap: only the owner, the orchestrator or the operator queues, runs or cancels a swap; this call is <caller>` | 1 |
 | `team swap: no pane is recorded for seat <name> in this session: a lead stops that seat and runs \`team up\`` | 1 |
-| `team swap: the state records pane <recorded> for seat <name> in this session, not the pane this call is on: a lead stops the team and starts it again (\`team down\`, then \`team up\`)` | 1 |
+| `team swap: the state records pane <recorded> for seat <name> in this session, not the pane this call is on: a lead stops the team and starts it again (\`team down\`, then \`team up\`; \`team down --abandon\` first where that stop leaves the seat)` | 1 |
 | `team swap: no seat "<name>" is declared in <project>` | 1 |
 | `team swap: <seat> waits on no swap` | 1 |
 | `team swap: <why the entity's model rule cannot be read, or that none is declared>` | 1 |

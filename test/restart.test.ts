@@ -1503,6 +1503,8 @@ describe('team restart <seat>', () => {
 
     // 4. The placed operator is admitted to restart another seat. The map row still names `leads`;
     //    the default rule admits the operator at the gate.
+    // The host lists the seat on its first pane again; its record names that pane.
+    updateState(fixture.dir, (state) => { state.sessions.acme!.seats.worker = { stage: 'ready', pane: 'pane-old', workspace: 'ws-old' }; });
     const opsRun = makeHarness(fixture);
     const ioOps = testIo(fixture.root, { kind: 'seat', name: 'ops', pane: 'pane-ops', session: 'acme' });
     expect(await runRestart(['worker'], ioOps, opsRun.sources)).toBe(0);
@@ -4883,6 +4885,57 @@ describe('independent checks: a restart stops its seat without typing', () => {
       expect(readState(fixture.dir).sessions.acme?.seats.worker).toMatchObject({ pane: 'pane-old', id: 'seat_0123456789ab' });
     });
   }
+
+  // A record of another pane yields only to the launch's own process, its exited CLI in the recorded
+  // shell, or its conversation on this pane alone: the host's title is not that proof.
+  const CONFLICT = { pane: 'pane-elsewhere', workspace: 'ws-elsewhere' };
+  for (const [name, scene] of [
+    ['nothing else', {}],
+    ['another conversation', { record: { agent_session: 'ses_keep' }, session: undefined }],
+    ['its conversation, and another seat\'s record of the pane', { record: { agent_session: 'ses_keep' }, session: 'ses_keep', other: true }],
+    ['its conversation, reported by another pane too', { record: { agent_session: 'ses_keep' }, session: 'ses_keep', twice: true }],
+    ['its launch\'s pids at another birth', { record: { launched: { shell: 300, cli: [301], cli_start: [7] }, pane_shell: 300, pane_shell_start: 7 }, birth: 8 }],
+  ] as const) {
+    test(`a record of another pane, with ${name}: refused, nothing signalled or closed, and the way on named`, async () => {
+      const fixture = makeFixture();
+      const s = scene as { record?: object; session?: string; other?: boolean; twice?: boolean; birth?: number };
+      updateState(fixture.dir, (state) => {
+        const seats = (state.sessions.acme ??= emptySession()).seats;
+        seats.worker = { stage: 'ready', id: 'seat_0123456789ab', ...CONFLICT, ...s.record };
+        if (s.other === true) seats.ops = { stage: 'ready', pane: 'pane-old', workspace: 'ws-old' };
+      });
+      const { sources, did } = makeHarness(fixture, s.session === undefined ? {} : { workerSession: s.session });
+      if (s.birth !== undefined) sources.upLaunch.processInfo = (_session, pane) => (pane === 'pane-elsewhere' ? null : { shell: 300, foreground: [301] });
+      const stopIo = sources.launch!.stopIo!;
+      sources.launch!.stopIo = (session, pane, seat) => ({ ...stopIo(session, pane, seat), ...(s.birth === undefined ? {} : { startOf: () => s.birth! }) });
+      if (s.twice === true) {
+        const listed = sources.agents;
+        sources.agents = (session) => (listed(session) ?? []).map((one) => (one.name === 'ops' ? { ...one, session: 'ses_keep' } : one));
+      }
+      const io = testIo(fixture.root, { kind: 'owner' });
+      expect(await runRestart(['worker'], io, sources)).toBe(1);
+      expect(io.err).toContain('its record names pane pane-elsewhere, and nothing proves pane-old is its');
+      expect(io.err).toContain('team restart worker --abandon');
+      expect(did.signals).toEqual([]);
+      expect(did.closed).toEqual([]);
+      expect(did.created).toBe(0);
+    });
+  }
+  test('a record of another pane yields to its conversation, or its launch\'s own process, on this one', async () => {
+    for (const by of ['conversation', 'process'] as const) {
+      const fixture = makeFixture();
+      updateState(fixture.dir, (state) => {
+        (state.sessions.acme ??= emptySession()).seats.worker = { stage: 'ready', id: 'seat_0123456789ab', ...CONFLICT, agent_session: 'ses_keep', launched: by === 'process' ? { shell: 300, cli: [301] } : { shell: 40, cli: [41] } };
+      });
+      const { sources, did } = makeHarness(fixture, by === 'conversation' ? { workerSession: 'ses_keep' } : {});
+      // The recorded pane is gone from the host; its reading names nothing.
+      sources.upLaunch.processInfo = (_session, pane) => (pane === 'pane-elsewhere' ? null : { shell: 300, foreground: [301] });
+      const io = testIo(fixture.root, { kind: 'owner' });
+      expect(await runRestart(['worker'], io, sources), `${by}: ${io.err}${io.out}`).toBe(0);
+      expect(did.signals).toEqual(['301:SIGTERM']);
+      expect(did.closed).toEqual(['ws-old']);
+    }
+  });
 
   test('a saved draft whose workspace holds a sibling pane closes nothing, and its copy is named', async () => {
     const fixture = makeFixture();

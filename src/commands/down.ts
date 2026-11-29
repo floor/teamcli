@@ -57,11 +57,10 @@ import { approvalStanding, type Standing } from '../store/store.ts';
 import { herdrUnreliable, profileFor } from '../profiles/index.ts';
 import { abandonAnswerKeys, clearPresses, isNotStartedScreen } from '../profiles/profile.ts';
 import { logLine } from '../log.ts';
-import { cliExitedInRecordedShell, paneHoldsOnlyShell, seatProcessVerdict } from '../launch/identity.ts';
+import { paneHoldsOnlyShell, seatProcessVerdict } from '../launch/identity.ts';
 import { emptySession, readState, updateState, type SeatState } from '../state.ts';
-import { liveStopIo, type StopIo, type StopRecord } from '../launch/stop-signal.ts';
-import { sameGeneration } from '../launch/reboot-rebind.ts';
-import { boxHoldsOwnExit, closeProblem, endSeatCli, restingStatus } from '../launch/stop-guard.ts';
+import { liveStopIo, type StopIo } from '../launch/stop-signal.ts';
+import { bindPane, boxHoldsOwnExit, closeProblem, endSeatCli, restingStatus, type PaneBinding } from '../launch/stop-guard.ts';
 import { forgetLaunchedPane } from '../file/launched-file.ts';
 import { readBox, readScreen, stopReading, type Screen, type ScreenOptions } from '../watch/screen.ts';
 import { processCommandOf, processStartOf, watchLaunchOf, watchStopRead } from '../watch/pane.ts';
@@ -1308,36 +1307,16 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
       };
     };
     // The seat's record, read again at each question, as the plan bound it (`state`, read before the
-    // plan). One that already named another pane then (a seat that runs elsewhere than its record
-    // says, which `down` then `up` repairs) is set aside only where something besides the host's
-    // title proves this pane is the seat's: its launch's own process, or its conversation. A record
-    // that moved since, or another seat's record of this pane, refuses.
+    // plan): see `bindPane`.
     const provenPanes = new Map<string, { shell: number; born: number }>();
-    const bindingOf = (name: string, pane: string, stop: StopIo | undefined):
-      { kind: 'record'; record: SeatState | undefined } | { kind: 'proven'; record: StopRecord & { pane: string; workspace?: string }; by: 'process' | 'conversation' | 'stop' } | { kind: 'no'; why: string } => {
-      const records = readState(dir).sessions[session]?.seats ?? {};
-      const now = records[name];
-      if (now?.pane === undefined || now.pane === pane) return { kind: 'record', record: now };
-      const planned = state?.seats[name];
-      if (planned?.pane !== now.pane || planned.workspace !== now.workspace) return { kind: 'no', why: 'its record names another pane now' };
-      const no = `its record names pane ${now.pane}, and nothing proves ${pane} is its`;
-      if (Object.entries(records).some(([other, one]) => other !== name && one.pane === pane)) return { kind: 'no', why: `${no}; another seat's record names it` };
-      const workspace = claimOf(name).workspace;
-      const here = { pane, ...(workspace === undefined ? {} : { workspace }) };
-      const ended = provenPanes.get(name);
-      if (ended !== undefined) return { kind: 'proven', record: { ...here, pane_shell: ended.shell, pane_shell_start: ended.born }, by: 'stop' };
-      if (stop === undefined) return { kind: 'no', why: no };
-      const processes = stop.processes();
-      if (sameGeneration(now.launched, now.pane_shell_start, processes, stop.startOf) || cliExitedInRecordedShell(now, processes, stop.startOf)) {
-        return { kind: 'proven', record: { ...here, ...(now.launched === undefined ? {} : { launched: now.launched }), ...(now.pane_shell === undefined ? {} : { pane_shell: now.pane_shell }), ...(now.pane_shell_start === undefined ? {} : { pane_shell_start: now.pane_shell_start }) }, by: 'process' };
-      }
-      const listed = freshAgents(sources, session) ?? [];
-      const conversation = now.agent_session;
-      if (conversation && listed.find((one) => one.pane === pane)?.session === conversation && listed.filter((one) => one.session === conversation).length === 1) {
-        return { kind: 'proven', record: here, by: 'conversation' };
-      }
-      return { kind: 'no', why: no };
-    };
+    const bindingOf = (name: string, pane: string, stop: StopIo | undefined): PaneBinding => bindPane({
+      name, pane, stop,
+      ...(claimOf(name).workspace === undefined ? {} : { workspace: claimOf(name).workspace }),
+      records: readState(dir).sessions[session]?.seats ?? {},
+      planned: state?.seats[name],
+      ended: provenPanes.get(name),
+      agents: () => freshAgents(sources, session),
+    });
     const host: Host = {
       startServer: () => false,
       sessionUp: () => true,

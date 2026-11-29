@@ -35,7 +35,7 @@ import { reachProjectionNote, writeReachProjection } from '../reach/projection.t
 import { emptySession, readState, updateState, withLock } from '../state.ts';
 import { registerEnd } from '../registry/sync.ts';
 import { captureDraft } from '../send/deliver.ts';
-import { boxHoldsOwnExit, closeProblem, endSeatCli, restingStatus } from '../launch/stop-guard.ts';
+import { boxHoldsOwnExit, closeProblem, endSeatCli, restingStatus, type PaneBinding } from '../launch/stop-guard.ts';
 import { freshAgents, paneStillRunning, realSources as downSources, stateOf, stateOfPane, type DownSources } from './down.ts';
 import { removeRulesFile } from '../launch/rules-file.ts';
 import { resetCliHookState } from '../launch/cli-hook.ts';
@@ -1093,6 +1093,8 @@ export async function stopRunning(input: {
   savedDraft?: string;
   /** What the close proves the pane against. Absent: the state's record. */
   closeRecord?: Parameters<typeof closeProblem>[3];
+  /** The caller's proof of a pane the record does not name (`bindPane`). */
+  binding?: Extract<PaneBinding, { kind: 'proven' }>;
 }): Promise<boolean> {
   const launch = input.sources.launch;
   if (!launch) {
@@ -1125,6 +1127,7 @@ export async function stopRunning(input: {
       return endSeatCli(launch.stopIo?.(sessionName, pane, seatName), {
         seat: seatName, cli, pane,
         workspace: seat.workspace,
+        ...(input.binding?.by === 'conversation' ? { byConversation: true } : {}),
         conversation: input.conversation === undefined ? record?.agent_session : input.conversation ?? undefined,
       }, {
         agents: () => freshAgents(sources, sessionName),
@@ -1133,7 +1136,7 @@ export async function stopRunning(input: {
         foregroundCwd: () => (sources.foregroundCwd ? sources.foregroundCwd(sessionName, pane) : null),
         home: sources.home,
         ...(input.savedDraft === undefined ? {} : { savedDraft: (text: string) => { const held = captureDraft(cli, text); return 'text' in held && held.text === input.savedDraft; } }),
-      }, record, seconds, proven);
+      }, input.binding?.record ?? record, seconds, proven);
     },
     // A pane kept for a relaunch closes nothing here: the restart asks this guard itself before its
     // own closes. Every other stop is guarded here.

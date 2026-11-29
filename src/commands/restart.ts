@@ -77,7 +77,7 @@ import { readLoadedCodexThreads, type CodexLoadedThreadsRead } from '../daemon/p
 import { inspectRecordedCodexEndpoint } from '../daemon/presence/endpoint-record.ts';
 import { GENERAL_BRIEF_SHA256, currentBriefEpochs, deliverBriefForAttribution, walkBriefDeliveries } from '../launch/general-brief.ts';
 import { installCliHooks, plannedCliHooks, resetCliHookState } from '../launch/cli-hook.ts';
-import { boxHoldsOwnExit, closeProblem, restingStatus } from '../launch/stop-guard.ts';
+import { bindPane, boxHoldsOwnExit, closeProblem, restingStatus, type PaneBinding } from '../launch/stop-guard.ts';
 import { launchedIdentity, replacedSeat, seatProcessVerdict } from '../launch/identity.ts';
 import { launchRefusal, readEntityModelRule } from '../launch/model-guard.ts';
 import { currentCodexRecipe } from '../launch/features.ts';
@@ -1486,9 +1486,12 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       .find((one) => one !== undefined && one !== '');
     // What the pane's shell and process are proven against: the seat's record, or the reading a
     // restored pane was proven by.
+    let binding: PaneBinding | undefined;
+    let boundShell: { shell: number; born: number } | undefined;
     const closeRecord = () => {
-      // A record of another pane says nothing of this one, which the host names for the seat.
-      if (stopObs.proven === undefined || stopObs.agent === undefined) return freshRecorded?.pane === undefined || freshRecorded.pane === stopObs.agent?.pane ? freshRecorded : undefined;
+      // A record of another pane yields to the proof this run stopped the pane on: its very shell.
+      if (binding?.kind === 'proven') return boundShell === undefined ? binding.record : { pane: binding.record.pane, ...(binding.record.workspace === undefined ? {} : { workspace: binding.record.workspace }), pane_shell: boundShell.shell, pane_shell_start: boundShell.born };
+      if (stopObs.proven === undefined || stopObs.agent === undefined) return freshRecorded;
       const startOf = sources.launch?.stopIo?.(session, stopObs.agent.pane, name).startOf;
       const launched = launchedIdentity(stopObs.proven, startOf);
       const born = startOf?.(stopObs.proven.shell) ?? null;
@@ -1591,6 +1594,20 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       // proof of it; every other reading is a stop by signal.
       const closesWithoutAsking = abandon && stopObs.where !== 'free';
       const closesDialog = stopObs.settingsDialog === true && !abandon;
+      if (stopObs.agent && !abandon) {
+        const stopIo = sources.launch?.stopIo?.(session, stopObs.agent.pane, name);
+        binding = bindPane({
+          name, pane: stopObs.agent.pane, workspace: stopObs.agent.workspace, stop: stopIo,
+          records: readState(dir).sessions[session]?.seats ?? {}, planned: freshRecorded,
+          agents: () => agentsNow(sources, session),
+        });
+        if (binding.kind === 'no') return { kind: 'busy', message: `${name}: ${binding.why}; left as it is (team restart ${name} --abandon closes it)${keptAt(draftCopy)}` };
+        if (binding.kind === 'proven') {
+          const shell = stopIo?.processes()?.shell;
+          const born = shell === undefined ? null : stopIo?.startOf(shell) ?? null;
+          if (shell !== undefined && born !== null) boundShell = { shell, born };
+        }
+      }
       if (stopObs.agent) {
         stopped = await stopRunning({
           io: noteIo,
@@ -1611,7 +1628,8 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
             // A doubt pane the caller's `--abandon` takes is closed without typing: nothing is
             // read from it, no exit text is sent, and no key answers whatever is in front.
             ...(stopObs.taken === true ? { unproven: true as const } : {}),
-            ...(stopObs.proven === undefined ? {} : { proven: stopObs.proven }),
+            // The reading of the recorded pane is no proof of another one.
+            ...(stopObs.proven === undefined || binding?.kind === 'proven' ? {} : { proven: stopObs.proven }),
           },
           keep: false,
           // `abandon` says "close without asking" here: the caller's explicit flag, never a reading.
@@ -1621,6 +1639,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
           // workspace keeps its place in the sidebar instead of moving to the end.
           keepPane: !closesDialog,
           conversation: boundConversation() ?? null,
+          ...(binding?.kind === 'proven' ? { binding } : {}),
           ...(closeRecord() === undefined ? {} : { closeRecord: closeRecord() }),
           // The one-row draft copied above, exactly, stands for an empty box: the copy is pasted back.
           ...(draftText === undefined || draftCopy === undefined ? {} : { savedDraft: draftText }),

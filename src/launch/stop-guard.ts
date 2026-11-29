@@ -26,9 +26,11 @@ import { ownBoxText } from '../watch/own-box.ts';
 import { boxUnderError, classifyComposer, readScreen, stopReading, type ScreenOptions } from '../watch/screen.ts';
 import { bareShellEmptyPrompt } from './bare-shell.ts';
 import { boxHoldsText } from './deliver.ts';
-import { paneHoldsOnlyShell } from './identity.ts';
+import { cliExitedInRecordedShell, paneHoldsOnlyShell } from './identity.ts';
+import { sameGeneration } from './reboot-rebind.ts';
 import { stopSeatProcess, stopTarget, type StopIo, type StopOutcome, type StopRecord } from './stop-signal.ts';
 import type { PaneProcesses } from '../herdr.ts';
+import type { SeatState } from '../state.ts';
 
 /** The seat a stop is asked for. */
 export type GuardSeat = {
@@ -119,6 +121,49 @@ export function signalProblem(signal: 'SIGTERM' | 'SIGKILL', seat: GuardSeat, re
   if (proof.kind === 'no') return `it is no longer free (${proof.reads})`;
   if (signal === 'SIGKILL' && proof.kind !== 'empty') return 'its screen shows no empty box';
   return null;
+}
+
+/** What a stop proves a pane against: the seat's own record; or, where that record names another
+ *  pane, what else shows this one is the seat's; or why nothing does. */
+export type PaneBinding =
+  | { kind: 'record'; record: SeatState | undefined }
+  | { kind: 'proven'; record: StopRecord & { pane: string; workspace?: string }; by: 'process' | 'conversation' | 'stop' }
+  | { kind: 'no'; why: string };
+
+/** Binds `pane` to the seat at each question. A record that already named another pane when the
+ *  run planned (`planned`) is set aside only where something besides the host's title proves this
+ *  pane is the seat's: its launch's own process or its exited CLI's recorded shell, its conversation
+ *  reported by this pane alone, or the stop this run has just made there (`ended`). A record that
+ *  moved since, or another seat's record of this pane, refuses. */
+export function bindPane(input: {
+  name: string;
+  pane: string;
+  workspace?: string;
+  records: Record<string, SeatState>;
+  planned: SeatState | undefined;
+  ended?: { shell: number; born: number };
+  stop: StopIo | undefined;
+  agents: () => HerdrAgent[] | null;
+}): PaneBinding {
+  const { name, pane, records, planned, stop } = input;
+  const now = records[name];
+  if (now?.pane === undefined || now.pane === pane) return { kind: 'record', record: now };
+  if (planned?.pane !== now.pane || planned.workspace !== now.workspace) return { kind: 'no', why: 'its record names another pane now' };
+  const no = `its record names pane ${now.pane}, and nothing proves ${pane} is its`;
+  if (Object.entries(records).some(([other, one]) => other !== name && one.pane === pane)) return { kind: 'no', why: `${no}; another seat's record names it` };
+  const here = { pane, ...(input.workspace === undefined ? {} : { workspace: input.workspace }) };
+  if (input.ended !== undefined) return { kind: 'proven', record: { ...here, pane_shell: input.ended.shell, pane_shell_start: input.ended.born }, by: 'stop' };
+  if (stop === undefined) return { kind: 'no', why: no };
+  const processes = stop.processes();
+  if (sameGeneration(now.launched, now.pane_shell_start, processes, stop.startOf) || cliExitedInRecordedShell(now, processes, stop.startOf)) {
+    return { kind: 'proven', record: { ...here, ...(now.launched === undefined ? {} : { launched: now.launched }), ...(now.pane_shell === undefined ? {} : { pane_shell: now.pane_shell }), ...(now.pane_shell_start === undefined ? {} : { pane_shell_start: now.pane_shell_start }) }, by: 'process' };
+  }
+  const listed = input.agents() ?? [];
+  const conversation = now.agent_session;
+  if (conversation && listed.find((one) => one.pane === pane)?.session === conversation && listed.filter((one) => one.session === conversation).length === 1) {
+    return { kind: 'proven', record: here, by: 'conversation' };
+  }
+  return { kind: 'no', why: no };
 }
 
 /** The live stop of one seat's CLI, shared by `down`, `remove` and `restart`: guarded by

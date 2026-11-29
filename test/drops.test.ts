@@ -406,7 +406,7 @@ describe('team drops', () => {
     const moved = await run([], seatCaller('lead', 'w9:p9'));
     expect(moved.code).toBe(1);
     expect(moved.err).toBe(
-      'team drops: the state records pane w1:p1 for seat lead in this session, not the pane this call is on: a lead stops the team and starts it again (`team down`, then `team up`)\n',
+      'team drops: the state records pane w1:p1 for seat lead in this session, not the pane this call is on: a lead stops the team and starts it again (`team down`, then `team up`; `team down --abandon` first where that stop leaves the seat)\n',
     );
 
     const json = await run(['--json'], { kind: 'owner' });
@@ -975,7 +975,7 @@ describe('team drops --read caller placement', () => {
     expect(result).toEqual({
       code: 1,
       out: '',
-      err: `team drops: the state records pane ${LEAD_PANE} for seat lead in this session, not the pane this call is on: a lead stops the team and starts it again (\`team down\`, then \`team up\`)\n`,
+      err: `team drops: the state records pane ${LEAD_PANE} for seat lead in this session, not the pane this call is on: a lead stops the team and starts it again (\`team down\`, then \`team up\`; \`team down --abandon\` first where that stop leaves the seat)\n`,
     });
     expect(existsSync(receiptPath(join(root, '.agents', 'send-drops', 'acme', 'worker'), D_RECORD))).toBe(false);
   });

@@ -330,7 +330,7 @@ const OWNER_ONLY = (who: string) => `--session is the owner's, from a terminal o
 // file's validation for the two names this can carry), so the repair named is the sequence that
 // repairs every case: `team down`, then `team up` — see `the another-pane repair` below.
 const ANOTHER_PANE = (name: string, pane: string) =>
-  `the state records pane ${pane} for seat ${name} in this session, not the pane this call is on: a lead stops the team and starts it again (\`team down\`, then \`team up\`)`;
+  `the state records pane ${pane} for seat ${name} in this session, not the pane this call is on: a lead stops the team and starts it again (\`team down\`, then \`team up\`; \`team down --abandon\` first where that stop leaves the seat)`;
 
 type Case = {
   name: string;

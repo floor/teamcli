@@ -50,7 +50,7 @@ seat.
 | a run with no terminal | nothing: `team resume: only the owner or the orchestrator runs this, from a terminal outside herdr or its own seat` |
 | any other seat, or an agent-run CLI | nothing: `team resume: only the owner or the orchestrator resumes the team; this call is <caller>` |
 | the orchestrator's seat, when the state records no pane for it | nothing: `team resume: no pane is recorded for seat <name> in this session: a lead stops that seat and runs \`team up\`` |
-| the same seat on a pane the state doesn't record for it | nothing: `team resume: the state records pane <recorded> for seat <name> in this session, not the pane this call is on: a lead stops the team and starts it again (\`team down\`, then \`team up\`)` |
+| the same seat on a pane the state doesn't record for it | nothing: `team resume: the state records pane <recorded> for seat <name> in this session, not the pane this call is on: a lead stops the team and starts it again (\`team down\`, then \`team up\`; \`team down --abandon\` first where that stop leaves the seat)` |
 
 ## Flags
 
@@ -93,7 +93,7 @@ A client with no terminal that the owner signed a **developer** bundle grant for
 | `team resume: only the owner or the orchestrator runs this, from a terminal outside herdr or its own seat` | 1 |
 | `team resume: only the owner or the orchestrator resumes the team; this call is <caller>` | 1 |
 | `team resume: no pane is recorded for seat <name> in this session: a lead stops that seat and runs \`team up\`` | 1 |
-| `team resume: the state records pane <recorded> for seat <name> in this session, not the pane this call is on: a lead stops the team and starts it again (\`team down\`, then \`team up\`)` | 1 |
+| `team resume: the state records pane <recorded> for seat <name> in this session, not the pane this call is on: a lead stops the team and starts it again (\`team down\`, then \`team up\`; \`team down --abandon\` first where that stop leaves the seat)` | 1 |
 | `team resume: not paused` — `not paused: <project>` per team under `--all`, `not paused: <seat>` for a seat | 1 |
 | `team resume: the team is paused, not the seat; team resume clears the team` | 1 |
 | `team resume: <why the state or the registry could not be read or written>` | 1 |
