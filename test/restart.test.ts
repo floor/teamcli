@@ -5171,20 +5171,26 @@ describe('independent checks: a restart stops its seat without typing', () => {
     });
   }
 
-  for (const [name, over] of [['another birth', { birth: 2 }], ['no recorded births', { legacy: true }], ['another CLI beside it', { beside: 302 }], ['another birth, unlisted', { birth: 2, listed: false }]] as const) {
-    test(`--abandon never closes an unnamed pane with ${name}`, async () => {
+  for (const [name, over, way] of [
+    ['its launch proven', {}, 'team up --rebind worker'], ['its launch proven, in another conversation', { session: 'ses_new' }, 'team up --rebind worker'],
+    ['another birth', { birth: 2 }, 'herdr agent rename pane-old worker'], ['no recorded births', { legacy: true }, 'herdr agent rename pane-old worker'],
+    ['another CLI beside it', { beside: 302 }, 'herdr agent rename pane-old worker'],
+    ['its launch proven, listed as no agent', { listed: false }, 'close it by hand'], ['another birth, listed as no agent', { birth: 2, listed: false }, 'close it by hand'],
+  ] as const) {
+    test(`--abandon never closes an unnamed pane with ${name}, and names the way on`, async () => {
       const { fixture, run } = cleared(over);
       const io = testIo(fixture.root, { kind: 'owner' });
       expect(await runRestart(['worker', '--abandon'], io, run.sources)).toBe(1);
       expect(run.did.closed).toEqual([]);
       expect(run.did.signals).toEqual([]);
       expect(run.did.created).toBe(0);
-      expect(io.err).toContain('close it by hand');
+      expect(io.err).toContain('--abandon never closes a pane the host lists under no name');
+      expect(io.err).toContain(way);
     });
   }
 
   test('a proof that fails after the decision stops the signal and the close', async () => {
-    for (const flags of [[], ['--abandon']]) {
+    {
       const { fixture, run } = cleared();
       let reads = 0;
       run.sources.machine = () => {
@@ -5193,20 +5199,12 @@ describe('independent checks: a restart stops its seat without typing', () => {
         return ROOMY;
       };
       const io = testIo(fixture.root, { kind: 'owner' });
-      expect(await runRestart(['worker', ...flags], io, run.sources)).toBe(1);
+      expect(await runRestart(['worker'], io, run.sources)).toBe(1);
       expect(reads).toBe(2);
       expect(run.did.signals).toEqual([]);
       expect(run.did.closed).toEqual([]);
       expect(run.did.created).toBe(0);
     }
-  });
-
-  test('--abandon closes a live recorded process the host lists as no agent, and starts the seat once', async () => {
-    const { fixture, run } = cleared({ listed: false });
-    const io = testIo(fixture.root, { kind: 'owner' });
-    expect(await runRestart(['worker', '--abandon'], io, run.sources), io.err).toBe(0);
-    expect(run.did.closed).toEqual(['ws-old']);
-    expect(run.did.created).toBe(1);
   });
 
   test('--abandon starts such a seat again, and closes its workspace only while its pane is still listed as the seat', async () => {

@@ -2035,7 +2035,7 @@ function seatPlan(
       pane: recorded.pane,
       workspace: recorded.workspace,
       agentLive: true,
-      liveHold: `its launched process still runs in pane ${recorded.pane} but never reached ready; nothing typed into it (team restart ${seat.name} --abandon closes it and relaunches it where its launch is proven there)`,
+      liveHold: `its launched process still runs in pane ${recorded.pane} but never reached ready; nothing typed into it (look at the pane: close it by hand, then run this again)`,
     };
   }
   const workspaceLive =

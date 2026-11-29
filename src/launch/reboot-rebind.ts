@@ -209,8 +209,8 @@ const OTHER_CLIS = CLI_PROCESSES.filter((name) => !INTERPRETERS.has(name));
  * Whether the seat's own launch is in front of its pane: the one proof an unnamed pane is stopped,
  * rebound or read as the seat's by. The recorded shell and the recorded CLI itself — its anchor, or
  * the one recorded process under its CLI's names, never a helper or a wrapper's child — each read
- * now at its recorded birth, the CLI under that shell, and nothing else in front but its own: a
- * recorded process at its birth on the CLI's branch, or its child that is no CLI of any name. A
+ * now at its recorded birth, the CLI under that shell, and nothing else in front but its own,
+ * none of it under any CLI's name: a recorded process at its birth on the CLI's branch, or its child. A
  * birth not recorded, not read or not equal, and any other process in front, prove nothing.
  */
 export function ownLaunchInFront(input: OwnLaunchInput): boolean {
@@ -250,9 +250,11 @@ export function ownLaunchInFront(input: OwnLaunchInput): boolean {
   if (above === null) return false;
   return front.every((pid) => {
     if (pid === cli) return true;
-    if (launched.cli.includes(pid)) return bornAsRecorded(pid) && (above.includes(pid) || branch(pid)?.includes(cli) === true);
     const node = readProcess(pid);
-    return node !== null && branch(pid)?.includes(cli) === true && !processNameMatches(node.name, OTHER_CLIS) && !(processNameMatches(node.name, names) && !INTERPRETERS.has(node.name));
+    // Every one but the CLI itself, a recorded one too: any CLI's name makes the foreground mixed.
+    if (node === null || processNameMatches(node.name, OTHER_CLIS) || (processNameMatches(node.name, names) && !INTERPRETERS.has(node.name))) return false;
+    if (launched.cli.includes(pid)) return bornAsRecorded(pid) && (above.includes(pid) || branch(pid)?.includes(cli) === true);
+    return branch(pid)?.includes(cli) === true;
   });
 }
 

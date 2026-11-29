@@ -84,7 +84,7 @@ import { currentCodexRecipe } from '../launch/features.ts';
 import { featureDialogClose } from '../launch/reboot.ts';
 import { plainLine, plainText } from '../launch/plain.ts';
 import { proveSeatRebind } from './up-rebind.ts';
-import { ownLaunchInFront, ownProcessEntry } from '../launch/reboot-rebind.ts';
+import { ownProcessEntry } from '../launch/reboot-rebind.ts';
 import { processStartOf } from '../watch/pane.ts';
 import { readWithPs } from '../caller.ts';
 import { formatPlan, registryLaunches, upPlan, type DownSeat, type Step, type UpSeat } from '../launch/plan.ts';
@@ -1598,7 +1598,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       const closesWithoutAsking = abandon && stopObs.where !== 'free';
       const closesDialog = stopObs.settingsDialog === true && !abandon;
       // An unnamed pane is the seat's only by its own launch in front: read again right before every
-      // effect, the explicit `--abandon` included.
+      // effect.
       const provenNow = (): boolean => {
         if (stopObs.agent === undefined || stopObs.agent.name !== null || stopObs.proven !== undefined) return true;
         const listed = agentsNow(sources, session);
@@ -1648,8 +1648,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
           keep: false,
           // `abandon` says "close without asking" here: the caller's explicit flag, never a reading.
           abandon: closesWithoutAsking,
-          // An unnamed pane whose stop is refused is never closed over that refusal.
-          closeUnasked: abandon && !(stopObs.agent.name === null && stopObs.proven === undefined),
+          closeUnasked: abandon,
           // A clean exit leaves the pane at its shell and the relaunch below runs there, so the
           // workspace keeps its place in the sidebar instead of moving to the end.
           keepPane: !closesDialog,
@@ -2127,7 +2126,7 @@ type InspectedSeat =
   | { kind: 'replaced'; takeable: boolean }
   | { kind: 'abandon-working' }
   /** `otherConversation`: its pane runs another conversation than its records name. */
-  | { kind: 'busy'; message: string; otherConversation?: { live: string; recorded: string } }
+  | { kind: 'busy'; message: string; otherConversation?: { live: string; recorded: string; unnamed?: string } }
   | {
       kind: 'ok';
       agent: HerdrAgent | undefined;
@@ -2149,9 +2148,7 @@ type InspectedSeat =
       proven?: PaneProcesses;
     };
 
-/** The seat's own launch proven in front of its recorded pane (`ownLaunchInFront`), read now: with the
- *  host's unnamed entry there, or with none where the host lists no agent on it. Undefined where it is
- *  not proven, or the host lists the pane as anything else. */
+/** The host's unnamed entry on the seat's recorded pane, its own launch proven in front, read now. */
 function ownLaunchOf(
   sources: RestartSources,
   session: string,
@@ -2160,20 +2157,15 @@ function ownLaunchOf(
   recorded: SeatState,
   agents: readonly HerdrAgent[],
   records: Readonly<Record<string, SeatState>>,
-): { entry?: HerdrAgent } | undefined {
+): HerdrAgent | undefined {
   if (recorded.pane === undefined) return undefined;
   evictHerdrPaneProcessInfo(recorded.pane, aim(session));
-  const input = {
+  return ownProcessEntry({
     name, cli, recorded, agents, records,
     processes: sources.upLaunch.processInfo?.(session, recorded.pane) ?? null,
     startOf: sources.upLaunch.processStartOf ?? processStartOf,
     readProcess: sources.upLaunch.readProcess ?? readWithPs,
-  };
-  const entry = ownProcessEntry(input);
-  if (entry !== undefined) return { entry };
-  const free = !agents.some((one) => one.pane === recorded.pane || one.name === name)
-    && !Object.entries(records).some(([other, held]) => other !== name && held.pane === recorded.pane);
-  return free && ownLaunchInFront(input) ? {} : undefined;
+  });
 }
 
 function inspectSeat(
@@ -2253,14 +2245,17 @@ function inspectSeat(
   // launch, proven in front of the recorded pane, is the seat; where it is not proven, a live recorded
   // pid is never launched beside, and no flag closes the pane.
   const unlisted = matched.length === 0 && restored === undefined && recorded?.pane !== undefined && verdict === 'same';
-  const proof = unlisted ? ownLaunchOf(sources, session, name, declared.cli, recorded, agents, records) : undefined;
-  if (unlisted && (proof === undefined || (proof.entry === undefined && !abandon))) {
-    const listing = agents.find((one) => one.pane === recorded.pane);
-    const hand = listing === undefined ? `close it by hand` : `name it in the terminal host (herdr agent rename ${recorded.pane} ${name}) if it is the seat's, or close it by hand`;
-    return { kind: 'busy', message: `${name}: a process of its launch's pid is in front of ${recorded.pane}, and it is not proven its launch's there${listing === undefined ? ' (the host lists the pane as no agent)' : ''}; left as it is, nothing launched beside it (look at the pane: ${hand}${proof === undefined ? '' : `; team restart ${name} --abandon closes it`})` };
+  const own = unlisted ? ownLaunchOf(sources, session, name, declared.cli, recorded, agents, records) : undefined;
+  const listing = agents.find((one) => one.pane === recorded?.pane);
+  const byHand = listing === undefined ? 'look at the pane: close it by hand'
+    : `look at the pane: name it in the terminal host (herdr agent rename ${listing.pane} ${name}) if it is the seat's, then run this again, or close it by hand`;
+  // No flag closes a pane the host lists under no name: its name comes back first.
+  if (abandon && (unlisted || (matched.length === 0 && restored !== undefined && restored.name === null))) {
+    return { kind: 'busy', message: `${name}: --abandon never closes a pane the host lists under no name (${recorded?.pane ?? 'its pane'}); left as it is, nothing launched beside it (${own === undefined ? byHand : `team up --rebind ${name} names it, then run this again`})` };
   }
-  const own = proof?.entry ?? (proof === undefined || recorded?.pane === undefined || recorded.workspace === undefined ? undefined
-    : { name: null, agent: null, pane: recorded.pane, workspace: recorded.workspace, status: 'unknown', cwd: null });
+  if (unlisted && own === undefined) {
+    return { kind: 'busy', message: `${name}: a process of its launch's pid is in front of ${recorded.pane}, and it is not proven its launch's there${listing === undefined ? ' (the host lists the pane as no agent)' : ''}; left as it is, nothing launched beside it (${byHand})` };
+  }
   const agent = matched[0] ?? restored ?? own;
   // The conversation the records bind is the seat's: a pane that runs another one is not the seat
   // to stop, even with the launch's own process still in front, and a resume would start the
@@ -2270,7 +2265,7 @@ function inspectSeat(
     return {
       kind: 'busy',
       message: `${name}: its pane runs conversation ${plainLine(agent.session)}, and its record names ${plainLine(bound)}${agent.name === null ? `; the agent in ${agent.pane} is unnamed` : ''}; left as it is`,
-      otherConversation: { live: agent.session, recorded: bound },
+      otherConversation: { live: agent.session, recorded: bound, ...(agent.name === null ? { unnamed: agent.pane } : {}) },
     };
   }
   if (!agent) {
@@ -2386,12 +2381,12 @@ function inspectSeat(
  *  the seat's CLI. */
 function conversationWay(
   proof: Parameters<typeof proveSeatRebind>[0],
-  seen: { live: string; recorded: string },
+  seen: { live: string; recorded: string; unnamed?: string },
 ): string {
   const name = plainLine(proof.seat.name);
   const proven = proveSeatRebind(proof);
   if (proven.ok && proven.conversation === seen.live) return `team up --rebind ${name} records the conversation it runs now, then run this again`;
-  return `resume conversation ${plainLine(seen.recorded)} in the seat's own CLI, then run this again; team restart ${name} --abandon closes it instead`;
+  return `resume conversation ${plainLine(seen.recorded)} in the seat's own CLI, then run this again; ${seen.unnamed === undefined ? '' : `once named (herdr agent rename ${seen.unnamed} ${name}), `}team restart ${name} --abandon closes it instead`;
 }
 
 type Running = { name: string; vendor: string; temporary: boolean };

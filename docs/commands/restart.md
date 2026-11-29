@@ -39,8 +39,8 @@ An unnamed agent over the seat's own launch is the seat: the restart stops it th
 launch is proven by one reading, taken again right before each effect: the recorded shell and the
 recorded CLI itself in front, each at its recorded birth, and no other CLI beside it. Where it is not
 proven the restart refuses, launches nothing beside it and names the manual way (name the pane in the
-terminal host, or close it by hand); `--abandon` never closes such a pane. A proven one the host
-lists as no agent is closed by `--abandon` alone.
+terminal host, or close it by hand). `--abandon` never closes a pane the host lists under no name,
+proven or not: it names `team up --rebind <seat>` where the proof holds, else the manual way.
 
 A CLI that exits into a folder other than the seat's start folder has its workspace closed, and so
 has one whose shell could not be read for the relaunch. Every signal and every close asks the one
