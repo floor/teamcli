@@ -152,10 +152,8 @@ function makeWorld(unprovable: readonly Name[] = []): World {
     // Before the restart: the launch line's shell and CLI, an hour ago. After it: the host's own.
     births.set(P + 100 + at, clock - 3_600_000);
     births.set(P + 200 + at, clock - 3_599_000);
-    if (!unprovable.includes(name)) {
-      births.set(P + 700 + at, clock - 60_000);
-      births.set(P + 800 + at, clock - 59_000);
-    }
+    births.set(P + 700 + at, clock - 60_000);
+    if (!unprovable.includes(name)) births.set(P + 800 + at, clock - 59_000);
     parents.set(P + 800 + at, P + 700 + at);
     // The host restored each pane and resumed its conversation: a new shell and CLI, not the ones
     // the launch line started, and no development-channel flag on the process.
@@ -350,6 +348,9 @@ function restartSources(w: World): RestartSources {
         return ppid === undefined ? null : { ppid, name: 'claude' };
       },
       namedHere: () => w.panes.get(pane)?.name !== null,
+      // Its CLI gone, the pane is its shell at an empty prompt, alone in its workspace.
+      shellText: () => (w.panes.get(pane)?.cli === 0 ? '~/acme\n❯ ' : ''),
+      panesOf: () => [pane],
       signal: (pid) => {
         const one = w.panes.get(pane);
         if (one === undefined || one.cli !== pid) return false;
@@ -589,7 +590,7 @@ describe('a machine restart, rehearsed: every Claude seat ends with a working pu
 
   test('a seat the rebind could not prove is still taken; a seat whose launch would fall back without the channel is not restarted', async () => {
     mkdirSync(join(base, 'sockets'), { recursive: true });
-    // boss and worker-a come back with no readable process birth: the rebind refuses both, and
+    // boss and worker-a come back with a CLI whose birth cannot be read: the rebind refuses both, and
     // their records still name the pre-restart launch with the channel flag on. lead2's folder
     // has no channel pair, so the planning would launch it without the flag: restoring it would
     // close its conversation for a launch that still has no channel.

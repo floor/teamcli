@@ -192,7 +192,10 @@ function makeHarness(
       const paneNow = () => (pane === 'pane-old' && shelled ? { shell: 101, foreground: [101] } : { shell: 101, foreground: [201] });
       return {
         processes: paneNow,
-        startOf: () => null,
+        startOf: () => 1,
+        // Its CLI gone, the pane is its shell at an empty prompt, alone in its workspace.
+        shellText: () => (shelled ? '~/acme\n❯ ' : ''),
+        panesOf: () => [pane],
         readProcess: (pid) => ({ ppid: pid === 101 ? 1 : 101, name: pid === 101 ? 'zsh' : agentName }),
         namedHere: () => true,
         signal(pid, signal) {
