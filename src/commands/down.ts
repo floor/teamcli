@@ -1306,6 +1306,16 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
         ...(planned?.title === undefined ? {} : { title: planned.title }),
       };
     };
+    // The seat's record, read again at each question. One that already named another pane when the
+    // run planned (a seat that runs elsewhere than its record says, which `down` then `up` repairs)
+    // says nothing of this pane: the host's own unique name for it is the proof there. A record that
+    // moves during the run still refuses.
+    const plannedRecords = readState(dir).sessions[session]?.seats ?? {};
+    const recordOf = (name: string, pane: string): SeatState | undefined => {
+      const now = readState(dir).sessions[session]?.seats[name];
+      const planned = plannedRecords[name];
+      return now?.pane !== undefined && now.pane !== pane && planned?.pane === now.pane && planned.workspace === now.workspace ? undefined : now;
+    };
     const host: Host = {
       startServer: () => false,
       sessionUp: () => true,
@@ -1314,11 +1324,11 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
       typeLine: () => false,
       async endCli(sessionName, pane, seat, cli, seconds, proven) {
         // Nothing is typed: the seat's own CLI process, proven against its record, is signalled.
-        const record = readState(dir).sessions[session]?.seats[seat];
+        const record = recordOf(seat, pane);
         return endSeatCli(launch.stopIo?.(sessionName, pane, seat), {
           seat, cli, pane,
           ...claimOf(seat),
-          conversation: record?.agent_session,
+          conversation: readState(dir).sessions[session]?.seats[seat]?.agent_session,
         }, {
           agents: () => freshAgents(sources, sessionName),
           screen: () => sources.screenText(sessionName, pane, cli),
@@ -1331,7 +1341,7 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
         { seat, cli: seats.find((one) => one.name === seat)?.cli ?? '', pane: at.pane, ...claimOf(seat), workspace: at.workspace },
         launch.stopIo?.(sessionName, at.pane, seat),
         () => freshAgents(sources, sessionName),
-        readState(dir).sessions[session]?.seats[seat],
+        recordOf(seat, at.pane),
         at.notStarted,
       ),
       renameAgent: () => false,
