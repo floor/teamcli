@@ -4956,7 +4956,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       // record, is signalled (src/launch/stop-signal.ts).
       ...(launch.stopIo
         ? {
-            endCli: async (s: string, pane: string, seat: string, cli: string, seconds: number, proven?: PaneProcesses | null, refusal?: () => string | null) => {
+            endCli: async (s: string, pane: string, seat: string, cli: string, seconds: number, proven?: PaneProcesses | null, refusal?: (signal: 'SIGTERM' | 'SIGKILL') => string | null) => {
               const record = readState(dir).sessions[s]?.seats[seat];
               return stopSeatProcess(record, profileFor(cli)?.processNames ?? [], seconds, launch.stopIo!(s, pane, seat), proven, refusal);
             },

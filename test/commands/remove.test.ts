@@ -217,6 +217,7 @@ describe('team remove', () => {
     // closes the workspace, says why on the seat's line, and takes the seat out of the file.
     const made = world({ kind: 'unknown' }, 'idle');
     made.running.push(false);
+    made.cli.running = () => false;
     made.sources.shellBack = () => true;
     made.agents.push({ name: 'worker', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'idle', cwd: null });
     const io = testIo(dir, owner);
@@ -234,6 +235,7 @@ describe('team remove', () => {
     // caller already has on a free seat, so the leave path is not taken for it.
     const made = world({ kind: 'unknown' }, 'idle');
     made.running.push(false);
+    made.cli.running = () => false;
     made.sources.shellBack = () => true;
     made.agents.push({ name: 'worker', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'idle', cwd: null });
     recordLead();

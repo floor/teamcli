@@ -406,9 +406,9 @@ export type Op =
       /** What the seat's line says instead of `stopped`. The bare-shell close names what it
        *  saw in the pane. */
       said?: string;
-      /** The close follows this run's own stop of the seat's CLI in `pane`: the pane is proven
-       *  vacated again right before it (`Host.vacatedProblem`). */
-      stopped?: { pane: string; closeUnasked?: boolean; unasked?: string };
+      /** The close of a seat whose CLI has left: proven again right before it
+       *  (`Host.closeProblem`). Absent on an `--abandon` close, the explicit way past it. */
+      vacated?: { pane: string; unasked?: string; notStarted?: true };
     }
   | {
       /** `--abandon` only: answer the seat's prompt with the profile's safe keys, after saving
@@ -2383,6 +2383,8 @@ export interface DownSeat {
   /** The seat's box holds exactly the profile's exit text — left by an earlier run that never
    *  confirmed it — and the profile carries the key that empties the box. */
   exitInBox?: boolean;
+  /** The pane shows the profile's not-started screen: nothing ran there. */
+  notStarted?: true;
   /** The pane already shows this CLI's framed exit question. This run did not ask it. */
   atExitQuestion?: boolean;
   /** Herdr has not named this pane. The state records it for this seat: close it, type nothing,
@@ -2511,6 +2513,14 @@ export function downPlan(input: DownInput): Step[] {
       });
       continue;
     }
+    // Every close below of a seat whose CLI has left proves the pane again; `--abandon` does not ask.
+    const vacated = input.closeUnasked || input.abandon ? {} : {
+      vacated: {
+        pane: seat.pane,
+        ...(input.unasked ? { unasked: input.unasked } : {}),
+        ...(seat.notStarted ? { notStarted: true as const } : {}),
+      },
+    };
     const profile = profileFor(seat.cli);
     if (!profile) {
       if (input.abandon) {
@@ -2551,7 +2561,7 @@ export function downPlan(input: DownInput): Step[] {
           kind: 'run',
           argv: herdr(session, 'workspace', 'close', seat.workspace),
           note: 'its CLI had exited; closed without typing',
-          do: { do: 'close', seat: seat.name, workspace: seat.workspace, said: 'its CLI had exited; its workspace was closed' },
+          do: { do: 'close', seat: seat.name, workspace: seat.workspace, said: 'its CLI had exited; its workspace was closed', ...vacated },
         });
         continue;
       }
@@ -2608,11 +2618,7 @@ export function downPlan(input: DownInput): Step[] {
         do: 'close',
         seat: seat.name,
         workspace: seat.workspace,
-        stopped: {
-          pane: seat.pane,
-          ...(input.closeUnasked ? { closeUnasked: true } : {}),
-          ...(input.unasked ? { unasked: input.unasked } : {}),
-        },
+        ...vacated,
       },
     });
   }

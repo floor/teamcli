@@ -274,6 +274,7 @@ describe('a delegated down', () => {
       foreground: () => ['zsh'],
       shellBack: () => true,
     });
+    for (const name of RUNNING) r.ended.add(`${name}:p1`);
     expect(await r.run()).toBe(0);
     expect(r.io.err).toBe('');
     expect(r.typed).toEqual([]);

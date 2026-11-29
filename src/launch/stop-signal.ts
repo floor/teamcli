@@ -22,7 +22,7 @@
 // The stop is SIGTERM, then a wait for the pane to be back at its shell within the profile's exit
 // time, then at most one SIGKILL to that same verified pid. A CLI keeps its conversation on disk as
 // it goes, so a resume after a signal reads the same conversation as one after a typed exit.
-import { agentList, paneProcesses, type PaneProcesses } from '../herdr.ts';
+import { agentList, evictHerdrAgentList, evictHerdrPaneProcessInfo, paneProcesses, paneRead, workspacePanes, type PaneProcesses } from '../herdr.ts';
 import { processNameMatches } from '../clis.ts';
 import { readWithPs } from '../caller.ts';
 import { hostedCommit } from '../host/request-scope.ts';
@@ -47,6 +47,10 @@ export type StopIo = {
   namedHere(): boolean;
   /** Sends the signal. False when it could not be sent (the process is gone, or refused). */
   signal(pid: number, signal: 'SIGTERM' | 'SIGKILL'): boolean;
+  /** The pane's text now, for the close's shell prompt (src/launch/stop-guard.ts). Absent: no close. */
+  shellText?(): string | null;
+  /** The panes a workspace holds now, or null. Absent: no close. */
+  panesOf?(workspace: string): string[] | null;
   sleep(ms: number): Promise<void>;
   now(): number;
 };
@@ -158,11 +162,11 @@ async function backAtShell(io: StopIo, seconds: number): Promise<boolean> {
  *  verified pid and a short wait. Nothing is typed. A refusal signals nothing. `refusal` is the
  *  caller's own proof of the seat, asked right before each of the two signals: a reason it names
  *  ends the stop there. */
-export async function stopSeatProcess(record: StopRecord | undefined, processNames: readonly string[], seconds: number, io: StopIo, proven?: PaneProcesses | null, refusal?: () => string | null): Promise<StopOutcome> {
+export async function stopSeatProcess(record: StopRecord | undefined, processNames: readonly string[], seconds: number, io: StopIo, proven?: PaneProcesses | null, refusal?: (signal: 'SIGTERM' | 'SIGKILL') => string | null): Promise<StopOutcome> {
   const target = stopTarget(record, processNames, io, proven);
   if (target.kind === 'gone') return { ok: true, how: 'gone' };
   if (target.kind === 'refused') return { ok: false, why: `${target.why}; nothing was signalled` };
-  const before = refusal?.() ?? null;
+  const before = refusal?.('SIGTERM') ?? null;
   if (before !== null) return { ok: false, why: `${before}; nothing was signalled` };
   if (!stillTarget(target, io)) return { ok: false, why: 'the CLI process changed before the signal; nothing was signalled' };
   if (!io.signal(target.pid, 'SIGTERM')) {
@@ -171,7 +175,7 @@ export async function stopSeatProcess(record: StopRecord | undefined, processNam
   }
   if (await backAtShell(io, seconds)) return { ok: true, how: 'term', pid: target.pid };
   // One escalation, to that same process only, and only while the caller's proof still stands.
-  const still = refusal?.() ?? null;
+  const still = refusal?.('SIGKILL') ?? null;
   if (still !== null) return { ok: false, why: `${still}; pid ${target.pid} got SIGTERM and no SIGKILL` };
   if (!stillTarget(target, io)) {
     if (await backAtShell(io, 1)) return { ok: true, how: 'term', pid: target.pid };
@@ -187,10 +191,18 @@ export async function stopSeatProcess(record: StopRecord | undefined, processNam
 export function liveStopIo(session: string, pane: string, seat: string): StopIo {
   const aim = session === 'default' ? undefined : session;
   return {
-    processes: () => paneProcesses(pane, aim),
+    processes: () => {
+      evictHerdrPaneProcessInfo(pane, aim);
+      return paneProcesses(pane, aim);
+    },
     startOf: processStartOf,
     readProcess: readWithPs,
-    namedHere: () => (agentList(aim) ?? []).some((agent) => agent.pane === pane && agent.name === seat),
+    namedHere: () => {
+      evictHerdrAgentList(aim);
+      return (agentList(aim) ?? []).some((agent) => agent.pane === pane && agent.name === seat);
+    },
+    shellText: () => paneRead(pane, 200, aim),
+    panesOf: (workspace) => workspacePanes(workspace, aim),
     signal(pid, signal) {
       if (pid <= 1 || pid === process.pid) return false;
       try {

@@ -27,6 +27,7 @@ import { registerEnd, registerSessionEnd } from '../registry/sync.ts';
 import {
   agentList,
   agentStatus,
+  evictHerdrAgentList,
   paneForeground,
   paneForegroundCwd,
   paneRead,
@@ -58,10 +59,10 @@ import { abandonAnswerKeys, clearPresses, isNotStartedScreen } from '../profiles
 import { logLine } from '../log.ts';
 import { paneHoldsOnlyShell, seatProcessVerdict } from '../launch/identity.ts';
 import { emptySession, readState, updateState, type SeatState } from '../state.ts';
-import { liveStopIo, stopSeatProcess, type StopIo, type StopOutcome, type StopRecord } from '../launch/stop-signal.ts';
+import { liveStopIo, type StopIo } from '../launch/stop-signal.ts';
+import { boxHoldsOwnExit, closeProblem, endSeatCli, restingStatus } from '../launch/stop-guard.ts';
 import { forgetLaunchedPane } from '../file/launched-file.ts';
 import { readBox, readScreen, stopReading, type Screen, type ScreenOptions } from '../watch/screen.ts';
-import { ownBoxText } from '../watch/own-box.ts';
 import { processCommandOf, processStartOf, watchLaunchOf, watchStopRead } from '../watch/pane.ts';
 import { processWorkingFolderOf } from '../watch/process-adapter.ts';
 import { hasJsonFlag, planStepsOf, refuse, writeJson, type PlanStep } from '../output/index.ts';
@@ -295,86 +296,10 @@ export function stateOf(status: string, seen: Screen, cli?: string): DownSeat['s
   return 'unknown';
 }
 
-/** Whether the host's word lets a seat be taken for resting: idle or done, or any word for a
- *  profile herdr cannot report, whose screen alone decides. */
-export function restingStatus(status: string | null, cli: string): boolean {
-  return herdrUnreliable(cli) || status === 'idle' || status === 'done';
-}
-
-/** Why the workspace a stopped seat leaves may not be closed, or null: the host must still list the
- *  pane for this seat (or for nobody) in that workspace, no other seat may be named there, the
- *  record must still name the pane, and the pane must hold its own shell alone. Read right before
- *  the close; anything unreadable keeps the workspace. */
-export function vacatedProblem(input: {
-  seat: string;
-  pane: string;
-  workspace: string;
-  agents: HerdrAgent[] | null;
-  processes: PaneProcesses | null;
-  /** The workspace's panes now; undefined where the caller has no such reading. */
-  panes: string[] | null | undefined;
-  record: SeatState | undefined;
-}): string | null {
-  const { seat, pane, workspace, agents, record } = input;
-  if (agents === null) return "the host's agent list cannot be read";
-  if (agents.some((agent) => agent.pane === pane && agent.workspace !== '' && agent.workspace !== workspace)) return 'its pane is in another workspace now';
-  if (agents.some((agent) => agent.workspace === workspace && agent.name !== null && agent.name !== seat)) return 'its workspace is named for another seat now';
-  if (input.panes === null) return 'the panes of its workspace cannot be read';
-  if (input.panes !== undefined && !input.panes.includes(pane)) return 'its workspace does not list its pane any more';
-  if (record !== undefined && ((record.pane !== undefined && record.pane !== pane) || (record.workspace !== undefined && record.workspace !== workspace))) return 'its record names another pane now';
-  if (!paneHoldsOnlyShell(input.processes)) return 'its pane is not its idle shell any more';
-  const shell = record?.pane_shell ?? record?.launched?.shell;
-  if (shell !== undefined && input.processes?.shell !== shell) return 'its pane holds another shell than the recorded one';
-  return null;
-}
-
-/** Whether an unsent box holds exactly the profile's exit text: TeamCLI's own leftover, by the
- *  watch's own reading (src/watch/own-box.ts, which takes the CLI's empty frame rows for what they
- *  are) or by the exact read-back with the pane's folder. Any other text is a draft. */
-export function boxHoldsOwnExit(cli: string, text: string | undefined, opts: ScreenOptions): boolean {
-  const exit = profileFor(cli)?.exit ?? null;
-  if (exit === null) return false;
-  return boxHoldsText(cli, exit, text, opts) || ownBoxText(cli, '', text)?.kind === 'exit';
-}
-
-/**
- * The live stop of one seat's CLI, shared by `down` and `remove`. Free was decided when the plan
- * was built, and an earlier seat's stop can take its whole exit time before this one: the pane is
- * read again here, with nothing between the reading and the signal. A turn that started, a dialog
- * or a draft that appeared since is left as it is, exactly as the plan leaves one; only a seat
- * still free, or a box holding exactly TeamCLI's own exit text, is signalled. A pane already back
- * at its shell has no CLI to ask and draws no screen to read.
- */
-export async function endSeatCli(
-  io: {
-    stop: StopIo | undefined;
-    screen(): string | undefined;
-    status(): string | null;
-    foregroundCwd(): string | null;
-    home?: string;
-  },
-  record: StopRecord | undefined,
-  cli: string,
-  seconds: number,
-  proven?: PaneProcesses | null,
-): Promise<StopOutcome> {
-  if (io.stop === undefined) return { ok: false, why: 'this run cannot read or signal a CLI process' };
-  const profile = profileFor(cli);
-  // The shell alone is no CLI to end, and a reading of it authorises no signal: a job resumed after
-  // it is met by the proof before the close, never by a stop that skipped its screen.
-  if (paneHoldsOnlyShell(io.stop.processes())) return { ok: true, how: 'gone' };
-  const opts: ScreenOptions = { cwd: io.foregroundCwd(), home: io.home };
-  const text = io.screen();
-  const screen = readScreen(cli, text, opts);
-  const status = io.status();
-  const now = stateOf(status ?? 'unknown', screen, cli);
-  // The leftover text says nothing of a turn the screen does not draw: the host's own word does.
-  const ownExit = now === 'unsent' && restingStatus(status, cli) && boxHoldsOwnExit(cli, text, opts);
-  if (now !== 'free' && !ownExit) {
-    const reads = now === 'working' ? 'working' : now === 'unsent' && !restingStatus(status, cli) ? `herdr reports ${status ?? 'no status'}` : `its screen reads ${stopReading(screen).kind}`;
-    return { ok: false, why: `it is no longer free (${reads}); nothing was signalled` };
-  }
-  return stopSeatProcess(record, profile?.processNames ?? [], seconds, io.stop, proven);
+/** The host's agent list, asked now: a command scope's own snapshot is never the answer. */
+export function freshAgents(sources: Pick<DownSources, 'agents'>, session: string): HerdrAgent[] | null {
+  evictHerdrAgentList(aim(session));
+  return sources.agents(session);
 }
 
 /** This seat's pane when the state records that pane and that workspace for exactly one seat.
@@ -1187,7 +1112,8 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
     });
     // A profile's not-started startup screen (Codex's daemon dialog): nothing ran in the pane, so
     // it is closed like an exited CLI — its workspace closed, nothing typed, no option chosen.
-    if (reading === 'unknown' && isNotStartedScreen(profile, sources.screenText(session, agent.pane, cli))) reading = 'exited';
+    const notStarted = reading === 'unknown' && isNotStartedScreen(profile, sources.screenText(session, agent.pane, cli));
+    if (notStarted) reading = 'exited';
     // An unsent box that holds exactly the profile's exit text is TeamCLI's own leftover and no
     // obstacle to the stop. Anything else unsent keeps the ordinary unsent line.
     const exitInBox = reading === 'unsent' && restingStatus(agent.status, cli)
@@ -1218,6 +1144,7 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
       pane: agent.pane,
       workspace: agent.workspace,
       state: reading,
+      ...(notStarted ? { notStarted: true as const } : {}),
       ...abandonPlan,
       ...(humanOf.has(name) ? { human: true as const } : {}),
       ...(exitInBox ? { exitInBox: true } : {}),
@@ -1378,21 +1305,25 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
       async endCli(sessionName, pane, seat, cli, seconds, proven) {
         // Nothing is typed: the seat's own CLI process, proven against its record, is signalled.
         const record = readState(dir).sessions[session]?.seats[seat];
-        return endSeatCli({
-          stop: launch.stopIo?.(sessionName, pane, seat),
+        return endSeatCli(launch.stopIo?.(sessionName, pane, seat), {
+          seat, cli, pane,
+          workspace: seats.find((one) => one.name === seat)?.workspace,
+          conversation: record?.agent_session,
+        }, {
+          agents: () => freshAgents(sources, sessionName),
           screen: () => sources.screenText(sessionName, pane, cli),
           status: () => sources.status(sessionName, pane),
           foregroundCwd: () => (sources.foregroundCwd ? sources.foregroundCwd(sessionName, pane) : null),
           home: sources.home,
-        }, record, cli, seconds, proven);
+        }, record, seconds, proven);
       },
-      vacatedProblem: (sessionName, seat, pane, workspace) => vacatedProblem({
-        seat, pane, workspace,
-        agents: sources.agents(sessionName),
-        processes: launch.stopIo?.(sessionName, pane, seat).processes() ?? null,
-        panes: sources.workspacePanes?.(sessionName, workspace),
-        record: readState(dir).sessions[session]?.seats[seat],
-      }),
+      closeProblem: (sessionName, seat, at) => closeProblem(
+        { seat, cli: seats.find((one) => one.name === seat)?.cli ?? '', pane: at.pane, workspace: at.workspace },
+        launch.stopIo?.(sessionName, at.pane, seat),
+        () => freshAgents(sources, sessionName),
+        readState(dir).sessions[session]?.seats[seat],
+        at.notStarted,
+      ),
       renameAgent: () => false,
       closeWorkspace: launch.closeWorkspace,
       sendKey: (sessionName, pane, key) => launch.sendKey(sessionName, pane, key),

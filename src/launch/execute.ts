@@ -44,6 +44,7 @@ import {
 } from './pause.ts';
 import { plainPaneText, plainText } from './plain.ts';
 import { bareShellEmptyPrompt } from './bare-shell.ts';
+import { signalProblem } from './stop-guard.ts';
 import { unreadIdle } from './unread.ts';
 import { recordWhat, cleanRecord, classificationOf, type Classification, type FinalRecord, type ProgressState } from './progress.ts';
 import type { LobbyRefusal } from '../lobby/gate.ts';
@@ -159,11 +160,10 @@ export type Host = {
   /** Ends the seat's CLI process on `pane` without typing (src/launch/stop-signal.ts): the
    *  verified pid gets SIGTERM, then at most one SIGKILL after `seconds`. `refusal` is asked
    *  right before each signal. Absent: a run that cannot signal leaves the seat as it is. */
-  endCli?(session: string, pane: string, seat: string, cli: string, seconds: number, proven?: PaneProcesses | null, refusal?: () => string | null): Promise<StopOutcome>;
-  /** Why the workspace a stopped seat leaves may not be closed, read right before that close:
-   *  null when it is still the seat's and its pane is at its idle shell. Absent: not asked (a
-   *  stop that keeps the pane for a relaunch). */
-  vacatedProblem?(session: string, seat: string, pane: string, workspace: string): string | null;
+  endCli?(session: string, pane: string, seat: string, cli: string, seconds: number, proven?: PaneProcesses | null, refusal?: (signal: 'SIGTERM' | 'SIGKILL') => string | null): Promise<StopOutcome>;
+  /** Why the workspace of a seat whose CLI has left may not be closed, read right before that
+   *  close (src/launch/stop-guard.ts). Absent: not asked (a stop that keeps its pane). */
+  closeProblem?(session: string, seat: string, at: { pane: string; workspace: string; notStarted?: boolean }): Promise<string | null>;
   /** Types one line into a pane. No step of a stop types. */
   typeLine(session: string, pane: string, text: string): boolean | Promise<boolean>;
   /** Types text into the pane's box, with no read-back and no Enter: the bare restored CLI's
@@ -3211,15 +3211,25 @@ export async function executePlan(
           // a seat the terminal host restored runs pids its record does not name.
           // Asked right before each signal: the host still gives this pane to the seat, on the same
           // proof and conversation, and calls no turn or prompt on it.
-          const refusal = (): string | null => {
+          const refusal = (signal: 'SIGTERM' | 'SIGKILL'): string | null => {
             const agents = host.agentList?.(session) ?? null;
             const again = proofOf(agents, host.processInfo?.(session, op.pane) ?? null);
             if (again.kind === 'none') return again.why;
             if (again.kind !== proof.kind || (again.kind === 'session' && again.rebound?.to !== (proof.kind === 'session' ? proof.rebound?.to : undefined))) {
               return 'its conversation changed since it was proven';
             }
-            const status = agents?.find((agent) => agent.pane === op.pane)?.status;
-            return status === 'working' || status === 'blocked' ? `is ${status}` : null;
+            const free = signalProblem(signal, { seat: op.seat, cli: op.cli, pane: op.pane, workspace: op.workspace, proven: true }, {
+              agents: () => agents,
+              screen: () => host.paneText?.(session, op.pane),
+              home: host.home,
+            });
+            // Codex's "open in another app" frame has no box at all: that exact whole frame is its
+            // own proof for the SIGTERM, and never for a SIGKILL.
+            if (free !== null && locked && signal === 'SIGTERM' && lockedFrame(host.paneText?.(session, op.pane) ?? null)) {
+              const word = agents?.find((agent) => agent.pane === op.pane)?.status;
+              return word === 'working' || word === 'blocked' ? `it is no longer free (${word})` : null;
+            }
+            return free;
           };
           const ended = await host.endCli(session, op.pane, op.seat, op.cli, profile.exitTimeout, processNow, refusal);
           if (!ended.ok) refused = `${ended.why}; left as it is`;
@@ -3546,10 +3556,10 @@ export async function executePlan(
         break;
       }
       case 'close': {
-        // The pane a stop left may have been given away or occupied since: it is read again here.
-        const kept = op.stopped === undefined ? null : host.vacatedProblem?.(session, op.seat, op.stopped.pane, op.workspace) ?? null;
+        // The pane may have been given away or occupied since the plan: it is read again here.
+        const kept = op.vacated === undefined ? null : await host.closeProblem?.(session, op.seat, { pane: op.vacated.pane, workspace: op.workspace, notStarted: op.vacated.notStarted }) ?? null;
         if (kept !== null) {
-          unasked({ seat: op.seat, workspace: op.workspace, closeUnasked: op.stopped?.closeUnasked, unasked: op.stopped?.unasked }, `${kept}; its workspace was not closed`, `${kept}; its workspace was closed`);
+          unasked({ seat: op.seat, unasked: op.vacated?.unasked }, `${kept}; its workspace was not closed`, '');
           break;
         }
         if (!host.closeWorkspace(session, op.workspace)) {

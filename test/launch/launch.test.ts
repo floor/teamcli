@@ -472,7 +472,7 @@ describe('down --dry-run', () => {
         kind: 'run',
         argv: ['herdr', '--session', 'acme-web', 'workspace', 'close', 'w1'],
         note: 'its CLI had exited; closed without typing',
-        do: { do: 'close', seat: 'w1', workspace: 'w1', said: 'its CLI had exited; its workspace was closed' },
+        do: { do: 'close', seat: 'w1', workspace: 'w1', said: 'its CLI had exited; its workspace was closed', vacated: { pane: 'w1:p1' } },
       },
       {
         kind: 'run',

@@ -34,7 +34,8 @@ import { profileFor } from '../profiles/index.ts';
 import { reachProjectionNote, writeReachProjection } from '../reach/projection.ts';
 import { emptySession, readState, updateState, withLock } from '../state.ts';
 import { registerEnd } from '../registry/sync.ts';
-import { boxHoldsOwnExit, endSeatCli, paneStillRunning, realSources as downSources, restingStatus, stateOf, stateOfPane, vacatedProblem, type DownSources } from './down.ts';
+import { boxHoldsOwnExit, closeProblem, endSeatCli, restingStatus } from '../launch/stop-guard.ts';
+import { freshAgents, paneStillRunning, realSources as downSources, stateOf, stateOfPane, type DownSources } from './down.ts';
 import { removeRulesFile } from '../launch/rules-file.ts';
 import { resetCliHookState } from '../launch/cli-hook.ts';
 import { acquireRunLock, runLockText } from '../launch/run-lock.ts';
@@ -1111,23 +1112,28 @@ export async function stopRunning(input: {
       // As in `down`: nothing is typed; the seat's own CLI process, proven against its record,
       // is signalled (src/launch/stop-signal.ts).
       const record = readState(input.dir).sessions[session]?.seats[seatName];
-      return endSeatCli({
-        stop: launch.stopIo?.(sessionName, pane, seatName),
+      return endSeatCli(launch.stopIo?.(sessionName, pane, seatName), {
+        seat: seatName, cli, pane,
+        workspace: seat.workspace,
+        // A restart holds its pane to a conversation by its own rule.
+        ...(input.keepPane === true ? {} : { conversation: record?.agent_session }),
+      }, {
+        agents: () => freshAgents(sources, sessionName),
         screen: () => sources.screenText(sessionName, pane, cli),
         status: () => sources.status(sessionName, pane),
         foregroundCwd: () => (sources.foregroundCwd ? sources.foregroundCwd(sessionName, pane) : null),
         home: sources.home,
-      }, record, cli, seconds, proven);
+      }, record, seconds, proven);
     },
     // A stop that keeps the pane closes nothing: its relaunch proves the pane itself.
     ...(input.keepPane === true ? {} : {
-      vacatedProblem: (sessionName: string, seatName: string, pane: string, workspace: string) => vacatedProblem({
-        seat: seatName, pane, workspace,
-        agents: sources.agents(sessionName),
-        processes: launch.stopIo?.(sessionName, pane, seatName).processes() ?? null,
-        panes: sources.workspacePanes?.(sessionName, workspace),
-        record: readState(input.dir).sessions[session]?.seats[seatName],
-      }),
+      closeProblem: (sessionName: string, seatName: string, at: { pane: string; workspace: string; notStarted?: boolean }) => closeProblem(
+        { seat: seatName, cli: seat.cli, pane: at.pane, workspace: at.workspace },
+        launch.stopIo?.(sessionName, at.pane, seatName),
+        () => freshAgents(sources, sessionName),
+        readState(input.dir).sessions[session]?.seats[seatName],
+        at.notStarted,
+      ),
     }),
     renameAgent: () => false,
     closeWorkspace: input.keepPane === true && !input.abandon && input.closeUnasked !== true ? () => true : launch.closeWorkspace,

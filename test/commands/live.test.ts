@@ -26,7 +26,7 @@ import { validateTeamFile } from '../../src/file/validate.ts';
 import { watchLabel } from '../../src/watch/pane.ts';
 import { GENERAL_BRIEF_SHA256, currentBriefClaim, generalBriefBody, generalBriefId } from '../../src/launch/general-brief.ts';
 import { agyMismatchedFrame, CLAUDE_IDLE, claudeBox, testIo } from '../helpers.ts';
-import { stopIoFor, type FakeCli } from '../helpers/stop-io.ts';
+import { stopIoFor, type FakeCli, exitedStopIo } from '../helpers/stop-io.ts';
 
 const EXAMPLE = readFileSync(join(import.meta.dir, '../fixtures/example.yaml'), 'utf8').replace('parked: true', 'stopped: true');
 const fine: Machine = { loadPerCore: 1, memoryFree: 50, diskFree: 200e9, swapTotal: 9e9, swapFree: 8e9, swapUsed: 1e9, pressure: 'normal' };
@@ -4655,6 +4655,7 @@ test('a mismatched model leaves its pane recorded, and the corrected file lets u
     },
     deleteSession: () => true,
     kill: () => true,
+    stopIo: exitedStopIo(join(root, '.agents')),
     sleep: async () => {},
     now: () => NOW,
   };
@@ -5582,6 +5583,7 @@ describe('team down, live', () => {
     // which is exactly why the screen alone can never tell this from a live CLI. One run closes
     // the workspace, stops and clears the session, and types nothing — no `--abandon`.
     const run = harness({ kind: 'unknown' });
+    run.cli.running = () => false;
     const io = testIo(root, { kind: 'owner' });
     const code = await runDown(FILE, io, run.sourcesOf({ foreground: () => ['zsh'], shellBack: () => true }));
     expect(code).toBe(0);
@@ -5601,6 +5603,7 @@ describe('team down, live', () => {
     // An idle-looking capture cannot make a pane whose shell is back read as a live seat, just
     // as an unrecognised capture cannot make it read as one. The foreground list holds no CLI.
     const run = harness({ kind: 'idle' });
+    run.cli.running = () => false;
     const io = testIo(root, { kind: 'owner' });
     const code = await runDown(FILE, io, run.sourcesOf({ foreground: () => ['zsh'], shellBack: () => true }));
     expect(code).toBe(0);
