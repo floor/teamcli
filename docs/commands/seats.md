@@ -154,7 +154,14 @@ $ team seats --json ; echo "exit $?"
       "cli": "claude-code",
       "model": "Claude Opus 5.5",
       "effort": "max",
-      "status": "not running",
+      "status": "missing",
+      "status_text": "not running",
+      "seat_condition": {
+        "state": "not_running",
+        "reason": null,
+        "reason_text": null,
+        "since": null
+      },
       "state": "done",
       "state_source": "process",
       "last_active": "2026-10-04T08:58:00.000Z",
