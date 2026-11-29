@@ -3505,14 +3505,15 @@ export async function executePlan(
             refuse(`its model drifted; left as it is (${op.drift.way})`, false);
             break;
           }
-          if (!((status === 'idle' || status === 'done') && (kind === 'idle' || kind === 'unsent'))) {
+          if (!((status === 'idle' || status === 'done') && kind === 'idle')) {
             refuse('its screen is not idle or done; nothing closed', true);
             break;
           }
-          // The close ends a live CLI: it asks what a signal asks (src/launch/stop-guard.ts). A
-          // person's text in the box, or a box that cannot be read, is never closed over.
+          // The close ends a live CLI no person asked to stop: it asks what a SIGKILL asks
+          // (src/launch/stop-guard.ts), a positively empty box. No text of any kind, TeamCLI's own
+          // leftover included, and no box that cannot be read, is closed over.
           const conversation = host.seatStates?.(session)?.[op.seat]?.agent_session;
-          const guarded = signalProblem('SIGTERM', {
+          const guarded = signalProblem('SIGKILL', {
             seat: op.seat, cli: op.cli, pane: op.pane, workspace: op.workspace, proven: true,
             ...(conversation === undefined ? {} : { conversation }),
           }, {

@@ -6988,6 +6988,7 @@ describe('team up, a ready seat whose model drifted', () => {
   // Before the cross-lab review of 2026-11-29 a person's text in the box did not stop this close.
   for (const [name, frame, status] of [
     ['a draft', () => terra().replace('› Ask Codex to do anything', '› hello'), 'idle'],
+    ['TeamCLI\'s own exit text, whoever typed it', () => terra().replace('› Ask Codex to do anything', '› /exit'), 'idle'],
     ['a box that cannot be read', () => `${terra().split('\n').slice(0, 8).join('\n')}\n`, 'idle'],
     ['an idle screen the host calls working', () => terra(), 'working'],
   ] as const) {
