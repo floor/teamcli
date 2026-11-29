@@ -17,7 +17,7 @@ import { join } from 'node:path';
 import { mkdirSync, renameSync, writeFileSync } from '../host/guarded-fs.ts';
 import { seatMailDirIn } from '../queue/mail-tree.ts';
 import { readBlockingLedger } from '../watch/blocking-notice.ts';
-import { classifyComposer, type Reset, type Screen } from '../watch/screen.ts';
+import { boxUnderError, readScreen, type Reset, type Screen } from '../watch/screen.ts';
 import { tokenMarkSeen } from './token-fallback.ts';
 
 export type LimitState = 'none' | 'holds' | 'unproven' | 'raised';
@@ -123,10 +123,30 @@ export function limitStateOf(cli: string, text: string | null | undefined, scree
   const key = resetKey(screen.reset);
   const at = resetInstant(screen.reset, context.seenAt?.(screen.reset.value) ?? null);
   if (at === null || context.now < at) return 'holds';
-  const box = classifyComposer(cli, text.split('\n')).kind;
-  if (box !== 'idle' && box !== 'unsent') return 'holds';
+  if (boxUnderError(cli, text) === 'unknown') return 'holds';
   const woken = context.woken ?? null;
   return woken !== null && woken.reset === key && context.now - woken.at >= LIMIT_WAKE_GRACE_MS ? 'raised' : 'unproven';
+}
+
+/** A pane's text with the transcript above its input box blanked, when all that stands in the way
+ *  of its box is a wall naming exactly this reset; the text itself otherwise. The one wake past a
+ *  reset reads its pane through this, so the old refusal does not hold it, and a new one (another
+ *  reset, a dialog, a running turn) does. */
+export function pastWall(cli: string, text: string, reset: Reset): string {
+  const screen = readScreen(cli, text);
+  if (screen.kind !== 'rate limit' || screen.reset === null || resetKey(screen.reset) !== resetKey(reset)) return text;
+  const box = boxUnderError(cli, text);
+  if (box === 'unknown') return text;
+  const rows = text.split('\n');
+  // From the top down, one row at a time: the first text that reads as the box alone keeps every
+  // row of the box.
+  for (let at = 0; at < rows.length; at += 1) {
+    rows[at] = '';
+    const kind = readScreen(cli, rows.join('\n')).kind;
+    if (kind === box) return rows.join('\n');
+    if (kind !== 'rate limit') return text;
+  }
+  return text;
 }
 
 /** The dot-named record of the one wake typed past a reset: never read as a message. */

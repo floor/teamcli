@@ -5,7 +5,7 @@
 import { limitStateOf, type LimitContext, type LimitState } from '../quota/limit-reset.ts';
 import { herdrUnreliable } from '../profiles/index.ts';
 import { ownBoxText } from '../watch/own-box.ts';
-import { classifyComposer, readScreen, screenWord, type Screen, type ScreenOptions } from '../watch/screen.ts';
+import { boxUnderError, readScreen, screenWord, type Screen, type ScreenOptions } from '../watch/screen.ts';
 import { wakeAge } from './wake.ts';
 
 /**
@@ -77,7 +77,7 @@ export function readSeatCause(cli: string, text: string | null | undefined, limi
 /** The same, of a screen the caller has already read. */
 export function seatCauseOf(cli: string, text: string | null | undefined, screen: Screen, limits?: LimitContext, options?: ScreenOptions): SeatCause {
   const limit = limitStateOf(cli, text, screen, limits);
-  const composer = typeof text === 'string' && text !== '' ? classifyComposer(cli, text.split('\n'), options).kind : 'unknown';
+  const composer = typeof text === 'string' ? boxUnderError(cli, text, options) : 'unknown';
   return {
     screen,
     cause: limit === 'holds' || limit === 'raised' ? 'quota'

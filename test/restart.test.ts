@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { stopIoFor } from './helpers/stop-io.ts';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { readScreen } from '../src/watch/screen.ts';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import type { Caller, CallerSources } from '../src/caller.ts';
 import { standingOf } from '../src/caller.ts';
@@ -423,6 +424,8 @@ function makeHarness(
      *  seat whose name is another team's own (the main orchestrator's, for one). */
     workerName?: string;
     workerScreen?: 'idle' | 'working' | 'permission' | 'unsent' | 'unknown';
+    /** The running pane's whole screen, read by the shipped profile. */
+    workerText?: string;
     /** The text the unsent box draws, when `workerScreen` is `unsent`. */
     workerDraft?: string;
     workerSession?: string;
@@ -446,7 +449,7 @@ function makeHarness(
 } {
   const did = { typed: [] as string[], pasted: [] as string[], closed: [] as string[], created: 0, runs: [] as string[], signals: [] as string[] };
   let workerAlive = opts.initialRunning ?? true;
-  let boxedText = opts.workerScreen === 'unsent' ? claudeBox(opts.workerDraft ?? 'draft') : claudeBox('');
+  let boxedText = opts.workerScreen === 'unsent' ? claudeBox(opts.workerDraft ?? 'draft') : opts.workerText ?? claudeBox('');
   let shelled = false;
   // The delivered rules line is this seat's first turn: a CLI whose rules arrive as a message
   // (Codex's line cannot carry them) starts working once Enter takes it.
@@ -612,6 +615,7 @@ function makeHarness(
     workspaces: () => currentAgents().map((a) => ({ id: a.workspace })),
     alive: () => true,
     screen: () => {
+      if (opts.workerText !== undefined) return readScreen('claude-code', opts.workerText);
       if (screenKind === 'working') return { kind: 'working' };
       if (screenKind === 'permission') return { kind: 'permission' };
       if (screenKind === 'unsent') return { kind: 'unsent' };
@@ -1603,6 +1607,71 @@ describe('team restart <seat>', () => {
     expect(docRun.did.typed).toEqual([]);
     expect(docRun.did.closed).toEqual([]);
     expect(docRun.did.created).toBe(0);
+  });
+
+  // A turn that ended in a model or quota error leaves the CLI at its own empty prompt: nothing
+  // waits for an answer, whatever the transcript above it says. Refused three times as "blocked at
+  // a prompt" (2026-11-28 and 29); the screens are those panes', as captured.
+  describe('a seat whose last turn ended in an error', () => {
+    const KIMI = readFileSync(new URL('./fixtures/fallback-reads/claude-code/model-fault-kimi-ansi.txt', import.meta.url), 'utf8');
+    const GLM_ECHO = '❯ team: 11 unread messages waiting — read them all with: team drops --read --seat worker [w:9cfb]';
+    const GLM_FULL = '  ⎿  Prompt is too long · automatic compaction failed: API Error: Request rejected (429) · [1310][Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-11-29 16:33:28][20261128064658cbdff62381d941a7] · /clear to start fresh';
+    const GLM = (box: string): string => `${GLM_ECHO}\n${GLM_FULL}\n\n${claudeBox(box)}`;
+    const CONNECTION = readFileSync(new URL('./fixtures/claude-code/provider-error.txt', import.meta.url), 'utf8');
+    const BLOCKED = 'team restart: worker is blocked at a prompt, which team never answers; left as it is\n';
+
+    for (const [name, text] of [
+      ['a model error, its box showing the CLI\'s own placeholder', KIMI],
+      ['a full context and a quota refusal, with an empty box', GLM('')],
+      ['a lost connection, with an empty box', CONNECTION],
+    ] as const) {
+      for (const status of ['idle', 'done']) {
+        test(`${name}, is restarted without typing (${status})`, async () => {
+          const runFixture = makeFixture();
+          const run = makeHarness(runFixture, { workerText: text, workerStatus: status });
+          const io = testIo(runFixture.root, { kind: 'owner' });
+          expect(await runRestart(['worker'], io, run.sources), io.err).toBe(0);
+          expect(run.did.typed).toEqual([]);
+          expect(run.did.closed).toEqual(['ws-old']);
+          expect(run.did.created).toBe(1);
+        });
+      }
+    }
+
+    test('a person\'s text in the box under the error is refused, and named as text', async () => {
+      const runFixture = makeFixture();
+      const run = makeHarness(runFixture, { workerText: GLM('keep this thought'), workerStatus: 'idle' });
+      const io = testIo(runFixture.root, { kind: 'owner' });
+      expect(await runRestart(['worker'], io, run.sources)).toBe(1);
+      expect(io.err).toBe('team restart: worker holds unsent text in its input box; left as it is\n');
+      expect(run.did.closed).toEqual([]);
+    });
+
+    test('a turn that is running, or an error with no readable box, is refused', async () => {
+      const busyFixture = makeFixture();
+      const busy = makeHarness(busyFixture, { workerText: GLM(''), workerStatus: 'working' });
+      const busyIo = testIo(busyFixture.root, { kind: 'owner' });
+      expect(await runRestart(['worker'], busyIo, busy.sources)).toBe(1);
+      expect(busy.did.closed).toEqual([]);
+      const noBoxFixture = makeFixture();
+      const noBox = makeHarness(noBoxFixture, { workerText: 'API Error: Connection lost mid-response. The response above may be incomplete.\n', workerStatus: 'idle' });
+      const noBoxIo = testIo(noBoxFixture.root, { kind: 'owner' });
+      expect(await runRestart(['worker'], noBoxIo, noBox.sources)).toBe(1);
+      expect(noBoxIo.err).toBe(BLOCKED);
+      expect(noBox.did.closed).toEqual([]);
+    });
+
+    for (const kind of ['permission', 'login', 'trust'] as const) {
+      test(`a ${kind} dialog is refused`, async () => {
+        const runFixture = makeFixture();
+        const run = makeHarness(runFixture, { workerStatus: 'idle' });
+        run.sources.screen = () => ({ kind });
+        const io = testIo(runFixture.root, { kind: 'owner' });
+        expect(await runRestart(['worker'], io, run.sources)).toBe(1);
+        expect(io.err).toBe(BLOCKED);
+        expect(run.did.closed).toEqual([]);
+      });
+    }
   });
 
   test('never launches beside a pane that failed to close or holds a replaced process', async () => {

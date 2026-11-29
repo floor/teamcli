@@ -18,6 +18,12 @@ says the screen was not read. A seat whose profile says herdr cannot report it
 (`herdr_status: unreliable`) is free when its own screen reads idle, and it is stopped on its
 profile's exit key there.
 
+A seat whose last turn ended in a model, provider or quota error is not at a prompt: with its input
+box empty, or showing only the CLI's own placeholder, its workspace is closed without typing and
+the seat is launched again. It is the reading `team status` shows as `blocked: model error` or
+`blocked: quota`. Text in that box, a running turn, a box that cannot be read, and every real
+dialog (a permission, login or trust question) are left as they are.
+
 Before anything is typed into the relaunched seat, the run delivers the general seat brief: the
 session's `briefs` records a fresh incarnation and runtime epoch, the brief's sha256 and the
 record's expected id, and the signed drop is posted at exactly that id. The relaunch's turn-start

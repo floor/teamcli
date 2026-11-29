@@ -119,6 +119,7 @@ import { findTeams, readTeams, teamIdOf, type TeamRecord } from '../registry/tea
 import { parseSpec } from '../send/resolve.ts';
 import { launchLimit, readMachine, readingsText, type Machine, type SwapSample } from '../watch/machine.ts';
 import { watchLabel } from '../watch/pane.ts';
+import { endedOnError, readSeatCause } from '../status/state-reading.ts';
 import { readScreen } from '../watch/screen.ts';
 import { placedStartFolders, seatStart } from '../worktree/place.ts';
 import { blocksLaunch, doctorFindings, realSources as doctorSources, type DoctorSources } from './doctor.ts';
@@ -2054,8 +2055,9 @@ type InspectedSeat =
       draftScreen?: string;
       /** herdr's own status, when the screen is not recognised but herdr says idle or done. */
       unrecognised?: string;
-      /** The screen reads as the CLI's rate limit or provider error and the caller observed it:
-       *  the pane cannot answer, so it is closed without typing and never refused as busy. */
+      /** The screen reads as the CLI's rate limit or provider error and either the caller observed
+       *  it or the CLI is back at its own empty prompt under it (`endedOnError`): nothing there
+       *  waits for an answer, so the pane is closed without typing and never refused as busy. */
       brokenScreen: boolean;
       /** A proven settings dialog is closed directly, without typing an exit or a choice. */
       settingsDialog?: true;
@@ -2175,7 +2177,16 @@ function inspectSeat(
   // error and the caller observed it (`broken`), so the pane cannot run a turn and cannot answer
   // an exit. The screen is read again here, so a seat that recovered between the observation and
   // this inspection is no longer treated as broken. The other blocked screens keep their refusal.
-  const brokenScreen = broken && (screen.kind === 'provider error' || screen.kind === 'rate limit');
+  const errorScreen = screen.kind === 'provider error' || screen.kind === 'rate limit';
+  // A restart needs no such caller: the same reading `team status` shows says the last turn ended
+  // in a model, provider or quota error and the CLI is back at its own empty prompt (its
+  // placeholder included), so nothing there waits for an answer. A dialog, a person's text in the
+  // box, a box nothing reads, and a turn still running keep their refusal.
+  const cause = draftCapture && errorScreen
+    ? readSeatCause(declared.cli, sources.screenText(session, agent.pane, declared.cli), undefined, { cwd: liveCwd ?? undefined, home: sources.home })
+    : null;
+  const ended = cause !== null && agent.status !== 'working' && endedOnError(cause);
+  const brokenScreen = (broken && errorScreen) || ended;
 
   if (abandon && !owner && where === 'working') {
     return { kind: 'abandon-working' };
@@ -2235,7 +2246,9 @@ function inspectSeat(
       ? `sits at its own exit question; left as it is (team restart ${name} --abandon closes it)`
       : where === 'unsent' && holdsExit
         ? `holds this CLI's exit text (${profile?.exit}) unsent in its input box; left as it is (the owner sends it or clears it in its pane)`
-        : LEFT[where];
+        : where === 'blocked' && cause?.box === 'text'
+          ? LEFT.unsent
+          : LEFT[where];
     return { kind: 'busy', message: `${name} ${held}${way}` };
   }
 
