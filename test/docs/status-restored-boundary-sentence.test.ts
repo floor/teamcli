@@ -20,7 +20,7 @@ describe('the status page STATE and binding sentences', () => {
   test('every word of the closed set is on the page, and the page names no word the code drops', () => {
     const page = prose(PAGE);
     for (const word of STATE_WORDS.filter((one) => one !== 'elsewhere')) expect(page).toContain(`\`${word}`);
-    for (const gone of ['finished, not yet seen', 'restored, not launched by team', '(declared, unread)', 'nothing is typed there']) {
+    for (const gone of ['finished, not yet seen', 'restored, not launched by team', 'nothing is typed there']) {
       expect(page).not.toContain(gone);
       expect(prose(COMPARE)).not.toContain(`'${gone}'`);
     }
@@ -37,7 +37,7 @@ describe('the status page STATE and binding sentences', () => {
   });
 
   test('a resumed pane is the seat while it runs the seat\'s CLI; the unnamed line is the code\'s own', () => {
-    expect(prose(PAGE)).toContain('is the seat while it runs the seat\'s own CLI: how the process started is launch history, never a row state.');
+    expect(prose(PAGE)).toContain('is the seat while it holds the seat\'s conversation, or, where no conversation is known on one side, while it is the pane the state recorded and runs the seat\'s own CLI: how the process started is launch history, never a row state.');
     expect(prose(PAGE)).toContain('`<seat>: the agent in <pane> is unnamed`');
     expect(prose(COMPARE)).toContain("is ${agent.name ? `named \"${agent.name}\"` : 'unnamed'}");
   });

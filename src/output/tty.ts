@@ -72,7 +72,8 @@ const ANSI_STYLE: TtyStyle = {
       || trimmed.startsWith('draft ')
       || trimmed.endsWith(', paused')
       || trimmed.includes('(rate limit')
-      || trimmed.includes('(screen not recognised)')
+      || trimmed.includes('screen not recognised')
+      || trimmed.startsWith('ready: ')
       || trimmed.endsWith(', parked')
     ) {
       return ANSI_STYLE.yellow(state);

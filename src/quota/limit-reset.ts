@@ -1,0 +1,190 @@
+// Whether a usage wall still holds, once its own reset time is past. A pane keeps drawing the
+// refusal until its next turn, so the screen alone holds a seat long after its quota came back.
+//
+// - `holds`: the reset is ahead, unnamed, or cannot be placed in time.
+// - `unproven`: the reset is past. Nothing has proven the quota is back, so the word is never a
+//   clean one: sends are allowed, and one typed wake may run.
+// - `raised`: that one wake ran and the same wall is still on the screen. It holds again.
+//
+// Every time is read late. A printed time with no zone is the latest instant it can be anywhere
+// (UTC-12); a clock with no date is counted from when this wall was first read, never from the
+// screen; a time nothing places never passes.
+//
+// The wall itself is the ledger's (src/watch/blocking-notice.ts): this module reads when it was
+// first told there, and keeps only the one wake, in a dot-named record beside the seat's mail.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { mkdirSync, renameSync, writeFileSync } from '../host/guarded-fs.ts';
+import { seatMailDirIn } from '../queue/mail-tree.ts';
+import { readBlockingLedger } from '../watch/blocking-notice.ts';
+import { classifyComposer, type Reset, type Screen } from '../watch/screen.ts';
+import { tokenMarkSeen } from './token-fallback.ts';
+
+export type LimitState = 'none' | 'holds' | 'unproven' | 'raised';
+
+/** What a reader knows about the seat beside its screen. */
+export type LimitContext = {
+  now: number;
+  /** When the wall naming this reset (its printed text) was first read, or null. */
+  seenAt?: (reset: string) => number | null;
+  /** The one wake typed past a reset, when one ran. */
+  woken?: LimitWake | null;
+};
+
+export type LimitWake = { reset: string; at: number };
+
+/** How long after its wake an unchanged wall counts as a new refusal. */
+export const LIMIT_WAKE_GRACE_MS = 2 * 60 * 1000;
+
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
+/** The zone furthest behind UTC: a time with no zone is read there, the latest it can be. */
+const LATEST_ZONE_MS = 12 * HOUR;
+
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+
+/** The reset's printed text, with the preposition its sentence uses. */
+export function resetKey(reset: Reset): string {
+  return `${reset.kind} ${reset.value}`;
+}
+
+/** Minutes ahead of UTC a printed zone names, or null for none this reader knows. */
+function zoneMinutes(text: string): number | null {
+  const zone = text.trim().replace(/^\((.*)\)$/, '$1').trim();
+  if (/^(?:Z|UTC|GMT)$/i.test(zone)) return 0;
+  const offset = /^(?:UTC|GMT)?([+-])(\d{1,2})(?::?(\d{2}))?$/i.exec(zone);
+  if (offset === null) return null;
+  const minutes = Number(offset[2]) * 60 + Number(offset[3] ?? '0');
+  if (minutes > 14 * 60) return null;
+  return offset[1] === '-' ? -minutes : minutes;
+}
+
+function clockOf(hour: string, minute: string | undefined, second: string | undefined, half: string | undefined): { h: number; m: number; s: number } | null {
+  let h = Number(hour);
+  const m = Number(minute ?? '0');
+  const s = Number(second ?? '0');
+  if (half !== undefined) {
+    if (h < 1 || h > 12) return null;
+    h = (h % 12) + (/^p/i.test(half) ? 12 : 0);
+  }
+  if (h > 23 || m > 59 || s > 59) return null;
+  return { h, m, s };
+}
+
+const CLOCK = String.raw`(\d{1,2})(?::(\d{2}))?(?::(\d{2}))?\s*([ap]\.?m\.?)?`;
+const ISO = new RegExp(String.raw`^(\d{4})-(\d{2})-(\d{2})[ T]+${CLOCK}\s*(.*)$`, 'i');
+const WORDED = new RegExp(String.raw`^([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4}),?\s+(?:at\s+)?${CLOCK}\s*(.*)$`, 'i');
+const BARE = new RegExp(String.raw`^${CLOCK}\s*(.*)$`, 'i');
+const SPAN = /^(?:(\d+)\s*d(?:ays?)?)?\s*(?:(\d+)\s*h(?:ours?|rs?)?)?\s*(?:(\d+)\s*m(?:in(?:ute)?s?)?)?\s*(?:(\d+)\s*s(?:ec(?:ond)?s?)?)?$/i;
+
+function dated(year: number, month: number, day: number, clock: { h: number; m: number; s: number } | null, zone: string): number | null {
+  if (clock === null || month < 0 || month > 11 || day < 1 || day > 31) return null;
+  const utc = Date.UTC(year, month, day, clock.h, clock.m, clock.s);
+  if (new Date(utc).getUTCDate() !== day) return null;
+  const minutes = zoneMinutes(zone);
+  return minutes === null ? utc + LATEST_ZONE_MS : utc - minutes * 60_000;
+}
+
+/** The latest instant a printed reset can be, or null when nothing places it in time. */
+export function resetInstant(reset: Reset, seenAt: number | null): number | null {
+  const value = reset.value.trim();
+  if (reset.kind === 'in') {
+    const span = SPAN.exec(value);
+    if (span === null || seenAt === null || value === '') return null;
+    const [days, hours, minutes, seconds] = span.slice(1).map((part) => Number(part ?? '0')) as [number, number, number, number];
+    return seenAt + days * DAY + hours * HOUR + minutes * 60_000 + seconds * 1000;
+  }
+  const iso = ISO.exec(value);
+  if (iso !== null) {
+    return dated(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]), clockOf(iso[4]!, iso[5], iso[6], iso[7]), iso[8] ?? '');
+  }
+  const worded = WORDED.exec(value);
+  if (worded !== null) {
+    const month = MONTHS.indexOf((worded[1] ?? '').slice(0, 3).toLowerCase());
+    return dated(Number(worded[3]), month, Number(worded[2]), clockOf(worded[4]!, worded[5], worded[6], worded[7]), worded[8] ?? '');
+  }
+  const bare = BARE.exec(value);
+  if (bare === null || seenAt === null || (bare[2] === undefined && bare[4] === undefined)) return null;
+  const clock = clockOf(bare[1]!, bare[2], bare[3], bare[4]);
+  if (clock === null) return null;
+  const minutes = zoneMinutes(bare[5] ?? '');
+  // With no zone, the next such clock anywhere is at most a day after the wall was first read.
+  if (minutes === null) return seenAt + DAY;
+  const midnight = Math.floor((seenAt + minutes * 60_000) / DAY) * DAY - minutes * 60_000;
+  const today = midnight + clock.h * HOUR + clock.m * 60_000 + clock.s * 1000;
+  return today > seenAt ? today : today + DAY;
+}
+
+/** Whether the wall a screen shows still holds. A wall drawn over no readable input box (a menu,
+ *  a dialog) is never past: nothing could be typed there. With no context it always holds. */
+export function limitStateOf(cli: string, text: string | null | undefined, screen: Screen, context: LimitContext | undefined): LimitState {
+  if (screen.kind !== 'rate limit') return 'none';
+  if (context === undefined || screen.reset === null || typeof text !== 'string') return 'holds';
+  const key = resetKey(screen.reset);
+  const at = resetInstant(screen.reset, context.seenAt?.(screen.reset.value) ?? null);
+  if (at === null || context.now < at) return 'holds';
+  const box = classifyComposer(cli, text.split('\n')).kind;
+  if (box !== 'idle' && box !== 'unsent') return 'holds';
+  const woken = context.woken ?? null;
+  return woken !== null && woken.reset === key && context.now - woken.at >= LIMIT_WAKE_GRACE_MS ? 'raised' : 'unproven';
+}
+
+/** The dot-named record of the one wake typed past a reset: never read as a message. */
+export function limitWakePath(mailDir: string): string {
+  return join(mailDir, '.limit-wake.json');
+}
+
+export function readLimitWake(mailDir: string): LimitWake | null {
+  try {
+    const parsed = JSON.parse(readFileSync(limitWakePath(mailDir), 'utf8')) as { reset?: unknown; at?: unknown };
+    return typeof parsed.reset === 'string' && typeof parsed.at === 'number' && Number.isFinite(parsed.at)
+      ? { reset: parsed.reset, at: parsed.at }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Records the one wake for this reset, before its first key. False when it already ran, or when
+ *  the record cannot be written: no wake is typed then. */
+export function claimLimitWake(mailDir: string, reset: Reset, now: number): boolean {
+  const key = resetKey(reset);
+  if (readLimitWake(mailDir)?.reset === key) return false;
+  const path = limitWakePath(mailDir);
+  const next = `${path}.${String(process.pid)}.tmp`;
+  try {
+    mkdirSync(mailDir, { recursive: true });
+    writeFileSync(next, `${JSON.stringify({ reset: key, at: now })}\n`, { mode: 0o600 });
+    renameSync(next, path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Gives the wake back when no key of it reached the pane. */
+export function releaseLimitWake(mailDir: string): void {
+  const path = limitWakePath(mailDir);
+  const next = `${path}.${String(process.pid)}.tmp`;
+  try {
+    writeFileSync(next, '{}\n', { mode: 0o600 });
+    renameSync(next, path);
+  } catch {
+    // The wake stays spent: the wall holds rather than a second one being typed.
+  }
+}
+
+/** One seat's context: when its wall was first read, by the ledger (a profile's wall) or the
+ *  out-of-tokens mark (any other), and the one wake already typed past it. */
+export function limitContextOf(dir: string, session: string, seat: string, now: number): LimitContext {
+  return {
+    now,
+    seenAt: (reset) => {
+      const entry = readBlockingLedger(dir).sessions[session]?.[seat];
+      if (entry !== undefined && entry.condition.includes(reset)) return entry.since;
+      const mark = tokenMarkSeen(dir, seat);
+      return mark !== null && mark.reset === reset ? mark.since : null;
+    },
+    woken: readLimitWake(seatMailDirIn(dir, session, seat)),
+  };
+}

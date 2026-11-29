@@ -15,6 +15,7 @@ import type { LivenessThresholds } from '../settings/inherit.ts';
 import type { Live } from '../status/compare.ts';
 import type { SessionState } from '../state.ts';
 import type { ModelRecipe, RuleDonor } from '../swap/rule.ts';
+import type { LimitState } from '../quota/limit-reset.ts';
 import type { Machine } from './machine.ts';
 import type { Screen } from './screen.ts';
 import type { QueueDepths } from '../queues.ts';
@@ -125,6 +126,9 @@ export type SeatObservation = {
   // Parked or stopped: watched for attention, unsent text and model drift; idle is skipped.
   parked: boolean;
   stopped: boolean;
+  /** Whether a usage wall on the screen still holds (src/quota/limit-reset.ts). Absent: no wall,
+   *  or a pass with nothing to judge it by. */
+  limit?: LimitState;
   // The team's `.agents` folder when this pass records the out-of-tokens mark. Absent, the
   // check reports and writes no mark.
   agentsDir?: string;

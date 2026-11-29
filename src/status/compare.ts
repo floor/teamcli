@@ -21,16 +21,18 @@ import {
 import { seatAgent } from '../send/resolve.ts';
 import { strayWebhookOf } from '../send/webhook.ts';
 import { findTeams, teamIdOf, type TeamRecord } from '../registry/teams.ts';
-import { herdrUnreliable, profileFor } from '../profiles/index.ts';
+import { profileFor } from '../profiles/index.ts';
+import { processNameMatches } from '../clis.ts';
 import { reportedAgentIsCli } from '../launch/agent.ts';
 import type { SeatState, SessionState } from '../state.ts';
 import { pluralCount, type DifferenceWho } from '../output/text.ts';
 import { continuitySessionOf } from '../registry/resume.ts';
 import { watchLabel } from '../watch/pane.ts';
-import { wakeAge } from './wake.ts';
-import { ownBoxText, ownBoxWords } from '../watch/own-box.ts';
-import { readScreen, screenWord, type Screen } from '../watch/screen.ts';
-import { modelDiffers, recordSignedModel, runningModel, seatModel, wrapperSeat } from './statusline.ts';
+import type { LimitContext } from '../quota/limit-reset.ts';
+import { ownBoxWords } from '../watch/own-box.ts';
+import { readScreen } from '../watch/screen.ts';
+import { readSeatState } from './state-reading.ts';
+import { launchModelWhenUnread, modelDiffers, recordSignedModel, runningModel, seatModel, wrapperSeat } from './statusline.ts';
 
 // What herdr shows of a session. `screens` holds a pane's visible text, where it could be read;
 // `processes` each seat pane's process identity, where it was read, and null where herdr can't
@@ -44,6 +46,9 @@ export type Live = {
   screens: Record<string, string>;
   processes?: Record<string, PaneProcesses | null>;
   foreground?: Record<string, string[] | null>;
+  /** What is known of one seat's usage wall beside its screen (src/quota/limit-reset.ts). Absent,
+   *  a wall holds until its screen drops it. */
+  limits?: (seat: string) => LimitContext;
 };
 
 export type Row = {
@@ -202,115 +207,14 @@ export function orderAndAnnotateDifferences(differences: Difference[]): Differen
   return [...approval, ...rest];
 }
 
-/**
- * The closed set a row's STATE is spelled from, one word each with one source:
- *
- * - `working`, `ready`: the CLI is busy, or idle at its prompt — herdr's word, or the screen's
- *   for a profile herdr cannot report. herdr's `done` is `ready`: a finished turn nobody looked
- *   at is as free as an idle one, and delivery, wakes and swaps already read it so.
- * - `blocked: <reason>`: a usage wall, a model error, an API error that ends every turn, a full
- *   context, a dialog, or a recorded wait for the owner.
- * - `draft <age>`: the box holds a person's text. TeamCLI's own text is never a draft: the watch
- *   clears it, and the row reads `ready`.
- * - `exited`: the pane is back at its shell.
- * - `not running`: no pane holds the seat.
- * - `elsewhere (<host>)`: the registry places the team on another machine.
- * - `unknown`: no source answered; the one state that says "look at the pane".
- *
- * A row may add `, parked`, `, temporary` or `, paused` after the word. A seat the file stops
- * reads `stopped` and is shown only under `--all`.
- */
-export const STATE_WORDS = ['working', 'ready', 'blocked', 'draft', 'exited', 'not running', 'elsewhere', 'unknown'] as const;
-export type StateWord = (typeof STATE_WORDS)[number];
+export { STATE_WORDS, rowGone, stateWordOf, type StateWord } from './state-reading.ts';
 
-/** The closed-set word a row's state starts with, `stopped` for a seat the file stops, or null
- *  for a phrase outside the set. */
-export function stateWordOf(state: string): StateWord | 'stopped' | null {
-  if (state === 'stopped' || state.startsWith('stopped,')) return 'stopped';
-  for (const word of STATE_WORDS) {
-    if (state === word || state.startsWith(`${word}:`) || state.startsWith(`${word} `) || state.startsWith(`${word},`)) return word;
-  }
-  return null;
-}
-
-/** A seat no pane holds now: the file stops it, nothing runs it, or its CLI exited. */
-export function rowGone(state: string): boolean {
-  const word = stateWordOf(state);
-  return word === 'stopped' || word === 'not running' || word === 'exited';
-}
-
-/** The screens that wait on a person or a key: the reason a blocked row names. */
-const DIALOG_KINDS: ReadonlySet<Screen['kind']> = new Set<Screen['kind']>([
-  'permission', 'plan approval', 'confirmation', 'login', 'trust', 'question', 'exit question', 'vendor notice', 'feedback survey',
-]);
-
-/**
- * Why a seat is blocked, from its screen, or null when the screen shows no block. `base` is the
- * word herdr (or, for a profile herdr cannot report, the screen) gives the seat. A wall that
- * names its own reason — out of tokens, a full context — stands whatever that word is; a plain
- * quota wall, a model fault and a repeated API error stand once the prompt is back (`quiet`) or
- * the word is already `blocked`; a dialog stands unless a turn is running.
- */
-function blockedReason(screen: Screen, base: string): string | null {
-  const quiet = base === 'idle' || base === 'done';
-  const settled = quiet || base === 'blocked';
-  if (screen.kind === 'rate limit') {
-    const reset = screen.reset === null ? '' : `, resets ${screen.reset.kind} ${screen.reset.value}`;
-    if (screen.reason !== undefined) return `${screen.reason}${reset}`;
-    if (!settled) return null;
-    return screen.reset === null ? 'quota, no reset time named' : `quota${reset}`;
-  }
-  if (screen.kind === 'provider error' && settled) {
-    if (screen.reason === 'repeated-api-error') return `API Error ${screen.status ?? '?'} on repeated turns`;
-    if (screen.reason === 'model') return 'model error';
-    return base === 'blocked' ? 'provider error' : null;
-  }
-  if (DIALOG_KINDS.has(screen.kind) && base !== 'working') return `dialog (${screen.kind})`;
-  if (base === 'blocked') return 'dialog';
-  return null;
-}
-
-/** One live seat's STATE, read from herdr's word and its screen. `draft` is the age in seconds
- *  of a person's text in the box (null when no watch pass has recorded when it appeared), absent
- *  when the box holds none; `ownBox` names TeamCLI's own leftover, which reads `ready`. `odd` is
- *  a herdr word outside its own set, said in a note. */
-type LiveState = {
-  state: string;
-  screen: Screen;
-  draft?: number | null;
-  ownBox: ReturnType<typeof ownBoxText>;
-  odd?: string;
-};
-
-function liveStateOf(input: {
-  cli: string;
-  name: string;
-  status: string;
-  screenText: string | undefined;
-  unsentSince: string | undefined;
-  now: Date;
-}): LiveState {
-  const screen = readScreen(input.cli, input.screenText);
-  const base = herdrUnreliable(input.cli) ? screenWord(screen) : input.status;
-  const reason = blockedReason(screen, base);
-  if (reason !== null) return { state: `blocked: ${reason}`, screen, ownBox: null };
-  if (base === 'working') return { state: 'working', screen, ownBox: null };
-  if (base === 'idle' || base === 'done') {
-    if (screen.kind !== 'unsent') return { state: 'ready', screen, ownBox: null };
-    // A box holding exactly a line TeamCLI typed is its own leftover (src/watch/own-box.ts): the
-    // watch clears it, and it is never a person's draft.
-    const ownBox = ownBoxText(input.cli, input.name, input.screenText);
-    if (ownBox !== null) return { state: 'ready', screen, ownBox };
-    const since = input.unsentSince === undefined ? NaN : Date.parse(input.unsentSince);
-    const age = Number.isNaN(since) ? null : Math.max(0, Math.floor((input.now.getTime() - since) / 1000));
-    return { state: `draft ${age === null ? '?' : wakeAge(age)}`, screen, draft: age, ownBox: null };
-  }
-  return {
-    state: 'unknown',
-    screen,
-    ownBox: null,
-    ...(base !== '' && base !== 'unknown' ? { odd: base } : {}),
-  };
+/** Whether the program in a pane is the seat's own CLI, by herdr's kind or, where herdr names
+ *  none, by the foreground program's name. Neither known is no proof. */
+function runsSeatCli(seat: Seat, agent: HerdrAgent, live: Live): boolean {
+  const names = profileFor(seat.cli)?.processNames ?? [];
+  if (agent.agent !== null && agent.agent !== '') return reportedAgentIsCli(agent.agent, seat.cli, names);
+  return (live.foreground?.[agent.pane] ?? []).some((name) => processNameMatches(name, names));
 }
 
 /** How a pass found a seat's pane. */
@@ -361,13 +265,13 @@ export function bindSeats(
     const conversation = continuitySessionOf(continuityIds, seat.name, recorded?.agent_session);
     if (conversation === undefined || conversation === '') continue;
     const found = live.agents.filter((agent) => !taken.has(agent.pane) && agent.session === conversation
-      && (agent.name === seat.name || tieable(seat, agent)));
+      && (agent.name === seat.name || (foreign(agent) && runsSeatCli(seat, agent, live))));
     if (found.length === 1) bind(seat.name, found[0] as HerdrAgent, 'conversation');
   }
   for (const seat of team.seats) {
     if (bound.has(seat.name)) continue;
     // herdr's own name is its word for the pane: it is taken whatever else this pass bound.
-    const named = live.agents.find((agent) => agent.name === seat.name);
+    const named = live.agents.find((agent) => agent.name === seat.name && !taken.has(agent.pane));
     if (named !== undefined) bind(seat.name, named, 'name');
   }
   // The start folder is a tie-break only where it is the seat's alone: a lobby or the team root
@@ -381,9 +285,8 @@ export function bindSeats(
     if (bound.has(seat.name)) continue;
     const folder = state.seats[seat.name]?.start_cwd;
     if (folder === undefined || folders.get(folder) !== 1) continue;
-    const names = profileFor(seat.cli)?.processNames ?? [];
     const found = live.agents.filter((agent) => !taken.has(agent.pane) && tieable(seat, agent) && agent.cwd === folder
-      && reportedAgentIsCli(agent.agent, seat.cli, names));
+      && runsSeatCli(seat, agent, live));
     if (found.length === 1) bind(seat.name, found[0] as HerdrAgent, 'folder');
   }
   // A workspace id is the weakest tie: a pane there that carries another conversation than the
@@ -578,10 +481,9 @@ export function compare(
       const verdict = seatProcessVerdict(recorded?.launched, processes);
       // A pane back at its shell holds no CLI: the seat exited, whatever bound it here.
       if (verdict === 'gone') {
-        const found = notLaunched(seat, agent.pane, live.screens[agent.pane]);
+        const found = notLaunched(seat, agent.pane);
         rows.push({ ...found.row, ...idField });
         differences.push(found.difference);
-        if (found.note) notes.push(found.note);
         continue;
       }
       // The registry's binding speaks for the seat where a record exists; the state's own copy
@@ -594,12 +496,19 @@ export function compare(
         liveSession: agent.session,
       });
       // A process TeamCLI did not launch is still the seat while its conversation is the seat's,
-      // or while the pane bound to it runs the seat's own CLI: herdr resuming a pane after a
-      // restart puts a new process there and keeps the seat. How the process started is launch
-      // history, for `team status --seat`. Only a pane whose CLI is another one is not read.
-      const cliOnPane = agent.agent === null || agent.agent === ''
-        || reportedAgentIsCli(agent.agent, seat.cli, profileFor(seat.cli)?.processNames ?? []);
-      if (verdict === 'replaced' && continuity !== 'restored' && binding.by !== 'conversation' && !cliOnPane) {
+      // or, where one side names no conversation, while the pane this session's state recorded
+      // for the seat runs the seat's own CLI: herdr resuming a pane after a restart puts a new
+      // process there and keeps the seat. How the process started is launch history. A pane that
+      // runs another conversation or another CLI, or that only wears the seat's name, is not read.
+      const otherConversation = recordedSession !== undefined && recordedSession !== ''
+        && agent.session !== undefined && agent.session !== '' && agent.session !== recordedSession;
+      // Records that disagree bind nothing, and neither does a launcher the host resumed without:
+      // its process may run on another endpoint, which no pane or CLI name shows.
+      const refused = continuityIds?.get(declared.name) === null && recorded?.agent_session !== undefined && recorded.agent_session !== '';
+      const sameSeat = continuity === 'restored' || binding.by === 'conversation'
+        || (!otherConversation && !refused && !usesLauncher(seat)
+          && (binding.by === 'folder' || recorded?.pane === agent.pane) && runsSeatCli(seat, agent, live));
+      if (verdict === 'replaced' && !sameSeat) {
         const found = cannotTie(seat, agent.pane, live.screens[agent.pane], team, recorded?.pane === agent.pane,
           restoreProofAt(seat, recorded, live, agent.pane, recordedSession, route === undefined ? undefined : restoreWorktreeOf(team, route.root, state, seat.name)));
         rows.push({ ...found.row, ...idField });
@@ -611,6 +520,22 @@ export function compare(
       if (verdict === 'replaced') {
         const unproven = channelPushUnprovenNote(seat, team);
         if (unproven !== undefined) notes.push(unproven);
+      }
+      // The conversation came back without the program the launch line names. Said here; the
+      // seat is still the running one, and nothing in this report starts it. For a lead's own
+      // seat no per-seat restart is offered (a lead is never removed or restarted alone), and
+      // the whole-team restart it would take is never the repair: the note says what the
+      // process is, and the lead reads it.
+      if (continuity === 'restored' && usesLauncher(seat)) {
+        if (isLeadSeat(team, seat.name)) {
+          notes.push(`${seat.name}: started by a launcher; team cannot tell its process from the one it launched`);
+        } else {
+          differences.push({
+            what: `${seat.name}: its launch line starts a launcher, and the process in its pane is not the one team launched`,
+            repair: `team restart ${seat.name}`,
+            needs: 'approve',
+          });
+        }
       }
       // The pane is the seat's by its conversation, folder or workspace, and herdr has lost the
       // seat's name for it. A recorded launch on its own pane that the restore proof holds is
@@ -626,7 +551,10 @@ export function compare(
             }
           : {
               what: `${seat.name}: the agent in ${agent.pane} is ${agent.name ? `named "${agent.name}"` : 'unnamed'}`,
-              repair: herdrCommand(session, 'agent', 'rename', agent.pane, seat.name),
+              // A name herdr gives one pane only: where another pane wears it, the rename fails.
+              repair: live.agents.some((other) => other.name === seat.name)
+                ? 'look at the two panes'
+                : herdrCommand(session, 'agent', 'rename', agent.pane, seat.name),
             });
       }
       // A ready seat with no identity is not relaunched by `up` when its model differs. A seat
@@ -693,8 +621,9 @@ export function compare(
         continue;
       }
       const screenText = live.screens[agent.pane];
-      const reading = liveStateOf({
+      const reading = readSeatState({
         cli: seat.cli, name: seat.name, status: agent.status, screenText, unsentSince: recorded?.unsent_since, now,
+        ...(live.limits === undefined ? {} : { limits: live.limits(seat.name) }),
       });
       const screen = reading.screen;
       const isUnsent = reading.draft !== undefined;
@@ -795,10 +724,9 @@ export function compare(
     const verdict = seatProcessVerdict(recorded?.launched, paneProc);
     if (held && verdict === 'gone') {
       claimed.add(held);
-      const { row, difference, note } = notLaunched(seat, held, live.screens[held]);
+      const { row, difference } = notLaunched(seat, held);
       rows.push({ ...row, ...idField });
       differences.push(difference);
-      if (note) notes.push(note);
       continue;
     }
     if (held && verdict === 'replaced') {
@@ -899,8 +827,9 @@ export function compare(
       // The cli comes from the like-seat, as the model string does, and so does the pool a
       // temporary seat spends; a like-seat gone reads nothing.
       const likeCli = likeSeat?.cli ?? '';
-      const reading = liveStateOf({
+      const reading = readSeatState({
         cli: likeCli, name, status: agent.status, screenText: live.screens[agent.pane], unsentSince: recorded.unsent_since, now,
+        ...(live.limits === undefined ? {} : { limits: live.limits(name) }),
       });
       const tempScreen = reading.screen;
       rows.push({
@@ -937,10 +866,13 @@ export function compare(
 
   for (const agent of live.agents) {
     if (claimed.has(agent.pane) || labels.get(agent.workspace) === watchLabel(team.project)) continue;
-    differences.push({
-      what: `${agent.name ?? `an unnamed ${agent.agent ?? 'agent'}`} (${agent.pane}) is running and is not in the file`,
-      repair: 'add the seat to the file, or close it',
-    });
+    const wears = bindings.get(agent.name ?? '');
+    differences.push(wears !== undefined
+      ? { what: `${agent.name} (${agent.pane}) wears the seat's name, and the seat's conversation is in ${wears.agent.pane}`, repair: 'look at the two panes' }
+      : {
+          what: `${agent.name ?? `an unnamed ${agent.agent ?? 'agent'}`} (${agent.pane}) is running and is not in the file`,
+          repair: 'add the seat to the file, or close it',
+        });
   }
 
   for (const [task, worktree] of Object.entries(state.worktrees)) {
@@ -1153,13 +1085,12 @@ function cannotTieRow(
     ? `${seat.name}: its pane runs ${running.model} ${running.version}; that process is not the one team launched`
     : undefined;
   const differs = running !== null && modelDiffers(running, seat);
-  // No source this pass trusts reads the seat here: the state says to look at the pane, and the
-  // model is the one the screen names, or the declaration marked unread.
+  // No source this pass trusts reads the seat here: the state says to look at the pane.
   const row: Row = {
     name: seat.name,
     untrusted: true,
     state: 'unknown',
-    model: running ? `${running.model} ${running.version}` : `${seat.display}?`,
+    model: '-',
     pane,
   };
   // The shared proof holds: the pane is the seat's own conversation, or — with no session id on
@@ -1236,8 +1167,7 @@ function restoredProcessWhat(
 function notLaunched(
   seat: Seat,
   pane: string,
-  _screen: string | undefined,
-): { row: Row; difference: Difference; note?: string } {
+): { row: Row; difference: Difference } {
   return {
     row: { name: seat.name, state: 'exited', model: seat.display, pane },
     difference: {
@@ -1277,9 +1207,22 @@ function modelOf(
   // declaration, so the display read stands.
   const running = record ? recordSignedModel(seat, record, screen) : seatModel(seat, screen);
   if (!running) {
+    // A profile may say the launch line's model stands when the screen names none: its column
+    // shows it labelled, and the note says where the name comes from.
+    if (launchModelWhenUnread(seat.cli)) {
+      notes.push(`${seat.name}: its screen shows no model; the launch line's ${seat.display} stands`);
+      return `${seat.display} (from launch)`;
+    }
     // A screen that names no model is never shown as though it had been read: the column keeps
-    // the declared one — the registry's, the launch line's, or the file's — with a trailing `?`.
-    return `${seat.display}?`;
+    // the seat's declared display and marks both halves — declared, and unread. A registry
+    // record's declaration is named as the registry's; without one the file's (or the state's
+    // retained) declaration stands, still marked as a declaration and never as a reading.
+    if (record !== undefined) {
+      notes.push(`${seat.name}: its screen shows no model; the registry declares ${seat.display}, and the screen reading is unread`);
+    } else {
+      notes.push(`${seat.name}: its screen shows no model; the declared ${seat.display} stands, and the screen reading is unread`);
+    }
+    return `${seat.display} (declared, unread)`;
   }
   // What the pane shows against what the file promises, effort included: the word the screen
   // prints is the observed one, and a screen printing none leaves the file's word standing —

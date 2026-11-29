@@ -16,7 +16,8 @@ is not the owner's writes nothing at all.
 
 A row's STATE is one word from a closed set, and each word has one source:
 
-- `working` and `ready`: the CLI is busy, or idle at its prompt — herdr's word. herdr's `done`
+- `working` and `ready`: the CLI is busy, or idle at its prompt — herdr's word, and
+  `ready: screen not recognised` when the screen under it is one the profile cannot read. herdr's `done`
   (a finished turn nobody has looked at) is `ready`: delivery, wakes, lead notices, restores and
   swaps treat it exactly as idle, and so does the row, in the table and in `--json` alike.
 - `blocked: <reason>`: a usage wall (`quota, resets at <time>`, `out of tokens`, or a full
@@ -40,9 +41,9 @@ the screen's instead of herdr's: the idle table reads `ready`, a running turn `w
 screen the profile reads `blocked`, and a screen the profile cannot read `unknown`. `team check`
 and the watch take their state and attention from the same reading.
 
-A seat's model is the one its CLI reports on its screen, checked against the file's. A screen
-that names none is never a difference: the column shows the declared model with a trailing `?`
-— the registry record's declaration when one exists, otherwise the launch line's, the file's or
+A seat's model is the one its screen names, checked against the file's. A screen that names none
+is a note, never a difference: the column shows the seat's declared display marked
+`(declared, unread)` — the registry record's declaration when one exists, otherwise the file's or
 the state's retained one — so the value is never presented as a reading the screen confirmed.
 
 Each pass binds a seat to its pane by the conversation its records bind — its registry record
@@ -52,17 +53,24 @@ herdr session, or a state naming another session than the record, binds nothing,
 copy never overrules a record it disagrees with. Where no pane holds that conversation, herdr's
 name for the seat binds it, then the pane running the seat's CLI in the seat's own start folder
 (a folder no other seat starts in), then a pane in the workspace the state recorded that carries
-no other conversation. A pane bound so that lost its herdr name is read as the seat, and the
-difference is `<seat>: the agent in <pane> is unnamed`, repaired with the rename.
+no other conversation. A pane id binds a seat only inside the session that recorded it, never
+alone. A pane bound so that lost its herdr name is read as the seat, and the difference is
+`<seat>: the agent in <pane> is unnamed`, repaired with the rename, or by looking at both panes
+when another pane wears the seat's name.
 
 A pane herdr resumed after a restart — a new shell pid, a process `team` did not launch — is the
-seat while it runs the seat's own CLI: how the process started is launch history, never a row
-state. A pane that runs another CLI, or a program herdr reports as no agent, reads `unknown` with
+seat while it holds the seat's conversation, or, where no conversation is known on one side, while
+it is the pane the state recorded and runs the seat's own CLI: how the process started is launch
+history, never a row state. A pane that runs another conversation or another CLI, whose records
+disagree, or whose seat starts through a launcher and names no conversation, reads `unknown` with
 a difference: `team restart <seat> --abandon` for a seat that is not a lead while herdr still
 names that seat on the pane the state recorded, `look at the pane` where it does not, and, for a
 lead's own seat, a note naming what the pane runs and no difference at all. The flag is named in
 the repair, never assumed: a plain restart only leaves that pane as it is, and `--abandon` is
-what takes the process in front. Nothing either report says starts a seat.
+what takes the process in front. A launcher seat whose conversation came back without its launcher
+keeps its own difference, `<seat>: its launch line starts a launcher, and the process in its pane
+is not the one team launched`, repaired with `team restart <seat>` (a note for a lead's own seat).
+Nothing either report says starts a seat.
 
 A seat no source has heard from past the blind threshold — five minutes shipped, tightened by the
 machine, an entity, a project, the team or the seat, and opened again only by a project — counts

@@ -173,8 +173,11 @@ describe('IDENTITY: a seat is bound by its conversation, its name, then its own 
     const state = material();
     delete state.seats['implementer-glm']!.launched;
     expect(bindSeats(teamFile(), state, live).get('implementer-glm')).toMatchObject({ by: 'conversation', agent: { pane: 'w9:p1' } });
-    // A recorded launch is tied off its name only on its own pane, by the restore proof.
-    expect(bindSeats(teamFile(), material(), live).get('implementer-glm')).toMatchObject({ by: 'name', agent: { pane: 'w2M:p1' } });
+    // So it is with a recorded launch, whose own pane now runs another conversation.
+    expect(bindSeats(teamFile(), material(), live).get('implementer-glm')).toMatchObject({ by: 'conversation', agent: { pane: 'w9:p1' } });
+    const lines = run(material(), live).differences;
+    expect(lines.find((one) => one.what === 'implementer-glm: the agent in w9:p1 is unnamed')?.repair).toBe('look at the two panes');
+    expect(lines.find((one) => one.what.startsWith('implementer-glm (w2M:p1) wears'))?.what).toContain('conversation is in w9:p1');
   });
 
   test('a pane herdr resumed with new pids and the seat\'s own CLI is the seat, never "restored, not launched by team"', () => {
@@ -249,17 +252,8 @@ describe('STATE: one word from the closed set', () => {
   });
 });
 
-describe('MODEL: the one the CLI reports; the declaration with a trailing ? only when unread', () => {
+describe('a Codex box under the agents hint is read', () => {
   test('a Codex status row that ends in the agents hint names its model', () => {
-    expect(rowOf(run(material(), materialLive()), 'builder-codex')?.model).toBe('GPT Sol 6.1');
-  });
-
-  test('a screen naming no model shows the declaration with ?, never "(declared, unread)" or -', () => {
-    const result = run(material(), materialLive());
-    expect(rowOf(result, 'implementer-glm')?.model).toBe('GLM 5.3?');
-    for (const row of result.rows) {
-      expect(row.model).not.toContain('declared, unread');
-      expect(row.model).not.toBe('-');
-    }
+    expect(rowOf(run(material(), materialLive()), 'builder-codex')).toMatchObject({ state: 'ready', model: 'GPT Sol 6.1' });
   });
 });

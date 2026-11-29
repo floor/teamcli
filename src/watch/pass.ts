@@ -23,6 +23,7 @@ import type { Tempo } from '../file/sections/tempo.ts';
 import { pauseText, type PauseRecord, type SessionState } from '../state.ts';
 import type { Live } from '../status/compare.ts';
 import { workspaceLabel } from '../file/sections/seats.ts';
+import { limitStateOf } from '../quota/limit-reset.ts';
 import { recordSignedModel, runningModel, seatModel } from '../status/statusline.ts';
 import { liveDisplayAgent } from './seat-label.ts';
 import { seatCanWork, type SeatWorkRestart } from './seat-can-work.ts';
@@ -604,6 +605,10 @@ export function pass({
       blocked: blockedUnsent,
       stopped,
       ...(agentsDir === undefined ? {} : { agentsDir }),
+      ...(() => {
+        const limit = live.limits === undefined ? 'none' : limitStateOf(cli, pane, screen, live.limits(name));
+        return limit === 'none' ? {} : { limit };
+      })(),
       ...(seat?.role === undefined ? {} : { role: seat.role }),
       attention: attentionOf(screen, agent.status, quiet, theirWord),
       dialogText: questionText(cli, pane),

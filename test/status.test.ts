@@ -230,9 +230,9 @@ describe('team status', () => {
   test('a team that matches its file reads clean, hides stopped seats by default, shows them under --all, and exits 0', async () => {
     const { code, out } = await status();
     expect(out).toContain('team acme-web, session "acme-web"');
-    expect(out).toContain('  SEAT                     STATE          MODEL                 PANE   REACH  WAKE');
-    // An unread screen keeps the declared display with a trailing `?`; herdr's word stands.
-    expect(out).toMatch(new RegExp(`codex-acme\\s+ready, parked\\s+GPT-6 Sol\\?\\s+${paneOf(built(), 'codex-acme')}\\s+typed\\s+typed-wake`));
+    expect(out).toContain('  SEAT                     STATE          MODEL                                   PANE   REACH  WAKE');
+    // An unread screen keeps the declared display marked declared and unread together; herdr's word stands.
+    expect(out).toMatch(new RegExp(`codex-acme\\s+ready, parked\\s+GPT-6 Sol \\(declared, unread\\)\\s+${paneOf(built(), 'codex-acme')}\\s+typed\\s+typed-wake`));
     expect(out).toMatch(new RegExp(`claude-coordinator-acme\\s+working\\s+Claude Opus 5\\.5\\s+${paneOf(built(), 'claude-coordinator-acme')}\\s+typed\\s+!pull-on-turn`));
     expect(out).toMatch(/codex-acme\s+ready, parked/);
     expect(out).not.toMatch(/grok-acme\s+stopped/);
@@ -269,7 +269,7 @@ describe('team status', () => {
     expect(await runStatus(['--file', file], io, { ...sources, home })).toBe(1);
     // The class is the same word, flagged; the notes say what the class cannot: the inbox will
     // serve the drop on the seat's next turn, and it has been waiting five minutes.
-    expect(io.out).toMatch(new RegExp(`codex-acme\\s+ready, parked\\s+GPT-6 Sol\\?\\s+${paneOf(built(), 'codex-acme')}\\s+typed\\s+typed-wake \\(inbox, unread 5m\\)`));
+    expect(io.out).toMatch(new RegExp(`codex-acme\\s+ready, parked\\s+GPT-6 Sol \\(declared, unread\\)\\s+${paneOf(built(), 'codex-acme')}\\s+typed\\s+typed-wake \\(inbox, unread 5m\\)`));
     expect(io.out).toMatch(new RegExp(`${paneOf(built(), 'claude-coordinator-acme')}\\s+typed\\s+!pull-on-turn\\n`));
 
     const jsonIo = testIo(dir, { kind: 'owner' });
@@ -315,10 +315,9 @@ describe('team status', () => {
     expect(io.out).toContain('note: codex-acme: queued, not woken — 1 unread; its oldest unread drop has waited 11m, past the 60s unread window; no typed wake has delivered it yet; a busy or drafted composer keeps it in the bus inbox');
   });
 
-  test('a seat whose model can\'t be read is the declaration with ?, never a difference or a note', async () => {
+  test('a seat whose model can\'t be read is a note, not a difference', async () => {
     const { code, out } = await status();
-    expect(out).toMatch(/codex-acme\s+ready, parked\s+GPT-6 Sol\?\s/);
-    expect(out).not.toContain('its screen shows no model');
+    expect(out).toContain('note: codex-acme: its screen shows no model; the declared GPT-6 Sol stands, and the screen reading is unread');
     expect(code).toBe(0);
   });
 
@@ -523,7 +522,7 @@ describe('team status', () => {
     const screen = codexScreen('idle').replace('GPT-5.6-Terra medium ·', 'GPT-9-Nova medium ·');
     live = { ...built(), screens: { ...built().screens, 'w2:p1': screen } };
     const { code, out } = await status();
-    expect(out).toMatch(/codex-acme\s+ready, parked\s+GPT-6 Sol\?\s/);
+    expect(out).toContain('note: codex-acme: its screen shows no model; the declared GPT-6 Sol stands, and the screen reading is unread');
     expect(out).not.toContain('codex-acme runs');
     expect(code).toBe(0);
   });
@@ -558,7 +557,7 @@ describe('team status', () => {
     // Both count instances carry the wrapper; the one with a screen shows the declaration, and
     // the one with no screen keeps the unread suffix the caller's missing version earns it.
     expect(out).toMatch(new RegExp(`deepseek-acme\\s+ready\\s+GLM 5\\.3\\s+${pane}`));
-    expect(out).toMatch(new RegExp(`deepseek-acme-2\\s+ready\\s+GLM 5\\.3\\?\\s+${second}`));
+    expect(out).toMatch(new RegExp(`deepseek-acme-2\\s+ready\\s+GLM 5\\.3 \\(declared, unread\\)\\s+${second}`));
     expect(out).not.toMatch(/deepseek-acme\s+done\s+Claude/);
     expect(out).not.toContain('note: deepseek-acme:');
     expect(code).toBe(0);
@@ -578,8 +577,8 @@ describe('team status', () => {
       const pane = paneOf(shown, 'deepseek-acme');
       live = { ...shown, screens: { ...shown.screens, [pane]: claudeScreen('Opus 5.5') } };
       const { code, out } = await status();
-      expect(out).toMatch(new RegExp(`deepseek-acme\\s+ready\\s+GLM 5\\.3\\?\\s+${pane}`));
-      expect(out).not.toContain('its screen shows no model');
+      expect(out).toMatch(new RegExp(`deepseek-acme\\s+ready\\s+GLM 5\\.3 \\(declared, unread\\)\\s+${pane}`));
+      expect(out).toContain('note: deepseek-acme: its screen shows no model; the declared GLM 5.3 stands, and the screen reading is unread');
       expect(code).toBe(0);
     }
   });
@@ -596,8 +595,8 @@ describe('team status', () => {
     const pane = paneOf(shown, 'deepseek-acme');
     live = { ...shown, screens: { ...shown.screens, [pane]: claudeScreen('Opus 5.5') } };
     const { code, out } = await status();
-    expect(out).toMatch(new RegExp(`deepseek-acme\\s+ready\\s+GLM 5\\.3\\?\\s+${pane}`));
-    expect(out).not.toContain('its screen shows no model');
+    expect(out).toMatch(new RegExp(`deepseek-acme\\s+ready\\s+GLM 5\\.3 \\(declared, unread\\)\\s+${pane}`));
+    expect(out).toContain('note: deepseek-acme: its screen shows no model; the declared GLM 5.3 stands, and the screen reading is unread');
     expect(code).toBe(0);
   });
 
@@ -635,9 +634,9 @@ describe('team status', () => {
       const pane = paneOf(shown, 'deepseek-acme');
       live = { ...shown, screens: { ...shown.screens, [pane]: wrapperPane(one.banner) + claudeScreen('Opus 5.5') } };
       const { code, out } = await status();
-      // The banner line is not the composer, so herdr's word stands (its done is ready); the
-      // model column is the reading this scene is about.
-      expect(out).toMatch(new RegExp(`deepseek-acme\\s+ready\\s+${one.row}\\s+${pane}`));
+      // The banner line is not the composer, so the row's state word alone is unread; the model
+      // column is the reading this scene is about.
+      expect(out).toMatch(new RegExp(`deepseek-acme\\s+ready: screen not recognised\\s+${one.row}\\s+${pane}`));
       expect(out).not.toContain('difference: deepseek-acme:');
       expect(code).toBe(0);
     }
@@ -1015,8 +1014,10 @@ describe('team status', () => {
     expect(doc.differences).toEqual([]);
     expect(doc.summary).toEqual({ differences: 0, owner_differences: 0 });
     expect(doc.notes).toEqual([
-      // The watch the state records: `status` lists it on every run. An unread model is the
-      // row's `?`, never a note.
+      'codex-acme: its screen shows no model; the declared GPT-6 Sol stands, and the screen reading is unread',
+      'deepseek-acme: its screen shows no model; the declared DeepSeek V4.1 Flash stands, and the screen reading is unread',
+      'deepseek-acme-2: its screen shows no model; the declared DeepSeek V4.1 Flash stands, and the screen reading is unread',
+      // The watch the state records, after the seats' notes: `status` lists it on every run.
       'watch: pane not recorded, pid 1, last heartbeat 60s ago',
     ]);
     // `state` is the row's STATE, the same closed-set word the table prints; each row also
@@ -1024,9 +1025,9 @@ describe('team status', () => {
     // table's STATE and SOURCE columns — and no `blind` key here: every row reads a word.
     expect(doc.rows).toEqual([
       { name: 'claude-coordinator-acme', state: 'working', seat_state: 'idle', seat_state_source: 'cli', seat_wake: PULL_ONLY, model: 'Claude Opus 5.5', pane: paneOf(built(), 'claude-coordinator-acme') },
-      { name: 'codex-acme', state: 'ready, parked', seat_state: 'idle', seat_state_source: 'herdr', seat_wake: TYPED_WAKE, model: 'GPT-6 Sol?', pane: paneOf(built(), 'codex-acme') },
-      { name: 'deepseek-acme', state: 'ready', seat_state: 'done', seat_state_source: 'herdr', seat_wake: PULL_ONLY, model: 'DeepSeek V4.1 Flash?', pane: paneOf(built(), 'deepseek-acme') },
-      { name: 'deepseek-acme-2', state: 'ready', seat_state: 'idle', seat_state_source: 'herdr', seat_wake: PULL_ONLY, model: 'DeepSeek V4.1 Flash?', pane: paneOf(built(), 'deepseek-acme-2') },
+      { name: 'codex-acme', state: 'ready, parked', seat_state: 'idle', seat_state_source: 'herdr', seat_wake: TYPED_WAKE, model: 'GPT-6 Sol (declared, unread)', pane: paneOf(built(), 'codex-acme') },
+      { name: 'deepseek-acme', state: 'ready', seat_state: 'done', seat_state_source: 'herdr', seat_wake: PULL_ONLY, model: 'DeepSeek V4.1 Flash (declared, unread)', pane: paneOf(built(), 'deepseek-acme') },
+      { name: 'deepseek-acme-2', state: 'ready', seat_state: 'idle', seat_state_source: 'herdr', seat_wake: PULL_ONLY, model: 'DeepSeek V4.1 Flash (declared, unread)', pane: paneOf(built(), 'deepseek-acme-2') },
     ]);
   });
 
@@ -1044,8 +1045,8 @@ describe('team status', () => {
 
     live = { ...live, screens: { ...live.screens, 'w10:p1': grokScreen('question') } };
     const asked = JSON.parse((await status('--json')).out) as { rows: { name: string; model: string; pane: string }[]; notes: string[] };
-    expect(asked.rows.find((row) => row.name === 'grok-acme')).toMatchObject({ model: 'Grok 4.7?', pane: 'w10:p1' });
-    expect(asked.notes.some((note) => note.includes('its screen shows no model'))).toBe(false);
+    expect(asked.rows.find((row) => row.name === 'grok-acme')).toMatchObject({ model: 'Grok 4.7 (from launch)', pane: 'w10:p1' });
+    expect(asked.notes).toContain("grok-acme: its screen shows no model; the launch line's Grok 4.7 stands");
   });
 
   test('--json: reports differences with exit 1 and the same structure', async () => {
@@ -1208,7 +1209,7 @@ describe('team status', () => {
       screens: { ...built().screens, 'w2:p1': 'Some unknown output without composer\n' },
     };
     const unknownRes = await status();
-    expect(unknownRes.out).toMatch(/codex-acme\s+ready, parked/);
+    expect(unknownRes.out).toMatch(/codex-acme\s+ready: screen not recognised, parked/);
     expect(unknownRes.out).toContain('difference: codex-acme: its launch stopped at "named"\n  repair: team up (it resumes the launch)');
     expect(unknownRes.out).not.toContain('draft');
   });
@@ -1406,23 +1407,23 @@ describe('a model the screen cannot show', () => {
       processes: { 'w10:p1': { shell: 400, foreground: [401] } },
     };
     const { out } = await status();
-    expect(out).toMatch(/cursor-acme\s+ready\s+gemini 4 argon\?/);
-    expect(out).not.toContain('its screen shows no model');
+    expect(out).toMatch(/cursor-acme\s+ready: screen not recognised\s+gemini 4 argon \(declared, unread\)/);
+    expect(out).toContain('cursor-acme: its screen shows no model; the registry declares gemini 4 argon, and the screen reading is unread');
     // No drift is claimed from an unread screen; the seat's only difference is the rules file
     // every seat in this fixture lacks under the home read.
     expect(out).not.toContain('difference: cursor-acme: running');
-    // The control: a seat with no registry record carries the same unread marking — the
-    // declared display with `?`, never a reading.
-    expect(out).toMatch(/codex-acme\s+ready, parked\s+GPT-6 Sol\?\s+w2:p1/);
+    // The control: a seat with no registry record carries the same declared-unread marking —
+    // the declared display, never a reading, and never the bare marker either.
+    expect(out).toMatch(/codex-acme\s+ready, parked\s+GPT-6 Sol \(declared, unread\)\s+w2:p1/);
     const doc = JSON.parse((await status('--json')).out);
     expect(doc.rows.find((row: { name: string }) => row.name === 'cursor-acme')).toMatchObject({
-      state: 'ready',
-      model: 'gemini 4 argon?',
+      state: 'ready: screen not recognised',
+      model: 'gemini 4 argon (declared, unread)',
       pane: 'w10:p1',
     });
     // The document carries the same wording for both branches, unregistered seats included.
     expect(doc.rows.find((row: { name: string }) => row.name === 'codex-acme')).toMatchObject({
-      model: 'GPT-6 Sol?',
+      model: 'GPT-6 Sol (declared, unread)',
       pane: 'w2:p1',
     });
   });
@@ -1490,11 +1491,11 @@ describe('a pane that no longer holds the process team launched', () => {
     expect(readable.out).not.toContain('not the one team launched');
     live = { ...built(), processes: { 'w2:p1': { shell: 400, foreground: [500] } } };
     const unread = await status();
-    expect(unread.out).toMatch(/codex-acme\s+ready, parked\s+GPT-6 Sol\?\s+w2:p1/);
+    expect(unread.out).toMatch(/codex-acme\s+ready, parked\s+GPT-6 Sol \(declared, unread\)\s+w2:p1/);
     expect(unread.out).not.toContain('difference: codex-acme');
   });
 
-  test('replaced by another CLI than the seat\'s: unknown, never idle, never under the declared model as read', async () => {
+  test('replaced by another CLI than the seat\'s: unknown, never idle, never under the declared model', async () => {
     recordCodex();
     // herdr reports Claude Code in the pane the Codex seat recorded: a program team did not
     // launch, and not the seat's CLI.
@@ -1502,7 +1503,7 @@ describe('a pane that no longer holds the process team launched', () => {
     live = { ...built(), agents, processes: { 'w2:p1': { shell: 400, foreground: [500] } } };
     const { code, out } = await status();
     expect(code).toBe(1);
-    expect(out).toMatch(/codex-acme\s+unknown\s+GPT-6 Sol\?\s+w2:p1/);
+    expect(out).toMatch(/codex-acme\s+unknown\s+-\s+w2:p1/);
     expect(out).not.toMatch(/codex-acme\s+ready/);
     expect(out).toContain(
       'difference: codex-acme: its pane holds a process this record cannot tie to the launch\n' +
@@ -1520,7 +1521,7 @@ describe('a pane that no longer holds the process team launched', () => {
       seat_state_source: 'none',
       seat_wake: TYPED_WAKE,
       blind: true,
-      model: 'GPT-6 Sol?',
+      model: '-',
       pane: 'w2:p1',
     });
   });
@@ -1593,9 +1594,9 @@ describe('a pane that no longer holds the process team launched', () => {
       expect(out).toMatch(/codex-acme\s+ready/);
     });
 
-    // The records that disagree bind no conversation: the pane is the seat by herdr's name and
-    // its own CLI alone (the binding is pinned in test/status-state-identity.test.ts).
     test('a state copy that agrees with the pane does not overrule a record that disagrees', async () => {
+      // The state says `kept`, which is what herdr reports; the record says `other`. The two
+      // team-owned records disagree, so nothing ties the pane to the launch.
       recordCodex({ agent_session: 'kept' });
       registerRecord({ agentSession: 'other' });
       live = {
@@ -1604,8 +1605,8 @@ describe('a pane that no longer holds the process team launched', () => {
         processes: { 'w2:p1': { shell: 500, foreground: [501] } },
       };
       const { out } = await status();
-      expect(out).toMatch(/codex-acme\s+ready, parked\s+\S.*\s+w2:p1/);
-      expect(out).not.toContain('restored');
+      expect(out).toMatch(/codex-acme\s+unknown\s+-\s+w2:p1/);
+      expect(out).toContain('difference: codex-acme: its pane holds a process this record cannot tie to the launch');
     });
 
     test('a record that ran another CLI refuses, even under a state copy that agrees', async () => {
@@ -1617,14 +1618,12 @@ describe('a pane that no longer holds the process team launched', () => {
         processes: { 'w2:p1': { shell: 500, foreground: [501] } },
       };
       const { out } = await status();
-      expect(out).toMatch(/codex-acme\s+ready, parked\s+\S.*\s+w2:p1/);
-      expect(out).not.toContain('restored');
+      expect(out).toMatch(/codex-acme\s+unknown\s+-\s+w2:p1/);
+      expect(out).toContain('difference: codex-acme: its pane holds a process this record cannot tie to the launch');
     });
   });
 
-  // How a process started is launch history: a launcher's pane herdr resumed is the seat while it
-  // runs the seat's CLI, and nothing here names the launch or starts the seat.
-  test('a restored launcher is the seat: no launcher line, and nothing starts the seat', async () => {
+  test('a restored launcher is named, and nothing starts the seat', async () => {
     updateState(join(dir, '.agents'), (state) => {
       const session = (state.sessions['acme-web'] ??= emptySession());
       session.seats['deepseek-acme'] = {
@@ -1638,14 +1637,19 @@ describe('a pane that no longer holds the process team launched', () => {
     const agents = built().agents.map((one) => one.name === 'deepseek-acme' ? { ...one, session: 'kept' } : one);
     live = { ...built(), agents, processes: { 'w3:p1': { shell: 500, foreground: [501] } } };
     const { code, out } = await status();
-    expect(code).toBe(0);
-    expect(out).toMatch(/deepseek-acme\s+ready\s/);
-    expect(out).not.toContain('starts a launcher');
+    expect(code).toBe(1);
+    expect(out).not.toMatch(/deepseek-acme\s+unknown/);
+    // An ordinary seat is repaired seat by seat, never by stopping the whole team.
+    expect(out).toContain(
+      'difference: deepseek-acme: its launch line starts a launcher, and the process in its pane is not the one team launched\n' +
+        '  repair: team restart deepseek-acme\n' +
+        "  who: the team's lead\n",
+    );
     expect(out).not.toContain('team down, then team up');
     expect(out).not.toContain('repair: team up\n');
   });
 
-  test('a launcher with no conversation on record is still the seat; its wrapper model is no drift', async () => {
+  test('a launcher the record cannot tie names the model and the restart', async () => {
     updateState(join(dir, '.agents'), (state) => {
       const session = (state.sessions['acme-web'] ??= emptySession());
       session.seats['deepseek-acme'] = {
@@ -1661,14 +1665,23 @@ describe('a pane that no longer holds the process team launched', () => {
       screens: { ...built().screens, 'w3:p1': claudeScreen('Opus 5.5') },
     };
     const { out } = await status();
-    // The wrapper's pane prints Claude Code's default family whatever the launcher selected: the
-    // declaration stands, and the row is read where it is.
-    expect(out).toMatch(/deepseek-acme\s+ready\s+DeepSeek V4\.1 Flash\s+w3:p1/);
-    expect(out).not.toContain('difference: deepseek-acme');
+    expect(out).toMatch(/deepseek-acme\s+unknown\s+-\s+w3:p1/);
+    // The registry signing is authoritative; the pane's Claude Code footer is the running model.
+    expect(out).toContain(
+      'difference: deepseek-acme runs Claude Opus 5.5; the file says DeepSeek V4.1 Flash; its launch line starts a launcher; the process in its pane is not the one team launched\n' +
+        // The same pane the state recorded: `--abandon` is the restart that runs here.
+        '  repair: team restart deepseek-acme --abandon\n' +
+        "  who: the team's lead\n",
+    );
     expect(out).not.toContain('team down, then team up');
+    expect(out).toContain('deepseek-acme runs Claude Opus 5.5');
+    expect(out).not.toContain('repair: look at the pane\n');
+    expect(out).not.toContain('repair: team up\n');
   });
 
-  test('a lead resumed by herdr on a launcher is read as the lead: no note, never a restart', async () => {
+  test('a lead whose launcher the record cannot tie draws the note, never a restart', async () => {
+    // The live state: the lead's record holds the launch but no agent session, so this pane is
+    // not tied to it, and the launch line starts a launcher.
     writeFileSync(file, example.replace('    launch: claude --model claude-opus-5-5', '    launch: team-claude'));
     approveOnDisk();
     updateState(join(dir, '.agents'), (state) => {
@@ -1682,8 +1695,12 @@ describe('a pane that no longer holds the process team launched', () => {
     });
     live = { ...built(), processes: { 'w1:p1': { shell: 400, foreground: [500] } } };
     const { out } = await status();
-    expect(out).toMatch(/claude-coordinator-acme\s+working\s/);
-    expect(out).not.toContain('started by a launcher');
+    expect(out).toMatch(/claude-coordinator-acme\s+unknown\s+-\s+w1:p1/);
+    // A lead's own seat is never restarted alone: the reading is a note, and no repair stops
+    // the team.
+    expect(out).toContain('note: claude-coordinator-acme: started by a launcher; team cannot tell its process from the one it launched\n');
+    expect(out).not.toContain('difference: claude-coordinator-acme: its launch line starts a launcher');
+    expect(out).not.toContain('difference: claude-coordinator-acme runs');
     expect(out).not.toContain('team restart claude-coordinator-acme');
     expect(out).not.toContain('team down, then team up');
   });
@@ -1742,7 +1759,7 @@ describe('a pane that no longer holds the process team launched', () => {
     };
     const { code, out } = await status();
     expect(code).toBe(1);
-    expect(out).toMatch(/codex-acme\s+unknown\s+GPT-6 Sol\?\s+w2:p1/);
+    expect(out).toMatch(/codex-acme\s+unknown\s+-\s+w2:p1/);
     // The proof names why it cannot adopt the pane: another agent owns it, and the repair is to
     // look — never a rename into the seat and never `team up`.
     expect(out).toContain(

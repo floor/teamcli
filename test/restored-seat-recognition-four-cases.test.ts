@@ -7,10 +7,15 @@
 // - the seat state's own `agent_session` copy, the fallback only for a seat no record covers.
 //
 // A pane whose process ids are not the ones the launch recorded is still the seat when the live
-// agent's session equals the recognized id. Since the status design of 2026-11-28 it is also the
-// seat when herdr names the pane for it and the pane runs the seat's own CLI: a resume that gave
-// it new pids, or a conversation the CLI moved to, is launch history, never a doubt in the row.
-// `team seat` and `team status` read the same binding, so the four cases are pinned there.
+// agent's session equals the recognized id; it stays a doubt when the two records disagree or
+// name no session at all. `team seat` and `team status` read the same shared reader
+// (`continuityIdsOf`), so the four cases are pinned there: two recognized panes, two doubts, and
+// the repair a doubt advertises.
+//
+// Measured against the recognition change: on its pre-fix source (75a96e995^, fbccf2853) this
+// file is 4 pass / 3 fail — writer-06 and the registry-bound Cursor pane stay doubts, and a
+// doubt offers the plain restart instead of the `--abandon` form — while the Claude Code state
+// copy and the two refusal scenes already behaved as pinned. On main 2bd7888eb it is 7 pass.
 //
 // Every pane, home and process reading here is a synthetic fixture; no live herdr session, CLI
 // home or transcript is read. This file changes no product code.
@@ -29,6 +34,7 @@ import { gitEnv, testIo } from './helpers.ts';
 
 const NOW = new Date('2026-10-22T12:00:00Z');
 const SESSION = 'acme';
+const DOUBT = 'unknown';
 
 // The captured idle screens, with each banner naming the model its seat's file declares.
 const CODEX_IDLE = readFileSync(new URL('./fixtures/codex/0.161.0/idle.txt', import.meta.url), 'utf8')
@@ -270,33 +276,33 @@ describe('architect: a Claude Code seat recognized through the state copy', () =
   });
 });
 
-// The design of 2026-11-28 (status reliable): a pane herdr names for the seat and that runs the
-// seat's own CLI is the seat, whatever process ids herdr's own resume gave it. How the process
-// started is launch history; it is never a row state of its own.
 describe('a Codex seat whose live conversation is not the recorded one', () => {
-  test('the pane herdr names for it, running Codex, is the seat: read, never a doubt', async () => {
+  test('stays a doubt in the per-seat read: unknown, never under the declared model', async () => {
     const { code, doc } = await readSeat('codex-reviewer');
     expect(code).toBe(0);
     const status = doc.status as Record<string, unknown>;
-    expect(status.status).toBe('ready');
-    expect(status.state).toBe('idle');
-    expect(status.model).toContain('GPT Terra 5.6');
+    expect(status.status).toBe(DOUBT);
+    expect(status.state).toBe('unknown');
+    expect(status.model).toBe('-');
     expect(status.pane).toBe('w3:p1');
   });
 
-  test('status reads the model its screen names and names the drift, with the repair that runs', async () => {
+  test('status names the same doubt and the repair that really runs', async () => {
     const { code, doc } = await readStatus(live());
     expect(code).toBe(1);
-    expect(rowOf(doc, 'codex-reviewer')?.state).toBe('ready');
-    const drift = doc.differences.find((difference) => difference.what.startsWith('codex-reviewer: running GPT Terra 5.6'));
-    expect(drift).toBeDefined();
-    expect(drift?.repair).toContain('team remove codex-reviewer --keep, then team add codex-reviewer');
-    expect(doc.differences.map((difference) => difference.what).join('\n')).not.toContain('not the one team launched');
+    expect(rowOf(doc, 'codex-reviewer')?.state).toBe(DOUBT);
+    const repair = doc.differences.find((difference) => difference.repair === 'team restart codex-reviewer --abandon');
+    expect(repair).toBeDefined();
+    expect(repair?.what).toContain('codex-reviewer runs GPT Terra 5.6');
+    expect(repair?.what).toContain('the process in its pane is not the one team launched');
   });
 });
 
 describe('reviewer-agent: a Cursor seat the registry does not bind', () => {
-  test('the pane herdr names for it, running Cursor, is the seat', async () => {
+  // Since the status design of 2026-11-28: with no conversation on either side to disagree, the
+  // pane this session's state recorded, under the seat's herdr name and running its own CLI, is
+  // the seat. A conversation the records refuse or that differs stays a doubt, above.
+  test('its recorded pane, named for it and running Cursor, is the seat', async () => {
     const { code, doc } = await readSeat('reviewer-agent');
     expect(code).toBe(0);
     const status = doc.status as Record<string, unknown>;
@@ -304,15 +310,18 @@ describe('reviewer-agent: a Cursor seat the registry does not bind', () => {
     expect(status.model).not.toBe('-');
   });
 
-  test('a screen no profile reads leaves herdr\'s word and marks the model unread', async () => {
+  test('a screen no profile reads is said in the row, and the model is marked unread', async () => {
     const { doc } = await readStatus(live({ cursorScreen: CURSOR_UNREAD }));
     const row = rowOf(doc, 'reviewer-agent') as { state: string; model?: string } | undefined;
-    expect(row?.state).toBe('ready');
-    expect(row?.model?.endsWith('?')).toBe(true);
+    expect(row?.state).toBe('ready: screen not recognised');
+    expect(row?.model).toContain('(declared, unread)');
     expect(doc.differences.find((entry) => entry.what.startsWith('reviewer-agent:'))).toBeUndefined();
   });
 
   test('a registry binding with the live conversation recognized the pane: Cursor is read like any CLI', async () => {
+    // A restored pane is tied by the conversation the team's own records name, never by the
+    // pane's screen. This scene pins the registry path alone: the record names the live session,
+    // and the Cursor idle screen is then read as idle, not as a doubt.
     registerSeat('reviewer-agent', 'cursor', 'seat_444444444444', 'fixture:reviewer', 'ses_cursor');
     const { code, doc } = await readSeat('reviewer-agent', live({ cursorSession: 'ses_cursor' }));
     expect(code).toBe(0);

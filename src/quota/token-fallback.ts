@@ -135,7 +135,9 @@ export const TOKEN_SKIP = 'out of tokens and not taking a send or a review; noth
 
 export type HeldWork = 'task' | 'review';
 
-export type TokenMark = { vendor: string; held: HeldWork; at: number };
+/** `reset` is the reset the screen prints and `since` when a pass first read it there; `past` says
+ *  that reset is past and unproven (src/quota/limit-reset.ts): the mark no longer stops a send. */
+export type TokenMark = { vendor: string; held: HeldWork; at: number; reset?: string; since?: number; past?: true };
 
 export type TokenSwap = { kind: 'waiting'; why: string };
 
@@ -219,7 +221,15 @@ function marksOf(agentsDir: string): Record<string, TokenMark> {
       if (value === null || typeof value !== 'object' || Array.isArray(value)) continue;
       const mark = value as { vendor?: unknown; held?: unknown; at?: unknown };
       if (typeof mark.vendor !== 'string' || (mark.held !== 'task' && mark.held !== 'review') || typeof mark.at !== 'number') continue;
-      marks[seat] = { vendor: mark.vendor, held: mark.held, at: mark.at };
+      const more = value as { reset?: unknown; since?: unknown; past?: unknown };
+      marks[seat] = {
+        vendor: mark.vendor,
+        held: mark.held,
+        at: mark.at,
+        ...(typeof more.reset === 'string' ? { reset: more.reset } : {}),
+        ...(typeof more.since === 'number' && Number.isFinite(more.since) ? { since: more.since } : {}),
+        ...(more.past === true ? { past: true as const } : {}),
+      };
     }
     return marks;
   } catch {
@@ -239,12 +249,23 @@ export function recordTokenMark(agentsDir: string, seat: string, mark: TokenMark
     if (marks[seat] === undefined) return;
     delete marks[seat];
   } else {
-    marks[seat] = mark;
+    // The same reset keeps the instant it was first read: a clock with no date is counted from it.
+    const prior = marks[seat];
+    const since = mark.reset === undefined ? undefined
+      : prior?.reset === mark.reset && prior.since !== undefined ? prior.since : mark.at;
+    marks[seat] = { ...mark, ...(since === undefined ? {} : { since }) };
   }
   writeMarks(agentsDir, marks);
 }
 
 /** The sender's sentence when the seat is marked unavailable, or null when it is not. */
 export function tokenUnavailable(agentsDir: string, seat: string): string | null {
-  return marksOf(agentsDir)[seat] === undefined ? null : TOKEN_SKIP;
+  const mark = marksOf(agentsDir)[seat];
+  return mark === undefined || mark.past === true ? null : TOKEN_SKIP;
+}
+
+/** The reset a standing mark names, and when a pass first read it, or null. */
+export function tokenMarkSeen(agentsDir: string, seat: string): { reset: string; since: number } | null {
+  const mark = marksOf(agentsDir)[seat];
+  return mark?.reset === undefined || mark.since === undefined ? null : { reset: mark.reset, since: mark.since };
 }

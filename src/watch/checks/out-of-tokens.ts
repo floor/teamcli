@@ -22,7 +22,14 @@ export const outOfTokens: SeatCheck = {
     // The swap waits here. Nothing is written to the seat and nothing is re-sent.
     tokenSwapHook({ seat: seat.name, vendor: seat.vendor, held });
     if (dir !== undefined) {
-      recordTokenMark(dir, seat.name, { vendor: seat.vendor, held, at: ctx.now });
+      const reset = seat.screen.kind === 'rate limit' ? seat.screen.reset?.value : undefined;
+      recordTokenMark(dir, seat.name, {
+        vendor: seat.vendor,
+        held,
+        at: ctx.now,
+        ...(reset === undefined ? {} : { reset }),
+        ...(seat.limit === 'unproven' ? { past: true as const } : {}),
+      });
     }
     const text = tokenLeadLine(seat.name, seat.vendor, held);
     return [...reported(ctx.once(`out-of-tokens:${seat.name}`, text, 'orchestrator'))];
