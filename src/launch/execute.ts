@@ -1034,8 +1034,9 @@ export async function executePlan(
     logged.add(seat);
     lastProgress.delete(seat);
     // A seat this run ended for its relaunch and then did not launch is down because of this run:
-    // that is said in so many words, with the way back, never as an ordinary skip.
-    const why = relaunched.get(seat);
+    // that is said in so many words, with the way back, never as an ordinary skip. One whose line
+    // did run (a timeout, a dialog) may well be running, and keeps its own record.
+    const why = ranLines.has(seat) ? undefined : relaunched.get(seat);
     const record: FinalRecord = given.kind === 'left out' && (why === 'own-line' || why === 'endpoint' || why === 'drift')
       ? { ...given, reason: `its CLI was ended for the relaunch, and the relaunch did not run: ${given.reason}; the seat is not running — restart it: team restart ${seat}` }
       : given;
@@ -1123,6 +1124,8 @@ export async function executePlan(
   // launched. Any other end of that seat keeps its own record, and the close is what the plan
   // and the state already show.
   const relaunched = new Map<string, 'gone' | 'replaced' | 'drift' | 'own-line' | 'endpoint'>();
+  // The seats whose pane took their launch line in this run.
+  const ranLines = new Set<string>();
   // The conversation id each launch is known to carry: the `--session-id` it minted, or the id its
   // line resumes. The seat state records it (and the registry's reach from it), so the next
   // relaunch can resume it when herdr's reading after the launch has none (herdr's reading, when present, wins).
@@ -2072,6 +2075,7 @@ export async function executePlan(
           final(op.seat, { kind: 'left out', reason: `its launch command did not run (${notRun}); left at launched` });
           break;
         }
+        ranLines.add(op.seat);
         // The line attached to a thread holding the general brief: no wake is owed for it, and the
         // signed read says so. A launch that fell back to a first turn owes the ordinary read.
         if (standingThreads.has(op.seat) && op.codexEndpoint !== undefined && op.standingRoot !== undefined) {
@@ -3254,6 +3258,9 @@ export async function executePlan(
           // The lock screen is read fresh once more, with the process: a draft or a dialog that
           // took its place since the plan is never ended.
           refused = 'its screen or its process changed before the stop; nothing was signalled';
+        } else if (!locked && screenKind() !== 'idle') {
+          // Read again after the channel was prepared, with nothing between it and the signal.
+          refused = 'is not at an idle prompt; nothing was signalled';
         } else {
           // The pane this op proved above (its conversation, or the launcher-bypass structure):
           // a seat the terminal host restored runs pids its record does not name.

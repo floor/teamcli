@@ -409,6 +409,44 @@ test('an exit the pane never acknowledges leaves the record exactly as it was', 
   expect(seatState()?.agent_session).toBe(SESSION_ID);
 });
 
+test('a draft that appears at the last reading before the stop is never signalled', async () => {
+  setup(WRAPPER);
+  // How many times a clean relaunch reads the seat's pane before its one stop.
+  record(WRAPPER, { ...RECORD, agent_session: SESSION_ID });
+  const counting = (draftAt: number) => {
+    const made = sources();
+    const launch = made.sources.launch!;
+    const text = launch.paneText;
+    let reads = 0;
+    let atStop = 0;
+    launch.paneText = (session, pane) => {
+      if (pane !== PANE) return text(session, pane);
+      reads += 1;
+      return reads >= draftAt ? claudeBox('half a thought') : text(session, pane);
+    };
+    const stopIo = launch.stopIo!;
+    launch.stopIo = (...at) => {
+      if (atStop === 0) atStop = reads;
+      return stopIo(...at);
+    };
+    return { made, atStop: () => atStop };
+  };
+  const clean = counting(Number.POSITIVE_INFINITY);
+  expect(await runUp([], testIo(root, { kind: 'owner' }), clean.made.sources)).toBe(0);
+  expect(clean.made.trace.signals).toEqual(['201:SIGTERM']);
+  expect(clean.atStop()).toBeGreaterThan(1);
+
+  // The same run, with a person's text on the pane at that last reading alone.
+  record(WRAPPER, { ...RECORD, agent_session: SESSION_ID });
+  const drafted = counting(clean.atStop());
+  const io = testIo(root, { kind: 'owner' });
+  expect(await runUp([], io, drafted.made.sources)).toBe(1);
+  expect(drafted.made.trace.signals).toEqual([]);
+  expect(drafted.made.trace.typed).toEqual([]);
+  expect(seatRuns(drafted.made.trace)).toEqual([]);
+  expect(io.out + io.err).toContain('is not at an idle prompt; nothing was signalled');
+});
+
 test('a launch that does not run after the exit keeps the seat on its pane, not a closed record', async () => {
   setup(WRAPPER);
   record(WRAPPER, { ...RECORD, agent_session: SESSION_ID });
