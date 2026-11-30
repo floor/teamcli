@@ -258,18 +258,11 @@ describe("an entity's record on a machine whose owner seat is pinned", () => {
     expect(early.io.err).toContain('has no owner-seat answer yet');
 
     const carried = await carry(s, [id]);
-    // The owner's card names the change and the machine, never a folder.
     expect(s.mac.store.prompts).toHaveLength(1);
-    // The owner's card names the change in full: the operation, the key, the exact value and the file.
-    expect(s.mac.store.prompts[0]).toContain("Change where an entity's projects sit");
-    expect(s.mac.store.prompts[0]).toContain('Entity acme on server');
-    // The prompt carries the change whole when it fits, else its length and digest; the terminal
-    // shows it whole before the prompt either way.
     const whole = `set "acme.root" to "~/Code/acme" in "${entitiesPath(s.server.home)}"`;
-    const digest = shortDigest(JSON.stringify({ path: 'acme.root', value: '~/Code/acme', file: entitiesPath(s.server.home) }));
-    const prompt = s.mac.store.prompts[0]!;
-    expect(prompt.includes(whole) || prompt.includes(`set root to a value of 11 characters, digest ${digest}, shown in full on screen`), prompt).toBe(true);
-    expect(prompt.length).toBeLessThanOrEqual(PROMPT_MAX);
+    expect(s.mac.store.prompts[0]).toBe(`Entity acme on server — lead — ${whole}`);
+    expect(s.mac.store.prompts[0]!.length).toBeLessThanOrEqual(PROMPT_MAX);
+    expect(carried.signIo.err).toContain("Change where an entity's projects sit");
     expect(carried.signIo.err).toContain(whole);
     expect((await answerOn(s, carried.answer)).code).toBe(0);
 
@@ -482,24 +475,27 @@ describe('an exact change is never bundled, and is shown whole before it is sign
     expect(s.mac.store.prompts).toHaveLength(0);
   });
 
-  test('a change the prompt cannot carry is not signed where it cannot be shown whole', async () => {
+  test('an oversized config change is refused by a device signer even at a terminal', async () => {
     const s = scene();
-    const rule = 'every seat keeps its own worktree and never pushes to the main branch without the lead reading the change first';
-    const asked = await configOn(s, ['set', 'acme.rules', `[ "${rule}" ]`, '--request'], SEAT);
+    const rule = 'every seat keeps its own worktree and never pushes without the lead reading the change first';
+    const value = JSON.stringify([rule, rule]);
+    const asked = await configOn(s, ['set', 'acme.rules', value, '--request'], SEAT);
     const id = idOf(asked.io.out);
     const request = join(s.files, 'request.json');
     expect(await runApprovals(['export', id, '--out', request], testIo(s.server.root, TERMINAL), { home: s.server.home, now: () => NOW })).toBe(0);
-    const io = testIo(s.mac.home);
-    expect(await runApprovals(['sign', '--from', request, '--out', join(s.files, 'answer.json'), '--answer', 'oui'], io, { home: s.mac.home, now: () => NOW, ownerSeatStore: s.mac.store })).toBe(1);
-    expect(io.err).toContain('has no terminal to show it whole');
+    const pending = readOwnerActionRecord(s.server.home, id) as OwnerActionRecord;
+    const prompt = cardPrompt(ownerActionCard(pending.params));
+    expect(prompt.length).toBeGreaterThan(PROMPT_MAX);
+
+    for (const terminal of [false, true]) {
+      const io = testIo(s.mac.home);
+      io.stderrIsTTY = terminal;
+      expect(await runApprovals(['sign', '--from', request, '--out', join(s.files, 'answer.json'), '--answer', 'oui'], io, { home: s.mac.home, now: () => NOW, ownerSeatStore: s.mac.store })).toBe(1);
+      expect(io.err).toContain(rule);
+      expect(io.err).toContain(`does not fit the confirmation prompt (${prompt.length} characters, limit ${PROMPT_MAX})`);
+      expect(io.err).toContain('nothing was signed');
+    }
     expect(s.mac.store.prompts).toHaveLength(0);
-    // At a terminal the change is printed whole, then signed.
-    const carried = await carry(s, [id]);
-    expect(carried.signIo.err).toContain('the confirmation that follows answers request');
-    expect(carried.signIo.err).toContain(rule);
-    expect(s.mac.store.prompts).toHaveLength(1);
-    expect(s.mac.store.prompts[0]).toContain('shown in full on screen');
-    expect(s.mac.store.prompts[0]!.length).toBeLessThanOrEqual(PROMPT_MAX);
   });
 
   test("a project's rules through an answer name the project by its exact id", async () => {

@@ -4,13 +4,14 @@
 // most one scope line — and every word comes from the message catalog (`grant-messages.ts`),
 // keyed by a stable id per request kind.
 //
-// The record is never on the card: the request id, the arguments (a seat record, a launch
-// command, a diff), the root, HEAD and the parameter hash stay in the request file and the audit
-// folder, and the details functions below render them for `team approvals details` and the owner
-// page's folded details. Nothing here decides what is signed or what is admitted.
+// The request id, full argument record, root, HEAD and parameter hash stay in the request and
+// audit files. A config card shows the exact bound change. The details functions below render
+// the request for `team approvals details` and the owner page. Nothing here decides what is signed.
 
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
+import { readArgs } from '../args.ts';
+import { parseValue } from '../config/team-record.ts';
 import { msg, type MessageId } from './grant-messages.ts';
 import type { OwnerActionParams } from './owner-action.ts';
 import { sendGrantNameOf } from '../send/grant-name.ts';
@@ -40,22 +41,22 @@ export const CARD_KINDS = ['team-create', 'grant'] as const;
  * - The scope names the team and either `no permission change` or what changes:
  *   `Team demo · no permission change`.
  *
- * The card never carries a raw key, a path, a flag, `once`, or the credential store's name.
+ * These three lines keep raw arguments in the exact change or in the details.
  */
 export type ApprovalCard = {
   title: string;
   question: string;
   scope?: string;
   /**
-   * The exact change, for a request whose words are the change itself (an entity's record, the
-   * machine daemon): the operation, the key or verb, the value in full and the file or folders it
-   * acts on. The owner signs what this line says, so it is never cut: the owner page and the
-   * terminal show it whole, and a signing prompt it does not fit carries `changeShort` instead.
+   * The exact change read from the bound words. The owner page and terminal show it whole.
+   * Actions with a short form can use it at signing time when the whole change does not fit.
    */
   change?: string;
   /** The change as the signing prompt carries it when `change` does not fit: the operation, the
    *  target, the value's length and a digest of the exact value the owner was shown in full. */
   changeShort?: string;
+  /** The target and requester for a config prompt, which always carries the whole change. */
+  configPrompt?: string;
 };
 
 /** The card's lines, top to bottom: at most CARD_MAX_LINES. */
@@ -63,10 +64,11 @@ export function cardLines(card: ApprovalCard): string[] {
   return [card.title, card.question, ...(card.scope === undefined ? [] : [card.scope])];
 }
 
-/** The card as one line, for a prompt that shows one (the signing reason). A card that carries
- *  its exact change carries it whole when it fits the prompt, and its short form otherwise. */
+/** The card as one signing line. A config change always stays whole. Other actions may
+ *  supply a short form for the prompt. */
 export function cardPrompt(card: ApprovalCard): string {
   if (card.change === undefined) return cardLines(card).join(' — ');
+  if (card.configPrompt !== undefined) return `${card.configPrompt} — ${card.change}`;
   // A card with an exact change gives the prompt's room to the change: the title and the scope
   // name what and where, and the question (who asked, and why) stays on the screen's whole card.
   const base = [card.title, ...(card.scope === undefined ? [] : [card.scope])].join(' — ');
@@ -88,20 +90,27 @@ function quoted(value: string): string {
   return JSON.stringify(value).replace(/[^\x20-\x7e]/g, (one) => `\\u${one.charCodeAt(0).toString(16).padStart(4, '0')}`);
 }
 
+// Only a literal descendant can be abbreviated. Keep lookalike prefixes and dot segments whole.
+function homeRelative(home: string | undefined, path: string): string | undefined {
+  if (home?.startsWith('/') !== true || !path.startsWith(`${home}/`)) return undefined;
+  const relative = path.slice(home.length + 1);
+  if (relative.startsWith('~') || relative.split('/').some((part) => part === '' || part === '.' || part === '..')) return undefined;
+  return relative;
+}
+
 /** A semicolon ends a group. A comma inside that group separates sibling leaves. Paths that
  *  cannot be shortened against the signed home stay absolute and never join a group. */
 function daemonCheckouts(home: string | undefined, roots: readonly string[]): string {
   if (roots.length === 0) return 'none';
   const parts: ({ path: string; raw?: true } | { parent: string; leaves: string[] })[] = [];
   const groups = new Map<string, string[]>();
-  const prefix = home?.startsWith('/') === true ? `${home}/` : null;
   for (const root of roots) {
     if (!root.startsWith('/')) {
       parts.push({ path: root, raw: true });
       continue;
     }
-    const relative = prefix !== null && root.startsWith(prefix) ? root.slice(prefix.length) : '';
-    if (relative === '' || relative.startsWith('~') || relative.split('/').some((part) => part === '' || part === '.' || part === '..')) {
+    const relative = homeRelative(home, root);
+    if (relative === undefined) {
       parts.push({ path: root });
       continue;
     }
@@ -152,12 +161,61 @@ function boundValue(words: readonly string[], key: string): string | undefined {
   return word === undefined ? undefined : word.slice(key.length + 1);
 }
 
-/**
- * The exact change an entity-record or daemon request makes, read from its bound words, in full
- * and short. Null for every other kind, whose card stays three plain lines.
- */
-export function ownerActionChange(action: string, words: readonly string[] | undefined): { change: string; changeShort: string } | null {
+type ConfigAction = 'team-config' | 'team-entity-config';
+
+function isConfigAction(action: string): action is ConfigAction {
+  return action === 'team-config' || action === 'team-entity-config';
+}
+
+type ConfigLocation = Pick<OwnerActionParams, 'machine' | 'account'> & { root?: string };
+
+/** Use a conventional home prefix for a carried request when its bound root and account agree.
+ *  The card spells out the prefix for the signer. */
+function configHome(params: ConfigLocation): string | undefined {
+  if (params.machine === undefined) return homedir();
+  if (params.account === undefined) return undefined;
+  for (const parent of ['/home', '/Users']) {
+    const home = `${parent}/${params.account}`;
+    if (params.root === home || params.root?.startsWith(`${home}/`)) return home;
+  }
+  return undefined;
+}
+
+/** Config words bind the replacement, not the old list. Use the same value reader as the writer
+ *  for string lists, preserving order and duplicates. Every other value keeps its exact spelling. */
+function configChange(action: ConfigAction, words: readonly string[], home?: string): { change: string } | null {
+  const entity = action === 'team-entity-config';
+  const args = entity ? undefined : readArgs([...words], ['general', 'key'], []);
+  if (args?.error !== undefined) return null;
+  const [verb, path, value, fileWord] = args?.rest ?? words;
+  if (path === undefined || (verb !== 'set' && verb !== 'unset')) return null;
+  const fileArg = verb === 'set' ? fileWord : value;
+  const file = entity && fileArg?.startsWith('file=') ? fileArg.slice('file='.length) : undefined;
+  if (entity && (file === undefined || file === '')) return null;
+  if (verb === 'set' && value === undefined) return null;
+  const raw = verb === 'set' ? value : undefined;
+  const parsed = raw === undefined ? undefined : parseValue(raw);
+  const list = Array.isArray(parsed) && parsed.every((item): item is string => typeof item === 'string') ? parsed : undefined;
+  const values = list ?? (raw === undefined ? [] : [raw]);
+  // A literal tilde path and an abbreviated absolute path would have the same spelling.
+  const canShorten = [...values, file ?? ''].every((item) => !item.startsWith('~'));
+  let short = false;
+  const show = (text: string): string => {
+    const relative = canShorten ? homeRelative(home, text) : undefined;
+    if (relative === undefined) return quoted(text);
+    short = true;
+    return quoted(`~/${relative}`);
+  };
+  const to = raw === undefined ? '' : ` to ${list === undefined ? show(raw) : `[${list.map(show).join(', ')}]`}`;
+  const where = file === undefined ? '' : ` in ${show(file)}`;
+  const homeLabel = short && home !== undefined ? ` (home ${quoted(home)})` : '';
+  return { change: `${verb} ${quoted(path)}${to}${where}${homeLabel}` };
+}
+
+/** The exact change for an action whose bound words must appear on the card. */
+export function ownerActionChange(action: string, words: readonly string[] | undefined, home?: string): { change: string; changeShort?: string } | null {
   if (words === undefined || words.length === 0) return null;
+  if (isConfigAction(action)) return configChange(action, words, home);
   if (action === 'team-general-grant' && namesPinnedGrant(words)) {
     const terms = parsePinnedGrantWords(words);
     if (typeof terms === 'string') return { change: `a general grant that cannot be read (${terms}); it admits nothing`, changeShort: 'an unreadable general grant; it admits nothing' };
@@ -167,20 +225,6 @@ export function ownerActionChange(action: string, words: readonly string[] | und
     return {
       change: `general grant to ${quoted(terms.to)} (public key ${terms.publicKey}): ${reach}; this machine and account only`,
       changeShort: `to ${terms.to}: ${few(terms.entities, 'entities')}; ${few(terms.ops, 'ops')}${terms.mayIssue ? '; may issue' : ''}; ${terms.days}d; digest ${shortDigest(JSON.stringify(words))}`,
-    };
-  }
-  if (action === 'team-entity-config') {
-    const [verb, path] = words;
-    const file = boundValue(words, 'file');
-    const value = words.length >= 4 ? words[2]! : undefined;
-    const key = keyOfPath(path ?? '');
-    const where = file === undefined ? 'the entities file' : quoted(file);
-    if (verb === 'unset' || value === undefined) {
-      return { change: `${verb} ${quoted(path ?? '')} in ${where}`, changeShort: `${verb} ${key}, the file shown in full on screen` };
-    }
-    return {
-      change: `${verb} ${quoted(path ?? '')} to ${quoted(value)} in ${where}`,
-      changeShort: `${verb} ${key} to a value of ${value.length} characters, digest ${shortDigest(JSON.stringify({ path, value, file: file ?? null }))}, shown in full on screen`,
     };
   }
   if (action === 'team-remote-main') {
@@ -247,13 +291,6 @@ export function ownerActionChange(action: string, words: readonly string[] | und
   return null;
 }
 
-/** The last key of an entity path, as a short form names it: `root`, `names.unique`, `rules`. */
-function keyOfPath(path: string): string {
-  for (const key of ['names.unique', 'names.auto', 'names.pool']) if (path.endsWith(`.${key}`)) return key;
-  const last = path.split('.').pop() ?? '';
-  return /^[a-z][a-z.]{0,31}$/.test(last) ? last : 'the key';
-}
-
 /** The three answers, as the signing prompt names the one being signed. */
 export type AnswerChoice = 'once' | 'always' | 'deny';
 
@@ -266,7 +303,11 @@ export function answerCard(card: ApprovalCard, choice: AnswerChoice): ApprovalCa
   if (choice === 'once') return card;
   const base = scopeBase(card.scope);
   const key = choice === 'always' ? 'card.scope.always' : 'card.scope.deny';
-  return { ...card, scope: base === '' ? msg(key) : msg(`${key}.base` as MessageId, { base }) };
+  return {
+    ...card,
+    scope: base === '' ? msg(key) : msg(`${key}.base` as MessageId, { base }),
+    ...(card.configPrompt === undefined ? {} : { configPrompt: `${msg(key)} — ${card.configPrompt}` }),
+  };
 }
 
 /** `a, then b` — the order the request runs its kinds in. */
@@ -448,20 +489,29 @@ function whatOf(action: string, words: readonly string[] | undefined): string {
 const CHANGED: ReadonlySet<string> = new Set(['team-create', 'team-import', 'team-migrate', 'team-config', 'team-revoke-approval', 'team-general-grant']);
 
 /** One owner-action request, as the owner reads it before answering. */
-export function ownerActionCard(params: Pick<OwnerActionParams, 'actions' | 'team' | 'requested_by' | 'requesters' | 'reason' | 'words' | 'machine' | 'account'>): ApprovalCard {
+export function ownerActionCard(params: Pick<OwnerActionParams, 'actions' | 'team' | 'requested_by' | 'requesters' | 'reason' | 'words'> & ConfigLocation): ApprovalCard {
   const what = params.actions.map((action) => whatOf(action, params.words?.[action]));
   const who = askers(params);
   const daemonInstall = params.actions.length === 1 && params.actions[0] === 'team-daemon' && params.words?.['team-daemon']?.[0] === 'install';
   const machine = machineOf(params, daemonInstall);
   if (params.actions.length === 1) {
     const action = params.actions[0]!;
-    const change = ownerActionChange(action, params.words?.[action]);
-    return {
+    const config = isConfigAction(action);
+    const change = ownerActionChange(action, params.words?.[action], config ? configHome(params) : undefined);
+    const card: ApprovalCard = {
       title: titleOf(action, what[0]!, params.words?.[action]),
       question: questionOf(action, who, what[0]!, params.reason, params.words?.[action]),
       scope: scopeOf(params.actions, params.team, machine, daemonInstall),
       ...(change === null ? {} : change),
     };
+    if (config && change !== null) {
+      const place = machineOf(params, true);
+      const target = `${action === 'team-config' ? 'Team' : 'Entity'} ${bare(params.team)}${place === undefined ? '' : ` on ${place}`}`;
+      const requesters = (params.requesters ?? [params.requested_by]).map((label) =>
+        /^unplaced(?: \(|$)/.test(label) ? 'an unplaced call' : bare(plainAsker(label)));
+      card.configPrompt = `${target} — ${requesters.join(' and ')}`;
+    }
+    return card;
   }
   return {
     title: msg('card.title.several', { actions: sentence(inOrder(what)) }),

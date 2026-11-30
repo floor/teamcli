@@ -591,10 +591,13 @@ export function approveOwnerAction(
   // an assertion was passed does not matter: a device key signs with its own prompt, and takes no
   // assertion (`signOwnerAnswer`). A passkey signer shows no such prompt: its challenge is prepared
   // and answered on the owner page, which shows the whole card, and is bound by `expect`.
-  if (deviceKeySigner(home, via.signer) && ready.prepared.card.change !== undefined && cardPrompt(ready.prepared.card).length > PROMPT_MAX) {
-    return { ok: false, why: `request ${id} does not fit the confirmation prompt; answer it on the owner page; nothing was signed` };
+  const { card, answer } = ready.prepared;
+  const prompt = cardPrompt(card);
+  if (deviceKeySigner(home, via.signer) && card.change !== undefined && prompt.length > PROMPT_MAX) {
+    const count = card.configPrompt === undefined ? '' : ` (${prompt.length} characters, limit ${PROMPT_MAX})`;
+    return { ok: false, why: `request ${id} does not fit the confirmation prompt${count}; answer it on the owner page; nothing was signed` };
   }
-  const signed = signOwnerAnswer(home, ready.prepared.answer, via.signer, store, cardPrompt(ready.prepared.card), via.assertion);
+  const signed = signOwnerAnswer(home, answer, via.signer, store, prompt, via.assertion);
   if (!signed.ok) return signed;
   return recordOwnerActionAnswer(home, ready.prepared, signed.signed, store, now);
 }

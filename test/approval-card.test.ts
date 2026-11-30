@@ -10,7 +10,7 @@
 
 import { describe, expect, test } from 'bun:test';
 import {
-  CARD_KINDS, CARD_MAX_LINES, answerCard, cardLines, cardPrompt, grantCard, ownerActionCard, ownerActionDetails,
+  CARD_KINDS, CARD_MAX_LINES, answerCard, cardLines, cardPrompt, cardWhole, grantCard, PROMPT_MAX, ownerActionCard, ownerActionDetails,
   teamCreateCard, teamCreateDetails, type ApprovalCard,
   ownerActionChange,
   promptCarriesChange,
@@ -136,6 +136,8 @@ describe('the approval card', () => {
       title: "Change the team's record",
       question: "builder-5 wants to change the team's record. OK?",
       scope: 'Team demo · changes the team file',
+      change: `set "seats.lead" to ${JSON.stringify(WORDS[2])}`,
+      configPrompt: 'Team demo — builder-5',
     });
     // A pane caller's label is `session/pane`: the card names the pane, never the path-shaped label.
     expect(ownerActionCard(ownerParams('team-up', { requested_by: 'teamcli/pane-2' })).question).toBe('pane-2 wants to start the team. OK?');
@@ -355,4 +357,69 @@ test('the short daemon signing prompt names every effective flag and keeps the d
   const prompt = cardPrompt(answered);
   expect(prompt).toMatch(/^Install machine daemon — floor@hetzner — install, hosting the teams registered for this account \(1 now\), with presence, watch, send-server, digest [0-9a-f]{12}, shown in full on screen$/);
   expect(prompt.length).toBeLessThanOrEqual(GRANT_PROMPT_MAX);
+});
+
+describe('exact config approval prompts', () => {
+  const remote = { root: '/home/runner/repos/demo.io', team: 'demo.io', account: 'runner', machine: { id: `m_${'1'.repeat(24)}`, name: 'build-host' } };
+  const requested = (path: string, raw: string) => ownerActionCard(ownerParams('team-config', {
+    ...remote,
+    requested_by: "unplaced (this machine's owner signs on another machine, and a terminal here is not the owner)",
+    words: { 'team-config': ['set', path, raw] },
+  }));
+
+  test('the exported trust request shape fits with every new folder and the full requester reason stays on the card', () => {
+    const card = requested('trust', '[/home/runner/.config/team/lobbies/runner, /home/runner/.config/team/lobby, /home/runner/repos/demo.io, /home/runner/worktrees/demo.io]');
+    const prompt = cardPrompt(answerCard(card, 'once'));
+    expect(prompt).toBe('Team demo.io on runner@build-host — an unplaced call — set "trust" to ["~/.config/team/lobbies/runner", "~/.config/team/lobby", "~/repos/demo.io", "~/worktrees/demo.io"] (home "/home/runner")');
+    expect(prompt.length).toBeLessThanOrEqual(PROMPT_MAX);
+    expect(cardWhole(card)).toContain("unplaced (this machine's owner signs on another machine, and a terminal here is not the owner)");
+    expect(cardPrompt(answerCard(card, 'deny'))).toBe(`refused, nothing changes — ${prompt}`);
+    expect(cardPrompt(answerCard(card, 'always'))).toBe(`always allows this, until revoked — ${prompt}`);
+  });
+
+  test('quotes and escapes hostile values and keeps paths outside the home whole', () => {
+    const value = [
+      '/home/runner/inside',
+      '/home/runner-neighbor/a"b' + String.fromCharCode(10, 0x202e) + 'c',
+      '/home/runner/../outside',
+    ];
+    const card = requested('trust', JSON.stringify(value));
+    const change = card.change!;
+    expect(change).toContain('"~/inside"');
+    expect(change).toContain(String.raw`"/home/runner-neighbor/a\"b\n\u202ec"`);
+    expect(change).toContain('"/home/runner/../outside"');
+    expect(change).not.toMatch(/[^ -~]/);
+
+    const literal = requested('trust', '[/home/runner/a, ~/a, /home/runner/a]');
+    expect(literal.change).toBe('set "trust" to ["/home/runner/a", "~/a", "/home/runner/a"]');
+
+    const label = requested('seats.demo.env.LABEL', 'a"b' + String.fromCharCode(10, 0x202e) + 'c');
+    expect(label.change).toBe(String.raw`set "seats.demo.env.LABEL" to "a\"b\n\u202ec"`);
+  });
+
+  test('set and unset name the whole entity key and file', () => {
+    const file = 'file=/home/runner/.config/team/entities.yaml';
+    const entity = (words: string[]) => ownerActionCard(ownerParams('team-entity-config', {
+      ...remote,
+      team: 'demo',
+      words: { 'team-entity-config': words },
+    }));
+    expect(cardPrompt(entity(['set', 'demo.names.pool', '[one, two]', file]))).toBe(
+      'Entity demo on runner@build-host — builder-5 — set "demo.names.pool" to ["one", "two"] in "~/.config/team/entities.yaml" (home "/home/runner")',
+    );
+    expect(cardPrompt(entity(['unset', 'demo.worktrees', file]))).toBe(
+      'Entity demo on runner@build-host — builder-5 — unset "demo.worktrees" in "~/.config/team/entities.yaml" (home "/home/runner")',
+    );
+    const unset = ownerActionCard(ownerParams('team-config', { words: { 'team-config': ['unset', 'seats.demo.delivery_order'] } }));
+    expect(cardPrompt(unset)).toBe('Team demo — builder-5 — unset "seats.demo.delivery_order"');
+  });
+
+  test('an oversized list is still rendered complete, without a signing summary', () => {
+    const values = Array.from({ length: 24 }, (_, n) => `/outside/path-${n}`);
+    const card = requested('trust', JSON.stringify(values));
+    const prompt = cardPrompt(answerCard(card, 'once'));
+    expect(prompt.length).toBeGreaterThan(PROMPT_MAX);
+    expect(card.changeShort).toBeUndefined();
+    expect(prompt.endsWith(`set "trust" to [${values.map((value) => JSON.stringify(value)).join(', ')}]`)).toBe(true);
+  });
 });
