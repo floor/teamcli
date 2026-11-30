@@ -1777,6 +1777,12 @@ export function reportOf(machine: MachineUsage, view: UsageView, now: number, mi
   // would not read and a CLI usage command that did not answer each print one counted note, never
   // one per seat. A pane note carries the seats it is about, so the line says which panes.
   if (live !== null) for (const note of live.notes) notes.push({ scope: 'usage', why: note.why, ...(note.count > 1 ? { count: note.count } : {}), ...(note.seats === undefined ? {} : { seats: note.seats }) });
+  if (live !== null) {
+    const deepseek = labs.flatMap((lab) => lab.accounts.filter((entry) => entry.account === 'deepseek'));
+    if (deepseek.length > 0 && !deepseek.some((entry) => entry.kind === 'spend' && entry.machine.state === 'fresh')) {
+      notes.push({ scope: 'usage', why: 'deepseek balance unavailable (GET /user/balance requires DeepSeek API authorization)' });
+    }
+  }
   for (const text of mineNotes) notes.push({ scope: mineName ?? 'mine', why: text });
   const teamOrder = [...machine.teams].sort(byName);
   if (mineEntry !== null) {

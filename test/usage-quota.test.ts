@@ -912,6 +912,21 @@ seats:
     }));
   });
 
+  test('DeepSeek names the required balance authorization when there is no current check reading', async () => {
+    writeFileSync(join(home, '.config', 'team', 'accounts.yaml'), 'accounts:\n  - deepseek\n');
+    const io = testIo(root, SEAT);
+    expect(await runUsage(['--json'], io, {
+      home, now: () => new Date(NOW), observe: () => ({ observations: [], costs: [], notes: [] }),
+    })).toBe(0);
+    const report = JSON.parse(io.out);
+    expect(report.notes).toContainEqual({
+      scope: 'usage', why: 'deepseek balance unavailable (GET /user/balance requires DeepSeek API authorization)',
+    });
+    expect(report.quota.labs.flatMap((lab: { accounts: unknown[] }) => lab.accounts)).toContainEqual(expect.objectContaining({
+      account: 'deepseek', windows: [],
+    }));
+  });
+
   test('the lab is the model the seat RUNS, never the CLI it runs it with', async () => {
     // The live machine's case (owner, 2026-10-17): a file whose orchestrator entry still says
     // zai/GLM while its pane says Opus, DeepSeek builders on the same claude-code CLI, and an
