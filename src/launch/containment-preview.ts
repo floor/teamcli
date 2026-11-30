@@ -18,7 +18,7 @@ const ASSIGNMENT = /^[A-Za-z_][A-Za-z_0-9]*=/;
 const SCRIPT_PATH = /\.(?:sh|bash|zsh|py|js|mjs|ts)$/i;
 const MAX_SCRIPT_BYTES = 256 * 1024;
 const VALUE_OPTIONS = [
-  '-p', '-i', '-m', '-c', '--prompt', '--prompt-interactive', '--model', '--config',
+  '-p', '-i', '-m', '--prompt', '--prompt-interactive', '--model', '--config',
   '--settings', '--rules', '--rules-file', '--system-prompt', '--append-system-prompt',
   '--system-prompt-file', '--append-system-prompt-file', '--output-format', '--mcp-config',
   '--allow', '--deny', '--allowed-tools', '--allowedTools', '--disallowed-tools', '--disallowedTools',
@@ -38,10 +38,17 @@ function optionsOf(cli: string, words: readonly string[]): Map<string, string[]>
     const flag = attached !== null ? `-${attached[1]}` : eq < 0 ? word : word.slice(0, eq);
     const key = cli === 'codex' && flag === '-a' ? '--ask-for-approval'
       : cli === 'codex' && flag === '-s' ? '--sandbox' : flag;
-    const takesValue = VALUE_OPTIONS.includes(key) || (key === '--sandbox' && (cli === 'cursor' || cli === 'codex' || cli === 'grok'));
+    const takesValue = VALUE_OPTIONS.includes(key) || (key === '-c' && cli === 'codex')
+      || (key === '--sandbox' && (cli === 'cursor' || cli === 'codex' || cli === 'grok'));
     const value = attached?.[2] ?? (eq >= 0 ? word.slice(eq + 1) : takesValue ? words[++at] ?? '' : '');
     const previous = found.get(key) ?? [];
-    found.set(key, [...previous, value]);
+    previous.push(value);
+    if (cli === 'claude-code' && key === '--add-dir') {
+      while (words[at + 1] !== undefined && !words[at + 1]!.startsWith('-')) {
+        previous.push(words[++at]!);
+      }
+    }
+    found.set(key, previous);
   }
   return found;
 }

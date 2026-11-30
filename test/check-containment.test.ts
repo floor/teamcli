@@ -24,6 +24,9 @@ test('permission flags use the profile defaults and only genuine CLI words', () 
   const describe = (cli: string, recipe: string) => launchContainment({ cli, recipe, home });
   expect(describe('claude-code', 'claude')).toMatchObject({ execution_mode: 'bypass', mode_source: 'profile' });
   expect(describe('claude-code', 'claude --dangerously-skip-permissions')).toMatchObject({ execution_mode: 'bypass', mode_source: 'line' });
+  expect(describe('claude-code', "claude -c --dangerously-skip-permissions --add-dir '/shared docs' /shared/lib")).toEqual({
+    execution_mode: 'bypass', mode_source: 'line', declared_folders: ['/shared docs', '/shared/lib'],
+  });
   expect(describe('claude-code', 'zsh -lc "exec claude --permission-mode dontAsk"')).toMatchObject({
     execution_mode: 'restricted', mode_source: 'line',
   });
