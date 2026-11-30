@@ -300,7 +300,7 @@ test('a checkout outside the home keeps its whole path, and every path stays quo
 });
 
 test('a path cannot hide or turn around its own text, and a folder named ~ is not the home', () => {
-  const change = ownerActionChange('team-daemon', ['install', 'home=/home/floor', 'registered=/home/floor/a-\u202egpj.exe', 'registered=/home/floor/b\u200bc', 'registered=/home/floor/d\u034fe', 'registered=/home/floor/f\u00a0g', 'registered=/home/floor/~/work'])!;
+  const change = ownerActionChange('team-daemon', ['install', 'home=/home/floor', 'registered=/home/floor/a-\u202egpj.exe', 'registered=/home/floor/b\u200bc', 'registered=/home/floor/d\u034fe', 'registered=/home/floor/f\u00a0g', 'registered=/home/floor/h\u3164i', 'registered=/home/floor/j\u2800k', 'registered=/home/floor/~/work'])!;
   expect(change.change).toMatch(/^[\x20-\x7e]+$/);
   expect(change.change).toContain('d\\u034fe');
   expect(change.change).toContain('"/home/floor/~/work"');
