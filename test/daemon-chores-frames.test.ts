@@ -61,7 +61,7 @@ test('the host skips a five-megabyte legacy frame across chunks and reads the ne
   const child = spawnChoresChild({
     config: config(home),
     entry: '/synthetic/chores.ts',
-    spawn: () => fakeProcess as unknown as ChildProcess,
+    spawn: (() => fakeProcess as unknown as ChildProcess) as unknown as typeof import("node:child_process").spawn,
   });
   const events: ChoresChildEvent[] = [];
   child.subscribe((event) => events.push(event));
