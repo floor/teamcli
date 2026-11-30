@@ -2542,6 +2542,13 @@
       "provenance": "constructed"
     },
     {
+      "file": "antigravity/background-tasks-idle.txt",
+      "cli": "antigravity",
+      "classify": "idle",
+      "composer": "idle",
+      "provenance": "capture"
+    },
+    {
       "file": "claude-code/2.1.326/idle.txt",
       "cli": "claude-code",
       "classify": "idle",
