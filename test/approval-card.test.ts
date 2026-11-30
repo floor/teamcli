@@ -298,3 +298,14 @@ test('a checkout outside the home keeps its whole path, and every path stays quo
   const change = ownerActionChange('team-daemon', ['install', 'home=/home/floor', 'registered=/srv/other', 'registered=/home/floor/a, teamtest', 'registered=/home/floor2/x'])!;
   expect(change.change).toContain('now "/srv/other", "a, teamtest", "/home/floor2/x"');
 });
+
+test('a path cannot hide or turn around its own text, and a folder named ~ is not the home', () => {
+  const change = ownerActionChange('team-daemon', ['install', 'home=/home/floor', 'registered=/home/floor/a-\u202egpj.exe', 'registered=/home/floor/b\u200bc', 'registered=/home/floor/~/work'])!;
+  expect(change.change).not.toMatch(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069]/);
+  expect(change.change).toContain('"/home/floor/~/work"');
+});
+
+test('the short form is no longer than it was before send-server was named', () => {
+  const words = ['install', 'home=/home/floor', `registered=/srv/${'x'.repeat(130)}`, 'send-server'];
+  expect(ownerActionChange('team-daemon', words)!.changeShort).toMatch(/^install, hosting the teams registered for this account \(1 now\), digest [0-9a-f]{12}, shown in full on screen$/);
+});

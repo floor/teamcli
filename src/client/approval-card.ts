@@ -83,7 +83,7 @@ export function shortDigest(text: string): string {
 /** Display text with no control character: a value is shown as a JSON string, so nothing in it
  *  can start a line of its own or hide a character. */
 function quoted(value: string): string {
-  return JSON.stringify(value).replace(/[\u007f-\u009f\u2028\u2029]/g, (one) => `\\u${one.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  return JSON.stringify(value).replace(/[\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, (one) => `\\u${one.charCodeAt(0).toString(16).padStart(4, '0')}`);
 }
 
 /** A name or a path shown as it is when it holds only plain characters, else as a JSON string. */
@@ -191,6 +191,9 @@ export function ownerActionChange(action: string, words: readonly string[] | und
       words.includes(`effective-${flag}=on`) ? true : words.includes(`effective-${flag}=off`) ? false : null;
     const flags = ['presence', 'watch', 'send-server'].filter((flag) => effective(flag) ?? words.includes(flag));
     const with_ = flags.length > 0 ? `; ${flags.join(', ')}` : '';
+    // The short form keeps its length: it names presence and watch, and its digest binds every flag.
+    const shown = flags.filter((flag) => flag !== 'send-server');
+    const shortWith = shown.length > 0 ? `, with ${shown.join(' and ')}` : '';
     const forHome = `for home ${home === undefined ? 'this home' : quoted(home)}`;
     if (verb !== 'install') {
       const digest = shortDigest(JSON.stringify({ verb, home: home ?? null }));
@@ -199,11 +202,11 @@ export function ownerActionChange(action: string, words: readonly string[] | und
     // The unit hosts whatever this account registers, at each start: the list is the one now.
     // A checkout under the home is named from it, so the whole list fits the prompt; any other is
     // its whole path. Both are read together with the home the sentence starts with.
-    const underHome = (root: string): string => quoted(home !== undefined && root.startsWith(`${home}/`) ? root.slice(home.length + 1) : root);
+    const underHome = (root: string): string => quoted(home !== undefined && root.startsWith(`${home}/`) && !root.startsWith(`${home}/~`) ? root.slice(home.length + 1) : root);
     const now = registered.length === 0 ? 'none' : registered.map(underHome).join(', ');
     const change = `home ${home === undefined ? 'this home' : quoted(home)}; hosts its teams, now ${now}${with_}`;
     const digest = shortDigest(JSON.stringify({ verb, home: home ?? null, registered, flags }));
-    const changeShort = `install, hosting the teams registered for this account (${registered.length} now)${with_}, digest ${digest}, shown in full on screen`;
+    const changeShort = `install, hosting the teams registered for this account (${registered.length} now)${shortWith}, digest ${digest}, shown in full on screen`;
     return { change, changeShort };
   }
   return null;
