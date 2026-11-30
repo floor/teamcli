@@ -71,7 +71,7 @@ import { promoteInboxDrops, retryHeldDrops } from '../watch/retry.ts';
 import { expirePendingNative } from '../watch/native.ts';
 import { confirmTakenDrops } from '../watch/taken.ts';
 import { reportStuckSeats, reportUnreadDrops, wakeUnreadDrops } from '../watch/unread.ts';
-import { limitContextOf, readLimitWake } from '../quota/limit-reset.ts';
+import { limitContextOf, limitLaunchOf, readLimitWake } from '../quota/limit-reset.ts';
 import { readScreen } from '../watch/screen.ts';
 import { dispatchIdleWork, type IdleDispatchResult, type WorkPush } from '../watch/dispatch.ts';
 import type { BrokerWorkSnapshot, BrokerWorkSource } from '../idle_work.ts';
@@ -1815,6 +1815,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             reports: result.reports,
             seats: passSeats.map((seat) => blockingSeatOf(seat, new Set(workingSinceNow.keys()))),
             now: sources.now().getTime(),
+            launchOf: (seat) => limitLaunchOf(dir, session, seat),
             raised: new Map(passSeats.flatMap((seat) => {
               const woken = seat.limit === 'raised' ? readLimitWake(seatMailDirIn(dir, session, seat.name)) : null;
               return woken === null ? [] : [[seat.name, woken.at] as const];

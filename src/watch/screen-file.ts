@@ -414,12 +414,12 @@ function ruleOf(node: YamlNode, ignoreCase: boolean, allowCase = true, allowReas
   // composer that cannot be read leaves the whole window, never a free prompt.
   const atComposer = optional(entries, 'at_composer');
   if (atComposer) {
-    const on = boolOf(atComposer.value, 'at_composer');
+    const on = stringOf(atComposer.value) === 'empty' ? 'empty' : boolOf(atComposer.value, 'at_composer');
     if (on && !any && !all) fail(atComposer.line, '"at_composer" narrows "any" or "all": it needs one of them');
     if (on && (footer || onFooter || below || withoutRule || noneAfter || onlyAfter)) {
       fail(atComposer.line, '"at_composer" reads with "any" or "all" alone, never beside another primitive');
     }
-    if (on) rule.atComposer = true;
+    if (on) rule.atComposer = on;
   }
   // A rule matches on a primitive: `any`, `all`, `footer`, `below_last_rule`, `none_after`,
   // `only_after`, `block` (returned above), or `without_rule: true`. `on_footer`, `live`,

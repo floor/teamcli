@@ -17,9 +17,10 @@ import { join } from 'node:path';
 import { mkdirSync, renameSync, writeFileSync } from '../host/guarded-fs.ts';
 import { seatMailDirIn } from '../queue/mail-tree.ts';
 import { readState } from '../state.ts';
-import { readBlockingLedger } from '../watch/blocking-notice.ts';
+import { readBlockingLedger, type BlockingEntry } from '../watch/blocking-notice.ts';
 import { boxUnderError, readScreen, type Reset, type Screen } from '../watch/screen.ts';
 import { tokenMarkSeen } from './token-fallback.ts';
+import { wakeRefusalOf, type WakeRefusal } from './wake-refusal.ts';
 
 export type LimitState = 'none' | 'holds' | 'unproven' | 'raised';
 
@@ -34,10 +35,12 @@ export type LimitContext = {
   woken?: LimitWake | null;
   /** The seat's launch, as one word: a relaunched seat's wake is its own. */
   launch?: string;
+  refusal?: () => BlockingEntry['refusal'];
 };
 
 /** `wall`: the wall's episode and the launch it was read on (`wallOf`). */
 export type LimitWake = { wall: string; at: number };
+export type LimitOverride = Reset | { refusal: WakeRefusal };
 
 /** How long after its wake an unchanged wall counts as a new refusal. */
 export const LIMIT_WAKE_GRACE_MS = 2 * 60 * 1000;
@@ -154,9 +157,13 @@ export function pastLimitOf(cli: string, text: string | null | undefined, contex
  *  of its box is a wall naming exactly this reset; the text itself otherwise. The one wake past a
  *  reset reads its pane through this, so the old refusal does not hold it, and a new one (another
  *  reset, a dialog, a running turn) does. */
-export function pastWall(cli: string, text: string, reset: Reset): string {
+export function pastWall(cli: string, text: string, reset: LimitOverride): string {
   const screen = readScreen(cli, text);
-  if (screen.kind !== 'rate limit' || screen.reset === null || resetKey(screen.reset) !== resetKey(reset)) return text;
+  const refusal = 'refusal' in reset ? wakeRefusalOf(screen) : null;
+  if ('refusal' in reset) {
+    if (refusal?.key !== reset.refusal.key || refusal.reset?.value !== reset.refusal.reset?.value
+      || refusal.reset?.kind !== reset.refusal.reset?.kind) return text;
+  } else if (screen.kind !== 'rate limit' || screen.reset === null || resetKey(screen.reset) !== resetKey(reset)) return text;
   const box = boxUnderError(cli, text);
   if (box === 'unknown') return text;
   const rows = text.split('\n');
@@ -166,7 +173,7 @@ export function pastWall(cli: string, text: string, reset: Reset): string {
     rows[at] = '';
     const kind = readScreen(cli, rows.join('\n')).kind;
     if (kind === box) return rows.join('\n');
-    if (kind !== 'rate limit') return text;
+    if (kind !== screen.kind) return text;
   }
   return text;
 }
@@ -189,8 +196,9 @@ export function readLimitWake(mailDir: string): LimitWake | null {
 
 /** Records the one wake for this wall (`wallOf`), before its first key. False when it already ran, or when
  *  the record cannot be written: no wake is typed then. */
-export function claimLimitWake(mailDir: string, wall: string, now: number): boolean {
-  if (readLimitWake(mailDir)?.wall === wall) return false;
+export function claimLimitWake(mailDir: string, wall: string, now: number, renewAfter?: number): boolean {
+  const held = readLimitWake(mailDir);
+  if (held?.wall === wall && (renewAfter === undefined || now - held.at < renewAfter)) return false;
   const path = limitWakePath(mailDir);
   const next = `${path}.${String(process.pid)}.tmp`;
   try {
@@ -216,7 +224,7 @@ export function releaseLimitWake(mailDir: string): void {
 }
 
 /** The seat's recorded launch as one word, or the empty word for none or an unreadable record. */
-function launchOf(dir: string, session: string, seat: string): string {
+export function limitLaunchOf(dir: string, session: string, seat: string): string {
   try {
     const held = readState(dir).sessions[session]?.seats[seat];
     return held === undefined ? '' : JSON.stringify([held.pane ?? null, held.launched ?? null, held.pane_shell ?? null, held.pane_shell_start ?? null]);
@@ -238,6 +246,30 @@ export function limitContextOf(dir: string, session: string, seat: string, now: 
       return mark !== null && mark.reset === reset ? mark.since : null;
     },
     woken: readLimitWake(seatMailDirIn(dir, session, seat)),
-    launch: launchOf(dir, session, seat),
+    launch: limitLaunchOf(dir, session, seat),
+    refusal: () => heldWakeRefusal(dir, session, seat),
   };
+}
+
+/** A wake hold follows a launch, so a restart or swap lets the new listener try. */
+export function heldWakeRefusal(dir: string, session: string, seat: string): BlockingEntry['refusal'] {
+  const refusal = readBlockingLedger(dir).sessions[session]?.[seat]?.refusal;
+  return refusal !== undefined && Number.isFinite(refusal.since)
+    && refusal.launch === limitLaunchOf(dir, session, seat) ? refusal : undefined;
+}
+
+/** The watch is the only sender of an automatic probe while channel delivery is held. */
+export function refusalProbeOf(
+  refusal: NonNullable<BlockingEntry['refusal']>, context: LimitContext, screen?: Screen,
+): { override: LimitOverride; wall: string; renewAfter?: number } | null {
+  const reading = screen === undefined ? refusal : wakeRefusalOf(screen);
+  if (reading?.key !== refusal.key || reading.reset?.value !== refusal.reset?.value || reading.reset?.kind !== refusal.reset?.kind) return null;
+  const known = reading.reset === null ? null : resetInstant(reading.reset, refusal.since, context.vendor);
+  const wall = JSON.stringify(['wake refusal', refusal.launch, refusal.since, refusal.key]);
+  const spent = context.woken?.wall === wall ? context.woken.at : undefined;
+  const due = spent === undefined && refusal.relaunched === true ? refusal.since
+    : known !== null ? (spent === undefined ? known : Infinity)
+      : (spent ?? refusal.since) + DAY;
+  if (context.now < due) return null;
+  return { override: { refusal: reading }, wall, ...(known === null ? { renewAfter: DAY } : {}) };
 }

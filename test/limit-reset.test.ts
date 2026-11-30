@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runSend } from '../src/commands/send.ts';
 import {
-  claimLimitWake, LIMIT_WAKE_GRACE_MS, limitContextOf, limitStateOf, pastWall, readLimitWake, releaseLimitWake, resetInstant, wallOf,
+  claimLimitWake, LIMIT_WAKE_GRACE_MS, limitContextOf, limitStateOf, pastWall, readLimitWake, refusalProbeOf, releaseLimitWake, resetInstant, wallOf,
   type LimitContext,
 } from '../src/quota/limit-reset.ts';
 import { recordTokenMark, tokenUnavailable } from '../src/quota/token-fallback.ts';
@@ -187,6 +187,16 @@ describe('a typed wake past a reset', () => {
 });
 
 describe('what is known of one seat\'s wall', () => {
+  test('one probe at a printed reset, with a different claim on a new launch', () => {
+    const refusal = { key: 'usage limit', quota: true, reset: { kind: 'in', value: '2h' } as const, since: HOUR, launch: 'one' };
+    const due = 3 * HOUR;
+    expect(refusalProbeOf(refusal, { now: due - 1 })).toBeNull();
+    const probe = refusalProbeOf(refusal, { now: due });
+    expect(probe).not.toBeNull();
+    const woken = { wall: probe!.wall, at: due };
+    expect(refusalProbeOf(refusal, { now: due + 24 * HOUR, woken })).toBeNull();
+    expect(refusalProbeOf({ ...refusal, since: due, launch: 'two', relaunched: true }, { now: due, woken })?.wall).not.toBe(probe!.wall);
+  });
   test('the ledger says when a wall was first read; the mark says it for a wall the ledger does not hold', () => {
     const dir = agentsDir();
     const now = NOW.getTime();
@@ -237,6 +247,18 @@ describe('what is known of one seat\'s wall', () => {
 });
 
 describe('team send to a seat at its wall', () => {
+  test('the Kimi wall tells the sender and keeps the message', async () => {
+    const made = world(['drop']);
+    cleanups.push(made.cleanup);
+    const retry = "✻ 429 You've reached your monthly usage limit for this billing cycle. Your quota will reset in … · retrying in 34s · attempt 7/10";
+    const host = fake(made, {
+      agents: () => [{ name: 'helper', pane: 'p1' }],
+      native: { ...quietNative(), status: () => 'idle', paneText: () => pane(retry) },
+    });
+    const io = owner(made.root);
+    await runSend(['helper', 'please keep this'], io, host);
+    expect(io.err).toContain(`seat out of quota since ${NOW.toISOString()} (no reset known); kept in helper's inbox`);
+  });
   async function send(since: number): Promise<{ err: string; out: string; typed: string[] }> {
     const made = world(['typed']);
     cleanups.push(made.cleanup);

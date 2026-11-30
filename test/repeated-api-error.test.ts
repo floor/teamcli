@@ -37,6 +37,16 @@ describe('the same API error on consecutive turns', () => {
     expect(readScreen('claude-code', twice(status))).not.toMatchObject({ reason: 'repeated-api-error' });
   });
 
+  test('two distinct wake turns ending on 429 hold the seat regardless of the response text', () => {
+    const wake = (stamp: string) => `❯ team: unread mail [w:${stamp}]`;
+    const retry = (code: string, last = 'd00d') => frame(wake('aaba'), failure(code), '', wake(last), failure(code));
+    expect(readScreen('claude-code', retry('429'))).toEqual({ kind: 'rate limit', reset: null, reason: 'repeated HTTP 429' });
+    expect(readScreen('claude-code', retry('429', 'aaba')).kind).toBe('idle');
+    expect(readScreen('claude-code', retry('503')).kind).toBe('idle');
+    expect(readScreen('claude-code', retry('400'))).toMatchObject({ kind: 'provider error', status: '400', wakeRefusal: true });
+    expect(readScreen('claude-code', frame(wake('aaba'), failure('429'), '⏺ The work went on.', wake('d00d'), failure('429'))).kind).toBe('idle');
+  });
+
   test('a turn that answered after the errors is a seat that recovered', () => {
     const recovered = frame('❯ one', failure('400'), '', '❯ two', failure('400'), '', '❯ three', '⏺ Done, the tests pass.');
     expect(readScreen('claude-code', recovered).kind).not.toBe('provider error');

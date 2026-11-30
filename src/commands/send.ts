@@ -59,7 +59,9 @@ import { cliHookStatePath, reportedModel } from '../launch/cli-hook.ts';
  *  unread pass wakes the seat again when the wake did not land. */
 const HANDED_WAIT_MS = 0;
 import { logLine } from '../log.ts';
-import { limitContextOf, pastLimitOf } from '../quota/limit-reset.ts';
+import { heldWakeRefusal, limitContextOf, pastLimitOf } from '../quota/limit-reset.ts';
+import { wakeRefusalOf, wakeRefusalText } from '../quota/wake-refusal.ts';
+import { readScreen } from '../watch/screen.ts';
 import { markAfterReading, tokenMark } from '../quota/out-of-tokens.ts';
 import { messageKeyOf } from '../store/keys.ts';
 import { seatCanWork, type CantWorkReason } from '../watch/seat-can-work.ts';
@@ -769,9 +771,14 @@ function workBlock(
   cli: string,
   vendor: string | undefined,
   seen?: { raw: string | null; at?: number },
-): { reason: CantWorkReason; line: string } | null {
+): { reason: CantWorkReason; line: string; detail?: string } | null {
   // When this check reads the pane itself, the reading's time is taken before the read.
   const readAt = seen?.at ?? host.now().getTime();
+  const held = heldWakeRefusal(dir, session, seat);
+  if (held !== undefined) {
+    const detail = wakeRefusalText(held, held.since);
+    return { reason: held.quota ? 'out of tokens' : 'model failing', line: `${seat}: ${detail}`, detail };
+  }
   const stored = host.tokens ? host.tokens(session, seat, dir) : tokenMark(dir, seat);
   const canRead = typeof host.agents === 'function' && typeof host.processInfo === 'function';
   if (!canRead && stored === undefined) return null;
@@ -783,6 +790,14 @@ function workBlock(
     ? seen.raw
     : pane === undefined ? null : host.native.paneText?.(session, pane) ?? null;
   const screen = raw ?? { kind: 'idle' as const };
+  if (typeof raw === 'string') {
+    const classified = readScreen(cli, raw);
+    if (classified.kind === 'rate limit' && (classified.reason === 'monthly usage limit' || classified.reason === 'repeated HTTP 429')) {
+      const refusal = wakeRefusalOf(classified)!;
+      const detail = wakeRefusalText(refusal, readAt);
+      return { reason: 'out of tokens', line: `${seat}: ${detail}`, detail };
+    }
+  }
   // A stored mark does not outlive a clear reading of this pane taken after it.
   const limits = limitContextOf(dir, session, seat, host.now().getTime(), vendor);
   const past = pastLimitOf(cli, raw, limits);
@@ -2740,7 +2755,7 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
     );
     if (blocked !== null) {
       await keepBlocked();
-      return notDelivered(io, dir, who, to.seat, blocked.reason, host, report, store === 'none');
+      return notDelivered(io, dir, who, to.seat, blocked.reason, host, report, store === 'none', blocked.detail);
     }
   }
   for (const [at, leg] of walk.entries()) {
@@ -8524,6 +8539,7 @@ function notDelivered(
   report: Report,
   /** The recipient's store is `none`: nothing was written, and the line says so. */
   unstored = false,
+  detail?: string,
 ): number {
   const next = reason === 'no live route' && !unstored ? scheduledDeliveryOf(report, host) : null;
   if (next !== null) {
@@ -8536,7 +8552,7 @@ function notDelivered(
   const kept = unstored
     ? '; not kept (store none)'
     : report.sent !== null && report.sent !== '' ? `; kept in ${seat}'s inbox` : '';
-  const message = withId(`${seat}: not delivered: ${reason}${kept}`, report);
+  const message = withId(`${seat}: not delivered: ${detail ?? reason}${kept}`, report);
   logLine(dir, 'send', who, message, host.now());
   if (report.json) writeSendError(io, 'send.not-delivered', message, report);
   else io.stderr(`team send: ${message}\n`);

@@ -19,8 +19,8 @@ import { agentPromptAsync, paneReadAsync, pressEnterAsync, sendKeyAsync, typeTex
 import { boxHoldsText, boxHoldsTextAndEmptyRows } from '../launch/deliver.ts';
 import { captureDraft, dropPathOf, keepDraft, keepSeatDraft } from './deliver.ts';
 import { clearPresses, profileFor, WAKE_IDLE_SETTLE_FLOOR_MS, WAKE_IDLE_SETTLE_MS } from '../profiles/profile.ts';
-import { pastWall } from '../quota/limit-reset.ts';
-import { classifyComposer, readBox, readScreen, screenData, type Reset } from '../watch/screen.ts';
+import { pastWall, type LimitOverride } from '../quota/limit-reset.ts';
+import { classifyComposer, readBox, readScreen, screenData } from '../watch/screen.ts';
 import { POLL_MS } from './native.ts';
 
 /** The wake keeps the eight-row cluster. A close, relaunch, or skip reads a working phrase anywhere. */
@@ -123,7 +123,7 @@ export type TypedWakeOptions = {
   grokPaneKeys?: true;
   /** The reset of a wall that is past it (src/quota/limit-reset.ts): the one wake allowed there
    *  reads the pane without that refusal. Any other wall, dialog or turn stops it as ever. */
-  past?: Reset;
+  past?: LimitOverride;
   /** Set, the result says `lineWritten` when the wake put its own line into the pane. */
   reportLine?: true;
   /** The gap between the two idle reads. Defaults to the profile's own `typed_wake_settle_ms`,
@@ -369,7 +369,7 @@ async function restoreDraft(
  * the seat directory. A box that cannot be copied is left as it was and the wake line is not typed.
  */
 /** The pane read without a wall that is past its reset, when the caller named one. */
-function readPastWall(host: TypedWakeHost, cli: string, past: Reset | undefined): TypedWakeHost {
+function readPastWall(host: TypedWakeHost, cli: string, past: LimitOverride | undefined): TypedWakeHost {
   if (past === undefined) return host;
   return {
     ...host,

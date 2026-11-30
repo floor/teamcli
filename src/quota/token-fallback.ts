@@ -65,11 +65,12 @@ function claudeTail(cli: string, text: string): { turn: string[]; box: string[] 
 
 const PHRASES: readonly RegExp[] = [
   /usage limit reached/i,
-  /\b429\b/,
+  /\blimit exhausted\b/i,
   /\brate limit\b/i,
   /weekly quota exhausted/i,
   /weekly limit reached/i,
 ];
+const RATE_CODE = /\b429\b/;
 
 // Not a limit: the CLI's turn failed on the model itself. On the 17 Nov restart every DeepSeek
 // seat showed this sentence because the terminal host resumed the bare CLI without the endpoint
@@ -103,26 +104,42 @@ const PROMPT_ROW = /^\s*[❯>](?:\s|$)/;
 const ANSWER_ROW = /^\s*[⏺●]/;
 const NEUTRAL_ROW = /^\s*(?:$|[─━]{3,}\s*$|[✢✳✶✻✼✽])/;
 
-/** The status of the API error the last two turns above an empty box both ended on, or null. */
-export function repeatedApiErrorTail(cli: string, text: string): string | null {
+/** Two distinct wake echoes bracket two fresh refusals. An ordinary 429 stays eligible for the
+ * provider's own retry, just like a timeout, without those wake boundaries. */
+export function repeatedApiErrorTail(cli: string, text: string, wakesOnly = false): string | null {
   if (cli !== 'claude-code') return null;
   const rows = stripSgr(text).split('\n').map((line) => line.trimEnd()).slice(-API_ERROR_ROWS);
   const box = rows.findLastIndex((row) => EMPTY_BOX_ROW.test(row));
   let newest: string | null = null;
+  let wake: string | null = null;
+  let earlier = false;
   for (let index = box - 1; index >= 0; index -= 1) {
     const row = rows[index] ?? '';
     if (NEUTRAL_ROW.test(row)) continue;
     const status = API_ERROR_ROW.exec(row)?.[1];
     if (status !== undefined) {
-      if (API_ERROR_PASSES.has(status)) return null;
-      if (newest !== null) return status === newest ? status : null;
+      if (API_ERROR_PASSES.has(status) && !(wakesOnly && status === '429')) return null;
+      if (newest !== null) {
+        if (!wakesOnly) return status === newest ? status : null;
+        if (status !== newest || wake === null || earlier) return null;
+        earlier = true;
+        continue;
+      }
       newest = status;
       continue;
     }
     if (ANSWER_ROW.test(row)) return null;
     // Under the newest error only its own wrapped, indented rows may stand; a prompt there is a
     // turn that has not answered yet. Between the two errors, the prompt that started the turn.
-    if (PROMPT_ROW.test(row) ? newest === null : !/^\s/.test(row)) return null;
+    if (PROMPT_ROW.test(row)) {
+      if (newest === null) return null;
+      if (!wakesOnly) continue;
+      const stamp = /\[w:([0-9a-f]{4})\]\s*$/.exec(row)?.[1];
+      if (stamp === undefined) return null;
+      if (earlier) return stamp === wake ? null : newest;
+      if (wake !== null) return null;
+      wake = stamp;
+    } else if (!/^\s/.test(row)) return null;
   }
   return null;
 }
@@ -147,7 +164,10 @@ const FILE = 'out-of-tokens.json';
 export function outOfTokensTail(cli: string, text: string): boolean {
   if (!(CLIS as readonly string[]).includes(cli)) return false;
   const tail = liveTail(cli, text);
-  return PHRASES.some((phrase) => phrase.test(tail));
+  if (PHRASES.some((phrase) => phrase.test(tail))) return true;
+  // Claude's bare HTTP rejection can clear on its own. A captured quota sentence or two
+  // distinct failed wakes proves the wall, while the code alone no longer does.
+  return RATE_CODE.test(tail) && (cli !== 'claude-code' || !tail.split('\n').some((row) => API_ERROR_ROW.exec(row)?.[1] === '429'));
 }
 
 /** The reset a limit sentence prints, without its preposition: `until 2026-11-08 16:33` and
@@ -166,7 +186,7 @@ export function outOfTokensReset(text: string, cli = ''): string | null {
   const joined = parts === null || parts.turn.length < 2 ? [] : [parts.turn.map((line) => line.trim()).join(' ')];
   const lines = parts === null ? rows.slice(-TAIL_LINES) : [...joined, ...rows];
   for (const line of lines) {
-    if (!PHRASES.some((phrase) => phrase.test(line))) continue;
+    if (!RATE_CODE.test(line) && !PHRASES.some((phrase) => phrase.test(line))) continue;
     const value = LIMIT_RESET.exec(line)?.[1]?.trim().replace(/^at\s+/i, '');
     if (value) return value;
   }

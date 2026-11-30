@@ -118,7 +118,7 @@ import { liveFloorActors } from '../queue/floor-actors.ts';
 import { queuePlaceOf } from '../queue/append.ts';
 import { readState, readStateShared } from '../state.ts';
 import { ownBoxText } from './own-box.ts';
-import { claimLimitWake, limitContextOf, limitStateOf, pastWall, releaseLimitWake, wallOf } from '../quota/limit-reset.ts';
+import { claimLimitWake, heldWakeRefusal, limitContextOf, limitStateOf, pastWall, refusalProbeOf, releaseLimitWake, wallOf } from '../quota/limit-reset.ts';
 import { endHold, firstHold, firstHoldOfPause, heldScreenKey, wakePauseOf, wakePauseWords, wakeScreenWords } from './wake-pause.ts';
 import { grokWakePaneProof, seatProcessVerdict, typedPaneProof } from '../launch/identity.ts';
 import { readScreen } from './screen.ts';
@@ -1317,6 +1317,51 @@ function tellFloorDark(scene: RetryScene, home: string, body: string, activatedA
   }
 }
 
+/** A held seat takes at most one probe on its permitted pointer route, with the same pane lock
+ * and proof as a normal pointer. Its signed mail stays pending until the seat reads it. */
+async function probeHeldSeat(
+  scene: RetryScene, seat: Seat, refusal: NonNullable<ReturnType<typeof heldWakeRefusal>>,
+  mail: MailPass, home: string, now: number,
+): Promise<void> {
+  const wake = scene.sources.typedWake;
+  const pointerPermitted = (): boolean => scene.eventLegs?.(seat.name)?.pointer !== false;
+  if (wake === undefined || seat.watchWake === false || isMainOrchestrator(scene.team, seat.name)
+    || !pointerPermitted() || mail.unread(seat.name).length === 0) return;
+  const agents = scene.live.agents.filter((agent) => agent.name === seat.name);
+  const pane = agents.length === 1 ? agents[0]?.pane : undefined;
+  if (pane === undefined || pane === scene.ownPane) return;
+  const shown = await passPaneScreenAsync(scene, pane);
+  if (shown === null) return;
+  const limits = limitContextOf(scene.dir, scene.session, seat.name, now, seat.vendor);
+  const probe = refusalProbeOf(refusal, limits, readScreen(seat.cli, shown));
+  if (probe === null || readScreen(seat.cli, pastWall(seat.cli, shown, probe.override)).kind !== 'idle') return;
+  const lock = acquireSeatLock(scene.dir, scene.session, seat.name);
+  if (!('release' in lock)) return;
+  try {
+    if (isBareShellPane(scene.dir, scene.session, seat.name, passPaneProcesses(scene, pane))) return;
+    const dropDir = seatMailDirIn(scene.dir, scene.session, seat.name);
+    const waiting = listUnread(dropDir, { to: seat.name, root: scene.root, session: scene.session, lead: scene.team.orchestrator }, home, mail.recordAt);
+    if (waiting.length === 0) return;
+    const line = pointerLine(waiting.length, seat.name, typedWakeMaxFor(seat.cli));
+    if (line === null) return;
+    let spent = false;
+    const result = await wake(pane, line, seat.cli, scene.session, {
+      past: probe.override,
+      emptyBoxOnly: true,
+      beforeEachKey: () => pointerPermitted() && paneStillSeats(scene, seat.name, pane, seat.cli === 'claude-code'),
+      beforeFirstKey: () => {
+        const held = heldWakeRefusal(scene.dir, scene.session, seat.name);
+        if (held?.launch !== refusal.launch || held.since !== refusal.since || held.key !== refusal.key) return false;
+        spent = claimLimitWake(dropDir, probe.wall, now, probe.renewAfter);
+        return spent;
+      },
+    });
+    if (spent && !result.typed && result.tries === 0) releaseLimitWake(dropDir);
+  } finally {
+    lock.release();
+  }
+}
+
 /**
  * Wakes each idle seat whose oldest due message is still unread, then types one line into the
  * panes that still owe one: the trigger is the seat's own drop read, which serves the whole
@@ -1417,6 +1462,14 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     // A stopped seat keeps its unread messages until its next start; a stale pane sighting does
     // not turn a stopped roster entry into an invitation to wake it.
     if (seat.stopped === true) continue;
+    const refusal = heldWakeRefusal(scene.dir, scene.session, seat.name);
+    if (refusal !== undefined) {
+      if (options.rung?.has(seat.name) !== true && scene.nativeWorking?.has(seat.name) !== true
+        && wakePauseOf(pauseState(), seat.name, isLeadSeat(scene, seat.name)) === null) {
+        await probeHeldSeat(scene, seat, refusal, mail, home, nowMs);
+      }
+      continue;
+    }
     await tendChannelLiveness(scene, seat, key.key, nowMs, home);
     let heldByWord = false;
     // A held seat is not woken: its native presence proves a turn, a person wait, a session end,

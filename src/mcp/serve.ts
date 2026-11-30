@@ -44,6 +44,9 @@ import { registryIdentityView } from '../comms/identity.ts';
 import { bodyWithReaderLine, existingRecordIdsIn, replyLine, takesReaderLine } from '../send/frame.ts';
 import { messageKeyState } from '../store/keys.ts';
 import { readState, type SeatState, type State } from '../state.ts';
+import { claimLimitWake, heldWakeRefusal, limitContextOf, refusalProbeOf } from '../quota/limit-reset.ts';
+import { acquireSeatLock } from '../launch/seat-lock.ts';
+import { wakePauseOf } from '../watch/wake-pause.ts';
 import { buildIdentity, installIdentity, version } from '../version.ts';
 import { agentList, paneProcesses, paneRootPid } from '../herdr.ts';
 import { profileFor } from '../profiles/profile.ts';
@@ -162,6 +165,7 @@ type Serving = {
   seat: string;
   session: string;
   root: string;
+  stateDir: string;
   dropDir: string;
   home: string;
   team: TeamFile;
@@ -441,7 +445,9 @@ function watchChannel(
    *  so it is not retried. `retry` means the commit lock was
    *  busy: the name stays unseen and the caller must not remember this mtime. `rejected` means
    *  the body is not a channel record: remember the name and mtime, and do not read it again. */
-  const pushOne = (id: string): 'done' | 'retry' | 'rejected' => {
+  const wakeHeld = () => heldWakeRefusal(serving.stateDir, serving.session, serving.seat);
+  const pushOne = (id: string, probe?: () => boolean): 'done' | 'retry' | 'rejected' | 'held' => {
+    if (wakeHeld() !== undefined && probe === undefined) return 'held';
     if (seen.has(id)) return 'done';
     seen.add(id);
     // One push reads the team, the registry and the key once (the run memo every CLI run has),
@@ -499,6 +505,7 @@ function watchChannel(
         // The launch flag is read now, not at startup: a seat whose record says its process runs
         // without the channel flag cannot take this line, so no notified marker is written for it.
         if (channelFlagDropped(serving.root, serving.session, serving.seat)) return 'skip' as const;
+        if (wakeHeld() !== undefined && (probe === undefined || !probe())) return 'held' as const;
         // The exposure claim (rfc-event-comms §3, E6), immediately before the frame can carry the
         // body: on an active root only its creator pushes the body; any other push carries a pointer.
         const exposure = exposeBody({ dropDir: dropDir, root: serving.root, session: serving.session, seat: serving.seat, msgId: id }, 'channel', serving.home);
@@ -545,6 +552,10 @@ function watchChannel(
         scheduleRetry(id);
         return 'retry';
       }
+      if (committed === 'held') {
+        seen.delete(id);
+        return 'held';
+      }
       gaveUp.delete(id);
       const pending = retryTimer.get(id);
       if (pending !== undefined) {
@@ -570,7 +581,7 @@ function watchChannel(
   /** Watch names that arrived while the prime listing was still running. They are parsed once
    *  the prime has finished, not folded into the names the prime already found. */
   const queued: string[] = [];
-  const remember = (name: string, mtime: number, outcome: 'done' | 'retry' | 'rejected'): void => {
+  const remember = (name: string, mtime: number, outcome: 'done' | 'retry' | 'rejected' | 'held'): void => {
     if (outcome === 'rejected') rejected.set(name, mtime);
     if (outcome === 'done' || outcome === 'rejected') known.set(name, mtime);
   };
@@ -856,9 +867,9 @@ function watchChannel(
   // the record's channel attempt (any markers move into its history) and pushes the next numbered
   // copy.
   let resending = false;
-  const ownsSeat = async (): Promise<boolean | 'given-up'> => {
+  const ownsSeat = async () => {
     const team = serving.loadTeam();
-    if (team === null) return false;
+    if (team === null) return null;
     const { permittedEventLegs } = await import('../commands/send.ts');
     const legs = permittedEventLegs({ dir: join(serving.root, '.agents'), root: serving.root, home: serving.home, session: serving.session, seat: serving.seat, team, now: () => new Date() });
     const declared = team.seats.find((one) => one.name === serving.seat);
@@ -869,8 +880,10 @@ function watchChannel(
     // an offer that never reached this listener (a send's channel leg that gave up before any
     // push, or a push an earlier listener made), and its own push once it is overdue, because a
     // pane that never shows an empty prompt takes no pointer at all (`reofferHere`).
-    if (claudeAdapterRoot(declared?.cli ?? 'claude-code', serving.root, serving.home, declared?.webhook !== undefined)) return 'given-up';
-    return channelOwnsSeat({ dropDir: serving.dropDir, root: serving.root, session: serving.session, seat: serving.seat, walkTakesChannel: legs.channel });
+    const adapter = claudeAdapterRoot(declared?.cli ?? 'claude-code', serving.root, serving.home, declared?.webhook !== undefined);
+    const owns = channelOwnsSeat({ dropDir: serving.dropDir, root: serving.root, session: serving.session, seat: serving.seat, walkTakesChannel: legs.channel });
+    return { owned: adapter ? 'given-up' as const : owns, channelOnly: legs.channel && legs.pointer === false,
+      vendor: declared?.vendor, lead: serving.seat === team.orchestrator || serving.seat === team.operator };
   };
   const reofferHere = (folder: string, id: string, nowMs: number, arrived: number): boolean => channelOfferStartedGivenUp(folder, id)
     || liveChannelCopy(folder, id)?.listener !== serving.listenerKey
@@ -908,19 +921,40 @@ function watchChannel(
     resending = true;
     const base = { dropDir: serving.dropDir, context: { to: serving.seat, root: serving.root, session: serving.session, ...leadOf(serving) }, key: keyNow.key, agentsDir: join(serving.root, '.agents') };
     void (async () => {
-      const owned = await ownsSeat();
-      if (owned === false) return;
-      const seat = owned === 'given-up' ? { ...base, admit: reofferHere } : base;
+      const route = await ownsSeat();
+      if (route === null || route.owned === false) return;
+      const refusal = wakeHeld();
+      if (refusal !== undefined && !route.channelOnly) return;
+      const probe = refusal === undefined ? null
+        : refusalProbeOf(refusal, limitContextOf(serving.stateDir, serving.session, serving.seat, Date.now(), route.vendor));
+      if (refusal !== undefined && probe === null) return;
+      const seat = route.owned === 'given-up' && probe === null ? { ...base, admit: reofferHere } : base;
       if (resendCandidates(seat, Date.now()).length === 0) return;
       await resendPass(seat, Date.now(), async (name) => {
         const folder = seatFolderOf(serving.dropDir, name);
-        if (!retireChannelAttempt(folder, name, Date.now())) return null;
-        seen.delete(name);
-        pushOne(name);
+        if (probe !== null && refusal !== undefined) {
+          const lock = acquireSeatLock(serving.stateDir, serving.session, serving.seat);
+          if (!('release' in lock)) return null;
+          try {
+            if (wakePauseOf(readState(serving.stateDir), serving.seat, route.lead) !== null) return null;
+            const still = wakeHeld();
+            if (still?.launch !== refusal.launch || still.since !== refusal.since || still.key !== refusal.key) return null;
+            const fresh = refusalProbeOf(still, limitContextOf(serving.stateDir, serving.session, serving.seat, Date.now(), route.vendor));
+            if (fresh === null || !retireChannelAttempt(folder, name, Date.now())) return null;
+            seen.delete(name);
+            pushOne(name, () => claimLimitWake(serving.dropDir, fresh.wall, Date.now(), fresh.renewAfter));
+          } finally {
+            lock.release();
+          }
+        } else {
+          if (!retireChannelAttempt(folder, name, Date.now())) return null;
+          seen.delete(name);
+          pushOne(name);
+        }
         if (!channelNotified(folder, name)) return null;
         noteReoffer(folder, name, keyNow.key);
         return 'channel';
-      }, 'channel');
+      }, 'channel', probe === null ? undefined : 1);
     })().catch(() => undefined).finally(() => {
       resending = false;
     });
@@ -1879,6 +1913,7 @@ export async function runMcpServe(
     seat: seatName,
     session: pendingTeam?.session ?? options.session ?? '',
     root: firstRead.ok ? firstRead.root : io.cwd,
+    stateDir: firstRead.ok ? dirname(firstRead.path) : '',
     dropDir: '',
     home: host.home,
     team: (pendingTeam ?? { seats: [] }) as TeamFile,
@@ -1993,6 +2028,7 @@ export async function runMcpServe(
     seat: seat.name,
     session: team.session,
     root: loaded.root,
+    stateDir,
     dropDir,
     home: host.home,
     team,

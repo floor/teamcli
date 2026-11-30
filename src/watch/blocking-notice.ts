@@ -17,6 +17,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { renameSync, writeFileSync } from '../host/guarded-fs.ts';
+import { wakeRefusalOf, type WakeRefusal } from '../quota/wake-refusal.ts';
 import type { Report, SeatObservation } from './check.ts';
 
 /** How often a wall that still holds is written to the log. */
@@ -28,6 +29,7 @@ export const CLEAR_CONFIRM_MS = 60 * 1000;
 const RAISED_WORDS = ' (refused again after that reset: a wake ran and the limit still stands)';
 
 const PREFIX = 'rate-limit:';
+const REFUSAL_PREFIX = 'provider-error:';
 export const CLEARED_PREFIX = 'rate-limit-cleared:';
 
 export type BlockingEntry = {
@@ -44,11 +46,17 @@ export type BlockingEntry = {
   goneAt?: number;
   /** When the wall now held was first read, where it followed such a prompt. */
   wallSince?: number;
+  /** Shared hold for the channel server and the watch, bound to the seat's launch. */
+  refusal?: WakeRefusal & { launch: string; since: number; relaunched?: true };
 };
 
 export type BlockingLedger = { v: 1; sessions: Record<string, Record<string, BlockingEntry>> };
 
-export type BlockingSeat = { name: string; state: 'wall' | 'working' | 'idle' | 'off' | 'other' };
+export type BlockingSeat = {
+  name: string;
+  state: 'wall' | 'working' | 'idle' | 'off' | 'other';
+  refusal?: WakeRefusal;
+};
 
 /** Whether the ledger holds a wall for this seat: one the lead was told of, not yet ended. */
 export function walledSeat(dir: string, session: string, seat: string): boolean {
@@ -83,8 +91,9 @@ function writeBlockingLedger(dir: string, ledger: BlockingLedger): boolean {
 
 /** The seat a quota report names, or null for any other report. */
 function seatOf(key: string): string | null {
-  if (!key.startsWith(PREFIX)) return null;
-  const rest = key.slice(PREFIX.length);
+  const prefix = key.startsWith(PREFIX) ? PREFIX : key.startsWith(REFUSAL_PREFIX) ? REFUSAL_PREFIX : null;
+  if (prefix === null) return null;
+  const rest = key.slice(prefix.length);
   const seat = rest.endsWith(':owner') ? rest.slice(0, -':owner'.length) : rest;
   return seat === '' ? null : seat;
 }
@@ -96,6 +105,8 @@ function seatOf(key: string): string | null {
 export function blockingSeatOf(seat: SeatObservation, nativeWorking: ReadonlySet<string>): BlockingSeat {
   if (seat.stopped || seat.parked) return { name: seat.name, state: 'off' };
   if (!seat.running) return { name: seat.name, state: 'other' };
+  const refusal = wakeRefusalOf(seat.screen);
+  if (refusal !== null) return { name: seat.name, state: 'wall', refusal };
   if (seat.screen.kind === 'rate limit') return { name: seat.name, state: 'wall' };
   if (seat.screen.kind === 'working' || nativeWorking.has(seat.name)) return { name: seat.name, state: 'working' };
   if (seat.screen.kind === 'idle' && !seat.working) return { name: seat.name, state: 'idle' };
@@ -112,6 +123,7 @@ export type BlockingInput = {
   /** The seats whose wall was refused again after its reset, each with that wake's instant
    *  (src/quota/limit-reset.ts): the same sentence is told once more, with those words. */
   raised?: ReadonlyMap<string, number>;
+  launchOf?: (seat: string) => string;
 };
 
 export type BlockingFold = { reports: Report[]; logs: string[]; changed: boolean };
@@ -129,9 +141,10 @@ export function foldBlockingReports(
   const walls = new Map<string, string>();
   // The seats whose wall is new this pass: every copy (operator and owner) of it goes out.
   const fresh = new Set<string>();
+  const observations = new Map(input.seats.map((seat) => [seat.name, seat]));
   for (const report of input.reports) {
     const seat = seatOf(report.key);
-    if (seat === null) {
+    if (seat === null || (report.key.startsWith(REFUSAL_PREFIX) && observations.get(seat)?.refusal === undefined)) {
       reports.push(report);
       continue;
     }
@@ -141,13 +154,26 @@ export function foldBlockingReports(
       continue;
     }
     if (held[seat]?.condition === report.text) continue;
-    held[seat] = { condition: report.text, since: input.now, loggedAt: input.now };
+    const refusal = held[seat]?.refusal;
+    held[seat] = { condition: report.text, since: input.now, loggedAt: input.now, ...(refusal === undefined ? {} : { refusal }) };
     fresh.add(seat);
     reports.push(report);
   }
-  const states = new Map(input.seats.map((seat) => [seat.name, seat.state]));
   for (const [seat, entry] of Object.entries(held)) {
-    const state = states.get(seat);
+    const observation = observations.get(seat);
+    const state = observation?.state;
+    const refusal = observation?.refusal;
+    if (refusal !== undefined && input.launchOf !== undefined) {
+      const launch = input.launchOf(seat);
+      const before = entry.refusal;
+      if (before === undefined || before.launch !== launch || before.key !== refusal.key
+        || before.reset?.kind !== refusal.reset?.kind || before.reset?.value !== refusal.reset?.value) {
+        entry.refusal = { ...refusal, launch, since: input.now,
+          ...(before !== undefined && before.launch !== launch ? { relaunched: true } : {}) };
+      }
+    } else if (state === 'wall' && observation?.refusal === undefined) {
+      delete entry.refusal;
+    }
     if (state === 'idle') entry.goneAt ??= input.now;
     if (entry.goneAt !== undefined && (state === 'wall' || walls.has(seat))) {
       entry.wallSince = input.now;
@@ -174,7 +200,7 @@ export function foldBlockingReports(
   }
   for (const seat of Object.keys(held)) {
     if (walls.has(seat)) continue;
-    const state = states.get(seat);
+    const state = observations.get(seat)?.state;
     const entry = held[seat]!;
     if (state === 'off') {
       delete held[seat];

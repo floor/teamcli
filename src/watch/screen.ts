@@ -53,7 +53,7 @@ export type Screen =
                                      // and this screen; an operator's to act on otherwise
   | { kind: 'vendor notice' }        // the CLI's own notice, an update screen for one: carried
                                      // only by a captured, versioned record, and never answered
-  | { kind: 'provider error'; reason?: 'model' | 'repeated-api-error'; status?: string } // the
+  | { kind: 'provider error'; reason?: 'model' | 'repeated-api-error'; status?: string; wakeRefusal?: true } // the
                                      // CLI's provider failed mid-response and the prompt is back:
                                      // a transient error, never typed into; `model`: the turn
                                      // failed on the model itself (a launch or model fault, never
@@ -198,8 +198,13 @@ export function withOutOfTokens(cli: string, text: string, screen: Screen, optio
     return { kind: 'provider error', reason: 'model' };
   }
   if (screen.kind === 'idle' || screen.kind === 'unknown') {
+    const wakeFailure = screen.kind === 'idle' ? repeatedApiErrorTail(cli, text, true) : null;
+    if (wakeFailure === '429') {
+      return { kind: 'rate limit', reset: null, reason: 'repeated HTTP 429' };
+    }
     const status = repeatedApiErrorTail(cli, text);
-    if (status !== null) return { kind: 'provider error', reason: 'repeated-api-error', status };
+    if (status !== null) return { kind: 'provider error', reason: 'repeated-api-error', status,
+      ...(wakeFailure === status ? { wakeRefusal: true } : {}) };
   }
   if (!outOfTokensTail(cli, text)) return screen;
   if (limitTailIsHistory(data, text, options)) return screen;
