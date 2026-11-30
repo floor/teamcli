@@ -83,7 +83,9 @@ export function shortDigest(text: string): string {
 /** Display text with no control character: a value is shown as a JSON string, so nothing in it
  *  can start a line of its own or hide a character. */
 function quoted(value: string): string {
-  return JSON.stringify(value).replace(/[\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, (one) => `\\u${one.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  // Letters, digits, punctuation, symbols and plain spaces show as they are. Anything else (a
+  // control, format or combining character, another kind of space) shows as its escape.
+  return JSON.stringify(value).replace(/[^\p{L}\p{N}\p{P}\p{S} ]/gu, (one) => [...Array(one.length)].map((_, at) => `\\u${one.charCodeAt(at).toString(16).padStart(4, '0')}`).join(''));
 }
 
 /** A name or a path shown as it is when it holds only plain characters, else as a JSON string. */
