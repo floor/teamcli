@@ -4,10 +4,8 @@
 // disk and starts the installed entry, and a sender that falls back from a stale serving channel
 // holds the push marker's name, so the old server's late push cannot follow its wake as a second
 // one. Fixtures only: a synthetic team, homes and listener markers this test writes; no live
-// session or pane is touched, and no process is spawned (the reload's start is driven through its
-// hooks).
-import { afterEach, describe, expect, spyOn, test } from 'bun:test';
-import { EventEmitter } from 'node:events';
+// session or pane is touched. The supervisor process tests are in mcp-supervisor.test.ts.
+import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,8 +19,7 @@ import {
   writeListener,
   type InboxListener,
 } from '../src/mcp/inbox.ts';
-import { restartSelf, SERVE_REPLACEMENT_ENV, runMcpServe } from '../src/mcp/serve.ts';
-import { selfRunner } from '../src/mcp/register.ts';
+import { runMcpServe } from '../src/mcp/serve.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import type { BuildIdentity, InstallIdentity } from '../src/version.ts';
 import { testIo } from './helpers.ts';
@@ -49,8 +46,6 @@ const NEW: BuildIdentity = {
   builtAt: Date.parse('2026-10-22T00:00:00.000Z'),
   head: NEW_HEAD,
 };
-
-type Spawn = typeof import('node:child_process').spawn;
 
 let cleanup: () => void = () => {};
 afterEach(() => {
@@ -199,7 +194,7 @@ describe('an install under a running server', () => {
       home: made.home,
       build: OLD,
       installed: () => onDisk,
-      restart: (installed) => restarts.push(installed),
+      restart: (installed) => { restarts.push(installed); },
     });
     try {
       await until(() => readListener(dir)?.head === OLD.head);
@@ -258,226 +253,4 @@ describe('an install under a running server', () => {
       await stale.catch(() => 0);
     }
   });
-});
-
-describe('the fresh server a reload starts', () => {
-  /** The child the scene drives. The real `spawn` reports `spawn` or `error` after it returns, so
-   *  the fake does too; `refs` counts the unref the old process leaves behind. */
-  function freshChild(): EventEmitter & { refs: number; unref(): void } {
-    const made = new EventEmitter() as EventEmitter & { refs: number; unref(): void };
-    made.refs = 0;
-    made.unref = () => {
-      made.refs += 1;
-    };
-    return made;
-  }
-
-  test('it starts the loaded entry with the same arguments and stays its parent until it exits', () => {
-    const runner = selfRunner();
-    const spawns: Array<{ command: string; args: readonly string[]; options: unknown }> = [];
-    const exits: number[] = [];
-    const said: string[] = [];
-    const fresh = freshChild();
-    restartSelf({
-      spawnChild: ((command: string, args: readonly string[], options: unknown) => {
-        spawns.push({ command, args, options });
-        return fresh;
-      }) as unknown as Spawn,
-      exit: (code) => exits.push(code),
-      say: (line) => said.push(line),
-    });
-    expect(spawns).toEqual([{
-      command: process.execPath,
-      args: [runner.entry, ...process.argv.slice(2).filter((word, index, all) => word !== '--epoch' && all[index - 1] !== '--epoch')],
-      options: { stdio: 'inherit', env: { ...process.env, [SERVE_REPLACEMENT_ENV]: '1' } },
-    }]);
-    // The old process still serves until the child reports that it started.
-    expect(exits).toEqual([]);
-    expect(fresh.refs).toBe(0);
-    fresh.emit('spawn');
-    // The fresh server proves its caller by its parent processes on every call. The old process
-    // must stay its parent for the fresh one's whole life: it is not unref'd, and it leaves
-    // only when the fresh server does.
-    expect(fresh.refs).toBe(0);
-    expect(exits).toEqual([]);
-    fresh.emit('exit', 0, null);
-    expect(exits).toEqual([0]);
-    expect(said).toEqual([]);
-  });
-
-  test('the parent leaves with the fresh server’s own failure code', () => {
-    const exits: number[] = [];
-    const refused = freshChild();
-    restartSelf({
-      spawnChild: (() => refused) as unknown as Spawn,
-      exit: (code) => exits.push(code),
-      say: () => {},
-    });
-    refused.emit('spawn');
-    // The fresh server refused at start, or ended another way: the parent's reader sees its code,
-    // never a quiet 0 that would read as a handed-over session.
-    refused.emit('exit', 2, null);
-    expect(exits).toEqual([2]);
-    // A child ended by a signal carries no code: the parent reports a failure, never a quiet 0.
-    const signalled = freshChild();
-    restartSelf({
-      spawnChild: (() => signalled) as unknown as Spawn,
-      exit: (code) => exits.push(code),
-      say: () => {},
-    });
-    signalled.emit('spawn');
-    signalled.emit('exit', null, 'SIGTERM');
-    expect(exits).toEqual([2, 1]);
-  });
-
-  test('a start that fails after spawn returns says so and exits non-zero', () => {
-    const exits: number[] = [];
-    const said: string[] = [];
-    const fresh = freshChild();
-    restartSelf({
-      spawnChild: (() => fresh) as unknown as Spawn,
-      exit: (code) => exits.push(code),
-      say: (line) => said.push(line),
-    });
-    fresh.emit('error', new Error('spawn team ENOENT'));
-    expect(fresh.refs).toBe(0);
-    expect(exits).toEqual([1]);
-    expect(said).toEqual(['team mcp serve: the fresh server could not start; the next launch reloads\n']);
-  });
-
-  test('a start that throws on the call also exits non-zero', () => {
-    const exits: number[] = [];
-    const said: string[] = [];
-    restartSelf({
-      spawnChild: (() => {
-        throw new Error('bad arguments');
-      }) as unknown as Spawn,
-      exit: (code) => exits.push(code),
-      say: (line) => said.push(line),
-    });
-    expect(exits).toEqual([1]);
-    expect(said).toEqual(['team mcp serve: the fresh server could not start; the next launch reloads\n']);
-  });
-});
-
-describe('a shutdown aimed at the waiting parent', () => {
-  /** A signal host the scene can deliver through; no real process is signalled. */
-  function fakeSignals(): {
-    watch: { on(signal: NodeJS.Signals, listener: () => void): void; off(signal: NodeJS.Signals, listener: () => void): void };
-    send(signal: NodeJS.Signals): void;
-    held(): number;
-  } {
-    const listening = new Map<NodeJS.Signals, Set<() => void>>();
-    return {
-      watch: {
-        on: (signal, listener) => {
-          const set = listening.get(signal) ?? new Set();
-          set.add(listener);
-          listening.set(signal, set);
-        },
-        off: (signal, listener) => {
-          listening.get(signal)?.delete(listener);
-        },
-      },
-      send: (signal) => {
-        for (const listener of [...(listening.get(signal) ?? [])]) listener();
-      },
-      held: () => [...listening.values()].reduce((count, set) => count + set.size, 0),
-    };
-  }
-
-  function killedChild(kills: NodeJS.Signals[]): EventEmitter & { unref(): void; kill(signal?: NodeJS.Signals): boolean } {
-    const child = new EventEmitter() as EventEmitter & { unref(): void; kill(signal?: NodeJS.Signals): boolean };
-    child.unref = () => {};
-    child.kill = (signal?: NodeJS.Signals) => {
-      kills.push(signal ?? 'SIGTERM');
-      return true;
-    };
-    return child;
-  }
-
-  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
-    test(`a ${signal} reaches the fresh server and the parent leaves with its result`, () => {
-      const kills: NodeJS.Signals[] = [];
-      const exits: number[] = [];
-      const child = killedChild(kills);
-      const signals = fakeSignals();
-      restartSelf({
-        spawnChild: (() => child) as unknown as Spawn,
-        exit: (code) => exits.push(code),
-        say: () => {},
-        signals: signals.watch,
-      });
-      child.emit('spawn');
-      signals.send(signal);
-      // The shutdown is the fresh server's to finish: the parent has carried it, not left first.
-      expect(kills).toEqual([signal]);
-      expect(exits).toEqual([]);
-      child.emit('exit', 3, null);
-      expect(exits).toEqual([3]);
-      // No listener outlives the wait.
-      expect(signals.held()).toBe(0);
-    });
-  }
-
-  test('a signal is carried even before the child reports that it started', () => {
-    const kills: NodeJS.Signals[] = [];
-    const exits: number[] = [];
-    const child = killedChild(kills);
-    const signals = fakeSignals();
-    restartSelf({
-      spawnChild: (() => child) as unknown as Spawn,
-      exit: (code) => exits.push(code),
-      say: () => {},
-      signals: signals.watch,
-    });
-    signals.send('SIGTERM');
-    expect(kills).toEqual(['SIGTERM']);
-    expect(exits).toEqual([]);
-    child.emit('spawn');
-    child.emit('exit', 0, null);
-    expect(exits).toEqual([0]);
-  });
-
-  test('a fresh server that fails to start leaves no signal listener behind', () => {
-    const kills: NodeJS.Signals[] = [];
-    const exits: number[] = [];
-    const said: string[] = [];
-    const child = killedChild(kills);
-    const signals = fakeSignals();
-    restartSelf({
-      spawnChild: (() => child) as unknown as Spawn,
-      exit: (code) => exits.push(code),
-      say: (line) => said.push(line),
-      signals: signals.watch,
-    });
-    child.emit('error', new Error('spawn team ENOENT'));
-    expect(exits).toEqual([1]);
-    expect(said).toEqual(['team mcp serve: the fresh server could not start; the next launch reloads\n']);
-    expect(signals.held()).toBe(0);
-    signals.send('SIGTERM');
-    expect(kills).toEqual([]);
-  });
-
-  test('the default exit hook reports the code the fresh server ended with', () => {
-    const child = killedChild([]);
-    const signals = fakeSignals();
-    const codes: unknown[] = [];
-    const stop = spyOn(process, 'exit').mockImplementation((code) => {
-      codes.push(code);
-      return undefined as never;
-    });
-    try {
-      restartSelf({ spawnChild: (() => child) as unknown as Spawn, say: () => {}, signals: signals.watch });
-      child.emit('spawn');
-      signals.send('SIGINT');
-      child.emit('exit', 7, null);
-      expect(codes).toEqual([7]);
-    } finally {
-      stop.mockRestore();
-    }
-  });
-});
-
-describe('a sender falling back from a stale channel', () => {
 });

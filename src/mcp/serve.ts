@@ -16,8 +16,6 @@ import { carriedPointer, carrierDeliveryOf, recordDeliveredBody } from '../send/
 // the flag, MCP is client-pull and the seat notices a message when it calls `inbox_check`, with
 // the drop-folder watch as the bounded fall-back.
 import { listenerKeyOf, newOfferToken, proveOffer } from '../comms/offer.ts';
-import { spawn } from 'node:child_process';
-import type { ChildProcess } from 'node:child_process';
 import { lstatSync, readdirSync, realpathSync, statSync, watch, type FSWatcher } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -85,7 +83,6 @@ import {
   type BriefRead,
   type InboxListener,
 } from './inbox.ts';
-import { selfRunner } from './register.ts';
 import { ACTOR_LEVEL } from '../queue/floor.ts';
 import { exposeBody, exposurePointer } from '../queue/exposure.ts';
 import { channelAckLine, liveChannelCopy, takeCopyNumber, wrapCopy, type CopySender } from '../queue/handover.ts';
@@ -96,7 +93,8 @@ import { channelFlagDropped, channelOfferOverdue, channelOfferStartedGivenUp, ch
 import { appendHistory } from '../send/history.ts';
 import type { KeyObject } from 'node:crypto';
 import { queuePlaceOf } from '../queue/append.ts';
-import { hostedCommit } from '../host/request-scope.ts';
+import { SERVE_REPLACEMENT_ENV } from './supervisor.ts';
+export { SERVE_REPLACEMENT_ENV } from './supervisor.ts';
 import { heldAt } from '../held.ts';
 import { seatListingDirs } from '../queue/mail-tree.ts';
 import { seatFolderOf } from '../send/drop-folder.ts';
@@ -142,7 +140,9 @@ export type ServeHost = {
   home: string;
   build?: BuildIdentity;
   installed?: () => InstallIdentity;
-  restart?: (installed: InstallIdentity) => void;
+  restart?: (installed: InstallIdentity, epoch: string | undefined) => void | Promise<void>;
+  /** The live IPC parent of a supervised worker, checked against the process walk. */
+  supervisorPid?: number;
   /** Test seam. When set, replaces the completion-flag write. False means the handoff marker
    *  stays and no read receipt is written. */
   channelMark?: (dropDir: string, id: string) => boolean;
@@ -155,131 +155,6 @@ export const realServeHost: ServeHost = { home: homedir() };
  *  is another install, and its parsers are not this process's. */
 function installChanged(running: BuildIdentity, onDisk: InstallIdentity): boolean {
   return running.version !== onDisk.version || (running.head ?? null) !== onDisk.head;
-}
-
-/** The signals a client's shutdown arrives as. The process waiting on a fresh server is the one
- *  a session or service manager stops, and the fresh server is the one that must receive it. */
-const SHUTDOWN_SIGNALS: readonly NodeJS.Signals[] = ['SIGTERM', 'SIGINT', 'SIGHUP'];
-
-/** Where shutdown signals are listened for. The launch passes none; a scene supplies a fake so it
- *  can deliver a signal without sending one to a real process. */
-export type SignalWatch = {
-  on: (signal: NodeJS.Signals, listener: () => void) => unknown;
-  off: (signal: NodeJS.Signals, listener: () => void) => unknown;
-};
-
-/** The spawn and exit `restartSelf` uses. The launch passes none; a scene supplies them so it can
- *  drive the child's events without spawning a process or ending the suite. */
-export type RestartHooks = {
-  /** The launch epoch this process is bound to. The replacement is started bound to exactly it,
-   *  and marked as a replacement, so it never adopts a later launch's claim. */
-  epoch?: string;
-  spawnChild?: typeof spawn;
-  exit?: (code: number) => void;
-  say?: (line: string) => void;
-  signals?: SignalWatch;
-};
-
-/** Starts a fresh server from the entry this process loaded and leaves this one. The new process
- *  inherits the client's stdio, so it is the same MCP session; the listener marker is removed
- *  before this is called, and the fresh process writes its own. A stdin line the old process had
- *  already read is not replayed: the client's next call is the new process's first.
- *
- *  The old process stays the fresh one's parent until the fresh one exits. The serve proves its
- *  caller by its parent processes on every call, and a process whose parent has left is
- *  reparented: the fresh server's walk would no longer reach the seat's CLI, pane root and herdr,
- *  and it would be refused at start or on its next call. The parent link is the proof the kernel
- *  keeps — a handoff record could not stand in for it, because every seat on this home can read
- *  the key such a record would carry. This process reads nothing more and writes nothing; it
- *  leaves when the fresh server does, with that server's own exit code (1 when a signal ended
- *  it). A shutdown signal aimed at the client's session is carried to the fresh server, whose
- *  exit is then what ends this process.
- *
- *  A start that fails reports `error` on the child after `spawn` has already returned, so the
- *  failure cannot be caught around the call: this process leaves only after the child's `error`
- *  (exit 1) or its `exit` (its own code). A quiet exit 0 would end the client's session as if
- *  the fresh server had taken over. */
-/** Set on a server started by `restartSelf`: it serves only the launch its parent was bound to. */
-export const SERVE_REPLACEMENT_ENV = 'TEAMCLI_SERVE_REPLACEMENT';
-
-/** The arguments without any `--epoch <value>` or `--epoch=<value>`. */
-function withoutEpoch(args: readonly string[]): string[] {
-  const kept: string[] = [];
-  for (let index = 0; index < args.length; index += 1) {
-    const word = args[index]!;
-    if (word === '--epoch') {
-      index += 1;
-      continue;
-    }
-    if (word.startsWith('--epoch=')) continue;
-    kept.push(word);
-  }
-  return kept;
-}
-
-export function restartSelf(hooks: RestartHooks = {}): void {
-  const start = hooks.spawnChild ?? spawn;
-  const say = hooks.say ?? ((line: string) => process.stderr.write(line));
-  // A replacement that never started has no code of its own to leave with: the failure is this
-  // process's, and it leaves 1. A scene's `exit` sees the same call it always did.
-  const failed = (): void => {
-    say('team mcp serve: the fresh server could not start; the next launch reloads\n');
-    if (hooks.exit) {
-      hooks.exit(1);
-      return;
-    }
-    // exit: team.mcp-serve-restart-failed
-    process.exit(1);
-  };
-  const exit = hooks.exit ?? ((code: number): void => {
-    if (code === 0) {
-      // exit: team.mcp-serve-handed-over
-      process.exit(0);
-    }
-    // exit: team.mcp-serve-replacement-ended
-    process.exit(code);
-  });
-  const signals = hooks.signals ?? process;
-  const { command, entry } = selfRunner();
-  let child: ChildProcess;
-  try {
-    const args = withoutEpoch(process.argv.slice(2));
-    hostedCommit('node:child_process.spawn');
-    child = start(command, [entry, ...args, ...(hooks.epoch === undefined ? [] : ['--epoch', hooks.epoch])], {
-      stdio: 'inherit',
-      env: { ...process.env, [SERVE_REPLACEMENT_ENV]: '1' },
-    });
-  } catch {
-    failed();
-    return;
-  }
-  // The client's shutdown is aimed at the server that serves it. This process carries the signal
-  // to the fresh server instead of ending beside it, and then leaves with that server's result.
-  const listening = SHUTDOWN_SIGNALS.map((signal) => {
-    const forward = (): void => {
-      try {
-        child.kill(signal);
-      } catch {
-        // The fresh server is already gone; its exit or error is what ends this process.
-      }
-    };
-    signals.on(signal, forward);
-    return [signal, forward] as const;
-  });
-  const forget = (): void => {
-    for (const [signal, forward] of listening) signals.off(signal, forward);
-  };
-  child.once('spawn', () => {
-    // The fresh server's proof runs through this process, so this one must not leave first.
-    child.once('exit', (code) => {
-      forget();
-      exit(code ?? 1);
-    });
-  });
-  child.once('error', () => {
-    forget();
-    failed();
-  });
 }
 
 type Serving = {
@@ -1512,8 +1387,9 @@ export const SERVE_PLACEMENT_BACKOFF_POLL_MS = 5000;
 /**
  * Why this server is not the restored seat CLI's own child in the pane the seat's record names,
  * or null when it is. The pids decide, never a variable: herdr is among the ancestors; the
- * server's direct parent is a live process named as the seat CLI's profile names it; that CLI is
- * one of the recorded pane's foreground processes; herdr's root for the pane is above it; and,
+ * server's direct parent (or its supervisor's direct parent) is a live process named as the seat
+ * CLI's profile names it. That CLI is one of the recorded pane's foreground processes and
+ * herdr's root for the pane is above it. Finally,
  * when herdr reports the pane's conversation and the record holds one, the two are the same. A
  * sibling or background job under the pane's shell, a process in another pane and a caller
  * outside herdr all fail it. Read when the restored-pane wait opens and again before it binds.
@@ -1527,17 +1403,20 @@ export function restoredLineageMiss(
   name: string,
   recorded: string,
   cliNames: readonly string[],
+  supervisorPid?: number,
 ): string | null {
   const sources = io.callerSources?.(session);
   const ancestors = sources ? sources.ancestors() : callerAncestors(io);
   if (ancestors === null || ancestors.length === 0) return 'its parent processes cannot be read';
   if (!ancestors.some((one) => one.name === 'herdr')) return 'it does not run under herdr';
-  const parent = ancestors[0]!;
-  if (cliNames.length === 0 || !cliNames.includes(parent.name)) {
+  if (supervisorPid !== undefined && ancestors[0]?.pid !== supervisorPid) return 'its inbox supervisor is no longer its parent';
+  const cliAt = supervisorPid === undefined ? 0 : 1;
+  const parent = ancestors[cliAt];
+  if (parent === undefined || !cliNames.includes(parent.name)) {
     return `its parent process is not the seat's CLI (${cliNames.join(', ') || 'the CLI names no process'})`;
   }
   const root = sources ? sources.paneRootPid(recorded) : paneRootPid(recorded, session);
-  if (root === null || !ancestors.slice(1).some((one) => one.pid === root)) return `its CLI does not run in pane ${recorded}`;
+  if (root === null || !ancestors.slice(cliAt + 1).some((one) => one.pid === root)) return `its CLI does not run in pane ${recorded}`;
   const processes = sources ? (sources.paneProcesses?.(recorded) ?? null) : paneProcesses(recorded, session);
   if (processes === null || !processes.foreground.includes(parent.pid)) {
     return `its CLI is not the foreground process of pane ${recorded}`;
@@ -1570,6 +1449,7 @@ export function placementReading(
   name: string,
   /** The seat CLI's process names; without them the restored-pane window never opens. */
   cliNames: readonly string[] = [],
+  supervisorPid?: number,
 ): StartReading {
   const verdict = placementOf(io, stateDir, session, name);
   if (verdict.ok) return { ok: true, value: true };
@@ -1585,10 +1465,10 @@ export function placementReading(
   // waited for, bounded, and proven by the same placement. A variable that names another pane than
   // the record's, a process in another pane, and a caller outside herdr are refused at once.
   if ((pane === undefined || pane === '') && recorded !== undefined
-    && restoredLineageMiss(io, stateDir, session, name, recorded, cliNames) === null) {
+    && restoredLineageMiss(io, stateDir, session, name, recorded, cliNames, supervisorPid) === null) {
     return {
       ok: false, wait: true, why: verdict.why, waitBoundMs: SERVE_RESTORED_PLACEMENT_WAIT_MS,
-      lineage: () => restoredLineageMiss(io, stateDir, session, name, recorded, cliNames),
+      lineage: () => restoredLineageMiss(io, stateDir, session, name, recorded, cliNames, supervisorPid),
     };
   }
   return { ok: false, wait: false, why: verdict.why };
@@ -1936,13 +1816,18 @@ export async function runMcpServe(
     const stoppedNow = declarationRefusal(team, team.session, seat.name);
     if (stoppedNow !== null) return { ok: false, wait: false, why: stoppedNow };
     const stateDir = dirname(loaded.path);
-    const placed = placementReading(io, stateDir, team.session, seat.name, profileFor(seat.cli)?.processNames ?? []);
+    const placed = placementReading(io, stateDir, team.session, seat.name, profileFor(seat.cli)?.processNames ?? [], host.supervisorPid);
     if (!placed.ok) return placed;
     const generation = generationOf(stateDir, team.session, seat.name);
     if (generation.kind === 'unreadable') {
       return { ok: false, wait: true, why: `the team state cannot be read, so this server cannot prove the launch it belongs to: ${generation.message}` };
     }
-    if (generation.kind === 'unbound') return { ok: true, value: { loaded, team, seat, stateDir, boundEpoch: undefined } };
+    if (generation.kind === 'unbound') {
+      if (replacement && options.epoch !== undefined) {
+        return { ok: false, wait: true, why: 'the replacement still needs its original launch epoch' };
+      }
+      return { ok: true, value: { loaded, team, seat, stateDir, boundEpoch: undefined } };
+    }
     if (generation.kind === 'none') {
       if (options.epoch === undefined) return { ok: true, value: { loaded, team, seat, stateDir, boundEpoch: undefined } };
       return { ok: false, wait: true, why: `--epoch ${JSON.stringify(options.epoch)} names a launch the seat's state no longer holds` };
@@ -2051,7 +1936,6 @@ export async function runMcpServe(
   // the installed entry. A pinned build with no installed source is its own install, so a scene
   // that states a build never reloads unless it says how.
   const installedNow = host.installed ?? (host.build === undefined ? installIdentity : () => installIdentityOf(host.build as BuildIdentity));
-  const restart = host.restart ?? (() => restartSelf(boundEpoch === undefined ? {} : { epoch: boundEpoch }));
   let installed: InstallIdentity | null = null;
   const notice = (): boolean => {
     if (installed !== null) return true;
@@ -2175,7 +2059,14 @@ export async function runMcpServe(
     streams.close?.();
     removeListener(dropDir, process.pid);
   }
-  if (installed !== null) restart(installed);
+  if (installed !== null) {
+    if (host.restart === undefined) {
+      io.stderr('team mcp serve: the install changed without an inbox supervisor; reconnect the inbox\n');
+      // exit: mcp.serve-reconnect
+      return 1;
+    }
+    await host.restart(installed, boundEpoch);
+  }
   // exit: mcp.serve-ended
   return 0;
 }

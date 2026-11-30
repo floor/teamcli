@@ -22,7 +22,8 @@ import { readArgs } from '../args.ts';
 import type { Command, Io } from '../io.ts';
 import { plainLine } from '../launch/plain.ts';
 import { lobbyDir } from '../lobby/gate.ts';
-import { runMcpServe } from '../mcp/serve.ts';
+import { realServeHost, runMcpServe, type ServeOptions } from '../mcp/serve.ts';
+import { INBOX_RELOAD_EXIT, inboxWorkerStreams, isInboxWorker } from '../mcp/supervisor.ts';
 import { CHANNEL_SETUP_RECORD, runMcpSetup, type McpSetupSources } from '../mcp/setup.ts';
 import {
   displayPath,
@@ -1121,6 +1122,25 @@ export async function runMcpDoctor(io: Io, json: boolean, sources: McpSources): 
   return missing ? 1 : 0;
 }
 
+async function serveInbox(options: ServeOptions, io: Io): Promise<number> {
+  if (!isInboxWorker()) return runMcpServe(options, io);
+  const worker = inboxWorkerStreams();
+  let reloading = false;
+  try {
+    const code = await runMcpServe(options, io, worker.streams, {
+      ...realServeHost,
+      supervisorPid: process.ppid,
+      async restart(_installed, epoch) {
+        await worker.reload(epoch);
+        reloading = true;
+      },
+    });
+    return reloading && code === 0 ? INBOX_RELOAD_EXIT : code;
+  } finally {
+    worker.disconnect();
+  }
+}
+
 export async function runMcp(argv: string[], io: Io, sources: McpSources = realSources): Promise<number> {
   const args = readArgs(argv, ['seat', 'session', 'file', 'epoch'], ['json', 'off', 'dry-run']);
   // Raw argv, before the parser: `--nope --json` and `--json=1` must still answer with the
@@ -1143,7 +1163,7 @@ export async function runMcp(argv: string[], io: Io, sources: McpSources = realS
     if (args.flags.has('json')) return fail('unknown option --json');
     if (args.values.seat === undefined) return fail('--seat <seat> is required');
     if (args.rest.length > 1) return fail(`unexpected ${JSON.stringify(args.rest[1] as string)}`);
-    return runMcpServe({ seat: args.values.seat, session: args.values.session, ...(args.values.file === undefined ? {} : { file: args.values.file }), ...(args.values.epoch === undefined ? {} : { epoch: args.values.epoch }) }, io);
+    return serveInbox({ seat: args.values.seat, session: args.values.session, ...(args.values.file === undefined ? {} : { file: args.values.file }), ...(args.values.epoch === undefined ? {} : { epoch: args.values.epoch }) }, io);
   }
   // The two reports name no seat, so a launch option on them is the invocation error, not a
   // silent no-op.
