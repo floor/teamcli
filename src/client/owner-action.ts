@@ -27,7 +27,7 @@ import { mkdirSync, openSync, renameSync, rmSync, unlinkSync, writeFileSync, wri
 import { dirname, join } from 'node:path';
 import { charterLifetime } from '../charter/check.ts';
 import { answerChoiceOf, approvalRuleExpired } from './emission.ts';
-import { answerCard, cardPrompt, ownerActionCard, PROMPT_MAX, type ApprovalCard } from './approval-card.ts';
+import { answerCard, cardPrompt, ownerActionCard, ownerActionChange, PROMPT_MAX, type ApprovalCard } from './approval-card.ts';
 import { presentOwnerRequest } from './owner-page-link.ts';
 import { answerDeadline, deliverToOwnerSeat, readOwnerSeat, replaceOwnerSeatMessage, signOwnerAnswer, verifyOwnerAnswer, type AnswerWindow, type OwnerSeatAnswer, type OwnerSeatKeyStore, type SignedOwnerAnswer } from './owner-seat.ts';
 import { accountBindingOf, claimInLedger, ledgerSpent, machineBindingOf, readOwnerPin, requestMachineProblem, verifyPinnedOwnerAnswer } from './owner-pin.ts';
@@ -59,7 +59,7 @@ export type { OwnerAction, OwnerActionParams, OwnerActionRecord };
  * kept for one, and a rule that names one admits nothing; only a signed answer to the request
  * itself runs it, on every machine.
  */
-export const EXACT_ANSWER_ACTIONS: ReadonlySet<OwnerAction> = new Set<OwnerAction>(['team-entity-config', 'team-daemon', 'team-remote-main', 'team-send-grant', 'team-register-reattach']);
+export const EXACT_ANSWER_ACTIONS: ReadonlySet<OwnerAction> = new Set<OwnerAction>(['team-entity-config', 'team-daemon', 'team-remote-main', 'team-send-grant', 'team-client-grant', 'team-register-reattach']);
 
 function exactOnly(actions: readonly OwnerAction[]): boolean {
   return actions.some((action) => EXACT_ANSWER_ACTIONS.has(action));
@@ -68,7 +68,7 @@ function exactOnly(actions: readonly OwnerAction[]): boolean {
 /** Why a request is refused for bundling an exact-answer action with another, or null. Such an
  *  action's card shows its one exact change, and a bundle's card cannot: it is never bundled. */
 export function exactBundleProblem(actions: readonly OwnerAction[], id?: string): string | null {
-  if (actions.length > 1 && exactOnly(actions)) return `${id === undefined ? 'the request' : `request ${id}`} bundles ${actions.filter((action) => EXACT_ANSWER_ACTIONS.has(action)).join(', ')} with other actions; an entity's record or the machine daemon is asked for on its own`;
+  if (actions.length > 1 && exactOnly(actions)) return `${id === undefined ? 'the request' : `request ${id}`} bundles ${actions.filter((action) => EXACT_ANSWER_ACTIONS.has(action)).join(', ')} with other actions. Each exact action is asked for on its own`;
   return null;
 }
 
@@ -147,6 +147,7 @@ const ACTION_WORDS: Record<OwnerAction, string> = {
   'team-daemon': 'change the machine daemon',
   'team-remote-main': "let the entity's main orchestrator on another machine reach this machine's teams",
   'team-send-grant': 'issue a send grant',
+  'team-client-grant': 'issue a client grant',
   'team-register-reattach': "re-attach a seat's pane",
 };
 
@@ -171,6 +172,10 @@ function migrateCardSummary(p: OwnerActionParams): string | null {
 export function ownerActionSummary(p: OwnerActionParams): string {
   const card = migrateCardSummary(p);
   if (card !== null) return card;
+  if (p.actions.length === 1 && p.actions[0] === 'team-client-grant') {
+    const change = ownerActionChange('team-client-grant', p.words?.['team-client-grant']);
+    if (change !== null) return `${p.requested_by} asks to issue a client grant — ${change.change}.`;
+  }
   // A request bound outside a repository: the machine daemon of one home, one entity's record in
   // the owner's file, or a send grant in the home's grants folder. It names that home or file
   // folder, and no team.
@@ -356,7 +361,8 @@ function dropWaiters(home: string, ids: readonly string[]): void {
 }
 
 function publish(home: string, record: OwnerActionRecord, now: Date, open: ((url: string) => void) | undefined, fresh: boolean): { ok: true; record: OwnerActionRecord; inbox: string | null; text: string; page: 'live' | 'closed' } {
-  const text = `Request ${record.request_id}: ${ownerActionSummary(record.params)} Authorized? oui, always, or non.`;
+  const choices = record.params.actions.includes('team-client-grant') ? 'oui or non' : 'oui, always, or non';
+  const text = `Request ${record.request_id}: ${ownerActionSummary(record.params)} Authorized? ${choices}.`;
   const message = { kind: 'owner-action-confirmation', request_id: record.request_id, params_sha256: record.params_sha256, text, summary: record.params, at: now.toISOString() };
   const inbox = fresh ? deliverToOwnerSeat(home, message) : (replaceOwnerSeatMessage(home, message) ?? deliverToOwnerSeat(home, message));
   // The open page polls for this card. A request never opens a browser, including when two callers share the card.
@@ -594,7 +600,8 @@ export function approveOwnerAction(
   const { card, answer } = ready.prepared;
   const prompt = cardPrompt(card);
   if (deviceKeySigner(home, via.signer) && card.change !== undefined && prompt.length > PROMPT_MAX) {
-    const count = card.configPrompt === undefined ? '' : ` (${prompt.length} characters, limit ${PROMPT_MAX})`;
+    const count = card.configPrompt !== undefined || ready.prepared.record.params.actions.includes('team-client-grant')
+      ? ` (${prompt.length} characters, limit ${PROMPT_MAX})` : '';
     return { ok: false, why: `request ${id} does not fit the confirmation prompt${count}; answer it on the owner page; nothing was signed` };
   }
   const signed = signOwnerAnswer(home, answer, via.signer, store, prompt, via.assertion);

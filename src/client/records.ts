@@ -1102,13 +1102,22 @@ export function writeClientGrant(
 ): { ok: true; grant: ClientGrantRecord; path: string } | { ok: false; why: string } {
   const plan = planClientGrant(home, request, options);
   if (!plan.ok) return plan;
+  return publishClientGrant(home, plan, options.key);
+}
+
+/** Publishes a validated plan without re-resolving its recipient or its terms after approval. */
+export function publishClientGrant(
+  home: string,
+  plan: Extract<ClientGrantPlan, { ok: true }>,
+  signingKey?: KeyObject,
+): { ok: true; grant: ClientGrantRecord; path: string } | { ok: false; why: string } {
   const folder = clientGrantsFolder(home);
   try {
     mkdirSync(folder, { recursive: true, mode: 0o700 });
   } catch {
     return refusal(`the grants folder "${folder}" cannot be created`);
   }
-  const key = options.key ?? keyOf(home);
+  const key = signingKey ?? keyOf(home);
   for (let attempt = 0; attempt < 3; attempt++) {
     const grant: ClientGrantRecord = { ...plan.grant, grantId: clientGrantId() };
     const disk = onDiskGrant(grant);

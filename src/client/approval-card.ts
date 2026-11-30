@@ -247,6 +247,15 @@ export function ownerActionChange(action: string, words: readonly string[] | und
       changeShort: `${quoted(from)} to ${quoted(to)} until ${quoted(expires)}, digest ${shortDigest(JSON.stringify({ name, from, to, expires }))}`,
     };
   }
+  if (action === 'team-client-grant') {
+    const client = boundValue(words, 'client');
+    const entity = boundValue(words, 'entity');
+    const fingerprint = boundValue(words, 'key-sha256');
+    const inbox = boundValue(words, 'inbox');
+    if (client === undefined || entity === undefined || fingerprint === undefined || !/^[0-9a-f]{64}$/.test(fingerprint) || (inbox !== 'true' && inbox !== 'false')) return null;
+    const replies = inbox === 'true' ? ', read its own replies' : '';
+    return { change: `client ${bare(client)} for entity ${bare(entity)} — send to the entity's orchestrator${replies} — key id ${fingerprint.slice(0, 12)}` };
+  }
   if (action === 'team-register-reattach') {
     // The pane, the folder its CLI runs in, the seat and the team: what the owner's own
     // re-attach would record. The process identity and the team id are bound beside them, and a
@@ -425,7 +434,7 @@ function questionOf(action: string, who: readonly string[], what: string, reason
 
 /** The scope line: the team plus what changes, or that no permission changes. A bundled request
  *  names every change it carries; the machine-wide development-mode switch names the machine. */
-function scopeOf(actions: readonly string[], team: string, machine?: string, daemonInstall = false): string {
+function scopeOf(actions: readonly string[], team: string, machine?: string, daemonInstall = false): string | undefined {
   if (actions.length === 1 && actions[0] === 'development-mode') {
     return machine === undefined ? msg('card.scope.development-mode') : msg('card.scope.development-mode.machine', { machine });
   }
@@ -441,6 +450,9 @@ function scopeOf(actions: readonly string[], team: string, machine?: string, dae
   }
   if (actions.length === 1 && actions[0] === 'team-send-grant') {
     return machine === undefined ? msg('card.scope.send-grant') : msg('card.scope.send-grant.machine', { machine });
+  }
+  if (actions.length === 1 && actions[0] === 'team-client-grant') {
+    return machine;
   }
   if (actions.length === 1 && actions[0] === 'team-register-reattach') {
     return machine === undefined ? msg('card.scope.register-reattach', { team }) : msg('card.scope.register-reattach.machine', { team, machine });

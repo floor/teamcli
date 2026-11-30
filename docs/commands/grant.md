@@ -15,6 +15,8 @@ for the shared grants folder rather than the current team, and is described belo
     team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] --request [--reason <text>] [--json]
     team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] --approval <request-id> [--dry-run] [--json]
     team grant --client <client-id> --entity <entity> --public-key <file> [--inbox] [--expires <ISO|never>] [--json]
+    team grant --client <client-id> --entity <entity> --public-key <file> [--inbox] --request [--reason <text>] [--json]
+    team grant --client <client-id> --entity <entity> --public-key <file> [--inbox] --approval <request-id> [--dry-run] [--json]
     team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --up [--down] [--expires <ISO|never>] [--json]
     team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --up [--down] --request [--expires <ISO|never>] [--json]
     team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --down [--expires <ISO|never>] [--json]
@@ -110,19 +112,36 @@ the owner in both forms. Without `--request` or `--approval` the form stays owne
 In the third form `--public-key` reads the public side of a client key pair written by
 [`team client`](client.md) `keygen` — `client.pub`, or `client.key`, whose public half is derived.
 The grant binds the client id, the entity and the key's directory, and is signed with the owner's
-key into the shared grants folder; its id begins `cg_`. This slice admits only the one principal
-and destination of the local bot relay: `--client grok-bot`, `--entity floor`, a recipient of
-`orchestrator@floor`. `--expires` is an ISO timestamp inside the cap the owner's
+key into the shared grants folder. Its id begins `cg_`. The entity declares which clients may
+send. A plain grant reaches the entity’s orchestrator. `--expires` is an ISO timestamp inside the cap the owner's
 `client-grant-max-duration` policy sets for send grants, seven days unless the owner changed it;
 without it the grant expires after the shorter of seven days and that cap, and a grant never carries
 a past expiry. `--expires never` signs a grant with no end date, and is refused unless the policy
 says `none` for send grants (see [How long a client grant lasts](../concepts/client-grant-duration.md)).
-`--dry-run`, `--scope`, `--capabilities`, `--name` and positional arguments belong to the
-other forms and are refused here. The grant admits only the signed client request form, with no
+The direct client form refuses `--dry-run`, `--scope`, `--capabilities`, `--name` and positional
+arguments. The grant admits only the signed client request form, with no
 owner, seat or terminal authority. `--inbox` widens the vocabulary to `send` and `messages`: the
 same grant then admits the client's own read of its replies (`team messages --client`, see
 [`team messages`](messages.md)) as well as its sends. Without `--inbox` the grant is exactly the
 send-only grant earlier builds wrote, byte for byte, and a read presented under it is refused.
+
+### A plain client grant the owner approves on the owner seat
+
+    team grant --client desktop-assistant --entity floor --public-key /path/to/client.pub \
+      --inbox --request --reason 'register the desktop assistant'
+
+The request files a card for the owner and prints the command to run after approval. The card
+shows the client, the entity, sending to the entity’s orchestrator, whether the client can read
+its own replies, and the key id. The owner can approve it once or deny it on the owner page,
+or answer with `team grant --approve-as-owner-seat <request-id> oui`. Touch ID must show the
+whole change. If it exceeds the prompt limit, the device refuses and reports the length.
+
+Run the same arguments with `--approval <request-id>` in place of `--request` and `--reason`.
+The signature binds the full public-key fingerprint, the resolved key directory and orchestrator,
+the inbox choice, and the duration allowed under the owner’s policy. A replacement key or changed
+grant terms requires a fresh request. `--dry-run` checks approval without spending it. This form
+uses the default expiry capped by the current policy and takes no explicit expiry, recipient or
+extra operation. Existing scoped conversational grants still use their own request flow.
 
 ## An up or down grant
 

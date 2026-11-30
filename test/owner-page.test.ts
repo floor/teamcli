@@ -285,6 +285,7 @@ describe('owner page', () => {
       'team-daemon': 'Change the machine daemon',
       'team-remote-main': "Add the entity's main orchestrator of another machine",
       'team-send-grant': 'Issue a send grant',
+      'team-client-grant': 'Issue a client grant',
       'team-register-reattach': "Re-attach a seat's pane",
     };
     for (const action of OWNER_ACTIONS) {
@@ -296,9 +297,8 @@ describe('owner page', () => {
       });
       expect(card.title).toBe(titles[action] ?? '');
       expect(card.description).not.toMatch(/oui|non|Always allow/);
-      // A migration, an entity's record, the machine daemon, a remote main orchestrator and a send
-      // grant offer no standing rule.
-      expect(card.onceOnly).toBe(action === 'team-migrate' || action === 'team-entity-config' || action === 'team-daemon' || action === 'team-remote-main' || action === 'team-send-grant' || action === 'team-register-reattach');
+      // These approvals have an exact change and offer no standing rule.
+      expect(card.onceOnly).toBe(action === 'team-migrate' || action === 'team-entity-config' || action === 'team-daemon' || action === 'team-remote-main' || action === 'team-send-grant' || action === 'team-client-grant' || action === 'team-register-reattach');
     }
     const migration = ownerPageRequest({
       request_id: `oa_${'cd'.repeat(12)}`,

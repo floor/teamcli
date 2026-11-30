@@ -13,6 +13,8 @@ export const USAGE = `Usage: team grant <seat> --scope <act,...> [--dry-run] [--
        team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] --request [--reason <text>] [--json]
        team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] --approval <request-id> [--dry-run] [--json]
        team grant --client <client-id> --entity <entity> --public-key <file> [--team <team>] [--seat <seat>] [--expires <ISO|never>] [--inbox] [--allow-grant] [--grant-entity <entity,...>] [--grant-project <project-id,...>] [--grant-team <team,...>] [--json]
+       team grant --client <client-id> --entity <entity> --public-key <file> [--inbox] --request [--reason <text>] [--json]
+       team grant --client <client-id> --entity <entity> --public-key <file> [--inbox] --approval <request-id> [--dry-run] [--json]
        team grant --client <client-id> --entity <entity> --public-key <file> --request [--team <team>] [--seat <seat>] [--expires <ISO|never>] [--inbox] [--allow-grant] [--grant-entity <entity,...>] [--grant-project <project-id,...>] [--grant-team <team,...>] [--json]
        team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --up [--down] [--expires <ISO|never>] [--json]
        team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --up [--down] --request [--expires <ISO|never>] [--json]
@@ -46,8 +48,7 @@ export default grant;
  * the records module owns; `--allow-grant` makes it a master grant that carries `grant` and a scope.
  * Owner only in every form but two: `--client-request`, where a client presents its master grant
  * and a request signed with its key, and TeamCLI issues a sub-grant inside that master's scope;
- * and `--send … --request` / `--approval <id>`, where any caller files an owner-seat card and the
- * owner's signed answer to exactly that pair, expiry and name writes the send grant once.
+ * and the owner-seat `--request` / `--approval <id>` forms for send grants and plain client grants.
  */
 export async function runGrant(argv: string[], rawIo: Io, options: AuthorityEditOptions & GrantApprovalOptions = {}): Promise<number> {
   const io = cleanedIo(rawIo);
@@ -62,8 +63,8 @@ export async function runGrant(argv: string[], rawIo: Io, options: AuthorityEdit
   };
   const home = options.home ?? homedir();
   const alone = args.error === undefined && args.rest.length === 0 && args.values.client === undefined;
-  if (args.error === undefined && !args.flags.has('send') && (args.values.approval !== undefined || args.values.reason !== undefined)) {
-    return invocationFailure(rawIo, io, json, `--${args.values.approval !== undefined ? 'approval' : 'reason'} belongs to the owner-seat form of --send: team grant --send … --request [--reason <text>], then --approval <request-id>`);
+  if (args.error === undefined && args.values.client === undefined && !args.flags.has('send') && (args.values.approval !== undefined || args.values.reason !== undefined)) {
+    return invocationFailure(rawIo, io, json, `--${args.values.approval !== undefined ? 'approval' : 'reason'} belongs to the owner-seat form of --send or a plain --client grant: use --request [--reason <text>], then --approval <request-id>`);
   }
   if (args.error === undefined && args.flags.has('add-owner-seat') && args.values.team !== undefined && args.values.client === undefined && args.rest.length === 0) {
     result = runAddOwnerSeatMode(rawIo, io, args.values.team, json, home, approval, args);
@@ -81,7 +82,7 @@ export async function runGrant(argv: string[], rawIo: Io, options: AuthorityEdit
     result = runListApprovalsMode(io, json, home);
   } else if (alone && args.values['revoke-approval'] !== undefined) {
     result = runRevokeApprovalMode(rawIo, io, args.values['revoke-approval'], json, home, approval);
-  } else if (args.values.execute !== undefined && args.error === undefined && args.rest.length === 0 && !args.flags.has('request') && !args.flags.has('client-request')) {
+  } else if (args.values.execute !== undefined && args.error === undefined && args.rest.length === 0 && !args.flags.has('request') && !args.flags.has('client-request') && args.values.approval === undefined && args.values.reason === undefined) {
     result = runExecuteGrantMode(rawIo, io, args, json, options.home ?? homedir(), approval);
   } else if (args.flags.has('send')) {
     const problem = sendInvocationProblem(args);
