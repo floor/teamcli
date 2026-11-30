@@ -242,11 +242,8 @@ function foldFrame(data: ScreenData, lines: string[]): Fold | null {
   for (let i = top + 1; i < marker; i++) {
     if ((lines[i] ?? '').trim()) return null;
   }
-  let bottom = -1;
-  for (let i = lines.length - 1; i > marker; i--) {
-    if (composer.rule.test(lines[i] ?? '')) { bottom = i; break; }
-  }
-  if (bottom < 0) return null;
+  const bottom = twoRulesBottom(lines, composer, () => false);
+  if (bottom === 'stop' || bottom <= marker) return null;
   const width = (lines[top] ?? '').trim().length;
   if ((lines[bottom] ?? '').trim().length !== width) return null;
   const rows = lines.slice(marker + 1, bottom).filter((line) => line.trim());
@@ -1622,18 +1619,40 @@ function sameRulePair(top: string | null, bottom: string | null): boolean {
   return top.length === bottom.length && /^▄+$/.test(top) && /^▀+$/.test(bottom);
 }
 
-function twoRules(lines: string[], styled: string[], composer: Extract<ScreenData['composer'], { mode: 'two-rules-footer-below' }>, tick: () => boolean): Hit {
-  // The frame first: the box's bottom rule is the window's last rule row, and its top rule is
-  // the nearest rule row above it — the captures draw exactly two rules around the box, both
-  // unbroken runs from the pane's first column (unsent.txt draws them at rows 7 and 12). A
-  // rule-looking row the box holds is drawn at the content column and is content, never frame.
-  let bottom = -1;
-  let top = -1;
+function twoRulesBottom(lines: string[], composer: Extract<ScreenData['composer'], { mode: 'two-rules-footer-below' }>, tick: () => boolean): number | 'stop' {
+  let status = -1;
   for (let i = lines.length - 1; i >= 0; i--) {
+    if (tick()) return 'stop';
+    const line = lines[i] ?? '';
+    if (status < 0 && line.trim()) status = i;
+    const rule = ruleRun(composer, line);
+    if (rule === null) continue;
+    const panel = composer.footerPanel;
+    if (panel === undefined || status !== i + 1 || !panel.status.test(lines[status] ?? '')) return i;
+
+    // A panel may end at the last rule. Skip it only when every intervening row is its own
+    // and the rule above it matches the one below it. Otherwise the normal frame read decides.
+    let above = i - 1;
+    for (; above >= 0; above--) {
+      if (tick()) return 'stop';
+      if (!panel.row.test(lines[above] ?? '')) break;
+    }
+    return above < i - 1 && sameRulePair(ruleRun(composer, lines[above] ?? ''), rule) ? above : i;
+  }
+  return -1;
+}
+
+function twoRules(lines: string[], styled: string[], composer: Extract<ScreenData['composer'], { mode: 'two-rules-footer-below' }>, tick: () => boolean): Hit {
+  // The top is the nearest rule above the closing rule. A rule-looking row inside the box is
+  // indented to the content column and cannot be one of the frame's rules.
+  const bottom = twoRulesBottom(lines, composer, tick);
+  if (bottom === 'stop') return { kind: 'stop' };
+  let top = -1;
+  for (let i = bottom - 1; i >= 0; i--) {
     if (tick()) return { kind: 'stop' };
     if (composer.rule.test(lines[i] ?? '')) {
-      if (bottom === -1) bottom = i;
-      else { top = i; break; }
+      top = i;
+      break;
     }
   }
   if (top < 0 || bottom < 0) return { kind: 'unknown' };
