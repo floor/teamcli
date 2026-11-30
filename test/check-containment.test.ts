@@ -50,11 +50,19 @@ test('check reads live seats, compares the launch baseline, and leaves the sessi
   mkdirSync(dir, { recursive: true });
   mkdirSync(home);
   execFileSync('git', ['init', '-q'], { cwd: root, stdio: 'ignore' });
-  const script = join(base, 'launch.sh');
+  const script = join(base, 'launcher');
   const opaque = join(base, 'opaque.sh');
-  const original = '#!/bin/sh\nexec claude --dangerously-skip-permissions\n';
-  writeFileSync(script, original);
+  const original = '#!/bin/sh\nexec "$@"\n';
+  writeFileSync(script, original, { mode: 0o700 });
   writeFileSync(opaque, '#!/bin/sh\nif test -n "$SIDE"; then exit 1; fi\nexec "$@"\n');
+  const literal = join(base, 'literal.sh');
+  writeFileSync(literal, '#!/bin/sh\nexec claude --permission-mode dontAsk\n');
+  expect(launchContainment({ cli: 'claude-code', recipe: `sh ${literal}`, home })).toMatchObject({
+    execution_mode: 'restricted', mode_source: 'script',
+  });
+  expect(launchContainment({ cli: 'claude-code', recipe: `sh ${script} claude`, home })).toMatchObject({
+    execution_mode: 'bypass', mode_source: 'profile',
+  });
   const recipe = (name: string, role: string, launch: string) => `  - name: ${name}
     role: ${role}
     cli: claude-code
@@ -63,9 +71,10 @@ test('check reads live seats, compares the launch baseline, and leaves the sessi
     version: "5.5"
     launch: ${JSON.stringify(launch)}
 `;
+  const scriptLaunch = `sh ${script} claude --dangerously-skip-permissions`;
   const file = 'format: 1\nproject: acme\ncoordinator: lead\noperator: lead\nsession: acme\nworkspace:\n  mode: shared\nseats:\n'
     + recipe('lead', 'coordinator', 'claude')
-    + recipe('scripted', 'implementer', `sh ${script}`)
+    + recipe('scripted', 'implementer', scriptLaunch)
     + recipe('opaque', 'implementer', `sh ${opaque} claude --permission-mode dontAsk`)
     + recipe('absent', 'implementer', 'claude');
   writeFileSync(join(dir, 'team.yaml'), file);
@@ -104,13 +113,13 @@ test('check reads live seats, compares the launch baseline, and leaves the sessi
   };
   expect(json()).toEqual(expect.arrayContaining([
     expect.objectContaining({ seat: 'lead', start_cwd: root, execution_mode: 'bypass', mode_source: 'profile', declared_folders: [] }),
-    expect.objectContaining({ seat: 'scripted', basis: 'preview', mode_source: 'script',
+    expect.objectContaining({ seat: 'scripted', basis: 'preview', mode_source: 'line',
       launch_script: expect.objectContaining({ path: script, state: 'no_baseline', baseline_sha256: null }) }),
     expect.objectContaining({ seat: 'opaque', execution_mode: 'unknown', mode_source: 'unknown' }),
   ]));
   expect(json().some((row) => row.seat === 'absent')).toBe(false);
   await executePlan([{ kind: 'run', argv: [], do: {
-    do: 'launch', seat: 'scripted', label: 'scripted', pane: 'w2:p1', cwd: root, cli: 'claude-code', command: `sh ${script}`,
+    do: 'launch', seat: 'scripted', label: 'scripted', pane: 'w2:p1', cwd: root, cli: 'claude-code', command: scriptLaunch,
   } }], 'acme', host);
   const registry = join(sessionsPath(team, root, home), SESSIONS_FILE);
   const checksum = (value: string) => createHash('sha256').update(value).digest('hex');

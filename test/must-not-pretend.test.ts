@@ -165,7 +165,12 @@ describe('team check omits the footer on every run; team doctor and team --about
     const ran = await runCheck(running());
     expect(ran.code).toBe(0);
     expect(ran.err).toBe('');
-    expect(ran.out).toBe(`team beacon, session "beacon"\n${KEY_ISOLATION_LINE}\nno differences\n`);
+    expect(ran.out).toBe(
+      `team beacon, session "beacon"\n${KEY_ISOLATION_LINE}\n` +
+      'claude-keeper: containment preview, start unknown, folders none declared, mode bypass from profile\n' +
+      'claude-beacon: containment preview, start unknown, folders none declared, mode bypass from profile\n' +
+      'no differences\n',
+    );
     expect(ran.out).not.toContain(NOT_KNOWN);
     expect(ran.out).not.toContain(INTEGRITY_NOT_AUTHORITY);
   });

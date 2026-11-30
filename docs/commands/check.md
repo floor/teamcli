@@ -403,6 +403,13 @@ refused the close with `team check: --close-orphans is the team's lead's or the 
 Every run prints the declared limitation of a client app key, on stdout in text mode and as
 the `key_isolation` field in JSON: `key isolation: enforced against team panes (key file still readable by same-user processes)`.
 
+The containment preview shows each live seat's start folder, explicitly declared launch folders,
+and its execution mode as read from the launch line, script, or profile defaults. An opaque
+launch reports an unknown mode. A readable launch script is identified by its path and SHA-256,
+with a change reported against the existing session journal's launch-time checksum. Older
+launches without that checksum say `no baseline`. This is a read of launch evidence. It
+adds no refusal or difference. JSON carries the same evidence in `containment`.
+
 | Outcome | What is printed | Exit |
 | --- | --- | --- |
 | nothing needs acting on | `team <project>, session "<session>"`, any deprecation `warning:` or `note:` lines, and `no differences` | 0 |
@@ -488,6 +495,9 @@ note: claude-keeper: no cross-session socket is live, so sends go to its drop fo
 note: claude-beacon: no cross-session socket is live, so sends go to its drop folder; its delivery class is pull-on-turn — claude-beacon reads it at its next turn, and nothing here gives it one (pull-only)
 note: worker: no cross-session socket is live, so sends go to its drop folder; its delivery class is pull-on-turn — worker reads it at its next turn, and nothing here gives it one (pull-only)
 note: watch: the recorded process 4242 is gone; the daemon health cannot say whether a hosted watch owns the route
+claude-keeper: containment preview, start ".", folders none declared, mode bypass from profile
+claude-beacon: containment preview, start ".", folders none declared, mode bypass from profile
+worker: containment preview, start ".", folders none declared, mode bypass from profile
 difference: entity "lab" declares no owner-reply-to policy
   repair: team policy set entity owner-reply-to claude-keeper@beacon --entity lab --dry-run
   who: the owner
@@ -510,6 +520,9 @@ note: claude-keeper: no cross-session socket is live, so sends go to its drop fo
 note: claude-beacon: no cross-session socket is live, so sends go to its drop folder; its delivery class is pull-on-turn — claude-beacon reads it at its next turn, and nothing here gives it one (pull-only)
 note: worker: no cross-session socket is live, so sends go to its drop folder; its delivery class is pull-on-turn — worker reads it at its next turn, and nothing here gives it one (pull-only)
 note: watch: the recorded process 4242 is gone; the daemon health cannot say whether a hosted watch owns the route
+claude-keeper: containment preview, start ".", folders none declared, mode bypass from profile
+claude-beacon: containment preview, start ".", folders none declared, mode bypass from profile
+worker: containment preview, start ".", folders none declared, mode bypass from profile
 difference: entity "lab" declares no owner-reply-to policy
   repair: team policy set entity owner-reply-to claude-keeper@beacon --entity lab --dry-run
   who: the owner

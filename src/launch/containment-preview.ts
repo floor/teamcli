@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, readSync } from 'node:fs';
-import { basename, isAbsolute, resolve } from 'node:path';
+import { basename, extname, isAbsolute, resolve } from 'node:path';
 import { openSync } from '../host/guarded-fs.ts';
-import { profileFor, unattendedOptions } from '../profiles/profile.ts';
-import { decodedWordsOf, isShellName } from './cli-scope.ts';
+import { profileFor, shellQuote, unattendedOptions } from '../profiles/profile.ts';
+import { appendOnLaunchLine, decodedWordsOf, isShellName } from './cli-scope.ts';
 
 export type ExecutionMode = 'bypass' | 'restricted' | 'unknown';
 export type ModeSource = 'line' | 'script' | 'profile' | 'unknown';
@@ -92,25 +92,34 @@ function commandOf(line: string): string[] {
   return words.slice(at);
 }
 
-function scriptOf(words: readonly string[], cwd: string | undefined, home: string): string | null {
+type ScriptInvocation = { path: string; args: readonly string[]; shell: boolean };
+
+function scriptOf(words: readonly string[], cwd: string | undefined, home: string): ScriptInvocation | null {
   const program = basename(words[0] ?? '');
-  const asArgument = isShellName(program) || ['bun', 'node', 'python', 'python3', 'deno'].includes(program);
-  const word = asArgument ? words[1] : words[0];
-  if (word === undefined || !SCRIPT_PATH.test(word) || (!asArgument && !word.includes('/'))) return null;
-  if (word.startsWith('~/')) return resolve(home, word.slice(2));
-  if (isAbsolute(word)) return word;
-  return cwd === undefined || word.startsWith('~') ? null : resolve(cwd, word);
+  const shell = isShellName(program);
+  const asArgument = shell || ['bun', 'node', 'python', 'python3', 'deno'].includes(program);
+  let at = asArgument ? 1 : 0;
+  if (shell) while (/^-[eflnux]+$/.test(words[at] ?? '')) at++;
+  if (asArgument && words[at] === '--') at++;
+  const word = words[at];
+  if (word === undefined || word.startsWith('-') || (!asArgument && !word.includes('/'))
+    || (!SCRIPT_PATH.test(word) && extname(word) !== '')) return null;
+  const path = word.startsWith('~/') ? resolve(home, word.slice(2))
+    : isAbsolute(word) ? word : cwd === undefined || word.startsWith('~') ? null : resolve(cwd, word);
+  return path === null ? null : { path, args: words.slice(at + 1), shell };
 }
 
 type ScriptRead = { bytes: Buffer; sha256: string };
 
 /** Read a bounded regular script once for both the digest and the classification. */
 function readScript(path: string): ScriptRead | null {
-  if (!isAbsolute(path) || !SCRIPT_PATH.test(path)) return null;
+  const knownExtension = SCRIPT_PATH.test(path);
+  if (!isAbsolute(path) || (!knownExtension && extname(path) !== '')) return null;
   let fd: number | undefined;
   try {
     const held = lstatSync(path);
     if (!held.isFile() || held.nlink !== 1 || held.size > MAX_SCRIPT_BYTES) return null;
+    if (!knownExtension && (held.mode & 0o111) === 0) return null;
     fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
     const before = fstatSync(fd);
     if (!before.isFile() || held.dev !== before.dev || held.ino !== before.ino || before.nlink !== 1 || before.size > MAX_SCRIPT_BYTES) return null;
@@ -123,6 +132,7 @@ function readScript(path: string): ScriptRead | null {
     }
     const after = fstatSync(fd);
     if (after.size !== before.size || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs) return null;
+    if (!knownExtension && bytes.subarray(0, 2).toString() !== '#!') return null;
     return { bytes, sha256: createHash('sha256').update(bytes).digest('hex') };
   } catch {
     return null;
@@ -135,11 +145,20 @@ export function launchScriptChecksum(path: string): string | null {
   return readScript(path)?.sha256 ?? null;
 }
 
-function scriptCommand(path: string, script: ScriptRead | null): string[] {
-  if (script === null || !/\.(?:sh|bash|zsh)$/i.test(path)) return [];
-  const lines = script.bytes.toString('utf8').split(/\r?\n/).map((line) => line.trim())
-    .filter((line) => line !== '' && !line.startsWith('#'));
-  return lines.length === 1 && lines[0]!.startsWith('exec ') ? commandOf(lines[0]!) : [];
+function scriptCommand(invocation: ScriptInvocation, script: ScriptRead | null): string[] {
+  if (script === null) return [];
+  const lines = script.bytes.toString('utf8').split(/\r?\n/).map((line) => line.trim());
+  const interpreter = lines[0]?.startsWith('#!') === true ? lines[0].slice(2) : '';
+  const [first, second, third] = interpreter.trim().split(/\s+/);
+  const program = basename(first ?? '') === 'env' ? second === '-S' ? third : second : first;
+  if (!invocation.shell && !isShellName(basename(program ?? ''))) return [];
+  const commands = lines.filter((line) => line !== '' && !line.startsWith('#'));
+  const command = commands.length === 1 ? commands[0] : undefined;
+  if (command === undefined || !command.startsWith('exec ')) return [];
+  if (command === 'exec "$@"') return [...invocation.args];
+  const forward = command.endsWith(' "$@"');
+  const parsed = commandOf(forward ? command.slice(0, -5) : command);
+  return forward && parsed.length > 0 ? [...parsed, ...invocation.args] : parsed;
 }
 
 function declaredFolders(cli: string, opts: Map<string, string[]>): string[] {
@@ -160,21 +179,26 @@ export function launchContainment(input: {
 }): LaunchContainment {
   const { cli, recipe, command, cwd, home } = input;
   const profile = profileFor(cli);
-  const words = commandOf(command ?? recipe);
+  const defaults = command === undefined && profile !== null ? unattendedOptions(profile, recipe).map(shellQuote).join(' ') : '';
+  const preview = defaults === '' ? recipe : appendOnLaunchLine(recipe, defaults, profile!.binary).line;
+  const words = commandOf(command ?? preview);
   const direct = profile !== null && basename(words[0] ?? '') === profile.binary;
-  const path = direct ? null : scriptOf(words, cwd, home);
-  const script = path === null ? null : readScript(path);
-  const effective = direct ? words.slice(1) : path === null ? [] : scriptCommand(path, script);
-  const valid = direct || (profile !== null && basename(effective[0] ?? '') === profile.binary);
-  const opts = optionsOf(cli, !valid ? [] : !direct ? effective.slice(1)
-    : command === undefined ? [...unattendedOptions(profile!, recipe), ...effective] : effective);
+  const invocation = direct ? null : scriptOf(words, cwd, home);
+  const script = invocation === null ? null : readScript(invocation.path);
+  const effective = invocation === null ? words : scriptCommand(invocation, script);
+  const cliOptions = (one: readonly string[]) => optionsOf(cli,
+    profile !== null && basename(one[0] ?? '') === profile.binary ? one.slice(1) : []);
+  const opts = cliOptions(effective);
   const mode = modeOf(cli, opts);
-  const explicit = modeOf(cli, optionsOf(cli, commandOf(recipe).slice(1)));
+  const original = commandOf(recipe);
+  const oldInvocation = invocation === null ? null : scriptOf(original, cwd, home);
+  const explicit = modeOf(cli, cliOptions(oldInvocation === null ? original : scriptCommand(oldInvocation, script)));
+  const inScript = invocation !== null && modeOf(cli, cliOptions(scriptCommand({ ...invocation, args: [] }, script))) === mode;
   return {
     execution_mode: mode,
-    mode_source: mode === 'unknown' ? 'unknown' : !direct ? 'script'
+    mode_source: mode === 'unknown' ? 'unknown' : inScript ? 'script'
       : input.fromProfile === true || explicit !== mode ? 'profile' : 'line',
     declared_folders: declaredFolders(cli, opts),
-    ...(path === null ? {} : { script: { path, sha256: script?.sha256 ?? null } }),
+    ...(invocation === null ? {} : { script: { path: invocation.path, sha256: script?.sha256 ?? null } }),
   };
 }
