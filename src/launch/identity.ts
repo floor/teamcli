@@ -1,5 +1,5 @@
 import type { PaneProcesses } from '../herdr.ts';
-import type { GrokIdentity } from './linux-grok.ts';
+import { grokLaunchFrame, proveGrokProcess, type GrokIdentity, type GrokProcessReads } from './linux-grok.ts';
 import type { ProcessParent } from '../process-parent-adapter.ts';
 import { processNameMatches } from '../clis.ts';
 
@@ -25,7 +25,7 @@ export type LaunchedIdentity = {
    *  a Claude pointer's partial match (`typedPaneProof`) asks it. */
   cli_anchor?: number;
   /** Linux Grok can run one level below the foreground list in bubblewrap. This proof binds
-   *  its exact PID and birth to the pane's foreground group for a later stop. */
+   *  its exact PID and birth to the pane's foreground group for a later stop or wake. */
   grok?: GrokIdentity;
 };
 
@@ -85,6 +85,8 @@ export type TypedPaneSources = {
   processStart(pid: number): number | null;
   /** Atomic pid/parent/birth metadata; required only to prove new Claude descendants. */
   processParent?(pid: number): ProcessParent | null;
+  /** Linux Grok uses its recorded descendant even when the terminal host does not name it. */
+  grok?: { processes: GrokProcessReads; screen(pane: string, session: string): string | null };
 };
 
 export type TypedPaneRecord = {
@@ -93,9 +95,45 @@ export type TypedPaneRecord = {
   pane_shell?: number;
   pane_shell_start?: number;
   agent_session?: string;
+  stage?: string;
 };
 
 type PaneProof = { ok: true } | { ok: false; why: string };
+
+/** A wake re-proves the exact Grok launch it saw before reading the composer. The terminal
+ * host may omit the agent or leave it unnamed behind bubblewrap, but conflicting names veto it. */
+export function grokWakePaneProof(
+  held: TypedPaneRecord | undefined,
+  expected: GrokIdentity,
+  seat: string,
+  pane: string,
+  session: string,
+  owner: TypedPaneSources,
+): PaneProof {
+  const no = (why: string) => ({ ok: false as const, why });
+  try {
+    const recorded = held?.launched?.grok;
+    if (held?.pane !== pane || held.stage !== 'ready' || recorded === undefined || JSON.stringify(recorded) !== JSON.stringify(expected)) {
+      return no('the recorded Grok launch or pane has changed');
+    }
+    const linux = owner.grok;
+    const agents = owner.agents(session);
+    if (linux === undefined || agents === null) return no('the Grok pane identity cannot be read');
+    const onPane = agents.filter((agent) => agent.pane === pane);
+    if (onPane.length > 1 || onPane.some((agent) => agent.name !== '' && agent.name !== seat)
+      || agents.some((agent) => agent.name === seat && agent.pane !== pane)) {
+      return no('the terminal host reports conflicting seat names or panes');
+    }
+    const frame = linux.screen(pane, session);
+    if (frame === null || !grokLaunchFrame(frame, recorded)) return no('the Grok screen does not corroborate the recorded launch');
+    if (proveGrokProcess(owner.processes(pane, session), recorded, linux.processes, recorded) === null) {
+      return no('the recorded sandboxed Grok process is no longer in front of its shell');
+    }
+    return { ok: true };
+  } catch {
+    return no('the Grok pane identity cannot be read');
+  }
+}
 const ANCESTRY_DEPTH = 64;
 const ANCESTRY_PROCESSES = 256;
 

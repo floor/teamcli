@@ -1657,6 +1657,7 @@ export function upPlan(input: UpInput): Step[] {
         session,
         cwd,
         ...(sandboxWorktree === undefined ? {} : { worktree: sandboxWorktree }),
+        ...(seat.rulesFile === undefined ? {} : { rulesFile: seat.rulesFile.path }),
       })
       : undefined;
     // The line's own `--sandbox` keeps the file's choice. Asked of the CLI's decoded words,

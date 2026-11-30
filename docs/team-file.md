@@ -302,11 +302,32 @@ is not a sandbox grant when it lies there; the seat is not moved to another fold
 that is the shared project root is refused: that grant would cover `.agents` and the checkout's
 git directory, and the repair is to give the seat its own worktree or clone. The launch also
 removes a leftover `[profiles.team-seat-<project>]` table when it writes the per-seat profile.
-A profile that cannot be written refuses the seat: nothing is launched without the sandbox, and
-the repair is to fix the sandbox file and launch the seat again. If Grok cannot apply its sandbox
-for a reason outside these grants, it may still run unsandboxed; the launch does not yet refuse
-that warning on screen.
-`extends = "workspace"` is written; what that preset itself grants is unmeasured.
+A profile that cannot be written refuses the seat. If Grok reports that it could not
+apply the sandbox, TeamCLI stops that launch before sending any input.
+
+On Linux, the launch also prepares and grants `.agents/seat-locks/<session>/`. A local
+`team send` or `team reply` takes the recipient's lock by creating a temporary token
+beside the lock and linking it into place. The grant covers that session's lock files,
+including its run lock. Other sessions and the parent lock folder stay outside the grant.
+
+The profile extends Grok's `workspace` preset and adds absolute `deny` entries for
+existing SSH and GPG paths, other CLI homes, cloud and package-manager credentials,
+age and SOPS material, owner-only TeamCLI records, and peer rules and mail. TeamCLI
+resolves path aliases without opening credential files. It leaves absent paths
+alone and keeps owner entries, including globs, when refreshing its own entries.
+On Linux Grok needs bubblewrap for read denial. In a scratch-home probe, a path
+listed in both `deny` and `read_write` refused reads, writes, and renames. A deny
+on a parent would also cover its required children.
+
+The seat keeps its own rules, inbox, receipts, and message folder. TeamCLI's
+shared registries, runtime sockets, and `~/.config/team-key/messages.json` remain
+available for configuration, routing, and signed receipts. The approval key
+`~/.config/team-key/key.json` remains readable because approval verification
+currently opens the private key. Public-key verification is a separate migration.
+Grok's shared sign-in and session files in its resolved home also remain readable
+so that login, token refresh, and resume work. Operations that directly open a
+peer's mail or a denied credential file are blocked inside the sandbox.
+
 
 The Cursor profile is tested with CLI 2026.10.01 to 2026.10.22 (`cursor-agent`). The 2026.10.22
 captures are its ready, unsent and working screens; its dialog shapes are those captured at
