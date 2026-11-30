@@ -100,8 +100,9 @@ const EN = {
   'card.what.team-daemon.fault-watch': 'test one watch of the machine daemon',
   'card.scope.entity': 'Entity {team} · changes its record',
   'card.scope.entity.machine': 'Entity {team} on {machine} · changes its record',
-  'card.scope.daemon': 'This machine · the machine daemon',
-  'card.scope.daemon.machine': 'Machine {machine} · the machine daemon',
+  'card.title.daemon.install': 'Install machine daemon',
+  'card.scope.daemon': 'This machine',
+  'card.scope.daemon.machine': 'Machine {machine}',
   // The entity's main orchestrator on another machine, admitted here over ssh (src/remote-main/).
   'card.what.team-remote-main': "add the entity's main orchestrator of another machine",
   'card.scope.remote-main': 'Entity {team} · reached over ssh',

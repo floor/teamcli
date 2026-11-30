@@ -90,7 +90,7 @@ describe('the approval card', () => {
         expect(scope).toBe('This Mac · all teams');
       } else if (action === 'team-daemon') {
         // The machine daemon is the machine's too, and names no team.
-        expect(scope).toBe('This machine · the machine daemon');
+        expect(scope).toBe('This machine');
       } else if (action === 'team-entity-config') {
         // An entity's record is the entity's, not a team's.
         expect(scope).toBe('Entity demo · changes its record');
@@ -285,18 +285,46 @@ describe('the approval card', () => {
   });
 });
 
-test('a daemon install on a machine with three teams fits the signing prompt whole', () => {
-  const words = ['install', 'home=/home/floor', 'registered=/home/floor/repos/vlist', 'registered=/home/floor/repos/vlist.io', 'registered=/home/floor/teamtest', 'effective-presence=on', 'effective-watch=on', 'effective-send-server=on'];
-  const change = ownerActionChange('team-daemon', words)!;
-  expect(change.change).toBe(`home "/home/floor"; hosts its teams, now "repos/vlist", "repos/vlist.io", "teamtest"; presence, watch, send-server`);
-  const card = answerCard(ownerActionCard({ actions: ['team-daemon'], team: 'daemon', requested_by: 'unplaced', machine: { id: 'm_1', name: 'hetzner' }, account: 'floor', words: { 'team-daemon': words } } as never), 'once');
-  expect(card.scope).toBe('Machine hetzner (account floor) · the machine daemon');
-  expect(promptCarriesChange(card)).toBe(true);
+const SERVER_ROOTS = ['/home/floor/repos/vlist', '/home/floor/repos/vlist.io', '/home/floor/teamtest',
+  '/home/floor/repos/material-optimisation', '/home/floor/repos/material-conformance'];
+
+for (const [name, roots, leaves, length] of [
+  ['five measured checkouts', SERVER_ROOTS, '"vlist","vlist.io","material-optimisation","material-conformance"', 185],
+  ['eight checkouts', [...SERVER_ROOTS, '/home/floor/repos/docs', '/home/floor/repos/floor', '/home/floor/repos/teamcli'], '"vlist","vlist.io","material-optimisation","material-conformance","docs","floor","teamcli"', 210],
+] as const) {
+  test(`daemon install for ${name} fits the Touch ID prompt whole at ${length} characters`, () => {
+    const words = ['install', 'home=/home/floor', ...roots.map((root) => `registered=${root}`), 'effective-presence=on', 'effective-watch=on', 'effective-send-server=on'];
+    const card = ownerActionCard(ownerParams('team-daemon', {
+      team: 'daemon', machine: { id: 'm_1', name: 'hetzner' }, account: 'floor', words: { 'team-daemon': words },
+    }));
+    const change = `home "/home/floor"; teams now in "repos":${leaves};"teamtest";presence,watch,send-server`;
+    expect(card.change).toBe(change);
+    expect(card.scope).toBe('floor@hetzner');
+    const answer = answerCard(card, 'once');
+    const prompt = cardPrompt(answer);
+    expect(prompt).toBe(`Install machine daemon — floor@hetzner — ${change}`);
+    expect(prompt.length).toBe(length);
+    expect(promptCarriesChange(answer)).toBe(true);
+  });
+}
+
+test('absolute checkouts stay whole and cannot be mistaken for siblings', () => {
+  const change = ownerActionChange('team-daemon', ['install', 'home=/home/floor', 'registered=/srv/other', 'registered=/home/floor/a, teamtest', 'registered=/home/floor2/x', 'registered=/srv/other2', 'registered=/home/floor/../outside'])!;
+  expect(change.change).toContain('now "/srv/other";"a, teamtest";"/home/floor2/x";"/srv/other2";"/home/floor/../outside"');
 });
 
-test('a checkout outside the home keeps its whole path, and every path stays quoted', () => {
-  const change = ownerActionChange('team-daemon', ['install', 'home=/home/floor', 'registered=/srv/other', 'registered=/home/floor/a, teamtest', 'registered=/home/floor2/x'])!;
-  expect(change.change).toContain('now "/srv/other", "a, teamtest", "/home/floor2/x"');
+test('two groups and a folder containing apparent separators have different signed displays', () => {
+  const show = (...paths: string[]) => ownerActionChange('team-daemon', [
+    'install', 'home=/home/floor', ...paths.map((path) => `registered=/home/floor/${path}`),
+  ])!.change;
+  const real = show('repos/a', 'repos/b', 'other/c', 'other/d');
+  const lookalike = show('repos/a","b', 'other/c', 'other/d');
+  expect(real).toBe('home "/home/floor"; teams now in "repos":"a","b";in "other":"c","d"');
+  expect(lookalike).toContain(String.raw`"repos/a\",\"b";in "other":"c","d"`);
+  expect(lookalike).not.toBe(real);
+  expect(ownerActionChange('team-daemon', ['install', 'home=/home/floor', 'registered=a'])?.change)
+    .toBe('home "/home/floor"; teams now path "a"');
+  expect(show('a')).toBe('home "/home/floor"; teams now "a"');
 });
 
 test('a path cannot hide or turn around its own text, and a folder named ~ is not the home', () => {

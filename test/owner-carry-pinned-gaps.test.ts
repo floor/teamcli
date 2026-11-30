@@ -365,7 +365,7 @@ describe('the machine daemon on a machine whose owner seat is pinned', () => {
     const record = readOwnerActionRecord(s.server.home, id) as OwnerActionRecord;
     expect(record.params.words?.['team-daemon']).toEqual(['install', `home=${realpathSync(s.server.home)}`, `registered=${realpathSync(repo)}`, 'presence', 'effective-presence=on', 'effective-watch=off']);
     const carried = await carry(s, [id]);
-    expect(carried.signIo.err).toContain(`hosts its teams, now "${relative(realpathSync(s.server.home), realpathSync(repo))}"; presence`);
+    expect(carried.signIo.err).toContain(`teams now "${relative(realpathSync(s.server.home), realpathSync(repo))}";presence`);
     expect((await answerOn(s, carried.answer)).code).toBe(0);
     // A dry run checks the answer and spends nothing.
     expect((await run(['install', '--presence', '--dry-run', '--approval', id])).code).toBe(0);
@@ -435,7 +435,7 @@ describe('the machine daemon on a machine whose owner seat is pinned', () => {
     expect(asked.code, asked.io.err).toBe(0);
     const id = idOf(asked.io.out);
     const carried = await carry(s, [id]);
-    expect(carried.signIo.err).toContain('; presence, watch');
+    expect(carried.signIo.err).toContain(';presence,watch');
     expect((await answerOn(s, carried.answer)).code).toBe(0);
     const installed = await run(['install', '--approval', id]);
     expect(installed.code, installed.io.err).toBe(0);

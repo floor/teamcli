@@ -88,6 +88,44 @@ function quoted(value: string): string {
   return JSON.stringify(value).replace(/[^\x20-\x7e]/g, (one) => `\\u${one.charCodeAt(0).toString(16).padStart(4, '0')}`);
 }
 
+/** A semicolon ends a group. A comma inside that group separates sibling leaves. Paths that
+ *  cannot be shortened against the signed home stay absolute and never join a group. */
+function daemonCheckouts(home: string | undefined, roots: readonly string[]): string {
+  if (roots.length === 0) return 'none';
+  const parts: ({ path: string; raw?: true } | { parent: string; leaves: string[] })[] = [];
+  const groups = new Map<string, string[]>();
+  const prefix = home?.startsWith('/') === true ? `${home}/` : null;
+  for (const root of roots) {
+    if (!root.startsWith('/')) {
+      parts.push({ path: root, raw: true });
+      continue;
+    }
+    const relative = prefix !== null && root.startsWith(prefix) ? root.slice(prefix.length) : '';
+    if (relative === '' || relative.startsWith('~') || relative.split('/').some((part) => part === '' || part === '.' || part === '..')) {
+      parts.push({ path: root });
+      continue;
+    }
+    const slash = relative.lastIndexOf('/');
+    if (slash < 0) {
+      parts.push({ path: relative });
+      continue;
+    }
+    const parent = relative.slice(0, slash);
+    let leaves = groups.get(parent);
+    if (leaves === undefined) {
+      leaves = [];
+      groups.set(parent, leaves);
+      parts.push({ parent, leaves });
+    }
+    leaves.push(relative.slice(slash + 1));
+  }
+  return parts.map((part) => {
+    if ('path' in part) return part.raw === true ? `path ${quoted(part.path)}` : quoted(part.path);
+    if (part.leaves.length === 1) return quoted(`${part.parent}/${part.leaves[0]}`);
+    return `in ${quoted(part.parent)}:${part.leaves.map(quoted).join(',')}`;
+  }).join(';');
+}
+
 /** A name or a path shown as it is when it holds only plain characters, else as a JSON string. */
 function bare(value: string): string {
   return /^[A-Za-z0-9~/:._@+-]+$/.test(value) ? value : quoted(value);
@@ -192,7 +230,7 @@ export function ownerActionChange(action: string, words: readonly string[] | und
     const effective = (flag: string): boolean | null =>
       words.includes(`effective-${flag}=on`) ? true : words.includes(`effective-${flag}=off`) ? false : null;
     const flags = ['presence', 'watch', 'send-server'].filter((flag) => effective(flag) ?? words.includes(flag));
-    const with_ = flags.length > 0 ? `; ${flags.join(', ')}` : '';
+    const with_ = flags.length > 0 ? `;${flags.join(',')}` : '';
     // The short form keeps its length: it names presence and watch, and its digest binds every flag.
     const shown = flags.filter((flag) => flag !== 'send-server');
     const shortWith = shown.length > 0 ? `, with ${shown.join(' and ')}` : '';
@@ -201,12 +239,9 @@ export function ownerActionChange(action: string, words: readonly string[] | und
       const digest = shortDigest(JSON.stringify({ verb, home: home ?? null }));
       return { change: `${verb} ${forHome}`, changeShort: `${verb}, digest ${digest}, shown in full on screen` };
     }
-    // The unit hosts whatever this account registers, at each start: the list is the one now.
-    // A checkout under the home is named from it, so the whole list fits the prompt; any other is
-    // its whole path. Both are read together with the home the sentence starts with.
-    const underHome = (root: string): string => quoted(home !== undefined && root.startsWith(`${home}/`) && !root.startsWith(`${home}/~`) ? root.slice(home.length + 1) : root);
-    const now = registered.length === 0 ? 'none' : registered.map(underHome).join(', ');
-    const change = `home ${home === undefined ? 'this home' : quoted(home)}; hosts its teams, now ${now}${with_}`;
+    // The unit hosts whatever this account registers, at each start. The card names the
+    // current checkouts, each complete when read with the signed home and any shared parent.
+    const change = `home ${home === undefined ? 'this home' : quoted(home)}; teams now ${daemonCheckouts(home, registered)}${with_}`;
     const digest = shortDigest(JSON.stringify({ verb, home: home ?? null, registered, flags }));
     const changeShort = `install, hosting the teams registered for this account (${registered.length} now)${shortWith}, digest ${digest}, shown in full on screen`;
     return { change, changeShort };
@@ -323,6 +358,7 @@ function askedMode(verb: readonly string[] | undefined): string | undefined {
 
 /** The title line: a plain verb and its object, or the name of a switch whose title is not a phrase. */
 function titleOf(action: string, what: string, words: readonly string[] | undefined): string {
+  if (action === 'team-daemon' && words?.[0] === 'install') return msg('card.title.daemon.install');
   if (action === 'development-mode') {
     const mode = askedMode(words);
     return mode === undefined ? msg('card.title.development-mode') : msg(`card.title.development-mode.${mode}` as MessageId);
@@ -350,12 +386,13 @@ function questionOf(action: string, who: readonly string[], what: string, reason
 
 /** The scope line: the team plus what changes, or that no permission changes. A bundled request
  *  names every change it carries; the machine-wide development-mode switch names the machine. */
-function scopeOf(actions: readonly string[], team: string, machine?: string): string {
+function scopeOf(actions: readonly string[], team: string, machine?: string, daemonInstall = false): string {
   if (actions.length === 1 && actions[0] === 'development-mode') {
     return machine === undefined ? msg('card.scope.development-mode') : msg('card.scope.development-mode.machine', { machine });
   }
   if (actions.length === 1 && actions[0] === 'team-daemon') {
-    return machine === undefined ? msg('card.scope.daemon') : msg('card.scope.daemon.machine', { machine });
+    if (machine === undefined) return msg('card.scope.daemon');
+    return daemonInstall ? machine : msg('card.scope.daemon.machine', { machine });
   }
   if (actions.length === 1 && actions[0] === 'team-entity-config') {
     return machine === undefined ? msg('card.scope.entity', { team }) : msg('card.scope.entity.machine', { team, machine });
@@ -378,15 +415,17 @@ function scopeOf(actions: readonly string[], team: string, machine?: string): st
 
 /** The machine a carried request names, as the card shows it: its display name, cleaned of
  *  anything that is not a plain name, and, on a machine whose accounts share one owner, the
- *  account that asked (`server (account floor)`). A request made where it is answered names none. */
-function machineOf(params: Pick<OwnerActionParams, 'machine' | 'account'>): string | undefined {
+ *  account that asked (`server (account floor)`). Install uses the equivalent `floor@server`
+ *  to leave room for the checkout list. A local request names neither. */
+function machineOf(params: Pick<OwnerActionParams, 'machine' | 'account'>, accountFirst: boolean): string | undefined {
   const name = params.machine?.name;
   if (typeof name !== 'string') return undefined;
   const plain = name.replace(ESCAPE_SEQUENCE, '').replace(/[^A-Za-z0-9.-]/g, '').slice(0, 63);
   const shown = plain === '' ? 'another machine' : plain;
   if (typeof params.account !== 'string') return shown;
   const account = params.account.replace(ESCAPE_SEQUENCE, '').replace(/[^a-z0-9_-]/g, '').slice(0, 32);
-  return account === '' ? shown : `${shown} (account ${account})`;
+  if (account === '') return shown;
+  return accountFirst ? `${account}@${shown}` : `${shown} (account ${account})`;
 }
 
 /** The thing one action changes, in plain words. An entity's record and the machine daemon name
@@ -418,14 +457,15 @@ const CHANGED: ReadonlySet<string> = new Set(['team-create', 'team-import', 'tea
 export function ownerActionCard(params: Pick<OwnerActionParams, 'actions' | 'team' | 'requested_by' | 'requesters' | 'reason' | 'words' | 'machine' | 'account'>): ApprovalCard {
   const what = params.actions.map((action) => whatOf(action, params.words?.[action]));
   const who = askers(params);
-  const machine = machineOf(params);
+  const daemonInstall = params.actions.length === 1 && params.actions[0] === 'team-daemon' && params.words?.['team-daemon']?.[0] === 'install';
+  const machine = machineOf(params, daemonInstall);
   if (params.actions.length === 1) {
     const action = params.actions[0]!;
     const change = ownerActionChange(action, params.words?.[action]);
     return {
       title: titleOf(action, what[0]!, params.words?.[action]),
       question: questionOf(action, who, what[0]!, params.reason, params.words?.[action]),
-      scope: scopeOf(params.actions, params.team, machine),
+      scope: scopeOf(params.actions, params.team, machine, daemonInstall),
       ...(change === null ? {} : change),
     };
   }
