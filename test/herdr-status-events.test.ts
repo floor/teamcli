@@ -17,6 +17,7 @@ import {
   waitAgentStatus,
 } from '../src/herdr.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
+import { signRecord } from '../src/send/record.ts';
 import { emptySession, updateState } from '../src/state.ts';
 import {
   classifyPromptKind,
@@ -1057,14 +1058,20 @@ describe('production watch wiring, assigned-work gate, and screen verification',
         },
       };
     });
-    expect(seatHasAssignedWorkOnDisk(root, 'acme-dev', 'worker-3', clock)).toBe(false);
+    expect(seatHasAssignedWorkOnDisk(root, 'acme-dev', 'worker-3', clock, { home })).toBe(false);
     // The delivery and the claim-bound read receipt the seat's reader writes beside it: the
     // receipt is metadata about the read, not a second piece of work.
     writeFileSync(join(dropsDir, '9a0b1c2d-3e4f-4a5b-8c6d-7e8f9a0b1c2d'), '{"kind":"message"}\n');
     writeFileSync(join(dropsDir, '9a0b1c2d-3e4f-4a5b-8c6d-7e8f9a0b1c2d.read.json'), '{"kind":"receipt"}\n');
-    expect(seatHasAssignedWorkOnDisk(root, 'acme-dev', 'worker-3', clock)).toBe(false);
-    writeFileSync(join(dropsDir, '1b6c8d2e-9f30-4b7c-8d4e-2f3a4b5c6d7e'), 'a message from a seat\n');
-    expect(seatHasAssignedWorkOnDisk(root, 'acme-dev', 'worker-3', clock)).toBe(true);
+    expect(seatHasAssignedWorkOnDisk(root, 'acme-dev', 'worker-3', clock, { home })).toBe(false);
+    const id = '1b6c8d2e-9f30-4b7c-8d4e-2f3a4b5c6d7e';
+    const record = signRecord({
+      kind: 'message', id, root, session: 'acme-dev', to: 'worker-3', to_id: null,
+      at: new Date(clock).toISOString(), body: 'a message from a seat', from: 'crew-lead', from_id: null,
+      rule: 'test', thread: id,
+    }, home, { stamp: false });
+    writeFileSync(join(dropsDir, id), JSON.stringify(record));
+    expect(seatHasAssignedWorkOnDisk(root, 'acme-dev', 'worker-3', clock, { home })).toBe(true);
   });
 
   test('runWatch routes the idle worker\'s one work request through the dispatcher and drains the status-engine nudge', async () => {

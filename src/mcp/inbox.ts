@@ -20,7 +20,7 @@ import type { KeyObject } from 'node:crypto';
 // session or the seat refuses service; an id is a lowercase UUID — or the `unread-<uuid>` name a
 // build before 0.5.3 wrote for a runtime report to a lead — and nothing else, so no id can name a
 // path; a drop or receipt that is a link is refused, never followed.
-import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { lstatSync, opendirSync, readdirSync, readFileSync, realpathSync, type Dir } from 'node:fs';
 import { chmodSync, mkdirSync, unlinkSync } from '../host/guarded-fs.ts';
 import { claimRead, ownerOfClaim, READ_CLAIMS } from '../send/read-claim.ts';
 import { join } from 'node:path';
@@ -68,7 +68,7 @@ import { flushReceipt, publishReadReceipt } from './inbox-admission.ts';
 import { exposurePointer, isExposeOwner } from '../queue/exposure.ts';
 import { queuePlaceOf } from '../queue/append.ts';
 import { readerOrder } from '../queue/reader.ts';
-import { seatMailParts, stampedListing } from '../queue/mail-tree.ts';
+import { seatListingDirs, seatMailParts, stampedListing } from '../queue/mail-tree.ts';
 import { seatFolderOf } from '../send/drop-folder.ts';
 
 /** The listener marker's name in the seat's own drop folder. */
@@ -473,6 +473,50 @@ function supersededBrief(
     && claim.id === id
     && payload.incarnation === claim.incarnation
     && payload.brief_sha256 === claim.sha256);
+}
+
+/** Checks for confirmed, unread work without sorting, queue reads or scanning archived mail.
+ *  Each live folder can prove either unread work or a directory read failure independently. */
+export function probeUnreadWork(
+  dropDir: string,
+  context: StatusContext,
+  home: string,
+  exclude: (id: string) => boolean,
+): { kind: 'unread' | 'empty' | 'unknown'; unreadable: string[] } {
+  const unreadable: string[] = [];
+  const readers: Dir[] = [];
+  let key: ReturnType<typeof messageKeyState> | undefined;
+  try {
+    // Open both before scanning so a failure is reported even if the sibling has work.
+    for (const folder of seatListingDirs(dropDir)) {
+      try {
+        if (lstatSync(folder).isDirectory()) readers.push(opendirSync(folder));
+        else unreadable.push(folder);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') unreadable.push(folder);
+      }
+    }
+    for (const dir of readers) {
+      for (;;) {
+        let entry;
+        try { entry = dir.readSync(); }
+        catch { unreadable.push(dir.path); break; }
+        if (entry === null) break;
+        const id = entry.name;
+        if (!entry.isFile() || !messageNameOk(id) || exclude(id)) continue;
+        key ??= messageKeyState(home);
+        if (key.kind !== 'key' || isReadOrCleared(dir.path, id, context, key.key)) continue;
+        const payload = verifiedPayloadAt(join(dir.path, id), id, key.key);
+        if (payload === null || isGeneralBriefRecord(payload)) continue;
+        if (payload.to === context.to && payload.session === context.session && sameRoot(payload.root, context.root)) {
+          return { kind: 'unread', unreadable };
+        }
+      }
+    }
+    return { kind: unreadable.length > 0 ? 'unknown' : 'empty', unreadable };
+  } finally {
+    for (const dir of readers) dir.closeSync();
+  }
 }
 
 /**
