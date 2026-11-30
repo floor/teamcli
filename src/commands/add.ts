@@ -1,3 +1,6 @@
+import { reportAgentPresent } from '../herdr.ts';
+import { linuxGrokProcesses } from '../launch/linux-grok.ts';
+import { liveLaunchProcesses, liveSeatLaunchLine } from '../launch/shell-launch.ts';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { claudeTokenSeats } from '../settings/claude-auth-policy.ts';
 import { homedir } from 'node:os';
@@ -120,6 +123,8 @@ const realLaunch: Launch = {
   sessionUp: sessionRunning,
   createWorkspace: (session, cwd, label) => workspaceCreate(cwd, label, aim(session)),
   paneRun: (session, pane, command, once) => paneRun(pane, command, aim(session), once),
+  seatLaunch: liveSeatLaunchLine,
+  ...(linuxGrokProcesses === undefined ? {} : { grokProcesses: linuxGrokProcesses }),
   registerInbox: (cli, seat, cwd, session, teamFile) =>
     registerInbox({ cli, seat, cwd, session, ...(teamFile === undefined ? {} : { file: teamFile }) }),
   codexEndpoint: {
@@ -130,6 +135,7 @@ const realLaunch: Launch = {
   reportDisplayAgent: (session, pane, text, ttlMs = SIDEBAR_TTL_CAP_MS) =>
     reportDisplayAgent(pane, text, aim(session), ttlMs),
   renameAgent: (session, pane, name) => agentRename(pane, name, aim(session)),
+  reportAgent: (session, pane, agent) => reportAgentPresent(pane, agent, aim(session)),
   closeWorkspace: (session, workspace) => workspaceClose(workspace, aim(session)),
   agentPanes(session) {
     const agents = agentList(aim(session));
@@ -145,7 +151,7 @@ const realLaunch: Launch = {
   agentStatus: (session, pane) => agentStatus(pane, aim(session)),
   foreground: (session, pane) => paneForeground(pane, aim(session)),
   shellBack: (session, pane) => paneShellBack(pane, aim(session)),
-  processInfo: (session, pane) => paneProcesses(pane, aim(session)),
+  processInfo: liveLaunchProcesses,
   sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
   now: () => new Date(),
 };
@@ -1873,6 +1879,8 @@ function hostOf(input: {
     createWorkspace: launch.createWorkspace,
     confirmLobby: input.confirmLobby,
     paneRun: launch.paneRun,
+    ...(launch.seatLaunch === undefined ? {} : { seatLaunch: launch.seatLaunch }),
+    ...(launch.grokProcesses === undefined ? {} : { grokProcesses: launch.grokProcesses }),
     home: input.home,
     ...(launch.codexEndpoint === undefined
       ? {}
@@ -1931,6 +1939,8 @@ function hostOf(input: {
     },
     ...(launch.paneCwd === undefined ? {} : { paneCwd: launch.paneCwd }),
     renameAgent: launch.renameAgent,
+    ...(launch.reportAgent === undefined ? {} : { reportAgent: launch.reportAgent }),
+    seatStates: () => readState(dir).sessions[session]?.seats ?? null,
     closeWorkspace: launch.closeWorkspace,
     stopSession: () => false,
     /**
@@ -1939,12 +1949,12 @@ function hostOf(input: {
      * it with `team up`.
      */
     dialog: { mode: 'keep' },
-    recordWaiting(name, waiting, pane, workspace) {
+    recordWaiting(name, waiting, pane, workspace, proven) {
       // The terminal host is read before the state lock: its 10 s timeout must not hold team.lock
       // while another command waits to write. The identity goes in the same write as the waiting
       // record, so the owner's later `team up` — and `team answer` — can tell a pane that is
       // still the seat's from one that is not.
-      const identity = launchedIdentity(launch.processInfo?.(session, pane) ?? null);
+      const identity = proven ?? launchedIdentity(launch.processInfo?.(session, pane) ?? null);
       updateState(dir, (file) => {
         const current = (file.sessions[session] ??= emptySession());
         const prior = current.seats[name] ?? { stage: 'launched' as const };
@@ -1972,7 +1982,7 @@ function hostOf(input: {
     foreground: (_name, pane) => launch.foreground(session, pane),
     shellBack: (_name, pane) => launch.shellBack?.(session, pane) ?? null,
     agentStatus: (_name, pane) => launch.agentStatus?.(session, pane) ?? null,
-    processInfo: (_name, pane) => launch.processInfo?.(session, pane) ?? null,
+    processInfo: (_name, pane, fresh) => launch.processInfo?.(session, pane, fresh) ?? null,
     ...(launch.processStartOf ? { processStartOf: launch.processStartOf } : {}),
     sleep: launch.sleep,
     now: () => input.now().getTime(),

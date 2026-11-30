@@ -32,7 +32,7 @@
   "cells": {
     "antigravity": {
       "idle": {
-        "real": 9,
+        "real": 10,
         "constructed": 0,
         "undocumented": 0
       },
@@ -443,7 +443,7 @@
     "grok": {
       "idle": {
         "real": 6,
-        "constructed": 1,
+        "constructed": 2,
         "undocumented": 0
       },
       "working": {
@@ -4185,6 +4185,12 @@
       "provenance": "constructed"
     },
     {
+      "file": "antigravity/background-tasks-idle.txt",
+      "cli": "antigravity",
+      "kind": "idle",
+      "provenance": "capture"
+    },
+    {
       "file": "claude-code/2.1.289/bash-mode-ansi.txt",
       "cli": "claude-code",
       "kind": "unknown",
@@ -5857,6 +5863,12 @@
       "cli": "grok",
       "kind": "idle",
       "provenance": "capture"
+    },
+    {
+      "file": "grok/help-improve-idle.txt",
+      "cli": "grok",
+      "kind": "idle",
+      "provenance": "constructed"
     },
     {
       "file": "jules/0.1.42/done.txt",

@@ -1,4 +1,5 @@
 import type { PaneProcesses } from '../herdr.ts';
+import type { GrokIdentity } from './linux-grok.ts';
 import type { ProcessParent } from '../process-parent-adapter.ts';
 import { processNameMatches } from '../clis.ts';
 
@@ -23,6 +24,9 @@ export type LaunchedIdentity = {
    *  the shell under one of the CLI's process names. Absent when the launch could not tell. Only
    *  a Claude pointer's partial match (`typedPaneProof`) asks it. */
   cli_anchor?: number;
+  /** Linux Grok can run one level below the foreground list in bubblewrap. This proof binds
+   *  its exact PID and birth to the pane's foreground group for a later stop. */
+  grok?: GrokIdentity;
 };
 
 // What the recorded identity says of the pane today.

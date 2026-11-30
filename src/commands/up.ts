@@ -133,6 +133,8 @@ import { findAgent, recordProvenAgentAddress, recordProvenSeatConversation } fro
 import type { ProcessParent } from '../process-parent-adapter.ts';
 import { sameGeneration } from '../launch/reboot-rebind.ts';
 import { processStartOf as processStartOfPane } from '../watch/pane.ts';
+import { linuxGrokProcesses, type GrokProcessReads } from '../launch/linux-grok.ts';
+import { liveLaunchProcesses, liveSeatLaunchLine, type SeatLaunchLine } from '../launch/shell-launch.ts';
 import { proveSeatRebind, rebindRestartedSeats, runSeatRebind } from './up-rebind.ts';
 import { continuityIdOf, continuityIdsOf, recordedSeatContinuity, recordedSeatSession } from '../registry/resume.ts';
 import { readTeams, teamIdOf, type TeamRecord } from '../registry/teams.ts';
@@ -259,6 +261,8 @@ export type Launch = {
   sessionUp(session: string): boolean | null;
   createWorkspace(session: string, cwd: string, label: string): { pane: string; workspace: string } | null;
   paneRun(session: string, pane: string, command: string, once?: boolean): boolean;
+  seatLaunch?: SeatLaunchLine;
+  grokProcesses?: GrokProcessReads;
   /** Registers the seat's team inbox with its CLI, in the seat's folder, before its launch
    *  command. `session` is the launch's own, which narrows the registry to the team the seat is
    *  on; `teamFile` is the team file the run read, absent for a registry team's launch, whose
@@ -312,7 +316,7 @@ export type Launch = {
   /** Whether the pane's foreground program is back to its shell; null when herdr can't tell. */
   shellBack?(session: string, pane: string): boolean | null;
   /** The pane's process identity, compared with the one recorded for the seat. */
-  processInfo?(session: string, pane: string): PaneProcesses | null;
+  processInfo?(session: string, pane: string, fresh?: boolean): PaneProcesses | null;
   /** The instant a process started, read beside the create when the pane's shell is known;
    *  absent: the run reads the process table itself. */
   processStartOf?(pid: number): number | null;
@@ -413,6 +417,8 @@ const realLaunch: Launch = {
   sessionUp: sessionRunning,
   createWorkspace: (session, cwd, label) => workspaceCreate(cwd, label, aim(session)),
   paneRun: (session, pane, command, once) => paneRun(pane, command, aim(session), once),
+  seatLaunch: liveSeatLaunchLine,
+  ...(linuxGrokProcesses === undefined ? {} : { grokProcesses: linuxGrokProcesses }),
   registerInbox: (cli, seat, cwd, session, teamFile) =>
     registerInbox({ cli, seat, cwd, session, ...(teamFile === undefined ? {} : { file: teamFile }) }),
   codexEndpoint: {
@@ -442,7 +448,7 @@ const realLaunch: Launch = {
   agentStatus: (session, pane) => agentStatus(pane, aim(session)),
   foreground: (session, pane) => paneForeground(pane, aim(session)),
   shellBack: (session, pane) => paneShellBack(pane, aim(session)),
-  processInfo: (session, pane) => paneProcesses(pane, aim(session)),
+  processInfo: liveLaunchProcesses,
   focus: (session, pane) => focusAgent(pane, aim(session)),
   stopSession: (session) => sessionStop(session),
   deleteSession: sessionDelete,
@@ -4875,9 +4881,9 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
      *  both leave a seat this way: the next `up` reads it as a waiting seat, not an idle pane.
      *  The terminal host is read before the state lock: its 10 s timeout must not hold team.lock
      *  while another command waits to write. */
-    const writeWaiting = (name: string, waiting: WaitingRecord, pane: string, workspace?: string): void => {
+    const writeWaiting = (name: string, waiting: WaitingRecord, pane: string, workspace?: string, proven?: SeatState['launched']): void => {
       if (restoreKeepOf(name) !== undefined) return;
-      const identity = launchedIdentity(launch.processInfo?.(session, pane) ?? null);
+      const identity = proven ?? launchedIdentity(launch.processInfo?.(session, pane) ?? null);
       updateState(dir, (file) => {
         const current = (file.sessions[session] ??= emptySession());
         const prior = current.seats[name] ?? { stage: 'launched' as const };
@@ -5063,8 +5069,10 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       foreground: (session, pane) => launch.foreground(session, pane),
       shellBack: (session, pane) => launch.shellBack?.(session, pane) ?? null,
       agentStatus: (session, pane) => launch.agentStatus?.(session, pane) ?? null,
-      processInfo: (session, pane) => launch.processInfo?.(session, pane) ?? null,
+      processInfo: (session, pane, fresh) => launch.processInfo?.(session, pane, fresh) ?? null,
       ...(launch.processStartOf ? { processStartOf: launch.processStartOf } : {}),
+      ...(launch.seatLaunch === undefined ? {} : { seatLaunch: launch.seatLaunch }),
+      ...(launch.grokProcesses === undefined ? {} : { grokProcesses: launch.grokProcesses }),
       sleep: sharedSleep,
       now: () => now().getTime(),
       allow(name) {
@@ -5161,8 +5169,8 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       },
       // A seat found at a dialog by a run with no terminal (`keep`): the wait is recorded and
       // the seat left for a lead to finish, exactly as `team restart` and `team add` leave one.
-      recordWaiting(name, waiting, pane, workspace) {
-        writeWaiting(name, waiting, pane, workspace);
+      recordWaiting(name, waiting, pane, workspace, proven) {
+        writeWaiting(name, waiting, pane, workspace, proven);
       },
       // The session registry records the launch itself, with the id TeamCLI set where the CLI
       // takes one; a registry that cannot be written is a note in the run's log, never a refusal.

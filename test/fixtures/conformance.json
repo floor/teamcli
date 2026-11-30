@@ -2612,6 +2612,13 @@
       "provenance": "capture"
     },
     {
+      "file": "grok/help-improve-idle.txt",
+      "cli": "grok",
+      "classify": "idle",
+      "composer": "idle",
+      "provenance": "constructed"
+    },
+    {
       "file": "vibe/3.1.4/idle.txt",
       "cli": "vibe",
       "classify": "idle",

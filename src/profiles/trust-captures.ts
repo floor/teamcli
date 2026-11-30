@@ -53,6 +53,7 @@ export const TRUST_CAPTURES: readonly string[] = [
   "antigravity antigravity/1.4.2/working.txt",
   "antigravity antigravity/1.5.10/draft-equal-ansi.txt",
   "antigravity antigravity/1.5.10/idle-auto-mode-ansi.txt",
+  "antigravity antigravity/background-tasks-idle.txt",
   "claude-code claude-code/2.1.289/bash-mode-ansi.txt",
   "claude-code claude-code/2.1.289/idle-suggestion-ansi.txt",
   "claude-code claude-code/2.1.289/idle-suggestion-plain.txt",

@@ -2,7 +2,7 @@ import { namedLaunchDialog, signInStop } from './named-dialog.ts';
 import { mkdirSync, writeFileSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
 import { dirname } from 'node:path';
-import { SIDEBAR_TTL_CAP_MS, type ConfigReload, type HerdrAgent, type PaneProcesses, type SidebarApply } from '../herdr.ts';
+import { PANE_RUN_PROMPT_WAIT_MS, SIDEBAR_TTL_CAP_MS, type ConfigReload, type HerdrAgent, type PaneProcesses, type SidebarApply } from '../herdr.ts';
 
 function saveTextFile(path: string, text: string): boolean {
   try {
@@ -44,6 +44,8 @@ import {
 } from './pause.ts';
 import { plainPaneText, plainText } from './plain.ts';
 import { bareShellEmptyPrompt } from './bare-shell.ts';
+import { grokLaunchFrame, grokSubmission, proveGrokProcess, type GrokProcessReads, type GrokSubmission } from './linux-grok.ts';
+import type { LaunchShell, SeatLaunchLine } from './shell-launch.ts';
 import { signalProblem } from './stop-guard.ts';
 import { unreadIdle } from './unread.ts';
 import { recordWhat, cleanRecord, classificationOf, type Classification, type FinalRecord, type ProgressState } from './progress.ts';
@@ -105,6 +107,9 @@ export type Host = {
   createWorkspace(session: string, cwd: string, label: string): { pane: string; workspace: string } | null;
   /** Types a launch line and sends it. `once`: never offered again, for a pane that was reused. */
   paneRun(session: string, pane: string, command: string, once?: boolean): boolean;
+  /** The terminal adapter's guarded seat send. Synthetic hosts can supply their own paneRun. */
+  seatLaunch?: SeatLaunchLine;
+  grokProcesses?: GrokProcessReads;
   /**
    * Starts (or reuses) the managed Codex app-server endpoint for this seat and records it on the
    * seat's current presence binding, just before the launch command runs. `dir` is the state
@@ -253,7 +258,7 @@ export type Host = {
    *  `reload` and `restart` read it before a close that types nothing. */
   agentStatus?(session: string, pane: string): string | null;
   /** The pane's process identity, read to record it for the seat; null when herdr can't tell. */
-  processInfo?(session: string, pane: string): PaneProcesses | null;
+  processInfo?(session: string, pane: string, fresh?: boolean): PaneProcesses | null;
   /**
    * The instant a process started, in epoch milliseconds, or null when it is gone or its start
    * line does not read. Read when the pane is created or a launch reuses it, to record the shell's
@@ -359,7 +364,7 @@ export type Host = {
     | { mode: 'close-no-terminal'; timeoutIsDialog?: boolean };
   /** Records a seat's waiting state, with the process identity read at that moment in the same
    *  write. `add`'s keep path; `up`'s prompt path records through `pause.ts`'s own write. */
-  recordWaiting?(seat: string, waiting: WaitingRecord, pane: string, workspace?: string): void;
+  recordWaiting?(seat: string, waiting: WaitingRecord, pane: string, workspace?: string, proven?: LaunchedIdentity): void;
   /** Removes a seat's waiting field alone, leaving the rest of its state: the screen is back at
    *  the seat's prompt and the seat carries on. */
   clearWaiting?(seat: string): void;
@@ -572,7 +577,7 @@ function launchPaneFree(host: Host, session: string, pane: string, seat: string)
   const agents = host.agentList?.(session) ?? null;
   if (agents === null) return false;
   if (agents.some((agent) => agent.pane === pane && agent.name !== null && agent.name !== seat)) return false;
-  return host.processInfo === undefined || paneHoldsOnlyShell(host.processInfo(session, pane));
+  return host.processInfo === undefined || paneHoldsOnlyShell(host.processInfo(session, pane, true));
 }
 
 /** The pane's last lines for a report: at most six, the newest kept, empty lines dropped,
@@ -1129,7 +1134,9 @@ export async function executePlan(
   // at the prompt one more guarded Enter, and takes its end from the foreground.
   const reusedPanes = new Set<string>();
   // The shell each reused pane was proven back at: the launch line goes to that very shell.
-  const reusedShells = new Map<string, { shell: number; born: number | null }>();
+  const reusedShells = new Map<string, LaunchShell>();
+  const createdShells = new Map<string, LaunchShell>();
+  const grokSubmissions = new Map<string, GrokSubmission>();
   const bornOf = (pid: number): number | null => (host.processStartOf ?? processStartOf)(pid);
   const keepShell = (seat: string, pane: string): void => {
     const shell = host.processInfo?.(session, pane)?.shell;
@@ -1154,6 +1161,57 @@ export async function executePlan(
     if (before !== null) return before;
     if (!bareShellEmptyPrompt(host.paneText?.(session, pane) ?? null, undefined, host.paneCwd?.(session, pane) ?? null)) return 'is not at a proven empty prompt';
     return own();
+  };
+  const sendLaunchLine = async (seat: string, pane: string, command: string, sessionId: string | undefined, checkLease?: () => void): Promise<string | null> => {
+    const reused = reusedPanes.has(seat);
+    const launch = launches.get(seat);
+    let submission: GrokSubmission | null = null;
+    const beforeSend = (shell: number) => {
+      if (host.grokProcesses !== undefined && launch?.grokSandbox !== undefined && launch.cwd !== undefined) {
+        submission = grokSubmission(shell, launch.cwd, launch.grokSandbox.profile, sessionId, host.grokProcesses);
+      }
+    };
+    const refusal = (): string | null => {
+      if (stopped || closing() || !guardRestore(seat)) return 'its launch was stopped before the line was typed';
+      try { checkLease?.(); } catch { return 'its channel lease was no longer current'; }
+      return null;
+    };
+    if (host.seatLaunch === undefined) {
+      const refused = refusal();
+      if (refused !== null) return refused;
+      const why = reused ? shellTakesNoLine(seat, pane) : null;
+      if (why !== null) return `its shell in pane ${pane} ${why}, so nothing was typed there; clear it, then team restart ${seat}`;
+      if (!host.paneRun(session, pane, command, reused || undefined)) return `the terminal host did not take the line in pane ${pane}`;
+    } else {
+      const expected = reusedShells.get(seat) ?? createdShells.get(seat);
+      const tries = reused ? SHELL_PROOF_TRIES : 1 + Math.ceil(PANE_RUN_PROMPT_WAIT_MS / SHELL_PROOF_MS);
+      for (let attempt = 1; ; attempt++) {
+        const refused = refusal();
+        if (refused !== null) return refused;
+        const sent = host.seatLaunch(session, pane, command, expected, beforeSend);
+        if (sent.sent) break;
+        if (!sent.retry || attempt >= tries) {
+          return `its shell in pane ${pane} ${sent.why}, so no launch line was submitted; clear it, then team restart ${seat}`;
+        }
+        await host.sleep(SHELL_PROOF_MS);
+      }
+    }
+    if (launch?.cli === 'grok' && host.grokProcesses !== undefined) {
+      grokSubmissions.delete(seat);
+      identities.delete(seat);
+      if (submission !== null) grokSubmissions.set(seat, submission);
+    }
+    return null;
+  };
+  const grokInFront = (seat: string, pane: string, frame: string | null): LaunchedIdentity | null => {
+    const submitted = grokSubmissions.get(seat);
+    if (host.grokProcesses === undefined || submitted === undefined || frame === null || !grokLaunchFrame(frame, submitted)) return null;
+    const processes = host.processInfo?.(session, pane, true) ?? null;
+    const recorded = identities.get(seat);
+    const grok = proveGrokProcess(processes, submitted, host.grokProcesses, recorded?.grok);
+    if (grok === null) return null;
+    const identity = recorded?.grok === undefined ? launchedIdentity(processes, bornOf) : recorded;
+    return identity === null ? null : { ...identity, grok };
   };
   // A channel pair prepared before an in-place relaunch exits the CLI. The launch step uses
   // this lease; a relaunch that does not reach that launch releases it.
@@ -1347,7 +1405,7 @@ export async function executePlan(
       });
     }
     if (dialog?.mode === 'keep') {
-      host.recordWaiting?.(seat, { state: 'waiting-owner', classification }, here.pane, here.workspace);
+      host.recordWaiting?.(seat, { state: 'waiting-owner', classification }, here.pane, here.workspace, identity?.grok === undefined ? undefined : identity);
       dropped.add(seat);
       final(seat, { kind: 'left out', reason: stoppedBy }, named === null ? `  a lead finishes it with \`team up\`\n` : ownerStep);
       return 'settled';
@@ -1702,6 +1760,7 @@ export async function executePlan(
           // nothing verified must never skip the rename step, which owns naming.
           const shell = host.processInfo?.(session, made.pane)?.shell ?? null;
           const shellStart = shell === null ? null : (host.processStartOf ?? processStartOf)(shell);
+          if (shell !== null) createdShells.set(op.seat, { shell, born: shellStart });
           // A fresh workspace is a fresh seat: any waiting record named an older pane, and is
           // void here. Clearing it in the same write is what makes the whole-team repair
           // (`team down` then `team up`) clear the record the next `up` would otherwise resume.
@@ -2055,11 +2114,9 @@ export async function executePlan(
         launchedThisRun.add(op.seat);
         // A shell that has just taken its pane back draws its prompt a moment later: waited for here,
         // and proven once more right before the line below.
-        if (here && reusedPanes.has(op.seat)) {
+        if (here && reusedPanes.has(op.seat) && host.seatLaunch === undefined) {
           for (let attempt = 1; attempt < SHELL_PROOF_TRIES && shellTakesNoLine(op.seat, here.pane) !== null; attempt++) await host.sleep(SHELL_PROOF_MS);
         }
-        let channelCurrent = true;
-        try { if (channel?.ok) channel.lease.check(); } catch { channelCurrent = false; }
         if (!guardRestore(op.seat)) break;
         // The channel this launch's command really carries, recorded before it runs: the seat's
         // inbox server, started by the CLI, advertises the channel only on this word, so a launch
@@ -2074,16 +2131,10 @@ export async function executePlan(
         if (!guardRestore(op.seat)) break;
         // Each way the line can fail to run is named: one sentence for three causes hid which
         // one a stale pane hit (the Kimi and DeepSeek testers, 2026-11-12).
-        const shellWhy = here && channelCurrent && reusedPanes.has(op.seat) ? shellTakesNoLine(op.seat, here.pane) : null;
+        const knownSession = launch.sessionId ?? (namedResumeTarget(op.cli ?? '', launch.command) || undefined);
         const notRun = !here
           ? 'no pane was found for it'
-          : !channelCurrent
-            ? 'its channel lease was no longer current'
-            : shellWhy !== null
-              ? `its shell in pane ${here.pane} ${shellWhy}, so nothing was typed there; clear it, then team restart ${op.seat}`
-            : !(reusedPanes.has(op.seat) ? host.paneRun(session, here.pane, launch.command, true) : host.paneRun(session, here.pane, launch.command))
-              ? `the terminal host did not take the line in pane ${here.pane}${reusedPanes.has(op.seat) ? `, so nothing was typed there; team restart ${op.seat}` : ''}`
-              : null;
+          : await sendLaunchLine(op.seat, here.pane, launch.command, knownSession, channel?.ok ? () => channel.lease.check() : undefined);
         if (notRun !== null || !here) {
           // The fresh-start fallback is logged with its real outcome, never as a launch that
           // did not happen: the terminal's scrollback loses this, so the log keeps the truth.
@@ -2115,7 +2166,6 @@ export async function executePlan(
           // The fallback is also evidence the terminal's scrollback loses: the log keeps it.
           host.log(op.seat, `its recorded conversation ${freshFrom} is not on disk; launched a fresh one`);
         }
-        const knownSession = launch.sessionId ?? (namedResumeTarget(op.cli ?? '', launch.command) || undefined);
         if (knownSession !== undefined) launchSessions.set(op.seat, knownSession);
         host.sessionStarted?.(op.seat, {
           pane: here.pane,
@@ -2170,8 +2220,15 @@ export async function executePlan(
         // process read sits after it and before the comparison: a model the CLI is not running
         // still leaves a `launched` identity, and the read stays ahead of the process read.
         const idleOnwards = (): void => {
+          const submitted = grokSubmissions.get(op.seat);
+          const grokFrame = submitted === undefined ? null : host.paneText?.(session, here.pane) ?? null;
+          const grok = grokInFront(op.seat, here.pane, grokFrame);
+          const seen = grok !== null
+            ? readScreen('grok', grokFrame ?? undefined).kind === 'idle'
+            : identities.get(op.seat)?.grok === undefined && reportedLiveAgent(host.foreground?.(session, here.pane) ?? null, processNames);
           if ((host.shellBack?.(session, here.pane) ?? null) === true
-            || !reportedLiveAgent(host.foreground?.(session, here.pane) ?? null, processNames)) {
+            || (submitted !== undefined && (grokFrame === null || !grokLaunchFrame(grokFrame, submitted)))
+            || !seen) {
             leftOut(op.seat, 'its CLI is not in the foreground; left at launched');
             return;
           }
@@ -2186,7 +2243,7 @@ export async function executePlan(
           // The seat's own process, read now that its idle prompt is on the screen: the pane's
           // shell and the pids in front of it that are not the shell. Nothing is recorded when
           // herdr can't tell: a seat without the record keeps today's behaviour.
-          const identity = launchedIdentity(host.processInfo?.(session, here.pane) ?? null, host.processStartOf ?? processStartOf, { processNames, read: host.readProcess ?? readWithPs });
+          const identity = grok ?? launchedIdentity(host.processInfo?.(session, here.pane) ?? null, host.processStartOf ?? processStartOf, { processNames, read: host.readProcess ?? readWithPs });
           if (identity) {
             identities.set(op.seat, identity);
             // A same-pane relaunch skips workspace creation. Refresh its shell anchor beside
@@ -2302,11 +2359,15 @@ export async function executePlan(
         for (;;) {
           if (stopped || closing()) break;
           if (!guardRestore(op.seat)) return;
-          if (parallel && !identities.has(op.seat)) {
+          if (parallel && !grokSubmissions.has(op.seat) && !identities.has(op.seat)) {
             const live = launchedIdentity(host.processInfo?.(session, here.pane) ?? null);
             if (live) identities.set(op.seat, live);
           }
-          const kind = host.classify(session, here.pane, op.cli);
+          const submitted = grokSubmissions.get(op.seat);
+          const grokFrame = op.cli === 'grok' ? host.paneText?.(session, here.pane) ?? null : null;
+          const kind = submitted !== undefined && grokFrame !== null
+            ? launchKind(readScreen('grok', grokFrame).kind)
+            : host.classify(session, here.pane, op.cli);
           last = kind;
           if (kind === 'working' && op.readyWhileWorking !== undefined && inboxListenerUp(op.readyWhileWorking, session, op.seat, launchStarts.get(op.seat) ?? 0)) {
             outcome = 'idle';
@@ -2321,31 +2382,36 @@ export async function executePlan(
           }
           // The first frames are the pane text. Grok draws `sandbox could not be applied` there
           // (the same words it writes to stderr). Seen once, the wait stops before any key.
+          let grok: LaunchedIdentity | null = null;
+          let grokFrameMatches = true;
           if (op.cli === 'grok') {
-            const frames = host.paneText?.(session, here.pane) ?? null;
-            if (frames !== null && grokSandboxUnapplied(frames)) {
+            if (grokFrame !== null && grokSandboxUnapplied(grokFrame)) {
               outcome = 'sandbox unapplied';
               break;
+            }
+            if (submitted !== undefined) {
+              grokFrameMatches = grokFrame !== null && grokLaunchFrame(grokFrame, submitted);
+              if (grokFrameMatches) grok = grokInFront(op.seat, here.pane, grokFrame);
+              if (grok !== null && identities.get(op.seat)?.grok === undefined) {
+                identities.set(op.seat, grok);
+                const shellStart = bornOf(grok.shell);
+                recordSeat(op.seat, { stage: 'launched', pane: here.pane, launched: grok, pane_shell: grok.shell,
+                  ...(shellStart === null ? {} : { pane_shell_start: shellStart }),
+                  ...(here.workspace === undefined ? {} : { workspace: here.workspace }) });
+              }
             }
           }
           // The pane's shell, read once this poll: the relaunch below types a line, and the ended
           // read further down reads the same evidence.
           const back = host.shellBack?.(session, here.pane) ?? null;
           // A resume the CLI refused at runtime ("No conversation found") is launched once more,
-          // fresh, in the same pane: the seat is never left at a bare shell for it. The relaunch
-          // types a launch line, so it runs only once the CLI is gone — the same evidence
-          // 10139bc22 uses: the pane is back at its shell, or no foreground process is one the
-          // seat's profile runs as. The names are the profile's own, never "anything that is not
-          // the shell": a wrapper's interpreter is such a process, and it is not the CLI that
-          // printed the error.
+          // fresh, in the same pane. Check for a shell before reading the error, then use the
+          // same immediate empty-shell proof as the initial send before submitting a fresh line.
           if (kind === 'unknown' && !freshAfterMissing) {
             const ran = launchedCommands.get(op.seat);
             const fresh = ran !== undefined && namedResumeTarget(op.cli ?? '', ran) ? withoutResume(op.cli ?? '', ran) : null;
-            const shellBackNow = (): boolean => {
-              if (back === true) return true;
-              const front = host.foreground?.(session, here.pane) ?? null;
-              return front !== null && !reportedLiveAgent(front, processNames);
-            };
+            const shellBackNow = (): boolean => back === true
+              || paneHoldsOnlyShell(host.processInfo?.(session, here.pane, true));
             const screen = fresh === null || !shellBackNow() ? null : (host.paneText?.(session, here.pane) ?? null);
             if (fresh !== null && screen !== null && conversationMissingOnScreen(op.cli ?? '', plainPaneText(screen)) && (options?.noFreshFallback?.has(op.seat) === true || standingThreads.has(op.seat))) {
               // No fresh conversation for this seat: it is left at its shell and said as such. A
@@ -2365,20 +2431,8 @@ export async function executePlan(
                 host.log(op.seat, relaunch.notice);
               }
               if (!guardRestore(op.seat)) return;
-              // A reused pane takes another line only at its proven empty shell, and once. A workspace
-              // made for this launch keeps the reading above: its CLI is gone.
-              const again = reusedPanes.has(op.seat);
-              const shellWhy = again ? shellTakesNoLine(op.seat, here.pane)
-                ?? (host.paneRun(session, here.pane, relaunch.command, true) ? null : 'did not take the line') : null;
-              if (shellWhy !== null) {
-                host.log(op.seat, `its recorded conversation was not found by the CLI; no fresh launch was typed: its shell ${shellWhy}`);
-                hold(op.seat, `${op.seat}: its recorded conversation was not found by the CLI, and its shell in pane ${here.pane} ${shellWhy}, so nothing was typed there; clear it, then team restart ${op.seat}\n`);
-                endedRead = screen;
-                endedFor = Math.round((host.now() - startedAt) / 1000);
-                outcome = 'ended';
-                break;
-              }
-              if (again || host.paneRun(session, here.pane, relaunch.command)) {
+              const notRun = await sendLaunchLine(op.seat, here.pane, relaunch.command, relaunch.sessionId);
+              if (notRun === null) {
                 hold(op.seat, `${op.seat}: its recorded conversation was not found by the CLI; launched a fresh one\n`);
                 // The runtime refusal is logged too: the pane's own error text never reaches the
                 // log, so this line is the log's only record that the resume fell back.
@@ -2402,6 +2456,14 @@ export async function executePlan(
                 await sharedSleep(pollMs);
                 if (stopped || closing()) break;
                 continue;
+              }
+              if (reusedPane || host.seatLaunch !== undefined) {
+                host.log(op.seat, `its recorded conversation was not found by the CLI; no fresh launch was typed: ${notRun}`);
+                hold(op.seat, `${op.seat}: its recorded conversation was not found by the CLI, and ${notRun}\n`);
+                endedRead = screen;
+                endedFor = Math.round((host.now() - startedAt) / 1000);
+                outcome = 'ended';
+                break;
               }
             }
           }
@@ -2489,8 +2551,9 @@ export async function executePlan(
           // that is not the shell": a wrapper that has not exec'd its CLI, or one still starting
           // on a reused pane whose status is stale, is a foreground process of its own, and the
           // seat was reported ready over a CLI that had not drawn yet.
-          if (kind === 'unknown' && back !== true && unreadIdle(host.agentStatus?.(session, here.pane))) {
-            const cliSeen = reportedLiveAgent(host.foreground?.(session, here.pane) ?? null, processNames);
+          if (kind === 'unknown' && back !== true && grokFrameMatches && unreadIdle(host.agentStatus?.(session, here.pane))) {
+            const cliSeen = identities.get(op.seat)?.grok === undefined
+              && reportedLiveAgent(host.foreground?.(session, here.pane) ?? null, processNames);
             if (cliSeen) {
               if (herdrIdleBefore) {
                 outcome = 'idle';
@@ -2501,8 +2564,9 @@ export async function executePlan(
           } else herdrIdleBefore = false;
           // A terminal retains its last frame after the CLI exits. Its idle text is evidence
           // only while the profile's own process is still in front of the pane.
-          if (kind === 'idle' && back !== true
-            && reportedLiveAgent(host.foreground?.(session, here.pane) ?? null, processNames)) {
+          if (kind === 'idle' && back !== true && grokFrameMatches
+            && (grok !== null || (identities.get(op.seat)?.grok === undefined
+              && reportedLiveAgent(host.foreground?.(session, here.pane) ?? null, processNames)))) {
             outcome = 'idle';
             break;
           }
@@ -2757,8 +2821,13 @@ export async function executePlan(
         // reading, and an unreadable pane is neither.
         const processNames = op.cli ? profileFor(op.cli)?.processNames ?? [] : [];
         const listed = (): boolean => host.agentPanes(session)?.includes(here.pane) === true;
+        const wrappedGrok = (): boolean => {
+          if (identities.get(op.seat)?.grok === undefined) return false;
+          const frame = host.paneText?.(session, here.pane) ?? null;
+          return frame !== null && readScreen('grok', frame).kind === 'idle' && grokInFront(op.seat, here.pane, frame) !== null;
+        };
         const runsCli = (): boolean =>
-          reportedLiveAgent(host.foreground?.(session, here.pane) ?? null, processNames);
+          reportedLiveAgent(host.foreground?.(session, here.pane) ?? null, processNames) || wrappedGrok();
         const cancelled = (): boolean => stopped || closing();
         const seen = await until(
           op.seconds,
@@ -2796,7 +2865,9 @@ export async function executePlan(
         // agent to herdr first, and the rename below is verified against the list as for any
         // other seat, only when the pane is proven this seat's (`declarablePane`) and its own
         // foreground process is the seat's CLI.
-        if (op.cli && herdrUnreliable(op.cli) && host.reportAgent && declarablePane(host, session, here.pane, op.seat) && runsCli()) {
+        if (op.cli && host.reportAgent
+          && (herdrUnreliable(op.cli) || identities.get(op.seat)?.grok !== undefined)
+          && declarablePane(host, session, here.pane, op.seat) && runsCli()) {
           if (host.reportAgent(session, here.pane, op.cli)) {
             host.log(op.seat, `herdr did not detect its ${op.cli} pane; declared it an agent so it can be named`);
           }

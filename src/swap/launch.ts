@@ -105,7 +105,8 @@ async function closeFailedPane(input: SwapLaunchInput, keep: (said: string) => v
         const cli = input.next.cli;
         const stop = sources.launch?.stopIo?.(session, pane, name);
         const agents = () => freshAgents(sources, session);
-        const seat = { seat: name, cli, pane, workspace, proven: true };
+        const grok = held.launched?.grok;
+        const seat = { seat: name, cli, pane, workspace, proven: true, ...(grok?.session === undefined ? {} : { conversation: grok.session }) };
         // A CLI still in front is closed only at the trust dialog its launch stopped at, or ended at
         // its own empty box, and either only over the process this failed launch itself recorded:
         // none, or the record of the CLI it replaced, is no proof, and nothing is signalled. Nor is it where
@@ -117,7 +118,11 @@ async function closeFailedPane(input: SwapLaunchInput, keep: (said: string) => v
         }
         let why = await closeProblem(seat, stop, agents, held, inFront ? (text) => readScreen(cli, text).kind === 'trust' : false);
         if (why !== null && inFront) {
-          const ended = await endSeatCli(stop, seat, { agents, screen: () => sources.screenText(session, pane, cli), home, panes: () => stop?.panesOf?.(workspace) ?? null }, held, profileFor(cli)?.exitTimeout ?? 10);
+          const ended = await endSeatCli(stop, seat, {
+            agents, screen: () => sources.screenText(session, pane, cli), home,
+            panes: () => stop?.panesOf?.(workspace) ?? null,
+            ...(grok === undefined ? {} : { grok }),
+          }, held, profileFor(cli)?.exitTimeout ?? 10);
           if (ended.ok) why = await closeProblem(seat, stop, agents, held);
         }
         if (why !== null) return `${workspace}: ${why}`;

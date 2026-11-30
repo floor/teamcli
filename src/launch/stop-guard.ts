@@ -31,6 +31,7 @@ import { sameGeneration } from './reboot-rebind.ts';
 import { stopSeatProcess, stopTarget, type StopIo, type StopOutcome, type StopRecord } from './stop-signal.ts';
 import type { PaneProcesses } from '../herdr.ts';
 import type { SeatState } from '../state.ts';
+import { grokLaunchFrame, type GrokIdentity } from './linux-grok.ts';
 
 /** The seat a stop is asked for. */
 export type GuardSeat = {
@@ -67,6 +68,8 @@ export type GuardReads = {
   panes?(): string[] | null;
   /** Whether an unnamed pane still runs the seat's own launch (`ownLaunchInFront`). */
   owned?(): boolean;
+  /** A failed swap can hold a proven Linux Grok even before herdr recognizes the pane. */
+  grok?: GrokIdentity;
 };
 
 /** Whether the host's word lets a seat be taken for resting: idle or done, or any word for a
@@ -102,27 +105,33 @@ export function signalProblem(signal: 'SIGTERM' | 'SIGKILL', seat: GuardSeat, re
   const agents = reads.agents();
   if (agents === null) return "the host's agent list cannot be read";
   const listed = agents.filter((agent) => agent.pane === seat.pane);
-  if (listed.length !== 1) return listed.length === 0 ? 'the host does not list its pane any more' : 'the host lists its pane more than once';
-  const entry = listed[0]!;
+  const grok = seat.cli === 'grok' && seat.proven === true && seat.workspace !== undefined && reads.panes !== undefined ? reads.grok : undefined;
+  if (listed.length > 1) return 'the host lists its pane more than once';
+  const entry = listed[0];
+  if (entry === undefined && grok === undefined) return 'the host does not list its pane any more';
   if (agents.filter((agent) => agent.name === seat.seat).length > 1) return 'the host names this seat on more than one pane';
-  const own = entry.name === seat.seat || (seat.title !== undefined && entry.name === seat.title) || (seat.proven === true && entry.name === null);
+  if (entry === undefined && agents.some((agent) => agent.name === seat.seat)) return 'the host names this seat on another pane';
+  const own = entry === undefined || entry.name === seat.seat || (seat.title !== undefined && entry.name === seat.title) || (seat.proven === true && entry.name === null);
   if (!own) return 'the host does not name this seat on its pane';
-  if (seat.workspace !== undefined && entry.workspace !== '' && entry.workspace !== seat.workspace) return 'its pane is in another workspace now';
-  if (seat.conversation !== undefined && seat.conversation !== '' && entry.session !== undefined && entry.session !== '' && entry.session !== seat.conversation) {
+  if (seat.workspace !== undefined && entry?.workspace && entry.workspace !== seat.workspace) return 'its pane is in another workspace now';
+  if (seat.conversation !== undefined && seat.conversation !== '' && entry?.session && entry.session !== seat.conversation) {
     return 'its pane runs another conversation than its record names';
   }
-  if (seat.byConversation === true && (!seat.conversation || entry.session !== seat.conversation || agents.filter((agent) => agent.session === seat.conversation).length !== 1)) {
+  if (seat.byConversation === true && (!seat.conversation || entry?.session !== seat.conversation || agents.filter((agent) => agent.session === seat.conversation).length !== 1)) {
     return 'its pane is not shown to run the conversation its record names';
   }
   if (reads.owned !== undefined && !reads.owned()) return 'its launch is not proven in front of its pane';
   const shared = reads.panes === undefined ? null : sharedWorkspace(seat.pane, reads.panes());
   if (shared !== null) return shared.why;
   if (reads.panes !== undefined && seat.workspace !== undefined && agents.some((agent) => agent.workspace === seat.workspace && agent.pane !== seat.pane)) return 'its workspace holds another pane';
-  const status = reads.status === undefined ? entry.status : reads.status();
-  if (entry.status === 'working' || entry.status === 'blocked') return `it is no longer free (${entry.status})`;
-  if (!restingStatus(status, seat.cli)) return `it is no longer free (${status === 'working' ? 'working' : `herdr reports ${status ?? 'no status'}`})`;
-  const cwd = reads.foregroundCwd === undefined ? entry.cwd : reads.foregroundCwd();
+  const status = reads.status === undefined ? entry?.status : reads.status();
+  if (entry?.status === 'working' || entry?.status === 'blocked') return `it is no longer free (${entry.status})`;
+  if (!restingStatus(status, seat.cli) && !(grok !== undefined && (status == null || status === 'unknown'))) {
+    return `it is no longer free (${status === 'working' ? 'working' : `herdr reports ${status ?? 'no status'}`})`;
+  }
+  const cwd = reads.foregroundCwd === undefined ? entry?.cwd : reads.foregroundCwd();
   const frame = reads.screen();
+  if (grok !== undefined && (typeof frame !== 'string' || !grokLaunchFrame(frame, grok))) return 'its screen does not match the recorded Grok launch';
   if (signal === 'SIGTERM' && typeof frame === 'string' && reads.noComposer?.(frame) === true) return null;
   if (signal === 'SIGTERM' && typeof frame === 'string' && reads.savedDraft?.(frame) === true && stopReading(readScreen(seat.cli, frame, { cwd, home: reads.home })).kind === 'unsent') return null;
   const proof = frameProof(seat.cli, frame, { cwd, home: reads.home });

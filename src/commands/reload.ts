@@ -1,3 +1,5 @@
+import { linuxGrokProcesses } from '../launch/linux-grok.ts';
+import { liveLaunchProcesses, liveSeatLaunchLine } from '../launch/shell-launch.ts';
 import { homedir } from 'node:os';
 import { claudeTokenSeats } from '../settings/claude-auth-policy.ts';
 import { dirname, join, resolve } from 'node:path';
@@ -25,11 +27,11 @@ import {
   agentRename,
   agentStatus,
   paneForeground,
-  paneProcesses,
   paneRead,
   paneRun,
   paneShellBack,
   pressEnter,
+  reportAgentPresent,
   reportDisplayAgent,
   sendKey,
   SIDEBAR_TTL_CAP_MS,
@@ -132,6 +134,8 @@ const realLaunch: Launch = {
   sessionUp: () => null,
   createWorkspace: (session, cwd, label) => workspaceCreate(cwd, label, aim(session)),
   paneRun: (session, pane, command, once) => paneRun(pane, command, aim(session), once),
+  seatLaunch: liveSeatLaunchLine,
+  ...(linuxGrokProcesses === undefined ? {} : { grokProcesses: linuxGrokProcesses }),
   registerInbox: (cli, seat, cwd, session, teamFile) =>
     registerInbox({ cli, seat, cwd, session, ...(teamFile === undefined ? {} : { file: teamFile }) }),
   codexEndpoint: {
@@ -142,6 +146,7 @@ const realLaunch: Launch = {
   reportDisplayAgent: (session, pane, text, ttlMs = SIDEBAR_TTL_CAP_MS) =>
     reportDisplayAgent(pane, text, aim(session), ttlMs),
   renameAgent: (session, pane, name) => agentRename(pane, name, aim(session)),
+  reportAgent: (session, pane, agent) => reportAgentPresent(pane, agent, aim(session)),
   closeWorkspace: (session, workspace) => workspaceClose(workspace, aim(session)),
   agentPanes(session) {
     const agents = agentList(aim(session));
@@ -155,7 +160,7 @@ const realLaunch: Launch = {
   sendKey: (session, pane, key) => sendKey(pane, key, aim(session)),
   agentStatus: (session, pane) => agentStatus(pane, aim(session)),
   foreground: (session, pane) => paneForeground(pane, aim(session)),
-  processInfo: (session, pane) => paneProcesses(pane, aim(session)),
+  processInfo: liveLaunchProcesses,
   shellBack: (session, pane) => paneShellBack(pane, aim(session)),
   sleep: (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms)),
   now: () => new Date(),
@@ -781,7 +786,7 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
     const host: Host = {
       agentList: (current) => launch.agents(current),
       workspacePanes: (current, workspace) => launch.workspacePanes?.(current, workspace) ?? null,
-      processInfo: (current, pane) => launch.processInfo?.(current, pane) ?? null,
+      processInfo: (current, pane, fresh) => launch.processInfo?.(current, pane, fresh) ?? null,
       paneText: (current, pane) => launch.paneText(current, pane),
       classify(current, pane, cli) {
         return launchKind(readScreen(cli, launch.paneText(current, pane) ?? undefined).kind);
@@ -794,6 +799,8 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
       agentPanes: (current) => launch.agentPanes(current),
       createWorkspace: (current, cwd, label) => launch.createWorkspace(current, cwd, label),
       paneRun: (current, pane, command, once) => launch.paneRun(current, pane, command, once),
+      ...(launch.seatLaunch === undefined ? {} : { seatLaunch: launch.seatLaunch }),
+      ...(launch.grokProcesses === undefined ? {} : { grokProcesses: launch.grokProcesses }),
       home: sources.home ?? homedir(),
       ...(launch.codexEndpoint === undefined
         ? {}
@@ -806,6 +813,8 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
         ? { registerInbox: (cli: string, seat: string, cwd: string, session: string, teamFile?: string) => launch.registerInbox!(cli, seat, cwd, session, teamFile) }
         : {}),
       renameAgent: (current, pane, next) => launch.renameAgent(current, pane, next),
+      ...(launch.reportAgent === undefined ? {} : { reportAgent: launch.reportAgent }),
+      seatStates: () => readState(dir).sessions[session]?.seats ?? null,
       reportDisplayAgent: (current, pane, text) =>
         launch.reportDisplayAgent?.(
           current,

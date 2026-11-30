@@ -1,3 +1,5 @@
+import { linuxGrokProcesses } from '../launch/linux-grok.ts';
+import { liveLaunchProcesses, liveSeatLaunchLine } from '../launch/shell-launch.ts';
 import { evictHerdrAgentList, evictHerdrPaneProcessInfo, type PaneProcesses } from '../herdr.ts';
 import { claudeTokenSeats } from '../settings/claude-auth-policy.ts';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
@@ -49,7 +51,6 @@ import {
   agentStatus,
   paneForeground,
   paneForegroundCwd,
-  paneProcesses,
   paneRead,
   paneRun,
   paneShellBack,
@@ -180,6 +181,8 @@ const realUpLaunch: Launch = {
   sessionUp: sessionRunning,
   createWorkspace: (session, cwd, label) => workspaceCreate(cwd, label, aim(session)),
   paneRun: (session, pane, command, once) => paneRun(pane, command, aim(session), once),
+  seatLaunch: liveSeatLaunchLine,
+  ...(linuxGrokProcesses === undefined ? {} : { grokProcesses: linuxGrokProcesses }),
   registerInbox: (cli, seat, cwd, session, teamFile) =>
     registerInbox({ cli, seat, cwd, session, ...(teamFile === undefined ? {} : { file: teamFile }) }),
   codexEndpoint: {
@@ -205,7 +208,7 @@ const realUpLaunch: Launch = {
   agentStatus: (session, pane) => agentStatus(pane, aim(session)),
   foreground: (session, pane) => paneForeground(pane, aim(session)),
   shellBack: (session, pane) => paneShellBack(pane, aim(session)),
-  processInfo: (session, pane) => paneProcesses(pane, aim(session)),
+  processInfo: liveLaunchProcesses,
   sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
   now: () => new Date(),
 };
@@ -2510,6 +2513,8 @@ function hostOf(input: {
     createWorkspace: launch.createWorkspace,
     confirmLobby: () => null,
     paneRun: launch.paneRun,
+    ...(launch.seatLaunch === undefined ? {} : { seatLaunch: launch.seatLaunch }),
+    ...(launch.grokProcesses === undefined ? {} : { grokProcesses: launch.grokProcesses }),
     home: input.home,
     ...(launch.codexEndpoint === undefined
       ? {}
@@ -2571,10 +2576,10 @@ function hostOf(input: {
     closeWorkspace: launch.closeWorkspace,
     stopSession: () => false,
     dialog: { mode: 'keep' },
-    recordWaiting(name, waiting, pane, workspace) {
+    recordWaiting(name, waiting, pane, workspace, proven) {
       // The terminal host is read before the state lock: its 10 s timeout must not hold team.lock
       // while another command waits to write.
-      const identity = launchedIdentity(launch.processInfo?.(session, pane) ?? null);
+      const identity = proven ?? launchedIdentity(launch.processInfo?.(session, pane) ?? null);
       updateState(dir, (file) => {
         const current = (file.sessions[session] ??= emptySession());
         const prior = current.seats[name] ?? { stage: 'launched' as const };
@@ -2604,7 +2609,7 @@ function hostOf(input: {
     foreground: (_name, pane) => launch.foreground(session, pane),
     shellBack: (_name, pane) => launch.shellBack?.(session, pane) ?? null,
     agentStatus: (_name, pane) => launch.agentStatus?.(session, pane) ?? null,
-    processInfo: (_name, pane) => launch.processInfo?.(session, pane) ?? null,
+    processInfo: (_name, pane, fresh) => launch.processInfo?.(session, pane, fresh) ?? null,
     // The launch's own birth reader, as `team up` and `team add` hand it on: absent, the run reads
     // the process table itself.
     ...(launch.processStartOf ? { processStartOf: launch.processStartOf } : {}),

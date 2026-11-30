@@ -1,0 +1,5 @@
+  Help improve Grok
+  ╭────────────────────────────────────────────────╮
+  │ ❯                                              │
+  ╰────────────────────────────── Grok 4.7 (high) ─╯
+  sandbox:team-seat-example-worker

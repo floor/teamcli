@@ -28,6 +28,7 @@ import { readWithPs } from '../caller.ts';
 import { hostedCommit } from '../host/request-scope.ts';
 import { processStartOf } from './codex-endpoint.ts';
 import { paneHoldsOnlyShell, type LaunchedIdentity } from './identity.ts';
+import { linuxGrokProcesses, proveGrokProcess, type GrokIdentity, type GrokProcessReads } from './linux-grok.ts';
 
 /** What the stop knows of the seat's launch: the state's own record. */
 export type StopRecord = {
@@ -43,6 +44,7 @@ export type StopIo = {
   startOf(pid: number): number | null;
   /** A process's parent and command name, or null. Names only: arguments are never read. */
   readProcess(pid: number): { ppid: number; name: string } | null;
+  grokProcesses?: GrokProcessReads;
   /** Whether the terminal host names this seat on this pane, for a seat with no launch record. */
   namedHere(): boolean;
   /** Sends the signal. False when it could not be sent (the process is gone, or refused). */
@@ -57,8 +59,10 @@ export type StopIo = {
   now(): number;
 };
 
+type SignalTarget = { pid: number; start: number | null; shell: number; grok?: GrokIdentity };
+
 export type StopTarget =
-  | { kind: 'target'; pid: number; start: number | null; shell: number }
+  | ({ kind: 'target' } & SignalTarget)
   | { kind: 'gone' }
   | { kind: 'refused'; why: string };
 
@@ -88,6 +92,14 @@ export function stopTarget(record: StopRecord | undefined, processNames: readonl
     if (record?.pane_shell_start !== undefined && io.startOf(pane.shell) !== record.pane_shell_start) {
       return refused('the pane shell was not born at the recorded instant');
     }
+  }
+  if (launched?.grok !== undefined && processNames.includes('grok')) {
+    const grok = launched.grok;
+    if (!grok || !Number.isSafeInteger(grok.pid) || grok.pid === process.pid || grok.pid <= 1 || io.grokProcesses === undefined
+      || proveGrokProcess(pane, grok, io.grokProcesses, grok) === null) {
+      return refused('the recorded Grok process is no longer proven through its foreground sandbox');
+    }
+    return { kind: 'target', pid: grok.pid, start: null, shell: pane.shell, grok };
   }
   const front = pane.foreground.filter((pid) => pid !== pane.shell && pid > 1 && pid !== process.pid);
   const named = (pid: number): boolean => {
@@ -134,8 +146,11 @@ function treeTarget(pane: PaneProcesses, processNames: readonly string[], io: St
 }
 
 /** The same pid, still the same process: in front of the same shell of the pane, at the same birth. */
-function stillTarget(target: { pid: number; start: number | null; shell: number }, io: StopIo): boolean {
+function stillTarget(target: SignalTarget, io: StopIo): boolean {
   const pane = io.processes();
+  if (target.grok !== undefined) {
+    return io.grokProcesses !== undefined && proveGrokProcess(pane, target.grok, io.grokProcesses, target.grok) !== null;
+  }
   if (pane === null || pane.shell !== target.shell || !pane.foreground.includes(target.pid)) return false;
   return target.start === null || io.startOf(target.pid) === target.start;
 }
@@ -199,6 +214,7 @@ export function liveStopIo(session: string, pane: string, seat: string): StopIo 
       return paneProcesses(pane, aim);
     },
     startOf: processStartOf,
+    ...(linuxGrokProcesses === undefined ? {} : { grokProcesses: linuxGrokProcesses }),
     readProcess: readWithPs,
     namedHere: () => {
       evictHerdrAgentList(aim);

@@ -12,16 +12,17 @@ import {
 } from 'node:child_process';
 import { accessSync, constants, statSync } from 'node:fs';
 
-export type ProcessTool = 'ps' | 'lsof' | 'pgrep';
+export type ProcessTool = 'ps' | 'lsof' | 'pgrep' | 'getconf';
 
 // Only system-managed locations. No package directory, current directory, environment override,
 // or PATH fallback. An unsupported platform supplies no process evidence through these tools.
-const SYSTEM_TOOLS: Readonly<Record<string, Readonly<Record<ProcessTool, readonly string[]>>>> = {
+const SYSTEM_TOOLS: Readonly<Record<string, Readonly<Partial<Record<ProcessTool, readonly string[]>>>>> = {
   darwin: { ps: ['/bin/ps'], lsof: ['/usr/sbin/lsof'], pgrep: ['/usr/bin/pgrep'] },
   linux: {
     ps: ['/usr/bin/ps', '/bin/ps'],
     lsof: ['/usr/bin/lsof', '/usr/sbin/lsof', '/sbin/lsof'],
     pgrep: ['/usr/bin/pgrep', '/bin/pgrep'],
+    getconf: ['/usr/bin/getconf', '/bin/getconf'],
   },
 };
 
