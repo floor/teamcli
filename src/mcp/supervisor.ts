@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { readArgs } from '../args.ts';
+import { hostedCommit } from '../host/request-scope.ts';
 import { isBriefEpoch } from '../launch/brief-id.ts';
 import type { ServeStreams } from './serve.ts';
 
@@ -101,6 +102,7 @@ export function superviseInbox(command: string, entry: string, args: readonly st
       const argv = replacement ? withEpoch(args, boundEpoch ?? null) : [...args];
       let child: ChildProcess;
       try {
+        hostedCommit('node:child_process.spawn');
         child = spawn(command, [entry, ...argv], {
           stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
           env: { ...process.env, [WORKER_ENV]: '1', ...(replacement ? { [SERVE_REPLACEMENT_ENV]: '1' } : {}) },
