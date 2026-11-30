@@ -280,6 +280,7 @@ describe('the beat between hosted routes', () => {
       state: () => {
         throw new Error('unused');
       },
+      startupProgressAt: () => null,
       tick: (at: Date) => {
         ticked.push(`${root} ${at.toISOString()}`);
       },
@@ -327,6 +328,7 @@ describe('the beat between hosted routes', () => {
       state: () => {
         throw new Error('unused');
       },
+      startupProgressAt: () => null,
       tick: () => {
         if (throws) throw new Error('the state lock is held');
         ticked.push(root);

@@ -38,7 +38,7 @@ export type ChoresWatchInput = {
   routes: readonly ChoresChildRoute[];
   /** One diagnostic line for the daemon's log. */
   log(text: string): void;
-  /** One route's whole watch state, sent after its creation, every beat and every fault exit. */
+  /** One route's whole watch state, including start, first cycle, every beat and fault exit. */
   report(root: string, state: HostedWatchState): void;
   /** The route's pass reached a host seam and a daemon beat is due: the daemon's cross-route
    *  pulse, never this route's own. Synchronous, like the seam that calls it. */
@@ -137,6 +137,7 @@ function startRoute(input: ChoresWatchInput, route: ChoresChildRoute, now: () =>
     // A due beat landing inside this route's pass asks the daemon to renew the other routes; the
     // daemon never renews this one through its own pass's lock.
     onBeat: () => input.pulse(hosted.root, now()),
+    onStartupState: (state) => input.report(hosted.root, state),
     onCycle: (at) => input.cycle?.(hosted.root, at),
   });
   return { host, reading };

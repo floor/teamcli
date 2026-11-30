@@ -10,8 +10,8 @@ export type StuckFacts = {
   nowMs: number;
   /** The phase the daemon last read for this root's watch. */
   watchPhase: string;
-  /** When that phase began, or null when the daemon has no start instant to judge. */
-  watchStartedAtMs: number | null;
+  /** When the current startup began or last made progress, if known. */
+  watchProgressAtMs: number | null;
   cycles: number;
   /** Heartbeats this daemon has not heard from the chores child. A count at or under the
    *  limit stays up, including one that is briefly late. */
@@ -71,12 +71,12 @@ export function createStuckBook(): {
 }
 
 /** The clause that says why this root is due, or null when neither limit has been passed.
- *  A watch with no start instant is not judged stuck: a missing clock is not a long start.
+ *  A startup needs a progress clock before its silence can be judged.
  *  A heartbeat count at the limit is still under it: only more than the limit is late. */
 function reasonOf(facts: StuckFacts): string | null {
   const parts: string[] = [];
-  if (facts.watchPhase === 'starting' && facts.watchStartedAtMs !== null) {
-    const elapsed = facts.nowMs - facts.watchStartedAtMs;
+  if (facts.watchPhase === 'starting' && facts.watchProgressAtMs !== null) {
+    const elapsed = facts.nowMs - facts.watchProgressAtMs;
     if (elapsed >= facts.watchStartLimitMs) {
       const secs = Math.floor(elapsed / 1000);
       const limit = Math.floor(facts.watchStartLimitMs / 1000);

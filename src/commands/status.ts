@@ -257,6 +257,8 @@ export type AsyncLiveOptions = HerdrReadOptions & {
   until: number;
   /** The watch clock `until` is measured on. Absent, the wall clock. */
   now?: () => number;
+  /** The watch reached the end of one terminal-host read in this batch. */
+  onRead?: () => void;
 };
 
 /** The terminal-host reads one awaited whole-session read is made of. The production set is
@@ -313,12 +315,18 @@ export async function liveAsync(
     timeoutMs: options.timeoutMs,
     ...(options.signal === undefined ? {} : { signal: options.signal }),
   });
+  const completedRead = (): void => {
+    if (options.signal?.aborted !== true) options.onRead?.();
+  };
   const running = await reads.running(session, call());
+  completedRead();
   if (running === null) return { live: null, next: 0, cut: false };
   if (!running) return { live: { running: false, agents: [], workspaces: [], screens: {} }, next: 0, cut: false };
   const agents = await reads.agents(session, call());
+  completedRead();
   if (agents === null) return { live: null, next: 0, cut: false };
   const workspaces = await reads.workspaces(session, call());
+  completedRead();
   if (workspaces === null) return { live: null, next: 0, cut: false };
   const screens: Record<string, string> = {};
   const processes: Record<string, PaneProcesses | null> = {};
@@ -337,9 +345,11 @@ export async function liveAsync(
     const declared = team.seats.find((seat) => seat.name === agent.name);
     if (declared?.human !== true) {
       const screen = await reads.screen(agent.pane, session, call());
+      completedRead();
       if (screen !== null) screens[agent.pane] = screen;
     }
     const info = await reads.processInfo(agent.pane, session, call());
+    completedRead();
     processes[agent.pane] = paneProcessesOf(info);
     foreground[agent.pane] = foregroundArgv0(info);
     next = (at + 1) % agents.length;

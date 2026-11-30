@@ -1305,6 +1305,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           cursor: readCursor,
           until: gate.until(),
           now: () => sources.now().getTime(),
+          ...(hosted?.beat === undefined ? {} : { onRead: hosted.beat }),
         });
         live = reading.live;
         readCursor = reading.next;
