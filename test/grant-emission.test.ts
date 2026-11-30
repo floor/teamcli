@@ -160,8 +160,11 @@ describe('plain client grant owner-seat approval', () => {
     const record = readOwnerActionRecord(w.home, id);
     if (typeof record === 'string') throw new Error(record);
     const hash = createHash('sha256').update(Buffer.from(w.grok.pair.publicKey, 'hex')).digest('hex');
-    expect(record.params.words?.['team-client-grant']).toContain(`key-sha256=${hash}`);
-    const change = `client grok-bot for entity floor — send to the entity's orchestrator${inbox ? ', read its own replies' : ''} — key id ${w.grok.pair.keyId}`;
+    expect(record.params.words?.['team-client-grant']).toEqual(expect.arrayContaining([
+      `key-sha256=${hash}`, `key-dir=${w.grok.dir}`, `team-id=${TEAM_ID}`, 'expires=2026-12-07T12:00:00.000Z',
+    ]));
+    const terms = `client grok-bot, entity floor — send to orchestrator@floor, ${inbox ? 'read its own replies' : 'no inbox'} — ends 2026-12-07 12:00:00.000 UTC`;
+    const change = `${terms} — key SHA-256 ${hash} — key folder ${JSON.stringify(w.grok.dir)} — team id ${TEAM_ID}`;
     expect(ownerActionCard(record.params)).toMatchObject({ change, question: expect.stringContaining('register the desktop assistant') });
     const writes = () => readdirSync(join(w.home, '.config', 'team', 'grants')).filter((name) => name.startsWith('cg_'));
     const approve = [...argv, '--approval', id, '--json'];
@@ -171,7 +174,7 @@ describe('plain client grant owner-seat approval', () => {
     expect(writes()).toEqual([]);
     const answerIo = capture(w);
     expect(await runGrant(['--approve-as-owner-seat', id, 'oui'], answerIo.io, opts), answerIo.err()).toBe(0);
-    expect(store.prompts).toEqual([`Issue a client grant — ${change}`]);
+    expect(store.prompts).toEqual([`Issue a client grant — ${terms} — key SHA-256 ${hash.slice(0, 32)}`]);
 
     const flipInbox = [...argv.filter((flag) => flag !== '--inbox'), ...(!inbox ? ['--inbox'] : []), '--approval', id];
     expect(await runGrant(flipInbox, capture(w).io, opts)).toBe(1);
@@ -191,7 +194,7 @@ describe('plain client grant owner-seat approval', () => {
     expect(writes()).toHaveLength(1);
   });
 
-  test('a different key and a changed duration policy refuse without spending the answer', async () => {
+  test('a different key or too-short cap refuses without spending the answer, and approval keeps the original end', async () => {
     const w = world('plain-changed');
     const store = seatOwner(w.home);
     const opts = { home: w.home, now, ownerSeatStore: store };
@@ -203,22 +206,27 @@ describe('plain client grant owner-seat approval', () => {
     const id = JSON.parse(askIo.out()).request_id;
     expect(await runGrant(['--approve-as-owner-seat', id, 'oui'], capture(w).io, opts)).toBe(0);
     const approve = [...plain(w), '--approval', id, '--json'];
+    const later = { ...opts, now: new Date(now.getTime() + 60_000) };
     const changed = JSON.parse(original.toString());
     changed.public_key = w.acme.pair.publicKey;
     changed.key_id = w.acme.pair.keyId;
     writeFileSync(w.grok.pubPath, JSON.stringify(changed));
     const switched = capture(w);
-    expect(await runGrant(approve, switched.io, opts)).toBe(1);
+    expect(await runGrant(approve, switched.io, later)).toBe(1);
     expect(switched.out()).toContain('approved for other team-client-grant arguments');
     writeFileSync(w.grok.pubPath, original);
 
-    const longer = writePolicySet(w.home, { level: 'entity', target: 'floor', name: 'client-grant-max-duration', value: 'send=4d' }, { now });
-    expect(longer.ok).toBe(true);
-    expect(await runGrant(approve, capture(w).io, opts)).toBe(1);
-    expect(writePolicySet(w.home, { level: 'entity', target: 'floor', name: 'client-grant-max-duration', value: 'send=2d' }, { now }).ok).toBe(true);
+    const shorter = writePolicySet(w.home, { level: 'entity', target: 'floor', name: 'client-grant-max-duration', value: 'send=1d' }, { now });
+    expect(shorter.ok).toBe(true);
+    const capped = capture(w);
+    expect(await runGrant(approve, capped.io, later)).toBe(1);
+    expect(capped.out()).toContain('more than 1 day');
+    expect(writePolicySet(w.home, { level: 'entity', target: 'floor', name: 'client-grant-max-duration', value: 'send=4d' }, { now }).ok).toBe(true);
     const done = capture(w);
-    expect(await runGrant(approve, done.io, opts), done.out()).toBe(0);
-    expect(readClientGrant(w.home, JSON.parse(done.out()).target)).toMatchObject({ ok: true, grant: { expires: '2026-12-02T12:00:00.000Z' } });
+    expect(await runGrant(approve, done.io, later), done.out()).toBe(0);
+    expect(readClientGrant(w.home, JSON.parse(done.out()).target)).toMatchObject({ ok: true, grant: {
+      issued: '2026-11-30T12:01:00.000Z', expires: '2026-12-02T12:00:00.000Z',
+    } });
   });
 
   test('a plain request still needs the exact answer with conversational emission enabled', async () => {

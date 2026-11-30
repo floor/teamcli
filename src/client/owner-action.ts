@@ -174,7 +174,7 @@ export function ownerActionSummary(p: OwnerActionParams): string {
   if (card !== null) return card;
   if (p.actions.length === 1 && p.actions[0] === 'team-client-grant') {
     const change = ownerActionChange('team-client-grant', p.words?.['team-client-grant']);
-    if (change !== null) return `${p.requested_by} asks to issue a client grant — ${change.change}.`;
+    if (change?.deviceChange !== undefined) return `${p.requested_by} asks to issue a client grant — ${change.deviceChange}.`;
   }
   // A request bound outside a repository: the machine daemon of one home, one entity's record in
   // the owner's file, or a send grant in the home's grants folder. It names that home or file
@@ -538,7 +538,11 @@ export function prepareOwnerActionAnswer(home: string, id: string, word: string,
   };
   // The Touch ID prompt is the card, one line: the kind, the question, and the answer's scope.
   // The record (arguments, root, HEAD, hash) is not in it; `team approvals details` prints that.
-  return { ok: true, prepared: { record, answer, choice, card: answerCard(ownerActionCard(record.params), choice) } };
+  const card = answerCard(ownerActionCard(record.params), choice);
+  if (choice !== 'deny' && record.params.actions.includes('team-client-grant') && card.deviceChange === undefined) {
+    return { ok: false, why: `request ${id} is missing the client grant terms. File a new request` };
+  }
+  return { ok: true, prepared: { record, answer, choice, card } };
 }
 
 /** Writes one signed answer for a prepared request, and its `always` rule where one is kept. */

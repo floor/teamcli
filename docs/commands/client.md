@@ -31,7 +31,7 @@ To register an allowed client without an owner-terminal command, run
 `team grant --client <id> --entity <entity> --public-key <file> --request`. Add `--inbox` if
 the client reads its own replies. The owner answers the card once, then you repeat the same
 arguments with `--approval <request-id>`. Keep the same public key for both steps. The grant
-uses the owner’s duration policy and reaches the entity’s orchestrator. See
+reaches the entity’s orchestrator and ends at the UTC date on the card. See
 [plain client grant approval](grant.md#a-plain-client-grant-the-owner-approves-on-the-owner-seat).
 
 A grant that carries `--inbox` also admits the read side: the client runs

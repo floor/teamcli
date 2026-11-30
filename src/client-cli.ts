@@ -328,17 +328,26 @@ function runPlainClientGrantApproval(rawIo: Io, io: Io, args: Args, json: boolea
   const key = clientPublicInput(file, io.cwd);
   if (!key.ok) return refuse(key.why);
   const inbox = args.flags.has('inbox');
-  const plan = planClientGrant(home, { ...key.key, clientId: args.values.client!, entity: args.values.entity!, inbox }, { now });
+  let expires: string | undefined;
+  const approvalId = args.values.approval;
+  if (approvalId !== undefined) {
+    const record = readOwnerActionRecord(home, approvalId);
+    if (typeof record === 'string') return refuse(record);
+    const end = record.params.words?.['team-client-grant']?.find((word) => word.startsWith('expires='));
+    if (end === undefined) return refuse(`request ${approvalId} has no approved client grant end date. File a new request`);
+    expires = end.slice('expires='.length);
+  }
+  const plan = planClientGrant(home, { ...key.key, clientId: args.values.client!, entity: args.values.entity!, inbox, expires }, { now });
   if (!plan.ok) return refuse(plan.why);
   const grant = plan.grant;
   if (grant.expires === null) return refuse('a plain client grant approval needs an end date');
   const fingerprint = createHash('sha256').update(Buffer.from(grant.publicKey, 'hex')).digest('hex');
-  // The key id on the card is a short display of the full fingerprint the answer signs. Bind the
-  // resolved directory and recipient as well, and refuse if the policy now gives another duration.
+  // The answer signs the full fingerprint and the original end date. Planning an approval checks
+  // that same date against today's policy before the single-use answer is claimed.
   const words = [
     `client=${grant.clientId}`, `entity=${grant.entity}`, `inbox=${inbox}`, `key-sha256=${fingerprint}`,
     `key-dir=${grant.keyDir}`, `team-id=${grant.teamId}`, `recipient-id=${grant.recipientId}`, `recipient-seat=${grant.recipientSeat}`,
-    `duration-ms=${Date.parse(grant.expires) - now.getTime()}`,
+    `expires=${grant.expires}`,
   ];
   const rerun = ['--client', grant.clientId, '--entity', grant.entity, '--public-key', file, ...(inbox ? ['--inbox'] : [])];
   const dry = args.flags.has('dry-run');
