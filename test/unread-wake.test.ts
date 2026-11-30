@@ -4213,7 +4213,7 @@ describe('a seat out of quota or with a full context takes no typed wake', () =>
   }
 });
 
-test('a known Kimi wall holds new mail and spends one guarded probe per day or new launch', async () => {
+test('a Kimi wall without a reset never spends a probe just because a day passed or the launch changed', async () => {
   const made = world();
   const team = teamOf(teamText(made.root, lobbyDir(made.home)).replace('operator: helper\n', 'operator: lead\n'));
   const launch = (shell: number): void => updateState(made.dir, (state) => {
@@ -4244,13 +4244,13 @@ test('a known Kimi wall holds new mail and spends one guarded probe per day or n
   expect(one.typed).toEqual([]);
   await pass(start + day);
   await pass(start + day + MIN);
-  expect(one.typed).toHaveLength(1);
+  expect(one.typed).toEqual([]);
   expect(existsSync(join(drops, UNREAD_A))).toBe(true);
   launch(200);
   heldAt(start + day + 2 * MIN);
   await pass(start + day + 2 * MIN);
   await pass(start + day + 3 * MIN);
-  expect(one.typed).toHaveLength(2);
+  expect(one.typed).toEqual([]);
 });
 
 describe('a seat whose usage wall is past its own reset', () => {

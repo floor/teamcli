@@ -90,6 +90,7 @@ import { legacyDocumentWord, legacyOf } from '../status/legacy-words.ts';
 import { conditionOfPresence, withPresenceSince, type SeatCondition } from '../status/seat-condition.ts';
 import { conditionOfRow } from '../status/state-reading.ts';
 import { limitContextOf } from '../quota/limit-reset.ts';
+import { accountQuotaHold } from '../quota/account-hold.ts';
 import { APPROVAL_REPAIR, compare, orderAndAnnotateDifferences, rowGone, stateWordOf } from '../status/compare.ts';
 import type { Comparison, Difference, Live, WatchDaemonReading } from '../status/compare.ts';
 import { seatWakeReadingOf, unconfirmedPushNote, wakeAge, wakeCell, type SeatWake, type SeatWakeReading, channelNotProvenNote } from '../status/wake.ts';
@@ -677,7 +678,11 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
         recordedPidAlive: (sources.alive ?? pidAlive)(recordedWatch.pid),
       };
   const comparison = compare(
-    team, session, state, { ...live, limits: (seat) => limitContextOf(dir, session, seat, now.getTime()) }, now,
+    team, session, state, { ...live, limits: (name) => {
+      const context = limitContextOf(dir, session, name, now.getTime());
+      const hold = accountQuotaHold(home, team.seats.find((seat) => seat.name === name), now.getTime());
+      return hold === undefined ? context : { ...context, accountHold: hold };
+    } }, now,
     watchInForceOf(standing, team),
     undefined,
     // The owner's live grant, read fresh: the `team answer` repair line appears only while the

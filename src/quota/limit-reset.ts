@@ -27,6 +27,7 @@ export type LimitState = 'none' | 'holds' | 'unproven' | 'raised';
 /** What a reader knows about the seat beside its screen. */
 export type LimitContext = {
   now: number;
+  accountHold?: { since: number; reset: Reset | null };
   /** The vendor that supplies this seat's quota. */
   vendor?: string;
   /** When the wall naming this reset (its printed text) was first read, or null. */
@@ -265,6 +266,9 @@ export function refusalProbeOf(
   const reading = screen === undefined ? refusal : wakeRefusalOf(screen);
   if (reading?.key !== refusal.key || reading.reset?.value !== refusal.reset?.value || reading.reset?.kind !== refusal.reset?.kind) return null;
   const known = reading.reset === null ? null : resetInstant(reading.reset, refusal.since, context.vendor);
+  // An older seat ledger can predate the machine hold. Kimi's billing-cycle message provides
+  // no clock authorizing a probe. Neither a day passing nor a new launch establishes a reset.
+  if (reading.quota && reading.key === 'monthly usage limit' && known === null) return null;
   const wall = JSON.stringify(['wake refusal', refusal.launch, refusal.since, refusal.key]);
   const spent = context.woken?.wall === wall ? context.woken.at : undefined;
   const due = spent === undefined && refusal.relaunched === true ? refusal.since

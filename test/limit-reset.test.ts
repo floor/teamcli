@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runSend } from '../src/commands/send.ts';
+import { accountQuotaHold, recordAccountQuotaHold } from '../src/quota/account-hold.ts';
 import {
   claimLimitWake, LIMIT_WAKE_GRACE_MS, limitContextOf, limitStateOf, pastWall, readLimitWake, refusalProbeOf, releaseLimitWake, resetInstant, wallOf,
   type LimitContext,
@@ -66,6 +67,32 @@ function agentsDir(): string {
   dirs.push(dir);
   return dir;
 }
+
+describe('machine account quota holds', () => {
+  const kimi = { cli: 'claude-code', vendor: 'kimi', launch: 'claude-kimi.sh' };
+
+  test('a wall without a reset holds other seats and survives a missing launch', () => {
+    const home = agentsDir();
+    const now = NOW.getTime();
+    const peer = { cli: 'claude-code', vendor: 'moonshot', launch: '' };
+    recordAccountQuotaHold(home, kimi, null, now);
+    recordAccountQuotaHold(home, peer, { kind: 'in', value: '1h' }, now + HOUR);
+    expect(accountQuotaHold(home, peer, now + 30 * 24 * HOUR)).toEqual({ account: 'moonshot', since: now, reset: null, until: null });
+    expect(accountQuotaHold(home, { ...peer, account: 'separate-subscription' }, now)).toBeUndefined();
+    expect(accountQuotaHold(home, { ...peer, vendor: 'anthropic' }, now)).toBeUndefined();
+  });
+
+  test('repeated reads use the original reset and cannot rearm the same screen', () => {
+    const home = agentsDir();
+    const now = NOW.getTime();
+    const reset: Reset = { kind: 'in', value: '2h' };
+    recordAccountQuotaHold(home, kimi, reset, now);
+    recordAccountQuotaHold(home, kimi, reset, now + HOUR);
+    expect(accountQuotaHold(home, kimi, now + HOUR)?.until).toBe(now + 2 * HOUR);
+    recordAccountQuotaHold(home, kimi, reset, now + 3 * HOUR);
+    expect(accountQuotaHold(home, kimi, now + 3 * HOUR)).toBeUndefined();
+  });
+});
 
 function ledger(dir: string, session: string, seat: string, condition: string, since: number): void {
   mkdirSync(dir, { recursive: true });

@@ -119,6 +119,7 @@ import { queuePlaceOf } from '../queue/append.ts';
 import { readState, readStateShared } from '../state.ts';
 import { ownBoxText } from './own-box.ts';
 import { claimLimitWake, heldWakeRefusal, limitContextOf, limitStateOf, pastWall, refusalProbeOf, releaseLimitWake, wallOf } from '../quota/limit-reset.ts';
+import { accountQuotaHold } from '../quota/account-hold.ts';
 import { endHold, firstHold, firstHoldOfPause, heldScreenKey, wakePauseOf, wakePauseWords, wakeScreenWords } from './wake-pause.ts';
 import { grokWakePaneProof, seatProcessVerdict, typedPaneProof } from '../launch/identity.ts';
 import { readScreen } from './screen.ts';
@@ -443,15 +444,16 @@ function leadWakeHost(scene: RetryScene, pane: string): TypedWakeHost {
 }
 
 /** The watch's sources as the delivery sees one pane. */
-function hostOf(scene: RetryScene, pane: string): DeliverHost {
+function hostOf(scene: RetryScene, seat: Seat, home: string): DeliverHost {
+  const canWake = () => accountQuotaHold(home, seat, scene.now.getTime()) === undefined;
   return {
-    typeText: (id, text) => scene.sources.typeText(id, text, scene.session),
-    pressEnter: (id) => scene.sources.pressEnter(id, scene.session),
+    typeText: (id, text) => canWake() && scene.sources.typeText(id, text, scene.session),
+    pressEnter: (id) => canWake() && scene.sources.pressEnter(id, scene.session),
     status: (id) => scene.sources.status(id, scene.session),
     wait: (ms) => scene.sources.sleep(ms),
     readAnsi: (id) => scene.sources.screen(id, scene.session),
     ...(scene.sources.sendKey
-      ? { sendKey: (id: string, key: string) => scene.sources.sendKey!(id, key, scene.session) }
+      ? { sendKey: (id: string, key: string) => canWake() && scene.sources.sendKey!(id, key, scene.session) }
       : {}),
   };
 }
@@ -1042,7 +1044,8 @@ export async function clearOwnLeftovers(scene: RetryScene, home: string): Promis
     return records?.[name];
   };
   for (const seat of scene.team.seats) {
-    if (seat.human === true || seat.stopped === true || isMainOrchestrator(scene.team, seat.name)) continue;
+    if (seat.human === true || seat.stopped === true || isMainOrchestrator(scene.team, seat.name)
+      || accountQuotaHold(home, seat, scene.now.getTime()) !== undefined) continue;
     const agents = scene.live.agents.filter((agent) => agent.name === seat.name);
     // A pane the host restored without its name (status: `wrong name`) is still the seat's on its
     // recorded pane: the host lists it unnamed there, and the key fence proves the launch's own
@@ -1202,7 +1205,8 @@ async function offerLastResortPointer(
     const started = Date.now();
     const typed = await wake(pane, line, seat.cli, scene.session, {
       emptyBoxOnly: true,
-      beforeEachKey: () => paneStillSeats(scene, seat.name, pane, seat.cli === 'claude-code'),
+      beforeEachKey: () => accountQuotaHold(home, seat, nowMs) === undefined
+        && paneStillSeats(scene, seat.name, pane, seat.cli === 'claude-code'),
       beforeFirstKey: () => (spent = spendLastResort(dropDir, oldest.id, scene.now.getTime())),
       reportLine: true,
     });
@@ -1348,7 +1352,8 @@ async function probeHeldSeat(
     const result = await wake(pane, line, seat.cli, scene.session, {
       past: probe.override,
       emptyBoxOnly: true,
-      beforeEachKey: () => pointerPermitted() && paneStillSeats(scene, seat.name, pane, seat.cli === 'claude-code'),
+      beforeEachKey: () => accountQuotaHold(home, seat, now) === undefined
+        && pointerPermitted() && paneStillSeats(scene, seat.name, pane, seat.cli === 'claude-code'),
       beforeFirstKey: () => {
         const held = heldWakeRefusal(scene.dir, scene.session, seat.name);
         if (held?.launch !== refusal.launch || held.since !== refusal.since || held.key !== refusal.key) return false;
@@ -1461,7 +1466,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     if (seat.human === true) continue;
     // A stopped seat keeps its unread messages until its next start; a stale pane sighting does
     // not turn a stopped roster entry into an invitation to wake it.
-    if (seat.stopped === true) continue;
+    if (seat.stopped === true || accountQuotaHold(home, seat, nowMs) !== undefined) continue;
     const refusal = heldWakeRefusal(scene.dir, scene.session, seat.name);
     if (refusal !== undefined) {
       if (options.rung?.has(seat.name) !== true && scene.nativeWorking?.has(seat.name) !== true
@@ -1726,6 +1731,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     if (pane === undefined) continue;
     const status = passPaneStatus(scene, pane, agent?.pane === pane ? agent.status : undefined);
     const ownsWakePane = (conversationFallback = false, refused?: (why: string) => void): boolean => {
+      if (accountQuotaHold(home, seat, nowMs) !== undefined) return false;
       if (grok === undefined || owner === undefined) return paneStillSeats(scene, seat.name, pane, conversationFallback, refused);
       try {
         const current = readState(scene.dir).sessions[scene.session]?.seats[seat.name];
@@ -2234,7 +2240,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
         for (const id of reserved) release(wakePath(dropDir, id));
         continue;
       }
-      const result = await deliverTrigger(hostOf(scene, pane), pane, line, seat.cli, {
+      const result = await deliverTrigger(hostOf(scene, seat, home), pane, line, seat.cli, {
         submitHeld: true,
         dropPath: liveRecordPath(dropDir, message.id),
         receipt,

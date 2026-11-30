@@ -13,6 +13,7 @@ import { signReceiptPayload, writeReceipt } from '../src/send/record.ts';
 import { runWatch, USAGE } from '../src/commands/watch.ts';
 import { readTriggerLine } from '../src/send/native.ts';
 import { findRoot } from '../src/file/load.ts';
+import { accountQuotaHold } from '../src/quota/account-hold.ts';
 import { deliverBriefForAttribution } from '../src/launch/general-brief.ts';
 import { listUnread, peekMessage } from '../src/mcp/inbox.ts';
 import { runMcpServe } from '../src/mcp/serve.ts';
@@ -1427,6 +1428,20 @@ describe('team watch', () => {
     await runWatch(['--file', file], testIo(dir, { kind: 'owner' }), sources(1, waiting()));
     expect(typed).toEqual([]);
     screenNow = idle;
+  });
+
+  test('the watch records one Kimi wall before it can ring an idle peer on the account', async () => {
+    writeFileSync(file, example.replace('vendor: deepseek', 'vendor: kimi').replace('launch: team-deepseek', 'launch: claude-kimi.sh'));
+    const wall = `✻ 429 You've reached your monthly usage limit for this billing cycle. Your quota will reset in … · retrying in 34s · attempt 7/10\n\n${claudeBox('')}`;
+    scene = live({
+      'deepseek-acme': { status: 'idle', screen: idle },
+      'deepseek-acme-2': { status: 'working', screen: wall },
+    });
+    await runWatch(['--file', file], testIo(dir, { kind: 'owner' }), sources(1, waiting()));
+    const home = join(dir, 'home');
+    expect(accountQuotaHold(home, { cli: 'claude-code', vendor: 'kimi', launch: '' }, clock)?.account).toBe('moonshot');
+    expect(typed).toEqual([]);
+    expect(listUnacked(dir, 'acme-web', home).map((drop) => drop.to)).toContain('deepseek-acme');
   });
 
   test('a team hold (the quiet start of up --no-launch) types no ring: the pass reads and types nothing', async () => {

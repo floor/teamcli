@@ -72,6 +72,8 @@ import { expirePendingNative } from '../watch/native.ts';
 import { confirmTakenDrops } from '../watch/taken.ts';
 import { reportStuckSeats, reportUnreadDrops, wakeUnreadDrops } from '../watch/unread.ts';
 import { limitContextOf, limitLaunchOf, readLimitWake } from '../quota/limit-reset.ts';
+import { accountQuotaHold, recordAccountQuotaHold } from '../quota/account-hold.ts';
+import { wakeRefusalOf } from '../quota/wake-refusal.ts';
 import { readScreen } from '../watch/screen.ts';
 import { dispatchIdleWork, type IdleDispatchResult, type WorkPush } from '../watch/dispatch.ts';
 import type { BrokerWorkSnapshot, BrokerWorkSource } from '../idle_work.ts';
@@ -1809,6 +1811,24 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         // A quota wall is told once, and again only when its sentence changes or the seat is back
         // at work: the check's in-memory key drops on a flicker, a bus gap or a restart, and the
         // durable ledger beside the seat notices keeps the same wall from going out again.
+        if (!foreign && sources.home !== undefined) {
+          for (const observed of passSeats) {
+            if (!observed.running || observed.stopped || observed.identity === 'gone') continue;
+            const declared = team.seats.find((seat) => seat.name === observed.name);
+            const refusal = wakeRefusalOf(observed.screen);
+            if (declared === undefined || declared.human === true || refusal?.quota !== true) continue;
+            try {
+              const launch = state.seats[declared.name]?.launch_line ?? declared.launch;
+              recordAccountQuotaHold(sources.home, { ...declared, launch }, refusal.reset, now);
+            } catch {
+              tellOnce(told, `quota-hold:${declared.name}`, `${declared.name}: the account quota hold could not be recorded`, tell);
+            }
+          }
+        }
+        const quotaHeld = (name: string): boolean => {
+          const seat = team.seats.find((one) => one.name === name);
+          return accountQuotaHold(sources.home, seat, sources.now().getTime()) !== undefined;
+        };
         if (!foreign) {
           const blocking = applyBlockingNotices(dir, {
             session,
@@ -1845,7 +1865,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           }
           // A wake the seat did not take is retried by the unread pass below, under the same
           // hold. This loop does not type a second one.
-          if (item.restart === undefined || foreign || quiet || hosted !== undefined || sources.restartSeat === undefined) continue;
+          if (item.restart === undefined || foreign || quiet || hosted !== undefined || sources.restartSeat === undefined || quotaHeld(item.seat)) continue;
           // Marked only once the restart is actually asked for. A held pass leaves it unset,
           // so the next open pass still carries the plan.
           const workEpisodes = memory.slots['seat-cant-work'] as Record<string, { restarted?: boolean }> | undefined;
@@ -1921,7 +1941,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         const delivered = new Set<string>();
         if (!foreign && hosted === undefined) {
           for (const item of result.work) {
-            if (item.pane === ownPane) continue;
+            if (item.pane === ownPane || quotaHeld(item.seat)) continue;
             // No work drop moves a seat a swap waits on: the seat is at its boundary, or close
             // to it, and a fresh task would take the swap past another wait.
             if (waiting.has(item.seat)) continue;
@@ -2410,7 +2430,10 @@ async function deliver(
   tell: (text: string, notify: boolean) => void, told: Set<string>,
 ): Promise<void> {
   const who = nudge.ring?.to ?? nudge.seat ?? 'the seat';
-  const cli = nudge.cli ?? team.seats.find((seat) => seat.name === who)?.cli ?? '';
+  const seat = team.seats.find((one) => one.name === who);
+  const quotaHeld = () => accountQuotaHold(sources.home, seat, sources.now().getTime()) !== undefined;
+  if (quotaHeld()) return;
+  const cli = nudge.cli ?? seat?.cli ?? '';
   // A pane the team file marks as a human's is never typed into, and a nudge is typing: the
   // line is not typed, and the report says whose pane was spared. A ring's record stays
   // unacked, so the message waits for the person rather than being lost.
@@ -2447,7 +2470,7 @@ async function deliver(
   const quiet = herdrUnreliable(cli)
     ? kind === 'idle' || (mine && kind === 'unsent')
     : status === 'idle' || status === 'done';
-  if (!quiet || (!mine && (kind !== 'idle' || !sources.typeText(nudge.pane, nudge.text, session)))) {
+  if (!quiet || quotaHeld() || (!mine && (kind !== 'idle' || !sources.typeText(nudge.pane, nudge.text, session)))) {
     return;
   }
   // The typing, and the record of whose it is: from here this process can claim the line, and a
@@ -2506,7 +2529,7 @@ async function deliver(
     tell(`a nudge was typed and not sent: ${who} was not free when the box was read back`, true);
     return;
   }
-  if (sources.pressEnter(nudge.pane, session)) {
+  if (!quotaHeld() && sources.pressEnter(nudge.pane, session)) {
     // Sent: the line has left the box, so nothing here can claim it any more.
     memory.ownNudge = null;
     const spoken = nudge.said ?? nudge.text;

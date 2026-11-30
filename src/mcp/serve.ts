@@ -47,6 +47,7 @@ import { bodyWithReaderLine, existingRecordIdsIn, replyLine, takesReaderLine } f
 import { messageKeyState } from '../store/keys.ts';
 import { readState, type SeatState, type State } from '../state.ts';
 import { claimLimitWake, heldWakeRefusal, limitContextOf, refusalProbeOf } from '../quota/limit-reset.ts';
+import { accountQuotaHold } from '../quota/account-hold.ts';
 import { acquireSeatLock } from '../launch/seat-lock.ts';
 import { wakePauseOf } from '../watch/wake-pause.ts';
 import { buildIdentity, installIdentity, version } from '../version.ts';
@@ -571,8 +572,9 @@ function watchChannel(
    *  busy: the name stays unseen and the caller must not remember this mtime. `rejected` means
    *  the body is not a channel record: remember the name and mtime, and do not read it again. */
   const wakeHeld = () => heldWakeRefusal(serving.stateDir, serving.session, serving.seat);
+  const accountHeld = () => accountQuotaHold(serving.home, serving.team.seats.find((seat) => seat.name === serving.seat), Date.now()) !== undefined;
   const pushOne = (id: string, probe?: () => boolean): 'done' | 'retry' | 'rejected' | 'held' => {
-    if (wakeHeld() !== undefined && probe === undefined) return 'held';
+    if (accountHeld() || (wakeHeld() !== undefined && probe === undefined)) return 'held';
     if (seen.has(id)) return 'done';
     seen.add(id);
     // One push reads the team, the registry and the key once (the run memo every CLI run has),
@@ -630,7 +632,7 @@ function watchChannel(
         // The launch flag is read now, not at startup: a seat whose record says its process runs
         // without the channel flag cannot take this line, so no notified marker is written for it.
         if (channelFlagDropped(serving.root, serving.session, serving.seat)) return 'skip' as const;
-        if (wakeHeld() !== undefined && (probe === undefined || !probe())) return 'held' as const;
+        if (accountHeld() || (wakeHeld() !== undefined && (probe === undefined || !probe()))) return 'held' as const;
         // The exposure claim (rfc-event-comms §3, E6), immediately before the frame can carry the
         // body: on an active root only its creator pushes the body; any other push carries a pointer.
         const exposure = exposeBody({ dropDir: dropDir, root: serving.root, session: serving.session, seat: serving.seat, msgId: id }, 'channel', serving.home);
@@ -1040,7 +1042,7 @@ function watchChannel(
     }
   };
   const redeliverPass = (): void => {
-    if (halted() || resending) return;
+    if (halted() || resending || accountHeld()) return;
     const keyNow = messageKeyState(serving.home);
     if (keyNow.kind !== 'key') return;
     resending = true;

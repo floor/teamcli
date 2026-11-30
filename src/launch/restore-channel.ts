@@ -21,6 +21,7 @@ import { cliWordListOf } from './cli-scope.ts';
 import { channelPairPresent } from '../mcp/launch-config.ts';
 import { CHANNEL_LOCAL_FILES, runMcpSetup } from '../mcp/setup.ts';
 import { excludeLocally } from '../mcp/local-exclude.ts';
+import { accountQuotaHold } from '../quota/account-hold.ts';
 import { writeRuntimeNotice } from '../send/endpoint-notice.ts';
 
 export type ChannelRepair = { seat: string; outcome: 'recreated' | 'refused'; detail: string };
@@ -143,6 +144,7 @@ export async function restoreLeadChannels(input: {
   // pass adds the local exclude lines for a lead whose pair is present; it writes nothing else.
   excludePresentPairs(team, root, present, deps.exclude ?? ((at, names) => { excludeLocally(at, names); }));
   for (const seat of channelRepairCandidates(team, root, present)) {
+    if (accountQuotaHold(home, team.seats.find((one) => one.name === seat), now().getTime()) !== undefined) continue;
     const said: string[] = [];
     // The owner's pane variable is left out: setup keeps the pane the seat's record holds and
     // registers nothing, exactly as an owner run from outside the seat's pane does.

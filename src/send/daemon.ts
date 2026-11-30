@@ -45,6 +45,7 @@ import { nativeAllowsTyping, prefetchPresence, presenceSeatOf, presenceVerdict }
 import { appendHistory, type HistoryEntry } from './history.ts';
 import { bindPane, deliverTrigger, draftNote, TRIGGER_TAKEN_NOTE } from './deliver.ts';
 import { heldWakeRefusal, limitContextOf, pastLimitOf } from '../quota/limit-reset.ts';
+import { accountQuotaHold } from '../quota/account-hold.ts';
 import { wakeRefusalOf, wakeRefusalText } from '../quota/wake-refusal.ts';
 import { tokenUnavailable } from '../quota/token-fallback.ts';
 import { quotaOutDetail, quotaOutOf } from './quota-out.ts';
@@ -1379,7 +1380,9 @@ async function executeQueuedSend(
   const limits = limitContextOf(dir, team.session, seatName, host.now().getTime(), configured.vendor);
   const wall = quotaOutOf(configured.cli, wallText, limits);
   const marked = wall === null && !pastLimitOf(configured.cli, wallText, limits) ? tokenUnavailable(dir, seatName) : null;
-  const recorded = heldWakeRefusal(dir, team.session, seatName);
+  const account = accountQuotaHold(host.home, configured, limits.now);
+  const recorded = heldWakeRefusal(dir, team.session, seatName)
+    ?? (account === undefined ? undefined : { key: account.account, quota: true, reset: account.reset, since: account.since });
   const observed = wall?.reason === 'monthly usage limit' || wall?.reason === 'repeated HTTP 429'
     ? wakeRefusalOf(readScreen(configured.cli, wallText ?? undefined)) : null;
   const queuedRefusal = recorded ?? observed;

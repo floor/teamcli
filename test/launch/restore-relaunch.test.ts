@@ -12,6 +12,7 @@ import type { TeamFile } from '../../src/file/types.ts';
 import type { HerdrAgent } from '../../src/herdr.ts';
 import { relaunchRestoredSeats, unreachableAfterRestore, type RestoreRelaunchDeps } from '../../src/launch/restore-relaunch.ts';
 import { CHANNEL_OVERDUE_MS, type ChannelUnproven } from '../../src/queue/resend.ts';
+import { recordAccountQuotaHold } from '../../src/quota/account-hold.ts';
 import type { Machine } from '../../src/watch/machine.ts';
 import { CLAUDE_IDLE } from '../helpers.ts';
 
@@ -98,6 +99,21 @@ const pass = (w: World, file: TeamFile) => relaunchRestoredSeats({
 });
 
 describe('a restored Claude seat comes back through its launch line', () => {
+  test('restore neither restarts nor probes any seat of a held account', async () => {
+    const kimi = ['wall', 'peer', 'closed'].map((name) => ({ name, launch: `claude-kimi.sh ${FLAGGED.split(' ').slice(1).join(' ')}` }));
+    const other = { name: 'other' };
+    restoredState([kimi[0]!, kimi[1]!, other]);
+    recordAccountQuotaHold(base, { cli: 'claude-code', vendor: 'kimi', launch: 'claude-kimi.sh' }, null, T0.getTime());
+    const w = world();
+    for (const pane of ['w0:p1', 'w1:p1', 'w2:p1']) w.status[pane] = 'idle';
+    await relaunchRestoredSeats({
+      root: base, dir, session: SESSION, team: team([...kimi, other]), sources: sourcesOf(w), caller: { kind: 'owner' },
+      deps: { ...depsOf(w), afterBoot: async () => true },
+    });
+    expect(w.restarts.map(([name]) => name)).toEqual(['other']);
+    expect(new Set(w.probes)).toEqual(new Set(['other']));
+  });
+
   test('idle at an empty prompt: one restart with its conversation, then the probe and the proof wait', async () => {
     const seats = [{ name: 'worker' }];
     restoredState(seats);
