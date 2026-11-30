@@ -7,7 +7,7 @@ import { quotaWith } from '../profiles/overrides.ts';
 import { readScreen, statusRow } from '../watch/screen.ts';
 import type { CostObservation, QuotaObservation } from './quota.ts';
 import { PANE_UNREAD } from './quota.ts';
-import { runUsageCommand, usageAccounts, usageParsers, usageReaderForAccount, usageReaderForSeat, type UsageExec, type UsageFailure, type UsageReader } from './quota-readers.ts';
+import { runUsageCommand, usageAccounts, usageParser, usageReaderForAccount, usageReaderForSeat, type UsageExec, type UsageFailure, type UsageReader } from './quota-readers.ts';
 import { realKey, type MachineUsage, type UsageView } from './usage.ts';
 
 export type QuotaLive = {
@@ -50,6 +50,13 @@ const failureText: Record<UsageFailure, string> = {
   'no-data': 'returned no supported quota figures',
   unavailable: 'usage request failed',
   interactive: 'requires interactive /usage',
+  manual: 'requires the vendor dashboard',
+};
+
+const manualUsage: Partial<Record<UsageReader, string>> = {
+  'cursor-agent': 'quota is in Cursor Dashboard → Spending or Grok Dashboard → Usage for an X Subscription',
+  vibe: 'requires Mistral billing access with usage permission',
+  zai: 'requires the coding launcher’s credential context. ZCode → Usage Stats shows quota and reset times',
 };
 
 /**
@@ -112,15 +119,19 @@ export async function observeQuota(machine: MachineUsage, view: UsageView, sourc
   const replies = await Promise.all([...readers].map(async (cli) => ({ cli, reply: await usage(cli) })));
   const usageReadings: QuotaObservation[] = [];
   for (const { cli, reply } of replies) {
-    const readings = 'text' in reply && cli !== 'grok' ? usageParsers[cli](reply.text, now) : [];
+    const readings = 'text' in reply ? usageParser(cli)?.(reply.text, now) ?? [] : [];
     if (readings.length > 0) {
       usageReadings.push(...readings);
       continue;
     }
     const failure = 'failure' in reply ? reply.failure : 'no-data';
-    const subject = cli === 'grok' && observations.some((one) => one.account === 'xai' && one.window === 'weekly')
-      ? 'weekly reset' : 'usage';
-    addNote(notes, `${usageAccounts[cli]} ${subject} via ${cli} unavailable (${failureText[failure]})`);
+    const account = usageAccounts[cli];
+    const footerWindow = cli === 'grok' ? 'weekly' : cli === 'vibe' ? 'monthly' : null;
+    const hasFooter = footerWindow !== null && observations.some((one) => one.account === account && one.window === footerWindow);
+    const subject = hasFooter ? `${footerWindow} reset` : 'usage';
+    const reason = failure === 'manual' ? manualUsage[cli] ?? failureText.manual : failureText[failure];
+    const source = cli === 'zai' ? 'GLM usage plugin' : cli;
+    addNote(notes, `${account} ${subject} via ${source} unavailable (${reason})`);
   }
   return {
     observations: [...usageReadings, ...ageByReset(observations, now)],
@@ -254,6 +265,14 @@ export function statusQuota(cli: string, screen: string | null, target: SeatTarg
   if (screen === null) return [];
   const row = statusRow(cli, screen);
   const found: QuotaObservation[] = [];
+  if (cli === 'vibe' && target.account === 'mistral' && row !== null) {
+    const figure = /\busage\s+[\s\u2580-\u259f]*(\d{1,3}(?:\.\d+)?)%\s+·\s+ctx\b/.exec(row);
+    const used = Number(figure?.[1]);
+    if (used >= 0 && used <= 100) {
+      found.push({ account: 'mistral', window: 'monthly', used, left: 100 - used, resetsAt: null, resetText: null,
+        observedAt: now, source: 'status line', seat: target.seat, margin: null, wall: false });
+    }
+  }
   const labeled = cli === 'claude-code' ? labeledFigures(row, target, now) : [];
   for (const one of labeled) found.push(one);
   const seen = new Set(labeled.map((one) => one.window));

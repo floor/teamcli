@@ -132,6 +132,8 @@ screen:
     # The footer names the context gauge at every measured width (`ctx 9.7k/400k`, `ctx 0%`).
     footers:
       - '\bctx\b'
+    status:
+      - '\busage\b.+ · ctx\b'
     placeholders:
       - equals: ''
     # A long draft wraps at a word, its continuation rows at the text column (`unsent-wrapped.txt`).

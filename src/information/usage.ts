@@ -25,7 +25,7 @@ import { readMachineReadings, type MachineReading } from './machine-readings.ts'
 import { overridesInForceOf, quotaWith, type ProfileOverride } from '../profiles/overrides.ts';
 import { shippedQuotaAccounts } from '../profiles/profile.ts';
 import type { WindowName } from '../profiles/quota.ts';
-import { accountLabel, amountText, expiredLabel, marginOf, marginWord, NEAR_CAP, QUOTA_STALE_MS, quotaOf, quotaText, PANE_UNREAD, windowState, type CostObservation, type QuotaLabInput, type QuotaObservation, type QuotaState, type ReportQuota, type ReportQuotaAccount, type ReportQuotaWindow } from './quota.ts';
+import { accountLabel, amountText, expiredLabel, marginOf, marginWord, NEAR_CAP, QUOTA_STALE_MS, quotaExpired, quotaOf, quotaText, PANE_UNREAD, windowState, type CostObservation, type QuotaLabInput, type QuotaObservation, type QuotaState, type ReportQuota, type ReportQuotaAccount, type ReportQuotaWindow } from './quota.ts';
 import { automaticUsageAccounts } from './quota-readers.ts';
 import { readState, type State } from '../state.ts';
 import { approvalStanding, readApproval, storesFolder, type ApprovalRecord, type Standing } from '../store/store.ts';
@@ -973,10 +973,13 @@ function isFirst(one: TeamEntry, best: TeamEntry, mineKey: string | null): boole
 
 /** One machine line in the report: the newest counted reading's figure, provenance and state.
  *  Every field is the design's; how a line is spelled is the renderer's business. */
+type ReportWindow = WindowName | 'monthly';
+const REPORT_WINDOWS: ReportWindow[] = [...WINDOWS, 'monthly'];
+
 export type ReportMachine = {
   /** Machine screen observation time, distinct from a team's last percentage change. */
   observedAt?: string;
-  window: WindowName | null;
+  window: ReportWindow | null;
   left: number | null;
   used: number | null;
   resetsIn: string | null;
@@ -1098,7 +1101,7 @@ export type ReportNote = {
  *  that pays for it (a DeepSeek seat on the Claude Code CLI prints Anthropic's own bar), so the
  *  row carries the account the figure belongs to. */
 export type ReportSeatWindow = {
-  window: WindowName;
+  window: ReportWindow;
   /** The account the figure measures — not always the account that pays for the seat. */
   account: string;
   /** The plan the owner wrote for that account, when there is one: the line prints the account
@@ -1410,7 +1413,7 @@ function synthesizeAccounts(
       const fresh = now - one.observedAt < QUOTA_STALE_MS && (one.resetsAt === null || one.resetsAt > now);
       // A row synthesized from a reading is bound by the same rule as a budget row: an observation
       // older than its own window is of a passed instance and carries no figure.
-      const expired = now - one.observedAt >= WINDOW_MS[window];
+      const expired = quotaExpired(window, one.observedAt, one.resetsAt, now);
       lab.accounts.push({
         account: info.lab,
         kind: 'subscription',
@@ -1606,19 +1609,19 @@ export function reportOf(machine: MachineUsage, view: UsageView, now: number, mi
   // the account. They are informational and do not change any team's counted budget reading.
   const expiredMachine = new Set<string>();
   const stored = machine.readings.filter((one) => one.observedAt <= now && readable.has(one.account));
-  const liveObservations = (live?.observations ?? []).filter((one) => one.window === null || now - one.observedAt < WINDOW_MS[one.window]);
-  const machineFigures: Array<MachineReading & { source: 'status_line' | 'cli_usage'; resetText: string | null }> =
+  const liveObservations = (live?.observations ?? []).filter((one) => one.window === null || !quotaExpired(one.window, one.observedAt, one.resetsAt, now));
+  const machineFigures: Array<Omit<MachineReading, 'window'> & { window: ReportWindow; source: 'status_line' | 'cli_usage'; resetText: string | null }> =
     stored.map((one) => ({ ...one, source: 'status_line', resetText: null }));
   for (const one of liveObservations) {
     if (one.window === null || one.used === null || one.left === null) continue;
-    if (one.source !== 'cli usage' && (one.source !== 'status line' || one.account !== 'xai')) continue;
+    const footer = one.source === 'status line' && (one.account === 'xai' || one.account === 'mistral');
+    if (!footer && (one.source !== 'cli usage' || !readable.has(one.account))) continue;
     const { account, pool, window, used, left, observedAt, resetsAt, resetText } = one;
     machineFigures.push({ account, ...(pool === undefined ? {} : { pool }), window, used, left, observedAt, resetsAt, resetText,
       source: one.source === 'cli usage' ? 'cli_usage' : 'status_line' });
   }
   for (const reading of machineFigures) {
     if (reading.observedAt > now) continue;
-    if (!readable.has(reading.account)) continue;
     const lab = labs.find((one) => one.accounts.some((entry) => entry.account === reading.account));
     if (!lab) continue;
     if (lab.accounts.some((entry) => entry.account === reading.account && entry.kind === 'spend')) continue;
@@ -1626,7 +1629,7 @@ export function reportOf(machine: MachineUsage, view: UsageView, now: number, mi
       && entry.machine.window === reading.window && entry.pool === reading.pool);
     const planOfReading = machine.plans.get(reading.account);
     const label = expiredLabel({ account: reading.account, pool: reading.pool, plan: planOfReading }, lab.lab, reading.window);
-    if (now - reading.observedAt >= WINDOW_MS[reading.window]) {
+    if (quotaExpired(reading.window, reading.observedAt, reading.resetsAt, now)) {
       if (previous === undefined) expiredMachine.add(label);
       continue;
     }
@@ -1953,7 +1956,7 @@ function seatWindowsOf(seat: string, measured: readonly QuotaObservation[], stor
   for (const one of measured) {
     if (one.window === null) continue;
     const window = one.window;
-    if (now - one.observedAt >= WINDOW_MS[window]) continue;
+    if (quotaExpired(window, one.observedAt, one.resetsAt, now)) continue;
     const stale = now - one.observedAt > QUOTA_STALE_MS || (one.resetsAt !== null && one.resetsAt <= now);
     const key = `${one.account}\0${window}`;
     const candidate: ReportSeatWindow = {
@@ -2004,7 +2007,7 @@ function seatWindowsOf(seat: string, measured: readonly QuotaObservation[], stor
   }
   // The account first, the table's window order inside it: the same order the machine lines
   // print, so a seat's figures read in the order its team's accounts do.
-  const rank = (one: ReportSeatWindow) => `${one.account}\0${String(WINDOWS.indexOf(one.window)).padStart(2, '0')}`;
+  const rank = (one: ReportSeatWindow) => `${one.account}\0${String(REPORT_WINDOWS.indexOf(one.window)).padStart(2, '0')}`;
   return [...windows.values()].sort((a, b) => (rank(a) < rank(b) ? -1 : rank(a) > rank(b) ? 1 : 0));
 }
 
@@ -2020,7 +2023,7 @@ function borrowedOf(team: TeamEntry, account: string): string | undefined {
 function byLine(a: ReportAccount, b: ReportAccount): number {
   if (a.kind !== b.kind) return a.kind === 'subscription' ? -1 : 1;
   if (a.account !== b.account) return a.account < b.account ? -1 : 1;
-  const rank = (account: ReportAccount) => (account.kind !== 'subscription' || account.machine.window === null ? WINDOWS.length : WINDOWS.indexOf(account.machine.window));
+  const rank = (account: ReportAccount) => (account.kind !== 'subscription' || account.machine.window === null ? REPORT_WINDOWS.length : REPORT_WINDOWS.indexOf(account.machine.window));
   return rank(a) - rank(b);
 }
 

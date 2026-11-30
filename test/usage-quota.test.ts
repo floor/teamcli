@@ -14,6 +14,7 @@ import { approvalOf } from '../src/approve/approval.ts';
 import type { Caller } from '../src/caller.ts';
 import { runUsage } from '../src/commands/usage.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
+import { payingAccountOf } from '../src/information/machine-accounts.ts';
 import { saveMachineReadings } from '../src/information/machine-readings.ts';
 import {
   accountLabel,
@@ -44,6 +45,7 @@ import { testIo } from './helpers.ts';
 const NOW = Date.parse('2026-10-17T09:00:00Z');
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
+const VIBE_USAGE_SCREEN = readFileSync(new URL('./fixtures/vibe/3.1.4/idle.txt', import.meta.url), 'utf8');
 
 /** The status row a real 2.1.299 screen drew (`status.test.ts` pins the same capture): the two
  *  labels, the five-hour reset, the printed margin and the weekly reset, in one line. */
@@ -573,6 +575,30 @@ IFS= read -r line
     expect(live).toMatchObject([{ account: 'xai', window: 'weekly', left: 37, used: 63, resetsAt: null, source: 'status line' }]);
   });
 
+  test('Vibe reads the measured monthly gauge and names the missing reset', async () => {
+    const target = { seat: 'mistral-seat', account: 'mistral', cli: 'vibe' };
+    const observation = statusQuota('vibe', VIBE_USAGE_SCREEN, target, NOW, []);
+    expect(observation).toMatchObject([{ account: 'mistral', window: 'monthly', used: 0, left: 100, resetsAt: null, source: 'status line' }]);
+    const payg = VIBE_USAGE_SCREEN.replace(/usage.+?0% · ctx/, 'usage PAYG · ctx');
+    expect(statusQuota('vibe', payg, target, NOW, [])).toEqual([]);
+    expect(statusQuota('vibe', VIBE_USAGE_SCREEN, { ...target, account: 'proxy' }, NOW, [])).toEqual([]);
+    const machine = { machineAccounts: ['mistral'], teams: [{ root: '/mine', usage: {
+      session: 'mine-web', accounts: [], seatAccounts: [{ ...target, pane: 'p1' }],
+    } }] } as unknown as MachineUsage;
+    const live = await observeQuota(machine, { full: false, mine: '/mine' }, {
+      now: NOW, pane: () => VIBE_USAGE_SCREEN, usage: () => ({ failure: 'manual' }),
+    });
+    expect(live.observations).toHaveLength(1);
+    expect(live.notes).toEqual([{ why: 'mistral monthly reset via vibe unavailable (requires Mistral billing access with usage permission)', count: 1 }]);
+  });
+
+  test('the Kimi launcher and its reported model pay the Moonshot account', () => {
+    const seat = { cli: 'claude-code', vendor: 'moonshot', launch: 'zsh ~/tools/claude-kimi.sh' };
+    expect(payingAccountOf(seat)).toBe('moonshot');
+    expect(payingAccountOf(seat, 'Kimi K3 default')).toBe('moonshot');
+    expect(payingAccountOf({ ...seat, account: 'custom' })).toBe('custom');
+  });
+
   test('bars counting down to one reset age from the freshest bar of their own account and window', () => {
     // A status row is frozen at its last render, and every bar of one account and window counts
     // to the same reset instant: the smallest countdown is the freshest reading, and the others
@@ -686,6 +712,7 @@ IFS= read -r line
         case 'grok': return { failure: 'interactive' };
         case 'muse': return { failure: 'missing' };
         case 'agy': return { failure: 'signed-out' };
+        default: throw new Error(`unexpected CLI in the fixture: ${cli}`);
       }
     };
     const sources = {
@@ -833,12 +860,13 @@ seats:
   });
 
   test('machine subscriptions with no seats show a measured zero or the named failure in both reports', async () => {
-    writeFileSync(join(home, '.config', 'team', 'accounts.yaml'), 'accounts:\n  - openai\n  - xai\n');
+    writeFileSync(join(home, '.config', 'team', 'accounts.yaml'), 'accounts:\n  - cursor\n  - mistral\n  - moonshot\n  - openai\n  - xai\n  - zai\n');
     const calls: string[] = [];
     const usage: UsageExec = (cli) => {
       calls.push(cli);
       if (cli === 'codex') return { text: '{"rateLimits":{"primary":{"windowDurationMins":10080,"usedPercent":0}}}' };
-      return { failure: 'interactive' };
+      if (cli === 'grok' || cli === 'kimi') return { failure: 'interactive' };
+      return { failure: 'manual' };
     };
     const sources = {
       home,
@@ -861,7 +889,27 @@ seats:
       account: 'openai', windows: [expect.objectContaining({ window: 'weekly', used: 0, left: 100, source: 'cli usage' })],
     }));
     expect(doc.notes).toContainEqual({ scope: 'usage', why: 'xai usage via grok unavailable (requires interactive /usage)' });
-    expect(calls).toEqual(['codex', 'grok', 'codex', 'grok']);
+    expect(doc.notes).toContainEqual({ scope: 'usage', why: 'cursor usage via cursor-agent unavailable (quota is in Cursor Dashboard → Spending or Grok Dashboard → Usage for an X Subscription)' });
+    expect(doc.notes).toContainEqual({ scope: 'usage', why: 'mistral usage via vibe unavailable (requires Mistral billing access with usage permission)' });
+    expect(doc.notes).toContainEqual({ scope: 'usage', why: 'moonshot usage via kimi unavailable (requires interactive /usage)' });
+    expect(doc.notes).toContainEqual({ scope: 'usage', why: 'zai usage via GLM usage plugin unavailable (requires the coding launcher’s credential context. ZCode → Usage Stats shows quota and reset times)' });
+    const once = ['cursor-agent', 'vibe', 'kimi', 'codex', 'grok', 'zai'];
+    expect(calls).toEqual([...once, ...once]);
+  });
+
+  test('an observed Vibe footer appears as monthly usage in the table and quota report', async () => {
+    writeFileSync(join(home, '.config', 'team', 'accounts.yaml'), 'accounts:\n  - mistral\n');
+    const observations = statusQuota('vibe', VIBE_USAGE_SCREEN, { seat: 'vibe', account: 'mistral', cli: 'vibe' }, NOW, []);
+    const sources = { home, now: () => new Date(NOW), observe: () => ({ observations, costs: [], notes: [] }) };
+    const table = testIo(root, SEAT);
+    expect(await runUsage([], table, sources)).toBe(0);
+    expect(table.out).toMatch(/^mistral\s+monthly\s+100%\s+0%\s+not printed/m);
+    const json = testIo(root, SEAT);
+    expect(await runUsage(['--json'], json, sources)).toBe(0);
+    const doc = JSON.parse(json.out);
+    expect(doc.quota.labs.flatMap((lab: { accounts: unknown[] }) => lab.accounts)).toContainEqual(expect.objectContaining({
+      account: 'mistral', windows: [expect.objectContaining({ window: 'monthly', used: 0, resetsAt: null, margin: null })],
+    }));
   });
 
   test('the lab is the model the seat RUNS, never the CLI it runs it with', async () => {

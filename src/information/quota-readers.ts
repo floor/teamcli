@@ -6,9 +6,12 @@ import { execText, wasKilled } from '../child.ts';
 import { hostedCommit } from '../host/request-scope.ts';
 import { QUOTA_WINDOWS, QUOTA_WINDOW_MS, type QuotaObservation, type QuotaWindow } from './quota.ts';
 
-export const usageAccounts = { agy: 'google-antigravity', codex: 'openai', grok: 'xai', muse: 'meta' } as const;
+export const usageAccounts = {
+  agy: 'google-antigravity', codex: 'openai', 'cursor-agent': 'cursor', grok: 'xai',
+  kimi: 'moonshot', muse: 'meta', vibe: 'mistral', zai: 'zai',
+} as const;
 export type UsageReader = keyof typeof usageAccounts;
-export type UsageFailure = 'missing' | 'signed-out' | 'no-subscription' | 'timeout' | 'no-data' | 'unavailable' | 'interactive';
+export type UsageFailure = 'missing' | 'signed-out' | 'no-subscription' | 'timeout' | 'no-data' | 'unavailable' | 'interactive' | 'manual';
 export type UsageReply = { text: string } | { failure: UsageFailure };
 export type UsageExec = (cli: UsageReader) => UsageReply | Promise<UsageReply>;
 
@@ -20,7 +23,9 @@ export function usageReaderForAccount(account: string): UsageReader | undefined 
 
 export function usageReaderForSeat(cli: string, account: string): UsageReader | undefined {
   const reader = usageReaderForAccount(account);
-  return (cli === 'antigravity' ? 'agy' : cli) === reader ? reader : undefined;
+  if (cli === 'claude-code' && (reader === 'kimi' || reader === 'zai')) return reader;
+  const binary = cli === 'antigravity' ? 'agy' : cli === 'cursor' ? 'cursor-agent' : cli;
+  return binary === reader ? reader : undefined;
 }
 
 function reading(cli: UsageReader, window: QuotaWindow, used: number, resetsAt: number | null, now: number): QuotaObservation {
@@ -66,7 +71,10 @@ export function parseCodexUsage(text: string, now: number): QuotaObservation[] {
   for (const part of [limits.primary, limits.secondary]) {
     const used = part?.usedPercent;
     if (typeof used !== 'number' || !Number.isFinite(used) || used < 0 || used > 100) continue;
-    const window = QUOTA_WINDOWS.find((one) => part?.windowDurationMins === QUOTA_WINDOW_MS[one] / 60_000);
+    const window = QUOTA_WINDOWS.find((one) => {
+      const length = QUOTA_WINDOW_MS[one];
+      return length !== null && part?.windowDurationMins === length / 60_000;
+    });
     if (window === undefined) continue;
     const seconds = part?.resetsAt;
     const resetsAt = typeof seconds === 'number' && Number.isSafeInteger(seconds) && seconds > 0 && seconds <= 8_640_000_000_000
@@ -102,6 +110,10 @@ export function parseMuseUsage(text: string, now: number): QuotaObservation[] {
 
 export const usageParsers = { agy: parseAntigravityUsage, codex: parseCodexUsage, muse: parseMuseUsage };
 export const automaticUsageAccounts = Object.keys(usageParsers).map((cli) => usageAccounts[cli as keyof typeof usageParsers]);
+
+export function usageParser(cli: UsageReader): ((text: string, now: number) => QuotaObservation[]) | undefined {
+  return cli === 'agy' || cli === 'codex' || cli === 'muse' ? usageParsers[cli] : undefined;
+}
 
 const TIMEOUT_MS = 15_000;
 const CODEX_MAX_BYTES = 256 * 1024;
@@ -185,9 +197,9 @@ export function readCodexUsage(executable = 'codex', timeoutMs = TIMEOUT_MS): Pr
   });
 }
 
-function grokOnPath(): boolean {
+function executableOnPath(binary: string): boolean {
   return (process.env.PATH ?? '').split(delimiter).some((folder) => {
-    const file = join(folder, 'grok');
+    const file = join(folder, binary);
     try {
       accessSync(file, constants.X_OK);
       return statSync(file).isFile();
@@ -197,12 +209,15 @@ function grokOnPath(): boolean {
 
 export async function runUsageCommand(cli: UsageReader): Promise<UsageReply> {
   if (cli === 'codex') return readCodexUsage();
-  if (cli === 'grok') return { failure: grokOnPath() ? 'interactive' : 'missing' };
+  if (cli === 'grok' || cli === 'kimi') return { failure: executableOnPath(cli) ? 'interactive' : 'missing' };
+  if (cli === 'vibe') return { failure: executableOnPath(cli) ? 'manual' : 'missing' };
+  if (cli === 'zai') return { failure: 'manual' };
   hostedCommit('node:child_process.execFile');
-  const args = cli === 'agy' ? ['--print', '/usage'] : ['usage'];
+  const args = cli === 'agy' ? ['--print', '/usage'] : cli === 'cursor-agent' ? ['status'] : ['usage'];
   try {
     const text = await execText(cli, args, { timeoutMs: TIMEOUT_MS });
     const failure = usageRefusal(text);
+    if (cli === 'cursor-agent') return { failure: failure ?? 'manual' };
     return failure === undefined ? { text } : { failure };
   } catch (error) {
     return { failure: processFailure(error) };

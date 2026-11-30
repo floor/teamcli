@@ -12,17 +12,24 @@
 // usage report names (`Five Hour Limit`).
 import { money } from '../budgets/gate.ts';
 import { sourceText, span, WINDOW_MS } from '../budgets/table.ts';
+import type { WindowName } from '../profiles/quota.ts';
 import type { MachineCredit } from './machine-accounts.ts';
 
-export const QUOTA_WINDOWS = ['session', 'weekly'] as const;
+export const QUOTA_WINDOWS = ['session', 'weekly', 'monthly'] as const;
 export type QuotaWindow = (typeof QUOTA_WINDOWS)[number];
 
 /** The window lengths the margin is read against. A status line's own margin wins when printed.
  *  One source with the budget table's own lengths (`table.ts:WINDOW_MS`), so the two never drift. */
-export const QUOTA_WINDOW_MS: Record<QuotaWindow, number> = {
+export const QUOTA_WINDOW_MS: Record<QuotaWindow, number | null> = {
   session: WINDOW_MS.session,
   weekly: WINDOW_MS.weekly,
+  monthly: null,
 };
+
+/** Monthly billing periods have no fixed duration. Only a reported reset expires a monthly figure. */
+export function quotaExpired(window: WindowName | QuotaWindow, observedAt: number, resetsAt: number | null, now: number): boolean {
+  return window === 'monthly' ? resetsAt !== null && resetsAt <= now : now - observedAt >= WINDOW_MS[window];
+}
 
 /** A figure older than this describes a window that may have moved on, like a machine reading. */
 export const QUOTA_STALE_MS = 5 * 60 * 1000;
@@ -210,6 +217,7 @@ export function marginOf(one: { used: number | null; window: QuotaWindow | null;
   if (one.used === null || one.resetsAt === null) return null;
   if (one.resetsAt <= now) return null;
   const length = QUOTA_WINDOW_MS[one.window];
+  if (length === null) return null;
   const gone = Math.min(length, Math.max(0, length - (one.resetsAt - now)));
   return round1((gone / length) * 100 - one.used);
 }
@@ -240,13 +248,14 @@ function windowsOf(list: readonly QuotaObservation[], now: number): ReportQuotaW
   const newest = new Map<QuotaWindow, QuotaObservation>();
   for (const one of list) {
     if (one.wall || one.window === null) continue;
-    if (now - one.observedAt >= WINDOW_MS[one.window]) continue;
+    if (quotaExpired(one.window, one.observedAt, one.resetsAt, now)) continue;
     const known = newest.get(one.window);
     if (known === undefined || one.observedAt > known.observedAt) newest.set(one.window, one);
   }
   return QUOTA_WINDOWS.filter((window) => newest.has(window)).map((window) => {
     const one = newest.get(window) as QuotaObservation;
     const stale = isStale(one, now);
+    const length = QUOTA_WINDOW_MS[window];
     const margin = stale ? null : marginOf(one, now);
     return {
       window,
@@ -258,7 +267,7 @@ function windowsOf(list: readonly QuotaObservation[], now: number): ReportQuotaW
       // The spend runs ahead of the clock by the headroom band: at that pace the window is empty
       // before it resets, so the line says when. Only a margin names the run-out; a window whose
       // reset moment is unknown has no clock to read either hours from.
-      runsOutIn: margin === null || margin > -HEADROOM ? null : hoursToEmpty(one, QUOTA_WINDOW_MS[window], now),
+      runsOutIn: length === null || margin === null || margin > -HEADROOM ? null : hoursToEmpty(one, length, now),
       source: one.source,
       seat: one.seat,
       age: span(now - one.observedAt),
@@ -424,7 +433,7 @@ export function adviceOf(
   // whose row printed its own margin needs no route — the pace is the figure advice uses — and a
   // walled account's advice is the move, not an errand for a clock.
   const noReset = all.flatMap((one) => one.account.windows
-    .filter((w) => one.account.state !== 'walled' && !w.wall && !w.stale && !w.expired
+    .filter((w) => w.window !== 'monthly' && one.account.state !== 'walled' && !w.wall && !w.stale && !w.expired
       && w.used !== null && w.resetsIn === null && w.margin === null)
     .map((w) => `${named(one.account, one.lab)} (${w.window})`));
   const notes: string[] = [];
