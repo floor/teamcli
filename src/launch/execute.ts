@@ -1162,7 +1162,11 @@ export async function executePlan(
     if (!bareShellEmptyPrompt(host.paneText?.(session, pane) ?? null, undefined, host.paneCwd?.(session, pane) ?? null)) return 'is not at a proven empty prompt';
     return own();
   };
-  const sendLaunchLine = async (seat: string, pane: string, command: string, sessionId: string | undefined, checkLease?: () => void): Promise<string | null> => {
+  type LineRefusal = { why: string; shell?: true };
+  const launchRefusalText = (seat: string, pane: string, refusal: LineRefusal): string => refusal.shell === true
+    ? `its shell in pane ${pane} ${refusal.why}, so nothing was typed there; clear it, then team restart ${seat}`
+    : refusal.why;
+  const sendLaunchLine = async (seat: string, pane: string, command: string, sessionId: string | undefined, checkLease?: () => void): Promise<LineRefusal | null> => {
     const reused = reusedPanes.has(seat);
     const launch = launches.get(seat);
     let submission: GrokSubmission | null = null;
@@ -1171,17 +1175,17 @@ export async function executePlan(
         submission = grokSubmission(shell, launch.cwd, launch.grokSandbox.profile, sessionId, host.grokProcesses);
       }
     };
-    const refusal = (): string | null => {
-      if (stopped || closing() || !guardRestore(seat)) return 'its launch was stopped before the line was typed';
-      try { checkLease?.(); } catch { return 'its channel lease was no longer current'; }
+    const refusal = (): LineRefusal | null => {
+      if (stopped || closing() || !guardRestore(seat)) return { why: 'its launch was stopped before the line was typed' };
+      try { checkLease?.(); } catch { return { why: 'its channel lease was no longer current' }; }
       return null;
     };
     if (host.seatLaunch === undefined) {
       const refused = refusal();
       if (refused !== null) return refused;
       const why = reused ? shellTakesNoLine(seat, pane) : null;
-      if (why !== null) return `its shell in pane ${pane} ${why}, so nothing was typed there; clear it, then team restart ${seat}`;
-      if (!host.paneRun(session, pane, command, reused || undefined)) return `the terminal host did not take the line in pane ${pane}`;
+      if (why !== null) return { why, shell: true };
+      if (!host.paneRun(session, pane, command, reused || undefined)) return { why: `the terminal host did not take the line in pane ${pane}` };
     } else {
       const expected = reusedShells.get(seat) ?? createdShells.get(seat);
       const tries = reused ? SHELL_PROOF_TRIES : 1 + Math.ceil(PANE_RUN_PROMPT_WAIT_MS / SHELL_PROOF_MS);
@@ -1191,7 +1195,7 @@ export async function executePlan(
         const sent = host.seatLaunch(session, pane, command, expected, beforeSend);
         if (sent.sent) break;
         if (!sent.retry || attempt >= tries) {
-          return `its shell in pane ${pane} ${sent.why}, so no launch line was submitted; clear it, then team restart ${seat}`;
+          return { why: sent.why, shell: true };
         }
         await host.sleep(SHELL_PROOF_MS);
       }
@@ -2132,10 +2136,10 @@ export async function executePlan(
         // Each way the line can fail to run is named: one sentence for three causes hid which
         // one a stale pane hit (the Kimi and DeepSeek testers, 2026-11-12).
         const knownSession = launch.sessionId ?? (namedResumeTarget(op.cli ?? '', launch.command) || undefined);
-        const notRun = !here
-          ? 'no pane was found for it'
+        const refused = !here ? null
           : await sendLaunchLine(op.seat, here.pane, launch.command, knownSession, channel?.ok ? () => channel.lease.check() : undefined);
-        if (notRun !== null || !here) {
+        if (refused !== null || !here) {
+          const notRun = !here || refused === null ? 'no pane was found for it' : launchRefusalText(op.seat, here.pane, refused);
           // The fresh-start fallback is logged with its real outcome, never as a launch that
           // did not happen: the terminal's scrollback loses this, so the log keeps the truth.
           if (freshFrom !== undefined) {
@@ -2458,8 +2462,8 @@ export async function executePlan(
                 continue;
               }
               if (reusedPane || host.seatLaunch !== undefined) {
-                host.log(op.seat, `its recorded conversation was not found by the CLI; no fresh launch was typed: ${notRun}`);
-                hold(op.seat, `${op.seat}: its recorded conversation was not found by the CLI, and ${notRun}\n`);
+                host.log(op.seat, `its recorded conversation was not found by the CLI; no fresh launch was typed: ${notRun.shell === true ? 'its shell ' : ''}${notRun.why}`);
+                hold(op.seat, `${op.seat}: its recorded conversation was not found by the CLI, and ${launchRefusalText(op.seat, here.pane, notRun)}\n`);
                 endedRead = screen;
                 endedFor = Math.round((host.now() - startedAt) / 1000);
                 outcome = 'ended';
