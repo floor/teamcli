@@ -620,6 +620,17 @@ describe('the plan and the launch', () => {
     return { runs, said, done: executePlan(steps, 'acme', host), existsAtRun };
   }
 
+  test('a required-path alias is reported and the launch still runs', async () => {
+    const { home, start, sandbox } = world();
+    const alias = join(home, '.ssh');
+    const target = join(home, '.config', 'team');
+    symlinkSync(target, alias);
+    const scene = execute(sandbox, start);
+    await scene.done;
+    expect(scene.runs).toHaveLength(1);
+    expect(scene.said.join('')).toContain(`grok-seat: skipped sandbox deny for "${alias}" (resolves to "${target}"`);
+  });
+
   for (const name of ['injected.json', 'packed-refs']) test(`directory-only settlement refuses a surviving file grant named ${name} before launch`, async () => {
     const { base, sandbox } = world();
     const file = join(base, name);
@@ -1109,9 +1120,20 @@ describe('the absolute filesystem denies', () => {
     const messages = join(root, '.agents', 'messages', 'peer');
     const queue = join(root, '.agents', 'queues', 'acme', 'peer');
     for (const folder of [legacy, stamped, messages, queue]) seed(join(folder, 'mail'));
+    const state = join(root, '.agents', 'seat-state');
+    const hooks = join(root, '.agents', 'hooks');
+    const peerState = join(state, 'acme', 'peer');
+    const peerFlatState = seed(join(state, 'acme', 'peer.json'));
+    const peerLegacyState = seed(join(state, 'peer.json'));
+    const peerHook = seed(join(hooks, 'acme', 'peer.json'));
+    const otherSessionHooks = join(hooks, 'other');
+    seed(join(peerState, 'state.json'));
+    seed(join(otherSessionHooks, 'grok-seat.json'));
     const other = join(base, 'other-checkout');
     const otherDrops = join(other, '.agents', 'send-drops');
     seed(join(otherDrops, 'other-session', 'other-seat', 'mail'));
+    const otherState = join(other, '.agents', 'seat-state');
+    seed(join(otherState, 'other-session', 'grok-seat', 'state.json'));
     upsertTeam(home, teamIdOf(other), { root: other, lobby: other, project: 'other', session: 'other-session', entity: null, lifecycle: 'running' });
     const required = [
       ownRules, seed(join(home, '.config', 'team-key', 'key.json')),
@@ -1121,15 +1143,40 @@ describe('the absolute filesystem denies', () => {
       seed(join(root, '.agents', 'messages', 'grok-seat', 'mail')),
       seed(join(root, '.agents', 'queues', 'acme', 'grok-seat', 'mail')),
       seed(join(root, '.agents', 'queues', 'reader.json')),
+      seed(join(state, 'acme', 'grok-seat', 'state.json')), seed(join(state, 'acme', 'grok-seat.json')),
+      seed(join(state, 'grok-seat.json')), seed(join(hooks, 'acme', 'grok-seat.json')),
     ];
     const sandbox = grokSandboxOf({ home, root, project: 'acme', seat: 'grok-seat', session: 'acme', cwd: start, grokHome,
       rulesFile: ownRules, env: { SOPS_AGE_KEY_FILE: override, AWS_CONFIG_FILE: 'relative-ignored' } });
     expect(writeGrokSandbox(sandbox)).toEqual({ ok: true });
-    expect(denyOf(sandbox)).toEqual([...expected, ownerSpool, peerRules, legacy, stamped, messages, queue, otherDrops, override, dirname(alias)].sort());
+    expect(denyOf(sandbox)).toEqual([
+      ...expected, ownerSpool, peerRules, legacy, stamped, messages, queue, otherDrops, otherState,
+      override, dirname(alias), peerState, peerFlatState, peerLegacyState, peerHook, otherSessionHooks,
+    ].sort());
     for (const file of required) {
       expect(denyOf(sandbox).some((path) => file === path || file.startsWith(path + '/'))).toBe(false);
     }
     expect(existsSync(join(home, '.netrc'))).toBe(false);
+  });
+
+  test('denies standard and overridden XDG credential files individually', () => {
+    const { base, home, root, start, grokHome } = world();
+    const config = join(base, 'xdg-config');
+    const data = join(base, 'xdg-data');
+    const runtime = join(base, 'xdg-runtime');
+    const store = ['git/credentials', 'containers/auth.json', 'helm/registry/config.json', 'rclone/rclone.conf'];
+    const expected = [
+      ...[join(home, '.config'), config].flatMap((dir) => store.map((path) => seed(join(dir, path)))),
+      seed(join(home, '.local', 'share', 'uv', 'credentials')),
+      seed(join(data, 'uv', 'credentials')),
+      seed(join(runtime, 'containers', 'auth.json')),
+    ];
+    seed(join(config, 'git', 'config'));
+    seed(join(data, 'uv', 'tools', 'application'));
+    const sandbox = grokSandboxOf({ home, root, project: 'acme', seat: 'grok-seat', session: 'acme', cwd: start, grokHome,
+      env: { XDG_CONFIG_HOME: config, XDG_DATA_HOME: data, XDG_RUNTIME_DIR: runtime } });
+    expect(writeGrokSandbox(sandbox)).toEqual({ ok: true });
+    expect(denyOf(sandbox)).toEqual(expected.sort());
   });
 
   test('keeps owner globs and missing paths when generated entries disappear', () => {
@@ -1149,12 +1196,26 @@ describe('the absolute filesystem denies', () => {
     expect(existsSync(generated)).toBe(false);
   });
 
-  test('an alias to a required location refuses to replace the profile', () => {
-    const { home, sandbox } = world();
-    const before = '# existing file\n';
-    writeFileSync(sandbox.file, before);
-    symlinkSync(join(home, '.config', 'team'), join(home, '.ssh'));
-    expect(writeGrokSandbox(sandbox)).toEqual({ ok: false, why: `its sandbox deny for ${join(home, '.ssh')} overlaps a required seat or TeamCLI path` });
-    expect(readFileSync(sandbox.file, 'utf8')).toBe(before);
+  test('skips aliases to required locations and keeps unrelated denies', () => {
+    const { home, root, grokHome, sandbox } = world();
+    const deny = join(home, '.gnupg');
+    const alias = join(home, '.ssh');
+    seed(join(deny, 'fixture'));
+    const auth = seed(join(grokHome, 'auth.json'));
+    const gh = join(home, '.config', 'gh');
+    const ownHook = seed(join(root, '.agents', 'hooks', 'acme', 'grok-seat.json'));
+    const peerHook = join(dirname(ownHook), 'peer.json');
+    symlinkSync(join(home, '.config', 'team'), alias);
+    symlinkSync(auth, gh);
+    symlinkSync(ownHook, peerHook);
+    symlinkSync(join(home, '.azure'), join(home, '.azure'));
+    const written = writeGrokSandbox(sandbox);
+    expect(written.ok).toBe(true);
+    if (!written.ok) throw new Error(written.why);
+    expect(written.warnings).toHaveLength(3);
+    for (const path of [alias, gh, peerHook]) {
+      expect(written.warnings?.some((line) => line.includes(JSON.stringify(path)))).toBe(true);
+    }
+    expect(denyOf(sandbox)).toEqual([deny]);
   });
 });

@@ -306,7 +306,7 @@ function lstatOrNull(path: string): Stats | null {
  *  holds the profile as this launch would write it is not rewritten, and a symbolic link is not
  *  written through at all. A write that fails leaves the file as it was; the caller refuses the
  *  seat rather than launching it without the profile. */
-export function writeGrokSandbox(sandbox: GrokSandbox): { ok: true } | { ok: false; why: string } {
+export function writeGrokSandbox(sandbox: GrokSandbox): { ok: true; warnings?: readonly string[] } | { ok: false; why: string } {
   try {
     const text = existsSync(sandbox.file) ? readFileSync(sandbox.file, 'utf8') : '';
     const parsed = parseSandbox(text);
@@ -314,14 +314,15 @@ export function writeGrokSandbox(sandbox: GrokSandbox): { ok: true } | { ok: fal
       { key: 'extends', value: tomlString('workspace'), parsed: 'workspace' },
       { key: 'read_write', value: arrayValue(sandbox.readWrite), parsed: [...sandbox.readWrite] },
     ];
-    if (sandbox.denyScope !== undefined) {
-      const deny = denyField(text, parsed, sandbox.profile, grokSandboxDenies(sandbox.denyScope));
+    const inventory = sandbox.denyScope === undefined ? undefined : grokSandboxDenies(sandbox.denyScope);
+    if (inventory !== undefined) {
+      const deny = denyField(text, parsed, sandbox.profile, inventory.paths);
       if (deny !== null) fields.push(deny);
     }
     const merged = mergeProfile(text, parsed, sandbox.profile, fields);
     const next = withoutRetired(merged ?? text, sandbox.retire, sandbox.profile);
     if (next !== text) writePrivateAtomic(sandbox.file, next, sandbox.guard);
-    return { ok: true };
+    return inventory?.warnings.length ? { ok: true, warnings: inventory.warnings } : { ok: true };
   } catch (error) {
     return { ok: false, why: error instanceof Error ? error.message : String(error) };
   }

@@ -2054,6 +2054,10 @@ export async function executePlan(
             leftOut(op.seat, `its sandbox profile was not written: ${written.why}; nothing was launched. Repair the sandbox file, then launch the seat again`);
             break;
           }
+          for (const warning of written.warnings ?? []) {
+            hold(op.seat, `${op.seat}: ${warning}\n`);
+            host.log(op.seat, warning);
+          }
         }
         if (op.codexEndpoint !== undefined) {
           const read = host.managedCodexEndpoint === undefined
