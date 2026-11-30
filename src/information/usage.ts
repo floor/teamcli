@@ -266,7 +266,7 @@ export function projectUsage(root: string, options: ProjectUsageOptions): Projec
   // (`LEFTOVER_ROWS` in the suite's words), exactly as they were.
   const budgets = budgetsInForceOf(standing, team);
   const bound = restricted ? boundReadings(readings, budgets, team, machine, notes) : readings;
-  const rows = budgetTable(budgets, bound, now).map((row) => ({
+  const rows = budgetTable(budgets, bound, now).filter((row) => !row.expired).map((row) => ({
     row,
     changedAt: countedMoment(budgets, bound, row, now),
     pace: paceOf(budgets, bound, row, now),
@@ -1604,9 +1604,12 @@ export function reportOf(machine: MachineUsage, view: UsageView, now: number, mi
 
   // Direct subscription reads can fill the machine table before a watch records a figure for
   // the account. They are informational and do not change any team's counted budget reading.
+  const expiredMachine = new Set<string>();
+  const stored = machine.readings.filter((one) => one.observedAt <= now && readable.has(one.account));
+  const liveObservations = (live?.observations ?? []).filter((one) => one.window === null || now - one.observedAt < WINDOW_MS[one.window]);
   const machineFigures: Array<MachineReading & { source: 'status_line' | 'cli_usage'; resetText: string | null }> =
-    machine.readings.map((one) => ({ ...one, source: 'status_line', resetText: null }));
-  for (const one of live?.observations ?? []) {
+    stored.map((one) => ({ ...one, source: 'status_line', resetText: null }));
+  for (const one of liveObservations) {
     if (one.window === null || one.used === null || one.left === null) continue;
     if (one.source !== 'cli usage' && (one.source !== 'status line' || one.account !== 'xai')) continue;
     const { account, pool, window, used, left, observedAt, resetsAt, resetText } = one;
@@ -1621,27 +1624,30 @@ export function reportOf(machine: MachineUsage, view: UsageView, now: number, mi
     if (lab.accounts.some((entry) => entry.account === reading.account && entry.kind === 'spend')) continue;
     const previous = lab.accounts.find((entry) => entry.kind === 'subscription' && entry.account === reading.account
       && entry.machine.window === reading.window && entry.pool === reading.pool);
+    const planOfReading = machine.plans.get(reading.account);
+    const label = expiredLabel({ account: reading.account, pool: reading.pool, plan: planOfReading }, lab.lab, reading.window);
+    if (now - reading.observedAt >= WINDOW_MS[reading.window]) {
+      if (previous === undefined) expiredMachine.add(label);
+      continue;
+    }
+    expiredMachine.delete(label);
     if (previous?.kind === 'subscription' && previous.machine.changedAt !== null
       && Date.parse(previous.machine.changedAt) > reading.observedAt) continue;
     lab.accounts = lab.accounts.filter((entry) => entry.account !== reading.account || entry.kind !== 'subscription'
       || (entry.machine.window !== null && (entry.machine.window !== reading.window || entry.pool !== reading.pool)));
-    // A stored figure older than its own window describes a window instance that passed: the row
-    // keeps the age and the source, withholds the percentage and the reset, and says so.
-    const expired = now - reading.observedAt >= WINDOW_MS[reading.window];
-    const planOfReading = machine.plans.get(reading.account);
     lab.accounts.push({ account: reading.account, kind: 'subscription', readable: true,
       ...(reading.pool ? { pool: reading.pool } : {}),
       ...(planOfReading === undefined ? {} : { plan: planOfReading }),
       teams: previous?.kind === 'subscription' ? previous.teams : [],
       machine: { window: reading.window,
-        left: expired ? null : reading.left,
-        used: expired ? null : reading.used,
-        resetsIn: expired ? null : reading.resetsAt === null ? reading.resetText : span(Math.max(0, reading.resetsAt - now)),
+        left: reading.left,
+        used: reading.used,
+        resetsIn: reading.resetsAt === null ? reading.resetText : span(Math.max(0, reading.resetsAt - now)),
         changedAt: new Date(reading.observedAt).toISOString(), observedAt: new Date(reading.observedAt).toISOString(),
         age: span(Math.max(0, now - reading.observedAt)),
         source: reading.source, fallback: false, state: now - reading.observedAt < 300000
           && (reading.resetsAt === null || reading.resetsAt > now) ? 'fresh' : 'stale',
-        inside: false, reserve: null, expired, pace: null, other: false, seat: null } });
+        inside: false, reserve: null, expired: false, pace: null, other: false, seat: null } });
     lab.accounts.sort(byLine);
     withFigure.add(reading.account);
   }
@@ -1654,7 +1660,7 @@ export function reportOf(machine: MachineUsage, view: UsageView, now: number, mi
   // built here, so no aggregate can leak a walled account from another team.
   // A reading stamped after this report's own moment is no observation of the present — the
   // account rows above drop the same entries — so the block never reads it as a fresh figure.
-  const observations: QuotaObservation[] = [...(live?.observations ?? []), ...machine.readings.filter((reading) => reading.observedAt <= now && readable.has(reading.account)).map((reading) => ({
+  const observations: QuotaObservation[] = [...liveObservations, ...stored.filter((reading) => now - reading.observedAt < WINDOW_MS[reading.window]).map((reading) => ({
     account: reading.account,
     ...(reading.pool ? { pool: reading.pool } : {}),
     window: reading.window === 'daily' ? null : reading.window,
@@ -1714,10 +1720,7 @@ export function reportOf(machine: MachineUsage, view: UsageView, now: number, mi
   // The windows whose budget row is older than its own window, in the block's spelling: a team's
   // stored reading may never reach the block (the block reads the machine's own store and this
   // run's live sources), and the advice must still name it with how to read a fresh one.
-  const expired = [...new Set(labs.flatMap((lab) => lab.accounts.flatMap((entry) =>
-    entry.kind === 'subscription' && entry.machine.expired && entry.machine.window !== null
-      ? [expiredLabel(entry, lab.lab, entry.machine.window)]
-      : [])))];
+  const expired = [...expiredMachine];
   // The owner's credit figures, for the accounts whose rows this view prints: a subscription's
   // credits pay usage past the plan's limit, and an account this view hides gets no entry here,
   // exactly like its rows. Copied field by field, so the owner's map never rides the JSON by
@@ -1950,46 +1953,45 @@ function seatWindowsOf(seat: string, measured: readonly QuotaObservation[], stor
   for (const one of measured) {
     if (one.window === null) continue;
     const window = one.window;
+    if (now - one.observedAt >= WINDOW_MS[window]) continue;
     const stale = now - one.observedAt > QUOTA_STALE_MS || (one.resetsAt !== null && one.resetsAt <= now);
-    // Older than the window itself: the figure and its reset describe an instance that passed.
-    const expired = now - one.observedAt >= WINDOW_MS[window];
     const key = `${one.account}\0${window}`;
     const candidate: ReportSeatWindow = {
       window,
       account: one.account,
       ...planOf(one.account),
-      left: expired ? null : one.left,
-      used: expired ? null : one.used,
-      resetsAt: expired || one.resetsAt === null ? null : new Date(one.resetsAt).toISOString(),
-      resetsIn: expired || one.resetsAt === null ? null : span(one.resetsAt - now),
-      margin: expired || stale ? null : marginOf(one, now),
+      left: one.left,
+      used: one.used,
+      resetsAt: one.resetsAt === null ? null : new Date(one.resetsAt).toISOString(),
+      resetsIn: one.resetsAt === null ? null : span(one.resetsAt - now),
+      margin: stale ? null : marginOf(one, now),
       mark: 'measured',
       source: one.source,
       readAt: new Date(one.observedAt).toISOString(),
       age: span(now - one.observedAt),
       stale,
-      expired,
+      expired: false,
     };
     const known = windows.get(key);
     if (known === undefined || (known.readAt ?? '') < (candidate.readAt ?? '')) windows.set(key, candidate);
   }
   for (const one of stored) {
     if (one.seat !== seat) continue;
+    if (now - one.changedAt >= WINDOW_MS[one.window]) continue;
     const key = `${one.account}\0${one.window}`;
     // A figure this run measured is newer by construction; the record only fills the gaps.
     if (windows.has(key)) continue;
     const resetsAt = one.resetsAt;
     const stale = now - one.changedAt > QUOTA_STALE_MS || (resetsAt !== null && resetsAt <= now);
-    const expired = now - one.changedAt >= WINDOW_MS[one.window];
     windows.set(key, {
       window: one.window,
       account: one.account,
       ...planOf(one.account),
-      left: expired ? null : one.left,
-      used: expired ? null : one.used,
-      resetsAt: expired || resetsAt === null ? null : new Date(resetsAt).toISOString(),
-      resetsIn: expired || resetsAt === null ? null : span(resetsAt - now),
-      margin: expired || stale || (one.window !== 'session' && one.window !== 'weekly') ? null : marginOf({ used: one.used, window: one.window, resetsAt, margin: null }, now),
+      left: one.left,
+      used: one.used,
+      resetsAt: resetsAt === null ? null : new Date(resetsAt).toISOString(),
+      resetsIn: resetsAt === null ? null : span(resetsAt - now),
+      margin: stale || (one.window !== 'session' && one.window !== 'weekly') ? null : marginOf({ used: one.used, window: one.window, resetsAt, margin: null }, now),
       mark: 'estimated',
       // Not the word `watch`: the watch clause is the machine line's own, and a seat figure
       // read from the project state must not read as one.
@@ -1997,7 +1999,7 @@ function seatWindowsOf(seat: string, measured: readonly QuotaObservation[], stor
       readAt: new Date(one.changedAt).toISOString(),
       age: span(now - one.changedAt),
       stale,
-      expired,
+      expired: false,
     });
   }
   // The account first, the table's window order inside it: the same order the machine lines

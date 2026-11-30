@@ -240,22 +240,20 @@ function windowsOf(list: readonly QuotaObservation[], now: number): ReportQuotaW
   const newest = new Map<QuotaWindow, QuotaObservation>();
   for (const one of list) {
     if (one.wall || one.window === null) continue;
+    if (now - one.observedAt >= WINDOW_MS[one.window]) continue;
     const known = newest.get(one.window);
     if (known === undefined || one.observedAt > known.observedAt) newest.set(one.window, one);
   }
   return QUOTA_WINDOWS.filter((window) => newest.has(window)).map((window) => {
     const one = newest.get(window) as QuotaObservation;
     const stale = isStale(one, now);
-    // Older than the window itself: the window has reset since, so the figure and its reset
-    // belong to a passed instance. The age and source still say what was read and when.
-    const expired = now - one.observedAt >= WINDOW_MS[window];
-    const margin = expired || stale ? null : marginOf(one, now);
+    const margin = stale ? null : marginOf(one, now);
     return {
       window,
-      used: expired ? null : one.used,
-      left: expired ? null : one.left,
-      resetsAt: expired || one.resetsAt === null ? null : new Date(one.resetsAt).toISOString(),
-      resetsIn: expired ? null : one.resetsAt === null ? one.resetText : span(one.resetsAt - now),
+      used: one.used,
+      left: one.left,
+      resetsAt: one.resetsAt === null ? null : new Date(one.resetsAt).toISOString(),
+      resetsIn: one.resetsAt === null ? one.resetText : span(one.resetsAt - now),
       margin,
       // The spend runs ahead of the clock by the headroom band: at that pace the window is empty
       // before it resets, so the line says when. Only a margin names the run-out; a window whose
@@ -265,7 +263,7 @@ function windowsOf(list: readonly QuotaObservation[], now: number): ReportQuotaW
       seat: one.seat,
       age: span(now - one.observedAt),
       stale,
-      expired,
+      expired: false,
       wall: false,
     };
   });
