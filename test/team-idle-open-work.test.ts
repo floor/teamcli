@@ -4,13 +4,14 @@
 // new episode. A team with no open work, a team with a seat at work, and the entity's own main team
 // (whose lead is the orchestrator to tell) send nothing. Homes, registries and screens are synthetic.
 import { afterEach, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { validateTeamFile } from '../src/file/validate.ts';
 import type { TeamFile } from '../src/file/types.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { climbTargetFindings } from '../src/commands/doctor.ts';
+import { signRecord } from '../src/send/record.ts';
 import { createSeatStatusEngine, type StatusClimb, type StatusSource } from '../src/watch/status-events.ts';
 
 const MIN = 60_000;
@@ -95,6 +96,36 @@ function engineOf(at: { root: string; home: string }, clock: { now: number }, op
 }
 
 const idleNotices = (climbs: StatusClimb[]): StatusClimb[] => climbs.filter((one) => one.id.startsWith('evt-team-idle-'));
+
+for (const mail of ['archive only', 'old plaintext drop', 'signed unread drop'] as const) {
+  test(`team-idle mail: ${mail}`, async () => {
+    const at = world();
+    const dropDir = join(at.root, '.agents', 'send-drops', 'crew', 'worker-1');
+    const id = '6ab62771-6dfc-4905-839c-04870c592447';
+    mkdirSync(dropDir, { recursive: true });
+    if (mail === 'archive only') {
+      mkdirSync(join(dropDir, 'archive', '2026-11'), { recursive: true });
+    } else if (mail === 'old plaintext drop') {
+      writeFileSync(join(dropDir, id), 'from lead\n\nAn older plaintext message.\n');
+    } else {
+      const record = signRecord({
+        kind: 'message', id, root: at.root, session: 'crew', to: 'worker-1', to_id: null,
+        at: new Date(T0).toISOString(), body: 'There is work to do.', from: 'lead', from_id: null,
+        rule: 'test', thread: id,
+      }, at.home, { stamp: false });
+      writeFileSync(join(dropDir, id), JSON.stringify(record));
+    }
+
+    const climbs: StatusClimb[] = [];
+    const engine = engineOf(at, { now: T0 }, () => false, climbs);
+    await engine.observe('lead', 'idle', T0, 'p0', '');
+    await engine.observe('worker-1', 'idle', T0, 'p1', '');
+    await engine.tick(T0 + 10 * MIN);
+    expect(idleNotices(climbs).map((notice) => notice.text)).toEqual(mail === 'signed unread drop'
+      ? ['crew: every seat, the lead included, has been idle for 10 minutes with open work: worker-1 (unread mail)']
+      : []);
+  });
+}
 
 test('every seat idle past team_idle with open work: the entity\'s orchestrator is told once, with what is open', async () => {
   const at = world();
