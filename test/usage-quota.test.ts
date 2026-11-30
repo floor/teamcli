@@ -36,7 +36,7 @@ import {
   statusCost,
   statusQuota,
 } from '../src/information/quota-observe.ts';
-import { parseAntigravityUsage, parseCodexUsage, parseMuseUsage, readCodexUsage, type UsageExec } from '../src/information/quota-readers.ts';
+import { parseAntigravityUsage, parseCodexUsage, parseMuseUsage, readCodexUsage, runUsageCommand, type UsageExec } from '../src/information/quota-readers.ts';
 import type { MachineUsage, TeamEntry } from '../src/information/usage.ts';
 import { quotaWith } from '../src/profiles/overrides.ts';
 import { storePath, writeApproval } from '../src/store/store.ts';
@@ -573,6 +573,14 @@ IFS= read -r line
     const live = statusQuota('grok', '─────────────────────────────────────\n  Weekly limit left: 37% · ',
       { seat: 'grok', account: 'xai', cli: 'grok' }, NOW, quotaWith('grok', []));
     expect(live).toMatchObject([{ account: 'xai', window: 'weekly', left: 37, used: 63, resetsAt: null, source: 'status line' }]);
+  });
+
+  test('headless Grok uses the plan command and reports its observed refusal', async () => {
+    expect(await runUsageCommand('grok', async (binary, args) => {
+      expect(binary).toBe('grok');
+      expect(args).toEqual(['usage', '--json']);
+      throw new Error("`grok usage` can't show your plan's usage here yet. Run /usage inside grok instead.");
+    })).toEqual({ failure: 'grok-plan-unavailable' });
   });
 
   test('Vibe reads the measured monthly gauge and names the missing reset', async () => {

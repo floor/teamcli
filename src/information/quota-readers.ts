@@ -11,7 +11,7 @@ export const usageAccounts = {
   kimi: 'moonshot', muse: 'meta', vibe: 'mistral', zai: 'zai',
 } as const;
 export type UsageReader = keyof typeof usageAccounts;
-export type UsageFailure = 'missing' | 'signed-out' | 'no-subscription' | 'timeout' | 'no-data' | 'unavailable' | 'interactive' | 'manual';
+export type UsageFailure = 'missing' | 'signed-out' | 'no-subscription' | 'timeout' | 'no-data' | 'unavailable' | 'interactive' | 'manual' | 'grok-plan-unavailable';
 export type UsageReply = { text: string } | { failure: UsageFailure };
 export type UsageExec = (cli: UsageReader) => UsageReply | Promise<UsageReply>;
 
@@ -207,19 +207,25 @@ function executableOnPath(binary: string): boolean {
   });
 }
 
-export async function runUsageCommand(cli: UsageReader): Promise<UsageReply> {
+export async function runUsageCommand(cli: UsageReader, run = execText): Promise<UsageReply> {
   if (cli === 'codex') return readCodexUsage();
-  if (cli === 'grok' || cli === 'kimi') return { failure: executableOnPath(cli) ? 'interactive' : 'missing' };
+  if (cli === 'kimi') return { failure: executableOnPath(cli) ? 'interactive' : 'missing' };
   if (cli === 'vibe') return { failure: executableOnPath(cli) ? 'manual' : 'missing' };
   if (cli === 'zai') return { failure: 'manual' };
   hostedCommit('node:child_process.execFile');
-  const args = cli === 'agy' ? ['--print', '/usage'] : cli === 'cursor-agent' ? ['status'] : ['usage'];
+  const args = cli === 'agy' ? ['--print', '/usage']
+    : cli === 'cursor-agent' ? ['status']
+      : cli === 'grok' ? ['usage', '--json'] : ['usage'];
   try {
-    const text = await execText(cli, args, { timeoutMs: TIMEOUT_MS });
+    const text = await run(cli, args, { timeoutMs: TIMEOUT_MS });
     const failure = usageRefusal(text);
     if (cli === 'cursor-agent') return { failure: failure ?? 'manual' };
     return failure === undefined ? { text } : { failure };
   } catch (error) {
+    if (cli === 'grok' && error instanceof Error) {
+      if (/can['’]t show your plan['’]s usage here yet/i.test(error.message)) return { failure: 'grok-plan-unavailable' };
+      if (/unrecognized subcommand ['"]usage['"]/i.test(error.message)) return { failure: 'interactive' };
+    }
     return { failure: processFailure(error) };
   }
 }

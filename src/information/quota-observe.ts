@@ -51,6 +51,7 @@ const failureText: Record<UsageFailure, string> = {
   unavailable: 'usage request failed',
   interactive: 'requires interactive /usage',
   manual: 'requires the vendor dashboard',
+  'grok-plan-unavailable': 'grok usage --json deferred to interactive /usage',
 };
 
 const manualUsage: Partial<Record<UsageReader, string>> = {
