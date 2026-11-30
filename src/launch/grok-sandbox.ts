@@ -24,6 +24,7 @@ import { cliHookStatePath } from './cli-hook.ts';
 import { tomlString, writePrivateAtomic } from './private-file.ts';
 import { parseToml } from './toml.ts';
 import { seatMailDirIn } from '../queue/mail-tree.ts';
+import { grokCredentialPathOverrides, grokSandboxDenies, type GrokDenyScope } from './grok-sandbox-deny.ts';
 
 /** The filesystem root Grok reads beside its own home, and the profile TeamCLI keeps there. */
 export interface GrokSandbox {
@@ -33,6 +34,8 @@ export interface GrokSandbox {
   file: string;
   /** The absolute folders the profile grants `read_write`, in file order. */
   readWrite: readonly string[];
+  /** The seat and account whose existing deny paths are resolved just before the write. */
+  denyScope?: GrokDenyScope;
   /** Paths the launch creates when they are missing, before it writes the profile: the seat's
    *  drop folder, messages folder and seat-state folder, and the checkout's `objects/`, `refs/`
    *  and `logs/` directories. */
@@ -86,8 +89,11 @@ export function grokSandboxOf(input: {
   worktree?: string;
   /** The resolved Grok home; `grokHomeFor` reads the environment when absent. */
   grokHome?: string;
+  rulesFile?: string;
+  env?: NodeJS.ProcessEnv;
 }): GrokSandbox {
-  const grokHome = input.grokHome ?? grokHomeFor(input.home);
+  const env = input.env ?? process.env;
+  const grokHome = input.grokHome ?? grokHomeFor(input.home, env);
   const file = join(grokHome, 'sandbox.toml');
   const folders: string[] = [];
   const worktree = input.worktree === undefined ? undefined : realFolder(input.worktree);
@@ -115,6 +121,12 @@ export function grokSandboxOf(input: {
     profile,
     file,
     readWrite: [...new Set(folders)],
+    denyScope: {
+      home: input.home, root: input.root, project: input.project, seat: input.seat, session: input.session, grokHome,
+      ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
+      ...(input.rulesFile === undefined ? {} : { rulesFile: input.rulesFile }),
+      overrides: grokCredentialPathOverrides(env),
+    },
     prepare,
     ...(retire === profile ? {} : { retire }),
     guard: grokHome === input.home || grokHome.startsWith(`${input.home}/`) ? input.home : dirname(grokHome),
@@ -284,10 +296,16 @@ function lstatOrNull(path: string): Stats | null {
 export function writeGrokSandbox(sandbox: GrokSandbox): { ok: true } | { ok: false; why: string } {
   try {
     const text = existsSync(sandbox.file) ? readFileSync(sandbox.file, 'utf8') : '';
-    const merged = mergeProfile(text, sandbox.profile, [
+    const parsed = parseSandbox(text);
+    const fields: Field[] = [
       { key: 'extends', value: tomlString('workspace'), parsed: 'workspace' },
       { key: 'read_write', value: arrayValue(sandbox.readWrite), parsed: [...sandbox.readWrite] },
-    ]);
+    ];
+    if (sandbox.denyScope !== undefined) {
+      const deny = denyField(text, parsed, sandbox.profile, grokSandboxDenies(sandbox.denyScope));
+      if (deny !== null) fields.push(deny);
+    }
+    const merged = mergeProfile(text, parsed, sandbox.profile, fields);
     const next = withoutRetired(merged ?? text, sandbox.retire, sandbox.profile);
     if (next !== text) writePrivateAtomic(sandbox.file, next, sandbox.guard);
     return { ok: true };
@@ -353,11 +371,46 @@ export function withoutGrokSandbox(command: string, profile: string): string {
  *  against `parsed`, not only against the key being there. */
 type Field = { key: string; value: string; parsed: unknown };
 
-function mergeProfile(text: string, profile: string, fields: readonly Field[]): string | null {
+const MANAGED_DENY = '# TeamCLI managed deny';
+
+/** Keep the owner's values (including missing paths and globs). Mark only added entries so
+ *  a later launch can remove its own paths that no longer exist without deleting owner entries. */
+function denyField(text: string, parsed: Record<string, unknown>, profile: string, generated: string[]): Field | null {
+  const table = profileTables(parsed)[profile];
+  const held = (table as Record<string, unknown> | undefined)?.deny;
+  if (held !== undefined && (!Array.isArray(held) || held.some((path) => typeof path !== 'string'))) {
+    throw new Error(`the sandbox profile ${profile} has a deny value other than a list of paths; it was left as it is`);
+  }
+  const owner: string[] = Array.isArray(held) ? [...held] : [];
+  const lines = text.split('\n');
+  const outside = lineScopes(lines);
+  const header = lines.findIndex((line, at) => outside[at] === true && isProfileHeader(line, profile));
+  const section = header < 0 ? [] : lines.slice(header + 1, tableEnd(lines, outside, header));
+  const sectionOutside = lineScopes(section);
+  const at = fieldIndex(section, sectionOutside, 'deny');
+  let managed = false;
+  if (at >= 0) {
+    const end = valueEnd(section, at);
+    for (let index = at + 1; index < end; index++) {
+      if (sectionOutside[index] !== true) continue;
+      const line = section[index]!.trim();
+      const previous = owner.findIndex((path) => line === `${tomlString(path)}, ${MANAGED_DENY}`);
+      if (previous < 0) continue;
+      managed = true;
+      owner.splice(previous, 1);
+    }
+  }
+  const added = generated.filter((path) => !owner.includes(path));
+  if (!managed && added.length === 0) return null;
+  const value = ['[', ...owner.map((path) => `  ${tomlString(path)},`),
+    ...added.map((path) => `  ${tomlString(path)}, ${MANAGED_DENY}`), ']'].join('\n');
+  return { key: 'deny', value, parsed: [...owner, ...added] };
+}
+
+function mergeProfile(text: string, parsed: Record<string, unknown>, profile: string, fields: readonly Field[]): string | null {
   // The table is decided by parsing, never by one spelling of its header. A file that does not
   // parse is left exactly as it is and the seat is refused: rewriting a broken
   // file is not this launch's repair, and appending to it could not be checked.
-  const parsed = parseSandbox(text);
   const exists = Object.prototype.hasOwnProperty.call(profileTables(parsed), profile);
   let next: string | null;
   const lines = text.split('\n');
@@ -383,10 +436,9 @@ function mergeProfile(text: string, profile: string, fields: readonly Field[]): 
     let end = at + 1;
     while (end < lines.length && !(outside[end] === true && headerPath(lines[end] ?? '') !== null)) end++;
     const section = lines.slice(at + 1, end);
-    const sectionOutside = lineScopes(section);
     let changed = false;
     for (const field of fields) {
-      if (upsertField(section, sectionOutside, field)) changed = true;
+      if (upsertField(section, lineScopes(section), field)) changed = true;
     }
     if (!changed) return null;
     next = [...lines.slice(0, at + 1), ...section, ...lines.slice(end)].join('\n');
@@ -531,15 +583,19 @@ function bareOrQuoted(raw: string): string | null {
   return /^[A-Za-z0-9_-]+$/.test(raw) ? raw : null;
 }
 
+function fieldIndex(section: readonly string[], outside: readonly boolean[], key: string): number {
+  return section.findIndex((line, at) => {
+    const equal = line.indexOf('=');
+    return outside[at] === true && equal > 0 && bareOrQuoted(line.slice(0, equal).trim()) === key;
+  });
+}
+
 function upsertField(section: string[], outside: readonly boolean[], field: Field): boolean {
   const wanted = `${field.key} = ${field.value}`;
-  const pattern = new RegExp(`^${field.key}\\s*=`);
-  // Only a line the section begins outside a string can define this field: a line of the value
-  // that only looks like `extends = …` is content, not a key.
-  const at = section.findIndex((line, index) => outside[index] === true && pattern.test(line.trim()));
+  const at = fieldIndex(section, outside, field.key);
   if (at >= 0) {
     const end = valueEnd(section, at);
-    if (end === at + 1 && section[at]?.trim() === wanted) return false;
+    if (section.slice(at, end).join('\n').trim() === wanted) return false;
     section.splice(at, end - at, wanted);
     return true;
   }
