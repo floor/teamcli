@@ -36,7 +36,7 @@ const UNREAD = "no money cost was read from this seat's screen this run";
 const SEAT: Caller = { kind: 'seat', name: 'lead', pane: 'w1:p1', session: 'acme-web' };
 
 describe('a seat’s spend is its own', () => {
-  test('a screen no CLI profile recognizes reads no cost and is not an unread pane, beside a seat whose status line printed one', () => {
+  test('a screen no CLI profile recognizes reads no cost and is not an unread pane, beside a seat whose status line printed one', async () => {
     // What the packed run showed: the observer reads both panes, the claude-code row yields its
     // measured cost stamped with the run, and the grok screen yields nothing — not a zero, not a
     // borrowed figure, and not a "pane could not be read" note either, because it was read.
@@ -57,7 +57,7 @@ describe('a seat’s spend is its own', () => {
     } as unknown as MachineUsage;
     const screens: Record<string, string> = { 'w1:p1': REAL_SCREEN, 'w2:p1': GROK_SCREEN };
     const reads: string[] = [];
-    const live = observeQuota(machine, { full: false, mine: '/mine' }, {
+    const live = await observeQuota(machine, { full: false, mine: '/mine' }, {
       now: NOW.getTime(),
       pane: (pane) => { reads.push(pane); return screens[pane] ?? null; },
       usage: () => { throw new Error('no seat here runs a CLI with a usage command'); },

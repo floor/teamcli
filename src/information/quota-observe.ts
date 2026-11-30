@@ -1,18 +1,14 @@
-// The live quota sources, observed and never inferred: a seat's own status row read through
-// herdr, a CLI's own usage command where the CLI has one (`agy --print /usage`, bounded by a
-// timeout), and a quota screen that says the account is out. No credential, key or session file
-// is read; the only process this file starts is the CLI's own usage print, and only for a seat
-// that already runs that CLI. Every observation is stamped with the moment it was read.
-import { execFileSync } from 'node:child_process';
+// The live quota sources: a seat's status row or quota screen read through herdr, and a CLI's own
+// bounded usage command for a visible seat that runs that CLI on its default account.
 import { stripSgr } from '../ansi.ts';
 import { PANE_WINDOW, paneRead } from '../herdr.ts';
 import { figuresOf, type QuotaPattern } from '../profiles/quota.ts';
 import { quotaWith } from '../profiles/overrides.ts';
 import { readScreen, statusRow } from '../watch/screen.ts';
-import type { CostObservation, QuotaObservation, QuotaWindow } from './quota.ts';
+import type { CostObservation, QuotaObservation } from './quota.ts';
 import { PANE_UNREAD, USAGE_UNANSWERED } from './quota.ts';
+import { runUsageCommand, usageParsers, usageReader, type UsageExec, type UsageReader } from './quota-readers.ts';
 import { realKey, type MachineUsage, type UsageView } from './usage.ts';
-import { hostedCommit } from '../host/request-scope.ts';
 
 export type QuotaLive = {
   observations: QuotaObservation[];
@@ -29,7 +25,7 @@ export type QuotaObserverSources = {
   /** The pane read, injectable for tests: the shipped one shells out to herdr. */
   pane?: (pane: string, lines: number, session: string) => string | null;
   /** The CLI's own usage command, injectable for tests. Null means it did not answer. */
-  usage?: (cli: string) => string | null;
+  usage?: UsageExec;
   /** Whether a team's herdr session still runs, injectable for tests. False skips the team's
    *  panes: a dead session leaves a record, not a seat, and nothing behind it can answer.
    *  Omitted means no filtering; null (herdr unreachable) is not evidence either way. */
@@ -53,7 +49,7 @@ function addNote(notes: Map<string, { count: number; seats: Set<string> }>, why:
  * team's own recorded seat panes; a seat with no pane is skipped silently (it has no live
  * source, and its account may still be read from the machine's stores).
  */
-export function observeQuota(machine: MachineUsage, view: UsageView, sources: QuotaObserverSources): QuotaLive {
+export async function observeQuota(machine: MachineUsage, view: UsageView, sources: QuotaObserverSources): Promise<QuotaLive> {
   const now = sources.now;
   const pane = sources.pane ?? ((paneId: string, lines: number, session: string) => paneRead(paneId, lines, session));
   const usage = sources.usage ?? runUsageCommand;
@@ -63,7 +59,7 @@ export function observeQuota(machine: MachineUsage, view: UsageView, sources: Qu
   const costs: CostObservation[] = [];
   const notes = new Map<string, { count: number; seats: Set<string> }>();
   const screens = new Map<string, string | null>();
-  let wantsUsage = false;
+  const readers = new Set<UsageReader>();
   for (const team of teams) {
     const session = team.usage.session;
     if (session === null) continue;
@@ -71,7 +67,8 @@ export function observeQuota(machine: MachineUsage, view: UsageView, sources: Qu
     // row left behind is exactly the stale name the report must not show.
     if (sources.session !== undefined && sources.session(session) === false) continue;
     for (const seat of team.usage.seatAccounts) {
-      if (seat.cli === 'antigravity' || seat.cli === 'agy') wantsUsage = true;
+      const reader = usageReader(seat.cli, seat.account);
+      if (reader !== null) readers.add(reader);
       if (seat.pane === undefined || seat.pane === null) continue;
       const key = `${session}\0${seat.pane}`;
       let screen = screens.get(key);
@@ -93,13 +90,14 @@ export function observeQuota(machine: MachineUsage, view: UsageView, sources: Qu
       if (cost !== null) costs.push({ ...cost, session });
     }
   }
-  if (wantsUsage) {
-    const text = usage('agy');
-    if (text === null) addNote(notes, USAGE_UNANSWERED);
-    else observations.push(...parseUsageOutput(text, now));
-  }
+  const usageReadings = await Promise.all([...readers].map(async (cli) => {
+    const text = await usage(cli);
+    const readings = text === null ? [] : usageParsers[cli](text, now);
+    if (readings.length === 0) addNote(notes, USAGE_UNANSWERED);
+    return readings;
+  }));
   return {
-    observations: ageByReset(observations, now),
+    observations: [...usageReadings.flat(), ...ageByReset(observations, now)],
     costs,
     notes: [...notes.entries()].map(([why, entry]) => ({ why, count: entry.count, ...(entry.seats.size === 0 ? {} : { seats: [...entry.seats].sort() }) })),
   };
@@ -305,60 +303,10 @@ export function statusCost(cli: string, screen: string | null, target: SeatTarge
   };
 }
 
-/**
- * The antigravity CLI's own usage print, as a real run gave it on 2026-10-17 (5.1s, exit 0):
- * tab-separated lines `Gemini Models<TAB>Weekly Limit Remaining<TAB>89%<TAB>2026-10-23T21:59:46Z`,
- * and the same for `Five Hour Limit Remaining` and `Claude and GPT models`. "Remaining" is the
- * LEFT percentage; the reset is an absolute instant. A line that does not read as that shape is
- * skipped: an output format this reader does not know is no figure, never a guess.
- */
-export function parseUsageOutput(text: string, now: number): QuotaObservation[] {
-  const found: QuotaObservation[] = [];
-  for (const line of text.split('\n')) {
-    const parts = line.split('\t').map((part) => part.trim());
-    if (parts.length < 4) continue;
-    const [poolLabel = '', windowLabel = '', figure = '', reset = ''] = parts;
-    const pool = /^gemini/i.test(poolLabel) ? 'gemini' : /claude|gpt/i.test(poolLabel) ? 'claude-gpt' : null;
-    if (pool === null) continue;
-    const window: QuotaWindow | null = /five hour/i.test(windowLabel) ? 'session' : /weekly/i.test(windowLabel) ? 'weekly' : null;
-    if (window === null || !/^[0-9]{1,3}%$/.test(figure)) continue;
-    const left = Number(figure.slice(0, -1));
-    if (left > 100) continue;
-    const resetsAt = Date.parse(reset);
-    found.push({
-      account: 'google-antigravity',
-      pool,
-      window,
-      left,
-      used: 100 - left,
-      resetsAt: Number.isNaN(resetsAt) ? null : resetsAt,
-      resetText: null,
-      observedAt: now,
-      source: 'cli usage',
-      seat: null,
-      margin: null,
-      wall: false,
-    });
-  }
-  return found;
-}
-
-/** The CLI's own usage command. Only antigravity has one this tool knows: `agy --print /usage`,
- *  bounded so a hung CLI cannot hold the report. Anything but a run that printed is null. */
-function runUsageCommand(cli: string): string | null {
-  if (cli !== 'agy' && cli !== 'antigravity') return null;
-  try {
-    hostedCommit('node:child_process.execFileSync');
-    return execFileSync('agy', ['--print', '/usage'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15_000 });
-  } catch {
-    return null;
-  }
-}
-
-let usageExec: (cli: string) => string | null = runUsageCommand;
+let usageExec: UsageExec = runUsageCommand;
 
 /** Swaps the CLI usage call the observer makes; null restores the real one. */
-export function setUsageExec(exec: ((cli: string) => string | null) | null): void {
+export function setUsageExec(exec: UsageExec | null): void {
   usageExec = exec ?? runUsageCommand;
 }
 
@@ -370,6 +318,6 @@ export function realQuotaObservations(
   view: UsageView,
   now: number,
   sessions?: (name: string) => boolean | null,
-): QuotaLive {
+): Promise<QuotaLive> {
   return observeQuota(machine, view, { now, usage: (cli) => usageExec(cli), ...(sessions === undefined ? {} : { session: sessions }) });
 }

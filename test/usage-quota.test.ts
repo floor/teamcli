@@ -7,7 +7,7 @@
 // carries, and the usage print is the real `agy --print /usage` run quoted in `quota-observe.ts`);
 // then the command, with an observer handed in, so this file reads no pane and runs no CLI.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { approvalOf } from '../src/approve/approval.ts';
@@ -30,12 +30,12 @@ import {
   ageByReset,
   labeledFigures,
   observeQuota,
-  parseUsageOutput,
   realQuotaObservations,
   setUsageExec,
   statusCost,
   statusQuota,
 } from '../src/information/quota-observe.ts';
+import { parseAntigravityUsage, parseCodexUsage, parseMuseUsage, readCodexUsage } from '../src/information/quota-readers.ts';
 import type { MachineUsage, TeamEntry } from '../src/information/usage.ts';
 import { quotaWith } from '../src/profiles/overrides.ts';
 import { storePath, writeApproval } from '../src/store/store.ts';
@@ -481,12 +481,76 @@ describe('the live sources', () => {
       'Claude and GPT models\tFive Hour Limit Remaining\t100%\t2026-10-23T09:48:36Z',
       'some other line this reader does not know',
     ].join('\n');
-    expect(parseUsageOutput(text, NOW)).toEqual([
+    expect(parseAntigravityUsage(text, NOW)).toEqual([
       { account: 'google-antigravity', pool: 'gemini', window: 'weekly', left: 89, used: 11, resetsAt: Date.parse('2026-10-23T21:59:46Z'), resetText: null, observedAt: NOW, source: 'cli usage', seat: null, margin: null, wall: false },
       { account: 'google-antigravity', pool: 'gemini', window: 'session', left: 94, used: 6, resetsAt: Date.parse('2026-10-23T21:59:46Z'), resetText: null, observedAt: NOW, source: 'cli usage', seat: null, margin: null, wall: false },
       { account: 'google-antigravity', pool: 'claude-gpt', window: 'weekly', left: 11, used: 89, resetsAt: Date.parse('2026-10-23T09:48:36Z'), resetText: null, observedAt: NOW, source: 'cli usage', seat: null, margin: null, wall: false },
       { account: 'google-antigravity', pool: 'claude-gpt', window: 'session', left: 100, used: 0, resetsAt: Date.parse('2026-10-23T09:48:36Z'), resetText: null, observedAt: NOW, source: 'cli usage', seat: null, margin: null, wall: false },
     ]);
+    expect(parseAntigravityUsage('Claude and GPT models\tWeekly Limit Remaining\t100%\t1970-01-01T00:00:00Z', NOW))
+      .toMatchObject([{ pool: 'claude-gpt', used: 0, left: 100, resetsAt: null }]);
+  });
+
+  test('Codex picks only its subscription windows by exact duration and keeps a missing reset unknown', () => {
+    const weekly = { usedPercent: 93, windowDurationMins: 10_080, resetsAt: (NOW + DAY) / 1_000 };
+    const session = { usedPercent: 4.5, windowDurationMins: 300, resetsAt: null };
+    const text = JSON.stringify({
+      rateLimits: { primary: { ...weekly, usedPercent: 9 } },
+      rateLimitsByLimitId: {
+        codex: { limitId: 'codex', primary: weekly, secondary: session },
+        'codex-other': { limitId: 'codex-other', primary: { ...weekly, usedPercent: 100 } },
+      },
+    });
+    expect(parseCodexUsage(text, NOW)).toMatchObject([
+      { account: 'openai', window: 'weekly', used: 93, left: 7, resetsAt: NOW + DAY, source: 'cli usage', seat: null },
+      { account: 'openai', window: 'session', used: 4.5, left: 95.5, resetsAt: null, source: 'cli usage', seat: null },
+    ]);
+    expect(parseCodexUsage(JSON.stringify({ rateLimits: { primary: weekly } }), NOW)).toHaveLength(1);
+    expect(parseCodexUsage(JSON.stringify({ rateLimits: { limitId: 'codex-other', primary: weekly } }), NOW)).toEqual([]);
+    expect(parseCodexUsage(JSON.stringify({ rateLimits: {
+      primary: { ...weekly, windowDurationMins: 1440 }, secondary: { ...weekly, usedPercent: 101 },
+    } }), NOW)).toEqual([]);
+    expect(parseCodexUsage('not JSON', NOW)).toEqual([]);
+  });
+
+  test('Codex stdio waits for initialize, ignores notifications and sends only the quota request', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'team-quota-rpc-'));
+    const stub = join(dir, 'codex');
+    try {
+      writeFileSync(stub, `#!/bin/sh
+[ "$*" = 'app-server --listen stdio://' ] || exit 1
+IFS= read -r line || exit 1
+case "$line" in '{"id":1,"method":"initialize","params":'*) ;; *) exit 1 ;; esac
+printf '%s\\n' '{"method":"unrelated","params":{}}' '{"id":1,"result":{}}'
+IFS= read -r line && [ "$line" = '{"method":"initialized"}' ] || exit 1
+IFS= read -r line && [ "$line" = '{"id":2,"method":"account/rateLimits/read"}' ] || exit 1
+printf '%s\\n' '{"id":2,"result":{"rateLimits":{"primary":{"windowDurationMins":10080,"usedPercent":93}}}}'
+`, { mode: 0o700 });
+      const answer = await readCodexUsage(stub);
+      expect(parseCodexUsage(answer ?? '', NOW)).toMatchObject([{ window: 'weekly', used: 93 }]);
+      writeFileSync(stub, '#!/bin/sh\nIFS= read -r line\nIFS= read -r line\n');
+      expect(await readCodexUsage(stub, 50)).toBeNull();
+    } finally {
+      unlinkSync(stub);
+      rmdirSync(dir);
+    }
+  });
+
+  test('Muse keeps the captured reset clocks without inventing a timezone and skips no-data output', () => {
+    const screen = readFileSync(new URL('./fixtures/muse/1.4.9/usage.txt', import.meta.url), 'utf8');
+    expect(parseMuseUsage(screen, NOW)).toMatchObject([
+      { account: 'meta', window: 'session', used: 0, left: 100, resetsAt: null, resetText: 'at 8:16 PM' },
+      { account: 'meta', window: 'weekly', used: 0, left: 100, resetsAt: null, resetText: 'Oct 19 at 2:00 AM' },
+    ]);
+    expect(parseMuseUsage('Current 22% used · Resets at 2026-10-17T12:00:00Z', NOW))
+      .toMatchObject([{ used: 22, resetsAt: NOW + 3 * HOUR, resetText: null }]);
+    expect(parseMuseUsage('No usage data available for your subscription yet.', NOW)).toEqual([]);
+  });
+
+  test('Grok’s existing weekly footer carries the remaining figure and leaves the reset unknown', () => {
+    const live = statusQuota('grok', '─────────────────────────────────────\n  Weekly limit left: 37% · ',
+      { seat: 'grok', account: 'xai', cli: 'grok' }, NOW, quotaWith('grok', []));
+    expect(live).toMatchObject([{ account: 'xai', window: 'weekly', left: 37, used: 63, resetsAt: null, source: 'status line' }]);
   });
 
   test('bars counting down to one reset age from the freshest bar of their own account and window', () => {
@@ -512,7 +576,7 @@ describe('the live sources', () => {
     ]);
   });
 
-  test('the observer reads only the caller’s own team, and one note per problem however many seats hit it', () => {
+  test('the observer reads only the caller’s own team, and one note per problem however many seats hit it', async () => {
     const seat = (name: string, cli: string, account: string, pane?: string) => ({
       seat: name, cli, account, ...(pane === undefined ? {} : { pane }),
     });
@@ -526,7 +590,7 @@ describe('the live sources', () => {
     } as unknown as MachineUsage;
 
     const reads: string[] = [];
-    const restricted = observeQuota(machine, { full: false, mine: '/mine' }, {
+    const restricted = await observeQuota(machine, { full: false, mine: '/mine' }, {
       now: NOW,
       pane: (pane) => { reads.push(pane); return null; },
       usage: () => { throw new Error('no seat runs a CLI with a usage command'); },
@@ -538,7 +602,7 @@ describe('the live sources', () => {
     expect(restricted.notes).toEqual([{ why: 'a seat pane could not be read', count: 2, seats: ['coda', 'lead'] }]);
 
     reads.length = 0;
-    const full = observeQuota(machine, { full: true, mine: null }, {
+    const full = await observeQuota(machine, { full: true, mine: null }, {
       now: NOW,
       pane: (pane) => { reads.push(pane); return pane === 'p1' ? REAL_SCREEN : null; },
     });
@@ -560,33 +624,68 @@ describe('the live sources', () => {
     expect(full.notes).toEqual([{ why: 'a seat pane could not be read', count: 2, seats: ['coda', 'scout'] }]);
   });
 
-  test('a seat running a CLI with a usage command makes the observer ask it, once, and its silence is a note', () => {
+  test('a seat running a CLI with a usage command makes the observer ask it, once, and its silence is a note', async () => {
     const agy = { seat: 'gem', cli: 'antigravity', account: 'google-antigravity', pane: null };
     const machine = {
       teams: [{ kind: 'team', root: '/mine', usage: { session: 'mine-web', seatAccounts: [agy] } }],
     } as unknown as MachineUsage;
     const calls: string[] = [];
-    const answered = observeQuota(machine, { full: false, mine: '/mine' }, {
+    const answered = await observeQuota(machine, { full: false, mine: '/mine' }, {
       now: NOW,
       usage: (cli) => { calls.push(cli); return 'Gemini Models\tWeekly Limit Remaining\t89%\t2026-10-23T21:59:46Z\n'; },
     });
     expect(calls).toEqual(['agy']);
     expect(answered.observations).toHaveLength(1);
     expect(answered.notes).toEqual([]);
-    const silent = observeQuota(machine, { full: false, mine: '/mine' }, { now: NOW, usage: () => null });
+    const silent = await observeQuota(machine, { full: false, mine: '/mine' }, { now: NOW, usage: () => null });
     expect(silent.observations).toEqual([]);
     expect(silent.notes).toEqual([{ why: 'a CLI usage command did not answer', count: 1 }]);
   });
 
-  test('the shipped observer asks the swapped usage call, and a seat with no pane costs no read', () => {
+  test('usage commands run once for visible live default accounts, with fixed notes for unavailable figures', async () => {
+    const seat = (cli: string, account: string) => ({ seat: cli, cli, account });
+    const team = (root: string, session: string, seatAccounts: ReturnType<typeof seat>[]) =>
+      ({ kind: 'team', root, usage: { session, seatAccounts } });
+    const machine = { teams: [
+      team('/mine', 'live', [seat('codex', 'openai'), seat('codex', 'openai'), seat('grok', 'xai'), seat('muse', 'custom')]),
+      team('/mine', 'dead', [seat('agy', 'google-antigravity')]),
+      team('/other', 'other', [seat('muse', 'meta'), seat('agy', 'google-antigravity'), seat('antigravity', 'google-antigravity')]),
+    ] } as unknown as MachineUsage;
+    const calls: string[] = [];
+    const sources = {
+      now: NOW,
+      session: (name: string) => name !== 'dead',
+      usage: async (cli: string) => {
+        calls.push(cli);
+        return cli === 'codex'
+          ? '{"rateLimits":{"primary":{"windowDurationMins":10080,"usedPercent":93}}}'
+          : 'No usage data available for your subscription yet.';
+      },
+    };
+    const mine = await observeQuota(machine, { full: false, mine: '/mine' }, sources);
+    expect(calls).toEqual(['codex']);
+    expect(mine.observations).toMatchObject([{ account: 'openai', used: 93 }]);
+    expect(mine.notes).toEqual([]);
+    calls.length = 0;
+    const all = await observeQuota(machine, { full: true, mine: null }, sources);
+    expect(calls).toEqual(['codex', 'muse', 'agy']);
+    expect(all.observations).toMatchObject([{ account: 'openai', used: 93 }]);
+    expect(all.notes).toEqual([{ why: 'a CLI usage command did not answer', count: 2 }]);
+  });
+
+  test('the shipped observer asks the swapped usage call, and a seat with no pane costs no read', async () => {
     const agy = { seat: 'gem', cli: 'agy', account: 'google-antigravity' };
     const machine = {
       teams: [{ kind: 'team', root: '/mine', usage: { session: 'mine-web', seatAccounts: [agy] } }],
     } as unknown as MachineUsage;
     setUsageExec(() => 'Claude and GPT models\tWeekly Limit Remaining\t11%\t2026-10-23T09:48:36Z\n');
-    const live = realQuotaObservations(machine, { full: false, mine: '/mine' }, NOW);
-    expect(live.observations).toHaveLength(1);
-    expect(live.observations[0]).toMatchObject({ account: 'google-antigravity', pool: 'claude-gpt', source: 'cli usage' });
+    try {
+      const live = await realQuotaObservations(machine, { full: false, mine: '/mine' }, NOW);
+      expect(live.observations).toHaveLength(1);
+      expect(live.observations[0]).toMatchObject({ account: 'google-antigravity', pool: 'claude-gpt', source: 'cli usage' });
+    } finally {
+      setUsageExec(null);
+    }
   });
 });
 
@@ -646,7 +745,7 @@ seats:
     const code = await runUsage(['--tree'], io, {
       home,
       now: () => new Date(NOW),
-      observe: (machine, view) => {
+      observe: async (machine, view) => {
         expect(machine.teams).toHaveLength(1);
         views.push(view.full ? 'full' : 'restricted');
         return {
