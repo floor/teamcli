@@ -23,7 +23,7 @@
 // 3. Status waiters are strictly read-only and never send text or keys into any pane.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import type { TeamFile } from '../file/types.ts';
 import {
   isHerdrAgentStatus,
@@ -38,7 +38,7 @@ import {
 } from '../herdr.ts';
 import { leadSeatsOf, recipientsForEvent, type TeamRoutingRoles } from '../bus/kinds.ts';
 import { logLine } from '../log.ts';
-import { listUnread } from '../mcp/inbox.ts';
+import { probeUnreadWork } from '../mcp/inbox.ts';
 import { ALARM_PIN_STANDING, queueAlarm } from '../alarms/outbox.ts';
 import { appendEvent, eventLogPath, type EventAppendInput, type SignedEventRecord } from '../bus/log.ts';
 import { writeRuntimeMailboxRecord } from '../bus/owner.ts';
@@ -499,7 +499,9 @@ export type SeatStatusEngine = {
   refresh(next: TeamFile): void;
 };
 
-/** The first kind of work `seatName` has open on disk under `root`, in words, or null:
+type OpenWorkOptions = { project?: string; home?: string; lead?: string; unreadableMail?: (folder: string) => void };
+
+/** The first confirmed kind of work `seatName` has open on disk under `root`, in words, or null:
  *  1. Active lease in `.agents/leases/<id>.json` (`lease.seat === seatName && Date.parse(lease.until) > atMs`)
  *  2. Assigned worktree (`worktrees[task].seat === seatName`) or temporary seat task in `.agents/state.json`
  *  3. Unread mail in the seat's inbox, excluding its startup brief.
@@ -509,7 +511,7 @@ export function seatOpenWorkOnDisk(
   session: string,
   seatName: string,
   atMs: number,
-  options?: { project?: string; home?: string; lead?: string },
+  options?: OpenWorkOptions,
 ): string | null {
   const agentsDir = existsSync(join(root, '.agents')) ? join(root, '.agents') : root;
 
@@ -552,16 +554,15 @@ export function seatOpenWorkOnDisk(
     // Ignore unreadable state.
   }
 
-  // 3. Use the same listing the seat sees, without queue annotation or its lock.
-  const mail = listUnread(
+  // 3. Check each live mail folder for the first verified unread record.
+  const mail = probeUnreadWork(
     seatMailDirIn(agentsDir, session, seatName),
     { to: seatName, root, session, ...(options?.lead === undefined ? {} : { lead: options.lead }) },
     options?.home ?? homedir(),
-    undefined,
-    undefined,
-    { queue: 'skip' },
+    (id) => id === briefId || supersededBriefs.has(id),
   );
-  if (mail.some(({ id }) => id !== briefId && !supersededBriefs.has(id))) return 'unread mail';
+  for (const folder of mail.unreadable) options?.unreadableMail?.(folder);
+  if (mail.kind === 'unread') return 'unread mail';
 
   // 4. Open `work.claimed` in `events.jsonl` (store or `.agents`) not yet closed by `work.done` or `work.released`.
   const candidateEventPaths = [
@@ -612,7 +613,7 @@ export function seatHasAssignedWorkOnDisk(
   session: string,
   seatName: string,
   atMs: number,
-  options?: { project?: string; home?: string; lead?: string },
+  options?: OpenWorkOptions,
 ): boolean {
   return seatOpenWorkOnDisk(root, session, seatName, atMs, options) !== null;
 }
@@ -710,29 +711,29 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
   const assignedSeatSet = input.assignedSeats !== undefined
     ? (input.assignedSeats instanceof Set ? input.assignedSeats : new Set(input.assignedSeats))
     : undefined;
+  const unreadableMailLogged = new Set<string>();
 
   function hasAssignedWorkForSeat(seatName: string, atMs: number): boolean {
-    if (input.hasAssignedWork !== undefined && input.hasAssignedWork(seatName, atMs)) return true;
-    if (assignedSeatSet !== undefined && assignedSeatSet.has(seatName)) return true;
-    if (
-      input.root !== undefined
-      && seatHasAssignedWorkOnDisk(input.root, session, seatName, atMs, {
-        project: team.project,
-        home: input.home,
-        lead: team.orchestrator,
-      })
-    ) {
-      return true;
-    }
-    return false;
+    return openWorkOfSeat(seatName, atMs) !== null;
   }
 
   /** What the seat has open, in words, or null: the injected readings first, then the disk. */
   function openWorkOfSeat(seatName: string, atMs: number): string | null {
     if (input.hasAssignedWork !== undefined && input.hasAssignedWork(seatName, atMs)) return 'assigned work';
     if (assignedSeatSet !== undefined && assignedSeatSet.has(seatName)) return 'assigned work';
-    if (input.root === undefined) return null;
-    return seatOpenWorkOnDisk(input.root, session, seatName, atMs, { project: team.project, home: input.home, lead: team.orchestrator });
+    const root = input.root;
+    if (root === undefined) return null;
+    return seatOpenWorkOnDisk(root, session, seatName, atMs, {
+      project: team.project, home: input.home, lead: team.orchestrator,
+      unreadableMail: (folder) => {
+        if (unreadableMailLogged.has(folder)) return;
+        try {
+          logLine(join(root, '.agents'), 'watch', team.orchestrator,
+            `${seatName}: unread mail is unknown because ${relative(root, folder)} could not be read`, new Date(atMs));
+          unreadableMailLogged.add(folder);
+        } catch { /* The log is best effort. */ }
+      },
+    });
   }
 
   /** The whole team's idle episode: when its last seat went idle, and whether it was told. */
