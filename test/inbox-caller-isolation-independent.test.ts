@@ -1,7 +1,6 @@
 // Synthetic homes, messages and process ancestry only; never herdr, an owner's CLI or signals.
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
-import { EventEmitter } from 'node:events';
-import { execFileSync, type ChildProcess } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -16,7 +15,7 @@ process.env.HOME = suiteHome;
 const { registerInbox } = await import('../src/mcp/register.ts');
 const { profileFor } = await import('../src/profiles/index.ts');
 const { launchCommand } = await import('../src/profiles/profile.ts');
-const { runMcpServe, restartSelf } = await import('../src/mcp/serve.ts');
+const { runMcpServe, SERVE_REPLACEMENT_ENV } = await import('../src/mcp/serve.ts');
 const { signRecord } = await import('../src/send/record.ts');
 const { upsertTeam, teamIdOf } = await import('../src/registry/teams.ts');
 const { emptySession, updateState } = await import('../src/state.ts');
@@ -225,17 +224,14 @@ test('channel push re-proves an epoch changed after startup before publishing a 
 });
 
 test('an install handoff preserves the replacement server own-seat route', async () => {
-  message(); let oldServerAlive = true;
-  const child = new EventEmitter() as ChildProcess;
-  child.unref = () => {};
-  restartSelf({ spawnChild: (() => child) as never, exit: () => { oldServerAlive = false; }, say: () => {} });
-  // spawn is the production handoff seam. The new process stays alive after the old parent
-  // exits; on Unix it is reparented, so the former CLI/herdr ancestors are no longer ancestors.
-  child.emit('spawn');
+  message();
   const caller = ioFor(); const placedSources = caller.io.callerSources!;
+  caller.io.env = { [SERVE_REPLACEMENT_ENV]: '1' };
   caller.io.callerSources = session => {
     const source = placedSources(session);
-    return { ...source, ancestors: () => oldServerAlive ? source.ancestors() : [{ pid: 90, name: 'bun' }, { pid: 1, name: 'launchd' }] };
+    // The stable parent sits below the original CLI, shell and Herdr, just as the real
+    // supervisor process proved across replacements in mcp-supervisor.test.ts.
+    return { ...source, ancestors: () => [{ pid: 90, name: 'bun' }, ...(source.ancestors() ?? [])] };
   };
   const result = await serve(ownOptions(), caller.io);
   expect(result.code, caller.error()).toBe(0);
@@ -301,23 +297,4 @@ test('unexpected parent death makes the surviving replacement refuse subsequent 
   const result = await serve(ownOptions(), caller.io, lines);
   expect(result.code).toBe(0); expect(result.replies[0]?.result?.isError).not.toBe(true);
   expect(result.replies[1]?.result?.isError).toBe(true); expect(existsSync(join(drop, id + '.read.json'))).toBe(false);
-});
-for (const termination of [0, 7, null] as const) test(`replacement exit ${termination} ends its parent once without a respawn loop`, () => {
-  const child = new EventEmitter() as ChildProcess; let starts = 0, unrefs = 0; const exits: number[] = [];
-  child.unref = () => { unrefs++; };
-  restartSelf({ spawnChild: (() => { starts++; return child; }) as never, exit: code => { exits.push(code); }, say: () => {} });
-  child.emit('spawn'); expect(exits).toEqual([]); expect(unrefs).toBe(0);
-  child.emit('exit', termination, termination === null ? 'SIGKILL' : null);
-  child.emit('exit', termination, null);
-  expect(exits).toEqual([termination ?? 1]); expect(starts).toBe(1);
-});
-test('production default exit handler preserves a replacement nonzero code', () => {
-  const child = new EventEmitter() as ChildProcess; child.unref = () => {};
-  const codes: unknown[] = [];
-  const stop = spyOn(process, 'exit').mockImplementation((code) => { codes.push(code); return undefined as never; });
-  try {
-    restartSelf({ spawnChild: (() => child) as never, say: () => {} });
-    child.emit('spawn'); child.emit('exit', 7, null);
-    expect(codes).toEqual([7]);
-  } finally { stop.mockRestore(); }
 });
