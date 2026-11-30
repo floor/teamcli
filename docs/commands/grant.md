@@ -130,20 +130,22 @@ send-only grant earlier builds wrote, byte for byte, and a read presented under 
     team grant --client desktop-assistant --entity floor --public-key /path/to/client.pub \
       --inbox --request --reason 'register the desktop assistant'
 
-The request files a card for the owner and prints the command to run after approval. The card
-shows the client, entity, recipient, reply access, exact UTC end, and the first 32 hex digits
+The request files one grant card for the owner and returns its `gr_…` id as `target` in JSON.
+The card shows the client, entity, recipient, reply access, exact UTC end, and the first 32 hex digits
 of the key’s SHA-256 fingerprint. The full card also shows the full fingerprint, key folder
 and team id. The owner can approve it once or deny it on the owner page,
 or answer with `team grant --approve-as-owner-seat <request-id> oui`. Touch ID must show the
 whole change. If it exceeds the prompt limit, the device refuses and reports the length.
 
-Run the same arguments with `--approval <request-id>` in place of `--request` and `--reason`.
-The signature binds the full public-key fingerprint, key directory, recipient, inbox choice and
+After the owner signs, run `team grant --execute <request-id>`. Repeating the original
+arguments with `--approval <request-id>` in place of `--request` and `--reason` also executes
+the same request. The signature binds the full public-key fingerprint, key directory, recipient, inbox choice and
 exact end date. The date is set when the card is filed, subject to the owner’s duration policy.
 Approval keeps that date and checks that the current policy still permits it. A replacement key
 or changed recipient requires a fresh request. `--dry-run` checks approval without spending it.
-This form takes no explicit expiry, recipient or extra operation. Existing scoped conversational
-grants still use their own request flow.
+The owner can defer the request on the owner page. A plain request takes no explicit expiry,
+recipient or extra operation and requires a single-use owner-seat signature. The signed
+`grant-emission` policy still governs scoped conversational requests.
 
 ## An up or down grant
 

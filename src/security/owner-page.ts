@@ -22,7 +22,7 @@ import { addOwnerSigner, answerDeadline, deferralUntil, ownerSeatMessages, owner
 import { grantCard, ownerActionCard, ownerActionDetails, teamCreateCard, teamCreateDetails } from '../client/approval-card.ts';
 import { actionRequestsFolder, approveTeamCreate, readTeamCreateRecord, TEAM_CREATE_ID_PATTERN, TEAM_CREATE_TTL_MS, teamCreateSummary, type TeamCreateParams } from '../client/team-create.ts';
 import { approveOwnerAction, EXACT_ANSWER_ACTIONS, OWNER_ACTION_ID_PATTERN, OWNER_ACTION_TTL_MS, OWNER_ACTIONS, ownerActionSummary, readOwnerActionRecord, type OwnerAction, type OwnerActionParams } from '../client/owner-action.ts';
-import { answerChoiceOf, approveAsOwnerSeat, deferUntilOf, GRANT_REQUEST_ID_PATTERN, GRANT_REQUEST_TTL_MS, grantRequestsFolder, pendingGrantPrompt } from '../client/emission.ts';
+import { answerChoiceOf, approveAsOwnerSeat, boundGrantCard, deferUntilOf, GRANT_REQUEST_ID_PATTERN, GRANT_REQUEST_TTL_MS, grantRequestsFolder, pendingGrantPrompt } from '../client/emission.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { writeFileSync } from '../host/guarded-fs.ts';
 import { openRequestLink } from '../client/request-link.ts';
@@ -99,7 +99,7 @@ function isTeamCreate(summary: unknown): summary is TeamCreateParams {
   return typeof summary === 'object' && summary !== null && (summary as { kind?: string }).kind === 'team-create';
 }
 
-type GrantCard = { text?: string; master?: boolean; up?: unknown; expires?: string | null };
+type GrantCard = { text?: string; master?: boolean; up?: unknown; expires?: string | null; onceOnly?: boolean };
 
 function isGrantCard(summary: unknown): summary is GrantCard {
   return typeof summary === 'object' && summary !== null && typeof (summary as { text?: unknown }).text === 'string';
@@ -139,7 +139,7 @@ export function ownerPageRequest(message: { request_id: string; text?: string; k
   }
   if (kind === 'grant-confirmation' || id.startsWith('gr_')) {
     const grant = isGrantCard(summary) ? summary : null;
-    const onceOnly = grant !== null && (grant.master === true || grant.up != null || grant.expires === null);
+    const onceOnly = grant !== null && (grant.onceOnly === true || grant.master === true || grant.up != null || grant.expires === null);
     const prompt = grantPrompt ?? (typeof (summary as { prompt?: unknown } | null)?.prompt === 'string' ? (summary as { prompt: string }).prompt : null);
     const card = grantCard({ prompt: prompt ?? msg('card.grant.question'), ...(grant?.master === true ? { master: true } : {}), ...(grant?.up != null ? { up: true } : {}) });
     const full = grant?.text ?? strippedPrompt(text);
@@ -326,6 +326,11 @@ export function ownerPageHandler(options: OwnerPageOptions & { port: number; tok
       if (typeof record === 'string') return unreadable(record);
       const text = `Team request ${id}: ${teamCreateSummary(record.params)}`;
       return { ...ownerPageRequest({ request_id: id, kind: 'team-create-confirmation', text, summary: record.params, params_sha256: record.params_sha256 }), shown: record.params_sha256 };
+    }
+    const bound = boundGrantCard(home, id, now());
+    if (bound !== null) {
+      const text = `Grant request ${id}: ${bound.summary.text}`;
+      return { ...ownerPageRequest({ request_id: id, kind: 'grant-confirmation', text, summary: bound.summary }, bound.prompt), shown: bound.hash };
     }
     const card = ownerPageRequest(m, GRANT_REQUEST_ID_PATTERN.test(id) ? pendingGrantPrompt(home, id, now(), webauthnSignerName()) : null);
     const shown = currentHash(id);

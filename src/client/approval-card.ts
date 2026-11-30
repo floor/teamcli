@@ -80,6 +80,17 @@ export function cardPrompt(card: ApprovalCard): string {
   return `${base} — ${card.changeShort ?? card.change}`;
 }
 
+/** The full change and the required device text for a bound plain client grant. */
+export function plainClientGrantChange(input: { client: string; entity: string; recipient: string; fingerprint: string; inbox: boolean; expires: string; keyDir: string; teamId: string }): { change: string; deviceChange: string } {
+  const end = `${input.expires.slice(0, 10)} ${input.expires.slice(11, -1)} UTC`;
+  const replies = input.inbox ? 'read its own replies' : 'no inbox';
+  const terms = `client ${bare(input.client)}, entity ${bare(input.entity)} — send to ${bare(input.recipient)}@${bare(input.entity)}, ${replies} — ends ${end}`;
+  return {
+    deviceChange: `${terms} — key SHA-256 ${input.fingerprint.slice(0, 32)}`,
+    change: `${terms} — key SHA-256 ${input.fingerprint} — key folder ${quoted(input.keyDir)} — team id ${bare(input.teamId)}`,
+  };
+}
+
 /** The first twelve hex digits of the SHA-256 of `text`: the digest a short form names. */
 export function shortDigest(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex').slice(0, 12);
@@ -263,13 +274,7 @@ export function ownerActionChange(action: string, words: readonly string[] | und
     if (client === undefined || entity === undefined || recipient === undefined || keyDir === undefined || teamId === undefined) return null;
     if (fingerprint === undefined || !/^[0-9a-f]{64}$/.test(fingerprint) || (inbox !== 'true' && inbox !== 'false')) return null;
     if (expires === undefined || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(expires)) return null;
-    const end = `${expires.slice(0, 10)} ${expires.slice(11, -1)} UTC`;
-    const replies = inbox === 'true' ? 'read its own replies' : 'no inbox';
-    const terms = `client ${bare(client)}, entity ${bare(entity)} — send to ${bare(recipient)}@${bare(entity)}, ${replies} — ends ${end}`;
-    return {
-      deviceChange: `${terms} — key SHA-256 ${fingerprint.slice(0, 32)}`,
-      change: `${terms} — key SHA-256 ${fingerprint} — key folder ${quoted(keyDir)} — team id ${bare(teamId)}`,
-    };
+    return plainClientGrantChange({ client, entity, recipient, fingerprint, inbox: inbox === 'true', expires, keyDir, teamId });
   }
   if (action === 'team-register-reattach') {
     // The pane, the folder its CLI runs in, the seat and the team: what the owner's own
@@ -398,7 +403,7 @@ function lastSegment(word: string): string | undefined {
  * `…` when cut. A caller's reason cannot put a machine path, a control sequence or a line of its
  * own on the card.
  */
-function shortReason(reason: string): string {
+export function shortReason(reason: string): string {
   const why = reason
     .replace(ESCAPE_SEQUENCE, '')
     .replace(CONTROL_CHARS, ' ')
