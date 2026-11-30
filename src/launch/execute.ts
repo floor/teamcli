@@ -2414,8 +2414,7 @@ export async function executePlan(
           if (kind === 'unknown' && !freshAfterMissing) {
             const ran = launchedCommands.get(op.seat);
             const fresh = ran !== undefined && namedResumeTarget(op.cli ?? '', ran) ? withoutResume(op.cli ?? '', ran) : null;
-            const shellBackNow = (): boolean => back === true
-              || paneHoldsOnlyShell(host.processInfo?.(session, here.pane, true));
+            const shellBackNow = (): boolean => paneHoldsOnlyShell(host.processInfo?.(session, here.pane, true));
             const screen = fresh === null || !shellBackNow() ? null : (host.paneText?.(session, here.pane) ?? null);
             if (fresh !== null && screen !== null && conversationMissingOnScreen(op.cli ?? '', plainPaneText(screen)) && (options?.noFreshFallback?.has(op.seat) === true || standingThreads.has(op.seat))) {
               // No fresh conversation for this seat: it is left at its shell and said as such. A

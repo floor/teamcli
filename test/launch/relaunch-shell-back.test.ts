@@ -121,11 +121,10 @@ describe('the runtime relaunch types only once the CLI is gone', () => {
     });
   }
 
-  test('herdr reading the shell back is enough without a process read', async () => {
+  test('herdr reporting the shell back still needs the process identity', async () => {
     const { host, runs } = hostOf({ front: 'unread' });
     await executePlan(steps(), 'acme', host);
-    expect(runs.length).toBe(2);
-    expect(runs[1]).not.toContain('--resume');
+    expect(runs.length).toBe(1);
   });
 
   test('a pane whose foreground cannot be read is not taken as gone: no fresh line is typed', async () => {
