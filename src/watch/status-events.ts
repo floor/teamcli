@@ -47,6 +47,7 @@ import { readEntityOrchestrator } from '../bus/seats.ts';
 import type { BusPublishOutcome } from '../bus/server.ts';
 import { EVENT_THRESHOLDS } from '../policy/events.ts';
 import { herdrUnreliable } from '../profiles/index.ts';
+import { heldWakeRefusal } from '../quota/limit-reset.ts';
 import { readTeams, teamIdOf } from '../registry/teams.ts';
 import { isReadOrCleared, readRecord, RECEIPT_STATUSES, sameFolder, verifyRecord, type StatusContext } from '../send/record.ts';
 import { readState } from '../state.ts';
@@ -841,7 +842,15 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
     // judged by its status: that gate is about typing, not about work.
     const working = input.nativeWorking?.() ?? new Set<string>();
     let since = 0;
+    const quota = new Map<string, NonNullable<ReturnType<typeof heldWakeRefusal>>>();
+    const dir = input.root === undefined ? undefined : join(input.root, '.agents');
     for (const seat of members) {
+      const refusal = dir === undefined ? undefined : heldWakeRefusal(dir, session, seat.name);
+      if (refusal?.quota === true) {
+        quota.set(seat.name, refusal);
+        since = Math.max(since, refusal.since);
+        continue;
+      }
       const state = states.get(seat.name)!;
       const quiet = quietSince.get(seat.name);
       if ((state.status !== 'idle' && state.status !== 'done') || quiet === undefined || working.has(seat.name)) {
@@ -860,10 +869,12 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
     const open: string[] = [];
     for (const seat of members) {
       const what = openWorkOfSeat(seat.name, atMs);
-      if (what !== null) open.push(`${seat.name} (${what})`);
+      const refusal = quota.get(seat.name);
+      if (what !== null) open.push(`${seat.name} (${what}${refusal === undefined ? '' : ', out of quota'})`);
     }
     if (open.length === 0) return;
-    const why = `every seat, the lead included, has been idle for ${minutes(atMs - since)} minutes with open work: ${open.join('; ')}`;
+    const word = quota.size === 0 ? 'idle' : 'idle or out of quota';
+    const why = `every seat, the lead included, has been ${word} for ${minutes(atMs - since)} minutes with open work: ${open.join('; ')}`;
     const outcome = climbUnreadLead({
       home: input.home, root: input.root, project: team.project, seat: team.orchestrator,
       episode: new Date(since).toISOString().replace(/[^0-9A-Za-z]/g, ''), why, at: new Date(atMs).toISOString(),

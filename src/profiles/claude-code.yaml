@@ -404,10 +404,12 @@ screen:
         - '^\s{2,}https://www\.kimi\.com/settings/subscription\?tab=quota\s*$'
       all:
         - '^\s*[⏺●]\s+API Error: Request rejected \(429\) · You.ve reached your monthly usage limit for this billing cycle\.'
-      at_composer: true
+      at_composer: empty
+      reason: 'monthly usage limit'
     - any:
         - '^\s*✻ 429 You.ve reached your monthly usage limit for this billing cycle\..* · retrying in \d+s · attempt \d+/\d+\s*$'
-      at_composer: true
+      at_composer: empty
+      reason: 'monthly usage limit'
     # The retained rejected-line capture reads above the box. `at_composer` keeps a quoted
     # sentence with later prose under it from becoming the wall; the reset time the TUI wraps
     # onto its own row below the sentence (digits, no letters) is the one continuation allowed,

@@ -607,7 +607,7 @@
         {
           "if": {
             "required": ["at_composer"],
-            "properties": { "at_composer": { "const": true } }
+            "properties": { "at_composer": { "enum": [true, "empty"] } }
           },
           "then": {
             "anyOf": [{ "required": ["any"] }, { "required": ["all"] }],
@@ -634,7 +634,7 @@
         "below_last_rule": { "type": "string", "maxLength": 200 },
         "without_rule": { "type": "boolean" },
         "live": { "type": "boolean", "description": "an any/all rule read on the live region alone: the composer's own rows and the newest turn above them, never a turn the window has scrolled past" },
-        "at_composer": { "type": "boolean", "description": "an any/all rule read on the block of rows directly above the composer alone: blanks are skipped, every non-blank row of the block must match the rule, and the block ends at the first row that does not (or at the profile's turn_end). A composer that cannot be read leaves the whole window to the rule, so a wall already held stays held" },
+        "at_composer": { "enum": [true, false, "empty"], "description": "Read an any/all rule directly above the composer. The empty form requires a readable idle box. The true form falls back to the whole window if the composer cannot be read." },
         "none_after": {
           "type": "object",
           "additionalProperties": false,

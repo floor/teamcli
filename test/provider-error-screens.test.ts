@@ -38,6 +38,7 @@ describe('Claude Code provider errors', () => {
     const retry = "✻ 429 You've reached your monthly usage limit for this billing cycle. Your quota will reset in … · retrying in 34s · attempt 7/10";
     expect(readScreen('claude-code', `${error}\n${wrap}\n\n${claudeBox('')}`)).toMatchObject({ kind: 'rate limit', reset: null });
     expect(readScreen('claude-code', `${retry}\n\n${claudeBox('')}`)).toMatchObject({ kind: 'rate limit', reset: null });
+    expect(readScreen('claude-code', `${retry}\n\n${claudeBox('draft')}`).kind).toBe('unsent');
     expect(readScreen('claude-code', `❯ ${error}\n${wrap}\nThe next step continued.\n${claudeBox('')}`).kind).toBe('idle');
   });
 

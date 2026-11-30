@@ -471,7 +471,7 @@ export function classifyLines(data: ScreenData, lines: string[], clockOrOptions?
     const tick = () => now() - start > budget;
     const plain = plainLines(lines);
     const live = () => liveRegion(data, plain, lines, tick, expectedCwd, home);
-    const edge = (patterns: LinePattern[]) => composerEdgeBlock(data, plain, lines, tick, patterns, expectedCwd, home);
+    const edge = (patterns: LinePattern[], empty: boolean) => composerEdgeBlock(data, plain, lines, tick, patterns, empty, expectedCwd, home);
 
     // Rule (a): Every hatch predicate is monotone toward caution: hatch OR data, for working,
     // every dialog (trust, permission, the CLI's own exit question, question, a vendor notice,
@@ -533,7 +533,7 @@ export function classifyLines(data: ScreenData, lines: string[], clockOrOptions?
             // row shows quota left. Any window with none left, or no readable prompt, keeps
             // the wall.
             if (name === 'rate_limit' && limitAbovePromptIsHistory(data, plain, lines, tick, expectedCwd, home)) continue;
-            const block = rule.atComposer ? edge([...(rule.any ?? []), ...(rule.all ?? [])]) : null;
+            const block = rule.atComposer ? edge([...(rule.any ?? []), ...(rule.all ?? [])], rule.atComposer === 'empty') : null;
             if (name === 'unknown') return { kind: 'unknown', provenance: rule.added === true ? 'custom' : 'profile' };
             if (name === 'login') {
               const under = compose(data, plain, lines, tick, expectedCwd, home);
@@ -747,7 +747,7 @@ export function composeLines(data: ScreenData, lines: string[], clockOrOptions?:
     const tick = () => now() - start > budget;
     const plain = plainLines(lines);
     const live = () => liveRegion(data, plain, lines, tick, expectedCwd, home);
-    const edge = (patterns: LinePattern[]) => composerEdgeBlock(data, plain, lines, tick, patterns, expectedCwd, home);
+    const edge = (patterns: LinePattern[], empty: boolean) => composerEdgeBlock(data, plain, lines, tick, patterns, empty, expectedCwd, home);
 
     const composerFn = getProfileFn(data.profile, 'composer');
     if (composerFn !== undefined) {
@@ -953,11 +953,13 @@ function composerEdgeBlock(
   styled: string[],
   tick: () => boolean,
   patterns: LinePattern[],
+  empty: boolean,
   expectedCwd?: string | null,
   home?: string,
 ): number[] | null {
   if (patterns.length === 0) return null;
   const hit = compose(data, plain, styled, tick, expectedCwd, home);
+  if (empty && hit.kind !== 'idle') return [];
   if (hit.kind === 'stop' || hit.kind === 'unknown') return null;
   const block: number[] = [];
   let at = hit.from - 1;
@@ -992,7 +994,7 @@ function printedValueRow(line: string): boolean {
   return /\d/.test(line) && !/\p{L}/u.test(line);
 }
 
-function ruleMatches(data: ScreenData, lines: string[], rule: Rule, tick: () => boolean, live?: () => Set<number> | null, edge?: (patterns: LinePattern[]) => number[] | null): boolean | 'stop' {
+function ruleMatches(data: ScreenData, lines: string[], rule: Rule, tick: () => boolean, live?: () => Set<number> | null, edge?: (patterns: LinePattern[], empty: boolean) => number[] | null): boolean | 'stop' {
   const where = rule.onFooter ? [footerLine(data, lines)] : lines;
   const inWindow = where === lines;
   // A `live` rule's patterns are read on the live region alone, so a sentence the transcript
@@ -1005,7 +1007,7 @@ function ruleMatches(data: ScreenData, lines: string[], rule: Rule, tick: () => 
   let region: Set<number> | null = null;
   if (rule.atComposer && inWindow) {
     const patterns = [...(rule.any ?? []), ...(rule.all ?? [])];
-    const block = edge?.(patterns) ?? null;
+    const block = edge?.(patterns, rule.atComposer === 'empty') ?? null;
     if (block !== null) region = new Set(block);
   } else if (rule.live && inWindow) {
     region = live?.() ?? null;

@@ -47,7 +47,8 @@ import { defaultWatch } from '../src/file/sections/watch.ts';
 import { declaredUnreadAfter, UNREAD_AFTER_PULL_SECONDS, UNREAD_AFTER_WAKEABLE_SECONDS, unreadWindowSeconds } from '../src/watch/rhythm.ts';
 import { wakeAttemptOf } from '../src/watch/wake-attempt.ts';
 import { incarnationOf, prepareAttemptAs } from '../src/queue/wake-attempt.ts';
-import { readLimitWake } from '../src/quota/limit-reset.ts';
+import { limitLaunchOf, readLimitWake } from '../src/quota/limit-reset.ts';
+import { applyBlockingNotices } from '../src/watch/blocking-notice.ts';
 import { reportStuckSeats, reportUnreadDrops, reportedPath, wakeBackoffMs, wakeLinesPath, wakeRetryDelayMs, WAKE_SLOW_MAX_AGE_MS, wakePath, wakeTryPath, wakeUnreadDrops } from '../src/watch/unread.ts';
 import { wakeClearPath, wakeHoldOf } from '../src/watch/wake-limit.ts';
 import { nativeHeldSeats } from '../src/watch/idle-work.ts';
@@ -4210,6 +4211,46 @@ describe('a seat out of quota or with a full context takes no typed wake', () =>
       expect(heldLines()[0]).toContain('1 unread message stays in the inbox');
     });
   }
+});
+
+test('a known Kimi wall holds new mail and spends one guarded probe per day or new launch', async () => {
+  const made = world();
+  const team = teamOf(teamText(made.root, lobbyDir(made.home)).replace('operator: helper\n', 'operator: lead\n'));
+  const launch = (shell: number): void => updateState(made.dir, (state) => {
+    state.sessions.acme = { seats: { helper: { stage: 'ready' as const, pane: 'helper-pane', launched: { shell, cli: [shell + 1] } } } } as never;
+  });
+  const heldAt = (now: number) => applyBlockingNotices(made.dir, {
+    session: 'acme', now, launchOf: (seat) => limitLaunchOf(made.dir, 'acme', seat),
+    reports: [{ key: 'rate-limit:helper', text: 'helper is out of quota, no reset known', to: 'orchestrator' }],
+    seats: [{ name: 'helper', state: 'wall', refusal: { key: 'monthly usage limit', quota: true, reset: null } }],
+  });
+  launch(100);
+  const start = NOW.getTime();
+  const day = 24 * 60 * MIN;
+  expect(heldAt(start).reports).toHaveLength(1);
+  expect(heldAt(start + MIN).reports).toEqual([]);
+  const drops = seedMessage(made, 'acme', 'helper', UNREAD_A, 'from owner\n\nwaiting', new Date(start + MIN));
+  const retry = "✻ 429 You've reached your monthly usage limit for this billing cycle. Your quota will reset in … · retrying in 34s · attempt 7/10";
+  const one = pane(`${retry}\n\n${claudeBox('')}`);
+  const sources = typedSources(one, async (_pane, line, _cli, _session, options) => {
+    if (options?.beforeFirstKey?.() !== true) throw new Error('an unclaimed quota probe reached the typed wake');
+    one.typed.push(line);
+    return { delivered: false, typed: true, tries: 1, reason: 'the provider still refuses' };
+  });
+  const pass = (at: number) => wakeUnreadDrops(sceneOf(made, team, one, [], {
+    sources, live: liveWith('helper', 'helper-pane'), now: new Date(at),
+  }), { unreadAfter: 0 });
+  await pass(start + day - 1);
+  expect(one.typed).toEqual([]);
+  await pass(start + day);
+  await pass(start + day + MIN);
+  expect(one.typed).toHaveLength(1);
+  expect(existsSync(join(drops, UNREAD_A))).toBe(true);
+  launch(200);
+  heldAt(start + day + 2 * MIN);
+  await pass(start + day + 2 * MIN);
+  await pass(start + day + 3 * MIN);
+  expect(one.typed).toHaveLength(2);
 });
 
 describe('a seat whose usage wall is past its own reset', () => {

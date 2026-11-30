@@ -1,9 +1,11 @@
 // The live quota sources: a seat's status row or quota screen read through herdr, and a CLI's own
 // bounded usage command for visible paid accounts and the default accounts of visible seats.
 import { stripSgr } from '../ansi.ts';
+import { join } from 'node:path';
 import { PANE_WINDOW, paneRead } from '../herdr.ts';
 import { figuresOf, type QuotaPattern } from '../profiles/quota.ts';
 import { quotaWith } from '../profiles/overrides.ts';
+import { heldWakeRefusal } from '../quota/limit-reset.ts';
 import { readScreen, statusRow } from '../watch/screen.ts';
 import type { CostObservation, QuotaObservation } from './quota.ts';
 import { PANE_UNREAD } from './quota.ts';
@@ -105,14 +107,19 @@ export async function observeQuota(machine: MachineUsage, view: UsageView, sourc
       }
       // Every seat whose pane did not read is named on the pane note: two seats sharing a pane
       // are two seat panes the report could not read.
-      if (screen === null) {
-        addNote(notes, PANE_UNREAD, seat.seat);
-        continue;
-      }
+      if (screen === null) addNote(notes, PANE_UNREAD, seat.seat);
       const target: SeatTarget = { seat: seat.seat, account: seat.account, ...(seat.pool ? { pool: seat.pool } : {}), cli: seat.cli };
       // Stamped with the session the pane was read in: a report that attributes a figure back
       // to its seat holds two teams' same-named seats apart.
-      for (const one of statusQuota(seat.cli, screen, target, now, quotaWith(seat.cli, []))) observations.push({ ...one, session });
+      const current = statusQuota(seat.cli, screen, target, now, quotaWith(seat.cli, []));
+      for (const one of current) observations.push({ ...one, session });
+      if (!current.some((one) => one.wall)) {
+        const held = heldWakeRefusal(join(team.root, '.agents'), session, seat.seat);
+        if (held?.quota === true) {
+          const reset = held.reset === null ? null : `${held.reset.kind} ${held.reset.value}`;
+          observations.push({ ...quotaWall(target, held.since, reset), session });
+        }
+      }
       const cost = statusCost(seat.cli, screen, target, now);
       if (cost !== null) costs.push({ ...cost, session });
     }
@@ -256,6 +263,23 @@ function wallOf(screen: string): { wall: boolean; reset: string | null } {
   return { wall: false, reset: null };
 }
 
+function quotaWall(target: SeatTarget, observedAt: number, resetText: string | null): QuotaObservation {
+  return {
+    account: target.account,
+    ...(target.pool ? { pool: target.pool } : {}),
+    window: null,
+    used: null,
+    left: null,
+    resetsAt: null,
+    resetText,
+    observedAt,
+    source: 'quota screen',
+    seat: target.seat,
+    margin: null,
+    wall: true,
+  };
+}
+
 /**
  * A pane's observations: the status row's figures and margins, and a wall when the screen says
  * the account is out — the classifier's own rate-limit screen first, then the owner's phrases.
@@ -307,21 +331,8 @@ export function statusQuota(cli: string, screen: string | null, target: SeatTarg
       ? kind.reset.kind === 'at' ? `at ${kind.reset.value}` : `in ${kind.reset.value}`
       : null;
     const printed = phrase.reset === null ? null : `at ${phrase.reset.replace(/^at\s+/i, '')}`;
-    const resetText = classified ?? printed;
-    found.push({
-      account: target.account,
-      ...(target.pool ? { pool: target.pool } : {}),
-      window: null,
-      used: null,
-      left: null,
-      resetsAt: null,
-      resetText,
-      observedAt: now,
-      source: 'quota screen',
-      seat: target.seat,
-      margin: null,
-      wall: true,
-    });
+    const noClock = kind.kind === 'rate limit' && (kind.reason === 'monthly usage limit' || kind.reason === 'repeated HTTP 429');
+    found.push(quotaWall(target, now, noClock ? null : classified ?? printed));
   }
   return found;
 }
