@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { generateKeyPairSync, sign as cryptoSign, type KeyObject } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { PINNED_TERMINAL_REASON, type Caller } from '../src/caller.ts';
 import { ownerActionHash, readOwnerActionRecord, type OwnerActionRecord } from '../src/client/owner-action.ts';
 import { cardPrompt, cardWhole, ownerActionCard, PROMPT_MAX, shortDigest } from '../src/client/approval-card.ts';
@@ -365,7 +365,7 @@ describe('the machine daemon on a machine whose owner seat is pinned', () => {
     const record = readOwnerActionRecord(s.server.home, id) as OwnerActionRecord;
     expect(record.params.words?.['team-daemon']).toEqual(['install', `home=${realpathSync(s.server.home)}`, `registered=${realpathSync(repo)}`, 'presence', 'effective-presence=on', 'effective-watch=off']);
     const carried = await carry(s, [id]);
-    expect(carried.signIo.err).toContain(`hosting the teams registered for this account (now "${realpathSync(repo)}"), with presence`);
+    expect(carried.signIo.err).toContain(`hosts this account's teams, now "${relative(realpathSync(s.server.home), realpathSync(repo))}", with presence`);
     expect((await answerOn(s, carried.answer)).code).toBe(0);
     // A dry run checks the answer and spends nothing.
     expect((await run(['install', '--presence', '--dry-run', '--approval', id])).code).toBe(0);

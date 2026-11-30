@@ -189,7 +189,7 @@ export function ownerActionChange(action: string, words: readonly string[] | und
     // flags over the installed unit's), or, on a plan written before those, the flags it names.
     const effective = (flag: string): boolean | null =>
       words.includes(`effective-${flag}=on`) ? true : words.includes(`effective-${flag}=off`) ? false : null;
-    const flags = ['presence', 'watch'].filter((flag) => effective(flag) ?? words.includes(flag));
+    const flags = ['presence', 'watch', 'send-server'].filter((flag) => effective(flag) ?? words.includes(flag));
     const with_ = flags.length > 0 ? `, with ${flags.join(' and ')}` : '';
     const forHome = `for home ${home === undefined ? 'this home' : quoted(home)}`;
     if (verb !== 'install') {
@@ -197,8 +197,11 @@ export function ownerActionChange(action: string, words: readonly string[] | und
       return { change: `${verb} ${forHome}`, changeShort: `${verb}, digest ${digest}, shown in full on screen` };
     }
     // The unit hosts whatever this account registers, at each start: the list is the one now.
-    const now = registered.length === 0 ? 'none registered now' : `now ${registered.map(quoted).join(', ')}`;
-    const change = `install ${forHome}, hosting the teams registered for this account (${now})${with_}`;
+    // A checkout under the home is named from it, so the whole list fits the prompt; any other is
+    // its whole path. Both are read together with the home the sentence starts with.
+    const underHome = (root: string): string => quoted(home !== undefined && root.startsWith(`${home}/`) ? root.slice(home.length + 1) : root);
+    const now = registered.length === 0 ? 'none' : registered.map(underHome).join(', ');
+    const change = `home ${home === undefined ? 'this home' : quoted(home)}; hosts this account's teams, now ${now}${with_}`;
     const digest = shortDigest(JSON.stringify({ verb, home: home ?? null, registered, flags }));
     const changeShort = `install, hosting the teams registered for this account (${registered.length} now)${with_}, digest ${digest}, shown in full on screen`;
     return { change, changeShort };
