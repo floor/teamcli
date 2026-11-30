@@ -110,6 +110,7 @@ const EN = {
   // One owner-signed send grant in the home's grants folder (src/send/grants.ts): one sender may
   // reach one receiver until the grant's expiry. The card's change line names the pair and the date.
   'card.what.team-send-grant': 'issue a send grant',
+  'card.what.team-client-grant': 'issue a client grant',
   'card.scope.send-grant': 'This machine · lets one sender reach one receiver',
   'card.scope.send-grant.machine': 'Machine {machine} · lets one sender reach one receiver',
   // A seat whose record lost its pane, re-attached to the pane it runs in (`team register --pane

@@ -27,6 +27,13 @@ expiring in at most seven days unless the owner's `client-grant-max-duration` po
 [`team revoke`](revoke.md). The client then sends with `team send --client`, signing each request
 with `client.key`. `team client` itself never signs a grant, a request or a drop.
 
+To register an allowed client without an owner-terminal command, run
+`team grant --client <id> --entity <entity> --public-key <file> --request`. Add `--inbox` if
+the client reads its own replies. The owner answers the card once, then you repeat the same
+arguments with `--approval <request-id>`. Keep the same public key for both steps. The grant
+reaches the entity’s orchestrator and ends at the UTC date on the card. See
+[plain client grant approval](grant.md#a-plain-client-grant-the-owner-approves-on-the-owner-seat).
+
 A grant that carries `--inbox` also admits the read side: the client runs
 `team messages --client <grant-file> --key <key-file>` to see the replies a seat wrote on the
 threads it opened, and `--ack <id>` to write the read receipt. The read is a signed request too,

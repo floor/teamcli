@@ -100,6 +100,9 @@ describe('the approval card', () => {
       } else if (action === 'team-send-grant') {
         // A send grant lives in this machine's grants folder, no team's.
         expect(scope).toBe('This machine · lets one sender reach one receiver');
+      } else if (action === 'team-client-grant') {
+        // The entity and reach are already in the grant's change line.
+        expect(scope).toBe('');
       } else if (action === 'team-register-reattach') {
         // A re-attach writes one seat's record of the team: its pane and process identity.
         expect(scope).toBe("Team demo · records one seat's pane");

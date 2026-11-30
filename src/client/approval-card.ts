@@ -55,6 +55,8 @@ export type ApprovalCard = {
   /** The change as the signing prompt carries it when `change` does not fit: the operation, the
    *  target, the value's length and a digest of the exact value the owner was shown in full. */
   changeShort?: string;
+  /** The required device text when the full card also shows supporting identifiers and paths. */
+  deviceChange?: string;
   /** The target and requester for a config prompt, which always carries the whole change. */
   configPrompt?: string;
 };
@@ -72,6 +74,7 @@ export function cardPrompt(card: ApprovalCard): string {
   // A card with an exact change gives the prompt's room to the change: the title and the scope
   // name what and where, and the question (who asked, and why) stays on the screen's whole card.
   const base = [card.title, ...(card.scope === undefined ? [] : [card.scope])].join(' — ');
+  if (card.deviceChange !== undefined) return `${base} — ${card.deviceChange}`;
   const whole = `${base} — ${card.change}`;
   if (whole.length <= PROMPT_MAX) return whole;
   return `${base} — ${card.changeShort ?? card.change}`;
@@ -152,7 +155,8 @@ export function cardWhole(card: ApprovalCard): string {
 
 /** Whether the signing prompt itself carries the card's exact change whole. */
 export function promptCarriesChange(card: ApprovalCard): boolean {
-  return card.change === undefined || cardPrompt(card).includes(card.change);
+  const required = card.deviceChange ?? card.change;
+  return required === undefined || cardPrompt(card).includes(required);
 }
 
 /** A bound word `key=value`, read back. */
@@ -213,7 +217,7 @@ function configChange(action: ConfigAction, words: readonly string[], home?: str
 }
 
 /** The exact change for an action whose bound words must appear on the card. */
-export function ownerActionChange(action: string, words: readonly string[] | undefined, home?: string): { change: string; changeShort?: string } | null {
+export function ownerActionChange(action: string, words: readonly string[] | undefined, home?: string): Pick<ApprovalCard, 'changeShort' | 'deviceChange'> & { change: string } | null {
   if (words === undefined || words.length === 0) return null;
   if (isConfigAction(action)) return configChange(action, words, home);
   if (action === 'team-general-grant' && namesPinnedGrant(words)) {
@@ -245,6 +249,26 @@ export function ownerActionChange(action: string, words: readonly string[] | und
     return {
       change: `let ${quoted(from)} send to ${quoted(to)} until ${quoted(expires)}, ${named}`,
       changeShort: `${quoted(from)} to ${quoted(to)} until ${quoted(expires)}, digest ${shortDigest(JSON.stringify({ name, from, to, expires }))}`,
+    };
+  }
+  if (action === 'team-client-grant') {
+    const client = boundValue(words, 'client');
+    const entity = boundValue(words, 'entity');
+    const recipient = boundValue(words, 'recipient-seat');
+    const fingerprint = boundValue(words, 'key-sha256');
+    const inbox = boundValue(words, 'inbox');
+    const expires = boundValue(words, 'expires');
+    const keyDir = boundValue(words, 'key-dir');
+    const teamId = boundValue(words, 'team-id');
+    if (client === undefined || entity === undefined || recipient === undefined || keyDir === undefined || teamId === undefined) return null;
+    if (fingerprint === undefined || !/^[0-9a-f]{64}$/.test(fingerprint) || (inbox !== 'true' && inbox !== 'false')) return null;
+    if (expires === undefined || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(expires)) return null;
+    const end = `${expires.slice(0, 10)} ${expires.slice(11, -1)} UTC`;
+    const replies = inbox === 'true' ? 'read its own replies' : 'no inbox';
+    const terms = `client ${bare(client)}, entity ${bare(entity)} — send to ${bare(recipient)}@${bare(entity)}, ${replies} — ends ${end}`;
+    return {
+      deviceChange: `${terms} — key SHA-256 ${fingerprint.slice(0, 32)}`,
+      change: `${terms} — key SHA-256 ${fingerprint} — key folder ${quoted(keyDir)} — team id ${bare(teamId)}`,
     };
   }
   if (action === 'team-register-reattach') {
@@ -425,7 +449,7 @@ function questionOf(action: string, who: readonly string[], what: string, reason
 
 /** The scope line: the team plus what changes, or that no permission changes. A bundled request
  *  names every change it carries; the machine-wide development-mode switch names the machine. */
-function scopeOf(actions: readonly string[], team: string, machine?: string, daemonInstall = false): string {
+function scopeOf(actions: readonly string[], team: string, machine?: string, daemonInstall = false): string | undefined {
   if (actions.length === 1 && actions[0] === 'development-mode') {
     return machine === undefined ? msg('card.scope.development-mode') : msg('card.scope.development-mode.machine', { machine });
   }
@@ -441,6 +465,9 @@ function scopeOf(actions: readonly string[], team: string, machine?: string, dae
   }
   if (actions.length === 1 && actions[0] === 'team-send-grant') {
     return machine === undefined ? msg('card.scope.send-grant') : msg('card.scope.send-grant.machine', { machine });
+  }
+  if (actions.length === 1 && actions[0] === 'team-client-grant') {
+    return machine;
   }
   if (actions.length === 1 && actions[0] === 'team-register-reattach') {
     return machine === undefined ? msg('card.scope.register-reattach', { team }) : msg('card.scope.register-reattach.machine', { team, machine });
