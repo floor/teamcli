@@ -32,7 +32,7 @@ import { recordCarriedBrief } from './carried-brief.ts';
 import { codexLineModel, startStandingThread, startStandingTurn, type StandingThread, type StandingThreadInput } from './codex-standing-thread.ts';
 import { mailFirstTurn } from './first-turn.ts';
 import { seatDropDir } from '../queue/mail-tree.ts';
-import { codexCommandHasFlag, codexEndpointStartConfig, IDLE_POLL_MS, remoteCodexCommand, type Op, type Step, type UpSeat } from './plan.ts';
+import { codexCommandHasFlag, codexEndpointConfig, codexEndpointStartConfig, IDLE_POLL_MS, remoteCodexCommand, type Op, type Step, type UpSeat } from './plan.ts';
 import type { EndpointStopRead, ManagedEndpointRead } from './codex-endpoint.ts';
 import {
   closeTarget,
@@ -2027,6 +2027,7 @@ export async function executePlan(
         let command = channelAside.has(op.seat) ? withoutChannel(op.command) : op.command;
         let startedEndpoint = false;
         let attachedEndpoint = false;
+        let endpointConfig: string[] | undefined;
         let freshFrom: string | undefined;
         let launch = { command, sessionId: undefined as string | undefined, notice: undefined as string | undefined };
         // The sandbox file and the managed endpoint belong to the file's own launch line.
@@ -2062,9 +2063,10 @@ export async function executePlan(
           }
         }
         if (op.codexEndpoint !== undefined) {
+          const config = codexEndpointStartConfig(op.command, op.desktopControl !== false);
           const read = host.managedCodexEndpoint === undefined
             ? { kind: 'unmanaged' as const, why: 'this launch starts no managed Codex endpoint' }
-            : await host.managedCodexEndpoint({ dir: op.codexEndpoint.dir, session, seat: op.seat, config: codexEndpointStartConfig(op.command, op.desktopControl !== false), ...(here ? { pane: here.pane } : {}), ...(op.cwd === undefined ? {} : { cwd: op.cwd }) });
+            : await host.managedCodexEndpoint({ dir: op.codexEndpoint.dir, session, seat: op.seat, config, ...(here ? { pane: here.pane } : {}), ...(op.cwd === undefined ? {} : { cwd: op.cwd }) });
           if (read.kind === 'up') {
             // A fresh seat's rules reach its thread over the endpoint's socket, and the TUI attaches
             // to that thread. If it cannot be started, the seat takes them as its first turn.
@@ -2098,6 +2100,7 @@ export async function executePlan(
             if (prompt !== undefined) command = appendOnLaunchLine(command, shellQuote(prompt), 'codex').line;
             startedEndpoint = read.started;
             attachedEndpoint = true;
+            endpointConfig = config;
             for (const note of read.notes ?? []) hold(op.seat, `${op.seat}: ${note}\n`);
           } else {
             leftOut(op.seat, `the managed Codex endpoint was not started: ${read.why}`);
@@ -2164,6 +2167,9 @@ export async function executePlan(
           : launchContainment({
             cli: op.cli, recipe: op.recordLine ?? op.command, command: launch.command, cwd: op.cwd,
             home: host.home ?? homedir(), fromProfile: op.containmentProfile === true,
+            ...(endpointConfig === undefined ? {} : {
+              codexEndpoint: { effective: endpointConfig, recipe: codexEndpointConfig(op.recordLine ?? op.command) },
+            }),
           });
         const refused = !here ? null
           : await sendLaunchLine(op.seat, here.pane, launch.command, knownSession, channel?.ok ? () => channel.lease.check() : undefined);

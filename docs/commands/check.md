@@ -405,10 +405,13 @@ the `key_isolation` field in JSON: `key isolation: enforced against team panes (
 
 The containment preview shows each live seat's start folder, explicitly declared launch folders,
 and its execution mode as read from the launch line, script, or profile defaults. An opaque
-launch reports an unknown mode. A readable launch script is identified by its path and SHA-256,
-with a change reported against the existing session journal's launch-time checksum. Older
-launches without that checksum say `no baseline`. This is a read of launch evidence. It
-adds no refusal or difference. JSON carries the same evidence in `containment`.
+launch or a mode-changing override the preview cannot resolve reports `unknown`.
+A readable launch script is identified by its path and SHA-256, with a change reported against
+the existing session journal's launch-time checksum. Older launches without the checksum say
+`no baseline`. The output labels journal evidence `recorded by the launch, not sealed`.
+A process running as the same operating-system account can rewrite the record, including the
+baseline checksum. JSON carries the same evidence in `containment`, with the label in
+`record_notice`. Containment rows are diagnostic and do not affect the exit code.
 
 | Outcome | What is printed | Exit |
 | --- | --- | --- |

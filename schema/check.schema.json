@@ -61,6 +61,7 @@
           "seat",
           "start_cwd",
           "basis",
+          "record_notice",
           "execution_mode",
           "mode_source",
           "declared_folders",
@@ -81,6 +82,16 @@
             "enum": [
               "launch_record",
               "preview"
+            ]
+          },
+          "record_notice": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "recorded by the launch, not sealed",
+              null
             ]
           },
           "execution_mode": {
