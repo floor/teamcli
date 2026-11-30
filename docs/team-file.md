@@ -312,9 +312,13 @@ including its run lock. Other sessions and the parent lock folder stay outside t
 
 The profile extends Grok's `workspace` preset and adds absolute `deny` entries for
 existing SSH and GPG paths, other CLI homes, cloud and package-manager credentials,
-age and SOPS material, owner-only TeamCLI records, and peer rules and mail. TeamCLI
+age and SOPS material, owner-only TeamCLI records, peers' rules and mail, and
+peers' state and hook settings under `.agents`. Credential entries include Git's XDG store
+and the XDG files used by container tools, Helm, rclone, and uv. TeamCLI
 resolves path aliases without opening credential files. It leaves absent paths
 alone and keeps owner entries, including globs, when refreshing its own entries.
+When a generated deny would also hide a required path, the launch skips the
+entry and names the alias and its target.
 On Linux Grok needs bubblewrap for read denial. In a scratch-home probe, a path
 listed in both `deny` and `read_write` refused reads, writes, and renames. A deny
 on a parent would also cover its required children.
