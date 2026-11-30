@@ -150,6 +150,7 @@ import { EVENT_LOG_TOTAL_BYTES } from '../bus/kinds.ts';
 import { retainedLogBytes } from '../bus/log.ts';
 import { busLogSizeNotes, busProblemNotes } from '../bus/notes.ts';
 import { pingpongLegDifferences } from './pingpong-legs.ts';
+import { containmentLines, containmentRows } from './containment.ts';
 import { closeOrphans, orphanReading, type OrphanCloseSources, type OrphanProcessSources, type OrphanReading } from './orphans.ts';
 import {
   EMPTY_SIDEBAR_REPAIR,
@@ -686,6 +687,10 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
     sources.daemon !== undefined && hostedWatchRunning(sources.daemon, root, session),
     watchRepairOf(sources.daemon),
   );
+  const containment = containmentRows({
+    team, root, home: sources.home ?? homedir(), session, state, live, rows: comparison.rows,
+    ...(sources.paneCwd === undefined ? {} : { paneCwd: sources.paneCwd }),
+  });
   // Dev mode is the local override, read from the caller's place: under it the approval and
   // overrides state rows fold into quiet notes, and a seat recorded under it is counted rather
   // than named seat by seat — `team seats` keeps the mark, and `team status --all --json` keeps
@@ -930,6 +935,7 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
       warnings,
       repaired,
       notes,
+      containment,
       ...(idleWork !== undefined ? { idle_work: idleWork } : {}),
       ...(green?.kind === 'slices' ? { green_slices: green.slices } : {}),
       ...(green?.kind === 'refused' ? { green_notice: green.why } : {}),
@@ -946,6 +952,7 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
     for (const line of repaired) io.stdout(`repaired: ${line}\n`);
     for (const line of closedLines) io.stdout(`${line}\n`);
     for (const line of renderNotes(notes, { home: sources.home })) io.stdout(`${line}\n`);
+    for (const line of containmentLines(containment)) io.stdout(`${line}\n`);
     for (const line of renderDifferences(differences, style, sources.home)) io.stdout(`${line}\n`);
     if (sidebarChecked.tomlBlock !== null) io.stdout(`${sidebarChecked.tomlBlock}\n`);
     // One line, once, after the per-seat lines: this build's brief is ahead of a seat's claim,
