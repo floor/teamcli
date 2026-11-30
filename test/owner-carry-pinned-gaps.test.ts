@@ -365,7 +365,7 @@ describe('the machine daemon on a machine whose owner seat is pinned', () => {
     const record = readOwnerActionRecord(s.server.home, id) as OwnerActionRecord;
     expect(record.params.words?.['team-daemon']).toEqual(['install', `home=${realpathSync(s.server.home)}`, `registered=${realpathSync(repo)}`, 'presence', 'effective-presence=on', 'effective-watch=off']);
     const carried = await carry(s, [id]);
-    expect(carried.signIo.err).toContain(`hosts this account's teams, now "${relative(realpathSync(s.server.home), realpathSync(repo))}", with presence`);
+    expect(carried.signIo.err).toContain(`hosts its teams, now "${relative(realpathSync(s.server.home), realpathSync(repo))}"; presence`);
     expect((await answerOn(s, carried.answer)).code).toBe(0);
     // A dry run checks the answer and spends nothing.
     expect((await run(['install', '--presence', '--dry-run', '--approval', id])).code).toBe(0);
@@ -405,7 +405,7 @@ describe('the machine daemon on a machine whose owner seat is pinned', () => {
     expect(record.params.words?.['team-daemon']).toContain('effective-presence=off');
     expect(record.params.words?.['team-daemon']).toContain('effective-watch=off');
     const carried = await carry(s, [id]);
-    expect(carried.signIo.err).not.toContain('with presence');
+    expect(carried.signIo.err).not.toContain('; presence');
     expect((await answerOn(s, carried.answer)).code).toBe(0);
     // The unit gains both opt-ins before the answer is redeemed: the same plain install would now
     // keep them, which is not the install the owner read, so the answer admits nothing.
@@ -435,7 +435,7 @@ describe('the machine daemon on a machine whose owner seat is pinned', () => {
     expect(asked.code, asked.io.err).toBe(0);
     const id = idOf(asked.io.out);
     const carried = await carry(s, [id]);
-    expect(carried.signIo.err).toContain('with presence and watch');
+    expect(carried.signIo.err).toContain('; presence, watch');
     expect((await answerOn(s, carried.answer)).code).toBe(0);
     const installed = await run(['install', '--approval', id]);
     expect(installed.code, installed.io.err).toBe(0);

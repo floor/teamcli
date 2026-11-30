@@ -288,9 +288,10 @@ describe('the approval card', () => {
 test('a daemon install on a machine with three teams fits the signing prompt whole', () => {
   const words = ['install', 'home=/home/floor', 'registered=/home/floor/repos/vlist', 'registered=/home/floor/repos/vlist.io', 'registered=/home/floor/teamtest', 'effective-presence=on', 'effective-watch=on', 'effective-send-server=on'];
   const change = ownerActionChange('team-daemon', words)!;
-  expect(change.change).toBe(`home "/home/floor"; hosts this account's teams, now "repos/vlist", "repos/vlist.io", "teamtest", with presence and watch and send-server`);
-  const card = { title: 'Install the machine daemon', scope: 'Machine hetzner · the machine daemon', ...change };
-  expect(promptCarriesChange(card as never)).toBe(true);
+  expect(change.change).toBe(`home "/home/floor"; hosts its teams, now "repos/vlist", "repos/vlist.io", "teamtest"; presence, watch, send-server`);
+  const card = answerCard(ownerActionCard({ actions: ['team-daemon'], team: 'daemon', requested_by: 'unplaced', machine: { id: 'm_1', name: 'hetzner' }, account: 'floor', words: { 'team-daemon': words } } as never), 'once');
+  expect(card.scope).toBe('Machine hetzner (account floor) · the machine daemon');
+  expect(promptCarriesChange(card)).toBe(true);
 });
 
 test('a checkout outside the home keeps its whole path, and every path stays quoted', () => {

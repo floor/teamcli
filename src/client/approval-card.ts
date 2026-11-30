@@ -190,7 +190,7 @@ export function ownerActionChange(action: string, words: readonly string[] | und
     const effective = (flag: string): boolean | null =>
       words.includes(`effective-${flag}=on`) ? true : words.includes(`effective-${flag}=off`) ? false : null;
     const flags = ['presence', 'watch', 'send-server'].filter((flag) => effective(flag) ?? words.includes(flag));
-    const with_ = flags.length > 0 ? `, with ${flags.join(' and ')}` : '';
+    const with_ = flags.length > 0 ? `; ${flags.join(', ')}` : '';
     const forHome = `for home ${home === undefined ? 'this home' : quoted(home)}`;
     if (verb !== 'install') {
       const digest = shortDigest(JSON.stringify({ verb, home: home ?? null }));
@@ -201,7 +201,7 @@ export function ownerActionChange(action: string, words: readonly string[] | und
     // its whole path. Both are read together with the home the sentence starts with.
     const underHome = (root: string): string => quoted(home !== undefined && root.startsWith(`${home}/`) ? root.slice(home.length + 1) : root);
     const now = registered.length === 0 ? 'none' : registered.map(underHome).join(', ');
-    const change = `home ${home === undefined ? 'this home' : quoted(home)}; hosts this account's teams, now ${now}${with_}`;
+    const change = `home ${home === undefined ? 'this home' : quoted(home)}; hosts its teams, now ${now}${with_}`;
     const digest = shortDigest(JSON.stringify({ verb, home: home ?? null, registered, flags }));
     const changeShort = `install, hosting the teams registered for this account (${registered.length} now)${with_}, digest ${digest}, shown in full on screen`;
     return { change, changeShort };
