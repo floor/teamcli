@@ -27,12 +27,6 @@ export const QUOTA_WINDOW_MS: Record<QuotaWindow, number> = {
 /** A figure older than this describes a window that may have moved on, like a machine reading. */
 export const QUOTA_STALE_MS = 5 * 60 * 1000;
 
-/** The accounts a shipped CLI's own usage command answers for, though no status pattern names
- *  them: `agy --print /usage` prints the Antigravity subscription's two pools, so a figure for
- *  `google-antigravity` is one a reader on this machine really makes. A stored reading of an
- *  account outside this set and every status pattern's own is no reading of anything. */
-export const USAGE_ACCOUNTS = ['google-antigravity'] as const;
-
 /** Where a quota figure was observed: a seat's status line, a CLI's own usage command, a quota
  *  screen (a wall), or the watch's machine-wide reading store. */
 export type QuotaSource = 'status line' | 'cli usage' | 'machine reading' | 'quota screen';
@@ -40,7 +34,6 @@ export type QuotaSource = 'status line' | 'cli usage' | 'machine reading' | 'quo
 /** The two live-source problems the report collapses to one counted note each. The words are the
  *  tool's own, never a read's message. */
 export const PANE_UNREAD = 'a seat pane could not be read';
-export const USAGE_UNANSWERED = 'a CLI usage command did not answer';
 
 /** One figure as a source observed it. `window` is null for a wall, which names no window; `wall`
  *  observations carry no percentage — the account is out, and the reset word is what the screen

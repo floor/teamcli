@@ -25,7 +25,8 @@ import { readMachineReadings, type MachineReading } from './machine-readings.ts'
 import { overridesInForceOf, quotaWith, type ProfileOverride } from '../profiles/overrides.ts';
 import { shippedQuotaAccounts } from '../profiles/profile.ts';
 import type { WindowName } from '../profiles/quota.ts';
-import { accountLabel, amountText, expiredLabel, marginOf, marginWord, NEAR_CAP, QUOTA_STALE_MS, quotaOf, quotaText, PANE_UNREAD, USAGE_ACCOUNTS, USAGE_UNANSWERED, windowState, type CostObservation, type QuotaLabInput, type QuotaObservation, type QuotaState, type ReportQuota, type ReportQuotaAccount, type ReportQuotaWindow } from './quota.ts';
+import { accountLabel, amountText, expiredLabel, marginOf, marginWord, NEAR_CAP, QUOTA_STALE_MS, quotaOf, quotaText, PANE_UNREAD, windowState, type CostObservation, type QuotaLabInput, type QuotaObservation, type QuotaState, type ReportQuota, type ReportQuotaAccount, type ReportQuotaWindow } from './quota.ts';
+import { automaticUsageAccounts } from './quota-readers.ts';
 import { readState, type State } from '../state.ts';
 import { approvalStanding, readApproval, storesFolder, type ApprovalRecord, type Standing } from '../store/store.ts';
 
@@ -1262,10 +1263,6 @@ const ANON: Array<{ why: string; sentence: (count: number) => string }> = [
     why: PANE_UNREAD,
     sentence: (n) => (n === 1 ? '1 seat pane could not be read' : `${n} seat panes could not be read`),
   },
-  {
-    why: USAGE_UNANSWERED,
-    sentence: (n) => (n === 1 ? 'a CLI usage command did not answer' : `${n} CLI usage commands did not answer`),
-  },
 ];
 
 /** The anonymized words for one problem: the fragment `--json` carries and the text's sentence. */
@@ -1424,7 +1421,7 @@ function synthesizeAccounts(
           window: one.window,
           left: expired ? null : one.left,
           used: expired ? null : one.used,
-          resetsIn: expired || one.resetsAt === null ? null : span(Math.max(0, one.resetsAt - now)),
+          resetsIn: expired ? null : one.resetsAt === null ? one.resetText : span(Math.max(0, one.resetsAt - now)),
           changedAt: new Date(one.observedAt).toISOString(),
           observedAt: new Date(one.observedAt).toISOString(),
           age: span(Math.max(0, now - one.observedAt)),
@@ -1528,20 +1525,12 @@ export function reportOf(machine: MachineUsage, view: UsageView, now: number, mi
   // The accounts a stored reading may count for: any shipped quota pattern's account, plus any
   // account a team's own seats' patterns read. The store is machine-wide and outlives a seat, so
   // the gate for it is every account a profile or a team's overrides can name.
-  const readable = new Set<string>([...shippedQuotaAccounts(), ...USAGE_ACCOUNTS]);
+  const readable = new Set<string>([...shippedQuotaAccounts(), ...automaticUsageAccounts]);
   for (const team of machine.teams) for (const account of team.usage.quotaAccounts) readable.add(account);
-  // The accounts a screen on this machine can answer for NOW: a seat's CLI either has a pattern
-  // for it, or is a CLI whose own usage print measures it. A shipped pattern is the tool's
-  // knowledge of a CLI, not a screen — with no seat running that CLI here, nothing can answer.
-  // An account outside this set prints `not readable from a CLI screen` — the truth about where
-  // its figure can come from, never `unknown`, which reads as a figure not yet seen.
-  const screenReadable = new Set<string>();
-  for (const team of machine.teams) {
-    for (const account of team.usage.quotaAccounts) screenReadable.add(account);
-    for (const seat of team.usage.seatAccounts) {
-      if (seat.cli === 'antigravity' || seat.cli === 'agy') for (const account of USAGE_ACCOUNTS) screenReadable.add(account);
-    }
-  }
+  // An account's own CLI can answer without a seat. Screen-only patterns still need a team
+  // with a CLI that prints them.
+  const screenReadable = new Set<string>(automaticUsageAccounts);
+  for (const team of machine.teams) for (const account of team.usage.quotaAccounts) screenReadable.add(account);
   // The accounts a seat's own screen printed a live limit for: a wall is a reading of the
   // account however little figure it carries, so the one line that stands for a lab nothing else
   // answered on must not swallow the rows that would say when the limit lifts (item 8).
@@ -1608,12 +1597,18 @@ export function reportOf(machine: MachineUsage, view: UsageView, now: number, mi
     labs.push({ lab: name, accounts, ...(others > 0 ? { others } : {}), ...(seats > 0 ? { seats } : {}) });
   }
 
-  // Screen observations are informational at first sight, separate from budget confirmation. A
-  // stored figure counts only for the lab whose subscription it is: the store is written by
-  // every watch on this machine, so an entry under an account no CLI screen's pattern can name
-  // (an older watch's paying-account bucket) is not that account's reading, and the account
-  // reads unknown — DeepSeek has no reading of its own until one names it.
-  for (const reading of machine.readings) {
+  // Direct subscription reads can fill the machine table before a watch records a figure for
+  // the account. They are informational and do not change any team's counted budget reading.
+  const machineFigures: Array<MachineReading & { source: 'status_line' | 'cli_usage'; resetText: string | null }> =
+    machine.readings.map((one) => ({ ...one, source: 'status_line', resetText: null }));
+  for (const one of live?.observations ?? []) {
+    if (one.window === null || one.used === null || one.left === null) continue;
+    if (one.source !== 'cli usage' && (one.source !== 'status line' || one.account !== 'xai')) continue;
+    const { account, pool, window, used, left, observedAt, resetsAt, resetText } = one;
+    machineFigures.push({ account, ...(pool === undefined ? {} : { pool }), window, used, left, observedAt, resetsAt, resetText,
+      source: one.source === 'cli usage' ? 'cli_usage' : 'status_line' });
+  }
+  for (const reading of machineFigures) {
     if (reading.observedAt > now) continue;
     if (!readable.has(reading.account)) continue;
     const lab = labs.find((one) => one.accounts.some((entry) => entry.account === reading.account));
@@ -1636,10 +1631,10 @@ export function reportOf(machine: MachineUsage, view: UsageView, now: number, mi
       machine: { window: reading.window,
         left: expired ? null : reading.left,
         used: expired ? null : reading.used,
-        resetsIn: expired || reading.resetsAt === null ? null : span(Math.max(0, reading.resetsAt - now)),
+        resetsIn: expired ? null : reading.resetsAt === null ? reading.resetText : span(Math.max(0, reading.resetsAt - now)),
         changedAt: new Date(reading.observedAt).toISOString(), observedAt: new Date(reading.observedAt).toISOString(),
         age: span(Math.max(0, now - reading.observedAt)),
-        source: 'status_line', fallback: false, state: now - reading.observedAt < 300000
+        source: reading.source, fallback: false, state: now - reading.observedAt < 300000
           && (reading.resetsAt === null || reading.resetsAt > now) ? 'fresh' : 'stale',
         inside: false, reserve: null, expired, pace: null, other: false, seat: null } });
     lab.accounts.sort(byLine);
@@ -1654,7 +1649,7 @@ export function reportOf(machine: MachineUsage, view: UsageView, now: number, mi
   // built here, so no aggregate can leak a walled account from another team.
   // A reading stamped after this report's own moment is no observation of the present — the
   // account rows above drop the same entries — so the block never reads it as a fresh figure.
-  const observations: QuotaObservation[] = machine.readings.filter((reading) => reading.observedAt <= now && readable.has(reading.account)).map((reading) => ({
+  const observations: QuotaObservation[] = [...(live?.observations ?? []), ...machine.readings.filter((reading) => reading.observedAt <= now && readable.has(reading.account)).map((reading) => ({
     account: reading.account,
     ...(reading.pool ? { pool: reading.pool } : {}),
     window: reading.window === 'daily' ? null : reading.window,
@@ -1667,8 +1662,7 @@ export function reportOf(machine: MachineUsage, view: UsageView, now: number, mi
     seat: null,
     margin: null,
     wall: false,
-  }));
-  if (live !== null) observations.push(...live.observations);
+  }))];
   // The zero-config accounts: a figure no visible lab names lands under its lab's own account
   // name, and gets the table rows above from the freshest reading. A declared account never
   // comes here, so `accounts.yaml` is still the way to name an account or split a lab.
@@ -2361,7 +2355,6 @@ function accountCells(entry: ReportAccount, report: UsageReport): string[] {
   // The figure's source is the fact: a surface that printed a percentage and no reset printed
   // no reset — the reset is not unknown to the CLI, it is simply not on the surface this tool
   // reads (the Codex bar carries percentages only; the reset lives in its status view).
-  const reset = m.resetsIn === null ? 'not printed' : `in ${m.resetsIn}`;
   const reserve = m.inside && m.reserve !== null ? `inside reserve ${m.reserve}%` : '-';
   // The block's own window for this row: its state, its margin and its clock, one lookup so the
   // two faces cannot disagree. The pace where one is known; where it is not, the margin the tree
@@ -2370,6 +2363,8 @@ function accountCells(entry: ReportAccount, report: UsageReport): string[] {
   // clock by the headroom band says when it runs out instead, in both hours. With neither, the
   // tool's own words stand.
   const window = windowOnRow(report.quota, entry.account, entry.kind === 'subscription' ? entry.pool : undefined, m.window);
+  const localReset = m.source === 'cli_usage' && window?.resetsAt === null;
+  const reset = m.resetsIn === null ? 'not printed' : localReset ? m.resetsIn : `in ${m.resetsIn}`;
   const margin = m.pace === null ? window?.margin ?? null : null;
   const runsOut = window?.runsOutIn == null ? null : `runs out in about ${window.runsOutIn}, before the reset in ${window.resetsIn}`;
   const pace = m.other && report.view === 'restricted' ? '' : runsOut ?? (m.pace === null && margin !== null ? marginWord(margin) : paceWord(m.pace));

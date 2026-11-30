@@ -1,13 +1,13 @@
 // The live quota sources: a seat's status row or quota screen read through herdr, and a CLI's own
-// bounded usage command for a visible seat that runs that CLI on its default account.
+// bounded usage command for visible paid accounts and the default accounts of visible seats.
 import { stripSgr } from '../ansi.ts';
 import { PANE_WINDOW, paneRead } from '../herdr.ts';
 import { figuresOf, type QuotaPattern } from '../profiles/quota.ts';
 import { quotaWith } from '../profiles/overrides.ts';
 import { readScreen, statusRow } from '../watch/screen.ts';
 import type { CostObservation, QuotaObservation } from './quota.ts';
-import { PANE_UNREAD, USAGE_UNANSWERED } from './quota.ts';
-import { runUsageCommand, usageParsers, usageReader, type UsageExec, type UsageReader } from './quota-readers.ts';
+import { PANE_UNREAD } from './quota.ts';
+import { runUsageCommand, usageAccounts, usageParsers, usageReaderForAccount, usageReaderForSeat, type UsageExec, type UsageFailure, type UsageReader } from './quota-readers.ts';
 import { realKey, type MachineUsage, type UsageView } from './usage.ts';
 
 export type QuotaLive = {
@@ -24,7 +24,7 @@ export type QuotaObserverSources = {
   now: number;
   /** The pane read, injectable for tests: the shipped one shells out to herdr. */
   pane?: (pane: string, lines: number, session: string) => string | null;
-  /** The CLI's own usage command, injectable for tests. Null means it did not answer. */
+  /** The CLI's own usage command, injectable for tests. */
   usage?: UsageExec;
   /** Whether a team's herdr session still runs, injectable for tests. False skips the team's
    *  panes: a dead session leaves a record, not a seat, and nothing behind it can answer.
@@ -42,12 +42,21 @@ function addNote(notes: Map<string, { count: number; seats: Set<string> }>, why:
   notes.set(why, entry);
 }
 
+const failureText: Record<UsageFailure, string> = {
+  missing: 'executable was not found on PATH',
+  'signed-out': 'requires a signed-in account',
+  'no-subscription': 'does not report a paid subscription for its current sign-in',
+  timeout: 'usage request timed out',
+  'no-data': 'returned no supported quota figures',
+  unavailable: 'usage request failed',
+  interactive: 'requires interactive /usage',
+};
+
 /**
  * Every live observation this caller may make: the panes of the teams the view shows — the
  * caller's own team under the restricted view, every team under the full one — read once each,
- * and the CLI usage command once when a visible seat runs a CLI that has one. The panes are the
- * team's own recorded seat panes; a seat with no pane is skipped silently (it has no live
- * source, and its account may still be read from the machine's stores).
+ * and one CLI usage command per visible paid account or visible seat on a default account. A
+ * declaration is enough to ask the CLI, even when there is no live session or recorded pane.
  */
 export async function observeQuota(machine: MachineUsage, view: UsageView, sources: QuotaObserverSources): Promise<QuotaLive> {
   const now = sources.now;
@@ -60,6 +69,16 @@ export async function observeQuota(machine: MachineUsage, view: UsageView, sourc
   const notes = new Map<string, { count: number; seats: Set<string> }>();
   const screens = new Map<string, string | null>();
   const readers = new Set<UsageReader>();
+  const declared = new Set(machine.machineAccounts);
+  for (const team of teams) {
+    for (const account of team.usage.accounts) {
+      if (account.kind === 'subscription') declared.add(account.account);
+    }
+  }
+  for (const account of declared) {
+    const reader = usageReaderForAccount(account);
+    if (reader !== undefined) readers.add(reader);
+  }
   for (const team of teams) {
     const session = team.usage.session;
     if (session === null) continue;
@@ -67,8 +86,8 @@ export async function observeQuota(machine: MachineUsage, view: UsageView, sourc
     // row left behind is exactly the stale name the report must not show.
     if (sources.session !== undefined && sources.session(session) === false) continue;
     for (const seat of team.usage.seatAccounts) {
-      const reader = usageReader(seat.cli, seat.account);
-      if (reader !== null) readers.add(reader);
+      const reader = usageReaderForSeat(seat.cli, seat.account);
+      if (reader !== undefined) readers.add(reader);
       if (seat.pane === undefined || seat.pane === null) continue;
       const key = `${session}\0${seat.pane}`;
       let screen = screens.get(key);
@@ -90,14 +109,21 @@ export async function observeQuota(machine: MachineUsage, view: UsageView, sourc
       if (cost !== null) costs.push({ ...cost, session });
     }
   }
-  const usageReadings = await Promise.all([...readers].map(async (cli) => {
-    const text = await usage(cli);
-    const readings = text === null ? [] : usageParsers[cli](text, now);
-    if (readings.length === 0) addNote(notes, USAGE_UNANSWERED);
-    return readings;
-  }));
+  const replies = await Promise.all([...readers].map(async (cli) => ({ cli, reply: await usage(cli) })));
+  const usageReadings: QuotaObservation[] = [];
+  for (const { cli, reply } of replies) {
+    const readings = 'text' in reply && cli !== 'grok' ? usageParsers[cli](reply.text, now) : [];
+    if (readings.length > 0) {
+      usageReadings.push(...readings);
+      continue;
+    }
+    const failure = 'failure' in reply ? reply.failure : 'no-data';
+    const subject = cli === 'grok' && observations.some((one) => one.account === 'xai' && one.window === 'weekly')
+      ? 'weekly reset' : 'usage';
+    addNote(notes, `${usageAccounts[cli]} ${subject} via ${cli} unavailable (${failureText[failure]})`);
+  }
   return {
-    observations: [...usageReadings.flat(), ...ageByReset(observations, now)],
+    observations: [...usageReadings, ...ageByReset(observations, now)],
     costs,
     notes: [...notes.entries()].map(([why, entry]) => ({ why, count: entry.count, ...(entry.seats.size === 0 ? {} : { seats: [...entry.seats].sort() }) })),
   };

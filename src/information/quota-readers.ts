@@ -1,22 +1,31 @@
 import { spawn } from 'node:child_process';
+import { accessSync, constants, statSync } from 'node:fs';
+import { delimiter, join } from 'node:path';
 import { stripSgr } from '../ansi.ts';
-import { execText } from '../child.ts';
+import { execText, wasKilled } from '../child.ts';
 import { hostedCommit } from '../host/request-scope.ts';
 import { QUOTA_WINDOWS, QUOTA_WINDOW_MS, type QuotaObservation, type QuotaWindow } from './quota.ts';
 
-const accounts = { agy: 'google-antigravity', codex: 'openai', muse: 'meta' } as const;
-export type UsageReader = keyof typeof accounts;
-export type UsageExec = (cli: UsageReader) => string | null | Promise<string | null>;
+export const usageAccounts = { agy: 'google-antigravity', codex: 'openai', grok: 'xai', muse: 'meta' } as const;
+export type UsageReader = keyof typeof usageAccounts;
+export type UsageFailure = 'missing' | 'signed-out' | 'no-subscription' | 'timeout' | 'no-data' | 'unavailable' | 'interactive';
+export type UsageReply = { text: string } | { failure: UsageFailure };
+export type UsageExec = (cli: UsageReader) => UsageReply | Promise<UsageReply>;
 
-export function usageReader(cli: string, account: string): UsageReader | null {
-  if (cli === 'antigravity') cli = 'agy';
-  if (cli !== 'agy' && cli !== 'codex' && cli !== 'muse') return null;
-  return accounts[cli] === account ? cli : null;
+const readersByAccount = new Map<string, UsageReader>(Object.entries(usageAccounts).map(([cli, account]) => [account, cli as UsageReader]));
+
+export function usageReaderForAccount(account: string): UsageReader | undefined {
+  return readersByAccount.get(account);
+}
+
+export function usageReaderForSeat(cli: string, account: string): UsageReader | undefined {
+  const reader = usageReaderForAccount(account);
+  return (cli === 'antigravity' ? 'agy' : cli) === reader ? reader : undefined;
 }
 
 function reading(cli: UsageReader, window: QuotaWindow, used: number, resetsAt: number | null, now: number): QuotaObservation {
   return {
-    account: accounts[cli], window, used, left: 100 - used, resetsAt, resetText: null,
+    account: usageAccounts[cli], window, used, left: 100 - used, resetsAt, resetText: null,
     observedAt: now, source: 'cli usage', seat: null, margin: null, wall: false,
   };
 }
@@ -92,20 +101,35 @@ export function parseMuseUsage(text: string, now: number): QuotaObservation[] {
 }
 
 export const usageParsers = { agy: parseAntigravityUsage, codex: parseCodexUsage, muse: parseMuseUsage };
+export const automaticUsageAccounts = Object.keys(usageParsers).map((cli) => usageAccounts[cli as keyof typeof usageParsers]);
 
 const TIMEOUT_MS = 15_000;
 const CODEX_MAX_BYTES = 256 * 1024;
 
-/** Start a private stdio app-server and ask only for rate limits. No threads or turns are opened. */
-export function readCodexUsage(executable = 'codex', timeoutMs = TIMEOUT_MS): Promise<string | null> {
+function usageRefusal(text: string): UsageFailure | undefined {
+  const clean = stripSgr(text);
+  if (/(?:^|\n)\s*(?:error:\s*)?(?:you are\s+)?(?:not (?:logged|signed) in\b|not authenticated\b|please (?:log|sign) in\b|authentication required\b)/i.test(clean)) return 'signed-out';
+  if (/(?:^|\n)\s*No usage data available\b/i.test(clean)) return 'no-data';
+  return undefined;
+}
+
+function processFailure(error: unknown): UsageFailure {
+  if (typeof error !== 'object' || error === null) return 'unavailable';
+  if ('code' in error && error.code === 'ENOENT') return 'missing';
+  if (wasKilled(error)) return 'timeout';
+  return error instanceof Error ? usageRefusal(error.message) ?? 'unavailable' : 'unavailable';
+}
+
+/** Ask a private stdio app-server for the signed-in ChatGPT account's limits. */
+export function readCodexUsage(executable = 'codex', timeoutMs = TIMEOUT_MS): Promise<UsageReply> {
   hostedCommit('node:child_process.spawn');
   return new Promise((resolve) => {
     const child = spawn(executable, ['app-server', '--listen', 'stdio://'], { stdio: ['pipe', 'pipe', 'ignore'] });
     let settled = false;
-    let initialized = false;
+    let expectedId = 1;
     let bytes = 0;
     let buffer = '';
-    const finish = (result: string | null): void => {
+    const finish = (result: UsageReply): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -115,31 +139,44 @@ export function readCodexUsage(executable = 'codex', timeoutMs = TIMEOUT_MS): Pr
       child.kill('SIGKILL');
       resolve(result);
     };
-    const timer = setTimeout(() => finish(null), timeoutMs);
+    const timer = setTimeout(() => finish({ failure: 'timeout' }), timeoutMs);
     const send = (message: object): void => { child.stdin.write(`${JSON.stringify(message)}\n`); };
-    child.on('error', () => finish(null));
-    child.on('close', () => finish(null));
-    child.stdin.on('error', () => finish(null));
-    child.stdout.on('error', () => finish(null));
+    child.on('error', (error) => finish({ failure: processFailure(error) }));
+    const lost = () => finish({ failure: 'unavailable' });
+    child.on('close', lost);
+    child.stdin.on('error', lost);
+    child.stdout.on('error', lost);
     child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
       if (settled) return;
       bytes += Buffer.byteLength(chunk);
-      if (bytes > CODEX_MAX_BYTES) { finish(null); return; }
+      if (bytes > CODEX_MAX_BYTES) { lost(); return; }
       buffer += chunk;
       let newline: number;
       while ((newline = buffer.indexOf('\n')) !== -1) {
         const line = buffer.slice(0, newline);
         buffer = buffer.slice(newline + 1);
         if (line.trim() === '') continue;
-        let reply: { id?: unknown; error?: unknown; result?: unknown } | null;
-        try { reply = JSON.parse(line); } catch { finish(null); return; }
-        if (!initialized && reply?.id === 1) {
-          if (reply.error != null || reply.result == null) { finish(null); return; }
-          initialized = true;
+        let reply: { id?: unknown; error?: { message?: unknown } | null; result?: unknown } | null;
+        try { reply = JSON.parse(line); } catch { lost(); return; }
+        if (reply?.id !== expectedId) continue;
+        if (reply.error != null || reply.result == null) {
+          const message = reply.error?.message;
+          finish({ failure: typeof message === 'string' ? usageRefusal(message) ?? 'unavailable' : 'unavailable' });
+          return;
+        }
+        if (expectedId === 1) {
+          expectedId = 2;
           send({ method: 'initialized' });
-          send({ id: 2, method: 'account/rateLimits/read' });
-        } else if (initialized && reply?.id === 2) {
-          finish(reply.error == null && reply.result != null ? JSON.stringify(reply.result) : null);
+          send({ id: 2, method: 'account/read', params: { refreshToken: false } });
+        } else if (expectedId === 2) {
+          const { account } = reply.result as { account?: { type?: unknown; planType?: unknown } | null };
+          if (account === null) { finish({ failure: 'signed-out' }); return; }
+          if (account?.type === undefined) { lost(); return; }
+          if (account.type !== 'chatgpt' || account.planType === 'free') { finish({ failure: 'no-subscription' }); return; }
+          expectedId = 3;
+          send({ id: 3, method: 'account/rateLimits/read' });
+        } else {
+          finish({ text: JSON.stringify(reply.result) });
           return;
         }
       }
@@ -148,9 +185,26 @@ export function readCodexUsage(executable = 'codex', timeoutMs = TIMEOUT_MS): Pr
   });
 }
 
-export async function runUsageCommand(cli: UsageReader): Promise<string | null> {
+function grokOnPath(): boolean {
+  return (process.env.PATH ?? '').split(delimiter).some((folder) => {
+    const file = join(folder, 'grok');
+    try {
+      accessSync(file, constants.X_OK);
+      return statSync(file).isFile();
+    } catch { return false; }
+  });
+}
+
+export async function runUsageCommand(cli: UsageReader): Promise<UsageReply> {
   if (cli === 'codex') return readCodexUsage();
+  if (cli === 'grok') return { failure: grokOnPath() ? 'interactive' : 'missing' };
   hostedCommit('node:child_process.execFile');
   const args = cli === 'agy' ? ['--print', '/usage'] : ['usage'];
-  return execText(cli, args, { timeoutMs: TIMEOUT_MS }).catch(() => null);
+  try {
+    const text = await execText(cli, args, { timeoutMs: TIMEOUT_MS });
+    const failure = usageRefusal(text);
+    return failure === undefined ? { text } : { failure };
+  } catch (error) {
+    return { failure: processFailure(error) };
+  }
 }

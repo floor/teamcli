@@ -35,7 +35,7 @@ import {
   statusCost,
   statusQuota,
 } from '../src/information/quota-observe.ts';
-import { parseAntigravityUsage, parseCodexUsage, parseMuseUsage, readCodexUsage } from '../src/information/quota-readers.ts';
+import { parseAntigravityUsage, parseCodexUsage, parseMuseUsage, readCodexUsage, type UsageExec } from '../src/information/quota-readers.ts';
 import type { MachineUsage, TeamEntry } from '../src/information/usage.ts';
 import { quotaWith } from '../src/profiles/overrides.ts';
 import { storePath, writeApproval } from '../src/store/store.ts';
@@ -513,7 +513,7 @@ describe('the live sources', () => {
     expect(parseCodexUsage('not JSON', NOW)).toEqual([]);
   });
 
-  test('Codex stdio waits for initialize, ignores notifications and sends only the quota request', async () => {
+  test('Codex checks sign-in without a forced refresh before requesting subscription quota', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'team-quota-rpc-'));
     const stub = join(dir, 'codex');
     try {
@@ -523,13 +523,27 @@ IFS= read -r line || exit 1
 case "$line" in '{"id":1,"method":"initialize","params":'*) ;; *) exit 1 ;; esac
 printf '%s\\n' '{"method":"unrelated","params":{}}' '{"id":1,"result":{}}'
 IFS= read -r line && [ "$line" = '{"method":"initialized"}' ] || exit 1
-IFS= read -r line && [ "$line" = '{"id":2,"method":"account/rateLimits/read"}' ] || exit 1
-printf '%s\\n' '{"id":2,"result":{"rateLimits":{"primary":{"windowDurationMins":10080,"usedPercent":93}}}}'
+IFS= read -r line && [ "$line" = '{"id":2,"method":"account/read","params":{"refreshToken":false}}' ] || exit 1
+printf '%s\\n' '{"id":2,"result":{"account":{"type":"chatgpt","planType":"pro"}}}'
+IFS= read -r line && [ "$line" = '{"id":3,"method":"account/rateLimits/read"}' ] || exit 1
+printf '%s\\n' '{"id":3,"result":{"rateLimits":{"primary":{"windowDurationMins":10080,"usedPercent":93}}}}'
 `, { mode: 0o700 });
       const answer = await readCodexUsage(stub);
-      expect(parseCodexUsage(answer ?? '', NOW)).toMatchObject([{ window: 'weekly', used: 93 }]);
+      expect(parseCodexUsage('text' in answer ? answer.text : '', NOW)).toMatchObject([{ window: 'weekly', used: 93 }]);
+      const authStub = (account: string) => `#!/bin/sh
+IFS= read -r line || exit 1
+printf '%s\\n' '{"id":1,"result":{}}'
+IFS= read -r line && IFS= read -r line || exit 1
+printf '%s\\n' '{"id":2,"result":{"account":${account}}}'
+IFS= read -r line
+`;
+      writeFileSync(stub, authStub('null'));
+      expect(await readCodexUsage(stub)).toEqual({ failure: 'signed-out' });
+      writeFileSync(stub, authStub('{"type":"apiKey"}'));
+      expect(await readCodexUsage(stub)).toEqual({ failure: 'no-subscription' });
       writeFileSync(stub, '#!/bin/sh\nIFS= read -r line\nIFS= read -r line\n');
-      expect(await readCodexUsage(stub, 50)).toBeNull();
+      expect(await readCodexUsage(stub, 50)).toEqual({ failure: 'timeout' });
+      expect(await readCodexUsage(join(dir, 'missing-codex'))).toEqual({ failure: 'missing' });
     } finally {
       unlinkSync(stub);
       rmdirSync(dir);
@@ -581,8 +595,9 @@ printf '%s\\n' '{"id":2,"result":{"rateLimits":{"primary":{"windowDurationMins":
       seat: name, cli, account, ...(pane === undefined ? {} : { pane }),
     });
     const team = (root: string, session: string | null, seats: ReturnType<typeof seat>[]): TeamEntry =>
-      ({ kind: 'team', root, usage: { session, seatAccounts: seats } }) as unknown as TeamEntry;
+      ({ kind: 'team', root, usage: { session, accounts: [], seatAccounts: seats } }) as unknown as TeamEntry;
     const machine = {
+      machineAccounts: [],
       teams: [
         team('/mine', 'mine-web', [seat('lead', 'claude-code', 'anthropic', 'p1'), seat('coda', 'claude-code', 'anthropic', 'p2')]),
         team('/other', 'other-web', [seat('scout', 'grok', 'xai', 'p3')]),
@@ -605,6 +620,7 @@ printf '%s\\n' '{"id":2,"result":{"rateLimits":{"primary":{"windowDurationMins":
     const full = await observeQuota(machine, { full: true, mine: null }, {
       now: NOW,
       pane: (pane) => { reads.push(pane); return pane === 'p1' ? REAL_SCREEN : null; },
+      usage: () => ({ failure: 'interactive' }),
     });
     // The full view reads every team's pane, the caller's own included, once each.
     expect(reads).toEqual(['p1', 'p2', 'p3']);
@@ -621,64 +637,80 @@ printf '%s\\n' '{"id":2,"result":{"rateLimits":{"primary":{"windowDurationMins":
       source: 'status line',
     }]);
     expect(restricted.costs).toEqual([]);
-    expect(full.notes).toEqual([{ why: 'a seat pane could not be read', count: 2, seats: ['coda', 'scout'] }]);
+    expect(full.notes).toEqual([
+      { why: 'a seat pane could not be read', count: 2, seats: ['coda', 'scout'] },
+      { why: 'xai usage via grok unavailable (requires interactive /usage)', count: 1 },
+    ]);
   });
 
   test('a seat running a CLI with a usage command makes the observer ask it, once, and its silence is a note', async () => {
     const agy = { seat: 'gem', cli: 'antigravity', account: 'google-antigravity', pane: null };
     const machine = {
-      teams: [{ kind: 'team', root: '/mine', usage: { session: 'mine-web', seatAccounts: [agy] } }],
+      machineAccounts: [],
+      teams: [{ kind: 'team', root: '/mine', usage: { session: 'mine-web', accounts: [], seatAccounts: [agy] } }],
     } as unknown as MachineUsage;
     const calls: string[] = [];
     const answered = await observeQuota(machine, { full: false, mine: '/mine' }, {
       now: NOW,
-      usage: (cli) => { calls.push(cli); return 'Gemini Models\tWeekly Limit Remaining\t89%\t2026-10-23T21:59:46Z\n'; },
+      usage: (cli) => { calls.push(cli); return { text: 'Gemini Models\tWeekly Limit Remaining\t89%\t2026-10-23T21:59:46Z\n' }; },
     });
     expect(calls).toEqual(['agy']);
     expect(answered.observations).toHaveLength(1);
     expect(answered.notes).toEqual([]);
-    const silent = await observeQuota(machine, { full: false, mine: '/mine' }, { now: NOW, usage: () => null });
+    const silent = await observeQuota(machine, { full: false, mine: '/mine' }, { now: NOW, usage: () => ({ failure: 'timeout' }) });
     expect(silent.observations).toEqual([]);
-    expect(silent.notes).toEqual([{ why: 'a CLI usage command did not answer', count: 1 }]);
+    expect(silent.notes).toEqual([{ why: 'google-antigravity usage via agy unavailable (usage request timed out)', count: 1 }]);
   });
 
-  test('usage commands run once for visible live default accounts, with fixed notes for unavailable figures', async () => {
+  test('usage commands run once for visible paid or live default accounts, even without a running seat', async () => {
     const seat = (cli: string, account: string) => ({ seat: cli, cli, account });
-    const team = (root: string, session: string, seatAccounts: ReturnType<typeof seat>[]) =>
-      ({ kind: 'team', root, usage: { session, seatAccounts } });
-    const machine = { teams: [
-      team('/mine', 'live', [seat('codex', 'openai'), seat('codex', 'openai'), seat('grok', 'xai'), seat('muse', 'custom')]),
-      team('/mine', 'dead', [seat('agy', 'google-antigravity')]),
-      team('/other', 'other', [seat('muse', 'meta'), seat('agy', 'google-antigravity'), seat('antigravity', 'google-antigravity')]),
+    const paid = (account: string) => ({ account, kind: 'subscription' });
+    const team = (root: string, session: string, seatAccounts: ReturnType<typeof seat>[], accounts: ReturnType<typeof paid>[] = []) =>
+      ({ kind: 'team', root, usage: { session, accounts, seatAccounts } });
+    const machine = { machineAccounts: ['xai', 'openai'], teams: [
+      team('/mine', 'live', [seat('codex', 'openai'), seat('codex', 'openai'), seat('muse', 'custom')]),
+      team('/mine', 'dead', [], [paid('google-antigravity')]),
+      team('/other', 'other', [seat('agy', 'google-antigravity'), seat('antigravity', 'google-antigravity')], [paid('meta')]),
     ] } as unknown as MachineUsage;
     const calls: string[] = [];
+    const usage: UsageExec = async (cli) => {
+      calls.push(cli);
+      switch (cli) {
+        case 'codex': return { text: '{"rateLimits":{"primary":{"windowDurationMins":10080,"usedPercent":0}}}' };
+        case 'grok': return { failure: 'interactive' };
+        case 'muse': return { failure: 'missing' };
+        case 'agy': return { failure: 'signed-out' };
+      }
+    };
     const sources = {
       now: NOW,
       session: (name: string) => name !== 'dead',
-      usage: async (cli: string) => {
-        calls.push(cli);
-        return cli === 'codex'
-          ? '{"rateLimits":{"primary":{"windowDurationMins":10080,"usedPercent":93}}}'
-          : 'No usage data available for your subscription yet.';
-      },
+      usage,
     };
     const mine = await observeQuota(machine, { full: false, mine: '/mine' }, sources);
-    expect(calls).toEqual(['codex']);
-    expect(mine.observations).toMatchObject([{ account: 'openai', used: 93 }]);
-    expect(mine.notes).toEqual([]);
+    expect(calls).toEqual(['grok', 'codex', 'agy']);
+    expect(mine.observations).toMatchObject([{ account: 'openai', used: 0 }]);
+    expect(mine.notes).toEqual([
+      { why: 'xai usage via grok unavailable (requires interactive /usage)', count: 1 },
+      { why: 'google-antigravity usage via agy unavailable (requires a signed-in account)', count: 1 },
+    ]);
     calls.length = 0;
     const all = await observeQuota(machine, { full: true, mine: null }, sources);
-    expect(calls).toEqual(['codex', 'muse', 'agy']);
-    expect(all.observations).toMatchObject([{ account: 'openai', used: 93 }]);
-    expect(all.notes).toEqual([{ why: 'a CLI usage command did not answer', count: 2 }]);
+    expect(calls).toEqual(['grok', 'codex', 'agy', 'muse']);
+    expect(all.observations).toMatchObject([{ account: 'openai', used: 0 }]);
+    expect(all.notes).toEqual([
+      ...mine.notes,
+      { why: 'meta usage via muse unavailable (executable was not found on PATH)', count: 1 },
+    ]);
   });
 
   test('the shipped observer asks the swapped usage call, and a seat with no pane costs no read', async () => {
     const agy = { seat: 'gem', cli: 'agy', account: 'google-antigravity' };
     const machine = {
-      teams: [{ kind: 'team', root: '/mine', usage: { session: 'mine-web', seatAccounts: [agy] } }],
+      machineAccounts: [],
+      teams: [{ kind: 'team', root: '/mine', usage: { session: 'mine-web', accounts: [], seatAccounts: [agy] } }],
     } as unknown as MachineUsage;
-    setUsageExec(() => 'Claude and GPT models\tWeekly Limit Remaining\t11%\t2026-10-23T09:48:36Z\n');
+    setUsageExec(() => ({ text: 'Claude and GPT models\tWeekly Limit Remaining\t11%\t2026-10-23T09:48:36Z\n' }));
     try {
       const live = await realQuotaObservations(machine, { full: false, mine: '/mine' }, NOW);
       expect(live.observations).toHaveLength(1);
@@ -792,6 +824,38 @@ seats:
     expect(await runUsage(['--json'], json, { home, now: () => new Date(NOW), observe })).toBe(0);
     const doc = JSON.parse(json.out) as { notes: unknown[] };
     expect(doc.notes).toContainEqual({ scope: 'usage', why: 'a seat pane could not be read', count: 2, seats: ['coda', 'lead'] });
+  });
+
+  test('machine subscriptions with no seats show a measured zero or the named failure in both reports', async () => {
+    writeFileSync(join(home, '.config', 'team', 'accounts.yaml'), 'accounts:\n  - openai\n  - xai\n');
+    const calls: string[] = [];
+    const usage: UsageExec = (cli) => {
+      calls.push(cli);
+      if (cli === 'codex') return { text: '{"rateLimits":{"primary":{"windowDurationMins":10080,"usedPercent":0}}}' };
+      return { failure: 'interactive' };
+    };
+    const sources = {
+      home,
+      now: () => new Date(NOW),
+      observe: (machine: MachineUsage, view: Parameters<typeof observeQuota>[1], now: number) =>
+        observeQuota(machine, view, { now, pane: () => null, usage }),
+    };
+    const text = testIo(root, SEAT);
+    expect(await runUsage([], text, sources)).toBe(0);
+    expect(text.out).toMatch(/^openai\s+weekly\s+100%\s+0%/m);
+    expect(text.out).toContain('xai usage via grok unavailable (requires interactive /usage)');
+
+    const json = testIo(root, SEAT);
+    expect(await runUsage(['--json'], json, sources)).toBe(0);
+    const doc = JSON.parse(json.out);
+    expect(doc.labs.flatMap((lab: { accounts: unknown[] }) => lab.accounts)).toContainEqual(expect.objectContaining({
+      account: 'openai', machine: expect.objectContaining({ window: 'weekly', used: 0, left: 100, source: 'cli_usage' }),
+    }));
+    expect(doc.quota.labs.flatMap((lab: { accounts: unknown[] }) => lab.accounts)).toContainEqual(expect.objectContaining({
+      account: 'openai', windows: [expect.objectContaining({ window: 'weekly', used: 0, left: 100, source: 'cli usage' })],
+    }));
+    expect(doc.notes).toContainEqual({ scope: 'usage', why: 'xai usage via grok unavailable (requires interactive /usage)' });
+    expect(calls).toEqual(['codex', 'grok', 'codex', 'grok']);
   });
 
   test('the lab is the model the seat RUNS, never the CLI it runs it with', async () => {
