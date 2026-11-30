@@ -32,6 +32,15 @@ describe('Claude Code provider errors', () => {
     expect(classifyComposer('claude-code', limit.split('\n')).kind).toBe('unknown');
   });
 
+  test('the Kimi monthly refusal and its retry row hold the empty box without inventing a reset', () => {
+    const error = "⏺ API Error: Request rejected (429) · You've reached your monthly usage limit for this billing cycle. Your quota will reset";
+    const wrap = '  in the next cycle. To continue now, purchase extra usage or upgrade your plan:\n  https://www.kimi.com/settings/subscription?tab=quota';
+    const retry = "✻ 429 You've reached your monthly usage limit for this billing cycle. Your quota will reset in … · retrying in 34s · attempt 7/10";
+    expect(readScreen('claude-code', `${error}\n${wrap}\n\n${claudeBox('')}`)).toMatchObject({ kind: 'rate limit', reset: null });
+    expect(readScreen('claude-code', `${retry}\n\n${claudeBox('')}`)).toMatchObject({ kind: 'rate limit', reset: null });
+    expect(readScreen('claude-code', `❯ ${error}\n${wrap}\nThe next step continued.\n${claudeBox('')}`).kind).toBe('idle');
+  });
+
   test('the rejected line is the same limit screen with 403, the other class the field report names', () => {
     expect(readScreen('claude-code', limit.replace('(429)', '(403)'))).toEqual({ kind: 'rate limit', reset: { kind: 'at', value: '11:00' } });
   });

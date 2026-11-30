@@ -397,6 +397,17 @@ screen:
   # that goes on after it, is not the wall. A window whose composer cannot be read falls back
   # to the whole window, exactly as before the field: a wall that was held stays held.
   rate_limit:
+    # Kimi's monthly refusal wraps under the API error, or draws a numbered retry
+    # above the composer. The billing-cycle sentence gives no reset clock.
+    - any:
+        - '^\s{2,}in the next cycle\.'
+        - '^\s{2,}https://www\.kimi\.com/settings/subscription\?tab=quota\s*$'
+      all:
+        - '^\s*[⏺●]\s+API Error: Request rejected \(429\) · You.ve reached your monthly usage limit for this billing cycle\.'
+      at_composer: true
+    - any:
+        - '^\s*✻ 429 You.ve reached your monthly usage limit for this billing cycle\..* · retrying in \d+s · attempt \d+/\d+\s*$'
+      at_composer: true
     # The retained rejected-line capture reads above the box. `at_composer` keeps a quoted
     # sentence with later prose under it from becoming the wall; the reset time the TUI wraps
     # onto its own row below the sentence (digits, no letters) is the one continuation allowed,
