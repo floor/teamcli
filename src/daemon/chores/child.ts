@@ -30,6 +30,7 @@ import { runWatchdogSlice, watchdogState, type WatchdogSeat, type WatchdogState 
 import type { RestartReady } from '../../seat-health/restart.ts';
 import {
   CHORES_FRAME_LIMIT,
+  CHORES_FRAME_NOTICE_MS,
   parseChoresFrame,
   readHostMessage,
   type ChoresChildConfig,
@@ -199,9 +200,19 @@ export async function serveChoresChild(input: ServeChoresChildInput): Promise<nu
     afterStop = resolve;
   });
 
+  const lastFrameNotice = new Map<ChoresChildMessage['type'], number>();
   const write = (message: ChoresChildMessage): void => {
     try {
-      stdout.write(`${JSON.stringify(message)}\n`);
+      let line = JSON.stringify(message);
+      const bytes = Buffer.byteLength(line);
+      if (bytes > CHORES_FRAME_LIMIT) {
+        const at = performance.now();
+        const last = lastFrameNotice.get(message.type);
+        if (last !== undefined && at - last < CHORES_FRAME_NOTICE_MS) return;
+        lastFrameNotice.set(message.type, at);
+        line = JSON.stringify({ type: 'note', text: `dropped oversized child ${message.type} frame (${bytes} bytes)` });
+      }
+      stdout.write(`${line}\n`);
     } catch {
       // The host is gone; the input's own end settles this child.
     }
