@@ -119,6 +119,8 @@ export type TypedWakeOptions = {
    *  `beforeFirstKey`): a false answer sends no key, then or later, and the wake ends there. The
    *  caller's proof that the pane still belongs to the seat. */
   beforeEachKey?: () => boolean;
+  /** Linux Grok's recorded sandboxed launch uses pane keys instead of agent prompt. */
+  grokPaneKeys?: true;
   /** The reset of a wall that is past it (src/quota/limit-reset.ts): the one wake allowed there
    *  reads the pane without that refusal. Any other wall, dialog or turn stops it as ever. */
   past?: Reset;
@@ -730,6 +732,13 @@ async function walkTypedWake(
   const ackSettleMs = options.ackSettleMs ?? pollMs;
   const verifyMs = options.verifyMs ?? WAKE_VERIFY_MS;
   const clock = options.now ?? Date.now;
+  if (options.grokPaneKeys === true && (cli !== 'grok' || options.beforeEachKey === undefined)) {
+    return { delivered: false, typed: false, tries: 0, reason: 'the Linux Grok wake requires a per-key launch proof' };
+  }
+  if (options.grokPaneKeys === true && line.includes('\n')) {
+    return { delivered: false, typed: false, tries: 0, reason: 'the Linux Grok wake requires a single-line pointer' };
+  }
+  const agentPrompt = options.grokPaneKeys !== true && profileFor(cli)?.wake === 'agent-prompt';
   let firstScreen = await host.read(pane);
   let first = seenOf(cli, firstScreen);
   // A first read the classifier cannot place — no screen at all, or a frame that matches no
@@ -743,7 +752,7 @@ async function walkTypedWake(
     firstScreen = await host.read(pane);
     first = seenOf(cli, firstScreen);
   }
-  if ((options.emptyBoxOnly === true || options.past !== undefined) && first !== 'idle') {
+  if ((options.emptyBoxOnly === true || options.past !== undefined || options.grokPaneKeys === true) && first !== 'idle') {
     return { delivered: false, typed: false, tries: 0, reason: `the first read showed ${first}, not an empty idle prompt; nothing was typed` };
   }
   // The line may already be in the box — a wake child killed after typing, a wake asked twice,
@@ -783,7 +792,7 @@ async function walkTypedWake(
     // typed path waits for before its first Enter. A profile that submits by agent prompt does
     // not prompt into that leftover and does not press a key into it. The line stays where an
     // older wake left it, and this wake types nothing.
-    if (profileFor(cli)?.wake === 'agent-prompt') {
+    if (agentPrompt) {
       return {
         delivered: false,
         typed: false,
@@ -879,7 +888,7 @@ async function walkTypedWake(
         ...(second === 'unknown' ? { unrecognised: true } : {}),
       };
     }
-    if (profileFor(cli)?.wake === 'agent-prompt') {
+    if (agentPrompt) {
       return submitByAgentPrompt(host, pane, line, cli, pollMs, ackSettleMs, verifyMs, clock, keyedReturn, marks, options.receipt);
     }
     if (!(await host.type(pane, line))) {

@@ -1,7 +1,8 @@
 import { copyHistory, deliveryHeader, EXPOSURES, takeCopyNumber, wrapCopy } from '../queue/handover.ts';
 import { SOCKET_OFF_ON_ACTIVE, socketSuppressed } from '../queue/floor.ts';
 import { withSignedIdentity } from '../comms/identity.ts';
-import { typedPaneProof, type TypedPaneSources } from '../launch/identity.ts';
+import { grokWakePaneProof, typedPaneProof, type TypedPaneSources } from '../launch/identity.ts';
+import { linuxGrokProcesses } from '../launch/linux-grok.ts';
 import { processStartOf } from '../launch/codex-endpoint.ts';
 import { readProcessParent } from '../process-parent-adapter.ts';
 import { channelFlagDropped, claudeAdapterRoot, TYPED_REQUESTED } from '../queue/resend.ts';
@@ -105,7 +106,7 @@ import {
 import { bindPane, deliverTrigger, draftNote, showsTranscriptToken, TRIGGER_TAKEN_NOTE, type DeliverResult } from '../send/deliver.ts';
 import { clearEndpointBlocked, endpointBlockedLine, writeEndpointBlockedNotice, writeRuntimeNotice } from '../send/endpoint-notice.ts';
 import { dropMessage, readTriggerLine, TRIGGER_MAX, type NativePane } from '../send/native.ts';
-import { deliverTypedWake, herdrTypedWakeHost, type TypedWakeHost } from '../send/typed-wake.ts';
+import { deliverTypedWake, herdrTypedWakeHost, pointerLine, type TypedWakeHost, type TypedWakeOptions } from '../send/typed-wake.ts';
 import { isMainOrchestrator, SEAT_STATUS_RULE, typedPaneRefusal } from '../send/main-pane-fallback.ts';
 import { claimBindingIn, inboxLive, INBOX_POLL_MS, receiptHeld, type InboxLiveness } from '../mcp/inbox.ts';
 import { channelLaunchEnabled, channelNotified, recordChannelHeld, reserveChannelFallback, CHANNEL_HELD_RECEIPT, CHANNEL_LOOK_MS, CHANNEL_PUSH_GRACE_MS, CHANNEL_UNCONFIRMED_REASON } from '../mcp/channel.ts';
@@ -606,6 +607,7 @@ export const realHost: SendHost = {
     },
     processStart: (pid) => processStartOf(pid),
     processParent: readProcessParent,
+    ...(linuxGrokProcesses === undefined ? {} : { grok: { processes: linuxGrokProcesses, screen: (pane, session) => paneRead(pane, 40, session) } }),
   },
   now: () => new Date(),
   home: homedir(),
@@ -3461,15 +3463,18 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
     const compose = profileFor(to.cli)?.compose ?? null;
     // The receiving team's `message-display` policy decides the words the wake opens with; a team
     // file that did not read leaves the shipped template, never an unnamed wake.
-    const trigger = inlineWake(record, host.home, typedWakeMaxFor(to.cli), 'typed') ?? readTriggerLine(to.seat, to.session, {
-      seat: record.from,
-      team: team.project,
-      template: wakeTemplate,
-      name: wakeName,
-      body: record.body,
-      ageMs: 0,
-      ...(record.subject === undefined ? {} : { subject: record.subject }),
-    }, to.cli, 'Body too long; read it with: team drops --read.');
+    const grokOwner = to.cli === 'grok' && typedWake !== null && host.keyOwner?.grok !== undefined ? host.keyOwner : undefined;
+    const trigger = grokOwner !== undefined
+      ? pointerLine(1, to.seat, typedWakeMaxFor(to.cli))
+      : inlineWake(record, host.home, typedWakeMaxFor(to.cli), 'typed') ?? readTriggerLine(to.seat, to.session, {
+        seat: record.from,
+        team: team.project,
+        template: wakeTemplate,
+        name: wakeName,
+        body: record.body,
+        ageMs: 0,
+        ...(record.subject === undefined ? {} : { subject: record.subject }),
+      }, to.cli, 'Body too long; read it with: team drops --read.');
     if (trigger === null && compose === null && typedWake === null) {
       const why = `${to.seat}: the trigger would exceed ${String(MESSAGE_LINE_MAX)} characters; nothing was sent`;
       markLeg('typed', 'refused', `the trigger would exceed ${String(MESSAGE_LINE_MAX)} characters; nothing was sent`);
@@ -3491,7 +3496,9 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
     // that answers `direct: true` (it runs no wake child, and staged and typed nothing): the walk
     // below is then this process's, exactly once.
     // A direct walk types here, behind its own recheck: its caller reads the wake's real ending.
-    const handoff = !directWalk && !to.cross && compose === null && typedWake !== null && !wait && trigger !== null;
+    // A wrapped Grok wake needs this process's per-key proof. The name-only daemon handoff
+    // cannot bind it when herdr does not report the agent.
+    const handoff = grokOwner === undefined && !directWalk && !to.cross && compose === null && typedWake !== null && !wait && trigger !== null;
     // E7b revision 3 (carrier 2): a stamped record's body is never handed to the daemon. Its
     // record is already staged in the stamped tree, and this process (the installed build, level 3)
     // walks its legs itself, so no request carrying the body can reach an older daemon.
@@ -3544,7 +3551,8 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
     // reused since it was written, and a trigger typed into a pane another seat now holds would
     // reach that seat. A name the session does not list is never typed into; when no leg stands
     // behind the typed leg that is the walk's ending, and when one does the send goes on to it.
-    const found: Found = findAgent(host, to.session, to.seat);
+    const grokWake = grokOwner === undefined ? null : grokWakeTarget(to.dir, to.session, to.seat, grokOwner);
+    const found: Found = grokWake ?? findAgent(host, to.session, to.seat);
     if (!found.ok) {
       // A typed wake is the order's fallback, not its only route: an ambiguous pane is one this
       // wake will not type into, and the send goes on to the leg behind it (the drop inbox).
@@ -3640,13 +3648,15 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
       // A direct caller's recipient is re-proven the same way, as the watch's pointer is: still
       // listed at the pane the pass bound, still that pass's exact target, still not a protected
       // pane. Any move or replacement ends the walk with nothing more typed.
-      const recipientNow = bound === undefined ? undefined : (): { ok: false; why: string } | null => {
+      const recipientNow = bound === undefined && grokWake === null ? undefined : (): { ok: false; why: string } | null => {
         // A live read each time: the send's snapshot of the session list is not reused here.
         (host as SnapshotSendHost).evictAgents?.(to.session);
-        const here = findAgent(host, to.session, to.seat);
-        if (!here.ok) return { ok: false, why: `${to.seat}: ${here.reason}` };
-        if (here.pane !== bound.pane || here.pane !== found.pane) return { ok: false, why: `${to.seat}: its pane is now ${here.pane}, not the ${bound.pane} the pass saw` };
-        const exact = host.watch === undefined ? null : exactWatchTarget(host, to, bound, dir);
+        if (grokWake === null && bound !== undefined) {
+          const here = findAgent(host, to.session, to.seat);
+          if (!here.ok) return { ok: false, why: `${to.seat}: ${here.reason}` };
+          if (here.pane !== bound.pane || here.pane !== found.pane) return { ok: false, why: `${to.seat}: its pane is now ${here.pane}, not the ${bound.pane} the pass saw` };
+        }
+        const exact = host.watch === undefined || bound === undefined ? null : exactWatchTarget(host, to, bound, dir);
         if (exact !== null) return { ok: false, why: exact };
         try {
           const loaded = readTeamConfig(to.root, { home: host.home });
@@ -3666,8 +3676,8 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
           // One read of the seat's record per key: the launch comparison and the process proof
           // judge the same snapshot, so a relaunch recorded between two reads cannot pass both.
           const heldNow = readState(to.dir).sessions[to.session]?.seats[to.seat];
-          if (launchOf(heldNow) !== boundLaunch) return { ok: false, why: `${to.seat}: its launch changed since the wake read its pane` };
-          const proof = typedPaneProof(heldNow, to.seat, here.pane, to.session, host.keyOwner);
+          if (grokWake?.ok !== true && launchOf(heldNow) !== boundLaunch) return { ok: false, why: `${to.seat}: its launch changed since the wake read its pane` };
+          const proof = grokWake?.ok === true ? grokWake.prove(heldNow) : typedPaneProof(heldNow, to.seat, found.pane, to.session, host.keyOwner);
           if (!proof.ok) return { ok: false, why: `${to.seat}: ${proof.why}` };
         } catch {
           return { ok: false, why: `${to.seat}: its protection cannot be read` };
@@ -3683,7 +3693,10 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
       }
       await ensureEpisode();
       const wake = await deliverTypedWakeSeat(io, to.dir, to.root, who, from, to.project, to.session, to.seat, to.cli, found.pane, dropDir, record, trigger, host, report, startedAt, failures, to.sentAs, note, true, stagedWrittenOf(),
-        directGuard === undefined && recipientNow === undefined ? undefined : () => guardRefusal(directGuard) === null && (recipientNow?.() ?? null) === null);
+        {
+          ...(directGuard === undefined && recipientNow === undefined ? {} : { beforeEachKey: () => guardRefusal(directGuard) === null && (recipientNow?.() ?? null) === null }),
+          ...(grokWake?.ok === true ? { grokPaneKeys: true } : {}),
+        });
       if (wake.delivered) {
         markLeg('typed', 'attempted');
         return delivered(io, to.seat, report, 'typed wake', 'typed');
@@ -5163,6 +5176,18 @@ async function finishThreadWait(
 
 type Found = { ok: true; pane: string } | { ok: false; kind: 'unreachable' | 'refused'; reason: string };
 
+function grokWakeTarget(dir: string, session: string, seat: string, owner: TypedPaneSources) {
+  const held = seatStateOf(dir, session, seat);
+  const pane = held?.pane;
+  const launch = held?.launched?.grok;
+  if (pane === undefined || launch === undefined) {
+    return { ok: false as const, kind: 'unreachable' as const, reason: 'no recorded sandboxed Grok launch' };
+  }
+  const prove = (current: SeatState | undefined) => grokWakePaneProof(current, launch, seat, pane, session, owner);
+  const proof = prove(held);
+  return proof.ok ? { ok: true as const, pane, prove } : { ok: false as const, kind: 'unreachable' as const, reason: proof.why };
+}
+
 /** The one live agent of this name, or why the send cannot use a pane. */
 function findAgent(host: SendHost, session: string, seatName: string): Found {
   // Partial hosts cannot prove a pane usable; leave its delivery legs unavailable.
@@ -5639,8 +5664,8 @@ async function deliverTypedWakeSeat(
    *  cascade): this leg then records nothing. A send leaves it true. */
   writeHistory = true,
   staged?: RecordWritten | null,
-  /** A direct-only caller's recheck, asked before every key the wake types. */
-  beforeEachKey?: () => boolean,
+  /** The sender and pane recheck, asked before every key the wake types. */
+  wakeOptions: Pick<TypedWakeOptions, 'beforeEachKey' | 'grokPaneKeys'> = {},
 ): Promise<{ delivered: true } | { delivered: false; reason: string; typed: boolean }> {
   // The one check before any typed line: a send never types into the owner's or a person's pane.
   const protectedPane = typedPaneRefusal(root, host.home, seatName);
@@ -5678,7 +5703,7 @@ async function deliverTypedWakeSeat(
         receipt: () => host.wakeReceipt!({ dropDir, id: payload.id, seat: seatName, root, session, home: host.home }),
       }),
       draftFile: join(dropDir, `${payload.id}.draft`),
-      ...(beforeEachKey === undefined ? {} : { beforeEachKey }),
+      ...wakeOptions,
     });
     if (!wake.delivered) {
       settleLegBody(typedBody, wake.typed ? 'unknown' : 'no');
