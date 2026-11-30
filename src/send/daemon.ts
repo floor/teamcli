@@ -1375,7 +1375,7 @@ async function executeQueuedSend(
   // is written on a wall that still holds: no history line, no pending record; the sender's
   // refusal is the caller's to make.
   const wallText = await hostPaneText(host, team.session, pane);
-  const limits = limitContextOf(dir, team.session, seatName, host.now().getTime());
+  const limits = limitContextOf(dir, team.session, seatName, host.now().getTime(), configured.vendor);
   const wall = quotaOutOf(configured.cli, wallText, limits);
   const marked = wall === null && !pastLimitOf(configured.cli, wallText, limits) ? tokenUnavailable(dir, seatName) : null;
   if (wall !== null || marked !== null) {

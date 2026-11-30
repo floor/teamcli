@@ -6,9 +6,9 @@
 //   clean one: sends are allowed, and one typed wake may run.
 // - `raised`: that one wake ran and the same wall is still on the screen. It holds again.
 //
-// Every time is read late. A printed time with no zone is the latest instant it can be anywhere
-// (UTC-12); a clock with no date is counted from when this wall was first read, never from the
-// screen; a time nothing places never passes.
+// Zai prints local time in UTC+8 when it leaves the zone out. Other unknown zones are read late
+// (UTC-12 for dated clocks). A clock with no date is counted from when this wall was first read;
+// a time nothing places never passes.
 //
 // The wall itself is the ledger's (src/watch/blocking-notice.ts): this module reads when it was
 // first told there, and keeps only the one wake, in a dot-named record beside the seat's mail.
@@ -26,6 +26,8 @@ export type LimitState = 'none' | 'holds' | 'unproven' | 'raised';
 /** What a reader knows about the seat beside its screen. */
 export type LimitContext = {
   now: number;
+  /** The vendor that supplies this seat's quota. */
+  vendor?: string;
   /** When the wall naming this reset (its printed text) was first read, or null. */
   seenAt?: (reset: string) => number | null;
   /** The one wake typed past a reset, when one ran. */
@@ -44,6 +46,7 @@ const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
 /** The zone furthest behind UTC: a time with no zone is read there, the latest it can be. */
 const LATEST_ZONE_MS = 12 * HOUR;
+const ZAI_ZONE_MINUTES = 8 * 60;
 
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 
@@ -56,12 +59,13 @@ export function resetKey(reset: Reset): string {
  *  seat's launch. A dated reset is its own episode. A clock with no date, or a span, is printed
  *  the same by the next wall, so it carries the instant this one was first read. */
 export function wallOf(reset: Reset, context: LimitContext): string {
-  const seen = resetInstant(reset, null) === null ? context.seenAt?.(reset.value) ?? null : null;
+  const seen = resetInstant(reset, null, context.vendor) === null ? context.seenAt?.(reset.value) ?? null : null;
   return JSON.stringify([resetKey(reset), seen, context.launch ?? null]);
 }
 
-/** Minutes ahead of UTC a printed zone names, or null for none this reader knows. */
-function zoneMinutes(text: string): number | null {
+/** Minutes ahead of UTC from an explicit zone or the vendor's known default. */
+function zoneMinutes(text: string, vendor: string | undefined): number | null {
+  if (text.trim() === '' && vendor === 'zai') return ZAI_ZONE_MINUTES;
   const zone = text.trim().replace(/^\((.*)\)$/, '$1').trim();
   if (/^(?:Z|UTC|GMT)$/i.test(zone)) return 0;
   const offset = /^(?:UTC|GMT)?([+-])(\d{1,2})(?::?(\d{2}))?$/i.exec(zone);
@@ -89,16 +93,15 @@ const WORDED = new RegExp(String.raw`^([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|
 const BARE = new RegExp(String.raw`^${CLOCK}\s*(.*)$`, 'i');
 const SPAN = /^(?:(\d+)\s*d(?:ays?)?)?\s*(?:(\d+)\s*h(?:ours?|rs?)?)?\s*(?:(\d+)\s*m(?:in(?:ute)?s?)?)?\s*(?:(\d+)\s*s(?:ec(?:ond)?s?)?)?$/i;
 
-function dated(year: number, month: number, day: number, clock: { h: number; m: number; s: number } | null, zone: string): number | null {
+function dated(year: number, month: number, day: number, clock: { h: number; m: number; s: number } | null, minutes: number | null): number | null {
   if (clock === null || month < 0 || month > 11 || day < 1 || day > 31) return null;
   const utc = Date.UTC(year, month, day, clock.h, clock.m, clock.s);
   if (new Date(utc).getUTCDate() !== day) return null;
-  const minutes = zoneMinutes(zone);
   return minutes === null ? utc + LATEST_ZONE_MS : utc - minutes * 60_000;
 }
 
-/** The latest instant a printed reset can be, or null when nothing places it in time. */
-export function resetInstant(reset: Reset, seenAt: number | null): number | null {
+/** The instant a printed reset names, read late when its zone is unknown. */
+export function resetInstant(reset: Reset, seenAt: number | null, vendor?: string): number | null {
   const value = reset.value.trim();
   if (reset.kind === 'in') {
     const span = SPAN.exec(value);
@@ -108,19 +111,21 @@ export function resetInstant(reset: Reset, seenAt: number | null): number | null
   }
   const iso = ISO.exec(value);
   if (iso !== null) {
-    return dated(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]), clockOf(iso[4]!, iso[5], iso[6], iso[7]), iso[8] ?? '');
+    const clock = clockOf(iso[4]!, iso[5], iso[6], iso[7]);
+    return dated(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]), clock, zoneMinutes(iso[8] ?? '', vendor));
   }
   const worded = WORDED.exec(value);
   if (worded !== null) {
     const month = MONTHS.indexOf((worded[1] ?? '').slice(0, 3).toLowerCase());
-    return dated(Number(worded[3]), month, Number(worded[2]), clockOf(worded[4]!, worded[5], worded[6], worded[7]), worded[8] ?? '');
+    const clock = clockOf(worded[4]!, worded[5], worded[6], worded[7]);
+    return dated(Number(worded[3]), month, Number(worded[2]), clock, zoneMinutes(worded[8] ?? '', vendor));
   }
   const bare = BARE.exec(value);
   if (bare === null || seenAt === null || (bare[2] === undefined && bare[4] === undefined)) return null;
   const clock = clockOf(bare[1]!, bare[2], bare[3], bare[4]);
   if (clock === null) return null;
-  const minutes = zoneMinutes(bare[5] ?? '');
-  // With no zone, the next such clock anywhere is at most a day after the wall was first read.
+  const minutes = zoneMinutes(bare[5] ?? '', vendor);
+  // With an unknown zone, the next such clock is at most a day after the wall was first read.
   if (minutes === null) return seenAt + DAY;
   const midnight = Math.floor((seenAt + minutes * 60_000) / DAY) * DAY - minutes * 60_000;
   const today = midnight + clock.h * HOUR + clock.m * 60_000 + clock.s * 1000;
@@ -132,7 +137,7 @@ export function resetInstant(reset: Reset, seenAt: number | null): number | null
 export function limitStateOf(cli: string, text: string | null | undefined, screen: Screen, context: LimitContext | undefined): LimitState {
   if (screen.kind !== 'rate limit') return 'none';
   if (context === undefined || screen.reset === null || typeof text !== 'string') return 'holds';
-  const at = resetInstant(screen.reset, context.seenAt?.(screen.reset.value) ?? null);
+  const at = resetInstant(screen.reset, context.seenAt?.(screen.reset.value) ?? null, context.vendor);
   if (at === null || context.now < at) return 'holds';
   if (boxUnderError(cli, text) === 'unknown') return 'holds';
   const woken = context.woken ?? null;
@@ -222,9 +227,10 @@ function launchOf(dir: string, session: string, seat: string): string {
 
 /** One seat's context: when its wall was first read, by the ledger (a profile's wall) or the
  *  out-of-tokens mark (any other), and the one wake already typed past it. */
-export function limitContextOf(dir: string, session: string, seat: string, now: number): LimitContext {
+export function limitContextOf(dir: string, session: string, seat: string, now: number, vendor?: string): LimitContext {
   return {
     now,
+    ...(vendor === undefined ? {} : { vendor }),
     seenAt: (reset) => {
       const entry = readBlockingLedger(dir).sessions[session]?.[seat];
       if (entry !== undefined && entry.condition.includes(reset)) return entry.wallSince ?? entry.since;

@@ -765,6 +765,7 @@ function workBlock(
   session: string,
   seat: string,
   cli: string,
+  vendor: string | undefined,
   seen?: { raw: string | null; at?: number },
 ): { reason: CantWorkReason; line: string } | null {
   // When this check reads the pane itself, the reading's time is taken before the read.
@@ -781,7 +782,7 @@ function workBlock(
     : pane === undefined ? null : host.native.paneText?.(session, pane) ?? null;
   const screen = raw ?? { kind: 'idle' as const };
   // A stored mark does not outlive a clear reading of this pane taken after it.
-  const limits = limitContextOf(dir, session, seat, host.now().getTime());
+  const limits = limitContextOf(dir, session, seat, host.now().getTime(), vendor);
   const past = pastLimitOf(cli, raw, limits);
   const marked = past ? undefined : markAfterReading(stored, cli, { text: raw, at: readAt });
   // A usage wall is the detector's out-of-tokens reason. The old preflight returned
@@ -1924,6 +1925,10 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   // make a stopped seat take a message.
   const receiving = to.cross ? readTeamConfig(to.root, { home: host.home }) : loaded;
   const declared = receiving.ok ? receiving.team.seats.find((seat) => seat.name === to.seat) : undefined;
+  const like = declared === undefined && receiving.ok
+    ? seatStateOf(to.dir, to.session, to.seat)?.temporary?.like : undefined;
+  const quotaVendor = declared?.vendor ?? (receiving.ok && like !== undefined
+    ? receiving.team.seats.find((seat) => seat.name === like)?.vendor : undefined);
   if (receiving.ok) report.holdScope = {
     root: to.root, project: to.project, session: to.session,
     lead: receiving.team.orchestrator || receiving.team.operator,
@@ -2728,7 +2733,7 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   }
   if (!human) {
     const blocked = workBlock(
-      host, to.dir, to.session, to.seat, to.cli,
+      host, to.dir, to.session, to.seat, to.cli, quotaVendor,
       preflightLive.ok ? { raw: preflightScreen ?? null, at: preflightAt } : undefined,
     );
     if (blocked !== null) {
@@ -3583,7 +3588,7 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
       ? (preflightScreen ?? null)
       : host.native.paneText?.(to.session, found.pane);
     const recorded = seatStateOf(to.dir, to.session, to.seat)?.launched;
-    const past = pastLimitOf(to.cli, preScreen, limitContextOf(to.dir, to.session, to.seat, host.now().getTime()));
+    const past = pastLimitOf(to.cli, preScreen, limitContextOf(to.dir, to.session, to.seat, host.now().getTime(), quotaVendor));
     const marked = past ? undefined : markAfterReading(
       host.tokens ? host.tokens(to.session, to.seat, to.dir) : tokenMark(to.dir, to.seat),
       to.cli,
@@ -5966,7 +5971,7 @@ export async function walkBriefDelivery(input: {
     }
   }
   if (!human) {
-    const blocked = workBlock(input.host, input.dir, input.session, seatName, input.cli);
+    const blocked = workBlock(input.host, input.dir, input.session, seatName, input.cli, declared?.vendor);
     if (blocked !== null) return { via: null, walked: false, exit: 1, failures: [blocked.line] };
   }
   for (const leg of walk) {
@@ -6411,7 +6416,7 @@ export async function walkReplyDelivery(input: {
     ...(input.recipient === undefined ? {} : { teamId: input.recipient.teamId }),
   };
   if (!human) {
-    const blocked = workBlock(input.host, input.dir, input.session, seatName, cli);
+    const blocked = workBlock(input.host, input.dir, input.session, seatName, cli, declared.vendor);
     if (blocked !== null) {
       failures.push(blocked.line);
       return ended({ via: 'drop', walked: false, unconfirmed: false, summary: blocked.line });

@@ -606,7 +606,7 @@ export function pass({
       stopped,
       ...(agentsDir === undefined ? {} : { agentsDir }),
       ...(() => {
-        const limit = live.limits === undefined ? 'none' : limitStateOf(cli, pane, screen, live.limits(name));
+        const limit = live.limits === undefined ? 'none' : limitStateOf(cli, pane, screen, { ...live.limits(name), vendor });
         return limit === 'none' ? {} : { limit };
       })(),
       ...(seat?.role === undefined ? {} : { role: seat.role }),

@@ -1673,7 +1673,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     if (shown === null) continue;
     // A wall past its own reset takes one wake, and this pass reads the pane without it. The wake
     // is spent at its first key (`spendLimitWake`); once it ran, the wall holds as it did before.
-    const limits = limitContextOf(scene.dir, scene.session, seat.name, nowMs);
+    const limits = limitContextOf(scene.dir, scene.session, seat.name, nowMs, seat.vendor);
     const shownReading = readScreen(seat.cli, shown);
     const past = shownReading.kind === 'rate limit' && shownReading.reset !== null
       && limitStateOf(seat.cli, shown, shownReading, limits) === 'unproven'

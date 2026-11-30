@@ -692,7 +692,7 @@ export function compare(
       const screenText = live.screens[agent.pane];
       const reading = readSeatState({
         cli: seat.cli, name: seat.name, status: agent.status, screenText, unsentSince: recorded?.unsent_since, now,
-        ...(live.limits === undefined ? {} : { limits: live.limits(seat.name) }),
+        ...(live.limits === undefined ? {} : { limits: { ...live.limits(seat.name), vendor: seat.vendor } }),
       });
       const screen = reading.screen;
       const isUnsent = reading.draft !== undefined;
@@ -918,7 +918,7 @@ export function compare(
       const likeCli = likeSeat?.cli ?? '';
       const reading = readSeatState({
         cli: likeCli, name, status: agent.status, screenText: live.screens[agent.pane], unsentSince: recorded.unsent_since, now,
-        ...(live.limits === undefined ? {} : { limits: live.limits(name) }),
+        ...(live.limits === undefined ? {} : { limits: { ...live.limits(name), vendor: likeSeat?.vendor } }),
       });
       const tempScreen = reading.screen;
       rows.push({

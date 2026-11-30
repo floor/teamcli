@@ -2,7 +2,7 @@
 // read early. The wall rows are the ones the panes drew on 2026-11-28 (a GLM endpoint's refusal,
 // its time printed with no zone) and the Codex plan message the profile's captures carry.
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runSend } from '../src/commands/send.ts';
@@ -31,6 +31,9 @@ const pane = (row: string, box = ''): string => `${ECHO}\n${row}\n\n${claudeBox(
 const RESET = at('2026-11-29 16:33:28');
 // The same clock, in the zone furthest behind UTC.
 const LATE = utc('2026-11-30T04:33:28Z');
+const ZAI_RESET = '2026-11-30 16:03:05';
+const ZAI_AT = utc('2026-11-30T08:03:05Z');
+const ZAI_ROW = LIMIT_ROW.replace(RESET.value, ZAI_RESET);
 
 const CODEX_WALL = ['You’ve hit your usage limit for 5h. Switch to another model now, or try again at 3:05 PM.', '', '› ', '', '  GPT-6.1-Sol ultra · Context 100% left · weekly 0% left'].join('\n');
 
@@ -39,6 +42,24 @@ const cleanups: (() => void)[] = [];
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   for (const cleanup of cleanups.splice(0)) cleanup();
+});
+
+describe('the Zai reset clock', () => {
+  test('an omitted zone uses UTC+8 only for Zai', () => {
+    expect(resetInstant(at(ZAI_RESET), null, 'zai')).toBe(ZAI_AT);
+    expect(resetInstant(at(ZAI_RESET), null, 'anthropic')).toBe(utc('2026-12-01T04:03:05Z'));
+    expect(resetInstant(at(`${ZAI_RESET} UTC`), null, 'zai')).toBe(utc('2026-11-30T16:03:05Z'));
+    expect(resetInstant(at(`${ZAI_RESET} CET`), null, 'zai')).toBe(utc('2026-12-01T04:03:05Z'));
+  });
+
+  test('a dated clock and the next bare clock cross midnight in Zai local time', () => {
+    const localMidnight = at('00:03:05');
+    const instant = utc('2026-11-30T16:03:05Z');
+    expect(resetInstant(at('2026-12-01 00:03:05'), null, 'zai')).toBe(instant);
+    expect(resetInstant(localMidnight, utc('2026-11-30T15:59:00Z'), 'zai')).toBe(instant);
+    expect(resetInstant(localMidnight, utc('2026-11-30T16:03:06Z'), 'zai')).toBe(instant + 24 * HOUR);
+    expect(resetInstant(localMidnight, utc('2026-11-30T15:59:00Z'), 'anthropic')).toBe(utc('2026-12-01T15:59:00Z'));
+  });
 });
 function agentsDir(): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'limit-reset-')));
@@ -239,5 +260,28 @@ describe('team send to a seat at its wall', () => {
     const sent = await send(NOW.getTime() - 25 * HOUR);
     expect(sent.err + sent.out).not.toContain('out of tokens');
     expect(sent.typed).toEqual([]);
+  });
+
+  test('a send uses the receiving vendor and stops honoring the Zai token mark at the reset', async () => {
+    const trySend = async (vendor: string, now: number): Promise<string> => {
+      const made = world(['drop']);
+      cleanups.push(made.cleanup);
+      const teamFile = join(made.dir, 'team.yaml');
+      const helper = 'name: helper\n    cli: claude-code\n    vendor: ';
+      writeFileSync(teamFile, readFileSync(teamFile, 'utf8').replace(`${helper}test`, `${helper}${vendor}`));
+      recordTokenMark(made.dir, 'helper', { vendor, held: 'task', at: ZAI_AT - HOUR, reset: ZAI_RESET });
+      const host = fake(made, {
+        agents: () => [{ name: 'helper', pane: 'p1' }],
+        native: { ...quietNative(), status: () => 'idle', paneText: () => pane(ZAI_ROW) },
+        now: () => new Date(now),
+      });
+      const io = owner(made.root);
+      await runSend(['helper', 'a note'], io, host);
+      return io.err + io.out;
+    };
+
+    expect(await trySend('zai', ZAI_AT - 1)).toContain('not delivered: out of tokens');
+    expect(await trySend('zai', ZAI_AT)).toContain("no live route; kept in helper's inbox");
+    expect(await trySend('anthropic', ZAI_AT)).toContain('not delivered: out of tokens');
   });
 });
