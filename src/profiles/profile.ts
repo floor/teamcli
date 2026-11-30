@@ -434,7 +434,7 @@ export function fillInboxPlace(text: string, place: InboxPlace): string {
  *  read as its shells split it, at every layer — a quoted script included — so a flag inside a
  *  prompt or config value is one word with the value and does not suppress a default, and a
  *  flag whose name is quoted (`"--sandbox"`) is still the flag the CLI reads. */
-function unattendedOptions(profile: Profile, launch: string): string[] {
+export function unattendedOptions(profile: Profile, launch: string): string[] {
   // A wrapper's CLI is read inside its trailing quoted script: a `zsh -lc "codex --sandbox
   // read-only"` line set its own sandbox, and adding the profile's default would widen it. The
   // words are the decoded ones, so a quoted flag name still reads as a flag.

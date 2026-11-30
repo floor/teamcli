@@ -2741,6 +2741,7 @@ function hostOf(input: {
         pane: started.pane,
         ...(started.workspace === undefined ? {} : { workspace: started.workspace }),
         ...(sessionId === undefined ? {} : { cli_session: sessionId }),
+        ...(started.containment === undefined ? {} : { containment: started.containment }),
         ...(input.handover === undefined ? {} : { handover: input.handover }),
         now: input.now(),
       });

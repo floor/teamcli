@@ -5205,6 +5205,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
           pane: started.pane,
           ...(started.workspace === undefined ? {} : { workspace: started.workspace }),
           ...(started.cli_session === undefined ? {} : { cli_session: started.cli_session }),
+          ...(started.containment === undefined ? {} : { containment: started.containment }),
           ...(started.replaces === undefined ? {} : { replaces: started.replaces }),
           now: now(),
         });

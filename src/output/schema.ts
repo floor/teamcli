@@ -677,6 +677,33 @@ export const CHECK_OUTPUT_SCHEMA: CommandSchemaSpec = {
     session: { type: 'string', minLength: 1 },
     // The declared limitation of a client app key: the exact runtime line, never a claim of isolation.
     key_isolation: { type: 'string', minLength: 1 },
+    containment: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['seat', 'start_cwd', 'basis', 'execution_mode', 'mode_source', 'declared_folders', 'launch_script'],
+        properties: {
+          seat: { type: 'string' },
+          start_cwd: { type: ['string', 'null'] },
+          basis: { type: 'string', enum: ['launch_record', 'preview'] },
+          execution_mode: { type: 'string', enum: ['bypass', 'restricted', 'unknown'] },
+          mode_source: { type: 'string', enum: ['line', 'script', 'profile', 'unknown'] },
+          declared_folders: { type: 'array', items: { type: 'string' } },
+          launch_script: {
+            type: ['object', 'null'],
+            additionalProperties: false,
+            required: ['path', 'sha256', 'baseline_sha256', 'state'],
+            properties: {
+              path: { type: 'string' },
+              sha256: { type: ['string', 'null'], pattern: '^[0-9a-f]{64}$' },
+              baseline_sha256: { type: ['string', 'null'], pattern: '^[0-9a-f]{64}$' },
+              state: { type: 'string', enum: ['unchanged', 'changed', 'missing', 'unreadable', 'no_baseline'] },
+            },
+          },
+        },
+      },
+    },
     notice: { type: ['string', 'null'] },
     warnings: {
       type: 'array',

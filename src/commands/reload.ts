@@ -907,6 +907,7 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
           pane: started.pane,
           ...(started.workspace === undefined ? {} : { workspace: started.workspace }),
           ...(started.cli_session === undefined ? {} : { cli_session: started.cli_session }),
+          ...(started.containment === undefined ? {} : { containment: started.containment }),
           now: now(),
         });
         if ('note' in began) logLine(dir, 'reload', who, began.note, now());

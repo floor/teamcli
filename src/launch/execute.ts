@@ -16,6 +16,7 @@ function saveTextFile(path: string, text: string): boolean {
 import { reportedAgentIsCli, reportedLiveAgent } from './agent.ts';
 import { boxHoldsText, refusalReport, type Refusal } from './deliver.ts';
 import { profileFor, shellQuote, versionVerdict, withLaunchSession, namedResumeTarget, directConversationLaunch, withResume, withoutResume, conversationMissingOnScreen, herdrUnreliable } from '../profiles/profile.ts';
+import { launchContainment, type LaunchContainment } from './containment-preview.ts';
 import { canShowModel, modelDiffers, runningModel, seatModel, type Running } from '../status/statusline.ts';
 import { ownStartFolderProblem } from '../worktree/place.ts';
 import { GROK_SANDBOX_UNAPPLIED, grokSandboxUnapplied, grokStartFolderProblem, settleGrokSandbox, writeGrokSandbox } from './grok-sandbox.ts';
@@ -317,6 +318,7 @@ export type Host = {
       workspace?: string;
       command: string;
       cli_session?: string;
+      containment?: LaunchContainment;
       /** Why the open session this launch replaces ended, when this run closed it on purpose. */
       replaces?: SessionEndReason;
     },
@@ -2158,6 +2160,11 @@ export async function executePlan(
         // Each way the line can fail to run is named: one sentence for three causes hid which
         // one a stale pane hit (the Kimi and DeepSeek testers, 2026-11-12).
         const knownSession = launch.sessionId ?? (namedResumeTarget(op.cli ?? '', launch.command) || undefined);
+        const containment = !here || host.sessionStarted === undefined || op.cli === undefined ? undefined
+          : launchContainment({
+            cli: op.cli, recipe: op.recordLine ?? op.command, command: launch.command, cwd: op.cwd,
+            home: host.home ?? homedir(), fromProfile: op.containmentProfile === true,
+          });
         const refused = !here ? null
           : await sendLaunchLine(op.seat, here.pane, launch.command, knownSession, channel?.ok ? () => channel.lease.check() : undefined);
         if (refused !== null || !here) {
@@ -2197,6 +2204,7 @@ export async function executePlan(
           pane: here.pane,
           ...(here.workspace === undefined ? {} : { workspace: here.workspace }),
           command: launch.command,
+          ...(containment === undefined ? {} : { containment }),
           ...(launch.sessionId === undefined ? {} : { cli_session: launch.sessionId }),
           // A launch that follows a repair this run made on purpose replaces a session it chose
           // to close: its record ends as a swap, never as a crash, and the new one links to it.
