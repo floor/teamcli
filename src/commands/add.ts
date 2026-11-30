@@ -1954,7 +1954,7 @@ function hostOf(input: {
       // while another command waits to write. The identity goes in the same write as the waiting
       // record, so the owner's later `team up` — and `team answer` — can tell a pane that is
       // still the seat's from one that is not.
-      const identity = proven ?? launchedIdentity(launch.processInfo?.(session, pane) ?? null);
+      const identity = proven ?? launchedIdentity(launch.processInfo?.(session, pane, true) ?? null);
       updateState(dir, (file) => {
         const current = (file.sessions[session] ??= emptySession());
         const prior = current.seats[name] ?? { stage: 'launched' as const };

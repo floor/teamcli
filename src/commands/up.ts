@@ -4883,7 +4883,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
      *  while another command waits to write. */
     const writeWaiting = (name: string, waiting: WaitingRecord, pane: string, workspace?: string, proven?: SeatState['launched']): void => {
       if (restoreKeepOf(name) !== undefined) return;
-      const identity = proven ?? launchedIdentity(launch.processInfo?.(session, pane) ?? null);
+      const identity = proven ?? launchedIdentity(launch.processInfo?.(session, pane, true) ?? null);
       updateState(dir, (file) => {
         const current = (file.sessions[session] ??= emptySession());
         const prior = current.seats[name] ?? { stage: 'launched' as const };
@@ -5314,7 +5314,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
         // `change` itself still runs under the lock, against the record the write replaces.
         // `[o]`, `[s]`, a resumed `up` and `team answer` all refuse a pane whose process is gone
         // or replaced.
-        const identity = launchedIdentity(launch.processInfo?.(session, input.pane) ?? null);
+        const identity = launchedIdentity(launch.processInfo?.(session, input.pane, true) ?? null);
         updateState(dir, (file) => {
           const current = (file.sessions[session] ??= emptySession());
           const prior = current.seats[input.seat] ?? { stage: 'launched' as const };

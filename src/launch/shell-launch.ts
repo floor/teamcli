@@ -10,7 +10,7 @@ export type SeatLaunchLine = (
   pane: string,
   command: string,
   expected: LaunchShell | undefined,
-  beforeSend: (shell: number) => void,
+  beforeSend: (shell: number, born: number) => void,
 ) => { sent: true } | { sent: false; why: string; retry: boolean };
 
 /** Prove the empty prompt between two fresh readings of the same sole shell. Sending is one
@@ -21,7 +21,7 @@ export function sendSeatLaunchLine(input: {
   born(pid: number): number | null;
   frame(): string | null;
   cwd(): string | null;
-  beforeSend(shell: number): void;
+  beforeSend(shell: number, born: number): void;
   send(): boolean;
 }): ReturnType<SeatLaunchLine> {
   const no = (why: string, retry = true) => ({ sent: false as const, why, retry });
@@ -35,7 +35,7 @@ export function sendSeatLaunchLine(input: {
     return no('is not the shell the launch selected', false);
   }
   if (!bareShellEmptyPrompt(input.frame(), undefined, input.cwd())) return no('is not at a proven empty prompt');
-  input.beforeSend(before.shell);
+  input.beforeSend(before.shell, born);
   const after = input.processes();
   if (after === null || after.shell !== before.shell || !paneHoldsOnlyShell(after) || input.born(after.shell) !== born) {
     return no('changed while the prompt was read');

@@ -331,3 +331,20 @@ describe('wrapper scenes: a foreground pid is not a CLI', () => {
     expect(out.join('')).toBe('alpha: ready');
   });
 });
+
+
+test('idle readiness records the current foreground when an earlier CLI was cached', async () => {
+  const recorded: number[][] = [];
+  const host = baseHost({
+    foreground: () => ['grok'],
+    processInfo: (_session, _pane, fresh) => ({ shell: 100, foreground: [fresh ? 201 : 200] }),
+    processStartOf: () => 123,
+    readProcess: () => ({ ppid: 100, name: 'grok' }),
+    record: (_seat, patch) => { if (patch.launched) recorded.push(patch.launched.cli); },
+  });
+  await executePlan([{
+    kind: 'wait', text: 'wait for the seat',
+    do: { do: 'idle', seat: 'worker', label: 'worker', pane: 'p1', cli: 'grok', command: 'grok', seconds: 1, repairLine: 'team up' },
+  }], 'acme', host);
+  expect(recorded).toEqual([[201]]);
+});

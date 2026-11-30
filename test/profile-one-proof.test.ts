@@ -176,6 +176,7 @@ const WHITESPACE_SPLITS = new Map<string, string>([
   ['src/profiles/profile.ts', "0.5.10's raw-line option question and the generous fallback of launchWordScopes"],
   // The reviewed launcher-home guard only vetoes path metadata; it never records or rewrites CLI words.
   ['src/launch/launcher-home.ts', 'metadata-only launcher path veto, without recording or rewriting launch words'],
+  ['src/launch/linux-grok.ts', 'Linux kernel stat fields and child PID rows, with no launch arguments'],
   ['src/launch/line.ts', "team's historical split: the program word and relative-path arguments, for diagnostics"],
   ['src/launch/command-guard.ts', "the Bash tool's own command line, never a seat's launch line"],
   ['src/commands/doctor.ts', "a diagnostic's first word of a launch line"],

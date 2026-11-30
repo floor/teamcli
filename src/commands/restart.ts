@@ -2579,7 +2579,7 @@ function hostOf(input: {
     recordWaiting(name, waiting, pane, workspace, proven) {
       // The terminal host is read before the state lock: its 10 s timeout must not hold team.lock
       // while another command waits to write.
-      const identity = proven ?? launchedIdentity(launch.processInfo?.(session, pane) ?? null);
+      const identity = proven ?? launchedIdentity(launch.processInfo?.(session, pane, true) ?? null);
       updateState(dir, (file) => {
         const current = (file.sessions[session] ??= emptySession());
         const prior = current.seats[name] ?? { stage: 'launched' as const };
@@ -2625,7 +2625,7 @@ function hostOf(input: {
       // while another command waits to write. It is read only when the brief's diagnostics can
       // use it; whether they are written is still decided under the lock, below.
       const identity = name === seat.name && patch.pane !== undefined && input.brief !== undefined
-        ? launchedIdentity(launch.processInfo?.(session, patch.pane) ?? null)
+        ? launchedIdentity(launch.processInfo?.(session, patch.pane, true) ?? null)
         : null;
       updateState(dir, (file) => {
         const current = (file.sessions[session] ??= emptySession());

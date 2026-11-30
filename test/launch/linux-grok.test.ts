@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { mkdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { executePlan, launchKind, type Host } from '../../src/launch/execute.ts';
 import { grokSandboxOf } from '../../src/launch/grok-sandbox.ts';
 import { grokLaunchFrame, grokSubmission, proveGrokProcess, type GrokIdentity, type GrokProcessReads } from '../../src/launch/linux-grok.ts';
@@ -12,7 +12,9 @@ import { readScreen } from '../../src/watch/screen.ts';
 import { discardFixtures } from '../fixture-cleanup.ts';
 import { fixtureBase } from '../helpers.ts';
 
-const IDLE = readFileSync(new URL('../fixtures/grok/help-improve-idle.txt', import.meta.url), 'utf8');
+const WITH_NOTICE = readFileSync(new URL('../fixtures/grok/help-improve-idle.txt', import.meta.url), 'utf8');
+const WITHOUT_NOTICE = readFileSync(new URL('../fixtures/grok/linux-idle.txt', import.meta.url), 'utf8');
+const IDLE = WITH_NOTICE.replace('team-seat-example-conformance-worker-000', 'team-seat-example-worker');
 const DRAFT = IDLE.replace('│ ❯ ', '│ ❯ my draft');
 const TRUST = readFileSync(new URL('../fixtures/grok/1.0.77/trust.txt', import.meta.url), 'utf8');
 const SHELL = '~/worktree\n❯ ';
@@ -42,7 +44,10 @@ function world(cwd = '/worktree') {
 }
 
 test('the banner above a boxed prompt leaves it idle and does not override drafts or trust', () => {
-  expect(readScreen('grok', IDLE).kind).toBe('idle');
+  expect(WITH_NOTICE.split('\n')[0]).toContain('sandbox:team-seat-');
+  expect(WITHOUT_NOTICE.split('\n')[0]).toContain('sandbox:team-seat-');
+  expect(readScreen('grok', WITH_NOTICE).kind).toBe('idle');
+  expect(readScreen('grok', WITHOUT_NOTICE).kind).toBe('idle');
   expect(readScreen('grok', DRAFT).kind).toBe('unsent');
   expect(readScreen('grok', `Help improve Grok\n${TRUST}`).kind).toBe('trust');
 });
@@ -122,7 +127,7 @@ test('live seat sender refuses a composer and rechecks the shell after reading t
   expect(sends).toEqual(['launch']);
 });
 
-for (const mode of ['Linux ready', 'model mismatch', 'different sandbox', 'live composer'] as const) {
+for (const mode of ['Linux ready', 'model mismatch', 'different sandbox', 'live composer', 'unanchored pane', 'recorded shell', 'fresh shell not yet readable'] as const) {
   test(`launch executor records its own Grok through both readiness gates, ${mode}`, async () => {
     const base = fixtureBase('linux-grok-launch-');
     const home = join(base, 'home');
@@ -145,6 +150,8 @@ for (const mode of ['Linux ready', 'model mismatch', 'different sandbox', 'live 
       if (!launched) return SHELL;
       return mode === 'different sandbox' ? IDLE.replace(SANDBOX, 'team-seat-other-worker') : IDLE;
     };
+    const existing = mode === 'unanchored pane' || mode === 'recorded shell';
+    let firstRead = true;
     const host: Host = {
       startServer: () => true, sessionUp: () => true, createWorkspace: () => ({ pane: 'pane', workspace: 'workspace' }),
       paneRun: () => { throw new Error('seat sends must use the guarded host'); },
@@ -156,12 +163,23 @@ for (const mode of ['Linux ready', 'model mismatch', 'different sandbox', 'live 
       stopSession: () => true, kill: () => true, agentPanes: () => ['pane'],
       agentList: () => [{ pane: 'pane', workspace: 'workspace', name: 'worker', status: 'idle', agent: 'grok', cwd }],
       classify: () => launchKind(readScreen('grok', frame()).kind),
-      paneText: frame, processInfo: processes, processStartOf: () => 123,
+      paneText: frame,
+      processInfo: () => {
+        const unread = firstRead && mode === 'fresh shell not yet readable';
+        firstRead = false;
+        return unread ? null : processes();
+      },
+      processStartOf: () => 123,
+      ...(mode === 'recorded shell' ? {
+        seatStates: () => ({ worker: { stage: 'launched' as const, pane: 'pane', workspace: 'workspace', pane_shell: 40, pane_shell_start: 123 } }),
+        workspacePanes: () => ['pane'],
+      } : {}),
       shellBack: () => !launched, foreground: () => ['bwrap'],
       sleep: async (ms) => { clock += ms; }, now: () => clock,
       allow: () => null, record: (_seat, patch) => { if (patch.launched?.grok) proofs.push(patch.launched.grok); },
       running: () => {}, drop: () => {}, say: (line) => { said.push(line); }, log: () => {},
     };
+    const create: Step['do'] = { do: 'create', seat: 'worker', label: 'worker', cwd, repairLine: 'team up' };
     const launch: Step['do'] = { do: 'launch', seat: 'worker', label: 'worker', pane: 'pane', cwd, cli: 'grok', command: `grok --sandbox ${SANDBOX} --session-id ${SESSION}`, grokSandbox };
     const wait: Step['do'] = {
       do: 'idle', seat: 'worker', pane: 'pane', label: 'worker', command: 'grok', cli: 'grok', seconds: 1, repairLine: 'team up',
@@ -169,15 +187,18 @@ for (const mode of ['Linux ready', 'model mismatch', 'different sandbox', 'live 
     };
     const rename: Step['do'] = { do: 'rename', seat: 'worker', label: 'worker', cli: 'grok', pane: 'pane', seconds: 1, rules: 'option' };
     try {
-      await executePlan([launch, wait, rename].map((op) => ({ kind: 'run', argv: [], do: op })), 'example', host);
-      expect(launched).toBe(mode !== 'live composer');
-      if (mode === 'Linux ready' || mode === 'model mismatch') expect(proofs.map((proof) => proof.pid)).toContain(42);
-      else expect(proofs).toHaveLength(0);
-      if (mode === 'Linux ready') expect(said.join('')).toContain('worker: ready');
+      const ops = existing ? [launch, wait, rename] : [create, launch, wait, rename];
+      await executePlan(ops.map((op) => ({ kind: 'run', argv: [], do: op })), 'example', host);
+      expect(launched).toBe(mode !== 'live composer' && mode !== 'unanchored pane');
+      if (mode === 'Linux ready' || mode === 'model mismatch' || mode === 'recorded shell' || mode === 'fresh shell not yet readable') {
+        expect(proofs.map((proof) => proof.pid)).toContain(42);
+      } else expect(proofs).toHaveLength(0);
+      if (mode === 'Linux ready' || mode === 'recorded shell' || mode === 'fresh shell not yet readable') expect(said.join('')).toContain('worker: ready');
+      if (mode === 'unanchored pane') expect(said.join('')).toContain('is not proven to belong to this seat');
       if (mode === 'model mismatch') expect(said.join('')).toContain('Grok Fast');
       if (mode === 'different sandbox') expect(said.join('')).toContain('the screen last read idle');
     } finally {
-      discardFixtures([base]);
+      discardFixtures([base], { roots: [dirname(base)] });
     }
   });
 }

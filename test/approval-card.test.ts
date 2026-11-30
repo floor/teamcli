@@ -334,7 +334,25 @@ test('a path cannot hide or turn around its own text, and a folder named ~ is no
   expect(change.change).toContain('"/home/floor/~/work"');
 });
 
-test('the short form is no longer than it was before send-server was named', () => {
-  const words = ['install', 'home=/home/floor', `registered=/srv/${'x'.repeat(130)}`, 'send-server'];
-  expect(ownerActionChange('team-daemon', words)!.changeShort).toMatch(/^install, hosting the teams registered for this account \(1 now\), digest [0-9a-f]{12}, shown in full on screen$/);
+test('odd machine and account names stay distinct and quoted in the signing prompt', () => {
+  const prompt = (name: string, account: string) => cardPrompt(answerCard(ownerActionCard(ownerParams('team-daemon', {
+    machine: { id: 'm_1', name }, account, words: { 'team-daemon': ['install', 'home=/home/floor'] },
+  })), 'once'));
+  expect(prompt('hetz ner', 'flo or')).toContain(' — "flo or"@"hetz ner" — ');
+  expect(prompt('hetz@ner', 'flo@or')).toContain(' — "flo@or"@"hetz@ner" — ');
+  expect(prompt('hetzner', 'floor')).toContain(' — floor@hetzner — ');
+  expect(prompt('hetzner\n', 'floor\n')).toContain(` — ${String.raw`"floor\n"@"hetzner\n"`} — `);
+  expect(prompt('hetz\n\u202ener', 'Floor')).toContain(` — ${String.raw`"Floor"@"hetz\n\u202ener"`} — `);
+});
+
+test('the short daemon signing prompt names every effective flag and keeps the digest', () => {
+  const words = ['install', 'home=/home/floor', `registered=/srv/${'x'.repeat(200)}`,
+    'effective-presence=on', 'effective-watch=on', 'effective-send-server=on'];
+  const answered = answerCard(ownerActionCard(ownerParams('team-daemon', {
+    machine: { id: 'm_1', name: 'hetzner' }, account: 'floor', words: { 'team-daemon': words },
+  })), 'once');
+  expect(promptCarriesChange(answered)).toBe(false);
+  const prompt = cardPrompt(answered);
+  expect(prompt).toMatch(/^Install machine daemon — floor@hetzner — install, hosting the teams registered for this account \(1 now\), with presence, watch, send-server, digest [0-9a-f]{12}, shown in full on screen$/);
+  expect(prompt.length).toBeLessThanOrEqual(GRANT_PROMPT_MAX);
 });

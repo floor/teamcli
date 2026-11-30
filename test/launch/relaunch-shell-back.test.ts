@@ -108,6 +108,7 @@ describe('the runtime relaunch types only once the CLI is gone', () => {
       const { host, runs } = hostOf({ front: 'shell' });
       let clock = 0;
       host.now = () => clock;
+      host.processStartOf = () => 123;
       host.sleep = async (ms) => { clock += ms; };
       host.seatLaunch = (session, pane, command, expected, beforeSend) => sendSeatLaunchLine({
         expected, beforeSend, born: () => 123,
@@ -116,7 +117,8 @@ describe('the runtime relaunch types only once the CLI is gone', () => {
         frame: () => '~/worktree\n❯ ',
         send: () => host.paneRun(session, pane, command),
       });
-      await executePlan(steps(), 'acme', host);
+      const create: Step = { kind: 'run', argv: [], do: { do: 'create', seat: 'worker', label: 'worker', cwd: '/worktree', repairLine: 'team up' } };
+      await executePlan([create, ...steps()], 'acme', host);
       expect(runs).toHaveLength(composer ? 1 : 2);
     });
   }

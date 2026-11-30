@@ -442,8 +442,8 @@
     },
     "grok": {
       "idle": {
-        "real": 6,
-        "constructed": 2,
+        "real": 8,
+        "constructed": 1,
         "undocumented": 0
       },
       "working": {
@@ -5868,7 +5868,13 @@
       "file": "grok/help-improve-idle.txt",
       "cli": "grok",
       "kind": "idle",
-      "provenance": "constructed"
+      "provenance": "capture"
+    },
+    {
+      "file": "grok/linux-idle.txt",
+      "cli": "grok",
+      "kind": "idle",
+      "provenance": "capture"
     },
     {
       "file": "jules/0.1.42/done.txt",

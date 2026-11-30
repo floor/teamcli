@@ -2616,7 +2616,14 @@
       "cli": "grok",
       "classify": "idle",
       "composer": "idle",
-      "provenance": "constructed"
+      "provenance": "capture"
+    },
+    {
+      "file": "grok/linux-idle.txt",
+      "cli": "grok",
+      "classify": "idle",
+      "composer": "idle",
+      "provenance": "capture"
     },
     {
       "file": "vibe/3.1.4/idle.txt",

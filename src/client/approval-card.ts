@@ -231,9 +231,7 @@ export function ownerActionChange(action: string, words: readonly string[] | und
       words.includes(`effective-${flag}=on`) ? true : words.includes(`effective-${flag}=off`) ? false : null;
     const flags = ['presence', 'watch', 'send-server'].filter((flag) => effective(flag) ?? words.includes(flag));
     const with_ = flags.length > 0 ? `;${flags.join(',')}` : '';
-    // The short form keeps its length: it names presence and watch, and its digest binds every flag.
-    const shown = flags.filter((flag) => flag !== 'send-server');
-    const shortWith = shown.length > 0 ? `, with ${shown.join(' and ')}` : '';
+    const shortWith = flags.length > 0 ? `, with ${flags.join(', ')}` : '';
     const forHome = `for home ${home === undefined ? 'this home' : quoted(home)}`;
     if (verb !== 'install') {
       const digest = shortDigest(JSON.stringify({ verb, home: home ?? null }));
@@ -413,19 +411,15 @@ function scopeOf(actions: readonly string[], team: string, machine?: string, dae
     : msg('card.scope.changes.many.machine', { team, machine, changes: changes.join('; ') });
 }
 
-/** The machine a carried request names, as the card shows it: its display name, cleaned of
- *  anything that is not a plain name, and, on a machine whose accounts share one owner, the
- *  account that asked (`server (account floor)`). Install uses the equivalent `floor@server`
- *  to leave room for the checkout list. A local request names neither. */
+/** The carried machine and account. Plain names keep their spelling and every other name
+ *  is quoted whole. Install uses `account@machine` to leave room for the checkout list. */
 function machineOf(params: Pick<OwnerActionParams, 'machine' | 'account'>, accountFirst: boolean): string | undefined {
   const name = params.machine?.name;
   if (typeof name !== 'string') return undefined;
-  const plain = name.replace(ESCAPE_SEQUENCE, '').replace(/[^A-Za-z0-9.-]/g, '').slice(0, 63);
-  const shown = plain === '' ? 'another machine' : plain;
-  if (typeof params.account !== 'string') return shown;
-  const account = params.account.replace(ESCAPE_SEQUENCE, '').replace(/[^a-z0-9_-]/g, '').slice(0, 32);
-  if (account === '') return shown;
-  return accountFirst ? `${account}@${shown}` : `${shown} (account ${account})`;
+  const machine = name !== '' && !/[^A-Za-z0-9.-]/.test(name) ? name : quoted(name);
+  if (typeof params.account !== 'string') return machine;
+  const account = params.account !== '' && !/[^a-z0-9_-]/.test(params.account) ? params.account : quoted(params.account);
+  return accountFirst ? `${account}@${machine}` : `${machine} (account ${account})`;
 }
 
 /** The thing one action changes, in plain words. An entity's record and the machine daemon name
