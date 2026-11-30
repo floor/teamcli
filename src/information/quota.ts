@@ -383,14 +383,17 @@ export function expiredLabel(one: { account: string; pool?: 'gemini' | 'claude-g
 
 /** One account as the advice reads it: the lab it sits under and the margin its freshest window
  *  gives (the weekly one first), so every clause speaks about the same account and pace. */
-type AccountView = { lab: string; account: ReportQuotaAccount; margin: number | null };
+type AccountView = { lab: string; account: ReportQuotaAccount; margin: number | null; figure?: ReportQuotaWindow };
 
 /** Every account the advice may speak about, with the lab it sits under. */
 function accountsOf(labs: readonly ReportQuotaLab[]): AccountView[] {
   return labs.flatMap((lab) => lab.accounts.map((account) => {
-    const weekly = account.windows.find((one) => one.window === 'weekly' && !one.stale && one.margin !== null);
-    const any = account.windows.find((one) => !one.stale && one.margin !== null);
-    return { lab: lab.lab, account, margin: (weekly ?? any)?.margin ?? null };
+    const fresh = account.windows.filter((one) => !one.stale && !one.expired);
+    const byPace = fresh.find((one) => one.window === 'weekly' && one.margin !== null)
+      ?? fresh.find((one) => one.margin !== null);
+    const figure = byPace ?? fresh.filter((one) => one.left !== null)
+      .sort((a, b) => (a.left ?? 0) - (b.left ?? 0))[0];
+    return { lab: lab.lab, account, margin: byPace?.margin ?? null, ...(figure === undefined ? {} : { figure }) };
   }));
 }
 
@@ -434,8 +437,10 @@ export function adviceOf(
   }
   if (all.length === 0) return 'no lab is declared on this machine: declare an account first';
   const targets = all
-    .filter((one) => one.account.state === 'ok' && one.margin !== null && one.margin >= HEADROOM)
-    .sort((a, b) => (b.margin as number) - (a.margin as number) || a.account.account.localeCompare(b.account.account));
+    .filter((one) => one.account.state === 'ok' && (one.margin ?? one.figure?.left ?? 0) >= HEADROOM)
+    .sort((a, b) => (b.margin ?? -1) - (a.margin ?? -1)
+      || (a.margin === null && b.margin === null ? (b.figure?.left ?? 0) - (a.figure?.left ?? 0) : 0)
+      || a.account.account.localeCompare(b.account.account));
   const walled = all.filter((one) => one.account.state === 'walled');
   // Near the cap on the margin alone is the case the used figure hides: name it, worst margin
   // first, so an account at 89% and falling fast is never advice-silent.
@@ -470,10 +475,9 @@ export function adviceOf(
 /** One account as the advice names it on a target or a headroom clause: its label, and the
  *  freshest window's figure with the pace in words. */
 function describeAccount(one: AccountView): string {
-  const figure = one.account.windows.find((w) => w.window === 'weekly' && !w.stale && w.margin !== null)
-    ?? one.account.windows.find((w) => !w.stale && w.margin !== null);
-  const parts = [`used ${figure?.used ?? '?'}%`];
-  if (one.margin !== null) parts.push(marginWord(one.margin));
+  const figure = one.figure;
+  const parts = one.margin === null ? [`${figure?.left ?? '?'}% left`, 'pace unknown']
+    : [`used ${figure?.used ?? '?'}%`, marginWord(one.margin)];
   return `${named(one.account, one.lab)} (${figure?.window ?? 'weekly'} ${parts.join(', ')})`;
 }
 

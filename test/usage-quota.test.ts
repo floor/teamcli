@@ -324,6 +324,12 @@ describe('the quota model', () => {
       [{ account: 'anthropic', seats: ['lead'] }, { account: 'openai', seats: [] }],
       [fresh('anthropic', 100, null), fresh('openai', 70, 5)],
     )).toBe('swap lead off anthropic (walled): no other account has headroom');
+    const wall = fresh('anthropic', 100, null);
+    const full = fresh('openai', 0, null);
+    const accounts = [{ account: 'anthropic', seats: ['lead'] }, { account: 'openai', seats: [] }];
+    expect(two(accounts, [wall, full])).toContain('swap lead off anthropic (walled) to anthropic/openai (weekly 100% left, pace unknown)');
+    expect(two(accounts, [wall, { ...full, observedAt: NOW - 6 * 60_000 }]))
+      .toBe('swap lead off anthropic (walled): no other account has headroom');
   });
 
   test('a near-cap account is advice to act: its figure, its credits, and the seats to move', () => {
