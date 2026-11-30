@@ -1185,7 +1185,9 @@ export async function executePlan(
       if (refused !== null) return refused;
       const why = reused ? shellTakesNoLine(seat, pane) : null;
       if (why !== null) return { why, shell: true };
-      if (!host.paneRun(session, pane, command, reused || undefined)) return { why: `the terminal host did not take the line in pane ${pane}` };
+      if (!host.paneRun(session, pane, command, reused || undefined)) {
+        return { why: `the terminal host did not take the line in pane ${pane}${reused ? `, so nothing was typed there; team restart ${seat}` : ''}` };
+      }
     } else {
       const expected = reusedShells.get(seat) ?? createdShells.get(seat);
       const tries = reused ? SHELL_PROOF_TRIES : 1 + Math.ceil(PANE_RUN_PROMPT_WAIT_MS / SHELL_PROOF_MS);

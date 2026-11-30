@@ -207,6 +207,8 @@ const MUTABLE: Record<string, string> = {
   'src/launch/command-guard.ts: GH_READ_WORKFLOW': 'constant',
   'src/launch/deliver.ts: DIALOGS': 'constant',
   'src/launch/line.ts: SHELLS': 'constant',
+  // Linux CLK_TCK is fixed for the process by the kernel and is independent of the request.
+  'src/launch/linux-grok.ts: ticksPerSecond': 'process',
   'src/launch/restore-proof.ts: RESTORE_DIALOGS': 'constant',
   'src/launchers/shipped.ts: READ_ONLY_ROLES': 'constant',
   'src/leads-authority.ts: LEADS_AUTHORITY_EXCLUDED': 'constant',
