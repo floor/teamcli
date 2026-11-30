@@ -37,6 +37,7 @@ import {
   type HerdrWaitOutcome,
 } from '../herdr.ts';
 import { leadSeatsOf, recipientsForEvent, type TeamRoutingRoles } from '../bus/kinds.ts';
+import { GENERAL_BRIEF_FROM, GENERAL_BRIEF_SHA256 } from '../launch/general-brief.ts';
 import { logLine } from '../log.ts';
 import { probeUnreadWork } from '../mcp/inbox.ts';
 import { ALARM_PIN_STANDING, queueAlarm } from '../alarms/outbox.ts';
@@ -47,11 +48,13 @@ import type { BusPublishOutcome } from '../bus/server.ts';
 import { EVENT_THRESHOLDS } from '../policy/events.ts';
 import { herdrUnreliable } from '../profiles/index.ts';
 import { readTeams, teamIdOf } from '../registry/teams.ts';
+import { isReadOrCleared, readRecord, RECEIPT_STATUSES, sameFolder, verifyRecord, type StatusContext } from '../send/record.ts';
 import { readState } from '../state.ts';
+import { messageKeyState } from '../store/keys.ts';
 import { minutes } from './check.ts';
 import { notify as defaultNotify } from './notify.ts';
 import { questionText, readScreen, screenWord, type Screen, type ScreenOptions } from './screen.ts';
-import { seatMailDirIn } from '../queue/mail-tree.ts';
+import { seatListingDirs, seatMailDirIn } from '../queue/mail-tree.ts';
 
 export {
   HERDR_AGENT_STATUSES,
@@ -499,12 +502,19 @@ export type SeatStatusEngine = {
   refresh(next: TeamFile): void;
 };
 
-type OpenWorkOptions = { project?: string; home?: string; lead?: string; unreadableMail?: (folder: string) => void };
+type OpenWorkOptions = { project?: string; home?: string; lead?: string };
 
-/** The first confirmed kind of work `seatName` has open on disk under `root`, in words, or null:
+/** The first kind of work `seatName` has open on disk under `root`, in words, or null:
  *  1. Active lease in `.agents/leases/<id>.json` (`lease.seat === seatName && Date.parse(lease.until) > atMs`)
  *  2. Assigned worktree (`worktrees[task].seat === seatName`) or temporary seat task in `.agents/state.json`
- *  3. Unread mail in the seat's inbox, excluding its startup brief.
+ *  3. Unacked message drop in `.agents/send-drops/<session>/<seatName>` (excluding the startup brief — its
+ *     current id and the superseded ids its claim replaced — `work-*`, and sidecars: dot files, the
+ *     `.pending`/`.delivered`/`.closed.json` markers and the signed `<id>.<status>.json` receipts,
+ *     which are metadata beside a delivery and never work of their own; a message this checkout's
+ *     own key proves read or replied, and a launch brief record that same key signed for this
+ *     seat — including a superseded id the state no longer lists — are deliveries the seat has
+ *     taken, never work waiting. An unread, unsigned or unverifiable receipt proves nothing and
+ *     the drop stays work)
  *  4. Open `work.claimed` event for `seatName` in `.agents/events.jsonl` not yet closed by `work.done` or `work.released`. */
 export function seatOpenWorkOnDisk(
   root: string,
@@ -512,6 +522,17 @@ export function seatOpenWorkOnDisk(
   seatName: string,
   atMs: number,
   options?: OpenWorkOptions,
+): string | null {
+  return openWorkOnDisk(root, session, seatName, atMs, options);
+}
+
+function openWorkOnDisk(
+  root: string,
+  session: string,
+  seatName: string,
+  atMs: number,
+  options?: OpenWorkOptions,
+  alarmMail?: (mailDir: string, context: StatusContext, excluded: (id: string) => boolean) => boolean,
 ): string | null {
   const agentsDir = existsSync(join(root, '.agents')) ? join(root, '.agents') : root;
 
@@ -554,15 +575,72 @@ export function seatOpenWorkOnDisk(
     // Ignore unreadable state.
   }
 
-  // 3. Check each live mail folder for the first verified unread record.
-  const mail = probeUnreadWork(
-    seatMailDirIn(agentsDir, session, seatName),
-    { to: seatName, root, session, ...(options?.lead === undefined ? {} : { lead: options.lead }) },
-    options?.home ?? homedir(),
-    (id) => id === briefId || supersededBriefs.has(id),
-  );
-  for (const folder of mail.unreadable) options?.unreadableMail?.(folder);
-  if (mail.kind === 'unread') return 'unread mail';
+  const context: StatusContext = { to: seatName, root, session, ...(options?.lead === undefined ? {} : { lead: options.lead }) };
+  if (alarmMail === undefined) {
+    // 3. Unacked message drop in `.agents/send-drops/<session>/<seatName>`.
+    //
+    // A receipt or a brief record settles a name only when this checkout's message key proves it; a
+    // home with no usable key proves nothing, so every name left below is still work.
+    const keyState = messageKeyState(options?.home);
+    const key = keyState.kind === 'key' ? keyState.key : undefined;
+    // E7b revision 3: the seat's stamped folder holds work too (src/queue/mail-tree.ts).
+    for (const dropDir of seatListingDirs(seatMailDirIn(agentsDir, session, seatName))) {
+      if (existsSync(dropDir)) {
+        try {
+          for (const name of readdirSync(dropDir)) {
+            if (
+              name.startsWith('.')
+              || name.startsWith('work-')
+              || name.endsWith('.pending')
+              || name.endsWith('.delivered')
+              || name.endsWith('.closed.json')
+              // The mark a send leaves beside a record it posted to the seat's webhook adapter: the
+              // wake already happened, and the name is no unacked message. Its claim, while the post
+              // is in flight, is the same kind of note.
+              || name.endsWith('.posted')
+              || name.endsWith('.posting')
+              || RECEIPT_STATUSES.some((status) => name.endsWith(`.${status}.json`))
+              || (briefId !== undefined && name === briefId)
+              || supersededBriefs.has(name)
+            ) {
+              continue;
+            }
+            if (key !== undefined) {
+              // The seat took this message: a signed read or reply receipt verifies for its id, this
+              // seat, this checkout and this session — or a lead's clearance settles it for a seat
+              // that is not coming back. A tampered, foreign-key or other-session receipt is not a
+              // read, and the name stays work.
+              if (isReadOrCleared(dropDir, name, context, key)) continue;
+              // Every delivery of this build's brief is the launch's, not assigned work: the current
+              // id is skipped above from the claim, and a superseded id the state no longer lists is
+              // recognized from the record itself — same key, same sender, same checkout, same
+              // delivered body. The key is the home's, shared by every checkout it serves, so the
+              // record's root must name this checkout too; another checkout's brief is not work this
+              // seat has taken.
+              const held = readRecord(join(dropDir, name), name);
+              if (
+                held.ok
+                && held.record !== null
+                && held.record.payload.to === seatName
+                && held.record.payload.session === session
+                && sameFolder(held.record.payload.root, root)
+                && held.record.payload.from === GENERAL_BRIEF_FROM
+                && held.record.payload.brief_sha256 === GENERAL_BRIEF_SHA256
+                && verifyRecord(held.record, key)
+              ) {
+                continue;
+              }
+            }
+            return 'unread mail';
+          }
+        } catch {
+          // Ignore unreadable directory.
+        }
+      }
+    }
+  } else if (alarmMail(seatMailDirIn(agentsDir, session, seatName), context, (id) => id === briefId || supersededBriefs.has(id))) {
+    return 'unread mail';
+  }
 
   // 4. Open `work.claimed` in `events.jsonl` (store or `.agents`) not yet closed by `work.done` or `work.released`.
   const candidateEventPaths = [
@@ -714,7 +792,10 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
   const unreadableMailLogged = new Set<string>();
 
   function hasAssignedWorkForSeat(seatName: string, atMs: number): boolean {
-    return openWorkOfSeat(seatName, atMs) !== null;
+    if (input.hasAssignedWork?.(seatName, atMs) || assignedSeatSet?.has(seatName)) return true;
+    return input.root !== undefined && seatHasAssignedWorkOnDisk(input.root, session, seatName, atMs, {
+      project: team.project, home: input.home, lead: team.orchestrator,
+    });
   }
 
   /** What the seat has open, in words, or null: the injected readings first, then the disk. */
@@ -723,16 +804,19 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
     if (assignedSeatSet !== undefined && assignedSeatSet.has(seatName)) return 'assigned work';
     const root = input.root;
     if (root === undefined) return null;
-    return seatOpenWorkOnDisk(root, session, seatName, atMs, {
+    return openWorkOnDisk(root, session, seatName, atMs, {
       project: team.project, home: input.home, lead: team.orchestrator,
-      unreadableMail: (folder) => {
-        if (unreadableMailLogged.has(folder)) return;
+    }, (mailDir, context, excluded) => {
+      const mail = probeUnreadWork(mailDir, context, input.home ?? homedir(), excluded);
+      for (const folder of mail.unreadable) {
+        if (unreadableMailLogged.has(folder)) continue;
         try {
           logLine(join(root, '.agents'), 'watch', team.orchestrator,
             `${seatName}: unread mail is unknown because ${relative(root, folder)} could not be read`, new Date(atMs));
           unreadableMailLogged.add(folder);
         } catch { /* The log is best effort. */ }
-      },
+      }
+      return mail.kind === 'unread';
     });
   }
 

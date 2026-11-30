@@ -1527,10 +1527,15 @@ export function reportOf(machine: MachineUsage, view: UsageView, now: number, mi
   // the gate for it is every account a profile or a team's overrides can name.
   const readable = new Set<string>([...shippedQuotaAccounts(), ...automaticUsageAccounts]);
   for (const team of machine.teams) for (const account of team.usage.quotaAccounts) readable.add(account);
-  // An account's own CLI can answer without a seat. Screen-only patterns still need a team
-  // with a CLI that prints them.
-  const screenReadable = new Set<string>(automaticUsageAccounts);
-  for (const team of machine.teams) for (const account of team.usage.quotaAccounts) screenReadable.add(account);
+  // A live usage observer can ask a paid account's CLI without a seat. A stored-only report
+  // still describes the CLI setups it can see in the roster.
+  const screenReadable = new Set<string>(live === null ? [] : automaticUsageAccounts);
+  for (const team of machine.teams) {
+    for (const account of team.usage.quotaAccounts) screenReadable.add(account);
+    if (team.usage.seatAccounts.some((seat) => seat.cli === 'agy' || seat.cli === 'antigravity')) {
+      screenReadable.add('google-antigravity');
+    }
+  }
   // The accounts a seat's own screen printed a live limit for: a wall is a reading of the
   // account however little figure it carries, so the one line that stands for a lab nothing else
   // answered on must not swallow the rows that would say when the limit lifts (item 8).
