@@ -25,6 +25,7 @@ import { tomlString, writePrivateAtomic } from './private-file.ts';
 import { parseToml } from './toml.ts';
 import { seatMailDirIn } from '../queue/mail-tree.ts';
 import { grokCredentialPathOverrides, grokSandboxDenies, type GrokDenyScope } from './grok-sandbox-deny.ts';
+import { seatLockPath } from './seat-lock.ts';
 
 /** The filesystem root Grok reads beside its own home, and the profile TeamCLI keeps there. */
 export interface GrokSandbox {
@@ -36,9 +37,10 @@ export interface GrokSandbox {
   readWrite: readonly string[];
   /** The seat and account whose existing deny paths are resolved just before the write. */
   denyScope?: GrokDenyScope;
-  /** Paths the launch creates when they are missing, before it writes the profile: the seat's
-   *  drop folder, messages folder and seat-state folder, and the checkout's `objects/`, `refs/`
-   *  and `logs/` directories. */
+  /** The exact Linux session lock directory. An alias must not widen this shared grant. */
+  sessionLocks?: string;
+  /** Paths the launch creates before it writes the profile: the seat's mail, messages and
+   *  state folders, the Linux session lock folder, and git's `objects/`, `refs/` and `logs/`. */
   prepare: readonly string[];
   /** The project-wide profile a 0.5.12–0.5.14 launch wrote, when it is a different table.
    *  Writing this profile removes that table. */
@@ -115,12 +117,20 @@ export function grokSandboxOf(input: {
     placeGrant(input.home, grant, folders);
     placeGrant(input.home, grant, prepare);
   }
+  const sessionLocks = process.platform === 'linux' && oneSegment(input.session) && oneSegment(input.seat)
+    ? dirname(seatLockPath(join(realFolder(input.root), '.agents'), input.session, input.seat))
+    : undefined;
+  if (sessionLocks !== undefined) {
+    placeGrant(input.home, sessionLocks, folders);
+    placeGrant(input.home, sessionLocks, prepare);
+  }
   const profile = grokSandboxProfileName(input.project, input.seat);
   const retire = grokSandboxProfileName(input.project, '');
   return {
     profile,
     file,
     readWrite: [...new Set(folders)],
+    ...(sessionLocks === undefined ? {} : { sessionLocks }),
     denyScope: {
       home: input.home, root: input.root, project: input.project, seat: input.seat, session: input.session, grokHome,
       ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
@@ -245,6 +255,9 @@ function realFolder(folder: string): string {
  *  that is still not there is left out of the list. Every surviving grant must be a directory;
  *  any other type refuses the launch before the profile is written. */
 export function settleGrokSandbox(sandbox: GrokSandbox): { ok: true; sandbox: GrokSandbox } | { ok: false; why: string } {
+  if (sandbox.sessionLocks !== undefined && realFolder(sandbox.sessionLocks) !== sandbox.sessionLocks) {
+    return { ok: false, why: grantRefusal(sandbox.sessionLocks, 'reached through a symbolic link', 'the session lock directory') };
+  }
   const readWrite: string[] = [];
   for (const path of sandbox.readWrite) {
     if (lstatOrNull(path) === null && sandbox.prepare.includes(path)) {

@@ -21,6 +21,7 @@ import { emptySession } from '../../src/state.ts';
 import { storePath } from '../../src/store/store.ts';
 import { teamIdOf, upsertTeam } from '../../src/registry/teams.ts';
 import { parseToml } from '../../src/launch/toml.ts';
+import { acquireSeatLock, seatLockPath } from '../../src/launch/seat-lock.ts';
 
 import { upPlan, type Step } from '../../src/launch/plan.ts';
 import { writePrivateAtomic } from '../../src/launch/private-file.ts';
@@ -75,6 +76,7 @@ function seatGrants(root: string, start: string): string[] {
     join(root, '.agents', 'send-stamped', 'acme', 'grok-seat'),
     join(root, '.agents', 'messages', 'grok-seat'),
     join(root, '.agents', 'seat-state', 'acme', 'grok-seat'),
+    ...(process.platform === 'linux' ? [join(root, '.agents', 'seat-locks', 'acme')] : []),
   ];
 }
 
@@ -137,6 +139,7 @@ describe('the profile name and the file it lives in', () => {
       profile: 'team-seat-acme-grok-seat',
       file: join(grokHome, 'sandbox.toml'),
       readWrite: seatGrants(root, start),
+      ...(process.platform === 'linux' ? { sessionLocks: join(root, '.agents', 'seat-locks', 'acme') } : {}),
       denyScope: { home, root, project: 'acme', seat: 'grok-seat', session: 'acme', grokHome, cwd: start, overrides: [] },
       prepare: seatGrants(root, start).slice(1),
       retire: 'team-seat-acme',
@@ -147,6 +150,29 @@ describe('the profile name and the file it lives in', () => {
     expect(sandbox.readWrite).not.toContain(join(home, '.config', 'team'));
     expect(sandbox.readWrite).not.toContain(join(root, '.agents'));
     expect(sandbox.readWrite).not.toContain(join(root, '.agents', 'hooks', 'acme', 'grok-seat.json'));
+  });
+
+  test.skipIf(process.platform !== 'linux')('prepares only this session lock folder for recipient seat locks', () => {
+    const { root, sandbox } = world();
+    const agents = join(root, '.agents');
+    const lockFile = seatLockPath(agents, 'acme', 'lead');
+    const settled = settleGrokSandbox(sandbox);
+    if (!settled.ok) throw new Error(settled.why);
+    expect(settled.sandbox.readWrite.filter((path) => path.includes('/seat-locks'))).toEqual([dirname(lockFile)]);
+    expect(writeGrokSandbox(settled.sandbox)).toEqual({ ok: true });
+    const lock = acquireSeatLock(agents, 'acme', 'lead');
+    if (!('release' in lock)) throw new Error('the recipient lock is held');
+    try { expect(existsSync(lockFile)).toBe(true); } finally { lock.release(); }
+    expect(existsSync(lockFile)).toBe(false);
+    expect(existsSync(join(agents, 'seat-locks', 'other'))).toBe(false);
+  });
+
+  test.skipIf(process.platform !== 'linux')('a linked lock parent cannot widen the Linux session grant', () => {
+    const { root, sandbox } = world();
+    const agents = join(root, '.agents');
+    symlinkSync(agents, join(agents, 'seat-locks'));
+    expect(settleGrokSandbox(sandbox)).toMatchObject({ ok: false, why: expect.stringContaining('symbolic link') });
+    expect(existsSync(join(agents, 'acme'))).toBe(false);
   });
 
   test('a folder reached through a link is granted by its target, and the team config directory is not', () => {
@@ -481,7 +507,7 @@ describe('the plan and the launch', () => {
     const launch = plan.find((step) => step.do?.do === 'launch')?.do;
     if (launch?.do !== 'launch') throw new Error('the plan has no launch step');
     expect(launch.command).toBe(`AGENT_UNATTENDED=1 grok ${FLAGS} --sandbox team-seat-acme-grok-seat --rules Rules.`);
-    expect(launch.grokSandbox).toEqual(sandbox);
+    expect(launch.grokSandbox).toEqual({ ...sandbox, denyScope: { ...sandbox.denyScope!, overrides: expect.any(Array) } });
     expect(existsSync(join(grokHome, 'sandbox.toml'))).toBe(false);
   });
 
@@ -496,7 +522,7 @@ describe('the plan and the launch', () => {
     const launch = plan.find((step) => step.do?.do === 'launch')?.do;
     if (launch?.do !== 'launch') throw new Error(`the plan has no launch step: ${JSON.stringify(plan.map((step) => step.do?.do))}`);
     expect(launch.command).toContain('--sandbox team-seat-acme-grok-seat');
-    expect(launch.grokSandbox).toEqual(sandbox);
+    expect(launch.grokSandbox).toEqual({ ...sandbox, denyScope: { ...sandbox.denyScope!, overrides: expect.any(Array) } });
   });
 
   test('a start at the shared project root is refused before a workspace is created', () => {

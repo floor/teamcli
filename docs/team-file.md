@@ -305,6 +305,11 @@ removes a leftover `[profiles.team-seat-<project>]` table when it writes the per
 A profile that cannot be written refuses the seat. If Grok reports that it could not
 apply the sandbox, TeamCLI stops that launch before sending any input.
 
+On Linux, the launch also prepares and grants `.agents/seat-locks/<session>/`. A local
+`team send` or `team reply` takes the recipient's lock by creating a temporary token
+beside the lock and linking it into place. The grant covers that session's lock files,
+including its run lock. Other sessions and the parent lock folder stay outside the grant.
+
 The profile extends Grok's `workspace` preset and adds absolute `deny` entries for
 existing SSH and GPG paths, other CLI homes, cloud and package-manager credentials,
 age and SOPS material, owner-only TeamCLI records, and peer rules and mail. TeamCLI
