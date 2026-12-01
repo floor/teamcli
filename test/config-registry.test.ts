@@ -49,8 +49,11 @@ describe('what limits a key', () => {
     expect(CONFIG_REGISTRY.delivery_order.governedBy).toBe('delivery-order');
   });
 
-  test('effort, nickname and human name no policy', () => {
-    expect(CONFIG_REGISTRY.effort.governedBy).toBeUndefined();
+  test('the effort is governed by the seat-effort-max policy', () => {
+    expect(CONFIG_REGISTRY.effort.governedBy).toBe('seat-effort-max');
+  });
+
+  test('nickname and human name no policy', () => {
     expect(CONFIG_REGISTRY.nickname.governedBy).toBeUndefined();
     expect(CONFIG_REGISTRY.human.governedBy).toBeUndefined();
   });

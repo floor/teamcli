@@ -26,8 +26,9 @@ word changes in the same write. A script must pass the effort through to the CLI
 refuses endpoints that take no effort and leaves CLI-wide defaults alone.
 
 `--when-idle` restarts a seat with its recorded conversation only when its input box is empty
-and its pane is idle. TeamCLI lists seats left for a later start. `team status` shows the
-declared level and the running level when the pane reports one.
+and its pane is idle. TeamCLI lists seats left for a later start. `team status --all` shows the
+declared level and the running level when the pane reports one. JSON rows carry both as
+`effort_declared` and `effort_running` when either is known.
 
 ## The team's record: get, set, unset, edit
 
@@ -204,7 +205,7 @@ order in force. The registry names the policy on each row so the two can be told
 | Key | Level | Accepts | Default | Governed by | Applies |
 | --- | --- | --- | --- | --- | --- |
 | `model` | seat | a model the seat's profile and the `allowed-models` policy accept | unset | `allowed-models` | the CLI's next start: a restart that resumes |
-| `effort` | seat | one of the CLI profile's effort levels | unset | — | the CLI's next start: a restart that resumes |
+| `effort` | seat | one of the CLI profile's effort levels | unset | `seat-effort-max` | the CLI's next start: a restart that resumes |
 | `nickname` | seat | unique in the team, never `lead` | unset | — | at once |
 | `delivery_order` | seat | delivery legs, tighten only | the team's order, else `typed, drop` | `delivery-order` | at once |
 | `human` | seat | true or false | false | — | at once |
@@ -233,13 +234,13 @@ restart.
 
 ```console
 $ team config keys ; echo "exit $?"
-  KEY              LEVELS      ALLOWED                                                          DEFAULT      GOVERNED BY     APPLIES
-  model            seat        a model the seat's profile and the allowed-models policy accept  -            allowed-models  restart that resumes
-  effort           seat        one of the CLI profile's effort levels                           -            -               restart that resumes
-  nickname         seat        unique in the team, never lead                                   -            -               at once
-  delivery_order   seat        delivery legs, tighten only                                      typed, drop  delivery-order  at once
-  human            seat        true or false                                                    false        -               at once
-  desktop_control  team, seat  true or false                                                    true         -               restart that resumes
+  KEY              LEVELS      ALLOWED                                                          DEFAULT      GOVERNED BY      APPLIES
+  model            seat        a model the seat's profile and the allowed-models policy accept  -            allowed-models   restart that resumes
+  effort           seat        one of the CLI profile's effort levels                           -            seat-effort-max  restart that resumes
+  nickname         seat        unique in the team, never lead                                   -            -                at once
+  delivery_order   seat        delivery legs, tighten only                                      typed, drop  delivery-order   at once
+  human            seat        true or false                                                    false        -                at once
+  desktop_control  team, seat  true or false                                                    true         -                restart that resumes
 exit 0
 ```
 
@@ -285,7 +286,7 @@ $ team config keys seat --json ; echo "exit $?"
       "type": "effort",
       "allowed": "one of the CLI profile's effort levels",
       "default": null,
-      "governed_by": null,
+      "governed_by": "seat-effort-max",
       "applies": "restart-resume"
     },
     {

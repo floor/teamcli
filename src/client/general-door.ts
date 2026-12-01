@@ -85,7 +85,7 @@ export const VALUED: Readonly<Record<string, readonly string[]>> = {
   checkpoint: ['file', 'session'],
   client: ['approval', 'client', 'days', 'entities', 'from', 'ops', 'out', 'public-key', 'reason', 'sink', 'state', 'to', 'via'],
   commits: ['file', 'since'],
-  config: ['approval', 'reason'],
+  config: ['approval', 'from', 'reason'],
   daemon: ['approval', 'home', 'inherited', 'reason', 'root', 'route', 'started-by'],
   delegate: ['commands'],
   'development-mode': ['approval', 'reason'],
