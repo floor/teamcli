@@ -731,7 +731,12 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
     const running = row.untrusted === true || !live.running ? undefined : observedEffort(seat.cli, live.screens[row.pane]);
     if (seat.effort === undefined && running === undefined) continue;
     effortByName.set(row.name, { effort_declared: seat.effort ?? null, effort_running: running ?? null });
-    if (!json) comparison.notes.push(`${row.name}: effort declared ${seat.effort ?? 'unset'}, running ${running ?? 'unknown'}`);
+    // Compact status already reports drift through the model or effort difference. Keep the
+    // separate declaration and reading in the expanded view and the structured row.
+    if (all && !json) {
+      const observed = running === undefined ? '' : `, running ${running}`;
+      comparison.notes.push(`${row.name}: effort declared ${seat.effort ?? 'unset'}${observed}`);
+    }
   }
   if (!live.running) comparison.notes.unshift(`the herdr session "${session}" is not running`);
   if (hold) comparison.notes.unshift(holdText(hold));
