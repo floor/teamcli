@@ -200,7 +200,7 @@ function quotedWordOf(command: string, word: ShellWord): QuotedWord | null {
 
 /** Whether a script body runs the CLI as its command: its program word is `<binary>`, by name or
  *  path, given directly or after `exec` or `command` whose own options are none. */
-function startsWithCli(binary: string, command: string): boolean {
+export function startsWithCli(binary: string, command: string): boolean {
   const words = shellWords(command);
   if (words === null) return false;
   let at = programWordAt(words);

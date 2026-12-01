@@ -44,6 +44,7 @@ import { parseYaml, toValue, YamlError, type YamlValue } from '../yaml.ts';
 import { editedRecordText, getAt, parsePath, parseValue, reservedKeyIn, shownValue, withValue, type RecordPath } from './team-record.ts';
 import type { ConfigSources } from '../commands/config.ts';
 import { hostedCommit } from '../host/request-scope.ts';
+import { effortInput, launchEffortWord, writeSeatEfforts } from './seat-effort.ts';
 
 function realRoot(cwd: string): string {
   return findRoot(cwd) ?? resolve(cwd);
@@ -86,13 +87,19 @@ function runEditor(path: string, env: Record<string, string | undefined>): numbe
 export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: ConfigSources = {}): Promise<number> {
   const io = cleanedIo(rawIo);
   const json = hasJsonFlag(argv);
-  const args = readArgs(argv, ['approval', 'general', 'key', 'reason'], ['json', 'request']);
+  const args = readArgs(argv, ['approval', 'general', 'key', 'reason', 'from'], ['json', 'request', 'dry-run', 'when-idle']);
   const [verb, rawPath, rawValue, extra] = args.rest;
   const usage = (await import('../commands/config.ts')).USAGE;
+  const effort = args.error === undefined ? effortInput(args.rest, args.values.from, args.flags.has('dry-run'), args.flags.has('when-idle'), io.cwd) : null;
+  if (typeof effort === 'string') return usageRefused(io, json, effort, usage);
+  if (effort !== null && (args.flags.has('request') || args.values.approval !== undefined || args.values.general !== undefined || args.values.key !== undefined || args.values.reason !== undefined)) {
+    return usageRefused(io, json, 'seat effort takes a direct set by an admitted caller', usage);
+  }
+  if (effort === null && args.flags.has('dry-run')) return usageRefused(io, json, '--dry-run takes a set of seat effort settings', usage);
   const wants = verb === 'edit' ? 0 : verb === 'set' ? 2 : 1;
   const given = args.rest.length - 1;
   let why: string | null = args.error ?? null;
-  if (why === null && given !== wants) {
+  if (effort === null && why === null && given !== wants) {
     why = given > wants ? `unexpected "${args.rest[wants + 1] ?? extra}"` : verb === 'set' && given === 1 ? 'a value is required: team config set <path> <value>' : 'a path is required';
   }
   if (why === null && (args.flags.has('request') || args.values.approval !== undefined) && verb !== 'set' && verb !== 'unset') {
@@ -100,12 +107,12 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
   }
   if (why === null && (args.values.general !== undefined) !== (args.values.key !== undefined)) why = '--general and --key go together';
   if (why === null && args.values.general !== undefined && verb !== 'set' && verb !== 'unset') why = '--general takes set or unset';
-  const path = why === null && rawPath !== undefined ? parsePath(rawPath) : [];
+  const path = effort === null && why === null && rawPath !== undefined ? parsePath(rawPath) : [];
   if (why === null && typeof path === 'string') why = path;
   if (why !== null || typeof path === 'string') return usageRefused(io, json, why ?? 'invalid path', usage);
   const home = sources.home ?? homedir();
   const env = sources.env ?? process.env;
-  const seat = path[0] === 'seats' && path[1] !== undefined && !/^\d+$/.test(path[1]) ? path[1] : undefined;
+  const seat = effort?.edits[0]?.seat ?? (path[0] === 'seats' && path[1] !== undefined && !/^\d+$/.test(path[1]) ? path[1] : undefined);
   const binding = addressedTeam(home, io.cwd, seat, io);
   if (binding.kind === 'ambiguous' || binding.kind === 'unreadable') return refuseUnreadable(io, json, binding.message);
   const root = binding.kind === 'bound' ? binding.team.root : realRoot(io.cwd);
@@ -133,6 +140,10 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
     text = readTeamText(file, { home, env });
   } catch (error) {
     return unreadable(io, json, error instanceof Error ? error.message : String(error));
+  }
+  if (effort !== null) {
+    return writeSeatEfforts(effort, rawIo, json, { root, file, home, text, source: target.kind, ...(binding.kind === 'bound' ? { binding: binding.team } : {}) }, sources,
+      (seats) => { syncAgentLaunches(home, teamIdOf(root), text, seats, root); });
   }
   const where = target.kind === 'registry' ? "the registry's record" : TEAM_FILE;
   // A reserved name is refused only where the path addresses it as a key the record does not
@@ -364,6 +375,15 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
   const namesAfter = validateTeamFile(next, { home, root });
   if (namesAfter.ok) {
     const namesBefore = validateTeamFile(text, { home, root });
+    if (!isOwner(callerOf(rawIo)) && !seatApproved && namesBefore.ok && namesAfter.team.seats.some((seat) => {
+      const before = namesBefore.team.seats.find((row) => row.name === seat.name);
+      if (seat.effort !== undefined && before?.effort !== seat.effort) return true;
+      if (seat.launch === before?.launch) return false;
+      const level = launchEffortWord(seat);
+      return level !== null && (before === undefined || launchEffortWord(before) !== level);
+    })) {
+      return usageRefused(io, json, 'set effort with named seats.<seat>.effort settings', usage);
+    }
     const names = nicknameChangeGate({
       home,
       teamId: teamIdOf(root),

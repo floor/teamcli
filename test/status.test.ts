@@ -1041,7 +1041,7 @@ describe('team status', () => {
       screens: { ...built().screens, 'w10:p1': grokScreen('idle') },
     };
     const clean = JSON.parse((await status('--json')).out) as { rows: { name: string; model: string; pane: string }[]; notes: string[] };
-    expect(clean.rows.find((row) => row.name === 'grok-acme')).toMatchObject({ model: 'Grok 4.7', pane: 'w10:p1' });
+    expect(clean.rows.find((row) => row.name === 'grok-acme')).toMatchObject({ model: 'Grok 4.7', pane: 'w10:p1', effort_declared: null, effort_running: 'high' });
     expect(clean.notes).toEqual(clean.notes.filter((note) => !note.startsWith('grok-acme:')));
 
     live = { ...live, screens: { ...live.screens, 'w10:p1': grokScreen('question') } };

@@ -331,7 +331,7 @@ export type SelfRequest = {
   stopping?: () => boolean;
 };
 
-export async function runRestart(argv: string[], io: Io, sources: RestartSources = realSources, internal: { selfRequest?: SelfRequest } = {}): Promise<number> {
+export async function runRestart(argv: string[], io: Io, sources: RestartSources = realSources, internal: { selfRequest?: SelfRequest; idleOnly?: boolean } = {}): Promise<number> {
   let out = cleanedIo(io);
   // A bad option stops the parser before `--json` is read when it comes first, and the
   // structured refusal is still the one the caller asked for.
@@ -636,6 +636,7 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
   // restarts it, and the run clears the mark in the same write that records the launch. The
   // caller gate above is not that proof on its own — dev mode folds its refusal into a warning,
   // and a client run reads past it — so the verdict itself must be `ok`, not merely unfolded.
+  if (internal.idleOnly && declared.stopped) return notReadyRefused(out, json, `${name}: signed off; left for a later start`);
   if (declared.stopped && mayChange.kind !== 'ok' && mainOrchestrator === null) {
     return signedOffRefused(out, json, name);
   }
@@ -834,7 +835,12 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
     }
   }
 
-  const selfRequest = internal.selfRequest;
+  if (internal.idleOnly && (resume === undefined || recordedSeat?.pane === undefined || recordedSeat.launched === undefined || recordedSeat.agent_session !== resume)) {
+    return notReadyRefused(out, json, `${name}: has no running, recorded conversation that can be kept; left for a later start`);
+  }
+  const selfRequest = internal.selfRequest ?? (internal.idleOnly ? {
+    seat: name, pane: recordedSeat!.pane!, launched: JSON.stringify(recordedSeat!.launched), conversation: resume!,
+  } : undefined);
   if (selfRequest !== undefined && selfRequest.seat !== name) {
     return notReadyRefused(out, json, `${name}: a self-restart request for ${plainLine(selfRequest.seat)} restarts no other seat; left as it is`);
   }
@@ -866,7 +872,7 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
     endReason: 'restart',
     dry,
     ...(resume === undefined ? {} : { resume }),
-    ...(pinnedResume === undefined ? {} : { pinnedResume: true }),
+    ...(pinnedResume === undefined && !internal.idleOnly ? {} : { pinnedResume: true }),
     ...(resumeNote === undefined ? {} : { resumeNote }),
     ...(continuity === undefined ? {} : { continuity }),
     // The sign-off this run lifts is cleared in the same write that carries the launch: after
@@ -889,7 +895,7 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
     ...(clearedLaunch !== undefined
       ? { registryLaunch: clearedLaunch }
       : boundSession.kind === 'bound' && boundSession.recorded.launch
-        ? { registryLaunch: boundSession.recorded.launch }
+        ? { registryLaunch: internal.idleOnly ? declared.launch : boundSession.recorded.launch }
         : {}),
     ...(clearPin === undefined ? {} : { stopped: clearPin }),
     ...(args.flags.has('resolve-launch') ? { resolveLaunch: true } : {}),
@@ -1147,6 +1153,10 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
   // its own CLI.
   const busyText = (seen: Extract<InspectedSeat, { kind: 'busy' }>): string => seen.otherConversation === undefined ? seen.message
     : `${seen.message} (${conversationWay({ root, dir, session, seat: declared, sources: { home, launch: sources.upLaunch, ...(sources.sockets === undefined ? {} : { sockets: sources.sockets }) } }, seen.otherConversation)})`;
+  if (inspected.kind === 'ok' && input.selfRequest !== undefined) {
+    const strict = selfStrictProblem(name, input.selfRequest, inspected);
+    if (strict !== null) return strict;
+  }
   if (inspected.kind === 'busy') return input.selfRequest !== undefined ? deferredOf(busyText(inspected)) : { kind: 'busy', message: busyText(inspected) };
 
   // Preflight the relaunch before stopping the seat so a preflight refusal leaves the seat running.
@@ -1587,6 +1597,20 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       // read while the old CLI still runs, never found after the exit with the pane at its shell.
       const endpointProblem = restartEndpointProblem();
       if (endpointProblem) return { kind: 'not-ready', message: `${name}: ${endpointProblem}; left running, nothing typed` };
+
+      if (input.selfRequest !== undefined) {
+        const last = readState(dir).sessions[session]?.seats[name];
+        const newest = sources.agents(session);
+        if (newest === null) return { kind: 'herdr' };
+        if (last?.pane !== input.selfRequest.pane || JSON.stringify(last.launched ?? null) !== input.selfRequest.launched
+          || last.agent_session !== input.selfRequest.conversation) {
+          return { kind: 'not-ready', message: `${name}: its launch or conversation changed before the stop; left as it is` };
+        }
+        const seen = inspectSeat(session, name, declared, last, newest, abandon, owner, sources, input.broken === true, input.command === 'restart', continuitySession, readState(dir).sessions[session]?.seats ?? {});
+        const problem = selfStrictProblem(name, input.selfRequest, seen);
+        if (problem !== null) return problem;
+        if (seen.kind === 'ok') stopObs = seen;
+      }
 
       // A self-restart records that it is stopping before the first pane effect: a pass that ends
       // after this point is never replayed.
@@ -2942,7 +2966,7 @@ function callerRefused(
  * name alone is never this proof, and the target team is never the head team this reach comes
  * from: its own orchestrator is judged by this team's map, exactly as before.
  */
-function entityMainOrchestrator(
+export function entityMainOrchestrator(
   io: Pick<Io, 'env' | 'stdinIsTTY' | 'caller' | 'callerSources'>,
   options: { home: string; root: string; entity: string | null },
 ): Caller | null {

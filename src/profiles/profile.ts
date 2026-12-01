@@ -15,6 +15,7 @@ import {
   isShellName,
   lineDelimiterRisk,
   placedOnLaunchLine,
+  startsWithCli,
   plainBodyOf,
   provenScriptWord,
   shellScriptWordOf,
@@ -23,7 +24,7 @@ import {
 import { DialectError, compilePattern } from '../watch/dialect.ts';
 import { loadProfileModule } from './module-loader.ts';
 import type { ComposeProfile } from './compose.ts';
-import { shippedEfforts } from './efforts.ts';
+import { launchEffortLevels, shippedEfforts } from './efforts.ts';
 import { WINDOWS, type QuotaPattern, type WindowName } from './quota.ts';
 import { YamlError, parseYaml, type YamlEntry, type YamlNode } from '../yaml.ts';
 import { MESSAGE_HINT_MAX } from '../settings/message-display.ts';
@@ -1412,6 +1413,57 @@ export function withLaunchOverrides(
     }
   }
   return next;
+}
+
+const EFFORT_SUFFIX = /-(low|medium|high|xhigh|max)(?=(?:-fast)?$)/;
+
+/** A direct launch or a proved shell command. Only the CLI's actual choice is edited. */
+export function seatEffortLine(cli: string, command: string, effort: string, model?: string, version?: string, vendor?: string): { line: string; from: string | null; setting: string } | null {
+  const profile = profileFor(cli);
+  if (profile === null || !launchEffortLevels(cli, vendor).includes(effort)) return null;
+  const body = shellScriptWordOf(command) === null ? plainBodyOf(command) : cliBodyOn(profile.binary, command);
+  if (body === null || !startsWithCli(profile.binary, body.text)) return null;
+  const words = shellWords(body.text);
+  if (words === null) return null;
+  const separator = words.findIndex((word) => word.text === '--');
+  const options = separator === -1 ? words : words.slice(0, separator);
+  const rankedModel = cli === 'cursor' || cli === 'antigravity';
+  const flags = cli === 'codex' ? ['-c', '--config'] : rankedModel ? ['--model', '-m'] : ['--effort', '--reasoning-effort'];
+  const wanted = (value: string): boolean => cli !== 'codex' || value.startsWith('model_reasoning_effort=');
+  const site = flagValueSite(options, flags, wanted);
+  const count = options.filter((word, index) => flags.some((flag) =>
+    word.text === flag ? wanted(options[index + 1]?.text ?? '') : word.text.startsWith(`${flag}=`) && wanted(word.text.slice(flag.length + 1)))).length;
+  if (count > 1 || (count === 1 && site === null)) return null;
+  let value = effort;
+  let from = site?.value ?? null;
+  if (rankedModel) {
+    const id = site?.value ?? profile.modelFlag(model ?? '', version ?? '').id;
+    if (id === null || !/^[a-zA-Z0-9._-]+$/.test(id) || !EFFORT_SUFFIX.test(id)) return null;
+    value = id.replace(EFFORT_SUFFIX, `-${effort}`);
+    if (profile.modelOf(`--model ${value}`) === null) return null;
+    from = site === null ? null : EFFORT_SUFFIX.exec(id)![1]!;
+  } else if (cli === 'codex') {
+    value = `model_reasoning_effort=${effort}`;
+    from = site?.value.slice('model_reasoning_effort='.length) ?? null;
+    if (from !== null) from = from.replace(/^(["'])(.*)\1$/, '$2');
+  }
+  const flag = site?.flag ?? (cli === 'codex' ? '-c' : cli === 'grok' ? '--reasoning-effort' : rankedModel ? '--model' : '--effort');
+  const setting = `${flag}${site?.attached === true ? '=' : ' '}${value}`;
+  if (site !== null) {
+    if (from === effort) return { line: command, from, setting };
+    const start = body.start + (site.attached ? site.flagStart : site.valueStart);
+    const end = body.start + (site.attached ? site.flagEnd : site.valueEnd);
+    const source = command.slice(start, end);
+    // Keep quotes, spacing, TOML quoting and all neighbouring flags as written.
+    const replacement = from !== null && /^[a-z]+$/.test(from) && source.includes(from)
+      ? source.slice(0, source.lastIndexOf(from)) + effort + source.slice(source.lastIndexOf(from) + from.length)
+      : null;
+    return replacement === null ? null : { line: `${command.slice(0, start)}${replacement}${command.slice(end)}`, from, setting };
+  }
+  const addition = setting;
+  const next = separator < 0 ? placedOnLaunchLine(command, addition, profile.binary)
+    : `${command.slice(0, body.start + words[separator]!.start)}${addition} ${command.slice(body.start + words[separator]!.start)}`;
+  return next === null ? null : { line: next, from, setting };
 }
 
 /**
