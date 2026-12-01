@@ -58,6 +58,10 @@ export type InputBlock = {
 /** A model id a vendor offers, with the model and version the seat row records. */
 export type VendorModel = { id: string; model: string; version: string; display: string };
 
+export type LiveEffort = { kind: 'none' } | { kind: 'native' } | {
+  kind: 'typed'; versions: readonly string[]; command: string; panel: string; sessionKey: string; readback: RegExp;
+};
+
 /** One provider a CLI can run on: the env words it reads for that provider, the credential item
  *  the machine must hold, and the models the provider offers. Only the adapter that owns the
  *  credential store's naming declares one. */
@@ -193,6 +197,7 @@ export interface Profile {
   /** A session-settings option the launch carries, with `{cwd}` filled from the seat's own
    *  launch folder. Null when the CLI takes none. */
   settings: SettingsBlock | null;
+  liveEffort: LiveEffort;
   /** The one wake a send may type into this CLI's pane, when the profile declares one
    *  (`typed_wake`). Null, the default, keeps the no-pane-messaging rule: the typed leg never
    *  runs for this CLI. `screen` means one trigger line into an empty idle box the send saw on
@@ -1535,7 +1540,23 @@ const LAUNCH_KEYS = ['binary', 'process_names', 'tested', 'unattended', 'rules',
 // (the delivery CLI a session runs and the public-only declaration the send path proves),
 // `features` (the pinned feature set the launch and the recorded line carry) and the watch
 // retry (`watch_wake`, `watch_wake_tries`).
-const OPTIONAL_LAUNCH_KEYS = ['exit', 'exit_keys', 'models', 'compose_module', 'session_cli', 'status_model', 'last_used_model', 'unread_model', 'exit_clear', 'exit_confirm', 'exit_completion', 'input', 'lobby_files', 'startup_reads', 'standing_rules', 'herdr_status', 'mcp_inbox', 'settings', 'typed_wake', 'typed_wake_settle_ms', 'typed_wake_max', 'wake', 'read_hint', 'watch_wake', 'watch_wake_tries', 'not_started', 'abandon_answers', 'public_only', 'features', 'desktop_control'] as const;
+const OPTIONAL_LAUNCH_KEYS = ['exit', 'exit_keys', 'models', 'compose_module', 'session_cli', 'status_model', 'last_used_model', 'unread_model', 'exit_clear', 'exit_confirm', 'exit_completion', 'input', 'lobby_files', 'startup_reads', 'standing_rules', 'herdr_status', 'mcp_inbox', 'settings', 'typed_wake', 'typed_wake_settle_ms', 'typed_wake_max', 'wake', 'read_hint', 'watch_wake', 'watch_wake_tries', 'not_started', 'abandon_answers', 'public_only', 'features', 'desktop_control', 'live_effort'] as const;
+
+function liveEffortOf(entry: YamlEntry | undefined): LiveEffort {
+  if (entry === undefined || stringOf(entry.value) === 'none') return { kind: 'none' };
+  if (stringOf(entry.value) === 'native') return { kind: 'native' };
+  const fields = mapping(entry.value, 'live_effort');
+  only(fields, ['command', 'versions', 'panel', 'session_key', 'readback']);
+  const versions = strings(required(fields, 'versions', entry.line).value, 'live_effort.versions');
+  const command = text(required(fields, 'command', entry.line), 'live_effort.command');
+  const panel = text(required(fields, 'panel', entry.line), 'live_effort.panel');
+  const sessionKey = text(required(fields, 'session_key', entry.line), 'live_effort.session_key');
+  const readback = text(required(fields, 'readback', entry.line), 'live_effort.readback');
+  if (!/^\/[a-z][a-z-]+$/.test(command) || !/^[a-z]$/.test(sessionKey) || !panel.includes(`${sessionKey} to `)) {
+    fail(entry.line, 'live_effort needs one literal slash command and a panel naming its session-only key');
+  }
+  return { kind: 'typed', versions, command, panel, sessionKey, readback: pattern(readback, false, entry.line) };
+}
 // The keys `pane send-keys` takes that can empty an input box, one of which a profile may name
 // to clear an exit text that did not read back as typed. `enter` is not among them on purpose:
 // it sends what the box holds. Established by run on herdr 0.7.1 with each CLI's own box.
@@ -2178,6 +2199,7 @@ function launchOf(root: YamlNode): Shipped {
       startupReads: startupReadsEntry ? startupReadsOf(startupReadsEntry) : [],
       mcpInbox: mcpInboxEntry ? inboxOf(mcpInboxEntry) : null,
       settings: settingsEntry ? settingsOf(settingsEntry.value) : null,
+      liveEffort: liveEffortOf(optional(entries, 'live_effort')),
       typedWake,
       typedWakeSettleMs,
       typedWakeMax,

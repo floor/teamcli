@@ -3,6 +3,7 @@
 format: 1
 cli: cursor
 binary: cursor-agent
+live_effort: none
 process_names:
   - cursor-agent
 # 2026.10.19 extends the range on one retained screen: `cursor/2026.10.19/idle.txt`, the ready

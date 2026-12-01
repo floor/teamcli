@@ -120,7 +120,7 @@ import { approvalStanding, findStore, readApproval, type Ceilings, type Standing
 import { seatSessionName, senderNameModeFor } from '../send/names.ts';
 import { folderOfAnotherTeam, placedCallerTeam, teamBinding, teamHoldsSeat } from '../registry/binding.ts';
 import { restoreProof } from '../launch/restore-proof.ts';
-import { findTeams, readTeams, teamIdOf, type TeamRecord } from '../registry/teams.ts';
+import { findTeams, getTeam, readTeams, teamIdOf, type TeamRecord } from '../registry/teams.ts';
 import { parseSpec } from '../send/resolve.ts';
 import { launchLimit, readMachine, readingsText, type Machine, type SwapSample } from '../watch/machine.ts';
 import { watchLabel } from '../watch/pane.ts';
@@ -331,7 +331,7 @@ export type SelfRequest = {
   stopping?: () => boolean;
 };
 
-export async function runRestart(argv: string[], io: Io, sources: RestartSources = realSources, internal: { selfRequest?: SelfRequest; idleOnly?: boolean } = {}): Promise<number> {
+export async function runRestart(argv: string[], io: Io, sources: RestartSources = realSources, internal: { selfRequest?: SelfRequest; idleOnly?: boolean; idleSession?: { root: string; session: string } } = {}): Promise<number> {
   let out = cleanedIo(io);
   // A bad option stops the parser before `--json` is read when it comes first, and the
   // structured refusal is still the one the caller asked for.
@@ -413,6 +413,15 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
 
   const home = sources.home ?? homedir();
   let addressed: TeamRecord | null = null;
+  if (internal.idleOnly && internal.idleSession !== undefined) {
+    const { root, session } = internal.idleSession;
+    try { addressed = getTeam(home, teamIdOf(root)); } catch {
+      return configuration(out, json, 'the saved team’s session could not be read for its idle restart');
+    }
+    if (addressed === null || addressed.root !== root || addressed.session !== session) {
+      return configuration(out, json, 'the saved team’s session changed before its idle restart');
+    }
+  }
   if (address !== null && address.kind === 'at') {
     const found = findTeams(home, address.scope);
     if (found.length === 0) return configuration(out, json, `${plainLine(spec)}: no team registry record matches "${plainLine(address.scope)}" (by id, name or session)`);

@@ -4,6 +4,12 @@
 format: 1
 cli: claude-code
 binary: claude
+live_effort:
+  versions: ['2.1.333']
+  command: /effort
+  panel: '←/→ to adjust · s to use this session only · Enter to save · Esc to cancel'
+  session_key: s
+  readback: '^[\s⎿]*Set effort level to (low|medium|high|xhigh|max) \(this session only\):'
 process_names:
   - claude
 tested:

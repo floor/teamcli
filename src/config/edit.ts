@@ -88,14 +88,16 @@ function runEditor(path: string, env: Record<string, string | undefined>): numbe
 export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: ConfigSources = {}): Promise<number> {
   const io = cleanedIo(rawIo);
   const json = hasJsonFlag(argv);
-  const args = readArgs(argv, ['approval', 'general', 'key', 'reason', 'from'], ['json', 'request', 'dry-run', 'when-idle']);
+  const args = readArgs(argv, ['approval', 'general', 'key', 'reason', 'from'], ['json', 'request', 'dry-run', 'when-idle', 'live']);
   const [verb, rawPath, rawValue, extra] = args.rest;
   const usage = (await import('../commands/config.ts')).USAGE;
   const dry = args.flags.has('dry-run');
   const idle = args.flags.has('when-idle');
+  const live = args.flags.has('live');
   const seatEdit = args.error === undefined
-    ? modelInput(args.rest, dry, idle) ?? effortInput(args.rest, args.values.from, dry, idle, io.cwd) : null;
+    ? modelInput(args.rest, dry, idle) ?? effortInput(args.rest, args.values.from, dry, idle, io.cwd, live) : null;
   if (typeof seatEdit === 'string') return usageRefused(io, json, seatEdit, usage);
+  if (live && (idle || seatEdit?.kind !== 'effort')) return usageRefused(io, json, '--live takes only seat effort and cannot be combined with --when-idle', usage);
   if (seatEdit !== null && (args.flags.has('request') || args.values.approval !== undefined || args.values.general !== undefined || args.values.key !== undefined || args.values.reason !== undefined || (seatEdit.kind === 'model' && args.values.from !== undefined))) {
     return usageRefused(io, json, `seat ${seatEdit.kind} takes a direct set by an admitted caller`, usage);
   }

@@ -2096,7 +2096,7 @@ export async function executePlan(
               }
             }
             const attached = remoteCodexCommand(command);
-            command = appendOnLaunchLine(attached, `--remote ${shellQuote(read.url)}`, 'codex').line;
+            command = appendOnLaunchLine(attached, `--remote ${shellQuote(read.attachUrl ?? read.url)}`, 'codex').line;
             if (prompt !== undefined) command = appendOnLaunchLine(command, shellQuote(prompt), 'codex').line;
             startedEndpoint = read.started;
             attachedEndpoint = true;

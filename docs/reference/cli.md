@@ -1024,9 +1024,9 @@ Usage:
     team config keys [<level>] [--json]
     team config get <path> [--json]
     team config set <path> <value>
-    team config set <effort-path> <level> [--dry-run] [--when-idle] [--json]
-    team config set <assignment> [<more-assignments>] [--dry-run] [--when-idle] [--json]
-    team config set --from <yaml> [--dry-run] [--when-idle] [--json]
+    team config set <effort-path> <level> [--dry-run] [--when-idle | --live] [--json]
+    team config set <assignment> [<more-assignments>] [--dry-run] [--when-idle | --live] [--json]
+    team config set --from <yaml> [--dry-run] [--when-idle | --live] [--json]
     team config unset <path>
     team config set <path> <value> --request [--reason <text>] [--json]
     team config set <path> <value> --approval <request-id> [--json]
@@ -1141,9 +1141,9 @@ Hidden: no
 Usage:
 
     team config set <path> <value>
-    team config set <effort-path> <level> [--dry-run] [--when-idle] [--json]
-    team config set <assignment> [<more-assignments>] [--dry-run] [--when-idle] [--json]
-    team config set --from <yaml> [--dry-run] [--when-idle] [--json]
+    team config set <effort-path> <level> [--dry-run] [--when-idle | --live] [--json]
+    team config set <assignment> [<more-assignments>] [--dry-run] [--when-idle | --live] [--json]
+    team config set --from <yaml> [--dry-run] [--when-idle | --live] [--json]
     team config set <path> <value> --request [--reason <text>] [--json]
     team config set <path> <value> --approval <request-id> [--json]
     team config set <path> <value> --general <grant.json> --key <client.key> [--json]
@@ -1163,6 +1163,7 @@ Usage:
 | `--help` | no | no | no |
 | `--json` | no | no | no |
 | `--key` | yes | no | no |
+| `--live` | no | no | no |
 | `--reason` | yes | no | no |
 | `--request` | no | no | no |
 | `--when-idle` | no | no | no |

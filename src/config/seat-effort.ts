@@ -1,5 +1,5 @@
 import { lstatSync, readFileSync } from 'node:fs';
-import { basename, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { callerOf, callerVerdict, isOwner, judgeCallerIn, standingOf, type Caller } from '../caller.ts';
 import { charterGate } from '../charter/check.ts';
 import type { ConfigSources } from '../commands/config.ts';
@@ -16,8 +16,10 @@ import { loadAndResolvePolicyChain } from '../policy/sources.ts';
 import { effortRank, launchEffortLevels, seatEffortCap } from '../profiles/efforts.ts';
 import { profileFor, seatEffortLine } from '../profiles/profile.ts';
 import { withNamingLock } from '../registry/names.ts';
-import { teamIdOf, type TeamRecord } from '../registry/teams.ts';
+import { sha256 } from '../registry/team-config-store.ts';
+import { getTeam, teamIdOf, type TeamRecord } from '../registry/teams.ts';
 import { parseYaml, toValue } from '../yaml.ts';
+import { applyLiveEffort, liveEffortAnchor } from './live-effort.ts';
 import { modelCatalogueFor, readModelCatalogue } from './model-catalogue.ts';
 import { planSeatModel, type ModelChange, type ModelInput } from './seat-model.ts';
 import { editedRecordText, getAt, withValue } from './team-record.ts';
@@ -30,14 +32,14 @@ const OTHER_ENDPOINT = /(?:^|[-_ /])(?:deepseek|glm|kimi|zai|moonshot)(?:$|[-_ .
 const SCRIPT_NAME = /^[a-zA-Z0-9_-]+\.(?:sh|zsh|bash)$/;
 
 export type EffortEdit = { seat: string; level: string | null };
-export type EffortInput = { kind: 'effort'; edits: EffortEdit[]; dry: boolean; idle: boolean };
+export type EffortInput = { kind: 'effort'; edits: EffortEdit[]; dry: boolean; idle: boolean; live: boolean };
 type EffortChange = (EffortEdit & { refused: string })
   | { seat: string; old: string | null; level: string; launch_changed: boolean; launch_old: string | null; setting: string | null; note: string };
 type ModelResult = { seat: string; refused: string }
   | { seat: string; model: string; version: string; old_id: string; id: string; launch_changed: boolean };
 
 /** A set of named seat effort settings is always parsed as one operation. */
-export function effortInput(words: string[], from: string | undefined, dry: boolean, idle: boolean, cwd: string): EffortInput | string | null {
+export function effortInput(words: string[], from: string | undefined, dry: boolean, idle: boolean, cwd: string, live = false): EffortInput | string | null {
   if (words[0] !== 'set') return from !== undefined || idle ? '--from and --when-idle take only a set of seat effort settings' : null;
   const [first, second] = words.slice(1);
   if (from === undefined && !idle && !PATH.test(first ?? '') && !ASSIGNMENT.test(first ?? '')) return null;
@@ -75,7 +77,7 @@ export function effortInput(words: string[], from: string | undefined, dry: bool
     names.add(seat);
     edits.push({ seat, level: known });
   }
-  return { kind: 'effort', edits, dry, idle };
+  return { kind: 'effort', edits, dry, idle, live };
 }
 
 /** Resolve only the executable of a regular shell wrapper and one measured forwarding hop. */
@@ -294,6 +296,10 @@ export async function writeSeatSettings(input: EffortInput | ModelInput, io: Io,
   if (!input.dry && draftProblem !== null) return refused(draftProblem);
   const admitted = refusals.length === 0 && final.ok;
   const changed = admitted && next !== text;
+  const live = input.kind === 'effort' && input.live;
+  const session = target.binding?.session ?? team.session;
+  const anchors = live && admitted && !input.dry && !sources.planOnly
+    ? new Map(selected.map(({ seat }) => [seat.name, liveEffortAnchor(dirname(file), session, seat.name)])) : new Map<string, string | null>();
   if (final.ok && !input.dry && !sources.planOnly && changed) {
     const verdict = withNamingLock(home, () => {
       try {
@@ -314,14 +320,33 @@ export async function writeSeatSettings(input: EffortInput | ModelInput, io: Io,
     if (verdict !== null) return refused(verdict);
   }
   const restarts: Array<{ seat: string; state: 'restarted' | 'later' }> = [];
+  const applied: Array<{ seat: string; state: 'applied' | 'saved-not-applied'; reason?: string }> = [];
+  const livePlan = live && input.dry ? selected.map(({ seat }) => ({ seat: seat.name, mode: profileFor(seat.cli)?.liveEffort.kind ?? 'none' })) : null;
+  if (anchors.size > 0) {
+    const teamId = target.binding === undefined ? undefined : teamIdOf(root);
+    const current = () => {
+      try {
+        return readTeamText(file, { home, env }) === next && (teamId === undefined || getTeam(home, teamId)?.session === session);
+      } catch { return false; }
+    };
+    for (const change of efforts) {
+      if ('refused' in change) continue;
+      const selectedSeat = selected.find(({ seat }) => seat.name === change.seat)!.seat;
+      const reason = await applyLiveEffort({ dir: dirname(file), session, seat: selectedSeat, effort: change.level,
+        generation: sha256(next), home, source: target.source, ...(teamId === undefined ? {} : { teamId }), anchor: anchors.get(change.seat) ?? null, current });
+      applied.push(reason === null ? { seat: change.seat, state: 'applied' } : { seat: change.seat, state: 'saved-not-applied', reason });
+    }
+  }
   if (input.idle && !input.dry && !sources.planOnly) {
     const { runRestart } = await import('../commands/restart.ts');
     for (const { seat } of selected) {
-      const result = await runRestart([seat.name, ...(target.binding === undefined ? [] : ['--session', target.binding.session])], { ...io, cwd: root, ...(json ? { stdout: () => {}, stderr: () => {} } : {}) }, sources.restart, { idleOnly: true });
+      const idleSession = target.binding === undefined ? undefined : { root, session: target.binding.session };
+      const result = await runRestart([seat.name], { ...io, cwd: root, ...(json ? { stdout: () => {}, stderr: () => {} } : {}) }, sources.restart,
+        { idleOnly: true, ...(idleSession === undefined ? {} : { idleSession }) });
       restarts.push({ seat: seat.name, state: result === 0 ? 'restarted' : 'later' });
     }
   }
-  if (json) writeJson(io, 'team.config-edit', { format: 1, verb: 'set', path: changes.length === 1 ? `seats.${changes[0]!.seat}.${input.kind}` : null, changed, source: target.source, comments_kept: commentsKept, dry_run: input.dry, ...(input.kind === 'effort' ? { effort: efforts } : { model: models }), restarts, ...(draftProblem === null ? {} : { problem: draftProblem }) });
+  if (json) writeJson(io, 'team.config-edit', { format: 1, verb: 'set', path: changes.length === 1 ? `seats.${changes[0]!.seat}.${input.kind}` : null, changed, source: target.source, comments_kept: commentsKept, dry_run: input.dry, ...(input.kind === 'effort' ? { effort: efforts } : { model: models }), restarts, ...(live ? { live: livePlan ?? applied } : {}), ...(draftProblem === null ? {} : { problem: draftProblem }) });
   else {
     for (const change of changes) {
       if ('refused' in change) {
@@ -335,6 +360,8 @@ export async function writeSeatSettings(input: EffortInput | ModelInput, io: Io,
     if (draftProblem !== null) io.stderr(`team config: ${draftProblem}\n`);
     if (!admitted) io.stderr('team config: batch refused; nothing saved\n');
     for (const restart of restarts) io.stdout(`${restart.seat}: ${restart.state === 'restarted' ? 'restarted with its conversation' : 'saved for a later start'}\n`);
+    for (const row of applied) io.stdout(`${row.seat}: ${row.reason === undefined ? 'applied live' : `saved, not applied (${row.reason})`}\n`);
+    for (const row of livePlan ?? []) io.stdout(`${row.seat}: ${row.mode === 'none' ? 'would need a restart' : `would try the ${row.mode} effort adapter after saving`}\n`);
   }
   return admitted ? 0 : 1;
 }

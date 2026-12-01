@@ -24,7 +24,7 @@ import type { Step } from '../../src/launch/plan.ts';
 import { withResume } from '../../src/profiles/profile.ts';
 import { findAgent, registerAgent } from '../../src/registry/agents.ts';
 import { recordedSeatSession } from '../../src/registry/resume.ts';
-import { teamIdOf } from '../../src/registry/teams.ts';
+import { teamIdOf, upsertTeam } from '../../src/registry/teams.ts';
 import { readState, updateState } from '../../src/state.ts';
 import { emptySession } from '../../src/state.ts';
 import { gitEnv, testIo } from '../helpers.ts';
@@ -449,6 +449,25 @@ describe('a managed restart of a seat whose pane still runs the recorded convers
     expect(run.did.typed).toEqual([]);
     expect(run.did.runs).toEqual([]);
     expect(configs).toEqual([]);
+  });
+
+  test('a placed lead can restart an idle recorded conversation in its registry session', async () => {
+    const { fixture, run } = recorded({ liveSession: RECORDED });
+    const lobby = join(fixture.base, 'lobby');
+    mkdirSync(lobby, { mode: 0o700 });
+    writeFileSync(fixture.file, readFileSync(fixture.file, 'utf8').replace('trust:\n', `trust:\n  - ${lobby}\n`));
+    upsertTeam(fixture.home, teamIdOf(fixture.root), { project: 'acme', root: fixture.root, session: 'acme',
+      lobby, lifecycle: 'running', by: 'crash restore', at: NOW.toISOString() });
+    updateState(fixture.dir, (state) => { state.sessions.acme!.seats.lead = { stage: 'ready', pane: 'pane-lead' }; });
+    const caller = { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'acme' } as const;
+    const io = testIo(fixture.root, caller);
+    const options = { home: fixture.home, env: { TEAM_CONFIG_SOURCE: 'file' }, now: () => NOW, restart: run.sources };
+    expect(await runConfig(['set', 'seats.worker.effort', 'medium', '--when-idle'], io, options), io.err).toBe(0);
+    expect(io.out, io.err).toContain('restarted with its conversation');
+    expect(run.did.runs[0]).toContain(`resume ${RECORDED}`);
+    const direct = testIo(fixture.root, caller);
+    expect(await runRestart(['worker', '--session', 'acme'], direct, run.sources)).toBe(1);
+    expect(direct.err).toContain('--session is the owner');
   });
 
   test('a pane running another conversation is left as it is, and --abandon restarts it fresh: the recorded thread is never launched beside it', async () => {

@@ -26,9 +26,9 @@ import { hasJsonFlag, renderTable, ttyStyle, writeJson, writeJsonError } from '.
 export const USAGE = `Usage: team config keys [<level>] [--json]
        team config get <path> [--json]
        team config set <path> <value>
-       team config set <effort-path> <level> [--dry-run] [--when-idle] [--json]
-       team config set <assignment> [<more-assignments>] [--dry-run] [--when-idle] [--json]
-       team config set --from <yaml> [--dry-run] [--when-idle] [--json]
+       team config set <effort-path> <level> [--dry-run] [--when-idle | --live] [--json]
+       team config set <assignment> [<more-assignments>] [--dry-run] [--when-idle | --live] [--json]
+       team config set --from <yaml> [--dry-run] [--when-idle | --live] [--json]
        team config unset <path>
        team config set <path> <value> --request [--reason <text>] [--json]
        team config set <path> <value> --approval <request-id> [--json]
@@ -57,6 +57,7 @@ command says so on stderr (comments_kept: false in --json). edit keeps the comme
 leaves.
 
 A seat effort path is seats.<seat>.effort. An effort assignment is that path followed by = and its level. --from reads the same paths and levels from a small YAML map.
+--live saves the effort first, then applies it if the running seat and profile can prove the change. It reports saved, not applied when it cannot read back the effort. It sends no keys to human panes and cannot be combined with --when-idle.
 
 For an in-place model change, pass seats.<seat>.model=<display> and seats.<seat>.version=<version> together. Quote display names with spaces. The lead can change a named seat within its current CLI, vendor and account. The launch must spell the old model ID, the catalogue must list the new one, and the account wrapper is kept. A higher or unknown cost class needs the owner. --dry-run shows what each seat would take.
 
@@ -131,7 +132,7 @@ export async function runConfig(argv: string[], rawIo: Io, sources: ConfigSource
   const args = readArgs(
     argv,
     ['approval', 'general', 'key', 'reason', 'from'],
-    ['json', 'request', 'dry-run', 'when-idle'],
+    ['json', 'request', 'dry-run', 'when-idle', 'live'],
   );
   const verb = args.rest[0];
   if (verb === 'get' || verb === 'set' || verb === 'unset' || verb === 'edit') {
@@ -140,7 +141,7 @@ export async function runConfig(argv: string[], rawIo: Io, sources: ConfigSource
     // (src/config/entity-edit.ts).
     const entityPath = args.rest[1] ?? '';
     if (
-      verb !== 'edit' && args.values.from === undefined && !args.flags.has('when-idle') &&
+      verb !== 'edit' && args.values.from === undefined && !args.flags.has('when-idle') && !args.flags.has('live') &&
       (entityPath.endsWith('.names.unique') ||
         entityPath.endsWith('.names.auto') ||
         entityPath.endsWith('.names.pool') ||

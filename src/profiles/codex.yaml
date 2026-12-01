@@ -3,6 +3,7 @@
 format: 1
 cli: codex
 binary: codex
+live_effort: native
 process_names:
   - codex
 tested:

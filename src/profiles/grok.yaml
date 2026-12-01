@@ -17,6 +17,7 @@
 format: 1
 cli: grok
 binary: grok
+live_effort: none
 process_names:
   - grok
 # From a run: `grok --version` printed `grok 1.0.52 (0920c8169e27) [stable]`, exit 0.
