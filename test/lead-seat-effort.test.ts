@@ -196,3 +196,85 @@ test('a forwarding script keeps its bytes and takes the effort as a launch argum
   expect(w.text()).toContain('sh ./forward.sh --effort medium');
   expect(readFileSync(script, 'utf8')).toBe(forwarding);
 });
+
+test('account-wrapped launch recipes from both machines record effort even when the field was unset', async () => {
+  const recipes = JSON.parse(readFileSync(new URL('./fixtures/seat-effort/account-wrappers.json', import.meta.url), 'utf8')) as Array<{
+    machine: string; seat: string; cli: string; vendor: string; model: string; version: string; launch: string;
+  }>;
+  const w = fixture(recipes.map((recipe) => `  - role: builder
+    name: ${recipe.seat}
+    cli: ${recipe.cli}
+    vendor: ${recipe.vendor}
+    model: ${recipe.model}
+    version: "${recipe.version}"
+    launch: ${recipe.launch}
+`).join(''));
+  const args = ['set', ...recipes.map((recipe) => `seats.${recipe.seat}.effort=medium`)];
+  const before = w.text();
+  const dry = testIo(w.root, lead);
+  expect(await runConfig([...args, '--dry-run', '--json'], dry, w.options), dry.err).toBe(0);
+  const report = JSON.parse(dry.out);
+  expect(report.effort).toHaveLength(recipes.length);
+  expect(w.text()).toBe(before);
+  const write = testIo(w.root, lead);
+  expect(await runConfig(args, write, w.options), write.err).toBe(0);
+  const stored = readTeamConfig(w.root, { home: w.home, env });
+  if (!stored.ok) throw new Error('the edited team does not read');
+  for (const [index, recipe] of recipes.entries()) {
+    expect(report.effort[index]).toMatchObject({ seat: recipe.seat, old: null, level: 'medium', launch_old: 'high', launch_changed: true });
+    const seat = stored.team.seats.find((row) => row.name === recipe.seat);
+    expect(seat, recipe.machine).toMatchObject({ effort: 'medium', launch: recipe.launch.replace(/high$/, 'medium') });
+  }
+});
+
+test('a wrapper rewrite is limited to one effort word after the CLI program and before its delimiter', () => {
+  expect(seatEffortLine('claude-code', "zsh custom.sh --effort high claude --effort='low' -- '--effort high'", 'medium')?.line)
+    .toBe("zsh custom.sh --effort high claude --effort='medium' -- '--effort high'");
+  expect(seatEffortLine('claude-code', 'zsh custom.sh claude --effort high -- claude', 'medium')?.line)
+    .toBe('zsh custom.sh claude --effort medium -- claude');
+  expect(seatEffortLine('codex', "sh -c 'zsh custom.sh codex -c model_reasoning_effort=high'", 'medium')?.line)
+    .toBe("sh -c 'zsh custom.sh codex -c model_reasoning_effort=medium'");
+  expect(seatEffortLine('antigravity', 'zsh custom.sh agy --model gemini-argon-4-high', 'medium')?.line)
+    .toBe('zsh custom.sh agy --model gemini-argon-4-medium');
+  for (const line of [
+    'zsh custom.sh claude',
+    'zsh custom.sh --effort high claude',
+    'zsh custom.sh claude -- --effort high',
+    'zsh custom.sh claude --effort high --reasoning-effort low',
+    'zsh custom.sh claude claude --effort high',
+    'zsh custom.sh claude $OPTS --effort high',
+    'zsh custom.sh --file=/usr/bin/claude --effort high',
+    'zsh custom.sh TARGET=/usr/bin/claude --effort high',
+  ]) expect(seatEffortLine('claude-code', line, 'medium'), line).toBeNull();
+});
+
+test('dry run reports every named seat and refuses the batch without publishing any changes', async () => {
+  const w = fixture(`  - role: builder
+    name: opaque
+    cli: claude-code
+    vendor: anthropic
+    model: Claude Opus
+    version: "5.5"
+    launch: zsh ~/.config/team/floor/tools/as-account.sh claude
+`);
+  const policy = writePolicySet(w.home, { level: 'team', target: teamIdOf(w.root), teamRoot: w.root, name: 'seat-effort-max', value: 'builder=low' }, { now: now() });
+  expect(policy.ok).toBe(true);
+  const before = w.text();
+  const args = ['set', 'seats.missing.effort=low', 'seats.worker.effort=medium', 'seats.lead.effort=low', 'seats.opaque.effort=low'];
+  const dry = testIo(w.root, lead);
+  expect(await runConfig([...args, '--dry-run', '--json'], dry, w.options)).toBe(1);
+  const doc = JSON.parse(dry.out);
+  expect(doc.changed).toBe(false);
+  expect(doc.effort).toEqual([
+    { seat: 'missing', level: 'low', refused: 'not a declared CLI seat of this team' },
+    { seat: 'worker', level: 'medium', refused: expect.stringContaining('seat-effort-max of low') },
+    expect.objectContaining({ seat: 'lead', level: 'low', launch_changed: true }),
+    { seat: 'opaque', level: 'low', refused: expect.stringContaining('opaque launch script') },
+  ]);
+  const badLevel = testIo(w.root, lead);
+  expect(await runConfig(['set', 'seats.worker.effort=unlisted', 'seats.lead.effort=low', '--dry-run'], badLevel, w.options)).toBe(1);
+  expect(badLevel.err).toContain('worker: the value must be a known effort level');
+  expect(badLevel.out).toContain('would set lead');
+  expect(await runConfig(args, testIo(w.root, lead), w.options)).toBe(1);
+  expect(w.text()).toBe(before);
+});

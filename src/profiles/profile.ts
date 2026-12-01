@@ -15,7 +15,7 @@ import {
   isShellName,
   lineDelimiterRisk,
   placedOnLaunchLine,
-  startsWithCli,
+  cliProgramAt,
   plainBodyOf,
   provenScriptWord,
   shellScriptWordOf,
@@ -24,7 +24,7 @@ import {
 import { DialectError, compilePattern } from '../watch/dialect.ts';
 import { loadProfileModule } from './module-loader.ts';
 import type { ComposeProfile } from './compose.ts';
-import { launchEffortLevels, shippedEfforts } from './efforts.ts';
+import { effortRank, launchEffortLevels, shippedEfforts } from './efforts.ts';
 import { WINDOWS, type QuotaPattern, type WindowName } from './quota.ts';
 import { YamlError, parseYaml, type YamlEntry, type YamlNode } from '../yaml.ts';
 import { MESSAGE_HINT_MAX } from '../settings/message-display.ts';
@@ -1417,16 +1417,36 @@ export function withLaunchOverrides(
 
 const EFFORT_SUFFIX = /-(low|medium|high|xhigh|max)(?=(?:-fast)?$)/;
 
-/** A direct launch or a proved shell command. Only the CLI's actual choice is edited. */
+/** A wrapped line must name the CLI once as its own literal word. Its prefix is untouched. */
+function effortProgramAt(binary: string, words: readonly ShellWord[]): number {
+  const direct = cliProgramAt(binary, words);
+  if (direct >= 0) return direct;
+  let program = -1;
+  for (const [at, word] of words.entries()) {
+    if (program >= 0 && word.text === '--') break;
+    if (word.expands || word.text.startsWith('-') || word.text.includes('=') || word.text.split('/').pop() !== binary) continue;
+    if (program >= 0) return -1;
+    program = at;
+  }
+  return program;
+}
+
+/** Edit a CLI's own effort word. Only a direct CLI launch can take a newly added flag. */
 export function seatEffortLine(cli: string, command: string, effort: string, model?: string, version?: string, vendor?: string): { line: string; from: string | null; setting: string } | null {
   const profile = profileFor(cli);
   if (profile === null || !launchEffortLevels(cli, vendor).includes(effort)) return null;
-  const body = shellScriptWordOf(command) === null ? plainBodyOf(command) : cliBodyOn(profile.binary, command);
-  if (body === null || !startsWithCli(profile.binary, body.text)) return null;
+  const binary = profile.binary;
+  const body = shellScriptWordOf(command) === null ? plainBodyOf(command)
+    : cliBodyOn(binary, command, (text) => effortProgramAt(binary, shellWords(text) ?? []) >= 0);
+  if (body === null) return null;
   const words = shellWords(body.text);
   if (words === null) return null;
-  const separator = words.findIndex((word) => word.text === '--');
-  const options = separator === -1 ? words : words.slice(0, separator);
+  const program = effortProgramAt(binary, words);
+  if (program < 0) return null;
+  const direct = cliProgramAt(binary, words) >= 0;
+  const args = words.slice(program + 1);
+  const separator = args.findIndex((word) => word.text === '--');
+  const options = separator === -1 ? args : args.slice(0, separator);
   const rankedModel = cli === 'cursor' || cli === 'antigravity';
   const flags = cli === 'codex' ? ['-c', '--config'] : rankedModel ? ['--model', '-m'] : ['--effort', '--reasoning-effort'];
   const wanted = (value: string): boolean => cli !== 'codex' || value.startsWith('model_reasoning_effort=');
@@ -1434,6 +1454,8 @@ export function seatEffortLine(cli: string, command: string, effort: string, mod
   const count = options.filter((word, index) => flags.some((flag) =>
     word.text === flag ? wanted(options[index + 1]?.text ?? '') : word.text.startsWith(`${flag}=`) && wanted(word.text.slice(flag.length + 1)))).length;
   if (count > 1 || (count === 1 && site === null)) return null;
+  if (!direct && (site === null || options.some((word) => word.expands))) return null;
+  if (!direct && rankedModel && options.some((word) => /^--(?:reasoning-)?effort(?:$|=)/.test(word.text))) return null;
   let value = effort;
   let from = site?.value ?? null;
   if (rankedModel) {
@@ -1447,6 +1469,7 @@ export function seatEffortLine(cli: string, command: string, effort: string, mod
     from = site?.value.slice('model_reasoning_effort='.length) ?? null;
     if (from !== null) from = from.replace(/^(["'])(.*)\1$/, '$2');
   }
+  if (!direct && (from === null || effortRank(from) < 0)) return null;
   const flag = site?.flag ?? (cli === 'codex' ? '-c' : cli === 'grok' ? '--reasoning-effort' : rankedModel ? '--model' : '--effort');
   const setting = `${flag}${site?.attached === true ? '=' : ' '}${value}`;
   if (site !== null) {
@@ -1462,7 +1485,7 @@ export function seatEffortLine(cli: string, command: string, effort: string, mod
   }
   const addition = setting;
   const next = separator < 0 ? placedOnLaunchLine(command, addition, profile.binary)
-    : `${command.slice(0, body.start + words[separator]!.start)}${addition} ${command.slice(body.start + words[separator]!.start)}`;
+    : `${command.slice(0, body.start + args[separator]!.start)}${addition} ${command.slice(body.start + args[separator]!.start)}`;
   return next === null ? null : { line: next, from, setting };
 }
 

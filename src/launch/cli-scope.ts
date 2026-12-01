@@ -198,19 +198,19 @@ function quotedWordOf(command: string, word: ShellWord): QuotedWord | null {
   return openLen === null ? null : { quote, openLen };
 }
 
-/** Whether a script body runs the CLI as its command: its program word is `<binary>`, by name or
- *  path, given directly or after `exec` or `command` whose own options are none. */
-export function startsWithCli(binary: string, command: string): boolean {
-  const words = shellWords(command);
-  if (words === null) return false;
+/** The CLI program word, after literal assignments, `env`, `exec` or `command`. */
+export function cliProgramAt(binary: string, words: readonly ShellWord[]): number {
   let at = programWordAt(words);
-  let program = words[at];
-  if (program !== undefined && (program.text === 'exec' || program.text === 'command')) {
+  if (words[at]?.text === 'exec' || words[at]?.text === 'command') {
     at += 1;
-    program = words[at];
-    if (program === undefined || program.text.startsWith('-')) return false;
+    if (words[at]?.text.startsWith('-') !== false) return -1;
   }
-  return program !== undefined && (program.text.split('/').pop() ?? program.text) === binary;
+  return words[at]?.text.split('/').pop() === binary ? at : -1;
+}
+
+function startsWithCli(binary: string, command: string): boolean {
+  const words = shellWords(command);
+  return words !== null && cliProgramAt(binary, words) >= 0;
 }
 
 /** Whether a script word's raw source reaches the shell that runs it unchanged. The shell that
@@ -654,7 +654,11 @@ export function plainBodyOf(command: string): CliBody | null {
  *  exactly as a placement follows it ({@link placementOf}); a line nested deeper has no body.
  *  Null when the line has no shell command string, or one this reader cannot read through. */
 export type CliBody = { text: string; start: number; end: number };
-export function cliBodyOn(binary: string, command: string): CliBody | null {
+export function cliBodyOn(
+  binary: string,
+  command: string,
+  acceptsBody: (body: string) => boolean = (body) => startsWithCli(binary, body),
+): CliBody | null {
   let text = command;
   let offset = 0;
   for (let depth = 0; depth < 2; depth += 1) {
@@ -670,7 +674,7 @@ export function cliBodyOn(binary: string, command: string): CliBody | null {
     const openAt = found.word.start + proof.layer.openLen;
     if (text.slice(openAt, found.word.end - 1) !== proof.body) return null;
     const start = offset + openAt;
-    if (startsWithCli(binary, proof.body)) {
+    if (acceptsBody(proof.body)) {
       return { text: proof.body, start, end: start + proof.body.length };
     }
     offset = start;

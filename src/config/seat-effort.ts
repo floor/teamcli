@@ -26,7 +26,7 @@ const MAX_YAML = 64 * 1024;
 const OTHER_ENDPOINT = /(?:^|[-_ /])(?:deepseek|glm|kimi|zai|moonshot)(?:$|[-_ .\/\d])/i;
 const SCRIPT_NAME = /^[a-zA-Z0-9_-]+\.(?:sh|zsh|bash)$/;
 
-export type EffortEdit = { seat: string; level: string };
+export type EffortEdit = { seat: string; level: string | null };
 export type EffortInput = { edits: EffortEdit[]; dry: boolean; idle: boolean };
 
 /** A set of named seat effort settings is always parsed as one operation. */
@@ -62,10 +62,11 @@ export function effortInput(words: string[], from: string | undefined, dry: bool
   const names = new Set<string>();
   for (const [path, level] of entries) {
     const seat = PATH.exec(path)?.[1];
-    if (seat === undefined || /^\d+$/.test(seat) || typeof level !== 'string' || effortRank(level) < 0) return 'each setting requires a named seats.<seat>.effort key and a known effort level';
+    const known = typeof level === 'string' && effortRank(level) >= 0 ? level : null;
+    if (seat === undefined || /^\d+$/.test(seat) || (!dry && known === null)) return 'each setting requires a named seats.<seat>.effort key and a known effort level';
     if (names.has(seat)) return `${seat} occurs twice in the effort change`;
     names.add(seat);
-    edits.push({ seat, level });
+    edits.push({ seat, level: known });
   }
   return { edits, dry, idle };
 }
@@ -181,56 +182,87 @@ export async function writeSeatEfforts(input: EffortInput, io: Io, json: boolean
   const gate = charterGate(home, { operation: 'config', cwd: root, path: file }, sources.ownerSeatStore);
   if (gate.kind === 'block' && !isOwner(actor.caller)) return refused(gate.message);
   const chain = () => loadAndResolvePolicyChain({ home, team, teamRoot: root, projectId: target.binding?.projectId ?? null }, { now: sources.now?.() ?? new Date(), upToLevel: 'team' });
-  const selected: Array<{ seat: Seat; level: string }> = [];
-  const capProblem = (): string | null => {
-    const policy = chain();
+  const isOwnerActor = isOwner(actor.caller);
+  const policyProblem = (policy: ReturnType<typeof chain>, seat: Seat, level: string): string | null => {
     if (!policy.ok) return `the effort policy cannot be verified (${policy.refusals[0]?.message ?? 'unreadable policy'})`;
-    for (const { seat, level } of selected) {
-      const cap = seatEffortCap(policy.policies['seat-effort-max']?.value, seat.role);
-      if (effortRank(level) > effortRank(cap)) return `${seat.name}: ${level} exceeds the owner’s seat-effort-max of ${cap} for ${seat.role}`;
-      if (!isOwner(actor.caller) && effortRank(level) > effortRank('high')) return `${seat.name}: ${level} needs the owner`;
-    }
+    const cap = seatEffortCap(policy.policies['seat-effort-max']?.value, seat.role);
+    if (effortRank(level) > effortRank(cap)) return `${level} exceeds the owner’s seat-effort-max of ${cap} for ${seat.role}`;
+    if (!isOwnerActor && effortRank(level) > effortRank('high')) return `${level} needs the owner`;
     return null;
   };
-  for (const edit of input.edits) {
-    const seat = team.seats.find((row) => row.name === edit.seat);
-    if (seat === undefined || seat.human === true) return refused(`${edit.seat} is not a declared CLI seat of this team`);
-    selected.push({ seat, level: edit.level });
-  }
-  const capped = capProblem();
-  if (capped !== null) return refused(capped);
+  const policy = chain();
+  const selected: Array<{ seat: Seat; level: string }> = [];
+  const changes: Array<
+    | { seat: string; level: string | null; refused: string }
+    | { seat: string; old: string | null; level: string; launch_changed: boolean; launch_old: string | null; setting: string | null; note: string }
+  > = [];
   let next = text;
   let record = toValue(parseYaml(text));
   let commentsKept = true;
-  const changes = [];
-  for (const { seat, level } of selected) {
-    const launch = effortLaunch(seat, root, home, level);
-    if (typeof launch === 'string') return refused(`${seat.name}: ${launch}`);
+  for (const edit of input.edits) {
+    const seat = team.seats.find((row) => row.name === edit.seat);
+    const { level } = edit;
+    if (seat === undefined || seat.human === true) {
+      changes.push({ ...edit, refused: 'not a declared CLI seat of this team' });
+      continue;
+    }
+    if (level === null) {
+      changes.push({ ...edit, refused: 'the value must be a known effort level' });
+      continue;
+    }
+    const launch = policyProblem(policy, seat, level) ?? effortLaunch(seat, root, home, level);
+    if (typeof launch === 'string') {
+      changes.push({ ...edit, refused: launch });
+      continue;
+    }
+    // Draft both fields together, so a failed path leaves the next seat's preview untouched.
+    let seatText = next;
+    let seatRecord = record;
+    let seatCommentsKept = true;
+    let problem: string | null = null;
     const updates = [['effort', level], ...(launch.line === seat.launch ? [] : [['launch', launch.line]])];
     for (const [name, value] of updates) {
       const path = ['seats', seat.name, name!];
-      const change = withValue(record, path, value);
-      if (!change.ok) return refused(`${path.join('.')}: ${change.why}`);
+      const change = withValue(seatRecord, path, value);
+      if (!change.ok) {
+        problem = `${path.join('.')}: ${change.why}`;
+        break;
+      }
       if (!change.changed) continue;
-      const edited = editedRecordText(next, path, value, change.root);
-      next = edited.text;
-      record = change.root;
-      commentsKept = commentsKept && edited.kept;
+      const edited = editedRecordText(seatText, path, value, change.root);
+      seatText = edited.text;
+      seatRecord = change.root;
+      seatCommentsKept = seatCommentsKept && edited.kept;
     }
+    if (problem !== null) {
+      changes.push({ ...edit, refused: problem });
+      continue;
+    }
+    next = seatText;
+    record = seatRecord;
+    commentsKept = commentsKept && seatCommentsKept;
+    selected.push({ seat, level });
     changes.push({ seat: seat.name, old: seat.effort ?? null, level, launch_changed: launch.line !== seat.launch, launch_old: launch.from, setting: launch.setting ?? null, note: launch.note });
   }
+  const refusals = changes.flatMap((change) => 'refused' in change ? [`${change.seat}: ${change.refused}`] : []);
+  if (!input.dry && refusals.length > 0) return refused(refusals.join('; '));
   const final = validateTeamFile(next, { home, root });
-  if (!final.ok) return refused(`the effort change does not validate (${final.errors.map((error) => error.message).join('; ')})`);
-  const changed = next !== text;
-  if (!input.dry && !sources.planOnly && changed) {
+  const draftProblem = final.ok ? null : `the effort change does not validate (${final.errors.map((error) => error.message).join('; ')})`;
+  if (!input.dry && draftProblem !== null) return refused(draftProblem);
+  const admitted = refusals.length === 0 && final.ok;
+  const changed = admitted && next !== text;
+  if (final.ok && !input.dry && !sources.planOnly && changed) {
     const verdict = withNamingLock(home, () => {
       try {
         if (readTeamText(file, { home, env }) !== text) return 'the team record changed during this edit; run it again';
       } catch {
         return 'the team record could not be read again; nothing was saved';
       }
-      const problem = capProblem();
-      if (problem !== null) return problem;
+      const currentPolicy = chain();
+      for (const { seat, level } of selected) {
+        const problem = policyProblem(currentPolicy, seat, level);
+        if (problem !== null) return `${seat.name}: ${problem}`;
+      }
       const wrote = writeTeamText(file, next, { home, env, command: 'config set', audit: actor, ...(sources.now === undefined ? {} : { now: sources.now }) });
       if (!wrote.ok) return wrote.errors.map((item) => item.message).join('; ');
       sync(final.team.seats);
@@ -246,10 +278,18 @@ export async function writeSeatEfforts(input: EffortInput, io: Io, json: boolean
       restarts.push({ seat: seat.name, state: result === 0 ? 'restarted' : 'later' });
     }
   }
-  if (json) writeJson(io, 'team.config-edit', { format: 1, verb: 'set', path: changes.length === 1 ? `seats.${changes[0]!.seat}.effort` : null, changed, source: target.source, comments_kept: commentsKept, dry_run: input.dry, effort: changes, restarts });
+  if (json) writeJson(io, 'team.config-edit', { format: 1, verb: 'set', path: changes.length === 1 ? `seats.${changes[0]!.seat}.effort` : null, changed, source: target.source, comments_kept: commentsKept, dry_run: input.dry, effort: changes, restarts, ...(draftProblem === null ? {} : { problem: draftProblem }) });
   else {
-    for (const change of changes) io.stdout(`${input.dry ? 'would set' : 'saved'} ${change.seat}: ${change.old ?? 'unset'} → ${change.level}${change.launch_changed ? ` (launch ${change.launch_old ?? 'unset'} → ${change.level})` : ''}. ${change.note}${input.dry && change.setting !== null ? ` (${change.setting})` : ''}\n`);
+    for (const change of changes) {
+      if ('refused' in change) {
+        io.stderr(`team config: ${change.seat}: ${change.refused}\n`);
+        continue;
+      }
+      io.stdout(`${input.dry ? 'would set' : 'saved'} ${change.seat}: ${change.old ?? 'unset'} → ${change.level}${change.launch_changed ? ` (launch ${change.launch_old ?? 'unset'} → ${change.level})` : ''}. ${change.note}${input.dry && change.setting !== null ? ` (${change.setting})` : ''}\n`);
+    }
+    if (draftProblem !== null) io.stderr(`team config: ${draftProblem}\n`);
+    if (!admitted) io.stderr('team config: batch refused; nothing saved\n');
     for (const restart of restarts) io.stdout(`${restart.seat}: ${restart.state === 'restarted' ? 'restarted with its conversation' : 'saved for a later start'}\n`);
   }
-  return 0;
+  return admitted ? 0 : 1;
 }
