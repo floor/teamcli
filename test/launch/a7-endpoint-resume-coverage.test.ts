@@ -15,6 +15,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DownLaunch } from '../../src/commands/down.ts';
+import { runConfig } from '../../src/commands/config.ts';
 import { runRestart, type RestartSources } from '../../src/commands/restart.ts';
 import type { Launch } from '../../src/commands/up.ts';
 import type { DoctorSources } from '../../src/commands/doctor.ts';
@@ -185,7 +186,7 @@ type Did = { signals: string[]; typed: string[]; pasted: string[]; closed: strin
  *  live agent of the seat's name on another pane. */
 function makeHarness(
   fixture: Fixture,
-  opts: { liveSession?: string; phantomSession?: string; endpoint?: { configs: (string[] | undefined)[] } },
+  opts: { liveSession?: string; phantomSession?: string; working?: boolean; endpoint?: { configs: (string[] | undefined)[] } },
 ): { sources: RestartSources; did: Did } {
   const did: Did = { typed: [], signals: [], pasted: [], closed: [], created: 0, runs: [] };
   let workerAlive = true;
@@ -200,6 +201,7 @@ function makeHarness(
       list.push({
         name: 'worker', agent: 'codex', pane: 'pane-old', workspace: 'ws-old', status: 'idle',
         cwd: fixture.root,
+        ...(opts.working === true ? { status: 'working' } : {}),
         ...(opts.liveSession === undefined ? {} : { session: opts.liveSession }),
       });
     }
@@ -326,9 +328,9 @@ function makeHarness(
     agents: () => currentAgents(),
     workspaces: () => currentAgents().map((agent) => ({ id: agent.workspace })),
     alive: () => true,
-    screen: () => ({ kind: 'idle' }),
+    screen: () => opts.working ? ({ kind: 'working' }) : ({ kind: 'idle' }),
     screenText: (_session, pane) => (pane === 'pane-old' ? oldText : newPanes.get(pane)?.text ?? IDLE),
-    status: () => 'idle',
+    status: () => opts.working ? 'working' : 'idle',
     foreground: (_session, pane) => (pane === 'pane-old' && shelled ? ['zsh'] : ['codex']),
     now: () => NOW,
     sleep: async () => {},
@@ -342,7 +344,7 @@ function makeHarness(
 
 /** A seat whose state and registry agree on the recorded conversation, in the pane whose
  *  process is still the one the state recorded. */
-function recorded(opts: { liveSession?: string; phantomSession?: string } = {}, endpoint = true) {
+function recorded(opts: { liveSession?: string; phantomSession?: string; working?: boolean } = {}, endpoint = true) {
   const fixture = makeFixture();
   const seatId = 'seat_0123456789ab';
   updateState(fixture.dir, (state) => {
@@ -421,6 +423,32 @@ describe('a managed restart of a seat whose pane still runs the recorded convers
     expect(stateSession(fixture)).toBe(RECORDED);
     expect(registrySession(fixture)).toBe(RECORDED);
     expect(io.err).not.toContain('starts a fresh Codex thread');
+  });
+
+  test('a saved effort takes effect on a new endpoint without losing the recorded thread', async () => {
+    const { fixture, run, configs } = recorded({ liveSession: RECORDED });
+    const io = testIo(fixture.root, { kind: 'owner' });
+    const options = { home: fixture.home, env: { TEAM_CONFIG_SOURCE: 'file' }, now: () => NOW, restart: run.sources };
+    expect(await runConfig(['set', 'seats.worker.effort', 'medium', '--when-idle'], io, options), io.err).toBe(0);
+    expect(io.out).toContain('restarted with its conversation');
+    expect(readFileSync(fixture.file, 'utf8')).toContain('effort: medium');
+    expect(configs[0]).toContain('model_reasoning_effort=medium');
+    expect(run.did.runs[0]).toContain(`resume ${RECORDED}`);
+    expect(run.did.runs[0]).toContain('model_reasoning_effort=medium');
+    expect(stateSession(fixture)).toBe(RECORDED);
+  });
+
+  test('a working seat keeps its pane and records the effort for a later start', async () => {
+    const { fixture, run, configs } = recorded({ liveSession: RECORDED, working: true });
+    const io = testIo(fixture.root, { kind: 'owner' });
+    const options = { home: fixture.home, env: { TEAM_CONFIG_SOURCE: 'file' }, now: () => NOW, restart: run.sources };
+    expect(await runConfig(['set', 'seats.worker.effort', 'low', '--when-idle'], io, options), io.err).toBe(0);
+    expect(io.out).toContain('saved for a later start');
+    expect(readFileSync(fixture.file, 'utf8')).toContain('effort: low');
+    expect(run.did.signals).toEqual([]);
+    expect(run.did.typed).toEqual([]);
+    expect(run.did.runs).toEqual([]);
+    expect(configs).toEqual([]);
   });
 
   test('a pane running another conversation is left as it is, and --abandon restarts it fresh: the recorded thread is never launched beside it', async () => {

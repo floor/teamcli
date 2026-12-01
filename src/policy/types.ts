@@ -6,6 +6,7 @@
 // policies come from a closed, release-owned vocabulary; advised policies may be from the
 // catalogue or a project's own text.
 
+import { effortCapWithin, formatEffortCap, inheritEffortCap, parseEffortCap } from '../profiles/efforts.ts';
 import { bundlePolicyWithin, formatBundlePolicy, parseBundlePolicy } from '../client/bundle-ops.ts';
 import { OWNER_PROOF_MAX_AGE_MS } from '../signing/owner-statement.ts';
 import { durationPolicyWithin, formatDurationPolicy, inheritDurationPolicy, parseDurationPolicy } from '../client/duration-policy.ts';
@@ -111,6 +112,7 @@ export const ENFORCED_POLICY_NAMES = [
   'dev-mode',
   'lead-gates',
   'leads.authority',
+  'seat-effort-max',
   'seats-cross-teams',
   'state-trace-window-seconds',
   'state-blind-after-seconds',
@@ -1461,6 +1463,20 @@ export const POLICY_CATALOGUE: Readonly<Record<CataloguePolicyName, PolicySpec<a
     // `owner-asks` is tighter: it restores the owner gates. A nearer level cannot widen them
     // back to `own-team` past a farther level that asked the owner.
     isWithin: (lower: LeadsAuthorityValue, higher: LeadsAuthorityValue) => lower === 'owner-asks' || lower === higher,
+  },
+  'seat-effort-max': {
+    name: 'seat-effort-max',
+    kind: 'enforced',
+    levels: ['entity', 'project', 'team'],
+    defaultValue: 'default=high',
+    gateLifting: false,
+    needsOwner: true,
+    parseValue: (raw: unknown) => {
+      const cap = parseEffortCap(raw);
+      return cap === null ? null : formatEffortCap(cap);
+    },
+    inherit: inheritEffortCap,
+    isWithin: effortCapWithin,
   },
   'seats-cross-teams': {
     name: 'seats-cross-teams',

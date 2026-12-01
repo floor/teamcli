@@ -94,6 +94,7 @@ import { APPROVAL_REPAIR, compare, orderAndAnnotateDifferences, rowGone, stateWo
 import type { Comparison, Difference, Live, WatchDaemonReading } from '../status/compare.ts';
 import { seatWakeReadingOf, unconfirmedPushNote, wakeAge, wakeCell, type SeatWake, type SeatWakeReading, channelNotProvenNote } from '../status/wake.ts';
 import { queuedSwaps, swapLine } from '../swap/queue.ts';
+import { observedEffort } from '../labels/observe.ts';
 import { blindDifferences, renderSeatsTable, seatRegistryRows, type SeatRegistryRow } from './seats.ts';
 import { readBacklogDepth, readQueueDepths, type QueueDepths } from '../queues.ts';
 import { expiryPhrase } from '../client/duration-policy.ts';
@@ -390,6 +391,8 @@ export interface StatusJson {
     seat_condition: SeatCondition;
     model: string;
     effort?: string | null;
+    effort_declared?: string | null;
+    effort_running?: string | null;
     last_active?: string | null;
     pane: string;
     launch_line?: string | null;
@@ -720,6 +723,16 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
       })
     : undefined;
   const registryByName = registryRows ? new Map(registryRows.map((item) => [item.name, item])) : undefined;
+  const effortByName = new Map<string, { effort_declared: string | null; effort_running: string | null }>();
+  const declaredByName = new Map(team.seats.map((seat) => [seat.name, seat]));
+  for (const row of comparison.rows) {
+    const seat = declaredByName.get(row.name);
+    if (seat === undefined) continue;
+    const running = row.untrusted === true || !live.running ? undefined : observedEffort(seat.cli, live.screens[row.pane]);
+    if (seat.effort === undefined && running === undefined) continue;
+    effortByName.set(row.name, { effort_declared: seat.effort ?? null, effort_running: running ?? null });
+    if (!json) comparison.notes.push(`${row.name}: effort declared ${seat.effort ?? 'unset'}, running ${running ?? 'unknown'}`);
+  }
   if (!live.running) comparison.notes.unshift(`the herdr session "${session}" is not running`);
   if (hold) comparison.notes.unshift(holdText(hold));
   // The pause stands above both: it is the one note that says why no seat takes work.
@@ -968,6 +981,7 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
           seat_condition: withPresenceSince(row.condition ?? conditionOfRow(row), found?.presence),
           model: row.model,
           ...(extra ? { effort: extra.effort, last_active: extra.last_active } : {}),
+          ...effortByName.get(row.name),
           pane: row.pane,
           ...(extra ? { launch_line: extra.launch_line } : {}),
           ...(found ? { seat_state: found.state, seat_state_source: found.state_source } : {}),

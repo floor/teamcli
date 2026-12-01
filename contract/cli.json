@@ -2189,6 +2189,18 @@
             },
             {
               "hidden": false,
+              "name": "--dry-run",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--from",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
               "name": "--general",
               "repeatable": false,
               "takesValue": true
@@ -2224,6 +2236,12 @@
               "takesValue": false
             },
             {
+              "hidden": false,
+              "name": "--when-idle",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
               "hidden": true,
               "name": "-h",
               "repeatable": false,
@@ -2235,18 +2253,41 @@
           "positionals": [
             {
               "name": "path",
-              "optional": false,
+              "optional": true,
               "repeatable": false
             },
             {
               "name": "value",
-              "optional": false,
+              "optional": true,
+              "repeatable": false
+            },
+            {
+              "name": "effort-path",
+              "optional": true,
+              "repeatable": false
+            },
+            {
+              "name": "level",
+              "optional": true,
+              "repeatable": false
+            },
+            {
+              "name": "assignment",
+              "optional": true,
+              "repeatable": false
+            },
+            {
+              "name": "more-assignments",
+              "optional": true,
               "repeatable": false
             }
           ],
           "subcommands": [],
           "usage": [
             "team config set <path> <value>",
+            "team config set <effort-path> <level> [--dry-run] [--when-idle] [--json]",
+            "team config set <assignment> [<more-assignments>] [--dry-run] [--when-idle] [--json]",
+            "team config set --from <yaml> [--dry-run] [--when-idle] [--json]",
             "team config set <path> <value> --request [--reason <text>] [--json]",
             "team config set <path> <value> --approval <request-id> [--json]",
             "team config set <path> <value> --general <grant.json> --key <client.key> [--json]"
@@ -2333,6 +2374,9 @@
         "team config keys [<level>] [--json]",
         "team config get <path> [--json]",
         "team config set <path> <value>",
+        "team config set <effort-path> <level> [--dry-run] [--when-idle] [--json]",
+        "team config set <assignment> [<more-assignments>] [--dry-run] [--when-idle] [--json]",
+        "team config set --from <yaml> [--dry-run] [--when-idle] [--json]",
         "team config unset <path>",
         "team config set <path> <value> --request [--reason <text>] [--json]",
         "team config set <path> <value> --approval <request-id> [--json]",

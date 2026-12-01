@@ -1024,6 +1024,9 @@ Usage:
     team config keys [<level>] [--json]
     team config get <path> [--json]
     team config set <path> <value>
+    team config set <effort-path> <level> [--dry-run] [--when-idle] [--json]
+    team config set <assignment> [<more-assignments>] [--dry-run] [--when-idle] [--json]
+    team config set --from <yaml> [--dry-run] [--when-idle] [--json]
     team config unset <path>
     team config set <path> <value> --request [--reason <text>] [--json]
     team config set <path> <value> --approval <request-id> [--json]
@@ -1138,6 +1141,9 @@ Hidden: no
 Usage:
 
     team config set <path> <value>
+    team config set <effort-path> <level> [--dry-run] [--when-idle] [--json]
+    team config set <assignment> [<more-assignments>] [--dry-run] [--when-idle] [--json]
+    team config set --from <yaml> [--dry-run] [--when-idle] [--json]
     team config set <path> <value> --request [--reason <text>] [--json]
     team config set <path> <value> --approval <request-id> [--json]
     team config set <path> <value> --general <grant.json> --key <client.key> [--json]
@@ -1151,20 +1157,27 @@ Usage:
 | Flag | Takes a value | Repeatable | Hidden |
 | --- | --- | --- | --- |
 | `--approval` | yes | no | no |
+| `--dry-run` | no | no | no |
+| `--from` | yes | no | no |
 | `--general` | yes | no | no |
 | `--help` | no | no | no |
 | `--json` | no | no | no |
 | `--key` | yes | no | no |
 | `--reason` | yes | no | no |
 | `--request` | no | no | no |
+| `--when-idle` | no | no | no |
 | `-h` | no | no | yes |
 
 #### Positionals
 
 | Name | Optional | Repeatable |
 | --- | --- | --- |
-| `path` | no | no |
-| `value` | no | no |
+| `path` | yes | no |
+| `value` | yes | no |
+| `effort-path` | yes | no |
+| `level` | yes | no |
+| `assignment` | yes | no |
+| `more-assignments` | yes | no |
 
 ### `unset`
 

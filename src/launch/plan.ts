@@ -15,7 +15,7 @@ import { sidebarRowsWord } from '../policy/types.ts';
 import type { SidebarIndicator } from '../settings/sidebar-policy.ts';
 import { profileFor } from '../profiles/index.ts';
 import type { Discovery, ResolveContext } from '../launchers/resolve.ts';
-import { cliWordList, launchCommandOrRefusal, namedResumeTarget, pinnedRecordLine, resumeCarry, shellQuote, standingRulesText, supportsCliHook } from '../profiles/profile.ts';
+import { seatEffortLine, cliWordList, launchCommandOrRefusal, namedResumeTarget, pinnedRecordLine, resumeCarry, shellQuote, standingRulesText, supportsCliHook } from '../profiles/profile.ts';
 import { resolvedCommand } from './resolve-flag.ts';
 import type { LaunchedIdentity } from './identity.ts';
 import type { FinalRecord } from './progress.ts';
@@ -1824,6 +1824,10 @@ export function upPlan(input: UpInput): Step[] {
       // A launch that must resume carries the conversation on the resolved line itself: the
       // resolver's resume decision is not part of its argv, and a shipped line names none.
       let resolvedLine = decided.command;
+      if (shipped === null && seat.effort !== undefined) {
+        const tuned = seatEffortLine(seat.cli, resolvedLine, seat.effort, seat.model, seat.version, seat.vendor);
+        if (tuned !== null) resolvedLine = tuned.line;
+      }
       if (seat.resumeRequired === true && seat.resolveSession !== undefined) {
         const carried = resumeCarry(seat.cli, resolvedLine, seat.resolveSession);
         if (carried.kind === 'refuse') {

@@ -5,6 +5,30 @@ Three things: the team's own record, read and edited with `get`, `set`, `unset` 
 keys of the owner's entity record, `<entity>.names.unique`, `<entity>.reminders` and
 `<entity>.root`; and the settings registry, printed with `keys`.
 
+## Set seat effort
+
+A team's placed lead can set its declared seats' effort without a card. The Floor main
+orchestrator can do the same for Floor teams. The owner can set higher levels the CLI and the
+signed `seat-effort-max` policy both allow. The default ceiling is `high`. The owner can set
+one ceiling for the whole team or name role ceilings with a value such as
+`default=high,builder=medium`. `xhigh` and higher require the owner.
+
+```sh
+team config set seats.builder.effort medium --dry-run
+team config set seats.builder.effort=medium seats.reviewer.effort=low
+team config set --from seat-efforts.yaml --when-idle
+```
+
+The YAML file is a map from `seats.<seat>.effort` to a level. TeamCLI validates the whole batch
+before writing and records each change with the caller and the old and new levels. The saved
+level applies on the next launch or restore. If a launch line contains the effort, its effort
+word changes in the same write. A script must pass the effort through to the CLI. TeamCLI
+refuses endpoints that take no effort and leaves CLI-wide defaults alone.
+
+`--when-idle` restarts a seat with its recorded conversation only when its input box is empty
+and its pane is idle. TeamCLI lists seats left for a later start. `team status` shows the
+declared level and the running level when the pane reports one.
+
 ## The team's record: get, set, unset, edit
 
     team config get <path> [--json]
