@@ -119,6 +119,7 @@ const READERS = [
   'cliWordList',
   'cliWordsOf',
   'launchSessionId',
+  'seatEffortLine',
 ];
 
 const DECLS = SOURCES.flatMap((source) => declarationsIn(source));
