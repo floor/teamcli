@@ -37,12 +37,12 @@ beforeEach(() => {
 });
 afterEach(() => { rmSync(base, { recursive: true, force: true }); });
 
-type SeatSpec = { name: string; launch?: string; channel?: boolean; channelOff?: boolean };
+type SeatSpec = { name: string; launch?: string; account?: string; channel?: boolean; channelOff?: boolean };
 
 function team(seats: SeatSpec[], entity: string | null = null, trust: string[] = []): TeamFile {
   return {
     project: 'proj', entity, orchestrator: 'lead', operator: 'lead', trust, machine: LIMITS,
-    seats: seats.map((one) => ({ name: one.name, cli: 'claude-code', launch: one.launch ?? FLAGGED, cwd: '.', ...(one.channelOff === true ? { channelOff: true } : {}) })),
+    seats: seats.map((one) => ({ name: one.name, cli: 'claude-code', launch: one.launch ?? FLAGGED, cwd: '.', ...(one.account === undefined ? {} : { account: one.account }), ...(one.channelOff === true ? { channelOff: true } : {}) })),
   } as unknown as TeamFile;
 }
 
@@ -100,10 +100,10 @@ const pass = (w: World, file: TeamFile) => relaunchRestoredSeats({
 
 describe('a restored Claude seat comes back through its launch line', () => {
   test('restore neither restarts nor probes any seat of a held account', async () => {
-    const kimi = ['wall', 'peer', 'closed'].map((name) => ({ name, launch: `claude-kimi.sh ${FLAGGED.split(' ').slice(1).join(' ')}` }));
+    const kimi = ['wall', 'peer', 'closed'].map((name) => ({ name, account: 'moonshot', launch: FLAGGED.replace(/^claude /, 'claude-kimi.sh ') }));
     const other = { name: 'other' };
     restoredState([kimi[0]!, kimi[1]!, other]);
-    recordAccountQuotaHold(base, { cli: 'claude-code', vendor: 'kimi', launch: 'claude-kimi.sh' }, null, T0.getTime());
+    recordAccountQuotaHold(base, { name: 'wall', root: base, session: SESSION, account: 'moonshot' }, null, T0.getTime());
     const w = world();
     for (const pane of ['w0:p1', 'w1:p1', 'w2:p1']) w.status[pane] = 'idle';
     await relaunchRestoredSeats({

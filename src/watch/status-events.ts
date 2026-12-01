@@ -48,7 +48,7 @@ import type { BusPublishOutcome } from '../bus/server.ts';
 import { EVENT_THRESHOLDS } from '../policy/events.ts';
 import { herdrUnreliable } from '../profiles/index.ts';
 import { heldWakeRefusal } from '../quota/limit-reset.ts';
-import { accountQuotaHold } from '../quota/account-hold.ts';
+import { quotaSeat, accountQuotaHold, quotaRefusalOf } from '../quota/account-hold.ts';
 import { readTeams, teamIdOf } from '../registry/teams.ts';
 import { isReadOrCleared, readRecord, RECEIPT_STATUSES, sameFolder, verifyRecord, type StatusContext } from '../send/record.ts';
 import { readState } from '../state.ts';
@@ -846,8 +846,9 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
     const quota = new Set<string>();
     const dir = input.root === undefined ? undefined : join(input.root, '.agents');
     for (const seat of members) {
-      const refusal = dir === undefined ? undefined : heldWakeRefusal(dir, session, seat.name);
-      const hold = accountQuotaHold(input.home, seat, atMs) ?? (refusal?.quota === true ? refusal : undefined);
+      const scope = input.root === undefined ? undefined : quotaSeat(input.root, session, seat);
+      const refusal = dir === undefined ? undefined : quotaRefusalOf(input.home, scope, heldWakeRefusal(dir, session, seat.name));
+      const hold = accountQuotaHold(input.home, scope, atMs) ?? (refusal?.quota === true ? refusal : undefined);
       if (hold !== undefined) {
         quota.add(seat.name);
         since = Math.max(since, hold.since);

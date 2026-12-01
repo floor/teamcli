@@ -116,7 +116,7 @@ export type DeclaredAccount = { account: string; kind: 'subscription' | 'spend';
  *  state has one: the live quota observer reads it, and `reportOf` never carries the last two
  *  (each field of `ReportSeatRow` is copied by name). A seat the file marks `stopped` is not in
  *  force and is never a row. */
-export type SeatAccountRow = { seat: string; cli: string; account: string; vendor: string; pool?: 'gemini' | 'claude-gpt'; pane?: string | null };
+export type SeatAccountRow = { seat: string; cli: string; account: string; vendor: string; declaredAccount?: string; pool?: 'gemini' | 'claude-gpt'; pane?: string | null };
 
 /** Why nothing counts for an account, in the tool's own kinds — the words are the renderer's
  *  (`doctor.ts:154`, `:187`, `gate.ts:90`), never a message a read produced. `first-sight` is the
@@ -301,7 +301,7 @@ export function projectUsage(root: string, options: ProjectUsageOptions): Projec
     seatAccounts: seats.map((seat) => {
       const line = runningOf(seat);
       const pool = payingPoolOf(seat);
-      return { seat: seat.name, cli: seat.cli, account: payingAccountOf(seat, line), vendor: labOfSeat(seat, line), ...(pool ? { pool } : {}), pane: sessionState?.seats[seat.name]?.pane ?? null };
+      return { seat: seat.name, cli: seat.cli, account: payingAccountOf(seat, line), vendor: labOfSeat(seat, line), ...(seat.account === undefined ? {} : { declaredAccount: seat.account }), ...(pool ? { pool } : {}), pane: sessionState?.seats[seat.name]?.pane ?? null };
     }),
     session: team.session,
     borrows: borrowedBy(team, seats, home, runningOf),

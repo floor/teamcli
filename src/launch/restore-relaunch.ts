@@ -29,7 +29,7 @@ import { readState, updateState } from '../state.ts';
 import { seatProcessVerdict } from './identity.ts';
 import { readScreen } from '../watch/screen.ts';
 import { launchLimit } from '../watch/machine.ts';
-import { accountQuotaHold } from '../quota/account-hold.ts';
+import { quotaSeat, accountQuotaHold } from '../quota/account-hold.ts';
 import { CHANNEL_OVERDUE_MS, type ChannelUnproven } from '../queue/resend.ts';
 import { isMainOrchestrator } from '../send/main-pane-fallback.ts';
 import { channelOptionProven } from './restore-channel.ts';
@@ -162,7 +162,7 @@ export async function relaunchRestoredSeats(input: {
   const carriesChannel = (seat: Seat): boolean => channelLaunchFallback(team, seat, root, sources.home) === undefined
     && (channelOptionProven(seat.launch) || claudeChannelSeat(seat));
   for (const seat of seats) {
-    if (accountQuotaHold(sources.home, seat, now().getTime()) !== undefined) continue;
+    if (accountQuotaHold(sources.home, quotaSeat(root, session, seat), now().getTime()) !== undefined) continue;
     // Re-read right before each decision: the restart before it changed the state.
     const held = readState(dir).sessions[session]?.seats[seat.name];
     if (held?.pane === undefined || held.launched === undefined || !held.agent_session) continue;
@@ -243,7 +243,7 @@ export async function relaunchRestoredSeats(input: {
       continue;
     }
     if (own.relaunched && why === 'unproven since launch'
-      && accountQuotaHold(sources.home, seat, now().getTime()) === undefined) deps.probe(seat.name);
+      && accountQuotaHold(sources.home, quotaSeat(root, session, seat), now().getTime()) === undefined) deps.probe(seat.name);
     if (now().getTime() - Date.parse(own.at) <= CHANNEL_OVERDUE_MS) {
       if (own.relaunched) waits.push(`${seat.name} waits for its channel proof`);
       continue;
@@ -260,7 +260,7 @@ export async function relaunchRestoredSeats(input: {
   // without any record saying so is found here. The probe's own guard allows one per listener.
   if (await deps.afterBoot?.() === true) {
     for (const seat of seats) {
-      if (accountQuotaHold(sources.home, seat, now().getTime()) !== undefined) continue;
+      if (accountQuotaHold(sources.home, quotaSeat(root, session, seat), now().getTime()) !== undefined) continue;
       const why = deps.unproven(seat.name);
       if (why === 'unproven since launch' || why === 'channel withdrawn') deps.probe(seat.name);
     }

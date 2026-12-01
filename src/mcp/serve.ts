@@ -47,7 +47,7 @@ import { bodyWithReaderLine, existingRecordIdsIn, replyLine, takesReaderLine } f
 import { messageKeyState } from '../store/keys.ts';
 import { readState, type SeatState, type State } from '../state.ts';
 import { claimLimitWake, heldWakeRefusal, limitContextOf, refusalProbeOf } from '../quota/limit-reset.ts';
-import { accountQuotaHold } from '../quota/account-hold.ts';
+import { accountQuotaHold, accountQuotaProbeDue, claimAccountQuotaProbe, quotaRefusalOf, quotaSeat } from '../quota/account-hold.ts';
 import { acquireSeatLock } from '../launch/seat-lock.ts';
 import { wakePauseOf } from '../watch/wake-pause.ts';
 import { buildIdentity, installIdentity, version } from '../version.ts';
@@ -571,10 +571,11 @@ function watchChannel(
    *  so it is not retried. `retry` means the commit lock was
    *  busy: the name stays unseen and the caller must not remember this mtime. `rejected` means
    *  the body is not a channel record: remember the name and mtime, and do not read it again. */
-  const wakeHeld = () => heldWakeRefusal(serving.stateDir, serving.session, serving.seat);
-  const accountHeld = () => accountQuotaHold(serving.home, serving.team.seats.find((seat) => seat.name === serving.seat), Date.now()) !== undefined;
+  const scope = quotaSeat(serving.root, serving.session, serving.team.seats.find((seat) => seat.name === serving.seat));
+  const wakeHeld = () => quotaRefusalOf(serving.home, scope, heldWakeRefusal(serving.stateDir, serving.session, serving.seat));
+  const accountHeld = () => accountQuotaHold(serving.home, scope, Date.now());
   const pushOne = (id: string, probe?: () => boolean): 'done' | 'retry' | 'rejected' | 'held' => {
-    if (accountHeld() || (wakeHeld() !== undefined && probe === undefined)) return 'held';
+    if (probe === undefined && (accountHeld() !== undefined || wakeHeld() !== undefined)) return 'held';
     if (seen.has(id)) return 'done';
     seen.add(id);
     // One push reads the team, the registry and the key once (the run memo every CLI run has),
@@ -632,7 +633,7 @@ function watchChannel(
         // The launch flag is read now, not at startup: a seat whose record says its process runs
         // without the channel flag cannot take this line, so no notified marker is written for it.
         if (channelFlagDropped(serving.root, serving.session, serving.seat)) return 'skip' as const;
-        if (accountHeld() || (wakeHeld() !== undefined && (probe === undefined || !probe()))) return 'held' as const;
+        if ((accountHeld() !== undefined || wakeHeld() !== undefined) && (probe === undefined || !probe())) return 'held' as const;
         // The exposure claim (rfc-event-comms §3, E6), immediately before the frame can carry the
         // body: on an active root only its creator pushes the body; any other push carries a pointer.
         const exposure = exposeBody({ dropDir: dropDir, root: serving.root, session: serving.session, seat: serving.seat, msgId: id }, 'channel', serving.home);
@@ -1042,7 +1043,9 @@ function watchChannel(
     }
   };
   const redeliverPass = (): void => {
-    if (halted() || resending || accountHeld()) return;
+    if (halted() || resending) return;
+    const held = accountHeld();
+    if (held !== undefined && !accountQuotaProbeDue(held, Date.now())) return;
     const keyNow = messageKeyState(serving.home);
     if (keyNow.kind !== 'key') return;
     resending = true;
@@ -1051,25 +1054,35 @@ function watchChannel(
       const route = await ownsSeat();
       if (route === null || route.owned === false) return;
       const refusal = wakeHeld();
-      if (refusal !== undefined && !route.channelOnly) return;
+      const account = accountHeld();
+      if ((account !== undefined || refusal !== undefined) && !route.channelOnly) return;
+      if (account !== undefined && !accountQuotaProbeDue(account, Date.now())) return;
       const probe = refusal === undefined ? null
         : refusalProbeOf(refusal, limitContextOf(serving.stateDir, serving.session, serving.seat, Date.now(), route.vendor));
-      if (refusal !== undefined && probe === null) return;
-      const seat = route.owned === 'given-up' && probe === null ? { ...base, admit: reofferHere } : base;
+      if (account === undefined && refusal !== undefined && probe === null) return;
+      const probing = account !== undefined || probe !== null;
+      const seat = route.owned === 'given-up' && !probing ? { ...base, admit: reofferHere } : base;
       if (resendCandidates(seat, Date.now()).length === 0) return;
       await resendPass(seat, Date.now(), async (name) => {
         const folder = seatFolderOf(serving.dropDir, name);
-        if (probe !== null && refusal !== undefined) {
+        if (probing) {
           const lock = acquireSeatLock(serving.stateDir, serving.session, serving.seat);
           if (!('release' in lock)) return null;
           try {
             if (wakePauseOf(readState(serving.stateDir), serving.seat, route.lead) !== null) return null;
-            const still = wakeHeld();
-            if (still?.launch !== refusal.launch || still.since !== refusal.since || still.key !== refusal.key) return null;
-            const fresh = refusalProbeOf(still, limitContextOf(serving.stateDir, serving.session, serving.seat, Date.now(), route.vendor));
-            if (fresh === null || !retireChannelAttempt(folder, name, Date.now())) return null;
+            let claim: () => boolean;
+            if (account !== undefined && scope !== undefined) {
+              claim = () => claimAccountQuotaProbe(serving.home, scope, account.since, Date.now());
+            } else {
+              const still = wakeHeld();
+              if (refusal === undefined || still?.launch !== refusal.launch || still.since !== refusal.since || still.key !== refusal.key) return null;
+              const fresh = refusalProbeOf(still, limitContextOf(serving.stateDir, serving.session, serving.seat, Date.now(), route.vendor));
+              if (fresh === null || accountHeld() !== undefined) return null;
+              claim = () => accountHeld() === undefined && claimLimitWake(serving.dropDir, fresh.wall, Date.now(), fresh.renewAfter);
+            }
+            if (!retireChannelAttempt(folder, name, Date.now())) return null;
             seen.delete(name);
-            pushOne(name, () => claimLimitWake(serving.dropDir, fresh.wall, Date.now(), fresh.renewAfter));
+            pushOne(name, claim);
           } finally {
             lock.release();
           }
@@ -1081,7 +1094,7 @@ function watchChannel(
         if (!channelNotified(folder, name)) return null;
         noteReoffer(folder, name, keyNow.key);
         return 'channel';
-      }, 'channel', probe === null ? undefined : 1);
+      }, 'channel', probing ? 1 : undefined);
     })().catch(() => undefined).finally(() => {
       resending = false;
     });

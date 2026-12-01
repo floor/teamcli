@@ -48,6 +48,7 @@ import { declaredUnreadAfter, UNREAD_AFTER_PULL_SECONDS, UNREAD_AFTER_WAKEABLE_S
 import { wakeAttemptOf } from '../src/watch/wake-attempt.ts';
 import { incarnationOf, prepareAttemptAs } from '../src/queue/wake-attempt.ts';
 import { limitLaunchOf, readLimitWake } from '../src/quota/limit-reset.ts';
+import { recordAccountQuotaHold } from '../src/quota/account-hold.ts';
 import { applyBlockingNotices } from '../src/watch/blocking-notice.ts';
 import { reportStuckSeats, reportUnreadDrops, reportedPath, wakeBackoffMs, wakeLinesPath, wakeRetryDelayMs, WAKE_SLOW_MAX_AGE_MS, wakePath, wakeTryPath, wakeUnreadDrops } from '../src/watch/unread.ts';
 import { wakeClearPath, wakeHoldOf } from '../src/watch/wake-limit.ts';
@@ -4213,9 +4214,11 @@ describe('a seat out of quota or with a full context takes no typed wake', () =>
   }
 });
 
-test('a Kimi wall without a reset never spends a probe just because a day passed or the launch changed', async () => {
+test('a Kimi account spends one guarded probe a day and changing the launch cannot renew it', async () => {
   const made = world();
-  const team = teamOf(teamText(made.root, lobbyDir(made.home)).replace('operator: helper\n', 'operator: lead\n'));
+  const team = teamOf(teamText(made.root, lobbyDir(made.home)).replace('operator: helper\n', 'operator: lead\n')
+    .replaceAll('    vendor: test', '    vendor: kimi\n    account: moonshot')
+    + 'budgets:\n  accounts:\n    moonshot:\n      kind: subscription\n      reserve: 20%\n');
   const launch = (shell: number): void => updateState(made.dir, (state) => {
     state.sessions.acme = { seats: { helper: { stage: 'ready' as const, pane: 'helper-pane', launched: { shell, cli: [shell + 1] } } } } as never;
   });
@@ -4226,6 +4229,7 @@ test('a Kimi wall without a reset never spends a probe just because a day passed
   });
   launch(100);
   const start = NOW.getTime();
+  recordAccountQuotaHold(made.home, { name: 'lead', root: made.root, session: 'acme', account: 'moonshot' }, null, start);
   const day = 24 * 60 * MIN;
   expect(heldAt(start).reports).toHaveLength(1);
   expect(heldAt(start + MIN).reports).toEqual([]);
@@ -4244,13 +4248,15 @@ test('a Kimi wall without a reset never spends a probe just because a day passed
   expect(one.typed).toEqual([]);
   await pass(start + day);
   await pass(start + day + MIN);
-  expect(one.typed).toEqual([]);
+  expect(one.typed).toHaveLength(1);
   expect(existsSync(join(drops, UNREAD_A))).toBe(true);
   launch(200);
   heldAt(start + day + 2 * MIN);
   await pass(start + day + 2 * MIN);
   await pass(start + day + 3 * MIN);
-  expect(one.typed).toEqual([]);
+  expect(one.typed).toHaveLength(1);
+  await pass(start + 2 * day);
+  expect(one.typed).toHaveLength(2);
 });
 
 describe('a seat whose usage wall is past its own reset', () => {

@@ -60,7 +60,7 @@ import { cliHookStatePath, reportedModel } from '../launch/cli-hook.ts';
 const HANDED_WAIT_MS = 0;
 import { logLine } from '../log.ts';
 import { heldWakeRefusal, limitContextOf, pastLimitOf } from '../quota/limit-reset.ts';
-import { accountQuotaHold } from '../quota/account-hold.ts';
+import { quotaSeat, accountQuotaHold, accountQuotaWords, quotaRefusalOf } from '../quota/account-hold.ts';
 import { wakeRefusalOf, wakeRefusalText } from '../quota/wake-refusal.ts';
 import { readScreen } from '../watch/screen.ts';
 import { markAfterReading, tokenMark } from '../quota/out-of-tokens.ts';
@@ -772,16 +772,16 @@ function workBlock(
   cli: string,
   vendor: string | undefined,
   seen?: { raw: string | null; at?: number },
-  declared?: Seat,
+  scope?: ReturnType<typeof quotaSeat>,
 ): { reason: CantWorkReason; line: string; detail?: string } | null {
   // When this check reads the pane itself, the reading's time is taken before the read.
   const readAt = seen?.at ?? host.now().getTime();
-  const account = accountQuotaHold(host.home, declared, readAt);
+  const account = accountQuotaHold(host.home, scope, readAt);
   if (account !== undefined) {
-    const detail = wakeRefusalText({ key: account.account, quota: true, reset: account.reset }, account.since);
+    const detail = accountQuotaWords(account);
     return { reason: 'out of tokens', line: `${seat}: ${detail}`, detail };
   }
-  const held = heldWakeRefusal(dir, session, seat);
+  const held = quotaRefusalOf(host.home, scope, heldWakeRefusal(dir, session, seat));
   if (held !== undefined) {
     const detail = wakeRefusalText(held, held.since);
     return { reason: held.quota ? 'out of tokens' : 'model failing', line: `${seat}: ${detail}`, detail };
@@ -2759,7 +2759,7 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
     const blocked = workBlock(
       host, to.dir, to.session, to.seat, to.cli, quotaVendor,
       preflightLive.ok ? { raw: preflightScreen ?? null, at: preflightAt } : undefined,
-      declared,
+      quotaSeat(to.root, to.session, declared),
     );
     if (blocked !== null) {
       await keepBlocked();
@@ -6019,7 +6019,7 @@ export async function walkBriefDelivery(input: {
     }
   }
   if (!human) {
-    const blocked = workBlock(input.host, input.dir, input.session, seatName, input.cli, declared?.vendor, undefined, declared);
+    const blocked = workBlock(input.host, input.dir, input.session, seatName, input.cli, declared?.vendor, undefined, quotaSeat(input.root, input.session, declared));
     if (blocked !== null) return { via: null, walked: false, exit: 1, failures: [blocked.line] };
   }
   for (const leg of walk) {
@@ -6464,7 +6464,7 @@ export async function walkReplyDelivery(input: {
     ...(input.recipient === undefined ? {} : { teamId: input.recipient.teamId }),
   };
   if (!human) {
-    const blocked = workBlock(input.host, input.dir, input.session, seatName, cli, declared.vendor, undefined, declared);
+    const blocked = workBlock(input.host, input.dir, input.session, seatName, cli, declared.vendor, undefined, quotaSeat(input.root, input.session, declared));
     if (blocked !== null) {
       failures.push(blocked.line);
       return ended({ via: 'drop', walked: false, unconfirmed: false, summary: blocked.line });

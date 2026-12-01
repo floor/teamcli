@@ -1431,7 +1431,8 @@ describe('team watch', () => {
   });
 
   test('the watch records one Kimi wall before it can ring an idle peer on the account', async () => {
-    writeFileSync(file, example.replace('vendor: deepseek', 'vendor: kimi').replace('launch: team-deepseek', 'launch: claude-kimi.sh'));
+    const text = withAccounts('  accounts:\n    moonshot:\n      kind: subscription\n      reserve: 20%');
+    writeFileSync(file, text.replace('vendor: deepseek', 'vendor: kimi\n    account: moonshot').replace('launch: team-deepseek', 'launch: claude-kimi.sh'));
     const wall = `✻ 429 You've reached your monthly usage limit for this billing cycle. Your quota will reset in … · retrying in 34s · attempt 7/10\n\n${claudeBox('')}`;
     scene = live({
       'deepseek-acme': { status: 'idle', screen: idle },
@@ -1439,9 +1440,19 @@ describe('team watch', () => {
     });
     await runWatch(['--file', file], testIo(dir, { kind: 'owner' }), sources(1, waiting()));
     const home = join(dir, 'home');
-    expect(accountQuotaHold(home, { cli: 'claude-code', vendor: 'kimi', launch: '' }, clock)?.account).toBe('moonshot');
+    const peer = { name: 'deepseek-acme', account: 'moonshot', root: dir, session: 'acme-web' };
+    expect(accountQuotaHold(home, peer, clock)?.account).toBe('moonshot');
     expect(typed).toEqual([]);
     expect(listUnacked(dir, 'acme-web', home).map((drop) => drop.to)).toContain('deepseek-acme');
+
+    scene = live({ 'deepseek-acme': { status: 'working', screen: busy }, 'deepseek-acme-2': { status: 'working', screen: wall } });
+    clock += MIN;
+    await runWatch(['--file', file, '--no-nudge'], testIo(dir, { kind: 'owner' }), sources(1));
+    expect(accountQuotaHold(home, peer, clock)).toBeDefined();
+    scene = live({ 'deepseek-acme': { status: 'idle', screen: idle }, 'deepseek-acme-2': { status: 'working', screen: wall } });
+    clock += MIN;
+    await runWatch(['--file', file, '--no-nudge'], testIo(dir, { kind: 'owner' }), sources(1));
+    expect(accountQuotaHold(home, peer, clock)).toBeUndefined();
   });
 
   test('a team hold (the quiet start of up --no-launch) types no ring: the pass reads and types nothing', async () => {

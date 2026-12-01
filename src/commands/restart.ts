@@ -116,7 +116,7 @@ import { beginSession } from '../sessions/registry.ts';
 import { defaultSocketsDirs, liveSocketOf } from '../send/address.ts';
 import { livePlacement } from '../send/placement.ts';
 import { bannerModel, modelDiffers, seatModel, wrapperSeat } from '../status/statusline.ts';
-import { accountQuotaHold, accountQuotaWords } from '../quota/account-hold.ts';
+import { quotaSeat, accountQuotaHold, accountQuotaWords } from '../quota/account-hold.ts';
 import { approvalStanding, findStore, readApproval, type Ceilings, type Standing } from '../store/store.ts';
 import { seatSessionName, senderNameModeFor } from '../send/names.ts';
 import { folderOfAnotherTeam, placedCallerTeam, teamBinding, teamHoldsSeat } from '../registry/binding.ts';
@@ -1127,7 +1127,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
   // file entry otherwise. The inspection above it reads the old declaration — the pane still
   // runs the old CLI.
   const next = input.next ?? declared;
-  const quotaHoldOf = () => accountQuotaHold(home, { ...next, launch: input.registryLaunch ?? next.launch }, sources.now().getTime());
+  const quotaHoldOf = () => accountQuotaHold(home, quotaSeat(root, session, next), sources.now().getTime());
   const quotaHold = quotaHoldOf();
   if (quotaHold !== undefined) return { kind: 'not-ready', message: accountQuotaWords(quotaHold) };
   // The team file this launch names to the CLI it starts. A caller that read the team itself

@@ -377,11 +377,14 @@ describe('the push', () => {
 
   test('a quota wall on a different seat suppresses this account peer’s channel push', async () => {
     const at = place();
+    writeFileSync(join(at.root, '.agents', 'team.yaml'), teamText(`claude ${FLAG}`).replaceAll('    vendor: test', '    vendor: test\n    account: paid')
+      + 'budgets:\n  accounts:\n    paid:\n      kind: subscription\n      reserve: 20%\n');
     const feed = queue();
     const running = runMcpServe({ seat: 'lead', session: SESSION, fallbackMs: 20, namesMs: 20 }, testIo(at.root, seatCaller()), feed, { home: at.home });
     try {
       await until(() => existsSync(listenerPath(at.dropDir)));
-      recordAccountQuotaHold(at.home, { cli: 'claude-code', vendor: 'test', launch: 'claude' }, null, Date.now());
+      expect(existsSync(listenerPath(at.dropDir))).toBe(true);
+      recordAccountQuotaHold(at.home, { name: 'worker', root: at.root, session: SESSION, account: 'paid' }, null, Date.now());
       signed(at, PUSHED_ID, 'from a worker — admitted by: the owner\n\nwaiting for our account');
       await until(() => notice(feed.replies).length > 0, 100);
       expect(notice(feed.replies)).toHaveLength(0);

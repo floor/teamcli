@@ -72,7 +72,7 @@ import { expirePendingNative } from '../watch/native.ts';
 import { confirmTakenDrops } from '../watch/taken.ts';
 import { reportStuckSeats, reportUnreadDrops, wakeUnreadDrops } from '../watch/unread.ts';
 import { limitContextOf, limitLaunchOf, readLimitWake } from '../quota/limit-reset.ts';
-import { accountQuotaHold, recordAccountQuotaHold } from '../quota/account-hold.ts';
+import { quotaSeat, accountQuotaHold, observeAccountQuotaTurn, recordAccountQuotaHold } from '../quota/account-hold.ts';
 import { wakeRefusalOf } from '../quota/wake-refusal.ts';
 import { readScreen } from '../watch/screen.ts';
 import { dispatchIdleWork, type IdleDispatchResult, type WorkPush } from '../watch/dispatch.ts';
@@ -1816,10 +1816,19 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             if (!observed.running || observed.stopped || observed.identity === 'gone') continue;
             const declared = team.seats.find((seat) => seat.name === observed.name);
             const refusal = wakeRefusalOf(observed.screen);
-            if (declared === undefined || declared.human === true || refusal?.quota !== true) continue;
+            if (declared === undefined || declared.human === true) continue;
+            const scope = quotaSeat(root, session, declared);
             try {
-              const launch = state.seats[declared.name]?.launch_line ?? declared.launch;
-              recordAccountQuotaHold(sources.home, { ...declared, launch }, refusal.reset, now);
+              const screen = observed.screen.kind;
+              if (refusal?.quota === true) {
+                recordAccountQuotaHold(sources.home, scope, refusal.reset, now, limitLaunchOf(dir, session, declared.name));
+                continue;
+              }
+              const phase = screen === 'working' || (screen === 'idle' && !observed.working) ? screen
+                : screen === 'provider error' || screen === 'rate limit' ? 'failed' : undefined;
+              if (phase !== undefined && observeAccountQuotaTurn(sources.home, scope, phase, now, limitLaunchOf(dir, session, declared.name))) {
+                say(`${declared.name}: successful turn cleared its quota hold`, false);
+              }
             } catch {
               tellOnce(told, `quota-hold:${declared.name}`, `${declared.name}: the account quota hold could not be recorded`, tell);
             }
@@ -1827,7 +1836,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         }
         const quotaHeld = (name: string): boolean => {
           const seat = team.seats.find((one) => one.name === name);
-          return accountQuotaHold(sources.home, seat, sources.now().getTime()) !== undefined;
+          return accountQuotaHold(sources.home, quotaSeat(root, session, seat), sources.now().getTime()) !== undefined;
         };
         if (!foreign) {
           const blocking = applyBlockingNotices(dir, {
@@ -1960,7 +1969,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
               cli: item.cli,
               seat: item.seat,
               said: item.body,
-            }, team, session, sources, memory, say, tell, told);
+            }, team, root, session, sources, memory, say, tell, told);
             delivered.add(item.pane);
           }
         }
@@ -1994,7 +2003,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
               text: ring.text,
               cli: ring.cli,
               ring: { to: ring.to },
-            }, team, session, sources, memory, say, tell, told);
+            }, team, root, session, sources, memory, say, tell, told);
             rung.add(ring.to);
           }
         }
@@ -2425,13 +2434,13 @@ function routeWords(seat: TeamFile['seats'][number] | undefined): string {
 }
 
 async function deliver(
-  nudge: { pane: string; text: string; cli?: string; seat?: string; ring?: { to: string }; said?: string }, team: TeamFile, session: string, sources: WatchSources,
+  nudge: { pane: string; text: string; cli?: string; seat?: string; ring?: { to: string }; said?: string }, team: TeamFile, root: string, session: string, sources: WatchSources,
   memory: ReturnType<typeof newMemory>, say: (text: string, desktop: boolean) => void,
   tell: (text: string, notify: boolean) => void, told: Set<string>,
 ): Promise<void> {
   const who = nudge.ring?.to ?? nudge.seat ?? 'the seat';
   const seat = team.seats.find((one) => one.name === who);
-  const quotaHeld = () => accountQuotaHold(sources.home, seat, sources.now().getTime()) !== undefined;
+  const quotaHeld = () => accountQuotaHold(sources.home, quotaSeat(root, session, seat), sources.now().getTime()) !== undefined;
   if (quotaHeld()) return;
   const cli = nudge.cli ?? seat?.cli ?? '';
   // A pane the team file marks as a human's is never typed into, and a nudge is typing: the

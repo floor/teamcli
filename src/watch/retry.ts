@@ -32,7 +32,7 @@ import { isBareShellPane } from '../send/daemon.ts';
 import { claimBindingIn, currentClaimIn, INBOX_FALLBACK_MS, INBOX_FALLBACK_REASON, inboxLive, receiptHeld } from '../mcp/inbox.ts';
 import { briefBindingOf, GENERAL_BRIEF_FROM } from '../launch/general-brief.ts';
 import { profileFor } from '../profiles/profile.ts';
-import { accountQuotaHold } from '../quota/account-hold.ts';
+import { quotaSeat, accountQuotaHold } from '../quota/account-hold.ts';
 import {
   channelLaunchEnabled,
   CHANNEL_CONFIRM_MS,
@@ -299,7 +299,7 @@ function noteWake(
 
 /** The watch's sources as the delivery sees one pane. */
 function hostOf(scene: RetryScene, seat: Seat): DeliverHost {
-  const canWake = () => accountQuotaHold(scene.home, seat, scene.now.getTime()) === undefined;
+  const canWake = () => accountQuotaHold(scene.home, quotaSeat(scene.root, scene.session, seat), scene.now.getTime()) === undefined;
   return {
     typeText: (id, text) => canWake() && scene.sources.typeText(id, text, scene.session),
     pressEnter: (id) => canWake() && scene.sources.pressEnter(id, scene.session),
@@ -760,7 +760,7 @@ async function reofferQueuedDrop(
     const line = queuedTriggerLine(scene, seat, dropDir, drop);
     if (line === null) return;
     await wake(pane, line, seat.cli, scene.session, {
-      beforeEachKey: () => accountQuotaHold(scene.home, seat, scene.now.getTime()) === undefined,
+      beforeEachKey: () => accountQuotaHold(scene.home, quotaSeat(scene.root, scene.session, seat), scene.now.getTime()) === undefined,
     });
   } finally {
     lock.release();
@@ -773,7 +773,7 @@ async function reofferQueuedDrop(
  */
 export async function retryHeldDrops(scene: RetryScene): Promise<void> {
   for (const seat of scene.team.seats) {
-    if (accountQuotaHold(scene.home, seat, scene.now.getTime()) !== undefined) continue;
+    if (accountQuotaHold(scene.home, quotaSeat(scene.root, scene.session, seat), scene.now.getTime()) !== undefined) continue;
     const dropDir = seatMailDirIn(scene.dir, scene.session, seat.name);
     const drops = readPending(dropDir);
     if (drops.length === 0) continue;

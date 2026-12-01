@@ -156,7 +156,7 @@ import { blocksLaunch, doctorFindings, realSources as doctorSources, type Doctor
 import { leftoverName } from './remove.ts';
 import { launchConcurrency, launchLimit, readMachine, readingsText, type Machine, type SwapSample } from '../watch/machine.ts';
 import { bannerModel, canShowModel, modelDiffers, recordSignedModel, seatModel, wrapperSeat } from '../status/statusline.ts';
-import { accountQuotaHold, accountQuotaWords } from '../quota/account-hold.ts';
+import { quotaSeat, accountQuotaHold, accountQuotaWords } from '../quota/account-hold.ts';
 import { daemonRouteGaps, daemonRouteHost, watchSitting } from '../watch/liveness.ts';
 import { busLabel, watchIdentity, watchLabel } from '../watch/pane.ts';
 import { busAnswers } from '../bus/follow.ts';
@@ -3604,7 +3604,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     );
     let planned = planSeat(restoreKeepOf(seat.name));
     const quotaHold = !retie && !seat.human && !seat.stopped && (!scoped || scopedSeats.has(seat.name))
-      ? accountQuotaHold(sources.home, { ...seat, launch: planned.registry?.launch ?? seat.launch }, readAt())
+      ? accountQuotaHold(sources.home, quotaSeat(root, session, seat), readAt())
       : undefined;
     if (quotaHold !== undefined) {
       seats.push({ ...planned, stopped: true, retieSkip: `${accountQuotaWords(quotaHold)}; left as it is` });
@@ -5441,8 +5441,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       },
       restoreGuard: (name: string) => {
         const seat = team.seats.find((one) => one.name === name);
-        const launch = plannedByName.get(name)?.registry?.launch;
-        const hold = accountQuotaHold(sources.home, seat === undefined || launch === undefined ? seat : { ...seat, launch }, readAt());
+        const hold = accountQuotaHold(sources.home, quotaSeat(root, session, seat), readAt());
         return hold === undefined ? restoreKeepOf(name)?.reason ?? null : accountQuotaWords(hold);
       },
       ...(internal?.isClosing ? { isClosing: internal.isClosing } : {}),

@@ -6,7 +6,7 @@ import { PANE_WINDOW, paneRead } from '../herdr.ts';
 import { figuresOf, type QuotaPattern } from '../profiles/quota.ts';
 import { quotaWith } from '../profiles/overrides.ts';
 import { heldWakeRefusal } from '../quota/limit-reset.ts';
-import { accountQuotaHold } from '../quota/account-hold.ts';
+import { quotaSeat, accountQuotaHold, quotaRefusalOf } from '../quota/account-hold.ts';
 import { readScreen, statusRow, type Reset } from '../watch/screen.ts';
 import type { CostObservation, QuotaObservation } from './quota.ts';
 import { PANE_UNREAD } from './quota.ts';
@@ -100,7 +100,8 @@ export async function observeQuota(machine: MachineUsage, view: UsageView, sourc
       const reader = usageReaderForSeat(seat.cli, seat.account);
       if (reader !== undefined) readers.add(reader);
       const target: SeatTarget = { seat: seat.seat, account: seat.account, ...(seat.pool ? { pool: seat.pool } : {}), cli: seat.cli };
-      const accountHold = accountQuotaHold(machine.home, { ...seat, launch: '' }, now);
+      const scope = quotaSeat(team.root, session, { name: seat.seat, vendor: seat.vendor, ...(seat.declaredAccount === undefined ? {} : { account: seat.declaredAccount }) });
+      const accountHold = accountQuotaHold(machine.home, scope, now);
       const noteHold = (hold: { reset: Reset | null; since: number }): void => {
         const reset = hold.reset === null ? null : `${hold.reset.kind} ${hold.reset.value}`;
         observations.push({ ...quotaWall(target, hold.since, reset), session });
@@ -123,7 +124,7 @@ export async function observeQuota(machine: MachineUsage, view: UsageView, sourc
       const current = statusQuota(seat.cli, screen, target, now, quotaWith(seat.cli, []));
       for (const one of current) observations.push({ ...one, session });
       if (!current.some((one) => one.wall)) {
-        const refusal = heldWakeRefusal(join(team.root, '.agents'), session, seat.seat);
+        const refusal = quotaRefusalOf(machine.home, scope, heldWakeRefusal(join(team.root, '.agents'), session, seat.seat));
         const held = accountHold ?? (refusal?.quota === true ? refusal : undefined);
         if (held !== undefined) noteHold(held);
       }

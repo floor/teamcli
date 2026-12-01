@@ -119,7 +119,8 @@ import { queuePlaceOf } from '../queue/append.ts';
 import { readState, readStateShared } from '../state.ts';
 import { ownBoxText } from './own-box.ts';
 import { claimLimitWake, heldWakeRefusal, limitContextOf, limitStateOf, pastWall, refusalProbeOf, releaseLimitWake, wallOf } from '../quota/limit-reset.ts';
-import { accountQuotaHold } from '../quota/account-hold.ts';
+import { accountQuotaHold, accountQuotaProbeDue, claimAccountQuotaProbe, quotaRefusalOf, quotaSeat, type AccountQuotaHold } from '../quota/account-hold.ts';
+import { wakeRefusalOf } from '../quota/wake-refusal.ts';
 import { endHold, firstHold, firstHoldOfPause, heldScreenKey, wakePauseOf, wakePauseWords, wakeScreenWords } from './wake-pause.ts';
 import { grokWakePaneProof, seatProcessVerdict, typedPaneProof } from '../launch/identity.ts';
 import { readScreen } from './screen.ts';
@@ -445,7 +446,7 @@ function leadWakeHost(scene: RetryScene, pane: string): TypedWakeHost {
 
 /** The watch's sources as the delivery sees one pane. */
 function hostOf(scene: RetryScene, seat: Seat, home: string): DeliverHost {
-  const canWake = () => accountQuotaHold(home, seat, scene.now.getTime()) === undefined;
+  const canWake = () => accountQuotaHold(home, quotaSeat(scene.root, scene.session, seat), scene.now.getTime()) === undefined;
   return {
     typeText: (id, text) => canWake() && scene.sources.typeText(id, text, scene.session),
     pressEnter: (id) => canWake() && scene.sources.pressEnter(id, scene.session),
@@ -1045,7 +1046,7 @@ export async function clearOwnLeftovers(scene: RetryScene, home: string): Promis
   };
   for (const seat of scene.team.seats) {
     if (seat.human === true || seat.stopped === true || isMainOrchestrator(scene.team, seat.name)
-      || accountQuotaHold(home, seat, scene.now.getTime()) !== undefined) continue;
+      || accountQuotaHold(home, quotaSeat(scene.root, scene.session, seat), scene.now.getTime()) !== undefined) continue;
     const agents = scene.live.agents.filter((agent) => agent.name === seat.name);
     // A pane the host restored without its name (status: `wrong name`) is still the seat's on its
     // recorded pane: the host lists it unnamed there, and the key fence proves the launch's own
@@ -1205,7 +1206,7 @@ async function offerLastResortPointer(
     const started = Date.now();
     const typed = await wake(pane, line, seat.cli, scene.session, {
       emptyBoxOnly: true,
-      beforeEachKey: () => accountQuotaHold(home, seat, nowMs) === undefined
+      beforeEachKey: () => accountQuotaHold(home, quotaSeat(scene.root, scene.session, seat), nowMs) === undefined
         && paneStillSeats(scene, seat.name, pane, seat.cli === 'claude-code'),
       beforeFirstKey: () => (spent = spendLastResort(dropDir, oldest.id, scene.now.getTime())),
       reportLine: true,
@@ -1324,7 +1325,7 @@ function tellFloorDark(scene: RetryScene, home: string, body: string, activatedA
 /** A held seat takes at most one probe on its permitted pointer route, with the same pane lock
  * and proof as a normal pointer. Its signed mail stays pending until the seat reads it. */
 async function probeHeldSeat(
-  scene: RetryScene, seat: Seat, refusal: NonNullable<ReturnType<typeof heldWakeRefusal>>,
+  scene: RetryScene, seat: Seat, hold: { account: AccountQuotaHold } | { refusal: NonNullable<ReturnType<typeof heldWakeRefusal>> },
   mail: MailPass, home: string, now: number,
 ): Promise<void> {
   const wake = scene.sources.typedWake;
@@ -1336,9 +1337,15 @@ async function probeHeldSeat(
   if (pane === undefined || pane === scene.ownPane) return;
   const shown = await passPaneScreenAsync(scene, pane);
   if (shown === null) return;
-  const limits = limitContextOf(scene.dir, scene.session, seat.name, now, seat.vendor);
-  const probe = refusalProbeOf(refusal, limits, readScreen(seat.cli, shown));
-  if (probe === null || readScreen(seat.cli, pastWall(seat.cli, shown, probe.override)).kind !== 'idle') return;
+  const scope = quotaSeat(scene.root, scene.session, seat);
+  const screen = readScreen(seat.cli, shown);
+  const refusal = wakeRefusalOf(screen);
+  const seatProbe = 'refusal' in hold
+    ? refusalProbeOf(hold.refusal, limitContextOf(scene.dir, scene.session, seat.name, now, seat.vendor), screen)
+    : null;
+  if ('refusal' in hold && seatProbe === null) return;
+  const past = seatProbe?.override ?? (refusal?.quota === true ? { refusal } : undefined);
+  if (readScreen(seat.cli, past === undefined ? shown : pastWall(seat.cli, shown, past)).kind !== 'idle') return;
   const lock = acquireSeatLock(scene.dir, scene.session, seat.name);
   if (!('release' in lock)) return;
   try {
@@ -1350,14 +1357,15 @@ async function probeHeldSeat(
     if (line === null) return;
     let spent = false;
     const result = await wake(pane, line, seat.cli, scene.session, {
-      past: probe.override,
+      ...(past === undefined ? {} : { past }),
       emptyBoxOnly: true,
-      beforeEachKey: () => accountQuotaHold(home, seat, now) === undefined
+      beforeEachKey: () => accountQuotaHold(home, scope, now)?.since === ('account' in hold ? hold.account.since : undefined)
         && pointerPermitted() && paneStillSeats(scene, seat.name, pane, seat.cli === 'claude-code'),
       beforeFirstKey: () => {
-        const held = heldWakeRefusal(scene.dir, scene.session, seat.name);
-        if (held?.launch !== refusal.launch || held.since !== refusal.since || held.key !== refusal.key) return false;
-        spent = claimLimitWake(dropDir, probe.wall, now, probe.renewAfter);
+        if ('account' in hold) return claimAccountQuotaProbe(home, scope, hold.account.since, now);
+        const held = quotaRefusalOf(home, scope, heldWakeRefusal(scene.dir, scene.session, seat.name));
+        if (seatProbe === null || held?.launch !== hold.refusal.launch || held.since !== hold.refusal.since || held.key !== hold.refusal.key) return false;
+        spent = claimLimitWake(dropDir, seatProbe.wall, now, seatProbe.renewAfter);
         return spent;
       },
     });
@@ -1466,12 +1474,18 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     if (seat.human === true) continue;
     // A stopped seat keeps its unread messages until its next start; a stale pane sighting does
     // not turn a stopped roster entry into an invitation to wake it.
-    if (seat.stopped === true || accountQuotaHold(home, seat, nowMs) !== undefined) continue;
-    const refusal = heldWakeRefusal(scene.dir, scene.session, seat.name);
-    if (refusal !== undefined) {
+    if (seat.stopped === true) continue;
+    const scope = quotaSeat(scene.root, scene.session, seat);
+    const account = accountQuotaHold(home, scope, nowMs);
+    const refusal = quotaRefusalOf(home, scope, heldWakeRefusal(scene.dir, scene.session, seat.name));
+    if (account !== undefined || refusal !== undefined) {
       if (options.rung?.has(seat.name) !== true && scene.nativeWorking?.has(seat.name) !== true
         && wakePauseOf(pauseState(), seat.name, isLeadSeat(scene, seat.name)) === null) {
-        await probeHeldSeat(scene, seat, refusal, mail, home, nowMs);
+        if (account !== undefined) {
+          if (accountQuotaProbeDue(account, nowMs)) await probeHeldSeat(scene, seat, { account }, mail, home, nowMs);
+        } else if (refusal !== undefined) {
+          await probeHeldSeat(scene, seat, { refusal }, mail, home, nowMs);
+        }
       }
       continue;
     }
@@ -1731,7 +1745,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     if (pane === undefined) continue;
     const status = passPaneStatus(scene, pane, agent?.pane === pane ? agent.status : undefined);
     const ownsWakePane = (conversationFallback = false, refused?: (why: string) => void): boolean => {
-      if (accountQuotaHold(home, seat, nowMs) !== undefined) return false;
+      if (accountQuotaHold(home, quotaSeat(scene.root, scene.session, seat), nowMs) !== undefined) return false;
       if (grok === undefined || owner === undefined) return paneStillSeats(scene, seat.name, pane, conversationFallback, refused);
       try {
         const current = readState(scene.dir).sessions[scene.session]?.seats[seat.name];

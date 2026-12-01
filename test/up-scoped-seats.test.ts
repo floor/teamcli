@@ -115,8 +115,7 @@ function record(over: Record<string, unknown> = {}, registry: { session?: string
   });
 }
 
-function setup(): void {
-  const text = teamText();
+function setup(text = teamText()): void {
   writeFileSync(join(dir, 'team.yaml'), text);
   const loaded = loadTeamFile(root, { file: join(dir, 'team.yaml'), home });
   if (!loaded.ok) throw new Error(JSON.stringify(loaded.errors));
@@ -321,9 +320,11 @@ test('a retained seat beside a running teammate is still started by a plain team
 });
 
 test('team up leaves a closed peer on a held account alone, even when named', async () => {
+  setup(teamText().replaceAll('    vendor: cursor', '    vendor: cursor\n    account: cursor')
+    + 'budgets:\n  accounts:\n    cursor:\n      kind: subscription\n      reserve: 20%\n');
   record();
   retainHelper();
-  recordAccountQuotaHold(home, { cli: 'cursor', vendor: 'cursor', launch: 'cursor-agent' }, null, NOW.getTime());
+  recordAccountQuotaHold(home, { name: SEAT, root, session: SESSION, account: 'cursor' }, null, NOW.getTime());
   const made = sources(SESSION_ID, { processes: SAME });
   const io = testIo(root, { kind: 'owner' });
   await runUp(['helper'], io, made.sources);
