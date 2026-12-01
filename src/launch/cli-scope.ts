@@ -198,9 +198,8 @@ function quotedWordOf(command: string, word: ShellWord): QuotedWord | null {
   return openLen === null ? null : { quote, openLen };
 }
 
-/** The CLI program word, after literal assignments, `env`, `exec` or `command`. */
-export function cliProgramAt(binary: string, words: readonly ShellWord[]): number {
-  let at = programWordAt(words);
+/** Match the CLI at a decoded program position, after an optional `exec` or `command`. */
+function cliProgramAt(binary: string, words: readonly ShellWord[], at: number): number {
   if (words[at]?.text === 'exec' || words[at]?.text === 'command') {
     at += 1;
     if (words[at]?.text.startsWith('-') !== false) return -1;
@@ -210,7 +209,7 @@ export function cliProgramAt(binary: string, words: readonly ShellWord[]): numbe
 
 function startsWithCli(binary: string, command: string): boolean {
   const words = shellWords(command);
-  return words !== null && cliProgramAt(binary, words) >= 0;
+  return words !== null && cliProgramAt(binary, words, programWordAt(words)) >= 0;
 }
 
 /** Whether a script word's raw source reaches the shell that runs it unchanged. The shell that
@@ -681,6 +680,29 @@ export function cliBodyOn(
     text = proof.body;
   }
   return null;
+}
+
+/** The proved body and its source-relative words for an argument rewrite. A caller that can
+ *  edit an existing literal argument through a wrapper supplies how to locate that CLI. */
+export function cliArgumentBodyOf(
+  binary: string,
+  command: string,
+  wrappedProgramAt: (words: readonly ShellWord[]) => number,
+): (CliBody & { words: readonly ShellWord[]; program: number; direct: boolean }) | null {
+  const programOf = (words: readonly ShellWord[]) => {
+    const direct = cliProgramAt(binary, words, programWordAt(words));
+    return direct >= 0 ? { program: direct, direct: true } : { program: wrappedProgramAt(words), direct: false };
+  };
+  const body = shellScriptWordOf(command) === null ? plainBodyOf(command)
+    : cliBodyOn(binary, command, (script) => {
+      const words = shellWords(script);
+      return words !== null && programOf(words).program >= 0;
+    });
+  if (body === null) return null;
+  const words = shellWords(body.text);
+  if (words === null) return null;
+  const match = programOf(words);
+  return match.program < 0 ? null : { ...body, words, ...match };
 }
 
 /** The text of the innermost shell script that runs the CLI, read through the decoded words of

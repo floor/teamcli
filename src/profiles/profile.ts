@@ -10,12 +10,12 @@ import { currentCodexRecipe, seatPins, seatPinWords } from '../launch/features.t
 import {
   appendOnLaunchLine,
   appendPositionalOnLaunchLine,
+  cliArgumentBodyOf,
   cliBodyOn,
   cliWordListOf,
   isShellName,
   lineDelimiterRisk,
   placedOnLaunchLine,
-  cliProgramAt,
   plainBodyOf,
   provenScriptWord,
   shellScriptWordOf,
@@ -1418,9 +1418,7 @@ export function withLaunchOverrides(
 const EFFORT_SUFFIX = /-(low|medium|high|xhigh|max)(?=(?:-fast)?$)/;
 
 /** A wrapped line must name the CLI once as its own literal word. Its prefix is untouched. */
-function effortProgramAt(binary: string, words: readonly ShellWord[]): number {
-  const direct = cliProgramAt(binary, words);
-  if (direct >= 0) return direct;
+function wrappedEffortProgramAt(binary: string, words: readonly ShellWord[]): number {
   let program = -1;
   for (const [at, word] of words.entries()) {
     if (program >= 0 && word.text === '--') break;
@@ -1435,15 +1433,9 @@ function effortProgramAt(binary: string, words: readonly ShellWord[]): number {
 export function seatEffortLine(cli: string, command: string, effort: string, model?: string, version?: string, vendor?: string): { line: string; from: string | null; setting: string } | null {
   const profile = profileFor(cli);
   if (profile === null || !launchEffortLevels(cli, vendor).includes(effort)) return null;
-  const binary = profile.binary;
-  const body = shellScriptWordOf(command) === null ? plainBodyOf(command)
-    : cliBodyOn(binary, command, (text) => effortProgramAt(binary, shellWords(text) ?? []) >= 0);
+  const body = cliArgumentBodyOf(profile.binary, command, (words) => wrappedEffortProgramAt(profile.binary, words));
   if (body === null) return null;
-  const words = shellWords(body.text);
-  if (words === null) return null;
-  const program = effortProgramAt(binary, words);
-  if (program < 0) return null;
-  const direct = cliProgramAt(binary, words) >= 0;
+  const { words, program, direct } = body;
   const args = words.slice(program + 1);
   const separator = args.findIndex((word) => word.text === '--');
   const options = separator === -1 ? args : args.slice(0, separator);
