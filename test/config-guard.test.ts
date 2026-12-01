@@ -36,14 +36,13 @@ function why(check: ReturnType<typeof checkConfigValue>): string {
 
 describe('a key no policy governs', () => {
   test('is admitted while the chain resolves', () => {
-    expect(checkConfigValue('effort', 'high', OPEN)).toEqual({ ok: true });
     expect(checkConfigValue('nickname', 'Reviewer', OPEN)).toEqual({ ok: true });
     expect(checkConfigValue('human', true, OPEN)).toEqual({ ok: true });
   });
 
   test('is admitted even when the chain does not resolve, because no limit was expected', () => {
-    expect(checkConfigValue('effort', 'high', BROKEN)).toEqual({ ok: true });
     expect(checkConfigValue('nickname', 'Reviewer', BROKEN)).toEqual({ ok: true });
+    expect(checkConfigValue('human', true, BROKEN)).toEqual({ ok: true });
   });
 
   test('the model is unconstrained until the model policy ships, and the answer says so', () => {
@@ -59,6 +58,19 @@ describe('a key no policy governs', () => {
       status: 'unconstrained',
       policy: 'allowed-models',
     });
+  });
+});
+
+describe('effort under its policy', () => {
+  test('admits a level within the release ceiling and refuses one above it', () => {
+    expect(checkConfigValue('effort', 'high', OPEN)).toEqual({ ok: true });
+    expect(why(checkConfigValue('effort', 'xhigh', OPEN))).toContain('loosens policy "seat-effort-max"');
+  });
+
+  test('an unresolved policy chain refuses a governed effort value', () => {
+    const check = checkConfigValue('effort', 'high', BROKEN);
+    expect(check).toMatchObject({ ok: false, refusals: [{ key: 'effort', policy: 'seat-effort-max' }] });
+    expect(why(check)).toContain('the policy chain cannot be read or verified');
   });
 });
 
