@@ -30,6 +30,7 @@ import { retryHeldDrops, type RetryScene } from '../src/watch/retry.ts';
 import { paneShell, testIo } from './helpers.ts';
 import { seatListingDirs } from '../src/queue/mail-tree.ts';
 import { limitLaunchOf } from '../src/quota/limit-reset.ts';
+import { recordAccountQuotaHold } from '../src/quota/account-hold.ts';
 import { applyBlockingNotices, blockingNoticePath } from '../src/watch/blocking-notice.ts';
 
 const SESSION = 'acme';
@@ -367,6 +368,28 @@ describe('the push', () => {
       unlinkSync(blockingNoticePath(dir));
       await until(() => notice(feed.replies).length > 0);
       expect(notice(feed.replies)).toHaveLength(1);
+    } finally {
+      feed.end();
+      await running;
+      at.cleanup();
+    }
+  });
+
+  test('a quota wall on a different seat suppresses this account peer’s channel push', async () => {
+    const at = place();
+    writeFileSync(join(at.root, '.agents', 'team.yaml'), teamText(`claude ${FLAG}`).replaceAll('    vendor: test', '    vendor: test\n    account: paid')
+      + 'budgets:\n  accounts:\n    paid:\n      kind: subscription\n      reserve: 20%\n');
+    const feed = queue();
+    const running = runMcpServe({ seat: 'lead', session: SESSION, fallbackMs: 20, namesMs: 20 }, testIo(at.root, seatCaller()), feed, { home: at.home });
+    try {
+      await until(() => existsSync(listenerPath(at.dropDir)));
+      expect(existsSync(listenerPath(at.dropDir))).toBe(true);
+      recordAccountQuotaHold(at.home, { name: 'worker', root: at.root, session: SESSION, account: 'paid' }, null, Date.now());
+      signed(at, PUSHED_ID, 'from a worker — admitted by: the owner\n\nwaiting for our account');
+      await until(() => notice(feed.replies).length > 0, 100);
+      expect(notice(feed.replies)).toHaveLength(0);
+      expect(existsSync(join(at.dropDir, PUSHED_ID))).toBe(true);
+      expect(channelNotified(at.dropDir, PUSHED_ID)).toBe(false);
     } finally {
       feed.end();
       await running;

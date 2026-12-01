@@ -156,6 +156,7 @@ import { blocksLaunch, doctorFindings, realSources as doctorSources, type Doctor
 import { leftoverName } from './remove.ts';
 import { launchConcurrency, launchLimit, readMachine, readingsText, type Machine, type SwapSample } from '../watch/machine.ts';
 import { bannerModel, canShowModel, modelDiffers, recordSignedModel, seatModel, wrapperSeat } from '../status/statusline.ts';
+import { quotaSeat, accountQuotaHold, accountQuotaWords } from '../quota/account-hold.ts';
 import { daemonRouteGaps, daemonRouteHost, watchSitting } from '../watch/liveness.ts';
 import { busLabel, watchIdentity, watchLabel } from '../watch/pane.ts';
 import { busAnswers } from '../bus/follow.ts';
@@ -3602,6 +3603,13 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       restoreWorktreeOf(team, root, recorded, seat.name),
     );
     let planned = planSeat(restoreKeepOf(seat.name));
+    const quotaHold = !retie && !seat.human && !seat.stopped && (!scoped || scopedSeats.has(seat.name))
+      ? accountQuotaHold(sources.home, quotaSeat(root, session, seat), readAt())
+      : undefined;
+    if (quotaHold !== undefined) {
+      seats.push({ ...planned, stopped: true, retieSkip: `${accountQuotaWords(quotaHold)}; left as it is` });
+      continue;
+    }
     // A live seat recorded ready whose screen shows it is not signed in is not ready: it is left
     // out with the owner's step, and nothing is typed into it.
     if (anthropicClaudeSeat({ cli: seat.cli, vendor: seat.vendor }) && planned.restoreKeep === undefined && planned.stage === 'ready'
@@ -5431,9 +5439,11 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
           return false;
         }
       },
-      ...(internal?.restoreMissingOnly === true ? {
-        restoreGuard: (name: string) => restoreKeepOf(name)?.reason ?? null,
-      } : {}),
+      restoreGuard: (name: string) => {
+        const seat = team.seats.find((one) => one.name === name);
+        const hold = accountQuotaHold(sources.home, quotaSeat(root, session, seat), readAt());
+        return hold === undefined ? restoreKeepOf(name)?.reason ?? null : accountQuotaWords(hold);
+      },
       ...(internal?.isClosing ? { isClosing: internal.isClosing } : {}),
     });
     internal?.onReport?.(daemonLine === '' ? report : { ...report, daemonHostNote: daemonLine });

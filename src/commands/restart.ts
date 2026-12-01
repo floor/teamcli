@@ -116,6 +116,7 @@ import { beginSession } from '../sessions/registry.ts';
 import { defaultSocketsDirs, liveSocketOf } from '../send/address.ts';
 import { livePlacement } from '../send/placement.ts';
 import { bannerModel, modelDiffers, seatModel, wrapperSeat } from '../status/statusline.ts';
+import { quotaSeat, accountQuotaHold, accountQuotaWords } from '../quota/account-hold.ts';
 import { approvalStanding, findStore, readApproval, type Ceilings, type Standing } from '../store/store.ts';
 import { seatSessionName, senderNameModeFor } from '../send/names.ts';
 import { folderOfAnotherTeam, placedCallerTeam, teamBinding, teamHoldsSeat } from '../registry/binding.ts';
@@ -1132,6 +1133,9 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
   // file entry otherwise. The inspection above it reads the old declaration — the pane still
   // runs the old CLI.
   const next = input.next ?? declared;
+  const quotaHoldOf = () => accountQuotaHold(home, quotaSeat(root, session, next), sources.now().getTime());
+  const quotaHold = quotaHoldOf();
+  if (quotaHold !== undefined) return { kind: 'not-ready', message: accountQuotaWords(quotaHold) };
   // The team file this launch names to the CLI it starts. A caller that read the team itself
   // says; a caller that hands only the root's path (the swap's run, a direct caller) asks the
   // writer's own seam, the same question a launched pointer's reader asks: a registry team's file
@@ -1650,6 +1654,8 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
         }
       }
       if (stopObs.agent) {
+        const hold = quotaHoldOf();
+        if (hold !== undefined) return { kind: 'not-ready', message: accountQuotaWords(hold) };
         stopped = await stopRunning({
           io: noteIo,
           dir,
@@ -1930,7 +1936,10 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     }
     // A self-restart resumes its conversation or fails: the executor never falls back to a fresh one.
     const resumeRefused = new Set<string>();
-    const report = await executePlan(plan, session, host, input.selfRequest === undefined ? undefined : { noFreshFallback: new Set([name]), resumeRefused });
+    const report = await executePlan(plan, session, host, {
+      restoreGuard: () => { const hold = quotaHoldOf(); return hold === undefined ? null : accountQuotaWords(hold); },
+      ...(input.selfRequest === undefined ? {} : { noFreshFallback: new Set([name]), resumeRefused }),
+    });
     if (resumeRefused.has(name)) {
       logLine(dir, input.command, who, `${name}: its conversation ${resumed ?? ''} could not be resumed; no fresh conversation was started`, sources.now());
       return { kind: 'continuity', message: `${name}: its conversation ${resumed ?? ''} could not be resumed, so continuity failed; the seat was stopped and no fresh conversation was started` };

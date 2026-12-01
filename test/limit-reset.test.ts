@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runSend } from '../src/commands/send.ts';
+import { accountQuotaHold, accountQuotaProbeDue, claimAccountQuotaProbe, observeAccountQuotaTurn, quotaRefusalOf, recordAccountQuotaHold } from '../src/quota/account-hold.ts';
 import {
   claimLimitWake, LIMIT_WAKE_GRACE_MS, limitContextOf, limitStateOf, pastWall, readLimitWake, refusalProbeOf, releaseLimitWake, resetInstant, wallOf,
   type LimitContext,
@@ -66,6 +67,66 @@ function agentsDir(): string {
   dirs.push(dir);
   return dir;
 }
+
+describe('machine account quota holds', () => {
+  const kimi = { name: 'kimi-a', root: '/example', session: 'team-a', account: 'moonshot', vendor: 'kimi' };
+
+  test('two undeclared seats using the same CLI have independent named holds', () => {
+    const home = agentsDir();
+    const now = NOW.getTime();
+    const a = { name: kimi.name, root: kimi.root, session: kimi.session, vendor: kimi.vendor };
+    const b = { ...a, name: 'kimi-b' };
+    recordAccountQuotaHold(home, a, null, now);
+    expect(accountQuotaHold(home, b, now)).toBeUndefined();
+    expect(accountQuotaHold(home, { ...a, root: '/another' }, now)).toBeUndefined();
+    expect(accountQuotaHold(home, a, now)?.account).toBe('kimi-a');
+  });
+
+  test('a wall without a reset holds other seats and survives a missing launch', () => {
+    const home = agentsDir();
+    const now = NOW.getTime();
+    const peer = { ...kimi, name: 'kimi-b', root: '/another', session: 'team-b' };
+    recordAccountQuotaHold(home, kimi, null, now);
+    recordAccountQuotaHold(home, peer, { kind: 'in', value: '1h' }, now + HOUR);
+    expect(accountQuotaHold(home, peer, now + 30 * 24 * HOUR)).toEqual({ account: 'moonshot', shared: true, since: now, reset: null, until: null });
+    expect(accountQuotaHold(home, { ...peer, account: 'separate-subscription' }, now)).toBeUndefined();
+    expect(accountQuotaHold(home, { name: peer.name, root: peer.root, session: peer.session }, now)).toBeUndefined();
+  });
+
+  test('two peers get one daily probe and a successful turn clears the shared hold', () => {
+    const home = agentsDir();
+    const now = NOW.getTime();
+    const peer = { ...kimi, name: 'kimi-b' };
+    const day = 24 * HOUR;
+    recordAccountQuotaHold(home, kimi, null, now);
+    recordAccountQuotaHold(home, peer, null, now + 1);
+    expect(claimAccountQuotaProbe(home, kimi, now, now + day - 1)).toBe(false);
+    expect(claimAccountQuotaProbe(home, peer, now, now + day)).toBe(true);
+    expect(claimAccountQuotaProbe(home, kimi, now, now + day + 1)).toBe(false);
+    expect(accountQuotaProbeDue(accountQuotaHold(home, kimi, now + 2 * day)!, now + 2 * day)).toBe(true);
+    expect(observeAccountQuotaTurn(home, peer, 'idle', now + day + 1)).toBe(false);
+    expect(observeAccountQuotaTurn(home, peer, 'working', now + day + 1, 'old-launch')).toBe(false);
+    expect(observeAccountQuotaTurn(home, peer, 'idle', now + day + 2, 'new-launch')).toBe(false);
+    expect(observeAccountQuotaTurn(home, peer, 'working', now + day + 2)).toBe(false);
+    expect(observeAccountQuotaTurn(home, peer, 'idle', now + day + 3)).toBe(true);
+    recordAccountQuotaHold(home, kimi, null, now + day + 4);
+    expect(accountQuotaHold(home, kimi, now + day + 4)).toBeUndefined();
+    expect(quotaRefusalOf(home, kimi, { key: 'monthly usage limit', quota: true, reset: null, since: now })).toBeUndefined();
+    recordAccountQuotaHold(home, peer, null, now + day + 5);
+    expect(accountQuotaHold(home, kimi, now + day + 5)?.since).toBe(now + day + 5);
+  });
+
+  test('repeated reads use the original reset and cannot rearm the same screen', () => {
+    const home = agentsDir();
+    const now = NOW.getTime();
+    const reset: Reset = { kind: 'in', value: '2h' };
+    recordAccountQuotaHold(home, kimi, reset, now);
+    recordAccountQuotaHold(home, kimi, reset, now + HOUR);
+    expect(accountQuotaHold(home, kimi, now + HOUR)?.until).toBe(now + 2 * HOUR);
+    recordAccountQuotaHold(home, kimi, reset, now + 3 * HOUR);
+    expect(accountQuotaHold(home, kimi, now + 3 * HOUR)).toBeUndefined();
+  });
+});
 
 function ledger(dir: string, session: string, seat: string, condition: string, since: number): void {
   mkdirSync(dir, { recursive: true });

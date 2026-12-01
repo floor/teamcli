@@ -15,6 +15,7 @@ import type { DoctorSources } from '../src/commands/doctor.ts';
 import type { DaemonHealth } from '../src/daemon/health.ts';
 import { loadTeamFile } from '../src/file/load.ts';
 import type { HerdrAgent } from '../src/herdr.ts';
+import { recordAccountQuotaHold } from '../src/quota/account-hold.ts';
 import { registerAgent } from '../src/registry/agents.ts';
 import { teamIdOf } from '../src/registry/teams.ts';
 import { emptySession, readState, updateState } from '../src/state.ts';
@@ -114,8 +115,7 @@ function record(over: Record<string, unknown> = {}, registry: { session?: string
   });
 }
 
-function setup(): void {
-  const text = teamText();
+function setup(text = teamText()): void {
   writeFileSync(join(dir, 'team.yaml'), text);
   const loaded = loadTeamFile(root, { file: join(dir, 'team.yaml'), home });
   if (!loaded.ok) throw new Error(JSON.stringify(loaded.errors));
@@ -317,6 +317,21 @@ test('a retained seat beside a running teammate is still started by a plain team
   await runUp(['--dry-run'], dry, sources(SESSION_ID, { processes: SAME }).sources);
   expect(dry.out).toContain('--label helper ');
   expect(dry.out).not.toContain('helper: not named');
+});
+
+test('team up leaves a closed peer on a held account alone, even when named', async () => {
+  setup(teamText().replaceAll('    vendor: cursor', '    vendor: cursor\n    account: cursor')
+    + 'budgets:\n  accounts:\n    cursor:\n      kind: subscription\n      reserve: 20%\n');
+  record();
+  retainHelper();
+  recordAccountQuotaHold(home, { name: SEAT, root, session: SESSION, account: 'cursor' }, null, NOW.getTime());
+  const made = sources(SESSION_ID, { processes: SAME });
+  const io = testIo(root, { kind: 'owner' });
+  await runUp(['helper'], io, made.sources);
+  expect(io.out + io.err).toContain('account cursor out of quota');
+  expect(made.trace.created).toEqual([]);
+  expect(made.trace.runs).toEqual([]);
+  expect(made.trace.typed).toEqual([]);
 });
 
 test('team up <seat> takes no --no-launch: a quiet start would hold the whole team', async () => {
