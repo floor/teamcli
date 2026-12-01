@@ -17,7 +17,7 @@ import { readScreen } from '../watch/screen.ts';
 import { freshAgents } from '../commands/down.ts';
 import { acquireRunLockWithin } from '../launch/run-lock.ts';
 import { logLine } from '../log.ts';
-import { profileFor, supportsSessionResume } from '../profiles/profile.ts';
+import { directConversationLaunch, explicitSeatModel, profileFor, supportsSessionResume } from '../profiles/profile.ts';
 import { recordedSeatContinuity } from '../registry/resume.ts';
 import { registerEnd } from '../registry/sync.ts';
 import { latestSessionOf } from '../sessions/registry.ts';
@@ -35,6 +35,16 @@ export type SwapLaunchInput = Omit<PerformInput, 'next' | 'declare' | 'restore'>
 
 /** `declared`: the run wrote the new declaration, so a failure is this module's to undo. */
 export type SwapLaunch = { performed: PerformResult; declared: boolean };
+
+/** A whole-recipe swap must make an account or wrapper replacement visible. */
+export function swapAccountNotice(before: Seat, after: Pick<Seat, 'cli' | 'launch' | 'account'> & { launcher?: string }): string | null {
+  if (before.account !== undefined && before.account !== after.account) return 'This swap replaces or removes the seat’s declared account.';
+  if (before.launcher !== undefined && before.launcher !== after.launcher) return 'This swap replaces the existing launcher, including any account wrapper it selects.';
+  if (before.launch === after.launch || directConversationLaunch(before.cli, before.launch)) return null;
+  const wrapper = explicitSeatModel(before.cli, before.launch)?.wrapper;
+  return wrapper && wrapper === explicitSeatModel(after.cli, after.launch)?.wrapper ? null
+    : 'This swap replaces a wrapped launch line and may remove its account wrapper.';
+}
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -153,6 +163,11 @@ export async function performSwapLaunch(
   run: (input: PerformInput) => Promise<PerformResult> = performRestart,
 ): Promise<SwapLaunch> {
   const { dir, session, name, declared, next, path, home, sources, callerText } = input;
+  const accountNotice = swapAccountNotice(declared, next);
+  if (accountNotice !== null) {
+    input.notes.push(accountNotice);
+    if (!input.json) input.out.stderr(`team swap: ${name}: ${accountNotice}\n`);
+  }
   const where = { home, command: 'swap', keepWords: true };
   const wasRunning = input.agents.some((agent) => agent.name === name);
   const conversation = conversationOf(input);

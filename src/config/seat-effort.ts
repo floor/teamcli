@@ -18,7 +18,10 @@ import { profileFor, seatEffortLine } from '../profiles/profile.ts';
 import { withNamingLock } from '../registry/names.ts';
 import { teamIdOf, type TeamRecord } from '../registry/teams.ts';
 import { parseYaml, toValue } from '../yaml.ts';
-import { editedRecordText, withValue } from './team-record.ts';
+import { modelCatalogueFor, readModelCatalogue } from './model-catalogue.ts';
+import { planSeatModel, type ModelChange, type ModelInput } from './seat-model.ts';
+import { editedRecordText, getAt, withValue } from './team-record.ts';
+import { checkSeatModelPolicy } from './value.ts';
 
 const PATH = /^seats\.([A-Za-z0-9][A-Za-z0-9._-]*)\.effort$/;
 const ASSIGNMENT = /^seats\.([A-Za-z0-9][A-Za-z0-9._-]*)\.effort=(.*)$/;
@@ -27,7 +30,11 @@ const OTHER_ENDPOINT = /(?:^|[-_ /])(?:deepseek|glm|kimi|zai|moonshot)(?:$|[-_ .
 const SCRIPT_NAME = /^[a-zA-Z0-9_-]+\.(?:sh|zsh|bash)$/;
 
 export type EffortEdit = { seat: string; level: string | null };
-export type EffortInput = { edits: EffortEdit[]; dry: boolean; idle: boolean };
+export type EffortInput = { kind: 'effort'; edits: EffortEdit[]; dry: boolean; idle: boolean };
+type EffortChange = (EffortEdit & { refused: string })
+  | { seat: string; old: string | null; level: string; launch_changed: boolean; launch_old: string | null; setting: string | null; note: string };
+type ModelResult = { seat: string; refused: string }
+  | { seat: string; model: string; version: string; old_id: string; id: string; launch_changed: boolean };
 
 /** A set of named seat effort settings is always parsed as one operation. */
 export function effortInput(words: string[], from: string | undefined, dry: boolean, idle: boolean, cwd: string): EffortInput | string | null {
@@ -68,7 +75,7 @@ export function effortInput(words: string[], from: string | undefined, dry: bool
     names.add(seat);
     edits.push({ seat, level: known });
   }
-  return { edits, dry, idle };
+  return { kind: 'effort', edits, dry, idle };
 }
 
 /** Resolve only the executable of a regular shell wrapper and one measured forwarding hop. */
@@ -120,7 +127,7 @@ function effortWrapper(seat: Seat, cwd: string, home: string, level: string): { 
   return { line: `${seat.launch.slice(0, word.start)}${source.replace(from, level)}${seat.launch.slice(word.end)}`, from };
 }
 
-function effortLaunch(seat: Seat, root: string, home: string, level: string): { line: string; from: string | null; note: string; setting?: string } | string {
+function effortLaunch(seat: Seat, root: string, home: string, level: string): { line: string; from: string | null; note: string; setting?: string; modelId?: string } | string {
   if (OTHER_ENDPOINT.test(`${seat.vendor} ${seat.account ?? ''} ${seat.model} ${seat.launch}`)) return 'this endpoint takes no effort';
   const levels = launchEffortLevels(seat.cli, seat.vendor);
   if (levels.length === 0) return 'this endpoint takes no effort';
@@ -130,7 +137,9 @@ function effortLaunch(seat: Seat, root: string, home: string, level: string): { 
     if (shipped !== null) {
       if (shipped.argv?.[0] !== profileFor(seat.cli)?.binary) return 'its launcher runs another CLI';
       if (seat.cli === 'antigravity' && shipped.argv?.includes('--model') !== true) return 'its launcher has no model id with an effort suffix';
-      return { line: seat.launch, from: null, note: 'the shipped launcher takes this effort on its next start' };
+      const modelAt = shipped.argv?.indexOf('--model') ?? -1;
+      const modelId = modelAt < 0 ? undefined : shipped.argv?.[modelAt + 1];
+      return { line: seat.launch, from: null, note: 'the shipped launcher takes this effort on its next start', ...(modelId === undefined ? {} : { modelId }) };
     }
     const resolved = resolvedCommand({ launcher: seat.launcher, discovery: loadTeamLaunchers(root), ctx: { teamRoot: root, teamHome: home, cwd: resolve(root, seat.cwd) } });
     const tuned = 'command' in resolved ? seatEffortLine(seat.cli, resolved.command, level, seat.model, seat.version, seat.vendor) : null;
@@ -150,7 +159,7 @@ export function launchEffortWord(seat: Seat): string | null {
   return direct ?? /^GROK_EFFORT=([a-z]+)(?:\s|$)/.exec(seat.launch)?.[1] ?? null;
 }
 
-async function effortActor(io: Io, team: TeamFile, root: string, home: string, binding: TeamRecord | undefined): Promise<{ caller: Caller; rule: string } | null> {
+async function seatEditActor(io: Io, team: TeamFile, root: string, home: string, binding: TeamRecord | undefined, field: 'effort' | 'model'): Promise<{ caller: Caller; rule: string } | null> {
   if (io.general !== undefined) return null;
   const caller = callerOf(io);
   if (isOwner(caller)) return { caller, rule: 'owner-only' };
@@ -159,15 +168,15 @@ async function effortActor(io: Io, team: TeamFile, root: string, home: string, b
   const placed = judge.caller;
   if (placed.kind === 'seat' && placed.name === team.orchestrator
     && callerVerdict(placed, placed.name, standingOf(dir, judge.session, placed)).kind === 'ok') {
-    return { caller: placed, rule: 'lead-seat-effort' };
+    return { caller: placed, rule: `lead-seat-${field}` };
   }
   if (team.entity !== 'floor' || binding?.entity !== team.entity) return null;
   const { entityMainOrchestrator } = await import('../commands/restart.ts');
   const main = entityMainOrchestrator(io, { home, root, entity: team.entity });
-  return main === null ? null : { caller: main, rule: 'entity-main-orchestrator-seat-effort' };
+  return main === null ? null : { caller: main, rule: `entity-main-orchestrator-seat-${field}` };
 }
 
-export async function writeSeatEfforts(input: EffortInput, io: Io, json: boolean, target: { root: string; file: string; home: string; text: string; source: 'file' | 'registry'; binding?: TeamRecord }, sources: ConfigSources, sync: (seats: Seat[]) => void): Promise<number> {
+export async function writeSeatSettings(input: EffortInput | ModelInput, io: Io, json: boolean, target: { root: string; file: string; home: string; text: string; source: 'file' | 'registry'; binding?: TeamRecord }, sources: ConfigSources, sync: (seats: Seat[]) => void): Promise<number> {
   const { root, file, home, text } = target;
   const env = sources.env ?? process.env;
   const refused = (message: string): number => {
@@ -177,77 +186,111 @@ export async function writeSeatEfforts(input: EffortInput, io: Io, json: boolean
   const checked = validateTeamFile(text, { home, root });
   if (!checked.ok) return refused('the team record does not validate');
   const team = checked.team;
-  const actor = await effortActor(io, team, root, home, target.binding);
-  if (actor === null) return refused('only this team’s lead, its owner, or the Floor main orchestrator for a Floor team sets seat effort');
+  const actor = await seatEditActor(io, team, root, home, target.binding, input.kind);
+  if (actor === null) return refused(`only this team’s lead, its owner, or the Floor main orchestrator for a Floor team sets seat ${input.kind}`);
   const gate = charterGate(home, { operation: 'config', cwd: root, path: file }, sources.ownerSeatStore);
   if (gate.kind === 'block' && !isOwner(actor.caller)) return refused(gate.message);
   const chain = () => loadAndResolvePolicyChain({ home, team, teamRoot: root, projectId: target.binding?.projectId ?? null }, { now: sources.now?.() ?? new Date(), upToLevel: 'team' });
   const isOwnerActor = isOwner(actor.caller);
-  const policyProblem = (policy: ReturnType<typeof chain>, seat: Seat, level: string): string | null => {
+  const effortProblem = (policy: ReturnType<typeof chain>, seat: Seat, level: string): string | null => {
     if (!policy.ok) return `the effort policy cannot be verified (${policy.refusals[0]?.message ?? 'unreadable policy'})`;
     const cap = seatEffortCap(policy.policies['seat-effort-max']?.value, seat.role);
     if (effortRank(level) > effortRank(cap)) return `${level} exceeds the owner’s seat-effort-max of ${cap} for ${seat.role}`;
     if (!isOwnerActor && effortRank(level) > effortRank('high')) return `${level} needs the owner`;
     return null;
   };
+  const modelProblem = (policy: ReturnType<typeof chain>, seat: Seat, model: ModelChange): string | null => {
+    const decision = checkSeatModelPolicy(model.model, model.id, seat, policy);
+    if (!decision.ok) return decision.refusal.why;
+    return model.effort === undefined ? null : effortProblem(policy, seat, model.effort);
+  };
   const policy = chain();
-  const selected: Array<{ seat: Seat; level: string }> = [];
-  const changes: Array<
-    | { seat: string; level: string | null; refused: string }
-    | { seat: string; old: string | null; level: string; launch_changed: boolean; launch_old: string | null; setting: string | null; note: string }
-  > = [];
+  const catalogue = modelCatalogueFor(sources.modelCatalogue ?? readModelCatalogue);
+  const selected: Array<{ seat: Seat; recheck: (policy: ReturnType<typeof chain>) => string | null }> = [];
+  const efforts: EffortChange[] = [];
+  const models: ModelResult[] = [];
   let next = text;
   let record = toValue(parseYaml(text));
   let commentsKept = true;
-  for (const edit of input.edits) {
-    const seat = team.seats.find((row) => row.name === edit.seat);
-    const { level } = edit;
-    if (seat === undefined || seat.human === true) {
-      changes.push({ ...edit, refused: 'not a declared CLI seat of this team' });
-      continue;
-    }
-    if (level === null) {
-      changes.push({ ...edit, refused: 'the value must be a known effort level' });
-      continue;
-    }
-    const launch = policyProblem(policy, seat, level) ?? effortLaunch(seat, root, home, level);
-    if (typeof launch === 'string') {
-      changes.push({ ...edit, refused: launch });
-      continue;
-    }
+  const draft = (seat: Seat, updates: readonly (readonly [string, string])[]): string | null => {
     // Draft both fields together, so a failed path leaves the next seat's preview untouched.
     let seatText = next;
     let seatRecord = record;
     let seatCommentsKept = true;
-    let problem: string | null = null;
-    const updates = [['effort', level], ...(launch.line === seat.launch ? [] : [['launch', launch.line]])];
     for (const [name, value] of updates) {
-      const path = ['seats', seat.name, name!];
+      const path = ['seats', seat.name, name];
       const change = withValue(seatRecord, path, value);
-      if (!change.ok) {
-        problem = `${path.join('.')}: ${change.why}`;
-        break;
-      }
+      if (!change.ok) return `${path.join('.')}: ${change.why}`;
       if (!change.changed) continue;
       const edited = editedRecordText(seatText, path, value, change.root);
       seatText = edited.text;
       seatRecord = change.root;
       seatCommentsKept = seatCommentsKept && edited.kept;
     }
-    if (problem !== null) {
-      changes.push({ ...edit, refused: problem });
-      continue;
-    }
     next = seatText;
     record = seatRecord;
     commentsKept = commentsKept && seatCommentsKept;
-    selected.push({ seat, level });
-    changes.push({ seat: seat.name, old: seat.effort ?? null, level, launch_changed: launch.line !== seat.launch, launch_old: launch.from, setting: launch.setting ?? null, note: launch.note });
+    return null;
+  };
+  const seatFor = (name: string) => team.seats.find((row) => row.name === name && row.human !== true);
+  if (input.kind === 'effort') {
+    for (const edit of input.edits) {
+      const seat = seatFor(edit.seat);
+      const { level } = edit;
+      if (seat === undefined || level === null) {
+        efforts.push({ ...edit, refused: seat === undefined ? 'not a declared CLI seat of this team' : 'the value must be a known effort level' });
+        continue;
+      }
+      const launch = effortProblem(policy, seat, level) ?? effortLaunch(seat, root, home, level);
+      if (typeof launch === 'string') {
+        efforts.push({ ...edit, refused: launch });
+        continue;
+      }
+      const id = launch.modelId ?? launch.setting?.match(/^(?:--model|-m)[ =](\S+)$/)?.[1];
+      const listed = id !== undefined && (seat.cli === 'cursor' || seat.cli === 'antigravity') ? catalogue(seat) : null;
+      const problem = id !== undefined && listed !== null && !listed.includes(id)
+        ? `${id} is not in the ${seat.vendor} model catalogue` : draft(seat, [['effort', level], ['launch', launch.line]]);
+      if (problem !== null) {
+        efforts.push({ ...edit, refused: problem });
+        continue;
+      }
+      selected.push({ seat, recheck: (current) => effortProblem(current, seat, level) });
+      efforts.push({ seat: seat.name, old: seat.effort ?? null, level, launch_changed: launch.line !== seat.launch, launch_old: launch.from, setting: launch.setting ?? null, note: launch.note });
+    }
+  } else {
+    for (const edit of input.edits) {
+      const seat = seatFor(edit.seat);
+      if (seat === undefined) {
+        models.push({ ...edit, refused: 'not a declared CLI seat of this team' });
+        continue;
+      }
+      const sourceLaunch = getAt(record, ['seats', seat.name, 'launch']);
+      if (!sourceLaunch.found || typeof sourceLaunch.value !== 'string') {
+        models.push({ ...edit, refused: 'the stored launch line could not be located' });
+        continue;
+      }
+      const launch = planSeatModel({ ...seat, launch: sourceLaunch.value }, edit, catalogue, isOwnerActor);
+      if (typeof launch === 'string') {
+        models.push({ ...edit, refused: launch });
+        continue;
+      }
+      const problem = modelProblem(policy, seat, launch) ?? draft(seat, [
+        ['model', launch.model], ['version', launch.version], ['display', `${launch.model} ${launch.version}`], ['launch', launch.line],
+        ...(launch.effort === undefined ? [] : [['effort', launch.effort] as const]),
+      ]);
+      if (problem !== null) {
+        models.push({ ...edit, refused: problem });
+        continue;
+      }
+      selected.push({ seat, recheck: (current) => modelProblem(current, seat, launch) });
+      models.push({ seat: seat.name, model: launch.model, version: launch.version, old_id: launch.oldId, id: launch.id, launch_changed: launch.line !== sourceLaunch.value });
+    }
   }
+  const changes = input.kind === 'effort' ? efforts : models;
   const refusals = changes.flatMap((change) => 'refused' in change ? [`${change.seat}: ${change.refused}`] : []);
   if (!input.dry && refusals.length > 0) return refused(refusals.join('; '));
   const final = validateTeamFile(next, { home, root });
-  const draftProblem = final.ok ? null : `the effort change does not validate (${final.errors.map((error) => error.message).join('; ')})`;
+  const draftProblem = final.ok ? null : `the ${input.kind} change does not validate (${final.errors.map((error) => error.message).join('; ')})`;
   if (!input.dry && draftProblem !== null) return refused(draftProblem);
   const admitted = refusals.length === 0 && final.ok;
   const changed = admitted && next !== text;
@@ -259,8 +302,8 @@ export async function writeSeatEfforts(input: EffortInput, io: Io, json: boolean
         return 'the team record could not be read again; nothing was saved';
       }
       const currentPolicy = chain();
-      for (const { seat, level } of selected) {
-        const problem = policyProblem(currentPolicy, seat, level);
+      for (const { seat, recheck } of selected) {
+        const problem = recheck(currentPolicy);
         if (problem !== null) return `${seat.name}: ${problem}`;
       }
       const wrote = writeTeamText(file, next, { home, env, command: 'config set', audit: actor, ...(sources.now === undefined ? {} : { now: sources.now }) });
@@ -278,14 +321,16 @@ export async function writeSeatEfforts(input: EffortInput, io: Io, json: boolean
       restarts.push({ seat: seat.name, state: result === 0 ? 'restarted' : 'later' });
     }
   }
-  if (json) writeJson(io, 'team.config-edit', { format: 1, verb: 'set', path: changes.length === 1 ? `seats.${changes[0]!.seat}.effort` : null, changed, source: target.source, comments_kept: commentsKept, dry_run: input.dry, effort: changes, restarts, ...(draftProblem === null ? {} : { problem: draftProblem }) });
+  if (json) writeJson(io, 'team.config-edit', { format: 1, verb: 'set', path: changes.length === 1 ? `seats.${changes[0]!.seat}.${input.kind}` : null, changed, source: target.source, comments_kept: commentsKept, dry_run: input.dry, ...(input.kind === 'effort' ? { effort: efforts } : { model: models }), restarts, ...(draftProblem === null ? {} : { problem: draftProblem }) });
   else {
     for (const change of changes) {
       if ('refused' in change) {
         io.stderr(`team config: ${change.seat}: ${change.refused}\n`);
         continue;
       }
-      io.stdout(`${input.dry ? 'would set' : 'saved'} ${change.seat}: ${change.old ?? 'unset'} → ${change.level}${change.launch_changed ? ` (launch ${change.launch_old ?? 'unset'} → ${change.level})` : ''}. ${change.note}${input.dry && change.setting !== null ? ` (${change.setting})` : ''}\n`);
+      const prefix = `${input.dry ? 'would set' : 'saved'} ${change.seat}: `;
+      if ('id' in change) io.stdout(`${prefix}${change.old_id} → ${change.id}. The account and other launch arguments are kept.\n`);
+      else io.stdout(`${prefix}${change.old ?? 'unset'} → ${change.level}${change.launch_changed ? ` (launch ${change.launch_old ?? 'unset'} → ${change.level})` : ''}. ${change.note}${input.dry && change.setting !== null ? ` (${change.setting})` : ''}\n`);
     }
     if (draftProblem !== null) io.stderr(`team config: ${draftProblem}\n`);
     if (!admitted) io.stderr('team config: batch refused; nothing saved\n');

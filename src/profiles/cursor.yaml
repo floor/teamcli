@@ -179,6 +179,10 @@ models:
       ignore_case: true
       model: 'Gemini Argon'
       version: '{1}'
+    - match: '^gemini-([0-9]+(?:\.[0-9]+)*)-neon(?:-(?:low|medium|high))?$'
+      ignore_case: true
+      model: 'Gemini Neon'
+      version: '{1}'
     - match: '^composer-2\.5(?:-fast)?$'
       ignore_case: true
       model: Composer

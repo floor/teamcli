@@ -9,6 +9,7 @@
 
 import { readArgs } from '../args.ts';
 import type { OwnerSeatKeyStore } from '../client/owner-seat.ts';
+import type { ModelCatalogue } from '../config/model-catalogue.ts';
 import {
   CONFIG_KEYS,
   CONFIG_LEVELS,
@@ -57,6 +58,8 @@ leaves.
 
 A seat effort path is seats.<seat>.effort. An effort assignment is that path followed by = and its level. --from reads the same paths and levels from a small YAML map.
 
+For an in-place model change, pass seats.<seat>.model=<display> and seats.<seat>.version=<version> together. Quote display names with spaces. The lead can change a named seat within its current CLI, vendor and account. The launch must spell the old model ID, the catalogue must list the new one, and the account wrapper is kept. A higher or unknown cost class needs the owner. --dry-run shows what each seat would take.
+
 A path whose last segment is names.unique, names.auto, names.pool, reminders, root or worktrees
 names one key of an entity's own record in the owner's entities file (<entity>.names.unique,
 <entity>.names.auto, <entity>.names.pool, <entity>.reminders, <entity>.root, <entity>.worktrees). root is the folder the entity's projects sit directly under on
@@ -94,6 +97,7 @@ export type ConfigSources = {
   restart?: RestartSources;
   /** Internal orchestration preflight: keep every admission/validation, publish nothing. */
   planOnly?: boolean;
+  modelCatalogue?: ModelCatalogue;
   /** The credential store a charter signature is confirmed against. Absent: the system one. */
   ownerSeatStore?: OwnerSeatKeyStore;
   /** Present an owner-seat request to Touch ID at once (see OwnerSeatSources.present). */

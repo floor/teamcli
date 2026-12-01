@@ -43,6 +43,7 @@ import { addressedTeam } from '../registry/binding.ts';
 import { teamIdOf } from '../registry/teams.ts';
 import { readState, type QueuedSwap } from '../state.ts';
 import { WAIT_FOR, waitSecondsFor } from '../swap/auto.ts';
+import { swapAccountNotice } from '../swap/launch.ts';
 import {
   cancelSwap,
   enqueueSwap,
@@ -630,6 +631,7 @@ async function execute(argv: string[], rawIo: Io, options: SwapCommandOptions): 
     `${seat.name}: queued ${queued.from.cli} ${queued.from.model} -> ${queued.to.cli} ${queued.to.model} (${queued.to.vendor} ${queued.to.model} ${queued.to.version}), runs by ${queued.deadline}`,
     now,
   );
+  const accountNotice = swapAccountNotice(seat, choice.recipe);
   if (json) {
     writeJson(rawIo, 'team.swap', {
       ...base,
@@ -640,9 +642,11 @@ async function execute(argv: string[], rawIo: Io, options: SwapCommandOptions): 
       seat: seat.name,
       swap: queued,
       ...(choice.donor === null ? {} : { donor: choice.donor }),
+      ...(accountNotice === null ? {} : { notes: [accountNotice] }),
     });
   } else {
     io.stdout(`swap queued: ${swapLine(seat.name, queued, now)}\n`);
+    if (accountNotice !== null) io.stderr(`team swap: ${seat.name}: ${accountNotice}\n`);
   }
   return 'queued';
 }

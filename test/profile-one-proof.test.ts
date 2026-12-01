@@ -120,6 +120,7 @@ const READERS = [
   'cliWordsOf',
   'launchSessionId',
   'seatEffortLine',
+  'explicitSeatModel',
 ];
 
 const DECLS = SOURCES.flatMap((source) => declarationsIn(source));

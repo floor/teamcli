@@ -75,6 +75,12 @@ function modelRuleRefusal(model: string, seat: Seat, chain: PolicyChainResult): 
   return `${seat.name}: ${modelRuleSentence(model, lab)}`;
 }
 
+/** Apply the same model policy to an ID already resolved by the seat's vendor catalogue. */
+export function checkSeatModelPolicy(model: string, id: string, seat: Seat, chain: PolicyChainResult): SeatSettingCheck {
+  const rule = modelRuleRefusal(model, seat, chain);
+  return rule === null ? governed('model', id, chain) : { ok: false, refusal: { id: 'settings.policy', why: rule } };
+}
+
 /**
  * Whether `value` may be recorded for `key` on this seat, and what is recorded. The profile range
  * is the same check `team add --model` and `--effort` make, so a value the launch would refuse is
@@ -101,9 +107,7 @@ export function checkSeatSetting(
           refusal: { id: 'settings.value', why: `${seat.name}: unknown model ${JSON.stringify(String(value))} for ${seat.cli}` },
         };
       }
-      const rule = modelRuleRefusal(resolved.model, seat, chain);
-      if (rule !== null) return { ok: false, refusal: { id: 'settings.policy', why: rule } };
-      return governed(key, resolved.id, chain);
+      return checkSeatModelPolicy(resolved.model, resolved.id, seat, chain);
     }
     case 'effort': {
       const resolved = resolveEffortOverride(seat.cli, seat.vendor, String(value));
