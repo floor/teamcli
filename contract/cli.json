@@ -8396,6 +8396,12 @@
         },
         {
           "hidden": false,
+          "name": "--quota",
+          "repeatable": false,
+          "takesValue": false
+        },
+        {
+          "hidden": false,
           "name": "--seat",
           "repeatable": false,
           "takesValue": true
@@ -8425,6 +8431,7 @@
       "subcommands": [],
       "usage": [
         "team resume [<name>] [--seat <seat>] [--team <team>] [--all] [--json]",
+        "team resume --quota --seat <seat> [--json]",
         "team resume --client <grant-file> --key <client-key> [--team <team>] [--json]"
       ],
       "who": {
