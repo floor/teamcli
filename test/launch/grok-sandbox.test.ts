@@ -1179,6 +1179,38 @@ describe('the absolute filesystem denies', () => {
     expect(denyOf(sandbox)).toEqual(expected.sort());
   });
 
+  for (const shape of ['file', 'missing', 'internal link', 'external link'] as const) {
+    test(`a SOPS override under an already denied folder needs no nested mount (${shape})`, () => {
+      const { home, root, start, grokHome } = world();
+      const sops = join(home, '.config', 'sops');
+      const key = join(sops, 'age', 'keys.txt');
+      const external = join(home, 'elsewhere', 'synthetic');
+      seed(join(sops, 'marker'));
+      if (shape === 'file') seed(key);
+      if (shape.endsWith('link')) {
+        const target = seed(shape === 'external link' ? external : join(dirname(key), 'synthetic'));
+        mkdirSync(dirname(key), { recursive: true });
+        symlinkSync(target, key);
+      }
+      const sandbox = grokSandboxOf({ home, root, project: 'acme', seat: 'grok-seat', session: 'acme', cwd: start, grokHome,
+        env: { SOPS_AGE_KEY_FILE: key } });
+      expect(writeGrokSandbox(sandbox)).toEqual({ ok: true });
+      expect(denyOf(sandbox)).toEqual(shape === 'external link' ? [sops, external] : [sops]);
+      if (shape === 'missing') expect(existsSync(dirname(key))).toBe(false);
+    });
+  }
+
+  test('a literal owner deny covers a new generated descendant', () => {
+    const { home, root, start, grokHome } = world();
+    const owner = join(home, 'owner-files');
+    const child = seed(join(owner, 'nested', 'synthetic'));
+    const sandbox = grokSandboxOf({ home, root, project: 'acme', seat: 'grok-seat', session: 'acme', cwd: start, grokHome,
+      env: { SOPS_AGE_KEY_FILE: child } });
+    writeFileSync(sandbox.file, `[profiles.${sandbox.profile}]\ndeny = ${JSON.stringify([owner])}\n`);
+    expect(writeGrokSandbox(sandbox)).toEqual({ ok: true });
+    expect(denyOf(sandbox)).toEqual([owner]);
+  });
+
   test('keeps owner globs and missing paths when generated entries disappear', () => {
     const { home, sandbox } = world();
     const generated = join(home, '.ssh');

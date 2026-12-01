@@ -95,6 +95,15 @@ function contains(parent: string, path: string): boolean {
   return from === '' || (from !== '..' && !from.startsWith(`..${sep}`) && !isAbsolute(from));
 }
 
+/** A denied folder is mounted over as read-only, with none of its original children. */
+export function hasDeniedAncestor(path: string, denied: ReadonlySet<string>): boolean {
+  for (let parent = dirname(path); parent !== path; parent = dirname(path)) {
+    if (denied.has(parent)) return true;
+    path = parent;
+  }
+  return false;
+}
+
 /** Inventory by name and metadata only. Leave the required parent directories traversable. */
 export function grokSandboxDenies(scope: GrokDenyScope): { paths: string[]; warnings: string[] } {
   const home = existing(resolve(scope.home));
@@ -224,5 +233,7 @@ export function grokSandboxDenies(scope: GrokDenyScope): { paths: string[]; warn
       }
     }
   }
-  return { paths: [...denied].sort(), warnings: [...warnings].sort() };
+  // Resolve first: a symlink under a denied folder can point to a separate path that still
+  // needs its own deny. A mount under an already masked folder cannot land in bubblewrap.
+  return { paths: [...denied].filter((path) => !hasDeniedAncestor(path, denied)).sort(), warnings: [...warnings].sort() };
 }

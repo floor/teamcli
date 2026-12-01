@@ -24,7 +24,7 @@ import { cliHookStatePath } from './cli-hook.ts';
 import { tomlString, writePrivateAtomic } from './private-file.ts';
 import { parseToml } from './toml.ts';
 import { seatMailDirIn } from '../queue/mail-tree.ts';
-import { grokCredentialPathOverrides, grokSandboxDenies, type GrokDenyScope } from './grok-sandbox-deny.ts';
+import { grokCredentialPathOverrides, grokSandboxDenies, hasDeniedAncestor, type GrokDenyScope } from './grok-sandbox-deny.ts';
 import { seatLockPath } from './seat-lock.ts';
 
 /** The filesystem root Grok reads beside its own home, and the profile TeamCLI keeps there. */
@@ -414,7 +414,8 @@ function denyField(text: string, parsed: Record<string, unknown>, profile: strin
       owner.splice(previous, 1);
     }
   }
-  const added = generated.filter((path) => !owner.includes(path));
+  const ownerPaths = new Set(owner);
+  const added = generated.filter((path) => !ownerPaths.has(path) && !hasDeniedAncestor(path, ownerPaths));
   if (!managed && added.length === 0) return null;
   const value = ['[', ...owner.map((path) => `  ${tomlString(path)},`),
     ...added.map((path) => `  ${tomlString(path)}, ${MANAGED_DENY}`), ']'].join('\n');
