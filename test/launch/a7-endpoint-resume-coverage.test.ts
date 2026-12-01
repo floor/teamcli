@@ -36,7 +36,7 @@ const ENDPOINT_URL = 'unix:///tmp/acme/endpoint.sock';
 // The seat's own line: permissions and one config pair the endpoint must keep even though the
 // attached TUI sheds the permission words.
 const LINE = 'codex -m gpt-6.1-sol -a never -s danger-full-access -c model_reasoning_effort=high';
-const RECORDED = 'ses_01h7recorded';
+const RECORDED = '01a207cc-cb97-7f40-aefb-720ca41a420e';
 // The recorded thread, selected by the product's own resume carry.
 const RESUMED = withResume('codex', LINE, RECORDED) as string;
 
@@ -47,7 +47,7 @@ const IDLE = readFileSync(new URL('../fixtures/codex/0.161.0/idle.txt', import.m
 describe('the launch seam starts the endpoint from the resumed command', () => {
   type Seen = { dir: string; session: string; seat: string; cwd?: string; config?: string[]; pane?: string };
 
-  function launchSteps(): Step[] {
+  function launchSteps(command = RESUMED, effort?: string): Step[] {
     return [
       {
         kind: 'run',
@@ -56,16 +56,33 @@ describe('the launch seam starts the endpoint from the resumed command', () => {
           do: 'launch',
           seat: 'coder',
           label: 'coder',
-          command: RESUMED,
+          command,
           pane: 'p1',
           cli: 'codex',
           cwd: '/seat/folder',
-          codexEndpoint: { dir: STATE_DIR },
+          codexEndpoint: { dir: STATE_DIR, ...(effort === undefined ? {} : { effort }) },
         },
       },
       { kind: 'skip', text: 'ready', do: { do: 'record', seat: 'coder', record: { kind: 'ready' } } },
     ];
   }
+
+  test('preloads the saved effort for the selected thread before attaching the pane', async () => {
+    const calls: string[] = [];
+    const savedLine = LINE.replace('effort=high', 'effort=medium');
+    const resumed = withResume('codex', savedLine, RECORDED) as string;
+    const host = hostOf(calls, [], []);
+    host.resumeCodexEffort = async (input) => {
+      expect(input).toEqual({ url: ENDPOINT_URL, threadId: RECORDED, effort: 'medium', model: 'gpt-6.1-sol', cwd: '/seat/folder' });
+      calls.push('resume');
+      return null;
+    };
+    await executePlan(launchSteps(resumed, 'medium'), 'acme', host);
+    expect(calls.map((call) => call.split(':')[0])).toEqual(['managed', 'resume', 'paneRun']);
+    calls.length = 0;
+    await executePlan(launchSteps(savedLine, 'medium'), 'acme', host);
+    expect(calls.map((call) => call.split(':')[0])).toEqual(['managed', 'paneRun']);
+  });
 
   function hostOf(calls: string[], said: string[], seen: Seen[]): Host {
     return {
@@ -186,7 +203,7 @@ type Did = { signals: string[]; typed: string[]; pasted: string[]; closed: strin
  *  live agent of the seat's name on another pane. */
 function makeHarness(
   fixture: Fixture,
-  opts: { liveSession?: string; phantomSession?: string; working?: boolean; endpoint?: { configs: (string[] | undefined)[] } },
+  opts: { liveSession?: string; phantomSession?: string; working?: boolean; readyScreen?: string; endpoint?: { configs: (string[] | undefined)[] } },
 ): { sources: RestartSources; did: Did } {
   const did: Did = { typed: [], signals: [], pasted: [], closed: [], created: 0, runs: [] };
   let workerAlive = true;
@@ -329,7 +346,7 @@ function makeHarness(
     workspaces: () => currentAgents().map((agent) => ({ id: agent.workspace })),
     alive: () => true,
     screen: () => opts.working ? ({ kind: 'working' }) : ({ kind: 'idle' }),
-    screenText: (_session, pane) => (pane === 'pane-old' ? oldText : newPanes.get(pane)?.text ?? IDLE),
+    screenText: (_session, pane) => (pane === 'pane-old' ? oldText : opts.readyScreen ?? newPanes.get(pane)?.text ?? IDLE),
     status: () => opts.working ? 'working' : 'idle',
     foreground: (_session, pane) => (pane === 'pane-old' && shelled ? ['zsh'] : ['codex']),
     now: () => NOW,
@@ -344,7 +361,7 @@ function makeHarness(
 
 /** A seat whose state and registry agree on the recorded conversation, in the pane whose
  *  process is still the one the state recorded. */
-function recorded(opts: { liveSession?: string; phantomSession?: string; working?: boolean } = {}, endpoint = true) {
+function recorded(opts: { liveSession?: string; phantomSession?: string; working?: boolean; readyScreen?: string } = {}, endpoint = true) {
   const fixture = makeFixture();
   const seatId = 'seat_0123456789ab';
   updateState(fixture.dir, (state) => {
@@ -389,6 +406,19 @@ const registrySession = (fixture: Fixture) =>
 const stateSession = (fixture: Fixture) => readState(fixture.dir).sessions.acme?.seats.worker?.agent_session;
 
 describe('a managed restart of a seat whose pane still runs the recorded conversation', () => {
+  test.each([false, true])('the shipped launcher receives the saved effort (fresh=%j)', async (fresh) => {
+    const { fixture, run, configs } = recorded({ liveSession: RECORDED });
+    const shipped = readFileSync(fixture.file, 'utf8')
+      .replace(`launch: ${LINE}`, 'launcher: codex\n    launch: codex\n    effort: medium\n    cwd: .');
+    writeFileSync(fixture.file, shipped);
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker', ...(fresh ? ['--fresh'] : [])], io, run.sources), io.err).toBe(0);
+    expect(configs[0]).toContain('model_reasoning_effort=medium');
+    expect(run.did.runs[0]).toContain('model_reasoning_effort=medium');
+    expect(run.did.runs[0]!.includes(`resume ${RECORDED}`)).toBe(!fresh);
+    expect(io.out).toContain('effort medium verified');
+  });
+
   test('resumes the recorded thread on an endpoint carrying the line permissions', async () => {
     const { fixture, run, configs } = recorded({ liveSession: RECORDED });
     const io = testIo(fixture.root, { kind: 'owner' });
@@ -431,11 +461,36 @@ describe('a managed restart of a seat whose pane still runs the recorded convers
     const options = { home: fixture.home, env: { TEAM_CONFIG_SOURCE: 'file' }, now: () => NOW, restart: run.sources };
     expect(await runConfig(['set', 'seats.worker.effort', 'medium', '--when-idle'], io, options), io.err).toBe(0);
     expect(io.out).toContain('restarted with its conversation');
+    expect(io.out).toContain('effort medium verified');
     expect(readFileSync(fixture.file, 'utf8')).toContain('effort: medium');
     expect(configs[0]).toContain('model_reasoning_effort=medium');
     expect(run.did.runs[0]).toContain(`resume ${RECORDED}`);
     expect(run.did.runs[0]).toContain('model_reasoning_effort=medium');
     expect(stateSession(fixture)).toBe(RECORDED);
+  });
+
+  test.each([
+    ['xhigh', 'running xhigh'],
+    ['', 'running effort could not be read'],
+  ])('reports a saved effort when the restarted screen shows %j', async (shown, reason) => {
+    const { fixture, run } = recorded({ liveSession: RECORDED, readyScreen: IDLE.replace('Sol medium ·', `Sol ${shown} ·`) });
+    const options = { home: fixture.home, env: { TEAM_CONFIG_SOURCE: 'file' }, now: () => NOW, restart: run.sources };
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runConfig(['set', 'seats.worker.effort', 'medium'], io, options), io.err).toBe(0);
+    const restarted = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker', '--json'], restarted, run.sources), restarted.err).toBe(0);
+    expect(JSON.parse(restarted.out).notes).toContain(`team restart: worker: effort medium saved, not applied (${reason})`);
+    expect(stateSession(fixture)).toBe(RECORDED);
+  });
+
+  test('a JSON effort edit reports the restart read-back', async () => {
+    const { fixture, run } = recorded({ liveSession: RECORDED, readyScreen: IDLE.replace('Sol medium ·', 'Sol xhigh ·') });
+    const options = { home: fixture.home, env: { TEAM_CONFIG_SOURCE: 'file' }, now: () => NOW, restart: run.sources };
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runConfig(['set', 'seats.worker.effort', 'medium', '--when-idle', '--json'], io, options), io.err).toBe(0);
+    expect(JSON.parse(io.out).restarts).toEqual([
+      { seat: 'worker', state: 'restarted', effort_note: 'effort medium saved, not applied (running xhigh)' },
+    ]);
   });
 
   test('a working seat keeps its pane and records the effort for a later start', async () => {

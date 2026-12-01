@@ -71,6 +71,11 @@ runs on its own when the out-of-order tail is idle, or this command's answer car
 hint line — [`team order`](order.md) says how the pass decides, and how the sidebar policy's
 manage word silences it.
 
+For a managed Codex seat with a saved effort, the app server loads the selected conversation
+with that effort before the pane attaches. Once the seat is ready, restart checks the effort
+shown on its status row. A different or unreadable value is reported as “saved, not applied”,
+with the reason in `notes` for `--json`.
+
 ## After a restore
 
 The team a restart reads is proven by one of three authorities, in order: the team this session

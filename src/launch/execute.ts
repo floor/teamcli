@@ -29,7 +29,7 @@ import type { CliWatcher } from './cli-hook.ts';
 import { appendOnLaunchLine } from './cli-scope.ts';
 import { inboxLive } from '../mcp/inbox.ts';
 import { recordCarriedBrief } from './carried-brief.ts';
-import { codexLineModel, startStandingThread, startStandingTurn, type StandingThread, type StandingThreadInput } from './codex-standing-thread.ts';
+import { codexLineModel, resumeCodexEffort, startStandingThread, startStandingTurn, type ResumeEffortInput, type StandingThread, type StandingThreadInput } from './codex-standing-thread.ts';
 import { mailFirstTurn } from './first-turn.ts';
 import { seatDropDir } from '../queue/mail-tree.ts';
 import { codexCommandHasFlag, codexEndpointConfig, codexEndpointStartConfig, IDLE_POLL_MS, remoteCodexCommand, type Op, type Step, type UpSeat } from './plan.ts';
@@ -122,6 +122,7 @@ export type Host = {
   /** Starts a fresh seat's thread with its standing instructions on its endpoint. The shipped one
    *  speaks the app-server protocol over the socket (`startStandingThread`). */
   standingThread?(input: StandingThreadInput): Promise<StandingThread>;
+  resumeCodexEffort?(input: ResumeEffortInput): Promise<string | null>;
   /** Starts a turn on that thread, for mail that landed during the launch (`startStandingTurn`). */
   standingTurn?(input: { url: string; threadId: string; text: string }): Promise<{ ok: true } | { ok: false; why: string }>;
   /** The home the message key lives under, for the signed read of a brief a thread carries. */
@@ -2063,16 +2064,32 @@ export async function executePlan(
           }
         }
         if (op.codexEndpoint !== undefined) {
+          const effort = op.codexEndpoint.effort;
           const config = codexEndpointStartConfig(op.command, op.desktopControl !== false);
           const read = host.managedCodexEndpoint === undefined
             ? { kind: 'unmanaged' as const, why: 'this launch starts no managed Codex endpoint' }
             : await host.managedCodexEndpoint({ dir: op.codexEndpoint.dir, session, seat: op.seat, config, ...(here ? { pane: here.pane } : {}), ...(op.cwd === undefined ? {} : { cwd: op.cwd }) });
           if (read.kind === 'up') {
+            const model = codexLineModel(command);
+            const threadId = namedResumeTarget('codex', command);
+            if (effort !== undefined && /^[a-z]+$/.test(effort) && threadId !== null && threadId !== '') {
+              const problem = await (host.resumeCodexEffort ?? resumeCodexEffort)({
+                url: read.url,
+                threadId,
+                effort,
+                ...(model === null ? {} : { model }),
+                ...(op.cwd === undefined ? {} : { cwd: op.cwd }),
+              });
+              if (problem !== null) {
+                const said = `${op.seat}: could not confirm effort ${effort} before attaching (${problem})`;
+                hold(op.seat, `${said}\n`);
+                host.log(op.seat, said);
+              }
+            }
             // A fresh seat's rules reach its thread over the endpoint's socket, and the TUI attaches
             // to that thread. If it cannot be started, the seat takes them as its first turn.
             let prompt: string | undefined;
             if (op.standingRules !== undefined) {
-              const model = codexLineModel(command);
               const thread = await (host.standingThread ?? startStandingThread)({
                 url: read.url,
                 instructions: op.standingRules,

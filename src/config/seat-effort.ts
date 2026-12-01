@@ -319,7 +319,7 @@ export async function writeSeatSettings(input: EffortInput | ModelInput, io: Io,
     });
     if (verdict !== null) return refused(verdict);
   }
-  const restarts: Array<{ seat: string; state: 'restarted' | 'later' }> = [];
+  const restarts: Array<{ seat: string; state: 'restarted' | 'later'; effort_note?: string }> = [];
   const applied: Array<{ seat: string; state: 'applied' | 'saved-not-applied'; reason?: string }> = [];
   const livePlan = live && input.dry ? selected.map(({ seat }) => ({ seat: seat.name, mode: profileFor(seat.cli)?.liveEffort.kind ?? 'none' })) : null;
   if (anchors.size > 0) {
@@ -341,9 +341,10 @@ export async function writeSeatSettings(input: EffortInput | ModelInput, io: Io,
     const { runRestart } = await import('../commands/restart.ts');
     for (const { seat } of selected) {
       const idleSession = target.binding === undefined ? undefined : { root, session: target.binding.session };
+      let effortNote: string | undefined;
       const result = await runRestart([seat.name], { ...io, cwd: root, ...(json ? { stdout: () => {}, stderr: () => {} } : {}) }, sources.restart,
-        { idleOnly: true, ...(idleSession === undefined ? {} : { idleSession }) });
-      restarts.push({ seat: seat.name, state: result === 0 ? 'restarted' : 'later' });
+        { idleOnly: true, ...(idleSession === undefined ? {} : { idleSession }), onEffortReadBack: (note) => { effortNote = note; } });
+      restarts.push({ seat: seat.name, state: result === 0 ? 'restarted' : 'later', ...(effortNote === undefined ? {} : { effort_note: effortNote }) });
     }
   }
   if (json) writeJson(io, 'team.config-edit', { format: 1, verb: 'set', path: changes.length === 1 ? `seats.${changes[0]!.seat}.${input.kind}` : null, changed, source: target.source, comments_kept: commentsKept, dry_run: input.dry, ...(input.kind === 'effort' ? { effort: efforts } : { model: models }), restarts, ...(live ? { live: livePlan ?? applied } : {}), ...(draftProblem === null ? {} : { problem: draftProblem }) });

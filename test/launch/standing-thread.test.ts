@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CARRIED_BRIEF_READ_BY, recordCarriedBrief } from '../../src/launch/carried-brief.ts';
-import { codexLineModel, STANDING_THREAD_MARK, startStandingThread } from '../../src/launch/codex-standing-thread.ts';
+import { codexLineModel, resumeCodexEffort, STANDING_THREAD_MARK, startStandingThread } from '../../src/launch/codex-standing-thread.ts';
 import type { RpcCall, RpcSession } from '../../src/launch/codex-thread-release.ts';
 import { executePlan, type Host } from '../../src/launch/execute.ts';
 import { mailFirstTurn } from '../../src/launch/first-turn.ts';
@@ -66,6 +66,24 @@ describe('the standing thread', () => {
     expect(codexLineModel('codex -a never')).toBeNull();
     expect(codexLineModel("codex -- '-m not-a-flag'")).toBeNull();
   });
+});
+
+test('a resumed thread confirms both its identity and the saved reasoning effort', async () => {
+  const resume = (id: string, effort?: string) => resumeCodexEffort({
+    url: URL, threadId: THREAD, effort: 'medium', model: 'gpt-6.2-sol', cwd: '/seat/folder',
+    rpc: async (socket, calls) => {
+      expect(socket).toBe('/tmp/acme/app.sock');
+      expect(calls).toEqual([{
+        method: 'thread/resume',
+        params: { threadId: THREAD, config: { model_reasoning_effort: 'medium' }, model: 'gpt-6.2-sol', cwd: '/seat/folder' },
+      }]);
+      return { ok: true, replies: [{ ok: true, result: { thread: { id }, reasoningEffort: effort } }] };
+    },
+  });
+  expect(await resume(THREAD, 'medium')).toBeNull();
+  expect(await resume(THREAD, 'xhigh')).toContain('did not read back the saved effort');
+  expect(await resume(THREAD)).toContain('did not read back the saved effort');
+  expect(await resume('other', 'medium')).toContain('did not name the selected conversation');
 });
 
 function launchSteps(extra: { standingPrompt?: string; awaitInbox?: string; standingRoot?: string } = {}): Step[] {

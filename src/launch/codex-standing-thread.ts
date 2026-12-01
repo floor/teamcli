@@ -32,6 +32,38 @@ export type StandingThreadInput = {
   rpc?: typeof codexRpcSession;
 };
 
+export type ResumeEffortInput = {
+  url: string;
+  threadId: string;
+  effort: string;
+  model?: string;
+  cwd?: string;
+  rpc?: typeof codexRpcSession;
+};
+
+/** Load the existing thread with its saved effort before the TUI joins it. The startup `-c`
+ *  establishes a fresh thread's default. A resumed rollout keeps its previous turn's effort
+ *  unless the cold `thread/resume` request overrides it. */
+export async function resumeCodexEffort({ url, threadId, effort, model, cwd, rpc = codexRpcSession }: ResumeEffortInput): Promise<string | null> {
+  if (!url.startsWith('unix:///')) return 'its app-server is not on a Unix socket';
+  if (!THREAD_ID.test(threadId)) return 'the selected conversation is not a Codex thread ID';
+  const resumed = await rpc(url.slice('unix://'.length), [{
+    method: 'thread/resume',
+    params: {
+      threadId,
+      config: { model_reasoning_effort: effort },
+      ...(model === undefined ? {} : { model }),
+      ...(cwd === undefined ? {} : { cwd }),
+    },
+  }], START_TIMEOUT_MS);
+  if (!resumed.ok) return 'its app-server could not load and confirm the conversation with the saved effort';
+  const reply = resumed.replies[0];
+  if (reply?.ok !== true) return 'its app-server could not confirm the saved effort';
+  const reading = reply.result as { thread?: { id?: unknown }; reasoningEffort?: unknown } | null;
+  if (reading?.thread?.id !== threadId) return 'its app-server did not name the selected conversation';
+  return reading.reasoningEffort === effort ? null : 'its app-server did not read back the saved effort';
+}
+
 /** The model a Codex line names. A thread started here is the seat's, so it must start on the
  *  line's model: an attached TUI does not change the model of a thread that is already loaded. */
 export function codexLineModel(command: string): string | null {
