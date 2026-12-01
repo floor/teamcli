@@ -26,6 +26,7 @@ import {
   describeCaller,
   detachedRefusal,
   judgeCallerIn,
+  mayChangeTeamVerdict,
   standingOf,
   walkCaller,
   type Caller,
@@ -183,8 +184,12 @@ export async function runAck(argv: string[], io: Io, host: AckHost): Promise<num
   }
   const { team, root } = loaded;
   const dir = dirname(loaded.path);
-  const session = team.session;
-  const judged = judgeCallerIn(io, dir, team);
+  // The receiving pane can belong to a session the launch overrode. Search that one inbox,
+  // using the same proven placement for the lookup, receipt and any grant binding.
+  const judged = judgeCallerIn(io, dir, team, (caller, at) => caller.kind === 'seat'
+    ? callerVerdict(caller, caller.name, at)
+    : mayChangeTeamVerdict(caller, team, at));
+  const { session } = judged;
   const standing = standingOf(dir, judged.session, judged.caller);
   // The caller the placement checks judge is the one placed in the session judged, exactly as
   // `team reply` reads it: a seat that acknowledged from its own pane is that seat, and a caller

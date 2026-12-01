@@ -33,7 +33,7 @@ describe('a send to a withdrawn channel', () => {
     // The re-send scheduler owns the stored record: queued, never "not delivered".
     expect(code).toBe(0);
     expect(doc.status).toBe('queued');
-    expect(doc.action_summary).toContain(`${SEAT}: queued: delivery 1 will follow (re-send until acked); do not resend`);
+    expect(doc.action_summary).toContain(`${SEAT}: queued: delivery 1 will follow (up to two automatic reoffers); do not resend`);
     expect(JSON.stringify(doc)).not.toContain('not delivered');
     expect(doc.delivery.find((leg) => leg.leg === 'channel')).toEqual({ leg: 'channel', state: 'skipped', reason: send.CHANNEL_WITHDRAWN });
     expect(JSON.stringify(doc)).toContain('its channel is not proven');

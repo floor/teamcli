@@ -17,8 +17,8 @@
 // written is unknown, and no copy leaves (the record stays due; R2.2 X3 defer).
 //
 // Retry (R3.4): a stamped record that is not settled is due again once `backoff(n)` has passed
-// since its newest attempt: 60 s, doubling, capped at 30 minutes, with no attempt limit and no
-// last day. The send's own delivery is the first attempt; each re-send attempt is reserved
+// since its newest attempt: 60 s, doubling, capped at 30 minutes, for two automatic reoffers.
+// The send's own delivery is the first attempt; each re-send attempt is reserved
 // durably beside the history (`.exposures/<id>/.attempt-<k>`) before it is dispatched, so two
 // hosts never dispatch the same attempt. One scheduler asks `resendDue` (src/queue/resend.ts).
 //
@@ -40,7 +40,7 @@ export type CopyLeg = 'channel' | 'typed' | 'native' | 'socket' | 'webhook' | 'r
  *  history race for the same name, and exactly one of them wins it. */
 const COPY_NAME = /^([1-9][0-9]{0,8})$/;
 
-/** First retry after 60 s, doubling, never longer than 30 minutes; no attempt limit. */
+/** First retry after 60 s, doubling, never longer than 30 minutes. */
 export const FIRST_BACKOFF_MS = 60_000;
 export const MAX_BACKOFF_MS = 30 * 60_000;
 
@@ -361,6 +361,9 @@ export function firstChannelOffer(dropDir: string, id: string, arrivedMs: number
  */
 const ATTEMPT_NAME = /^\.attempt-([1-9][0-9]{0,8})$/;
 
+/** Automatic offers after the initial send. Exhaustion leaves the inbox record unread. */
+export const MAX_RESEND_ATTEMPTS = 2;
+
 export type AttemptLedger = { attempts: number; lastMs: number | null };
 
 /** The scheduler's attempts so far and the newest one's time. A folder that cannot be listed is
@@ -470,12 +473,13 @@ export function takeExactCopyNumber(dropDir: string, id: string, leg: CopyLeg, n
  * after a reservation still spaces the next one.
  */
 export function resendDue(dropDir: string, id: string, nowMs: number, arrivedMs: number | null, adapterChanged = false): boolean {
+  const ledger = attemptLedger(dropDir, id);
+  if (ledger.attempts >= MAX_RESEND_ATTEMPTS) return false;
   // The Claude adapter §2.3: a record whose newest offer went by the channel, at a seat that is
   // now unproven, is due at once, so the pointer follows within one sweep.
   if (adapterChanged) return true;
   const seen = copyHistory(dropDir, id);
   const lastCopy = seen === 'unknown' ? null : seen.lastMs;
-  const ledger = attemptLedger(dropDir, id);
   const times = [lastCopy, ledger.lastMs, arrivedMs].filter((one): one is number => one !== null);
   if (times.length === 0) return true;
   return nowMs - Math.max(...times) >= backoffMs(1 + ledger.attempts);
@@ -494,7 +498,8 @@ const BODY_LEGS: readonly CopyLeg[] = ['read', 'typed', 'native', 'socket', 'web
  * marker). A pointer, or a channel number reserved for a push that never left, hands no body
  * over and never delays the hook. With no handoff the record is due; otherwise it is due once the
  * newest handoff is older than `backoffMs(handoffs)`: 60 s after the first, doubling, capped at
- * 30 minutes. A history that cannot be read is due: the record is shown, never hidden.
+ * 30 minutes, and stops after the first handoff and two reoffers. Explicit inbox reads still
+ * serve the record. A history that cannot be read is due: the record is shown, never hidden.
  */
 export function rereadDue(dropDir: string, id: string, nowMs: number, channelBodyLeft = false): boolean {
   const folder = historyFolder(dropDir, id);
@@ -527,6 +532,7 @@ export function rereadDue(dropDir: string, id: string, nowMs: number, channelBod
   }
   const newestChannel = copies.filter((one) => one.leg === 'channel').sort((a, b) => b.n - a.n)[0];
   const handoffs = copies.filter((one) => (BODY_LEGS as readonly string[]).includes(one.leg) || (channelBodyLeft && one === newestChannel));
+  if (handoffs.length > MAX_RESEND_ATTEMPTS) return false;
   if (handoffs.length === 0) return true;
   const lastMs = Math.max(...handoffs.map((one) => one.atMs));
   return nowMs - lastMs >= backoffMs(handoffs.length);

@@ -29,7 +29,7 @@ test('an active Claude send is queued for delivery 1, with no failure wording or
   const io = owner(at.root);
   const code = await runSend(['helper', 'one durable message'], io, host(at));
   expect(code).toBe(0);
-  expect(io.out).toContain(`helper: queued: delivery 1 will follow (re-send until acked); do not resend (id ${ID})`);
+  expect(io.out).toContain(`helper: queued: delivery 1 will follow (up to two automatic reoffers); do not resend (id ${ID})`);
   expect(io.err).toBe('');
   expect(io.out).not.toContain('not delivered');
   expect(recordStampAt(folder(at), ID)).toBe(true);
@@ -56,7 +56,7 @@ test('a busy Claude record uses the same queued acceptance', async () => {
   try {
     const io = owner(at.root);
     expect(await runSend(['helper', 'one queued message'], io, host(at))).toBe(0);
-    expect(io.out).toContain('queued: delivery 1 will follow (re-send until acked); do not resend');
+    expect(io.out).toContain('queued: delivery 1 will follow (up to two automatic reoffers); do not resend');
     expect(io.err).toBe('');
   } finally { lock.release(); }
 });

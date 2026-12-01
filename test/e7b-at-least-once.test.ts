@@ -319,7 +319,7 @@ describe('a copy has one header line: who wrote it, then the start of the messag
   });
 });
 
-describe('retry: due from history, no attempt cap (R3.4)', () => {
+describe('retry: due from delivery history', () => {
   test('backoff doubles from 60 s and stays at 30 minutes', () => {
     expect(backoffMs(1)).toBe(60_000);
     expect(backoffMs(2)).toBe(120_000);
