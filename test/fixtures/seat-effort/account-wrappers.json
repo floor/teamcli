@@ -1,0 +1,7 @@
+[
+  {"machine":"macOS Floor","seat":"mac-codex","cli":"codex","vendor":"openai","model":"GPT Sol","version":"6.2","launch":"zsh ~/.config/team/floor/tools/as-account.sh codex -m gpt-6.2-sol -c model_reasoning_effort=high"},
+  {"machine":"macOS Floor","seat":"mac-agy","cli":"antigravity","vendor":"google","model":"Gemini Argon","version":"4","launch":"zsh ~/.config/team/floor/tools/as-account.sh agy --model gemini-4-argon-high"},
+  {"machine":"Hetzner vlist.io","seat":"linux-codex","cli":"codex","vendor":"openai","model":"GPT Astra","version":"6.2","launch":"zsh ~/.config/team/floor/tools/as-account.sh codex -m gpt-6.2-astra -c model_reasoning_effort=high"},
+  {"machine":"Hetzner vlist.io","seat":"linux-cursor","cli":"cursor","vendor":"xai","model":"Grok","version":"4.7","launch":"zsh ~/.config/team/floor/tools/as-account.sh cursor-agent --model grok-4.7-high"},
+  {"machine":"Hetzner vlist","seat":"linux-claude","cli":"claude-code","vendor":"anthropic","model":"Claude Opus","version":"5.5","launch":"zsh ~/.config/team/floor/tools/as-account.sh claude --model claude-opus-5-5 --effort high"}
+]

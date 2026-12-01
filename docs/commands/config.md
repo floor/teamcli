@@ -21,9 +21,13 @@ team config set --from seat-efforts.yaml --when-idle
 
 The YAML file is a map from `seats.<seat>.effort` to a level. TeamCLI validates the whole batch
 before writing and records each change with the caller and the old and new levels. The saved
-level applies on the next launch or restore. If a launch line contains the effort, its effort
-word changes in the same write. A script must pass the effort through to the CLI. TeamCLI
-refuses endpoints that take no effort and leaves CLI-wide defaults alone.
+level applies on the next launch or restore. If the CLI arguments name a single effort,
+TeamCLI changes that word in the same write, including when a wrapper precedes the CLI. Adding
+an effort word to a wrapper requires proof that the wrapper forwards it. TeamCLI refuses
+endpoints that take no effort and leaves CLI-wide defaults alone.
+
+A dry run lists a verdict for each requested seat. It exits 1 if any seat is refused. A write
+applies the whole batch only after every seat passes validation.
 
 `--when-idle` restarts a seat with its recorded conversation only when its input box is empty
 and its pane is idle. TeamCLI lists seats left for a later start. `team status --all` shows the

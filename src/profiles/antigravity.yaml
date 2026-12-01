@@ -201,6 +201,10 @@ models:
       ignore_case: true
       model: 'Gemini {2:title}'
       version: '{1}'
+    - match: '^gemini-(flash|pro|argon)-([0-9]+(?:\.[0-9]+)?)(?:-(high|medium|low))?$'
+      ignore_case: true
+      model: 'Gemini {1:title}'
+      version: '{2}'
 status_model:
   - match: '(?:^|[\s·|])Gemini\s+([0-9]+(?:\.[0-9]+)*)\s+(Flash|Pro|Argon)\b'
     ignore_case: true
