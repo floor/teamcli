@@ -96,6 +96,7 @@ import { readLoadedCodexThreads, type CodexLoadedThreadsRead } from '../daemon/p
 import { inspectRecordedCodexEndpoint, readRecordedCodexEndpoint } from '../daemon/presence/endpoint-record.ts';
 import { currentBriefClaim, currentBriefEpochs, deliverBriefForAttribution, GENERAL_BRIEF_SHA256, walkBriefDeliveries } from '../launch/general-brief.ts';
 import { cliExitedInRecordedShell, launchedIdentity, paneHoldsOnlyShell, paneHoldsShell, replacedSeat, seatProcessVerdict } from '../launch/identity.ts';
+import { priorPresence, provisionalBindings } from '../launch/provisional.ts';
 import { codexThreadFreeFor, shippedCodexThreadWait, type ThreadWait } from '../launch/codex-thread-release.ts';
 import { CHANNEL_RESTORE_STEP_MS, CHANNEL_RESTORE_WINDOW_MS, liveConversationElsewhere, restoredBypassesLauncher, restorePaneBusy, restoreProof, restoreRelaunch, restoreWorktreeOf, unreadyRestoreProof, paneInOwnWorktree, type RestoreProof, type RestoreWorktree } from '../launch/restore-proof.ts';
 import { signInStop } from '../launch/named-dialog.ts';
@@ -714,7 +715,10 @@ function unidentifiedHold(
 ): string | null {
   if (recorded.launched || !recorded.pane) return null;
   const proc = processes[seat.name];
-  const repair = unidentifiedRepair(team, seat.name);
+  const repair = recorded.stage === 'launched' && recorded.pane_shell_start !== undefined
+    && proc?.shell === recorded.pane_shell && paneHoldsOnlyShell(proc)
+    ? `team restart ${seat.name} checks the recorded shell and starts the seat there`
+    : unidentifiedRepair(team, seat.name);
   if (paneHoldsShell(proc ?? null)) {
     return `its pane runs no CLI and its process was never recorded (${repair})`;
   }
@@ -4869,6 +4873,8 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       }
     }
     const now = () => sources.now?.() ?? launch.now();
+    const bindings = provisionalBindings(dir, session, sources.home, loaded.path,
+      (name, prior) => priorPresence(prior, mintedBindings.get(name), priorBindings.get(name)));
     // Lead restore-under-load brief, 2026-11-11: reuse the existing --serial one-seat window
     // for restore batches. The existing allow guard re-reads load before each start; ordinary
     // interactive launches retain their existing headroom-based concurrency.
@@ -4892,13 +4898,15 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     const writeWaiting = (name: string, waiting: WaitingRecord, pane: string, workspace?: string, proven?: SeatState['launched']): void => {
       if (restoreKeepOf(name) !== undefined) return;
       const identity = proven ?? launchedIdentity(launch.processInfo?.(session, pane, true) ?? null);
+      let replaced: string | undefined;
       updateState(dir, (file) => {
         const current = (file.sessions[session] ??= emptySession());
+        if (!bindings.canWrite(name, current.seats[name])) return;
         const prior = current.seats[name] ?? { stage: 'launched' as const };
         const retained = current.retained_seats?.[name];
         if (current.retained_seats?.[name]) delete current.retained_seats[name];
         const id = prior.id ?? retained?.id ?? mintSeatId();
-        current.seats[name] = {
+        const next: SeatState = {
           ...prior,
           id,
           waiting,
@@ -4906,7 +4914,14 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
           ...(workspace ? { workspace } : {}),
           ...(identity ? { launched: identity } : {}),
         };
+        const binding = bindings.record(current, name, next, false, true);
+        if (!binding.ok) return;
+        replaced = binding.priorPane;
+        current.seats[name] = next;
+        if (binding.publishedPane !== undefined) current.launched_file = loaded.path;
       });
+      if (replaced !== undefined) forgetLaunchedPane(sources.home, replaced, session);
+      bindings.publish(name);
     };
     // The pane this run's own command stands in, when the caller's placement names one, or the
     // environment hint when the placement does not: a sweep or close-leftover must never close
@@ -5104,8 +5119,10 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       record(name, patch) {
         if (restoreKeepOf(name) !== undefined) return;
         let replaced: string | undefined;
+        let placed: string | undefined;
         updateState(dir, (file) => {
           const current = (file.sessions[session] ??= emptySession());
+          if (!bindings.canWrite(name, current.seats[name])) return;
           const prior = current.seats[name] ?? { stage: patch.stage };
           const retained = current.retained_seats?.[name];
           if (current.retained_seats?.[name]) delete current.retained_seats[name];
@@ -5162,18 +5179,22 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
           // not move with the seat: a later `up` would treat those pids as this pane's, and
           // either refuse a healthy seat or adopt a stranger. A patch that names the new
           // identity writes it; one that does not leaves the field empty until the pane is read.
-          if (patch.pane && prior.pane && patch.pane !== prior.pane && rest.launched === undefined) delete seat.launched;
-          if (patch.stage === 'ready' && patch.sandbox_unapplied === undefined) delete seat.sandbox_unapplied;
-          current.seats[name] = seat;
-          if (patch.pane) {
-            replaced = prior.pane !== patch.pane ? prior.pane : undefined;
-            current.launched_file = loaded.path;
+          if (patch.pane && prior.pane && patch.pane !== prior.pane) {
+            if (rest.launched === undefined) delete seat.launched;
+            if (rest.pane_shell === undefined) delete seat.pane_shell;
+            if (rest.pane_shell_start === undefined) delete seat.pane_shell_start;
           }
+          if (patch.stage === 'ready' && patch.sandbox_unapplied === undefined) delete seat.sandbox_unapplied;
+          const binding = bindings.record(current, name, seat, patch.createdWorkspace === true);
+          if (!binding.ok) return;
+          replaced = binding.priorPane;
+          current.seats[name] = seat;
+          placed = binding.publishedPane ?? patch.pane;
+          if (placed !== undefined && binding.provisional !== true) current.launched_file = loaded.path;
         });
-        if (patch.pane) {
-          if (replaced) forgetLaunchedPane(sources.home, replaced, session);
-          noteLaunchedPane(sources.home, loaded.path, patch.pane, session);
-        }
+        if (replaced !== undefined) forgetLaunchedPane(sources.home, replaced, session);
+        if (placed !== undefined) noteLaunchedPane(sources.home, loaded.path, placed, session);
+        bindings.publish(name);
       },
       // A seat found at a dialog by a run with no terminal (`keep`): the wait is recorded and
       // the seat left for a lead to finish, exactly as `team restart` and `team add` leave one.
@@ -5197,27 +5218,33 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
         // written back before the launch's own records, so every later record carries it.
         const successor = mintedBindings.get(name);
         if (successor !== undefined) {
-          updateState(dir, (file) => {
+          const recorded = updateState(dir, (file) => {
             const one = (file.sessions[session] ??= emptySession());
             const current = one.seats[name];
+            if (!bindings.canWrite(name, current)) return false;
             if (current === undefined) one.seats[name] = { stage: 'launched', presence_binding: successor };
             else current.presence_binding = successor;
-          });
+            return true;
+          }, { writeWhen: (recorded) => recorded });
+          if (!recorded) return;
         }
-        const began = beginSession({
-          home: sources.home,
-          root,
-          team,
-          session,
-          seat,
-          pane: started.pane,
-          ...(started.workspace === undefined ? {} : { workspace: started.workspace }),
-          ...(started.cli_session === undefined ? {} : { cli_session: started.cli_session }),
-          ...(started.containment === undefined ? {} : { containment: started.containment }),
-          ...(started.replaces === undefined ? {} : { replaces: started.replaces }),
-          now: now(),
+        const startedAt = now();
+        bindings.onPublish(name, () => {
+          const began = beginSession({
+            home: sources.home,
+            root,
+            team,
+            session,
+            seat,
+            pane: started.pane,
+            ...(started.workspace === undefined ? {} : { workspace: started.workspace }),
+            ...(started.cli_session === undefined ? {} : { cli_session: started.cli_session }),
+            ...(started.containment === undefined ? {} : { containment: started.containment }),
+            ...(started.replaces === undefined ? {} : { replaces: started.replaces }),
+            now: startedAt,
+          });
+          if ('note' in began) logLine(dir, 'up', callerLabel(caller), `${name}: ${began.note}`, now());
         });
-        if ('note' in began) logLine(dir, 'up', callerLabel(caller), `${name}: ${began.note}`, now());
       },
       running(name) {
         if (running.some((item) => item.name === name)) return;
@@ -5226,6 +5253,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       },
       drop(name) {
         if (restoreKeepOf(name) !== undefined) return false;
+        if (bindings.drop(name)) return;
         let pane: string | undefined;
         updateState(dir, (file) => {
           const current = file.sessions[session];
@@ -5440,11 +5468,15 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
         }
       },
       restoreGuard: (name: string) => {
+        const changed = bindings.guard(name);
+        if (changed !== null) return changed;
         const seat = team.seats.find((one) => one.name === name);
         const hold = accountQuotaHold(sources.home, quotaSeat(root, session, seat), readAt());
         return hold === undefined ? restoreKeepOf(name)?.reason ?? null : accountQuotaWords(hold);
       },
       ...(internal?.isClosing ? { isClosing: internal.isClosing } : {}),
+    }).finally(() => {
+      for (const name of bindings.restoreUnfinished()) logLine(dir, 'up', callerLabel(caller), `${name}: restored its prior pane binding after the failed launch`, now());
     });
     internal?.onReport?.(daemonLine === '' ? report : { ...report, daemonHostNote: daemonLine });
     // A fresh install minted a binding for every seat this run planned to launch. A seat whose
@@ -5457,6 +5489,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     // went with its pane, so no process carries that binding any more: an entry the relaunch wrote
     // must not be given it back when the line never ran.
     for (const name of launchedSeats) {
+      if (bindings.unfinished(name)) continue;
       if (startedSeats.has(name)) continue;
       if (droppedSeats.has(name)) restorePresenceBinding(dir, session, name, undefined);
       else restorePresenceBinding(dir, session, name, priorBindings.get(name));
@@ -5480,7 +5513,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
         // the gate's pane as actor, the one command `up` — never the pane as signer.
         ...(delegated === null ? {} : { delegated: { actor: delegated, command: 'up' as const } }),
       },
-      team.seats.filter((seat) => restoreKeepOf(seat.name) === undefined).map((seat) => {
+      team.seats.filter((seat) => restoreKeepOf(seat.name) === undefined && !bindings.unfinished(seat.name)).map((seat) => {
         const held = afterwards[seat.name];
         const readyPane = held?.stage === 'ready' ? (held.pane ?? null) : null;
         // A launch this run positively started (its line ran, `sessionStarted`) and left short of
@@ -5521,7 +5554,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       if (seat.stopped || seat.human || !profileFor(seat.cli)) return false;
       // `--retie` left this seat out on purpose: it is reported, not pending.
       if (seats.some((planned) => planned.name === seat.name && planned.retieSkip !== undefined)) return false;
-      return afterwards[seat.name]?.stage !== 'ready';
+      return bindings.unfinished(seat.name) || afterwards[seat.name]?.stage !== 'ready';
     });
     // The sweep's outcome summary: ready-confirmed repairs, working skips, and refusals with
     // per-seat reasons, emitted once per pass even on 0/0/0.

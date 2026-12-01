@@ -687,6 +687,58 @@ describe('the fixture temp folder', () => {
 });
 
 describe('team restart <seat>', () => {
+  test.each(['shell', 'live', 'unreadable', 'draft', 'launch refusal'] as const)('the lead repairs a launch shell only with safe evidence (%s)', async (evidence) => {
+    const fixture = makeFixture();
+    const folder = join(fixture.home, '.config', 'team', 'lobby', 'worker');
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    updateState(fixture.dir, (state) => {
+      const session = (state.sessions.acme ??= emptySession());
+      session.seats.lead = { stage: 'ready', pane: 'pane-lead', workspace: 'ws-lead' };
+      session.seats.worker = { stage: 'launched', pane: 'pane-recorded', workspace: 'ws-recorded', pane_shell: 400, pane_shell_start: 7, start_cwd: folder };
+    });
+    const { sources, did } = makeHarness(fixture);
+    const before = readState(fixture.dir).sessions.acme?.seats.worker;
+    const prompt = '~/acme\n❯ ';
+    let started = false;
+    let named = false;
+    const priorList = sources.agents;
+    sources.agents = (session) => {
+      const list = priorList(session) ?? [];
+      if (started) list.push({ name: named ? 'worker' : null, agent: 'claude-code', pane: 'pane-recorded', workspace: 'ws-recorded', status: 'idle', cwd: folder });
+      return list;
+    };
+    sources.upLaunch.agents = sources.agents;
+    sources.upLaunch.workspacePanes = (_session, workspace) => workspace === 'ws-recorded' ? ['pane-recorded'] : ['pane-old'];
+    sources.upLaunch.processStartOf = () => 7;
+    sources.upLaunch.processInfo = (_session, pane) => pane === 'pane-recorded' ? { shell: 400, foreground: [started ? 401 : 400] }
+      : pane === 'pane-old' && evidence !== 'unreadable' ? { shell: 300, foreground: [evidence === 'live' ? 301 : 300] } : null;
+    sources.upLaunch.paneText = (_session, pane) => pane !== 'pane-recorded' ? prompt
+      : started ? IDLE : evidence === 'draft' ? `${prompt}some text` : prompt;
+    sources.screenText = (session, pane) => sources.upLaunch.paneText(session, pane) ?? undefined;
+    sources.upLaunch.shellBack = (_session, pane) => pane === 'pane-recorded' ? !started : pane === 'pane-old';
+    sources.upLaunch.paneRun = (_session, pane, command) => {
+      expect(pane).toBe('pane-recorded');
+      did.runs.push(command);
+      if (evidence === 'launch refusal') return false;
+      started = true;
+      return true;
+    };
+    sources.upLaunch.renameAgent = (_session, pane) => {
+      expect(pane).toBe('pane-recorded');
+      named = true;
+      return true;
+    };
+    const io = testIo(fixture.root, { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'acme' });
+    expect(await runRestart(['worker'], io, sources), io.err).toBe(evidence === 'shell' ? 0 : 1);
+    expect(did.runs).toHaveLength(evidence === 'shell' || evidence === 'launch refusal' ? 1 : 0);
+    expect(did.signals).toEqual([]);
+    expect(did.closed).toEqual([]);
+    expect(did.created).toBe(0);
+    const after = readState(fixture.dir).sessions.acme?.seats.worker;
+    if (evidence === 'shell') expect(after).toMatchObject({ pane: 'pane-recorded', stage: 'ready' });
+    else expect(after).toEqual(before);
+  });
+
   test('a seat whose CLI exits back to its shell is relaunched in the same pane, keeping its sidebar place', async () => {
     // Owner, 2026-11-13: a restarted seat moved to the end of the sidebar, because the restart
     // closed its workspace and opened a new one. A clean exit now leaves the pane at its shell and
