@@ -1,4 +1,4 @@
-import { copyHistory, deliveryHeader, EXPOSURES, takeCopyNumber, wrapCopy } from '../queue/handover.ts';
+import { attemptLedger, copyHistory, deliveryHeader, EXPOSURES, MAX_RESEND_ATTEMPTS, takeCopyNumber, wrapCopy } from '../queue/handover.ts';
 import { SOCKET_OFF_ON_ACTIVE, socketSuppressed } from '../queue/floor.ts';
 import { withSignedIdentity } from '../comms/identity.ts';
 import { grokWakePaneProof, typedPaneProof, type TypedPaneSources } from '../launch/identity.ts';
@@ -8525,6 +8525,7 @@ function scheduledDeliveryOf(report: Report, host: SendHost): number | null {
   const queue = report.resendQueue;
   if (queue === undefined || (report.sent !== null && report.sent !== queue.id)) return null;
   if (!claudeAdapterRoot('claude-code', queue.root, host.home) || recordStampAt(queue.dropDir, queue.id) !== true) return null;
+  if (attemptLedger(queue.dropDir, queue.id).attempts >= MAX_RESEND_ATTEMPTS) return null;
   const history = copyHistory(queue.dropDir, queue.id);
   if (history === 'unknown') return null;
   // Merely reporting the next number never takes it: the scheduler reserves its own copy.
@@ -8551,7 +8552,7 @@ function notDelivered(
 ): number {
   const next = reason === 'no live route' && !unstored ? scheduledDeliveryOf(report, host) : null;
   if (next !== null) {
-    const message = withId(`${seat}: queued: delivery ${String(next)} will follow (re-send until acked); do not resend`, report);
+    const message = withId(`${seat}: queued: delivery ${String(next)} will follow (up to two automatic reoffers); do not resend`, report);
     logLine(dir, 'send', who, message, host.now());
     if (report.json) writeAction(io, report, { status: 'queued', summary: message, nextDelivery: next });
     else { openText(io, report); io.stdout(`${message}\n`); }
