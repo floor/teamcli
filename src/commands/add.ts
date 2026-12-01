@@ -58,6 +58,7 @@ import { lobbyPretrustLine, projectRootPretrust } from '../launch/pretrust.ts';
 import { charterTargetOf, ownerSeatRuleAdmits, ownerSeatStep } from '../client/owner-action-step.ts';
 import type { OwnerSeatKeyStore } from '../client/owner-seat.ts';
 import { formatPlan, registryLaunches, upPlan, type UpSeat } from '../launch/plan.ts';
+import { launcherFieldsOf } from '../launchers/shipped.ts';
 import { seatDesktopControl } from '../launch/desktop-control.ts';
 import { loadTeamLaunchers } from '../launch/resolve-flag.ts';
 import { plainLine, plainText } from '../launch/plain.ts';
@@ -1728,11 +1729,7 @@ function seatPlan(
     cli: seat.cli,
     launch: seat.launch,
     // A seat that names a launcher starts from it, as on `team up` and `team restart`.
-    ...(seat.launcher !== undefined ? { launcher: seat.launcher } : {}),
-    ...(seat.launcher !== undefined && seat.role !== undefined ? { role: seat.role } : {}),
-    ...(seat.launcher !== undefined && seat.access !== undefined ? { access: seat.access } : {}),
-    ...(seat.launcher !== undefined && seat.vendor !== undefined ? { vendor: seat.vendor } : {}),
-    ...(seat.launcher !== undefined && seat.account !== undefined ? { account: seat.account } : {}),
+    ...launcherFieldsOf(seat),
     cwd: start.cwd,
     ...(seat.cwdDefaulted === true ? { cwdDefaulted: true as const } : {}),
     label: workspaceLabel(seat),

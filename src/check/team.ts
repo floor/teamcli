@@ -2039,6 +2039,7 @@ function missingEndpointRecordNotes(
       stateDir: dir,
       launch,
       command: launch,
+      ...(seat.gitIdentity === undefined ? {} : { gitIdentity: seat.gitIdentity }),
     })) continue;
     const recordedLine = held.launch_line;
     const noDaemon = recordedLine !== undefined && codexCommandHasFlag(recordedLine, '--no-daemon');

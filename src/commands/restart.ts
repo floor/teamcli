@@ -85,7 +85,7 @@ import { formatPlan, registryLaunches, upPlan, type DownSeat, type Step, type Up
 import { seatDesktopControl } from '../launch/desktop-control.ts';
 import { launcherCoverRefusal } from '../launch/launcher-cover.ts';
 import { loadTeamLaunchers } from '../launch/resolve-flag.ts';
-import { isShippedLauncher } from '../launchers/shipped.ts';
+import { isShippedLauncher, launcherFieldsOf } from '../launchers/shipped.ts';
 import { progressWriter, type Progress } from '../launch/progress.ts';
 import { withFirstTurn } from '../launch/first-turn.ts';
 import { rulesFileHash, rulesFileHolds, seatDeliveryOf, typeablePath, writeRulesFile } from '../launch/rules-file.ts';
@@ -2270,11 +2270,7 @@ function buildUpSeat(
     launch: seat.launch,
     // Every launch-seat builder carries the declaration's opt-out.
     ...(seat.channelOff === true ? { channelOff: true as const } : {}),
-    ...(seat.launcher !== undefined ? { launcher: seat.launcher } : {}),
-    ...(seat.launcher !== undefined && seat.role !== undefined ? { role: seat.role } : {}),
-    ...(seat.launcher !== undefined && seat.access !== undefined ? { access: seat.access } : {}),
-    ...(seat.launcher !== undefined && seat.vendor !== undefined ? { vendor: seat.vendor } : {}),
-    ...(seat.launcher !== undefined && seat.account !== undefined ? { account: seat.account } : {}),
+    ...launcherFieldsOf(seat),
     cwd: start.cwd,
     ...(seat.cwdDefaulted === true ? { cwdDefaulted: true as const } : {}),
     label: workspaceLabel(seat),

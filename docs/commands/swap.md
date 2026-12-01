@@ -37,8 +37,8 @@ in the queue marked `halted`, so no pass repeats it, until `team swap now <seat>
 `team swap <seat> <preset>` installs a recipe at once and starts the seat fresh. The `<preset>` is
 a launcher TeamCLI ships, a preset launcher file in the team's `.agents/launchers/`, or another
 seat of the team whose fields are copied. A shipped launcher gives its own CLI, vendor and default
-model: `grok-build` Grok 4.7, `codex` GPT Sol 6.1, `antigravity` Gemini Argon 4 at high effort, and
-`claude-code` the seat's own Claude model on its vendor (another vendor names `--model` and
+model: `grok-build` Grok 4.7, `codex` GPT Sol 6.1, `muse` Muse Wonder 1.0,
+`antigravity` Gemini Argon 4 at high effort, and `claude-code` the seat's own Claude model on its vendor (another vendor names `--model` and
 `--version`). `--model`, `--version`, `--vendor` and `--effort` override that default and apply to
 a shipped launcher only. The seat keeps its name, role, label and access; a Grok seat with no
 folder of its own gets the team's seat folder (`worktrees/{project}/{team}/{seat}`), and the

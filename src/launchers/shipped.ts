@@ -6,10 +6,16 @@ import type { LauncherDefinition } from './types.ts';
 import type { LaunchAccount } from './accounts.ts';
 import { keychainLookupCommand } from '../secrets/store-darwin.ts';
 import { NO_SECRET_STORE, type SecretLookup, type SecretStore } from '../secrets/store.ts';
+import type { Seat } from '../file/types.ts';
+import { profileFor, resolveModelOverride } from '../profiles/profile.ts';
 
 /** What a seat may ask of a shipped launcher. `keyCommand` is the machine store's own command
  *  that prints the account's key (`accountKeyCommand`); absent, it is the Keychain's lookup. */
-export type ShippedOptions = { role?: string; access?: 'read' | 'write'; effort?: string; version?: string; vendor?: string; model?: string; account?: LaunchAccount; keyCommand?: string };
+export type ShippedOptions = {
+  role?: string; access?: 'read' | 'write'; effort?: string; version?: string; vendor?: string; model?: string;
+  permissionMode?: Seat['permissionMode'];
+  account?: LaunchAccount; keyCommand?: string;
+};
 
 /** The seat roles that only read: they get the CLI's own denials for writes, edits and git. */
 const READ_ONLY_ROLES: ReadonlySet<string> = new Set(['reviewer', 'tester', 'assistant']);
@@ -100,7 +106,8 @@ function claudeCode(options: ShippedOptions): LauncherDefinition {
     name: 'claude-code',
     kind: 'custom',
     summary: `Claude Code${provider}`,
-    argv: ['claude', ...(model === null ? [] : ['--model', model]), ...claudePermissions(options.role, options.access)],
+    argv: ['claude', ...(model === null ? [] : ['--model', model]),
+      ...(options.permissionMode === 'default' ? [] : claudePermissions(options.role, options.permissionMode === 'bypass' ? 'write' : options.access))],
   };
 }
 
@@ -131,7 +138,20 @@ function codex(options: ShippedOptions): LauncherDefinition {
     kind: 'custom',
     summary: `Codex${model === null ? '' : `, ${model}`}${readOnly ? ', read-only seat' : ''}`,
     argv: ['codex', ...(model === null ? [] : ['-m', model]), ...effort,
-      '-a', 'never', '-s', readOnly ? 'read-only' : 'danger-full-access'],
+      ...(options.permissionMode === 'default' ? [] : ['-a', 'never', '-s', readOnly ? 'read-only' : 'danger-full-access'])],
+  };
+}
+
+function muse(options: ShippedOptions): LauncherDefinition {
+  const profile = profileFor('muse');
+  const model = profile === null || options.model === undefined || options.version === undefined
+    ? null : resolveModelOverride(profile, `${options.model} ${options.version}`);
+  const effort = options.effort !== undefined && /^[a-z]+$/.test(options.effort) ? ['--effort', options.effort] : [];
+  return {
+    format: 1,
+    name: 'muse',
+    kind: 'custom',
+    argv: ['muse', ...(options.permissionMode === 'bypass' ? ['--yolo'] : []), ...(model === null ? [] : ['--model', model.id]), ...effort],
   };
 }
 
@@ -215,8 +235,13 @@ const SHIPPED: Readonly<Record<string, (options: ShippedOptions) => LauncherDefi
   'claude-code': claudeCode,
   codex,
   antigravity,
+  muse,
   vibe,
 };
+
+export function supportsShippedPermission(name: string | undefined): boolean {
+  return name === 'claude-code' || name === 'codex' || name === 'muse';
+}
 
 /** The command a provider seat's pane runs to print its account's key: the machine's secret
  *  store's own lookup of the account's entry (src/secrets/store.ts), or why this machine's store
@@ -272,6 +297,18 @@ export function isShippedLauncher(name: string | undefined): boolean {
   return name !== undefined && Object.prototype.hasOwnProperty.call(SHIPPED, name);
 }
 
+/** The declaration every seat-launch entry point passes into the shared planner. */
+export function launcherFieldsOf(seat: Seat): Pick<Seat, 'launcher' | 'gitIdentity' | 'permissionMode' | 'access'> & Partial<Pick<Seat, 'role' | 'vendor' | 'account'>> {
+  if (seat.launcher === undefined) return {};
+  return {
+    launcher: seat.launcher, role: seat.role, vendor: seat.vendor,
+    ...(seat.access === undefined ? {} : { access: seat.access }),
+    ...(seat.account === undefined ? {} : { account: seat.account }),
+    ...(seat.gitIdentity === undefined ? {} : { gitIdentity: seat.gitIdentity }),
+    ...(seat.permissionMode === undefined ? {} : { permissionMode: seat.permissionMode }),
+  };
+}
+
 /** The shipped launcher `name` as this seat configures it, or null when TeamCLI ships none
  *  by that name. */
 export function shippedLauncher(name: string | undefined, options: ShippedOptions): LauncherDefinition | null {
@@ -284,8 +321,8 @@ export function shippedLauncher(name: string | undefined, options: ShippedOption
  *  sockets open so the seat can still send (measured live 2026-11-11 on Claude Code 2.1.322:
  *  a shell write, git and the Write tool refused; team send delivered). Undefined for any other
  *  seat. The excluded command is named in three spellings; `["team"]` alone did not take effect. */
-export function shippedClaudeSettings(launcher: string | undefined, role: string | undefined, access?: 'read' | 'write'): Record<string, unknown> | undefined {
-  if (launcher !== 'claude-code' || !readsOnly(role, access)) return undefined;
+export function shippedClaudeSettings(launcher: string | undefined, role: string | undefined, access?: 'read' | 'write', mode?: Seat['permissionMode']): Record<string, unknown> | undefined {
+  if (launcher !== 'claude-code' || mode !== undefined || !readsOnly(role, access)) return undefined;
   return {
     sandbox: {
       enabled: true,
