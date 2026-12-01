@@ -689,6 +689,8 @@ async function verifiedName(
 }
 
 export type ExecuteOptions = {
+  /** A command-specific proof at the point the launch line can first be sent or retried. */
+  beforeLaunchLine?: (seat: string, pane: string) => string | null;
   /** Maximum number of seats to launch and wait on concurrently. Defaults to 1 (serial). */
   concurrency?: number;
   /** The continuity each seat's plan read, per seat: the registry's bound session where it
@@ -1180,6 +1182,8 @@ export async function executePlan(
     };
     const refusal = (): LineRefusal | null => {
       if (stopped || closing() || !guardRestore(seat)) return { why: 'its launch was stopped before the line was typed' };
+      const launchProblem = options?.beforeLaunchLine?.(seat, pane) ?? null;
+      if (launchProblem !== null) return { why: launchProblem };
       try { checkLease?.(); } catch { return { why: 'its channel lease was no longer current' }; }
       return null;
     };
