@@ -1418,7 +1418,7 @@ export function withLaunchOverrides(
 const EFFORT_SUFFIX = /-(low|medium|high|xhigh|max)(?=(?:-fast)?$)/;
 
 /** A wrapped line must name the CLI once as its own literal word. Its prefix is untouched. */
-function wrappedEffortProgramAt(binary: string, words: readonly ShellWord[]): number {
+function wrappedCliProgramAt(binary: string, words: readonly ShellWord[]): number {
   let program = -1;
   for (const [at, word] of words.entries()) {
     if (program >= 0 && word.text === '--') break;
@@ -1429,11 +1429,37 @@ function wrappedEffortProgramAt(binary: string, words: readonly ShellWord[]): nu
   return program;
 }
 
+/** A model flag we can rewrite in place, including the prefix of a literal wrapper. */
+export function explicitSeatModel(cli: string, command: string): { id: string; wrapper: string | null; withId: (id: string) => string | null } | null {
+  const profile = profileFor(cli);
+  if (profile === null) return null;
+  const { binary } = profile;
+  const body = cliArgumentBodyOf(binary, command, (words) => wrappedCliProgramAt(binary, words));
+  if (body === null) return null;
+  const args = body.words.slice(body.program + 1);
+  const separator = args.findIndex((word) => word.text === '--');
+  const options = separator === -1 ? args : args.slice(0, separator);
+  const flags = [profile.modelFlag('', '').option, '-m', '--model'];
+  if (options.some((word) => word.expands) || options.filter((word) => flags.some((flag) =>
+    word.text === flag || word.text.startsWith(`${flag}=`))).length !== 1) return null;
+  if (['antigravity', 'cursor'].includes(cli) && options.some((word) => /^--(?:reasoning-)?effort(?:$|=)/.test(word.text))) return null;
+  const literalId = (id: string): boolean => /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(id);
+  const site = flagValueSite(options, flags, literalId);
+  if (site === null) return null;
+  const start = body.start + (site.attached ? site.flagStart : site.valueStart);
+  const end = body.start + (site.attached ? site.flagEnd : site.valueEnd);
+  const offset = command.slice(start, end).lastIndexOf(site.value);
+  if (offset < 0) return null;
+  const at = start + offset;
+  const wrapper = body.direct ? null : command.slice(0, body.start + body.words[body.program]!.start);
+  return { id: site.value, wrapper, withId: (id) => literalId(id) ? `${command.slice(0, at)}${id}${command.slice(at + site.value.length)}` : null };
+}
+
 /** Edit a CLI's own effort word. Only a direct CLI launch can take a newly added flag. */
 export function seatEffortLine(cli: string, command: string, effort: string, model?: string, version?: string, vendor?: string): { line: string; from: string | null; setting: string } | null {
   const profile = profileFor(cli);
   if (profile === null || !launchEffortLevels(cli, vendor).includes(effort)) return null;
-  const body = cliArgumentBodyOf(profile.binary, command, (words) => wrappedEffortProgramAt(profile.binary, words));
+  const body = cliArgumentBodyOf(profile.binary, command, (words) => wrappedCliProgramAt(profile.binary, words));
   if (body === null) return null;
   const { words, program, direct } = body;
   const args = words.slice(program + 1);

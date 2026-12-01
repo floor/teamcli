@@ -173,6 +173,91 @@ test('the launcher edits the effort word and preserves the other arguments', () 
   expect(seatEffortLine('codex', 'codex', 'high; echo poisoned')).toBeNull();
 });
 
+const argonRecipes = [
+  ['macOS Floor', 'zsh ~/Code/floor/docs/guides/tools/as-floor.sh agy --model gemini-4-argon-high --dangerously-skip-permissions'],
+  ['Hetzner Floor', 'zsh ~/.config/team/floor/tools/as-account.sh agy --model gemini-4-argon-medium'],
+] as const;
+
+for (const [machine, launch] of argonRecipes) {
+  test(`a lead can replace a retired model in the ${machine} account wrapper`, async () => {
+    const w = fixture(`  - role: builder
+    name: argon
+    cli: antigravity
+    vendor: google
+    account: google
+    model: Gemini Argon
+    version: "4"
+    launch: ${launch}
+budgets:
+  accounts:
+    google: { kind: subscription, reserve: 10% }
+`);
+    const opts = { ...w.options, modelCatalogue: () => ['gemini-4-neon-medium'] };
+    const args = ['set', 'seats.argon.model=Gemini 4 Neon', machine === 'macOS Floor' ? 'seats.argon.version=4' : '.version=4'];
+    const before = w.text();
+    const dry = testIo(w.root, lead);
+    expect(await runConfig([...args, '--dry-run'], dry, opts), dry.err).toBe(0);
+    expect(dry.out).toContain('gemini-4-neon-medium');
+    expect(w.text()).toBe(before);
+    const io = testIo(w.root, lead);
+    expect(await runConfig(args, io, opts), io.err).toBe(0);
+    const stored = readTeamConfig(w.root, { home: w.home, env });
+    const seat = stored.ok && stored.team.seats.find((row) => row.name === 'argon');
+    expect(seat).toMatchObject({ cli: 'antigravity', vendor: 'google', account: 'google', model: 'Gemini Neon', version: '4', effort: 'medium',
+      launch: launch.replace(/gemini-4-argon-(high|medium)/, 'gemini-4-neon-medium') });
+  });
+}
+
+test('model dry run reports the effort cap, cost increase and unreadable wrapper without writing', async () => {
+  const w = fixture([
+    ['argon', 'Gemini Argon', '4', 'gemini-4-argon-high'],
+    ['flash', 'Gemini Flash', '3.8', 'gemini-3.8-flash-low'],
+    ['opaque', 'Gemini Argon', '4', ''],
+  ].map(([name, model, version, id]) => `  - role: builder
+    name: ${name}
+    cli: antigravity
+    vendor: google
+    model: ${model}
+    version: "${version}"
+    launch: zsh ./account.sh${id ? ` agy --model=${id}` : ''}
+`).join(''));
+  const opts = { ...w.options, modelCatalogue: () => ['gemini-4-neon-high', 'gemini-4-neon-medium'] };
+  expect(writePolicySet(w.home, { level: 'team', target: teamIdOf(w.root), teamRoot: w.root, name: 'seat-effort-max', value: 'builder=low' }, { now: now() }).ok).toBe(true);
+  const before = w.text();
+  const args = ['set', ...['argon', 'flash', 'opaque'].flatMap((name) => [`seats.${name}.model=Gemini 4 Neon`, `seats.${name}.version=4`])];
+  const dry = testIo(w.root, lead);
+  expect(await runConfig([...args, '--dry-run', '--json'], dry, opts), dry.out).toBe(1);
+  expect(JSON.parse(dry.out).model).toEqual([
+    expect.objectContaining({ seat: 'argon', refused: expect.stringContaining('seat-effort-max of low') }),
+    expect.objectContaining({ seat: 'flash', refused: expect.stringContaining('higher model cost class needs the owner') }),
+    expect.objectContaining({ seat: 'opaque', refused: expect.stringContaining('one literal model ID') }),
+  ]);
+  expect(await runConfig(args, testIo(w.root, lead), opts)).toBe(1);
+  expect(w.text()).toBe(before);
+  expect(writePolicySet(w.home, { level: 'team', target: teamIdOf(w.root), teamRoot: w.root, name: 'seat-effort-max', value: 'builder=medium' }, { now: now() }).ok).toBe(true);
+  const owner = testIo(w.root, { kind: 'owner' });
+  expect(await runConfig(['set', 'seats.flash.model=Gemini 4 Neon', '.version=4'], owner, opts), owner.err).toBe(0);
+  expect(w.text()).toContain('zsh ./account.sh agy --model=gemini-4-neon-medium');
+});
+
+test('an effort change refuses a model ID absent from a readable catalogue', async () => {
+  const w = fixture(`  - role: builder
+    name: argon
+    cli: antigravity
+    vendor: google
+    model: Gemini Argon
+    version: "4"
+    launch: zsh ./account.sh agy -m gemini-4-argon-high
+`);
+  const before = w.text();
+  const args = ['set', 'seats.argon.effort=medium'];
+  const io = testIo(w.root, lead);
+  expect(await runConfig(args, io, { ...w.options, modelCatalogue: () => ['gemini-4-neon-medium'] })).toBe(1);
+  expect(io.err).toContain('gemini-4-argon-medium is not in the google model catalogue');
+  expect(w.text()).toBe(before);
+  expect(await runConfig(args, io, { ...w.options, modelCatalogue: () => null }), io.err).toBe(0);
+});
+
 test('a forwarding script keeps its bytes and takes the effort as a launch argument', async () => {
   const w = fixture(`  - role: builder
     name: wrapped
@@ -210,14 +295,15 @@ test('account-wrapped launch recipes from both machines record effort even when 
     launch: ${recipe.launch}
 `).join(''));
   const args = ['set', ...recipes.map((recipe) => `seats.${recipe.seat}.effort=medium`)];
+  const opts = { ...w.options, modelCatalogue: () => ['gemini-4-argon-medium', 'grok-4.7-medium'] };
   const before = w.text();
   const dry = testIo(w.root, lead);
-  expect(await runConfig([...args, '--dry-run', '--json'], dry, w.options), dry.err).toBe(0);
+  expect(await runConfig([...args, '--dry-run', '--json'], dry, opts), dry.out).toBe(0);
   const report = JSON.parse(dry.out);
   expect(report.effort).toHaveLength(recipes.length);
   expect(w.text()).toBe(before);
   const write = testIo(w.root, lead);
-  expect(await runConfig(args, write, w.options), write.err).toBe(0);
+  expect(await runConfig(args, write, opts), write.err).toBe(0);
   const stored = readTeamConfig(w.root, { home: w.home, env });
   if (!stored.ok) throw new Error('the edited team does not read');
   for (const [index, recipe] of recipes.entries()) {

@@ -197,11 +197,11 @@ models:
   option:
     - --model
   ids:
-    - match: '^gemini-([0-9]+(?:\.[0-9]+)?)-(flash|pro|argon)(?:-(high|medium|low))?$'
+    - match: '^gemini-([0-9]+(?:\.[0-9]+)?)-(flash|pro|argon|neon)(?:-(high|medium|low))?$'
       ignore_case: true
       model: 'Gemini {2:title}'
       version: '{1}'
-    - match: '^gemini-(flash|pro|argon)-([0-9]+(?:\.[0-9]+)?)(?:-(high|medium|low))?$'
+    - match: '^gemini-(flash|pro|argon|neon)-([0-9]+(?:\.[0-9]+)?)(?:-(high|medium|low))?$'
       ignore_case: true
       model: 'Gemini {1:title}'
       version: '{2}'

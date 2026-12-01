@@ -141,6 +141,21 @@ test('the dry run prints every field and the planned worktree and writes no byte
   for (const key of ['cli','model','version','display','launch','cwd','mode']) expect(doc.changes[key]).toBeDefined();
 });
 
+test('a preset dry run names the account wrapper a whole recipe would replace', async () => {
+  const w = world();
+  const text = readFileSync(w.path, 'utf8').replace('launch: codex -m gpt-6.1-sol', 'launch: zsh ./as-account.sh codex -m gpt-6.1-sol');
+  writeFileSync(w.path, text);
+  const json = await w.run(['worker', 'grok-preset', '--dry-run', '--json']);
+  expect(json.code).toBe(0);
+  assertMatchesOutputSchema(json.out, SWAP_OUTPUT_SCHEMA);
+  expect(JSON.parse(json.out).notes).toEqual([expect.stringContaining('may remove its account wrapper')]);
+  const plain = await w.run(['worker', 'grok-preset', '--dry-run']);
+  expect(plain.code).toBe(0);
+  expect(plain.err).toContain('may remove its account wrapper');
+  expect(readFileSync(w.path, 'utf8')).toBe(text);
+  expect(w.calls).toHaveLength(0);
+});
+
 test('Grok to Claude retains the recorded worktree', async () => {
   const w = world(); expect((await w.run(['worker', 'grok-preset'])).code).toBe(0);
   const before = readState(w.dir).sessions['example-session']!.worktrees;
