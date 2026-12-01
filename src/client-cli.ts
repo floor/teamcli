@@ -4,30 +4,27 @@
 // `src/client/records.ts`; this file only prints what those functions answer and keeps every
 // numeric exit in the command file that declares it.
 
-import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import type { Args } from './args.ts';
 import { callerLabel, describeCaller, detachedRefusal, isOwner, walkCaller } from './caller.ts';
 import { devModeOwnerLiftAtCwd } from './dev_mode.ts';
 import {
   CLIENT_GRANT_ID_PATTERN,
-  CLIENT_PUBLIC_KEY_PATTERN,
   KEY_ISOLATION_LINE,
   appendClientRevocation,
-  keyIdOf,
-  publicRawOf,
   planClientGrant,
   teamGrantLabel,
   teamOpFlags,
   withClientGrantLock,
   writeClientGrant,
-  publishClientGrant,
   writeClientGrantAudit,
   writeClientUpGrant,
   writeClientBundleGrant,
   bundleSeatsAdmitted,
+  clientPublicInput,
+  type ClientPublicInput,
   type ClientGrantScope,
   type ClientTeamOp,
 } from './client/records.ts';
@@ -42,7 +39,7 @@ import { acceptOwnerSigner, addOwnerSigner, deliverToOwnerSeat, readOwnerSeat, o
 import { charterGate, passCharterOwner } from './charter/check.ts';
 import { createRequestLink } from './client/request-link.ts';
 import { approveAsOwnerSeat, GRANT_CHOICES, type PendingUpBinding, answerPendingGrant, approvalRuleFolders, confirmationLine, autoApprovePendingGrant, createPendingGrant, denyPendingGrant, executePendingGrant, grantEmissionOf, grantPrompt, listApprovalRules, matchingApprovalRule, oneTimeCodeAdapter, pendingGrantFolders, pendingSummary, presentToOwnerSeat, revokeApprovalRule, type OwnerNotifier, type PendingGrantParams } from './client/emission.ts';
-import { ownerAdmitsRecord, ownerRequestDoor, type OwnerRecordAdmission, type OwnerSeatSources } from './client/owner-action-step.ts';
+import { ownerAdmitsRecord, type OwnerRecordAdmission, type OwnerSeatSources } from './client/owner-action-step.ts';
 import { answerCard, cardWhole, ownerActionCard, promptCarriesChange } from './client/approval-card.ts';
 import { answerChoiceOf } from './client/emission.ts';
 import { approveOwnerAction, OWNER_ACTION_ID_PATTERN, readOwnerActionRecord } from './client/owner-action.ts';
@@ -50,52 +47,6 @@ import { TEAM_CREATE_ID_PATTERN } from './client/team-create.ts';
 import type { Io } from './io.ts';
 import { plainText } from './launch/plain.ts';
 import { writeJson, writeJsonError } from './output/index.ts';
-
-/** The client key the owner points `--public-key` at: the public half written by keygen, or
- *  the private key file itself, from which the public half is read and never printed. */
-export type ClientPublicInput = {
-  publicKey: string;
-  keyId: string;
-  keyDir: string;
-};
-
-function objectOf(text: string): Record<string, unknown> | null {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    return null;
-  }
-  return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
-}
-
-/** Reads one client key directory's public half (or its private key, for the public half). */
-export function clientPublicInput(arg: string, cwd: string): { ok: true; key: ClientPublicInput } | { ok: false; why: string } {
-  const path = resolve(cwd, arg);
-  let text: string;
-  try {
-    text = readFileSync(path, 'utf8');
-  } catch (error) {
-    return { ok: false, why: `the client key file ${path} cannot be read (${(error as NodeJS.ErrnoException).code ?? 'unreadable'})` };
-  }
-  const record = objectOf(text);
-  if (record === null) return { ok: false, why: `the client key file ${path} is not a client key` };
-  if (typeof record.private === 'string') {
-    let derived: { publicKey: string; keyId: string };
-    try {
-      derived = publicRawOf(record.private);
-    } catch {
-      return { ok: false, why: `the client key file ${path} does not parse as an Ed25519 key` };
-    }
-    return { ok: true, key: { ...derived, keyDir: dirname(path) } };
-  }
-  if (typeof record.public_key !== 'string' || !CLIENT_PUBLIC_KEY_PATTERN.test(record.public_key)) {
-    return { ok: false, why: `the client key file ${path} carries no 64-hex Ed25519 public key` };
-  }
-  const keyDir = typeof record.key_dir === 'string' ? record.key_dir : dirname(path);
-  const keyId = typeof record.key_id === 'string' ? record.key_id : keyIdOf(record.public_key);
-  return { ok: true, key: { publicKey: record.public_key, keyId, keyDir } };
-}
 
 /** The owner admission every client-form call shares: the one sentence a seat reads, and the
  *  `*.refused` error the JSON form writes. Returns true when the call may go on. */
@@ -262,9 +213,9 @@ export function runClientGrantMode(rawIo: Io, io: Io, args: Args, json: boolean,
   // The client-request path is the one form that does not ask for the owner: its authority is the
   // owner-signed master grant it presents, checked whole before anything is written.
   if (args.flags.has('client-request')) return runClientGrantRequestMode(rawIo, io, args, json, home);
-  if (exact) return runPlainClientGrantApproval(rawIo, io, args, json, home, approval);
+  if (approvalId !== undefined) return runPlainClientGrantApproval(rawIo, io, args, json, home, approval);
   // Under an entity's signed `grant-emission: conversational`, a pending request; refused otherwise.
-  if (args.flags.has('request')) return runPendingGrantMode(rawIo, io, args, json, home, approval);
+  if (args.flags.has('request')) return runPendingGrantMode(rawIo, io, args, json, home, approval, exact);
   if (!clientOwnerAllows('grant', rawIo, io, json, home)) return 'refused';
   const key = clientPublicInput(args.values['public-key']!, io.cwd);
   if (!key.ok) {
@@ -311,62 +262,43 @@ function printIssuedClientGrant(io: Io, json: boolean, result: Extract<ReturnTyp
   return 'ok';
 }
 
+function clientGrantExecution(io: Io, home: string, approval: GrantApprovalOptions) {
+  return {
+    ...approval,
+    admitExact: (): string | null => {
+      const gate = charterGate(home, { operation: 'grant', cwd: io.cwd }, approval.ownerSeatStore);
+      if (gate.kind !== 'block') return null;
+      const caller = walkCaller(io);
+      if (!isOwner(caller)) return gate.message;
+      passCharterOwner(io, gate.message, { dir: join(io.cwd, '.agents'), command: 'grant', caller: callerLabel(caller), ...(approval.now === undefined ? {} : { now: approval.now }) });
+      return null;
+    },
+  };
+}
+
 function runPlainClientGrantApproval(rawIo: Io, io: Io, args: Args, json: boolean, home: string, approval: GrantApprovalOptions): 'ok' | 'refused' {
   const refuse = (why: string): 'refused' => {
     if (json) writeJsonError(rawIo, 'grant.refused', plainText(why), null);
     else io.stderr(`team grant: ${why}\n`);
     return 'refused';
   };
-  const now = approval.now ?? new Date();
-  const gate = charterGate(home, { operation: 'grant', cwd: io.cwd }, approval.ownerSeatStore);
-  if (gate.kind === 'block') {
-    const caller = walkCaller(io);
-    if (!isOwner(caller)) return refuse(gate.message);
-    passCharterOwner(io, gate.message, { dir: join(io.cwd, '.agents'), command: 'grant', caller: callerLabel(caller), now });
-  }
   const file = resolve(io.cwd, args.values['public-key']!);
   const key = clientPublicInput(file, io.cwd);
   if (!key.ok) return refuse(key.why);
-  const inbox = args.flags.has('inbox');
-  let expires: string | undefined;
-  const approvalId = args.values.approval;
-  if (approvalId !== undefined) {
-    const record = readOwnerActionRecord(home, approvalId);
-    if (typeof record === 'string') return refuse(record);
-    const end = record.params.words?.['team-client-grant']?.find((word) => word.startsWith('expires='));
-    if (end === undefined) return refuse(`request ${approvalId} has no approved client grant end date. File a new request`);
-    expires = end.slice('expires='.length);
-  }
-  const plan = planClientGrant(home, { ...key.key, clientId: args.values.client!, entity: args.values.entity!, inbox, expires }, { now });
-  if (!plan.ok) return refuse(plan.why);
-  const grant = plan.grant;
-  if (grant.expires === null) return refuse('a plain client grant approval needs an end date');
-  const fingerprint = createHash('sha256').update(Buffer.from(grant.publicKey, 'hex')).digest('hex');
-  // The answer signs the full fingerprint and the original end date. Planning an approval checks
-  // that same date against today's policy before the single-use answer is claimed.
-  const words = [
-    `client=${grant.clientId}`, `entity=${grant.entity}`, `inbox=${inbox}`, `key-sha256=${fingerprint}`,
-    `key-dir=${grant.keyDir}`, `team-id=${grant.teamId}`, `recipient-id=${grant.recipientId}`, `recipient-seat=${grant.recipientSeat}`,
-    `expires=${grant.expires}`,
-  ];
-  const rerun = ['--client', grant.clientId, '--entity', grant.entity, '--public-key', file, ...(inbox ? ['--inbox'] : [])];
-  const dry = args.flags.has('dry-run');
-  const step = ownerRequestDoor('grant', 'team-client-grant', rerun, {
-    request: args.flags.has('request'), approval: args.values.approval, dry, json,
-    ...(args.values.reason === undefined ? {} : { reason: args.values.reason }),
-  }, io, { home, now: () => now, ...(approval.ownerSeatStore === undefined ? {} : { ownerSeatStore: approval.ownerSeatStore }) }, {
-    root: home, team: grant.entity, head: null, words, rerun,
-  });
-  if (step.kind === 'requested') return 'ok';
-  if (step.kind !== 'admitted') return 'refused';
-  if (dry) {
-    const summary = `grant: would issue a client grant for ${grant.clientId} in ${grant.entity}`;
-    if (json) writeJson(io, 'team.grant', { format: 1, dry_run: true, status: 'dry-run', action_summary: summary, target: grant.clientId });
+  const dryRun = args.flags.has('dry-run');
+  const result = executePendingGrant(home, {
+    requestId: args.values.approval!,
+    exact: { ...key.key, file, clientId: args.values.client!, entity: args.values.entity!, inbox: args.flags.has('inbox') },
+    dryRun,
+  }, clientGrantExecution(io, home, approval));
+  if (!result.ok) return refuse(result.why);
+  if (dryRun) {
+    const summary = `grant: would issue a client grant for ${result.grant.clientId} in ${result.grant.entity}`;
+    if (json) writeJson(io, 'team.grant', { format: 1, dry_run: true, status: 'dry-run', action_summary: summary, target: result.grant.clientId });
     else io.stdout(`${summary}\n`);
     return 'ok';
   }
-  const written = publishClientGrant(home, plan);
-  return written.ok ? printIssuedClientGrant(io, json, written) : refuse(written.why);
+  return printExecutedGrant(io, json, result);
 }
 
 /** What a `--bundle` request resolves to: the live team's binding (its file's fingerprints only when
@@ -574,7 +506,7 @@ export function runClientGrantRequestMode(rawIo: Io, io: Io, args: Args, json: b
 export type GrantApprovalOptions = { notify?: OwnerNotifier; now?: Date; ownerSeatStore?: OwnerSeatKeyStore; /** false: skip the Touch ID presentation (tests). */ present?: boolean };
 
 /** `team grant --client … --request`: records a pending request; never writes a grant. */
-export function runPendingGrantMode(rawIo: Io, io: Io, args: Args, json: boolean, home: string, approval: GrantApprovalOptions = {}): 'ok' | 'refused' | 'invalid' {
+export function runPendingGrantMode(rawIo: Io, io: Io, args: Args, json: boolean, home: string, approval: GrantApprovalOptions = {}, exact = false): 'ok' | 'refused' | 'invalid' {
   const refuse = (why: string): 'refused' => {
     if (json) writeJsonError(rawIo, 'grant.refused', plainText(why), null);
     else io.stderr(`team grant: ${why}\n`);
@@ -614,6 +546,16 @@ export function runPendingGrantMode(rawIo: Io, io: Io, args: Args, json: boolean
     ...(up !== null && teamOps !== null && teamOps.join(',') !== 'up' ? { team_ops: teamOps } : {}),
   };
   const now = approval.now ?? new Date();
+  if (exact) {
+    const planned = planClientGrant(home, { ...key.key, clientId: params.client_id, entity: params.entity, inbox: params.inbox }, { now });
+    if (!planned.ok) return refuse(planned.why);
+    const grant = planned.grant;
+    params.expires = grant.expires;
+    params.exact = {
+      key_file: resolve(io.cwd, args.values['public-key']!), key_dir: grant.keyDir, team_id: grant.teamId, recipient_id: grant.recipientId, recipient_seat: grant.recipientSeat,
+      ...(args.values.reason === undefined ? {} : { reason: args.values.reason }),
+    };
+  }
   const summary = pendingSummary(params, now, home);
   // A charter may still refuse a grant whose team root sits outside it. It never issues one:
   // `--request` records the card and returns.
@@ -624,7 +566,7 @@ export function runPendingGrantMode(rawIo: Io, io: Io, args: Args, json: boolean
   }
   if (params.allow_grant && gate.kind === 'admit') return refuse('a grant cannot carry the right to grant');
   // A standing rule the owner approved ('always') covers a request fully inside it: no new ask.
-  if (grantEmissionOf(home, params.entity, now).mode === 'conversational') {
+  if (!exact && grantEmissionOf(home, params.entity, now).mode === 'conversational') {
     const rule = matchingApprovalRule(home, params, now);
     if (rule !== null) {
       const auto = autoApprovePendingGrant(home, params, rule, now);
@@ -642,7 +584,7 @@ export function runPendingGrantMode(rawIo: Io, io: Io, args: Args, json: boolean
   }
   const created = createPendingGrant(home, params, {
     ...(approval.now !== undefined ? { now: approval.now } : {}),
-    adapter: oneTimeCodeAdapter(...(approval.notify !== undefined ? [approval.notify] : [])),
+    ...(exact ? {} : { adapter: oneTimeCodeAdapter(...(approval.notify !== undefined ? [approval.notify] : [])) }),
   });
   if (!created.ok) return refuse(created.why);
   const id = created.record.request_id;
@@ -651,7 +593,7 @@ export function runPendingGrantMode(rawIo: Io, io: Io, args: Args, json: boolean
   // First the owner seat's Touch ID signer (a verified owner signature is also the approval), then
   // the screen code when its notifier confirmed it. Otherwise: not delivered, and the link is the way.
   const store = approval.ownerSeatStore ?? systemOwnerSeatKeyStore(ownerSeatHelperPath(home));
-  const presence = approval.present === false ? null : presentToOwnerSeat(home, id, store, now);
+  const presence = exact || approval.present === false ? null : presentToOwnerSeat(home, id, store, now);
   const viaCode = created.record.adapter === 'one-time-code';
   const notified: { delivered: boolean; channel: string | null; approved: boolean; why?: string } = presence?.delivered === true
     ? { delivered: true, channel: presence.channel, approved: true }
@@ -660,12 +602,14 @@ export function runPendingGrantMode(rawIo: Io, io: Io, args: Args, json: boolean
       : { delivered: false, channel: null, approved: false, why: [presence !== null && !presence.delivered ? `${presence.channel}: ${presence.why}` : null, created.notDelivered ?? null].filter((x) => x !== null).join('; ') || 'no confirmed channel' };
   const link = createRequestLink(home, id, created.record.expires_at);
   const linkUrl = link.ok ? link.url : null;
-  const choices = GRANT_CHOICES.filter((choice) => !(choice === 'always' && (params.allow_grant || up !== null))).map((choice) => ({
+  const choices = GRANT_CHOICES.filter((choice) => !(choice === 'always' && (exact || params.allow_grant || up !== null))).map((choice) => ({
     id: choice,
     label: choice === 'once' ? 'Yes, once' : choice === 'always' ? 'Always for this' : 'No',
     needs_code: viaCode && choice !== 'deny',
     command: choice === 'deny' ? `team grant --deny ${id}` : viaCode ? `team grant --execute ${id} --approve ${choice} --code <code>` : `team grant --execute ${id}`,
   }));
+  const answer = exact ? `team grant --approve-as-owner-seat ${id} <oui|non>` : `team grant --approve-as-owner-seat ${id} <oui|always|non>`;
+  const confirmation = confirmationLine(id, params, now, home);
   const notifiedLine = notified.delivered
     ? `owner notified via ${notified.channel}${notified.approved ? ': approved with a verified owner-seat signature; run team grant --execute ' + id : ''}`
     : `owner NOT notified (${notified.why}): relay the link below to the owner; it shows only this request and approval still needs his signature`;
@@ -681,14 +625,14 @@ export function runPendingGrantMode(rawIo: Io, io: Io, args: Args, json: boolean
       request: { id, params_sha256: created.record.params_sha256, expires_at: created.record.expires_at, adapter: created.record.adapter },
       summary,
       choices,
-      prompt: confirmationLine(id, params, now, home),
-      answer_command: `team grant --answer ${id} <oui|always|non>`,
-      owner_seat: delivered !== null ? { delivered: true, inbox: delivered, answer_command: `team grant --approve-as-owner-seat ${id} <oui|always|non>` } : { delivered: false },
+      prompt: confirmation,
+      answer_command: exact ? answer : `team grant --answer ${id} <oui|always|non>`,
+      owner_seat: delivered !== null ? { delivered: true, inbox: delivered, answer_command: answer } : { delivered: false },
       notified,
       link: linkUrl,
     });
   } else {
-    io.stdout(`grant: request recorded\nrequest: ${id}\nconfirmation: ${confirmationLine(id, params, now, home)}\nprompt: ${grantPrompt(params, now, home)}\nsummary: ${summary.text}\nparams sha256: ${created.record.params_sha256}\napproval: ${created.record.adapter}\n${notifiedLine}\nlink: ${linkUrl ?? '(none: ' + (link.ok ? '' : link.why) + ')'}\nexpires: ${created.record.expires_at}\nchoices: ${choices.map((c) => c.id).join(' | ')}\n${choices.map((c) => `  ${c.id}: ${c.command}`).join('\n')}\n`);
+    io.stdout(`grant: request recorded\nrequest: ${id}\nconfirmation: ${confirmation}\nprompt: ${grantPrompt(params, now, home)}\nsummary: ${summary.text}\nparams sha256: ${created.record.params_sha256}\napproval: ${created.record.adapter}\n${notifiedLine}\nlink: ${linkUrl ?? '(none: ' + (link.ok ? '' : link.why) + ')'}\nexpires: ${created.record.expires_at}\nchoices: ${choices.map((c) => c.id).join(' | ')}\n${choices.map((c) => `  ${c.id}: ${c.command}`).join('\n')}\n`);
   }
   return 'ok';
 }
@@ -740,11 +684,12 @@ export function runExecuteGrantMode(rawIo: Io, io: Io, args: Args, json: boolean
     approve: choice,
     ...(args.values.code !== undefined ? { code: args.values.code } : {}),
     ...(params !== undefined ? { params } : {}),
-  }, {
-    ...(approval.now !== undefined ? { now: approval.now } : {}),
-    ...(approval.ownerSeatStore !== undefined ? { ownerSeatStore: approval.ownerSeatStore } : {}),
-  });
+  }, clientGrantExecution(io, home, approval));
   if (!result.ok) return refuse(result.why);
+  return printExecutedGrant(io, json, result);
+}
+
+function printExecutedGrant(io: Io, json: boolean, result: Extract<ReturnType<typeof executePendingGrant>, { ok: true }>): 'ok' {
   if (json) {
     writeJson(io, 'team.grant', {
       format: 1 as const,
