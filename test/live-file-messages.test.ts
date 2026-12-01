@@ -121,7 +121,7 @@ const ALLOWED: ReadonlyArray<{ literal: RegExp; why: string }> = [
   // grant: each names the door's own `--approval` flag or the `approvals` command.
   { literal: /^run the command again with --approval \$\{id\}$/, why: "approvals answer's next step names the owner-seat door's --approval flag" },
   { literal: /^team approvals export \$\{made\.record\.request_id\} --out <file>$/, why: "init's next step on a pinned machine names the approvals command that carries its request" },
-  { literal: /^--\$\{args\.values\.approval !== undefined \? 'approval' : 'reason'\} belongs to the owner-seat form of --send: /, why: "grant's invocation refusal names the owner-seat door's flags" },
+  { literal: /^--\$\{args\.values\.approval !== undefined \? 'approval' : 'reason'\} belongs to the owner-seat form of --send or a plain --client grant: /, why: "grant's invocation refusal names the owner-seat door's flags" },
   { literal: /^\$\{pin\.why\}; no owner-seat approval is possible on this machine$/, why: "init's refusal where the pinned owner seat cannot be read: the owner's answer to one request" },
   { literal: /^on this machine --execute writes the skeleton the owner approved; it takes no --restore or --from-archive$/, why: "init on a pinned machine: the owner's answer to one carried request, not an approval copy" },
   // `team remote-main allow`: the owner's signed answer to one request, and its refusal id.
