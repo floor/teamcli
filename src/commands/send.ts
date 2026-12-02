@@ -670,6 +670,7 @@ type Report = {
   recipientDrift?: string;
   /** Why the receiving seat's channel was not walked, when its process carries no channel flag. */
   channelNote?: string;
+  heldWithoutRoute?: boolean;
   json: boolean;
   seat: string | null;
   sent: string | null;
@@ -2231,6 +2232,8 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
     typingSetAside, chosen,
   } = plan;
   if (channelSkip === CHANNEL_FLAG_DROPPED || channelSkip === CHANNEL_WITHDRAWN) report.channelNote = channelSkip;
+  report.heldWithoutRoute = plan.adapterRoot && chosen.length === 1 && chosen[0] === 'drop'
+    && (plan.channelProbe?.live === false || channelFlagDropped(to.root, to.session, to.seat));
   // A direct-only walk (the watch's idle dispatch) is a wake or nothing: only a route that
   // reaches a live receiver stays. The native leg types and the drop leg is a stored copy rather
   // than a wake, so neither is attempted. The profile-gated typed wake stays when the plan walks
@@ -7326,6 +7329,20 @@ export function permittedEventLegs(input: {
   return { channel, socket, pointer, noLiveRoute: reason };
 }
 
+/** The same read-only drop-only finding for check and status, including a restored Claude pane. */
+export function dropOnlySeatNotes(input: {
+  dir: string; root: string; home: string; session: string; team: TeamFile;
+  seats: Readonly<Record<string, SeatState>>; now: () => Date;
+}): string[] {
+  return input.team.seats.flatMap((seat) => {
+    const row = input.seats[seat.name];
+    if (seat.cli !== 'claude-code' || seat.human || seat.stopped || seat.parked || row?.stage !== 'ready'
+      || (row.channel_launch === undefined && !channelLaunchEnabled(row.launch_line ?? seat.launch))) return [];
+    const route = permittedEventLegs({ ...input, seat: seat.name });
+    return route.noLiveRoute === undefined ? [] : [`${seat.name}: drop-only (${route.noLiveRoute})`];
+  });
+}
+
 /** The result of the watch's one socket redelivery for a channel push no receipt confirmed. */
 export type ChannelRedelivery = { ok: true } | { ok: false; reason: string };
 
@@ -8570,8 +8587,11 @@ function notDelivered(
   detail?: string,
 ): number {
   const next = reason === 'no live route' && !unstored ? scheduledDeliveryOf(report, host) : null;
+  const held = reason === 'no live route' && !unstored && report.heldWithoutRoute === true;
   if (next !== null) {
-    const message = withId(`${seat}: queued: delivery ${String(next)} will follow (up to two automatic reoffers); do not resend`, report);
+    const message = withId(held
+      ? `${seat}: held, not woken: no live route; queued for delivery ${String(next)} when a route returns; do not resend`
+      : `${seat}: queued: delivery ${String(next)} will follow (up to two automatic reoffers); do not resend`, report);
     logLine(dir, 'send', who, message, host.now());
     if (report.json) writeAction(io, report, { status: 'queued', summary: message, nextDelivery: next });
     else { openText(io, report); io.stdout(`${message}\n`); }
@@ -8580,7 +8600,9 @@ function notDelivered(
   const kept = unstored
     ? '; not kept (store none)'
     : report.sent !== null && report.sent !== '' ? `; kept in ${seat}'s inbox` : '';
-  const message = withId(`${seat}: not delivered: ${detail ?? reason}${kept}`, report);
+  const message = withId(held
+    ? `${seat}: held, not woken: no live route${kept}`
+    : `${seat}: not delivered: ${detail ?? reason}${kept}`, report);
   logLine(dir, 'send', who, message, host.now());
   if (report.json) writeSendError(io, 'send.not-delivered', message, report);
   else io.stderr(`team send: ${message}\n`);

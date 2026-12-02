@@ -16,6 +16,8 @@ import { OWNER_PAGE_HTML, ownerPageRequest, serveOwnerPage, spkiToPoint } from '
 import { OWNER_ACTIONS } from '../src/client/owner-action.ts';
 import { proposeSecurityProfile, readSecurityProfile } from '../src/security/profile.ts';
 import { keyOf } from '../src/store/keys.ts';
+import { writeRuntimeMailboxRecord } from '../src/bus/owner.ts';
+import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 
 const made: string[] = [];
 const servers: Array<{ close: () => void }> = [];
@@ -80,6 +82,18 @@ async function registerPhone(s: Awaited<ReturnType<typeof setup>>, p: ReturnType
 }
 
 describe('owner page', () => {
+  test('shows a runtime route-loss notice apart from requests that can be approved', async () => {
+    const s = await setup();
+    const root = join(s.base, 'team');
+    mkdirSync(root);
+    upsertTeam(s.home, teamIdOf(root), { project: 'fixture', root, session: 'fixture' });
+    const id = 'live-route-loss-aaaaaaaa-0000-4000-8000-000000000101';
+    const text = 'fixture: lead has no live message route';
+    expect(writeRuntimeMailboxRecord({ root, session: 'fixture', home: s.home, to: 'owner', text, id }).ok).toBe(true);
+    const response = await s.call('GET', '/api/state');
+    expect(response.body.notices).toEqual([expect.objectContaining({ id, text })]);
+    expect(response.body.requests).toEqual([]);
+  });
   test('spkiToPoint reads the P-256 point out of SubjectPublicKeyInfo', () => {
     const p = phone();
     expect(spkiToPoint(Buffer.from(p.spki, 'base64url'))).toBe(raw(p.pair.publicKey));

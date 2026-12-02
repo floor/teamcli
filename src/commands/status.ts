@@ -55,6 +55,7 @@ import { unmanagedEndpointNotes } from '../launch/codex-endpoint.ts';
 import { sandboxUnappliedNotes } from '../launch/grok-sandbox.ts';
 import { unfinishedWebhookNotes, webhookDeliveryNotes } from '../bus/webhook-notes.ts';
 import { plainLine, plainText } from '../launch/plain.ts';
+import { dropOnlySeatNotes } from './send.ts';
 import type { PresenceObservation, SeatStateWord, StateSource } from '../labels/state.ts';
 import { presenceChannelHealthy, presenceSeatsOf } from '../labels/presence.ts';
 import { checkRulesFile, rulesFilePath } from '../launch/rules-file.ts';
@@ -731,6 +732,9 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
   const registryByName = registryRows ? new Map(registryRows.map((item) => [item.name, item])) : undefined;
   const effortByName = new Map<string, { effort_declared: string | null; effort_running: string | null }>();
   const declaredByName = new Map(team.seats.map((seat) => [seat.name, seat]));
+  if (live.running && sources.home !== undefined) {
+    comparison.notes.push(...dropOnlySeatNotes({ dir, root, home, session, team, seats: state.seats, now: sources.now }));
+  }
   for (const row of comparison.rows) {
     const seat = declaredByName.get(row.name);
     if (seat === undefined) continue;

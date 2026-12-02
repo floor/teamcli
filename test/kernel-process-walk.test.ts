@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { parsePsSnapshot, readAncestors, readWithPs } from '../src/caller.ts';
 import * as processTools from '../src/process-tools-adapter.ts';
-import { argv0OfProcArgs, kernelProcess, kernelProcessBound, setKernelProcessForTests, type KernelProcess } from '../src/process-kernel.ts';
+import { argv0OfProcArgs, argvOfProcArgs, kernelProcess, kernelProcessBound, setKernelProcessForTests, type KernelProcess } from '../src/process-kernel.ts';
 
 afterEach(() => {
   setKernelProcessForTests(undefined);
@@ -26,6 +26,10 @@ function page(argc: number, parts: string[], pad = 3): { bytes: Uint8Array; leng
 }
 
 describe('argv[0] from a KERN_PROCARGS2 page', () => {
+  test('the argument vector preserves argument boundaries and ends before the environment', () => {
+    const { bytes, length } = page(3, ['/bin/claude', 'claude', '', 'a prompt with spaces', 'ENV=fixture']);
+    expect(argvOfProcArgs(bytes, length)).toEqual(['claude', '', 'a prompt with spaces']);
+  });
   test('the argument after the exec path and its padding', () => {
     const { bytes, length } = page(2, ['/usr/local/bin/node', 'cursor-agent', '--flag']);
     expect(argv0OfProcArgs(bytes, length)).toBe('cursor-agent');

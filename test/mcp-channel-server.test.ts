@@ -281,6 +281,75 @@ describe('the channel declaration', () => {
 });
 
 describe('the push', () => {
+  test.each(['same', 'supervised', 'other', 'without flag', 'foreign parent'] as const)('an epochless Claude child recovers only with its live conversation and channel (%s)', async (mode) => {
+    const at = place();
+    const feed = queue();
+    let running: Promise<number> | undefined;
+    try {
+      const stateFile = join(at.root, '.agents', 'team.state.json');
+      const epoch = 'run_0123456789ab';
+      const conversation = '3fb3ac5a-1ed3-464b-8299-975f060019d0';
+      const shell = 701;
+      const cli = 703;
+      const born = 1760000000000;
+      let liveConversation = mode === 'other' ? 'another-thread' : conversation;
+      const io = testIo(at.root, seatCaller());
+      const state = JSON.parse(readFileSync(stateFile, 'utf8'));
+      Object.assign(state.sessions[SESSION].seats.lead, {
+        id: 'seat_0123456789ab', cli: 'claude-code', channel_launch: false,
+        pane_shell: shell, pane_shell_start: born, launched: { shell, cli: [702], cli_start: [born + 1000] },
+        agent_session: conversation,
+      });
+      state.sessions[SESSION].briefs = { lead: {
+        id: IDLE_ID, at: '2026-11-02T00:00:00Z', incarnation: 'inc_0123456789ab', epoch,
+        sha256: 'a'.repeat(64), stage: 'ready',
+      } };
+      writeFileSync(stateFile, JSON.stringify(state));
+      const { updateAgent } = await import('../src/registry/agents.ts');
+      updateAgent(at.home, at.leadId, { seat_handle: 'seat_0123456789ab', reach: { agent_session: conversation } });
+      io.callerSources = () => ({
+        ancestors: () => [
+          ...(mode === 'supervised' ? [{ pid: 704, name: 'bun' }] : []),
+          { pid: cli, name: mode === 'foreign parent' ? 'bash' : 'claude' }, { pid: shell, name: 'zsh' }, { pid: 700, name: 'herdr' },
+        ],
+        agents: () => [{ name: 'lead', agent: 'claude', pane: 'pane-lead', workspace: 'w', status: 'idle', cwd: null, session: liveConversation }],
+        paneRootPid: () => shell,
+        paneProcesses: () => ({ shell, foreground: [cli] }),
+        processStartOf: (pid) => pid === shell ? born : born + 2000,
+        env: {},
+        stdinIsTTY: false,
+      });
+      const host = {
+        home: at.home, ...(mode === 'supervised' ? { supervisorPid: 704 } : {}),
+        cliArguments: () => mode === 'without flag' ? ['claude'] : ['claude', ...FLAG.split(' ')],
+      };
+      running = runMcpServe({ seat: 'lead', session: SESSION, fallbackMs: 20, namesMs: 20 }, io, feed, host);
+      feed.push(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05' } }));
+      if (mode === 'same' || mode === 'supervised') {
+        await until(() => existsSync(listenerPath(at.dropDir)));
+        const { readListener } = await import('../src/mcp/inbox.ts');
+        expect(readListener(at.dropDir)).toMatchObject({ epoch, channel: true });
+        expect(JSON.parse(readFileSync(stateFile, 'utf8')).sessions[SESSION].seats.lead.launched).toEqual({
+          shell, cli: [cli], cli_start: [born + 2000], cli_anchor: cli,
+        });
+        signed(at, PUSHED_ID, 'scratch held message');
+        await until(() => notice(feed.replies).length > 0);
+        expect(notice(feed.replies)).toHaveLength(1);
+        liveConversation = 'changed-after-recovery';
+        feed.push(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'inbox_check' } }));
+        await until(() => !existsSync(listenerPath(at.dropDir)));
+        expect(existsSync(listenerPath(at.dropDir))).toBe(false);
+      } else {
+        await until(() => feed.replies.length > 0);
+        expect(existsSync(listenerPath(at.dropDir))).toBe(false);
+        expect(JSON.parse(readFileSync(stateFile, 'utf8')).sessions[SESSION].seats.lead.channel_launch).toBe(false);
+      }
+    } finally {
+      feed.end();
+      await running;
+      at.cleanup();
+    }
+  });
 
   test('the notification carries the content and meta only: no key object rides in a frame shown to an agent', async () => {
     const at = place();

@@ -3,8 +3,8 @@
 // is the same evidence `ps -o ppid=,comm=` prints (its `comm` is argv[0] as the process holds it,
 // a title a process rewrote included), without starting a child for every caller lookup.
 //
-// Reads only pid, parent and argv[0]: never the other arguments and never the environment, both
-// of which share the KERN_PROCARGS2 page and are discarded unread past argv[0].
+// The parent walk reads only pid, parent and argv[0]. The separate argument check reads at most
+// argc entries for the caller's own foreground CLI. Neither reader uses the environment.
 //
 // Another user's process (the terminal's root-owned `login`, launchd's helpers): the kernel
 // refuses its argument page to this user, while `ps` (set-uid) still prints its argv[0]. For
@@ -22,7 +22,7 @@ import { createRequire } from 'node:module';
 /** The parent and the command name `ps -o comm=` prints for one process. */
 export type KernelProcess = { ppid: number; argv0: string };
 
-type Bound = (pid: number) => KernelProcess | null;
+type Bound = (pid: number, args?: string[]) => KernelProcess | null;
 
 let bound: Bound | null | undefined;
 
@@ -50,6 +50,14 @@ const ARGS_BYTES = 1 << 20;
  * shape. Exported for tests.
  */
 export function argv0OfProcArgs(page: Uint8Array, length: number): string | null {
+  return readArguments(page, length, true)?.[0] ?? null;
+}
+
+export function argvOfProcArgs(page: Uint8Array, length: number): string[] | null {
+  return readArguments(page, length, false);
+}
+
+function readArguments(page: Uint8Array, length: number, firstOnly: boolean): string[] | null {
   const end = Math.min(length, page.length);
   if (end < 4) return null;
   const argc = new DataView(page.buffer, page.byteOffset, page.byteLength).getInt32(0, true);
@@ -58,11 +66,16 @@ export function argv0OfProcArgs(page: Uint8Array, length: number): string | null
   while (at < end && page[at] !== 0) at += 1; // the exec path
   while (at < end && page[at] === 0) at += 1; // its padding
   if (at >= end) return null;
-  let stop = at;
-  while (stop < end && page[stop] !== 0) stop += 1;
-  if (stop >= end) return null; // argv[0] must end inside the page
-  const text = new TextDecoder('utf-8', { fatal: false }).decode(page.subarray(at, stop));
-  return text === '' ? null : text;
+  const decoder = new TextDecoder('utf-8', { fatal: false });
+  const args: string[] = [];
+  for (let index = 0; index < (firstOnly ? 1 : argc); index += 1) {
+    let stop = at;
+    while (stop < end && page[stop] !== 0) stop += 1;
+    if (stop >= end) return null;
+    args.push(decoder.decode(page.subarray(at, stop)));
+    at = stop + 1;
+  }
+  return args[0] === '' ? null : args;
 }
 
 /**
@@ -153,7 +166,7 @@ function bind(): Bound | null {
       const name = new TextDecoder('utf-8', { fatal: false }).decode(comm.subarray(0, end));
       return { ppid: shortView.getUint32(SHORT_PPID_OFFSET, true), argv0: name };
     };
-    return (pid) => {
+    return (pid, args) => {
       if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, ffi.ptr(info), BSDINFO_SIZE) !== BSDINFO_SIZE) return otherUser(pid);
       const ppid = infoView.getUint32(BSDINFO_PPID_OFFSET, true);
       mib[0] = CTL_KERN;
@@ -161,9 +174,26 @@ function bind(): Bound | null {
       mib[2] = pid;
       size[0] = BigInt(page.length);
       if (sysctl(ffi.ptr(mib), 3, ffi.ptr(page), ffi.ptr(size), null, 0) !== 0) return otherUser(pid);
-      const argv0 = argv0OfProcArgs(page, Number(size[0]));
+      const length = Number(size[0]);
+      const read = args === undefined ? null : argvOfProcArgs(page, length);
+      const argv0 = args === undefined ? argv0OfProcArgs(page, length) : read?.[0] ?? null;
+      if (args !== undefined && read !== null) for (const word of read) args.push(word);
       return argv0 === null ? null : { ppid, argv0 };
     };
+  } catch {
+    return null;
+  }
+}
+
+/** Argument boundaries for a caller whose own live CLI is being verified. The kernel's argc
+ *  bounds the read, so the environment beyond the argument vector is never used. */
+export function kernelProcessArguments(pid: number): string[] | null {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  if (bound === undefined) bound = bind();
+  if (bound === null) return null;
+  try {
+    const args: string[] = [];
+    return bound(pid, args) !== null && args.length > 0 ? args : null;
   } catch {
     return null;
   }
