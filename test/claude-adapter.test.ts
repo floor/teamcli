@@ -882,6 +882,46 @@ describe('the early no-route notice rechecks settlement', () => {
 });
 
 describe('missing live message routes', () => {
+  test('check and status show a restored drop-only channel before the restore sweep updates state', async () => {
+    const at = place([], ['typed', 'drop'], { helper: 'claude --dangerously-load-development-channels server:team-inbox' });
+    const state = readState(at.dir);
+    const row = state.sessions[SESSION]!.seats[SEAT]!;
+    row.channel_launch = true;
+    row.launched = { shell: 111, cli: [222] };
+    const statePath = join(at.dir, 'team.state.json');
+    writeFileSync(statePath, JSON.stringify(state));
+    const scene = pass(at, new Date(), []);
+    const pane = scene.live.agents[0]!.pane;
+    expect(row.pane).toBe(pane);
+    const foreground = 333;
+    const sources = {
+      home: at.home,
+      live: () => ({ ...scene.live, processes: { [pane]: { shell: 111, foreground: [foreground] } } }),
+      now: () => scene.now, branch: () => 'main', standing: () => ({ kind: 'none' as const }),
+    };
+    const { runTeamCheck } = await import('../src/check/team.ts');
+    const { runStatus } = await import('../src/commands/status.ts');
+    const statusText = async () => {
+      const io = testIo(at.root, { kind: 'owner' });
+      await runStatus(['--file', '.agents/team.yaml'], io, sources);
+      return io.out + io.err;
+    };
+    const check = testIo(at.root, { kind: 'owner' });
+    runTeamCheck({ file: '.agents/team.yaml' }, check, sources);
+    for (const text of [check.out + check.err, await statusText()]) {
+      expect(text).toContain(`${SEAT}: drop-only`);
+      expect(text).toContain('restore through its recorded launch');
+    }
+    expect(readState(at.dir).sessions[SESSION]?.seats[SEAT]).toEqual(row);
+    row.channel_launch = false;
+    row.launched = { shell: 111, cli: [foreground] };
+    writeFileSync(statePath, JSON.stringify(state));
+    expect(await statusText()).toContain(`${SEAT}: drop-only for channel push`);
+    row.channel_launch = true;
+    writeFileSync(statePath, JSON.stringify(state));
+    expect(await statusText()).not.toContain(`${SEAT}: drop-only`);
+  });
+
   test('check and status show a drop-only seat even if a listener still stands', async () => {
     const at = place([], ['drop'], { helper: 'claude --dangerously-load-development-channels server:team-inbox' });
     const state = readState(at.dir);

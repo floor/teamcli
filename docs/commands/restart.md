@@ -93,11 +93,13 @@ record: two records carrying it prove nothing and the seat is refused as before,
 record that cannot be read keeps the load refusal. With no session to name, the caller's own
 placement narrows the candidates, and the record alone never picks a team.
 
-A seat the terminal host restored is re-tied by [`team up`](up.md#a-seat-the-terminal-host-restored),
-not restarted; [`team check`](check.md#seats-the-terminal-host-restored) names that repair for
-the panes it finds. A pane whose name the host cleared is not restart's to take: restart treats a
-restored process as the same seat only while the host still names the seat on its recorded pane,
-and `--abandon` replaces what is in that pane only under the same name.
+[`team up`](up.md#a-seat-the-terminal-host-restored) re-ties a seat the terminal host restored.
+The daemon's restore sweep can then restart a Claude seat through its launch line to recover
+channel push. It resumes the recorded conversation and rechecks the exact launch and empty idle
+prompt under the restart lock. The owner's pane, a busy seat, and a pane holding a draft are left
+alone. `team status` and [`team check`](check.md#seats-the-terminal-host-restored) name the lost
+channel even when a typed fallback can wake the seat. The owner can run
+`team restart <seat> --session <name> --resume <cli-session-id>` from a terminal outside Herdr.
 
 ## Synopsis
 

@@ -36,6 +36,9 @@ import { forgetLaunchedPane, launchedTeamFile, noteLaunchedPane } from '../file/
 import { launchTeamFile, placedProblems } from '../file/load.ts';
 import { teamTextTarget } from '../file/team-text.ts';
 import { readTeamConfig, type ReadTeamConfigOptions } from '../file/team-config.ts';
+import { channelLaunchEnabled } from '../mcp/channel.ts';
+import { channelLaunchFallback, claudeChannelSeat } from '../mcp/launch-config.ts';
+import { isMainOrchestrator } from '../send/main-pane-fallback.ts';
 import { readLaunchedTeam, readTeamText, readTeamTextTarget, teamPlace, writeTeamText } from '../file/team-text.ts';
 import { clearStopped, hasSeat, markStopped } from '../file/lines.ts';
 import { setSeatStopped } from '../file/stopped-mark.ts';
@@ -333,10 +336,11 @@ export function resumeMustRideLine(launcher: string | undefined, selfRestart: bo
 export const restart: Command = (argv, io) => runRestart(argv, io, realSources);
 export default restart;
 
-/** What the daemon carries into a restart it runs for a seat's own queued request
- *  (`../launch/self-restart.ts`): never a command-line word, so no caller can claim it. */
+/** A daemon restart bound to the exact launch and an empty idle prompt. */
 export type SelfRequest = {
   seat: string; pane: string; launched: string; conversation: string;
+  /** Automatic channel repair after a terminal-host restore. */
+  restoreChannel?: true;
   /** Persists the request's `stopping` mark; called once, right before the first pane effect.
    *  False when the mark could not be written: nothing is stopped then. */
   stopping?: () => boolean;
@@ -682,6 +686,9 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
   if (declared.human) {
     return notReadyRefused(out, json, `${name} is a human's pane: nothing is typed into it or launched over it; left as it is`);
   }
+  if (internal.selfRequest?.restoreChannel && !restorableChannelTarget(team, declared, recordedSession.seats)) {
+    return notReadyRefused(out, json, `${name}: no longer eligible for automatic channel restore; left as it is`);
+  }
 
   // The seat's own recorded conversation, when the two team-owned records agree on it: the
   // restart resumes that conversation instead of starting a fresh one. A record that belongs to
@@ -754,7 +761,7 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
         `${name}: cannot resume session ${plainLine(pinnedResume)} (${pinnedRead.why}); left as it is`,
       );
     }
-    const pinnedLaunch = pinnedRead.recorded.launch ?? declared.launch;
+    const pinnedLaunch = internal.selfRequest?.restoreChannel ? declared.launch : pinnedRead.recorded.launch ?? declared.launch;
     // A self-restart on a launcher runs the launcher's resolved line, never the recorded recipe
     // (a first launch can record the legacy `launch:` text): the plan carries the conversation
     // onto the resolved line, and the check before the stop verifies it. The ownership proof
@@ -871,6 +878,9 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
   if (selfRequest !== undefined && selfRequest.seat !== name) {
     return notReadyRefused(out, json, `${name}: a self-restart request for ${plainLine(selfRequest.seat)} restarts no other seat; left as it is`);
   }
+  const callerText = clientText ?? (selfRequest?.restoreChannel
+    ? 'daemon for terminal-host channel restore'
+    : selfRequest === undefined ? describeCaller(caller) : `daemon for ${name}'s own request`);
   const performed = await performRestart({
     out,
     json,
@@ -889,7 +899,7 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
     agents,
     abandon,
     owner: clientRun === null && caller.kind === 'owner',
-    callerText: clientText ?? (selfRequest !== undefined ? `daemon for ${name}'s own request` : describeCaller(caller)),
+    callerText,
     standing,
     ceilings,
     dev,
@@ -922,7 +932,7 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
     ...(clearedLaunch !== undefined
       ? { registryLaunch: clearedLaunch }
       : boundSession.kind === 'bound' && boundSession.recorded.launch
-        ? { registryLaunch: internal.idleOnly ? declared.launch : boundSession.recorded.launch }
+        ? { registryLaunch: internal.idleOnly || selfRequest?.restoreChannel ? declared.launch : boundSession.recorded.launch }
         : {}),
     ...(clearPin === undefined ? {} : { stopped: clearPin }),
     ...(args.flags.has('resolve-launch') ? { resolveLaunch: true } : {}),
@@ -980,7 +990,7 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
         out,
         json,
         dir,
-        clientText ?? describeCaller(caller),
+        selfRequest?.restoreChannel ? callerText : clientText ?? describeCaller(caller),
         name,
         performed.oldPane,
         performed.pane,
@@ -1057,7 +1067,7 @@ export type PerformInput = {
   resume?: string;
   /** True when `resume` was explicitly pinned via `--resume <cli-session-id>`. */
   pinnedResume?: boolean;
-  /** The seat's own queued request this run carries out: under the run lock, the seat must still
+  /** The daemon's idle-only request: under the run lock, the seat must still
    *  be on the request's pane with the request's launch, at an empty, recognised idle prompt —
    *  no unsent text, no dialog, no unread screen — or nothing is stopped. Stricter than the
    *  ordinary locked recheck, which copies a draft and closes a settings dialog. */
@@ -1190,7 +1200,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     const strict = selfStrictProblem(name, input.selfRequest, inspected);
     if (strict !== null) return strict;
   }
-  if (inspected.kind === 'busy') return input.selfRequest !== undefined ? deferredOf(busyText(inspected)) : { kind: 'busy', message: busyText(inspected) };
+  if (inspected.kind === 'busy') return input.selfRequest !== undefined ? deferredOf(busyText(inspected), input.selfRequest) : { kind: 'busy', message: busyText(inspected) };
 
   // Preflight the relaunch before stopping the seat so a preflight refusal leaves the seat running.
   const profile = profileFor(next.cli);
@@ -1382,6 +1392,12 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
   if (!dry && input.selfRequest !== undefined) {
     const problem = selfResumeProblem(name, next.cli, preview, input.selfRequest.conversation);
     if (problem !== null) return problem;
+    if (input.selfRequest.restoreChannel) {
+      const launch = preview.find((step) => step.do?.do === 'launch' && step.do.seat === name)?.do;
+      if (launch?.do !== 'launch' || !channelLaunchEnabled(launch.command)) {
+        return { kind: 'not-ready', message: `${name}: its launch would still lack the channel flag; left as it is` };
+      }
+    }
   }
   if (dry) {
     const stopStep = inspected.agent
@@ -1467,8 +1483,11 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     const rechecked = inspectSeat(session, name, declared, freshRecorded, freshAgents, abandon, owner, sources, input.broken === true, input.command === 'restart', continuitySession, readState(dir).sessions[session]?.seats ?? {});
     if (rechecked.kind === 'replaced') return { kind: 'replaced', takeable: rechecked.takeable };
     if (rechecked.kind === 'abandon-working') return { kind: 'abandon-working' };
-    if (rechecked.kind === 'busy') return input.selfRequest !== undefined ? deferredOf(busyText(rechecked)) : { kind: 'busy', message: busyText(rechecked) };
+    if (rechecked.kind === 'busy') return input.selfRequest !== undefined ? deferredOf(busyText(rechecked), input.selfRequest) : { kind: 'busy', message: busyText(rechecked) };
     if (input.selfRequest !== undefined) {
+      if (input.selfRequest.restoreChannel && !restorableChannelTarget(team, declared, freshSession.seats)) {
+        return { kind: 'not-ready', message: `${name}: no longer eligible for automatic channel restore; left as it is` };
+      }
       if (freshRecorded?.pane !== input.selfRequest.pane || JSON.stringify(freshRecorded.launched ?? null) !== input.selfRequest.launched
         || freshRecorded.agent_session !== input.selfRequest.conversation) {
         return { kind: 'not-ready', message: `${name}: its launch or conversation changed since its self-restart request; left as it is` };
@@ -1622,7 +1641,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
         const seen = inspectSeat(session, name, declared, readState(dir).sessions[session]?.seats[name], fresh, abandon, owner, sources, input.broken === true, input.command === 'restart', continuitySession, readState(dir).sessions[session]?.seats ?? {});
         if (seen.kind === 'replaced') return { kind: 'replaced', takeable: seen.takeable };
         if (seen.kind === 'abandon-working') return { kind: 'abandon-working' };
-        if (seen.kind === 'busy') return input.selfRequest !== undefined ? deferredOf(busyText(seen)) : { kind: 'busy', message: busyText(seen) };
+        if (seen.kind === 'busy') return input.selfRequest !== undefined ? deferredOf(busyText(seen), input.selfRequest) : { kind: 'busy', message: busyText(seen) };
         // A self-restart's strict rule governs the last observation before the stop, too.
         if (input.selfRequest !== undefined) {
           const strict = selfStrictProblem(name, input.selfRequest, seen);
@@ -1641,14 +1660,25 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       if (endpointProblem) return { kind: 'not-ready', message: `${name}: ${endpointProblem}; left running, nothing typed` };
 
       if (input.selfRequest !== undefined) {
-        const last = readState(dir).sessions[session]?.seats[name];
+        const records = readState(dir).sessions[session]?.seats ?? {};
+        const last = records[name];
         const newest = sources.agents(session);
         if (newest === null) return { kind: 'herdr' };
+        if (input.selfRequest.restoreChannel) {
+          // A fresh declaration can now protect this pane, or a reconnect can have recovered
+          // the channel while the restart was waiting for the lock.
+          const current = restoreChannelDeclaration(root, home, session, launchFile);
+          const target = current?.seats.find((seat) => seat.name === name);
+          if (current === null || target === undefined || !restorableChannelTarget(current, target, records)
+            || channelLaunchFallback(current, target, root, home) !== undefined) {
+            return { kind: 'not-ready', message: `${name}: no longer eligible for automatic channel restore; left as it is` };
+          }
+        }
         if (last?.pane !== input.selfRequest.pane || JSON.stringify(last.launched ?? null) !== input.selfRequest.launched
           || last.agent_session !== input.selfRequest.conversation) {
           return { kind: 'not-ready', message: `${name}: its launch or conversation changed before the stop; left as it is` };
         }
-        const seen = inspectSeat(session, name, declared, last, newest, abandon, owner, sources, input.broken === true, input.command === 'restart', continuitySession, readState(dir).sessions[session]?.seats ?? {});
+        const seen = inspectSeat(session, name, declared, last, newest, abandon, owner, sources, input.broken === true, input.command === 'restart', continuitySession, records);
         const problem = selfStrictProblem(name, input.selfRequest, seen);
         if (problem !== null) return problem;
         if (seen.kind === 'ok') stopObs = seen;
@@ -3362,14 +3392,35 @@ function selfResumeProblem(name: string, cli: string, plan: readonly Step[], con
 }
 
 /** The pre-stop deferral of a self-restart: nothing was stopped, and the request stays queued. */
-function deferredOf(why: string): { kind: 'deferred'; message: string } {
-  return { kind: 'deferred', message: `${why}; its self-restart waits, nothing was stopped` };
+function deferredOf(why: string, request?: SelfRequest): { kind: 'deferred'; message: string } {
+  const action = request?.restoreChannel ? 'channel restore' : 'self-restart';
+  return { kind: 'deferred', message: `${why}; its ${action} waits, nothing was stopped` };
 }
 
 function selfStrictProblem(name: string, request: SelfRequest, seen: InspectedSeat): { kind: 'deferred'; message: string } | null {
   if (seen.kind === 'ok' && seen.agent?.pane === request.pane && seen.where === 'free' && seen.draftScreen === undefined
-    && seen.settingsDialog !== true && !seen.exitInBox && !seen.atExitQuestion && seen.taken !== true) return null;
-  return deferredOf(`${name} is not idle at an empty prompt`);
+    && seen.settingsDialog !== true && !seen.exitInBox && !seen.atExitQuestion && seen.taken !== true
+    && (!request.restoreChannel || (seen.agent.session === request.conversation && !seen.brokenScreen
+      && (seen.agent.status === 'idle' || seen.agent.status === 'done')))) return null;
+  const context = request.restoreChannel ? ' in its recorded conversation' : '';
+  return deferredOf(`${name} is not idle at an empty prompt${context}`, request);
+}
+
+function restorableChannelTarget(team: TeamFile, seat: Seat, records: Readonly<Record<string, SeatState>>): boolean {
+  const held = records[seat.name];
+  if (!claudeChannelSeat(seat) || seat.parked || held?.stage !== 'ready' || held.channel_launch !== false) return false;
+  if (!isMainOrchestrator(team, team.orchestrator)) return true;
+  const ownerPane = records[team.orchestrator]?.pane;
+  return seat.name !== team.orchestrator && (ownerPane === undefined || ownerPane !== held.pane);
+}
+
+function restoreChannelDeclaration(root: string, home: string, session: string, file?: string): TeamFile | null {
+  try {
+    const current = readTeamConfig(root, { home, ...(file === undefined ? {} : { file }) });
+    return current.ok && current.team.session === session ? current.team : null;
+  } catch {
+    return null;
+  }
 }
 
 function busyRefused(out: Io, json: boolean, message: string): number {

@@ -23,7 +23,7 @@ import { join } from 'node:path';
 import { runApprove } from '../src/approve/command.ts';
 import { runDoctor, type DoctorSources } from '../src/commands/doctor.ts';
 import type { DownLaunch } from '../src/commands/down.ts';
-import { runRestart, type RestartSources } from '../src/commands/restart.ts';
+import { restartDraftPath, runRestart, type RestartSources } from '../src/commands/restart.ts';
 import * as send from '../src/commands/send.ts';
 import type { Launch, UpSources } from '../src/commands/up.ts';
 import { listenerKeyOf, proveOffer } from '../src/comms/offer.ts';
@@ -46,6 +46,7 @@ import { beginSession } from '../src/sessions/registry.ts';
 import { readState, type SeatState } from '../src/state.ts';
 import { messageKeyOf, messageKeyState } from '../src/store/keys.ts';
 import type { Machine } from '../src/watch/machine.ts';
+import { readScreen } from '../src/watch/screen.ts';
 import { CLAUDE_IDLE, claudeBox, testIo } from './helpers.ts';
 import { registerDefaultChannelFixture } from './helpers/default-channel.ts';
 import { fake, quietNative } from './send-native-fixtures.ts';
@@ -379,7 +380,7 @@ function restartSources(w: World): RestartSources {
     agents: () => agentsOf(w),
     workspaces: () => [...w.panes.values()].map((one) => ({ id: one.workspace })),
     alive: () => true,
-    screen: () => ({ kind: 'idle' }),
+    screen: (_session, pane, cli) => readScreen(cli, claudeBox(w.panes.get(pane)?.box ?? '')),
     screenText: (_session, pane) => claudeBox(w.panes.get(pane)?.box ?? ''),
     status: () => 'idle',
     foreground: upLaunch.foreground,
@@ -394,15 +395,16 @@ function restartSources(w: World): RestartSources {
 
 /** The relaunch's wiring as the daemon builds it (restore-sweep.ts realRelaunchDeps): the real
  *  restart command, channel proof, probe and lead notice, over the fake host and the test clock. */
-function relaunchDeps(w: World): RestoreRelaunchDeps {
+function relaunchDeps(w: World, beforeRestart?: (seat: string) => void): RestoreRelaunchDeps {
   const lead = 'boss';
   return {
-    restart: async (argv, io: Io) => {
+    restart: async (argv, io: Io, request) => {
+      beforeRestart?.(argv[0]!);
       w.inFlight += 1;
       w.overlap = Math.max(w.overlap, w.inFlight);
       try {
         const said: string[] = [];
-        const exit = await runRestart(argv, { ...io, stdout: (text) => { said.push(text); io.stdout(text); }, stderr: (text) => { said.push(text); io.stderr(text); } }, restartSources(w));
+        const exit = await runRestart(argv, { ...io, stdout: (text) => { said.push(text); io.stdout(text); }, stderr: (text) => { said.push(text); io.stderr(text); } }, restartSources(w), { selfRequest: request });
         w.restarts.push({ argv, exit, said: said.join('') });
         return exit;
       } finally {
@@ -595,6 +597,38 @@ describe('a machine restart, rehearsed: every Claude seat ends with a working pu
     expect(orchestrator.legs.find((leg) => leg.leg === 'drop')?.state).toBe('attempted');
     expect(orchestrator.text).toContain('its channel is not a working push: the process in its pane was not started from its launch line');
     expect(readdirSync(seatMailDirIn(dir, SESSION, 'boss', 'stamped')).some((one) => one.endsWith(SEND_TAIL))).toBe(true);
+  }, 15_000);
+
+  test('a draft that arrives after the restore idle check waits for a later pass', async () => {
+    const w = makeWorld();
+    messageKeyOf(home);
+    expect(activate(root, { home, build: 'b', actors: () => [daemon] }).kind).toBe('activated');
+    recordBeforeRestart(w);
+    listenersUp();
+    await approve(w);
+    const pane = fromPane(w, 'worker-a');
+    const oldCli = pane.cli;
+    const first = await runRestoreSweepForRoute({
+      home, root, teamFile, sources: upSources(w),
+      relaunchDeps: relaunchDeps(w, (seat) => {
+        if (seat === 'worker-a') pane.box = 'draft added after the restore check';
+      }),
+    });
+    expect(first.kind).toBe('ran');
+    if (first.kind !== 'ran') return;
+    expect(first.detail).toContain('worker-a is not idle at an empty prompt');
+    expect(held('worker-a')?.channel_launch).toBe(false);
+    expect(pane.cli).toBe(oldCli);
+    expect(pane.box).toBe('draft added after the restore check');
+    expect(existsSync(restartDraftPath(dir, SESSION, 'worker-a'))).toBe(false);
+    expect(w.closed).not.toContain(pane.workspace);
+    expect(w.ran.some((run) => run.command.includes('--name worker-a '))).toBe(false);
+
+    pane.box = undefined;
+    await sweep(w);
+    expect(w.ran.find((run) => run.command.includes('--name worker-a '))?.command).toContain(`${FLAG} --resume conv-worker-a `);
+    expect(held('worker-a')?.channel_launch).toBe(true);
+    expect(restartsOf(w)).not.toContain('boss');
   }, 15_000);
 
   test('a seat the rebind could not prove is still taken; a seat whose launch would fall back without the channel is not restarted', async () => {

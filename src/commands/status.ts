@@ -733,7 +733,7 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
   const effortByName = new Map<string, { effort_declared: string | null; effort_running: string | null }>();
   const declaredByName = new Map(team.seats.map((seat) => [seat.name, seat]));
   if (live.running && sources.home !== undefined) {
-    comparison.notes.push(...dropOnlySeatNotes({ dir, root, home, session, team, seats: state.seats, now: sources.now }));
+    comparison.notes.push(...dropOnlySeatNotes({ dir, root, home, session, team, seats: state.seats, now: sources.now, ...(live.processes === undefined ? {} : { processes: live.processes }) }));
   }
   for (const row of comparison.rows) {
     const seat = declaredByName.get(row.name);
