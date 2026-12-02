@@ -2794,7 +2794,7 @@ function cliProvenWorking(scene: RetryScene, seat: RetryScene['team']['seats'][n
  * episode: a `.stuck` marker names the messages the lead was told about, further passes inside
  * the episode say nothing, and the episode ends when the seat reads one of those messages.
  */
-export function reportStuckSeats(scene: RetryScene, window: UnreadWindow, reading: StuckReading): void {
+export function reportStuckSeats(scene: RetryScene, window: UnreadWindow, reading: StuckReading, missingRoutes?: MissingRouteReports): void {
   const home = scene.home;
   if (home === undefined) return;
   const key = messageKeyState(home);
@@ -2909,9 +2909,20 @@ export function reportStuckSeats(scene: RetryScene, window: UnreadWindow, readin
     // The screen words end in "no wake reached it": true of this pass, false of the message once
     // a delivered wake is known, so the clause goes and only what the pass saw stays.
     const word = woken === undefined ? reason.word : reason.word.replace(/, no wake reached it$/, '');
-    const body = reason.ageMin === undefined
+    const stuck = reason.ageMin === undefined
       ? `${seat.name}: ${word}; ${waits} - ${typedWord}; ${where}`
       : `${seat.name}: ${word}; ${waits} - the word has stood for ${String(reason.ageMin)} min; ${typedWord}; ${where}`;
+    const route = missingRoutes === undefined || missingRoutes.episodes.get(seat.name)?.leadStored === true
+      ? undefined
+      : scene.eventLegs?.(seat.name)?.noLiveRoute;
+    const pending = route === undefined || seat.parked
+      ? undefined
+      : pendingRouteMail(scene, mail, seat.name, dropDir, unread, key.key);
+    // A late first look owes both explanations. Put the route in the lead's stuck notice and
+    // use that publication for the lead's side of the outage alarm.
+    const body = route === undefined || pending === undefined
+      ? stuck
+      : `${stuck}\n${missingRouteText(scene, seat.name, route, pending.id)}`;
     // An episode whose named messages no longer all stand (one was read) is over: its marker was
     // given back above, and this pass claims the new one. The claim comes before the notice it
     // covers, so a crash between the two leaves a marker with nothing said rather than a notice
@@ -2930,6 +2941,9 @@ export function reportStuckSeats(scene: RetryScene, window: UnreadWindow, readin
     if (!outcome.ok) {
       closeStuckEpisode(mail, dropDir);
       continue;
+    }
+    if (missingRoutes !== undefined && route !== undefined && pending !== undefined) {
+      reportMissingRoute(scene, missingRoutes, seat.name, route, pending.id, home, null);
     }
     scene.say(body, true);
   }
@@ -3160,6 +3174,21 @@ export type MissingRouteReports = {
   notifyOwner(text: string): void;
 };
 
+function pendingRouteMail<T extends { id: string }>(
+  scene: RetryScene, mail: MailPass, seat: string, dropDir: string, unread: readonly T[], key: KeyObject,
+): T | undefined {
+  const context = { to: seat, root: scene.root, session: scene.session, lead: scene.team.orchestrator };
+  return unread.find(({ id }) => {
+    const payload = mail.recordAt(recordFile(dropDir, id), id);
+    return payload !== null && payload.rule !== LEAD_REPORT_RULE
+      && !isReadOrCleared(dropDir, id, context, key, claimBindingIn(scene.root, scene.session, seat, id));
+  });
+}
+
+function missingRouteText(scene: RetryScene, seat: string, reason: string, id: string): string {
+  return `${scene.team.project}: ${seat} has no live message route (${reason}). Unread mail is held in its inbox (id ${id}).`;
+}
+
 /** Report once per outage with pending mail. The owner is reached independently of the
  *  missing wake route, and mailbox writes are retried under the same id. */
 function reportMissingRoute(
@@ -3168,7 +3197,7 @@ function reportMissingRoute(
 ): void {
   let episode = reports.episodes.get(seat);
   if (episode === undefined) {
-    const text = `${scene.team.project}: ${seat} has no live message route (${reason}). Unread mail is held in its inbox (id ${pendingId}).`;
+    const text = missingRouteText(scene, seat, reason, pendingId);
     episode = { at: scene.now.toISOString(), text, ownerStored: false, leadStored: false };
     reports.episodes.set(seat, episode);
     reports.notifyOwner(text);
@@ -3252,11 +3281,7 @@ export function reportUnreadDrops(scene: RetryScene, window: UnreadWindow, readi
       } else {
         const episode = missingRoutes.episodes.get(seat.name);
         if (episode?.ownerStored !== true || episode.leadStored !== true) {
-          const pending = unread.find(({ id }) => {
-            const payload = mail.recordAt(recordFile(dropDir, id), id);
-            return payload !== null && payload.rule !== LEAD_REPORT_RULE
-              && !isReadOrCleared(dropDir, id, context, key.key, claimBindingIn(scene.root, scene.session, seat.name, id));
-          });
+          const pending = pendingRouteMail(scene, mail, seat.name, dropDir, unread, key.key);
           if (pending !== undefined) reportMissingRoute(scene, missingRoutes, seat.name, legs.noLiveRoute, pending.id, home, lead);
         }
       }

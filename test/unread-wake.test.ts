@@ -2759,7 +2759,11 @@ describe('team watch wakes an unread seat', () => {
     const typed: string[] = [];
     const io = testIo(directory, { kind: 'owner' });
     // Daemon-only watch: the hosted loop is the pass, and it still reports an unread message.
-    const code = await runWatch(['--file', file, '--no-nudge'], io, withHostedLoop(watchSources(directory, one, typed, clock)));
+    const routeNotices: string[] = [];
+    const code = await runWatch(['--file', file, '--no-nudge'], io, withHostedLoop({
+      ...watchSources(directory, one, typed, clock),
+      notifyRouteLoss: (text) => routeNotices.push(text),
+    }));
 
     expect(code).toBe(0);
     expect(typed).toEqual([]);
@@ -2768,7 +2772,11 @@ describe('team watch wakes an unread seat', () => {
     // this seat is the stuck notice the same pass wrote, never a second generic report.
     const owner = mailboxBody(directory, 'owner', `unread-${UNREAD_B}`);
     expect(owner.body).toContain('no wake line was typed');
-    expect(leadReportBody(join(directory, '.agents'), UNREAD_B, 'claude-coordinator-acme', 'acme-web')).toContain('screen idle, no wake reached it');
+    const lead = leadReportBody(join(directory, '.agents'), UNREAD_B, 'claude-coordinator-acme', 'acme-web');
+    expect(lead).toContain('screen idle, no wake reached it');
+    expect(routeNotices).toHaveLength(1);
+    expect(routeNotices[0]).toContain('deepseek-acme has no live message route');
+    expect(lead).toContain(routeNotices[0]!);
     expect(io.out).toContain('deepseek-acme: a message from owner was still unread after 21 min; reported to owner');
     expect(io.out).not.toContain('reported to owner and claude-coordinator-acme');
   });
