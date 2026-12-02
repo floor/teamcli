@@ -1,4 +1,15 @@
 import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+
+/** The digest of the entire emitted program, written beside the CLI by the build. */
+export function programBuildId(entry: string): string | null {
+  try {
+    const id = readFileSync(join(dirname(realpathSync(entry)), 'build-id'), 'utf8').trim();
+    return /^[0-9a-f]{64}$/.test(id) ? id : null;
+  } catch {
+    return null;
+  }
+}
 
 type Manifest = {
   version: string;

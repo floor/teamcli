@@ -30,6 +30,7 @@ import { ownerSeatFile, ownerSeatPublicKey, readOwnerSeat, registerOwnerSeat, sy
 import { cleanedIo, type Command, type Io } from '../io.ts';
 import { writePolicySet } from '../policy/sources.ts';
 import { serveOwnerPage } from '../security/owner-page.ts';
+import { serveManagedOwnerPage } from '../security/owner-page-run.ts';
 import { audit, MAX_PROFILE_DAYS, profileNameOf, proposeSecurityProfile, readSecurityProfile, securityProfileLine, signSecurityProfile } from '../security/profile.ts';
 
 export const USAGE = `Usage: team owner-seat [--json]
@@ -248,7 +249,8 @@ async function ownerSeatOutcome(argv: string[], rawIo: Io, options: OwnerSeatOpt
   if (sub === 'serve') {
     // Every act on the page needs an owner signer, so with no seat there is nothing to serve.
     if (readOwnerSeat(home) === null) return refuse('no owner seat is registered yet: team owner-seat setup comes first');
-    const page = await serveOwnerPage({ home, store, ...(args.values.port !== undefined ? { port: Number(args.values.port) } : {}), now });
+    const serve = options.serve === false ? serveOwnerPage : serveManagedOwnerPage;
+    const page = await serve({ home, store, ...(args.values.port !== undefined ? { port: Number(args.values.port) } : {}), now });
     io.stdout(`owner page: ${page.url}\nopen it on this Mac; a passkey signature can use the iPhone through the browser's QR code. Ctrl-C stops it.\n`);
     if (options.serve === false) page.server.close();
     else await new Promise<void>((resolve) => page.server.on('close', () => resolve()));

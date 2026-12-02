@@ -76,7 +76,7 @@ import type { ReminderSpec } from '../reminder/run.ts';
 import { readRemindersState } from '../reminder/state.ts';
 import { reminderStatus, type ReminderReading } from '../reminder/status.ts';
 import { pidAlive } from '../state.ts';
-import { version as installedVersion, gitHead as installedGitHead } from '../version.ts';
+import { version as installedVersion, gitHead as installedGitHead, programBuildId } from '../version.ts';
 
 export const USAGE = `Usage: team daemon status [--json]
        team daemon run [--root <folder>] [--started-by <source>] [--presence] [--watch] [--send-server]
@@ -1643,6 +1643,7 @@ export async function runDaemon(argv: string[], rawIo: Io, sources: DaemonComman
       reminderHosted: hosted,
       version: sources.version ?? installedVersion(),
       gitHead: sources.gitHead === undefined ? installedGitHead() : sources.gitHead,
+      buildId: programBuildId(sources.program?.entry ?? process.argv[1] ?? ''),
       onFatal: (why: string) => {
         fatalWhy = why;
         endRun?.();

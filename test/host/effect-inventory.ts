@@ -9,7 +9,7 @@
 //     guarded modules instead), and namespace/default imports of those modules and of
 //     `node:child_process`;
 //   - call sites of the process, socket and network starters (`node:child_process`, `node:net`,
-//     `node:http(s)`, `fetch`, `process.kill`, `process.chdir`, `Bun.*`);
+//     `node:http(s)`, `fetch`, `process.kill`, `process.chdir`, `process.execve`, `Bun.*`);
 //   - non-literal dynamic imports and requires;
 //   - every package and builtin the closure imports.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
@@ -291,7 +291,7 @@ export function inventory(entry: string = ENTRY): Inventory {
           const obj = e.expression.text;
           const prop = e.name.text;
           const probe = prop === 'kill' && n.arguments[1] !== undefined && ts.isNumericLiteral(n.arguments[1]) && n.arguments[1].text === '0';
-          if (obj === 'process' && ((prop === 'kill' && !probe) || prop === 'chdir')) what = `process.${prop}`;
+          if (obj === 'process' && ((prop === 'kill' && !probe) || prop === 'chdir' || prop === 'execve')) what = `process.${prop}`;
           if (obj === 'Bun' && ['write', 'spawn', 'spawnSync', '$', 'connect', 'listen', 'serve'].includes(prop)) what = `Bun.${prop}`;
         }
         if (what !== null) {

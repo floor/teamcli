@@ -155,6 +155,9 @@ export function ownerPageRequest(message: { request_id: string; text?: string; k
 export function ownerPageHandler(options: OwnerPageOptions & { port: number; token: string }) {
   const { home, store, token } = options;
   const now = options.now ?? (() => new Date());
+  const instance = randomBytes(12).toString('hex');
+  const html = OWNER_PAGE_HTML.replace('const pageInstance = "";', `const pageInstance = "${instance}";`);
+  const registrationMs = 5 * 60_000;
   const registrations = new Map<string, number>();
   const pendingAnswers = new Map<string, { at: Date; challenge: string; shown?: string }>();
 
@@ -369,7 +372,7 @@ export function ownerPageHandler(options: OwnerPageOptions & { port: number; tok
   };
 
   const routes: Record<string, (body: Record<string, unknown>) => { status: number; body: unknown }> = {
-    'GET /api/state': () => ({ status: 200, body: state() }),
+    'GET /api/state': () => ({ status: 200, body: { ...state(), instance } }),
     'POST /api/relaunch/touch-id': (b) => {
       const id = String(b.id ?? '');
       const request = readOwnerActionRecord(home, id);
@@ -400,7 +403,7 @@ export function ownerPageHandler(options: OwnerPageOptions & { port: number; tok
         return { status: 400, body: { error: 'no client data' } };
       }
       const issued = registrations.get(clientData.challenge ?? '');
-      if (clientData.type !== 'webauthn.create' || issued === undefined || now().getTime() - issued > 5 * 60_000) return { status: 400, body: { error: 'the registration is not for a challenge this page issued' } };
+      if (clientData.type !== 'webauthn.create' || issued === undefined || now().getTime() - issued > registrationMs) return { status: 400, body: { error: 'the registration is not for a challenge this page issued' } };
       registrations.delete(clientData.challenge!);
       const point = spkiToPoint(Buffer.from(String(b.publicKey ?? ''), 'base64url'));
       if (point === null) return { status: 400, body: { error: 'the passkey is not a P-256 key (ES256)' } };
@@ -495,7 +498,7 @@ export function ownerPageHandler(options: OwnerPageOptions & { port: number; tok
     return { status: 404, body: { error: 'not found' } };
   };
 
-  return async (req: IncomingMessage, res: ServerResponse) => {
+  const handle = async (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
     const send = (status: number, body: unknown, type = 'application/json') => {
       res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store', 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer' });
@@ -524,7 +527,7 @@ export function ownerPageHandler(options: OwnerPageOptions & { port: number; tok
       }
     }
     if (url.searchParams.get('t') !== token) return send(403, { error: 'missing or wrong page token' });
-    if (req.method === 'GET' && url.pathname === '/') return send(200, OWNER_PAGE_HTML, 'text/html; charset=utf-8');
+    if (req.method === 'GET' && url.pathname === '/') return send(200, html, 'text/html; charset=utf-8');
     const route = routes[`${req.method} ${url.pathname}`];
     if (route === undefined) return send(404, { error: 'not found' });
     let body: Record<string, unknown> = {};
@@ -544,9 +547,16 @@ export function ownerPageHandler(options: OwnerPageOptions & { port: number; tok
       return send(500, { error: String((error as Error).message ?? error) });
     }
   };
+  const busy = () => {
+    const at = now().getTime();
+    return [...registrations.values()].some((issued) => at - issued <= registrationMs)
+      || [...pendingAnswers.values()].some((answer) => at - answer.at.getTime() <= 120_000)
+      || [...linkSessions.values()].some((session) => session.until > at && !answeredOrHidden(session.id));
+  };
+  return Object.assign(handle, { busy });
 }
 
-export function serveOwnerPage(options: OwnerPageOptions): Promise<{ server: Server; url: string; port: number; token: string }> {
+export function serveOwnerPage(options: OwnerPageOptions): Promise<{ server: Server; url: string; port: number; token: string; busy: () => boolean }> {
   const token = options.token ?? randomBytes(18).toString('base64url');
   hostedCommit('node:http.createServer');
   const server = createServer();
@@ -555,11 +565,17 @@ export function serveOwnerPage(options: OwnerPageOptions): Promise<{ server: Ser
     server.listen(options.port ?? 7391, '127.0.0.1', () => {
       const address = server.address();
       const port = typeof address === 'object' && address !== null ? address.port : (options.port ?? 7391);
-      server.on('request', ownerPageHandler({ ...options, port, token }));
+      const handle = ownerPageHandler({ ...options, port, token });
+      let active = 0;
+      server.on('request', (req, res) => {
+        active++;
+        res.once('close', () => { active--; });
+        return handle(req, res);
+      });
       const link = { pid: process.pid, port, url: `http://localhost:${port}/?t=${token}` };
       writeOwnerPageLink(options.home, link);
       server.on('close', () => clearOwnerPageLink(options.home, link));
-      resolve({ server, url: link.url, port, token });
+      resolve({ server, url: link.url, port, token, busy: () => active !== 0 || handle.busy() });
     });
   });
 }
@@ -578,6 +594,7 @@ button{font-size:16px;padding:.6em 1em;margin:.3em .3em .3em 0;border-radius:8px
 .hint{color:#555;font-size:14px;margin:.6em 0;white-space:pre-wrap}.card p{margin:.4em 0}#log{color:#555;white-space:pre-wrap}</style></head>
 <body><h1>Owner seat</h1><p id="profile"></p><div id="cards"></div><p id="log"></p>
 <script>
+const pageInstance = "";
 const t = new URLSearchParams(location.search).get('t');
 const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');
 const unb64u = (s) => Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/') + '==='.slice((s.length+3)%4)), c => c.charCodeAt(0));
@@ -616,6 +633,11 @@ let stamp = '';
 async function load() {
   if (busy) return;
   const next = await api('GET', '/api/state');
+  if (busy) return;
+  if (next.instance && pageInstance !== next.instance) {
+    location.reload();
+    return;
+  }
   const mark = JSON.stringify([next.profile, next.proposal, (next.requests || []).map(r => r.id + '\\n' + (r.title || '') + '\\n' + r.onceOnly + '\\n' + (r.description || '') + '\\n' + (r.scope || '') + '\\n' + (r.change || '') + '\\n' + (r.details || '') + '\\n' + r.text + '\\n' + (r.shown || '')), next.seat, next.notices]);
   S = next;
   if (mark === stamp) return;

@@ -10,10 +10,9 @@
 // a retry would be a second send.
 import { lstatSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { readFileSync, realpathSync } from 'node:fs';
+import { join } from 'node:path';
 import { bunSockets, type BunSocket } from '../runtime/bun-socket.ts';
-import { version } from '../version.ts';
+import { programBuildId, version } from '../version.ts';
 
 export const HOSTED_COMMANDS: ReadonlySet<string> = new Set(['send', 'reply', 'ack']);
 /** How long a connect may take before the line runs locally instead (nothing is written yet). */
@@ -41,17 +40,13 @@ export type ClientInput = {
   answerWindowMs?: number;
 };
 
-/** The build identity file `scripts/build.ts` writes beside the CLI entry: one digest over every
- *  emitted file (path and bytes), so a rebuild that changes any module, not only the entry, is
- *  another build. */
-export const BUILD_ID_FILE = 'build-id';
-
 /** The same stamp the host computes (server.ts `buildStampOf`), without importing the server.
  *  Null when the build identity cannot be read: such a client never submits to the host. */
 export function clientBuildStamp(cliEntry: string): string | null {
+  const id = programBuildId(cliEntry);
+  if (id === null) return null;
   try {
-    const id = readFileSync(join(dirname(realpathSync(cliEntry)), BUILD_ID_FILE), 'utf8').trim();
-    return /^[0-9a-f]{64}$/.test(id) ? `${version()}+${id}` : null;
+    return `${version()}+${id}`;
   } catch {
     return null;
   }
