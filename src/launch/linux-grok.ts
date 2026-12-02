@@ -60,12 +60,12 @@ export function grokSubmission(shell: number, cwd: string, sandbox: string, sess
 
 /** The status markers can corroborate this launch, and a different value vetoes it. A launch
  *  can be proven on a frame where Grok did not print either marker. */
-export function grokLaunchFrame(frame: string, launch: GrokSubmission): boolean {
+export function grokLaunchFrame(frame: string, launch: GrokSubmission, requireSandbox = false): boolean {
   const text = plainPaneText(frame);
   const sandboxes = [...text.matchAll(/\bsandbox:\s*([^\s│┃·]+)/giu)];
   const expectedSession = typeof launch.session === 'string' ? launch.session.toLowerCase() : undefined;
   const sessions = [...text.matchAll(/\bsession(?:\s+id)?\s*:\s*([\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12})\b/giu)];
-  return sandboxes.every((match) => match[1] === launch.sandbox)
+  return (!requireSandbox || sandboxes.length > 0) && sandboxes.every((match) => match[1] === launch.sandbox)
     && sessions.every((match) => match[1]!.toLowerCase() === expectedSession);
 }
 
