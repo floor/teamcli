@@ -1550,25 +1550,31 @@ describe("the watch's typed wake retry", () => {
     const dropDir = seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
     const one = pane(MUSE_IDLE);
     const calls: { pane: string; line: string; cli: string; session: string }[] = [];
-    const sources = typedSources(one, typedSeam(Array.from({ length: 40 }, () => TYPED_FAILED), calls));
+    const sources = typedSources(one, typedSeam([TYPED_FAILED, TYPED_FAILED, TYPED_FAILED, TYPED_FAILED], calls));
     const live = liveWith('helper', 'helper-pane');
+    // Load the first 29 lines as history; let the real retry claim the final slot.
+    const recent = Array.from({ length: 29 }, (_, k) => NOW.getTime() - (k + 1) * MIN);
+    writeFileSync(wakeLinesPath(dropDir), `${JSON.stringify({ at: recent, covered: [UNREAD_A] })}\n`);
     const retry = async (minutes: number): Promise<void> => {
       if (existsSync(wakeTryPath(dropDir, UNREAD_A))) {
         writeFileSync(wakeTryPath(dropDir, UNREAD_A), `${JSON.stringify({ id: UNREAD_A, tries: 1, typed: true, next_at: NOW.toISOString() })}\n`);
       }
       await wakeUnreadDrops(sceneOf(made, team, one, [], { sources, live, now: new Date(NOW.getTime() + minutes * MIN) }), { unreadAfter: N });
     };
-    for (let k = 0; k < 31; k += 1) await retry(k);
-    expect(calls).toHaveLength(30);
+    await retry(0);
+    expect(calls).toHaveLength(1);
+    expect(JSON.parse(readFileSync(wakeLinesPath(dropDir), 'utf8')).at).toHaveLength(30);
+    await retry(1);
+    expect(calls).toHaveLength(1);
     // A message the last line did not cover is not held by the cap, and one line covers both.
     seedMessage(made, 'acme', 'helper', UNREAD_B, 'from the owner\n\nnew', new Date(NOW.getTime() - 10 * MIN));
-    await retry(32);
-    expect(calls).toHaveLength(31);
+    await retry(2);
+    expect(calls).toHaveLength(2);
     expect(JSON.parse(readFileSync(wakeLinesPath(dropDir), 'utf8')).covered.sort()).toEqual([UNREAD_A, UNREAD_B].sort());
     // Both are covered now: the cap holds again.
     writeFileSync(wakeTryPath(dropDir, UNREAD_B), `${JSON.stringify({ id: UNREAD_B, tries: 1, typed: true, next_at: NOW.toISOString() })}\n`);
-    await retry(33);
-    expect(calls).toHaveLength(31);
+    await retry(3);
+    expect(calls).toHaveLength(2);
   });
 
   test('a line the hourly cap holds back is said: by the pass, and by the report at twice the window', async () => {
@@ -2759,7 +2765,11 @@ describe('team watch wakes an unread seat', () => {
     const typed: string[] = [];
     const io = testIo(directory, { kind: 'owner' });
     // Daemon-only watch: the hosted loop is the pass, and it still reports an unread message.
-    const code = await runWatch(['--file', file, '--no-nudge'], io, withHostedLoop(watchSources(directory, one, typed, clock)));
+    const routeNotices: string[] = [];
+    const code = await runWatch(['--file', file, '--no-nudge'], io, withHostedLoop({
+      ...watchSources(directory, one, typed, clock),
+      notifyRouteLoss: (text) => routeNotices.push(text),
+    }));
 
     expect(code).toBe(0);
     expect(typed).toEqual([]);
@@ -2768,7 +2778,11 @@ describe('team watch wakes an unread seat', () => {
     // this seat is the stuck notice the same pass wrote, never a second generic report.
     const owner = mailboxBody(directory, 'owner', `unread-${UNREAD_B}`);
     expect(owner.body).toContain('no wake line was typed');
-    expect(leadReportBody(join(directory, '.agents'), UNREAD_B, 'claude-coordinator-acme', 'acme-web')).toContain('screen idle, no wake reached it');
+    const lead = leadReportBody(join(directory, '.agents'), UNREAD_B, 'claude-coordinator-acme', 'acme-web');
+    expect(lead).toContain('screen idle, no wake reached it');
+    expect(routeNotices).toHaveLength(1);
+    expect(routeNotices[0]).toContain('deepseek-acme has no live message route');
+    expect(lead).toContain(routeNotices[0]!);
     expect(io.out).toContain('deepseek-acme: a message from owner was still unread after 21 min; reported to owner');
     expect(io.out).not.toContain('reported to owner and claude-coordinator-acme');
   });

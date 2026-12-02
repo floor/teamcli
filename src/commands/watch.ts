@@ -50,6 +50,7 @@ import { watchPushWork } from '../watch/direct-send.ts';
 import { watchCommand } from './up.ts';
 import { processStartOf } from '../launch/codex-endpoint.ts';
 import { permittedEventLegs, realHost, redeliverChannelOnSocket, resendStampedRecord, runSend, type SendHost } from './send.ts';
+import { createRunMemo, withRunMemo } from '../run-memo.ts';
 import type { PendingDrop } from '../send/pending.ts';
 import { realHost as realReplyHost, runReply } from './reply.ts';
 import { relayOutboxes } from '../send/confined-outbox.ts';
@@ -2110,10 +2111,17 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             stuckAfterSeconds: inForce.stuckAfter,
             stalePresence: unprovenPresenceNow,
           };
+          // Share registry reads for this pass while probing live route evidence on each look.
+          const routeMemo = createRunMemo();
+          const eventLegs = (seat: string) => withRunMemo(routeMemo, () => permittedEventLegs({
+            dir, root, home: sources.home ?? realHost.home, session, seat, team, now: sources.now,
+            ...(realHost.build === undefined ? {} : { build: realHost.build }),
+          }));
           reportStuckSeats(
-            { dir, session, root, home: sources.home, team, live, ownPane, sources, now: sources.now(), say, ...(mail === undefined ? {} : { mail }) },
+            { dir, session, root, home: sources.home, team, live, ownPane, sources, now: sources.now(), say, eventLegs, ...(mail === undefined ? {} : { mail }) },
             { unreadAfter: inForce.unreadAfter, seatWindow: unreadWindowOf },
             stuckReading,
+            missingRoutes,
           );
           await wakeUnreadDrops(
             {
@@ -2128,7 +2136,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
                 const host: SendHost = { ...rest, home: sources.home ?? realHost.home, now: sources.now };
                 return resendStampedRecord({ host, dir, root, project: team.project, session, seat: seat.name, cli: seat.cli, dropDir, id, team, typedRequest, ...(startAfter === undefined ? {} : { startAfter }) });
               },
-              eventLegs: (seat: string) => permittedEventLegs({ dir, root, home: sources.home ?? realHost.home, session, seat, team, now: sources.now }),
+              eventLegs,
               // A hosted watch sends the unread-lead climb as the daemon's notice, like a prompt's.
               ...(hosted === undefined ? {} : {
                 deliverClimb: (climb: StatusClimb): boolean => {
@@ -2141,13 +2149,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             { unreadAfter: inForce.unreadAfter, seatWindow: unreadWindowOf, rung, heldDropRetry, ...(quiet || !paceVerified ? { noNudge: true } : {}), ...(quiet || foreign ? { keysHeld: true } : {}) },
           );
           reportUnreadDrops(
-            { dir, session, root, home: sources.home, team, live, processes, readOptions, ownPane, sources, now: sources.now(), say, ...(mail === undefined ? {} : { mail }),
-              // The same route lookup the wake scene binds: the report pass tells a confirmed
-              // protected pane from a missing lookup by it.
-              eventLegs: (seat: string) => permittedEventLegs({
-                dir, root, home: sources.home ?? realHost.home, session, seat, team, now: sources.now,
-                ...(realHost.build === undefined ? {} : { build: realHost.build }),
-              }) },
+            { dir, session, root, home: sources.home, team, live, processes, readOptions, ownPane, sources, now: sources.now(), say, eventLegs, ...(mail === undefined ? {} : { mail }) },
             { unreadAfter: inForce.unreadAfter, seatWindow: unreadWindowOf },
             stuckReading,
             missingRoutes,

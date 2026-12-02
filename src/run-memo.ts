@@ -29,7 +29,7 @@ export type RunMemo = {
 let activeMemo: RunMemo | null = null;
 let activeDepth = 0;
 
-function createRunMemo(): RunMemo {
+export function createRunMemo(): RunMemo {
   return {
     agents: new Map(),
     teamsStrict: new Map(),
@@ -42,6 +42,20 @@ function createRunMemo(): RunMemo {
     gitRoots: new Map(),
     teamLoads: new Map(),
   };
+}
+
+/** Reuses a memo across synchronous reads of one pass without holding it across a yield. */
+export function withRunMemo<T>(memo: RunMemo, read: () => T): T {
+  const previous = activeMemo;
+  const depth = activeDepth;
+  activeMemo = memo;
+  activeDepth = 1;
+  try {
+    return read();
+  } finally {
+    activeMemo = previous;
+    activeDepth = depth;
+  }
 }
 
 /** Enters a per-run memo scope. Nested calls share the outer run's scope until the outermost exits. */
