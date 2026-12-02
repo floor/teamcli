@@ -156,11 +156,12 @@ label and start folder. The copy drops the template's nickname, `leads` marker, 
 comments and blank lines stay with it. The team must already declare the source and the destination
 must have a new name. The edited roster must validate before anything is written or launched.
 
-When `--like` names a leadership seat, TeamCLI looks for a declared builder with the same CLI,
+When `--like` names the team's declared lead, TeamCLI looks for a builder with the same CLI,
 vendor, model and version. The copy uses the builder's launch, including its permission mode,
 vendor account and entity Git identity. A temporary copy takes the builder's name as the basis
 for its own. If the matching builder launches differ or there is no match, the command asks
-for an explicit builder template.
+for an explicit builder template. An operator seat follows the ordinary copy rules unless
+the team designates that seat as its lead.
 
 A placed lead can add a new declared copy for its own team with a model and effort inside the
 owner's signed limits. `allowed-models` lists the permitted launch model IDs. `seat-effort-max`
