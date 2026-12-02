@@ -480,6 +480,8 @@ export interface UpSeat {
   worktree?: string;
   /** The seat's cwd is the team's seat folder because the file names none (`Seat.cwdDefaulted`). */
   cwdDefaulted?: true;
+  /** A dry-run add creates its verified worktree before any launch steps run. */
+  worktreeToCreate?: true;
   /** Actual recorded start of a pane reused for an in-place launch. */
   startCwd?: string;
   label: string;
@@ -1714,8 +1716,8 @@ export function upPlan(input: UpInput): Step[] {
       }
     }
     if (ownStartFolder !== undefined && wouldLaunch) {
-      const problem = ownStartFolderProblem(ownStartFolder) ??
-        (grokSandbox === undefined ? null : grokStartFolderProblem(cwd, grokSandbox, ownStartFolder.lobby));
+      const problem = ownStartFolderProblem(ownStartFolder, seat.worktreeToCreate === true) ??
+        (grokSandbox === undefined ? null : grokStartFolderProblem(cwd, grokSandbox, ownStartFolder.lobby, seat.worktreeToCreate === true));
       if (problem !== null) {
         steps.push({ kind: 'skip', text: `${seat.name}: would refuse: ${problem}`,
           do: { do: 'refuse', seat: seat.name, why: problem } });

@@ -146,12 +146,15 @@ export function grokSandboxOf(input: {
 /** The workspace preset grants the start folder in addition to read_write. Validate its real
  *  location against the existing grants, and never accept the team's shared lobby. The planner
  *  checks before creating a workspace; execution checks again before writing the profile. */
-export function grokStartFolderProblem(cwd: string, sandbox: GrokSandbox, lobby?: string): string | null {
+export function grokStartFolderProblem(cwd: string, sandbox: GrokSandbox, lobby?: string, beforeWorktreeCreate = false): string | null {
   const repair = 'nothing was launched. Set the Grok seat cwd to its own worktree or clone, then launch it again';
   let start: string;
   try {
-    start = realpathSync(cwd);
-    if (!lstatSync(start).isDirectory()) throw new Error('not a directory');
+    if (beforeWorktreeCreate && !existsSync(cwd)) start = realFolder(cwd);
+    else {
+      start = realpathSync(cwd);
+      if (!lstatSync(start).isDirectory()) throw new Error('not a directory');
+    }
   } catch {
     return `its start folder ${cwd} is not an existing directory; ${repair}`;
   }
@@ -162,7 +165,10 @@ export function grokStartFolderProblem(cwd: string, sandbox: GrokSandbox, lobby?
     try {
       const folder = realpathSync(grant);
       if (lstatSync(folder).isDirectory() && insideFolder(start, folder)) return null;
-    } catch { /* A missing grant cannot cover the existing start folder. */ }
+    } catch {
+      // Only a preview of the allocated worktree can name a directory that is still absent.
+      if (beforeWorktreeCreate && !existsSync(cwd) && realFolder(grant) === start) return null;
+    }
   }
   return `its start folder ${cwd} is outside its sandbox grants, and Grok would grant that folder write access; ${repair}`;
 }

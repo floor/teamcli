@@ -97,7 +97,7 @@ export type OwnStartFolderInput = {
 
 /** Profiles that write their start folder need an explicit own folder, never shared startup
  *  instruction space. Used for Grok's workspace preset and Cursor's project MCP configuration. */
-export function ownStartFolderProblem(input: OwnStartFolderInput): string | null {
+export function ownStartFolderProblem(input: OwnStartFolderInput, beforeWorktreeCreate = false): string | null {
   const repair = 'set the seat cwd to its own worktree or clone, then launch it again';
   let start: string;
   // A seat's own folder inside the team's folder is made when it is missing: it is where the
@@ -105,12 +105,15 @@ export function ownStartFolderProblem(input: OwnStartFolderInput): string | null
   // folder itself, never its state folder, never a path outside it.
   const wanted = resolve(input.root, input.cwd);
   const below = relative(input.root, wanted);
-  if (below !== '' && !below.startsWith('..') && !isAbsolute(below) && below.split(sep)[0] !== '.agents' && !existsSync(wanted)) {
+  if (!beforeWorktreeCreate && below !== '' && !below.startsWith('..') && !isAbsolute(below) && below.split(sep)[0] !== '.agents' && !existsSync(wanted)) {
     try { mkdirSync(wanted, { recursive: true }); } catch { /* the check below reports it */ }
   }
   try {
-    start = realpathSync(resolve(input.root, input.cwd));
-    if (!statSync(start).isDirectory()) throw new Error('not a directory');
+    if (beforeWorktreeCreate && !existsSync(wanted)) start = realLanding(input.root, wanted).real;
+    else {
+      start = realpathSync(wanted);
+      if (!statSync(start).isDirectory()) throw new Error('not a directory');
+    }
   } catch {
     return `${input.cli} needs an existing start folder of its own; ${repair}`;
   }

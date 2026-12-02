@@ -256,6 +256,105 @@ beforeEach(() => {
 afterEach(() => rmSync(base, { recursive: true, force: true }));
 
 describe('a declared copy writes one entry and leaves the rest', () => {
+  function worktreeBuilder(setup = '', workspace = ''): { text: string; source: string; target: string } {
+    const source = join(home, 'worktrees', 'acme', 'builder');
+    const target = join(home, 'worktrees', 'acme', 'builder-3');
+    mkdirSync(join(home, 'worktrees', 'acme'), { recursive: true });
+    git(project, 'worktree', 'add', '-q', '-b', 'source-builder', source, 'main');
+    const text = teamText()
+      .replace('  mode: shared\n', `  mode: worktree\n  path: ../worktrees/{repo}/{task}\n  branch: seat/{task}\n${setup}${workspace}`)
+      .replace('  - role: implementer\n    name: builder\n', '  - role: builder\n    name: builder\n    label: Source · builder\n    cwd: ../worktrees/acme/builder\n');
+    approve(text);
+    updateState(join(project, '.agents'), (state) => {
+      (state.sessions.acme ??= emptySession()).seats.lead = { stage: 'ready', pane: 'pane-lead' };
+    });
+    return { text, source, target };
+  }
+
+  const addBuilder = ['builder-3', '--like', 'builder'];
+  const worktreeLead = { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'acme' } as const;
+
+  test('a lead copies a worktree builder into its own branch and saves the planned cwd', async () => {
+    const { text, source, target } = worktreeBuilder();
+    git(source, 'commit', '-q', '--allow-empty', '-m', 'source work');
+    const made = world();
+    const create = made.launch.createWorkspace;
+    made.launch.createWorkspace = (session, cwd, label) => {
+      expect(cwd).toBe(target);
+      expect(label).toBe('builder-3');
+      expect(existsSync(join(target, '.git'))).toBe(true);
+      return create(session, cwd, label);
+    };
+    const preview = testIo(project, worktreeLead);
+    expect(await runAdd([...addBuilder, '--dry-run'], preview, sources(made)), preview.err).toBe(0);
+    expect(preview.out).toContain(`worktree add -q -b seat/builder-3 ${target}`);
+    expect(preview.out).toContain(`workspace create --cwd ${target} --label builder-3`);
+    expect(existsSync(target)).toBe(false);
+    expect(made.creates).toEqual([]);
+    expect(readFileSync(teamPath(), 'utf8')).toBe(text);
+    const io = testIo(project, worktreeLead);
+    expect(await runAdd(addBuilder, io, sources(made)), io.out + io.err).toBe(0);
+    const loaded = loadTeamFile(project, { home });
+    expect(loaded.ok && loaded.team.seats.find((seat) => seat.name === 'builder-3')).toMatchObject({
+      role: 'builder', label: 'builder-3', cwd: '../worktrees/acme/builder-3',
+    });
+    expect(takeOut(readFileSync(teamPath(), 'utf8'), 'builder-3')).toBe(text);
+    expect(readState(join(project, '.agents')).sessions.acme?.worktrees['builder-3']).toMatchObject({
+      path: '../worktrees/acme/builder-3', branch: 'seat/builder-3', seat: 'builder-3', setup: 'ok',
+    });
+    const head = (cwd: string, ref: string) => execFileSync('git', ['rev-parse', ref], { cwd, env: gitEnv(), encoding: 'utf8' }).trim();
+    expect(head(target, 'HEAD')).toBe(head(project, 'main'));
+    expect(head(target, 'HEAD')).not.toBe(head(source, 'HEAD'));
+  });
+
+  test('failed setup leaves a retryable worktree and launches only after setup succeeds', async () => {
+    const { text, target } = worktreeBuilder('  setup: ["test ! -e one && touch one", "test -e ../allow-setup"]\n', '  limit: 1\n');
+    const made = world();
+    const first = testIo(project, worktreeLead);
+    expect(await runAdd(addBuilder, first, sources(made)), first.out + first.err).toBe(1);
+    expect(first.err).toContain('setup failed on command 2');
+    expect(existsSync(join(target, 'one'))).toBe(true);
+    expect(made.creates).toEqual([]);
+    expect(readFileSync(teamPath(), 'utf8')).toBe(text);
+    expect(readState(join(project, '.agents')).sessions.acme?.worktrees['builder-3']).toMatchObject({
+      branch: 'seat/builder-3', seat: 'builder-3', setup: 'failed',
+    });
+    writeFileSync(join(target, '..', 'allow-setup'), 'allow\n');
+    const retry = testIo(project, worktreeLead);
+    expect(await runAdd(addBuilder, retry, sources(made)), retry.out + retry.err).toBe(0);
+    expect(made.creates).toEqual(['builder-3']);
+    expect(readState(join(project, '.agents')).sessions.acme?.worktrees['builder-3']?.setup).toBe('ok');
+  });
+
+  test.each(['unrecorded', 'recorded'] as const)('an unrelated checkout in the destination is refused (%s)', async (kind) => {
+    const { text, target } = worktreeBuilder();
+    git(project, 'worktree', 'add', '-q', '-b', 'seat/builder-3', target, 'main');
+    if (kind === 'recorded') {
+      updateState(join(project, '.agents'), (state) => {
+        state.sessions.acme!.worktrees['builder-3'] = { path: target, branch: 'seat/builder-3', seat: 'builder-3', setup: 'ok' };
+      });
+    }
+    const made = world();
+    const io = testIo(project, worktreeLead);
+    expect(await runAdd(addBuilder, io, sources(made)), io.out + io.err).toBe(1);
+    expect(io.err).toContain(kind === 'unrecorded' ? 'already exists' : 'already recorded');
+    expect(made.creates).toEqual([]);
+    expect(readFileSync(teamPath(), 'utf8')).toBe(text);
+  });
+
+  test('the planned Grok workspace reads as a worktree before its folder exists', async () => {
+    const { target, text } = worktreeBuilder();
+    const grok = text.replace(/(name: builder\n[\s\S]*?cwd: [^\n]+\n)    cli: claude-code\n    vendor: anthropic\n    model: Claude Opus\n    version: "5\.5"\n    launch: claude --model claude-opus-5-5/,
+      '$1    cli: grok\n    vendor: xai\n    model: Grok\n    version: "4.7"\n    launch: grok');
+    approve(grok);
+    const io = testIo(project, worktreeLead);
+    expect(await runAdd([...addBuilder, '--dry-run', '--json'], io, sources(world())), io.err + io.out).toBe(0);
+    const { plan } = JSON.parse(io.out);
+    expect(plan).toContainEqual(expect.objectContaining({ step: 'workspace', detail: expect.stringContaining(target) }));
+    expect(existsSync(target)).toBe(false);
+    expect(readFileSync(teamPath(), 'utf8')).toBe(grok);
+  });
+
   test('a copy of the lead gets a new builder role, label and start folder', async () => {
     const checkout = join(project, 'lead-tree');
     mkdirSync(checkout);
