@@ -5,9 +5,12 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { presencePaths } from '../src/daemon/presence/spool.ts';
+import { validateTeamFile } from '../src/file/validate.ts';
 import { getPolicySpec } from '../src/policy/types.ts';
 import type { HistoryEntry } from '../src/send/history.ts';
+import { emptySession } from '../src/state.ts';
 import type { SeatObservation } from '../src/watch/check.ts';
+import { newMemory, pass } from '../src/watch/pass.ts';
 import type { Screen } from '../src/watch/screen.ts';
 import { EXITED_CONFIRM_MS, NOTICE_TRIES, runSeatNotices, SEAT_NOTICE_DEFAULT_SECONDS, seatNoticePath, seatNoticeTold, seatReadingOf, STUCK_CONFIRM_MS, type NoticeTarget, type SeatNoticeInput } from '../src/watch/seat-notice.ts';
 import { lastFinishedTurn, newProbeMemory, noteProbe, NOTICE_WAKE_MIN_MS, presenceLeftWorking, startSeatNoticeWake } from '../src/watch/seat-notice-wake.ts';
@@ -297,6 +300,88 @@ describe('idle', () => {
 });
 
 describe('stuck is not idle', () => {
+  const mailFrame = (name: string) => readFileSync(new URL(`./fixtures/claude-code/2.1.333/mail-${name}.txt`, import.meta.url), 'utf8');
+
+  function watchClaudeLead() {
+    const checked = validateTeamFile(`format: 1
+project: acme
+coordinator: lead
+operator: lead
+workspace:
+  mode: shared
+seats:
+  - role: coordinator
+    name: lead
+    cli: claude-code
+    vendor: anthropic
+    model: Claude Opus
+    version: "4.6"
+    launch: claude
+`);
+    if (!checked.ok) throw new Error(JSON.stringify(checked.errors));
+    const memory = newMemory();
+    return (screen: string, now: number) => {
+      let lead: SeatObservation | undefined;
+      let unsentSince: number | null | undefined;
+      pass({
+        team: checked.team, watch: checked.team.watch, state: emptySession(), memory, now,
+        machine: { loadPerCore: 1, memoryFree: 50, diskFree: 200e9, swapTotal: null, swapFree: null, swapUsed: null },
+        live: { running: true, agents: [{ name: 'lead', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'done', cwd: null }],
+          workspaces: [], screens: { 'w1:p1': screen } },
+        queued: new Set(['lead']),
+        onUnsent: (_name, since) => { unsentSince = since; },
+        onObservations: (seats) => { [lead] = seats; },
+      });
+      if (lead === undefined) throw new Error('the lead was not observed');
+      return { lead, unsentSince };
+    };
+  }
+
+  test('a captured Claude mail wake gives no draft or stuck alarm as it is staged, queued and answered', async () => {
+    const w = world();
+    const observe = watchClaudeLead();
+    const staged = mailFrame('staged');
+    const first = observe(staged, T0);
+    expect(first.lead.screen.kind).toBe('unsent');
+    expect(first.lead.ownBox).toBe('wake');
+    await w.at(T0, [first.lead]);
+    const held = observe(staged, T0 + STUCK_CONFIRM_MS);
+    await w.at(T0 + STUCK_CONFIRM_MS, [held.lead]);
+    const queued = observe(mailFrame('queued'), T0 + 6_000);
+    expect(queued.lead.working).toBe(true);
+    await w.at(T0 + 6_000, [queued.lead]);
+    const settled = observe(mailFrame('settled'), T0 + 15_000);
+    expect(settled.lead.screen.kind).toBe('idle');
+    await w.at(T0 + 15_000, [settled.lead]);
+    expect(w.sent).toEqual([]);
+    expect(held.unsentSince).toBeNull();
+  });
+
+  test('a Claude mail wake interrupts a draft confirmation and added text still raises its own alarm', async () => {
+    const w = world();
+    const observe = watchClaudeLead();
+    const staged = mailFrame('staged');
+    const draft = staged.replace('[w:9ff9]', '[w:9ff9] check the command before running');
+    const seen = observe(draft, T0);
+    expect(seen.lead.ownBox).toBeUndefined();
+    await w.at(T0, [seen.lead]);
+    await w.at(T0 + STUCK_CONFIRM_MS, [observe(staged, T0 + STUCK_CONFIRM_MS).lead]);
+    const returned = T0 + 6_000;
+    await w.at(returned, [observe(draft, returned).lead]);
+    expect(w.sent).toEqual([]);
+    await w.at(returned + STUCK_CONFIRM_MS, [observe(draft, returned + STUCK_CONFIRM_MS).lead]);
+    expect(w.sent).toHaveLength(1);
+    expect(w.sent[0]!.target.seat).toBe('chief');
+    expect(w.sent[0]!.body).toContain('unsent text is sitting in its box');
+  });
+
+  test('an unreadable second look cannot confirm unsent text', async () => {
+    const w = world();
+    await w.at(T0, [seat('lead'), seat('a', { kind: 'unsent' })]);
+    await w.at(T0 + STUCK_CONFIRM_MS, [seat('lead'), seat('a', { kind: 'unknown' })]);
+    expect(w.sent).toEqual([]);
+  });
+
   const cases: [string, Partial<SeatObservation> & { kind?: Screen['kind'] }, string][] = [
     ['unsent text', { kind: 'unsent' }, 'unsent text'],
     ['a permission dialog', { kind: 'permission', prompt: true, quiet: false, dialogText: 'Run this?' }, 'permission dialog'],

@@ -40,6 +40,7 @@ export type StuckCause = 'unsent' | 'dialog' | 'login' | 'limit' | 'api-error' |
 export type SeatReading =
   | { kind: 'off' }
   | { kind: 'other' }
+  | { kind: 'wake' }
   | { kind: 'working' }
   | { kind: 'idle'; turn?: { from: number; to: number } }
   | { kind: 'stuck'; cause: StuckCause; text: string; turn?: { from: number; to: number } };
@@ -92,7 +93,11 @@ export function seatReadingOf(
     return { kind: 'stuck', cause: 'api-error', text: `its turns end in a repeated API error${status}` };
   }
   if (!seat.quiet) return { kind: 'other' };
-  if (screen.kind === 'unsent') return { kind: 'stuck', cause: 'unsent', text: 'unsent text is sitting in its box' };
+  if (screen.kind === 'unsent') {
+    // The box still holds text and must be left alone. Its exact TeamCLI pointer is neither a
+    // person's draft nor evidence that a turn finished.
+    return seat.ownBox === 'wake' ? { kind: 'wake' } : { kind: 'stuck', cause: 'unsent', text: 'unsent text is sitting in its box' };
+  }
   return screen.kind === 'idle' ? { kind: 'idle' } : { kind: 'other' };
 }
 
@@ -150,6 +155,18 @@ function stepPhase(entry: SeatEntry | undefined, reading: SeatReading, now: numb
       return undefined;
     case 'other':
       return entry;
+    case 'wake': {
+      if (entry?.stuck?.cause === 'unsent') {
+        // The text that started the draft clock is gone. Keep the last observation time
+        // so the next empty frame can still place a native turn that finished in between.
+        return { phase: 'quiet', quietAt: entry.quietAt ?? now, ...boot };
+      }
+      if (entry?.kept?.cause === 'unsent') {
+        const { kept: _ended, ...rest } = entry;
+        return rest;
+      }
+      return entry;
+    }
     case 'working':
       if (entry?.phase === 'working') return entry;
       // Only a seat that has not finished a turn since its launch can still be on the launch's.
@@ -344,6 +361,10 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
 
   const stuckDue = Object.entries(seats).filter(([name, one]) => {
     if (one.phase !== 'stuck' || one.stuck === undefined || one.stuck.told === true || delayOf(name) === null) return false;
+    if (one.stuck.cause === 'unsent') {
+      const current = readings.get(name);
+      if (current?.kind !== 'stuck' || current.cause !== 'unsent') return false;
+    }
     const confirm = one.stuck.cause === 'exited' ? EXITED_CONFIRM_MS : STUCK_CONFIRM_MS;
     if (input.now - one.stuck.since >= confirm) return true;
     dueAt(one.stuck.since + confirm);
