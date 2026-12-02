@@ -21,6 +21,7 @@ import { emptySession } from '../../src/state.ts';
 import { storePath } from '../../src/store/store.ts';
 import { teamIdOf, upsertTeam } from '../../src/registry/teams.ts';
 import { parseToml } from '../../src/launch/toml.ts';
+import { grokSandboxDenies } from '../../src/launch/grok-sandbox-deny.ts';
 import { acquireSeatLock, seatLockPath } from '../../src/launch/seat-lock.ts';
 
 import { upPlan, type Step } from '../../src/launch/plan.ts';
@@ -97,8 +98,7 @@ afterAll(() => {
 
 /** A home, a project root and a Grok home of their own; the environment Grok reads names the
  *  last, so `grokSandboxOf` resolves exactly the file this scene reads back. */
-function world(project = 'acme'): { base: string; home: string; root: string; start: string; grokHome: string; sandbox: GrokSandbox } {
-  const base = dir();
+function world(project = 'acme', base = dir()): { base: string; home: string; root: string; start: string; grokHome: string; sandbox: GrokSandbox } {
   const home = join(base, 'home');
   const root = join(base, 'project');
   const start = join(root, 'seat');
@@ -1094,6 +1094,57 @@ describe('the absolute filesystem denies', () => {
     writeFileSync(path, 'synthetic fixture');
     return path;
   }
+
+  test('a live required socket stays reachable while a socket on the deny list is written literally', () => {
+    // Darwin limits Unix socket paths to 104 bytes. The normal temp folder can be longer.
+    const base = realpathSync(mkdtempSync('/tmp/grok-uds-'));
+    made.push(base);
+    const { home, sandbox } = world('acme', base);
+    const host = join(home, '.config', 'team', 'send-host.sock');
+    const denied = join(home, '.ssh');
+    const listener = Bun.listen({ unix: host, socket: { data() {} } });
+    try {
+      const peer = Bun.listen({ unix: denied, socket: { data() {} } });
+      try {
+        expect(writeGrokSandbox(sandbox)).toEqual({ ok: true });
+        expect(denyOf(sandbox)).toEqual([denied]);
+      } finally {
+        peer.stop(true);
+      }
+    } finally {
+      listener.stop(true);
+    }
+  });
+
+  test('individual metadata errors keep literal denies and allow the remaining paths to be read', () => {
+    const { home, root, sandbox } = world();
+    const entry = seed(join(home, '.ssh', 'synthetic'));
+    const deniedByStat = dirname(entry);
+    const deniedByRealpath = seed(join(home, '.config', 'gh', 'synthetic'));
+    const queuePeer = seed(join(root, '.agents', 'queues', 'acme', 'peer', 'mail'));
+    const normal = seed(join(home, '.netrc'));
+    const shared = join(home, '.config', 'team', 'send-host.sock');
+    const statErrors = new Map([
+      [deniedByStat, 'EACCES'], [shared, 'EOPNOTSUPP'], [dirname(queuePeer), 'EIO'],
+    ]);
+    const deny = grokSandboxDenies({
+      ...sandbox.denyScope!, overrides: [deniedByRealpath],
+    }, {
+      lstat(path) {
+        const code = statErrors.get(path);
+        if (code !== undefined) throw Object.assign(new Error('synthetic lstat failure'), { code });
+        return lstatSync(path);
+      },
+      realpath(path) {
+        // The parent of this test's override is also a standard deny candidate.
+        if (path === deniedByRealpath || path === dirname(deniedByRealpath)) {
+          throw Object.assign(new Error('synthetic realpath failure'), { code: 'EOPNOTSUPP' });
+        }
+        return realpathSync(path);
+      },
+    });
+    expect(deny).toEqual({ paths: [deniedByStat, dirname(deniedByRealpath), dirname(queuePeer), normal].sort(), warnings: [] });
+  });
 
   test('hides existing credentials, owner leaves and peer mail while leaving dependencies visible', () => {
     const { base, home, root, start, grokHome } = world();
