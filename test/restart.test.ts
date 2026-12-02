@@ -687,6 +687,82 @@ describe('the fixture temp folder', () => {
 });
 
 describe('team restart <seat>', () => {
+  test.each(['empty', 'draft'] as const)('a wrapped Grok restart preserves its launch through the name handoff (%s)', async (oldPrompt) => {
+    const fixture = makeFixture(GROK_TEAM_YAML);
+    const cwd = join(fixture.base, 'worker-tree');
+    mkdirSync(cwd);
+    updateState(fixture.dir, (state) => {
+      const session = (state.sessions.acme ??= emptySession());
+      session.seats.lead = { stage: 'ready', pane: 'pane-lead', workspace: 'ws-lead' };
+      session.worktrees.worker = { path: cwd, branch: 'fix/worker', setup: 'ok' };
+      session.seats.worker = { stage: 'launched', pane: 'pane-recorded', workspace: 'ws-recorded',
+        pane_shell: 400, pane_shell_start: 7, start_cwd: cwd };
+    });
+    const { sources, did } = makeHarness(fixture, { doctorVersion: '1.0.52' });
+    let started = false;
+    let named = false;
+    const cleared: string[] = [];
+    const launch = sources.upLaunch;
+    const oldList = sources.agents;
+    sources.agents = (session) => {
+      const entries = (oldList(session) ?? []).filter((row) => row.pane !== 'pane-old');
+      if (!cleared.length) entries.push({ name: 'worker', agent: 'grok', pane: 'pane-old', workspace: 'ws-old', status: 'idle', cwd });
+      if (started) entries.push({ name: named ? 'worker' : null, agent: 'grok', pane: 'pane-recorded', workspace: 'ws-recorded', status: 'idle', cwd });
+      return entries;
+    };
+    launch.agents = sources.agents;
+    launch.workspacePanes = (_session, workspace) => workspace === 'ws-recorded' ? ['pane-recorded'] : ['pane-old'];
+    launch.paneCwd = () => cwd;
+    launch.processStartOf = () => 7;
+    launch.processInfo = (_session, pane) => pane === 'pane-recorded' ? { shell: 400, foreground: [started ? 410 : 400] }
+      : pane === 'pane-old' ? { shell: 300, foreground: [300] } : null;
+    launch.grokProcesses = {
+      ticks: () => 110,
+      process: (pid) => {
+        if (pid === 400) return { pid, name: 'zsh', ppid: 2, group: 400, session: 400, foreground: started ? 410 : 400, birth: 100 };
+        if (started && pid === 410) return { pid, name: 'bwrap', ppid: 400, group: 410, session: 400, foreground: 410, birth: 111 };
+        if (started && pid === 411) return { pid, name: 'grok-1.0.92-lin', ppid: 410, group: 410, session: 400, foreground: 410, birth: 112 };
+        return null;
+      },
+      children: (pid) => pid === 410 ? [411] : [],
+      cwd: () => cwd,
+      realpath: (path) => path,
+    };
+    const prompt = '~/worker-tree\n❯ ';
+    launch.paneText = (_session, pane) => pane === 'pane-recorded' && started ? `sandbox:team-seat-acme-worker\n${GROK_IDLE}`
+      : pane === 'pane-old' && oldPrompt === 'draft' ? prompt + 'draft' : prompt;
+    sources.screenText = (session, pane) => launch.paneText(session, pane) ?? undefined;
+    launch.foreground = () => started ? ['bwrap'] : ['zsh'];
+    launch.shellBack = (_session, pane) => pane === 'pane-old' || !started;
+    launch.seatLaunch = (_session, pane, command, _expected, beforeSend) => {
+      expect(pane).toBe('pane-recorded');
+      beforeSend?.(400, 7);
+      did.runs.push(command);
+      started = true;
+      return { sent: true };
+    };
+    launch.clearAgentName = (_session, pane) => { cleared.push(pane); return true; };
+    launch.renameAgentResult = () => {
+      if (cleared.length === 0) return { ok: false, code: 'agent_name_taken', message: 'agent name worker is already used' };
+      named = true;
+      return { ok: true };
+    };
+    const io = testIo(fixture.root, { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'acme' });
+    expect(await runRestart(['worker'], io, sources), io.err).toBe(oldPrompt === 'empty' ? 0 : 1);
+    expect(cleared).toEqual(oldPrompt === 'empty' ? ['pane-old'] : []);
+    expect(did.runs).toHaveLength(1);
+    expect({ typed: did.typed, signals: did.signals, closed: did.closed, created: did.created })
+      .toEqual({ typed: [], signals: [], closed: [], created: 0 });
+    const held = readState(fixture.dir).sessions.acme?.seats.worker;
+    expect(held).toMatchObject({ pane: 'pane-recorded', stage: oldPrompt === 'empty' ? 'ready' : 'launched',
+      launched: { grok: { pid: 411, group: 410 } } });
+    expect(held?.launch_attempt).toBeUndefined();
+    if (oldPrompt === 'draft') {
+      expect(io.err).toContain('agent_name_taken: agent name worker is already used');
+      expect(io.err).not.toContain('did not reach a ready prompt');
+    }
+  });
+
   test.each(['shell', 'live', 'unreadable', 'draft', 'launch refusal'] as const)('the lead repairs a launch shell only with safe evidence (%s)', async (evidence) => {
     const fixture = makeFixture();
     const folder = join(fixture.home, '.config', 'team', 'lobby', 'worker');

@@ -39,6 +39,8 @@ import {
   reportAgentPresent,
   agentStatus,
   agentRename,
+  agentRenameResult,
+  clearAgentName,
   applySidebarLayout,
   focusAgent,
   hostConfigCheck,
@@ -68,6 +70,7 @@ import {
   workspaceList,
   workspacePanes,
   type ConfigReload,
+  type AgentRenameResult,
   type HerdrAgent,
   type HerdrWorkspace,
   type PaneProcesses,
@@ -292,13 +295,15 @@ export type Launch = {
   /** Sets the workspace title of a seat already running. False is one line and does not leave it out. */
   renameWorkspace?(session: string, workspace: string, label: string): boolean;
   renameAgent(session: string, pane: string, name: string): boolean;
+  renameAgentResult?(session: string, pane: string, name: string): AgentRenameResult;
+  clearAgentName?(session: string, pane: string, name: string): boolean;
   /** Declares a pane running the seat's CLI an agent to herdr, for a CLI herdr does not detect
    *  (`herdr_status: unreliable`). Absent: such a pane is never named. */
   reportAgent?(session: string, pane: string, agent: string): boolean;
   closeWorkspace(session: string, workspace: string): boolean;
   agentPanes(session: string): string[] | null;
   /** The session's agents as herdr lists them now; null when the list can't be read. */
-  agents(session: string): HerdrAgent[] | null;
+  agents(session: string, fresh?: true): HerdrAgent[] | null;
   /** Pane ids in a workspace as herdr lists them now; null when the list can't be read. */
   workspacePanes?(session: string, workspace: string): string[] | null;
   /** The folder a pane was started in (`pane get`'s cwd); absent: an orphan with no agent row
@@ -433,13 +438,18 @@ const realLaunch: Launch = {
     reportDisplayAgent(pane, text, aim(session), ttlMs),
   renameWorkspace: (session, workspace, label) => workspaceRename(workspace, label, aim(session)),
   renameAgent: (session, pane, name) => agentRename(pane, name, aim(session)),
+  renameAgentResult: (session, pane, name) => agentRenameResult(pane, name, aim(session)),
+  clearAgentName: (session, pane, name) => clearAgentName(pane, name, aim(session)),
   reportAgent: (session, pane, agent) => reportAgentPresent(pane, agent, aim(session)),
   closeWorkspace: (session, workspace) => workspaceClose(workspace, aim(session)),
   agentPanes(session) {
     const agents = agentList(aim(session));
     return agents === null ? null : agents.map((agent) => agent.pane);
   },
-  agents: (session) => agentList(aim(session)),
+  agents: (session, fresh) => {
+    if (fresh) evictHerdrAgentList(aim(session));
+    return agentList(aim(session));
+  },
   workspacePanes: (session, workspace) => workspacePanes(workspace, aim(session)),
   paneCwd: (session, pane) => paneCwd(pane, aim(session)),
   paneText: (session, pane) => paneRead(pane, 200, aim(session)),
@@ -5061,6 +5071,8 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
         return delivered === false && stopped.why !== null ? stopped.why : delivered;
       },
       renameAgent: launch.renameAgent,
+      ...(launch.renameAgentResult === undefined ? {} : { renameAgentResult: launch.renameAgentResult }),
+      ...(launch.clearAgentName === undefined ? {} : { clearAgentName: launch.clearAgentName }),
       ...(launch.reportAgent === undefined ? {} : { reportAgent: launch.reportAgent }),
       closeWorkspace: launch.closeWorkspace,
       stopSession: (session) => launch.stopSession?.(session) ?? false,
@@ -5116,7 +5128,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
         if (!seat) return null;
         return overCeiling(ceilings, running, seat);
       },
-      record(name, patch) {
+      record(name, patch, keepProvenLaunch) {
         if (restoreKeepOf(name) !== undefined) return;
         let replaced: string | undefined;
         let placed: string | undefined;
@@ -5185,7 +5197,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
             if (rest.pane_shell_start === undefined) delete seat.pane_shell_start;
           }
           if (patch.stage === 'ready' && patch.sandbox_unapplied === undefined) delete seat.sandbox_unapplied;
-          const binding = bindings.record(current, name, seat, patch.createdWorkspace === true);
+          const binding = bindings.record(current, name, seat, patch.createdWorkspace === true, keepProvenLaunch === true);
           if (!binding.ok) return;
           replaced = binding.priorPane;
           current.seats[name] = seat;

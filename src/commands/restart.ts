@@ -47,6 +47,8 @@ import type { LoadResult, Problem, Seat, TeamFile } from '../file/types.ts';
 import {
   agentList,
   agentRename,
+  agentRenameResult,
+  clearAgentName,
   reportAgentPresent,
   agentStatus,
   paneForeground,
@@ -196,13 +198,18 @@ const realUpLaunch: Launch = {
   reportDisplayAgent: (session, pane, text, ttlMs = SIDEBAR_TTL_CAP_MS) =>
     reportDisplayAgent(pane, text, aim(session), ttlMs),
   renameAgent: (session, pane, name) => agentRename(pane, name, aim(session)),
+  renameAgentResult: (session, pane, name) => agentRenameResult(pane, name, aim(session)),
+  clearAgentName: (session, pane, name) => clearAgentName(pane, name, aim(session)),
   reportAgent: (session, pane, agent) => reportAgentPresent(pane, agent, aim(session)),
   closeWorkspace: (session, workspace) => workspaceClose(workspace, aim(session)),
   agentPanes(session) {
     const agents = agentList(aim(session));
     return agents === null ? null : agents.map((agent) => agent.pane);
   },
-  agents: (session) => agentList(aim(session)),
+  agents: (session, fresh) => {
+    if (fresh) evictHerdrAgentList(aim(session));
+    return agentList(aim(session));
+  },
   workspacePanes: (session, workspace) => workspacePanes(workspace, aim(session)),
   paneCwd: (session, pane) => paneCwd(pane, aim(session)),
   paneText: (session, pane) => paneRead(pane, 200, aim(session)),
@@ -1986,8 +1993,10 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     let afterwards = readState(dir).sessions[session]?.seats[name];
     const launchedOk = !bindings.unfinished(name) && !report.held && !report.dropped.includes(name) && afterwards?.stage === 'ready' && !report.serverFailed;
     if (!launchedOk || !afterwards?.pane) {
-      logLine(dir, input.command, who, `${name}: launch did not reach ready${draftCopy === undefined ? '' : `; its unsent text is copied at ${draftCopy}`}`, sources.now());
-      return { kind: 'not-ready', message: `${name} did not reach a ready prompt${keptAt(draftCopy)}`, folder: planSeat.cwd };
+      const naming = report.namingFailures?.[name];
+      logLine(dir, input.command, who, `${name}: ${naming === undefined ? 'launch did not reach ready' : `herdr refused its name (${naming})`}${draftCopy === undefined ? '' : `; its unsent text is copied at ${draftCopy}`}`, sources.now());
+      const message = naming === undefined ? `${name} did not reach a ready prompt` : `${name}: herdr refused its name (${naming})`;
+      return { kind: 'not-ready', message: `${message}${keptAt(draftCopy)}`, folder: planSeat.cwd };
     }
     // The launch reached a ready prompt: the sign-off this run lifted stays off from here on,
     // whatever the binding reads below say about the record.
@@ -2674,6 +2683,8 @@ function hostOf(input: {
       return delivered === false && stopped.why !== null ? stopped.why : delivered;
     },
     renameAgent: launch.renameAgent,
+    ...(launch.renameAgentResult === undefined ? {} : { renameAgentResult: launch.renameAgentResult }),
+    ...(launch.clearAgentName === undefined ? {} : { clearAgentName: launch.clearAgentName }),
     ...(launch.reportAgent === undefined ? {} : { reportAgent: launch.reportAgent }),
     // The session's seat records, read fresh: the naming step declares a pane an agent only when
     // no other seat's record names it (`declarablePane`, src/launch/execute.ts).
@@ -2736,7 +2747,7 @@ function hostOf(input: {
       if (name !== seat.name) return null;
       return ceilingProblem(input.ceilings, running, seat);
     },
-    record(name, patch) {
+    record(name, patch, keepProvenLaunch) {
       let replaced: string | undefined;
       let placed: string | undefined;
       let registerPane: string | undefined;
@@ -2799,7 +2810,7 @@ function hostOf(input: {
           if (rest.pane_shell_start === undefined) delete seatState.pane_shell_start;
         }
         const binding = input.bindings.record(current, name, seatState,
-          patch.createdWorkspace === true || (name === seat.name && prior.pane !== undefined && prior.pane === input.deadShell));
+          patch.createdWorkspace === true || (name === seat.name && prior.pane !== undefined && prior.pane === input.deadShell), keepProvenLaunch === true);
         if (!binding.ok) return;
         replaced = binding.priorPane;
         registerPane = binding.publishedPane ?? (binding.provisional === true ? undefined : patch.pane);

@@ -127,7 +127,7 @@ test('live seat sender refuses a composer and rechecks the shell after reading t
   expect(sends).toEqual(['launch']);
 });
 
-for (const mode of ['Linux ready', 'model mismatch', 'different sandbox', 'live composer', 'unanchored pane', 'recorded shell', 'fresh shell not yet readable'] as const) {
+for (const mode of ['Linux ready', 'model mismatch', 'different sandbox', 'live composer', 'unanchored pane', 'recorded shell', 'fresh shell not yet readable', 'stale name', 'live name', 'changed shell', 'shell draft'] as const) {
   test(`launch executor records its own Grok through both readiness gates, ${mode}`, async () => {
     const base = fixtureBase('linux-grok-launch-');
     const home = join(base, 'home');
@@ -145,7 +145,13 @@ for (const mode of ['Linux ready', 'model mismatch', 'different sandbox', 'live 
     const proofs: GrokIdentity[] = [];
     const said: string[] = [];
     const processes = () => ({ shell: 40, foreground: [nodes.get(40)!.foreground] });
-    const frame = () => {
+    const conflicting = mode === 'stale name' || mode === 'live name' || mode === 'changed shell' || mode === 'shell draft';
+    const freed: string[] = [];
+    let named = !conflicting;
+    let oldReads = 0;
+    const taken = { ok: false as const, code: 'agent_name_taken', message: 'agent name worker is already used' };
+    const frame = (_session?: string, pane?: string) => {
+      if (pane === 'old') return mode === 'shell draft' ? `${SHELL}draft` : SHELL;
       if (mode === 'live composer') return IDLE;
       if (!launched) return SHELL;
       return mode === 'different sandbox' ? IDLE.replace(SANDBOX, 'team-seat-other-worker') : IDLE;
@@ -159,12 +165,21 @@ for (const mode of ['Linux ready', 'model mismatch', 'different sandbox', 'live 
         expected, beforeSend, processes, born: () => 123, frame, cwd: () => cwd,
         send: () => { launched = true; begin(); return true; },
       }),
-      grokProcesses: io, typeLine: () => false, renameAgent: () => true, closeWorkspace: () => true,
+      grokProcesses: io, typeLine: () => { throw new Error('the handoff sends no text'); },
+      renameAgent: () => !conflicting, closeWorkspace: () => { throw new Error('the handoff closes no pane'); },
       stopSession: () => true, kill: () => true, agentPanes: () => ['pane'],
-      agentList: () => [{ pane: 'pane', workspace: 'workspace', name: 'worker', status: 'idle', agent: 'grok', cwd }],
+      agentList: () => [
+        { pane: 'pane', workspace: 'workspace', name: named ? 'worker' : null, status: 'idle', agent: 'grok', cwd },
+        ...(conflicting && !freed.length ? [{ pane: 'old', workspace: 'old-workspace', name: 'worker', status: 'idle', agent: 'grok', cwd }] : []),
+      ],
       classify: () => launchKind(readScreen('grok', frame()).kind),
       paneText: frame,
-      processInfo: () => {
+      processInfo: (_session, pane) => {
+        if (pane === 'old') {
+          oldReads++;
+          return mode === 'live name' || (mode === 'changed shell' && oldReads > 1)
+            ? { shell: 60, foreground: [61] } : { shell: 60, foreground: [60] };
+        }
         const unread = firstRead && mode === 'fresh shell not yet readable';
         firstRead = false;
         return unread ? null : processes();
@@ -179,6 +194,16 @@ for (const mode of ['Linux ready', 'model mismatch', 'different sandbox', 'live 
       allow: () => null, record: (_seat, patch) => { if (patch.launched?.grok) proofs.push(patch.launched.grok); },
       running: () => {}, drop: () => {}, say: (line) => { said.push(line); }, log: () => {},
     };
+    if (conflicting) Object.assign(host, {
+      renameAgentResult: () => {
+        if (freed.length === 0) return taken;
+        named = true;
+        return { ok: true as const };
+      },
+      clearAgentName: (_session: string, pane: string) => { freed.push(pane); return true; },
+      seatStates: () => ({}),
+      paneCwd: () => cwd,
+    });
     const create: Step['do'] = { do: 'create', seat: 'worker', label: 'worker', cwd, repairLine: 'team up' };
     const launch: Step['do'] = { do: 'launch', seat: 'worker', label: 'worker', pane: 'pane', cwd, cli: 'grok', command: `grok --sandbox ${SANDBOX} --session-id ${SESSION}`, grokSandbox };
     const wait: Step['do'] = {
@@ -188,7 +213,17 @@ for (const mode of ['Linux ready', 'model mismatch', 'different sandbox', 'live 
     const rename: Step['do'] = { do: 'rename', seat: 'worker', label: 'worker', cli: 'grok', pane: 'pane', seconds: 1, rules: 'option' };
     try {
       const ops = existing ? [launch, wait, rename] : [create, launch, wait, rename];
-      await executePlan(ops.map((op) => ({ kind: 'run', argv: [], do: op })), 'example', host);
+      const report = await executePlan(ops.map((op) => ({ kind: 'run', argv: [], do: op })), 'example', host);
+      if (conflicting) {
+        expect(freed).toEqual(mode === 'stale name' ? ['old'] : []);
+        if (mode === 'stale name') expect(said.join('')).toContain('worker: ready');
+        else {
+          expect(said.join('')).toContain('agent_name_taken');
+          expect(said.join('')).toContain(taken.message);
+          expect(report.dropped).toEqual(['worker']);
+        }
+        return;
+      }
       expect(launched).toBe(mode !== 'live composer' && mode !== 'unanchored pane');
       if (mode === 'Linux ready' || mode === 'model mismatch' || mode === 'recorded shell' || mode === 'fresh shell not yet readable') {
         expect(proofs.map((proof) => proof.pid)).toContain(42);
