@@ -1,0 +1,14 @@
+❯ team: 1 unread message waiting — read them all with: team drops --read --seat lead [w:9ff9]
+  ⎿  Queued · ctrl+x ctrl+s to send now
+
+
+
+
+
+✶ Generating…
+  ⎿  Tip: Start small, ask Claude for a plan, and check its edits
+                                                                                                                              ● high · /effort
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ Press up to edit queued messages
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt · ← for agents

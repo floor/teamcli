@@ -544,7 +544,8 @@ export function pass({
     // status says.
     const working = agent.status === 'working' || screen.kind === 'working';
     const prompt = screen.kind === 'permission' || screen.kind === 'plan approval' || screen.kind === 'confirmation' || screen.kind === 'login' || screen.kind === 'trust' || screen.kind === 'question' || screen.kind === 'exit question' || screen.kind === 'vendor notice' || screen.kind === 'provider error' || screen.kind === 'rate limit';
-    const holding = quiet && !working && !prompt && screen.kind === 'unsent';
+    const ownBox = screen.kind === 'unsent' ? ownBoxText(cli, name, pane) : null;
+    const holding = quiet && !working && !prompt && screen.kind === 'unsent' && ownBox?.kind !== 'wake';
     const clock = (memory.slots['unsent'] ??= {}) as Record<string, number>;
     if (!holding) {
       delete clock[name];
@@ -614,10 +615,7 @@ export function pass({
       attention: attentionOf(screen, agent.status, quiet, theirWord),
       dialogText: questionText(cli, pane),
       ...(guardProblems?.[name] === undefined ? {} : { guardProblem: guardProblems[name] }),
-      ...(() => {
-        const own = screen.kind === 'unsent' ? ownBoxText(cli, name, pane) : null;
-        return own === null ? {} : { ownBox: own.kind };
-      })(),
+      ...(ownBox === null ? {} : { ownBox: ownBox.kind }),
       // The observation is read off the pane, except for a wrapper: Claude Code prints its own
       // default family whatever the launcher selected, so the model that seat runs is the
       // declaration it was launched from — the registry's signing where a record names one, the
