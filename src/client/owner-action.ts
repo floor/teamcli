@@ -27,7 +27,7 @@ import { mkdirSync, openSync, renameSync, rmSync, unlinkSync, writeFileSync, wri
 import { dirname, join } from 'node:path';
 import { charterLifetime } from '../charter/check.ts';
 import { answerChoiceOf, approvalRuleExpired } from './emission.ts';
-import { answerCard, cardPrompt, ownerActionCard, ownerActionChange, PROMPT_MAX, type ApprovalCard } from './approval-card.ts';
+import { answerCard, cardLines, cardPrompt, ownerActionCard, ownerActionChange, PROMPT_MAX, type ApprovalCard } from './approval-card.ts';
 import { presentOwnerRequest } from './owner-page-link.ts';
 import { answerDeadline, deliverToOwnerSeat, readOwnerSeat, replaceOwnerSeatMessage, signOwnerAnswer, verifyOwnerAnswer, type AnswerWindow, type OwnerSeatAnswer, type OwnerSeatKeyStore, type SignedOwnerAnswer } from './owner-seat.ts';
 import { accountBindingOf, claimInLedger, ledgerSpent, machineBindingOf, readOwnerPin, requestMachineProblem, verifyPinnedOwnerAnswer } from './owner-pin.ts';
@@ -173,6 +173,9 @@ function migrateCardSummary(p: OwnerActionParams): string | null {
 export function ownerActionSummary(p: OwnerActionParams): string {
   const card = migrateCardSummary(p);
   if (card !== null) return card;
+  if (p.actions.length === 1 && p.actions[0] === 'team-owner-relaunch') {
+    return cardLines(ownerActionCard(p)).join(' — ');
+  }
   if (p.actions.length === 1 && p.actions[0] === 'team-client-grant') {
     const change = ownerActionChange('team-client-grant', p.words?.['team-client-grant']);
     if (change?.deviceChange !== undefined) return `${p.requested_by} asks to issue a client grant — ${change.deviceChange}.`;
@@ -363,8 +366,10 @@ function dropWaiters(home: string, ids: readonly string[]): void {
 }
 
 function publish(home: string, record: OwnerActionRecord, now: Date, open: ((url: string) => void) | undefined, fresh: boolean): { ok: true; record: OwnerActionRecord; inbox: string | null; text: string; page: 'live' | 'closed' } {
-  const choices = record.params.actions.includes('team-client-grant') ? 'oui or non' : 'oui, always, or non';
-  const text = `Request ${record.request_id}: ${ownerActionSummary(record.params)} Authorized? ${choices}.`;
+  const relaunch = record.params.actions.includes('team-owner-relaunch');
+  const choices = relaunch || record.params.actions.includes('team-client-grant') ? 'oui or non' : 'oui, always, or non';
+  const summary = ownerActionSummary(record.params);
+  const text = `Request ${record.request_id}: ${summary}${relaunch ? '.' : ' Authorized?'} ${choices}.`;
   const message = { kind: 'owner-action-confirmation', request_id: record.request_id, params_sha256: record.params_sha256, text, summary: record.params, at: now.toISOString() };
   const inbox = fresh ? deliverToOwnerSeat(home, message) : (replaceOwnerSeatMessage(home, message) ?? deliverToOwnerSeat(home, message));
   // The open page polls for this card. A request never opens a browser, including when two callers share the card.
