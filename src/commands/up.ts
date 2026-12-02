@@ -84,7 +84,7 @@ import { reportedLiveAgent } from '../launch/agent.ts';
 import { dropClaudeRoutes, installCliHooks, plannedCliHooks, resetCliHookState, restorePresenceBinding } from '../launch/cli-hook.ts';
 import { executePlan, launchKind, restoreSummaryOf, type Report, type RestoreSweepSummary } from '../launch/execute.ts';
 import { launcherCoverRefusal } from '../launch/launcher-cover.ts';
-import { isShippedLauncher } from '../launchers/shipped.ts';
+import { isShippedLauncher, launcherFieldsOf } from '../launchers/shipped.ts';
 import { loadTeamLaunchers, rawAgentSession } from '../launch/resolve-flag.ts';
 import { channelLaunchEnabled } from '../mcp/channel.ts';
 import { inboxLive } from '../mcp/inbox.ts';
@@ -1004,22 +1004,21 @@ function seatPlan(
     : undefined;
   const continuitySession = continuityIdOf(bound, recorded);
   const resumeSession = binding.kind === 'bound' ? binding.recorded.sessionId : undefined;
+  // An explicitly configured shipped recipe takes its model from the signed declaration.
+  // Keep the registry's separate continuity proof for a resume.
+  const declaredRecipe = seat.launcher === 'muse' || seat.gitIdentity !== undefined || seat.permissionMode !== undefined;
   const planned: UpSeat = {
     name: seat.name,
     cli: seat.cli,
-    launch: registry?.launch ?? seat.launch,
+    launch: declaredRecipe ? seat.launch : registry?.launch ?? seat.launch,
     ...(seat.channelOff === true ? { channelOff: true as const } : {}),
-    ...(seat.launcher !== undefined ? { launcher: seat.launcher } : {}),
-    ...(seat.launcher !== undefined && seat.role !== undefined ? { role: seat.role } : {}),
-    ...(seat.launcher !== undefined && seat.access !== undefined ? { access: seat.access } : {}),
-    ...(seat.launcher !== undefined && seat.vendor !== undefined ? { vendor: seat.vendor } : {}),
-    ...(seat.launcher !== undefined && seat.account !== undefined ? { account: seat.account } : {}),
+    ...launcherFieldsOf(seat),
     cwd: seat.cwd,
     ...(seat.cwdDefaulted === true ? { cwdDefaulted: true as const } : {}),
     label: workspaceLabel(seat),
     displayAgent: displayAgent(seat),
-    model: registry?.model ?? seat.model,
-    version: registry?.version ?? seat.version,
+    model: declaredRecipe ? seat.model : registry?.model ?? seat.model,
+    version: declaredRecipe ? seat.version : registry?.version ?? seat.version,
     // `sessionId` is the resume id, and only the state-agreeing reader offers one: a restored
     // seat's record can prove the pane without the launch line resuming anything.
     ...(registry ? { registry: { launch: registry.launch, model: registry.model, version: registry.version, ...(resumeSession === undefined ? {} : { sessionId: resumeSession }) } } : {}),
@@ -3537,6 +3536,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       stateDir: dir,
       launch,
       command: launch,
+      ...(seat.gitIdentity === undefined ? {} : { gitIdentity: seat.gitIdentity }),
     })) return false;
     const record = readRecordedCodexEndpoint(held.codex_endpoint, held.presence_binding);
     if (record === null) return true;

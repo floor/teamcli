@@ -68,6 +68,7 @@ export type CliHookSeat = {
   role?: string;
   /** The seat's own `access`, over its role's default (shipped launchers). */
   access?: 'read' | 'write';
+  permissionMode?: 'default' | 'bypass';
   /** The seat's resolved `desktop_control`. Only false writes the deny rules for the computer-use,
    *  browser-control and claude.ai connector MCP tools into the seat's settings file. */
   desktopControl?: boolean;
@@ -830,7 +831,7 @@ function writeCliHooks(
       : presenceBindingAt(dir, session, seat);
     const presence = binding === null ? undefined : { dir, session, seat, binding };
     const base = cliHookSettings(statePath, drops, command, inbound, presence, cli);
-    const shipped = shippedClaudeSettings(byName.get(seat)?.launcher, byName.get(seat)?.role, byName.get(seat)?.access);
+    const shipped = shippedClaudeSettings(byName.get(seat)?.launcher, byName.get(seat)?.role, byName.get(seat)?.access, byName.get(seat)?.permissionMode);
     // A seat whose `desktop_control` is set false is denied the computer-use, browser-control and
     // claude.ai connector MCP tools in this same file: the CLI reads one --settings.
     const claude = byName.get(seat)?.cli === 'claude-code';

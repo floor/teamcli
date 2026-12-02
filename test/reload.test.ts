@@ -231,6 +231,19 @@ describe('team reload', () => {
     expect(logText().match(/reload \[owner\] worker: effort/g)).toHaveLength(1);
   });
 
+  test('an effort reload uses the shipped recipe and its declared permission mode', async () => {
+    const raw = seat('worker', 'implementer', 'high');
+    const declared = raw.replace('launch: claude --model claude-opus-5-5', 'launch: claude\n    launcher: claude-code\n    permission_mode: default');
+    approve(teamYaml(['reload']).replace(raw, declared));
+    remember('worker', 'low');
+    const { sources, commands } = harness();
+    expect(await runReload(['worker'], testIo(root, OWNER), sources)).toBe(0);
+    expect(commands).toHaveLength(1);
+    expect(commands[0]).toContain('CLAUDE_CODE_EFFORT_LEVEL=high');
+    expect(commands[0]).toContain('--model claude-opus-5-5');
+    expect(commands[0]).not.toContain('--dangerously-skip-permissions');
+  });
+
   test('model and effort together are one close and one line naming both', async () => {
     remember('worker', 'low', '5.4');
     const { sources, closed } = harness();

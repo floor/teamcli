@@ -27,6 +27,7 @@ import type { StopOutcome } from './stop-signal.ts';
 import { paneInOwnWorktree, restoreProof, type RestoreWorktree } from './restore-proof.ts';
 import type { CliWatcher } from './cli-hook.ts';
 import { appendOnLaunchLine } from './cli-scope.ts';
+import { withGitIdentity, type GitIdentityLaunch } from './git-identity.ts';
 import { inboxLive } from '../mcp/inbox.ts';
 import { recordCarriedBrief } from './carried-brief.ts';
 import { codexLineModel, startStandingThread, startStandingTurn, type StandingThread, type StandingThreadInput } from './codex-standing-thread.ts';
@@ -1133,6 +1134,15 @@ export async function executePlan(
   const launchSessions = new Map<string, string>();
   // The line each seat's pane actually ran this run, read again when its resume fails on screen.
   const launchedCommands = new Map<string, string>();
+  const gitIdentities = new Map<string, GitIdentityLaunch>();
+  const typedCommands = new Map<string, string>();
+  const submittedLine = (seat: string, command: string): string | null => {
+    const binding = gitIdentities.get(seat);
+    if (binding === undefined) return command;
+    const line = withGitIdentity(command, binding);
+    if (line !== null) typedCommands.set(seat, line);
+    return line;
+  };
   // The seats whose launch this run ran in their own recorded pane (item 7's relaunch). The
   // idle wait that follows reads the line it typed for submission, gives a line still sitting
   // at the prompt one more guarded Enter, and takes its end from the foreground.
@@ -1170,6 +1180,8 @@ export async function executePlan(
     ? `its shell in pane ${pane} ${refusal.why}, so nothing was typed there; clear it, then team restart ${seat}`
     : refusal.why;
   const sendLaunchLine = async (seat: string, pane: string, command: string, sessionId: string | undefined, checkLease?: () => void): Promise<LineRefusal | null> => {
+    const submittedLineText = submittedLine(seat, command);
+    if (submittedLineText === null) return { why: 'its final launch line cannot be bound to the entity GitHub identity; nothing typed' };
     const reused = reusedPanes.has(seat);
     const launch = launches.get(seat);
     let submission: GrokSubmission | null = null;
@@ -1192,7 +1204,7 @@ export async function executePlan(
       if (refused !== null) return refused;
       const why = reused ? shellTakesNoLine(seat, pane) : null;
       if (why !== null) return { why, shell: true };
-      if (!host.paneRun(session, pane, command, reused || undefined)) {
+      if (!host.paneRun(session, pane, submittedLineText, reused || undefined)) {
         return { why: `the terminal host did not take the line in pane ${pane}${reused ? `, so nothing was typed there; team restart ${seat}` : ''}` };
       }
     } else {
@@ -1214,7 +1226,7 @@ export async function executePlan(
       for (let attempt = 1; ; attempt++) {
         const refused = refusal();
         if (refused !== null) return refused;
-        const sent = host.seatLaunch(session, pane, command, expected, beforeSend);
+        const sent = host.seatLaunch(session, pane, submittedLineText, expected, beforeSend);
         if (sent.sent) break;
         if (!sent.retry || attempt >= tries) {
           return { why: sent.why, shell: true };
@@ -2145,6 +2157,7 @@ export async function executePlan(
           host.log(op.seat, launch.notice);
         }
         launchedCommands.set(op.seat, launch.command);
+        if (op.gitIdentity !== undefined) gitIdentities.set(op.seat, op.gitIdentity);
         if (op.recordLine !== undefined) recordLines.set(op.seat, op.recordLine);
         launchedThisRun.add(op.seat);
         // A shell that has just taken its pane back draws its prompt a moment later: waited for here,
@@ -2520,7 +2533,7 @@ export async function executePlan(
           // front, and the line is exactly where it was. A screen with no echo of the line, an
           // unreadable pane, and a herdr that cannot read the shell get no key.
           if (reusedPane) {
-            const typedLine = launchedCommands.get(op.seat) ?? op.command;
+            const typedLine = typedCommands.get(op.seat) ?? launchedCommands.get(op.seat) ?? op.command;
             const read = host.paneText?.(session, here.pane) ?? null;
             const lines = read === null ? null : plainText(read).split('\n').map((line) => line.trimEnd());
             const echo = lines === null ? -1 : echoIndex(lines, typedLine);
@@ -2558,7 +2571,7 @@ export async function executePlan(
               shellBackAfterSubmit = launchSubmitted ? shellBackAfterSubmit + 1 : 0;
               if (shellBackAfterSubmit >= 3) {
                 const read = host.paneText?.(session, here.pane) ?? null;
-                if (read !== null && echoIndex(plainText(read).split('\n'), launchedCommands.get(op.seat) ?? op.command) >= 0) {
+                if (read !== null && echoIndex(plainText(read).split('\n'), typedCommands.get(op.seat) ?? launchedCommands.get(op.seat) ?? op.command) >= 0) {
                   endedRead = read;
                   endedFor = Math.round((at - shellBackFirst) / 1000);
                   outcome = 'ended';

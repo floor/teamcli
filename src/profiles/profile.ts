@@ -435,7 +435,7 @@ export function fillInboxPlace(text: string, place: InboxPlace): string {
  *  read as its shells split it, at every layer — a quoted script included — so a flag inside a
  *  prompt or config value is one word with the value and does not suppress a default, and a
  *  flag whose name is quoted (`"--sandbox"`) is still the flag the CLI reads. */
-export function unattendedOptions(profile: Profile, launch: string): string[] {
+export function unattendedOptions(profile: Profile, launch: string, cliPermissions = false): string[] {
   // A wrapper's CLI is read inside its trailing quoted script: a `zsh -lc "codex --sandbox
   // read-only"` line set its own sandbox, and adding the profile's default would widen it. The
   // words are the decoded ones, so a quoted flag name still reads as a flag.
@@ -451,7 +451,9 @@ export function unattendedOptions(profile: Profile, launch: string): string[] {
     const flag = profile.unattended[i]!;
     const next = profile.unattended[i + 1];
     const value = !flag.includes('=') && next !== undefined && !next.startsWith('-') ? next : undefined;
-    if (!flags.has(optionKey(profile.cli, flag))) {
+    const key = optionKey(profile.cli, flag);
+    const permission = key === '--ask-for-approval' || key === '--sandbox' || key === '--permission-mode' || key === '--yolo';
+    if ((!cliPermissions || !permission) && !flags.has(key)) {
       options.push(flag);
       if (value !== undefined) options.push(value);
     }
@@ -513,7 +515,7 @@ export function launchCommandOrRefusal(
   cliHook?: string | null,
   place?: InboxPlace,
   displayName?: string,
-  runtimePolicies?: { codexDaemon?: 'on' | 'off'; desktopControl?: boolean },
+  runtimePolicies?: { codexDaemon?: 'on' | 'off'; desktopControl?: boolean; cliPermissions?: boolean },
   rulesLine?: string,
   warn?: (text: string) => void,
   /** The seat's absolute launch folder, filled into a profile settings value's `{cwd}`. Absent:
@@ -553,7 +555,7 @@ export function launchCommandOrRefusal(
   const hasNoDaemon = words === null
     ? new Set(launch.trim().split(/\s+/)).has('--no-daemon')
     : hasFlag(words, ['--no-daemon']);
-  const options = unattendedOptions(profile, launch);
+  const options = unattendedOptions(profile, launch, runtimePolicies?.cliPermissions === true);
   if (profile.cli === 'codex' && runtimePolicies?.codexDaemon === 'off' && !hasNoDaemon) {
     const altIdx = options.indexOf('--no-alt-screen');
     if (altIdx >= 0) options.splice(altIdx, 0, '--no-daemon');

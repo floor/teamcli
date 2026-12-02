@@ -645,6 +645,17 @@ export function plainBodyOf(command: string): CliBody | null {
   return takesAppendedWord(trimmed) ? { text: trimmed, start: 0, end: trimmed.length } : null;
 }
 
+/** Run a composed simple command as the shell's replacement, keeping its assignments ahead of
+ * exec so their values stay in the child environment. */
+export function plainExecLine(command: string): string | null {
+  if (plainBodyOf(command) === null) return null;
+  const words = shellWords(command);
+  if (words === null || opaqueArgumentWord(command, words)) return null;
+  const program = words.find((word) => !assignmentWordAt(command, word));
+  if (program === undefined || !/^[A-Za-z0-9_./+][A-Za-z0-9_./+-]*$/.test(program.text)) return null;
+  return `${command.slice(0, program.start)}exec ${command.slice(program.start)}`;
+}
+
 /** Where a line's CLI words sit in the line's source: the innermost shell script that runs the
  *  CLI, with the span of its body text. Every layer's source must be exactly the text this
  *  reader decoded, so a position in the body is a position in the line, and every layer's body

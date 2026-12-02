@@ -60,6 +60,7 @@ import { currentBriefEpochs, deliverBriefForAttribution, walkBriefDeliveries } f
 import { installCliHooks, plannedCliHooks, refreshCliHooks, resetCliHookState, restorePresenceBinding } from '../launch/cli-hook.ts';
 import { plainLine } from '../launch/plain.ts';
 import { registryLaunches, upPlan } from '../launch/plan.ts';
+import { isShippedLauncher, launcherFieldsOf } from '../launchers/shipped.ts';
 import { seatDesktopControl } from '../launch/desktop-control.ts';
 import { recordText } from '../launch/progress.ts';
 import { acquireRunLock, runLockText } from '../launch/run-lock.ts';
@@ -697,6 +698,7 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
       // the seat instead of closing or typing into a human's pane.
       ...(seat.human ? { human: true as const } : {}),
       launch: seat.launch,
+      ...(isShippedLauncher(seat.launcher) ? launcherFieldsOf(seat) : {}),
       cwd: start.cwd,
       ...(tree === undefined ? {} : { worktree: tree.path }),
       label: workspaceLabel(seat),
