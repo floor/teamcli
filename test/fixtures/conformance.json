@@ -2584,6 +2584,27 @@
       "provenance": "capture"
     },
     {
+      "file": "claude-code/2.1.333/mail-queued.txt",
+      "cli": "claude-code",
+      "classify": "working",
+      "composer": "unsent",
+      "provenance": "capture"
+    },
+    {
+      "file": "claude-code/2.1.333/mail-settled.txt",
+      "cli": "claude-code",
+      "classify": "idle",
+      "composer": "idle",
+      "provenance": "capture"
+    },
+    {
+      "file": "claude-code/2.1.333/mail-staged.txt",
+      "cli": "claude-code",
+      "classify": "unsent",
+      "composer": "unsent",
+      "provenance": "capture"
+    },
+    {
       "file": "codex/0.167.0/thread-locked.txt",
       "cli": "codex",
       "classify": "provider error",
