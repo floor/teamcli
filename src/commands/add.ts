@@ -1010,7 +1010,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   const refuseCopyLimit = (message: string): number => {
     refuse(io, json, 'add', {
       id: 'add.override-owner',
-      message: `${built.name}: ${message}. This add needs the owner's approval. Run it with --request`,
+      message: `${built.name}: ${message}. This add needs the owner's signed answer. Run it with --request`,
       repair: null,
     });
     return 1; // exit: add.override-owner
