@@ -30,6 +30,7 @@ import { appendOnLaunchLine } from './cli-scope.ts';
 import { inboxLive } from '../mcp/inbox.ts';
 import { recordCarriedBrief } from './carried-brief.ts';
 import { codexLineModel, resumeCodexEffort, startStandingThread, startStandingTurn, type ResumeEffortInput, type StandingThread, type StandingThreadInput } from './codex-standing-thread.ts';
+import { turnAttachmentOf, type CodexTurnAttachment } from './codex-live-effort.ts';
 import { mailFirstTurn } from './first-turn.ts';
 import { seatDropDir } from '../queue/mail-tree.ts';
 import { codexCommandHasFlag, codexEndpointConfig, codexEndpointStartConfig, IDLE_POLL_MS, remoteCodexCommand, type Op, type Step, type UpSeat } from './plan.ts';
@@ -297,6 +298,7 @@ export type Host = {
       version?: string;
       effort?: string | null;
       launch_line?: string;
+      codex_turn_attachment?: CodexTurnAttachment;
       /** Whether the command about to run carries the team's development channel. */
       channel_launch?: boolean;
       /** A waiting record to write, or null to remove the seat's waiting field. */
@@ -1244,6 +1246,7 @@ export async function executePlan(
   // plan's command. Every other launch stores the pinned recipe, never the expanded command.
   // A seat this run did not launch has no entry, so a later record keeps what an earlier launch wrote.
   const recordLines = new Map<string, string>();
+  const turnAttachments = new Map<string, { pane: string; url: string }>();
   // A reading of the very pids the record already names never drops the CLI starts the record
   // holds (a launch's, or the restart rebind's `rebindRestartedSeats`): plan-time and re-tie
   // readings carry pids only, and the typed path's proof needs the starts beside them.
@@ -2028,6 +2031,8 @@ export async function executePlan(
         let command = channelAside.has(op.seat) ? withoutChannel(op.command) : op.command;
         let startedEndpoint = false;
         let attachedEndpoint = false;
+        let turnUrl: string | undefined;
+        turnAttachments.delete(op.seat);
         let endpointConfig: string[] | undefined;
         let freshFrom: string | undefined;
         let launch = { command, sessionId: undefined as string | undefined, notice: undefined as string | undefined };
@@ -2113,7 +2118,9 @@ export async function executePlan(
               }
             }
             const attached = remoteCodexCommand(command);
-            command = appendOnLaunchLine(attached, `--remote ${shellQuote(read.attachUrl ?? read.url)}`, 'codex').line;
+            const placed = appendOnLaunchLine(attached, `--remote ${shellQuote(read.attachUrl ?? read.url)}`, 'codex');
+            command = placed.line;
+            if (!placed.uncertain) turnUrl = read.attachUrl;
             if (prompt !== undefined) command = appendOnLaunchLine(command, shellQuote(prompt), 'codex').line;
             startedEndpoint = read.started;
             attachedEndpoint = true;
@@ -2211,6 +2218,7 @@ export async function executePlan(
           break;
         }
         ranLines.add(op.seat);
+        if (turnUrl !== undefined) turnAttachments.set(op.seat, { pane: here.pane, url: turnUrl });
         // The line attached to a thread holding the general brief: no wake is owed for it, and the
         // signed read says so. A launch that fell back to a first turn owes the ordinary read.
         if (standingThreads.has(op.seat) && op.codexEndpoint !== undefined && op.standingRoot !== undefined) {
@@ -2307,6 +2315,9 @@ export async function executePlan(
             // the launched CLI identity too, so it cannot keep a pre-anchor workspace record.
             const shellStart = (host.processStartOf ?? processStartOf)(identity.shell);
             const sessionId = liveSession(op.seat, here.pane, op.cli) ?? launchSessions.get(op.seat);
+            const turnRoute = turnAttachments.get(op.seat);
+            const turnAttachment = turnRoute?.pane === here.pane
+              ? turnAttachmentOf(host.seatStates?.(session)?.[op.seat], here.pane, identity, turnRoute.url) : null;
             recordSeat(op.seat, {
               stage: 'launched',
               pane: here.pane,
@@ -2315,6 +2326,7 @@ export async function executePlan(
               ...(shellStart === null ? {} : { pane_shell_start: shellStart }),
               ...(here.workspace ? { workspace: here.workspace } : {}),
               ...(sessionId ? { agent_session: sessionId } : {}),
+              ...(turnAttachment === null ? {} : { codex_turn_attachment: turnAttachment }),
               ...(model !== undefined && version !== undefined
                 ? { model, version, effort: op.effort ?? null }
                 : {}),

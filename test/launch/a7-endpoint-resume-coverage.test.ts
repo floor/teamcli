@@ -20,6 +20,8 @@ import { runRestart, type RestartSources } from '../../src/commands/restart.ts';
 import type { Launch } from '../../src/commands/up.ts';
 import type { DoctorSources } from '../../src/commands/doctor.ts';
 import { executePlan, type Host } from '../../src/launch/execute.ts';
+import { relaySocket, turnAttachmentMatches } from '../../src/launch/codex-live-effort.ts';
+import type { SeatState } from '../../src/state.ts';
 import type { Step } from '../../src/launch/plan.ts';
 import { withResume } from '../../src/profiles/profile.ts';
 import { findAgent, registerAgent } from '../../src/registry/agents.ts';
@@ -116,6 +118,39 @@ describe('the launch seam starts the endpoint from the resumed command', () => {
       log: () => {},
     };
   }
+
+  test.each(['relay', 'direct', 'refused'] as const)('only a submitted relay launch can record the foreground attachment (%s)', async (mode) => {
+    const binding = 'prs_0123456789ab';
+    const attachUrl = `unix://${relaySocket(ENDPOINT_URL)}`;
+    const state: SeatState = {
+      stage: 'launched', presence_binding: binding,
+      codex_endpoint: { binding, url: ENDPOINT_URL, pid: 800, started_at: NOW.toISOString() },
+      codex_turn_relay: { binding, pid: 801, birth: 900 },
+    };
+    const host = hostOf([], [], []);
+    host.managedCodexEndpoint = async () => ({ kind: 'up', url: ENDPOINT_URL, started: true, ...(mode === 'direct' ? {} : { attachUrl }) });
+    host.paneRun = () => mode !== 'refused';
+    host.seatStates = () => ({ coder: state });
+    host.processInfo = () => ({ shell: 21, foreground: [22] });
+    host.processStartOf = (pid) => pid * 100;
+    host.foreground = () => ['codex'];
+    host.record = (_seat, patch) => {
+      const { waiting: _waiting, effort: _effort, ...rest } = patch;
+      Object.assign(state, rest);
+    };
+    const steps = launchSteps();
+    steps.splice(1, 0, {
+      kind: 'wait', text: 'wait for the prompt',
+      do: { do: 'idle', seat: 'coder', label: 'coder', cli: 'codex', seconds: 1, pane: 'p1', command: RESUMED, repairLine: 'restart the seat' },
+    });
+    await executePlan(steps, 'acme', host);
+    expect(turnAttachmentMatches(state)).toBe(mode === 'relay');
+    if (mode === 'relay') {
+      expect(turnAttachmentMatches({ ...state, pane: 'p2' })).toBe(false);
+      expect(turnAttachmentMatches({ ...state, launched: { shell: 21, cli: [22], cli_start: [2201] } })).toBe(false);
+      expect(turnAttachmentMatches({ ...state, codex_turn_relay: { binding, pid: 801, birth: 901 } })).toBe(false);
+    }
+  });
 
   test('the resumed line keeps its thread, and its permissions are the endpoint config', async () => {
     const calls: string[] = [];

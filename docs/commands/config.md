@@ -41,10 +41,12 @@ with an empty composer. Only a matching read-back reports `applied live`. A busy
 an unsupported CLI, or an unreadable outcome reports `saved, not applied`. Use either
 `--when-idle` or `--live` on one invocation.
 
-Claude Code applies the effort through its session-only selector. On a managed Linux Codex
+Claude Code applies the effort through its session-only selector. If the attempt fails, the
+adapter cancels the selector only while it can prove the pane and the selector. The report
+says whether cancellation was confirmed. On a managed Linux Codex
 attachment, the next turn carries the saved effort to the app server. The first call can show
 `saved, not applied` while that turn is pending. A later call can report the verified read-back.
-Codex panes attached before the per-turn relay was available need one restart. Antigravity,
+Codex panes whose launch recorded no attachment to the per-turn relay need one restart. Antigravity,
 Grok, Cursor and Muse use restart for effort changes.
 
 ## The team's record: get, set, unset, edit

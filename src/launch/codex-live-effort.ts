@@ -11,8 +11,10 @@ import { sha256 } from '../registry/team-config-store.ts';
 import { getTeam } from '../registry/teams.ts';
 import { readState, readStateShared, updateState, type SeatState } from '../state.ts';
 import { parseYaml, toValue } from '../yaml.ts';
+import type { LaunchedIdentity } from './identity.ts';
 
 export type CodexTurnRelay = { binding: string; pid: number; birth: number };
+export type CodexTurnAttachment = CodexTurnRelay & { pane: string; process: string; url: string };
 export type NativeEffortRequest = {
   binding: string; thread: string; effort: string; generation: string; home: string;
   source: 'file' | 'registry'; teamId?: string; verified?: true;
@@ -21,6 +23,35 @@ export type CodexTurnSeat = { dir: string; session: string; seat: string };
 
 export function relaySocket(url: string): string | null {
   return /^unix:\/\/\/[^:\s]+\.sock$/.test(url) ? url.slice('unix://'.length, -'.sock'.length) + '.rpcx' : null;
+}
+
+function launchProcess(identity: LaunchedIdentity | undefined): string | null {
+  if (identity?.cli_start === undefined || identity.cli.length === 0 || identity.cli_start.length !== identity.cli.length) return null;
+  return sha256(JSON.stringify([identity.shell, identity.cli, identity.cli_start]));
+}
+
+/** Written only for the process whose launch line actually used this incarnation's relay. */
+export function turnAttachmentOf(seat: SeatState | undefined, pane: string, launched: LaunchedIdentity, url: string): CodexTurnAttachment | null {
+  const endpoint = seat?.codex_endpoint;
+  const relay = seat?.codex_turn_relay;
+  const socket = endpoint ? relaySocket(endpoint.url) : null;
+  const process = launchProcess(launched);
+  if (socket === null || url !== `unix://${socket}` || !relay || relay.binding !== seat?.presence_binding
+    || endpoint?.binding !== relay.binding || process === null) return null;
+  return { binding: relay.binding, pid: relay.pid, birth: relay.birth, pane, process, url };
+}
+
+export function turnAttachmentMatches(seat: SeatState | undefined): boolean {
+  const proof = seat?.codex_turn_attachment;
+  const relay = seat?.codex_turn_relay;
+  const endpoint = seat?.codex_endpoint;
+  const socket = endpoint ? relaySocket(endpoint.url) : null;
+  const process = launchProcess(seat?.launched);
+  return proof !== undefined && proof !== null && relay !== undefined && relay !== null
+    && proof.binding === seat?.presence_binding && proof.binding === relay.binding && proof.binding === endpoint?.binding
+    && proof.pid === relay.pid && proof.birth === relay.birth
+    && seat?.pane !== undefined && proof.pane === seat.pane
+    && process !== null && proof.process === process && socket !== null && proof.url === `unix://${socket}`;
 }
 
 function privateSocket(path: string): boolean {
@@ -37,7 +68,7 @@ export function activeNativeEffort(target: CodexTurnSeat, binding: string): Nati
   try {
     const state = readStateShared(target.dir).sessions[target.session]?.seats[target.seat];
     const wanted = state?.codex_live_effort;
-    if (wanted === undefined || state?.stage !== 'ready' || state.cli !== 'codex' || state.presence_binding !== binding
+    if (wanted === undefined || state?.stage !== 'ready' || state.cli !== 'codex' || state.presence_binding !== binding || !turnAttachmentMatches(state)
       || state.agent_session !== wanted.thread || wanted.binding !== binding || effortRank(wanted.effort) < 0) return null;
     if (wanted.teamId !== undefined) {
       const team = getTeam(wanted.home, wanted.teamId);
@@ -69,7 +100,7 @@ export function confirmNativeEffort(target: CodexTurnSeat, wanted: NativeEffortR
   if (!sameNativeRequest(activeNativeEffort(target, wanted.binding) ?? undefined, wanted)) return;
   updateState(target.dir, (state) => {
     const seat = state.sessions[target.session]?.seats[target.seat];
-    if (seat?.presence_binding !== wanted.binding || !sameNativeRequest(seat.codex_live_effort, wanted)) return false;
+    if (seat?.presence_binding !== wanted.binding || !turnAttachmentMatches(seat) || !sameNativeRequest(seat.codex_live_effort, wanted)) return false;
     seat.codex_live_effort = { ...wanted, verified: true };
     return true;
   }, { writeWhen: (wrote) => wrote });
@@ -79,14 +110,14 @@ export function queueNativeEffort(target: CodexTurnSeat, seat: SeatState, wanted
   const { presence_binding: binding, agent_session: thread, codex_endpoint: endpoint, codex_turn_relay: relay } = seat;
   const socket = endpoint === undefined ? null : relaySocket(endpoint.url);
   if (!binding || !thread || endpoint?.binding !== binding || relay?.binding !== binding || socket === null
-    || !privateSocket(socket) || readProcessParent(relay.pid)?.birth !== relay.birth) {
+    || !turnAttachmentMatches(seat) || !privateSocket(socket) || readProcessParent(relay.pid)?.birth !== relay.birth) {
     return 'this Codex launch has no proven per-turn attachment; restart to enable it';
   }
   const request = { ...wanted, binding, thread };
   if (sameNativeRequest(seat.codex_live_effort, request) && seat.codex_live_effort?.verified === true) return null;
   const put = updateState(target.dir, (state) => {
     const live = state.sessions[target.session]?.seats[target.seat];
-    if (live?.pane !== seat.pane || live?.agent_session !== thread || live?.presence_binding !== binding
+    if (!turnAttachmentMatches(live) || live?.pane !== seat.pane || live?.agent_session !== thread || live?.presence_binding !== binding
       || live.codex_turn_relay?.pid !== relay.pid || live.codex_turn_relay.birth !== relay.birth) return false;
     if (sameNativeRequest(live.codex_live_effort, request)) return false;
     live.codex_live_effort = request;

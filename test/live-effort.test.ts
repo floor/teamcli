@@ -16,11 +16,12 @@ function panel(column: number): string {
   return `  Effort\n                             Faster                             Smarter\n${' '.repeat(29)}${'─'.repeat(column)}▲${'─'.repeat(41 - column)}      Ultracode  off\n                             low     medium     high     xhigh      max      Tab to toggle\n\n  ${capability.panel}\n`;
 }
 
-function scene(screens: string[], current: () => boolean = () => true) {
+function scene(screens: string[], current: () => boolean = () => true, ownsPane = current, canKey = true) {
   const keys: string[] = [];
   const take = (key: string) => { keys.push(key); return true; };
-  return { keys, run: () => applyTypedEffort({ cli: 'claude-code', effort: 'medium', pane: 'p1', capability, current,
-    host: { read: () => screens.shift() ?? null, wait: async () => {}, type: (_pane, value) => take(value), enter: () => take('enter'), key: (_pane, key) => take(key) } }) };
+  return { keys, run: () => applyTypedEffort({ cli: 'claude-code', effort: 'medium', pane: 'p1', capability, current, ownsPane,
+    host: { read: () => screens.shift() ?? null, wait: async () => {}, type: (_pane, value) => take(value), enter: () => take('enter'),
+      ...(canKey ? { key: (_pane, key) => take(key) } : {}) } }) };
 }
 
 test('the measured slider uses the session-only key and requires new matching read-back', async () => {
@@ -39,12 +40,30 @@ test('occupied input and a changed launch receive zero keys', async () => {
 });
 
 test('a selector that changed or a reply showing another level cannot confirm success', async () => {
-  const stale = scene([screen(), screen(), screen('/effort'), panel(1), panel(1)]);
-  expect(await stale.run()).toContain('did not move');
-  expect(stale.keys).toEqual(['/effort', 'enter', 'right']);
+  const stale = scene([screen(), screen(), screen('/effort'), panel(1), panel(1), panel(1), screen()]);
+  expect(await stale.run()).toBe('the selector did not move to the expected level. The selector was cancelled');
+  expect(stale.keys).toEqual(['/effort', 'enter', 'right', 'escape']);
   const mismatch = scene([screen(), screen(), screen('/effort'), panel(11), panel(11), screen('', '  ⎿ Set effort level to low (this session only): fixture')]);
   expect(await mismatch.run()).toContain('showed low');
   expect(mismatch.keys).toEqual(['/effort', 'enter', 's']);
+});
+
+test('a stale saved edit cancels the selector only while the same pane is still proved', async () => {
+  for (const owned of [true, false]) {
+    let checks = 0;
+    const w = scene([screen(), screen(), screen('/effort'), panel(1), panel(1), screen()], () => ++checks < 3, () => owned);
+    expect(await w.run()).toContain(owned ? 'was cancelled' : 'no Escape was sent');
+    expect(w.keys).toEqual(owned ? ['/effort', 'enter', 'escape'] : ['/effort', 'enter']);
+  }
+});
+
+test('an unrelated dialog takes no Escape and an unavailable cancellation key prevents Enter', async () => {
+  const unrelated = scene([screen(), screen(), screen('/effort'), 'Do you trust this folder?', 'Do you trust this folder?']);
+  expect(await unrelated.run()).toContain('no Escape was sent');
+  expect(unrelated.keys).toEqual(['/effort', 'enter']);
+  const noKey = scene([screen()], () => true, () => true, false);
+  expect(await noKey.run()).toContain('the effort command was not entered');
+  expect(noKey.keys).toEqual([]);
 });
 
 test('the native route changes only the bound thread’s next turn and preserves its input', () => {
