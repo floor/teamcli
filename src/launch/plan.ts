@@ -141,7 +141,7 @@ export type Op =
        * state folder the endpoint's record is written in, carried by the plan so the launch's
        * host methods take no folder of their own.
        */
-      codexEndpoint?: { dir: string };
+      codexEndpoint?: { dir: string; effort?: string };
       /**
        * A Grok seat's sandbox profile, written at launch before the pane's command runs. Set
        * only when this plan named the profile on the line. A file that cannot be written
@@ -2161,6 +2161,9 @@ export function upPlan(input: UpInput): Step[] {
     if (wouldLaunch) {
       const said = takeNotice();
       const watched = watcherNote(watcher);
+      const codexEndpoint = (fromResolver && !shippedLaunch) || !managedCodex || input.stateDir === undefined
+        ? undefined
+        : { dir: input.stateDir, ...(seat.effort === undefined ? {} : { effort: seat.effort }) };
       // `would launch` joins a notice or a resume gap; a plain watcher note stands alone.
       const permissions = seat.permissionMode === undefined ? undefined : `permission mode ${seat.permissionMode}`;
       const launchNote = [said, channelFallback, resumeGap, said === undefined && channelFallback === undefined && resumeGap === undefined ? undefined : 'would launch', permissions, watched]
@@ -2170,7 +2173,7 @@ export function upPlan(input: UpInput): Step[] {
         kind: 'run',
         argv: herdr(session, 'pane', 'run', pane, submitted ?? command),
         note: launchNote,
-        do: { do: 'launch', seat: seat.name, label: seat.label, command, pane: reuse?.pane ?? seat.pane, ...(reuse === undefined ? {} : { reuse: reuse.launched, workspace: reuse.workspace }), ...(reuse === undefined && seat.workspace !== undefined ? { workspace: seat.workspace } : {}), cli: profile.cli, cwd, ...(input.teamFile === undefined ? {} : { teamFile: input.teamFile }), ...(said ? { notice: said } : {}), ...(channelFallback === undefined ? {} : { channelNotice: channelFallback }), watcher, rulesCarried, ...(gitIdentity === undefined ? {} : { gitIdentity }), ...(standingRules === null ? {} : { standingRules, standingRoot: input.root }), ...(standingPrompt === undefined ? {} : { standingPrompt }), ...(standingFallback === undefined ? {} : { standingFallback }), recordLine, ...(fromResolver && shippedLaunch ? { containmentProfile: true as const } : {}), ...(channel === undefined ? {} : { channel }), ...(fromResolver ? { resolved: true as const } : {}), ...((fromResolver && !shippedLaunch) || !(managedCodex && input.stateDir !== undefined) ? {} : { codexEndpoint: { dir: input.stateDir } }), ...((fromResolver && !shippedLaunch) || plannedSandbox === undefined ? {} : { grokSandbox: plannedSandbox }), ...(ownStartFolder === undefined ? {} : { ownStartFolder }), ...(profile.cli === 'cursor' && commandDeny !== 'off' ? { cursorCommandDeny: commandDeny } : {}), ...(desktopControl ? {} : { desktopControl: false as const }) },
+        do: { do: 'launch', seat: seat.name, label: seat.label, command, pane: reuse?.pane ?? seat.pane, ...(reuse === undefined ? {} : { reuse: reuse.launched, workspace: reuse.workspace }), ...(reuse === undefined && seat.workspace !== undefined ? { workspace: seat.workspace } : {}), cli: profile.cli, cwd, ...(input.teamFile === undefined ? {} : { teamFile: input.teamFile }), ...(said ? { notice: said } : {}), ...(channelFallback === undefined ? {} : { channelNotice: channelFallback }), watcher, rulesCarried, ...(gitIdentity === undefined ? {} : { gitIdentity }), ...(standingRules === null ? {} : { standingRules, standingRoot: input.root }), ...(standingPrompt === undefined ? {} : { standingPrompt }), ...(standingFallback === undefined ? {} : { standingFallback }), recordLine, ...(fromResolver && shippedLaunch ? { containmentProfile: true as const } : {}), ...(channel === undefined ? {} : { channel }), ...(fromResolver ? { resolved: true as const } : {}), ...(codexEndpoint === undefined ? {} : { codexEndpoint }), ...((fromResolver && !shippedLaunch) || plannedSandbox === undefined ? {} : { grokSandbox: plannedSandbox }), ...(ownStartFolder === undefined ? {} : { ownStartFolder }), ...(profile.cli === 'cursor' && commandDeny !== 'off' ? { cursorCommandDeny: commandDeny } : {}), ...(desktopControl ? {} : { desktopControl: false as const }) },
       });
     }
     const rules = profile.rulesMode;

@@ -156,6 +156,9 @@ export type SeatState = {
    * public identity.
    */
   codex_endpoint?: CodexEndpointRecord;
+  codex_turn_relay?: import('./launch/codex-live-effort.ts').CodexTurnRelay;
+  codex_turn_attachment?: import('./launch/codex-live-effort.ts').CodexTurnAttachment;
+  codex_live_effort?: import('./launch/codex-live-effort.ts').NativeEffortRequest;
   /**
    * Why this seat's managed Codex endpoint was not started at its last launch, with that launch's
    * instant. Written by the launch beside its answer, and cleared by a launch that records one; a

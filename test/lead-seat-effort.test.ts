@@ -78,6 +78,18 @@ test('dry run previews both edits and one registry write survives a fresh read',
   expect(audit).toContain('"old":"high","new":"medium"');
 });
 
+test('a live effort with a different recorded CLI still saves the registry edit', async () => {
+  const w = fixture();
+  updateState(w.dir, (state) => { state.sessions.acme!.seats.worker = { stage: 'ready', pane: 'pane-worker', cli: 'claude-code',
+    launched: { shell: 10, cli: [11], cli_start: [12] } }; });
+  const io = testIo(w.root, lead);
+  expect(await runConfig(['set', 'seats.worker.effort=medium', '--live', '--json'], io, w.options), io.err).toBe(0);
+  const doc = JSON.parse(io.out);
+  expect(doc.changed).toBe(true);
+  expect(doc.live).toEqual([{ seat: 'worker', state: 'saved-not-applied', reason: expect.stringContaining('CLI identity is unproved') }]);
+  expect(w.text()).toContain('effort: medium');
+});
+
 test('a wrong pane or another team cannot set effort, and a role cap refuses the whole batch', async () => {
   const w = fixture();
   const policy = writePolicySet(w.home, { level: 'team', target: teamIdOf(w.root), teamRoot: w.root, name: 'seat-effort-max', value: 'builder=low' }, { now: now() });

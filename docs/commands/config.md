@@ -17,6 +17,7 @@ one ceiling for the whole team or name role ceilings with a value such as
 team config set seats.builder.effort medium --dry-run
 team config set seats.builder.effort=medium seats.reviewer.effort=low
 team config set --from seat-efforts.yaml --when-idle
+team config set seats.builder.effort medium --live
 ```
 
 The YAML file is a map from `seats.<seat>.effort` to a level. TeamCLI validates the whole batch
@@ -33,6 +34,20 @@ applies the whole batch only after every seat passes validation.
 and its pane is idle. TeamCLI lists seats left for a later start. `team status --all` shows the
 declared level and the running level when the pane reports one. JSON rows carry both as
 `effort_declared` and `effort_running` when either is known.
+
+`--live` saves the same change before asking the running seat to apply it. The profile declares
+the available method. A typed selector requires the original launch and CLI on an idle pane
+with an empty composer. Only a matching read-back reports `applied live`. A busy or human pane,
+an unsupported CLI, or an unreadable outcome reports `saved, not applied`. Use either
+`--when-idle` or `--live` on one invocation.
+
+Claude Code applies the effort through its session-only selector. If the attempt fails, the
+adapter cancels the selector only while it can prove the pane and the selector. The report
+says whether cancellation was confirmed. On a managed Linux Codex
+attachment, the next turn carries the saved effort to the app server. The first call can show
+`saved, not applied` while that turn is pending. A later call can report the verified read-back.
+Codex panes whose launch recorded no attachment to the per-turn relay need one restart. Antigravity,
+Grok, Cursor and Muse use restart for effort changes.
 
 ## The team's record: get, set, unset, edit
 

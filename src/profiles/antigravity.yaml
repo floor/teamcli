@@ -12,6 +12,7 @@
 format: 1
 cli: antigravity
 binary: agy
+live_effort: none
 process_names:
   - agy
 tested:

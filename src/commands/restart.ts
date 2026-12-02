@@ -72,6 +72,7 @@ import {
 } from '../herdr.ts';
 import { cleanedIo, type Command, type Io } from '../io.ts';
 import { maybeAutoOrder, realAutoOrderSources } from '../launch/auto-order.ts';
+import { observedEffort } from '../labels/observe.ts';
 import { deliverRules, fileRefusalOf, type Refusal } from '../launch/deliver.ts';
 import { executePlan, launchKind, type Host } from '../launch/execute.ts';
 import { codexEndpointPreflight, launchCodexEndpoint, stopSeatCodexEndpoint } from '../launch/codex-endpoint.ts';
@@ -125,7 +126,7 @@ import { approvalStanding, findStore, readApproval, type Ceilings, type Standing
 import { seatSessionName, senderNameModeFor } from '../send/names.ts';
 import { folderOfAnotherTeam, placedCallerTeam, teamBinding, teamHoldsSeat } from '../registry/binding.ts';
 import { restoreProof } from '../launch/restore-proof.ts';
-import { findTeams, readTeams, teamIdOf, type TeamRecord } from '../registry/teams.ts';
+import { findTeams, getTeam, readTeams, teamIdOf, type TeamRecord } from '../registry/teams.ts';
 import { parseSpec } from '../send/resolve.ts';
 import { launchLimit, readMachine, readingsText, type Machine, type SwapSample } from '../watch/machine.ts';
 import { watchLabel } from '../watch/pane.ts';
@@ -341,7 +342,14 @@ export type SelfRequest = {
   stopping?: () => boolean;
 };
 
-export async function runRestart(argv: string[], io: Io, sources: RestartSources = realSources, internal: { selfRequest?: SelfRequest; idleOnly?: boolean } = {}): Promise<number> {
+type RestartInternal = {
+  selfRequest?: SelfRequest;
+  idleOnly?: boolean;
+  idleSession?: { root: string; session: string };
+  onEffortReadBack?: (note: string) => void;
+};
+
+export async function runRestart(argv: string[], io: Io, sources: RestartSources = realSources, internal: RestartInternal = {}): Promise<number> {
   let out = cleanedIo(io);
   // A bad option stops the parser before `--json` is read when it comes first, and the
   // structured refusal is still the one the caller asked for.
@@ -423,6 +431,15 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
 
   const home = sources.home ?? homedir();
   let addressed: TeamRecord | null = null;
+  if (internal.idleOnly && internal.idleSession !== undefined) {
+    const { root, session } = internal.idleSession;
+    try { addressed = getTeam(home, teamIdOf(root)); } catch {
+      return configuration(out, json, 'the saved team’s session could not be read for its idle restart');
+    }
+    if (addressed === null || addressed.root !== root || addressed.session !== session) {
+      return configuration(out, json, 'the saved team’s session changed before its idle restart');
+    }
+  }
   if (address !== null && address.kind === 'at') {
     const found = findTeams(home, address.scope);
     if (found.length === 0) return configuration(out, json, `${plainLine(spec)}: no team registry record matches "${plainLine(address.scope)}" (by id, name or session)`);
@@ -958,6 +975,7 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
         if (!json) out.stdout(`team restart: ${plainText(orderNote)}\n`);
         notes.push(`team restart: ${orderNote}`);
       }
+      if (performed.effortNote !== undefined) internal.onEffortReadBack?.(performed.effortNote);
       return readyExit(
         out,
         json,
@@ -973,6 +991,7 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
         performed.pullOnly,
         performed.handoverAsked,
         performed.handover,
+        performed.effortNote,
       );
     }
     default: {
@@ -1099,6 +1118,7 @@ export type PerformResult =
       oldPane: string;
       pane: string;
       readBack: ReadBack;
+      effortNote?: string;
       /** The handover file the launch was actually given. Absent when no file was there to read,
        *  so a caller never reports a handover the launch did not get. */
       handover?: string;
@@ -2103,11 +2123,14 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     const record = nativePushBindingFor(launching.cli) === 'conversation'
       ? recordedSeatSession(lookedUp)
       : recordedSeatRecord(lookedUp);
+    const screen = sources.screenText(session, afterwards.pane, next.cli);
+    const effortNote = restartEffortNote(launching, screen);
     return {
       kind: 'ready',
       oldPane,
       pane: afterwards.pane,
-      readBack: readBackOf(launching, sources.screenText(session, afterwards.pane, next.cli)),
+      readBack: readBackOf(launching, screen),
+      ...(effortNote === undefined ? {} : { effortNote }),
       ...(handoverPath === undefined ? {} : { handover: handoverPath }),
       ...(handoverAsked === undefined ? {} : { handoverAsked }),
       ...(record.kind === 'bound' ? {} : { pullOnly: bindWhy ?? record.why }),
@@ -2562,6 +2585,7 @@ function buildUpSeat(
     displayAgent: displayAgent(seat),
     model: seat.model,
     version: seat.version,
+    ...(seat.effort === undefined ? {} : { effort: seat.effort }),
     repairLine: relaunchRepair(team, seat.name, 'markdown'),
     stopped: false,
     // A human's pane: no launch, no key, no line. The plan skips it before any of that.
@@ -3391,6 +3415,15 @@ function dryRunExit(
   return 0;
 }
 
+function restartEffortNote(seat: Seat, screen: string | undefined): string | undefined {
+  if (seat.cli !== 'codex' || seat.effort === undefined) return undefined;
+  const expected = plainLine(seat.effort);
+  const shown = observedEffort(seat.cli, screen);
+  if (shown === seat.effort) return `effort ${expected} verified`;
+  const reason = shown === undefined ? 'running effort could not be read' : `running ${plainLine(shown)}`;
+  return `effort ${expected} saved, not applied (${reason})`;
+}
+
 function readyExit(
   out: Io,
   json: boolean,
@@ -3406,8 +3439,11 @@ function readyExit(
   pullOnly?: string,
   handoverAsked?: string,
   handover?: string,
+  effortNote?: string,
 ): number {
   logLine(dir, 'restart', who, `restarted ${name}; pane ${fromPane} -> ${toPane}`, now);
+  const effortLine = effortNote === undefined ? undefined : `team restart: ${plainLine(name)}: ${effortNote}`;
+  if (effortNote !== undefined) logLine(dir, 'restart', who, `${name}: ${effortNote}`, now);
   // The stale-checkpoint line is the design's own words for the case: the restart ran from the
   // previous checkpoint, and the lead is told it may be stale. The path is named so the lead can
   // see the ask the seat never answered.
@@ -3423,13 +3459,14 @@ function readyExit(
       session,
       seat: name,
       pane: toPane,
-      notes,
+      notes: effortLine === undefined ? notes : [...notes, effortLine],
       ...(pullOnly === undefined ? {} : { pull_only: pullOnly }),
       ...(handover === undefined ? {} : { handover }),
       ...(handoverAsked === undefined ? {} : { handover_asked: handoverAsked }),
     });
   } else {
     out.stdout(`${summary}\n`);
+    if (effortLine !== undefined) out.stdout(`${effortLine}\n`);
   }
   // exit: restart.ready
   return 0;
