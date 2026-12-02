@@ -143,6 +143,7 @@ import { messageKeyState } from '../store/keys.ts';
 import type { Standing } from '../store/store.ts';
 import { listModelRuleBreaches, type RuleLookup } from '../swap/rule.ts';
 import { plainLine, plainText } from '../launch/plain.ts';
+import { dropOnlySeatNotes } from '../commands/send.ts';
 import type { Attention } from '../watch/check.ts';
 import { watchSitting } from '../watch/liveness.ts';
 import { processCommOf, processFoldersOf, processStartOf, processTable } from '../watch/process-adapter.ts';
@@ -829,6 +830,8 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
   const green = sources.pendingGreen === undefined ? null : readPendingGreen(sources.pendingGreen, dir);
   const leftoverLine = leftoverNote(current.leftover);
   const idleNotes = [
+    ...(live?.running === true && sources.home !== undefined
+      ? dropOnlySeatNotes({ dir, root, home: sources.home, session, team, seats: state.seats, now: sources.now }) : []),
     ...(leftoverLine !== null ? [leftoverLine] : []),
     ...(idleWork !== undefined ? idleWorkNotes(idleWork) : []),
     ...greenNotes(green),
@@ -2112,6 +2115,7 @@ function missingEndpointRecordNotes(
       stateDir: dir,
       launch,
       command: launch,
+      ...(seat.gitIdentity === undefined ? {} : { gitIdentity: seat.gitIdentity }),
     })) continue;
     const recordedLine = held.launch_line;
     const noDaemon = recordedLine !== undefined && codexCommandHasFlag(recordedLine, '--no-daemon');

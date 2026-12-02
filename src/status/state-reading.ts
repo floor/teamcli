@@ -159,11 +159,12 @@ export function readSeatState(input: {
   const reading = readSeatCause(input.cli, input.screenText, input.limits);
   const { screen } = reading;
   const refusal = input.limits?.refusal?.();
-  if (refusal?.quota === true || (screen.kind === 'rate limit' && (screen.reason === 'monthly usage limit' || screen.reason === 'repeated HTTP 429'))) {
-    const reset = refusal?.reset ?? (screen.kind === 'rate limit' ? screen.reset : null);
+  const held = input.limits?.accountHold ?? (refusal?.quota === true ? refusal : undefined);
+  if (held !== undefined || (screen.kind === 'rate limit' && (screen.reason === 'monthly usage limit' || screen.reason === 'repeated HTTP 429'))) {
+    const reset = held !== undefined ? held.reset : (screen.kind === 'rate limit' ? screen.reset : null);
     const words = reset === null ? 'no reset known' : `resets ${reset.kind} ${reset.value}`;
     return { state: `blocked: out of quota, ${words}`, screen, ownBox: null, reason: 'usage',
-      ...(refusal === undefined ? {} : { since: new Date(refusal.since).toISOString() }) };
+      ...(held === undefined ? {} : { since: new Date(held.since).toISOString() }) };
   }
   // The host's word is matched as it is printed: control characters are never part of a word.
   const status = plainLine(input.status);

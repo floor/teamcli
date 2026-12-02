@@ -320,6 +320,18 @@ report this watch also publishes as an event is rung once and recorded once: the
 already made is not repeated when the event's copy comes back on the bus, and that copy's record is
 the one in the mailbox.
 
+When unread mail is waiting for a seat and the delivery router finds no live wake route, the
+first watch pass reports it to the owner and the team's lead. The owner gets a desktop
+notification and a signed mailbox record that appears on the owner page. The lead gets a
+signed inbox record. The watch reports once while the route stays missing with mail waiting.
+`team send` says “held, not woken: no live route” when a Claude seat's channel is absent and
+the send can only store the record. `team check` and `team status` name drop-only Claude seats.
+
+An epochless Claude inbox child can recover its channel without restarting the seat when the
+live foreground CLI still carries the channel flag and its process ancestry, pane, and
+conversation agree with the seat's records. If that proof goes away, the recovered listener
+is withdrawn. A Claude session launched without the channel flag cannot receive a channel push.
+
 The watch builds four fixed lines and types none of them in this build: the ring, when a message
 waits for a seat; a pause notice, when a pause lands; a retry for a marker a send left; and the
 unread wake, for a seat whose message has been unread for its seat's unread window — the file's

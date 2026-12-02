@@ -4137,6 +4137,7 @@ Hidden: no
 Usage:
 
     team resume [<name>] [--seat <seat>] [--team <team>] [--all] [--json]
+    team resume --quota --seat <seat> [--json]
     team resume --client <grant-file> --key <client-key> [--team <team>] [--json]
 
 ### Who may run it
@@ -4155,6 +4156,7 @@ A run with no terminal is refused: only the owner or the orchestrator runs this,
 | `--help` | no | no | no |
 | `--json` | no | no | no |
 | `--key` | yes | no | no |
+| `--quota` | no | no | no |
 | `--seat` | yes | no | no |
 | `--team` | yes | no | no |
 | `-h` | no | no | yes |

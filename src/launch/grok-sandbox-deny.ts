@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync, realpathSync } from 'node:fs';
+import { lstatSync, readdirSync, realpathSync, type Stats } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { sessionMailRoots, seatMailDirs } from '../queue/mail-tree.ts';
 import { projectsFile } from '../registry/projects.ts';
@@ -73,21 +73,41 @@ function absent(error: unknown): boolean {
   return code === 'ENOENT' || code === 'ENOTDIR';
 }
 
-function existing(path: string): string | null {
+type PathReads = { lstat(path: string): Stats; realpath(path: string): string };
+const pathReads: PathReads = { lstat: lstatSync, realpath: realpathSync };
+
+function entryAt(path: string, reads: PathReads): Stats | null | 'unreadable' {
   try {
-    return realpathSync(path);
+    return reads.lstat(path);
+  } catch (error) {
+    return absent(error) ? null : 'unreadable';
+  }
+}
+
+function special(entry: Stats): boolean {
+  return !entry.isDirectory() && !entry.isFile() && !entry.isSymbolicLink();
+}
+
+function existing(path: string, reads: PathReads): string | null {
+  const entry = entryAt(path, reads);
+  if (entry === null) return null;
+  // Bun's realpath on macOS can refuse a live Unix socket even when lstat reads it.
+  // An opaque entry still has a path to protect, and it must not abort the inventory.
+  if (entry === 'unreadable' || special(entry)) return path;
+  try {
+    return reads.realpath(path);
   } catch (error) {
     if (absent(error) || (error as NodeJS.ErrnoException).code === 'ELOOP') return null;
-    throw error;
+    return path;
   }
 }
 
 /** Resolve the existing ancestors even if a required leaf will only be created later. */
-function requiredPath(path: string): string {
-  const real = existing(path);
+function requiredPath(path: string, reads: PathReads): string {
+  const real = existing(path, reads);
   if (real !== null) return real;
   const parent = dirname(path);
-  return parent === path ? path : join(requiredPath(parent), basename(path));
+  return parent === path ? path : join(requiredPath(parent, reads), basename(path));
 }
 
 function contains(parent: string, path: string): boolean {
@@ -95,11 +115,20 @@ function contains(parent: string, path: string): boolean {
   return from === '' || (from !== '..' && !from.startsWith(`..${sep}`) && !isAbsolute(from));
 }
 
+/** A denied folder is mounted over as read-only, with none of its original children. */
+export function hasDeniedAncestor(path: string, denied: ReadonlySet<string>): boolean {
+  for (let parent = dirname(path); parent !== path; parent = dirname(path)) {
+    if (denied.has(parent)) return true;
+    path = parent;
+  }
+  return false;
+}
+
 /** Inventory by name and metadata only. Leave the required parent directories traversable. */
-export function grokSandboxDenies(scope: GrokDenyScope): { paths: string[]; warnings: string[] } {
-  const home = existing(resolve(scope.home));
+export function grokSandboxDenies(scope: GrokDenyScope, reads = pathReads): { paths: string[]; warnings: string[] } {
+  const home = existing(resolve(scope.home), reads);
   if (home === null) throw new Error('its sandbox deny list cannot resolve the account home');
-  const root = existing(resolve(scope.root)) ?? resolve(scope.root);
+  const root = existing(resolve(scope.root), reads) ?? resolve(scope.root);
   const team = storesFolder(home);
   const store = storePath(scope.project, root, home);
   const agents = join(root, '.agents');
@@ -116,18 +145,17 @@ export function grokSandboxDenies(scope: GrokDenyScope): { paths: string[]; warn
     scope.grokHome, ownMail.legacy, ownMail.stamped, ownState[0],
     join(agents, 'queues', scope.session, scope.seat), join(agents, 'messages', scope.seat),
     join(agents, 'seat-locks', scope.session),
-  ].filter((path): path is string => path !== undefined).map((path) => requiredPath(resolve(path)));
+  ].filter((path): path is string => path !== undefined).map((path) => requiredPath(resolve(path), reads));
   const required = [
     home, root, team, scope.cwd, ...ownRules, ...ownState, ownHook, process.execPath,
     teamsFile(home), projectsFile(home), join(team, 'send-host.sock'),
     join(agents, 'team.yaml'), join(agents, 'team.state.json'),
     // Approval verification still reads the private key; message reads sign receipts.
     join(keyFolder(home), 'key.json'), messageKeyPath(home),
-  ].filter((path): path is string => typeof path === 'string').map((path) => requiredPath(resolve(path)));
+  ].filter((path): path is string => typeof path === 'string').map((path) => requiredPath(resolve(path), reads));
   const denied = new Set<string>();
   const warnings = new Set<string>();
-  const add = (candidate: string) => {
-    const path = existing(candidate);
+  const add = (candidate: string, path = existing(candidate, reads)) => {
     if (path === null) return;
     if (required.some((needed) => contains(path, needed))
       || requiredTrees.some((needed) => contains(path, needed) || contains(needed, path))) {
@@ -145,8 +173,8 @@ export function grokSandboxDenies(scope: GrokDenyScope): { paths: string[]; warn
   };
   const children = (path: string): string[] => {
     try {
-      const held = lstatSync(path);
-      if (held.isSymbolicLink()) {
+      const held = reads.lstat(path);
+      if (held.isSymbolicLink() || special(held)) {
         add(path);
         return [];
       }
@@ -156,6 +184,14 @@ export function grokSandboxDenies(scope: GrokDenyScope): { paths: string[]; warn
       if (absent(error)) return [];
       throw error;
     }
+  };
+  const queueDirectory = (path: string): boolean => {
+    const held = entryAt(path, reads);
+    if (held === 'unreadable' || (held !== null && special(held))) {
+      add(path, path);
+      return false;
+    }
+    return held?.isDirectory() === true;
   };
 
   for (const item of HOME_PATHS) add(join(home, item));
@@ -175,7 +211,7 @@ export function grokSandboxDenies(scope: GrokDenyScope): { paths: string[]; warn
 
   const roots = new Set([root]);
   for (const record of Object.values(readTeams(home))) {
-    const registered = existing(record.root);
+    const registered = existing(record.root, reads);
     if (registered !== null) roots.add(registered);
   }
   for (const checkout of roots) {
@@ -211,7 +247,7 @@ export function grokSandboxDenies(scope: GrokDenyScope): { paths: string[]; warn
       for (const session of children(mail)) {
         const folder = join(mail, session);
         // Keep shared queue protocol files. Session mail outside this seat has no required leaf.
-        if (mail === queues && !lstatSync(folder).isDirectory()) continue;
+        if (mail === queues && !queueDirectory(folder)) continue;
         if (session !== scope.session && mail !== queues) {
           add(folder);
           continue;
@@ -219,10 +255,12 @@ export function grokSandboxDenies(scope: GrokDenyScope): { paths: string[]; warn
         for (const seat of children(folder)) {
           if (session === scope.session && seat === scope.seat) continue;
           const path = join(folder, seat);
-          if (mail !== queues || lstatSync(path).isDirectory()) add(path);
+          if (mail !== queues || queueDirectory(path)) add(path);
         }
       }
     }
   }
-  return { paths: [...denied].sort(), warnings: [...warnings].sort() };
+  // Resolve first: a symlink under a denied folder can point to a separate path that still
+  // needs its own deny. A mount under an already masked folder cannot land in bubblewrap.
+  return { paths: [...denied].filter((path) => !hasDeniedAncestor(path, denied)).sort(), warnings: [...warnings].sort() };
 }

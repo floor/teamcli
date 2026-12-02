@@ -15,7 +15,7 @@ import type { Caller } from '../src/caller.ts';
 import { runAck, USAGE, type AckHost } from '../src/commands/ack.ts';
 import { plantRecord, recordDir, runMessages } from '../src/commands/messages.ts';
 import { listUnread, receiptPath } from '../src/mcp/inbox.ts';
-import { receiptFile, recordFile, signedReceiptOf, signReceiptPayload, verifyReceipt, writeReceipt } from '../src/send/record.ts';
+import { receiptFile, recordFile, signedReceiptOf, signReceiptPayload, signRecord, verifyReceipt, writeReceipt, writeRecord } from '../src/send/record.ts';
 import { messageKeyOf } from '../src/store/keys.ts';
 import { version } from '../src/version.ts';
 import { updateState } from '../src/state.ts';
@@ -159,6 +159,24 @@ describe('team ack marks one message read without printing it', () => {
     const signed = signedReceiptOf(JSON.parse(readFileSync(receiptFile(recordDir(root, 'acme', 'worker'), SENT, 'read'), 'utf8')));
     expect(signed!.payload.to).toBe('worker');
     expect(verifyReceipt(signed!, messageKeyOf(home))).toBe(true);
+  });
+
+  test('a cross-team send is acknowledged in the session that proves the receiving lead’s pane', async () => {
+    const session = 'acme-live';
+    const dropDir = recordDir(root, session, 'lead');
+    updateState(join(root, '.agents'), (state) => {
+      state.sessions[session] = { seats: { lead: { stage: 'ready', pane: 'w9:p1' } } } as never;
+    });
+    const message = signRecord({
+      kind: 'message', id: SENT, to: 'lead', to_id: null, root, session, at: NOW_ISO,
+      body: 'a cross-team question', from: 'lead', from_id: 'agt_0fc4a1547d92', rule: 'another team’s lead', thread: SENT, lvl: 3,
+    }, home);
+    expect(writeRecord(dropDir, message).ok).toBe(true);
+    const io = testIo(root, { kind: 'seat', name: 'lead', pane: 'w9:p1', session });
+    expect(await runAck([SENT], io, host()), io.err).toBe(0);
+    const receipt = signedReceiptOf(JSON.parse(readFileSync(receiptFile(dropDir, SENT, 'read'), 'utf8')));
+    expect(receipt?.payload.session).toBe(session);
+    expect(listUnread(dropDir, { to: 'lead', root, session }, home)).toEqual([]);
   });
 
   test('a seat on another pane than the one the state records is refused, and writes nothing', async () => {

@@ -45,6 +45,7 @@ import { nativeAllowsTyping, prefetchPresence, presenceSeatOf, presenceVerdict }
 import { appendHistory, type HistoryEntry } from './history.ts';
 import { bindPane, deliverTrigger, draftNote, TRIGGER_TAKEN_NOTE } from './deliver.ts';
 import { heldWakeRefusal, limitContextOf, pastLimitOf } from '../quota/limit-reset.ts';
+import { quotaSeat, accountQuotaHold, accountQuotaWords, quotaRefusalOf } from '../quota/account-hold.ts';
 import { wakeRefusalOf, wakeRefusalText } from '../quota/wake-refusal.ts';
 import { tokenUnavailable } from '../quota/token-fallback.ts';
 import { quotaOutDetail, quotaOutOf } from './quota-out.ts';
@@ -1379,11 +1380,13 @@ async function executeQueuedSend(
   const limits = limitContextOf(dir, team.session, seatName, host.now().getTime(), configured.vendor);
   const wall = quotaOutOf(configured.cli, wallText, limits);
   const marked = wall === null && !pastLimitOf(configured.cli, wallText, limits) ? tokenUnavailable(dir, seatName) : null;
-  const recorded = heldWakeRefusal(dir, team.session, seatName);
+  const scope = quotaSeat(root, team.session, configured);
+  const account = accountQuotaHold(host.home, scope, limits.now);
+  const recorded = quotaRefusalOf(host.home, scope, heldWakeRefusal(dir, team.session, seatName));
   const observed = wall?.reason === 'monthly usage limit' || wall?.reason === 'repeated HTTP 429'
     ? wakeRefusalOf(readScreen(configured.cli, wallText ?? undefined)) : null;
   const queuedRefusal = recorded ?? observed;
-  if (queuedRefusal === null && (wall !== null || marked !== null)) {
+  if (account === undefined && queuedRefusal === null && (wall !== null || marked !== null)) {
     return {
       v: 1,
       ok: false,
@@ -1454,6 +1457,7 @@ async function executeQueuedSend(
     // what happened and promises no retry.
     return { v: 1, ok: false, id: msgId, seat: seatName, outcome: 'held', detail, drop_path: dropPath };
   };
+  if (account !== undefined) return recordHeld(`${accountQuotaWords(account)}; message kept`);
   if (queuedRefusal !== null) {
     return recordHeld(`${seatName}: ${wakeRefusalText(queuedRefusal, recorded?.since ?? limits.now)}; message kept`);
   }

@@ -1216,7 +1216,7 @@ export const PAUSE_OUTPUT_SCHEMA: CommandSchemaSpec = buildActionSchemaSpec({
  *  that was cleared, stop points and all, so the caller keeps what the pause held. `target` is
  *  `team` for a team-wide resume and `seat` for one seat (`value` is its name); `still_paused`
  *  names the seats whose own records a team-wide resume left standing. */
-export const RESUME_OUTPUT_SCHEMA: CommandSchemaSpec = buildActionSchemaSpec({
+const PAUSE_RESUME_OUTPUT_SCHEMA = buildActionSchemaSpec({
   name: 'team.resume',
   fileName: 'resume.schema.json',
   title: 'team resume --json output',
@@ -1239,6 +1239,30 @@ export const RESUME_OUTPUT_SCHEMA: CommandSchemaSpec = buildActionSchemaSpec({
     },
   },
 });
+
+const QUOTA_RESUME_OUTPUT_SCHEMA = buildActionSchemaSpec({
+  name: 'team.resume',
+  fileName: 'resume.schema.json',
+  title: 'team resume --json output',
+  statuses: ['quota-cleared'],
+  required: ['project', 'session', 'target', 'value', 'quota'],
+  properties: {
+    target: { const: 'seat' },
+    value: { type: 'string', minLength: 1 },
+    quota: {
+      type: 'object', additionalProperties: false, required: ['name', 'scope'],
+      properties: { name: { type: 'string', minLength: 1 }, scope: { enum: ['account', 'seat'] } },
+    },
+  },
+});
+
+export const RESUME_OUTPUT_SCHEMA: CommandSchemaSpec = {
+  ...PAUSE_RESUME_OUTPUT_SCHEMA,
+  oneOf: [PAUSE_RESUME_OUTPUT_SCHEMA, QUOTA_RESUME_OUTPUT_SCHEMA].map((spec) => ({
+    type: 'object', additionalProperties: false, required: ['schema', ...(spec.required ?? [])],
+    properties: { schema: schemaTagFragment(spec.name), ...spec.properties },
+  })),
+};
 
 /** Published `--json` output schema for `team raise` (`schema/raise.schema.json`). `record` is the
  *  owner mailbox record's id, null on a dry run; `count` is the record's reading after this call,

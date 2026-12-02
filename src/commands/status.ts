@@ -55,6 +55,7 @@ import { unmanagedEndpointNotes } from '../launch/codex-endpoint.ts';
 import { sandboxUnappliedNotes } from '../launch/grok-sandbox.ts';
 import { unfinishedWebhookNotes, webhookDeliveryNotes } from '../bus/webhook-notes.ts';
 import { plainLine, plainText } from '../launch/plain.ts';
+import { dropOnlySeatNotes } from './send.ts';
 import type { PresenceObservation, SeatStateWord, StateSource } from '../labels/state.ts';
 import { presenceChannelHealthy, presenceSeatsOf } from '../labels/presence.ts';
 import { checkRulesFile, rulesFilePath } from '../launch/rules-file.ts';
@@ -90,6 +91,7 @@ import { legacyDocumentWord, legacyOf } from '../status/legacy-words.ts';
 import { conditionOfPresence, withPresenceSince, type SeatCondition } from '../status/seat-condition.ts';
 import { conditionOfRow } from '../status/state-reading.ts';
 import { limitContextOf } from '../quota/limit-reset.ts';
+import { quotaSeat, accountQuotaHold, quotaRefusalOf } from '../quota/account-hold.ts';
 import { APPROVAL_REPAIR, compare, orderAndAnnotateDifferences, rowGone, stateWordOf } from '../status/compare.ts';
 import type { Comparison, Difference, Live, WatchDaemonReading } from '../status/compare.ts';
 import { seatWakeReadingOf, unconfirmedPushNote, wakeAge, wakeCell, type SeatWake, type SeatWakeReading, channelNotProvenNote } from '../status/wake.ts';
@@ -680,7 +682,12 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
         recordedPidAlive: (sources.alive ?? pidAlive)(recordedWatch.pid),
       };
   const comparison = compare(
-    team, session, state, { ...live, limits: (seat) => limitContextOf(dir, session, seat, now.getTime()) }, now,
+    team, session, state, { ...live, limits: (name) => {
+      const context = limitContextOf(dir, session, name, now.getTime());
+      const seat = quotaSeat(root, session, team.seats.find((one) => one.name === name));
+      const hold = accountQuotaHold(home, seat, now.getTime());
+      return { ...context, refusal: () => quotaRefusalOf(home, seat, context.refusal?.()), ...(hold === undefined ? {} : { accountHold: hold }) };
+    } }, now,
     watchInForceOf(standing, team),
     undefined,
     // The owner's live grant, read fresh: the `team answer` repair line appears only while the
@@ -725,6 +732,9 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
   const registryByName = registryRows ? new Map(registryRows.map((item) => [item.name, item])) : undefined;
   const effortByName = new Map<string, { effort_declared: string | null; effort_running: string | null }>();
   const declaredByName = new Map(team.seats.map((seat) => [seat.name, seat]));
+  if (live.running && sources.home !== undefined) {
+    comparison.notes.push(...dropOnlySeatNotes({ dir, root, home, session, team, seats: state.seats, now: sources.now }));
+  }
   for (const row of comparison.rows) {
     const seat = declaredByName.get(row.name);
     if (seat === undefined) continue;

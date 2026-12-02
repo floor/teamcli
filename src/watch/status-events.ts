@@ -48,6 +48,7 @@ import type { BusPublishOutcome } from '../bus/server.ts';
 import { EVENT_THRESHOLDS } from '../policy/events.ts';
 import { herdrUnreliable } from '../profiles/index.ts';
 import { heldWakeRefusal } from '../quota/limit-reset.ts';
+import { quotaSeat, accountQuotaHold, quotaRefusalOf } from '../quota/account-hold.ts';
 import { readTeams, teamIdOf } from '../registry/teams.ts';
 import { isReadOrCleared, readRecord, RECEIPT_STATUSES, sameFolder, verifyRecord, type StatusContext } from '../send/record.ts';
 import { readState } from '../state.ts';
@@ -842,13 +843,15 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
     // judged by its status: that gate is about typing, not about work.
     const working = input.nativeWorking?.() ?? new Set<string>();
     let since = 0;
-    const quota = new Map<string, NonNullable<ReturnType<typeof heldWakeRefusal>>>();
+    const quota = new Set<string>();
     const dir = input.root === undefined ? undefined : join(input.root, '.agents');
     for (const seat of members) {
-      const refusal = dir === undefined ? undefined : heldWakeRefusal(dir, session, seat.name);
-      if (refusal?.quota === true) {
-        quota.set(seat.name, refusal);
-        since = Math.max(since, refusal.since);
+      const scope = input.root === undefined ? undefined : quotaSeat(input.root, session, seat);
+      const refusal = dir === undefined ? undefined : quotaRefusalOf(input.home, scope, heldWakeRefusal(dir, session, seat.name));
+      const hold = accountQuotaHold(input.home, scope, atMs) ?? (refusal?.quota === true ? refusal : undefined);
+      if (hold !== undefined) {
+        quota.add(seat.name);
+        since = Math.max(since, hold.since);
         continue;
       }
       const state = states.get(seat.name)!;
@@ -869,8 +872,7 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
     const open: string[] = [];
     for (const seat of members) {
       const what = openWorkOfSeat(seat.name, atMs);
-      const refusal = quota.get(seat.name);
-      if (what !== null) open.push(`${seat.name} (${what}${refusal === undefined ? '' : ', out of quota'})`);
+      if (what !== null) open.push(`${seat.name} (${what}${quota.has(seat.name) ? ', out of quota' : ''})`);
     }
     if (open.length === 0) return;
     const word = quota.size === 0 ? 'idle' : 'idle or out of quota';

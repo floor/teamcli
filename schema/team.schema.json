@@ -602,6 +602,19 @@
             ],
             "$comment": "overrides the role default of a shipped launcher: read holds the seat to reads and team commands, write lets it write whatever its role; omitted, the role decides (reviewer, tester and assistant read)"
           },
+          "git_identity": {
+            "enum": [
+              "entity"
+            ],
+            "$comment": "binds a shipped launch to the team entity GitHub account, independently of the vendor account"
+          },
+          "permission_mode": {
+            "enum": [
+              "default",
+              "bypass"
+            ],
+            "$comment": "explicit launch permission for the shipped codex, muse and claude-code launchers"
+          },
           "brief": {
             "type": "string",
             "minLength": 1,
@@ -618,7 +631,7 @@
           "effort": {
             "type": "string",
             "minLength": 1,
-            "$comment": "optional; a lab with a vocabulary warns when the word is outside it, and check still passes; launch does not read it"
+            "$comment": "optional; a shipped launcher that supports effort reads it, and a lab with a vocabulary warns when the word is outside it"
           },
           "delivery_order": {
             "type": "array",

@@ -81,6 +81,7 @@ const NOT_A_READER = new Map<string, string>([
   ['lineDelimiterRisk', 'answers whether an unread line may hide the delimiter: a boolean, never a word or span'],
   ['oneShellWord', 'asks how many shell words one vendor env fragment splits into, never reading a launch line: a boolean, never a word or span of the CLI'],
   ['leadingAssignments', "returns the assignment words before the line's program, the shell's environment for it: never a word or span of the CLI"],
+  ['plainExecLine', "accepts only a proven plain command and inserts exec before its program; leaves every CLI argument verbatim"],
 ]);
 
 // The plain proof: a line with no script word names the CLI's own words only when a word written

@@ -116,13 +116,13 @@ ${LEAD}${makeSeats({ root, home, script })}`;
   };
   const declHome = join(home, '.config', 'team', 'launchers');
   const writeDecl = (name: string): string => {
-    mkdirSync(declHome, { recursive: true });
+    mkdirSync(declHome, { recursive: true, mode: 0o700 });
     const path = join(declHome, `${name}.json`);
-    writeFileSync(path, `${JSON.stringify({ name, harness: 'claude-code', argv: ['claude', '--model', 'claude-opus-5-5'] }, null, 2)}\n`);
+    writeFileSync(path, `${JSON.stringify({ name, harness: 'claude-code', argv: ['claude', '--model', 'claude-opus-5-5'] }, null, 2)}\n`, { mode: 0o600 });
     return path;
   };
   const writeMap = (scripts: Record<string, string>): void => {
-    writeFileSync(join(home, '.config', 'team', 'launcher-migrations.json'), `${JSON.stringify({ format: 1, scripts }, null, 2)}\n`);
+    writeFileSync(join(home, '.config', 'team', 'launcher-migrations.json'), `${JSON.stringify({ format: 1, scripts }, null, 2)}\n`, { mode: 0o600 });
   };
   return { home, root, teamFile, tool: join(root, 'tools', 'wrapper-tool'), writeMap, writeDecl, migrate };
 }

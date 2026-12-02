@@ -852,14 +852,21 @@ export function compare(
       });
       continue;
     }
+    const limits = live.limits?.(seat.name);
+    const heldForQuota = limits?.accountHold === undefined ? undefined : readSeatState({
+      cli: seat.cli, name: seat.name, status: '', screenText: undefined, unsentSince: undefined, now, limits,
+    });
     rows.push({
       name: seat.name,
       ...idField,
-      state: 'not running',
+      state: heldForQuota === undefined ? 'not running' : `${heldForQuota.state}, not running`,
+      ...(heldForQuota?.reason === undefined ? {} : { reason: heldForQuota.reason }),
+      ...(heldForQuota?.since === undefined ? {} : { since: heldForQuota.since }),
       model: seat.display,
       pane: '-',
       ...(recorded?.start_cwd ? { start_cwd: recorded?.start_cwd } : {}),
     });
+    if (heldForQuota !== undefined) continue;
     // A record that says the seat was launched, with the session itself up and no pane of it in
     // the host's list, is the restored session that came back without this seat: `up` relaunches
     // it, never a per-seat restart that would put a new pane somewhere else. With nothing running

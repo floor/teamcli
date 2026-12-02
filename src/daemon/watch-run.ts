@@ -66,6 +66,7 @@ export function hostedWatchSources(
     // The one key besides it: one clear of a box holding exactly the seat's own wake line.
     clearWakeLine: base.clearWakeLine,
     notify: () => {},
+    notifyRouteLoss: base.notify,
     createWorkspace: undefined,
     paneRun: undefined,
     closeWorkspace: undefined,

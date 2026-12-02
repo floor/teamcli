@@ -14,6 +14,7 @@
 // Every API call carries the per-run token from the link and must come to Host localhost:<port>.
 
 import { msg } from '../client/grant-messages.ts';
+import { ownerRouteNotices } from '../bus/owner.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { clearOwnerPageLink, writeOwnerPageLink } from '../client/owner-page-link.ts';
@@ -354,6 +355,7 @@ export function ownerPageHandler(options: OwnerPageOptions & { port: number; tok
         .filter((m) => SHOWN_KINDS.has((m as { kind?: string }).kind ?? ''))
         .filter((m) => !answeredOrHidden(m.request_id))
         .map((m) => ({ ...pageCard(m as { request_id: string; text?: string; kind?: string; summary?: unknown }), defer: deferChoices() })),
+      notices: ownerRouteNotices(home),
       rp_id: OWNER_PAGE_RP_ID,
     };
   };
@@ -587,7 +589,7 @@ let stamp = '';
 async function load() {
   if (busy) return;
   const next = await api('GET', '/api/state');
-  const mark = JSON.stringify([next.profile, next.proposal, (next.requests || []).map(r => r.id + '\\n' + (r.title || '') + '\\n' + r.onceOnly + '\\n' + (r.description || '') + '\\n' + (r.scope || '') + '\\n' + (r.change || '') + '\\n' + (r.details || '') + '\\n' + r.text + '\\n' + (r.shown || '')), next.seat]);
+  const mark = JSON.stringify([next.profile, next.proposal, (next.requests || []).map(r => r.id + '\\n' + (r.title || '') + '\\n' + r.onceOnly + '\\n' + (r.description || '') + '\\n' + (r.scope || '') + '\\n' + (r.change || '') + '\\n' + (r.details || '') + '\\n' + r.text + '\\n' + (r.shown || '')), next.seat, next.notices]);
   S = next;
   if (mark === stamp) return;
   stamp = mark;
@@ -595,6 +597,7 @@ async function load() {
   const cards = document.getElementById('cards'); cards.innerHTML = '';
   const esc = (s) => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
   const card = (html) => { const d = document.createElement('div'); d.className = 'card'; d.innerHTML = html; cards.appendChild(d); return d; };
+  for (const n of S.notices || []) card('<b>Message delivery</b><p>' + esc(n.text) + '</p><p class="hint">' + esc(n.at) + '</p>');
   if (!S.seat) { card('No owner seat yet. Ask the orchestrator to run setup.'); return; }
   const hasPasskey = S.seat.signers.some(s => s.type === 'webauthn');
   const reg = card('<b>Passkey</b>: ' + (hasPasskey ? 'saved.' : 'none yet.') + '<br><button>Add a passkey (iPhone or Mac)</button>'); reg.querySelector('button').onclick = run(register);

@@ -568,17 +568,18 @@ export function setCaptureExec(exec: CaptureExec | null): void {
 
 // What a herdr command printed, or null when it did not run. Exit status is not the answer: a
 // command aimed at a session that does not exist can print an error and exit 0.
-function capture(args: string[], session?: string): string | null {
-  return traceChildStep(`terminal-host ${args.slice(0, 2).join(' ')}`, () => captureMeasured(args, session));
+function capture(args: string[], session?: string, readError = false): string | null {
+  return traceChildStep(`terminal-host ${args.slice(0, 2).join(' ')}`, () => captureMeasured(args, session, readError));
 }
 
-function captureMeasured(args: string[], session?: string): string | null {
+function captureMeasured(args: string[], session?: string, readError = false): string | null {
   if (customCapture) return customCapture(args, session);
   const full = [...(session ? ['--session', session] : []), ...args];
   try {
     return captureExec(full);
-  } catch {
-    return null;
+  } catch (error) {
+    const stdout = (error as { stdout?: unknown } | null)?.stdout;
+    return readError && typeof stdout === 'string' && isHerdrError(parsed(stdout)) ? stdout : null;
   }
 }
 
@@ -1639,18 +1640,48 @@ export function reportAgentPresent(pane: string, agent: string, session?: string
   return true;
 }
 
-export function agentRename(pane: string, name: string, session?: string): boolean {
+export type AgentRenameResult = { ok: true } | { ok: false; code?: string; message?: string };
+
+function renameCall(pane: string, word: string, session: string | undefined): AgentRenameResult {
   hostedCommit('herdr agentRename');
+  const out = capture(['agent', 'rename', pane, word], session, true);
+  const body = out === null ? null : parsed(out);
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) return { ok: false };
+  if (isHerdrError(body)) {
+    const error = body.error as { code?: unknown; message?: unknown } | null | undefined;
+    return {
+      ok: false,
+      ...(typeof error?.code === 'string' ? { code: error.code } : {}),
+      ...(typeof error?.message === 'string' ? { message: error.message } : {}),
+    };
+  }
+  return { ok: 'result' in body };
+}
+
+export function agentRenameResult(pane: string, name: string, session?: string): AgentRenameResult {
   const named = (listed: HerdrAgent[] | null): boolean =>
     listed?.some((agent) => agent.pane === pane && agent.name === name) === true;
-  if (named(agentList(session))) return true;
-  const out = capture(['agent', 'rename', pane, name], session);
-  if (out === null) return false;
-  const body = parsed(out);
-  if (body === null || typeof body !== 'object' || Array.isArray(body) || !('result' in body) || isHerdrError(body)) {
-    return false;
-  }
-  return named(agentList(session));
+  evictHerdrAgentList(session);
+  if (named(agentList(session))) return { ok: true };
+  const result = renameCall(pane, name, session);
+  if (!result.ok) return result;
+  evictHerdrAgentList(session);
+  return { ok: named(agentList(session)) };
+}
+
+export function agentRename(pane: string, name: string, session?: string): boolean {
+  return agentRenameResult(pane, name, session).ok;
+}
+
+/** Callers prove the old pane's shell before asking to release its exact name. */
+export function clearAgentName(pane: string, name: string, session?: string): boolean {
+  evictHerdrAgentList(session);
+  const before = agentList(session);
+  if (before?.filter((agent) => agent.name === name).length !== 1
+    || !before.some((agent) => agent.pane === pane && agent.name === name)) return false;
+  if (!renameCall(pane, '--clear', session).ok) return false;
+  evictHerdrAgentList(session);
+  return agentList(session)?.every((agent) => agent.pane !== pane || agent.name !== name) === true;
 }
 
 // Brings an agent's pane to the owner's attention and changes nothing in it: no key, no text.

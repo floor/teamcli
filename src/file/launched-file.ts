@@ -105,12 +105,11 @@ export function launchedTeamFile(io: Placed, home: string | undefined): string |
       continue;
     }
     for (const [sessionName, session] of Object.entries(state.sessions)) {
-      if (!session.launched_file) continue;
-      const launched = real(session.launched_file);
-      if (launched !== recorded) continue;
-      if (paneOf(callerOf(io, sessionName)) !== pane) continue;
       for (const seat of Object.values(session.seats)) {
-        if (seat.pane === pane) return file;
+        const attempt = seat.launch_attempt;
+        const path = seat.pane === pane ? attempt?.file ?? session.launched_file
+          : attempt?.prior?.pane === pane ? attempt.prior.file : undefined;
+        if (path !== undefined && real(path) === recorded && paneOf(callerOf(io, sessionName)) === pane) return file;
       }
     }
   }

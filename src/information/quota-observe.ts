@@ -6,7 +6,8 @@ import { PANE_WINDOW, paneRead } from '../herdr.ts';
 import { figuresOf, type QuotaPattern } from '../profiles/quota.ts';
 import { quotaWith } from '../profiles/overrides.ts';
 import { heldWakeRefusal } from '../quota/limit-reset.ts';
-import { readScreen, statusRow } from '../watch/screen.ts';
+import { quotaSeat, accountQuotaHold, quotaRefusalOf } from '../quota/account-hold.ts';
+import { readScreen, statusRow, type Reset } from '../watch/screen.ts';
 import type { CostObservation, QuotaObservation } from './quota.ts';
 import { PANE_UNREAD } from './quota.ts';
 import { runUsageCommand, usageAccounts, usageParser, usageReaderForAccount, usageReaderForSeat, type UsageExec, type UsageFailure, type UsageReader } from './quota-readers.ts';
@@ -98,7 +99,17 @@ export async function observeQuota(machine: MachineUsage, view: UsageView, sourc
     for (const seat of team.usage.seatAccounts) {
       const reader = usageReaderForSeat(seat.cli, seat.account);
       if (reader !== undefined) readers.add(reader);
-      if (seat.pane === undefined || seat.pane === null) continue;
+      const target: SeatTarget = { seat: seat.seat, account: seat.account, ...(seat.pool ? { pool: seat.pool } : {}), cli: seat.cli };
+      const scope = quotaSeat(team.root, session, { name: seat.seat, vendor: seat.vendor, ...(seat.declaredAccount === undefined ? {} : { account: seat.declaredAccount }) });
+      const accountHold = accountQuotaHold(machine.home, scope, now);
+      const noteHold = (hold: { reset: Reset | null; since: number }): void => {
+        const reset = hold.reset === null ? null : `${hold.reset.kind} ${hold.reset.value}`;
+        observations.push({ ...quotaWall(target, hold.since, reset), session });
+      };
+      if (seat.pane === undefined || seat.pane === null) {
+        if (accountHold !== undefined) noteHold(accountHold);
+        continue;
+      }
       const key = `${session}\0${seat.pane}`;
       let screen = screens.get(key);
       if (screen === undefined) {
@@ -108,17 +119,14 @@ export async function observeQuota(machine: MachineUsage, view: UsageView, sourc
       // Every seat whose pane did not read is named on the pane note: two seats sharing a pane
       // are two seat panes the report could not read.
       if (screen === null) addNote(notes, PANE_UNREAD, seat.seat);
-      const target: SeatTarget = { seat: seat.seat, account: seat.account, ...(seat.pool ? { pool: seat.pool } : {}), cli: seat.cli };
       // Stamped with the session the pane was read in: a report that attributes a figure back
       // to its seat holds two teams' same-named seats apart.
       const current = statusQuota(seat.cli, screen, target, now, quotaWith(seat.cli, []));
       for (const one of current) observations.push({ ...one, session });
       if (!current.some((one) => one.wall)) {
-        const held = heldWakeRefusal(join(team.root, '.agents'), session, seat.seat);
-        if (held?.quota === true) {
-          const reset = held.reset === null ? null : `${held.reset.kind} ${held.reset.value}`;
-          observations.push({ ...quotaWall(target, held.since, reset), session });
-        }
+        const refusal = quotaRefusalOf(machine.home, scope, heldWakeRefusal(join(team.root, '.agents'), session, seat.seat));
+        const held = accountHold ?? (refusal?.quota === true ? refusal : undefined);
+        if (held !== undefined) noteHold(held);
       }
       const cost = statusCost(seat.cli, screen, target, now);
       if (cost !== null) costs.push({ ...cost, session });

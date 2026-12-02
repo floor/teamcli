@@ -20,6 +20,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { approvalOf } from '../src/approve/approval.ts';
+import { launchedTeamFile, noteLaunchedPane } from '../src/file/launched-file.ts';
 import { runUp, type Launch, type UpSources } from '../src/commands/up.ts';
 import type { DoctorSources } from '../src/commands/doctor.ts';
 import { loadTeamFile } from '../src/file/load.ts';
@@ -378,6 +379,52 @@ test('a pane the host did not restore is replaced first, and its workspace close
   expect(held?.workspace).toBe(NEW_SPACE);
   expect(made.trace.runs[0]?.command).toContain(`--resume ${SES}`);
   expect(`${io.out}${io.err}`).toContain('its recorded workspace');
+});
+
+test('a failed replacement keeps the prior seat binding and its pane index', async () => {
+  recordReady();
+  const file = join(dir, 'team.yaml');
+  updateState(dir, (state) => { state.sessions[SESSION]!.launched_file = file; });
+  noteLaunchedPane(home, file, PANE, SESSION);
+  const before = seatState();
+  const made = makeWorld({ process: null });
+  const run = made.sources.launch!.paneRun;
+  made.sources.launch!.paneRun = (session, pane, command) => {
+    if (pane !== NEW_PANE) return run(session, pane, command);
+    for (const bound of [PANE, NEW_PANE]) {
+      expect(launchedTeamFile(testIo(root, { kind: 'seat', name: WORKER, pane: bound, session: SESSION }), home)).toBe(file);
+    }
+    return false;
+  };
+  const io = testIo(root, { kind: 'owner' });
+  expect(await runUp([], io, made.sources)).toBe(1);
+  expect(made.trace.created).toEqual([WORKER]);
+  expect(made.trace.closed).not.toContain(SPACE);
+  expect(seatState()).toEqual(before);
+  expect(launchedTeamFile(testIo(root, { kind: 'seat', name: WORKER, pane: PANE, session: SESSION }), home)).toBe(file);
+  expect(launchedTeamFile(testIo(root, { kind: 'seat', name: WORKER, pane: NEW_PANE, session: SESSION }), home)).toBeUndefined();
+});
+
+test('a failed replacement leaves a newer pane binding in place', async () => {
+  recordReady();
+  const file = join(dir, 'team.yaml');
+  const replacement: SeatState = { stage: 'ready', id: HANDLE, pane: OTHER_PANE, workspace: 'other-space' };
+  const made = makeWorld({ process: null });
+  const run = made.sources.launch!.paneRun;
+  made.sources.launch!.paneRun = (session, pane, command) => {
+    if (pane !== NEW_PANE) return run(session, pane, command);
+    expect(seatState()?.pane).toBe(NEW_PANE);
+    updateState(dir, (state) => {
+      const current = state.sessions[SESSION]!;
+      current.launched_file = file;
+      current.seats[WORKER] = replacement;
+    });
+    noteLaunchedPane(home, file, OTHER_PANE, SESSION);
+    return true;
+  };
+  expect(await runUp([], testIo(root, { kind: 'owner' }), made.sources)).toBe(1);
+  expect(seatState()).toEqual(replacement);
+  expect(launchedTeamFile(testIo(root, { kind: 'seat', name: WORKER, pane: OTHER_PANE, session: SESSION }), home)).toBe(file);
 });
 
 test('a recorded workspace holding another pane is left as it is, and the run says why', async () => {

@@ -31,6 +31,7 @@ import { fillSecretWords, hasSecretWord } from './secret-words.ts';
 import { anthropicClaudeSeat, claudeAuthInForce, managedClaudeSettings, routedSettingsFile, withClaudeToken } from '../settings/claude-auth-policy.ts';
 import { CLAUDE_TOKEN_ENTRY, claudeRouteWords } from '../settings/claude-auth.ts';
 import { identityFor } from '../commands/git.ts';
+import { gitIdentityFor, withGitIdentity, type GitIdentityLaunch } from './git-identity.ts';
 import { grokCommandDenyLine, grokCommandDenyPolicy } from './grok-command-deny.ts';
 import { getRelativeDirOps } from '../send/drop-retention.ts';
 import type { GrokCommandDeny } from '../settings/grok-command-deny.ts';
@@ -113,6 +114,7 @@ export type Op =
        * pins features; absent leaves the record path exactly as it was.
        */
       recordLine?: string;
+      gitIdentity?: GitIdentityLaunch;
       containmentProfile?: true;
       /**
        * True when the command this step runs carries the seat's rules line: decided here, where
@@ -457,6 +459,8 @@ export interface UpSeat {
   role?: string;
   /** The seat's own `access`, over its role's default (shipped launchers). */
   access?: 'read' | 'write';
+  gitIdentity?: 'entity';
+  permissionMode?: 'default' | 'bypass';
   name: string;
   cli: string;
   launch: string;
@@ -760,8 +764,9 @@ export function managedCodexLaunch(input: {
   stateDir: string | undefined;
   launch: string;
   command: string;
+  gitIdentity?: 'entity';
 }): boolean {
-  if (input.cli !== 'codex' || input.codexDaemon !== 'on' || input.stateDir === undefined) return false;
+  if (input.cli !== 'codex' || input.codexDaemon !== 'on' || input.stateDir === undefined || input.gitIdentity === 'entity') return false;
   if (launchedCliBinary(input.launch) !== input.binary) return false;
   const words = cliWordList(input.cli, input.command);
   const names = words === null
@@ -1732,6 +1737,8 @@ export function upPlan(input: UpInput): Step[] {
     // takes everything a plain line takes at launch — the Grok sandbox profile written for it and
     // the managed Codex endpoint — because nothing in the package's line provides them.
     let shippedLaunch = false;
+    let gitIdentity: GitIdentityLaunch | undefined;
+    let cliPermissions = false;
     let baseLine = recordedLine;
     if (seat.launcher !== undefined) {
       const ctx: ResolveContext = {
@@ -1752,6 +1759,7 @@ export function upPlan(input: UpInput): Step[] {
         ...(seat.version === undefined ? {} : { version: seat.version }),
         ...(seat.model === undefined ? {} : { model: seat.model }),
         ...(seat.vendor === undefined ? {} : { vendor: seat.vendor }),
+        ...(seat.permissionMode === undefined ? {} : { permissionMode: seat.permissionMode }),
         // The file its first message tells it to read, which a CLI that refuses paths outside
         // its folder is let read on its own (Vibe's `outside_workdir = deny`).
         ...(rulesLine !== undefined && seat.rulesFile !== undefined ? { rulesFile: seat.rulesFile.path } : {}),
@@ -1805,7 +1813,19 @@ export function upPlan(input: UpInput): Step[] {
       // git no credential helper, so the owner's own GitHub login is never used by a seat. GitHub
       // goes through `team git` and `team gh`, which hold the entity's token per command. Local
       // commits carry the entity's identity when it declares one.
-      if (shipped !== null && input.home !== undefined) {
+      if (seat.gitIdentity === 'entity') {
+        const entity = input.team?.entity;
+        const home = input.home;
+        const bound = shipped === null || !entity || home === undefined
+          ? { why: 'a shipped launcher and the team entity are required' }
+          : gitIdentityFor(home, entity, input.secretStore !== undefined ? input.secretStore : systemSecretStore({ home, entity }));
+        if ('why' in bound) {
+          const why = `its entity GitHub identity cannot be bound: ${bound.why}`;
+          steps.push({ kind: 'skip', text: `${seat.name}: would refuse: ${why}`, do: { do: 'refuse', seat: seat.name, why } });
+          continue;
+        }
+        gitIdentity = bound.binding;
+      } else if (shipped !== null && input.home !== undefined) {
         envWords.push(
           'GH_TOKEN=', 'GITHUB_TOKEN=', `GH_CONFIG_DIR=${join(input.home, '.config', 'team', 'gh-none')}`,
           'GIT_TERMINAL_PROMPT=0', 'GIT_CONFIG_COUNT=2', 'GIT_CONFIG_KEY_0=credential.helper', 'GIT_CONFIG_VALUE_0=',
@@ -1836,16 +1856,24 @@ export function upPlan(input: UpInput): Step[] {
           continue;
         }
         resolvedLine = carried.line;
-      } else if (shipped !== null && carried?.kind === 'line' && resumeId !== undefined) {
-        // The conversation this plan proved went onto the declared line, which the shipped
-        // launcher's line has just replaced: it is carried over, or the seat restarts blank.
-        const onResolved = resumeCarry(seat.cli, resolvedLine, resumeId);
-        if (onResolved.kind === 'line') resolvedLine = onResolved.line;
-        else launchWarnings.push(`its recorded conversation cannot be resumed: ${onResolved.why}`);
+      } else if (shipped !== null && seat.freshStart === undefined) {
+        // A shipped launcher owns argv. Carry the selected resume from the old argv explicitly.
+        const selected = namedResumeTarget(seat.cli, recordedLine);
+        if (selected !== null) {
+          const onResolved = selected === '' ? { kind: 'refuse' as const, why: 'its launch line resumes without naming a conversation' }
+            : resumeCarry(seat.cli, resolvedLine, selected);
+          if (onResolved.kind === 'line') resolvedLine = onResolved.line;
+          else {
+            const why = `its launcher cannot carry the declared resume (${onResolved.why})`;
+            steps.push({ kind: 'skip', text: `${seat.name}: would refuse: ${why}`, do: { do: 'refuse', seat: seat.name, why } });
+            continue;
+          }
+        }
       }
       baseLine = envWords.length === 0 ? resolvedLine : `${envWords.join(' ')} ${resolvedLine}`;
       fromResolver = true;
       shippedLaunch = shipped !== null;
+      cliPermissions = shippedLaunch && (seat.permissionMode === 'default' || (seat.launcher === 'muse' && seat.permissionMode === undefined));
       // The resolver's line replaces the declared one, so the channel flag placed on the declared
       // line above never reaches it: a Claude Code seat on a launcher (a shipped one, on another
       // provider's endpoint included) takes the flag on the resolved line itself, under the same
@@ -1941,6 +1969,7 @@ export function upPlan(input: UpInput): Step[] {
       stateDir: input.stateDir,
       launch: seat.launch,
       command: baseLine,
+      ...(seat.gitIdentity === undefined ? {} : { gitIdentity: seat.gitIdentity }),
     });
     const standingRules = endpointCarries && rulesLine !== undefined && wouldLaunch && seat.rulesFile?.firstTurn !== true
       && input.keepFirstTurn !== true && namedResumeTarget(profile.cli, baseLine) === null
@@ -1952,7 +1981,11 @@ export function upPlan(input: UpInput): Step[] {
       ...selfRunner(),
       ...(input.teamFile === undefined ? {} : { file: input.teamFile }),
       ...(input.briefEpochs?.[seat.name] === undefined ? {} : { epoch: input.briefEpochs[seat.name] }),
-    }, seat.sessionName, { ...(codexDaemon === undefined ? {} : { codexDaemon }), desktopControl }, prompt, warn, cwd, plannedSandbox?.profile, wouldLaunch);
+    }, seat.sessionName, {
+      ...(profile.cli === 'codex' && gitIdentity !== undefined ? { codexDaemon: 'off' as const }
+        : codexDaemon === undefined ? {} : { codexDaemon }),
+      desktopControl, cliPermissions,
+    }, prompt, warn, cwd, plannedSandbox?.profile, wouldLaunch);
     // A launch line whose shape this version cannot prove keeps 0.5.10's placement of the options
     // after it; the seat says so on the launch step rather than losing the words.
     const launcher = launchLine(standingRules === null ? rulesLine : undefined, (text) => { launchWarnings.push(text); });
@@ -1970,6 +2003,13 @@ export function upPlan(input: UpInput): Step[] {
       continue;
     }
     command = launcher.command;
+    const submitted = !wouldLaunch || gitIdentity === undefined ? undefined
+      : withGitIdentity(claudeToken ? `${claudeRouteWords().join(' ')} ${command}` : command, gitIdentity);
+    if (submitted === null) {
+      const why = 'its launch line cannot be bound to the entity GitHub identity';
+      steps.push({ kind: 'skip', text: `${seat.name}: would refuse: ${why}`, do: { do: 'refuse', seat: seat.name, why } });
+      continue;
+    }
     let notice: string | undefined;
     if (seat.budget?.kind === 'unknown') notice = seat.budget.text;
     else if (seat.budget?.kind === 'refuse') notice = seat.budget.why;
@@ -2102,6 +2142,7 @@ export function upPlan(input: UpInput): Step[] {
       stateDir: input.stateDir,
       launch: seat.launch,
       command,
+      ...(seat.gitIdentity === undefined ? {} : { gitIdentity: seat.gitIdentity }),
     });
     // A Grok seat started from a declared launcher takes the same per-seat sandbox profile as a
     // seat started from its raw line: `plannedSandbox` above is computed for both paths and rides
@@ -2124,14 +2165,15 @@ export function upPlan(input: UpInput): Step[] {
         ? undefined
         : { dir: input.stateDir, ...(seat.effort === undefined ? {} : { effort: seat.effort }) };
       // `would launch` joins a notice or a resume gap; a plain watcher note stands alone.
-      const launchNote = [said, channelFallback, resumeGap, said === undefined && channelFallback === undefined && resumeGap === undefined ? undefined : 'would launch', watched]
+      const permissions = seat.permissionMode === undefined ? undefined : `permission mode ${seat.permissionMode}`;
+      const launchNote = [said, channelFallback, resumeGap, said === undefined && channelFallback === undefined && resumeGap === undefined ? undefined : 'would launch', permissions, watched]
         .filter((part): part is string => part !== undefined)
         .join('; ');
       steps.push({
         kind: 'run',
-        argv: herdr(session, 'pane', 'run', pane, command),
+        argv: herdr(session, 'pane', 'run', pane, submitted ?? command),
         note: launchNote,
-        do: { do: 'launch', seat: seat.name, label: seat.label, command, pane: reuse?.pane ?? seat.pane, ...(reuse === undefined ? {} : { reuse: reuse.launched, workspace: reuse.workspace }), ...(reuse === undefined && seat.workspace !== undefined ? { workspace: seat.workspace } : {}), cli: profile.cli, cwd, ...(input.teamFile === undefined ? {} : { teamFile: input.teamFile }), ...(said ? { notice: said } : {}), ...(channelFallback === undefined ? {} : { channelNotice: channelFallback }), watcher, rulesCarried, ...(standingRules === null ? {} : { standingRules, standingRoot: input.root }), ...(standingPrompt === undefined ? {} : { standingPrompt }), ...(standingFallback === undefined ? {} : { standingFallback }), recordLine, ...(fromResolver && shippedLaunch ? { containmentProfile: true as const } : {}), ...(channel === undefined ? {} : { channel }), ...(fromResolver ? { resolved: true as const } : {}), ...(codexEndpoint === undefined ? {} : { codexEndpoint }), ...((fromResolver && !shippedLaunch) || plannedSandbox === undefined ? {} : { grokSandbox: plannedSandbox }), ...(ownStartFolder === undefined ? {} : { ownStartFolder }), ...(profile.cli === 'cursor' && commandDeny !== 'off' ? { cursorCommandDeny: commandDeny } : {}), ...(desktopControl ? {} : { desktopControl: false as const }) },
+        do: { do: 'launch', seat: seat.name, label: seat.label, command, pane: reuse?.pane ?? seat.pane, ...(reuse === undefined ? {} : { reuse: reuse.launched, workspace: reuse.workspace }), ...(reuse === undefined && seat.workspace !== undefined ? { workspace: seat.workspace } : {}), cli: profile.cli, cwd, ...(input.teamFile === undefined ? {} : { teamFile: input.teamFile }), ...(said ? { notice: said } : {}), ...(channelFallback === undefined ? {} : { channelNotice: channelFallback }), watcher, rulesCarried, ...(gitIdentity === undefined ? {} : { gitIdentity }), ...(standingRules === null ? {} : { standingRules, standingRoot: input.root }), ...(standingPrompt === undefined ? {} : { standingPrompt }), ...(standingFallback === undefined ? {} : { standingFallback }), recordLine, ...(fromResolver && shippedLaunch ? { containmentProfile: true as const } : {}), ...(channel === undefined ? {} : { channel }), ...(fromResolver ? { resolved: true as const } : {}), ...(codexEndpoint === undefined ? {} : { codexEndpoint }), ...((fromResolver && !shippedLaunch) || plannedSandbox === undefined ? {} : { grokSandbox: plannedSandbox }), ...(ownStartFolder === undefined ? {} : { ownStartFolder }), ...(profile.cli === 'cursor' && commandDeny !== 'off' ? { cursorCommandDeny: commandDeny } : {}), ...(desktopControl ? {} : { desktopControl: false as const }) },
       });
     }
     const rules = profile.rulesMode;

@@ -62,6 +62,9 @@ export function shippedRecipe(name: string, choice: ShippedChoice, seat: Seat): 
     case 'codex':
       if (choice.vendor !== undefined && choice.vendor !== 'openai') return { why: 'codex runs OpenAI models only' };
       return { cli: 'codex', vendor: 'openai', ...pick('GPT Sol', '6.1'), launch: 'codex', launcher: name, ...withEffort };
+    case 'muse':
+      if (choice.vendor !== undefined && choice.vendor !== 'meta') return { why: 'muse runs Meta models only' };
+      return { cli: 'muse', vendor: 'meta', ...pick('Muse Wonder', '1.0'), launch: 'muse', launcher: name, ...withEffort };
     case 'antigravity': {
       const vendor = choice.vendor ?? 'google';
       if (vendor !== 'google') return { why: 'antigravity runs Gemini models only through this launcher' };

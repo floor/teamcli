@@ -1,4 +1,4 @@
-import { copyHistory, deliveryHeader, EXPOSURES, takeCopyNumber, wrapCopy } from '../queue/handover.ts';
+import { attemptLedger, copyHistory, deliveryHeader, EXPOSURES, MAX_RESEND_ATTEMPTS, takeCopyNumber, wrapCopy } from '../queue/handover.ts';
 import { SOCKET_OFF_ON_ACTIVE, socketSuppressed } from '../queue/floor.ts';
 import { withSignedIdentity } from '../comms/identity.ts';
 import { grokWakePaneProof, typedPaneProof, type TypedPaneSources } from '../launch/identity.ts';
@@ -60,6 +60,7 @@ import { cliHookStatePath, reportedModel } from '../launch/cli-hook.ts';
 const HANDED_WAIT_MS = 0;
 import { logLine } from '../log.ts';
 import { heldWakeRefusal, limitContextOf, pastLimitOf } from '../quota/limit-reset.ts';
+import { quotaSeat, accountQuotaHold, accountQuotaWords, quotaRefusalOf } from '../quota/account-hold.ts';
 import { wakeRefusalOf, wakeRefusalText } from '../quota/wake-refusal.ts';
 import { readScreen } from '../watch/screen.ts';
 import { markAfterReading, tokenMark } from '../quota/out-of-tokens.ts';
@@ -669,6 +670,7 @@ type Report = {
   recipientDrift?: string;
   /** Why the receiving seat's channel was not walked, when its process carries no channel flag. */
   channelNote?: string;
+  heldWithoutRoute?: boolean;
   json: boolean;
   seat: string | null;
   sent: string | null;
@@ -771,10 +773,16 @@ function workBlock(
   cli: string,
   vendor: string | undefined,
   seen?: { raw: string | null; at?: number },
+  scope?: ReturnType<typeof quotaSeat>,
 ): { reason: CantWorkReason; line: string; detail?: string } | null {
   // When this check reads the pane itself, the reading's time is taken before the read.
   const readAt = seen?.at ?? host.now().getTime();
-  const held = heldWakeRefusal(dir, session, seat);
+  const account = accountQuotaHold(host.home, scope, readAt);
+  if (account !== undefined) {
+    const detail = accountQuotaWords(account);
+    return { reason: 'out of tokens', line: `${seat}: ${detail}`, detail };
+  }
+  const held = quotaRefusalOf(host.home, scope, heldWakeRefusal(dir, session, seat));
   if (held !== undefined) {
     const detail = wakeRefusalText(held, held.since);
     return { reason: held.quota ? 'out of tokens' : 'model failing', line: `${seat}: ${detail}`, detail };
@@ -1216,6 +1224,7 @@ type WalkOrderPlan = {
   eventLegs: WalkLeg[];
   typingSetAside: DeliveryLeg[];
   noEventAdapter: boolean;
+  adapterRoot: boolean;
   chosen: readonly WalkLeg[];
 };
 
@@ -1487,6 +1496,7 @@ function resolveWalkOrder(input: WalkOrderInput): WalkOrderPlan {
     eventLegs,
     typingSetAside,
     noEventAdapter,
+    adapterRoot,
     chosen,
   };
 }
@@ -2222,6 +2232,8 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
     typingSetAside, chosen,
   } = plan;
   if (channelSkip === CHANNEL_FLAG_DROPPED || channelSkip === CHANNEL_WITHDRAWN) report.channelNote = channelSkip;
+  report.heldWithoutRoute = plan.adapterRoot && chosen.length === 1 && chosen[0] === 'drop'
+    && (plan.channelProbe?.live === false || channelFlagDropped(to.root, to.session, to.seat));
   // A direct-only walk (the watch's idle dispatch) is a wake or nothing: only a route that
   // reaches a live receiver stays. The native leg types and the drop leg is a stored copy rather
   // than a wake, so neither is attempted. The profile-gated typed wake stays when the plan walks
@@ -2752,6 +2764,7 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
     const blocked = workBlock(
       host, to.dir, to.session, to.seat, to.cli, quotaVendor,
       preflightLive.ok ? { raw: preflightScreen ?? null, at: preflightAt } : undefined,
+      quotaSeat(to.root, to.session, declared),
     );
     if (blocked !== null) {
       await keepBlocked();
@@ -6011,7 +6024,7 @@ export async function walkBriefDelivery(input: {
     }
   }
   if (!human) {
-    const blocked = workBlock(input.host, input.dir, input.session, seatName, input.cli, declared?.vendor);
+    const blocked = workBlock(input.host, input.dir, input.session, seatName, input.cli, declared?.vendor, undefined, quotaSeat(input.root, input.session, declared));
     if (blocked !== null) return { via: null, walked: false, exit: 1, failures: [blocked.line] };
   }
   for (const leg of walk) {
@@ -6456,7 +6469,7 @@ export async function walkReplyDelivery(input: {
     ...(input.recipient === undefined ? {} : { teamId: input.recipient.teamId }),
   };
   if (!human) {
-    const blocked = workBlock(input.host, input.dir, input.session, seatName, cli, declared.vendor);
+    const blocked = workBlock(input.host, input.dir, input.session, seatName, cli, declared.vendor, undefined, quotaSeat(input.root, input.session, declared));
     if (blocked !== null) {
       failures.push(blocked.line);
       return ended({ via: 'drop', walked: false, unconfirmed: false, summary: blocked.line });
@@ -7234,6 +7247,8 @@ export type PermittedEventLegs = {
    *  its team file or settings). Absent reads as not permitted. */
   pointer?: boolean;
   why?: string;
+  /** The resolved walk has no wake route, including the watch's permitted pointer. */
+  noLiveRoute?: string;
 };
 
 /**
@@ -7252,6 +7267,7 @@ export function permittedEventLegs(input: {
   seat: string;
   team: TeamFile;
   now: () => Date;
+  build?: () => BuildIdentity;
 }): PermittedEventLegs {
   const declared = input.team.seats.find((one) => one.name === input.seat);
   if (declared === undefined) return { channel: false, socket: false, why: 'the team file names no such seat' };
@@ -7284,6 +7300,7 @@ export function permittedEventLegs(input: {
     rawChain,
     overrides: read.overrides,
     now: input.now,
+    ...(input.build === undefined ? {} : { build: input.build }),
   });
   if (plan.human) return { channel: false, socket: false, pointer: false, why: 'its pane is a human\'s' };
   // The protected panes take no key, and wait for their hook or a pull:
@@ -7296,7 +7313,34 @@ export function permittedEventLegs(input: {
   // Every other seat, other teams' leads included, takes the pointer through the guarded seam.
   const mainOrchestrator = isMainOrchestrator(input.team, input.seat);
   const pointer = !mainOrchestrator && (!plan.declaredOrder || plan.ordered.includes('typed'));
-  return { channel: plan.chosen.includes('channel'), socket: plan.chosen.includes('socket'), pointer };
+  const channel = plan.chosen.includes('channel');
+  const socket = plan.chosen.includes('socket');
+  const watchPointer = pointer && (plan.adapterRoot
+    || (plan.typedWake !== null && (declared.watchWake ?? profileFor(declared.cli)?.watchWake) === true));
+  const directWake = plan.chosen.some((leg) => {
+    if (leg === 'socket') return plan.socketNow;
+    if (leg === 'webhook') return plan.webhookReason === null;
+    return leg !== 'drop';
+  });
+  if (watchPointer || directWake) return { channel, socket, pointer };
+  const reason = declared.cli === 'claude-code'
+    ? plan.channelFailed ?? plan.channelSkip ?? 'its resolved delivery order has no wake route'
+    : 'its resolved delivery order has no wake route';
+  return { channel, socket, pointer, noLiveRoute: reason };
+}
+
+/** The same read-only drop-only finding for check and status, including a restored Claude pane. */
+export function dropOnlySeatNotes(input: {
+  dir: string; root: string; home: string; session: string; team: TeamFile;
+  seats: Readonly<Record<string, SeatState>>; now: () => Date;
+}): string[] {
+  return input.team.seats.flatMap((seat) => {
+    const row = input.seats[seat.name];
+    if (seat.cli !== 'claude-code' || seat.human || seat.stopped || seat.parked || row?.stage !== 'ready'
+      || (row.channel_launch === undefined && !channelLaunchEnabled(row.launch_line ?? seat.launch))) return [];
+    const route = permittedEventLegs({ ...input, seat: seat.name });
+    return route.noLiveRoute === undefined ? [] : [`${seat.name}: drop-only (${route.noLiveRoute})`];
+  });
 }
 
 /** The result of the watch's one socket redelivery for a channel push no receipt confirmed. */
@@ -8517,6 +8561,7 @@ function scheduledDeliveryOf(report: Report, host: SendHost): number | null {
   const queue = report.resendQueue;
   if (queue === undefined || (report.sent !== null && report.sent !== queue.id)) return null;
   if (!claudeAdapterRoot('claude-code', queue.root, host.home) || recordStampAt(queue.dropDir, queue.id) !== true) return null;
+  if (attemptLedger(queue.dropDir, queue.id).attempts >= MAX_RESEND_ATTEMPTS) return null;
   const history = copyHistory(queue.dropDir, queue.id);
   if (history === 'unknown') return null;
   // Merely reporting the next number never takes it: the scheduler reserves its own copy.
@@ -8542,8 +8587,11 @@ function notDelivered(
   detail?: string,
 ): number {
   const next = reason === 'no live route' && !unstored ? scheduledDeliveryOf(report, host) : null;
+  const held = reason === 'no live route' && !unstored && report.heldWithoutRoute === true;
   if (next !== null) {
-    const message = withId(`${seat}: queued: delivery ${String(next)} will follow (re-send until acked); do not resend`, report);
+    const message = withId(held
+      ? `${seat}: held, not woken: no live route; queued for delivery ${String(next)} when a route returns; do not resend`
+      : `${seat}: queued: delivery ${String(next)} will follow (up to two automatic reoffers); do not resend`, report);
     logLine(dir, 'send', who, message, host.now());
     if (report.json) writeAction(io, report, { status: 'queued', summary: message, nextDelivery: next });
     else { openText(io, report); io.stdout(`${message}\n`); }
@@ -8552,7 +8600,9 @@ function notDelivered(
   const kept = unstored
     ? '; not kept (store none)'
     : report.sent !== null && report.sent !== '' ? `; kept in ${seat}'s inbox` : '';
-  const message = withId(`${seat}: not delivered: ${detail ?? reason}${kept}`, report);
+  const message = withId(held
+    ? `${seat}: held, not woken: no live route${kept}`
+    : `${seat}: not delivered: ${detail ?? reason}${kept}`, report);
   logLine(dir, 'send', who, message, host.now());
   if (report.json) writeSendError(io, 'send.not-delivered', message, report);
   else io.stderr(`team send: ${message}\n`);
