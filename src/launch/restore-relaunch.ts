@@ -21,6 +21,7 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import type { Caller } from '../caller.ts';
+import type { SelfRequest } from '../commands/restart.ts';
 import type { Seat, TeamFile } from '../file/types.ts';
 import { readStateFile, writeStateFile } from '../file-write.ts';
 import { mkdirSync } from '../host/guarded-fs.ts';
@@ -32,7 +33,6 @@ import { launchLimit } from '../watch/machine.ts';
 import { quotaSeat, accountQuotaHold } from '../quota/account-hold.ts';
 import { CHANNEL_OVERDUE_MS, type ChannelUnproven } from '../queue/resend.ts';
 import { isMainOrchestrator } from '../send/main-pane-fallback.ts';
-import { channelOptionProven } from './restore-channel.ts';
 import { channelLaunchFallback, claudeChannelSeat } from '../mcp/launch-config.ts';
 import type { UpSources } from '../commands/up.ts';
 
@@ -41,8 +41,8 @@ type Mark = { launched: string; at: string; relaunched: boolean; reported?: true
 type Marks = Record<string, Mark>;
 
 export type RestoreRelaunchDeps = {
-  /** Runs `team restart` with these words; the exit code. */
-  restart: (argv: string[], io: Io) => Promise<number>;
+  /** Runs the idle-only restart under the session lock; the exit code. */
+  restart: (argv: string[], io: Io, request: SelfRequest) => Promise<number>;
   /** Why the seat's channel is not proven, or null when it is. */
   unproven: (seat: string) => ChannelUnproven | 'no message key' | null;
   /** Places one channel proof probe for the seat, unless one is already waiting. */
@@ -155,12 +155,10 @@ export async function relaunchRestoredSeats(input: {
     changed = true;
   };
   let loadHeld: string | null = null;
-  const seats = team.seats.filter((seat): seat is Seat => seat.cli === 'claude-code' && seat.stopped !== true && seat.human !== true);
-  // The launch carries the channel flag by the planning's own rule (src/launch/plan.ts): its
-  // fallback decision comes first and takes even a line's own flag off, then a line that names
-  // the flag, or a Claude seat the plan puts it on — one that does not decline the channel.
-  const carriesChannel = (seat: Seat): boolean => channelLaunchFallback(team, seat, root, sources.home) === undefined
-    && (channelOptionProven(seat.launch) || claudeChannelSeat(seat));
+  const seats = team.seats.filter((seat): seat is Seat => seat.cli === 'claude-code' && !seat.stopped && !seat.human && !seat.parked);
+  // Only restore a seat that takes the channel under the launch planner's current rules.
+  const carriesChannel = (seat: Seat): boolean => claudeChannelSeat(seat)
+    && channelLaunchFallback(team, seat, root, sources.home) === undefined;
   for (const seat of seats) {
     if (accountQuotaHold(sources.home, quotaSeat(root, session, seat), now().getTime()) !== undefined) continue;
     // Re-read right before each decision: the restart before it changed the state.
@@ -219,7 +217,9 @@ export async function relaunchRestoredSeats(input: {
           stdout: (text) => said.push(text), stderr: (text) => said.push(text),
         };
         const argv = [seat.name, '--resume', held.agent_session, '--session', session, ...(input.launchFile === undefined ? [] : ['--file', input.launchFile])];
-        const exit = await deps.restart(argv, io);
+        const exit = await deps.restart(argv, io, {
+          seat: seat.name, pane: held.pane, launched: identity(held.launched), conversation: held.agent_session, restoreChannel: true,
+        });
         const after = readState(dir).sessions[session]?.seats[seat.name];
         if (exit === 0 && after?.launched !== undefined) {
           own = { launched: identity(after.launched), at: now().toISOString(), relaunched: true };

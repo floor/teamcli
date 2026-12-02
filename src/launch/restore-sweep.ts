@@ -281,7 +281,7 @@ export async function runSelfRestartsForRoute(input: { home: string; root: strin
 function realRelaunchDeps(home: string, root: string, dir: string, session: string, lead: string): RestoreRelaunchDeps {
   const restartSources = { ...restartRealSources, home };
   return {
-    restart: (argv, io) => runRestart(argv, io, restartSources),
+    restart: (argv, io, request) => runRestart(argv, io, restartSources, { selfRequest: request }),
     unproven: (seat) => {
       const key = messageKeyState(home);
       if (key.kind !== 'key') return 'no message key';

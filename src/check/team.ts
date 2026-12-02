@@ -831,7 +831,7 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
   const leftoverLine = leftoverNote(current.leftover);
   const idleNotes = [
     ...(live?.running === true && sources.home !== undefined
-      ? dropOnlySeatNotes({ dir, root, home: sources.home, session, team, seats: state.seats, now: sources.now }) : []),
+      ? dropOnlySeatNotes({ dir, root, home: sources.home, session, team, seats: state.seats, now: sources.now, ...(live.processes === undefined ? {} : { processes: live.processes }) }) : []),
     ...(leftoverLine !== null ? [leftoverLine] : []),
     ...(idleWork !== undefined ? idleWorkNotes(idleWork) : []),
     ...greenNotes(green),

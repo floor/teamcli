@@ -42,6 +42,8 @@ import { readTeamConfig } from '../file/team-config.ts';
 import { clearUnrecognisedScreen, leadOfRoot, noteUnrecognisedScreen } from '../send/unrecognised-screen.ts';
 import type { Seat, TeamFile } from '../file/types.ts';
 import { agentList, agentStatus, beginHerdrSnapshot, endHerdrSnapshot, evictHerdrAgentList, evictHerdrPaneProcessInfo, paneForegroundCwd, paneProcesses, paneRead, type PaneProcesses } from '../herdr.ts';
+import { seatProcessVerdict } from '../launch/identity.ts';
+import { channelLaunchFallback, claudeChannelSeat } from '../mcp/launch-config.ts';
 import type { Command, Io } from '../io.ts';
 import { deliveryWords, effectiveDeliveryClass, seatDeliveryClass, WEBHOOK_QUEUED_WORDS, type DeliveryClass, type WakeOutcome } from '../launch/delivery-class.ts';
 import { rulesOf, rulesOriginOf } from '../launch/rules.ts';
@@ -7333,12 +7335,22 @@ export function permittedEventLegs(input: {
 export function dropOnlySeatNotes(input: {
   dir: string; root: string; home: string; session: string; team: TeamFile;
   seats: Readonly<Record<string, SeatState>>; now: () => Date;
+  processes?: Readonly<Record<string, PaneProcesses | null>>;
 }): string[] {
   return input.team.seats.flatMap((seat) => {
     const row = input.seats[seat.name];
-    if (seat.cli !== 'claude-code' || seat.human || seat.stopped || seat.parked || row?.stage !== 'ready'
-      || (row.channel_launch === undefined && !channelLaunchEnabled(row.launch_line ?? seat.launch))) return [];
+    if (!claudeChannelSeat(seat) || seat.parked || row?.stage !== 'ready') return [];
+    const recordedChannel = row.channel_launch === true || channelLaunchEnabled(row.launch_line ?? seat.launch);
+    const replaced = row.pane !== undefined && seatProcessVerdict(row.launched, input.processes?.[row.pane]) === 'replaced';
+    const restoredWithoutChannel = (row.channel_launch === false || (recordedChannel && replaced))
+      && channelLaunchFallback(input.team, seat, input.root, input.home) === undefined;
+    if (row.channel_launch === undefined && !recordedChannel) return [];
     const route = permittedEventLegs({ ...input, seat: seat.name });
+    if (restoredWithoutChannel) {
+      const label = route.noLiveRoute === undefined ? 'drop-only for channel push' : 'drop-only';
+      const reason = route.noLiveRoute ?? 'the terminal host is running the pane without its recorded launch';
+      return [`${seat.name}: ${label} (${reason}. To recover push, restore through its recorded launch)`];
+    }
     return route.noLiveRoute === undefined ? [] : [`${seat.name}: drop-only (${route.noLiveRoute})`];
   });
 }
