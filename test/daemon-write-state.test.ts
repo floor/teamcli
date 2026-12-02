@@ -69,12 +69,14 @@ async function waitServing(home: string): Promise<void> {
 describe('the state record is written once per beat, off the loop, on change only', () => {
   test('one write per beat once serving', async () => {
     const { root, home } = scratch();
+    const buildId = 'a'.repeat(64);
     let writes = 0;
     const started = await startMachineDaemon({
       home,
       roots: [root],
       startedBy: 'manual',
       version: 'test',
+      buildId,
       heartbeatMs: 50,
       stateWriter: async (writerHome, text) => { writes += 1; await writeDaemonStateText(writerHome, text); },
     });
@@ -82,6 +84,7 @@ describe('the state record is written once per beat, off the loop, on change onl
     if (started.kind !== 'serving') return;
     try {
       await waitServing(home);
+      expect(readDaemonState(home)).toMatchObject({ kind: 'ok', state: { buildId } });
       await sleep(120);
       writes = 0;
       await sleep(360);

@@ -182,6 +182,7 @@ export type StartMachineDaemonInput = {
    *  seat's session socket under it. */
   tempDir?: string;
   version: string;
+  buildId?: string | null;
   /** The packaged commit this build was installed from; null or absent in a source checkout. */
   gitHead?: string | null;
   now?: () => Date;
@@ -1049,6 +1050,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       gitHead: input.gitHead ?? null,
       heartbeatAt,
       socket: socketPath,
+      ...(input.buildId == null ? {} : { buildId: input.buildId }),
       floorLevel: ACTOR_LEVEL,
       features,
       stuck: stuckNow(),
