@@ -213,11 +213,11 @@ export function takeOut(text: string, name: string): string {
  * Copies `fromName`'s entry as a new entry named `toName`. A counted source is split first. The
  * copy carries the entry's fields and no comments or blank lines — a note written beside the
  * source stays with it. The copy drops the start folder, lead marker, `count:`, `nickname:`
- * and `stopped: true`. It is named and titled `toName` and can take a replacement role.
+ * and `stopped: true`. It is named and titled `toName`.
  * It sits directly under the source's last field, so the source's trailing blank
  * lines and comments stay where they were and `takeOut(text, toName)` gives back `text`.
  */
-export function copySeat(text: string, fromName: string, toName: string, role?: string): string {
+export function copySeat(text: string, fromName: string, toName: string): string {
   const ready = prepared(text, fromName);
   if (!ready) return text;
   const lines = body(ready.text, ready.block);
@@ -230,7 +230,6 @@ export function copySeat(text: string, fromName: string, toName: string, role?: 
     }
     if (/^\s*(?:-\s+)?name:/.test(line)) return [setValue(line, toName)];
     if (/^\s*(?:-\s+)?label:/.test(line)) return [setValue(line, toName)];
-    if (role !== undefined && /^\s*(?:-\s+)?role:/.test(line)) return [setValue(line, role)];
     if (/^\s*stopped:\s*(?:true|yes)\s*(?:#.*)?$/.test(line)) return [];
     return [line];
   });

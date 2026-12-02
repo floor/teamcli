@@ -1637,7 +1637,7 @@ describe('team add delegated', () => {
     const before = readFileSync(join(project, '.agents/team.yaml'), 'utf8');
     const record = readFileSync(join(storePath('acme', project, home), 'approval.json'), 'utf8');
     const io = testIo(project, pilot);
-    const code = await runAdd(['helper', '--like', 'lead'], io, sources(made, { delegateGate: () => passed }));
+    const code = await runAdd(['helper', '--like', 'worker'], io, sources(made, { delegateGate: () => passed }));
     expect(code).toBe(0);
     expect(made.creates).toEqual(['helper']);
     const text = readFileSync(join(project, '.agents/team.yaml'), 'utf8');
@@ -1660,13 +1660,13 @@ describe('team add delegated', () => {
       const path = join(project, '.agents/team.yaml');
       const live = readFileSync(path, 'utf8');
       const text = drift === 'changed'
-        ? live.replace('launch: claude --model claude-opus-5-5', 'launch: claude --model claude-opus-5-5 --fast')
+        ? live.replace('launch: claude --model claude-opus-5-5\n    # the seat stays in this order', 'launch: claude --model claude-opus-5-5 --fast\n    # the seat stays in this order')
         : live.replace('delegates:\n', `${added}delegates:\n`);
       writeFileSync(path, text);
       const made = world();
       const record = readFileSync(join(storePath('acme', project, home), 'approval.json'), 'utf8');
       const io = testIo(project, pilot);
-      const code = await runAdd(['copy', '--like', drift === 'changed' ? 'lead' : 'helper'], io, sources(made, { delegateGate: () => passed }));
+      const code = await runAdd(['copy', '--like', drift === 'changed' ? 'worker' : 'helper'], io, sources(made, { delegateGate: () => passed }));
       expect(code).toBe(1);
       expect(io.err).toBe(EDIT_REFUSAL);
       expect(readFileSync(path, 'utf8')).toBe(text);

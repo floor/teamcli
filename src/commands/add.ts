@@ -902,7 +902,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     if (!admitted && built.copiedFrom !== undefined && standing.kind === 'verified') {
       const beside = fingerprints(team).seats[built.copiedFrom];
       const held = approvedFingerprints(standing.record, sources.home).seats[built.copiedFrom];
-      admitted = held !== undefined && held === beside && copyForAdd(original, team, built.copiedFrom, built.name) === built.edited;
+      admitted = held !== undefined && held === beside && copySeat(original, built.copiedFrom, built.name) === built.edited;
     }
     if (!admitted) {
       refuse(io, json, 'add', { id: 'add.delegate-edit', message: ADD_DELEGATE_EDIT.text, repair: null });
@@ -1742,12 +1742,31 @@ function resolveCopyModel(raw: string, seat: Seat, profile: Profile, team: TeamF
   return resolveModelOverride(profile, raw, seat.version);
 }
 
-function copyForAdd(text: string, team: TeamFile, like: string, name: string): string {
-  const source = team.seats.find((seat) => seat.name === like);
-  if (source === undefined) return text;
-  const leadership = isLeadSeat(team, like) || ['orchestrator', 'coordinator', 'operator', 'lead'].includes(source.role);
-  // A lead can supply the launch template without supplying the new seat's role or authority.
-  return copySeat(text, like, name, leadership ? 'builder' : undefined);
+function copyTemplate(team: TeamFile, source: Seat): Seat | BuildRefusal {
+  const leadership = isLeadSeat(team, source.name) || ['orchestrator', 'coordinator', 'operator', 'lead'].includes(source.role);
+  if (!leadership) return source;
+  if (source.human) return { id: 'add.human', error: `${source.name} is a human's pane: nothing is typed into it or launched over it; left as it is` };
+
+  const builders = team.seats.filter((seat) => seat.role === 'builder' && !seat.human
+    && !seat.assistant && !seat.parked && !isLeadSeat(team, seat.name));
+  const matching = builders.filter((seat) => seat.cli === source.cli && seat.vendor === source.vendor
+    && !modelDiffers(seat, source));
+  const builder = matching[0];
+  // Compare the actual launch as well as its fields. A raw line can carry an account,
+  // permission or identity choice that has no separate field.
+  const recipe = (seat: Seat): string => JSON.stringify([
+    seat.launch, seat.launcher, seat.account, seat.permissionMode, seat.gitIdentity,
+    seat.access, seat.modelFrom, seat.effort, seat.mode,
+  ]);
+  if (builder !== undefined) {
+    const first = recipe(builder);
+    if (matching.every((seat) => recipe(seat) === first)) return builder;
+  }
+
+  const reason = builder === undefined ? 'has no matching builder launch' : 'matches different builder launches';
+  const suggestion = builder ?? builders[0];
+  const next = suggestion === undefined ? 'declare a builder seat and use --like <builder-seat>' : `use --like ${suggestion.name}`;
+  return { id: 'add.no-like', error: `${source.name}: this leadership template ${reason}. ${next}` };
 }
 
 /**
@@ -1765,9 +1784,11 @@ function copiedSeat(
     return { id: 'add.like-exists', error: `${place} already declares ${JSON.stringify(name)}; --like adds a copy under a new name` };
   }
   if (source.human) return { id: 'add.human', error: `${like} is a human's pane: nothing is typed into it or launched over it; left as it is` };
-  const edited = copyForAdd(current, team, like, name);
+  const template = copyTemplate(team, source);
+  if ('error' in template) return template;
+  const edited = copySeat(current, template.name, name);
   if (edited === current || !hasSeat(edited, name)) {
-    return { id: 'add.not-restored', error: `couldn't copy ${like} into ${place} as ${name}` };
+    return { id: 'add.not-restored', error: `couldn't copy ${template.name} into ${place} as ${name}` };
   }
   // If the edited file refuses the copy, the validation before the write reports its reasons.
   const again = validateTeamFile(edited, { home, fs, root });
@@ -1775,9 +1796,9 @@ function copiedSeat(
   return {
     name,
     seat: copied ? { ...copied, stopped: false }
-      : { ...source, name, label: name, nickname: undefined, cwd: '.', cwdDefaulted: undefined, cwdOutside: undefined, stopped: false },
+      : { ...template, name, label: name, nickname: undefined, cwd: '.', cwdDefaulted: undefined, cwdOutside: undefined, stopped: false },
     edited,
-    copiedFrom: like,
+    copiedFrom: template.name,
     temporary: undefined,
   };
 }
@@ -1786,8 +1807,10 @@ function temporarySeat(
   values: Record<string, string>, current: string, approved: TeamFile, state: SessionState, agents: readonly HerdrAgent[],
   root: string, base: string | null, home: string, now: Date, place: string,
 ): Built | BuildRefusal {
-  const like = approved.seats.find((item) => item.name === values.like);
-  if (!like) return { id: 'add.no-like', error: `${place} has no seat ${JSON.stringify(values.like)}` };
+  const source = approved.seats.find((item) => item.name === values.like);
+  if (!source) return { id: 'add.no-like', error: `${place} has no seat ${JSON.stringify(values.like)}` };
+  const like = copyTemplate(approved, source);
+  if ('error' in like) return like;
   const until = parseUntil(values.until ?? '');
   if (!until) return { id: 'add.until', error: '--until is result:<path> or merged:<branch>' };
   let own: boolean | undefined;

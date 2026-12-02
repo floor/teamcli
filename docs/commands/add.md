@@ -150,11 +150,17 @@ team — two digits and `-` by default (`worker-tmp-01`), or a width of 1 to 4 d
 the number's own digits, with the separator the setting names. Numbers are compared as numbers, so
 a name from an older width still holds its place: 9 is followed by 10, and 99 by 100.
 
-With no `--temporary`, `--like` writes a declared seat directly below the source. It gets its own
-label and start folder. The copy drops the source's nickname, `leads` marker, `stopped` mark and
-`count`. Copying a leadership seat creates a builder. A counted source is split first. The source's
+With no `--temporary`, `--like` writes a declared seat directly below its template. It gets its own
+label and start folder. The copy drops the template's nickname, `leads` marker, `stopped` mark and
+`count`. A counted source is split first. The source's
 comments and blank lines stay with it. The team must already declare the source and the destination
 must have a new name. The edited roster must validate before anything is written or launched.
+
+When `--like` names a leadership seat, TeamCLI looks for a declared builder with the same CLI,
+vendor, model and version. The copy uses the builder's launch, including its permission mode,
+vendor account and entity Git identity. A temporary copy takes the builder's name as the basis
+for its own. If the matching builder launches differ or there is no match, the command asks
+for an explicit builder template.
 
 A placed lead can add a new declared copy for its own team with a model and effort inside the
 owner's signed limits. `allowed-models` lists the permitted launch model IDs. `seat-effort-max`

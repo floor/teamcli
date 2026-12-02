@@ -261,7 +261,8 @@ describe('a declared copy writes one entry and leaves the rest', () => {
     mkdirSync(checkout);
     const original = teamText()
       .replace('coordinator: lead\n', '')
-      .replace('    label: lead\n', '    label: Foreman\n    leads: true\n    cwd: lead-tree\n');
+      .replace('    label: lead\n', '    label: Foreman\n    leads: true\n    cwd: lead-tree\n')
+      .replace('  - role: implementer\n    name: builder\n', '  - role: builder\n    name: builder\n    cwd: builder-tree\n');
     approve(original);
     const made = world();
     const io = testIo(project, owner);
@@ -398,6 +399,52 @@ describe('the lead adds a declared seat within owner policy', () => {
     expect(saved.ok, saved.ok ? undefined : saved.why).toBe(true);
   }
 
+  test('a leadership copy uses the builder declaration for permission, account and Git identity', async () => {
+    const text = teamText()
+      .replace('  mode: shared\n', '  mode: shared\n  protected: []\n')
+      .replace('seats:\n', 'budgets:\n  accounts:\n    lead-paid: { kind: subscription, reserve: 10% }\n    builder-paid: { kind: subscription, reserve: 10% }\nseats:\n')
+      .replace('    label: lead\n', '    label: lead\n    launcher: claude-code\n    permission_mode: bypass\n    account: lead-paid\n    git_identity: entity\n')
+      .replace('  - role: implementer\n    name: builder\n', '  - role: builder\n    name: builder\n    launcher: claude-code\n    permission_mode: default\n    account: builder-paid\n');
+    approve(text);
+    placeLead();
+    const io = testIo(project, lead);
+    const made = world();
+    expect(await runAdd(['builder-3', '--like', 'lead'], io, sources(made)), io.out + io.err).toBe(0);
+    const saved = loadTeamFile(project, { home });
+    const added = saved.ok ? saved.team.seats.find((seat) => seat.name === 'builder-3') : undefined;
+    expect(added).toMatchObject({ role: 'builder', permissionMode: 'default', account: 'builder-paid' });
+    expect(added?.gitIdentity).toBeUndefined();
+    expect(made.commands[0]).not.toContain('--dangerously-skip-permissions');
+    expect(takeOut(readFileSync(teamPath(), 'utf8'), 'builder-3')).toBe(text);
+  });
+
+  test('a leadership copy without a matching builder declaration names an explicit template', async () => {
+    const text = teamText().replace('  - role: implementer\n    name: runner\n', '  - role: builder\n    name: runner\n');
+    approve(text);
+    placeLead();
+    const io = testIo(project, lead);
+    const made = world();
+    expect(await runAdd(['builder-3', '--like', 'lead'], io, sources(made))).toBe(1);
+    expect(io.err).toContain('--like runner');
+    expect(made.creates).toEqual([]);
+    expect(readFileSync(teamPath(), 'utf8')).toBe(text);
+  });
+
+  test('a leadership copy with conflicting builder launches asks for an explicit choice', async () => {
+    const text = teamText()
+      .replace('  - role: implementer\n    name: builder\n', '  - role: builder\n    name: builder\n')
+      .replace(/  - role: implementer\n    name: spare\n(?:[^\n]*\n)*?    launch: claude --model claude-opus-5-5/,
+        (block) => block.replace('role: implementer', 'role: builder') + ' --verbose');
+    approve(text);
+    placeLead();
+    const io = testIo(project, lead);
+    const made = world();
+    expect(await runAdd(['--temporary', '--like', 'lead', '--until', 'result:notes/done.md'], io, sources(made))).toBe(1);
+    expect(io.err).toContain('matches different builder launches. use --like builder');
+    expect(made.creates).toEqual([]);
+    expect(readFileSync(teamPath(), 'utf8')).toBe(text);
+  });
+
   test('the lead adds and persists a permitted model and effort without an owner request', async () => {
     placeLead();
     cap('implementer=medium');
@@ -464,10 +511,13 @@ describe('the lead adds a declared seat within owner policy', () => {
   });
 
   test('copying a provider lead accepts the version before the variant and saves the effort', async () => {
+    const anthropic = '    vendor: anthropic\n    model: Claude Opus\n    version: "5.5"\n    launch: claude --model claude-opus-5-5\n';
+    const deepseek = '    vendor: deepseek\n    model: DeepSeek Flash\n    version: "V4.1"\n    display: DeepSeek V4.1 Flash\n'
+      + '    model_from: launcher\n    launch: claude --model deepseek-flash\n';
     const source = teamText()
-      .replace('    vendor: anthropic\n    model: Claude Opus\n    version: "5.5"\n    launch: claude --model claude-opus-5-5\n',
-        '    vendor: deepseek\n    model: DeepSeek Flash\n    version: "V4.1"\n    display: DeepSeek V4.1 Flash\n'
-        + '    model_from: launcher\n    launch: claude --model deepseek-flash\n');
+      .replace(anthropic, deepseek)
+      .replace(anthropic, deepseek)
+      .replace('  - role: implementer\n    name: builder\n', '  - role: builder\n    name: builder\n');
     approve(source);
     cap('builder=medium,coordinator=low');
     placeLead();
