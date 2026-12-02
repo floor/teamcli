@@ -274,6 +274,7 @@ export const TRUST_CAPTURES: readonly string[] = [
   "grok grok/1.0.77/trust.txt",
   "grok grok/1.0.88/draft-equal-ansi.txt",
   "grok grok/1.0.88/idle-hint-ansi.txt",
+  "grok grok/1.0.92/permission-macos.txt",
   "grok grok/help-improve-idle.txt",
   "grok grok/linux-idle.txt",
   "jules jules/0.1.42/done.txt",

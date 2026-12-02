@@ -462,7 +462,7 @@
         "undocumented": 0
       },
       "permission": {
-        "real": 2,
+        "real": 3,
         "constructed": 0,
         "undocumented": 0
       },
@@ -3194,6 +3194,88 @@
             "undocumented": 0
           }
         },
+        "1.0.92": {
+          "idle": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "working": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "unsent": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "scroll back": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "permission": {
+            "real": 1,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "question": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "exit question": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "trust": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "vendor notice": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "provider error": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "rate limit": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "plan approval": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "confirmation": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "unknown": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "feedback survey": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "login": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          }
+        },
         "1.0.70": {
           "idle": {
             "real": 1,
@@ -3832,7 +3914,7 @@
       "idle": "in this folder",
       "working": "in this folder",
       "unsent": "the installed binary 1.0.60 is newer than this folder's 1.0.52",
-      "permission": "no permission dialog was drawn in this folder",
+      "permission": "under the baseline filename",
       "question": "in this folder",
       "trust": "a fresh directory showed no trust dialog on this CLI",
       "unknown": "in this folder"
@@ -5862,6 +5944,12 @@
       "file": "grok/1.0.88/idle-hint-ansi.txt",
       "cli": "grok",
       "kind": "idle",
+      "provenance": "capture"
+    },
+    {
+      "file": "grok/1.0.92/permission-macos.txt",
+      "cli": "grok",
+      "kind": "permission",
       "provenance": "capture"
     },
     {
