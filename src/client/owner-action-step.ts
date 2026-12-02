@@ -151,6 +151,9 @@ export function ownerSeatStep(
     /** The gate the command's own run asks dev mode to lift (`devModeOwnerLift`). With it, a
      *  `--request` from a caller dev mode would admit records no card and says to run it. */
     devGate?: string;
+    /** This run needs the answer to its own card. Standing admission cannot answer it. */
+    ownerAnswerOnly?: true;
+    quoteRerun?: true;
   },
   io: Io,
   sources: OwnerSeatSources,
@@ -211,12 +214,13 @@ export function ownerSeatStep(
     return { kind: 'refused' };
   }
   const gate = 'gate' in ask ? ask.gate : abandonGateOf(command, argv.includes('--abandon'));
-  const leads = ask.request || leadsCommandExcluded(command, gate) ? null : leadsAdmissionAt(io, home, command, sources, targets, now);
+  const leads = ask.request || ask.ownerAnswerOnly || leadsCommandExcluded(command, gate) ? null
+    : leadsAdmissionAt(io, home, command, sources, targets, now);
   if (leads !== null) {
     return { kind: 'admitted', admission: { ok: true, via: 'leads', signer: leads.role } };
   }
   // A caller who asked for the card gets the card. The charter may admit a run that did not.
-  if (charterSigner !== null && !ask.request) {
+  if (charterSigner !== null && !ask.request && !ask.ownerAnswerOnly) {
     // A charter's admission is the owner's authority, never decided in the warm send host.
     hostedFallbackPoint('a charter admits this line');
     return { kind: 'admitted', admission: { ok: true, via: 'charter', signer: charterSigner } };
@@ -225,7 +229,10 @@ export function ownerSeatStep(
   if (ask.request && ask.approval !== undefined) return ownerRequestDoor(command, action, argv, ask, io, sources, null);
   const root = sources.root ?? findRoot(io.cwd);
   if (root === null) return ownerRequestDoor(command, action, argv, ask, io, sources, null);
-  return ownerRequestDoor(command, action, argv, ask, io, sources, { root, team: teamNameAt(root, home), head: headOf(root) });
+  return ownerRequestDoor(command, action, argv, ask, io, sources, {
+    root, team: teamNameAt(root, home), head: headOf(root),
+    ...(ask.quoteRerun ? { rerun: rerunWords(argv) } : {}),
+  });
 }
 
 /** What a request outside a repository binds in place of the repository, team and HEAD: a folder

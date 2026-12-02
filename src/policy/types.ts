@@ -113,6 +113,7 @@ export const ENFORCED_POLICY_NAMES = [
   'lead-gates',
   'leads.authority',
   'seat-effort-max',
+  'allowed-models',
   'seats-cross-teams',
   'state-trace-window-seconds',
   'state-blind-after-seconds',
@@ -490,6 +491,14 @@ function parseOwnerSigners(raw: unknown): string[] | null {
   return Array.isArray(list) && list.length > 0 && list.every((n) => typeof n === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(n)) && new Set(list).size === list.length
     ? (list as string[])
     : null;
+}
+
+/** A list of launch model IDs, or the unrestricted word `*`. */
+function parseAllowedModels(raw: unknown): '*' | string[] | null {
+  if (raw === '*') return raw;
+  const words = typeof raw === 'string' ? raw.split(',').map((word) => word.trim()) : raw;
+  if (!Array.isArray(words) || !words.every((word) => typeof word === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._:\[\]-]*$/.test(word))) return null;
+  return [...new Set(words as string[])].sort();
 }
 
 /** `approval-rule-ttl`: whole days, 1 to 90; on the command line `60` or `60d`. */
@@ -1477,6 +1486,17 @@ export const POLICY_CATALOGUE: Readonly<Record<CataloguePolicyName, PolicySpec<a
     },
     inherit: inheritEffortCap,
     isWithin: effortCapWithin,
+  },
+  'allowed-models': {
+    name: 'allowed-models',
+    kind: 'enforced',
+    levels: ['entity', 'project', 'team'],
+    defaultValue: '*',
+    gateLifting: false,
+    needsOwner: true,
+    parseValue: parseAllowedModels,
+    isWithin: (lower: '*' | readonly string[], higher: '*' | readonly string[]) =>
+      higher === '*' || (lower !== '*' && lower.every((model) => higher.includes(model))),
   },
   'seats-cross-teams': {
     name: 'seats-cross-teams',

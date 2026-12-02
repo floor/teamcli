@@ -127,12 +127,12 @@ that proceeds is attributed in the log before its effects, as
 
 | Flag | Meaning |
 | --- | --- |
-| `--model <model>` | override the seat's model for this launch (CLI model id or `<model> <version>`); on a declared seat the owner's alone |
-| `--effort <effort>` | override the seat's reasoning effort for this launch; on a declared seat the owner's alone |
+| `--model <model>` | choose the model by CLI ID or display name. A new declared copy saves the choice. An override on an existing declared seat requires the owner |
+| `--effort <effort>` | choose the reasoning effort. A new declared copy saves the choice. An override on an existing declared seat requires the owner |
 | `--temporary` | start a seat the file does not declare, beside the team |
 | `--like <seat>` | the seat to copy: with `--temporary`, the source of a temporary seat (its CLI, model and launch); alone, the source of a new declared seat named `<name>`, whose entry is written to the file before it starts |
 | `--until <end>` | what the temporary seat works for: `result:<path>` or `merged:<branch>`, as below |
-| `--worktree <task>` | the worktree the temporary seat is started in, instead of the seat's own `cwd` |
+| `--worktree <task>` | start the temporary seat in the specified worktree instead of its default start folder |
 | `--session <name>` | the herdr session, instead of `team.session`; the owner's alone |
 | `--client <grant-file>` | the client form: an owner-signed manager bundle grant that carries `add`, see [A client's add](#a-clients-add) |
 | `--key <client-key>` | the client's private key file; required with `--client`, refused without it |
@@ -150,14 +150,17 @@ team — two digits and `-` by default (`worker-tmp-01`), or a width of 1 to 4 d
 the number's own digits, with the separator the setting names. Numbers are compared as numbers, so
 a name from an older width still holds its place: 9 is followed by 10, and 99 by 100.
 
-With no `--temporary`, `--like` writes a declared seat instead: the new entry sits directly under the
-source's last field, takes the source's fields and the title `<name>`, drops its `stopped` mark and
-`count:` (a counted source is split first), and leaves the source's comments and blank lines where
-they are. The name must be one the file does not declare, and the source one it does. A copy the
-file's own validation refuses — one that repeats the source's `leads`, `assistant` or nickname —
-stops before anything is written or launched. A plain `team add` writes `label: <name>`, the seat's
-own name, and a copy repeats the source's `nickname:` line, which that same file check refuses as a
-duplicate. The record keeps its own bytes.
+With no `--temporary`, `--like` writes a declared seat directly below the source. It gets its own
+label and start folder. The copy drops the source's nickname, `leads` marker, `stopped` mark and
+`count`. Copying a leadership seat creates a builder. A counted source is split first. The source's
+comments and blank lines stay with it. The team must already declare the source and the destination
+must have a new name. The edited roster must validate before anything is written or launched.
+
+A placed lead can add a new declared copy for its own team with a model and effort inside the
+owner's signed limits. `allowed-models` lists the permitted launch model IDs. `seat-effort-max`
+sets the maximum for the new seat's role. TeamCLI checks the effective entity, project and team
+policies, and names the blocking limit when the add needs a signed answer. Use `--request`, then
+rerun with `--approval <request-id>`. The entity's `model-rule` still governs which labs can launch.
 
 A seat of an entity's team that has no name is handed one in the same write while the entity's
 `names.auto` is on (the default): the first free name of its `names.pool`, written as

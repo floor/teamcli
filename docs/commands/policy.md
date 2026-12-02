@@ -32,6 +32,11 @@ Inheritance tightens only: a lower level that loosens a higher level is refused 
 writing, naming both levels. Where no level sets a value, the release default applies (`off` for
 gate-lifting policies); an expired value counts as unset at its level.
 
+For declared seat additions, `allowed-models` takes a comma-separated list of launch model IDs or
+`*` for all IDs. `seat-effort-max` takes a default ceiling and optional role ceilings such as
+`default=high,builder=medium,tester=medium`. The owner can set both at entity, project or team
+scope. A narrower scope can only tighten the limits it inherits.
+
 `actions-commands` is which Actions commands the command guard allows. The default is
 `rerun-failed`, `deploy` and `ci-pr-head`: `gh run rerun --failed`, `gh workflow run deploy.yml`,
 and `gh workflow run ci.yml` with a ref. A lower level may only drop a command. Every other Actions

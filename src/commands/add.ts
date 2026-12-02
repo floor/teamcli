@@ -7,6 +7,8 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { auditClientRefusal, authorizeClientRun, clientFormProblem, clientRosterText, verifyClientForm, type ClientRun } from '../client/client-form.ts';
 import { KEY_ISOLATION_LINE } from '../client/records.ts';
+import { launchEffortWord } from '../config/seat-effort.ts';
+import { checkSeatModelPolicy } from '../config/value.ts';
 import { approvedFingerprints, budgetsInForceOf, ceilingsOf, notInForce, recordNamedSeatDigestsOf, recordSeatDigestOf } from '../approve/approval.ts';
 import { fingerprints } from '../approve/fingerprint.ts';
 import { readArgs } from '../args.ts';
@@ -16,7 +18,7 @@ import { seatBudget } from '../budgets/gate.ts';
 import { loadReadings, loadSpendReadings } from '../budgets/readings.ts';
 import type { Launch } from '../commands/up.ts';
 import { ADD_DELEGATE_EDIT, delegateGate, logDelegated } from '../delegate.ts';
-import { devModeExpiryNote, devModeFileApproval, devModeMark, devModeOwnerLift, logDevMode, logDevModeState, resolveDevMode } from '../dev_mode.ts';
+import { devModeExpiryNote, devModeFileApproval, devModeMark, devModeOwnerLift, logDevMode, logDevModeState, projectIdOfTeam, resolveDevMode } from '../dev_mode.ts';
 import type { ActingCommand } from '../delegate-types.ts';
 import { entityGrantAdmits, readEntityCreateGrants } from '../grant.ts';
 import { pathInsideRoot } from '../charter/body.ts';
@@ -30,7 +32,7 @@ import { seatNumberingInForce } from '../settings/seat-numbering.ts';
 import { sidebarPolicy } from '../settings/sidebar-policy.ts';
 import { branchPresent, readMerge } from '../end/condition.ts';
 import { branchProblem, resultPathProblem } from '../end/until.ts';
-import { copySeat, hasSeat, seatIsStopped } from '../file/lines.ts';
+import { copySeat, hasSeat, rewriteSeatModel, seatIsStopped } from '../file/lines.ts';
 import { setSeatStopped } from '../file/stopped-mark.ts';
 import { findRoot, launchTeamFile, placedProblems } from '../file/load.ts';
 import { readTeamConfig } from '../file/team-config.ts';
@@ -61,7 +63,8 @@ import { lobbyPretrustLine, projectRootPretrust } from '../launch/pretrust.ts';
 import { charterTargetOf, ownerSeatRuleAdmits, ownerSeatStep } from '../client/owner-action-step.ts';
 import type { OwnerSeatKeyStore } from '../client/owner-seat.ts';
 import { formatPlan, registryLaunches, upPlan, type UpSeat } from '../launch/plan.ts';
-import { launcherFieldsOf } from '../launchers/shipped.ts';
+import { launchAccountFor } from '../launchers/accounts.ts';
+import { isShippedLauncher, launcherFieldsOf, shippedLauncher } from '../launchers/shipped.ts';
 import { seatDesktopControl } from '../launch/desktop-control.ts';
 import { loadTeamLaunchers } from '../launch/resolve-flag.ts';
 import { plainLine, plainText } from '../launch/plain.ts';
@@ -70,8 +73,10 @@ import { acquireRunLock, runLockText } from '../launch/run-lock.ts';
 import { logLine } from '../log.ts';
 import { hasJsonFlag, planStepsOf, refuse, writeJson, type PlanStep } from '../output/index.ts';
 import { gateVerdict } from '../permissions/who.ts';
+import { loadAndResolvePolicyChain } from '../policy/sources.ts';
+import { effortRank, seatEffortCap } from '../profiles/efforts.ts';
 import { profileFor, shippedStartupReads } from '../profiles/index.ts';
-import { resolveEffortOverride, resolveModelOverride, shellQuote, supportsEffortLaunch, withLaunchOverrides } from '../profiles/profile.ts';
+import { cliWordList, explicitSeatModel, resolveEffortOverride, resolveModelOverride, seatEffortLine, shellQuote, supportsEffortLaunch, withLaunchOverrides, type Profile } from '../profiles/profile.ts';
 import { reachProjectionNote, writeReachProjection } from '../reach/projection.ts';
 import { ensureSeatLine, registerEnd, registerLaunch } from '../registry/sync.ts';
 import { beginSession } from '../sessions/registry.ts';
@@ -80,6 +85,7 @@ import { seatSessionName, senderNameModeFor } from '../send/names.ts';
 import { teamIdOf } from '../registry/teams.ts';
 import { emptySession, mintSeatId, readState, carriedStartFolderProblem, keptStartFolder, recordedStartFolder, retireCarriedStartFolder, updateState, withLock, worktreeOf, type SeatState, type SessionState } from '../state.ts';
 import { approvalStanding, recordLedger, storePath, type Ceilings, type Standing } from '../store/store.ts';
+import { modelDiffers } from '../status/statusline.ts';
 import { launchLimit, readMachine, readingsText, type Machine, type SwapSample } from '../watch/machine.ts';
 import { watchLabel } from '../watch/pane.ts';
 import { readScreen } from '../watch/screen.ts';
@@ -326,6 +332,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   }
   const clientText = clientRun === null ? null : `client:${clientRun.grant.clientId}`;
   const temporary = args.flags.has('temporary');
+  const declaredCopy = !temporary && args.values.like !== undefined;
   const dry = args.flags.has('dry-run');
   if (temporary ? args.rest.length > 0 : args.rest.length !== 1) {
     refuse(io, json, 'add', {
@@ -410,9 +417,9 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     }
     return ownerFlagRefused(fileFlag !== undefined, flagRefusal);
   }
-  // `--model` and `--effort` on a declared seat are the owner's too. A request still carries them
-  // to the owner seat; every other non-owner is refused before that door can admit the run.
-  if (!temporary && clientRun === null && !args.flags.has('request') && (args.values.model !== undefined || args.values.effort !== undefined)) {
+  // An override to an existing declaration keeps the owner-only gate. A new copy can use
+  // the lead's admission after its proposed settings have been checked.
+  if (!temporary && !declaredCopy && clientRun === null && !args.flags.has('request') && (args.values.model !== undefined || args.values.effort !== undefined)) {
     const walked = flagWalk ?? walkCaller(io);
     if (!isOwner(walked) && detachedRefusal(walked) === undefined) {
       return overrideOwnerRefused();
@@ -456,7 +463,10 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     ? (refuse(io, json, 'add', { id: 'add.approval-refused', message: '--client and the owner-seat door are two doors: pass one', repair: null }), { kind: 'refused' as const })
     : args.flags.has('request') && args.values.approval !== undefined
       ? (refuse(io, json, 'add', { id: 'add.approval-refused', message: '--request asks the owner seat and --approval runs an answered request: pass one', repair: null }), { kind: 'refused' as const })
-      : ownerSeatStep('add', 'team-add', argv, { request: false, approval: args.values.approval, dry: args.flags.has('dry-run'), json, reason: args.values.reason }, io, { ...sources, root: seatRoot }, [seatRoot]);
+      : ownerSeatStep('add', 'team-add', argv, {
+        request: false, approval: args.values.approval, dry, json, reason: args.values.reason,
+        ...(declaredCopy && args.values.approval !== undefined ? { ownerAnswerOnly: true as const } : {}),
+      }, io, { ...sources, root: seatRoot }, [seatRoot]);
   if (seatStep.kind === 'refused') return approvalRefused();
   // `--request` files a card later. A charter that covers this folder does not run the add in
   // this same invocation when the caller asked for the card.
@@ -688,7 +698,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   // The orchestrator seat stays the owner's only when the default rule is what admitted the run.
   // A passed delegate, a grant, a client run and the owner keep the start they had before this limit.
   const admittedByLeads = seatStep.kind === 'admitted' && seatStep.admission.via === 'leads';
-  const byDefaultRule = delegatePane === null && clientRun === null && !isOwner(caller)
+  const ownTeam = delegatePane === null && clientRun === null && !isOwner(caller)
     && !(createGranted && !admittedByLeads)
     && leadsOwnTeamAdmits({
       caller,
@@ -699,8 +709,8 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
       root,
       command: 'add',
       now: sources.now(),
-    }) !== null;
-  if (!temporary && orchestratorSeatStaysOwner(team, args.rest[0] ?? '') && byDefaultRule) {
+    });
+  if (!temporary && orchestratorSeatStaysOwner(team, args.rest[0] ?? '') && ownTeam) {
     refuse(io, json, 'add', {
       id: 'add.coordinator',
       message: `only the owner changes the orchestrator's seat; this call is ${describeCaller(caller)}`,
@@ -892,7 +902,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     if (!admitted && built.copiedFrom !== undefined && standing.kind === 'verified') {
       const beside = fingerprints(team).seats[built.copiedFrom];
       const held = approvedFingerprints(standing.record, sources.home).seats[built.copiedFrom];
-      admitted = held !== undefined && held === beside && copySeat(original, built.copiedFrom, built.name) === built.edited;
+      admitted = held !== undefined && held === beside && copyForAdd(original, team, built.copiedFrom, built.name) === built.edited;
     }
     if (!admitted) {
       refuse(io, json, 'add', { id: 'add.delegate-edit', message: ADD_DELEGATE_EDIT.text, repair: null });
@@ -910,11 +920,21 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     // exit: add.no-profile
     return 1;
   }
-  if (!temporary && (args.values.model !== undefined || args.values.effort !== undefined) && !ownerRun && !seatApproved && !requesting) {
+  const overrides = args.values.model !== undefined || args.values.effort !== undefined;
+  const isLiveTeam = (): boolean => {
+    if (args.values.file === undefined) return true;
+    const active = readTeamConfig(root, { home: sources.home });
+    return active.ok && active.path === path && active.source === loaded.source;
+  };
+  const leadCopy = declaredCopy && ownTeam && ownTeam.role === 'lead' && io.general === undefined;
+  const ownerAnswered = seatStep.kind === 'admitted' && seatStep.admission.via === 'owner-seat';
+  if (!temporary && overrides && !ownerRun && !ownerAnswered && !requesting && !leadCopy) {
     return overrideOwnerRefused();
   }
   const resolvedModel = args.values.model !== undefined
-    ? resolveModelOverride(profile, args.values.model, built.seat.version)
+    ? declaredCopy
+      ? resolveCopyModel(args.values.model, built.seat, profile, team, sources.home)
+      : resolveModelOverride(profile, args.values.model, built.seat.version)
     : undefined;
   if (args.values.model !== undefined && !resolvedModel) {
     refuse(io, json, 'add', {
@@ -928,10 +948,14 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   const resolvedEffort = args.values.effort !== undefined
     ? resolveEffortOverride(built.seat.cli, built.seat.vendor, args.values.effort)
     : undefined;
-  if (resolvedEffort && 'error' in resolvedEffort) {
+  const effortProblem = resolvedEffort === undefined ? null
+    : 'error' in resolvedEffort ? resolvedEffort.error
+    : declaredCopy && effortRank(resolvedEffort.effort) < 0 ? `unknown effort ${JSON.stringify(resolvedEffort.effort)}`
+    : null;
+  if (effortProblem !== null) {
     refuse(io, json, 'add', {
       id: 'add.effort',
-      message: `${plainLine(built.name)}: ${plainText(resolvedEffort.error)}`,
+      message: `${plainLine(built.name)}: ${plainText(effortProblem)}`,
       repair: null,
     });
     // exit: add.effort
@@ -941,11 +965,28 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     const nextModel = resolvedModel?.model ?? built.seat.model;
     const nextVersion = resolvedModel?.version ?? built.seat.version;
     const nextEffort = resolvedEffort && !('error' in resolvedEffort) ? resolvedEffort.effort : built.seat.effort;
-    const nextDisplay = resolvedModel ? defaultLabel(nextModel, nextVersion) : built.seat.display;
-    const nextLaunch = withLaunchOverrides(profile, built.seat.launch, {
-      ...(resolvedModel ? { modelId: resolvedModel.id } : {}),
-      ...(nextEffort && supportsEffortLaunch(built.seat.cli) ? { effort: nextEffort } : {}),
+    const sameModel = resolvedModel && !modelDiffers(resolvedModel, built.seat);
+    const nextDisplay = resolvedModel && !sameModel ? defaultLabel(nextModel, nextVersion) : built.seat.display;
+    const shipped = declaredCopy && isShippedLauncher(built.seat.launcher);
+    let nextLaunch = withLaunchOverrides(profile, built.seat.launch, {
+      ...(resolvedModel && (!declaredCopy || (!shipped && !sameModel)) ? { modelId: resolvedModel.id } : {}),
+      ...(!declaredCopy && nextEffort && supportsEffortLaunch(built.seat.cli) ? { effort: nextEffort } : {}),
     });
+    if (declaredCopy && !shipped && resolvedModel && !sameModel && explicitSeatModel(built.seat.cli, nextLaunch)?.id !== resolvedModel.id) {
+      refuse(io, json, 'add', { id: 'add.model', message: `${built.name}: its launcher does not prove that the selected model will run`, repair: null });
+      return 2; // exit: add.model
+    }
+    if (declaredCopy && !shipped && nextEffort !== undefined) {
+      const read = seatEffortLine(built.seat.cli, nextLaunch, nextEffort, nextModel, nextVersion, built.seat.vendor);
+      if (read !== null) nextLaunch = read.line;
+      else if (built.seat.cli === 'claude-code' && profile.vendors.some((vendor) => vendor.name === built.seat.vendor)
+        && cliWordList(built.seat.cli, nextLaunch) !== null) {
+        nextLaunch = withLaunchOverrides(profile, nextLaunch, { effort: nextEffort });
+      } else {
+        refuse(io, json, 'add', { id: 'add.effort', message: `${built.name}: its launch cannot be proved to pass the requested effort. Use a declared launcher`, repair: null });
+        return 2; // exit: add.effort
+      }
+    }
     built.seat = {
       ...built.seat,
       model: nextModel,
@@ -954,7 +995,29 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
       ...(nextEffort ? { effort: nextEffort } : {}),
       launch: nextLaunch,
     };
+    if (declaredCopy) {
+      built.edited = rewriteSeatModel(built.edited, built.name, built.seat);
+    }
   }
+
+  const copyPolicyProblem = (): string | null => {
+    if (!isLiveTeam()) return 'the owner’s limits must be read from this team’s active record';
+    return declaredCopyPolicyProblem({
+      home: sources.home, root, team, seat: built.seat,
+      now: sources.now(), projectId: projectIdOfTeam(sources.home, team, root),
+    });
+  };
+  const refuseCopyLimit = (message: string): number => {
+    refuse(io, json, 'add', {
+      id: 'add.override-owner',
+      message: `${built.name}: ${message}. This add needs the owner's approval. Run it with --request`,
+      repair: null,
+    });
+    return 1; // exit: add.override-owner
+  };
+  const checkCopyLimits = declaredCopy && !ownerRun && !ownerAnswered;
+  const copyLimit = checkCopyLimits ? copyPolicyProblem() : null;
+  if (copyLimit !== null && !requesting) return refuseCopyLimit(copyLimit);
 
   // A seat with no name takes the first free one of its entity's pool, written into the same edit
   // (src/registry/names.ts:autoNamedText) and held to the same `names.unique` check a manual name
@@ -1266,7 +1329,11 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   if (requesting) {
     // The gate the run itself asks dev mode for: putting a seat back stays owner-reserved.
     const devGate = !temporary && !runTeam.seats.some((seat) => seat.name === (args.rest[0] ?? '')) && args.values.like === undefined ? 'restore-seat' : 'caller';
-    const askedStep = ownerSeatStep('add', 'team-add', argv, { request: true, approval: undefined, dry, json, reason: args.values.reason, devGate }, io, { ...sources, root }, [root]);
+    const askedStep = ownerSeatStep('add', 'team-add', argv, {
+      request: true, approval: undefined, dry, json, reason: args.values.reason,
+      ...(copyLimit === null ? { devGate } : {}),
+      ...(declaredCopy ? { quoteRerun: true as const } : {}),
+    }, io, { ...sources, root }, [root]);
     if (askedStep.kind === 'requested') {
       // exit: add.approval-requested
       return 0;
@@ -1377,6 +1444,10 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
         // lock: another checkout that took it meanwhile refuses this write, and nothing lands.
         return withNamingLock(namedLine === null ? undefined : sources.home ?? homedir(), () => {
           if (readTeamText(path, where) !== original) return { kind: 'changed' as const };
+          if (checkCopyLimits) {
+            const limit = copyPolicyProblem();
+            if (limit !== null) return { kind: 'limit' as const, limit };
+          }
           if (namedLine !== null) {
             const gate = nicknameChangeGate({ home: sources.home ?? homedir(), teamId: teamIdOf(root), root, before: team, after: prepared.team });
             if (!gate.ok) return { kind: 'name-taken' as const, message: gate.message };
@@ -1405,6 +1476,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
         // exit: add.changed
         return 1;
       }
+      if (written.kind === 'limit') return refuseCopyLimit(written.limit);
       if (written.kind === 'invalid') {
         if (json) {
           refuse(io, json, 'add', {
@@ -1622,11 +1694,66 @@ function declaredSeat(
   return { name, seat: { ...restored, stopped: false }, edited, temporary: undefined };
 }
 
+function declaredCopyPolicyProblem(input: {
+  home: string; root: string; team: TeamFile; seat: Seat; projectId?: string | null; now: Date;
+}): string | null {
+  const { home, root, team, seat, projectId, now } = input;
+  const chain = loadAndResolvePolicyChain({ home, team, teamRoot: root, projectId }, { now, upToLevel: 'team' });
+  if (!chain.ok) return `the owner's limits could not be verified (${chain.refusals[0]?.message ?? 'unreadable policy'})`;
+  const modelId = copyLaunchModelId(seat, team, home);
+  if (!modelId && chain.policies['allowed-models']?.value !== '*') {
+    return 'allowed-models in force requires a verifiable launch model ID';
+  }
+  const model = checkSeatModelPolicy(seat.model, modelId ?? 'unverified', seat, chain);
+  if (!model.ok) return model.refusal.why;
+  const effortPolicy = chain.policies['seat-effort-max'];
+  const cap = seatEffortCap(effortPolicy?.value, seat.role);
+  const commandEffort = seat.launcher === undefined ? launchEffortWord(seat) : null;
+  const effort = commandEffort !== null && (seat.effort === undefined || effortRank(commandEffort) > effortRank(seat.effort))
+    ? commandEffort : seat.effort;
+  const rank = effort === null || effort === undefined ? -1 : effortRank(effort);
+  const limit = `the owner's seat-effort-max of ${cap} for ${seat.role}`;
+  if (rank > effortRank(cap)) return `${effort} exceeds ${limit}`;
+  if (rank < 0 && (effort != null || (effortPolicy?.level !== 'default' && supportsEffortLaunch(seat.cli)))) {
+    return `${effort ?? 'the default effort'} cannot be checked against ${limit}`;
+  }
+  return null;
+}
+
+function copyLaunchModelId(seat: Seat, team: TeamFile, home: string): string | undefined {
+  if (seat.launcher === undefined) return explicitSeatModel(seat.cli, seat.launch)?.id;
+  if (seat.launcher === 'claude-code' && seat.vendor !== 'anthropic') {
+    return launchAccountFor(home, team.entity, seat.account, seat.vendor)?.defaultModel;
+  }
+  const { model, version, effort } = seat;
+  const argv = shippedLauncher(seat.launcher, { model, version, effort })?.argv;
+  return argv === undefined ? undefined : profileFor(seat.cli)?.modelIdOf(argv.join(' ')) ?? undefined;
+}
+
+function resolveCopyModel(raw: string, seat: Seat, profile: Profile, team: TeamFile, home: string):
+  ReturnType<typeof resolveModelOverride> {
+  const modelId = copyLaunchModelId(seat, team, home);
+  // Provider display names can put the version before the variant. A match for the template's
+  // current model keeps its provider and its existing alias.
+  if (modelId !== undefined && (raw === modelId || !modelDiffers({ model: raw, version: seat.version }, seat))) {
+    return { id: modelId, model: seat.model, version: seat.version };
+  }
+  if (profile.vendors.some((vendor) => vendor.name === seat.vendor)) return null;
+  return resolveModelOverride(profile, raw, seat.version);
+}
+
+function copyForAdd(text: string, team: TeamFile, like: string, name: string): string {
+  const source = team.seats.find((seat) => seat.name === like);
+  if (source === undefined) return text;
+  const leadership = isLeadSeat(team, like) || ['orchestrator', 'coordinator', 'operator', 'lead'].includes(source.role);
+  // A lead can supply the launch template without supplying the new seat's role or authority.
+  return copySeat(text, like, name, leadership ? 'builder' : undefined);
+}
+
 /**
  * The new declared seat `team add <name> --like <seat>` writes: the file gains one entry, named
- * `name`, that the source describes field for field except for the name, the title, the nickname
- * and the stopped flag. The copy starts now, so it is written without `stopped: true` or
- * `nickname:` and launched like any declared seat. A source that is a human's pane is refused:
+ * `name`, with its own start folder and label and without a lead marker. The
+ * copy starts now and has no nickname. A source that is a human's pane is refused:
  * nothing is launched over it.
  */
 function copiedSeat(
@@ -1638,18 +1765,17 @@ function copiedSeat(
     return { id: 'add.like-exists', error: `${place} already declares ${JSON.stringify(name)}; --like adds a copy under a new name` };
   }
   if (source.human) return { id: 'add.human', error: `${like} is a human's pane: nothing is typed into it or launched over it; left as it is` };
-  const edited = copySeat(current, like, name);
+  const edited = copyForAdd(current, team, like, name);
   if (edited === current || !hasSeat(edited, name)) {
     return { id: 'add.not-restored', error: `couldn't copy ${like} into ${place} as ${name}` };
   }
-  // A copy the file refuses — a second `leads` or `assistant` — is read here so the seat carries
-  // what the file would say; the validation before the write then refuses it by name and the file
-  // is never touched.
+  // If the edited file refuses the copy, the validation before the write reports its reasons.
   const again = validateTeamFile(edited, { home, fs, root });
   const copied = again.ok ? again.team.seats.find((item) => item.name === name) : undefined;
   return {
     name,
-    seat: copied ? { ...copied, stopped: false } : { ...source, name, label: name, nickname: undefined, stopped: false },
+    seat: copied ? { ...copied, stopped: false }
+      : { ...source, name, label: name, nickname: undefined, cwd: '.', cwdDefaulted: undefined, cwdOutside: undefined, stopped: false },
     edited,
     copiedFrom: like,
     temporary: undefined,
@@ -1691,7 +1817,7 @@ function temporarySeat(
     edited: current,
     // A temporary seat is not declared and starts without this team's channel.
     seat: {
-      ...like, name, label: name, cwd: worktree?.path ?? like.cwd, stopped: false,
+      ...like, name, label: name, cwd: worktree?.path ?? '.', cwdDefaulted: undefined, cwdOutside: undefined, stopped: false,
       channelOff: true,
       launch: like.cli === 'claude-code' ? withoutChannel(like.launch) : like.launch,
     },

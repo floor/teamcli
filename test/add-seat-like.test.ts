@@ -9,11 +9,12 @@
 // be started again by name.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { generateKeyPairSync } from 'node:crypto';
+import { generateKeyPairSync, sign } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { approvalOf, recordNamedSeatDigestsOf } from '../src/approve/approval.ts';
+import { approveOwnerAction } from '../src/client/owner-action.ts';
 import { registerOwnerSeat, type OwnerSeatKeyStore } from '../src/client/owner-seat.ts';
 import { actionRequestsFolder } from '../src/client/team-create.ts';
 import { runAdd, USAGE, type AddSources } from '../src/commands/add.ts';
@@ -23,7 +24,9 @@ import { loadTeamFile } from '../src/file/load.ts';
 import { copySeat, seatIsStopped, takeOut } from '../src/file/lines.ts';
 import { readTeamConfig } from '../src/file/team-config.ts';
 import { readTeamText, writeTeamText } from '../src/file/team-text.ts';
-import { readState } from '../src/state.ts';
+import { writePolicySet } from '../src/policy/sources.ts';
+import { teamIdOf } from '../src/registry/teams.ts';
+import { emptySession, readState, updateState } from '../src/state.ts';
 import { approvalStanding, storePath, writeApproval } from '../src/store/store.ts';
 import { CLAUDE_IDLE, gitEnv, testIo, recordRenames } from './helpers.ts';
 
@@ -168,7 +171,7 @@ type Made = {
 
 /** A world whose launches reach an idle prompt unless `fail` is set: then no workspace is ever
  *  created and the seat is left out of the run. */
-function world(opts: { fail?: boolean } = {}): Made {
+function world(opts: { fail?: boolean; screen?: string } = {}): Made {
   const panes = new Map<string, { text: string; agent: boolean }>();
   let n = 0;
   let clock = NOW.getTime();
@@ -183,7 +186,7 @@ function world(opts: { fail?: boolean } = {}): Made {
     createWorkspace(_session, _cwd, label) {
       if (opts.fail) return null;
       n += 1;
-      panes.set(`w${n}:p1`, { text: IDLE, agent: false });
+      panes.set(`w${n}:p1`, { text: opts.screen ?? IDLE, agent: false });
       made.creates.push(label);
       return { pane: `w${n}:p1`, workspace: `w${n}` };
     },
@@ -253,6 +256,25 @@ beforeEach(() => {
 afterEach(() => rmSync(base, { recursive: true, force: true }));
 
 describe('a declared copy writes one entry and leaves the rest', () => {
+  test('a copy of the lead gets a new builder role, label and start folder', async () => {
+    const checkout = join(project, 'lead-tree');
+    mkdirSync(checkout);
+    const original = teamText()
+      .replace('coordinator: lead\n', '')
+      .replace('    label: lead\n', '    label: Foreman\n    leads: true\n    cwd: lead-tree\n');
+    approve(original);
+    const made = world();
+    const io = testIo(project, owner);
+    expect(await runAdd(['builder-3', '--like', 'lead'], io, sources(made)), io.out + io.err).toBe(0);
+    const text = readFileSync(teamPath(), 'utf8');
+    expect(takeOut(text, 'builder-3')).toBe(original);
+    const after = loadTeamFile(project, { home });
+    expect(after.ok && after.team.seats.find((seat) => seat.name === 'builder-3')).toMatchObject({
+      role: 'builder', label: 'builder-3', cwd: '.',
+    });
+    expect(made.creates).toEqual(['builder-3']);
+  });
+
   test('a stopped, commented source copies into a new titled entry that starts', async () => {
     const before = readFileSync(teamPath(), 'utf8');
     const record = recordBytes();
@@ -290,21 +312,20 @@ describe('a declared copy writes one entry and leaves the rest', () => {
     expect(await runDoctor(['--file', teamPath()], after, doctor()), after.out + after.err).toBe(0);
   });
 
-  test('a model override shapes this launch only, never the entry', async () => {
+  test('a model override is saved with the new entry', async () => {
     const made = world();
     const io = testIo(project, owner);
 
     expect(await runAdd(['apprentice', '--like', 'runner', '--model', 'claude-opus-5-5'], io, sources(made)), io.out + io.err).toBe(0);
 
-    // The launch runs the override; the file keeps the source's model and launch line.
     expect(made.commands).toHaveLength(1);
     expect(made.commands[0]).toContain('--model claude-opus-5-5');
     const text = readFileSync(teamPath(), 'utf8');
-    expect(text).toContain('    name: apprentice\n    label: apprentice\n    cli: claude-code\n'
-      + '    vendor: anthropic\n    model: Claude Sonnet\n    version: "5.5"\n'
-      + '    launch: claude --model claude-sonnet-5-5\n');
-    const entry = text.slice(text.indexOf('name: apprentice'), text.indexOf('name: apprentice') + 400);
-    expect(entry).not.toContain('claude-opus');
+    const saved = loadTeamFile(project, { home });
+    expect(saved.ok && saved.team.seats.find((seat) => seat.name === 'apprentice')).toMatchObject({
+      model: 'Claude Opus', version: '5.5', launch: 'claude --model claude-opus-5-5',
+    });
+    expect(text).toContain('    launch: claude --model claude-sonnet-5-5\n');
   });
 
   test('a copy of a nicknamed seat drops the source nickname so the new seat takes no persona', async () => {
@@ -358,6 +379,160 @@ describe('a declared copy writes one entry and leaves the rest', () => {
       if (previousSource === undefined) delete process.env.TEAM_CONFIG_SOURCE;
       else process.env.TEAM_CONFIG_SOURCE = previousSource;
     }
+  });
+});
+
+describe('the lead adds a declared seat within owner policy', () => {
+  const lead = { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'acme' } as const;
+  const args = ['apprentice', '--like', 'spare', '--model', 'Claude Sonnet 5.5', '--effort', 'medium'];
+
+  function placeLead(): void {
+    updateState(join(project, '.agents'), (state) => {
+      (state.sessions.acme ??= emptySession()).seats.lead = { stage: 'ready', pane: lead.pane };
+    });
+  }
+
+  function cap(value: string): void {
+    const saved = writePolicySet(home, { level: 'team', target: teamIdOf(project), teamRoot: project,
+      name: 'seat-effort-max', value }, { now: NOW });
+    expect(saved.ok, saved.ok ? undefined : saved.why).toBe(true);
+  }
+
+  test('the lead adds and persists a permitted model and effort without an owner request', async () => {
+    placeLead();
+    cap('implementer=medium');
+    expect(writePolicySet(home, { level: 'team', target: teamIdOf(project), teamRoot: project,
+      name: 'allowed-models', value: ['claude-sonnet-5-5'] }, { now: NOW }).ok).toBe(true);
+    const io = testIo(project, lead);
+    const made = world({ screen: IDLE.replaceAll('Opus', 'Sonnet') });
+    expect(await runAdd(args, io, sources(made)), io.out + io.err).toBe(0);
+    expect(made.commands[0]).toContain('--model claude-sonnet-5-5');
+    expect(made.commands[0]).toContain('--effort medium');
+    const after = loadTeamFile(project, { home });
+    expect(after.ok && after.team.seats.find((seat) => seat.name === 'apprentice')).toMatchObject({
+      model: 'Claude Sonnet', effort: 'medium',
+    });
+  });
+
+  test('a higher effort names the new role and cap before writing or launching', async () => {
+    placeLead();
+    cap('implementer=low');
+    const before = readFileSync(teamPath(), 'utf8');
+    const io = testIo(project, lead);
+    const made = world();
+    expect(await runAdd(args, io, sources(made))).toBe(1);
+    expect(io.err).toContain('seat-effort-max of low for implementer');
+    expect(io.err).toContain('--request');
+    expect(readFileSync(teamPath(), 'utf8')).toBe(before);
+    expect(made.creates).toEqual([]);
+  });
+
+  test('an alternate file inside the checkout cannot drop the active policy limits', async () => {
+    placeLead();
+    cap('implementer=low');
+    const alternate = join(project, '.agents', 'alternate.yaml');
+    const text = teamText();
+    writeFileSync(alternate, text);
+    const io = testIo(project, lead);
+    const made = world({ screen: IDLE.replaceAll('Opus', 'Sonnet') });
+    expect(await runAdd([...args, '--file', alternate], io, sources(made))).toBe(1);
+    expect(io.err).toContain('limits must be read from this team’s active record');
+    expect(readFileSync(alternate, 'utf8')).toBe(text);
+    expect(made.creates).toEqual([]);
+  });
+
+  test('a lead can save vetted choices to the registry without a team file', async () => {
+    const savedSource = process.env.TEAM_CONFIG_SOURCE;
+    process.env.TEAM_CONFIG_SOURCE = 'registry';
+    try {
+      expect(writeTeamText(teamPath(), teamText(), { home, command: 'init', create: true, now: () => NOW }).ok).toBe(true);
+      rmSync(teamPath());
+      placeLead();
+      cap('implementer=medium');
+      const io = testIo(project, lead);
+      const made = world({ screen: IDLE.replaceAll('Opus', 'Sonnet') });
+      expect(await runAdd(args, io, sources(made)), io.out + io.err).toBe(0);
+      expect(existsSync(teamPath())).toBe(false);
+      const loaded = readTeamConfig(project, { home });
+      expect(loaded.ok && loaded.team.seats.find((seat) => seat.name === 'apprentice')).toMatchObject({
+        model: 'Claude Sonnet', effort: 'medium',
+      });
+    } finally {
+      if (savedSource === undefined) delete process.env.TEAM_CONFIG_SOURCE;
+      else process.env.TEAM_CONFIG_SOURCE = savedSource;
+    }
+  });
+
+  test('copying a provider lead accepts the version before the variant and saves the effort', async () => {
+    const source = teamText()
+      .replace('    vendor: anthropic\n    model: Claude Opus\n    version: "5.5"\n    launch: claude --model claude-opus-5-5\n',
+        '    vendor: deepseek\n    model: DeepSeek Flash\n    version: "V4.1"\n    display: DeepSeek V4.1 Flash\n'
+        + '    model_from: launcher\n    launch: claude --model deepseek-flash\n');
+    approve(source);
+    cap('builder=medium,coordinator=low');
+    placeLead();
+    const allowed = writePolicySet(home, { level: 'team', target: teamIdOf(project), teamRoot: project,
+      name: 'allowed-models', value: ['deepseek-flash'] }, { now: NOW });
+    expect(allowed.ok).toBe(true);
+    const io = testIo(project, lead);
+    const made = world({ screen: IDLE.replace('Opus 5.5 · Acme billing', 'deepseek-v4.1-flash') });
+    expect(await runAdd(['builder-3', '--like', 'lead', '--model', 'DeepSeek V4.1 Flash', '--effort', 'medium'], io, sources(made)),
+      io.out + io.err).toBe(0);
+    const saved = loadTeamFile(project, { home });
+    expect(saved.ok && saved.team.seats.find((seat) => seat.name === 'builder-3')).toMatchObject({
+      role: 'builder', effort: 'medium', vendor: 'deepseek', launch: 'claude --model deepseek-flash --effort medium',
+    });
+  });
+
+  test('a model beyond the signed limit is refused before writing or launching', async () => {
+    const saved = writePolicySet(home, { level: 'team', target: teamIdOf(project), teamRoot: project,
+      name: 'allowed-models', value: ['claude-opus-5-5'] }, { now: NOW });
+    expect(saved.ok, saved.ok ? undefined : saved.why).toBe(true);
+    placeLead();
+    const before = readFileSync(teamPath(), 'utf8');
+    const io = testIo(project, lead);
+    const made = world();
+    expect(await runAdd(args, io, sources(made))).toBe(1);
+    expect(io.err).toContain('allowed-models');
+    expect(io.err).toContain('claude-opus-5-5');
+    expect(io.err).toContain('--request');
+    expect(readFileSync(teamPath(), 'utf8')).toBe(before);
+    expect(made.creates).toEqual([]);
+  });
+
+  test('an out-of-limit copy uses a signed answer for these arguments, not the lead admission', async () => {
+    const pair = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+    const publicKey = pair.publicKey.export({ type: 'spki', format: 'der' }).subarray(-65).toString('hex');
+    const store: OwnerSeatKeyStore = {
+      name: 'fixture-key',
+      available: () => true,
+      create: () => ({ ok: true, publicKey }),
+      publicKey: () => ({ ok: true, publicKey }),
+      sign: (_label, payload) => ({ ok: true, signature: sign('sha256', payload, pair.privateKey).toString('hex') }),
+      pinSet: () => ({ ok: true }),
+      pinGet: () => ({ ok: false, why: 'fixture only' }),
+    };
+    expect(registerOwnerSeat(home, { team: 'acme', signer: 'test-key' }, store, NOW).ok).toBe(true);
+    expect(writePolicySet(home, { level: 'entity', target: 'acme', name: 'owner-signers', value: ['test-key'] }, { now: NOW }).ok).toBe(true);
+    placeLead();
+    cap('implementer=low');
+    const made = world({ screen: IDLE.replaceAll('Opus', 'Sonnet') });
+    const inputs = sources(made, { ownerSeatStore: store });
+    const request = testIo(project, lead);
+    expect(await runAdd([...args, '--request', '--json'], request, inputs), request.out + request.err).toBe(0);
+    const reply = JSON.parse(request.out) as { request_id: string; run: string };
+    expect(reply.run).toContain("--model 'Claude Sonnet 5.5'");
+    const before = readFileSync(teamPath(), 'utf8');
+    const approval = ['--approval', reply.request_id];
+    const denied = testIo(project, lead);
+    expect(await runAdd([...args, ...approval], denied, inputs)).toBe(1);
+    expect(denied.err).toContain('has no owner-seat answer yet');
+    expect(readFileSync(teamPath(), 'utf8')).toBe(before);
+    const answer = approveOwnerAction(home, reply.request_id, 'yes', store, NOW);
+    expect(answer.ok, answer.ok ? undefined : answer.why).toBe(true);
+    const launched = testIo(project, lead);
+    expect(await runAdd([...args, ...approval], launched, inputs), launched.out + launched.err).toBe(0);
+    expect(made.creates).toEqual(['apprentice']);
   });
 });
 

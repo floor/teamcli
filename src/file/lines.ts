@@ -212,12 +212,12 @@ export function takeOut(text: string, name: string): string {
 /**
  * Copies `fromName`'s entry as a new entry named `toName`. A counted source is split first. The
  * copy carries the entry's fields and no comments or blank lines — a note written beside the
- * source stays with it — drops `count:`, `nickname:` and `stopped: true` (it is one seat that
- * starts now, with no persona), and is named and titled `toName`; a source with no `label:`
- * gains one. It sits directly under the source's last field, so the source's trailing blank
+ * source stays with it. The copy drops the start folder, lead marker, `count:`, `nickname:`
+ * and `stopped: true`. It is named and titled `toName` and can take a replacement role.
+ * It sits directly under the source's last field, so the source's trailing blank
  * lines and comments stay where they were and `takeOut(text, toName)` gives back `text`.
  */
-export function copySeat(text: string, fromName: string, toName: string): string {
+export function copySeat(text: string, fromName: string, toName: string, role?: string): string {
   const ready = prepared(text, fromName);
   if (!ready) return text;
   const lines = body(ready.text, ready.block);
@@ -225,13 +225,16 @@ export function copySeat(text: string, fromName: string, toName: string): string
   const copied = lines.slice(0, end).flatMap((line) => {
     if (line.trim() === '' || /^\s*#/.test(line)) return [];
     if (/^\s*-\s*(?:#.*)?$/.test(line)) return [`${' '.repeat(indent(line))}-`];
-    if (/^\s*(?:count|nickname):/.test(line)) return [];
+    if (/^\s*(?:-\s+)?(?:count|nickname|cwd|leads):/.test(line)) {
+      return /^\s*-/.test(line) ? [`${' '.repeat(indent(line))}-`] : [];
+    }
     if (/^\s*(?:-\s+)?name:/.test(line)) return [setValue(line, toName)];
-    if (/^\s*label:/.test(line)) return [setValue(line, toName)];
+    if (/^\s*(?:-\s+)?label:/.test(line)) return [setValue(line, toName)];
+    if (role !== undefined && /^\s*(?:-\s+)?role:/.test(line)) return [setValue(line, role)];
     if (/^\s*stopped:\s*(?:true|yes)\s*(?:#.*)?$/.test(line)) return [];
     return [line];
   });
-  if (!copied.some((line) => /^\s*label:/.test(line))) {
+  if (!copied.some((line) => /^\s*(?:-\s+)?label:/.test(line))) {
     const nested = copied.find((line) => /^\s+[A-Za-z0-9_-]+:/.test(line));
     const pad = ' '.repeat(nested ? indent(nested) : indent(copied[0] ?? '') + 2);
     const at = copied.findIndex((line) => /^\s*(?:-\s+)?name:/.test(line));
