@@ -15,7 +15,7 @@ import {
   ownerActionChange,
   promptCarriesChange,
 } from '../src/client/approval-card.ts';
-import { actionArgsHash, OWNER_ACTIONS, type OwnerAction, type OwnerActionParams } from '../src/client/owner-action.ts';
+import { actionArgsHash, OWNER_ACTIONS, ownerActionSummary, type OwnerAction, type OwnerActionParams } from '../src/client/owner-action.ts';
 import { GRANT_PROMPT_MAX } from '../src/client/grant-prompt.ts';
 import { teamCreateHash, type TeamCreateParams } from '../src/client/team-create.ts';
 
@@ -26,7 +26,7 @@ const ROOT = '/synthetic/repo';
 const WORDS = ['set', 'seats.lead', '{"role":"builder","cli":"fake"}'];
 
 /** The first word of every title: an action verb, in plain words. */
-const VERBS = ['Add', 'Approve', 'Change', 'Create', 'Forget', 'Import', 'Install', 'Issue', 'Migrate', 'Re-attach', 'Remove', 'Restart', 'Revoke', 'Send', 'Set', 'Start', 'Stop', 'Test', 'Turn', 'Use'];
+const VERBS = ['Add', 'Approve', 'Change', 'Create', 'Forget', 'Import', 'Install', 'Issue', 'Migrate', 'Re-attach', 'Relaunch', 'Remove', 'Restart', 'Revoke', 'Send', 'Set', 'Start', 'Stop', 'Test', 'Turn', 'Use'];
 
 /** The kinds whose answer changes more than the team's own running state. */
 const CHANGING = new Set(['team-create', 'team-import', 'team-migrate', 'team-config', 'team-revoke-approval', 'team-general-grant']);
@@ -77,6 +77,37 @@ function cardFaults(card: ApprovalCard): string[] {
 }
 
 describe('the approval card', () => {
+  test('the complete owner relaunch card keeps its record out of the summary', () => {
+    const action = 'team-owner-relaunch';
+    const conversation = '8d692280-e575-4fa2-91fe-efd09421fb50';
+    const launch = 'd'.repeat(64);
+    const words = ['label=Atlas', 'seat=orchestrator', 'pane=w3:p1', `conversation=${conversation}`, `launch=${launch}`];
+    const params = ownerParams(action, {
+      requested_by: 'TeamCLI restore',
+      args: { [action]: actionArgsHash(action, words) },
+      words: { [action]: words },
+      window: { created: '2026-12-02T10:00:00.000Z', expires_at: '2026-12-02T10:15:00.000Z' },
+    });
+    const card = ownerActionCard(params);
+    expect(cardLines(card)).toEqual([
+      'Relaunch Atlas',
+      'TeamCLI restore wants to relaunch Atlas, resuming this conversation at the next empty idle prompt. OK?',
+      'Team demo · no permission change',
+    ]);
+    expect(cardFaults(card)).toEqual([]);
+    const summary = ownerActionSummary(params);
+    expect(summary).toBe(cardLines(card).join(' — '));
+    const details = ownerActionDetails({ request_id: REQUEST_ID, params, params_sha256: HASH }).join('\n');
+    for (const field of [REQUEST_ID, ROOT, HEAD, HASH, conversation, launch, words.join(' ')]) {
+      expect(summary).not.toContain(field);
+      expect(details).toContain(field);
+    }
+    const prompt = cardPrompt(card);
+    expect(prompt).toContain(`Resume ${conversation}`);
+    expect(prompt).toContain('Ends 2026-12-02 10:15:00.000 UTC');
+    expect(prompt.length).toBeLessThanOrEqual(PROMPT_MAX);
+  });
+
   test('every owner action kind follows the rule, with the record only in the details', () => {
     for (const action of OWNER_ACTIONS) {
       const params = ownerParams(action);

@@ -539,9 +539,11 @@ export function ownerActionCard(params: Pick<OwnerActionParams, 'actions' | 'tea
         const end = expires.slice(0, 10) + ' ' + expires.slice(11, -1) + ' UTC';
         const target = `${bare(seat)}@${bare(params.team)}`;
         const machineText = machine === undefined ? '' : ` on ${machine}`;
+        const relaunch = `relaunch ${bare(label)}, resuming this conversation at the next empty idle prompt`;
         return {
           title: `Relaunch ${bare(label)}`,
-          question: `Relaunch ${bare(label)} now, resuming this conversation at the next empty idle prompt?`,
+          question: questionOf(action, who, relaunch, params.reason, words),
+          scope: scopeOf(params.actions, params.team, machine),
           change: `${target}${machineText} in pane ${bare(pane)}. Resume ${bare(conversation)}. Expires ${end}.`,
           deviceChange: `${target}${machineText} in ${bare(pane)} at idle. Resume ${bare(conversation)}. Ends ${end}`,
         };
