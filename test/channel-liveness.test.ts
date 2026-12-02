@@ -121,19 +121,29 @@ describe('the notice', () => {
     const at = place();
     pushedMessage(at, FIRST, 'a'.repeat(32), 10_000);
     pushedMessage(at, SECOND, 'b'.repeat(32), 10_000);
-    const lines: string[] = [];
     const t = Date.now();
-    await wakeUnreadDrops(pass(at, new Date(t), lines), { unreadAfter: 600 });
+    const scene = pass(at, new Date(t), []);
+    const notices: string[] = [];
+    // The watch checks channel liveness even when a seat was already rung this pass.
+    // Skip unrelated wake retries while exercising the real notice writer every time.
+    const rung = new Set(scene.team.seats.map((seat) => seat.name));
+    const look = (ms: number) => wakeUnreadDrops({
+      ...scene, now: new Date(ms),
+      say: (text) => { if (text.includes('its channel is not proven')) notices.push(text); },
+    }, { unreadAfter: 600, rung, keysHeld: true });
+
+    await look(t);
     expect(lossNotices(at)).toHaveLength(0);
-    await wakeUnreadDrops(pass(at, new Date(t + CHANNEL_IDLE_CONFIRM_MS), lines), { unreadAfter: 600 });
+    await look(t + CHANNEL_IDLE_CONFIRM_MS);
     expect(lossNotices(at)).toHaveLength(1);
-    await wakeUnreadDrops(pass(at, new Date(t + 2 * CHANNEL_IDLE_CONFIRM_MS), lines), { unreadAfter: 600 });
-    await wakeUnreadDrops(pass(at, new Date(t + 3 * CHANNEL_IDLE_CONFIRM_MS), lines), { unreadAfter: 600 });
+    await look(t + 2 * CHANNEL_IDLE_CONFIRM_MS);
+    await look(t + 3 * CHANNEL_IDLE_CONFIRM_MS);
     expect(lossNotices(at)).toHaveLength(1);
+    expect(notices).toHaveLength(1);
 
     const back = t + 3 * CHANNEL_IDLE_CONFIRM_MS + 1_000;
     expect(proveOffer(dropOf(at), SECOND, 'b'.repeat(32), at.key, bindingOf(at), back)).not.toBeNull();
-    await wakeUnreadDrops(pass(at, new Date(back + 1), lines), { unreadAfter: 600 });
+    await look(back + 1);
     expect(unproven(at, back + 2)).not.toBe('channel withdrawn');
 
     const after = back + 10_000;
@@ -147,9 +157,10 @@ describe('the notice', () => {
     later('5c1a0d0e-0000-4000-8000-0000000ad104', 'd'.repeat(32));
     // A record's arrival is its file time: move both past the last ack.
     for (const id of [THIRD, '5c1a0d0e-0000-4000-8000-0000000ad104']) utimesSync(join(stampedOf(at), id), new Date(after), new Date(after));
-    await wakeUnreadDrops(pass(at, new Date(after + 1_000), lines), { unreadAfter: 600 });
-    await wakeUnreadDrops(pass(at, new Date(after + 1_000 + CHANNEL_IDLE_CONFIRM_MS), lines), { unreadAfter: 600 });
+    await look(after + 1_000);
+    await look(after + 1_000 + CHANNEL_IDLE_CONFIRM_MS);
     expect(lossNotices(at)).toHaveLength(2);
+    expect(notices).toHaveLength(2);
   });
 
   test('a lead\'s loss climbs to the entity\'s main orchestrator, once', async () => {
