@@ -59,7 +59,7 @@ export type { OwnerAction, OwnerActionParams, OwnerActionRecord };
  * kept for one, and a rule that names one admits nothing; only a signed answer to the request
  * itself runs it, on every machine.
  */
-export const EXACT_ANSWER_ACTIONS: ReadonlySet<OwnerAction> = new Set<OwnerAction>(['team-entity-config', 'team-daemon', 'team-remote-main', 'team-send-grant', 'team-client-grant', 'team-register-reattach']);
+export const EXACT_ANSWER_ACTIONS: ReadonlySet<OwnerAction> = new Set<OwnerAction>(['team-entity-config', 'team-daemon', 'team-remote-main', 'team-send-grant', 'team-client-grant', 'team-register-reattach', 'team-owner-relaunch']);
 
 function exactOnly(actions: readonly OwnerAction[]): boolean {
   return actions.some((action) => EXACT_ANSWER_ACTIONS.has(action));
@@ -149,6 +149,7 @@ const ACTION_WORDS: Record<OwnerAction, string> = {
   'team-send-grant': 'issue a send grant',
   'team-client-grant': 'issue a client grant',
   'team-register-reattach': "re-attach a seat's pane",
+  'team-owner-relaunch': 'relaunch the owner pane',
 };
 
 /** The card for `team migrate`: team, project, seat count, and the canonical-record hash the signature binds. */
@@ -254,7 +255,8 @@ function recordFrom(inputs: readonly OwnerActionRequestInput[], now: Date, home:
   const account = prior?.params.account ?? accountBindingOf(home) ?? undefined;
   // The window is signed with the rest: a merged card keeps the window of the card it joined.
   const created = prior?.created ?? now.toISOString();
-  const expiresAt = prior?.expires_at === undefined ? requestExpiry(home, now) : prior.expires_at;
+  const expiresAt = actions.includes('team-owner-relaunch') ? new Date(now.getTime() + OWNER_ACTION_TTL_MS).toISOString()
+    : prior?.expires_at === undefined ? requestExpiry(home, now) : prior.expires_at;
   const params: OwnerActionParams = {
     kind: 'owner-action',
     actions,
@@ -539,6 +541,9 @@ export function prepareOwnerActionAnswer(home: string, id: string, word: string,
   // The Touch ID prompt is the card, one line: the kind, the question, and the answer's scope.
   // The record (arguments, root, HEAD, hash) is not in it; `team approvals details` prints that.
   const card = answerCard(ownerActionCard(record.params), choice);
+  if (record.params.actions.includes('team-owner-relaunch') && card.deviceChange === undefined) {
+    return { ok: false, why: `request ${id} is missing the relaunch terms. Nothing was signed` };
+  }
   if (choice !== 'deny' && record.params.actions.includes('team-client-grant') && card.deviceChange === undefined) {
     return { ok: false, why: `request ${id} is missing the client grant terms. File a new request` };
   }
@@ -818,6 +823,9 @@ export function admitOwnerAction(home: string, id: string, ask: OwnerActionAsk, 
       return { ok: false, why: `request ${id} was recorded by an earlier build with no signed answer window; its answer stood for ${WINDOWLESS_ANSWER_MS / 60_000} minutes after it was signed, and that has passed: record it again with --request` };
     }
     if (bound.answer.choice === 'deny') return { ok: false, why: `the owner seat denied request ${id}` };
+    if (ask.action === 'team-owner-relaunch' && bound.answer.choice !== 'once') {
+      return { ok: false, why: `request ${id} needs a one-time owner answer` };
+    }
     admitted = { ok: true, via: 'owner-seat', requestId: id, signer: bound.signer };
   } else {
     // An action only an exact answer admits never falls back to a standing rule.

@@ -341,6 +341,8 @@ export type SelfRequest = {
   seat: string; pane: string; launched: string; conversation: string;
   /** Automatic channel repair after a terminal-host restore. */
   restoreChannel?: true;
+  /** Verifies and claims the signed answer for an owner-pane restore at the stop boundary. */
+  ownerRestore?: () => boolean;
   /** Persists the request's `stopping` mark; called once, right before the first pane effect.
    *  False when the mark could not be written: nothing is stopped then. */
   stopping?: () => boolean;
@@ -686,7 +688,7 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
   if (declared.human) {
     return notReadyRefused(out, json, `${name} is a human's pane: nothing is typed into it or launched over it; left as it is`);
   }
-  if (internal.selfRequest?.restoreChannel && !restorableChannelTarget(team, declared, recordedSession.seats)) {
+  if (internal.selfRequest?.restoreChannel && !restorableChannelTarget(team, declared, recordedSession.seats, internal.selfRequest)) {
     return notReadyRefused(out, json, `${name}: no longer eligible for automatic channel restore; left as it is`);
   }
 
@@ -1485,7 +1487,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     if (rechecked.kind === 'abandon-working') return { kind: 'abandon-working' };
     if (rechecked.kind === 'busy') return input.selfRequest !== undefined ? deferredOf(busyText(rechecked), input.selfRequest) : { kind: 'busy', message: busyText(rechecked) };
     if (input.selfRequest !== undefined) {
-      if (input.selfRequest.restoreChannel && !restorableChannelTarget(team, declared, freshSession.seats)) {
+      if (input.selfRequest.restoreChannel && !restorableChannelTarget(team, declared, freshSession.seats, input.selfRequest)) {
         return { kind: 'not-ready', message: `${name}: no longer eligible for automatic channel restore; left as it is` };
       }
       if (freshRecorded?.pane !== input.selfRequest.pane || JSON.stringify(freshRecorded.launched ?? null) !== input.selfRequest.launched
@@ -1669,7 +1671,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
           // the channel while the restart was waiting for the lock.
           const current = restoreChannelDeclaration(root, home, session, launchFile);
           const target = current?.seats.find((seat) => seat.name === name);
-          if (current === null || target === undefined || !restorableChannelTarget(current, target, records)
+          if (current === null || target === undefined || !restorableChannelTarget(current, target, records, input.selfRequest)
             || channelLaunchFallback(current, target, root, home) !== undefined) {
             return { kind: 'not-ready', message: `${name}: no longer eligible for automatic channel restore; left as it is` };
           }
@@ -1724,6 +1726,9 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       if (stopObs.agent) {
         const hold = quotaHoldOf();
         if (hold !== undefined) return { kind: 'not-ready', message: accountQuotaWords(hold) };
+        if (input.selfRequest?.ownerRestore !== undefined && !input.selfRequest.ownerRestore()) {
+          return { kind: 'not-ready', message: `${name}: the owner's relaunch answer could not be claimed for this pane. Nothing was stopped` };
+        }
         stopped = await stopRunning({
           io: noteIo,
           dir,
@@ -3406,9 +3411,10 @@ function selfStrictProblem(name: string, request: SelfRequest, seen: InspectedSe
   return deferredOf(`${name} is not idle at an empty prompt${context}`, request);
 }
 
-function restorableChannelTarget(team: TeamFile, seat: Seat, records: Readonly<Record<string, SeatState>>): boolean {
+function restorableChannelTarget(team: TeamFile, seat: Seat, records: Readonly<Record<string, SeatState>>, request: SelfRequest): boolean {
   const held = records[seat.name];
   if (!claudeChannelSeat(seat) || seat.parked || held?.stage !== 'ready' || held.channel_launch !== false) return false;
+  if (request.ownerRestore !== undefined) return isMainOrchestrator(team, seat.name);
   if (!isMainOrchestrator(team, team.orchestrator)) return true;
   const ownerPane = records[team.orchestrator]?.pane;
   return seat.name !== team.orchestrator && (ownerPane === undefined || ownerPane !== held.pane);

@@ -116,6 +116,7 @@ const EN = {
   // A seat whose record lost its pane, re-attached to the pane it runs in (`team register --pane
   // --request`): the change line names the pane, its folder, the seat and the team.
   'card.what.team-register-reattach': "re-attach a seat's pane",
+  'card.what.team-owner-relaunch': 'relaunch the owner pane',
   'card.scope.register-reattach': "Team {team} · records one seat's pane",
   'card.scope.register-reattach.machine': "Team {team} on {machine} · records one seat's pane",
   'card.title.development-mode': 'Set the development mode',

@@ -98,8 +98,12 @@ The daemon's restore sweep can then restart a Claude seat through its launch lin
 channel push. It resumes the recorded conversation and rechecks the exact launch and empty idle
 prompt under the restart lock. The owner's pane, a busy seat, and a pane holding a draft are left
 alone. `team status` and [`team check`](check.md#seats-the-terminal-host-restored) name the lost
-channel even when a typed fallback can wake the seat. The owner can run
-`team restart <seat> --session <name> --resume <cli-session-id>` from a terminal outside Herdr.
+channel even when a typed fallback can wake the seat.
+
+For the owner's restored pane, the owner page offers **Relaunch when idle**. Confirm that one
+relaunch with Touch ID or a passkey. The daemon waits for the same conversation at an empty idle
+prompt and uses the signed answer once, within its 15-minute window. A change to the pane,
+conversation, or launch invalidates the answer.
 
 ## Synopsis
 

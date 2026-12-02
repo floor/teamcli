@@ -35,6 +35,7 @@ import { CHANNEL_OVERDUE_MS, type ChannelUnproven } from '../queue/resend.ts';
 import { isMainOrchestrator } from '../send/main-pane-fallback.ts';
 import { channelLaunchFallback, claudeChannelSeat } from '../mcp/launch-config.ts';
 import type { UpSources } from '../commands/up.ts';
+import { offerOwnerChannelRestore } from './owner-channel-restore.ts';
 
 /** One seat's restore mark: the launch identity it describes, since when, and what was done. */
 type Mark = { launched: string; at: string; relaunched: boolean; reported?: true };
@@ -189,8 +190,12 @@ export async function relaunchRestoredSeats(input: {
         mark(seat.name, own);
       }
       if (mainOrchestratorSeat(team, seat.name)) {
+        const offered = offerOwnerChannelRestore({
+          root, dir, team, sources, ...(input.launchFile === undefined ? {} : { launchFile: input.launchFile }),
+        });
+        if (offered === 'wait') waits.push(`${seat.name} waits for proof to offer its relaunch on the owner page`);
         if (own.reported !== true) {
-          const line = `${seat.name}: restored without its launch line, so its channel push is off; it runs in the owner's pane and is not restarted from here: the owner approves \`team restart ${seat.name} --resume ${held.agent_session}\``;
+          const line = `${seat.name}: restored without its launch line, so its channel push is off. Only the owner can approve its relaunch on the owner page${offered === 'ready' ? '. Its card is ready' : ' once the restored pane and owner seat can be verified'}.`;
           lines.push(line);
           // A notice that was not written stays owed: the mark keeps its instant, so the next
           // pass writes it under the same id.

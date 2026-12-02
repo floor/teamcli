@@ -521,13 +521,32 @@ function whatOf(action: string, words: readonly string[] | undefined): string {
 const CHANGED: ReadonlySet<string> = new Set(['team-create', 'team-import', 'team-migrate', 'team-config', 'team-revoke-approval', 'team-general-grant']);
 
 /** One owner-action request, as the owner reads it before answering. */
-export function ownerActionCard(params: Pick<OwnerActionParams, 'actions' | 'team' | 'requested_by' | 'requesters' | 'reason' | 'words'> & ConfigLocation): ApprovalCard {
+export function ownerActionCard(params: Pick<OwnerActionParams, 'actions' | 'team' | 'requested_by' | 'requesters' | 'reason' | 'words' | 'window'> & ConfigLocation): ApprovalCard {
   const what = params.actions.map((action) => whatOf(action, params.words?.[action]));
   const who = askers(params);
   const daemonInstall = params.actions.length === 1 && params.actions[0] === 'team-daemon' && params.words?.['team-daemon']?.[0] === 'install';
   const machine = machineOf(params, daemonInstall);
   if (params.actions.length === 1) {
     const action = params.actions[0]!;
+    if (action === 'team-owner-relaunch') {
+      const words = params.words?.[action] ?? [];
+      const label = boundValue(words, 'label');
+      const seat = boundValue(words, 'seat');
+      const pane = boundValue(words, 'pane');
+      const conversation = boundValue(words, 'conversation');
+      const expires = params.window?.expires_at;
+      if (label && seat && pane && conversation && expires && Number.isFinite(Date.parse(expires))) {
+        const end = expires.slice(0, 10) + ' ' + expires.slice(11, -1) + ' UTC';
+        const target = `${bare(seat)}@${bare(params.team)}`;
+        const machineText = machine === undefined ? '' : ` on ${machine}`;
+        return {
+          title: `Relaunch ${bare(label)}`,
+          question: `Relaunch ${bare(label)} now, resuming this conversation at the next empty idle prompt?`,
+          change: `${target}${machineText} in pane ${bare(pane)}. Resume ${bare(conversation)}. Expires ${end}.`,
+          deviceChange: `${target}${machineText} in ${bare(pane)} at idle. Resume ${bare(conversation)}. Ends ${end}`,
+        };
+      }
+    }
     const config = isConfigAction(action);
     const change = ownerActionChange(action, params.words?.[action], config ? configHome(params) : undefined);
     const card: ApprovalCard = {
