@@ -1550,25 +1550,31 @@ describe("the watch's typed wake retry", () => {
     const dropDir = seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
     const one = pane(MUSE_IDLE);
     const calls: { pane: string; line: string; cli: string; session: string }[] = [];
-    const sources = typedSources(one, typedSeam(Array.from({ length: 40 }, () => TYPED_FAILED), calls));
+    const sources = typedSources(one, typedSeam([TYPED_FAILED, TYPED_FAILED, TYPED_FAILED, TYPED_FAILED], calls));
     const live = liveWith('helper', 'helper-pane');
+    // Load the first 29 lines as history; let the real retry claim the final slot.
+    const recent = Array.from({ length: 29 }, (_, k) => NOW.getTime() - (k + 1) * MIN);
+    writeFileSync(wakeLinesPath(dropDir), `${JSON.stringify({ at: recent, covered: [UNREAD_A] })}\n`);
     const retry = async (minutes: number): Promise<void> => {
       if (existsSync(wakeTryPath(dropDir, UNREAD_A))) {
         writeFileSync(wakeTryPath(dropDir, UNREAD_A), `${JSON.stringify({ id: UNREAD_A, tries: 1, typed: true, next_at: NOW.toISOString() })}\n`);
       }
       await wakeUnreadDrops(sceneOf(made, team, one, [], { sources, live, now: new Date(NOW.getTime() + minutes * MIN) }), { unreadAfter: N });
     };
-    for (let k = 0; k < 31; k += 1) await retry(k);
-    expect(calls).toHaveLength(30);
+    await retry(0);
+    expect(calls).toHaveLength(1);
+    expect(JSON.parse(readFileSync(wakeLinesPath(dropDir), 'utf8')).at).toHaveLength(30);
+    await retry(1);
+    expect(calls).toHaveLength(1);
     // A message the last line did not cover is not held by the cap, and one line covers both.
     seedMessage(made, 'acme', 'helper', UNREAD_B, 'from the owner\n\nnew', new Date(NOW.getTime() - 10 * MIN));
-    await retry(32);
-    expect(calls).toHaveLength(31);
+    await retry(2);
+    expect(calls).toHaveLength(2);
     expect(JSON.parse(readFileSync(wakeLinesPath(dropDir), 'utf8')).covered.sort()).toEqual([UNREAD_A, UNREAD_B].sort());
     // Both are covered now: the cap holds again.
     writeFileSync(wakeTryPath(dropDir, UNREAD_B), `${JSON.stringify({ id: UNREAD_B, tries: 1, typed: true, next_at: NOW.toISOString() })}\n`);
-    await retry(33);
-    expect(calls).toHaveLength(31);
+    await retry(3);
+    expect(calls).toHaveLength(2);
   });
 
   test('a line the hourly cap holds back is said: by the pass, and by the report at twice the window', async () => {
