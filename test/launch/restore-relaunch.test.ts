@@ -207,10 +207,10 @@ describe('a restored Claude seat comes back through its launch line', () => {
     const file = team(seats, 'proj');
     const first = await pass(w, file);
     expect(w.restarts.map((argv) => argv[0])).toEqual(['other-lead']);
-    expect(first.lines.join('\n')).toContain('the owner approves `team restart lead --resume conv-lead`');
-    expect(w.notices.filter((one) => one.body.includes('owner approves'))).toHaveLength(1);
+    expect(first.lines.join('\n')).toContain('approve its relaunch on the owner page');
+    expect(w.notices.filter((one) => one.body.includes('approve its relaunch on the owner page'))).toHaveLength(1);
     await pass(w, file);
-    expect(w.notices.filter((one) => one.body.includes('owner approves'))).toHaveLength(1);
+    expect(w.notices.filter((one) => one.body.includes('approve its relaunch on the owner page'))).toHaveLength(1);
   });
 
   test('a seat whose launch carries no channel flag (it declines the channel), or launched with it, is left as it is', async () => {

@@ -66,6 +66,7 @@ export type OwnerPageRequest = {
   change?: string;
   /** Approve once and Deny only. Migrations, and grants a standing rule cannot cover. */
   onceOnly: boolean;
+  ownerRelaunch?: true;
   /**
    * The record, folded under the card: request id, repository, HEAD, bound arguments, hashes. It
    * is never a card line; the card carries at most three plain lines.
@@ -129,8 +130,9 @@ export function ownerPageRequest(message: { request_id: string; text?: string; k
     // A migration, an entity's record and the machine daemon are answered once or denied: no
     // standing rule is offered for them.
     const onceOnly = params.actions.some((action) => MIGRATION_ACTIONS.has(action) || EXACT_ANSWER_ACTIONS.has(action));
+    const ownerRelaunch = params.actions.length === 1 && params.actions[0] === 'team-owner-relaunch';
     const details = ownerActionDetails({ request_id: id, params, ...(hash === undefined ? {} : { params_sha256: hash }) });
-    return { id, text, title: card.title, description: card.question, ...(card.scope === undefined ? {} : { scope: card.scope }), ...(card.change === undefined ? {} : { change: card.change }), onceOnly, details: details.join('\n') };
+    return { id, text, title: card.title, description: card.question, ...(card.scope === undefined ? {} : { scope: card.scope }), ...(card.change === undefined ? {} : { change: card.change }), onceOnly, ...(ownerRelaunch ? { ownerRelaunch: true as const } : {}), details: details.join('\n') };
   }
   if (kind === 'team-create-confirmation' || isTeamCreate(summary)) {
     if (!isTeamCreate(summary)) return unknown(strippedPrompt(text));
@@ -231,6 +233,12 @@ export function ownerPageHandler(options: OwnerPageOptions & { port: number; tok
   ): { ok: true; choice: 'later'; until: string; notice: string } | { ok: false; why: string } => {
     const resolved = recordWindow(id);
     if (resolved === null) return { ok: false, why: `request ${id} has no readable record to defer` };
+    if (OWNER_ACTION_ID_PATTERN.test(id)) {
+      const request = readOwnerActionRecord(home, id);
+      if (typeof request !== 'string' && request.params.actions.includes('team-owner-relaunch')) {
+        return { ok: false, why: 'a relaunch request has a fixed expiry. Approve once or deny it' };
+      }
+    }
     if (via.expect !== undefined && (resolved.window.params_sha256 !== via.expect || currentHash(id) !== via.expect)) return { ok: false, why: msg('page.changed') };
     if (!(answerDeadline(home, resolved.folder, id, resolved.window, store, at, ttlOf(id), resolved.entity) > at.getTime())) {
       return { ok: false, why: `request ${id} expired at ${resolved.window.expires_at}` };
@@ -362,6 +370,20 @@ export function ownerPageHandler(options: OwnerPageOptions & { port: number; tok
 
   const routes: Record<string, (body: Record<string, unknown>) => { status: number; body: unknown }> = {
     'GET /api/state': () => ({ status: 200, body: state() }),
+    'POST /api/relaunch/touch-id': (b) => {
+      const id = String(b.id ?? '');
+      const request = readOwnerActionRecord(home, id);
+      if (typeof request === 'string' || request.params.actions.length !== 1 || request.params.actions[0] !== 'team-owner-relaunch') {
+        return { status: 400, body: { error: 'this is not an owner-pane relaunch request' } };
+      }
+      if (typeof b.shown !== 'string' || request.params_sha256 !== b.shown) {
+        return { status: 409, body: { error: msg('page.changed') } };
+      }
+      const signer = readOwnerSeat(home)?.signers.find((one) => one.type === 'mac-keystore');
+      if (signer === undefined) return { status: 400, body: { error: 'no Touch ID signer on the owner seat' } };
+      const result = approveOwnerAction(home, id, String(b.word ?? ''), store, now(), { signer: signer.name, expect: b.shown });
+      return result.ok ? { status: 200, body: { ok: true, choice: result.choice } } : { status: 400, body: { error: result.why } };
+    },
     'POST /api/register/options': () => {
       if (readOwnerSeat(home) === null) return { status: 409, body: { error: 'no owner seat yet: the orchestrator runs team owner-seat setup first' } };
       const challenge = randomBytes(32).toString('base64url');
@@ -577,6 +599,11 @@ async function register() {
 }
 async function signProfile() { const a = await assertOver(S.proposal.challenge); const r = await api('POST', '/api/profile/sign', a); log('Profile signed. ' + r.profile); load(); }
 async function answer(card, word) {
+  if (card.ownerRelaunch && S.seat.signers.some(s => s.type === 'mac-keystore')) {
+    log('Confirm with Touch ID on the Mac…');
+    const r = await api('POST', '/api/relaunch/touch-id', { id: card.id, word, shown: card.shown });
+    log('Answer saved: ' + r.choice); load(); return;
+  }
   const first = S.seat.signers.find(s => s.type === 'webauthn');
   const id = card.id;
   const ch = await api('POST', '/api/team-create/challenge', { id, word, credentialId: first.credential_id, shown: card.shown });
@@ -604,10 +631,16 @@ async function load() {
   if (S.proposal && hasPasskey) { const d = card('<b>Proposed security profile</b>: ' + esc(S.proposal.profile) + ' until ' + esc(S.proposal.expires) + '<br><button>Approve with my passkey</button>'); d.querySelector('button').onclick = run(signProfile); }
   if (hasPasskey && S.requests.length === 0) card('<p class="hint">${msg('page.no_pending')}</p>');
   for (const r of S.requests) {
-    if (!hasPasskey) break;
+    if (!hasPasskey && !(r.ownerRelaunch && S.seat.signers.some(s => s.type === 'mac-keystore'))) continue;
     // The card is at most three plain lines; the record is only in the fold. The request id is
     // in the fold too, never beside the title.
     const scope = (r.change ? '<p><b>' + esc(r.change) + '</b></p>' : '') + (r.scope ? '<p class="hint">' + esc(r.scope) + '</p>' : '');
+    if (r.ownerRelaunch) {
+      const details = '<details><summary>Details</summary><p class="hint">' + esc(r.details || '') + '</p></details>';
+      const d = card('<b>' + esc(r.title) + '</b><p>' + esc(r.description) + '</p>' + scope + details + '<button data-w="oui">Relaunch when idle</button><button data-w="non">Deny</button>');
+      d.querySelectorAll('button').forEach(btn => btn.onclick = run(() => answer(r, btn.dataset.w)));
+      continue;
+    }
     if (r.id.startsWith('gr_')) {
       const always = r.onceOnly ? '' : '<button data-w="always">${msg('page.always_allow')}</button>';
       const details = '<details><summary>${msg('page.details')}</summary><p class="hint">' + esc(r.details || '') + '</p></details>';

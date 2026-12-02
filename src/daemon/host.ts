@@ -35,6 +35,7 @@ import { plainLine, plainText } from '../launch/plain.ts';
 import type { RestoreSweepResult } from '../launch/restore-sweep.ts';
 import { runRestoreSweepInChild, runSelfRestartsInChild } from './restore/spawn.ts';
 import { hasSelfRestartRequests, SELF_RESTART_LOOK_MS } from '../launch/self-restart.ts';
+import { ownerChannelRestoreDue } from '../launch/owner-channel-restore.ts';
 import { createRestoreAttachWatch, sessionsRunningMap, type RestorePending } from './restore/attach-watch.ts';
 import { restoreLifecycleProblem } from '../launch/restore-lifecycle.ts';
 import { spawnWakeChild } from './wake/spawn.ts';
@@ -2812,7 +2813,12 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
     const lookAt = now().getTime();
     if (lookAt - selfRestartLookedAt < SELF_RESTART_LOOK_MS) return;
     selfRestartLookedAt = lookAt;
-    const due = [...routeTeams.values()].filter((entry) => hasSelfRestartRequests(dirname(entry.handle)));
+    const due = routes.flatMap((route) => {
+      const entry = routeTeams.get(route.root);
+      if (entry === undefined) return [];
+      const dir = dirname(entry.handle);
+      return hasSelfRestartRequests(dir) || ownerChannelRestoreDue(home, dir, route.session, lookAt) ? [entry] : [];
+    });
     if (due.length === 0) return;
     const runner = typeof input.selfRestart === 'function'
       ? input.selfRestart
