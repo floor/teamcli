@@ -1010,7 +1010,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   const refuseCopyLimit = (message: string): number => {
     refuse(io, json, 'add', {
       id: 'add.override-owner',
-      message: `${built.name}: ${message}. This add needs the owner's approval. Run it with --request`,
+      message: `${built.name}: ${message}. This add needs the owner's signed answer. Run it with --request`,
       repair: null,
     });
     return 1; // exit: add.override-owner
@@ -1743,8 +1743,8 @@ function resolveCopyModel(raw: string, seat: Seat, profile: Profile, team: TeamF
 }
 
 function copyTemplate(team: TeamFile, source: Seat): Seat | BuildRefusal {
-  const leadership = isLeadSeat(team, source.name) || ['orchestrator', 'coordinator', 'operator', 'lead'].includes(source.role);
-  if (!leadership) return source;
+  // Only the seat the team resolves as its lead supplies a leadership template.
+  if (source.name !== team.orchestrator) return source;
   if (source.human) return { id: 'add.human', error: `${source.name} is a human's pane: nothing is typed into it or launched over it; left as it is` };
 
   const builders = team.seats.filter((seat) => seat.role === 'builder' && !seat.human

@@ -261,6 +261,7 @@ describe('a declared copy writes one entry and leaves the rest', () => {
     mkdirSync(checkout);
     const original = teamText()
       .replace('coordinator: lead\n', '')
+      .replace('  - role: coordinator\n    name: lead\n', '  - role: operator\n    name: lead\n')
       .replace('    label: lead\n', '    label: Foreman\n    leads: true\n    cwd: lead-tree\n')
       .replace('  - role: implementer\n    name: builder\n', '  - role: builder\n    name: builder\n    cwd: builder-tree\n');
     approve(original);
@@ -398,6 +399,22 @@ describe('the lead adds a declared seat within owner policy', () => {
       name: 'seat-effort-max', value }, { now: NOW });
     expect(saved.ok, saved.ok ? undefined : saved.why).toBe(true);
   }
+
+  test('the designated operator can be copied as an ordinary template when another seat leads', async () => {
+    const text = teamText()
+      .replace('operator: lead\n', 'operator: spare\n')
+      .replace('  - role: implementer\n    name: spare\n', '  - role: operator\n    name: spare\n');
+    approve(text);
+    placeLead();
+    const io = testIo(project, lead);
+    const made = world();
+    expect(await runAdd(['operator-copy', '--like', 'spare'], io, sources(made)), io.out + io.err).toBe(0);
+    const saved = loadTeamFile(project, { home });
+    expect(saved.ok && saved.team.operator).toBe('spare');
+    expect(saved.ok && saved.team.orchestrator).toBe('lead');
+    expect(saved.ok && saved.team.seats.find((seat) => seat.name === 'operator-copy')?.role).toBe('operator');
+    expect(made.creates).toEqual(['operator-copy']);
+  });
 
   test('a leadership copy uses the builder declaration for permission, account and Git identity', async () => {
     const text = teamText()
