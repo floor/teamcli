@@ -82,7 +82,7 @@ function open(): Scene {
   mkdirSync(scratch);
   writeFileSync(join(home, '.config', 'team', 'settings.yaml'), 'team-config.source: file\n');
   const declHome = join(home, '.config', 'team', 'launchers');
-  mkdirSync(declHome, { recursive: true });
+  mkdirSync(declHome, { recursive: true, mode: 0o700 });
   git(root, 'init', '-q', '-b', 'main');
   git(docs, 'init', '-q', '-b', 'main');
   const repoScript = join(root, 'tools', 'wrapper-repo');
@@ -92,11 +92,12 @@ function open(): Scene {
   writeFileSync(tempScript, MARKER);
   writeFileSync(docsScript, MARKER);
   for (const name of ['wrapper-repo', 'wrapper-docs']) {
-    writeFileSync(join(declHome, `${name}.json`), `${JSON.stringify({ name, harness: 'claude-code', argv: ['claude', '--model', 'claude-opus-5-5'] }, null, 2)}\n`);
+    writeFileSync(join(declHome, `${name}.json`), `${JSON.stringify({ name, harness: 'claude-code', argv: ['claude', '--model', 'claude-opus-5-5'] }, null, 2)}\n`, { mode: 0o600 });
   }
   writeFileSync(
     join(home, '.config', 'team', 'launcher-migrations.json'),
     `${JSON.stringify({ format: 1, scripts: { [repoScript]: 'wrapper-repo', [docsScript]: 'wrapper-docs' } }, null, 2)}\n`,
+    { mode: 0o600 },
   );
   const teamFile = join(root, '.agents', 'team.yaml');
   const yaml = `format: 1
