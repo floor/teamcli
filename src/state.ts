@@ -272,6 +272,8 @@ export type WorktreeState = {
   own_commits?: boolean;
   seat?: string;
   setup: 'ok' | 'failed';
+  /** A worktree created by an add whose seat declaration has not yet been saved. */
+  add_copy?: { key: string; head: string; dev: number; ino: number; next: number };
 };
 
 export type SwapRecord = { by: string; at: string };

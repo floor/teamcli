@@ -123,6 +123,19 @@ alone: the same words, the same exit codes, those two flags' included. A delegat
 that proceeds is attributed in the log before its effects, as
 `<time> delegate [delegate] <session>/<pane id> add`.
 
+## Copying a builder with a worktree
+
+When a lead or the owner copies a builder whose declared `cwd` is its own linked worktree of
+the team repository, `add` gives the copy a parallel worktree. The new seat name fills `{task}`
+in `workspace.path` and `workspace.branch`. A branch pattern with `{kind}` uses `seat`. The new
+branch starts from `workspace.base` using the same base selection as `team worktree new`.
+Trust, protected paths, branch and folder collisions, and `workspace.limit` apply before creation.
+
+`--dry-run` prints the planned worktree and launch directory. A live add runs `workspace.setup`
+in the new checkout, then saves its `cwd` in the seat declaration and starts the seat there.
+If setup fails, add keeps the worktree and its setup progress and leaves the seat undeclared.
+Repeating the same add can resume setup in the checkout it created.
+
 ## Flags
 
 | Flag | Meaning |

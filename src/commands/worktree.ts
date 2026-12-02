@@ -1,9 +1,7 @@
-import { spawnSync } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { mkdirSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
-import { syncChildTimeout } from '../child.ts';
 import { notInForce } from '../approve/approval.ts';
 import { unverifiedRecordSentence } from '../approve/unverified-record.ts';
 import { devModeState } from '../dev_mode.ts';
@@ -24,7 +22,7 @@ import { pullSession } from '../send/session-cli.ts';
 import { emptySession, readState, withLock, writeAtomic, STATE_FILE, type State } from '../state.ts';
 import { approvalStanding, findStore, readApproval, type Standing } from '../store/store.ts';
 import { fillPattern, publicNameHit, realLanding, taskProblem } from '../worktree/place.ts';
-import { hostedCommit } from '../host/request-scope.ts';
+import { firstLine, git, publishedBranch, realSetup, runSetup, startPoint } from '../worktree/git.ts';
 
 // What the command reads from outside the process, so a test can point the approval store elsewhere.
 export type WorktreeSources = {
@@ -42,8 +40,6 @@ export const realSources: WorktreeSources = {
   home: homedir(),
   now: () => new Date(),
 };
-
-type Run = { code: number; stdout: string; stderr: string };
 
 export const USAGE = `Usage: team worktree new <task> [--kind <kind>] [--seat <name>] [--session <name>] [--file <path>] [--json]
        team worktree list [--session <name>] [--file <path>] [--json]
@@ -795,39 +791,6 @@ function seatInTask(state: State, task: string): string | null {
   return null;
 }
 
-// The commit the new branch starts from: the base's upstream after a fetch, or the local base
-// when the base has no upstream. A failed fetch creates nothing.
-type StartPoint =
-  | { ref: string; note?: string }
-  | { error: string; id: 'worktree.base' | 'worktree.tracking' | 'worktree.fetch' };
-
-function startPoint(root: string, base: string): StartPoint {
-  const local = git(root, ['rev-parse', '--verify', '--quiet', `refs/heads/${base}`]);
-  if (local.code !== 0) {
-    return { error: `workspace.base ${JSON.stringify(base)} is not a branch here; nothing was created`, id: 'worktree.base' };
-  }
-  const upstream = git(root, ['rev-parse', '--abbrev-ref', `${base}@{upstream}`]);
-  if (upstream.code !== 0) {
-    return { ref: base, note: `base ${base} has no upstream, so the worktree starts from the local branch` };
-  }
-  const remote = upstream.stdout.trim();
-  const slash = remote.indexOf('/');
-  if (slash <= 0) {
-    return {
-      error: `base ${base} tracks ${JSON.stringify(remote)}, which isn't a remote branch; nothing was created`,
-      id: 'worktree.tracking',
-    };
-  }
-  const fetched = git(root, ['fetch', '--quiet', remote.slice(0, slash), remote.slice(slash + 1)]);
-  if (fetched.code !== 0) {
-    return {
-      error: `couldn't fetch ${remote}: ${firstLine(fetched.stderr || fetched.stdout) || 'fetch failed'}. Nothing was created.`,
-      id: 'worktree.fetch',
-    };
-  }
-  return { ref: remote };
-}
-
 // The branch a worktree is on, as git's own list answers it: the entry whose folder is this one,
 // and its ref. `null` is the list's answer that the folder's HEAD is detached, `undefined` that
 // the list does not name the folder; the caller falls back to the record's branch for both.
@@ -867,53 +830,6 @@ function commitsOnNoRemote(root: string, worktree: string, branch: string, base:
   const listed = git(worktree, args);
   if (listed.code !== 0) return [`couldn't list commits: ${firstLine(listed.stderr)}`];
   return listed.stdout.split('\n').filter((line) => line !== '');
-}
-
-function realSetup(cwd: string, command: string): number {
-  hostedCommit('node:child_process.spawnSync');
-  const result = spawnSync('sh', ['-c', command], {
-    cwd,
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-    timeout: syncChildTimeout(60_000),
-  });
-  return result.error ? 1 : (result.status ?? 1);
-}
-
-function runSetup(
-  cwd: string, commands: string[], setup: (cwd: string, command: string) => number,
-): { ok: true } | { ok: false; at: number } {
-  for (let i = 0; i < commands.length; i++) {
-    const command = commands[i] as string;
-    if (setup(cwd, command) !== 0) return { ok: false, at: i + 1 };
-  }
-  return { ok: true };
-}
-
-function publishedBranch(root: string, branch: string): string | null {
-  const listed = git(root, ['for-each-ref', '--format=%(refname:short)', 'refs/remotes']);
-  for (const ref of listed.stdout.split('\n')) {
-    const slash = ref.indexOf('/');
-    if (slash > 0 && ref.slice(slash + 1) === branch) return ref;
-  }
-  return null;
-}
-
-function git(cwd: string, args: string[]): Run {
-  hostedCommit('node:child_process.spawnSync');
-  const result = spawnSync('git', args, {
-    cwd,
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-    timeout: syncChildTimeout(30_000),
-    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
-  });
-  const stderr = (result.stderr ?? '') !== '' ? (result.stderr ?? '') : (result.error?.message ?? '');
-  return { code: result.error ? 1 : (result.status ?? 1), stdout: result.stdout ?? '', stderr };
-}
-
-function firstLine(text: string): string {
-  return text.trim().split('\n')[0] ?? '';
 }
 
 function list(lines: string[]): string {

@@ -8,6 +8,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { auditClientRefusal, authorizeClientRun, clientFormProblem, clientRosterText, verifyClientForm, type ClientRun } from '../client/client-form.ts';
 import { KEY_ISOLATION_LINE } from '../client/records.ts';
 import { launchEffortWord } from '../config/seat-effort.ts';
+import { editedRecordText, withValue } from '../config/team-record.ts';
 import { checkSeatModelPolicy } from '../config/value.ts';
 import { approvedFingerprints, budgetsInForceOf, ceilingsOf, notInForce, recordNamedSeatDigestsOf, recordSeatDigestOf } from '../approve/approval.ts';
 import { fingerprints } from '../approve/fingerprint.ts';
@@ -62,7 +63,7 @@ import { launchRefusal, readEntityModelRule } from '../launch/model-guard.ts';
 import { lobbyPretrustLine, projectRootPretrust } from '../launch/pretrust.ts';
 import { charterTargetOf, ownerSeatRuleAdmits, ownerSeatStep } from '../client/owner-action-step.ts';
 import type { OwnerSeatKeyStore } from '../client/owner-seat.ts';
-import { formatPlan, registryLaunches, upPlan, type UpSeat } from '../launch/plan.ts';
+import { formatPlan, registryLaunches, upPlan, type Step, type UpSeat } from '../launch/plan.ts';
 import { launchAccountFor } from '../launchers/accounts.ts';
 import { isShippedLauncher, launcherFieldsOf, shippedLauncher } from '../launchers/shipped.ts';
 import { seatDesktopControl } from '../launch/desktop-control.ts';
@@ -90,11 +91,13 @@ import { launchLimit, readMachine, readingsText, type Machine, type SwapSample }
 import { watchLabel } from '../watch/pane.ts';
 import { readScreen } from '../watch/screen.ts';
 import { placedStartFolders, seatCwdRefusal, seatStart, type SeatStart } from '../worktree/place.ts';
+import { planCopyWorktree, prepareCopyWorktree } from '../worktree/copy.ts';
 import { registerInbox } from '../mcp/register.ts';
 import { channelLaunchFallback, channelLobbyFolder } from '../mcp/launch-config.ts';
 import { withoutChannel } from '../mcp/channel.ts';
 import { readLaunchedTeam, readTeamText, teamPlace, writeTeamText } from '../file/team-text.ts';
 import { autoNamedText, claimNames, namesAutoOf, nicknameChangeGate, withNamingLock } from '../registry/names.ts';
+import { parseYaml, toValue } from '../yaml.ts';
 
 export type AddSources = {
   /** The credential store an owner-seat answer's signer key is confirmed against. Absent: the system one. */
@@ -1019,6 +1022,27 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   const copyLimit = checkCopyLimits ? copyPolicyProblem() : null;
   if (copyLimit !== null && !requesting) return refuseCopyLimit(copyLimit);
 
+  const refuseCopyWorktree = (why: string): number => {
+    refuse(io, json, 'add', { id: 'add.copy-worktree', message: `${built.name}: ${plainLine(why)}`, repair: null });
+    return 1; // exit: add.copy-worktree
+  };
+  // This Git operation belongs to the direct add. Delegated copies and client grants keep the
+  // scope of their existing roster edit, and an alternate file cannot supply worktree policy.
+  const template = team.seats.find((seat) => seat.name === built.copiedFrom);
+  const copyTreeInput = template !== undefined && delegatePane === null && clientRun === null && isLiveTeam()
+    && (ownerRun || ownerAnswered || leadCopy || requesting)
+    ? { team, source: template, copy: built.seat, root, dir, home: sources.home, session }
+    : undefined;
+  const copyTree = copyTreeInput === undefined ? undefined : planCopyWorktree(copyTreeInput);
+  if (copyTree !== undefined && 'why' in copyTree) return refuseCopyWorktree(copyTree.why);
+  if (copyTree !== undefined) {
+    const key = ['seats', built.name, 'cwd'];
+    const changed = withValue(toValue(parseYaml(built.edited)), key, copyTree.path);
+    if (!changed.ok) return refuseCopyWorktree(changed.why);
+    built.edited = editedRecordText(built.edited, key, copyTree.path, changed.root).text;
+    built.seat = { ...built.seat, cwd: copyTree.path, cwdDefaulted: undefined, cwdOutside: undefined };
+  }
+
   // A seat with no name takes the first free one of its entity's pool, written into the same edit
   // (src/registry/names.ts:autoNamedText) and held to the same `names.unique` check a manual name
   // is. A delegated add writes nothing, so it hands out none; a name that cannot be handed out
@@ -1092,7 +1116,8 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   // Where the seat waits: the lobby the gate verified, or a refusal — before the file is edited.
   const start: SeatStart = startProblem
     ? { problem: startProblem }
-    : seatStart(runTeam, built.seat, root, sources.home, verifiedLobby ?? undefined, recordedTree?.path, recorded);
+    : copyTree !== undefined ? { cwd: copyTree.absolute }
+      : seatStart(runTeam, built.seat, root, sources.home, verifiedLobby ?? undefined, recordedTree?.path, recorded);
   if ('problem' in start) {
     refuse(io, json, 'add', { id: 'add.start', message: start.problem, repair: null });
     // exit: add.start
@@ -1112,7 +1137,9 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
       ? undefined
       : unnamedIn(built.name, recorded.seats, agents);
   const resumeCwd = recordedStartFolder(recorded.seats[built.name]);
-  const line = !stray
+  // The new ref and workspace.setup can supply relative launch files. Check those in the
+  // created worktree before saving the seat. The model and doctor gates still read here.
+  const line = copyTree !== undefined ? null : !stray
     ? launchLineFinding(prepared.team, built.seat, root, {
         onPath: (binary) => sources.doctor.onPath(binary),
         home: sources.doctor.home,
@@ -1284,7 +1311,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   const seatForPlan = {
     ...planned,
     ...(built.seat.channelOff === true ? { channelOff: true as const } : {}),
-    ...(recordedTree === undefined ? {} : { worktree: recordedTree.path }),
+    ...(copyTree !== undefined ? { worktree: copyTree.absolute } : recordedTree === undefined ? {} : { worktree: recordedTree.path }),
     ...(launchProblem && wouldLaunch
       ? { launchProblem, ...(launchProblemDetail ? { launchProblemDetail } : {}) }
       : {}),
@@ -1346,7 +1373,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
       root,
       session,
       sessionRunning: live === 'running',
-      seats: [seatForPlan],
+      seats: [copyTree !== undefined && !copyTree.reuse ? { ...seatForPlan, worktreeToCreate: true } : seatForPlan],
       startFolders: placedStartFolders(prepared.team.seats, recorded),
       team: prepared.team,
       ...(seatForPlan.launcher !== undefined ? { launcherDiscovery: loadTeamLaunchers(root) } : {}),
@@ -1357,6 +1384,12 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
       watchLabel: watchLabel(prepared.team.project),
       home: sources.home,
     });
+    if (copyTree !== undefined) {
+      const step: Step = copyTree.reuse
+        ? { kind: 'skip', text: `reuse worktree ${copyTree.absolute} on branch ${copyTree.branch}` }
+        : { kind: 'run', argv: ['git', '-C', root, 'worktree', 'add', '-q', '-b', copyTree.branch, copyTree.absolute, copyTree.ref] };
+      preview.unshift(step);
+    }
     if (json) {
       writeJson(io, 'team.add', {
         format: 1,
@@ -1397,6 +1430,23 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
         auditClientRefusal('add', clientRun.grant, stood, sources.now());
         return clientRefused(plainText(stood));
       }
+    }
+    if (copyTree !== undefined && copyTreeInput !== undefined) {
+      const stillAllowed = (): string | null => {
+        if (readTeamText(path, { home: sources.home }) !== original) return 'the team record changed while add was checking';
+        return checkCopyLimits ? copyPolicyProblem() : null;
+      };
+      const problem = prepareCopyWorktree(copyTreeInput, copyTree, stillAllowed);
+      if (problem !== null) return refuseCopyWorktree(problem);
+      const ready = readState(dir).sessions[session];
+      const actual = seatStart(runTeam, built.seat, root, sources.home, undefined, copyTree.absolute, ready);
+      if ('problem' in actual) return refuseCopyWorktree(actual.problem);
+      if (resolve(root, actual.cwd) !== copyTree.absolute) return refuseCopyWorktree('the launch directory changed after worktree setup');
+      const line = launchLineFinding(prepared.team, built.seat, root,
+        { onPath: (binary) => sources.doctor.onPath(binary), home: sources.doctor.home, state: ready },
+        { cwd: copyTree.absolute, folder: copyTree.path });
+      if (line?.level === 'miss') return refuseCopyWorktree(line.why);
+      if (line?.level === 'note') records.detail(`  note ${built.name}: ${line.why}`);
     }
     if (intoLobby) {
       const gate = verifyLobby(sources.home, { create: true, getuid: sources.getuid, fs: sources.fs, reads: startupReads, lobby });
@@ -1448,6 +1498,14 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
             const limit = copyPolicyProblem();
             if (limit !== null) return { kind: 'limit' as const, limit };
           }
+          if (copyTree !== undefined && copyTreeInput !== undefined) {
+            const state = readState(dir);
+            const verified = planCopyWorktree(copyTreeInput, state);
+            if (!verified || 'why' in verified || !verified.reuse || verified.key !== copyTree.key
+              || state.sessions[session]?.worktrees[copyTree.task]?.setup !== 'ok') {
+              return { kind: 'worktree' as const, why: 'the new worktree changed before the seat could be saved' };
+            }
+          }
           if (namedLine !== null) {
             const gate = nicknameChangeGate({ home: sources.home ?? homedir(), teamId: teamIdOf(root), root, before: team, after: prepared.team });
             if (!gate.ok) return { kind: 'name-taken' as const, message: gate.message };
@@ -1477,6 +1535,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
         return 1;
       }
       if (written.kind === 'limit') return refuseCopyLimit(written.limit);
+      if (written.kind === 'worktree') return refuseCopyWorktree(written.why);
       if (written.kind === 'invalid') {
         if (json) {
           refuse(io, json, 'add', {
@@ -1489,6 +1548,17 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
         return 2;
       }
       if (namedLine !== null) out.stderr(namedLine);
+      if (copyTree !== undefined) {
+        updateState(dir, (state) => {
+          const tree = state.sessions[session]?.worktrees[copyTree.task];
+          if (tree?.add_copy?.key !== copyTree.key) return false;
+          delete tree.add_copy;
+          return true;
+        }, { writeWhen: (changed) => changed });
+        const note = `${built.name}: worktree ${copyTree.path} on branch ${copyTree.branch}`;
+        if (json) jsonNotes.push(note);
+        else io.stdout(`team add: ${plainLine(note)}\n`);
+      }
       const parsed = validateTeamFile(built.edited, { home: sources.home, fs: sources.fs, root });
       // The approval follows a handed-out name and nothing else (src/approve/approval.ts).
       if (namedLine !== null && parsed.ok && clientRun === null) recordNamedSeatDigestsOf(standing, team, parsed.team, root, [built.name], sources.home);
@@ -1509,6 +1579,9 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
 
     const planSeat = verifiedLobby && seatForPlan.lobby ? { ...seatForPlan, cwd: channelLobbyFolder(verifiedLobby, seatForPlan) } : seatForPlan;
     const tree = worktreeOf(readState(dir).sessions[session], planSeat.name);
+    if (copyTree !== undefined && (tree?.path !== copyTree.path || tree.branch !== copyTree.branch || tree.setup !== 'ok')) {
+      return refuseCopyWorktree('the recorded worktree changed before the launch');
+    }
     if (tree !== undefined) planSeat.worktree = tree.path;
     const who = clientText ?? describeCaller(caller);
     if (clientRun !== null && built.edited !== original) {
