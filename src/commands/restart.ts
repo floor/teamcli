@@ -1,4 +1,4 @@
-import { linuxGrokProcesses } from '../launch/linux-grok.ts';
+import { grokLaunchFrame, linuxGrokProcesses, proveGrokProcess } from '../launch/linux-grok.ts';
 import { liveLaunchProcesses, liveSeatLaunchLine } from '../launch/shell-launch.ts';
 import { evictHerdrAgentList, evictHerdrPaneProcessInfo, type PaneProcesses } from '../herdr.ts';
 import { claudeTokenSeats } from '../settings/claude-auth-policy.ts';
@@ -84,6 +84,8 @@ import { installCliHooks, plannedCliHooks, resetCliHookState } from '../launch/c
 import { bindPane, boxHoldsOwnExit, closeProblem, restingStatus, type PaneBinding } from '../launch/stop-guard.ts';
 import { cliExitedInRecordedShell, launchedIdentity, paneHoldsOnlyShell, replacedSeat, seatProcessVerdict } from '../launch/identity.ts';
 import { bareShellEmptyPrompt } from '../launch/bare-shell.ts';
+import { grokSandboxProfileName, grokSandboxUnapplied } from '../launch/grok-sandbox.ts';
+import { reportedAgentIsCli } from '../launch/agent.ts';
 import { priorPresence, provisionalBindings } from '../launch/provisional.ts';
 import { launchRefusal, readEntityModelRule } from '../launch/model-guard.ts';
 import { currentCodexRecipe } from '../launch/features.ts';
@@ -898,6 +900,7 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
     command: 'restart',
     endReason: 'restart',
     dry,
+    allowGrokAdoption: !fresh && !abandon && pinnedResume === undefined && selfRequest === undefined && !declared.stopped,
     ...(resume === undefined ? {} : { resume }),
     ...(pinnedResume === undefined && !internal.idleOnly ? {} : { pinnedResume: true }),
     ...(resumeNote === undefined ? {} : { resumeNote }),
@@ -963,7 +966,7 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
       // detached when the tail is idle, or the answer carries its one hint line. Off
       // under the sidebar policy's manage word, and silent inside an order pass. The
       // restart is already earned; this never bends its answer.
-      const orderNote = (sources.autoOrder ?? maybeAutoOrder)(
+      const orderNote = performed.adopted ? null : (sources.autoOrder ?? maybeAutoOrder)(
         {
           root, dir, team, session,
           ...(args.values.file !== undefined ? { file: args.values.file } : {}),
@@ -992,6 +995,7 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
         performed.handoverAsked,
         performed.handover,
         performed.effortNote,
+        performed.adopted,
       );
     }
     default: {
@@ -1052,6 +1056,8 @@ export type PerformInput = {
   endReason: 'restart' | 'swap';
   /** The dry run: preflight, then the plan, and nothing stopped or launched. */
   dry: boolean;
+  /** An ordinary restart can finish naming a launch that already reached its prompt. */
+  allowGrokAdoption?: boolean;
   /** The recorded CLI session id the new launch resumes, where a swap keeps the conversation.
    *  Absent when the CLI changed or cannot resume: the run asks for a handover instead. */
   resume?: string;
@@ -1118,6 +1124,7 @@ export type PerformResult =
       oldPane: string;
       pane: string;
       readBack: ReadBack;
+      adopted?: true;
       effortNote?: string;
       /** The handover file the launch was actually given. Absent when no file was there to read,
        *  so a caller never reports a handover the launch did not get. */
@@ -1165,6 +1172,10 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
   const quotaHoldOf = () => accountQuotaHold(home, quotaSeat(root, session, next), sources.now().getTime());
   const quotaHold = quotaHoldOf();
   if (quotaHold !== undefined) return { kind: 'not-ready', message: accountQuotaWords(quotaHold) };
+  if (input.allowGrokAdoption && next.cli === 'grok') {
+    const adoption = await adoptGrokLaunch(input);
+    if (adoption !== undefined) return adoption;
+  }
   // The team file this launch names to the CLI it starts. A caller that read the team itself
   // says; a caller that hands only the root's path (the swap's run, a direct caller) asks the
   // writer's own seam, the same question a launched pointer's reader asks: a registry team's file
@@ -2125,6 +2136,11 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       : recordedSeatRecord(lookedUp);
     const screen = sources.screenText(session, afterwards.pane, next.cli);
     const effortNote = restartEffortNote(launching, screen);
+    if (deadShell !== undefined && next.cli === 'grok' && resumed === undefined) {
+      const said = `${name}: retired its dead launch record and started Grok fresh`;
+      noteIo.stdout(`${plainLine(said)}\n`);
+      logLine(dir, input.command, who, said, sources.now());
+    }
     return {
       kind: 'ready',
       oldPane,
@@ -2229,6 +2245,146 @@ export function readBackOf(seat: Seat, screen: string | undefined): ReadBack {
 }
 
 type DeadLaunchShell = { pane: string; workspace: string; shell: number; born: number; cwd: string | null };
+
+/** Finish an interrupted name handoff without stopping the live launch. The recorded launch
+ * shell is the only pane eligible. Older records also need the exact sandbox printed by Grok,
+ * since they do not have the process births captured at submission. */
+async function adoptGrokLaunch(input: PerformInput): Promise<PerformResult | undefined> {
+  const { dir, root, home, path, team, session, name, declared, recorded, sources } = input;
+  const launch = sources.upLaunch;
+  const linux = launch.grokProcesses;
+  const start = recordedStartFolder(recorded);
+  if (linux === undefined || start === undefined || !recorded || recorded.stage === 'ready'
+    || recorded.waiting !== undefined || recorded.launch_attempt !== undefined
+    || (recorded.cli !== undefined && recorded.cli !== 'grok')) return undefined;
+  const { pane, workspace, pane_shell: shell, pane_shell_start: born } = recorded;
+  const saved = recorded.launched?.grok;
+  if (pane === undefined || workspace === undefined || shell === undefined || born === undefined
+    || (recorded.launched !== undefined && saved === undefined)) return undefined;
+  const cwd = linux.realpath(resolve(root, start));
+  if (cwd === null) return undefined;
+  const sandbox = grokSandboxProfileName(team.project, name);
+  const conversation = input.continuity ?? recorded.agent_session ?? saved?.session;
+  const processes = (at: string) => launch.processInfo?.(session, at, true) ?? null;
+  // The existing empty-shell path may launch again. Any doubt about a live candidate is a
+  // refusal, so this path cannot start a second Grok beside the first one.
+  if (paneHoldsOnlyShell(processes(pane))) return undefined;
+  const startOf = launch.processStartOf ?? processStartOf;
+  const processNames = profileFor('grok')?.processNames ?? [];
+  const owns = (seats: Readonly<Record<string, SeatState>>) => {
+    const current = seats[name];
+    return current !== undefined && current.id === recorded.id && current.stage === recorded.stage
+      && current.pane === pane && current.workspace === workspace && current.pane_shell === shell
+      && current.pane_shell_start === born && current.start_cwd === recorded.start_cwd
+      && current.cli === recorded.cli && current.launch_line === recorded.launch_line
+      && current.presence_binding === recorded.presence_binding && current.agent_session === recorded.agent_session
+      && current.launch_attempt === undefined && current.waiting === undefined
+      && JSON.stringify(current.launched) === JSON.stringify(recorded.launched)
+      && !Object.entries(seats).some(([other, seat]) => other !== name && (seat.pane === pane || seat.workspace === workspace));
+  };
+  const placement = () => {
+    const seats = readState(dir).sessions[session]?.seats ?? {};
+    const agents = agentsNow(sources, session);
+    if (!owns(seats) || agents === null) return null;
+    const here = agents.filter((agent) => agent.pane === pane);
+    const named = agents.filter((agent) => agent.name === name);
+    const old = named[0]?.pane === pane ? undefined : named[0];
+    if (here.length > 1 || named.length > 1
+      || here.some((agent) => agent.workspace !== workspace || (agent.name && agent.name !== name)
+        || (agent.agent && !reportedAgentIsCli(agent.agent, 'grok', processNames))
+        || (agent.session && conversation !== undefined && agent.session !== conversation))
+      || (old !== undefined && Object.entries(seats).some(([other, seat]) => other !== name && seat.pane === old.pane))) return null;
+    return { here: here[0], old };
+  };
+  const prove = (exact = saved) => {
+    const panes = launch.workspacePanes?.(session, workspace);
+    if (panes?.length !== 1 || panes[0] !== pane || startOf(shell) !== born) return null;
+    const node = linux.process(shell);
+    const frame = launch.paneText(session, pane);
+    if (node === null || !frame || grokSandboxUnapplied(frame) || readScreen('grok', frame).kind !== 'idle') return null;
+    const submission = exact ?? { shell, shellBirth: node.birth, after: node.birth, cwd, sandbox,
+      ...(conversation === undefined ? {} : { session: conversation }) };
+    if (submission.shell !== shell || submission.cwd !== cwd || submission.sandbox !== sandbox
+      || (submission.session !== undefined && conversation !== submission.session)
+      || !grokLaunchFrame(frame, { ...submission, session: conversation }, saved === undefined)) return null;
+    const front = processes(pane);
+    const grok = proveGrokProcess(front, submission, linux, exact);
+    const identity = grok === null ? null : launchedIdentity(front, startOf);
+    return grok === null || identity === null ? null : { frame, launched: { ...identity, grok } };
+  };
+  const busy = (message: string): PerformResult => ({ kind: 'busy', message: `${name}: ${message}; left as it is` });
+  // Read the old holder's shell twice, around the prompt and the name check. The holder stays
+  // open: clearing a label requires no signal, close or keystroke.
+  const emptyHolder = (old: HerdrAgent) => {
+    const oldCwd = launch.paneCwd?.(session, old.pane) ?? old.cwd;
+    if (oldCwd === null || linux.realpath(oldCwd) !== cwd) return null;
+    const before = processes(old.pane);
+    if (!before || !paneHoldsOnlyShell(before)) return null;
+    const oldBorn = startOf(before.shell);
+    if (oldBorn === null || !bareShellEmptyPrompt(launch.paneText(session, old.pane), undefined, oldCwd)) return null;
+    const now = placement()?.old;
+    return now?.pane === old.pane && now.workspace === old.workspace
+      && cliExitedInRecordedShell({ pane_shell: before.shell, pane_shell_start: oldBorn }, processes(old.pane), startOf);
+  };
+  const seen = placement();
+  if (seen === null || (seen.old !== undefined && !emptyHolder(seen.old))) {
+    return busy('the old Grok name could not be tied to a bare shell');
+  }
+  const proof = prove();
+  if (proof === null) return busy('its live Grok launch could not be proven at an empty prompt');
+  if (input.dry) {
+    const detail = `adopt the live Grok launch in ${pane}`;
+    return { kind: 'dry', text: `+ ${plainLine(detail)}\n`, plan: [{ step: 'adopt', seat: name, detail, prefix: '+' }] };
+  }
+  const lock = await acquireRunLockWithin(dir, session, { sleep: (ms) => launch.sleep(ms) });
+  if ('held' in lock) return { kind: 'run-lock', held: lock.held, startedAt: lock.startedAt };
+  try {
+    const hold = accountQuotaHold(home, quotaSeat(root, session, declared), sources.now().getTime());
+    if (hold !== undefined) return { kind: 'not-ready', message: accountQuotaWords(hold) };
+    const fresh = placement();
+    if (fresh === null || prove(proof.launched.grok) === null) return busy('its live Grok launch changed before the handoff');
+    if (fresh.old !== undefined && (!emptyHolder(fresh.old) || !launch.clearAgentName?.(session, fresh.old.pane, name))) {
+      return busy('the old Grok name could not be released from its bare shell');
+    }
+    const target = placement();
+    if (target === null || target.old !== undefined || prove(proof.launched.grok) === null) {
+      return busy('its live Grok launch or name changed during the handoff');
+    }
+    if (target.here?.name !== name) {
+      if (!target.here?.agent) launch.reportAgent?.(session, pane, 'grok');
+      const renamed = launch.renameAgentResult?.(session, pane, name) ?? { ok: launch.renameAgent(session, pane, name), code: undefined, message: undefined };
+      if (!renamed.ok) {
+        const why = [renamed.code, renamed.message].filter(Boolean).join(': ');
+        return { kind: 'not-ready', message: `${name}: herdr could not name its proven live Grok launch${why ? ` (${plainLine(why)})` : ''}` };
+      }
+    }
+    const named = placement();
+    const confirmed = prove(proof.launched.grok);
+    if (named?.here?.name !== name || confirmed === null) return busy('its live Grok launch or name changed before the record was written');
+    const updated = updateState(dir, (state) => {
+      const current = state.sessions[session];
+      if (current === undefined || !owns(current.seats)) return undefined;
+      const prior = current.seats[name]!;
+      const ready: SeatState = { ...prior, id: prior.id ?? mintSeatId(), stage: 'ready', cli: 'grok',
+        launched: confirmed.launched, last_active: sources.now().toISOString(),
+        ...(conversation === undefined ? {} : { agent_session: conversation }) };
+      current.seats[name] = ready;
+      current.launched_file = path;
+      return ready;
+    }, { writeWhen: (ready) => ready !== undefined });
+    if (updated === undefined) return busy('its launch record changed during the handoff');
+    noteLaunchedPane(home, path, pane, session);
+    const registered = registerLaunch({ home, team, root, by: input.callerText, session, owner: input.owner,
+      devMode: devModeMark(input.dev, input.devFolded), rebindSeatHandle: true }, declared, pane, updated.id, updated.agent_session);
+    if ('note' in registered) logLine(dir, 'restart', input.callerText, registered.note, sources.now());
+    const bound = recordedSeatRecord({ home, root, herdrSession: session, seat: declared, state: updated });
+    const effortNote = restartEffortNote(declared, confirmed.frame);
+    return { kind: 'ready', adopted: true, oldPane: fresh.old?.pane ?? pane, pane, readBack: readBackOf(declared, confirmed.frame),
+      ...(effortNote === undefined ? {} : { effortNote }), ...(bound.kind === 'bound' ? {} : { pullOnly: bound.why }) };
+  } finally {
+    lock.release();
+  }
+}
 
 function repairableLaunchShell(
   session: string, name: string, recorded: SeatState | undefined, agents: readonly HerdrAgent[],
@@ -3440,15 +3596,17 @@ function readyExit(
   handoverAsked?: string,
   handover?: string,
   effortNote?: string,
+  adopted = false,
 ): number {
-  logLine(dir, 'restart', who, `restarted ${name}; pane ${fromPane} -> ${toPane}`, now);
+  const action = adopted ? 'adopted the live Grok launch for' : 'restarted';
+  logLine(dir, 'restart', who, `${action} ${name}; pane ${fromPane} -> ${toPane}`, now);
   const effortLine = effortNote === undefined ? undefined : `team restart: ${plainLine(name)}: ${effortNote}`;
   if (effortNote !== undefined) logLine(dir, 'restart', who, `${name}: ${effortNote}`, now);
   // The stale-checkpoint line is the design's own words for the case: the restart ran from the
   // previous checkpoint, and the lead is told it may be stale. The path is named so the lead can
   // see the ask the seat never answered.
   const stale = handoverAsked === undefined ? '' : `; the checkpoint may be stale: no handover at ${plainLine(handoverAsked)}`;
-  const summary = `team restart: restarted ${plainLine(name)}; pane ${plainLine(fromPane)} -> ${plainLine(toPane)}${pullOnly === undefined ? '' : `; pull-only: ${plainLine(pullOnly)}`}${stale}`;
+  const summary = `team restart: ${action} ${plainLine(name)}; pane ${plainLine(fromPane)} -> ${plainLine(toPane)}${pullOnly === undefined ? '' : `; pull-only: ${plainLine(pullOnly)}`}${stale}`;
   if (json) {
     writeJson(out, 'team.restart', {
       format: 1 as const,
