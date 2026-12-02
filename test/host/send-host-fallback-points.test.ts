@@ -48,7 +48,11 @@ describe('the fallback points stand right before their effects', () => {
 
   test('the herdr writes and the record writes are effect funnels', () => {
     const herdr = read('src/herdr.ts');
-    for (const name of ['agentRename', 'paneRun', 'typeText', 'sendKey', 'reportDisplayAgent', 'workspaceCreate']) {
+    // Both setting a name and clearing it issue the same guarded Herdr command.
+    const rename = /\b(?:capture|run)\(\['agent', 'rename'/;
+    expect(herdr.match(new RegExp(rename.source, 'g'))).toHaveLength(1);
+    expect(before('src/herdr.ts', rename)[0]).toBe("hostedCommit('herdr agentRename');");
+    for (const name of ['paneRun', 'typeText', 'sendKey', 'reportDisplayAgent', 'workspaceCreate']) {
       expect(herdr).toMatch(new RegExp(`export (async )?function ${name}\\([^]*?\\{\\n  hostedCommit\\('herdr ${name}'\\);`));
     }
     const record = read('src/send/record.ts');
