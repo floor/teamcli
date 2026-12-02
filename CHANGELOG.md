@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `team init --request` works on a machine whose owner seat is pinned from another machine. It records an owner-action request, carried with `team approvals export`, `sign` and `answer` as any other, and `team init --execute <id>` creates the team once. The answer is bound to the machine, root, team name, HEAD and window; `--then-up` is carried the same way. A machine with its own owner seat is unchanged.
+
+### Changed
+
+- `team status` STATE is one word of a closed set: `working`, `ready`, `blocked: <reason>`, `draft <age>`, `exited`, `not running` or `unknown`, with `, parked`, `, temporary` or `, paused` after it. The tables print these words only. A draft is a difference only once it outlasts `unsent_after` while a message waits.
+- `--json` rows of `team status`, `team seats`, `team seat` and `team list --seats`, and presence, carry `seat_condition` (`state`, `reason`, `reason_text`, `since`): the seat's state for a machine, in stable words. It says `ready` only of a box read empty; a seat that looks idle and was not read is `unknown` with the reason `unread`. `state_text` and `status_text` hold the table's words. `state` and `seen` of `team status`, and `status` of `team seats` and `team seat`, keep the earlier words for one build and are deprecated.
+- `team restart` closes nothing it cannot read: an unread or scrolled-back screen of a live CLI, and a pane that runs another conversation than the recorded one, wait for a readable capture or `--abandon`, and the pane is read again where the close or the signal happens, the later close of an exited seat's workspace included. A pane whose conversation changed in place is refused with its way back: `team up --rebind <seat>` where its proof holds, else the recorded conversation resumed in the CLI. The launch's own process in front of the recorded pane is the seat where the host dropped its name (a `/clear`): status reads it, restart stops it and never launches beside it, and the rebind names it, records its conversation and lets the recorded launch line follow. A refused `--fresh` changes no record. A launch line is typed into a reused pane only at a proven empty prompt of the same shell.
+- A seat is bound to its pane by its conversation first, wherever that runs in the session; then by its herdr name on the recorded pane, its own start folder, or its recorded workspace.
+
+### Fixed
+
+- `team restart` no longer refuses a seat whose last turn ended in a model, provider or quota error as "blocked at a prompt": with the box empty or holding the CLI's own placeholder it is closed without typing and launched again. Dialogs, a person's text, a running turn and an unreadable box still refuse.
+- `team restart` compared pane ids without their session: a lead in a pane of one session was refused the seat in the same pane id of another session as its own.
+- A usage wall no longer holds a seat after its own reset: `team status` reads `ready: limit reset, unproven`, sends are allowed, and one typed wake may run; the same refusal after that wake raises it again. A time with no zone is read late.
+- The watch no longer reports "presence channel unhealthy" for a seat whose CLI is proven mid-turn when all it measured is that no presence step finished in the window, for up to two hours; a measured failure is still reported.
+
 ## [0.5.24] - 2026-11-23
 
 ### Added

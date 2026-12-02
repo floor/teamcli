@@ -70,6 +70,7 @@ export const RAW_FS: Record<string, string> = {
   'src/host/server.ts: chmodSync from node:fs': "the host's own socket mode, before any request",
   'src/host/server.ts: unlinkSync from node:fs': "the host's own stale socket, before any request or at close",
   'src/events/sources.ts: openSync from node:fs': 'readRange opens with O_RDONLY | O_NOFOLLOW only: a bounded read of a team record for the change feed',
+  'src/watch/seat-notice-wake.ts: openSync from node:fs': "opens with 'r' only: a bounded read of the tail of a seat's presence log, never a create or a write",
   'src/queue/handover.ts: openSync from node:fs': 'readRegularNoFollow opens with O_RDONLY | O_NOFOLLOW | O_NONBLOCK only: a bounded read of a proof or history entry, never a create or a write',
   'packages/relay/index.js: chmodSync from node:fs': 'package internal; entered only through the guarded relayStage/relayDeliver/sendFrame',
   'packages/relay/index.js: linkSync from node:fs': 'package internal; entered only through the guarded relayStage/relayDeliver/sendFrame',

@@ -47,6 +47,9 @@ import { defaultWatch } from '../src/file/sections/watch.ts';
 import { declaredUnreadAfter, UNREAD_AFTER_PULL_SECONDS, UNREAD_AFTER_WAKEABLE_SECONDS, unreadWindowSeconds } from '../src/watch/rhythm.ts';
 import { wakeAttemptOf } from '../src/watch/wake-attempt.ts';
 import { incarnationOf, prepareAttemptAs } from '../src/queue/wake-attempt.ts';
+import { limitLaunchOf, readLimitWake } from '../src/quota/limit-reset.ts';
+import { recordAccountQuotaHold } from '../src/quota/account-hold.ts';
+import { applyBlockingNotices } from '../src/watch/blocking-notice.ts';
 import { reportStuckSeats, reportUnreadDrops, reportedPath, wakeBackoffMs, wakeLinesPath, wakeRetryDelayMs, WAKE_SLOW_MAX_AGE_MS, wakePath, wakeTryPath, wakeUnreadDrops } from '../src/watch/unread.ts';
 import { wakeClearPath, wakeHoldOf } from '../src/watch/wake-limit.ts';
 import { nativeHeldSeats } from '../src/watch/idle-work.ts';
@@ -720,7 +723,7 @@ describe('wakeUnreadDrops', () => {
     });
 
     // The live Codex frame of 2026-11-28: `› /exit` over an empty frame row, then the status row.
-    const LIVE_EXIT = readFileSync(new URL('./fixtures/codex/2026-11-28/exit-leftover-ansi.txt', import.meta.url), 'utf8');
+    const LIVE_EXIT = readFileSync(new URL('./fixtures/exit-typing/codex-exit-leftover-ansi.txt', import.meta.url), 'utf8');
 
     test('the live Codex leftover frame is cleared with no mail waiting', async () => {
       const { made, team } = codexLead();
@@ -4209,4 +4212,126 @@ describe('a seat out of quota or with a full context takes no typed wake', () =>
       expect(heldLines()[0]).toContain('1 unread message stays in the inbox');
     });
   }
+});
+
+test('a Kimi account spends one guarded probe a day and changing the launch cannot renew it', async () => {
+  const made = world();
+  const team = teamOf(teamText(made.root, lobbyDir(made.home)).replace('operator: helper\n', 'operator: lead\n')
+    .replaceAll('    vendor: test', '    vendor: kimi\n    account: moonshot')
+    + 'budgets:\n  accounts:\n    moonshot:\n      kind: subscription\n      reserve: 20%\n');
+  const launch = (shell: number): void => updateState(made.dir, (state) => {
+    state.sessions.acme = { seats: { helper: { stage: 'ready' as const, pane: 'helper-pane', launched: { shell, cli: [shell + 1] } } } } as never;
+  });
+  const heldAt = (now: number) => applyBlockingNotices(made.dir, {
+    session: 'acme', now, launchOf: (seat) => limitLaunchOf(made.dir, 'acme', seat),
+    reports: [{ key: 'rate-limit:helper', text: 'helper is out of quota, no reset known', to: 'orchestrator' }],
+    seats: [{ name: 'helper', state: 'wall', refusal: { key: 'monthly usage limit', quota: true, reset: null } }],
+  });
+  launch(100);
+  const start = NOW.getTime();
+  recordAccountQuotaHold(made.home, { name: 'lead', root: made.root, session: 'acme', account: 'moonshot' }, null, start);
+  const day = 24 * 60 * MIN;
+  expect(heldAt(start).reports).toHaveLength(1);
+  expect(heldAt(start + MIN).reports).toEqual([]);
+  const drops = seedMessage(made, 'acme', 'helper', UNREAD_A, 'from owner\n\nwaiting', new Date(start + MIN));
+  const retry = "✻ 429 You've reached your monthly usage limit for this billing cycle. Your quota will reset in … · retrying in 34s · attempt 7/10";
+  const one = pane(`${retry}\n\n${claudeBox('')}`);
+  const sources = typedSources(one, async (_pane, line, _cli, _session, options) => {
+    if (options?.beforeFirstKey?.() !== true) throw new Error('an unclaimed quota probe reached the typed wake');
+    one.typed.push(line);
+    return { delivered: false, typed: true, tries: 1, reason: 'the provider still refuses' };
+  });
+  const pass = (at: number) => wakeUnreadDrops(sceneOf(made, team, one, [], {
+    sources, live: liveWith('helper', 'helper-pane'), now: new Date(at),
+  }), { unreadAfter: 0 });
+  await pass(start + day - 1);
+  expect(one.typed).toEqual([]);
+  await pass(start + day);
+  await pass(start + day + MIN);
+  expect(one.typed).toHaveLength(1);
+  expect(existsSync(join(drops, UNREAD_A))).toBe(true);
+  launch(200);
+  heldAt(start + day + 2 * MIN);
+  await pass(start + day + 2 * MIN);
+  await pass(start + day + 3 * MIN);
+  expect(one.typed).toHaveLength(1);
+  await pass(start + 2 * day);
+  expect(one.typed).toHaveLength(2);
+});
+
+describe('a seat whose usage wall is past its own reset', () => {
+  // The Codex plan message, with the dated clock it prints; no zone, so it is read late.
+  const WALL = ['You’ve hit your usage limit for 5h. Switch to another model now, or try again at Oct 23rd, 2026 3:05 PM.', '', '› ', '', '  GPT-6.1-Sol ultra · Context 100% left · weekly 0% left'].join('\n');
+  const PAST = new Date('2026-10-24T04:00:00Z');
+
+  /** One pass over a Codex seat at that wall; the wake is the shipped one, its keys kept here. */
+  async function run(made: World, one: Pane, now: Date, typed: string[]): Promise<void> {
+    const team = teamOf(typedTeamText(made.root, lobbyDir(made.home), 'codex'));
+    const sources = typedSources(one, (at, line, cli, _session, options) => deliverTypedWake({
+      read: () => one.screen,
+      type: (_pane, text) => { typed.push(text); one.screen = (one.screen ?? '').replace(/^›\s*$/m, `› ${text}`); return true; },
+      enter: () => { one.enters += 1; one.screen = WALL; return true; },
+      key: () => true,
+      wait: async () => {},
+    }, at, line, cli, { ...options, verifyMs: 1, pollMs: 1 }));
+    await wakeUnreadDrops(sceneOf(made, team, one, [], { sources, live: liveWith('helper', 'helper-pane'), now }), { unreadAfter: N });
+  }
+
+  test('before it, no wake; past it, one wake and no second while the wall stands', async () => {
+    const made = world();
+    const dropDir = seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+    const one = pane(WALL);
+    const typed: string[] = [];
+    expect(readScreen('codex', WALL).kind).toBe('rate limit');
+    // Its clock has passed here, and not yet everywhere: the zone is unknown, so it holds.
+    await run(made, one, new Date('2026-10-24T03:04:00Z'), typed);
+    expect(typed).toEqual([]);
+    expect(readLimitWake(dropDir)).toBeNull();
+
+    await run(made, one, PAST, typed);
+    expect(typed).toHaveLength(1);
+    expect(typed[0]).toContain('team drops --read');
+    expect(readLimitWake(dropDir)?.at).toBe(PAST.getTime());
+
+    // The turn was refused again: the same wall is on the screen, and no later pass types at it.
+    for (const minutes of [1, 5, 60]) await run(made, one, new Date(PAST.getTime() + minutes * MIN), typed);
+    expect(typed).toHaveLength(1);
+  });
+
+  test('a relaunched seat at the same wall has a wake of its own', async () => {
+    const made = world();
+    const launch = (shell: number): void => updateState(made.dir, (state) => {
+      state.sessions.acme = { seats: { helper: { stage: 'ready' as const, pane: 'helper-pane', workspace: 'ws', launched: { shell, cli: [shell + 1] } } } } as never;
+    });
+    launch(100);
+    seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+    const one = pane(WALL);
+    const typed: string[] = [];
+    await run(made, one, PAST, typed);
+    await run(made, one, new Date(PAST.getTime() + 60 * MIN), typed);
+    expect(typed).toHaveLength(1);
+    launch(200);
+    await run(made, one, new Date(PAST.getTime() + 120 * MIN), typed);
+    expect(typed).toHaveLength(2);
+  });
+
+  test('a person\'s text under the old wall takes no key', async () => {
+    const made = world();
+    seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+    const typed: string[] = [];
+    const one = pane(WALL.replace('› \n', '› keep this thought\n'));
+    await run(made, one, PAST, typed);
+    expect(typed).toEqual([]);
+    expect(one.enters).toBe(0);
+  });
+
+  test('a paused seat stays held past its reset', async () => {
+    const made = world();
+    updateState(made.dir, (state) => { state.seat_pauses = { helper: { at: NOW.toISOString(), by: 'lead', stops: [{ seat: 'helper' }] } } as never; });
+    const dropDir = seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+    const typed: string[] = [];
+    await run(made, pane(WALL), PAST, typed);
+    expect(typed).toEqual([]);
+    expect(readLimitWake(dropDir)).toBeNull();
+  });
 });

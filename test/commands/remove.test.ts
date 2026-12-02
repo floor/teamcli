@@ -17,6 +17,7 @@ import type { HerdrAgent } from '../../src/herdr.ts';
 import { emptySession, readState, updateState } from '../../src/state.ts';
 import { readScreen, type Screen } from '../../src/watch/screen.ts';
 import { testIo, claudeBox } from '../helpers.ts';
+import { stopIoFor, type FakeCli } from '../helpers/stop-io.ts';
 
 const FILE = `format: 1
 project: acme
@@ -60,22 +61,26 @@ function world(screen: Screen = { kind: 'idle' }, status = 'idle'): {
   closed: string[];
   agents: HerdrAgent[];
   running: boolean[];
+  signals: string[];
+  cli: FakeCli;
 } {
   const typed: string[] = [];
   const keys: string[] = [];
   const closed: string[] = [];
+  const signals: string[] = [];
   let sent = false;
-  // What the pane shows: the empty idle box before any typing, the box with the typed text
-  // after one, as the CLI renders it — and the empty box again once the Enter has been
-  // delivered, for a delivered Enter sends the text out of the box.
-  let box: string | undefined = claudeBox('');
+  // The seat's CLI as the stop reads and signals it: a SIGTERM ends it, and it leaves its pane.
+  const cli: FakeCli = { running: () => !sent, end: () => { sent = true; }, signals };
+  // What the pane shows: the empty idle box. A stop types nothing into it.
+  const box: string | undefined = claudeBox('');
   const agents: HerdrAgent[] = [];
   const running: boolean[] = [];
   clock = 0;
   const launch: DownLaunch = {
-    typeText: (_session, _pane, text) => { typed.push(text); box = claudeBox(text); return true; },
-    sendKey: (_session, _pane, key) => { keys.push(key); box = claudeBox(''); return true; },
-    pressEnter: () => { sent = true; box = claudeBox(''); return true; },
+    typeText: (_session, _pane, text) => { typed.push(text); return true; },
+    sendKey: (_session, _pane, key) => { keys.push(key); return true; },
+    pressEnter: () => true,
+    stopIo: (...at) => stopIoFor(join(dir, '.agents'), cli)(...at),
     agentPanes: () => agents.map((agent) => agent.pane),
     closeWorkspace: (_session, workspace) => { closed.push(workspace); return true; },
     stopSession: () => false,
@@ -97,7 +102,7 @@ function world(screen: Screen = { kind: 'idle' }, status = 'idle'): {
     launch,
     foreground: () => (running[0] === true ? ['claude'] : sent || running[0] === false ? [] : ['claude']),
   };
-  return { sources, typed, keys, closed, agents, running };
+  return { sources, typed, keys, closed, agents, running, signals, cli };
 }
 
 // The state `team up` writes for the coordinator's seat: the caller check judges a seat on the
@@ -144,12 +149,13 @@ afterEach(() => {
 });
 
 describe('team remove', () => {
-  test('a free seat is exited, then taken out, and the comment above the next seat stays', async () => {
+  test('a free seat is signalled with nothing typed, then taken out, and the comment above the next seat stays', async () => {
     const made = world();
     made.agents.push({ name: 'worker', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'idle', cwd: null });
     const io = testIo(dir, owner);
     expect(await runRemove(['worker', '--file', file], io, made.sources)).toBe(0);
-    expect(made.typed).toEqual(['/exit']);
+    expect(made.signals).toEqual(['11:SIGTERM']);
+    expect(made.typed).toEqual([]);
     expect(made.closed).toEqual(['w1']);
     const text = readFileSync(file, 'utf8');
     expect(text).not.toContain('name: worker');
@@ -181,7 +187,8 @@ describe('team remove', () => {
     io.env = { TEAMCLI_DEV_MODE: '1' };
     expect(await runRemove(['worker', '--file', file], io, made.sources)).toBe(0);
     expect(io.err).toBe(`team remove: warning: ${said}; the live team file ${file} counts as approved; dev mode continues\n`);
-    expect(made.typed).toEqual(['/exit']);
+    expect(made.signals).toEqual(['11:SIGTERM']);
+    expect(made.typed).toEqual([]);
     expect(made.closed).toEqual(['w1']);
     expect(readFileSync(file, 'utf8')).not.toContain('name: worker');
     expect(readFileSync(join(dir, '.agents', 'team.log'), 'utf8')).toContain(
@@ -189,15 +196,18 @@ describe('team remove', () => {
     );
   });
 
-  test('a pane with no live agent is not typed into', async () => {
+  test('a pane with no live agent is neither typed into nor signalled', async () => {
+    // What is in front of the pane's shell is not the seat's CLI: the pane is left for its owner.
     const made = world();
     made.running.push(false);
+    made.cli.name = 'vim';
     made.agents.push({ name: 'worker', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'idle', cwd: null });
     const io = testIo(dir, owner);
     expect(await runRemove(['worker', '--file', file], io, made.sources)).toBe(1);
+    expect(made.signals).toEqual([]);
     expect(made.typed).toEqual([]);
     expect(made.closed).toEqual([]);
-    expect(io.out).toContain('no live agent in its pane; its exit was not typed (team remove worker --abandon closes it)');
+    expect(io.out).toContain("no process in front of the pane shell runs under the CLI's process names; nothing was signalled; left as it is (team remove worker --abandon closes it)");
     expect(readFileSync(file, 'utf8')).toContain('name: worker');
   });
 
@@ -207,6 +217,7 @@ describe('team remove', () => {
     // closes the workspace, says why on the seat's line, and takes the seat out of the file.
     const made = world({ kind: 'unknown' }, 'idle');
     made.running.push(false);
+    made.cli.running = () => false;
     made.sources.shellBack = () => true;
     made.agents.push({ name: 'worker', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'idle', cwd: null });
     const io = testIo(dir, owner);
@@ -224,6 +235,7 @@ describe('team remove', () => {
     // caller already has on a free seat, so the leave path is not taken for it.
     const made = world({ kind: 'unknown' }, 'idle');
     made.running.push(false);
+    made.cli.running = () => false;
     made.sources.shellBack = () => true;
     made.agents.push({ name: 'worker', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'idle', cwd: null });
     recordLead();
@@ -290,22 +302,23 @@ describe('team remove', () => {
     expect(readFileSync(file, 'utf8')).not.toContain('name: worker');
   });
 
-  test('abandon closes a free seat whose exit could not be typed, and the seat is taken out', async () => {
+  test('abandon closes a free seat whose stop signal could not be sent, and the seat is taken out', async () => {
     const made = world();
     made.agents.push({ name: 'worker', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'idle', cwd: null });
     const launch = made.sources.launch;
     if (!launch) throw new Error('fixture');
-    launch.typeText = () => false;
+    const stopIo = launch.stopIo!;
+    launch.stopIo = (...at) => ({ ...stopIo(...at), signal: () => false });
     const io = testIo(dir, owner);
     expect(await runRemove(['worker', '--abandon', '--file', file], io, made.sources)).toBe(0);
+    expect(made.typed).toEqual([]);
     expect(made.closed).toEqual(['w1']);
-    expect(io.out).toContain('worker: its exit was not typed; its workspace was closed\n');
+    expect(io.out).toContain('worker: the stop signal to pid 11 could not be sent; its workspace was closed\n');
     expect(readFileSync(file, 'utf8')).not.toContain('name: worker');
   });
 
-  test('a pinned Codex permission after the exit text gets no Enter', async () => {
+  test('a pinned Codex permission that appears after the plan gets no signal', async () => {
     const pinnedRaw = readFileSync(new URL('../fixtures/codex/0.157.0/permission-pinned.txt', import.meta.url), 'utf8');
-    const pinned = readScreen('codex', pinnedRaw);
     // The seat is Codex's, so its pane reads through Codex's own screen data.
     writeFileSync(file, FILE.replace(
       `  - role: implementer
@@ -328,88 +341,116 @@ describe('team remove', () => {
     ));
     approveCurrent();
     const made = world();
-    let screen: Screen = { kind: 'idle' };
-    made.sources.screen = () => screen;
+    made.cli.name = 'codex';
     made.sources.foreground = () => ['codex'];
-    // The pane is idle before the typing; the dialog is what it shows after it.
-    let raw = readFileSync(new URL('../fixtures/codex/0.157.0/idle.txt', import.meta.url), 'utf8');
-    made.sources.screenText = () => raw;
-    const entered: string[] = [];
-    const launch = made.sources.launch;
-    if (!launch) throw new Error('fixture');
-    launch.typeText = (_session, _pane, text) => {
-      made.typed.push(text);
-      screen = pinned;
-      raw = pinnedRaw;
-      return true;
-    };
-    launch.pressEnter = () => {
-      entered.push('enter');
-      return true;
-    };
+    // The pane is idle when the plan is built; the dialog is what it shows at the stop.
+    made.sources.screen = () => ({ kind: 'idle' });
+    made.sources.screenText = () => pinnedRaw;
     made.agents.push({ name: 'worker', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'idle', cwd: null });
     const io = testIo(dir, owner);
     expect(await runRemove(['worker', '--file', file], io, made.sources)).toBe(1);
-    expect(made.typed).toEqual(['/exit']);
-    expect(entered).toEqual([]);
+    expect(made.signals).toEqual([]);
+    expect(made.typed).toEqual([]);
     expect(made.closed).toEqual([]);
-    // The dialog hides the box, not the text typed a moment ago: the run reports what the screen
-    // was reading — not "its exit was not typed", which the typed text in the box contradicts.
-    expect(io.out).toContain('worker: its exit was not confirmed; the screen was reading permission before the Enter; left running (team remove worker --abandon closes it)');
+    expect(io.out).toContain('worker: it is no longer free (its screen reads permission); nothing was signalled; left as it is (team remove worker --abandon closes it)');
     expect(readFileSync(file, 'utf8')).toContain('name: worker');
   });
 
-  test('a box that holds someone else\'s text gets no Enter', async () => {
+  test('a box that holds someone else\'s text by the stop gets no signal', async () => {
+    // The plan read an empty box; a person typed before the stop.
     const made = world();
-    let raw = claudeBox('');
-    made.sources.screenText = () => raw;
-    const launch = made.sources.launch;
-    if (!launch) throw new Error('fixture');
-    launch.typeText = (_session, _pane, text) => {
-      made.typed.push(text);
-      raw = claudeBox('half a sentence, not this exit');
-      return true;
-    };
+    made.sources.screenText = () => claudeBox('half a sentence, not this exit');
     made.agents.push({ name: 'worker', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'idle', cwd: null });
     const io = testIo(dir, owner);
     expect(await runRemove(['worker', '--file', file], io, made.sources)).toBe(1);
-    expect(made.typed).toEqual(['/exit']);
-    expect(made.closed).toEqual([]);
+    expect(made.signals).toEqual([]);
+    expect(made.typed).toEqual([]);
     expect(made.keys).toEqual([]);
-    expect(io.out).toContain('worker: its exit was not confirmed; its box holds text that is not only the exit text (first row that differs: half a sentence, not this exit); nothing more was sent; left running (team remove worker --abandon closes it)');
+    expect(made.closed).toEqual([]);
+    expect(io.out).toContain('worker: it is no longer free (its screen reads unsent); nothing was signalled; left as it is (team remove worker --abandon closes it)');
     expect(readFileSync(file, 'utf8')).toContain('name: worker');
   });
 
-  test('a leftover exit text is cleared inside the stop, and the removal proceeds', async () => {
-    // An earlier stop typed `/exit` and never confirmed it: the box is emptied with the
-    // profile's one key, the exit is typed fresh, and the seat is removed as on an empty box.
+  test('a leftover exit text is no obstacle to the stop, and the removal proceeds', async () => {
+    // An earlier stop typed `/exit` and never confirmed it: the text is TeamCLI's own, so the
+    // seat is signalled with no key and no typing, and removed as on an empty box.
     const made = world({ kind: 'unsent' });
-    let raw = claudeBox('/exit');
-    made.sources.screenText = () => raw;
-    const launch = made.sources.launch;
-    if (!launch) throw new Error('fixture');
-    launch.typeText = (_session, _pane, text) => {
-      made.typed.push(text);
-      raw = claudeBox(text);
-      return true;
-    };
-    launch.sendKey = (_session, _pane, key) => {
-      made.keys.push(key);
-      raw = claudeBox('');
-      return true;
-    };
+    made.sources.screenText = () => claudeBox('/exit');
     made.agents.push({ name: 'worker', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'idle', cwd: null });
     const io = testIo(dir, owner);
     expect(await runRemove(['worker', '--file', file], io, made.sources)).toBe(0);
-    expect(made.keys).toEqual(['ctrl+c']);
-    expect(made.typed).toEqual(['/exit']);
+    expect(made.signals).toEqual(['11:SIGTERM']);
+    expect(made.keys).toEqual([]);
+    expect(made.typed).toEqual([]);
     expect(made.closed).toEqual(['w1']);
     expect(readFileSync(file, 'utf8')).not.toContain('name: worker');
   });
 
-  test('a leftover exit text on Antigravity is cleared inside the stop, and the removal proceeds', async () => {
-    // The box already holds `/exit`. The profile's one key empties it, the exit is typed
-    // fresh, and the seat is removed as on an empty box.
+  test("the live Codex leftover frame is TeamCLI's own, and the removal proceeds", async () => {
+    const live = readFileSync(new URL('../fixtures/exit-typing/codex-exit-leftover-ansi.txt', import.meta.url), 'utf8');
+    writeFileSync(file, FILE.replace(
+      `  - role: implementer
+    name: worker
+    label: worker
+    cli: claude-code
+    vendor: anthropic
+    model: Claude Opus
+    version: "5.5"
+    launch: claude --model claude-opus-5-5`,
+      `  - role: implementer
+    name: worker
+    label: worker
+    cli: codex
+    vendor: openai
+    model: GPT Sol
+    version: "6"
+    display: GPT-6 Sol
+    launch: codex -m gpt-6-sol -c model_reasoning_effort=high`,
+    ));
+    approveCurrent();
+    const made = world(readScreen('codex', live));
+    made.cli.name = 'codex';
+    made.sources.screenText = () => live;
+    made.sources.foreground = () => (made.signals.length > 0 ? [] : ['codex']);
+    made.agents.push({ name: 'worker', agent: 'codex', pane: 'w1:p1', workspace: 'w1', status: 'idle', cwd: null });
+    const io = testIo(dir, owner);
+    expect(await runRemove(['worker', '--file', file], io, made.sources)).toBe(0);
+    expect(made.signals).toEqual(['11:SIGTERM']);
+    expect(made.typed).toEqual([]);
+    expect(made.keys).toEqual([]);
+    expect(made.closed).toEqual(['w1']);
+  });
+
+  test.each(['working', 'blocked', 'unknown', null] as const)('a leftover exit text never overrides a host status of %p at the stop', async (status) => {
+    const made = world({ kind: 'unsent' });
+    made.sources.screenText = () => claudeBox('/exit');
+    made.sources.status = () => status;
+    made.agents.push({ name: 'worker', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'idle', cwd: null });
+    const io = testIo(dir, owner);
+    expect(await runRemove(['worker', '--file', file], io, made.sources)).toBe(1);
+    expect(made.signals).toEqual([]);
+    expect(made.closed).toEqual([]);
+    expect(readFileSync(file, 'utf8')).toContain('name: worker');
+  });
+
+  test('a pane whose CLI is back in front after a reading of the shell alone is neither signalled nor closed', async () => {
+    const made = world();
+    made.agents.push({ name: 'worker', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'idle', cwd: null });
+    const launch = made.sources.launch!;
+    const stopIo = launch.stopIo!;
+    let n = 0;
+    launch.stopIo = (...at) => ({ ...stopIo(...at), processes: () => (n++ === 0 ? { shell: 10, foreground: [10] } : { shell: 10, foreground: [10, 11] }) });
+    let planned = false;
+    made.sources.foreground = () => (planned ? [] : ((planned = n > 0), ['claude']));
+    const io = testIo(dir, owner);
+    expect(await runRemove(['worker', '--file', file], io, made.sources)).toBe(1);
+    expect(made.signals).toEqual([]);
+    expect(made.closed).toEqual([]);
+    expect(readFileSync(file, 'utf8')).toContain('name: worker');
+  });
+
+  test('a leftover exit text on Antigravity is no obstacle to the stop, and the removal proceeds', async () => {
+    // The box already holds `/exit`: the seat is signalled and removed as on an empty box.
     writeFileSync(file, FILE.replace(
       `    cli: claude-code
     vendor: anthropic
@@ -426,67 +467,42 @@ describe('team remove', () => {
     ));
     approveCurrent();
     const exitTyped = readFileSync(new URL('../fixtures/antigravity/1.2.16/exit-typed.txt', import.meta.url), 'utf8');
-    const idle = readFileSync(new URL('../fixtures/antigravity/1.2.16/idle.txt', import.meta.url), 'utf8');
-    let raw = exitTyped;
-    let sent = false;
     const made = world(readScreen('antigravity', exitTyped));
-    made.sources.screenText = () => raw;
-    made.sources.foreground = () => (sent ? [] : ['agy']);
-    const launch = made.sources.launch;
-    if (!launch) throw new Error('fixture');
-    launch.typeText = (_session, _pane, text) => {
-      made.typed.push(text);
-      raw = exitTyped;
-      return true;
-    };
-    launch.sendKey = (_session, _pane, key) => {
-      made.keys.push(key);
-      raw = idle;
-      return true;
-    };
-    launch.pressEnter = () => { sent = true; return true; };
+    made.cli.name = 'agy';
+    made.sources.screenText = () => exitTyped;
+    made.sources.foreground = () => (made.signals.length > 0 ? [] : ['agy']);
     made.agents.push({ name: 'worker', agent: 'agy', pane: 'w1:p1', workspace: 'w1', status: 'idle', cwd: null });
     const io = testIo(dir, owner);
     expect(await runRemove(['worker', '--file', file], io, made.sources)).toBe(0);
-    expect(made.keys).toEqual(['ctrl+u']);
-    expect(made.typed).toEqual(['/exit']);
+    expect(made.signals).toEqual(['11:SIGTERM']);
+    expect(made.keys).toEqual([]);
+    expect(made.typed).toEqual([]);
     expect(made.closed).toEqual(['w1']);
     expect(readFileSync(file, 'utf8')).not.toContain('name: worker');
   });
 
-  test('a prompt-glyph continuation row after the exit text gets no Enter', async () => {
-    // The round-6 reproduction on the remove path: the box holds the person's own text and
-    // then a continuation row carrying only the prompt glyph, and the pane appends `/exit`
-    // after the glyph. The input row is the box's first row under its opening rule, so the box
-    // does not read back as the exit text — read by glyph it did, and the exit and the
-    // person's text were submitted together. The exit is typed, and not sent.
+  test('a prompt-glyph continuation row with the exit text gets no signal', async () => {
+    // The box holds the person's own text and then a continuation row carrying the prompt glyph
+    // and `/exit`. The input row is the box's first row under its opening rule, so the box does
+    // not read back as the exit text: it is a person's draft, and the stop would lose it.
     const made = world();
-    let box = claudeBox('');
-    const launch = made.sources.launch;
-    if (!launch) throw new Error('fixture');
-    launch.typeText = (_session, _pane, text) => {
-      made.typed.push(text);
-      box = claudeBox(`person text\n❯ ${text}`);
-      return true;
-    };
-    made.sources.screenText = () => box;
+    made.sources.screenText = () => claudeBox('person text\n❯ /exit');
     made.agents.push({ name: 'worker', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'idle', cwd: null });
     const io = testIo(dir, owner);
     expect(await runRemove(['worker', '--file', file], io, made.sources)).toBe(1);
-    expect(made.typed).toEqual(['/exit']);
+    expect(made.signals).toEqual([]);
+    expect(made.typed).toEqual([]);
     expect(made.keys).toEqual([]);
     expect(made.closed).toEqual([]);
-    expect(io.out).toContain('worker: its exit was not confirmed; its box holds text that is not only the exit text (first row that differs: person text); nothing more was sent; left running (team remove worker --abandon closes it)');
+    expect(io.out).toContain('worker: it is no longer free (its screen reads unsent); nothing was signalled; left as it is (team remove worker --abandon closes it)');
     expect(readFileSync(file, 'utf8')).toContain('name: worker');
   });
 
-  test('a second glyph row at the prompt column after the exit text gets no Enter', async () => {
-    // The 0.2.1 boundary on the remove path, in Codex's shape (the worker seat below is
-    // Codex's): the pane holds the person's own text and then a row carrying the prompt at the
-    // input row's own column, and the read-back before 0.2.1 took that lowest row for the
-    // input — the exit text read back, the Enter went in, and the person's text was submitted
-    // with it. No capture draws a person's continuation at the prompt column (Codex's are
-    // indented two columns), so the shape fails closed: the exit is typed, and not sent.
+  test('a second glyph row at the prompt column with the exit text gets no signal', async () => {
+    // In Codex's shape (the worker seat below is Codex's): the pane holds the person's own text
+    // and then a row carrying the prompt at the input row's own column. No capture draws a
+    // person's continuation at the prompt column (Codex's are indented two columns), so the
+    // shape fails closed: the seat is not signalled.
     const codexIdle = readFileSync(new URL('../fixtures/codex/0.157.0/idle.txt', import.meta.url), 'utf8');
     writeFileSync(file, FILE.replace(
       `  - role: implementer
@@ -509,27 +525,16 @@ describe('team remove', () => {
     ));
     approveCurrent();
     const made = world();
-    let shown = codexIdle;
-    let gone = false;
-    const launch = made.sources.launch;
-    if (!launch) throw new Error('fixture');
-    launch.typeText = (_session, _pane, text) => {
-      made.typed.push(text);
-      shown = codexIdle.replace('› Ask Codex to do anything', `› person text\n› ${text}`);
-      return true;
-    };
-    launch.pressEnter = () => {
-      gone = true;
-      return true;
-    };
-    made.sources.screenText = () => shown;
-    made.sources.foreground = () => (gone ? [] : ['codex']);
+    made.cli.name = 'codex';
+    made.sources.screenText = () => codexIdle.replace('› Ask Codex to do anything', '› person text\n› /exit');
+    made.sources.foreground = () => (made.signals.length > 0 ? [] : ['codex']);
     made.agents.push({ name: 'worker', agent: 'codex', pane: 'w1:p1', workspace: 'w1', status: 'idle', cwd: null });
     const io = testIo(dir, owner);
     expect(await runRemove(['worker', '--file', file], io, made.sources)).toBe(1);
-    expect(made.typed).toEqual(['/exit']);
+    expect(made.signals).toEqual([]);
+    expect(made.typed).toEqual([]);
     expect(made.closed).toEqual([]);
-    expect(io.out).toContain('worker: its exit was not typed; left as it is (team remove worker --abandon closes it)');
+    expect(io.out).toContain('worker: it is no longer free (its screen reads unknown); nothing was signalled; left as it is (team remove worker --abandon closes it)');
     expect(readFileSync(file, 'utf8')).toContain('name: worker');
   });
 
@@ -1157,7 +1162,8 @@ describe('team remove', () => {
     expect(readFileSync(file, 'utf8')).toBe(FILE);
     expect(readState(join(dir, '.agents')).sessions.acme?.seats.stray).toBeUndefined();
     expect(renamed).toEqual([]);
-    expect(made.typed).toEqual(['/exit']);
+    expect(made.signals).toEqual(['11:SIGTERM']);
+    expect(made.typed).toEqual([]);
     expect(made.closed).toEqual(['w9']);
   });
 
@@ -1324,7 +1330,8 @@ describe('team remove delegated', () => {
     const code = await runRemove(['worker'], io, { ...made.sources, delegateGate: () => passed });
     expect(code).toBe(0);
     expect(io.out).toContain('removed worker\n');
-    expect(made.typed).toEqual(['/exit']);
+    expect(made.signals).toEqual(['11:SIGTERM']);
+    expect(made.typed).toEqual([]);
     expect(made.closed).toEqual(['w3']);
     expect(readFileSync(file, 'utf8')).not.toContain('name: worker');
     expect(readFileSync(file, 'utf8')).toContain('name: lead');
@@ -1663,12 +1670,10 @@ describe('team remove, the session mutator lock', () => {
     const made = world();
     made.agents.push({ name: 'worker', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'idle', cwd: null });
     const held: boolean[] = [];
-    const launch = made.sources.launch;
-    if (!launch) throw new Error('fixture');
-    const typeText = launch.typeText;
-    launch.typeText = (session, pane, text) => {
+    const end = made.cli.end;
+    made.cli.end = (pane) => {
       held.push(existsSync(lockFile()));
-      return typeText(session, pane, text);
+      end(pane);
     };
     const io = testIo(dir, owner);
     expect(await runRemove(['worker', '--file', file], io, made.sources)).toBe(0);
@@ -1688,7 +1693,8 @@ describe('team remove, the session mutator lock', () => {
     made.agents.push({ name: 'worker', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'idle', cwd: null });
     const io = testIo(dir, owner);
     expect(await runRemove(['worker', '--file', file], io, made.sources)).toBe(0);
-    expect(made.typed).toEqual(['/exit']);
+    expect(made.signals).toEqual(['11:SIGTERM']);
+    expect(made.typed).toEqual([]);
     expect(existsSync(lockFile())).toBe(false);
   });
 

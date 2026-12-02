@@ -155,13 +155,14 @@ function presetText(name: string, clis: readonly [string, string]): string {
   return [
     'format: 1',
     `project: ${name}`,
-    'coordinator: lead',
+    'coordinator: orchestrator',
     'operator: builder',
     `session: ${name}`,
     'workspace:',
     '  mode: shared',
     'seats:',
-    seat('coordinator', 'lead', clis[0], true),
+    // `lead` is the lead address (`lead@<team>`), never a seat's name.
+    seat('coordinator', 'orchestrator', clis[0], true),
     seat('worker', 'builder', clis[1], false),
     '',
   ].join('\n');
@@ -359,7 +360,7 @@ export async function runStart(argv: string[], io: Io, sources: StartSources = {
         const code = await run([input.builder, input.body], quiet(io));
         return { ...FAILED_SEND, ok: code === 0 };
       }))({
-        lead: 'lead',
+        lead: 'orchestrator',
         builder: 'builder',
         body,
       });

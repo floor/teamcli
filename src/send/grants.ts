@@ -9,10 +9,20 @@
 //   }
 //
 // The file's stem is the record's name; an older record may carry `name:`, which the signature
-// covers. The signature is the owner's approval key over `team-send-grant-v1\n` and
+// covers. The signature is the owner's approval key over a domain tag and
 // `{ name, send: { from, to }, expires }` — the fields admission reads and nothing else. A record
 // that carries no signature, or one that does not verify, admits nothing; `readSendGrantReads`
 // keeps it so a refusal can name it and print the line that re-issues it signed.
+//
+// Two versions. A record the writer writes now carries `"version": 2` and is signed under
+// `team-send-grant-v2\n`: its `to` reads `lead@<name>` as the lead role and `orchestrator@<team>`
+// as the plain seat named orchestrator. A record with no `version` is signed under
+// `team-send-grant-v1\n` and was written when `orchestrator@<name>` was the reserved lead word, so
+// the reader marks it (`legacyOrchestrator`) and admission keeps that reading. The version is
+// bound by the signature through the domain tag: a v2 record whose `version` is stripped, or a
+// v1 record given one, no longer verifies, so no edit to the file can move a record from one
+// reading to the other. A record is never rewritten to change its version: only a re-issue
+// (owner-signed) writes v2, and it writes the receiver in today's words (`grantReceiver`).
 //
 // Whether a record admits a given pair — the sender's identity, the receiver, the clock — is
 // `sendGrantFor`/`unverifiedGrantFor` in `admit.ts`, a decision over records with no reads of its
@@ -27,10 +37,17 @@ import { grantsDir, readGrantRecords } from '../grant.ts';
 import { RECORD_NAME_PATTERN, readGrants } from '../permissions/grants.ts';
 import { isAgentId } from '../registry/agents.ts';
 import { keyOf, keyState, signDomain, verifyDomain, type Json } from '../store/keys.ts';
-import type { SendGrantRead, SendGrantRecord } from './admit.ts';
+import { grantReceiver, ORCHESTRATOR_RECEIVER, type SendGrantRead, type SendGrantRecord } from './admit.ts';
 
-/** The domain tag a send-grant signature carries: it verifies as nothing but a send grant. */
+/** The domain tag a version-1 send-grant signature carries (a record with no `version`): it
+ *  verifies as nothing but a send grant of the older reading. */
 export const SEND_GRANT_DOMAIN = 'team-send-grant-v1\n';
+
+/** The domain tag of a version-2 record, the one the writer signs now. */
+export const SEND_GRANT_DOMAIN_V2 = 'team-send-grant-v2\n';
+
+/** The `version` the writer writes: `lead@` is the lead role, `orchestrator@` a plain seat. */
+export const SEND_GRANT_VERSION = 2;
 
 /** The longest a send grant may last: one year from the moment it is written. */
 export const SEND_GRANT_MAX_DAYS = 365;
@@ -41,7 +58,7 @@ export const SEND_GRANT_MAX_DAYS = 365;
 export function readSendGrants(home: string = homedir()): SendGrantRecord[] {
   return readSendGrantReads(home)
     .filter((read) => read.state === 'verified')
-    .map(({ name, from, to, expires }) => ({ name, from, to, expires }));
+    .map(({ name, from, to, expires, legacyOrchestrator }) => ({ name, from, to, expires, ...(legacyOrchestrator ? { legacyOrchestrator } : {}) }));
 }
 
 /**
@@ -60,13 +77,18 @@ export function readSendGrantReads(home: string = homedir()): SendGrantRead[] {
     const pair = sendPairOf(record);
     if (pair === null) continue;
     const name = effectiveName(stem, record);
+    // No `version` is the older record; 2 is today's; any other value is no version this reader
+    // knows, and its signature is checked under no domain at all.
+    const version = record.version === undefined ? 1 : record.version === SEND_GRANT_VERSION ? SEND_GRANT_VERSION : null;
+    const legacy = version === 1 && pair.to.startsWith(`${ORCHESTRATOR_RECEIVER}@`) ? { legacyOrchestrator: true as const } : {};
     const signature = typeof record.signature === 'string' ? record.signature.trim() : '';
     if (signature === '') {
-      out.push({ name, ...pair, state: 'unsigned' });
+      out.push({ name, ...pair, ...legacy, state: 'unsigned' });
       continue;
     }
-    const verified = key !== null && verifyDomain(SEND_GRANT_DOMAIN, sendPayload(name, pair.from, pair.to, pair.expires), signature, key);
-    out.push({ name, ...pair, state: verified ? 'verified' : 'bad-signature' });
+    const domain = version === 1 ? SEND_GRANT_DOMAIN : version === SEND_GRANT_VERSION ? SEND_GRANT_DOMAIN_V2 : null;
+    const verified = key !== null && domain !== null && verifyDomain(domain, sendPayload(name, pair.from, pair.to, pair.expires), signature, key);
+    out.push({ name, ...pair, ...legacy, state: verified ? 'verified' : 'bad-signature' });
   }
   return out;
 }
@@ -120,12 +142,15 @@ export function reissueExpiry(expires: string): string {
 }
 
 /** The line that recreates an unverified record signed, with the fields the record itself holds.
- *  Quoted so the owner can paste it as one command whatever the record spells. */
+ *  Quoted so the owner can paste it as one command whatever the record spells. The receiver is
+ *  written in today's words (`grantReceiver`): an older record's `orchestrator@<name>` is printed
+ *  `lead@<name>`, because the line writes a version-2 record, where the older spelling would name
+ *  a plain seat. */
 export function sendGrantReissueLine(read: SendGrantRecord): string {
   return [
     'team grant --send',
     `--from ${shellWord(read.from)}`,
-    `--to ${shellWord(read.to)}`,
+    `--to ${shellWord(grantReceiver(read))}`,
     `--expires ${shellWord(reissueExpiry(read.expires))}`,
     `--name ${shellWord(reissueName(read.name))}`,
   ].join(' ');
@@ -234,11 +259,11 @@ export function writeSendGrant(
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   const key = options.key ?? keyOf(home);
   const record = plan.record;
-  const signature = signDomain(SEND_GRANT_DOMAIN, sendPayload(record.name, record.from, record.to, record.expires), key);
+  const signature = signDomain(SEND_GRANT_DOMAIN_V2, sendPayload(record.name, record.from, record.to, record.expires), key);
   const file = join(folder, `${record.name}.json`);
   const temporary = `${file}.${process.pid}.tmp`;
   try {
-    writeFileSync(temporary, `${JSON.stringify({ send: { from: record.from, to: record.to }, expires: record.expires, signature }, null, 2)}\n`, { mode: 0o600 });
+    writeFileSync(temporary, `${JSON.stringify({ version: SEND_GRANT_VERSION, send: { from: record.from, to: record.to }, expires: record.expires, signature }, null, 2)}\n`, { mode: 0o600 });
     renameSync(temporary, file);
   } catch (error) {
     try {
@@ -362,8 +387,11 @@ export function reissueTeamSendGrants(
   const reissueLines: string[] = [];
   for (const grant of grants) {
     const nextFrom = rewriteSendGrantEndpoint(grant.from, oldProject, newProject, oldSession, newSession);
-    const nextTo = rewriteSendGrantEndpoint(grant.to, oldProject, newProject, oldSession, newSession);
-    if (nextFrom === grant.from && nextTo === grant.to) continue;
+    // The receiver in today's words: a re-sign writes a version-2 record, where an older
+    // record's reserved `orchestrator@<name>` would otherwise become a plain seat address.
+    const receiver = grantReceiver(grant);
+    const nextTo = rewriteSendGrantEndpoint(receiver, oldProject, newProject, oldSession, newSession);
+    if (nextFrom === grant.from && nextTo === receiver) continue;
     const updated: SendGrantRecord = { name: grant.name, from: nextFrom, to: nextTo, expires: grant.expires };
     reissueLines.push(sendGrantReissueLine(updated));
     if (options.reSign) {

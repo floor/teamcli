@@ -535,7 +535,9 @@ export function noPaneRefusal(name: string): string {
  * but not on the pane the state holds for it. No single command re-records that pane while
  * the seat runs, and which one works depends on reads a caller cannot make, so the refusal names
  * the sequence that repairs every case. (Runs on a fake host through the real commands, round 4,
- * for the seat live on a new pane, the seat gone, and the recorded pane gone:) `team up` alone
+ * for the seat live on a new pane, the seat gone, and the recorded pane gone:) a live seat stops
+ * where its launch's process or its conversation proves the new pane; where nothing but the host's
+ * title does, the stop leaves it and names `team down --abandon`. `team up` alone
  * bails on the record it can still read (`herdr no longer shows this seat on its recorded pane;
  * nothing closed`), and `team add` bails with the same line; `team remove` of the orchestrator's
  * or the operator's name — the two this refusal can name — is refused by the file's own
@@ -550,7 +552,7 @@ export function noPaneRefusal(name: string): string {
  * `down`, the launched pane after `up`.)
  */
 export function anotherPaneRefusal(name: string, recordedPane: string): string {
-  return `the state records pane ${recordedPane} for seat ${name} in this session, not the pane this call is on: a lead stops the team and starts it again (\`team down\`, then \`team up\`)`;
+  return `the state records pane ${recordedPane} for seat ${name} in this session, not the pane this call is on: a lead stops the team and starts it again (\`team down\`, then \`team up\`; \`team down --abandon\` first where that stop leaves the seat)`;
 }
 
 /**

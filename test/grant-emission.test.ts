@@ -7,10 +7,12 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { approvalOf } from '../src/approve/approval.ts';
-import { clientKeyDir, newClientKeyPair, writeClientGrant, writeClientKeyFiles, type ClientGrantScope } from '../src/client/records.ts';
+import { clientKeyDir, newClientKeyPair, readClientGrant, writeClientGrant, writeClientKeyFiles, type ClientGrantScope } from '../src/client/records.ts';
 import { grantApprovalsFolder, grantEmissionAuditFolder, grantEmissionOf, grantRequestsFolder } from '../src/client/emission.ts';
 import { runGrant } from '../src/commands/grant.ts';
-import { generateKeyPairSync, sign as cryptoSign } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign as cryptoSign } from 'node:crypto';
+import { PROMPT_MAX } from '../src/client/approval-card.ts';
+import { boundGrantCard } from '../src/client/emission.ts';
 import { acceptedSigners, readOwnerSeat, ownerSeatAnswerBytes, ownerSignerLabel, ownerSeatFile, ownerSeatInbox, type OwnerSeatKeyStore } from '../src/client/owner-seat.ts';
 import { messageKeyOf, signDomain as signShared } from '../src/store/keys.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
@@ -20,6 +22,7 @@ import { registerAgent } from '../src/registry/agents.ts';
 import { keyOf } from '../src/store/keys.ts';
 import { storePath, writeApproval } from '../src/store/store.ts';
 import { fixtureBase } from './helpers.ts';
+import { seatOwner } from './helpers/owner-seat.ts';
 
 const TEAM_ID = 'cccccccccccc';
 const made: string[] = [];
@@ -119,7 +122,8 @@ function screen() {
   return { codes, notify: (_title: string, text: string) => { codes.push(/Code ([0-9]{6})/.exec(text)![1]!); return true; } };
 }
 
-const ask = (w: World, extra: string[] = []) => ['--client', 'grok-bot', '--entity', 'floor', '--public-key', w.grok.pubPath, '--request', ...extra];
+const plain = (w: World) => ['--client', 'grok-bot', '--entity', 'floor', '--public-key', w.grok.pubPath];
+const ask = (w: World, extra: string[] = []) => [...plain(w), '--request', ...(extra.includes('--seat') ? [] : ['--seat', 'orchestrator']), ...extra];
 
 async function requestOf(w: World, s: ReturnType<typeof screen>, extra: string[] = [], now?: Date) {
   const io = capture(w);
@@ -138,6 +142,135 @@ const SHAPE = (path: string) => {
   delete g.grant_id; delete g.issued;
   return g;
 };
+
+describe('plain client grant owner-seat approval', () => {
+  const now = new Date('2026-11-30T12:00:00Z');
+
+  for (const inbox of [false, true]) test(`the exact card issues a ${inbox ? 'send and replies' : 'send-only'} grant once`, async () => {
+    const w = world('plain');
+    const store = seatOwner(w.home);
+    const opts = { home: w.home, now, ownerSeatStore: store };
+    const keyPath = join(w.grok.dir, 'public  key.json');
+    writeFileSync(keyPath, readFileSync(w.grok.pubPath));
+    const argv = [...plain(w).slice(0, -1), keyPath, ...(inbox ? ['--inbox'] : [])];
+    const askIo = capture(w);
+    expect(await runGrant([...argv, '--request', '--reason', 'register the desktop assistant', '--json'], askIo.io, opts)).toBe(0);
+    const { target: id, choices } = JSON.parse(askIo.out());
+    expect(choices.find((choice: { id: string }) => choice.id === 'once').command).toBe(`team grant --execute ${id}`);
+    const record = JSON.parse(readFileSync(join(grantRequestsFolder(w.home), `${id}.json`), 'utf8')).grant_request;
+    expect(record.params).toMatchObject({ public_key: w.grok.pair.publicKey, expires: '2026-12-07T12:00:00.000Z', exact: { key_file: keyPath, key_dir: w.grok.dir, team_id: TEAM_ID } });
+    const hash = createHash('sha256').update(Buffer.from(w.grok.pair.publicKey, 'hex')).digest('hex');
+    const terms = `client grok-bot, entity floor — send to orchestrator@floor, ${inbox ? 'read its own replies' : 'no inbox'} — ends 2026-12-07 12:00:00.000 UTC`;
+    const change = `${terms} — key SHA-256 ${hash} — key folder ${JSON.stringify(w.grok.dir)} — team id ${TEAM_ID}`;
+    const shown = boundGrantCard(w.home, id, now);
+    expect(shown?.hash).toBe(record.params_sha256);
+    expect(shown?.summary.text).toBe(`${change} — reason register the desktop assistant`);
+    const writes = () => readdirSync(join(w.home, '.config', 'team', 'grants')).filter((name) => name.startsWith('cg_'));
+    const approve = [...argv, '--approval', id, '--json'];
+    expect(await runGrant(approve, capture(w).io, opts)).toBe(1);
+    expect(await runGrant(['--approve-as-owner-seat', id, 'always'], capture(w).io, opts)).toBe(1);
+    expect(store.prompts).toEqual([]);
+    expect(writes()).toEqual([]);
+    const answerIo = capture(w);
+    expect(await runGrant(['--approve-as-owner-seat', id, 'oui'], answerIo.io, opts), answerIo.err()).toBe(0);
+    expect(store.prompts).toEqual([`Issue a client grant — ${terms} — key SHA-256 ${hash.slice(0, 32)}`]);
+
+    const flipInbox = [...argv.filter((flag) => flag !== '--inbox'), ...(!inbox ? ['--inbox'] : []), '--approval', id];
+    expect(await runGrant(flipInbox, capture(w).io, opts)).toBe(1);
+    for (const wide of [['--team', 'floor'], ['--seat', 'orchestrator'], ['--expires', 'never'], ['--allow-grant'], ['--up'], ['--bundle', 'operator'], ['--execute', id]]) {
+      expect(await runGrant([...approve, ...wide], capture(w).io, opts)).toBe(2);
+    }
+    expect(await runGrant([...approve, '--dry-run'], capture(w).io, opts)).toBe(0);
+    expect(writes()).toEqual([]);
+
+    const done = capture(w);
+    expect(await runGrant(inbox ? ['--execute', id, '--json'] : approve, done.io, opts), done.err()).toBe(0);
+    expect(readClientGrant(w.home, JSON.parse(done.out()).target)).toMatchObject({ ok: true, grant: {
+      clientId: 'grok-bot', entity: 'floor', recipientSeat: 'orchestrator', keyId: w.grok.pair.keyId,
+      allowedOps: inbox ? ['send', 'messages'] : ['send'], expires: '2026-12-07T12:00:00.000Z',
+    } });
+    expect(await runGrant(approve, capture(w).io, opts)).toBe(1);
+    expect(writes()).toHaveLength(1);
+  });
+
+  test('a different key or too-short cap refuses without spending the answer, and approval keeps the original end', async () => {
+    const w = world('plain-changed');
+    const store = seatOwner(w.home);
+    const opts = { home: w.home, now, ownerSeatStore: store };
+    const original = readFileSync(w.grok.pubPath);
+    const short = writePolicySet(w.home, { level: 'entity', target: 'floor', name: 'client-grant-max-duration', value: 'send=2d' }, { now });
+    expect(short.ok).toBe(true);
+    const askIo = capture(w);
+    expect(await runGrant([...plain(w), '--request', '--json'], askIo.io, opts)).toBe(0);
+    const id = JSON.parse(askIo.out()).target;
+    expect(await runGrant(['--approve-as-owner-seat', id, 'oui'], capture(w).io, opts)).toBe(0);
+    const approve = [...plain(w), '--approval', id, '--json'];
+    const later = { ...opts, now: new Date(now.getTime() + 60_000) };
+    const changed = JSON.parse(original.toString());
+    changed.public_key = w.acme.pair.publicKey;
+    changed.key_id = w.acme.pair.keyId;
+    writeFileSync(w.grok.pubPath, JSON.stringify(changed));
+    const switched = capture(w);
+    expect(await runGrant(approve, switched.io, later)).toBe(1);
+    expect(switched.out()).toContain('hash mismatch');
+    const switchedExecute = capture(w);
+    expect(await runGrant(['--execute', id, '--json'], switchedExecute.io, later)).toBe(1);
+    expect(switchedExecute.out()).toContain('public key file changed');
+    writeFileSync(w.grok.pubPath, original);
+
+    const shorter = writePolicySet(w.home, { level: 'entity', target: 'floor', name: 'client-grant-max-duration', value: 'send=1d' }, { now });
+    expect(shorter.ok).toBe(true);
+    const capped = capture(w);
+    expect(await runGrant(approve, capped.io, later)).toBe(1);
+    expect(capped.out()).toContain('more than 1 day');
+    expect(writePolicySet(w.home, { level: 'entity', target: 'floor', name: 'client-grant-max-duration', value: 'send=4d' }, { now }).ok).toBe(true);
+    const done = capture(w);
+    expect(await runGrant(approve, done.io, later), done.out()).toBe(0);
+    expect(readClientGrant(w.home, JSON.parse(done.out()).target)).toMatchObject({ ok: true, grant: {
+      issued: '2026-11-30T12:01:00.000Z', expires: '2026-12-02T12:00:00.000Z',
+    } });
+  });
+
+  test('a plain request still needs the exact answer with conversational emission enabled', async () => {
+    const w = world('plain-denied');
+    const store = seatOwner(w.home);
+    conversational(w);
+    const notify = screen();
+    const opts = { home: w.home, now, ownerSeatStore: store, notify: notify.notify };
+    const requested = capture(w);
+    expect(await runGrant([...plain(w), '--request', '--json'], requested.io, opts)).toBe(0);
+    const id = JSON.parse(requested.out()).target;
+    expect(id).toMatch(/^gr_/);
+    expect(notify.codes).toEqual([]);
+    expect(await runGrant(['--approve-as-owner-seat', id, 'non'], capture(w).io, opts)).toBe(0);
+    const run = capture(w);
+    expect(await runGrant([...plain(w), '--approval', id, '--json'], run.io, opts)).toBe(1);
+    expect(run.out()).toContain('denied');
+    expect(readdirSync(join(w.home, '.config', 'team', 'grants')).filter((name) => name.startsWith('cg_'))).toEqual([]);
+  });
+
+  test('an overlong device prompt reports its length and signs nothing', async () => {
+    const w = world('plain-long');
+    const store = seatOwner(w.home);
+    const opts = { home: w.home, now, ownerSeatStore: store };
+    const client = 'c'.repeat(64);
+    const entity = 'e'.repeat(64);
+    const teams = join(w.home, '.config', 'team', 'teams.yaml');
+    writeFileSync(teams, readFileSync(teams, 'utf8').replace('project: floor', `project: ${entity}`).replace('entity: floor', `entity: ${entity}`));
+    writeFileSync(join(w.home, '.config', 'team', 'entities.yaml'), `${entity}:\n  clients:\n    ${client}:\n      seats: [orchestrator]\n`);
+    const asked = capture(w);
+    expect(await runGrant(['--client', client, '--entity', entity, '--public-key', w.grok.pubPath, '--inbox', '--request', '--json'], asked.io, opts), asked.out()).toBe(0);
+    const id = JSON.parse(asked.out()).target;
+    const shown = boundGrantCard(w.home, id, now);
+    if (shown === null) throw new Error('the grant card could not be read');
+    const length = shown.prompt.length;
+    expect(length).toBeGreaterThan(PROMPT_MAX);
+    const answer = capture(w);
+    expect(await runGrant(['--approve-as-owner-seat', id, 'oui'], answer.io, opts)).toBe(1);
+    expect(answer.err()).toContain(`${length} characters (device prompt holds ${PROMPT_MAX})`);
+    expect(store.prompts).toEqual([]);
+  });
+});
 
 describe('grant-emission: owner-terminal by default', () => {
   test('absent policy: a request is refused and the direct form still needs the owner terminal', async () => {

@@ -198,19 +198,18 @@ function quotedWordOf(command: string, word: ShellWord): QuotedWord | null {
   return openLen === null ? null : { quote, openLen };
 }
 
-/** Whether a script body runs the CLI as its command: its program word is `<binary>`, by name or
- *  path, given directly or after `exec` or `command` whose own options are none. */
+/** Match the CLI at a decoded program position, after an optional `exec` or `command`. */
+function cliProgramAt(binary: string, words: readonly ShellWord[], at: number): number {
+  if (words[at]?.text === 'exec' || words[at]?.text === 'command') {
+    at += 1;
+    if (words[at]?.text.startsWith('-') !== false) return -1;
+  }
+  return words[at]?.text.split('/').pop() === binary ? at : -1;
+}
+
 function startsWithCli(binary: string, command: string): boolean {
   const words = shellWords(command);
-  if (words === null) return false;
-  let at = programWordAt(words);
-  let program = words[at];
-  if (program !== undefined && (program.text === 'exec' || program.text === 'command')) {
-    at += 1;
-    program = words[at];
-    if (program === undefined || program.text.startsWith('-')) return false;
-  }
-  return program !== undefined && (program.text.split('/').pop() ?? program.text) === binary;
+  return words !== null && cliProgramAt(binary, words, programWordAt(words)) >= 0;
 }
 
 /** Whether a script word's raw source reaches the shell that runs it unchanged. The shell that
@@ -665,7 +664,11 @@ export function plainExecLine(command: string): string | null {
  *  exactly as a placement follows it ({@link placementOf}); a line nested deeper has no body.
  *  Null when the line has no shell command string, or one this reader cannot read through. */
 export type CliBody = { text: string; start: number; end: number };
-export function cliBodyOn(binary: string, command: string): CliBody | null {
+export function cliBodyOn(
+  binary: string,
+  command: string,
+  acceptsBody: (body: string) => boolean = (body) => startsWithCli(binary, body),
+): CliBody | null {
   let text = command;
   let offset = 0;
   for (let depth = 0; depth < 2; depth += 1) {
@@ -681,13 +684,36 @@ export function cliBodyOn(binary: string, command: string): CliBody | null {
     const openAt = found.word.start + proof.layer.openLen;
     if (text.slice(openAt, found.word.end - 1) !== proof.body) return null;
     const start = offset + openAt;
-    if (startsWithCli(binary, proof.body)) {
+    if (acceptsBody(proof.body)) {
       return { text: proof.body, start, end: start + proof.body.length };
     }
     offset = start;
     text = proof.body;
   }
   return null;
+}
+
+/** The proved body and its source-relative words for an argument rewrite. A caller that can
+ *  edit an existing literal argument through a wrapper supplies how to locate that CLI. */
+export function cliArgumentBodyOf(
+  binary: string,
+  command: string,
+  wrappedProgramAt: (words: readonly ShellWord[]) => number,
+): (CliBody & { words: readonly ShellWord[]; program: number; direct: boolean }) | null {
+  const programOf = (words: readonly ShellWord[]) => {
+    const direct = cliProgramAt(binary, words, programWordAt(words));
+    return direct >= 0 ? { program: direct, direct: true } : { program: wrappedProgramAt(words), direct: false };
+  };
+  const body = shellScriptWordOf(command) === null ? plainBodyOf(command)
+    : cliBodyOn(binary, command, (script) => {
+      const words = shellWords(script);
+      return words !== null && programOf(words).program >= 0;
+    });
+  if (body === null) return null;
+  const words = shellWords(body.text);
+  if (words === null) return null;
+  const match = programOf(words);
+  return match.program < 0 ? null : { ...body, words, ...match };
 }
 
 /** The text of the innermost shell script that runs the CLI, read through the decoded words of

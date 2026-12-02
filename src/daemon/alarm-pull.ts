@@ -6,6 +6,7 @@
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { configuredNodes } from '../commands/alarms.ts';
+import { hostedCommit } from '../host/request-scope.ts';
 
 export const ALARM_PULL_EVERY_MS = 20_000;
 const LAST_WAIT_MS = 5 * 60_000;
@@ -26,6 +27,7 @@ export type AlarmPullDeps = {
 export function realAlarmPull(home: string): () => Promise<{ ok: boolean; line: string }> {
   const cli = fileURLToPath(new URL('../cli.js', import.meta.url));
   return () => new Promise((settle) => {
+    hostedCommit('node:child_process.spawn');
     const child = spawn(process.execPath, [cli, 'alarms', 'pull'], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, HOME: home } });
     let text = '';
     child.stdout?.on('data', (chunk: Buffer) => { text += chunk.toString('utf8'); });

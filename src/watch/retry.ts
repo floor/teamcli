@@ -32,6 +32,7 @@ import { isBareShellPane } from '../send/daemon.ts';
 import { claimBindingIn, currentClaimIn, INBOX_FALLBACK_MS, INBOX_FALLBACK_REASON, inboxLive, receiptHeld } from '../mcp/inbox.ts';
 import { briefBindingOf, GENERAL_BRIEF_FROM } from '../launch/general-brief.ts';
 import { profileFor } from '../profiles/profile.ts';
+import { quotaSeat, accountQuotaHold } from '../quota/account-hold.ts';
 import {
   channelLaunchEnabled,
   CHANNEL_CONFIRM_MS,
@@ -56,7 +57,7 @@ import { deliverTrigger, draftNote, TRIGGER_TAKEN_NOTE, type DeliverHost } from 
 import { appendHistory } from '../send/history.ts';
 import { readTriggerLine } from '../send/native.ts';
 import { leadAckReceiptAt, recordStampAt, stampedSettled } from '../send/record.ts';
-import type { LeftoverClear, TypedWakeResult } from '../send/typed-wake.ts';
+import type { LeftoverClear, TypedWakeOptions, TypedWakeResult } from '../send/typed-wake.ts';
 import { markTaken } from '../send/taken.ts';
 import { verifiedPayloadOf, wakeTrigger } from '../send/wake.ts';
 import type { Live } from '../status/compare.ts';
@@ -88,7 +89,7 @@ export type RetrySources = {
    *  through which the watch's unread pass types, and only for a seat whose profile declares
    *  `typed_wake` and whose retry is on. Absent, the pass keeps its drop-file typed leg, whose
    *  own writer refuses in every real binding. */
-  typedWake?(pane: string, line: string, cli: string, session: string, options?: { beforeFirstKey?: () => boolean; beforeEachKey?: () => boolean; reportLine?: true; emptyBoxOnly?: true }): Promise<TypedWakeResult>;
+  typedWake?(pane: string, line: string, cli: string, session: string, options?: Pick<TypedWakeOptions, 'beforeFirstKey' | 'beforeEachKey' | 'reportLine' | 'emptyBoxOnly' | 'past' | 'grokPaneKeys'>): Promise<TypedWakeResult>;
   /** The one key path besides the typed wake: one clear of a box holding exactly the seat's own
    *  wake line (`clearLeftoverWake`). The raw `sendKey` stays refused. */
   clearWakeLine?(pane: string, cli: string, session: string, lines: readonly string[], options: { beforeEachKey?: () => boolean; claim?: (line: string) => boolean; emptyRows?: true; exitClear?: true }): Promise<LeftoverClear | null>;
@@ -297,15 +298,16 @@ function noteWake(
 }
 
 /** The watch's sources as the delivery sees one pane. */
-function hostOf(scene: RetryScene, pane: string): DeliverHost {
+function hostOf(scene: RetryScene, seat: Seat): DeliverHost {
+  const canWake = () => accountQuotaHold(scene.home, quotaSeat(scene.root, scene.session, seat), scene.now.getTime()) === undefined;
   return {
-    typeText: (id, text) => scene.sources.typeText(id, text, scene.session),
-    pressEnter: (id) => scene.sources.pressEnter(id, scene.session),
+    typeText: (id, text) => canWake() && scene.sources.typeText(id, text, scene.session),
+    pressEnter: (id) => canWake() && scene.sources.pressEnter(id, scene.session),
     status: (id) => scene.sources.status(id, scene.session),
     wait: (ms) => scene.sources.sleep(ms),
     readAnsi: (id) => scene.sources.screen(id, scene.session),
     ...(scene.sources.sendKey
-      ? { sendKey: (id: string, key: string) => scene.sources.sendKey!(id, key, scene.session) }
+      ? { sendKey: (id: string, key: string) => canWake() && scene.sources.sendKey!(id, key, scene.session) }
       : {}),
   };
 }
@@ -466,7 +468,7 @@ async function retryOne(scene: RetryScene, seat: Seat, pane: string, dropDir: st
     // refused while the retry goes on.
     if (channelSeat(scene, seat, dropDir)) holdChannelPush(scene, dropDir, drop);
     const began = Date.now();
-    const result = await deliverTrigger(hostOf(scene, pane), pane, line, seat.cli, {
+    const result = await deliverTrigger(hostOf(scene, seat), pane, line, seat.cli, {
       submitHeld: true,
       dropPath: liveRecordPath(dropDir, drop.id),
       receipt,
@@ -757,7 +759,9 @@ async function reofferQueuedDrop(
     markDropOffered(dropDir, drop);
     const line = queuedTriggerLine(scene, seat, dropDir, drop);
     if (line === null) return;
-    await wake(pane, line, seat.cli, scene.session);
+    await wake(pane, line, seat.cli, scene.session, {
+      beforeEachKey: () => accountQuotaHold(scene.home, quotaSeat(scene.root, scene.session, seat), scene.now.getTime()) === undefined,
+    });
   } finally {
     lock.release();
   }
@@ -769,6 +773,7 @@ async function reofferQueuedDrop(
  */
 export async function retryHeldDrops(scene: RetryScene): Promise<void> {
   for (const seat of scene.team.seats) {
+    if (accountQuotaHold(scene.home, quotaSeat(scene.root, scene.session, seat), scene.now.getTime()) !== undefined) continue;
     const dropDir = seatMailDirIn(scene.dir, scene.session, seat.name);
     const drops = readPending(dropDir);
     if (drops.length === 0) continue;

@@ -192,7 +192,7 @@ describe('who may raise', () => {
     const elsewhere = await raise(['release.ready', 'the release is ready'], where);
     expect(elsewhere.code).toBe(1);
     expect(elsewhere.err).toBe(
-      'team raise: the state records pane w9:p1 for seat lead in this session, not the pane this call is on: a lead stops the team and starts it again (`team down`, then `team up`)\n',
+      'team raise: the state records pane w9:p1 for seat lead in this session, not the pane this call is on: a lead stops the team and starts it again (`team down`, then `team up`; `team down --abandon` first where that stop leaves the seat)\n',
     );
   });
 });

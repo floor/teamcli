@@ -325,18 +325,15 @@ describe('the restart page, held to its command', () => {
     expect(ioBlocked.err).toBe('team restart: worker is blocked at a prompt, which team never answers; left as it is\n');
     expect(blocked.did.closed).toEqual([]);
 
-    // A screen the profile does not recognise is advice when herdr itself reports the seat
-    // idle: the workspace is closed without typing and the seat restarts. Only herdr's own
-    // busy word keeps the refusal.
+    // A screen the profile does not recognise authorises no close of a live CLI, whatever herdr
+    // reports: it waits for a capture that can be read, or for --abandon.
     const unknown = makeWorld('unknown');
     record(unknown.dir, { worker: 'pane-old' });
     const ioUnknown = testIo(unknown.root, { kind: 'owner' });
-    expect(await runRestart(['worker'], ioUnknown, unknown.sources)).toBe(0);
+    expect(await runRestart(['worker'], ioUnknown, unknown.sources)).toBe(1);
     expect(unknown.did.typed).toEqual([]);
-    expect(unknown.did.closed).toEqual(['ws-old']);
-    expect(ioUnknown.out).toContain('worker: input box: not read (the screen is not recognised)\n');
-    expect(ioUnknown.out).toContain('worker: screen: not recognised; herdr reports it idle; the workspace is closed without typing into it\n');
-    expect(ioUnknown.out).toContain('team restart: restarted worker; pane pane-old -> pane-new\n');
+    expect(unknown.did.closed).toEqual([]);
+    expect(ioUnknown.err).toContain('worker shows a screen the profile does not recognise; left as it is');
 
     // The same unread screen with herdr reporting a turn: the refusal stands, and the owner's
     // way out is named.

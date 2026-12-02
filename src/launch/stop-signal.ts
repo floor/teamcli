@@ -22,12 +22,13 @@
 // The stop is SIGTERM, then a wait for the pane to be back at its shell within the profile's exit
 // time, then at most one SIGKILL to that same verified pid. A CLI keeps its conversation on disk as
 // it goes, so a resume after a signal reads the same conversation as one after a typed exit.
-import { agentList, paneProcesses, type PaneProcesses } from '../herdr.ts';
+import { agentList, evictHerdrAgentList, evictHerdrPaneProcessInfo, paneForegroundCwd, paneProcesses, paneRead, workspacePanes, type PaneProcesses } from '../herdr.ts';
 import { processNameMatches } from '../clis.ts';
 import { readWithPs } from '../caller.ts';
 import { hostedCommit } from '../host/request-scope.ts';
 import { processStartOf } from './codex-endpoint.ts';
 import { paneHoldsOnlyShell, type LaunchedIdentity } from './identity.ts';
+import { linuxGrokProcesses, proveGrokProcess, type GrokIdentity, type GrokProcessReads } from './linux-grok.ts';
 
 /** What the stop knows of the seat's launch: the state's own record. */
 export type StopRecord = {
@@ -43,16 +44,25 @@ export type StopIo = {
   startOf(pid: number): number | null;
   /** A process's parent and command name, or null. Names only: arguments are never read. */
   readProcess(pid: number): { ppid: number; name: string } | null;
+  grokProcesses?: GrokProcessReads;
   /** Whether the terminal host names this seat on this pane, for a seat with no launch record. */
   namedHere(): boolean;
   /** Sends the signal. False when it could not be sent (the process is gone, or refused). */
   signal(pid: number, signal: 'SIGTERM' | 'SIGKILL'): boolean;
+  /** The pane's text now, for the close's shell prompt (src/launch/stop-guard.ts). Absent: no close. */
+  shellText?(): string | null;
+  /** The folder the pane's shell stands in, for a prompt that draws it. */
+  shellCwd?(): string | null;
+  /** The panes a workspace holds now, or null. Absent: no close. */
+  panesOf?(workspace: string): string[] | null;
   sleep(ms: number): Promise<void>;
   now(): number;
 };
 
+type SignalTarget = { pid: number; start: number | null; shell: number; grok?: GrokIdentity };
+
 export type StopTarget =
-  | { kind: 'target'; pid: number; start: number | null }
+  | ({ kind: 'target' } & SignalTarget)
   | { kind: 'gone' }
   | { kind: 'refused'; why: string };
 
@@ -83,6 +93,14 @@ export function stopTarget(record: StopRecord | undefined, processNames: readonl
       return refused('the pane shell was not born at the recorded instant');
     }
   }
+  if (launched?.grok !== undefined && processNames.includes('grok')) {
+    const grok = launched.grok;
+    if (!grok || !Number.isSafeInteger(grok.pid) || grok.pid === process.pid || grok.pid <= 1 || io.grokProcesses === undefined
+      || proveGrokProcess(pane, grok, io.grokProcesses, grok) === null) {
+      return refused('the recorded Grok process is no longer proven through its foreground sandbox');
+    }
+    return { kind: 'target', pid: grok.pid, start: null, shell: pane.shell, grok };
+  }
   const front = pane.foreground.filter((pid) => pid !== pane.shell && pid > 1 && pid !== process.pid);
   const named = (pid: number): boolean => {
     const node = io.readProcess(pid);
@@ -101,14 +119,15 @@ export function stopTarget(record: StopRecord | undefined, processNames: readonl
     if (recorded.length === 0) return refused('no process the launch recorded is in front of the pane shell');
     const anchor = launched.cli_anchor;
     if (anchor !== undefined && recorded.includes(anchor) && io.readProcess(anchor)?.ppid === pane.shell) {
-      return { kind: 'target', pid: anchor, start: born(anchor) ?? io.startOf(anchor) };
+      return { kind: 'target', pid: anchor, start: born(anchor) ?? io.startOf(anchor), shell: pane.shell };
     }
     const cli = recorded.filter(named);
     if (cli.length !== 1) return refused(cli.length === 0 ? 'no recorded process runs under the CLI\'s process names' : 'more than one recorded process runs under the CLI\'s process names');
     const pid = cli[0]!;
-    return { kind: 'target', pid, start: born(pid) ?? io.startOf(pid) };
+    return { kind: 'target', pid, start: born(pid) ?? io.startOf(pid), shell: pane.shell };
   }
-  return treeTarget(pane, processNames, io);
+  // A recorded shell of a pane the record names ties the pane; the guard asks the host's name.
+  return treeTarget(pane, processNames, io, recordedShell === undefined);
 }
 
 /** The pane's one foreground process that is a direct child of its shell under the CLI's process
@@ -123,13 +142,16 @@ function treeTarget(pane: PaneProcesses, processNames: readonly string[], io: St
   });
   if (cli.length !== 1) return refused(cli.length === 0 ? 'no process in front of the pane shell runs under the CLI\'s process names' : 'more than one process in front of the pane shell runs under the CLI\'s process names');
   const pid = cli[0]!;
-  return { kind: 'target', pid, start: io.startOf(pid) };
+  return { kind: 'target', pid, start: io.startOf(pid), shell: pane.shell };
 }
 
-/** The same pid, still the same process: in front of the same pane, at the same birth. */
-function stillTarget(target: { pid: number; start: number | null }, io: StopIo): boolean {
+/** The same pid, still the same process: in front of the same shell of the pane, at the same birth. */
+function stillTarget(target: SignalTarget, io: StopIo): boolean {
   const pane = io.processes();
-  if (pane === null || !pane.foreground.includes(target.pid)) return false;
+  if (target.grok !== undefined) {
+    return io.grokProcesses !== undefined && proveGrokProcess(pane, target.grok, io.grokProcesses, target.grok) !== null;
+  }
+  if (pane === null || pane.shell !== target.shell || !pane.foreground.includes(target.pid)) return false;
   return target.start === null || io.startOf(target.pid) === target.start;
 }
 
@@ -155,18 +177,24 @@ async function backAtShell(io: StopIo, seconds: number): Promise<boolean> {
 }
 
 /** Ends the seat's CLI: SIGTERM, a wait of `seconds` for the shell, then one SIGKILL to the same
- *  verified pid and a short wait. Nothing is typed. A refusal signals nothing. */
-export async function stopSeatProcess(record: StopRecord | undefined, processNames: readonly string[], seconds: number, io: StopIo, proven?: PaneProcesses | null): Promise<StopOutcome> {
+ *  verified pid and a short wait. Nothing is typed. A refusal signals nothing. `refusal` is the
+ *  caller's own proof of the seat, asked right before each of the two signals: a reason it names
+ *  ends the stop there. */
+export async function stopSeatProcess(record: StopRecord | undefined, processNames: readonly string[], seconds: number, io: StopIo, proven?: PaneProcesses | null, refusal?: (signal: 'SIGTERM' | 'SIGKILL') => string | null): Promise<StopOutcome> {
   const target = stopTarget(record, processNames, io, proven);
   if (target.kind === 'gone') return { ok: true, how: 'gone' };
   if (target.kind === 'refused') return { ok: false, why: `${target.why}; nothing was signalled` };
+  const before = refusal?.('SIGTERM') ?? null;
+  if (before !== null) return { ok: false, why: `${before}; nothing was signalled` };
   if (!stillTarget(target, io)) return { ok: false, why: 'the CLI process changed before the signal; nothing was signalled' };
   if (!io.signal(target.pid, 'SIGTERM')) {
     if (await backAtShell(io, 1)) return { ok: true, how: 'term', pid: target.pid };
     return { ok: false, why: `the stop signal to pid ${target.pid} could not be sent` };
   }
   if (await backAtShell(io, seconds)) return { ok: true, how: 'term', pid: target.pid };
-  // One escalation, to that same process only.
+  // One escalation, to that same process only, and only while the caller's proof still stands.
+  const still = refusal?.('SIGKILL') ?? null;
+  if (still !== null) return { ok: false, why: `${still}; pid ${target.pid} got SIGTERM and no SIGKILL` };
   if (!stillTarget(target, io)) {
     if (await backAtShell(io, 1)) return { ok: true, how: 'term', pid: target.pid };
     return { ok: false, why: `pid ${target.pid} left, and the pane was not back at its shell in ${seconds} s` };
@@ -181,10 +209,20 @@ export async function stopSeatProcess(record: StopRecord | undefined, processNam
 export function liveStopIo(session: string, pane: string, seat: string): StopIo {
   const aim = session === 'default' ? undefined : session;
   return {
-    processes: () => paneProcesses(pane, aim),
+    processes: () => {
+      evictHerdrPaneProcessInfo(pane, aim);
+      return paneProcesses(pane, aim);
+    },
     startOf: processStartOf,
+    ...(linuxGrokProcesses === undefined ? {} : { grokProcesses: linuxGrokProcesses }),
     readProcess: readWithPs,
-    namedHere: () => (agentList(aim) ?? []).some((agent) => agent.pane === pane && agent.name === seat),
+    namedHere: () => {
+      evictHerdrAgentList(aim);
+      return (agentList(aim) ?? []).some((agent) => agent.pane === pane && agent.name === seat);
+    },
+    shellText: () => paneRead(pane, 200, aim),
+    shellCwd: () => paneForegroundCwd(pane, aim),
+    panesOf: (workspace) => workspacePanes(workspace, aim),
     signal(pid, signal) {
       if (pid <= 1 || pid === process.pid) return false;
       try {

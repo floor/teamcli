@@ -10,7 +10,11 @@ import { runSendGrant, runStandingGrant } from '../permissions/manage.ts';
 export const USAGE = `Usage: team grant <seat> --scope <act,...> [--dry-run] [--json]
        team grant <seat|@team> --capabilities <cap,...> [--scope <path,...>] [--expires <date>] [--name <stem>] [--dry-run] [--json]
        team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] [--dry-run] [--json]
+       team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] --request [--reason <text>] [--json]
+       team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] --approval <request-id> [--dry-run] [--json]
        team grant --client <client-id> --entity <entity> --public-key <file> [--team <team>] [--seat <seat>] [--expires <ISO|never>] [--inbox] [--allow-grant] [--grant-entity <entity,...>] [--grant-project <project-id,...>] [--grant-team <team,...>] [--json]
+       team grant --client <client-id> --entity <entity> --public-key <file> [--inbox] --request [--reason <text>] [--json]
+       team grant --client <client-id> --entity <entity> --public-key <file> [--inbox] --approval <request-id> [--dry-run] [--json]
        team grant --client <client-id> --entity <entity> --public-key <file> --request [--team <team>] [--seat <seat>] [--expires <ISO|never>] [--inbox] [--allow-grant] [--grant-entity <entity,...>] [--grant-project <project-id,...>] [--grant-team <team,...>] [--json]
        team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --up [--down] [--expires <ISO|never>] [--json]
        team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --up [--down] --request [--expires <ISO|never>] [--json]
@@ -25,7 +29,7 @@ export const USAGE = `Usage: team grant <seat> --scope <act,...> [--dry-run] [--
        team grant --deny <request-id> [--json]
        team grant --add-owner-seat --team <team> --signer <name> [--entity <entity>] [--json]
        team grant --add-owner-signer --signer <name> --type <mac-keystore|webauthn> [--signer-public-key <hex>] [--credential-id <id>] [--rp-id <id>] [--json]
-       team grant --approve-as-owner-seat <request-id> <oui|always|non> [--signer <name>] [--assertion <file>] [--at <ISO>] [--json]
+       team grant --approve-as-owner-seat <gr_…|oa_…> <oui|always|non> [--signer <name>] [--assertion <file>] [--at <ISO>] [--json]
        team grant --owner-seat-inbox [--json]
        team grant --approvals [--json]
        team grant --revoke-approval <rule-id> [--json]
@@ -42,13 +46,14 @@ export default grant;
  * record: a seat names a registered agent and `@team` this project's team; the record is what the
  * gates read (src/permissions/manage.ts). With `--client` it writes the owner-signed client grant
  * the records module owns; `--allow-grant` makes it a master grant that carries `grant` and a scope.
- * Owner only in every form but one: `--client-request`, where a client presents its master grant
- * and a request signed with its key, and TeamCLI issues a sub-grant inside that master's scope.
+ * Owner only in every form but two: `--client-request`, where a client presents its master grant
+ * and a request signed with its key, and TeamCLI issues a sub-grant inside that master's scope;
+ * and the owner-seat `--request` / `--approval <id>` forms for send grants and plain client grants.
  */
 export async function runGrant(argv: string[], rawIo: Io, options: AuthorityEditOptions & GrantApprovalOptions = {}): Promise<number> {
   const io = cleanedIo(rawIo);
   const json = hasJsonFlag(argv);
-  const args = readArgs(argv, ['scope', 'capabilities', 'expires', 'name', 'from', 'to', 'client', 'entity', 'public-key', 'seat', 'team', 'via', 'key', 'grant-entity', 'grant-project', 'grant-team', 'execute', 'code', 'approve', 'deny', 'revoke-approval', 'answer', 'approve-as-owner-seat', 'signer', 'type', 'signer-public-key', 'credential-id', 'rp-id', 'assertion', 'at', 'bundle'], ['dry-run', 'inbox', 'json', 'allow-grant', 'client-request', 'request', 'approvals', 'add-owner-seat', 'owner-seat-inbox', 'add-owner-signer', 'up', 'down', 'send', 'events']);
+  const args = readArgs(argv, ['scope', 'capabilities', 'expires', 'name', 'from', 'to', 'client', 'entity', 'public-key', 'seat', 'team', 'via', 'key', 'grant-entity', 'grant-project', 'grant-team', 'execute', 'code', 'approve', 'deny', 'revoke-approval', 'answer', 'approve-as-owner-seat', 'signer', 'type', 'signer-public-key', 'credential-id', 'rp-id', 'assertion', 'at', 'bundle', 'approval', 'reason'], ['dry-run', 'inbox', 'json', 'allow-grant', 'client-request', 'request', 'approvals', 'add-owner-seat', 'owner-seat-inbox', 'add-owner-signer', 'up', 'down', 'send', 'events']);
   const dryRun = args.flags.has('dry-run');
   let result: 'ok' | 'refused' | 'invalid';
   const approval: GrantApprovalOptions = {
@@ -58,6 +63,9 @@ export async function runGrant(argv: string[], rawIo: Io, options: AuthorityEdit
   };
   const home = options.home ?? homedir();
   const alone = args.error === undefined && args.rest.length === 0 && args.values.client === undefined;
+  if (args.error === undefined && args.values.client === undefined && !args.flags.has('send') && (args.values.approval !== undefined || args.values.reason !== undefined)) {
+    return invocationFailure(rawIo, io, json, `--${args.values.approval !== undefined ? 'approval' : 'reason'} belongs to the owner-seat form of --send or a plain --client grant: use --request [--reason <text>], then --approval <request-id>`);
+  }
   if (args.error === undefined && args.flags.has('add-owner-seat') && args.values.team !== undefined && args.values.client === undefined && args.rest.length === 0) {
     result = runAddOwnerSeatMode(rawIo, io, args.values.team, json, home, approval, args);
   } else if (args.error === undefined && args.flags.has('add-owner-signer') && args.values.client === undefined && args.rest.length === 0) {
@@ -74,17 +82,26 @@ export async function runGrant(argv: string[], rawIo: Io, options: AuthorityEdit
     result = runListApprovalsMode(io, json, home);
   } else if (alone && args.values['revoke-approval'] !== undefined) {
     result = runRevokeApprovalMode(rawIo, io, args.values['revoke-approval'], json, home, approval);
-  } else if (args.values.execute !== undefined && args.error === undefined && args.rest.length === 0 && !args.flags.has('request') && !args.flags.has('client-request')) {
+  } else if (args.values.execute !== undefined && args.error === undefined && args.rest.length === 0 && !args.flags.has('request') && !args.flags.has('client-request') && args.values.approval === undefined && args.values.reason === undefined) {
     result = runExecuteGrantMode(rawIo, io, args, json, options.home ?? homedir(), approval);
   } else if (args.flags.has('send')) {
     const problem = sendInvocationProblem(args);
     if (problem !== null) return invocationFailure(rawIo, io, json, problem);
+    const request = args.flags.has('request');
+    const approvalId = args.values.approval;
     result = runSendGrant(rawIo, {
       from: args.values.from!,
       to: args.values.to!,
       expires: args.values.expires!,
       ...(args.values.name !== undefined ? { name: args.values.name } : {}),
-    }, { ...options, dryRun, json });
+    }, {
+      ...options,
+      dryRun,
+      json,
+      ...(request || approvalId !== undefined
+        ? { ask: { request, approval: approvalId, argv, ...(args.values.reason !== undefined ? { reason: args.values.reason } : {}) } }
+        : {}),
+    });
   } else if (args.values.client !== undefined) {
     result = runClientGrantMode(rawIo, io, args, json, options.home ?? homedir(), approval);
   } else {
@@ -135,12 +152,16 @@ function sendInvocationProblem(args: Args): string | null {
       return `--${value} belongs to another form; team grant --send writes one send grant from --from, --to and --expires`;
     }
   }
-  for (const flag of ['inbox', 'allow-grant', 'client-request', 'request', 'approvals', 'add-owner-seat', 'owner-seat-inbox', 'add-owner-signer', 'up', 'down', 'events'] as const) {
+  for (const flag of ['inbox', 'allow-grant', 'client-request', 'approvals', 'add-owner-seat', 'owner-seat-inbox', 'add-owner-signer', 'up', 'down', 'events'] as const) {
     if (args.flags.has(flag)) return `--${flag} belongs to another form; team grant --send writes one send grant from --from, --to and --expires`;
   }
   if (args.values.from === undefined) return '--from is required: the side the record admits as sender';
   if (args.values.to === undefined) return '--to is required: the side the record admits as receiver';
   if (args.values.expires === undefined) return '--expires is required: a send grant states when it stops';
+  // The owner-seat form: `--request` files the card, `--approval <id>` writes the answered grant.
+  if (args.flags.has('request') && args.values.approval !== undefined) return '--request asks the owner seat and --approval runs an answered request: pass one';
+  if (args.flags.has('request') && args.flags.has('dry-run')) return '--request records a card and writes nothing; --dry-run belongs to the owner\'s run and to --approval';
+  if (args.values.reason !== undefined && !args.flags.has('request')) return '--reason goes with --request: it is shown on the owner\'s card';
   return null;
 }
 

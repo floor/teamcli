@@ -499,6 +499,18 @@ function restartHost(made: World, opts: { screen?: string; upProcess?: (pane: st
     stopSession: () => true,
     deleteSession: () => true,
     kill: () => true,
+    // The dialog's pane as the close reads it: the recorded process in front, alone in its workspace.
+    stopIo: (session, pane) => ({
+      processes: () => upLaunch.processInfo?.(session, pane) ?? null,
+      startOf: () => 1,
+      readProcess: (pid) => (pid === 200 ? { ppid: 100, name: 'codex' } : { ppid: 1, name: 'zsh' }),
+      namedHere: () => true,
+      signal: () => { throw new Error('the dialog is never signalled'); },
+      shellText: () => opts.screen ?? FEATURE_SCREEN,
+      panesOf: () => [pane],
+      sleep: async () => {},
+      now: () => 0,
+    }),
     sleep: async () => {},
     now: () => NOW,
   };

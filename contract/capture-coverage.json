@@ -32,7 +32,7 @@
   "cells": {
     "antigravity": {
       "idle": {
-        "real": 9,
+        "real": 10,
         "constructed": 0,
         "undocumented": 0
       },
@@ -196,7 +196,7 @@
     },
     "codex": {
       "idle": {
-        "real": 9,
+        "real": 10,
         "constructed": 7,
         "undocumented": 0
       },
@@ -206,7 +206,7 @@
         "undocumented": 0
       },
       "unsent": {
-        "real": 20,
+        "real": 21,
         "constructed": 2,
         "undocumented": 0
       },
@@ -442,7 +442,7 @@
     },
     "grok": {
       "idle": {
-        "real": 6,
+        "real": 8,
         "constructed": 1,
         "undocumented": 0
       },
@@ -4185,6 +4185,12 @@
       "provenance": "constructed"
     },
     {
+      "file": "antigravity/background-tasks-idle.txt",
+      "cli": "antigravity",
+      "kind": "idle",
+      "provenance": "capture"
+    },
+    {
       "file": "claude-code/2.1.289/bash-mode-ansi.txt",
       "cli": "claude-code",
       "kind": "unknown",
@@ -5589,6 +5595,18 @@
       "provenance": "capture"
     },
     {
+      "file": "exit-typing/codex-exit-leftover-ansi.txt",
+      "cli": "codex",
+      "kind": "unsent",
+      "provenance": "capture"
+    },
+    {
+      "file": "exit-typing/codex-idle-agents-hint-ansi.txt",
+      "cli": "codex",
+      "kind": "idle",
+      "provenance": "capture"
+    },
+    {
       "file": "exit-typing/codex-idle-ansi.txt",
       "cli": "codex",
       "kind": "idle",
@@ -5842,6 +5860,18 @@
     },
     {
       "file": "grok/1.0.88/idle-hint-ansi.txt",
+      "cli": "grok",
+      "kind": "idle",
+      "provenance": "capture"
+    },
+    {
+      "file": "grok/help-improve-idle.txt",
+      "cli": "grok",
+      "kind": "idle",
+      "provenance": "capture"
+    },
+    {
+      "file": "grok/linux-idle.txt",
       "cli": "grok",
       "kind": "idle",
       "provenance": "capture"

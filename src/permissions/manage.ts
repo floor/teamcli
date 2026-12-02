@@ -22,6 +22,7 @@ import { join } from 'node:path';
 import type { AuthorityEditOptions, AuthorityEditResult } from '../authority-edit.ts';
 import { callerLabel, describeCaller, isOwner, walkCaller } from '../caller.ts';
 import { charterGate, passCharterOwner } from '../charter/check.ts';
+import { ownerRequestDoor } from '../client/owner-action-step.ts';
 import type { OwnerSeatKeyStore } from '../client/owner-seat.ts';
 import { devModeOwnerLiftAtCwd } from '../dev_mode.ts';
 import { readTeamConfig } from '../file/team-config.ts';
@@ -43,6 +44,7 @@ import {
   type GrantRequest,
   type RevocationRequest,
 } from './grants.ts';
+import { sendGrantNameOf } from '../send/grant-name.ts';
 import { planSendGrant, writeSendGrant } from '../send/grants.ts';
 
 /** A `team grant <seat|@team> --capabilities …` invocation, as far as its flags. */
@@ -191,6 +193,22 @@ export function runStandingGrant(rawIo: Io, edit: StandingGrantEdit, options: Au
 export type SendGrantEdit = { from: string; to: string; expires: string; name?: string };
 
 /**
+ * The owner-seat form of `team grant --send`: `--request` files the card, `--approval <id>` writes
+ * the grant the owner's signed answer names. `argv` is the line as typed, for the rerun line.
+ */
+export type SendGrantAsk = { request: boolean; approval: string | undefined; reason?: string; argv: readonly string[] };
+
+/** The team name a send-grant request binds: the record lives in the home's grants folder, which
+ *  is no team's. */
+export const SEND_GRANT_REQUEST_TEAM = 'send-grant';
+
+/** The words a send-grant request binds, from the validated record: its name, its pair and its
+ *  expiry. The owner's answer is bound to exactly these, and the card shows them. */
+export function sendGrantWords(record: { name: string; from: string; to: string; expires: string }): string[] {
+  return [`name=${record.name}`, `from=${record.from}`, `to=${record.to}`, `expires=${record.expires}`];
+}
+
+/**
  * Writes one owner-signed send grant: the record `team send`'s grant rule reads when it admits a
  * pair no other rule admits. The same gate as the standing grant — a charter block refuses, and a
  * caller that is not the owner refuses unless the dev-mode lift applies — because it writes the
@@ -198,8 +216,14 @@ export type SendGrantEdit = { from: string; to: string; expires: string; name?: 
  * team`) or `--name`, under the folder's reserved words; the record is signed with the owner's
  * approval key and written by `writeSendGrant`, never by this layer. A dry run refuses exactly
  * what a write refuses and prints the one record it would write.
+ *
+ * With `ask`, the owner-seat door stands in for the owner gate (src/client/owner-action-step.ts):
+ * any caller may file the card, which binds the validated name, pair and expiry and writes nothing
+ * else; the run with `--approval <id>` writes the same record the owner's own run writes, once,
+ * and only when the owner's signed answer names exactly these words. A charter block still refuses
+ * a caller that is not the owner, in both forms.
  */
-export function runSendGrant(rawIo: Io, edit: SendGrantEdit, options: AuthorityEditOptions & { ownerSeatStore?: OwnerSeatKeyStore } = {}): AuthorityEditResult {
+export function runSendGrant(rawIo: Io, edit: SendGrantEdit, options: AuthorityEditOptions & { ownerSeatStore?: OwnerSeatKeyStore; now?: Date; ask?: SendGrantAsk } = {}): AuthorityEditResult {
   const io = cleanedIo(rawIo);
   const json = Boolean(options.json);
   const caller = walkCaller(io);
@@ -214,8 +238,9 @@ export function runSendGrant(rawIo: Io, edit: SendGrantEdit, options: AuthorityE
     passCharterOwner(io, gate.message, { dir: join(io.cwd, '.agents'), command: 'grant', caller: callerLabel(caller) });
   }
   // A charter never admits a grant. A covered folder is not the owner's signature, and an
-  // entity-wide or cross-team grant has no one folder the charter can cover.
-  if (!isOwner(caller)) {
+  // entity-wide or cross-team grant has no one folder the charter can cover. The owner-seat form
+  // asks the owner's signed answer instead, below, once the record is validated.
+  if (options.ask === undefined && !isOwner(caller)) {
     const msg = `only the owner runs this, from a terminal outside herdr; this call is ${describeCaller(caller)}`;
     // The owner's dev-mode admission for exactly this gate.
     const lift = devModeOwnerLiftAtCwd(rawIo, { command: 'grant', gate: 'grant', refusal: msg, home: options.home ?? homedir() });
@@ -237,13 +262,28 @@ export function runSendGrant(rawIo: Io, edit: SendGrantEdit, options: AuthorityE
     return 'invalid';
   }
   const request = { name, from: edit.from, to: edit.to, expires: edit.expires };
-  const plan = planSendGrant(home, request);
+  const timing = options.now === undefined ? {} : { now: options.now };
+  const plan = planSendGrant(home, request, timing);
   if (!plan.ok) {
     if (json) writeJsonError(rawIo, 'grant.invalid', plainText(plan.why), null);
     else io.stderr(`team grant: ${plan.why}\n`);
     return 'invalid';
   }
   const record = plan.record;
+  if (options.ask !== undefined) {
+    // The card binds the record as validated, so the answer names the exact pair, expiry and name
+    // the write will sign; the run's own flags must validate to the same words, or it is refused.
+    const ask = options.ask;
+    const step = ownerRequestDoor(
+      'grant', 'team-send-grant', ask.argv,
+      { request: ask.request, approval: ask.approval, dry: Boolean(options.dryRun), json, ...(ask.reason === undefined ? {} : { reason: ask.reason }) },
+      io,
+      { home, ...(options.now === undefined ? {} : { now: () => options.now! }), ...(options.ownerSeatStore === undefined ? {} : { ownerSeatStore: options.ownerSeatStore }) },
+      { root: home, team: SEND_GRANT_REQUEST_TEAM, head: null, words: sendGrantWords(record) },
+    );
+    if (step.kind === 'requested') return 'ok';
+    if (step.kind !== 'admitted') return 'refused';
+  }
   if (options.dryRun) {
     const summary = `grant: would write the send grant ${record.name} from ${record.from} to ${record.to}; expires ${record.expires}`;
     if (json) {
@@ -260,7 +300,7 @@ export function runSendGrant(rawIo: Io, edit: SendGrantEdit, options: AuthorityE
     }
     return 'ok';
   }
-  const written = writeSendGrant(home, request);
+  const written = writeSendGrant(home, request, timing);
   if (!written.ok) {
     if (json) writeJsonError(rawIo, 'grant.invalid', plainText(written.why), null);
     else io.stderr(`team grant: ${written.why}\n`);
@@ -278,22 +318,6 @@ export function runSendGrant(rawIo: Io, edit: SendGrantEdit, options: AuthorityE
     io.stdout('grant: updated\n');
   }
   return 'ok';
-}
-
-/** The default name of a send grant: the pair as one slug, `seat-at-team-to-seat-at-team`, with
- *  the file-name alphabet and the 64-character cap. A pair whose slug empties falls back to a
- *  fixed word; the writer still checks it against the folder. */
-function sendGrantNameOf(from: string, to: string): string {
-  const slug = (side: string): string =>
-    side
-      .trim()
-      .toLowerCase()
-      .replace(/@/g, '-at-')
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '');
-  const joined = `${slug(from)}-to-${slug(to)}`.replace(/-+$/g, '');
-  if (joined === '' || joined === '-to-') return 'send-grant';
-  return joined.slice(0, 64).replace(/-+$/g, '') || 'send-grant';
 }
 
 /** Writes the revocation of the standing grant `edit.name`, or explains what a write would do. */

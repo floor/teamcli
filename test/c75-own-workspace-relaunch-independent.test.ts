@@ -461,6 +461,7 @@ describe('1. paneHoldsOnlyShell and restored pane at its shell relaunched in pla
       oldPane: {
         name: null,
         process: { shell: 199, foreground: [199] },
+        screen: '~/acme\n❯ ',
       },
     });
 
@@ -502,6 +503,7 @@ describe('1. paneHoldsOnlyShell and restored pane at its shell relaunched in pla
       oldPane: {
         name: null,
         process: { shell: RECORDED_PIDS.shell, foreground: [RECORDED_PIDS.shell] },
+        screen: '~/acme\n❯ ',
       },
     });
     const io = testIo(root, { kind: 'owner' });
@@ -593,6 +595,7 @@ describe('2. a pane holding a live CLI or an unsent line is never typed into', (
       oldPane: {
         name: null,
         process: { shell: RECORDED_PIDS.shell, foreground: [RECORDED_PIDS.shell] },
+        screen: '~/acme\n❯ ',
       },
     });
     const baseProcessInfo = world.sources.launch!.processInfo!;
@@ -625,6 +628,7 @@ describe('2. a pane holding a live CLI or an unsent line is never typed into', (
       oldPane: {
         name: null,
         process: { shell: RECORDED_PIDS.shell, foreground: [RECORDED_PIDS.shell] },
+        screen: '~/acme\n❯ ',
       },
     });
     const baseProcessInfo = world.sources.launch!.processInfo!;
@@ -744,6 +748,7 @@ describe('4. a failed replacement closes nothing', () => {
 
   test('closes nothing when the replacement pane stops short of ready at rename', async () => {
     seedRecordedSeat();
+    const recorded = seatStateOf();
     const world = makeSyntheticWorld({
       oldPane: { name: null, process: null },
       renameAgentOk: false,
@@ -754,7 +759,7 @@ describe('4. a failed replacement closes nothing', () => {
     expect(world.trace.runs).toHaveLength(1);
     expect(world.trace.closed).toEqual([]);
     expect(world.trace.stateAtClose).toEqual([]);
-    expect(seatStateOf()?.stage).toBe('launched');
+    expect(seatStateOf()).toEqual(recorded);
     expect(`${io.out}${io.err}`).toContain(
       `${SEAT}: its recorded workspace ${OLD_WS} was left as it is; the seat is not ready on a replacement\n`,
     );

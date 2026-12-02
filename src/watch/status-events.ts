@@ -22,7 +22,8 @@
 //    source and are never handed to `herdr agent wait`.
 // 3. Status waiters are strictly read-only and never send text or keys into any pane.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { homedir } from 'node:os';
+import { join, relative } from 'node:path';
 import type { TeamFile } from '../file/types.ts';
 import {
   isHerdrAgentStatus,
@@ -38,6 +39,7 @@ import {
 import { leadSeatsOf, recipientsForEvent, type TeamRoutingRoles } from '../bus/kinds.ts';
 import { GENERAL_BRIEF_FROM, GENERAL_BRIEF_SHA256 } from '../launch/general-brief.ts';
 import { logLine } from '../log.ts';
+import { probeUnreadWork } from '../mcp/inbox.ts';
 import { ALARM_PIN_STANDING, queueAlarm } from '../alarms/outbox.ts';
 import { appendEvent, eventLogPath, type EventAppendInput, type SignedEventRecord } from '../bus/log.ts';
 import { writeRuntimeMailboxRecord } from '../bus/owner.ts';
@@ -45,6 +47,8 @@ import { readEntityOrchestrator } from '../bus/seats.ts';
 import type { BusPublishOutcome } from '../bus/server.ts';
 import { EVENT_THRESHOLDS } from '../policy/events.ts';
 import { herdrUnreliable } from '../profiles/index.ts';
+import { heldWakeRefusal } from '../quota/limit-reset.ts';
+import { quotaSeat, accountQuotaHold, quotaRefusalOf } from '../quota/account-hold.ts';
 import { readTeams, teamIdOf } from '../registry/teams.ts';
 import { isReadOrCleared, readRecord, RECEIPT_STATUSES, sameFolder, verifyRecord, type StatusContext } from '../send/record.ts';
 import { readState } from '../state.ts';
@@ -500,6 +504,8 @@ export type SeatStatusEngine = {
   refresh(next: TeamFile): void;
 };
 
+type OpenWorkOptions = { project?: string; home?: string; lead?: string };
+
 /** The first kind of work `seatName` has open on disk under `root`, in words, or null:
  *  1. Active lease in `.agents/leases/<id>.json` (`lease.seat === seatName && Date.parse(lease.until) > atMs`)
  *  2. Assigned worktree (`worktrees[task].seat === seatName`) or temporary seat task in `.agents/state.json`
@@ -517,7 +523,18 @@ export function seatOpenWorkOnDisk(
   session: string,
   seatName: string,
   atMs: number,
-  options?: { project?: string; home?: string; lead?: string },
+  options?: OpenWorkOptions,
+): string | null {
+  return openWorkOnDisk(root, session, seatName, atMs, options);
+}
+
+function openWorkOnDisk(
+  root: string,
+  session: string,
+  seatName: string,
+  atMs: number,
+  options?: OpenWorkOptions,
+  alarmMail?: (mailDir: string, context: StatusContext, excluded: (id: string) => boolean) => boolean,
 ): string | null {
   const agentsDir = existsSync(join(root, '.agents')) ? join(root, '.agents') : root;
 
@@ -560,67 +577,71 @@ export function seatOpenWorkOnDisk(
     // Ignore unreadable state.
   }
 
-  // 3. Unacked message drop in `.agents/send-drops/<session>/<seatName>`.
-  //
-  // A receipt or a brief record settles a name only when this checkout's message key proves it; a
-  // home with no usable key proves nothing, so every name left below is still work.
-  const keyState = messageKeyState(options?.home);
-  const key = keyState.kind === 'key' ? keyState.key : undefined;
   const context: StatusContext = { to: seatName, root, session, ...(options?.lead === undefined ? {} : { lead: options.lead }) };
-  // E7b revision 3: the seat's stamped folder holds work too (src/queue/mail-tree.ts).
-  for (const dropDir of seatListingDirs(seatMailDirIn(agentsDir, session, seatName))) {
-    if (existsSync(dropDir)) {
-      try {
-        for (const name of readdirSync(dropDir)) {
-          if (
-            name.startsWith('.')
-            || name.startsWith('work-')
-            || name.endsWith('.pending')
-            || name.endsWith('.delivered')
-            || name.endsWith('.closed.json')
-            // The mark a send leaves beside a record it posted to the seat's webhook adapter: the
-            // wake already happened, and the name is no unacked message. Its claim, while the post
-            // is in flight, is the same kind of note.
-            || name.endsWith('.posted')
-            || name.endsWith('.posting')
-            || RECEIPT_STATUSES.some((status) => name.endsWith(`.${status}.json`))
-            || (briefId !== undefined && name === briefId)
-            || supersededBriefs.has(name)
-          ) {
-            continue;
-          }
-          if (key !== undefined) {
-            // The seat took this message: a signed read or reply receipt verifies for its id, this
-            // seat, this checkout and this session — or a lead's clearance settles it for a seat
-            // that is not coming back. A tampered, foreign-key or other-session receipt is not a
-            // read, and the name stays work.
-            if (isReadOrCleared(dropDir, name, context, key)) continue;
-            // Every delivery of this build's brief is the launch's, not assigned work: the current
-            // id is skipped above from the claim, and a superseded id the state no longer lists is
-            // recognized from the record itself — same key, same sender, same checkout, same
-            // delivered body. The key is the home's, shared by every checkout it serves, so the
-            // record's root must name this checkout too; another checkout's brief is not work this
-            // seat has taken.
-            const held = readRecord(join(dropDir, name), name);
+  if (alarmMail === undefined) {
+    // 3. Unacked message drop in `.agents/send-drops/<session>/<seatName>`.
+    //
+    // A receipt or a brief record settles a name only when this checkout's message key proves it; a
+    // home with no usable key proves nothing, so every name left below is still work.
+    const keyState = messageKeyState(options?.home);
+    const key = keyState.kind === 'key' ? keyState.key : undefined;
+    // E7b revision 3: the seat's stamped folder holds work too (src/queue/mail-tree.ts).
+    for (const dropDir of seatListingDirs(seatMailDirIn(agentsDir, session, seatName))) {
+      if (existsSync(dropDir)) {
+        try {
+          for (const name of readdirSync(dropDir)) {
             if (
-              held.ok
-              && held.record !== null
-              && held.record.payload.to === seatName
-              && held.record.payload.session === session
-              && sameFolder(held.record.payload.root, root)
-              && held.record.payload.from === GENERAL_BRIEF_FROM
-              && held.record.payload.brief_sha256 === GENERAL_BRIEF_SHA256
-              && verifyRecord(held.record, key)
+              name.startsWith('.')
+              || name.startsWith('work-')
+              || name.endsWith('.pending')
+              || name.endsWith('.delivered')
+              || name.endsWith('.closed.json')
+              // The mark a send leaves beside a record it posted to the seat's webhook adapter: the
+              // wake already happened, and the name is no unacked message. Its claim, while the post
+              // is in flight, is the same kind of note.
+              || name.endsWith('.posted')
+              || name.endsWith('.posting')
+              || RECEIPT_STATUSES.some((status) => name.endsWith(`.${status}.json`))
+              || (briefId !== undefined && name === briefId)
+              || supersededBriefs.has(name)
             ) {
               continue;
             }
+            if (key !== undefined) {
+              // The seat took this message: a signed read or reply receipt verifies for its id, this
+              // seat, this checkout and this session — or a lead's clearance settles it for a seat
+              // that is not coming back. A tampered, foreign-key or other-session receipt is not a
+              // read, and the name stays work.
+              if (isReadOrCleared(dropDir, name, context, key)) continue;
+              // Every delivery of this build's brief is the launch's, not assigned work: the current
+              // id is skipped above from the claim, and a superseded id the state no longer lists is
+              // recognized from the record itself — same key, same sender, same checkout, same
+              // delivered body. The key is the home's, shared by every checkout it serves, so the
+              // record's root must name this checkout too; another checkout's brief is not work this
+              // seat has taken.
+              const held = readRecord(join(dropDir, name), name);
+              if (
+                held.ok
+                && held.record !== null
+                && held.record.payload.to === seatName
+                && held.record.payload.session === session
+                && sameFolder(held.record.payload.root, root)
+                && held.record.payload.from === GENERAL_BRIEF_FROM
+                && held.record.payload.brief_sha256 === GENERAL_BRIEF_SHA256
+                && verifyRecord(held.record, key)
+              ) {
+                continue;
+              }
+            }
+            return 'unread mail';
           }
-          return 'unread mail';
+        } catch {
+          // Ignore unreadable directory.
         }
-      } catch {
-        // Ignore unreadable directory.
       }
     }
+  } else if (alarmMail(seatMailDirIn(agentsDir, session, seatName), context, (id) => id === briefId || supersededBriefs.has(id))) {
+    return 'unread mail';
   }
 
   // 4. Open `work.claimed` in `events.jsonl` (store or `.agents`) not yet closed by `work.done` or `work.released`.
@@ -672,7 +693,7 @@ export function seatHasAssignedWorkOnDisk(
   session: string,
   seatName: string,
   atMs: number,
-  options?: { project?: string; home?: string; lead?: string },
+  options?: OpenWorkOptions,
 ): boolean {
   return seatOpenWorkOnDisk(root, session, seatName, atMs, options) !== null;
 }
@@ -770,29 +791,35 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
   const assignedSeatSet = input.assignedSeats !== undefined
     ? (input.assignedSeats instanceof Set ? input.assignedSeats : new Set(input.assignedSeats))
     : undefined;
+  const unreadableMailLogged = new Set<string>();
 
   function hasAssignedWorkForSeat(seatName: string, atMs: number): boolean {
-    if (input.hasAssignedWork !== undefined && input.hasAssignedWork(seatName, atMs)) return true;
-    if (assignedSeatSet !== undefined && assignedSeatSet.has(seatName)) return true;
-    if (
-      input.root !== undefined
-      && seatHasAssignedWorkOnDisk(input.root, session, seatName, atMs, {
-        project: team.project,
-        home: input.home,
-        lead: team.orchestrator,
-      })
-    ) {
-      return true;
-    }
-    return false;
+    if (input.hasAssignedWork?.(seatName, atMs) || assignedSeatSet?.has(seatName)) return true;
+    return input.root !== undefined && seatHasAssignedWorkOnDisk(input.root, session, seatName, atMs, {
+      project: team.project, home: input.home, lead: team.orchestrator,
+    });
   }
 
   /** What the seat has open, in words, or null: the injected readings first, then the disk. */
   function openWorkOfSeat(seatName: string, atMs: number): string | null {
     if (input.hasAssignedWork !== undefined && input.hasAssignedWork(seatName, atMs)) return 'assigned work';
     if (assignedSeatSet !== undefined && assignedSeatSet.has(seatName)) return 'assigned work';
-    if (input.root === undefined) return null;
-    return seatOpenWorkOnDisk(input.root, session, seatName, atMs, { project: team.project, home: input.home, lead: team.orchestrator });
+    const root = input.root;
+    if (root === undefined) return null;
+    return openWorkOnDisk(root, session, seatName, atMs, {
+      project: team.project, home: input.home, lead: team.orchestrator,
+    }, (mailDir, context, excluded) => {
+      const mail = probeUnreadWork(mailDir, context, input.home ?? homedir(), excluded);
+      for (const folder of mail.unreadable) {
+        if (unreadableMailLogged.has(folder)) continue;
+        try {
+          logLine(join(root, '.agents'), 'watch', team.orchestrator,
+            `${seatName}: unread mail is unknown because ${relative(root, folder)} could not be read`, new Date(atMs));
+          unreadableMailLogged.add(folder);
+        } catch { /* The log is best effort. */ }
+      }
+      return mail.kind === 'unread';
+    });
   }
 
   /** The whole team's idle episode: when its last seat went idle, and whether it was told. */
@@ -816,7 +843,17 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
     // judged by its status: that gate is about typing, not about work.
     const working = input.nativeWorking?.() ?? new Set<string>();
     let since = 0;
+    const quota = new Set<string>();
+    const dir = input.root === undefined ? undefined : join(input.root, '.agents');
     for (const seat of members) {
+      const scope = input.root === undefined ? undefined : quotaSeat(input.root, session, seat);
+      const refusal = dir === undefined ? undefined : quotaRefusalOf(input.home, scope, heldWakeRefusal(dir, session, seat.name));
+      const hold = accountQuotaHold(input.home, scope, atMs) ?? (refusal?.quota === true ? refusal : undefined);
+      if (hold !== undefined) {
+        quota.add(seat.name);
+        since = Math.max(since, hold.since);
+        continue;
+      }
       const state = states.get(seat.name)!;
       const quiet = quietSince.get(seat.name);
       if ((state.status !== 'idle' && state.status !== 'done') || quiet === undefined || working.has(seat.name)) {
@@ -835,10 +872,11 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
     const open: string[] = [];
     for (const seat of members) {
       const what = openWorkOfSeat(seat.name, atMs);
-      if (what !== null) open.push(`${seat.name} (${what})`);
+      if (what !== null) open.push(`${seat.name} (${what}${quota.has(seat.name) ? ', out of quota' : ''})`);
     }
     if (open.length === 0) return;
-    const why = `every seat, the lead included, has been idle for ${minutes(atMs - since)} minutes with open work: ${open.join('; ')}`;
+    const word = quota.size === 0 ? 'idle' : 'idle or out of quota';
+    const why = `every seat, the lead included, has been ${word} for ${minutes(atMs - since)} minutes with open work: ${open.join('; ')}`;
     const outcome = climbUnreadLead({
       home: input.home, root: input.root, project: team.project, seat: team.orchestrator,
       episode: new Date(since).toISOString().replace(/[^0-9A-Za-z]/g, ''), why, at: new Date(atMs).toISOString(),

@@ -9,7 +9,6 @@ import { recipientsForEvent } from '../src/bus/kinds.ts';
 import { runStatus, type StatusSources } from '../src/commands/status.ts';
 import { draftsOfBusRecord } from '../src/events/envelope.ts';
 import { EVENT_ROUTING_DEFAULTS } from '../src/policy/events.ts';
-import { DONE_WORDS } from '../src/status/compare.ts';
 import { unreadIdle } from '../src/launch/unread.ts';
 import type { EventPayload } from '../src/bus/log.ts';
 import { testIo } from './helpers.ts';
@@ -73,24 +72,23 @@ describe('team status', () => {
     now: () => NOW,
   });
 
-  test('a done seat reads as finished, not yet seen in the table; the document keeps done and says seen: false', async () => {
+  // The status design of 2026-11-28: herdr's done folds into ready. A finished turn nobody has
+  // looked at is as free as an idle one, and STATE is one word of a closed set, the same in the
+  // table and the document.
+  test('a done seat reads ready in the table and the document alike, exactly as an idle one', async () => {
     const dir = project();
     const table = testIo(dir, { kind: 'owner' });
     await runStatus([], table, { ...sources('done'), home: dir });
-    // The fixture's seat is parked, so its row adds that after the words.
-    expect(table.out).toMatch(/codex-acme\s+finished, not yet seen, parked/);
-    const doc = testIo(dir, { kind: 'owner' });
-    await runStatus(['--json'], doc, { ...sources('done'), home: dir });
-    const row = (JSON.parse(doc.out) as { rows: { name: string; state: string }[] }).rows.find((one) => one.name === 'codex-acme');
-    expect(row?.state).toBe('done, parked');
-    expect((row as { seen?: boolean } | undefined)?.seen).toBe(false);
-    const idleDoc = testIo(dir, { kind: 'owner' });
-    await runStatus(['--json'], idleDoc, { ...sources('idle'), home: dir });
-    const idleRow = (JSON.parse(idleDoc.out) as { rows: { name: string; state: string; seen?: boolean }[] }).rows.find((one) => one.name === 'codex-acme');
-    expect(idleRow).toMatchObject({ state: 'idle, parked', seen: true });
-    const idle = testIo(dir, { kind: 'owner' });
-    await runStatus([], idle, { ...sources('idle'), home: dir });
-    expect(idle.out).toMatch(/codex-acme\s+idle/);
-    expect(idle.out).not.toContain(DONE_WORDS);
+    // The fixture's seat is parked, so its row adds that after the word.
+    expect(table.out).toMatch(/codex-acme\s+ready, parked/);
+    expect(table.out).not.toContain('finished, not yet seen');
+    for (const status of ['done', 'idle']) {
+      const doc = testIo(dir, { kind: 'owner' });
+      await runStatus(['--json'], doc, { ...sources(status), home: dir });
+      const row = (JSON.parse(doc.out) as { rows: { name: string; state: string; seen?: boolean }[] }).rows.find((one) => one.name === 'codex-acme');
+      expect(row).toMatchObject({ state_text: 'ready, parked', seat_condition: { state: 'ready', reason: null } });
+      // Deprecated, kept for one build: herdr's own word and whether a person has seen the turn.
+      expect(row).toMatchObject({ state: `${status}, parked`, seen: status === 'idle' });
+    }
   });
 });

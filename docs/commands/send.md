@@ -554,16 +554,23 @@ same folder the standing create-grants live in), naming the pair it admits and w
 
 ```json
 {
-  "send": { "from": "builder-1@labs", "to": "orchestrator@<entity>" },
+  "version": 2,
+  "send": { "from": "builder-1@labs", "to": "lead@<entity>" },
   "expires": "2026-10-17T00:00:00Z",
   "signature": "9f2c…"
 }
 ```
 
 `from` is the sender's agent id, `seat@team` or `session/seat`. `to` is the receiver in the same
-spellings, a bare seat (the sender's own team's), or the reserved `orchestrator@<entity>`: the lead
-seat of a team of the sender's own entity, resolved at the target's team, and never a team of
-another entity. The file's stem is the record's name; the send's header and dry run print it.
+spellings, a bare seat (the sender's own team's), or the reserved lead address: `lead@<team>` is
+that team's lead and `lead@<entity>` any team lead of the entity — the seat holding `leads`,
+whatever its name, never a seat named `lead`, and only inside the sender's own entity (another
+entity's lead is refused). `orchestrator@<team>` is the plain seat address, the seat named
+`orchestrator` of that team. A record with no `version` was written before the lead address
+(signed under `team-send-grant-v1`) and keeps the reading it was signed with: its
+`orchestrator@<name>` is read as `lead@<name>`, and the re-issue line prints it so. The version is
+bound by the signature, so editing it out of a record, or into one, leaves a record that does not
+verify. The file's stem is the record's name; the send's header and dry run print it.
 
 The record is read only once the rules above have refused, and it admits the send only when its
 `from` names the caller's own agent record — a grant naming another agent never admits this
@@ -820,7 +827,7 @@ message's signed steps in order.
 | sent (channel) | 0 | `<seat>: sent (channel) (<n> ms); <delivery>` on stdout, for the channel leg: the seat's own inbox server wrote the push notification and its `<id>.channel-push.json` marker, and the record's pending marker waits for the seat's signed receipt; the client acknowledges nothing at the transport, so this line is never a read |
 | sent (unconfirmed) | 0 | `<seat>: sent (unconfirmed) (webhook, <n> ms); webhook delivery unknown: <reason>` on stdout, for the sender-posted webhook leg whose answer was never read: the post may have been taken, the history records `via: webhook` with `sent (unconfirmed)`, and the claim keeps its place so no later pass posts the same record again |
 | queued, not woken | 0 | `<seat>: queued, not woken (drop, <n> ms); <delivery>` on stdout, for the drop leg: the message is the signed 0600 record and its `<id>.pending` marker in the seat's drop folder, no receipt has come back yet, and nothing was typed — the seat's delivery class is pull-only or none, so nothing on the sender's side wakes it and the words say so; the seat's own read promotes it to `delivered (read)` later |
-| queued | 0 | `<seat>: queued: delivery <n> will follow (re-send until acked); do not resend (id <id>)` on stdout, when an active root has durably stored a stamped Claude message owned by the re-send scheduler; `<n>` is the next delivery number in its readable copy history, and reporting it reserves no copy |
+| queued | 0 | `<seat>: queued: delivery <n> will follow (up to two automatic reoffers); do not resend (id <id>)` on stdout, when an active root has durably stored a stamped Claude message owned by the re-send scheduler; `<n>` is the next delivery number in its readable copy history, and reporting it reserves no copy |
 | queued (receiver busy) | 0 | `<seat>: queued (receiver busy) (<leg>, <n> ms; id <id>); <delivery>` on stdout, when another command holds the seat's lock: the leg named on the line wrote the signed record and its marker without typing, and the delivery follows when the seat is free — the id is the one it keeps |
 | answered | 0 | `<seat>: answered` and the reply on stdout |
 | held | 1 | `team send: <seat>: held: <reason>` on stderr — a hold the walk itself sees; a socket frame that later sits at the receiving dialog is the daemon's to record, and the send has already ended `delivered (socket)` |
@@ -866,7 +873,8 @@ invocation or team file can't be read.
 A Claude message on an active root can return `queued`, exit 0, when no live leg took it:
 the stamped record is durable and belongs to the re-send scheduler. It prints the next delivery
 number and asks the sender not to resend. The scheduler offers a typed pointer when the channel
-is unproven, then re-sends until the recipient acknowledges, replies, or a lead clears it. This
+is unproven. At most two automatic reoffers follow the initial send. The recipient can still
+acknowledge or reply to a message in the inbox after those reoffers. This
 acceptance makes no claim that the message was delivered or read. Under `--json`, the action
 has `status: "queued"` and `next_delivery: <n>` alongside its sent id. The history records
 `queued, not woken`. Dark roots, unstamped records, human or webhook seats, and other CLI kinds

@@ -363,9 +363,21 @@ describe('o, open the pane', () => {
     expect(f.calls.filter((call) => call === 'lock').length).toBe(1);
   });
 
-  test('the pane is gone: fail closed, nothing focused, nothing closed, the state kept', async () => {
+  test('a pane the agent list leaves out but its workspace still holds is not gone', async () => {
+    // A CLI the multiplexer has no agent kind for can be missing from `agent list` while its
+    // pane is there: it is read as the unnamed pane it is, and every later check still runs.
     OWN_CLOCK.reset();
     const f = fake({ keys: ['o'], agents: [] });
+    const result = await runPause(input(), f.host);
+    expect(result).not.toMatchObject({ reason: 'its waiting pane is gone' });
+    expect(f.calls).toContain('panes:w2');
+    expect(f.calls.filter((call) => call.startsWith('close:')).length).toBe(0);
+  });
+
+  test('the pane is gone: fail closed, nothing focused, nothing closed, the state kept', async () => {
+    OWN_CLOCK.reset();
+    // Gone from the agent list and from its workspace: no read finds it.
+    const f = fake({ keys: ['o'], agents: [], panes: [] });
     const result = await runPause(input(), f.host);
     expect(result).toMatchObject({ kind: 'left out', reason: 'its waiting pane is gone' });
     expect((result as { detail: string }).detail).toContain('team remove beta --keep');
@@ -493,7 +505,7 @@ describe('s, skip the seat', () => {
 
   test('a pane that is no longer the seat is refused: nothing closed', async () => {
     OWN_CLOCK.reset();
-    const f = fake({ keys: ['s'], agents: [], state: { current: { stage: 'launched', pane: 'w2:p1', workspace: 'w2' } } });
+    const f = fake({ keys: ['s'], agents: [], panes: [], state: { current: { stage: 'launched', pane: 'w2:p1', workspace: 'w2' } } });
     expect(await runPause(input(), f.host)).toMatchObject({ kind: 'left out', reason: 'its waiting pane is gone' });
     expect(f.calls.filter((call) => call.startsWith('close:')).length).toBe(0);
     expect(f.calls).not.toContain('drop');
@@ -783,6 +795,7 @@ describe('the polled prompt (coordinator policy)', () => {
     OWN_CLOCK.reset();
     const f = polled();
     f.agents = [];
+    f.panes = [];
     const result = await runPause(input(), f.host);
     expect(result).toMatchObject({ kind: 'left out', reason: 'its waiting pane is gone' });
     expect(f.calls.filter((call) => call.startsWith('close:')).length).toBe(0);

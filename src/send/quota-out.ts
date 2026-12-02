@@ -12,6 +12,7 @@
 // or a prompt the composer cannot read leaves the wall. This preflight does not read the
 // status row on its own: a row with quota left and no current prompt is still the wall the
 // reader named.
+import { limitStateOf, type LimitContext } from '../quota/limit-reset.ts';
 import { TOKEN_SKIP } from '../quota/token-fallback.ts';
 import { readScreen, type Reset } from '../watch/screen.ts';
 
@@ -23,11 +24,13 @@ export type QuotaOut = { reset: Reset | null; outOfTokens?: true; reason?: strin
  *  undefined or null is no read at all, and never a wall. A rate-limit reading stands. The
  *  screen reader has already dropped a limit line it can place above a readable prompt whose
  *  status row shows quota left in every window; this function does not drop one the reader
- *  kept. */
-export function quotaOutOf(cli: string, text: string | null | undefined): QuotaOut | null {
+ *  kept. With `limits`, a wall whose own reset is past (src/quota/limit-reset.ts) stops no send:
+ *  the message is kept, and one wake finds out. Without it, a wall holds: no typed leg crosses
+ *  one on its own. */
+export function quotaOutOf(cli: string, text: string | null | undefined, limits?: LimitContext): QuotaOut | null {
   if (text === null || text === undefined || text === '') return null;
   const screen = readScreen(cli, text);
-  if (screen.kind !== 'rate limit') return null;
+  if (screen.kind !== 'rate limit' || limitStateOf(cli, text, screen, limits) === 'unproven') return null;
   if (screen.reason === 'out of tokens') return { reset: null, outOfTokens: true };
   return screen.reason === undefined ? { reset: screen.reset } : { reset: screen.reset, reason: screen.reason };
 }

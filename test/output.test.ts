@@ -585,6 +585,17 @@ describe('src/output/ — JSON envelope, error writer, and schema validation', (
           value: null,
           resumed: { by: 'owner', at: '2026-10-04T09:00:00.000Z', stops: [{ seat: 'lead' }] },
         }),
+        jsonEnvelope('team.resume', {
+          format: 1 as const,
+          dry_run: false,
+          status: 'quota-cleared',
+          action_summary: 'cleared quota hold for account paid',
+          project: 'beacon',
+          session: 'beacon',
+          target: 'seat',
+          value: 'worker',
+          quota: { name: 'paid', scope: 'account' },
+        }),
       ],
       'team.agents': [
         jsonEnvelope('team.agents', {

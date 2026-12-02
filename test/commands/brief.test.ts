@@ -816,7 +816,7 @@ describe('the prune', () => {
       code: 1,
       out: '',
       err: `team brief prune: the state records pane ${PANE.lead as string} for seat lead in this session, not the pane this call is on: `
-        + 'a lead stops the team and starts it again (`team down`, then `team up`)\n',
+        + 'a lead stops the team and starts it again (`team down`, then `team up`; `team down --abandon` first where that stop leaves the seat)\n',
     });
     expect(snapshot()).toEqual(before);
     expect(existsSync(marker)).toBe(true);

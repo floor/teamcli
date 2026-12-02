@@ -1,4 +1,4 @@
-// `team send` across the entity's machines (FLO-1665), asked before the ordinary send resolves a
+// `team send` across the entity's machines, asked before the ordinary send resolves a
 // `<seat>@<team>` that no team of this machine answers:
 //
 //   - on the machine the entity's main orchestrator runs on, the placed main orchestrator's send

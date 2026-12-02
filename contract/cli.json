@@ -2189,6 +2189,18 @@
             },
             {
               "hidden": false,
+              "name": "--dry-run",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--from",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
               "name": "--general",
               "repeatable": false,
               "takesValue": true
@@ -2224,6 +2236,12 @@
               "takesValue": false
             },
             {
+              "hidden": false,
+              "name": "--when-idle",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
               "hidden": true,
               "name": "-h",
               "repeatable": false,
@@ -2235,18 +2253,41 @@
           "positionals": [
             {
               "name": "path",
-              "optional": false,
+              "optional": true,
               "repeatable": false
             },
             {
               "name": "value",
-              "optional": false,
+              "optional": true,
+              "repeatable": false
+            },
+            {
+              "name": "effort-path",
+              "optional": true,
+              "repeatable": false
+            },
+            {
+              "name": "level",
+              "optional": true,
+              "repeatable": false
+            },
+            {
+              "name": "assignment",
+              "optional": true,
+              "repeatable": false
+            },
+            {
+              "name": "more-assignments",
+              "optional": true,
               "repeatable": false
             }
           ],
           "subcommands": [],
           "usage": [
             "team config set <path> <value>",
+            "team config set <effort-path> <level> [--dry-run] [--when-idle] [--json]",
+            "team config set <assignment> [<more-assignments>] [--dry-run] [--when-idle] [--json]",
+            "team config set --from <yaml> [--dry-run] [--when-idle] [--json]",
             "team config set <path> <value> --request [--reason <text>] [--json]",
             "team config set <path> <value> --approval <request-id> [--json]",
             "team config set <path> <value> --general <grant.json> --key <client.key> [--json]"
@@ -2333,6 +2374,9 @@
         "team config keys [<level>] [--json]",
         "team config get <path> [--json]",
         "team config set <path> <value>",
+        "team config set <effort-path> <level> [--dry-run] [--when-idle] [--json]",
+        "team config set <assignment> [<more-assignments>] [--dry-run] [--when-idle] [--json]",
+        "team config set --from <yaml> [--dry-run] [--when-idle] [--json]",
         "team config unset <path>",
         "team config set <path> <value> --request [--reason <text>] [--json]",
         "team config set <path> <value> --approval <request-id> [--json]",
@@ -3817,6 +3861,12 @@
         },
         {
           "hidden": false,
+          "name": "--approval",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
           "name": "--approvals",
           "repeatable": false,
           "takesValue": false
@@ -3997,6 +4047,12 @@
         },
         {
           "hidden": false,
+          "name": "--reason",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
           "name": "--request",
           "repeatable": false,
           "takesValue": false
@@ -4104,7 +4160,11 @@
         "team grant <seat> --scope <act,...> [--dry-run] [--json]",
         "team grant <seat|@team> --capabilities <cap,...> [--scope <path,...>] [--expires <date>] [--name <stem>] [--dry-run] [--json]",
         "team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] [--dry-run] [--json]",
+        "team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] --request [--reason <text>] [--json]",
+        "team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] --approval <request-id> [--dry-run] [--json]",
         "team grant --client <client-id> --entity <entity> --public-key <file> [--team <team>] [--seat <seat>] [--expires <ISO|never>] [--inbox] [--allow-grant] [--grant-entity <entity,...>] [--grant-project <project-id,...>] [--grant-team <team,...>] [--json]",
+        "team grant --client <client-id> --entity <entity> --public-key <file> [--inbox] --request [--reason <text>] [--json]",
+        "team grant --client <client-id> --entity <entity> --public-key <file> [--inbox] --approval <request-id> [--dry-run] [--json]",
         "team grant --client <client-id> --entity <entity> --public-key <file> --request [--team <team>] [--seat <seat>] [--expires <ISO|never>] [--inbox] [--allow-grant] [--grant-entity <entity,...>] [--grant-project <project-id,...>] [--grant-team <team,...>] [--json]",
         "team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --up [--down] [--expires <ISO|never>] [--json]",
         "team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --up [--down] --request [--expires <ISO|never>] [--json]",
@@ -4119,7 +4179,7 @@
         "team grant --deny <request-id> [--json]",
         "team grant --add-owner-seat --team <team> --signer <name> [--entity <entity>] [--json]",
         "team grant --add-owner-signer --signer <name> --type <mac-keystore|webauthn> [--signer-public-key <hex>] [--credential-id <id>] [--rp-id <id>] [--json]",
-        "team grant --approve-as-owner-seat <request-id> <oui|always|non> [--signer <name>] [--assertion <file>] [--at <ISO>] [--json]",
+        "team grant --approve-as-owner-seat <gr_…|oa_…> <oui|always|non> [--signer <name>] [--assertion <file>] [--at <ISO>] [--json]",
         "team grant --owner-seat-inbox [--json]",
         "team grant --approvals [--json]",
         "team grant --revoke-approval <rule-id> [--json]",
@@ -7236,6 +7296,12 @@
       "flags": [
         {
           "hidden": false,
+          "name": "--approval",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
           "name": "--dry-run",
           "repeatable": false,
           "takesValue": false
@@ -7272,6 +7338,18 @@
         },
         {
           "hidden": false,
+          "name": "--reason",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
+          "name": "--request",
+          "repeatable": false,
+          "takesValue": false
+        },
+        {
+          "hidden": false,
           "name": "--session",
           "repeatable": false,
           "takesValue": true
@@ -7294,7 +7372,9 @@
       ],
       "subcommands": [],
       "usage": [
-        "team register <seat> [--session <name>] [--pane <id>] [--dry-run] [--json]"
+        "team register <seat> [--session <name>] [--pane <id>] [--dry-run] [--json]",
+        "team register <seat> --pane <id> --request [--reason <text>] [--json]",
+        "team register <seat> --pane <id> --approval <oa_id> [--dry-run] [--json]"
       ],
       "who": {
         "gate": "owner-or-own-team",
@@ -7472,21 +7552,9 @@
       "flags": [
         {
           "hidden": false,
-          "name": "--general",
-          "repeatable": false,
-          "takesValue": true
-        },
-        {
-          "hidden": false,
           "name": "--help",
           "repeatable": false,
           "takesValue": false
-        },
-        {
-          "hidden": false,
-          "name": "--key",
-          "repeatable": false,
-          "takesValue": true
         },
         {
           "hidden": true,
@@ -7521,12 +7589,6 @@
             },
             {
               "hidden": false,
-              "name": "--general",
-              "repeatable": false,
-              "takesValue": true
-            },
-            {
-              "hidden": false,
               "name": "--help",
               "repeatable": false,
               "takesValue": false
@@ -7536,12 +7598,6 @@
               "name": "--json",
               "repeatable": false,
               "takesValue": false
-            },
-            {
-              "hidden": false,
-              "name": "--key",
-              "repeatable": false,
-              "takesValue": true
             },
             {
               "hidden": true,
@@ -7590,12 +7646,6 @@
             },
             {
               "hidden": false,
-              "name": "--general",
-              "repeatable": false,
-              "takesValue": true
-            },
-            {
-              "hidden": false,
               "name": "--help",
               "repeatable": false,
               "takesValue": false
@@ -7605,12 +7655,6 @@
               "name": "--json",
               "repeatable": false,
               "takesValue": false
-            },
-            {
-              "hidden": false,
-              "name": "--key",
-              "repeatable": false,
-              "takesValue": true
             },
             {
               "hidden": false,
@@ -7672,12 +7716,6 @@
             },
             {
               "hidden": false,
-              "name": "--general",
-              "repeatable": false,
-              "takesValue": true
-            },
-            {
-              "hidden": false,
               "name": "--help",
               "repeatable": false,
               "takesValue": false
@@ -7687,12 +7725,6 @@
               "name": "--json",
               "repeatable": false,
               "takesValue": false
-            },
-            {
-              "hidden": false,
-              "name": "--key",
-              "repeatable": false,
-              "takesValue": true
             },
             {
               "hidden": true,
@@ -7735,12 +7767,6 @@
             },
             {
               "hidden": false,
-              "name": "--general",
-              "repeatable": false,
-              "takesValue": true
-            },
-            {
-              "hidden": false,
               "name": "--help",
               "repeatable": false,
               "takesValue": false
@@ -7750,12 +7776,6 @@
               "name": "--json",
               "repeatable": false,
               "takesValue": false
-            },
-            {
-              "hidden": false,
-              "name": "--key",
-              "repeatable": false,
-              "takesValue": true
             },
             {
               "hidden": false,
@@ -7803,12 +7823,6 @@
             },
             {
               "hidden": false,
-              "name": "--general",
-              "repeatable": false,
-              "takesValue": true
-            },
-            {
-              "hidden": false,
               "name": "--help",
               "repeatable": false,
               "takesValue": false
@@ -7818,12 +7832,6 @@
               "name": "--json",
               "repeatable": false,
               "takesValue": false
-            },
-            {
-              "hidden": false,
-              "name": "--key",
-              "repeatable": false,
-              "takesValue": true
             },
             {
               "hidden": true,
@@ -7866,12 +7874,6 @@
             },
             {
               "hidden": false,
-              "name": "--general",
-              "repeatable": false,
-              "takesValue": true
-            },
-            {
-              "hidden": false,
               "name": "--help",
               "repeatable": false,
               "takesValue": false
@@ -7881,12 +7883,6 @@
               "name": "--json",
               "repeatable": false,
               "takesValue": false
-            },
-            {
-              "hidden": false,
-              "name": "--key",
-              "repeatable": false,
-              "takesValue": true
             },
             {
               "hidden": false,
@@ -7940,12 +7936,6 @@
             },
             {
               "hidden": false,
-              "name": "--general",
-              "repeatable": false,
-              "takesValue": true
-            },
-            {
-              "hidden": false,
               "name": "--help",
               "repeatable": false,
               "takesValue": false
@@ -7955,12 +7945,6 @@
               "name": "--json",
               "repeatable": false,
               "takesValue": false
-            },
-            {
-              "hidden": false,
-              "name": "--key",
-              "repeatable": false,
-              "takesValue": true
             },
             {
               "hidden": true,
@@ -8412,6 +8396,12 @@
         },
         {
           "hidden": false,
+          "name": "--quota",
+          "repeatable": false,
+          "takesValue": false
+        },
+        {
+          "hidden": false,
           "name": "--seat",
           "repeatable": false,
           "takesValue": true
@@ -8441,6 +8431,7 @@
       "subcommands": [],
       "usage": [
         "team resume [<name>] [--seat <seat>] [--team <team>] [--all] [--json]",
+        "team resume --quota --seat <seat> [--json]",
         "team resume --client <grant-file> --key <client-key> [--team <team>] [--json]"
       ],
       "who": {

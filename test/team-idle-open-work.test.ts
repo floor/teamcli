@@ -4,13 +4,17 @@
 // new episode. A team with no open work, a team with a seat at work, and the entity's own main team
 // (whose lead is the orchestrator to tell) send nothing. Homes, registries and screens are synthetic.
 import { afterEach, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { validateTeamFile } from '../src/file/validate.ts';
 import type { TeamFile } from '../src/file/types.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { climbTargetFindings } from '../src/commands/doctor.ts';
+import { GENERAL_BRIEF_SHA256, generalBriefRecord } from '../src/launch/general-brief.ts';
+import { probeUnreadWork } from '../src/mcp/inbox.ts';
+import { signRecord } from '../src/send/record.ts';
+import { emptySession, updateState } from '../src/state.ts';
 import { createSeatStatusEngine, type StatusClimb, type StatusSource } from '../src/watch/status-events.ts';
 
 const MIN = 60_000;
@@ -95,6 +99,105 @@ function engineOf(at: { root: string; home: string }, clock: { now: number }, op
 }
 
 const idleNotices = (climbs: StatusClimb[]): StatusClimb[] => climbs.filter((one) => one.id.startsWith('evt-team-idle-'));
+const MAIL_ID = '6ab62771-6dfc-4905-839c-04870c592447';
+const mailFolder = (root: string, tree = 'send-drops'): string => join(root, '.agents', tree, 'crew', 'worker-1');
+
+function writeSignedMail(at: { root: string; home: string }, folder: string, id = MAIL_ID): void {
+  mkdirSync(folder, { recursive: true });
+  const record = signRecord({
+    kind: 'message', id, root: at.root, session: 'crew', to: 'worker-1', to_id: null,
+    at: new Date(T0).toISOString(), body: 'There is work to do.', from: 'lead', from_id: null,
+    rule: 'test', thread: id,
+  }, at.home, { stamp: false });
+  writeFileSync(join(folder, id), JSON.stringify(record));
+}
+
+for (const mail of ['archive only', 'archived signed drop', 'old plaintext drop', 'signed unread drop'] as const) {
+  test(`team-idle mail: ${mail}`, async () => {
+    const at = world();
+    const dropDir = mailFolder(at.root);
+    mkdirSync(dropDir, { recursive: true });
+    if (mail === 'archive only') {
+      mkdirSync(join(dropDir, 'archive', '2026-11'), { recursive: true });
+    } else if (mail === 'archived signed drop') {
+      writeSignedMail(at, join(dropDir, 'archive', '2026-11'));
+    } else if (mail === 'old plaintext drop') {
+      writeFileSync(join(dropDir, MAIL_ID), 'from lead\n\nAn older plaintext message.\n');
+    } else {
+      writeSignedMail(at, dropDir);
+    }
+
+    const climbs: StatusClimb[] = [];
+    const engine = engineOf(at, { now: T0 }, () => false, climbs);
+    await engine.observe('lead', 'idle', T0, 'p0', '');
+    await engine.observe('worker-1', 'idle', T0, 'p1', '');
+    await engine.tick(T0 + 10 * MIN);
+    expect(idleNotices(climbs).map((notice) => notice.text)).toEqual(mail === 'signed unread drop'
+      ? ['crew: every seat, the lead included, has been idle for 10 minutes with open work: worker-1 (unread mail)']
+      : []);
+  });
+}
+
+test('a current launch brief stays out of the count and real mail beside it still raises the alarm', async () => {
+  const at = world();
+  const folder = mailFolder(at.root);
+  const incarnation = 'inc_000000000012';
+  const brief = generalBriefRecord({ to: 'worker-1', root: at.root, session: 'crew', at: new Date(T0).toISOString(), incarnation });
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, brief.id), JSON.stringify(signRecord(brief, at.home, { stamp: false })));
+  updateState(join(at.root, '.agents'), (state) => {
+    const session = state.sessions.crew ??= emptySession();
+    session.briefs = { 'worker-1': {
+      id: brief.id, at: brief.at, incarnation, epoch: 'run_000000000012', sha256: GENERAL_BRIEF_SHA256,
+      attempt: 0, stage: 'ready', superseded: [],
+    } };
+  });
+  const climbs: StatusClimb[] = [];
+  const engine = engineOf(at, { now: T0 }, () => false, climbs);
+  await engine.observe('lead', 'idle', T0, 'p0', '');
+  await engine.observe('worker-1', 'idle', T0, 'p1', '');
+  await engine.tick(T0 + 10 * MIN);
+  expect(idleNotices(climbs)).toHaveLength(0);
+  writeSignedMail(at, folder);
+  await engine.tick(T0 + 11 * MIN);
+  expect(idleNotices(climbs)[0]?.text).toContain('worker-1 (unread mail)');
+});
+
+for (const [bad, good] of [['send-drops', 'send-stamped'], ['send-stamped', 'send-drops']] as const) {
+  test(`an unreadable ${bad} is logged once and cannot hide readable mail`, async () => {
+    const at = world();
+    const unreadable = mailFolder(at.root, bad);
+    mkdirSync(join(unreadable, '..'), { recursive: true });
+    writeFileSync(unreadable, 'not a directory');
+    const climbs: StatusClimb[] = [];
+    const engine = engineOf(at, { now: T0 }, () => false, climbs);
+    await engine.observe('lead', 'idle', T0, 'p0', '');
+    await engine.observe('worker-1', 'idle', T0, 'p1', '');
+    await engine.tick(T0 + 10 * MIN);
+    await engine.tick(T0 + 11 * MIN);
+    expect(idleNotices(climbs)).toHaveLength(0);
+    writeSignedMail(at, mailFolder(at.root, good));
+    await engine.tick(T0 + 12 * MIN);
+    expect(idleNotices(climbs)[0]?.text).toContain('worker-1 (unread mail)');
+    const log = readFileSync(join(at.root, '.agents', 'team.log'), 'utf8');
+    expect(log.split('\n').filter((line) => line.includes('unread mail is unknown'))).toHaveLength(1);
+    expect(log).toContain(`.agents/${bad}/crew/worker-1 could not be read`);
+  });
+}
+
+test('the unread-work probe stops examining candidates after the first verified message', () => {
+  const at = world();
+  const folder = mailFolder(at.root);
+  writeSignedMail(at, folder);
+  writeSignedMail(at, folder, '6ab62771-6dfc-4905-839c-04870c592448');
+  let examined = 0;
+  const result = probeUnreadWork(folder, { to: 'worker-1', root: at.root, session: 'crew' }, at.home, () => {
+    examined += 1;
+    return false;
+  });
+  expect(result).toEqual({ kind: 'unread', unreadable: [] });
+  expect(examined).toBe(1);
+});
 
 test('every seat idle past team_idle with open work: the entity\'s orchestrator is told once, with what is open', async () => {
   const at = world();

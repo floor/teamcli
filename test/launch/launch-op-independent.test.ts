@@ -126,7 +126,7 @@ describe('must-fix 3: the relaunch types only once the CLI has left the foregrou
   const MISSING = `claude --resume ${SES}`;
   const SCREEN = `${MISSING}\nNo conversation found with session ID: ${SES}\n❯ `;
 
-  function relauncher(front: string[] | null | 'unread', back: boolean | null) {
+  function relauncher(front: string[] | null | 'unread', back: boolean | null, panes?: ReturnType<NonNullable<Host['processInfo']>>) {
     const runs: string[] = [];
     const typed: string[] = [];
     const host = baseHost({
@@ -135,6 +135,7 @@ describe('must-fix 3: the relaunch types only once the CLI has left the foregrou
       classify: () => 'unknown',
       paneText: () => SCREEN,
       shellBack: () => back,
+      processInfo: () => panes ?? null,
       ...(front === 'unread' ? {} : { foreground: () => front }),
     });
     const steps: Step[] = [
@@ -170,18 +171,17 @@ describe('must-fix 3: the relaunch types only once the CLI has left the foregrou
   });
 
   test('a bare shell in front lets it run once, and the fresh line carries no resume', async () => {
-    const { runs, typed, done } = relauncher(['zsh'], false);
+    const { runs, typed, done } = relauncher(['zsh'], false, { shell: 100, foreground: [100] });
     await done;
     expect(runs.length).toBe(2);
     expect(runs[1]).not.toContain('--resume');
     expect(typed).toEqual([]);
   });
 
-  test('an empty foreground is the CLI gone: the relaunch runs', async () => {
-    const { runs, typed, done } = relauncher([], false);
+  test('an empty foreground cannot prove the shell', async () => {
+    const { runs, typed, done } = relauncher([], false, { shell: 100, foreground: [] });
     await done;
-    expect(runs.length).toBe(2);
-    expect(runs[1]).not.toContain('--resume');
+    expect(runs.length).toBe(1);
     expect(typed).toEqual([]);
   });
 
@@ -192,11 +192,10 @@ describe('must-fix 3: the relaunch types only once the CLI has left the foregrou
     expect(typed).toEqual([]);
   });
 
-  test('the host reading the shell back is enough without a process read', async () => {
+  test('the host reading the shell back cannot stand in for its process identity', async () => {
     const { runs, done } = relauncher('unread', true);
     await done;
-    expect(runs.length).toBe(2);
-    expect(runs[1]).not.toContain('--resume');
+    expect(runs.length).toBe(1);
   });
 });
 
@@ -331,4 +330,21 @@ describe('wrapper scenes: a foreground pid is not a CLI', () => {
     await done;
     expect(out.join('')).toBe('alpha: ready');
   });
+});
+
+
+test('idle readiness records the current foreground when an earlier CLI was cached', async () => {
+  const recorded: number[][] = [];
+  const host = baseHost({
+    foreground: () => ['grok'],
+    processInfo: (_session, _pane, fresh) => ({ shell: 100, foreground: [fresh ? 201 : 200] }),
+    processStartOf: () => 123,
+    readProcess: () => ({ ppid: 100, name: 'grok' }),
+    record: (_seat, patch) => { if (patch.launched) recorded.push(patch.launched.cli); },
+  });
+  await executePlan([{
+    kind: 'wait', text: 'wait for the seat',
+    do: { do: 'idle', seat: 'worker', label: 'worker', pane: 'p1', cli: 'grok', command: 'grok', seconds: 1, repairLine: 'team up' },
+  }], 'acme', host);
+  expect(recorded).toEqual([[201]]);
 });

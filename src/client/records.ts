@@ -1014,6 +1014,52 @@ export function resolveEntityCoordinator(
   };
 }
 
+/** The client key the owner points `--public-key` at: the public half written by keygen, or
+ *  the private key file itself, from which the public half is read and never printed. */
+export type ClientPublicInput = {
+  publicKey: string;
+  keyId: string;
+  keyDir: string;
+};
+
+function objectOf(text: string): Record<string, unknown> | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+}
+
+/** Reads one client key directory's public half (or its private key, for the public half). */
+export function clientPublicInput(arg: string, cwd: string): { ok: true; key: ClientPublicInput } | { ok: false; why: string } {
+  const path = resolve(cwd, arg);
+  let text: string;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch (error) {
+    return { ok: false, why: `the client key file ${path} cannot be read (${(error as NodeJS.ErrnoException).code ?? 'unreadable'})` };
+  }
+  const record = objectOf(text);
+  if (record === null) return { ok: false, why: `the client key file ${path} is not a client key` };
+  if (typeof record.private === 'string') {
+    let derived: { publicKey: string; keyId: string };
+    try {
+      derived = publicRawOf(record.private);
+    } catch {
+      return { ok: false, why: `the client key file ${path} does not parse as an Ed25519 key` };
+    }
+    return { ok: true, key: { ...derived, keyDir: dirname(path) } };
+  }
+  if (typeof record.public_key !== 'string' || !CLIENT_PUBLIC_KEY_PATTERN.test(record.public_key)) {
+    return { ok: false, why: `the client key file ${path} carries no 64-hex Ed25519 public key` };
+  }
+  const keyDir = typeof record.key_dir === 'string' ? record.key_dir : dirname(path);
+  const keyId = typeof record.key_id === 'string' ? record.key_id : keyIdOf(record.public_key);
+  return { ok: true, key: { publicKey: record.public_key, keyId, keyDir } };
+}
+
 export type ClientGrantPlan = { ok: true; grant: ClientGrantRecord } | { ok: false; why: string };
 
 /** Validates one grant and builds the record a write signs — an id is minted only by the write. */
@@ -1102,13 +1148,22 @@ export function writeClientGrant(
 ): { ok: true; grant: ClientGrantRecord; path: string } | { ok: false; why: string } {
   const plan = planClientGrant(home, request, options);
   if (!plan.ok) return plan;
+  return publishClientGrant(home, plan, options.key);
+}
+
+/** Publishes a validated plan without re-resolving its recipient or its terms after approval. */
+export function publishClientGrant(
+  home: string,
+  plan: Extract<ClientGrantPlan, { ok: true }>,
+  signingKey?: KeyObject,
+): { ok: true; grant: ClientGrantRecord; path: string } | { ok: false; why: string } {
   const folder = clientGrantsFolder(home);
   try {
     mkdirSync(folder, { recursive: true, mode: 0o700 });
   } catch {
     return refusal(`the grants folder "${folder}" cannot be created`);
   }
-  const key = options.key ?? keyOf(home);
+  const key = signingKey ?? keyOf(home);
   for (let attempt = 0; attempt < 3; attempt++) {
     const grant: ClientGrantRecord = { ...plan.grant, grantId: clientGrantId() };
     const disk = onDiskGrant(grant);

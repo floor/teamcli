@@ -53,7 +53,7 @@ export type Screen =
                                      // and this screen; an operator's to act on otherwise
   | { kind: 'vendor notice' }        // the CLI's own notice, an update screen for one: carried
                                      // only by a captured, versioned record, and never answered
-  | { kind: 'provider error'; reason?: 'model' | 'repeated-api-error'; status?: string } // the
+  | { kind: 'provider error'; reason?: 'model' | 'repeated-api-error'; status?: string; wakeRefusal?: true } // the
                                      // CLI's provider failed mid-response and the prompt is back:
                                      // a transient error, never typed into; `model`: the turn
                                      // failed on the model itself (a launch or model fault, never
@@ -156,6 +156,18 @@ export function classifyComposer(cli: string | ScreenData, lines: string[], opti
   return composeLines(data, linesFor(data, lines), options);
 }
 
+/** What the CLI's own input box holds under a provider error or a usage wall drawn above it:
+ *  `idle` (empty, or its own placeholder), `unsent`, or `unknown` where no box can be read. Every
+ *  other reading of the composer refuses under such a row, so that nothing types from it; this one
+ *  answers only whether a person's text stands in the box. */
+export function boxUnderError(cli: string, text: string, options?: ScreenOptions): 'idle' | 'unsent' | 'unknown' {
+  const data = DATA[cli];
+  if (data === undefined || text === '') return 'unknown';
+  const { provider_error: _error, rate_limit: _limit, ...rest } = data;
+  const kind = composeLines(rest as ScreenData, linesFor(data, text.split('\n')), options).kind;
+  return kind === 'idle' || kind === 'unsent' ? kind : 'unknown';
+}
+
 // The core's history condition through its public composer and status-row readers: a
 // readable current prompt and quota left in every displayed window. A missing reading keeps
 // the tail eligible for the fallback; a profile, custom rule or floor verdict is kept below.
@@ -186,8 +198,13 @@ export function withOutOfTokens(cli: string, text: string, screen: Screen, optio
     return { kind: 'provider error', reason: 'model' };
   }
   if (screen.kind === 'idle' || screen.kind === 'unknown') {
+    const wakeFailure = screen.kind === 'idle' ? repeatedApiErrorTail(cli, text, true) : null;
+    if (wakeFailure === '429') {
+      return { kind: 'rate limit', reset: null, reason: 'repeated HTTP 429' };
+    }
     const status = repeatedApiErrorTail(cli, text);
-    if (status !== null) return { kind: 'provider error', reason: 'repeated-api-error', status };
+    if (status !== null) return { kind: 'provider error', reason: 'repeated-api-error', status,
+      ...(wakeFailure === status ? { wakeRefusal: true } : {}) };
   }
   if (!outOfTokensTail(cli, text)) return screen;
   if (limitTailIsHistory(data, text, options)) return screen;

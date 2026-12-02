@@ -282,6 +282,12 @@ export function processIo(): Io {
  *  `TEAMCLI_SEND_HOST=0` skips the host. */
 async function entry(argv: string[]): Promise<number> {
   const command = argv[0];
+  if (command === 'mcp' && argv.includes('serve')) {
+    const inbox = await import('./mcp/supervisor.ts');
+    if (inbox.isInboxServe(argv.slice(1)) && !inbox.isInboxWorker()) {
+      return inbox.superviseInbox(process.execPath, fileURLToPath(import.meta.url), argv);
+    }
+  }
   if (command !== undefined && HOSTED_COMMANDS.has(command) && process.env.TEAMCLI_SEND_HOST !== '0') {
     const env: Record<string, string> = {};
     for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;

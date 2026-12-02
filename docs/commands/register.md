@@ -45,6 +45,42 @@ the claim's next attempt.
 ## Synopsis
 
     team register <seat> [--session <name>] [--pane <id>] [--dry-run] [--json]
+    team register <seat> --pane <id> --request [--reason <text>] [--json]
+    team register <seat> --pane <id> --approval <oa_id> [--dry-run] [--json]
+
+## Re-attaching a seat whose record lost its pane
+
+After a host restore a seat's record can name no live pane — none, or one the host lists nowhere —
+while the seat keeps running. `--pane <id>` re-attaches it when the pane is the seat itself by the
+test `team check` reads it by: under the seat's title, in the seat's own folder, running the seat's
+CLI, not a bare shell, and claimed by no record. The record takes the pane back — its pane, its
+workspace, the process identity in front of it and the conversation herdr reports there — and
+herdr names the pane as the seat; nothing is launched, typed or closed:
+`<seat>: re-attached — pane <pane>; its record named no pane; the pane was named <seat>, nothing was launched or closed`.
+
+Recording that process identity is a pane root, the owner's alone (see "Who may run it"). The
+owner never needs a terminal for it: any caller asks with the owner-seat form, and the owner
+answers on the owner page or with the native Touch ID prompt.
+
+- `--request` runs every check the re-attach runs and, when they pass, files an owner card bound to
+  the exact words: the team's id and name, the session, the seat, the pane, the pane's workspace
+  and folder, and the process identity that would be recorded. Nothing else is written. The card
+  reads `Re-attach a seat's pane — Team <team> · records one seat's pane`, and its change, which
+  the Touch ID prompt carries whole, `record pane <pane> (its CLI in <folder>) as seat <seat> of
+  team <team>` (a folder under the home is shown from `~`). The run prints the request id and the
+  `--approval` line to run once the owner has answered.
+- The owner answers once or denies — on the owner page, or with `team grant --approve-as-owner-seat
+  <oa_id> oui --signer <name>`. An `always` answer is refused for this kind: no standing rule
+  re-attaches a pane.
+- `--approval <oa_id>` re-reads everything at run time. A pane, a process, a folder or any bound word
+  that changed since the request refuses it and writes nothing; so do an unanswered, denied,
+  expired or already-used request. Otherwise the run performs exactly the re-attach the owner's
+  own run would, once, and the log line names the approval. With `--dry-run` it verifies the
+  answer, claims nothing and prints `would re-attach`.
+
+The direct form is unchanged: without `--request` or `--approval`, a caller other than the owner
+is still `register.launch-only`. `--session` is the owner's own run's and is refused with either
+form; `--reason` belongs to `--request`; `--request` takes no `--dry-run`.
 
 ## Flags
 
@@ -52,6 +88,9 @@ the claim's next attempt.
 | --- | --- | --- |
 | `--session` | `<name>` | the herdr session the pane is verified in, instead of `team.session`; the owner's alone |
 | `--pane` | `<id>` | a pane herdr never named: it is named as the seat through herdr and recorded; a pane herdr already answers to needs no flag |
+| `--request` | — | with `--pane`: ask the owner seat to re-attach a seat whose record lost its pane; files the card and writes nothing else |
+| `--reason` | `<text>` | with `--request`: why, shown on the card |
+| `--approval` | `<oa_id>` | with `--pane`: run the re-attach the owner seat answered, once, after every word is read again |
 | `--dry-run` | — | verify the seat and print the line the real run would print, writing nothing |
 | `--json` | — | one `team.register` document instead of the closing line; a refusal is the `team.error` document on stdout, with stderr empty |
 | `--help`, `-h` | — | the usage, and exit 0 |
@@ -113,6 +152,7 @@ declares, and every gate wired to the bridge refuses it what the file says it ho
 | a caller the file's `delegates` section names for `up` | run it: a delegate gate that passes admits the record write, exactly as it admits the launch that would have written it; a delegate records no pane root either |
 | the seat the file's `grant` names for `up`, where the row above does not admit it | run it: the grant gate that admits the owner's `team up` admits the record write, and the write is audited as the grant's; a verified grant that names another seat or pane, or leaves `up` out of its scope, refuses it. The grant is the fallback for a caller the row refused: a run the row admitted is neither refused nor audited by it, and a file with no `grant` section grants nothing. `--session` is refused in the grant's words — the owner's flag; a granted run records no pane root |
 | anyone else | nothing: `team register: only the owner or a seat of this team registers a running seat; this call is <caller>` |
+| any caller, with `--request` / `--approval` | file the owner card for one re-attach, and run it once the owner seat answered: the owner's signed answer to the exact words is the authority (see "Re-attaching a seat whose record lost its pane") |
 
 A pane root — the process identity a launch records — is the launch's own write. The owner's run
 may record one: it adopts a pane, and it completes a launch's record that predates the identity. A
@@ -177,6 +217,8 @@ its `id` is the contract row for that refusal (`register.caller`, `register.no-s
 | `team register: pane <pane> is named <other agent> in session "<session>"; --pane names a pane herdr never named, nothing was registered` — `--pane` named a pane herdr already names as another agent | 1 |
 | `team register: pane <pane> is <other seat>'s in session "<session>"; nothing was registered` — the pane this run would record is one another seat's record already holds | 1 |
 | `team register: no pane <pane> in session "<session>"; nothing was registered` — `--pane` named a pane this run can read no process for | 1 |
+| `team register: --request and --approval ask the owner to re-attach a seat whose record lost its pane; <why>; nothing was asked` — the owner-seat form named a seat with no record, or a pane its record already holds | 1 |
+| `team register: <why>` — `--approval` was refused: no owner-seat answer yet, denied, expired, already used (`single-use`), or approved for other `team-register-reattach` arguments (the pane, its process or a bound word changed) | 1 |
 
 ## Example
 

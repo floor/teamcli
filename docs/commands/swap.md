@@ -18,7 +18,9 @@ a `note:` line, and `team next` refuses a claim for the seat a swap waits on.
 
 A swap whose launch does not complete (a trust or sign-in dialog, a launch line that did not run, a
 run that fails after the new declaration was written) leaves the seat as it was: its declaration
-and its generated settings file go back, the pane the launch left is closed with no key sent, and
+and its generated settings file go back, the pane the launch left is closed with no key sent where the stop guard lets it (at its trust dialog, or
+back at an empty shell; else it is left open and said, and a workspace reused for the launch is
+never closed), and
 the old CLI is started again. The refusal names the dialog, the folder and the step that gets past
 it, and says whether the old CLI runs again. TeamCLI never answers the dialog. A queued swap stays
 in the queue marked `halted`, so no pass repeats it, until `team swap now <seat>` runs it again or
@@ -153,7 +155,7 @@ is not a rollback.
 | `team swap: only the owner runs this, from a terminal outside herdr or its own seat` | 1 |
 | `team swap: only the owner, the orchestrator or the operator queues, runs or cancels a swap; this call is <caller>` | 1 |
 | `team swap: no pane is recorded for seat <name> in this session: a lead stops that seat and runs \`team up\`` | 1 |
-| `team swap: the state records pane <recorded> for seat <name> in this session, not the pane this call is on: a lead stops the team and starts it again (\`team down\`, then \`team up\`)` | 1 |
+| `team swap: the state records pane <recorded> for seat <name> in this session, not the pane this call is on: a lead stops the team and starts it again (\`team down\`, then \`team up\`; \`team down --abandon\` first where that stop leaves the seat)` | 1 |
 | `team swap: no seat "<name>" is declared in <project>` | 1 |
 | `team swap: <seat> waits on no swap` | 1 |
 | `team swap: <why the entity's model rule cannot be read, or that none is declared>` | 1 |

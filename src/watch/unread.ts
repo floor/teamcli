@@ -118,8 +118,11 @@ import { liveFloorActors } from '../queue/floor-actors.ts';
 import { queuePlaceOf } from '../queue/append.ts';
 import { readState, readStateShared } from '../state.ts';
 import { ownBoxText } from './own-box.ts';
+import { claimLimitWake, heldWakeRefusal, limitContextOf, limitStateOf, pastWall, refusalProbeOf, releaseLimitWake, wallOf } from '../quota/limit-reset.ts';
+import { accountQuotaHold, accountQuotaProbeDue, claimAccountQuotaProbe, quotaRefusalOf, quotaSeat, type AccountQuotaHold } from '../quota/account-hold.ts';
+import { wakeRefusalOf } from '../quota/wake-refusal.ts';
 import { endHold, firstHold, firstHoldOfPause, heldScreenKey, wakePauseOf, wakePauseWords, wakeScreenWords } from './wake-pause.ts';
-import { seatProcessVerdict, typedPaneProof } from '../launch/identity.ts';
+import { grokWakePaneProof, seatProcessVerdict, typedPaneProof } from '../launch/identity.ts';
 import { readScreen } from './screen.ts';
 import { seatDropDir, seatMailDirIn } from '../queue/mail-tree.ts';
 import { backoffMs } from '../queue/handover.ts';
@@ -442,15 +445,16 @@ function leadWakeHost(scene: RetryScene, pane: string): TypedWakeHost {
 }
 
 /** The watch's sources as the delivery sees one pane. */
-function hostOf(scene: RetryScene, pane: string): DeliverHost {
+function hostOf(scene: RetryScene, seat: Seat, home: string): DeliverHost {
+  const canWake = () => accountQuotaHold(home, quotaSeat(scene.root, scene.session, seat), scene.now.getTime()) === undefined;
   return {
-    typeText: (id, text) => scene.sources.typeText(id, text, scene.session),
-    pressEnter: (id) => scene.sources.pressEnter(id, scene.session),
+    typeText: (id, text) => canWake() && scene.sources.typeText(id, text, scene.session),
+    pressEnter: (id) => canWake() && scene.sources.pressEnter(id, scene.session),
     status: (id) => scene.sources.status(id, scene.session),
     wait: (ms) => scene.sources.sleep(ms),
     readAnsi: (id) => scene.sources.screen(id, scene.session),
     ...(scene.sources.sendKey
-      ? { sendKey: (id: string, key: string) => scene.sources.sendKey!(id, key, scene.session) }
+      ? { sendKey: (id: string, key: string) => canWake() && scene.sources.sendKey!(id, key, scene.session) }
       : {}),
   };
 }
@@ -1041,7 +1045,8 @@ export async function clearOwnLeftovers(scene: RetryScene, home: string): Promis
     return records?.[name];
   };
   for (const seat of scene.team.seats) {
-    if (seat.human === true || seat.stopped === true || isMainOrchestrator(scene.team, seat.name)) continue;
+    if (seat.human === true || seat.stopped === true || isMainOrchestrator(scene.team, seat.name)
+      || accountQuotaHold(home, quotaSeat(scene.root, scene.session, seat), scene.now.getTime()) !== undefined) continue;
     const agents = scene.live.agents.filter((agent) => agent.name === seat.name);
     // A pane the host restored without its name (status: `wrong name`) is still the seat's on its
     // recorded pane: the host lists it unnamed there, and the key fence proves the launch's own
@@ -1201,7 +1206,8 @@ async function offerLastResortPointer(
     const started = Date.now();
     const typed = await wake(pane, line, seat.cli, scene.session, {
       emptyBoxOnly: true,
-      beforeEachKey: () => paneStillSeats(scene, seat.name, pane, seat.cli === 'claude-code'),
+      beforeEachKey: () => accountQuotaHold(home, quotaSeat(scene.root, scene.session, seat), nowMs) === undefined
+        && paneStillSeats(scene, seat.name, pane, seat.cli === 'claude-code'),
       beforeFirstKey: () => (spent = spendLastResort(dropDir, oldest.id, scene.now.getTime())),
       reportLine: true,
     });
@@ -1316,6 +1322,59 @@ function tellFloorDark(scene: RetryScene, home: string, body: string, activatedA
   }
 }
 
+/** A held seat takes at most one probe on its permitted pointer route, with the same pane lock
+ * and proof as a normal pointer. Its signed mail stays pending until the seat reads it. */
+async function probeHeldSeat(
+  scene: RetryScene, seat: Seat, hold: { account: AccountQuotaHold } | { refusal: NonNullable<ReturnType<typeof heldWakeRefusal>> },
+  mail: MailPass, home: string, now: number,
+): Promise<void> {
+  const wake = scene.sources.typedWake;
+  const pointerPermitted = (): boolean => scene.eventLegs?.(seat.name)?.pointer !== false;
+  if (wake === undefined || seat.watchWake === false || isMainOrchestrator(scene.team, seat.name)
+    || !pointerPermitted() || mail.unread(seat.name).length === 0) return;
+  const agents = scene.live.agents.filter((agent) => agent.name === seat.name);
+  const pane = agents.length === 1 ? agents[0]?.pane : undefined;
+  if (pane === undefined || pane === scene.ownPane) return;
+  const shown = await passPaneScreenAsync(scene, pane);
+  if (shown === null) return;
+  const scope = quotaSeat(scene.root, scene.session, seat);
+  const screen = readScreen(seat.cli, shown);
+  const refusal = wakeRefusalOf(screen);
+  const seatProbe = 'refusal' in hold
+    ? refusalProbeOf(hold.refusal, limitContextOf(scene.dir, scene.session, seat.name, now, seat.vendor), screen)
+    : null;
+  if ('refusal' in hold && seatProbe === null) return;
+  const past = seatProbe?.override ?? (refusal?.quota === true ? { refusal } : undefined);
+  if (readScreen(seat.cli, past === undefined ? shown : pastWall(seat.cli, shown, past)).kind !== 'idle') return;
+  const lock = acquireSeatLock(scene.dir, scene.session, seat.name);
+  if (!('release' in lock)) return;
+  try {
+    if (isBareShellPane(scene.dir, scene.session, seat.name, passPaneProcesses(scene, pane))) return;
+    const dropDir = seatMailDirIn(scene.dir, scene.session, seat.name);
+    const waiting = listUnread(dropDir, { to: seat.name, root: scene.root, session: scene.session, lead: scene.team.orchestrator }, home, mail.recordAt);
+    if (waiting.length === 0) return;
+    const line = pointerLine(waiting.length, seat.name, typedWakeMaxFor(seat.cli));
+    if (line === null) return;
+    let spent = false;
+    const result = await wake(pane, line, seat.cli, scene.session, {
+      ...(past === undefined ? {} : { past }),
+      emptyBoxOnly: true,
+      beforeEachKey: () => accountQuotaHold(home, scope, now)?.since === ('account' in hold ? hold.account.since : undefined)
+        && pointerPermitted() && paneStillSeats(scene, seat.name, pane, seat.cli === 'claude-code'),
+      beforeFirstKey: () => {
+        if ('account' in hold) return claimAccountQuotaProbe(home, scope, hold.account.since, now);
+        const held = quotaRefusalOf(home, scope, heldWakeRefusal(scene.dir, scene.session, seat.name));
+        if (seatProbe === null || held?.launch !== hold.refusal.launch || held.since !== hold.refusal.since || held.key !== hold.refusal.key) return false;
+        spent = claimLimitWake(dropDir, seatProbe.wall, now, seatProbe.renewAfter);
+        return spent;
+      },
+    });
+    if (spent && !result.typed && result.tries === 0) releaseLimitWake(dropDir);
+  } finally {
+    lock.release();
+  }
+}
+
 /**
  * Wakes each idle seat whose oldest due message is still unread, then types one line into the
  * panes that still owe one: the trigger is the seat's own drop read, which serves the whole
@@ -1416,6 +1475,20 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     // A stopped seat keeps its unread messages until its next start; a stale pane sighting does
     // not turn a stopped roster entry into an invitation to wake it.
     if (seat.stopped === true) continue;
+    const scope = quotaSeat(scene.root, scene.session, seat);
+    const account = accountQuotaHold(home, scope, nowMs);
+    const refusal = quotaRefusalOf(home, scope, heldWakeRefusal(scene.dir, scene.session, seat.name));
+    if (account !== undefined || refusal !== undefined) {
+      if (options.rung?.has(seat.name) !== true && scene.nativeWorking?.has(seat.name) !== true
+        && wakePauseOf(pauseState(), seat.name, isLeadSeat(scene, seat.name)) === null) {
+        if (account !== undefined) {
+          if (accountQuotaProbeDue(account, nowMs)) await probeHeldSeat(scene, seat, { account }, mail, home, nowMs);
+        } else if (refusal !== undefined) {
+          await probeHeldSeat(scene, seat, { refusal }, mail, home, nowMs);
+        }
+      }
+      continue;
+    }
     await tendChannelLiveness(scene, seat, key.key, nowMs, home);
     let heldByWord = false;
     // A held seat is not woken: its native presence proves a turn, a person wait, a session end,
@@ -1662,14 +1735,49 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     };
     const agents = scene.live.agents.filter((agent) => agent.name === seat.name);
     const agent = agents.length === 1 ? agents[0] : undefined;
-    const found = agent?.pane;
+    const owner = scene.sources.keyOwner;
+    const linuxGrok = seat.cli === 'grok' && owner?.grok !== undefined;
+    const held = linuxGrok ? pauseState()?.sessions[scene.session]?.seats[seat.name] : undefined;
+    const grok = held?.launched?.grok;
+    if (linuxGrok && (grok === undefined || held?.stage !== 'ready' || retry === null)) continue;
+    const found = linuxGrok ? held?.pane : agent?.pane;
     const pane = found === scene.ownPane ? undefined : found;
     if (pane === undefined) continue;
-    const status = passPaneStatus(scene, pane, agent?.status);
-    const screen = await passPaneScreenAsync(scene, pane);
+    const status = passPaneStatus(scene, pane, agent?.pane === pane ? agent.status : undefined);
+    const ownsWakePane = (conversationFallback = false, refused?: (why: string) => void): boolean => {
+      if (accountQuotaHold(home, quotaSeat(scene.root, scene.session, seat), nowMs) !== undefined) return false;
+      if (grok === undefined || owner === undefined) return paneStillSeats(scene, seat.name, pane, conversationFallback, refused);
+      try {
+        const current = readState(scene.dir).sessions[scene.session]?.seats[seat.name];
+        const loaded = readTeamConfig(scene.root, { home });
+        const declared = loaded.ok ? loaded.team.seats.find((one) => one.name === seat.name) : undefined;
+        if (declared?.cli !== 'grok' || declared.human === true || declared.stopped === true
+          || (loaded.ok && isMainOrchestrator(loaded.team, seat.name))) {
+          refused?.('the Grok pane is protected now');
+          return false;
+        }
+        const proof = grokWakePaneProof(current, grok, seat.name, pane, scene.session, owner);
+        if (!proof.ok) refused?.(proof.why);
+        return proof.ok;
+      } catch {
+        refused?.('the recorded Grok pane identity cannot be read');
+        return false;
+      }
+    };
+    const shown = await passPaneScreenAsync(scene, pane);
     // A box that cannot be read is not typed into. The delivery below reads it again; this is
     // only the pass's own look, so a dialog is never entered and a busy seat is not nudged.
-    if (screen === null) continue;
+    if (shown === null) continue;
+    // A wall past its own reset takes one wake, and this pass reads the pane without it. The wake
+    // is spent at its first key (`spendLimitWake`); once it ran, the wall holds as it did before.
+    const limits = limitContextOf(scene.dir, scene.session, seat.name, nowMs, seat.vendor);
+    const shownReading = readScreen(seat.cli, shown);
+    const past = shownReading.kind === 'rate limit' && shownReading.reset !== null
+      && limitStateOf(seat.cli, shown, shownReading, limits) === 'unproven'
+      && limits.woken?.wall !== wallOf(shownReading.reset, limits)
+      ? shownReading.reset : undefined;
+    const screen = past === undefined ? shown : pastWall(seat.cli, shown, past);
+    const spendLimitWake = (): boolean => past === undefined || claimLimitWake(dropDir, wallOf(past, limits), nowMs);
     // The screen is classified before the host's status word is consulted. An unrecognised
     // screen is the one reading the lead is owed once the message is due, and a host word that
     // is not idle or done must never keep it from being said: a seat behind an unrecognised
@@ -1684,6 +1792,9 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
       if (firstHold(dropDir, heldBy)) logLine(join(scene.root, '.agents'), 'watch', seat.name, wakeScreenWords(reading, fresh.length), scene.now);
       continue;
     }
+    // Past a reset the wake goes to an empty box only, on every typed path: text under the old
+    // refusal is nobody's to clear, the lead's legacy path included.
+    if (past !== undefined && kind !== 'idle') continue;
     if (kind === 'idle' || kind === 'unsent') endHold(dropDir);
     // A busy word past its bound (`UNACKED_BUSY_WORD_MS`): a screen that reads as an empty idle
     // prompt outranks the word for the pointer a stamped message is owed, and for nothing else.
@@ -1713,7 +1824,8 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     // the return key and reads the box again); a word of working or blocked still refuses it,
     // and every other screen keeps the plain status rule.
     const scrolledWake = retry !== null && (kind === 'scroll back' || kind === 'feedback survey') && status !== 'working' && status !== 'blocked';
-    if ((retry === null || !herdrUnreliable(seat.cli)) && status !== 'idle' && status !== 'done' && !scrolledWake && !pastBusyWord) continue;
+    const grokIdle = linuxGrok && kind === 'idle' && (status === null || status === 'unknown');
+    if ((retry === null || !herdrUnreliable(seat.cli)) && status !== 'idle' && status !== 'done' && !grokIdle && !scrolledWake && !pastBusyWord) continue;
     // A pane scrolled back over its transcript, or at a post-turn feedback survey the profile
     // skips once, is handled by the typed retry alone: that wake sends the profile's single key
     // and reads the box again. The drop-file leg types into no screen but the visible composer.
@@ -1729,7 +1841,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
         // No key ever goes into a person's pane or the main orchestrator's.
         if (lines.length === 0 || seat.human === true || isMainOrchestrator(scene.team, seat.name)) return false;
         const clearing = {
-          beforeEachKey: () => paneStillSeats(scene, seat.name, pane, adapterSeat),
+          beforeEachKey: () => ownsWakePane(adapterSeat),
           claim: (one: string) => claimLineClear(dropDir, one),
           emptyRows: true as const,
           exitClear: true as const,
@@ -1800,7 +1912,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
       // A socket delivery's re-wake names the message the frame carried: answer it or ack it
       // (ADR `message-path`, D3). Any other message keeps the profile's read sentence.
       const wakeHint = linesNow().get(audited.message.id)?.via === 'socket' ? socketWakeHint(audited.message.id) : undefined;
-      const line = batch
+      const line = batch || linuxGrok
         ? pointerLine(freshNow.length, seat.name, typedWakeMaxFor(seat.cli))
         : sender === null
           ? null
@@ -1899,10 +2011,12 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
           ? null
           : leadSeam
             ? await scene.sources.typedWake!(pane, leadLine, seat.cli, scene.session, {
-                beforeEachKey: () => paneStillSeats(scene, seat.name, pane),
-                beforeFirstKey: () => leadHandle === null || leadHandle.emit(),
+                beforeEachKey: () => ownsWakePane(),
+                beforeFirstKey: () => spendLimitWake() && (leadHandle === null || leadHandle.emit()),
                 reportLine: true,
                 emptyBoxOnly: true,
+                ...(linuxGrok ? { grokPaneKeys: true } : {}),
+                ...(past === undefined ? {} : { past }),
               })
             : await deliverLeadTypedWake(leadWakeHost(scene, pane), pane, leadLine, seat.cli, {
               now: () => scene.now.getTime(),
@@ -1911,9 +2025,10 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
               log: (kept) => logLine(join(scene.root, '.agents'), 'watch', seat.name, kept, scene.now),
               // The shared typed path's proof before every key; the attempt's `emitted` before
               // the first.
-              beforeEachKey: () => paneStillSeats(scene, seat.name, pane),
-              beforeFirstKey: () => leadHandle === null || leadHandle.emit(),
+              beforeEachKey: () => ownsWakePane(),
+              beforeFirstKey: () => spendLimitWake() && (leadHandle === null || leadHandle.emit()),
               reportLine: true,
+              ...(past === undefined ? {} : { past }),
             });
         if (typed !== null) leadHandle?.settle(typed);
         if (leadSeam && typed?.typed === true) {
@@ -2032,16 +2147,19 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
             // the wake's reason, and does not strand the pointer.
             refusal = undefined;
             ownership = undefined;
-            if (!paneStillSeats(scene, seat.name, pane, adapterPointer, why => { refusal = why; ownership = why; })) return false;
+            if (!ownsWakePane(adapterPointer, why => { refusal = why; ownership = why; })) return false;
             if (adapterPointer && !floorActive(scene.root, home)) { refusal = 'the queue floor is no longer active'; return false; }
             if (adapterPointer && !pointerPermittedNow()) { refusal = 'the typed pointer is no longer permitted'; return false; }
             return true;
           },
           beforeFirstKey: () => {
+            if (!spendLimitWake()) { refusal = 'the one wake past the limit reset could not be recorded'; return false; }
             if (handle !== null && !handle.emit()) { refusal = 'the wake attempt could not be emitted'; return false; }
             return true;
           },
           reportLine: true,
+          ...(linuxGrok ? { grokPaneKeys: true } : {}),
+          ...(past === undefined ? {} : { past }),
         });
         if (typed !== undefined && refusal !== undefined) typed = { ...typed, reason: `${typed.reason}; ${refusal}` };
         if (adapterPointer && typed !== undefined) {
@@ -2132,11 +2250,17 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
         }
         continue;
       }
-      const result = await deliverTrigger(hostOf(scene, pane), pane, line, seat.cli, {
+      if (!spendLimitWake()) {
+        for (const id of reserved) release(wakePath(dropDir, id));
+        continue;
+      }
+      const result = await deliverTrigger(hostOf(scene, seat, home), pane, line, seat.cli, {
         submitHeld: true,
         dropPath: liveRecordPath(dropDir, message.id),
         receipt,
+        ...(past === undefined ? {} : { past }),
       });
+      if (past !== undefined && result.typed !== true && result.tries === 0) releaseLimitWake(dropDir);
       // `held` left the box as it was, and `not-submitted` left the trigger in it for the next
       // Enter: neither put a line the seat could act on, so a typed seat's reservations go back
       // and a later pass inside the window may still wake. A delivery that wrote nothing to the
@@ -2625,7 +2749,11 @@ function closeStuckEpisode(mail: MailPass, dropDir: string): void {
 /** What the stuck report reads, once per pass: the seats whose proven presence says a turn is
  *  running (with the instant the word began), the age past which that word is no longer a live
  *  turn, and the native readings the proof refused, with the words the notice uses. */
-export type StuckStalePresence = { word: string; state: string; since: string };
+export type StuckStalePresence = { word: string; state: string; since: string; noStep?: true };
+
+/** How long a running turn explains a window with no presence step. Past it the alarm is raised
+ *  whatever the screen shows: a turn that long with no step is a channel to look at. */
+export const NO_STEP_TURN_MS = 2 * 60 * 60 * 1000;
 
 export type StuckReading = {
   workingSince: ReadonlyMap<string, string>;
@@ -2634,10 +2762,23 @@ export type StuckReading = {
   stalePresence?: ReadonlyMap<string, StuckStalePresence>;
 };
 
+/** Whether this pass proves the seat's CLI mid-turn: its screen draws a running turn, or, where
+ *  the pass read no screen (a hosted pass skips the one of a seat herdr calls working), herdr's
+ *  word and the projection the seat last showed both say so. Either word alone is no proof. */
+function cliProvenWorking(scene: RetryScene, seat: RetryScene['team']['seats'][number], stale: StuckStalePresence): boolean {
+  const agents = scene.live.agents.filter((agent) => agent.name === seat.name);
+  const agent = agents.length === 1 ? agents[0] : undefined;
+  if (agent === undefined || agent.pane === scene.ownPane) return false;
+  const screen = passPaneScreen(scene, agent.pane);
+  if (screen !== null) return readScreen(seat.cli, screen).kind === 'working';
+  return agent.status === 'working' && stale.state === 'working';
+}
+
 /**
  * The stuck-episode report. A seat whose oldest unread drop has waited past twice its window is
  * named to the lead once per episode, unless a proven working presence younger than the
- * configured bound (`watch.stuck_after`, 15 minutes by default) says a turn is running. Nothing
+ * configured bound (`watch.stuck_after`, 15 minutes by default) says a turn is running, or the
+ * pass proves the CLI itself mid-turn while its presence is the part it cannot prove. Nothing
  * else excuses it: not a recognised screen, not an unproven or unhealthy presence, not a stale
  * projection, and not a pending retry. It runs for every non-human, non-stopped seat regardless
  * of the native hold, because those are exactly the states that keep the wake path from ever
@@ -2702,6 +2843,12 @@ export function reportStuckSeats(scene: RetryScene, window: UnreadWindow, readin
     } else {
       const stale = reading.stalePresence?.get(seat.name);
       if (stale !== undefined) {
+        // A window with no presence step says nothing about a CLI that is proven mid-turn: a long
+        // turn is no alarm about its channel, for as long as `NO_STEP_TURN_MS` from the word it
+        // last showed. A failure that was measured is reported while the turn runs. The unread
+        // report still owes the lead the mail.
+        const shownFor = nowMs - Date.parse(stale.since);
+        if (stale.noStep === true && shownFor >= 0 && shownFor < NO_STEP_TURN_MS && cliProvenWorking(scene, seat, stale)) continue;
         reason = {
           class: 'presence',
           kind: 'unproven',

@@ -17,6 +17,7 @@ import { storePath, writeApproval } from '../../src/store/store.ts';
 import type { Screen } from '../../src/watch/screen.ts';
 import { claudeBox, testIo } from '../helpers.ts';
 import { assertJsonErrorShape, assertMatchesOutputSchema } from '../helpers/output.ts';
+import { stopIoFor } from '../helpers/stop-io.ts';
 
 const FILE = `format: 1
 project: acme
@@ -54,19 +55,23 @@ let clock: number;
 function world(screen: Screen = { kind: 'idle' }, status = 'idle'): {
   sources: RemoveSources;
   typed: string[];
+  signals: string[];
   closed: string[];
   agents: HerdrAgent[];
 } {
   const typed: string[] = [];
   const closed: string[] = [];
   let sent = false;
-  let box: string | undefined = claudeBox('');
+  const signals: string[] = [];
+  const box: string | undefined = claudeBox('');
   const agents: HerdrAgent[] = [];
   clock = 0;
   const launch: DownLaunch = {
-    typeText: (_session, _pane, text) => { typed.push(text); box = claudeBox(text); return true; },
-    sendKey: () => { box = claudeBox(''); return true; },
-    pressEnter: () => { sent = true; return true; },
+    typeText: (_session, _pane, text) => { typed.push(text); return true; },
+    sendKey: () => true,
+    pressEnter: () => true,
+    // The stop signals the seat's CLI, with nothing typed, and it leaves its pane.
+    stopIo: (...at) => stopIoFor(join(dir, '.agents'), { running: () => !sent, end: () => { sent = true; }, signals })(...at),
     agentPanes: () => agents.map((agent) => agent.pane),
     closeWorkspace: (_session, workspace) => { closed.push(workspace); return true; },
     stopSession: () => false,
@@ -88,7 +93,7 @@ function world(screen: Screen = { kind: 'idle' }, status = 'idle'): {
     launch,
     foreground: () => (sent ? [] : ['claude']),
   };
-  return { sources, typed, closed, agents };
+  return { sources, typed, signals, closed, agents };
 }
 
 beforeEach(() => {
@@ -167,7 +172,8 @@ describe('team remove --json', () => {
     expect(doc.seat).toBe('worker');
     // The working lines the stop printed are the document's notes, not its stdout.
     expect(doc.notes).toContain('worker: stopped');
-    expect(made.typed).toEqual(['/exit']);
+    expect(made.signals).toEqual(['11:SIGTERM']);
+    expect(made.typed).toEqual([]);
     expect(readFileSync(file, 'utf8')).not.toContain('name: worker');
   });
 

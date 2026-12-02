@@ -30,6 +30,7 @@ import { emptySession, readState, SEAT_ID_PATTERN, updateState } from '../../src
 import { watchLabel } from '../../src/watch/pane.ts';
 import { approvalStanding, LEGACY_LINE, storePath, writeApproval } from '../../src/store/store.ts';
 import { CLAUDE_IDLE, claudeBox, gitEnv, testIo, noProcessBirth } from '../helpers.ts';
+import { stopIoFor } from '../helpers/stop-io.ts';
 
 const NOW = new Date('2026-10-04T09:00:00Z');
 const IDLE = CLAUDE_IDLE;
@@ -2378,32 +2379,30 @@ describe('the upgrade from 0.2.1', () => {
     expect(io.out).not.toContain('  - ~/.config\n');
   });
 
-  // The fake host a named repair runs on: `remove --keep` types the exit into a free seat and
-  // closes its workspace, exactly as the live command does.
+  // The fake host a named repair runs on: `remove --keep` signals a free seat's CLI, types
+  // nothing, and closes its workspace, exactly as the live command does.
   function removeKeepSources(
     seat: { name: string; pane: string; workspace: string },
     agent: string,
     box: (text: string) => string,
   ): RemoveSources {
-    // The pane's box, physically: the empty box before any typing, the typed text after it,
-    // empty again after the one clearing key.
-    let typed = '';
     let sent = false;
     return {
       sessionRunning: () => true,
       agents: () => [{ name: seat.name, agent, pane: seat.pane, workspace: seat.workspace, status: 'idle', cwd: null }],
       alive: () => false,
       screen: () => ({ kind: sent ? ('unknown' as const) : ('idle' as const) }),
-      screenText: () => box(typed),
+      screenText: () => box(''),
       status: () => 'idle',
       foreground: () => (sent ? [] : [agent]),
       now: () => NOW,
       sleep: async () => {},
       home,
       launch: {
-        typeText: (_session, _pane, text) => { typed = text; return true; },
-        sendKey: () => { typed = ''; return true; },
-        pressEnter: () => { sent = true; return true; },
+        typeText: () => false,
+        sendKey: () => false,
+        pressEnter: () => false,
+        stopIo: stopIoFor(dir, { running: () => !sent, end: () => { sent = true; }, name: agent }),
         agentPanes: () => (sent ? [] : [seat.pane]),
         closeWorkspace: () => true,
         stopSession: () => false,
@@ -2549,28 +2548,29 @@ describe('the upgrade from 0.2.1', () => {
     seats: { name: string; pane: string; workspace: string; cli?: string }[],
     closed?: string[],
   ): RemoveSources {
-    let sentPane: string | null = null;
-    const typedBox = new Map<string, string>();
+    const ended = new Set<string>();
     const cliMap = new Map(seats.map((s) => [s.pane, s.cli ?? 'claude']));
     return {
       sessionRunning: () => true,
       agents: () => seats.map((seat) => ({ name: seat.name, agent: seat.cli ?? 'claude', pane: seat.pane, workspace: seat.workspace, status: 'idle', cwd: null })),
       alive: () => false,
       screen: () => ({ kind: 'idle' as const }),
-      screenText: (_session, pane, cli) => {
-        const text = typedBox.get(pane) ?? '';
-        return cli === 'codex' ? codexCapture('idle').replace('› Ask Codex to do anything', `› ${text}`) : claudeBox(text);
-      },
+      screenText: (_session, _pane, cli) => (cli === 'codex' ? codexCapture('idle') : claudeBox('')),
       status: () => 'idle',
-      foreground: (_session, pane) => (sentPane === null ? [cliMap.get(pane) ?? 'claude'] : pane === sentPane ? [] : [cliMap.get(pane) ?? 'claude']),
+      foreground: (_session, pane) => (ended.has(pane) ? [] : [cliMap.get(pane) ?? 'claude']),
       now: () => NOW,
       sleep: async () => {},
       home,
       launch: {
-        typeText: (_session, pane, text) => { typedBox.set(pane, text); return true; },
-        sendKey: (_session, pane) => { typedBox.set(pane, ''); return true; },
-        pressEnter: (_session, pane) => { sentPane = pane; return true; },
-        agentPanes: () => seats.filter((seat) => seat.pane !== sentPane).map((seat) => seat.pane),
+        typeText: () => false,
+        sendKey: () => false,
+        pressEnter: () => false,
+        stopIo: (session, pane, seat) => stopIoFor(dir, {
+          running: (at) => !ended.has(at),
+          end: (at) => { ended.add(at); },
+          name: cliMap.get(pane) ?? 'claude',
+        })(session, pane, seat),
+        agentPanes: () => seats.filter((seat) => !ended.has(seat.pane)).map((seat) => seat.pane),
         closeWorkspace: (_session, workspace) => { closed?.push(workspace); return true; },
         stopSession: () => true,
         deleteSession: () => true,

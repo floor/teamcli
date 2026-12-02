@@ -18,6 +18,8 @@ const PANE = 'fixture-pane-one';
 const SPACE = 'fixture-space';
 const TALK = 'fixture-session';
 const PROMPT = '~ >';
+/** The shell before any line: its folder, then its glyph alone. The line is typed only there. */
+const EMPTY_SHELL = '~/acme\n❯ \n';
 const IDLE_SCREEN = 'fixture stand-in is up\n>\n';
 const OLD_SHELL = 700;
 const OLD_CLI = 900;
@@ -247,8 +249,8 @@ test('an own-line relaunch whose first Enter never lands is pressed once more at
       // Enter follows the exit word only when that word is drawn, or the composer is idle and empty of it.
       // `>\n` is neither. This composer is idle, so the word is not drawn yet and the Enter still goes.
       if (phase === 'cli') return CLAUDE_IDLE;
-      if (phase === 'shell') return `${PROMPT}\n`;
-      if (phase === 'typed') return typed !== null ? `${PROMPT} ${typed}\n` : `${PROMPT}\n`;
+      if (phase === 'shell') return EMPTY_SHELL;
+      if (phase === 'typed') return typed !== null ? `${PROMPT} ${typed}\n` : EMPTY_SHELL;
       return IDLE_SCREEN;
     },
     classify: () => (phase === 'cli' || phase === 'running' ? 'idle' : 'unknown'),
@@ -275,7 +277,7 @@ test('a long line whose wrap splits the tail across two rows is still read as si
       running = true;
       return true;
     },
-    screen: () => (running ? IDLE_SCREEN : typed !== null ? splitEcho(typed) : `${PROMPT}\n`),
+    screen: () => (running ? IDLE_SCREEN : typed !== null ? splitEcho(typed) : EMPTY_SHELL),
     classify: () => (running ? 'idle' : 'unknown'),
     foreground: () => (running ? ['claude'] : ['fixture-shell']),
     shellBack: () => !running,

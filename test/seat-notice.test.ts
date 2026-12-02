@@ -45,7 +45,7 @@ function world(options: Partial<SeatNoticeInput> & { refuse?: (target: NoticeTar
     dir, root: '/r', session: 's', project: 'acme', lead: 'lead', observations, nativeWorking: new Set(), now,
     delayOf: () => SETTLE,
     history: () => history,
-    main: () => ({ root: '/main', session: 'm', seat: 'atlas' }),
+    main: () => ({ root: '/main', session: 'm', seat: 'chief' }),
     send: async (target, body, id) => {
       if (refuse?.(target) === true) return { ok: false, text: 'refused' };
       sent.push({ target, body, id });
@@ -446,7 +446,7 @@ describe('a trouble the older notice only kept in the lead\'s inbox', () => {
     const held = seat('a', { kind: 'permission', prompt: true, quiet: false });
     await w.at(T0, [seat('lead'), held]);
     await w.at(T0 + STUCK_CONFIRM_MS, [seat('lead'), held]);
-    expect(w.sent.map((one) => one.target.seat)).toEqual(['atlas']);
+    expect(w.sent.map((one) => one.target.seat)).toEqual(['chief']);
     expect(w.sent[0]!.body).toContain('its lead lead has this waiting in its inbox');
     expect(w.sent[0]!.body).toContain('a is stuck since');
     expect(seatNoticeTold(w.dir, 's', 'a', ['dialog'])).toBe(true);
@@ -464,7 +464,7 @@ describe('who is told', () => {
     await w.at(T0 + 1_000 + SETTLE, [gone, seat('a')]);
     const toMain = w.sent.filter((one) => one.body.includes('a is idle'));
     expect(toMain).toHaveLength(1);
-    expect(toMain[0]!.target.seat).toBe('atlas');
+    expect(toMain[0]!.target.seat).toBe('chief');
     expect(toMain[0]!.body).toContain('its lead lead cannot be reached');
   });
 
@@ -473,7 +473,7 @@ describe('who is told', () => {
     await w.at(T0, [seat('lead'), working('a')]);
     await w.at(T0 + 1_000, [seat('lead'), seat('a')]);
     await w.at(T0 + 1_000 + SETTLE, [seat('lead'), seat('a')]);
-    expect(w.sent.map((one) => one.target.seat)).toEqual(['atlas']);
+    expect(w.sent.map((one) => one.target.seat)).toEqual(['chief']);
   });
 
   test('a lead that is itself stuck is reported to the main orchestrator, not to itself', async () => {
@@ -482,18 +482,18 @@ describe('who is told', () => {
     await w.at(T0, [held]);
     await w.at(T0 + STUCK_CONFIRM_MS, [held]);
     expect(w.sent).toHaveLength(1);
-    expect(w.sent[0]!.target.seat).toBe('atlas');
+    expect(w.sent[0]!.target.seat).toBe('chief');
   });
 
   test('the main orchestrator\'s own seats tell it, and it is not told about itself', async () => {
-    const w = world({ lead: 'atlas', main: () => ({ root: '/r', session: 's', seat: 'atlas' }) });
-    const held = seat('atlas', { kind: 'permission', prompt: true, quiet: false });
+    const w = world({ lead: 'chief', main: () => ({ root: '/r', session: 's', seat: 'chief' }) });
+    const held = seat('chief', { kind: 'permission', prompt: true, quiet: false });
     await w.at(T0, [held, working('a')]);
     await w.at(T0 + 1_000, [held, seat('a')]);
     await w.at(T0 + 1_000 + SETTLE, [held, seat('a')]);
     expect(w.sent).toHaveLength(1);
     expect(w.sent[0]!.body).toContain('a is idle');
-    expect(w.sent[0]!.body).not.toContain('atlas is stuck');
+    expect(w.sent[0]!.body).not.toContain('chief is stuck');
   });
 
   test('a notice nobody took stops after its tries and says so', async () => {
@@ -641,5 +641,32 @@ describe('the event wake', () => {
     expect(nudges).toBe(1);
     stop();
     expect(presenceLeftWorking(join(session, 'nothing.json'))).toBe(false);
+  });
+});
+
+describe('one quota wall is one notice', () => {
+  const limit = { screen: { kind: 'rate limit', reset: { kind: 'at', value: '2026-11-29 16:33:28' }, reason: 'context full and out of quota: compaction failed on the usage limit' } as unknown as Screen };
+  const walled = (name: string): SeatObservation => seat(name, limit);
+  // Herdr says working over the same wall: a wake that failed into it, or a spinner.
+  const blip = (name: string): SeatObservation => seat(name, { ...limit, working: true, quiet: false });
+
+  test('herdr working blips over the wall start no new idle episode and repeat nothing', async () => {
+    const w = world();
+    for (let at = 0; at < 20; at += 1) {
+      const a = at % 4 === 2 ? blip('a') : walled('a');
+      await w.at(T0 + at * 30_000, [seat('lead'), a]);
+    }
+    expect(w.sent).toHaveLength(1);
+    expect(w.sent[0]!.body).toContain('a is stuck');
+  });
+
+  test('a wall the quota ledger already told sends no limit or idle notice', async () => {
+    const w = world({ walled: (name) => name === 'a' });
+    await w.at(T0, [seat('lead'), working('a')]);
+    for (let at = 1; at < 20; at += 1) {
+      const a = at % 4 === 2 ? working('a') : walled('a');
+      await w.at(T0 + at * 30_000, [seat('lead'), a]);
+    }
+    expect(w.sent).toEqual([]);
   });
 });

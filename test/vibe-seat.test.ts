@@ -8,7 +8,8 @@ import type { Seat } from '../src/file/types.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import { formatPlan, upPlan, type UpSeat } from '../src/launch/plan.ts';
 import { checkSandbox } from '../src/launchers/sandbox.ts';
-import { isShippedLauncher, shippedEnv, shippedLauncher } from '../src/launchers/shipped.ts';
+import { isShippedLauncher, shippedEnv, shippedLauncher, vibeRulesGrant } from '../src/launchers/shipped.ts';
+import { shellWords } from '../src/launch/shell-words.ts';
 import { namedResumeTarget, profileFor, resumeCarry, statusOnLine, supportsSessionId, withoutResume, withResume } from '../src/profiles/profile.ts';
 import { shippedRecipe } from '../src/swap/preset.ts';
 import { classify, classifyComposer, readBox } from '../src/watch/screen.ts';
@@ -120,6 +121,21 @@ describe('the shipped launcher', () => {
     expect(shippedEnv('vibe', { role: 'builder' })).not.toContain('VIBE_TOOLS__EDIT__PERMISSION=never');
   });
 
+  test('its rules file outside the folder is the one path its read tool is granted', () => {
+    const path = '/home/owner/.config/team/acme-0123/rules/builder-vibe.md';
+    const env = shippedEnv('vibe', { role: 'builder', rulesFile: path });
+    expect(env).toContain('VIBE_OUTSIDE_WORKDIR=deny');
+    const grants = env.filter((word) => word.includes('ALLOWLIST'));
+    expect(grants).toEqual([`VIBE_TOOLS__READ_FILE__ALLOWLIST='["vibe-path:exact:${path}"]'`]);
+    // The name and its `=` stand unquoted, so the shell reads an assignment, not a command name.
+    expect(grants[0]).toMatch(/^VIBE_TOOLS__READ_FILE__ALLOWLIST='/);
+    // A path the word could not hold safely gets no grant, and no seat without a file gets one.
+    expect(vibeRulesGrant("/home/o'wner/rules/x.md")).toBeNull();
+    expect(vibeRulesGrant('/home/owner/../rules/x.md')).toBeNull();
+    expect(vibeRulesGrant('rules/x.md')).toBeNull();
+    expect(shippedEnv('vibe', { role: 'builder' }).some((word) => word.includes('ALLOWLIST'))).toBe(false);
+  });
+
   test('no key, and no model word it cannot name', () => {
     const env = shippedEnv('vibe', { role: 'builder', model: 'Mistral Tiny', version: '1' });
     expect(env.some((word) => word.startsWith('VIBE_ACTIVE_MODEL='))).toBe(false);
@@ -185,5 +201,48 @@ seats:
     expect(line).toContain('GIT_CONFIG_KEY_1=core.sshCommand');
     expect(line).not.toContain('MISTRAL_API_KEY');
     expect(line).not.toContain('as-floor');
+  });
+
+  test('the launch of a seat whose rules lie outside its folder lets it read exactly that file', () => {
+    const home = mkdtempSync(join(tmpdir(), 'vibe-rules-'));
+    made.push(home);
+    const checked = validateTeamFile(`format: 1
+project: acme
+coordinator: lead
+operator: lead
+workspace:
+  mode: shared
+seats:
+  - role: coordinator
+    name: lead
+    cli: claude-code
+    vendor: anthropic
+    model: Claude Opus
+    version: "5.5"
+    launch: claude
+  - role: builder
+    name: builder-vibe
+    cli: vibe
+    vendor: mistral
+    model: Mistral Large
+    version: "4"
+    launch: vibe
+    launcher: vibe
+`);
+    if (!checked.ok) throw new Error(`refused: ${JSON.stringify(checked.errors)}`);
+    const rulesPath = join(home, '.config', 'team', 'acme-0123', 'rules', 'builder-vibe.md');
+    const seat: UpSeat = {
+      name: 'builder-vibe', cli: 'vibe', launch: 'vibe', launcher: 'vibe', vendor: 'mistral', role: 'builder', model: 'Mistral Large', version: '4', cwd: 'builder-vibe',
+      label: 'builder-vibe · builder', displayAgent: 'Mistral Large 4', repairLine: '`team down` then `team up` (to restart the whole team)', stopped: false, rules: 'Rules line.',
+      rulesFile: { path: rulesPath, line: `Read ${rulesPath} (sha256 0123456789ab): your standing rules for this session; reply ready and wait for your brief.` },
+    };
+    const plan = upPlan({ root: '/work/acme', session: 'acme', sessionRunning: true, seats: [seat], watchAlive: true, watchLabel: 'Watch · acme', home, team: checked.team });
+    const launch = plan.find((step) => step.kind === 'run' && step.argv.join(' ').includes('vibe --trust'));
+    const command = launch?.kind === 'run' ? launch.argv.find((word) => word.includes('vibe --trust')) ?? '' : '';
+    const words = (shellWords(command) ?? []).map((word) => word.text);
+    expect(words).toContain('VIBE_OUTSIDE_WORKDIR=deny');
+    const grants = words.filter((word) => word.includes('ALLOWLIST'));
+    expect(grants).toEqual([`VIBE_TOOLS__READ_FILE__ALLOWLIST=["vibe-path:exact:${rulesPath}"]`]);
+    expect(words.some((word) => /VIBE_TOOLS__(BASH|WRITE_FILE|EDIT)__ALLOWLIST/.test(word))).toBe(false);
   });
 });

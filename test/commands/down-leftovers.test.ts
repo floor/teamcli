@@ -17,7 +17,8 @@ import type { HerdrAgent, PaneProcesses } from '../../src/herdr.ts';
 import type { LaunchedIdentity } from '../../src/launch/identity.ts';
 import { installKey } from '../../src/store/keys.ts';
 import { emptySession, readState, updateState, type SeatState } from '../../src/state.ts';
-import { testIo } from '../helpers.ts';
+import { claudeBox, testIo } from '../helpers.ts';
+import { stopIoFor } from '../helpers/stop-io.ts';
 
 const EXAMPLE = readFileSync(join(import.meta.dir, '../fixtures/example.yaml'), 'utf8');
 const FILE = ['--file', '.agents/team.yaml'];
@@ -71,6 +72,7 @@ type Run = { code: number; out: string; err: string; closed: string[]; seats: Re
 function world(agents: HerdrAgent[], processes?: (pane: string) => PaneProcesses | null) {
   const closed: string[] = [];
   let running = true;
+  const ended = new Set<string>();
   const launch: DownLaunch = {
     typeText: () => false,
     sendKey: () => false,
@@ -86,6 +88,7 @@ function world(agents: HerdrAgent[], processes?: (pane: string) => PaneProcesses
     },
     deleteSession: () => true,
     kill: () => true,
+    stopIo: stopIoFor(join(root, '.agents'), { running: (pane) => !ended.has(pane), end: (pane) => { ended.add(pane); } }),
     sleep: async () => {},
     now: () => NOW,
   };
@@ -94,9 +97,9 @@ function world(agents: HerdrAgent[], processes?: (pane: string) => PaneProcesses
     agents: () => agents.filter((agent) => !closed.includes(agent.workspace)),
     alive: () => false,
     screen: () => ({ kind: 'idle' }),
-    screenText: () => undefined,
+    screenText: () => claudeBox(''),
     status: () => 'idle',
-    foreground: () => null,
+    foreground: (_session, pane) => (ended.has(pane) ? ['zsh'] : null),
     now: () => NOW,
     home,
     launch,

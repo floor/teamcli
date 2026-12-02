@@ -40,6 +40,9 @@ import { leftoverDifferences, leftoverNote } from '../file/team-config.ts';
 import { isParseError } from '../file/load.ts';
 import type { Problem, Seat, TeamFile } from '../file/types.ts';
 import { entityGrantAdmits, readEntityCreateGrants } from '../grant.ts';
+import { readWithPs } from '../caller.ts';
+import { ownLaunchInFront } from '../launch/reboot-rebind.ts';
+import { processStartOf } from '../watch/pane.ts';
 import { agentList, agentListAsync, foregroundArgv0, PANE_WINDOW, paneProcessesOf, paneProcessInfo, paneProcessInfoAsync, paneRead, paneReadAsync, sessionRunning, sessionRunningAsync, workspaceList, workspaceListAsync, type HerdrAgent, type HerdrReadOptions, type HerdrWorkspace, type PaneProcesses } from '../herdr.ts';
 import { cleanedIo, type Command, type Io } from '../io.ts';
 import { wakePauseOf } from '../watch/wake-pause.ts';
@@ -83,10 +86,16 @@ import { continuityIdsOf } from '../registry/resume.ts';
 import { activeSeatsOf, realListSources, type ActiveSeatsSummary, type ListSources, type RosterSeat } from './list.ts';
 import { realSources as realProjectSources, type ProjectSources, type ProjectView } from './projects.ts';
 import * as projectRegistry from '../registry/projects.ts';
-import { APPROVAL_REPAIR, compare, orderAndAnnotateDifferences } from '../status/compare.ts';
+import { legacyDocumentWord, legacyOf } from '../status/legacy-words.ts';
+import { conditionOfPresence, withPresenceSince, type SeatCondition } from '../status/seat-condition.ts';
+import { conditionOfRow } from '../status/state-reading.ts';
+import { limitContextOf } from '../quota/limit-reset.ts';
+import { quotaSeat, accountQuotaHold, quotaRefusalOf } from '../quota/account-hold.ts';
+import { APPROVAL_REPAIR, compare, orderAndAnnotateDifferences, rowGone, stateWordOf } from '../status/compare.ts';
 import type { Comparison, Difference, Live, WatchDaemonReading } from '../status/compare.ts';
 import { seatWakeReadingOf, unconfirmedPushNote, wakeAge, wakeCell, type SeatWake, type SeatWakeReading, channelNotProvenNote } from '../status/wake.ts';
 import { queuedSwaps, swapLine } from '../swap/queue.ts';
+import { observedEffort } from '../labels/observe.ts';
 import { blindDifferences, renderSeatsTable, seatRegistryRows, type SeatRegistryRow } from './seats.ts';
 import { readBacklogDepth, readQueueDepths, type QueueDepths } from '../queues.ts';
 import { expiryPhrase } from '../client/duration-policy.ts';
@@ -166,6 +175,10 @@ export function standingSource(home: string): StatusSources['standing'] {
   return (root) => approvalStanding(root, home);
 }
 
+/** The own-launch proof over the machine's process table: pids, births, parents and names only. */
+const ownLaunch: NonNullable<Live['ownLaunch']> = (recorded, cli, processes) =>
+  ownLaunchInFront({ cli, recorded, processes, startOf: processStartOf, readProcess: readWithPs });
+
 export const realSources: StatusSources = {
   // The watch's own read-only snapshot, the same function its dispatcher uses, so who is idle and
   // what is takeable cannot differ between the two readers.
@@ -216,7 +229,7 @@ export const realSources: StatusSources = {
       const screen = paneRead(held.pane, PANE_WINDOW, session);
       if (screen !== null) screens[held.pane] = screen;
     }
-    return { running: true, agents, workspaces, screens, processes, foreground };
+    return { running: true, agents, workspaces, screens, processes, foreground, ownLaunch };
   },
   branch(path) {
     try {
@@ -246,6 +259,8 @@ export type AsyncLiveOptions = HerdrReadOptions & {
   until: number;
   /** The watch clock `until` is measured on. Absent, the wall clock. */
   now?: () => number;
+  /** The watch reached the end of one terminal-host read in this batch. */
+  onRead?: () => void;
 };
 
 /** The terminal-host reads one awaited whole-session read is made of. The production set is
@@ -302,12 +317,18 @@ export async function liveAsync(
     timeoutMs: options.timeoutMs,
     ...(options.signal === undefined ? {} : { signal: options.signal }),
   });
+  const completedRead = (): void => {
+    if (options.signal?.aborted !== true) options.onRead?.();
+  };
   const running = await reads.running(session, call());
+  completedRead();
   if (running === null) return { live: null, next: 0, cut: false };
   if (!running) return { live: { running: false, agents: [], workspaces: [], screens: {} }, next: 0, cut: false };
   const agents = await reads.agents(session, call());
+  completedRead();
   if (agents === null) return { live: null, next: 0, cut: false };
   const workspaces = await reads.workspaces(session, call());
+  completedRead();
   if (workspaces === null) return { live: null, next: 0, cut: false };
   const screens: Record<string, string> = {};
   const processes: Record<string, PaneProcesses | null> = {};
@@ -326,15 +347,17 @@ export async function liveAsync(
     const declared = team.seats.find((seat) => seat.name === agent.name);
     if (declared?.human !== true) {
       const screen = await reads.screen(agent.pane, session, call());
+      completedRead();
       if (screen !== null) screens[agent.pane] = screen;
     }
     const info = await reads.processInfo(agent.pane, session, call());
+    completedRead();
     processes[agent.pane] = paneProcessesOf(info);
     foreground[agent.pane] = foregroundArgv0(info);
     next = (at + 1) % agents.length;
   }
   return {
-    live: { running: true, agents, workspaces, screens, processes, foreground },
+    live: { running: true, agents, workspaces, screens, processes, foreground, ownLaunch },
     next,
     cut,
   };
@@ -360,9 +383,17 @@ export interface StatusJson {
      *  null when it writes none. */
     nickname?: string | null;
     cli?: string;
+    /** Deprecated, with `seen`: the words of before STATE became a closed set, for one build. */
     state: string;
+    seen?: boolean;
+    /** The table's STATE. */
+    state_text: string;
+    /** The seat's state for a machine (src/status/seat-condition.ts). */
+    seat_condition: SeatCondition;
     model: string;
     effort?: string | null;
+    effort_declared?: string | null;
+    effort_running?: string | null;
     last_active?: string | null;
     pane: string;
     launch_line?: string | null;
@@ -372,7 +403,7 @@ export interface StatusJson {
     seat_state_source?: StateSource;
     /** The native projection behind the reading, canonical word and provenance kept beside the
      *  legacy words; `live` false is last known, shown as itself. */
-    seat_presence?: PresenceObservation;
+    seat_presence?: PresenceObservation & { seat_condition: SeatCondition };
     /** The projection exists but this build cannot read it: unknown, from presence. */
     seat_presence_unreadable?: true;
     /** Whether a message can reach the seat while it is idle, and the facts behind the class
@@ -650,7 +681,12 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
         recordedPidAlive: (sources.alive ?? pidAlive)(recordedWatch.pid),
       };
   const comparison = compare(
-    team, session, state, live, now,
+    team, session, state, { ...live, limits: (name) => {
+      const context = limitContextOf(dir, session, name, now.getTime());
+      const seat = quotaSeat(root, session, team.seats.find((one) => one.name === name));
+      const hold = accountQuotaHold(home, seat, now.getTime());
+      return { ...context, refusal: () => quotaRefusalOf(home, seat, context.refusal?.()), ...(hold === undefined ? {} : { accountHold: hold }) };
+    } }, now,
     watchInForceOf(standing, team),
     undefined,
     // The owner's live grant, read fresh: the `team answer` repair line appears only while the
@@ -693,6 +729,21 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
       })
     : undefined;
   const registryByName = registryRows ? new Map(registryRows.map((item) => [item.name, item])) : undefined;
+  const effortByName = new Map<string, { effort_declared: string | null; effort_running: string | null }>();
+  const declaredByName = new Map(team.seats.map((seat) => [seat.name, seat]));
+  for (const row of comparison.rows) {
+    const seat = declaredByName.get(row.name);
+    if (seat === undefined) continue;
+    const running = row.untrusted === true || !live.running ? undefined : observedEffort(seat.cli, live.screens[row.pane]);
+    if (seat.effort === undefined && running === undefined) continue;
+    effortByName.set(row.name, { effort_declared: seat.effort ?? null, effort_running: running ?? null });
+    // Compact status already reports drift through the model or effort difference. Keep the
+    // separate declaration and reading in the expanded view and the structured row.
+    if (all && !json) {
+      const observed = running === undefined ? '' : `, running ${running}`;
+      comparison.notes.push(`${row.name}: effort declared ${seat.effort ?? 'unset'}${observed}`);
+    }
+  }
   if (!live.running) comparison.notes.unshift(`the herdr session "${session}" is not running`);
   if (hold) comparison.notes.unshift(holdText(hold));
   // The pause stands above both: it is the one note that says why no seat takes work.
@@ -704,12 +755,15 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
   comparison.notes.unshift(...Object.entries(seatPauses)
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([seat, record]) => `seat paused: ${seat} (${pauseText(record)})`));
-  // The row says it too: a paused seat takes no typed wake, so its mail waits (src/watch/wake-pause.ts).
-  // A team-wide pause leaves the lead and the operator wakeable, as the watch does.
+  // The row says it too, inside its STATE: a paused seat takes no typed wake, so its mail waits
+  // (src/watch/wake-pause.ts). A team-wide pause leaves the lead and the operator wakeable, as the
+  // watch does.
   for (const row of comparison.rows) {
-    if (row.state === 'stopped') continue;
+    if (rowGone(row.state)) continue;
     const exempt = row.name === team.orchestrator || row.name === team.operator || isMainOrchestrator(team, row.name);
-    if (wakePauseOf(whole, row.name, exempt) !== null) row.state = `${row.state}, paused — wakes held`;
+    if (wakePauseOf(whole, row.name, exempt) === null) continue;
+    row.state = `${row.state}, paused`;
+    row.paused = true;
   }
   // The swaps this project waits on, in seat order: the same line `team swap` prints, so the
   // reading says what each one waits for before the proc records below.
@@ -830,11 +884,8 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
     ? comparison.rows
     : comparison.rows.filter((row) => row.state !== 'stopped');
 
-  // The seats whose own screen reads as holding text in the input box. The note below repeats
-  // that as a sentence and adds the one thing the reading can promise about it: nothing was
-  // typed there. A hint drawn in a colour the profile does not know reads the same way, so the
-  // line never tells a person to clear a box.
-  const holdsText = new Set(visibleRows.filter((row) => row.state.includes(' (unsent text)')).map((row) => row.name));
+  // The seats whose box holds a person's draft: the stall note below says so beside the wait.
+  const holdsText = new Set(visibleRows.filter((row) => stateWordOf(row.state) === 'draft').map((row) => row.name));
 
   // The compact table's wakeability reading, one read per row it shows. The expanded table gets
   // the same fact from `seatRegistryRows` (`wake: true` above), so the two can never disagree;
@@ -892,7 +943,7 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
         : reading.words.replace(/^queued; /, '');
       const retry = reading.watchWake && !typed ? " the watch's typed retry has not delivered for it;" : '';
       const count = reading.wake.unread === null ? '' : `${String(reading.wake.unread)} unread; `;
-      const holding = holdsText.has(name) ? 'its input box reads as holding text; nothing is typed there; ' : '';
+      const holding = holdsText.has(name) ? 'its input box holds a draft; ' : '';
       comparison.notes.push(`${name}: queued, not woken — ${count}${holding}its oldest unread drop has waited ${wakeAge(age)}, past the ${String(windowSeconds)}s unread window;${retry} ${waits}`);
     }
   }
@@ -913,7 +964,7 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
       if (ci === null) continue;
       if (ci.state === 'waiting') {
         comparison.notes.push(`${row.name}: waiting on CI for #${String(ci.pr)} (${ci.repo}) since ${ci.since}`);
-        if (!json && /^(idle|done|finished, not yet seen)\b/.test(row.state)) row.state = row.state.replace(/^(idle|done|finished, not yet seen)/, 'waiting on CI');
+        if (!json && stateWordOf(row.state) === 'ready') row.state = row.state.replace(/^ready/, 'ready, waiting on CI');
       } else {
         comparison.notes.push(`${row.name}: the CI wait for #${String(ci.pr)} (${ci.repo}) was lost: its watcher stopped before CI ended; run team wait ci ${String(ci.pr)} again`);
       }
@@ -934,14 +985,18 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
           name: row.name,
           ...(extra ? { id: extra.id } : row.id ? { id: row.id } : {}),
           ...(extra ? { role: extra.role, nickname: extra.nickname ?? null, cli: extra.cli } : {}),
-          state: row.stored ?? row.state,
-          ...(row.seen !== undefined ? { seen: row.seen } : {}),
+          // Deprecated, kept for one build: the words of before the closed set (legacy-words.ts).
+          state: legacyDocumentWord(row),
+          ...(legacyOf(row).seen === undefined ? {} : { seen: legacyOf(row).seen }),
+          state_text: row.state,
+          seat_condition: withPresenceSince(row.condition ?? conditionOfRow(row), found?.presence),
           model: row.model,
           ...(extra ? { effort: extra.effort, last_active: extra.last_active } : {}),
+          ...effortByName.get(row.name),
           pane: row.pane,
           ...(extra ? { launch_line: extra.launch_line } : {}),
           ...(found ? { seat_state: found.state, seat_state_source: found.state_source } : {}),
-          ...(found?.presence !== undefined ? { seat_presence: found.presence } : {}),
+          ...(found?.presence !== undefined ? { seat_presence: { ...found.presence, seat_condition: conditionOfPresence(found.presence) } } : {}),
           ...(found?.presence_unreadable === true ? { seat_presence_unreadable: true as const } : {}),
           ...(found?.wake !== undefined ? { seat_wake: found.wake } : {}),
           ...(found?.blind ? { blind: true as const } : {}),

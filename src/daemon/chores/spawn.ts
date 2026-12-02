@@ -20,6 +20,7 @@ import {
 } from '../../watch/process-adapter.ts';
 import {
   CHORES_FRAME_LIMIT,
+  CHORES_FRAME_NOTICE_MS,
   parseChoresFrame,
   readChildMessage,
   type ChoresChildConfig,
@@ -117,6 +118,7 @@ export function spawnChoresChild(input: SpawnChoresInput): ChoresChild {
   /** The input stream reported an error (a peer that left first raises EPIPE): the child takes
    *  no more frames, and the error is a note instead of the daemon's last breath. */
   let inputBroken = false;
+  let frameNoticeTimer: ReturnType<typeof setTimeout> | undefined;
   let resolveExited!: () => void;
   const exited = new Promise<void>((resolve) => {
     resolveExited = resolve;
@@ -138,6 +140,7 @@ export function spawnChoresChild(input: SpawnChoresInput): ChoresChild {
       clearTimeout(killTimer);
       killTimer = null;
     }
+    if (frameNoticeTimer !== undefined) clearTimeout(frameNoticeTimer);
     resolveExited();
   };
 
@@ -339,32 +342,53 @@ export function spawnChoresChild(input: SpawnChoresInput): ChoresChild {
 
   child.stdout?.setEncoding('utf8');
   let stdoutBuffer = '';
-  child.stdout?.on('data', (chunk: string) => traceBeatWork('chores frames (sync)', () => {
-    stdoutBuffer += chunk;
-    let nl = stdoutBuffer.indexOf('\n');
-    while (nl !== -1) {
-      const line = stdoutBuffer.slice(0, nl);
-      stdoutBuffer = stdoutBuffer.slice(nl + 1);
-      nl = stdoutBuffer.indexOf('\n');
-      if (line.trim() === '') continue;
-      if (line.length > CHORES_FRAME_LIMIT) {
-        emit({ kind: 'note', text: 'a child frame exceeded the frame limit and was dropped' });
-        continue;
-      }
-      const raw = parseChoresFrame(line);
-      const message = raw === null ? null : readChildMessage(raw);
-      if (message === null) {
-        emit({ kind: 'note', text: 'a child frame was not a message the daemon understands' });
-        continue;
-      }
-      // A beat is the child saying it is alive and working; an ordinary end request in flight is
-      // withdrawn before the supervisor hears the beat, so its row and the handle agree.
-      if (message.type === 'heartbeat') standDown();
-      emit({ kind: 'message', message });
+  let stdoutBytes = 0;
+  let skippingFrame = false;
+  let droppedFrames = 0;
+  const reportDroppedFrames = (): void => {
+    frameNoticeTimer = undefined;
+    if (settled || droppedFrames === 0) return;
+    const count = droppedFrames;
+    droppedFrames = 0;
+    frameNoticeTimer = setTimeout(reportDroppedFrames, CHORES_FRAME_NOTICE_MS);
+    frameNoticeTimer.unref();
+    emit({ kind: 'note', text: `dropped ${count} oversized child ${count === 1 ? 'frame' : 'frames'}` });
+  };
+  const receiveLine = (line: string): void => {
+    if (line.trim() === '') return;
+    const raw = parseChoresFrame(line);
+    const message = raw === null ? null : readChildMessage(raw);
+    if (message === null) {
+      emit({ kind: 'note', text: 'a child frame was not a message the daemon understands' });
+      return;
     }
-    if (stdoutBuffer.length > CHORES_FRAME_LIMIT) {
+    // A beat withdraws an ordinary end request before the supervisor hears it.
+    if (message.type === 'heartbeat') standDown();
+    emit({ kind: 'message', message });
+  };
+  child.stdout?.on('data', (chunk: string) => traceBeatWork('chores frames (sync)', () => {
+    for (let start = 0; start < chunk.length;) {
+      const nl = chunk.indexOf('\n', start);
+      if (!skippingFrame) {
+        const fragment = chunk.slice(start, nl === -1 ? undefined : nl);
+        stdoutBytes += Buffer.byteLength(fragment);
+        if (stdoutBytes <= CHORES_FRAME_LIMIT) {
+          stdoutBuffer += fragment;
+        } else {
+          // Discard the rest of this line without accumulating it or interpreting its tail.
+          stdoutBuffer = '';
+          skippingFrame = true;
+          droppedFrames += 1;
+          if (frameNoticeTimer === undefined) reportDroppedFrames();
+        }
+      }
+      if (nl === -1) break;
+      const line = stdoutBuffer;
       stdoutBuffer = '';
-      emit({ kind: 'note', text: 'a child frame exceeded the frame limit and was dropped' });
+      stdoutBytes = 0;
+      if (!skippingFrame) receiveLine(line);
+      skippingFrame = false;
+      start = nl + 1;
     }
   }));
 

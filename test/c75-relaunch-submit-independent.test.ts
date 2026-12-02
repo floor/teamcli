@@ -8,6 +8,7 @@
 //
 // All terminal readings, screens and clocks are synthetic; no live terminal host, CLI or
 // process signal is invoked.
+import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'bun:test';
 import type { HerdrAgent, PaneProcesses } from '../src/herdr.ts';
 import { stopSeatProcess } from '../src/launch/stop-signal.ts';
@@ -23,6 +24,8 @@ const WS = 'ws-restored';
 const SHELL = 700;
 const CLI = 900;
 const PROMPT = '~ ❯';
+/** The shell before any line: its folder, then its glyph alone. The line is typed only there. */
+const EMPTY_SHELL = '~/acme\n❯ \n';
 const IDLE_SCREEN = 'stand-in is up\n❯\n';
 const OLD_SHELL = 410;
 const OLD_CLI = 411;
@@ -225,7 +228,7 @@ describe('a relaunch whose Enters do not land is not left silently at launched',
         running = true;
         return true;
       },
-      screen: () => (running ? IDLE_SCREEN : typed !== null ? wrappedEcho(typed) : `${PROMPT}\n`),
+      screen: () => (running ? IDLE_SCREEN : typed !== null ? wrappedEcho(typed) : EMPTY_SHELL),
       classify: () => (running ? 'idle' : 'unknown'),
       foreground: () => (running ? ['claude'] : ['fixture-shell']),
       shellBack: () => !running,
@@ -248,7 +251,7 @@ describe('a relaunch whose Enters do not land is not left silently at launched',
         typed = command;
       },
       press: () => true,
-      screen: () => (typed !== null ? unsentEcho(typed) : `${PROMPT}\n`),
+      screen: () => (typed !== null ? unsentEcho(typed) : EMPTY_SHELL),
       classify: () => 'unknown',
       foreground: () => ['fixture-shell'],
       shellBack: () => true,
@@ -271,7 +274,7 @@ describe('the end of a relaunch is judged by the foreground, not a fixed echo bu
         typed = command;
       },
       press: () => true,
-      screen: () => (typed !== null ? `${PROMPT} ${typed}\nzsh: command not found: claude\n${PROMPT}\n` : `${PROMPT}\n`),
+      screen: () => (typed !== null ? `${PROMPT} ${typed}\nzsh: command not found: claude\n${PROMPT}\n` : EMPTY_SHELL),
       classify: () => 'unknown',
       foreground: () => ['fixture-shell'],
       shellBack: () => true,
@@ -296,7 +299,7 @@ describe('the end of a relaunch is judged by the foreground, not a fixed echo bu
         typed = command;
       },
       press: () => true,
-      screen: () => (started() ? IDLE_SCREEN : typed !== null ? wrappedEcho(typed) : `${PROMPT}\n`),
+      screen: () => (started() ? IDLE_SCREEN : typed !== null ? wrappedEcho(typed) : EMPTY_SHELL),
       classify: () => {
         polls += 1;
         return started() ? 'idle' : 'unknown';
@@ -313,10 +316,11 @@ describe('the end of a relaunch is judged by the foreground, not a fixed echo bu
   test('a line whose echo cannot be found is never given an Enter, and the wait times out', async () => {
     // A pane read that shows no echo of the launch line is a box that cannot be read: pressing
     // Enter into it would be typing blind.
+    let ran = false;
     const scene = sceneOf({
-      run: () => {},
+      run: () => { ran = true; },
       press: () => true,
-      screen: () => 'restarted\n~ ❯\n',
+      screen: () => (ran ? 'restarted\n~ ❯\n' : EMPTY_SHELL),
       classify: () => 'unknown',
       foreground: () => ['fixture-shell'],
       shellBack: () => true,
@@ -336,7 +340,7 @@ describe('the end of a relaunch is judged by the foreground, not a fixed echo bu
         typed = command;
       },
       press: () => true,
-      screen: () => (typed !== null ? unsentEcho(typed) : `${PROMPT}\n`),
+      screen: () => (typed !== null ? unsentEcho(typed) : EMPTY_SHELL),
       classify: () => 'unknown',
       foreground: () => ['fixture-shell'],
       shellBack: () => false,
@@ -381,8 +385,8 @@ describe('an own-line relaunch launches in the same pane, so its wait reads it t
         // Enter follows the exit word only when that word is drawn, or the composer is idle and empty of it.
         // `❯\n` is neither. This composer is idle, so the word is not drawn yet and the Enter still goes.
         if (phase === 'cli') return CLAUDE_IDLE;
-        if (phase === 'bare') return `${PROMPT}\n`;
-        if (phase === 'typed') return typed !== null ? wrappedEcho(typed) : `${PROMPT}\n`;
+        if (phase === 'bare') return EMPTY_SHELL;
+        if (phase === 'typed') return typed !== null ? wrappedEcho(typed) : EMPTY_SHELL;
         return IDLE_SCREEN;
       },
       classify: () => (phase === 'running' || phase === 'cli' ? 'idle' : 'unknown'),
@@ -414,7 +418,7 @@ describe('a wrapped echo is read from its rows, not from one truncated row', () 
         running = true;
         return true;
       },
-      screen: () => (running ? IDLE_SCREEN : typed !== null ? shortTailEcho(typed) : `${PROMPT}\n`),
+      screen: () => (running ? IDLE_SCREEN : typed !== null ? shortTailEcho(typed) : EMPTY_SHELL),
       classify: () => (running ? 'idle' : 'unknown'),
       foreground: () => (running ? ['claude'] : ['zsh']),
       shellBack: () => !running,
@@ -439,7 +443,7 @@ describe('a wrapped echo is read from its rows, not from one truncated row', () 
         running = true;
         return true;
       },
-      screen: () => (running ? IDLE_SCREEN : typed !== null ? wrappedEcho(typed) : `${PROMPT}\n`),
+      screen: () => (running ? IDLE_SCREEN : typed !== null ? wrappedEcho(typed) : EMPTY_SHELL),
       classify: () => (running ? 'idle' : 'unknown'),
       foreground: () => (running ? ['claude'] : ['zsh']),
       shellBack: () => !running,
@@ -462,7 +466,7 @@ describe('the extra Enter is guarded by the pane, not only by the box', () => {
       agents: () => (typed === null
         ? []
         : [{ name: 'intruder', agent: 'claude', pane: PANE, workspace: WS, status: 'idle', cwd: null }]),
-      screen: () => (typed !== null ? wrappedEcho(typed) : `${PROMPT}\n`),
+      screen: () => (typed !== null ? wrappedEcho(typed) : EMPTY_SHELL),
       classify: () => 'unknown',
       foreground: () => ['zsh'],
       shellBack: () => true,
@@ -482,7 +486,7 @@ describe('the extra Enter is guarded by the pane, not only by the box', () => {
       process: () => (typed === null
         ? { shell: SHELL, foreground: [SHELL] }
         : { shell: SHELL, foreground: [SHELL, CLI] }),
-      screen: () => (typed !== null ? wrappedEcho(typed) : `${PROMPT}\n`),
+      screen: () => (typed !== null ? wrappedEcho(typed) : EMPTY_SHELL),
       classify: () => 'unknown',
       foreground: () => ['zsh'],
       shellBack: () => true,
@@ -491,4 +495,92 @@ describe('the extra Enter is guarded by the pane, not only by the box', () => {
     expect(scene.presses).toEqual([]);
     expect(scene.finals.join('\n')).toContain('worker: left out: timeout');
   });
+});
+
+describe('a fresh launch after a refused resume, in a reused pane', () => {
+  const RESUME = 'claude --resume ses_a1b2c3d4e5f6';
+  const refusedAt = (prompt: string) => {
+    const runs: string[] = [];
+    const scene = sceneOf({
+      run: (command) => { runs.push(command); },
+      screen: () => (runs.length === 0 ? EMPTY_SHELL : runs.length === 1 ? `${RESUME}\nNo conversation found with session ID: ses_a1b2c3d4e5f6\n${prompt}` : IDLE_SCREEN),
+      classify: () => (runs.length === 2 ? 'idle' : 'unknown'),
+      foreground: () => (runs.length === 2 ? ['claude'] : ['fixture-shell']),
+      shellBack: () => runs.length !== 2,
+    });
+    const once: (boolean | undefined)[] = [];
+    const run = scene.host.paneRun;
+    scene.host.paneRun = (session, pane, command, only) => { once.push(only); return run(session, pane, command, only); };
+    return { scene, runs, once };
+  };
+
+  test('is typed once, at the same shell at an empty prompt', async () => {
+    const { scene, runs, once } = refusedAt('~/acme\n❯ ');
+    await executePlan(stepsOf(30, RESUME), 'acme', scene.host);
+    expect(runs).toHaveLength(2);
+    expect(runs[1]).not.toContain('--resume');
+    expect(once).toEqual([true, true]);
+  });
+
+  test('is never typed over text at the prompt, and the seat is named with the way on', async () => {
+    const { scene, runs } = refusedAt('~/acme\n❯ git status');
+    await executePlan(stepsOf(30, RESUME), 'acme', scene.host);
+    expect(runs).toHaveLength(1);
+    expect(scene.logs.join('\n')).toContain('no fresh launch was typed: its shell is not at a proven empty prompt');
+  });
+
+  test('a line the host refuses is not sent again', async () => {
+    const { scene, runs, once } = refusedAt('~/acme\n❯ ');
+    const run = scene.host.paneRun;
+    scene.host.paneRun = (session, pane, command, only) => { if (runs.length === 1) { once.push(only); return false; } return run(session, pane, command, only); };
+    await executePlan(stepsOf(30, RESUME), 'acme', scene.host);
+    expect(runs).toHaveLength(1);
+    expect(once).toEqual([true, true]);
+    expect(scene.logs.join('\n')).toContain('did not take the line');
+  });
+});
+
+describe('a pane the host restored after a restart', () => {
+  for (const [name, births, sent] of [
+    ['a first birth read that fails, then reads', [null, 9_000], true],
+    ['a birth that never reads', [null], true],
+    ['a first birth read that fails, then one that changes', [null, 9_000, 9_001], false],
+    ['a birth that changes', [9_000, 9_001], false],
+  ] as const) {
+    test(`${name}: ${sent ? 'one send' : 'nothing is typed'}`, async () => {
+      const runs: string[] = [];
+      const scene = sceneOf({
+        run: (command) => { runs.push(command); },
+        screen: () => (runs.length === 0 ? EMPTY_SHELL : IDLE_SCREEN),
+        classify: () => (runs.length === 0 ? 'unknown' : 'idle'),
+        foreground: () => (runs.length === 0 ? ['fixture-shell'] : ['claude']),
+        shellBack: () => runs.length === 0,
+      });
+      let reads = 0;
+      scene.host.processStartOf = () => births[Math.min(reads++, births.length - 1)] ?? null;
+      await executePlan(stepsOf(30), 'acme', scene.host);
+      expect(runs).toHaveLength(sent ? 1 : 0);
+      expect(scene.finals.join('\n').includes('worker: ready')).toBe(sent);
+    });
+  }
+
+  // The shell is new by nature: the record names the shell and births of before the restart.
+  for (const [name, prompt] of [['a themed prompt', '~/acme\n❯ '], ['the captured frame after a stop', readFileSync(new URL('./fixtures/shell/after-signal-stop-ansi.txt', import.meta.url), 'utf8')]] as const) {
+    test(`at ${name}, with another shell than the record's, takes its line`, async () => {
+      const runs: string[] = [];
+      const scene = sceneOf({
+        run: (command) => { runs.push(command); },
+        screen: () => (runs.length === 0 ? prompt : IDLE_SCREEN),
+        classify: () => (runs.length === 0 ? 'unknown' : 'idle'),
+        foreground: () => (runs.length === 0 ? ['fixture-shell'] : ['claude']),
+        shellBack: () => runs.length === 0,
+        process: () => ({ shell: 7_001, foreground: [7_001] }),
+      });
+      scene.host.processStartOf = () => 9_000;
+      scene.host.seatStates = () => ({ worker: { stage: 'ready', pane: PANE, workspace: WS, launched: { shell: SHELL, cli: [CLI], cli_start: [1] }, pane_shell: SHELL, pane_shell_start: 1 } });
+      await executePlan(stepsOf(30), 'acme', scene.host);
+      expect(runs).toHaveLength(1);
+      expect(scene.finals.join('\n')).toContain('worker: ready');
+    });
+  }
 });

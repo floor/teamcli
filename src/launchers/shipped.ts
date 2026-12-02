@@ -15,6 +15,9 @@ export type ShippedOptions = {
   role?: string; access?: 'read' | 'write'; effort?: string; version?: string; vendor?: string; model?: string;
   permissionMode?: Seat['permissionMode'];
   account?: LaunchAccount; keyCommand?: string;
+  /** The absolute path of the seat's rules file, when its rules travel as a first message that
+   *  names it. A CLI that refuses paths outside its folder is let read exactly this file. */
+  rulesFile?: string;
 };
 
 /** The seat roles that only read: they get the CLI's own denials for writes, edits and git. */
@@ -206,17 +209,39 @@ function vibe(options: ShippedOptions): LauncherDefinition {
   };
 }
 
+/** The paths a rules grant may name: absolute, and only the characters a rules file's path is
+ *  ever built of (src/launch/rules-file.ts), so the single-quoted value holds no quote of its own. */
+const VIBE_GRANTABLE = /^\/[A-Za-z0-9._/@+-]+$/;
+
+/** The shell word that lets Vibe's read tool open exactly one file outside the folder, or null
+ *  when there is no path or it cannot be written safely. Measured on 3.1.4 through the CLI's own
+ *  environment layer and file-permission resolver: a `VIBE_TOOLS__<TOOL>__<KEY>` value under the
+ *  `tools` table is read as JSON, so the allowlist is a JSON list; a `vibe-path:exact:<path>`
+ *  entry is the CLI's own grant of that one path (a sibling file, a longer name and the folder
+ *  above it stay refused under `outside_workdir = deny`); an allowlisted path is checked before
+ *  the outside-the-folder refusal. The shell, the write and edit tools get no grant. */
+export function vibeRulesGrant(path: string | undefined): string | null {
+  if (path === undefined || !VIBE_GRANTABLE.test(path) || path.split('/').includes('..')) return null;
+  // Only the value is quoted: a shell reads `NAME=value` as an assignment only when the name and
+  // the `=` stand unquoted, and a fully quoted word is run as a command instead.
+  return `VIBE_TOOLS__READ_FILE__ALLOWLIST='["vibe-path:exact:${path}"]'`;
+}
+
 /** The Vibe settings a seat runs with, as the CLI's own `VIBE_<KEY>` variables: they rank above
  *  a project's config file and change no file. Measured on 3.1.4 through the effective config a
  *  headless run exports. A path outside the folder is refused, not asked; the shell needs no
  *  prompt for a plain command; the web tools, subagents, update checks and telemetry are off. A
  *  read-only seat also loses the write and edit tools. Its shell stays, so `team` works, and a
- *  shell redirection can still write: its read-only limit on the shell is a rule it is given. */
+ *  shell redirection can still write: its read-only limit on the shell is a rule it is given.
+ *  The seat's rules file lies in the project state folder, outside its own folder, and its first
+ *  message tells it to read that file: the read tool alone is granted exactly that one path. */
 function vibeEnv(options: ShippedOptions): string[] {
   const model = vibeModelAlias(options.model, options.version);
+  const rulesGrant = vibeRulesGrant(options.rulesFile);
   return [
     ...(model === null ? [] : [`VIBE_ACTIVE_MODEL=${model}`]),
     'VIBE_OUTSIDE_WORKDIR=deny',
+    ...(rulesGrant === null ? [] : [rulesGrant]),
     'VIBE_TOOLS__BASH__PERMISSION=always',
     'VIBE_TOOLS__WEB_FETCH__PERMISSION=never',
     'VIBE_TOOLS__WEB_SEARCH__PERMISSION=never',

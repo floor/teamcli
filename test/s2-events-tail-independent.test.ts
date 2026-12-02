@@ -8,7 +8,7 @@
 // prunes and declares the drop itself, so the retained bytes stay bounded with no daemon running.
 import { afterEach, describe, expect, test } from 'bun:test';
 import {
-  appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync,
+  appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -102,9 +102,10 @@ function fillUntilSealed(at: World, slot: number, prefix: string): OkAppend {
  *  index afresh, as a new process would, without changing a byte of the log. */
 function coldStart(at: World): void {
   const path = livePath(at);
-  const content = readFileSync(path);
-  rmSync(path);
-  writeFileSync(path, content, { mode: 0o600 });
+  const replacement = `${path}.cold`;
+  // Allocate the replacement while the original still owns its inode.
+  writeFileSync(replacement, readFileSync(path), { flag: 'wx', mode: 0o600 });
+  renameSync(replacement, path);
 }
 
 function newestSeq(at: World, kept = 4): number {

@@ -1,6 +1,5 @@
-// Commands Claude Code cannot read with certainty are refused before it asks a person
-// (docs: projects/teamcli/practice/command-guard-unparseable.md). On 2026-11-28 a helper's two
-// one-line mutation and inventory checks stopped on Claude Code's "can't be sure it read this
+// Commands Claude Code cannot read with certainty are refused before it asks a person.
+// Two one-line mutation and inventory checks stopped on Claude Code's "can't be sure it read this
 // command the way the shell will" question, which waits for a human even with permissions
 // bypassed. The guard denies such a line with its rule, and the model rewrites it.
 import { describe, expect, test } from 'bun:test';
@@ -9,9 +8,9 @@ import { guardDecision } from '../src/launch/command-guard-hook.ts';
 
 const GUIDANCE = 'split this into simple commands, one per call, or write the steps to a script file and run `bash <file>`';
 
-// The two real lines, as they were sent (paths shortened to the same shapes).
-const MUTATION_LOOP = 'cd /Users/x/Code/floor/worktrees/atlas-first-run && S=/private/tmp/scratchpad/mut; for F in src/profiles/claude-code.yaml src/watch/screen-core.ts src/watch/unread.ts; do B=$S/$(echo $F | tr / _); cp $F $B; git show HEAD:$F > $F; echo "== $F reverted"; bun test test/wake-guard-screens.test.ts test/unread-wake.test.ts -t "paused|out of quota" 2>&1 | grep -E "^\\(fail\\)|^ *[0-9]+ (pass|fail)" | head -12; cp $B $F; done; git status --short | head -3; bun test test/wake-guard-screens.test.ts 2>&1 | tail -3';
-const INVENTORY = 'cd /Users/x/Code/floor/worktrees/atlas-first-run && L=/private/tmp/scratchpad/t5.log; bunx tsc --noEmit -p . 2>&1 | head -3; bun run build >/dev/null 2>&1; echo build=$?; FILES=($(grep -l "claude-code.yaml\\|token-fallback" test/*.test.ts) test/pause*.test.ts test/channel-admit.test.ts); FILES=(${(u)FILES}); bun test $FILES > $L 2>&1; echo exit $?; grep -E "^\\(fail\\)" $L | head; tail -4 $L; I=$S/../inv2.log; bun test test/host/effect-inventory.test.ts > $I 2>&1; diff <(grep -v "ms\\]\\|^Ran" $S/../inv-before.log) <(grep -v "ms\\]\\|^Ran" $I) && echo INV-IDENTICAL';
+// The two lines' shapes, with neutral names: every construct of the originals is kept.
+const MUTATION_LOOP = 'cd /work/acme && S=/tmp/scratch/mut; for F in src/one.yaml src/two.ts src/three.ts; do B=$S/$(echo $F | tr / _); cp $F $B; git show HEAD:$F > $F; echo "== $F reverted"; bun test test/one.test.ts test/two.test.ts -t "first|second case" 2>&1 | grep -E "^\\(fail\\)|^ *[0-9]+ (pass|fail)" | head -12; cp $B $F; done; git status --short | head -3; bun test test/one.test.ts 2>&1 | tail -3';
+const INVENTORY = 'cd /work/acme && L=/tmp/scratch/t5.log; bunx tsc --noEmit -p . 2>&1 | head -3; bun run build >/dev/null 2>&1; echo build=$?; FILES=($(grep -l "one.yaml\\|two" test/*.test.ts) test/two*.test.ts test/three.test.ts); FILES=(${(u)FILES}); bun test $FILES > $L 2>&1; echo exit $?; grep -E "^\\(fail\\)" $L | head; tail -4 $L; I=$S/../inv2.log; bun test test/four.test.ts > $I 2>&1; diff <(grep -v "ms\\]\\|^Ran" $S/../inv-before.log) <(grep -v "ms\\]\\|^Ran" $I) && echo INV-IDENTICAL';
 
 describe('the lines that stopped on Claude Code\'s question are refused, with the way out', () => {
   test('the mutation loop: a long chain that overwrites files', () => {
@@ -46,7 +45,7 @@ describe('everyday commands stay allowed', () => {
     'git status --short',
     'bun test test/unread-wake.test.ts',
     'bun test test/unread-wake.test.ts -t "paused seat" 2>&1 | grep -E "fail|pass" | head -20',
-    "ssh hetzner 'cd /srv/team && git pull; bun install; bun run build; ls; df -h; uptime; whoami > /tmp/who'",
+    "ssh server 'cd /srv/team && git pull; bun install; bun run build; ls; df -h; uptime; whoami > /tmp/who'",
     'team send lead "done; tests pass && build ok > see log"',
     "cat > notes/plan.md <<'EOF'\nstep 1; step 2; step 3; step 4; step 5; step 6; step 7 > x\ndiff <(a) <(b)\necho ${(u)list}\nEOF",
     'cd /repo && git add -- a.ts && git commit -m "fix" -- a.ts',

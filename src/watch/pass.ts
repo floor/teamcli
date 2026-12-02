@@ -23,6 +23,8 @@ import type { Tempo } from '../file/sections/tempo.ts';
 import { pauseText, type PauseRecord, type SessionState } from '../state.ts';
 import type { Live } from '../status/compare.ts';
 import { workspaceLabel } from '../file/sections/seats.ts';
+import { limitStateOf } from '../quota/limit-reset.ts';
+import { wakeRefusalOf } from '../quota/wake-refusal.ts';
 import { recordSignedModel, runningModel, seatModel } from '../status/statusline.ts';
 import { liveDisplayAgent } from './seat-label.ts';
 import { seatCanWork, type SeatWorkRestart } from './seat-can-work.ts';
@@ -604,6 +606,10 @@ export function pass({
       blocked: blockedUnsent,
       stopped,
       ...(agentsDir === undefined ? {} : { agentsDir }),
+      ...(() => {
+        const limit = live.limits === undefined ? 'none' : limitStateOf(cli, pane, screen, { ...live.limits(name), vendor });
+        return limit === 'none' ? {} : { limit };
+      })(),
       ...(seat?.role === undefined ? {} : { role: seat.role }),
       attention: attentionOf(screen, agent.status, quiet, theirWord),
       dialogText: questionText(cli, pane),
@@ -873,6 +879,9 @@ function seatWorkPlans(
   const plans: SeatCantWork[] = [];
   for (const obs of observations) {
     if (!obs.agent || obs.lead) continue;
+    // The blocking ledger owns this report and holds the scheduled wake. The generic
+    // wake-not-taken check would tell the lead about the same refusal a second time.
+    if (wakeRefusalOf(obs.screen) !== null) continue;
     const key = `cant-work:${obs.name}`;
     const pane = processes?.[obs.agent.pane];
     if (pane == null || pane.foreground.length === 0) {

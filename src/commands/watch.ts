@@ -33,6 +33,7 @@ import { sidebarPolicy } from '../settings/sidebar-policy.ts';
 import type { Command, Io } from '../io.ts';
 import { isShellName } from '../launch/cli-scope.ts';
 import { paneHoldsOnlyShell, type TypedPaneSources } from '../launch/identity.ts';
+import { linuxGrokProcesses } from '../launch/linux-grok.ts';
 import { readProcessParent } from '../process-parent-adapter.ts';
 import { logLine } from '../log.ts';
 import { readBacklogDepth, readQueueDepths } from '../queues.ts';
@@ -58,8 +59,9 @@ import { notify } from '../watch/notify.ts';
 import { dropMessage, readTriggerLine, triggerLine } from '../send/native.ts';
 import { listUnacked } from './messages.ts';
 import { wakeTrigger, wakeWordsFor, type WakeWords } from '../send/wake.ts';
-import { clearLeftoverWake, deliverTypedWake, herdrTypedWakeHost, type LeftoverClear, type TypedWakeResult } from '../send/typed-wake.ts';
+import { clearLeftoverWake, deliverTypedWake, herdrTypedWakeHost, type LeftoverClear, type TypedWakeOptions, type TypedWakeResult } from '../send/typed-wake.ts';
 import { runSeatNotices, SEAT_NOTICE_DEFAULT_SECONDS, SEAT_NOTICE_POLICY, seatNoticeTold } from '../watch/seat-notice.ts';
+import { applyBlockingNotices, blockingSeatOf, walledSeat } from '../watch/blocking-notice.ts';
 import { lastFinishedTurn, probedTurn } from '../watch/seat-notice-wake.ts';
 import { labelSweep } from '../watch/label-tick.ts';
 import { newMemory, NUDGE_TEXT, ownUnsent, pass, ringText, type MailboxWaiting, type Memory } from '../watch/pass.ts';
@@ -69,6 +71,9 @@ import { promoteInboxDrops, retryHeldDrops } from '../watch/retry.ts';
 import { expirePendingNative } from '../watch/native.ts';
 import { confirmTakenDrops } from '../watch/taken.ts';
 import { reportStuckSeats, reportUnreadDrops, wakeUnreadDrops } from '../watch/unread.ts';
+import { limitContextOf, limitLaunchOf, readLimitWake } from '../quota/limit-reset.ts';
+import { quotaSeat, accountQuotaHold, observeAccountQuotaTurn, recordAccountQuotaHold } from '../quota/account-hold.ts';
+import { wakeRefusalOf } from '../quota/wake-refusal.ts';
 import { readScreen } from '../watch/screen.ts';
 import { dispatchIdleWork, type IdleDispatchResult, type WorkPush } from '../watch/dispatch.ts';
 import type { BrokerWorkSnapshot, BrokerWorkSource } from '../idle_work.ts';
@@ -212,7 +217,7 @@ export type WatchSources = {
   /** The profile-gated typed wake (src/send/typed-wake.ts), bound to one session: the unread
    *  pass's one typing seam, reached only for a seat whose profile declares a typed wake and
    *  whose retry is on. The raw writers above stay refused. */
-  typedWake?(pane: string, line: string, cli: string, session: string, options?: { beforeFirstKey?: () => boolean; beforeEachKey?: () => boolean; reportLine?: true; emptyBoxOnly?: true }): Promise<TypedWakeResult>;
+  typedWake?(pane: string, line: string, cli: string, session: string, options?: Pick<TypedWakeOptions, 'beforeFirstKey' | 'beforeEachKey' | 'reportLine' | 'emptyBoxOnly' | 'past' | 'grokPaneKeys'>): Promise<TypedWakeResult>;
   // Sleeps between the typing of the nudge and the read-back that decides the Enter — the
   // bounded draw wait the exit typing and delivery make (settleScreen). Required: a watch whose
   // delivery reads back the instant it typed, with nothing to wait on, is the fault itself.
@@ -484,6 +489,7 @@ export const realWatchSources: WatchSources = {
     },
     processStart: (pid) => processStartOf(pid),
     processParent: readProcessParent,
+    ...(linuxGrokProcesses === undefined ? {} : { grok: { processes: linuxGrokProcesses, screen: (pane, session) => paneRead(pane, 40, session) } }),
   },
   processesAsync: async (pane, session, options) => paneProcessesOf(await paneProcessInfoAsync(pane, session, options)),
   // No pane messaging: the watch never types a nudge or a reminder (src/send/no-pane-messaging.ts).
@@ -1303,6 +1309,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           cursor: readCursor,
           until: gate.until(),
           now: () => sources.now().getTime(),
+          ...(hosted?.beat === undefined ? {} : { onRead: hosted.beat }),
         });
         live = reading.live;
         readCursor = reading.next;
@@ -1623,7 +1630,8 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           machineAccounts,
           signing,
           continuityIds,
-          team, state, live, machine, now, memory,
+          team, state, machine, now, memory,
+          live: { ...live, limits: (seat) => limitContextOf(dir, session, seat, now) },
           queueDepths,
           queueBacklog,
           // The team's pause is the project's, not this session's: every watch of the project
@@ -1800,6 +1808,51 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         // notices, never an owner push. The owner's immediacy list batches what arrives on the
         // bus (`OwnerDelivery`), not these; a report that is also published as an event is
         // recorded once there and not rung a second time.
+        // A quota wall is told once, and again only when its sentence changes or the seat is back
+        // at work: the check's in-memory key drops on a flicker, a bus gap or a restart, and the
+        // durable ledger beside the seat notices keeps the same wall from going out again.
+        if (!foreign && sources.home !== undefined) {
+          for (const observed of passSeats) {
+            if (!observed.running || observed.stopped || observed.identity === 'gone') continue;
+            const declared = team.seats.find((seat) => seat.name === observed.name);
+            const refusal = wakeRefusalOf(observed.screen);
+            if (declared === undefined || declared.human === true) continue;
+            const scope = quotaSeat(root, session, declared);
+            try {
+              const screen = observed.screen.kind;
+              if (refusal?.quota === true) {
+                recordAccountQuotaHold(sources.home, scope, refusal.reset, now, limitLaunchOf(dir, session, declared.name));
+                continue;
+              }
+              const phase = screen === 'working' || (screen === 'idle' && !observed.working) ? screen
+                : screen === 'provider error' || screen === 'rate limit' ? 'failed' : undefined;
+              if (phase !== undefined && observeAccountQuotaTurn(sources.home, scope, phase, now, limitLaunchOf(dir, session, declared.name))) {
+                say(`${declared.name}: successful turn cleared its quota hold`, false);
+              }
+            } catch {
+              tellOnce(told, `quota-hold:${declared.name}`, `${declared.name}: the account quota hold could not be recorded`, tell);
+            }
+          }
+        }
+        const quotaHeld = (name: string): boolean => {
+          const seat = team.seats.find((one) => one.name === name);
+          return accountQuotaHold(sources.home, quotaSeat(root, session, seat), sources.now().getTime()) !== undefined;
+        };
+        if (!foreign) {
+          const blocking = applyBlockingNotices(dir, {
+            session,
+            reports: result.reports,
+            seats: passSeats.map((seat) => blockingSeatOf(seat, new Set(workingSinceNow.keys()))),
+            now: sources.now().getTime(),
+            launchOf: (seat) => limitLaunchOf(dir, session, seat),
+            raised: new Map(passSeats.flatMap((seat) => {
+              const woken = seat.limit === 'raised' ? readLimitWake(seatMailDirIn(dir, session, seat.name)) : null;
+              return woken === null ? [] : [[seat.name, woken.at] as const];
+            })),
+          });
+          result.reports = blocking.reports;
+          for (const line of blocking.logs) logLine(dir, 'watch', 'watch', line, sources.now());
+        }
         const reportTs = sources.now().toISOString();
         // One line per sentence: a report addressed to two recipients (a rate limit goes to the
         // operator and to the owner) is two reports with one text, and the log and the ring say
@@ -1821,7 +1874,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           }
           // A wake the seat did not take is retried by the unread pass below, under the same
           // hold. This loop does not type a second one.
-          if (item.restart === undefined || foreign || quiet || hosted !== undefined || sources.restartSeat === undefined) continue;
+          if (item.restart === undefined || foreign || quiet || hosted !== undefined || sources.restartSeat === undefined || quotaHeld(item.seat)) continue;
           // Marked only once the restart is actually asked for. A held pass leaves it unset,
           // so the next open pass still carries the plan.
           const workEpisodes = memory.slots['seat-cant-work'] as Record<string, { restarted?: boolean }> | undefined;
@@ -1897,7 +1950,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         const delivered = new Set<string>();
         if (!foreign && hosted === undefined) {
           for (const item of result.work) {
-            if (item.pane === ownPane) continue;
+            if (item.pane === ownPane || quotaHeld(item.seat)) continue;
             // No work drop moves a seat a swap waits on: the seat is at its boundary, or close
             // to it, and a fresh task would take the swap past another wait.
             if (waiting.has(item.seat)) continue;
@@ -1916,7 +1969,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
               cli: item.cli,
               seat: item.seat,
               said: item.body,
-            }, team, session, sources, memory, say, tell, told);
+            }, team, root, session, sources, memory, say, tell, told);
             delivered.add(item.pane);
           }
         }
@@ -1950,7 +2003,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
               text: ring.text,
               cli: ring.cli,
               ring: { to: ring.to },
-            }, team, session, sources, memory, say, tell, told);
+            }, team, root, session, sources, memory, say, tell, told);
             rung.add(ring.to);
           }
         }
@@ -2381,12 +2434,15 @@ function routeWords(seat: TeamFile['seats'][number] | undefined): string {
 }
 
 async function deliver(
-  nudge: { pane: string; text: string; cli?: string; seat?: string; ring?: { to: string }; said?: string }, team: TeamFile, session: string, sources: WatchSources,
+  nudge: { pane: string; text: string; cli?: string; seat?: string; ring?: { to: string }; said?: string }, team: TeamFile, root: string, session: string, sources: WatchSources,
   memory: ReturnType<typeof newMemory>, say: (text: string, desktop: boolean) => void,
   tell: (text: string, notify: boolean) => void, told: Set<string>,
 ): Promise<void> {
   const who = nudge.ring?.to ?? nudge.seat ?? 'the seat';
-  const cli = nudge.cli ?? team.seats.find((seat) => seat.name === who)?.cli ?? '';
+  const seat = team.seats.find((one) => one.name === who);
+  const quotaHeld = () => accountQuotaHold(sources.home, quotaSeat(root, session, seat), sources.now().getTime()) !== undefined;
+  if (quotaHeld()) return;
+  const cli = nudge.cli ?? seat?.cli ?? '';
   // A pane the team file marks as a human's is never typed into, and a nudge is typing: the
   // line is not typed, and the report says whose pane was spared. A ring's record stays
   // unacked, so the message waits for the person rather than being lost.
@@ -2423,7 +2479,7 @@ async function deliver(
   const quiet = herdrUnreliable(cli)
     ? kind === 'idle' || (mine && kind === 'unsent')
     : status === 'idle' || status === 'done';
-  if (!quiet || (!mine && (kind !== 'idle' || !sources.typeText(nudge.pane, nudge.text, session)))) {
+  if (!quiet || quotaHeld() || (!mine && (kind !== 'idle' || !sources.typeText(nudge.pane, nudge.text, session)))) {
     return;
   }
   // The typing, and the record of whose it is: from here this process can claim the line, and a
@@ -2482,7 +2538,7 @@ async function deliver(
     tell(`a nudge was typed and not sent: ${who} was not free when the box was read back`, true);
     return;
   }
-  if (sources.pressEnter(nudge.pane, session)) {
+  if (!quotaHeld() && sources.pressEnter(nudge.pane, session)) {
     // Sent: the line has left the box, so nothing here can claim it any more.
     memory.ownNudge = null;
     const spoken = nudge.said ?? nudge.text;
@@ -2749,6 +2805,19 @@ export function watchReportEvent(
       reason: report.text,
     };
   }
+  // A quota wall that ended: the seat is working again, and the open rate-limit prompt clears.
+  if (prefix === 'rate-limit-cleared') {
+    return {
+      ts,
+      kind: 'seat.unblocked',
+      session,
+      record_id: `watch:rate-limit-cleared:${seat}:${ts}`,
+      seat,
+      subject: seat,
+      prompt: 'rate limit',
+      reason: report.text,
+    };
+  }
   if (prefix === 'prompt-escalated') {
     return {
       ts,
@@ -2955,6 +3024,7 @@ async function sendSeatNotices(
       leaseOf: (seat) => liveLeases(root, now().getTime()).find((lease) => lease.seat === seat)?.id ?? null,
       main: () => readEntityOrchestrator(home, teamIdOf(root)),
       keepRemote: (seat, body, id) => keepSeatNoticeRemote({ home, root, project: team.project, seat, id, text: body, at: now().toISOString() }),
+      walled: (seat) => walledSeat(dir, session, seat),
       toldElsewhere: (seat, cause) => {
         const held = cause === 'dialog' || cause === 'login' ? prompted?.[seat] : blocked?.[seat];
         return held?.sent === true ? true : held?.kept === true ? 'kept' : false;
@@ -3072,6 +3142,12 @@ async function sendHostedBlockedEpisodes(
       const digest = createHash('sha256').update(`${cause}\n${event.reason ?? ''}`).digest('hex').slice(0, 12);
       const spell = ts.replace(/[^0-9A-Za-z]/g, '');
       await deliverPrompt(event.seat, body, `blocked-episode-${event.seat}-${digest}-${spell}`);
+      continue;
+    }
+    // A quota wall the lead was told of has ended: one line says the seat is working again.
+    if (event.kind === 'seat.unblocked' && event.record_id.startsWith('watch:rate-limit-cleared:')) {
+      const sent = await sendNotice(event.reason ?? `${event.seat} is working again`, `quota-cleared-${event.seat}-${ts.replace(/[^0-9A-Za-z]/g, '')}`);
+      if (!sent.ok) logLine(dir, 'watch', 'watch', `${event.seat}: the working-again notice was not sent — ${sent.text}`, now());
       continue;
     }
     if (event.kind !== 'seat.blocked') continue;

@@ -148,7 +148,26 @@ export type WaitingReads = {
   process(): PaneProcesses | null;
   workspaces(): HerdrWorkspace[] | null;
   seats(): Record<string, SeatState> | null;
+  /** The panes a workspace holds, for a pane the agent list leaves out. Absent: such a pane
+   *  cannot be told from a gone one, and is read as gone. */
+  workspacePanes?(workspace: string): string[] | null;
 };
+
+/** The agent list's entry for a waiting pane. A CLI herdr has no agent kind for can be left out
+ *  of `agent list` while its pane is still there (recorded on herdr 0.7.1 for jules and on 0.9.5
+ *  for vibe, `src/profiles/*.yaml`): a pane its recorded workspace still holds is that pane,
+ *  unnamed, and every check after this one still applies to it. Null only when no read finds it. */
+function waitingPaneEntry(
+  agents: HerdrAgent[],
+  pane: string,
+  workspace: string | undefined,
+  workspacePanes: ((workspace: string) => string[] | null) | undefined,
+): Pick<HerdrAgent, 'name' | 'workspace'> | null {
+  const listed = agents.find((agent) => agent.pane === pane);
+  if (listed) return listed;
+  if (workspace === undefined || workspacePanes === undefined) return null;
+  return workspacePanes(workspace)?.includes(pane) === true ? { name: null, workspace } : null;
+}
 
 /** What must be proven about a pane before anything acts on the waiting record that names it. */
 export type WaitingProof = {
@@ -220,7 +239,7 @@ export function waitingProblem(reads: WaitingReads, proof: WaitingProof): Waitin
   }
   const agents = reads.agents();
   if (!agents) return { reason: 'its waiting pane could not be read', detail: goneDetail(proof) };
-  const listed = agents.find((agent) => agent.pane === proof.pane);
+  const listed = waitingPaneEntry(agents, proof.pane, proof.workspace, reads.workspacePanes?.bind(reads));
   if (!listed) return { reason: 'its waiting pane is gone', detail: goneDetail(proof) };
   if (listed.name !== null && listed.name !== proof.seat) {
     return {
@@ -282,7 +301,7 @@ export type CloseReads = {
 export function closeTarget(reads: CloseReads, proof: CloseProof): { workspace: string } | { problem: WaitingProblem } {
   const agents = reads.agents();
   if (!agents) return { problem: { reason: 'its waiting pane could not be read', detail: goneDetail(proof) } };
-  const listed = agents.find((agent) => agent.pane === proof.pane);
+  const listed = waitingPaneEntry(agents, proof.pane, proof.workspace, reads.workspacePanes.bind(reads));
   if (!listed) return { problem: { reason: 'its waiting pane is gone', detail: goneDetail(proof) } };
   if (proof.workspace !== undefined && listed.workspace !== proof.workspace) {
     return {

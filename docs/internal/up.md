@@ -162,7 +162,9 @@ resume <id>` for Codex, `--conversation=<id>` appended to the launch line for An
 `-r <id>` appended to the launch line for Grok. A pane
 that names no session, or one that is not the record's, launches
 without a resume id. Nothing is typed, the seat is not renamed, and it
-keeps its name. A box that holds unsent text does not stop the close. The record stays
+keeps its name. A box that holds any text,
+TeamCLI's own exit text included, or that cannot be read, is never closed over: the close asks the
+stop guard for an empty one. The record stays
 `<seat>: ready`, and the detail says `  its model drifted; closed without input and launched
 again`. A seat herdr reports working, or whose screen shows a running turn, is not closed: the
 record stays `<seat>: ready` and the detail names the caller's own way, `  its model drifted;
@@ -244,7 +246,7 @@ left as it is, the seat is out of the run, and `up` exits 1 with one record:
 
 This comparison is wrong in the safe direction, but it is wrong: a CLI that replaces its own
 process — an updater that re-executes, a wrapper that hands over — changes the foreground pids, and
-the seat then reads `restored, not launched by team` although nothing was restored. `up` closes
+the seat then reads `unknown` although nothing was restored. `up` closes
 that pane without input and launches the seat fresh, and the conversation in it is lost. The record
 holds every pid the launch left in front, and accepts the seat while **any** recorded pid is still
 there; no reading of a CLI after its first message was taken when this record was made, though a

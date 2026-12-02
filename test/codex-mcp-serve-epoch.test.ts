@@ -359,7 +359,8 @@ describe('codex mcp serve epoch across launch, restore, and reload', () => {
       agentPanes: () => [PANE],
       agents,
       workspacePanes: (_session, workspace) => (workspace === WORKSPACE ? [PANE] : null),
-      paneText: () => CODEX_IDLE,
+      // Its CLI gone, the pane is its shell at an empty prompt until a line runs there.
+      paneText: (_session, pane) => (pane === PANE && exited ? '~/acme\n❯ ' : CODEX_IDLE),
       foreground: () => (exited ? ['zsh'] : ['codex']),
       processInfo: (_session, pane) => {
         if (pane === PANE && exited) return { shell: LIVE_PROCESS.shell, foreground: [LIVE_PROCESS.shell] };

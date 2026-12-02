@@ -414,10 +414,17 @@
       "provenance": "constructed"
     },
     {
-      "file": "codex/2026-11-28/exit-leftover-ansi.txt",
+      "file": "exit-typing/codex-exit-leftover-ansi.txt",
       "cli": "codex",
       "classify": "unsent",
       "composer": "unsent",
+      "provenance": "capture"
+    },
+    {
+      "file": "exit-typing/codex-idle-agents-hint-ansi.txt",
+      "cli": "codex",
+      "classify": "idle",
+      "composer": "idle",
       "provenance": "capture"
     },
     {
@@ -2535,6 +2542,13 @@
       "provenance": "constructed"
     },
     {
+      "file": "antigravity/background-tasks-idle.txt",
+      "cli": "antigravity",
+      "classify": "idle",
+      "composer": "idle",
+      "provenance": "capture"
+    },
+    {
       "file": "claude-code/2.1.326/idle.txt",
       "cli": "claude-code",
       "classify": "idle",
@@ -2592,6 +2606,20 @@
     },
     {
       "file": "grok/1.0.88/idle-hint-ansi.txt",
+      "cli": "grok",
+      "classify": "idle",
+      "composer": "idle",
+      "provenance": "capture"
+    },
+    {
+      "file": "grok/help-improve-idle.txt",
+      "cli": "grok",
+      "classify": "idle",
+      "composer": "idle",
+      "provenance": "capture"
+    },
+    {
+      "file": "grok/linux-idle.txt",
       "cli": "grok",
       "classify": "idle",
       "composer": "idle",

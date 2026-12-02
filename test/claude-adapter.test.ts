@@ -982,8 +982,8 @@ describe('round 1: a silent channel stays unproven after a pointer', () => {
     expect(lines).toHaveLength(1);
     // The pointer is the newest offer now; the channel's missed offer still stands.
     expect(unproven(at)).toBe('overdue offer');
-    // A later channel attempt does not move the deadline either.
-    reserveAttempt(stampedOf(at), ID, 'channel', Date.now());
+    // The second reoffer exhausts this record's budget. Its missed offer is still evidence.
+    expect(reserveAttempt(stampedOf(at), ID, 'channel', Date.now())).toBe(2);
     expect(unproven(at)).toBe('overdue offer');
     const NEXT = '3e4f5a6b-0000-4000-8000-0000000ad003';
     stamped(at, NEXT);
@@ -992,6 +992,8 @@ describe('round 1: a silent channel stays unproven after a pointer', () => {
     await wakeUnreadDrops(pass(at, new Date(Date.now() + 2_000), lines), { unreadAfter: 600 });
     // One line covers both waiting messages: the older record and the new one.
     expect(lines.some((line) => line.startsWith(`team: 2 unread messages waiting — read them all with: team drops --read --seat ${SEAT}`))).toBe(true);
+    expect(attemptLedger(stampedOf(at), ID).attempts).toBe(2);
+    expect(attemptLedger(stampedOf(at), NEXT).attempts).toBe(1);
   });
 });
 

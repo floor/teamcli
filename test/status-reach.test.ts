@@ -220,7 +220,7 @@ test('--json keeps the reach word out of the rows: it is the plain table\'s alon
   // never crosses over, and no row here is blind (each reads a word), so no `blind` key either.
   // A seat quiet on herdr's own word also carries `seen` beside `state`.
   for (const row of doc.rows) {
-    expect(Object.keys(row).filter((key) => key !== 'seen').sort()).toEqual(['model', 'name', 'pane', 'seat_state', 'seat_state_source', 'seat_wake', 'state']);
+    expect(Object.keys(row).filter((key) => key !== 'seen').sort()).toEqual(['model', 'name', 'pane', 'seat_condition', 'seat_state', 'seat_state_source', 'seat_wake', 'state', 'state_text']);
     if ('seen' in row) expect(typeof row.seen).toBe('boolean');
   }
 });

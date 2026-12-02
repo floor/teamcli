@@ -15,7 +15,7 @@ import { sidebarRowsWord } from '../policy/types.ts';
 import type { SidebarIndicator } from '../settings/sidebar-policy.ts';
 import { profileFor } from '../profiles/index.ts';
 import type { Discovery, ResolveContext } from '../launchers/resolve.ts';
-import { cliWordList, launchCommandOrRefusal, namedResumeTarget, pinnedRecordLine, resumeCarry, shellQuote, standingRulesText, supportsCliHook } from '../profiles/profile.ts';
+import { seatEffortLine, cliWordList, launchCommandOrRefusal, namedResumeTarget, pinnedRecordLine, resumeCarry, shellQuote, standingRulesText, supportsCliHook } from '../profiles/profile.ts';
 import { resolvedCommand } from './resolve-flag.ts';
 import type { LaunchedIdentity } from './identity.ts';
 import type { FinalRecord } from './progress.ts';
@@ -115,6 +115,7 @@ export type Op =
        */
       recordLine?: string;
       gitIdentity?: GitIdentityLaunch;
+      containmentProfile?: true;
       /**
        * True when the command this step runs carries the seat's rules line: decided here, where
        * the line is given to `launchCommand`, never re-derived from the built command — the line
@@ -216,7 +217,7 @@ export type Op =
        *  message sent then waits its turn in the CLI's queue. */
       readyWhileWorking?: string;
       /** A waiting seat herdr does not name exactly once: left out, nothing launched. */
-      resumeGap?: 'none' | 'many';
+      resumeGap?: 'none' | 'many' | 'held';
     }
   | {
       do: 'rename';
@@ -276,6 +277,12 @@ export type Op =
    *  process beside its shell, a name the host gives another seat — leaves the workspace and
    *  says why. */
   | { do: 'close-leftover'; seat: string; pane: string; workspace: string; cli?: string }
+  /**
+   * A workspace `team` made for this seat (its title) that no seat record names any more, every
+   * pane in a place the team starts seats (src/launch/orphan-panes.ts). Closed before the seat's own steps, only
+   * when a fresh reading immediately before the close proves it again; left otherwise, with why.
+   */
+  | { do: 'close-orphan'; seat: string; workspace: string; label: string; panes: string[]; folder: string; cli?: string }
   /**
    * A workspace a seat vacated — a stopped seat's record, a record the file no longer declares,
    * or the workspace a host-moved seat left — is closed only from readings taken immediately
@@ -369,28 +376,6 @@ export type Op =
    *  workspace carries its pane and workspace here; the plan made no new workspace for it. */
   | { do: 'bus'; label: string; command: string; pane?: string; workspace?: string }
   | {
-      do: 'type';
-      seat: string;
-      pane: string;
-      text: string;
-      /** Close the workspace when this ask fails. The owner's `--abandon`. */
-      closeUnasked?: boolean;
-      workspace?: string;
-      /** What the failure line names when the seat is left: `team down --abandon closes it`. */
-      unasked?: string;
-    }
-  | {
-      /** A CLI that exits by key: the keys are pressed in order at its idle screen. */
-      do: 'keys';
-      seat: string;
-      pane: string;
-      cli: string;
-      keys: readonly string[];
-      closeUnasked?: boolean;
-      workspace?: string;
-      unasked?: string;
-    }
-  | {
       /** Ends the seat's CLI process (src/launch/stop-signal.ts): the verified pid gets SIGTERM,
        *  the pane is waited on for `seconds`, then that same pid gets at most one SIGKILL. Nothing
        *  is typed into the pane. */
@@ -424,6 +409,9 @@ export type Op =
       /** What the seat's line says instead of `stopped`. The bare-shell close names what it
        *  saw in the pane. */
       said?: string;
+      /** The close of a seat whose CLI has left: proven again right before it
+       *  (`Host.closeProblem`). Absent on an `--abandon` close, the explicit way past it. */
+      vacated?: { pane: string; unasked?: string; notStarted?: true };
     }
   | {
       /** `--abandon` only: answer the seat's prompt with the profile's safe keys, after saving
@@ -562,7 +550,7 @@ export interface UpSeat {
   waiting?: WaitingRecord;
   waitingLaunched?: LaunchedIdentity;
   /** Set when a waiting seat has no single herdr agent of its name: the resume is left out. */
-  resumeGap?: 'none' | 'many';
+  resumeGap?: 'none' | 'many' | 'held';
   /** The waiting seat's recorded pane, when the host no longer lists it. The seat is launched
    *  in a fresh workspace, and this id is the one line that says the old pane was replaced. */
   replacedPane?: string;
@@ -582,6 +570,10 @@ export interface UpSeat {
    * waits until the seat's own record reads ready on a pane other than `pane`.
    */
   sweep?: { workspace: string; pane?: string; replaced?: true };
+  /** Workspaces `team` made for this seat (its title) that no record names, each pane in a place
+   *  the team starts seats (src/launch/orphan-panes.ts): closed before the seat's own steps, each re-proved
+   *  immediately before its close. */
+  orphans?: readonly { workspace: string; label: string; panes: string[]; folder: string }[];
   /** The seat works in worktrees: it waits in the lobby until a brief names its worktree. */
   lobby?: boolean;
   /**
@@ -1262,6 +1254,19 @@ export function upPlan(input: UpInput): Step[] {
       });
       continue;
     }
+    // The seat's orphaned workspaces close before anything else of the seat runs: a second copy
+    // of the seat in the sidebar is never left beside the one this run launches or keeps. A
+    // workspace this seat's own plan reuses, repairs, adopts or sweeps is never among them.
+    const ownWorkspaces = new Set([seat.workspace, seat.repair?.workspace, seat.adopted?.workspace, seat.closeLeftover?.workspace, seat.sweep?.workspace, seat.restored?.workspace]);
+    for (const orphan of seat.orphans ?? []) {
+      if (ownWorkspaces.has(orphan.workspace)) continue;
+      steps.push({
+        kind: 'run',
+        argv: herdr(session, 'workspace', 'close', orphan.workspace),
+        note: `an orphaned workspace of ${seat.name} (${orphan.panes.join(', ')} in ${orphan.folder}, named by no seat record); closed only if a fresh reading proves it again`,
+        do: { do: 'close-orphan', seat: seat.name, workspace: orphan.workspace, label: orphan.label, panes: [...orphan.panes], folder: orphan.folder, cli: seat.cli },
+      });
+    }
     const profile = profileFor(seat.cli);
     if (!profile) {
       steps.push({
@@ -1658,6 +1663,7 @@ export function upPlan(input: UpInput): Step[] {
         session,
         cwd,
         ...(sandboxWorktree === undefined ? {} : { worktree: sandboxWorktree }),
+        ...(seat.rulesFile === undefined ? {} : { rulesFile: seat.rulesFile.path }),
       })
       : undefined;
     // The line's own `--sandbox` keeps the file's choice. Asked of the CLI's decoded words,
@@ -1754,6 +1760,9 @@ export function upPlan(input: UpInput): Step[] {
         ...(seat.model === undefined ? {} : { model: seat.model }),
         ...(seat.vendor === undefined ? {} : { vendor: seat.vendor }),
         ...(seat.permissionMode === undefined ? {} : { permissionMode: seat.permissionMode }),
+        // The file its first message tells it to read, which a CLI that refuses paths outside
+        // its folder is let read on its own (Vibe's `outside_workdir = deny`).
+        ...(rulesLine !== undefined && seat.rulesFile !== undefined ? { rulesFile: seat.rulesFile.path } : {}),
       };
       // A Claude Code seat on another provider takes its entity's launch account. Its key word is
       // the machine's secret store's own lookup of the account's entry; a store that has none on
@@ -1835,6 +1844,10 @@ export function upPlan(input: UpInput): Step[] {
       // A launch that must resume carries the conversation on the resolved line itself: the
       // resolver's resume decision is not part of its argv, and a shipped line names none.
       let resolvedLine = decided.command;
+      if (shipped === null && seat.effort !== undefined) {
+        const tuned = seatEffortLine(seat.cli, resolvedLine, seat.effort, seat.model, seat.version, seat.vendor);
+        if (tuned !== null) resolvedLine = tuned.line;
+      }
       if (seat.resumeRequired === true && seat.resolveSession !== undefined) {
         const carried = resumeCarry(seat.cli, resolvedLine, seat.resolveSession);
         if (carried.kind === 'refuse') {
@@ -2157,7 +2170,7 @@ export function upPlan(input: UpInput): Step[] {
         kind: 'run',
         argv: herdr(session, 'pane', 'run', pane, submitted ?? command),
         note: launchNote,
-        do: { do: 'launch', seat: seat.name, label: seat.label, command, pane: reuse?.pane ?? seat.pane, ...(reuse === undefined ? {} : { reuse: reuse.launched, workspace: reuse.workspace }), ...(reuse === undefined && seat.workspace !== undefined ? { workspace: seat.workspace } : {}), cli: profile.cli, cwd, ...(input.teamFile === undefined ? {} : { teamFile: input.teamFile }), ...(said ? { notice: said } : {}), ...(channelFallback === undefined ? {} : { channelNotice: channelFallback }), watcher, rulesCarried, ...(gitIdentity === undefined ? {} : { gitIdentity }), ...(standingRules === null ? {} : { standingRules, standingRoot: input.root }), ...(standingPrompt === undefined ? {} : { standingPrompt }), ...(standingFallback === undefined ? {} : { standingFallback }), recordLine, ...(channel === undefined ? {} : { channel }), ...(fromResolver ? { resolved: true as const } : {}), ...((fromResolver && !shippedLaunch) || !(managedCodex && input.stateDir !== undefined) ? {} : { codexEndpoint: { dir: input.stateDir } }), ...((fromResolver && !shippedLaunch) || plannedSandbox === undefined ? {} : { grokSandbox: plannedSandbox }), ...(ownStartFolder === undefined ? {} : { ownStartFolder }), ...(profile.cli === 'cursor' && commandDeny !== 'off' ? { cursorCommandDeny: commandDeny } : {}), ...(desktopControl ? {} : { desktopControl: false as const }) },
+        do: { do: 'launch', seat: seat.name, label: seat.label, command, pane: reuse?.pane ?? seat.pane, ...(reuse === undefined ? {} : { reuse: reuse.launched, workspace: reuse.workspace }), ...(reuse === undefined && seat.workspace !== undefined ? { workspace: seat.workspace } : {}), cli: profile.cli, cwd, ...(input.teamFile === undefined ? {} : { teamFile: input.teamFile }), ...(said ? { notice: said } : {}), ...(channelFallback === undefined ? {} : { channelNotice: channelFallback }), watcher, rulesCarried, ...(gitIdentity === undefined ? {} : { gitIdentity }), ...(standingRules === null ? {} : { standingRules, standingRoot: input.root }), ...(standingPrompt === undefined ? {} : { standingPrompt }), ...(standingFallback === undefined ? {} : { standingFallback }), recordLine, ...(fromResolver && shippedLaunch ? { containmentProfile: true as const } : {}), ...(channel === undefined ? {} : { channel }), ...(fromResolver ? { resolved: true as const } : {}), ...((fromResolver && !shippedLaunch) || !(managedCodex && input.stateDir !== undefined) ? {} : { codexEndpoint: { dir: input.stateDir } }), ...((fromResolver && !shippedLaunch) || plannedSandbox === undefined ? {} : { grokSandbox: plannedSandbox }), ...(ownStartFolder === undefined ? {} : { ownStartFolder }), ...(profile.cli === 'cursor' && commandDeny !== 'off' ? { cursorCommandDeny: commandDeny } : {}), ...(desktopControl ? {} : { desktopControl: false as const }) },
       });
     }
     const rules = profile.rulesMode;
@@ -2418,6 +2431,8 @@ export interface DownSeat {
   /** The seat's box holds exactly the profile's exit text — left by an earlier run that never
    *  confirmed it — and the profile carries the key that empties the box. */
   exitInBox?: boolean;
+  /** The pane shows the profile's not-started screen: nothing ran there. */
+  notStarted?: true;
   /** The pane already shows this CLI's framed exit question. This run did not ask it. */
   atExitQuestion?: boolean;
   /** Herdr has not named this pane. The state records it for this seat: close it, type nothing,
@@ -2510,6 +2525,15 @@ export function downPlan(input: DownInput): Step[] {
       left++;
       continue;
     }
+    // Every close below proves the pane again, whatever the caller inferred: only the explicit
+    // `--abandon` of an admitted caller (`closeUnasked`) does not ask.
+    const vacated = input.closeUnasked ? {} : {
+      vacated: {
+        pane: seat.pane,
+        ...(input.unasked ? { unasked: input.unasked } : {}),
+        ...(seat.notStarted ? { notStarted: true as const } : {}),
+      },
+    };
     // A pane herdr names as this seat, whose process is not the launched one, and which the
     // caller's `--abandon` takes: its conversation is not this run's to answer, so nothing is
     // typed into it. The workspace close ends whatever is in front.
@@ -2523,6 +2547,7 @@ export function downPlan(input: DownInput): Step[] {
           seat: seat.name,
           workspace: seat.workspace,
           said: 'its process is not the launched one; its workspace was closed without typing',
+          ...vacated,
         },
       });
       continue;
@@ -2531,6 +2556,22 @@ export function downPlan(input: DownInput): Step[] {
       const said = seat.title
         ? `titled ${seat.title}, not its seat name; the state records its pane and workspace, so its workspace was closed`
         : 'created for this seat and never named; its workspace was closed';
+      // A CLI may run there: it is stopped as any seat's, by its record and the same guard, and the
+      // workspace closes only once it is proven left.
+      const profile = profileFor(seat.cli);
+      if (profile && !input.closeUnasked) {
+        steps.push({
+          kind: 'run',
+          argv: ['kill', '-TERM', `<${seat.name} CLI pid>`],
+          note: `nothing is typed: its verified CLI process gets SIGTERM, then at most one SIGKILL after ${profile.exitTimeout} s`,
+          do: { do: 'end', seat: seat.name, pane: seat.pane, cli: profile.cli, seconds: profile.exitTimeout, ...(input.unasked ? { unasked: input.unasked } : {}) },
+        });
+        steps.push({
+          kind: 'wait',
+          text: `until ${seat.name}'s pane is back at its shell (${profile.exitTimeout} s at most); on a time-out it is left as it is`,
+          do: { do: 'gone', seat: seat.name, pane: seat.pane, cli: profile.cli, seconds: profile.exitTimeout, ...(input.unasked ? { unasked: input.unasked } : {}) },
+        });
+      }
       steps.push({
         kind: 'run',
         argv: herdr(session, 'workspace', 'close', seat.workspace),
@@ -2542,6 +2583,7 @@ export function downPlan(input: DownInput): Step[] {
           seat: seat.name,
           workspace: seat.workspace,
           said,
+          ...vacated,
         },
       });
       continue;
@@ -2553,7 +2595,7 @@ export function downPlan(input: DownInput): Step[] {
           kind: 'run',
           argv: herdr(session, 'workspace', 'close', seat.workspace),
           note: 'abandoned: nothing was typed',
-          do: { do: 'close', seat: seat.name, workspace: seat.workspace },
+          do: { do: 'close', seat: seat.name, workspace: seat.workspace, ...vacated },
         });
         continue;
       }
@@ -2586,7 +2628,7 @@ export function downPlan(input: DownInput): Step[] {
           kind: 'run',
           argv: herdr(session, 'workspace', 'close', seat.workspace),
           note: 'its CLI had exited; closed without typing',
-          do: { do: 'close', seat: seat.name, workspace: seat.workspace, said: 'its CLI had exited; its workspace was closed' },
+          do: { do: 'close', seat: seat.name, workspace: seat.workspace, said: 'its CLI had exited; its workspace was closed', ...vacated },
         });
         continue;
       }
@@ -2599,7 +2641,7 @@ export function downPlan(input: DownInput): Step[] {
           kind: 'run',
           argv: herdr(session, 'workspace', 'close', seat.workspace),
           note: 'abandoned: nothing was typed',
-          do: { do: 'close', seat: seat.name, workspace: seat.workspace },
+          do: { do: 'close', seat: seat.name, workspace: seat.workspace, ...vacated },
         });
         continue;
       } else if (!(seat.state === 'unsent' && seat.exitInBox)) {
@@ -2639,7 +2681,12 @@ export function downPlan(input: DownInput): Step[] {
     steps.push({
       kind: 'run',
       argv: herdr(session, 'workspace', 'close', seat.workspace),
-      do: { do: 'close', seat: seat.name, workspace: seat.workspace },
+      do: {
+        do: 'close',
+        seat: seat.name,
+        workspace: seat.workspace,
+        ...vacated,
+      },
     });
   }
 

@@ -6,6 +6,13 @@ writes the receipt that says the message was read. This page is the runbook: whi
 route in this build, what each registration writes, the bounds on every wait, and the evidence
 rule behind the status words.
 
+The initial process supervises one worker for the life of the CLI's stdio connection. The worker
+does caller placement and handles mailbox records. After an install, it finishes any line it
+took, clears its listener and exits requesting a reload with its bound launch epoch. The parent
+starts the new worker after the old one exits and passes on any line it still holds. A crash
+or shutdown ends the connection. Older chains already running need one inbox reconnect so their
+parents can exit.
+
 ## Per-CLI routes, as measured
 
 Every row was measured on this machine with the binary's own `--version` and `--help`; no owner

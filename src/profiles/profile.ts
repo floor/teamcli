@@ -10,6 +10,7 @@ import { currentCodexRecipe, seatPins, seatPinWords } from '../launch/features.t
 import {
   appendOnLaunchLine,
   appendPositionalOnLaunchLine,
+  cliArgumentBodyOf,
   cliBodyOn,
   cliWordListOf,
   isShellName,
@@ -23,7 +24,7 @@ import {
 import { DialectError, compilePattern } from '../watch/dialect.ts';
 import { loadProfileModule } from './module-loader.ts';
 import type { ComposeProfile } from './compose.ts';
-import { shippedEfforts } from './efforts.ts';
+import { effortRank, launchEffortLevels, shippedEfforts } from './efforts.ts';
 import { WINDOWS, type QuotaPattern, type WindowName } from './quota.ts';
 import { YamlError, parseYaml, type YamlEntry, type YamlNode } from '../yaml.ts';
 import { MESSAGE_HINT_MAX } from '../settings/message-display.ts';
@@ -434,7 +435,7 @@ export function fillInboxPlace(text: string, place: InboxPlace): string {
  *  read as its shells split it, at every layer — a quoted script included — so a flag inside a
  *  prompt or config value is one word with the value and does not suppress a default, and a
  *  flag whose name is quoted (`"--sandbox"`) is still the flag the CLI reads. */
-function unattendedOptions(profile: Profile, launch: string, cliPermissions: boolean): string[] {
+export function unattendedOptions(profile: Profile, launch: string, cliPermissions = false): string[] {
   // A wrapper's CLI is read inside its trailing quoted script: a `zsh -lc "codex --sandbox
   // read-only"` line set its own sandbox, and adding the profile's default would widen it. The
   // words are the decoded ones, so a quoted flag name still reads as a flag.
@@ -1414,6 +1415,98 @@ export function withLaunchOverrides(
     }
   }
   return next;
+}
+
+const EFFORT_SUFFIX = /-(low|medium|high|xhigh|max)(?=(?:-fast)?$)/;
+
+/** A wrapped line must name the CLI once as its own literal word. Its prefix is untouched. */
+function wrappedCliProgramAt(binary: string, words: readonly ShellWord[]): number {
+  let program = -1;
+  for (const [at, word] of words.entries()) {
+    if (program >= 0 && word.text === '--') break;
+    if (word.expands || word.text.startsWith('-') || word.text.includes('=') || word.text.split('/').pop() !== binary) continue;
+    if (program >= 0) return -1;
+    program = at;
+  }
+  return program;
+}
+
+/** A model flag we can rewrite in place, including the prefix of a literal wrapper. */
+export function explicitSeatModel(cli: string, command: string): { id: string; wrapper: string | null; withId: (id: string) => string | null } | null {
+  const profile = profileFor(cli);
+  if (profile === null) return null;
+  const { binary } = profile;
+  const body = cliArgumentBodyOf(binary, command, (words) => wrappedCliProgramAt(binary, words));
+  if (body === null) return null;
+  const args = body.words.slice(body.program + 1);
+  const separator = args.findIndex((word) => word.text === '--');
+  const options = separator === -1 ? args : args.slice(0, separator);
+  const flags = [profile.modelFlag('', '').option, '-m', '--model'];
+  if (options.some((word) => word.expands) || options.filter((word) => flags.some((flag) =>
+    word.text === flag || word.text.startsWith(`${flag}=`))).length !== 1) return null;
+  if (['antigravity', 'cursor'].includes(cli) && options.some((word) => /^--(?:reasoning-)?effort(?:$|=)/.test(word.text))) return null;
+  const literalId = (id: string): boolean => /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(id);
+  const site = flagValueSite(options, flags, literalId);
+  if (site === null) return null;
+  const start = body.start + (site.attached ? site.flagStart : site.valueStart);
+  const end = body.start + (site.attached ? site.flagEnd : site.valueEnd);
+  const offset = command.slice(start, end).lastIndexOf(site.value);
+  if (offset < 0) return null;
+  const at = start + offset;
+  const wrapper = body.direct ? null : command.slice(0, body.start + body.words[body.program]!.start);
+  return { id: site.value, wrapper, withId: (id) => literalId(id) ? `${command.slice(0, at)}${id}${command.slice(at + site.value.length)}` : null };
+}
+
+/** Edit a CLI's own effort word. Only a direct CLI launch can take a newly added flag. */
+export function seatEffortLine(cli: string, command: string, effort: string, model?: string, version?: string, vendor?: string): { line: string; from: string | null; setting: string } | null {
+  const profile = profileFor(cli);
+  if (profile === null || !launchEffortLevels(cli, vendor).includes(effort)) return null;
+  const body = cliArgumentBodyOf(profile.binary, command, (words) => wrappedCliProgramAt(profile.binary, words));
+  if (body === null) return null;
+  const { words, program, direct } = body;
+  const args = words.slice(program + 1);
+  const separator = args.findIndex((word) => word.text === '--');
+  const options = separator === -1 ? args : args.slice(0, separator);
+  const rankedModel = cli === 'cursor' || cli === 'antigravity';
+  const flags = cli === 'codex' ? ['-c', '--config'] : rankedModel ? ['--model', '-m'] : ['--effort', '--reasoning-effort'];
+  const wanted = (value: string): boolean => cli !== 'codex' || value.startsWith('model_reasoning_effort=');
+  const site = flagValueSite(options, flags, wanted);
+  const count = options.filter((word, index) => flags.some((flag) =>
+    word.text === flag ? wanted(options[index + 1]?.text ?? '') : word.text.startsWith(`${flag}=`) && wanted(word.text.slice(flag.length + 1)))).length;
+  if (count > 1 || (count === 1 && site === null)) return null;
+  if (!direct && (site === null || options.some((word) => word.expands))) return null;
+  if (!direct && rankedModel && options.some((word) => /^--(?:reasoning-)?effort(?:$|=)/.test(word.text))) return null;
+  let value = effort;
+  let from = site?.value ?? null;
+  if (rankedModel) {
+    const id = site?.value ?? profile.modelFlag(model ?? '', version ?? '').id;
+    if (id === null || !/^[a-zA-Z0-9._-]+$/.test(id) || !EFFORT_SUFFIX.test(id)) return null;
+    value = id.replace(EFFORT_SUFFIX, `-${effort}`);
+    if (profile.modelOf(`--model ${value}`) === null) return null;
+    from = site === null ? null : EFFORT_SUFFIX.exec(id)![1]!;
+  } else if (cli === 'codex') {
+    value = `model_reasoning_effort=${effort}`;
+    from = site?.value.slice('model_reasoning_effort='.length) ?? null;
+    if (from !== null) from = from.replace(/^(["'])(.*)\1$/, '$2');
+  }
+  if (!direct && (from === null || effortRank(from) < 0)) return null;
+  const flag = site?.flag ?? (cli === 'codex' ? '-c' : cli === 'grok' ? '--reasoning-effort' : rankedModel ? '--model' : '--effort');
+  const setting = `${flag}${site?.attached === true ? '=' : ' '}${value}`;
+  if (site !== null) {
+    if (from === effort) return { line: command, from, setting };
+    const start = body.start + (site.attached ? site.flagStart : site.valueStart);
+    const end = body.start + (site.attached ? site.flagEnd : site.valueEnd);
+    const source = command.slice(start, end);
+    // Keep quotes, spacing, TOML quoting and all neighbouring flags as written.
+    const replacement = from !== null && /^[a-z]+$/.test(from) && source.includes(from)
+      ? source.slice(0, source.lastIndexOf(from)) + effort + source.slice(source.lastIndexOf(from) + from.length)
+      : null;
+    return replacement === null ? null : { line: `${command.slice(0, start)}${replacement}${command.slice(end)}`, from, setting };
+  }
+  const addition = setting;
+  const next = separator < 0 ? placedOnLaunchLine(command, addition, profile.binary)
+    : `${command.slice(0, body.start + args[separator]!.start)}${addition} ${command.slice(body.start + args[separator]!.start)}`;
+  return next === null ? null : { line: next, from, setting };
 }
 
 /**

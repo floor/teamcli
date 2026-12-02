@@ -17,6 +17,8 @@ export function tokenMark(dir: string, seat: string): TokenMarkRead | undefined 
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
     const mark = (parsed as Record<string, unknown>)[seat];
     if (mark === null || typeof mark !== 'object' || Array.isArray(mark)) return undefined;
+    // A mark whose reset is past, unproven, stops nothing (src/quota/limit-reset.ts).
+    if ((mark as { past?: unknown }).past === true) return undefined;
     const held = (mark as { held?: unknown }).held;
     if (held !== 'task' && held !== 'review') return undefined;
     const at = (mark as { at?: unknown }).at;

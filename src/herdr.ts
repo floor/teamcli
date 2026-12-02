@@ -271,6 +271,19 @@ export function paneForegroundCwd(pane: string, session?: string): string | null
   }
 }
 
+// The folder a pane was started in: `pane get`'s `cwd`, which keeps the start folder where
+// `foreground_cwd` follows the program. A bare shell whose CLI exited has no agent row to carry a
+// cwd, and this is the reading that says where its pane stands. Null when herdr can't say.
+export function paneCwd(pane: string, session?: string): string | null {
+  try {
+    const result = run(['pane', 'get', pane], session) as { pane?: { cwd?: unknown } };
+    const cwd = result.pane?.cwd;
+    return typeof cwd === 'string' && cwd !== '' ? cwd : null;
+  } catch {
+    return null;
+  }
+}
+
 // Whether a pane's foreground program is back to the shell, from a `pane process-info` result:
 // true when a foreground process is the pane's own shell process, false when none is, and null
 // when herdr can't say — no process info, no `shell_pid` (an older herdr), an empty or
@@ -916,7 +929,9 @@ function waitsForPrompt(said: string): boolean {
   return said.includes('pane_send_failed') && said.includes('canonical mode');
 }
 
-export function paneRun(pane: string, command: string, session?: string): boolean {
+/** `once`: the line is offered a single time. A pane a CLI ran in before was proven at an empty prompt
+ *  right before this send; offered again later, the line could follow a person's text there. */
+export function paneRun(pane: string, command: string, session?: string, once = false): boolean {
   hostedCommit('herdr paneRun');
   const deadline = Date.now() + PANE_RUN_PROMPT_WAIT_MS;
   for (;;) {
@@ -939,7 +954,7 @@ export function paneRun(pane: string, command: string, session?: string): boolea
       refused = out;
     }
     // The shell is still starting: the same line is offered again once it is at its prompt.
-    if (!waitsForPrompt(refused) || Date.now() >= deadline) return false;
+    if (once || !waitsForPrompt(refused) || Date.now() >= deadline) return false;
     blockFor(PANE_RUN_RETRY_MS);
   }
 }

@@ -2,8 +2,8 @@
 //
 // Every stamped record that is not settled (its recipient's ack, a reply, or a lead's or the
 // owner's clearance; `stampedSettled`) is offered again through the seat's current adapter once
-// its backoff has passed: 60 s, doubling, capped at 30 minutes, with no attempt limit and no last
-// day (`resendDue`, src/queue/handover.ts). The schedule is read from the delivery history and
+// its backoff has passed: 60 s, doubling, capped at 30 minutes, for two automatic reoffers
+// (`resendDue`, src/queue/handover.ts). The schedule is read from the delivery history and
 // the offer ledger beside it, never from a per-leg ladder, so every leg type is covered the same
 // way: a native queue, a typed wake, a socket frame and a channel push each take the next
 // numbered copy when they carry the body, and a drop-only seat's copy is its next inbox read.
@@ -25,7 +25,7 @@ import { readStateShared } from '../state.ts';
 import { join } from 'node:path';
 import { stampedListing } from './mail-tree.ts';
 import { ACTOR_LEVEL } from './floor.ts';
-import { attemptTimes, backoffMs, copyHistory, copyLegs, firstChannelOffer, firstRetiredRoundAborted, newestOffer, noteAttemptOutcome, reserveAttempt, resendDue } from './handover.ts';
+import { attemptTimes, backoffMs, copyHistory, copyLegs, firstChannelOffer, firstRetiredRoundAborted, MAX_RESEND_ATTEMPTS, newestOffer, noteAttemptOutcome, reserveAttempt, resendDue } from './handover.ts';
 import { floorState } from './floor.ts';
 import { inboxLive } from '../mcp/inbox.ts';
 import { channelAborted, channelPushed } from '../mcp/channel.ts';
@@ -106,8 +106,9 @@ export function channelUnproven(input: { dropDir: string; root: string; session:
  * The seat's stamped records whose first outstanding channel offer is overdue (§2.3): unsettled
  * 90 s after that offer started (the record's arrival, or the earliest channel attempt). A pointer
  * or a later push never moves the deadline, and a proving ack for another message never excuses
- * it: each stays owed a pointer until it settles. Maps id to that start; `unreadable` for a
- * stamped folder that cannot be listed.
+ * it. Exhausting the record's reoffers does not prove that the channel works; the reservation
+ * gate applies the cap. Maps id to that start; `unreadable` for a stamped folder that cannot be
+ * listed.
  */
 export function overdueChannelRecords(input: { dropDir: string; context: StatusContext; key: KeyObject; nowMs: number; givenUp?: boolean }): Map<string, number> | 'unreadable' {
   const out = new Map<string, number>();
@@ -258,7 +259,7 @@ function dueNow(folder: string, id: string, seat: ResendSeat, nowMs: number, arr
   if (seat.only !== undefined || seat.unproven !== undefined) {
     const start = channelOfferStart(folder, id, arrived);
     const attempts = attemptTimes(folder, id);
-    if (start === 'unknown' || attempts === 'unknown') return false;
+    if (start === 'unknown' || attempts === 'unknown' || attempts.length >= MAX_RESEND_ATTEMPTS) return false;
     // A channel offer its sender gave up before any push has no offer start to count from: every
     // pointer attempt is its own, the first due at once, each later one on the pointer backoff.
     const givenUp = seat.only !== undefined && channelOfferGivenUp(folder, id);

@@ -355,6 +355,9 @@ export type PresenceChannelHealth = {
   seatReason(seat: string, at: Date): string | null;
 };
 
+/** The one reason that measures no failure of the channel: no step has finished in the window. */
+export const NO_PRESENCE_STEP = 'no presence step finished inside the liveness window';
+
 export function createPresenceChannelHealth(
   graceMs = PRESENCE_HEALTH_GRACE_MS,
   epoch = '',
@@ -378,7 +381,7 @@ export function createPresenceChannelHealth(
     if (unresolvedState !== null) return unresolvedState;
     if (healthy(at)) return null;
     if (!lastStepOk) return lastWhy ?? 'the presence channel did not answer healthy';
-    return 'no presence step finished inside the liveness window';
+    return NO_PRESENCE_STEP;
   };
   return {
     stepped(ok, at, why = null) {

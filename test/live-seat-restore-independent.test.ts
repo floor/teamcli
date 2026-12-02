@@ -1,3 +1,4 @@
+import { paneHoldsOnlyShell } from '../src/launch/identity.ts';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -317,6 +318,8 @@ function makeHarness(initialSeats: Record<string, WorldSeat>): Harness {
     paneText(_session, pane) {
       for (const item of seats.values()) {
         if (item.pane === pane && item.screen !== undefined) return item.screen;
+        // A pane at its bare shell shows an empty prompt.
+        if (item.pane === pane && paneHoldsOnlyShell(item.process)) return '~/acme\n❯ ';
       }
       return CLAUDE_IDLE;
     },

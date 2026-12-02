@@ -18,6 +18,7 @@ import { approvalStanding, storePath, writeApproval } from '../../src/store/stor
 import { readScreen } from '../../src/watch/screen.ts';
 import { watchLabel } from '../../src/watch/pane.ts';
 import { CLAUDE_IDLE, claudeBox, testIo } from '../helpers.ts';
+import { stopIoFor } from '../helpers/stop-io.ts';
 
 const NOW = new Date('2026-10-03T14:02:00Z');
 const IDLE = CLAUDE_IDLE;
@@ -139,6 +140,7 @@ function table() {
   const stopped: string[] = [];
   const deleted: string[] = [];
   const typed: string[] = [];
+  const signals: string[] = [];
   const entered: string[] = [];
   const renames: string[] = [];
   // The watch's pane runs a script, not a CLI: herdr's agent list never carries it.
@@ -222,16 +224,21 @@ function table() {
       const known = panes.get(pane);
       if (!known) return false;
       entered.push(pane);
-      const boxed = known.box;
       known.box = undefined;
-      // Only the exit empties the pane's CLI: a rules line sent with Enter leaves it running.
-      if (boxed === claudeBox('/exit')) {
+      return true;
+    },
+    // Only the stop's signal ends the pane's CLI: a rules line sent with Enter leaves it running.
+    stopIo: stopIoFor(() => join(root, '.agents'), {
+      running: (pane) => panes.get(pane)?.agent === true,
+      end: (pane) => {
+        const known = panes.get(pane);
+        if (!known) return;
         known.agent = false;
         known.name = null;
         known.text = '';
-      }
-      return true;
-    },
+      },
+      signals,
+    }),
     foreground(_session, pane) {
       return panes.get(pane)?.agent ? ['claude'] : ['zsh'];
     },
@@ -278,6 +285,7 @@ function table() {
     stopped,
     deleted,
     typed,
+    signals,
     entered,
     renames,
     start() {

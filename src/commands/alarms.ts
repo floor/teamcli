@@ -21,6 +21,7 @@ import { entityOrchestratorOf } from '../bus/seats.ts';
 import { writeRuntimeNotice } from '../send/endpoint-notice.ts';
 import { machineConfigDir } from '../daemon/paths.ts';
 import { mkdirSync, renameSync, writeFileSync } from '../host/guarded-fs.ts';
+import { hostedCommit } from '../host/request-scope.ts';
 import type { Command, Io } from '../io.ts';
 import { cleanedIo } from '../io.ts';
 import { plainLine } from '../launch/plain.ts';
@@ -52,13 +53,14 @@ export type AlarmsSources = {
   now: () => Date;
   remote: RemoteRun;
   /** The `team remote-main` call the pull makes for each entity's main orchestrator outbox
-   *  (FLO-1665). Absent: no outbox is pulled (the real sources set the real ssh). */
+   * . Absent: no outbox is pulled (the real sources set the real ssh). */
   remoteMain?: RemoteMainRun;
 };
 
 /** The remote side runs the installed `team` from the user's own bin folders. */
 function sshRun(target: string, args: readonly string[]): { ok: true; stdout: string } | { ok: false; why: string } {
   const command = `PATH="$HOME/.bun/bin:$HOME/.local/bin:$PATH" team alarms ${args.join(' ')}`;
+  hostedCommit('node:child_process.execFileSync');
   try {
     const stdout = execFileSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', target, command], { encoding: 'utf8', timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] });
     return { ok: true, stdout };

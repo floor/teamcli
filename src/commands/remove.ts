@@ -26,7 +26,6 @@ import { validateTeamFile } from '../file/validate.ts';
 import { approvalStanding, type Standing } from '../store/store.ts';
 import { agentRename, paneForeground, paneForegroundCwd } from '../herdr.ts';
 import type { Command, Io } from '../io.ts';
-import { reportedLiveAgent } from '../launch/agent.ts';
 import { executePlan, launchKind } from '../launch/execute.ts';
 import type { Host } from '../launch/execute.ts';
 import { downPlan, type DownSeat } from '../launch/plan.ts';
@@ -34,10 +33,10 @@ import { logLine } from '../log.ts';
 import { profileFor } from '../profiles/index.ts';
 import { reachProjectionNote, writeReachProjection } from '../reach/projection.ts';
 import { emptySession, readState, updateState, withLock } from '../state.ts';
-import { stopSeatProcess } from '../launch/stop-signal.ts';
 import { registerEnd } from '../registry/sync.ts';
-import { keyExit, paneStillRunning, realSources as downSources, stateOf, stateOfPane, typeExit, type DownSources } from './down.ts';
-import { boxHoldsText } from '../launch/deliver.ts';
+import { captureDraft } from '../send/deliver.ts';
+import { boxHoldsOwnExit, closeProblem, endSeatCli, restingStatus, type PaneBinding } from '../launch/stop-guard.ts';
+import { freshAgents, paneStillRunning, realSources as downSources, stateOf, stateOfPane, type DownSources } from './down.ts';
 import { removeRulesFile } from '../launch/rules-file.ts';
 import { resetCliHookState } from '../launch/cli-hook.ts';
 import { acquireRunLock, runLockText } from '../launch/run-lock.ts';
@@ -722,9 +721,8 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
       processNames: profile?.processNames ?? [],
       cli,
     });
-    const holdsExit = where === 'unsent' && profile !== null
-      && profile.exit !== null
-      && boxHoldsText(cli, profile.exit, sources.screenText(session, agent.pane, cli), { cwd: liveCwd ?? undefined, home: sources.home });
+    const holdsExit = where === 'unsent' && restingStatus(agent.status, cli)
+      && boxHoldsOwnExit(cli, sources.screenText(session, agent.pane, cli), { cwd: liveCwd ?? undefined, home: sources.home });
     // A box holding exactly the exit text is TeamCLI's own leftover: the stop signals the process
     // and types nothing, so no clearing key is needed for it.
     const clearable = holdsExit;
@@ -851,14 +849,13 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
         processNames: profile?.processNames ?? [],
         cli,
       });
-      const exitInBox = where === 'unsent' && profile !== null && profile.exit !== null
-        && boxHoldsText(cli, profile.exit, sources.screenText(session, agent.pane, cli), { cwd: liveCwd ?? undefined, home: sources.home });
+      const exitInBox = where === 'unsent' && restingStatus(agent.status, cli) && boxHoldsOwnExit(cli, sources.screenText(session, agent.pane, cli), { cwd: liveCwd ?? undefined, home: sources.home });
       const stopped = await stopRunning({
         io: noteIo,
         dir, session, sources, logCommand: 'remove', caller: whoText,
         seat: {
           name, cli, pane: agent.pane, workspace: agent.workspace,
-          state: copySeat ? (where === 'free' ? 'free' : where) : 'blocked',
+          state: where,
           // The leave above already steps over a human's pane; the mark keeps this call from
           // typing into one even if a later path reaches it.
           ...(human ? { human: true as const } : {}),
@@ -866,7 +863,9 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
           ...(screen.kind === 'exit question' ? { atExitQuestion: true } : {}),
         },
         keep: args.flags.has('keep'),
-        abandon: copySeat ? abandon && where !== 'free' : true,
+        // Only an admitted, explicit `--abandon` forces a close. A seat absent from the declaration
+        // reaches this stop under that flag alone, and has no CLI to ask by.
+        abandon: abandon && (where !== 'free' || copySeat === undefined),
         closeUnasked: abandon,
         unasked: `team remove ${name} --abandon closes it`,
       });
@@ -1087,6 +1086,18 @@ export async function stopRunning(input: {
   sources: RemoveSources;
   logCommand: string;
   caller: string;
+  /** The conversation the caller binds the pane to; null binds none. Absent: the record's. */
+  conversation?: string | null;
+  /** The text of the person's draft the caller saved and gives back: exactly that draft, nothing
+   *  else, does not hold the stop. */
+  savedDraft?: string;
+  /** What the close proves the pane against. Absent: the state's record. */
+  closeRecord?: Parameters<typeof closeProblem>[3];
+  /** The caller's proof of a pane the record does not name (`bindPane`). */
+  binding?: Extract<PaneBinding, { kind: 'proven' }>;
+  /** The pane is listed under no name: the caller's proof that its own launch is in front, asked
+   *  again right before each signal. */
+  unnamed?: () => boolean;
 }): Promise<boolean> {
   const launch = input.sources.launch;
   if (!launch) {
@@ -1111,45 +1122,36 @@ export async function stopRunning(input: {
     sessionUp: () => true,
     createWorkspace: () => null,
     paneRun: () => false,
-    async typeLine(sessionName, pane, text) {
-      // As in `down`: the whole sequence — the pre-existing box, the typing, the read-back, the
-      // Enter, and the clearing key an unconfirmed read-back can send — is `typeExit`'s.
-      return typeExit({
-        typeText: (line) => launch.typeText(sessionName, pane, line),
-        sendKey: (key) => launch.sendKey(sessionName, pane, key),
-        pressEnter: () => launch.pressEnter(sessionName, pane),
-        screen: () => sources.screenText(sessionName, pane, seat.cli),
-        status: () => sources.status(sessionName, pane),
-        foreground: () => sources.foreground(sessionName, pane),
-        foregroundCwd: () => (sources.foregroundCwd ? sources.foregroundCwd(sessionName, pane) : null),
-        home: sources.home,
-        sleep: sources.sleep ?? launch.sleep,
-        now: () => sources.now().getTime(),
-      }, seat.cli, text);
-    },
+    typeLine: () => false,
     async endCli(sessionName, pane, seatName, cli, seconds, proven) {
       // As in `down`: nothing is typed; the seat's own CLI process, proven against its record,
       // is signalled (src/launch/stop-signal.ts).
-      const stopIo = launch.stopIo?.(sessionName, pane, seatName);
-      if (stopIo === undefined) return { ok: false, why: 'this run cannot read or signal a CLI process' };
       const record = readState(input.dir).sessions[session]?.seats[seatName];
-      return stopSeatProcess(record, profileFor(cli)?.processNames ?? [], seconds, stopIo, proven);
-    },
-    async pressKeys(sessionName, pane, cli, keys) {
-      // As in `down`: the whole key sequence is `keyExit`'s.
-      return keyExit({
-        typeText: (line) => launch.typeText(sessionName, pane, line),
-        sendKey: (key) => launch.sendKey(sessionName, pane, key),
-        pressEnter: () => launch.pressEnter(sessionName, pane),
+      return endSeatCli(launch.stopIo?.(sessionName, pane, seatName), {
+        seat: seatName, cli, pane,
+        workspace: seat.workspace,
+        ...(input.binding?.by === 'conversation' ? { byConversation: true } : {}),
+        ...(input.unnamed === undefined ? {} : { proven: true }),
+        conversation: input.conversation === undefined ? record?.agent_session : input.conversation ?? undefined,
+      }, {
+        agents: () => freshAgents(sources, sessionName),
         screen: () => sources.screenText(sessionName, pane, cli),
         status: () => sources.status(sessionName, pane),
-        foreground: () => sources.foreground(sessionName, pane),
         foregroundCwd: () => (sources.foregroundCwd ? sources.foregroundCwd(sessionName, pane) : null),
         home: sources.home,
-        sleep: sources.sleep ?? launch.sleep,
-        now: () => sources.now().getTime(),
-      }, cli, keys);
+        ...(input.unnamed === undefined ? {} : { owned: input.unnamed }),
+        ...(input.savedDraft === undefined ? {} : { savedDraft: (text: string) => { const held = captureDraft(cli, text); return 'text' in held && held.text === input.savedDraft; } }),
+      }, input.binding?.record ?? record, seconds, proven);
     },
+    // A pane kept for a relaunch closes nothing here: the restart asks this guard itself before its
+    // own closes. Every other stop is guarded here.
+    closeProblem: async (_session, seatName, at) => (input.keepPane === true ? null : closeProblem(
+      { seat: seatName, cli: seat.cli, pane: at.pane, workspace: at.workspace, ...(seat.proven === undefined ? {} : { proven: true }), conversation: input.conversation === undefined ? readState(input.dir).sessions[session]?.seats[seatName]?.agent_session : input.conversation ?? undefined },
+      launch.stopIo?.(session, at.pane, seatName),
+      () => freshAgents(sources, session),
+      input.closeRecord ?? readState(input.dir).sessions[session]?.seats[seatName],
+      at.notStarted,
+    )),
     renameAgent: () => false,
     closeWorkspace: input.keepPane === true && !input.abandon && input.closeUnasked !== true ? () => true : launch.closeWorkspace,
     stopSession: () => false,

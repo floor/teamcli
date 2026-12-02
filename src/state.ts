@@ -99,6 +99,8 @@ export type SeatState = {
   pane?: string;
   /** The herdr workspace, so a later command can close it without listing agents. */
   workspace?: string;
+  /** Private ownership marker for a replacement pane still reaching readiness. */
+  launch_attempt?: { token: string; file: string; prior?: { pane: string; file: string } };
   /**
    * The folder the seat's launch line was run in, when the state records it. A resumed seat's
    * pane keeps that folder, so its launch line is checked there, never against the file's.

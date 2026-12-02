@@ -85,7 +85,7 @@ export const VALUED: Readonly<Record<string, readonly string[]>> = {
   checkpoint: ['file', 'session'],
   client: ['approval', 'client', 'days', 'entities', 'from', 'ops', 'out', 'public-key', 'reason', 'sink', 'state', 'to', 'via'],
   commits: ['file', 'since'],
-  config: ['approval', 'reason'],
+  config: ['approval', 'from', 'reason'],
   daemon: ['approval', 'home', 'inherited', 'reason', 'root', 'route', 'started-by'],
   delegate: ['commands'],
   'development-mode': ['approval', 'reason'],
@@ -96,7 +96,7 @@ export const VALUED: Readonly<Record<string, readonly string[]>> = {
   fallback: [],
   feed: ['audit', 'briefs', 'limit', 'seat'],
   forget: ['approval', 'reason'],
-  grant: ['answer', 'approve-as-owner-seat', 'approve', 'assertion', 'at', 'bundle', 'capabilities', 'client', 'code', 'credential-id', 'deny', 'entity', 'execute', 'expires', 'from', 'grant-entity', 'grant-project', 'grant-team', 'name', 'public-key', 'revoke-approval', 'rp-id', 'scope', 'seat', 'signer-public-key', 'signer', 'team', 'to', 'type', 'via'],
+  grant: ['answer', 'approval', 'approve-as-owner-seat', 'approve', 'assertion', 'at', 'bundle', 'capabilities', 'client', 'code', 'credential-id', 'deny', 'entity', 'execute', 'expires', 'from', 'grant-entity', 'grant-project', 'grant-team', 'name', 'public-key', 'reason', 'revoke-approval', 'rp-id', 'scope', 'seat', 'signer-public-key', 'signer', 'team', 'to', 'type', 'via'],
   hold: ['client', 'team', 'until'],
   import: ['approval'],
   init: ['approval-mode', 'approve-as-owner-seat', 'assertion', 'execute', 'from-archive', 'reason', 'revoke-approval', 'scope', 'signer'],
@@ -118,7 +118,7 @@ export const VALUED: Readonly<Record<string, readonly string[]>> = {
   projects: [],
   queue: ['assignee', 'commit', 'id', 'priority', 'version'],
   raise: [],
-  register: ['pane', 'session'],
+  register: ['approval', 'pane', 'reason', 'session'],
   release: ['file'],
   reload: ['client', 'file', 'team'],
   remove: ['client', 'file', 'session', 'team'],
@@ -350,7 +350,7 @@ export function generalDoor(name: string, rest: string[], io: Io, now: Date = ne
       ? 'the owner, or a placed lead of this team, runs team launchers through its ordinary admission; a general grant never admits it'
       : name === 'queues'
         ? 'a general grant runs team queues status, activate and prove only; deactivate and reader are the owner\'s'
-      : name === 'ping' || name === 'names'
+      : name === 'ping' || name === 'names' || name === 'remote-main'
         ? `team ${name} declines general grants: run it without --general, under its ordinary admission`
         : `only the owner runs team ${name}, from a terminal outside a team session; a general grant never admits it`;
     return { kind: 'refused', why, json };

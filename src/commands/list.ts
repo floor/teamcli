@@ -1,3 +1,4 @@
+import { conditionOfRoster, type SeatCondition } from '../status/seat-condition.ts';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -32,6 +33,8 @@ export type ListedSession = { name: string; running: boolean };
 export type RosterSeat = {
   name: string | null;
   status: string | null;
+  /** The same word for a machine (src/status/seat-condition.ts), on the documents' rows. */
+  seat_condition?: SeatCondition;
   id?: string | null;
   role?: string | null;
   cli?: string | null;
@@ -587,7 +590,7 @@ function jsonWithSeatsOf(rows: ListSeatsRow[]): string {
     seats: row.seats,
     activity: row.activity,
     active: row.active,
-    roster: row.roster,
+    roster: row.roster.map((seat) => ({ ...seat, seat_condition: conditionOfRoster(seat.status) })),
     note: row.note,
   }));
   return `${JSON.stringify(jsonEnvelope('team.list', { format: 1, rows: documents }), null, 2)}\n`;

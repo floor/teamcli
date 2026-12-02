@@ -22,6 +22,7 @@ import { abandonGateOf, leadsCommandExcluded, leadsOwnTeamAdmits, leadsOwnTeamAt
 import { readTeams } from '../registry/teams.ts';
 import type { Io } from '../io.ts';
 import { refuse } from '../output/index.ts';
+import { shellQuote } from '../profiles/profile.ts';
 
 export type OwnerSeatSources = {
   home?: string;
@@ -236,6 +237,8 @@ export type OwnerRequestBinding = {
   /** The action's words as the command's own parser read them, every value resolved, in place of
    *  the line's words. Absent: the line's words (`boundWords`). */
   words?: readonly string[];
+  /** Resolved command arguments when the displayed rerun needs to work from another folder. */
+  rerun?: readonly string[];
 };
 
 /** The line as the owner reruns it: every word but `--request`, `--reason <text>` and `--json`. */
@@ -293,7 +296,9 @@ export function ownerRequestDoor(
     // `--request` files the card and stops. It does not present Touch ID and it does not run the
     // command in this process; `--approval` is the run, once the owner has answered.
     const shown = binding.words === undefined ? words : rerunWords(argv);
-    const run = `team ${command} ${[...shown, '--approval', made.record.request_id].join(' ')}`.replace(/\s+/g, ' ');
+    const run = binding.rerun === undefined
+      ? `team ${command} ${[...shown, '--approval', made.record.request_id].join(' ')}`.replace(/\s+/g, ' ')
+      : `team ${command} ${[...binding.rerun, '--approval', made.record.request_id].map(shellQuote).join(' ')}`;
     const where = made.page === 'live' ? 'the owner page is already open and will show this card' : 'the owner answers it on the owner page';
     if (ask.json) io.stdout(`${JSON.stringify({ format: 1, status: 'requested', request_id: made.record.request_id, expires_at: made.record.expires_at, text: made.text, page: made.page, run })}\n`);
     else io.stdout(`team ${command}: owner-seat request ${made.record.request_id} recorded; ${where}\nthen run: ${run}\n`);

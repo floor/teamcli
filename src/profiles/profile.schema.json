@@ -607,7 +607,7 @@
         {
           "if": {
             "required": ["at_composer"],
-            "properties": { "at_composer": { "const": true } }
+            "properties": { "at_composer": { "enum": [true, "empty"] } }
           },
           "then": {
             "anyOf": [{ "required": ["any"] }, { "required": ["all"] }],
@@ -634,7 +634,7 @@
         "below_last_rule": { "type": "string", "maxLength": 200 },
         "without_rule": { "type": "boolean" },
         "live": { "type": "boolean", "description": "an any/all rule read on the live region alone: the composer's own rows and the newest turn above them, never a turn the window has scrolled past" },
-        "at_composer": { "type": "boolean", "description": "an any/all rule read on the block of rows directly above the composer alone: blanks are skipped, every non-blank row of the block must match the rule, and the block ends at the first row that does not (or at the profile's turn_end). A composer that cannot be read leaves the whole window to the rule, so a wall already held stays held" },
+        "at_composer": { "enum": [true, false, "empty"], "description": "Read an any/all rule directly above the composer. The empty form requires a readable idle box. The true form falls back to the whole window if the composer cannot be read." },
         "none_after": {
           "type": "object",
           "additionalProperties": false,
@@ -815,6 +815,16 @@
           "description": "The foregrounds a CLI draws its rotating hints in, as SGR parameter lists (`90`, `38;5;244`, `38;2;103;108;116`), measured off a capture. An input row whose visible text past the prompt is exactly one of these colours is the empty box, with no faint attribute needed (Muse 1.4.14's rotating hint). Only a measured colour is declared — an undeclared one keeps the row text. Requires placeholder_style: dim."
         },
         "footers": { "type": "array", "items": { "$ref": "#/$defs/patternString" }, "minItems": 1 },
+        "footer_panel": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["row", "status"],
+          "description": "An optional panel between the composer and the status footer. At least one matching row must sit between matching frame rules, followed immediately by the status row.",
+          "properties": {
+            "row": { "$ref": "#/$defs/patternString" },
+            "status": { "$ref": "#/$defs/patternString" }
+          }
+        },
         "fold": { "$ref": "#/$defs/patternString" },
         "wrap": {
           "type": "object",
@@ -873,6 +883,7 @@
         { "if": { "properties": { "mode": { "const": "status-then-one" } }, "required": ["mode"] }, "then": { "required": ["status_line", "fallback"] } },
         { "if": { "properties": { "mode": { "const": "two-rules-footer-below" } }, "required": ["mode"] }, "then": { "required": ["rule", "footers"] } },
         { "if": { "required": ["ignore_case"] }, "then": { "properties": { "mode": { "const": "two-rules-footer-below" } } } },
+        { "if": { "required": ["footer_panel"] }, "then": { "properties": { "mode": { "const": "two-rules-footer-below" } } } },
         { "if": { "required": ["status_below"] }, "then": { "properties": { "mode": { "enum": ["status-last", "status-then-one"] } } } },
         { "if": { "required": ["status"] }, "then": { "properties": { "mode": { "const": "box-to-rule" } } } },
         { "if": { "required": ["border"] }, "then": { "properties": { "mode": { "enum": ["status-last", "status-then-one"] } } } },

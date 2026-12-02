@@ -371,23 +371,25 @@ describe('the CLI route reaches the same refusal', () => {
     params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '0' } },
   });
 
-  function env(home: string): Record<string, string> {
+  /** The runner's own pane variable is never inherited: a scene says whether its child has one. */
+  function env(home: string, pane?: string): Record<string, string> {
     const clean: Record<string, string> = {};
     for (const [key, value] of Object.entries(process.env)) {
-      if (value === undefined || key === 'TEAM_OWNER_APPROVAL' || key === 'TEAMCLI_DEV_MODE') continue;
+      if (value === undefined || key === 'TEAM_OWNER_APPROVAL' || key === 'TEAMCLI_DEV_MODE' || key === 'HERDR_PANE_ID') continue;
       clean[key] = value;
     }
+    if (pane !== undefined) clean.HERDR_PANE_ID = pane;
     clean.HOME = home;
     return clean;
   }
 
   async function cli(
     args: string[],
-    options: { cwd: string; home: string; stdin?: string },
+    options: { cwd: string; home: string; stdin?: string; pane?: string },
   ): Promise<{ code: number; out: string; err: string }> {
     const proc = Bun.spawn([process.execPath, cliEntry, ...args], {
       cwd: options.cwd,
-      env: env(options.home),
+      env: env(options.home, options.pane),
       stdin: options.stdin === undefined ? 'ignore' : 'pipe',
       stdout: 'pipe',
       stderr: 'pipe',
@@ -412,15 +414,23 @@ describe('the CLI route reaches the same refusal', () => {
     // The chosen file is read, and its roster is where the seat is looked for. The spawned child
     // is the test runner's, not a seat this fixture's state places, so the server refuses it at
     // the placement proof: the file was read, and only the handshake was answered, as a server
-    // that has not proven its seat does. No tool was served.
+    // that has not proven its seat does: it runs in a pane, and the state records no other one for
+    // the seat, so the start is waited for until its client leaves. No tool was served.
     const refused = await cli(['mcp', 'serve', '--seat', 'lead', '--session', 'acme', '--file', chosen.teamFile],
-      { cwd: cwd.root, home, stdin: `${initialize}\n` });
+      { cwd: cwd.root, home, stdin: `${initialize}\n`, pane: 'synthetic:p1' });
     expect(refused.code).toBe(2);
     const answered = refused.out.trimEnd().split('\n').map((line) => JSON.parse(line) as { id?: number; result?: { serverInfo?: unknown } });
     expect(answered).toHaveLength(1);
     expect(answered[0]?.id).toBe(1);
     expect(answered[0]?.result?.serverInfo).toBeDefined();
     expect(refused.err).toBe('team mcp serve: the team state records no session "acme", so this server cannot prove which seat started it\n');
+
+    // Outside any pane there is nothing to wait for: the same refusal, with no line served.
+    const outside = await cli(['mcp', 'serve', '--seat', 'lead', '--session', 'acme', '--file', chosen.teamFile],
+      { cwd: cwd.root, home, stdin: `${initialize}\n` });
+    expect(outside.code).toBe(2);
+    expect(outside.out).toBe('');
+    expect(outside.err).toBe(refused.err);
 
     // The session belongs to the chosen file, not to the folder the server starts in.
     const wrong = await cli(['mcp', 'serve', '--seat', 'lead', '--session', 'other', '--file', chosen.teamFile],

@@ -530,7 +530,7 @@ seats:
       kind: 'skip',
       text: 'gemini: is blocked at a prompt, which `team` never answers; left running',
     });
-    expect(plan.some((step) => step.do?.do === 'type')).toBe(false);
+    expect(plan.some((step) => step.do?.do === 'end')).toBe(false);
   });
 });
 

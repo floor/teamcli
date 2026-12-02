@@ -78,3 +78,59 @@ export function shippedEfforts(): EffortVocabulary {
     return { ok: false, message: `effort vocabulary is not JSON: ${message}` };
   }
 }
+
+/** Ordered effort words used by the owner ceiling. The launch vocabulary is CLI-specific. */
+export const EFFORT_LEVELS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
+export type EffortLevel = typeof EFFORT_LEVELS[number];
+
+export function effortRank(word: string): number {
+  return EFFORT_LEVELS.indexOf(word as EffortLevel);
+}
+
+/** A default ceiling and optional per-role ceilings, e.g. `default=high,builder=medium`. */
+export function parseEffortCap(raw: unknown): Map<string, EffortLevel> | null {
+  if (typeof raw !== 'string') return null;
+  const caps = new Map<string, EffortLevel>();
+  for (const word of raw.split(',')) {
+    const [role, level, extra] = word.includes('=') ? word.trim().split('=') : ['default', word.trim()];
+    if (role === undefined || !/^[a-z][a-z0-9-]*$/.test(role) || level === undefined || effortRank(level) < 0 || extra !== undefined || caps.has(role)) return null;
+    caps.set(role, level as EffortLevel);
+  }
+  return caps;
+}
+
+export function formatEffortCap(caps: Map<string, EffortLevel>): string {
+  return [...caps].sort(([left], [right]) => left.localeCompare(right)).map(([role, level]) => `${role}=${level}`).join(',');
+}
+
+export function seatEffortCap(raw: unknown, role: string): EffortLevel {
+  const caps = parseEffortCap(raw);
+  return caps?.get(role) ?? caps?.get('default') ?? 'high';
+}
+
+export function inheritEffortCap(higher: unknown, lower: unknown): string {
+  return formatEffortCap(new Map([...(parseEffortCap(higher) ?? []), ...(parseEffortCap(lower) ?? [])]));
+}
+
+export function effortCapWithin(lower: string, higher: string): boolean {
+  const roles = new Set(['default', ...parseEffortCap(lower)!.keys(), ...parseEffortCap(higher)!.keys()]);
+  return [...roles].every((role) => effortRank(seatEffortCap(lower, role)) <= effortRank(seatEffortCap(higher, role)));
+}
+
+/** The CLI spellings that the profiles can put on a launch, with the seat vendor when known. */
+export function launchEffortLevels(cli: string, vendor?: string): readonly string[] {
+  const basic = ['low', 'medium', 'high'];
+  switch (cli) {
+    case 'codex': return vendor === undefined || vendor === 'openai' ? [...basic, 'xhigh', 'max'] : [];
+    case 'cursor': return [...basic, 'xhigh'];
+    case 'antigravity':
+    case 'grok': return basic;
+    case 'claude-code':
+    case 'muse': {
+      if (cli === 'claude-code' && vendor !== undefined && vendor !== 'anthropic') return [];
+      const shipped = shippedEfforts();
+      return shipped.ok ? shipped.labs[cli === 'claude-code' ? 'anthropic' : 'meta'] ?? [] : [];
+    }
+    default: return [];
+  }
+}

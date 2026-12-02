@@ -14,6 +14,7 @@ import { profileFor } from '../../src/profiles/index.ts';
 import { fillInboxPlace, inboxEntryName, launchCommand, shellQuote } from '../../src/profiles/profile.ts';
 import { emptySession, updateState } from '../../src/state.ts';
 import { claudeBox, gitEnv, testIo } from '../helpers.ts';
+import { stopIoFor } from '../helpers/stop-io.ts';
 
 const antigravity = profileFor('antigravity');
 if (!antigravity) throw new Error('antigravity has no profile');
@@ -225,9 +226,11 @@ function downSources(fixture: Fixture): { sources: DownSources; removals: { cli:
     name, agent: cliOf[name]!, pane: `pane-${name}`, workspace: `ws-${name}`, status: 'idle', cwd: fixture.root,
   }));
   const launch: DownLaunch = {
-    typeText: (_session, pane, text) => { shelled.delete(pane); boxes.set(pane, text); return true; },
+    typeText: (_session, pane, text) => { boxes.set(pane, text); return true; },
     sendKey: () => true,
-    pressEnter: (_session, pane) => { shelled.add(pane); return true; },
+    pressEnter: () => true,
+    // The stop signals the seat's CLI, with nothing typed, and it leaves its pane.
+    stopIo: stopIoFor(fixture.dir, { running: (pane) => !shelled.has(pane), end: (pane) => { shelled.add(pane); } }, 'antigravity'),
     agentPanes: () => listed().map((agent) => agent.pane),
     closeWorkspace(_session, workspace) {
       alive.delete(workspace.replace('ws-', ''));

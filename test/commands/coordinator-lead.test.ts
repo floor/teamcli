@@ -19,6 +19,7 @@ import { emptySession, updateState } from '../../src/state.ts';
 import { writePolicySet } from '../../src/policy/index.ts';
 import { storePath, writeApproval } from '../../src/store/store.ts';
 import { claudeBox, testIo } from '../helpers.ts';
+import { exitedStopIo } from '../helpers/stop-io.ts';
 
 const NOW = new Date('2026-10-14T13:00:00Z');
 
@@ -142,6 +143,7 @@ function removeSources(home: string, agents: HerdrAgent[]): RemoveSources {
     stopSession: () => false,
     deleteSession: () => false,
     kill: () => false,
+    stopIo: exitedStopIo('/nonexistent'),
     sleep: async () => {},
     now: () => NOW,
   };

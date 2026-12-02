@@ -31,6 +31,7 @@ import type { Key } from '../../src/launch/terminal.ts';
 import { UP_OUTPUT_SCHEMA } from '../../src/output/schema.ts';
 import { CLAUDE_IDLE, testIo, recordRenames } from '../helpers.ts';
 import { assertJsonErrorShape, assertMatchesOutputSchema } from '../helpers/output.ts';
+import { stopIoFor } from '../helpers/stop-io.ts';
 
 const EXAMPLE = readFileSync(join(import.meta.dir, '../fixtures/example.yaml'), 'utf8').replace('parked: true', 'stopped: true');
 const FILE = ['--file', '.agents/team.yaml'];
@@ -442,6 +443,7 @@ describe('team up, a restored session: boundaries', () => {
     const made = world();
     // The shell is in front on the recorded pane: gone, whatever the agent list and session say.
     made.launch.processInfo = (_session, pane) => (pane === 'worker-pane' ? { shell: 900, foreground: [900] } : sameProcess(pane));
+    made.launch.paneText = (_session, pane) => (pane === RECORDED_PANE && !made.runs.some((run) => run.pane === RECORDED_PANE) ? '~/acme\n❯ ' : IDLE);
     // The name is still listed on the recorded pane, carrying the stored session. Nothing in
     // that reading makes the bare shell live.
     const live = () => list().map((a) => (a.name === 'deepseek-acme' ? { ...a, session: 'kept' } : a));
@@ -545,7 +547,7 @@ describe('team up, a restored session: boundaries', () => {
   // edited to since. Review round 3 (17 Nov restart): the proof that the wrapper's settings are
   // gone is structural — the pane's process is not the one team launched through that wrapper —
   // and screen text is never the authority either way, so a banner naming the signed model does
-  // not keep a host-restored wrapper seat. It is exited in place and launched again, its
+  // not keep a host-restored wrapper seat. Its CLI is signalled in place and it is launched again, its
   // conversation resumed.
   test('a restored seat whose record proves a wrapper launch is relaunched, whatever its banner shows', async () => {
     writeFileSync(
@@ -561,10 +563,19 @@ describe('team up, a restored session: boundaries', () => {
     const live = () => list().map((a) => (a.name === 'deepseek-acme' ? { ...a, session: 'kept' } : a));
     made.launch.agents = live;
     made.launch.paneText = (_session, pane) =>
-      pane === RECORDED_PANE ? IDLE.replace('Opus 5.5 · Acme billing', 'deepseek-v4.1-flash · API Usage Billing') : IDLE;
+      (pane !== RECORDED_PANE ? IDLE
+        : exited && !made.runs.some((run) => run.pane === RECORDED_PANE) ? '~/acme\n❯ '
+          : IDLE.replace('Opus 5.5 · Acme billing', 'deepseek-v4.1-flash · API Usage Billing'));
     const keys: string[] = [];
-    made.launch.typeText = (_session, pane, text) => { keys.push(`type ${text}`); if (pane === RECORDED_PANE && text === '/exit') exited = true; return true; };
+    made.launch.typeText = (_session, _pane, text) => { keys.push(`type ${text}`); return true; };
     made.launch.pressEnter = () => { keys.push('enter'); return true; };
+    const signals: string[] = [];
+    made.launch.stopIo = stopIoFor(join(root, '.agents'), {
+      running: () => !exited,
+      end: () => { exited = true; },
+      processes: (pane, session) => made.launch.processInfo!(session, pane),
+      signals,
+    });
     const io = testIo(root, { kind: 'owner' });
     const code = await runUp(
       FILE,
@@ -573,7 +584,8 @@ describe('team up, a restored session: boundaries', () => {
     );
     expect(code, io.err).toBe(0);
     expect(made.closes).toEqual([]);
-    expect(keys.slice(0, 2)).toEqual(['type /exit', 'enter']);
+    expect(keys).toEqual([]);
+    expect(signals).toEqual(['901:SIGTERM']);
     const relaunched = made.runs.filter((run) => run.pane === RECORDED_PANE);
     expect(relaunched).toHaveLength(1);
     expect(relaunched[0]?.command).toContain('--resume kept');
@@ -929,7 +941,7 @@ describe('team up, a restored session: boundaries', () => {
     // The restored seat is left. The bare wrapper is relaunched in its own pane, and the seat
     // at its shell is relaunched in its own pane: no close is planned for either.
     expect(io.out).toContain('deepseek-acme: restored; left as it is');
-    expect(io.out).toContain('its pane holds the bare restored CLI, not its launch line; exited in place and launched again here');
+    expect(io.out).toContain('its pane holds the bare restored CLI, not its launch line; its CLI is ended in place, nothing typed, and launched again here');
     expect(io.out).toContain(`its recorded pane ${SEATS['claude-coordinator-acme'].pane} was at its shell; launched in the same pane`);
     expect(io.out).not.toContain('workspace close lead-pane');
     // Nothing was written: the restored seat's pids are still the stored ones, not re-recorded.

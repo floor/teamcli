@@ -24,7 +24,7 @@ describe.skipIf(!swift)('owner-seat helper (macOS)', () => {
   test('the build script builds, ad-hoc signs, installs and self-tests', () => {
     const out = execFileSync(join(import.meta.dir, '..', 'scripts', 'build-owner-seat-helper.sh'), ['--dest', dest], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     expect(out).toContain('ok secure-enclave');
-    helper = join(dest, 'owner-seat-keystore');
+    helper = join(dest, 'TeamCLI');
     expect(existsSync(helper)).toBe(true);
     expect(statSync(dest).mode & 0o777).toBe(0o700);
     expect(spawnSync('codesign', ['-dv', helper], { encoding: 'utf8' }).stderr).toContain('Signature=adhoc');

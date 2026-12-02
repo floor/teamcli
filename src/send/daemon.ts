@@ -44,6 +44,9 @@ import { classify, readScreen } from '../watch/screen.ts';
 import { nativeAllowsTyping, prefetchPresence, presenceSeatOf, presenceVerdict } from '../watch/presence.ts';
 import { appendHistory, type HistoryEntry } from './history.ts';
 import { bindPane, deliverTrigger, draftNote, TRIGGER_TAKEN_NOTE } from './deliver.ts';
+import { heldWakeRefusal, limitContextOf, pastLimitOf } from '../quota/limit-reset.ts';
+import { quotaSeat, accountQuotaHold, accountQuotaWords, quotaRefusalOf } from '../quota/account-hold.ts';
+import { wakeRefusalOf, wakeRefusalText } from '../quota/wake-refusal.ts';
 import { tokenUnavailable } from '../quota/token-fallback.ts';
 import { quotaOutDetail, quotaOutOf } from './quota-out.ts';
 import { dropMessage, TRIGGER_MAX, triggerLine, type NativePane } from './native.ts';
@@ -1374,9 +1377,16 @@ async function executeQueuedSend(
   // is written on a wall that still holds: no history line, no pending record; the sender's
   // refusal is the caller's to make.
   const wallText = await hostPaneText(host, team.session, pane);
-  const wall = quotaOutOf(configured.cli, wallText);
-  const marked = wall === null ? tokenUnavailable(dir, seatName) : null;
-  if (wall !== null || marked !== null) {
+  const limits = limitContextOf(dir, team.session, seatName, host.now().getTime(), configured.vendor);
+  const wall = quotaOutOf(configured.cli, wallText, limits);
+  const marked = wall === null && !pastLimitOf(configured.cli, wallText, limits) ? tokenUnavailable(dir, seatName) : null;
+  const scope = quotaSeat(root, team.session, configured);
+  const account = accountQuotaHold(host.home, scope, limits.now);
+  const recorded = quotaRefusalOf(host.home, scope, heldWakeRefusal(dir, team.session, seatName));
+  const observed = wall?.reason === 'monthly usage limit' || wall?.reason === 'repeated HTTP 429'
+    ? wakeRefusalOf(readScreen(configured.cli, wallText ?? undefined)) : null;
+  const queuedRefusal = recorded ?? observed;
+  if (account === undefined && queuedRefusal === null && (wall !== null || marked !== null)) {
     return {
       v: 1,
       ok: false,
@@ -1447,6 +1457,10 @@ async function executeQueuedSend(
     // what happened and promises no retry.
     return { v: 1, ok: false, id: msgId, seat: seatName, outcome: 'held', detail, drop_path: dropPath };
   };
+  if (account !== undefined) return recordHeld(`${accountQuotaWords(account)}; message kept`);
+  if (queuedRefusal !== null) {
+    return recordHeld(`${seatName}: ${wakeRefusalText(queuedRefusal, recorded?.since ?? limits.now)}; message kept`);
+  }
 
   // The wake names the sender from the send's own record: the caller seat the daemon was asked
   // to deliver for, and the team it runs under. Nothing in the body decides the name. The drop is

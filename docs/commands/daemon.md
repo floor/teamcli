@@ -375,8 +375,8 @@ records the verb's plan, resolved once: the home the unit is for (the `--home` f
 home, as its real path) and, for an install, its hosting opt-ins and the teams registered for
 this account as they are now. The installed unit names no checkout: the daemon it starts hosts
 the teams registered for this account, read again at each start and heartbeat, so an owner-seat
-install takes no `--root`, and the owner's card says "hosting the teams registered for this
-account" with the list as it is when the request is made. `--approval <request-id>` resolves the
+install takes no `--root`, and the owner's card says "hosts its teams" with
+the list as it is when the request is made, a checkout under the home named from it. `--approval <request-id>` resolves the
 plan again and runs only when it is the plan the answer binds (a home or a registry that changed
 since admits nothing), then executes exactly that plan. A folder that does not resolve refuses
 the request. A value of `--home`, `--root`, `--route` or `--reason` that starts with `-` is

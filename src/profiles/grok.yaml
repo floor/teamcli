@@ -61,9 +61,10 @@ typed_wake: screen
 # 1.0.77 (a 190-column pane): lines of 150, 300, 500, 800, 1200 and 2000 bytes each read back
 # whole once the box reader takes the side `│` Grok draws on wrapped rows; 4000 did not.
 typed_wake_max: 1500
-# Enter does not submit on Grok Build. The wake asks herdr to prompt the agent, and still waits
-# for the working screen. Nothing is typed into the pane. The read hint stays the shipped
-# `Read it with: team drops --read.`
+# On macOS the wake asks herdr to prompt the agent and still waits for the working screen.
+# On Linux with Grok 1.0.92 under bubblewrap, herdr's agent prompt can report agent_not_found.
+# A launch re-proven through its recorded bubblewrap process uses pane text and Enter instead.
+# The read hint stays `Read it with: team drops --read.`
 wake: agent-prompt
 login:
   check:

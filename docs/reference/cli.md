@@ -1024,6 +1024,9 @@ Usage:
     team config keys [<level>] [--json]
     team config get <path> [--json]
     team config set <path> <value>
+    team config set <effort-path> <level> [--dry-run] [--when-idle] [--json]
+    team config set <assignment> [<more-assignments>] [--dry-run] [--when-idle] [--json]
+    team config set --from <yaml> [--dry-run] [--when-idle] [--json]
     team config unset <path>
     team config set <path> <value> --request [--reason <text>] [--json]
     team config set <path> <value> --approval <request-id> [--json]
@@ -1138,6 +1141,9 @@ Hidden: no
 Usage:
 
     team config set <path> <value>
+    team config set <effort-path> <level> [--dry-run] [--when-idle] [--json]
+    team config set <assignment> [<more-assignments>] [--dry-run] [--when-idle] [--json]
+    team config set --from <yaml> [--dry-run] [--when-idle] [--json]
     team config set <path> <value> --request [--reason <text>] [--json]
     team config set <path> <value> --approval <request-id> [--json]
     team config set <path> <value> --general <grant.json> --key <client.key> [--json]
@@ -1151,20 +1157,27 @@ Usage:
 | Flag | Takes a value | Repeatable | Hidden |
 | --- | --- | --- | --- |
 | `--approval` | yes | no | no |
+| `--dry-run` | no | no | no |
+| `--from` | yes | no | no |
 | `--general` | yes | no | no |
 | `--help` | no | no | no |
 | `--json` | no | no | no |
 | `--key` | yes | no | no |
 | `--reason` | yes | no | no |
 | `--request` | no | no | no |
+| `--when-idle` | no | no | no |
 | `-h` | no | no | yes |
 
 #### Positionals
 
 | Name | Optional | Repeatable |
 | --- | --- | --- |
-| `path` | no | no |
-| `value` | no | no |
+| `path` | yes | no |
+| `value` | yes | no |
+| `effort-path` | yes | no |
+| `level` | yes | no |
+| `assignment` | yes | no |
+| `more-assignments` | yes | no |
 
 ### `unset`
 
@@ -1893,7 +1906,11 @@ Usage:
     team grant <seat> --scope <act,...> [--dry-run] [--json]
     team grant <seat|@team> --capabilities <cap,...> [--scope <path,...>] [--expires <date>] [--name <stem>] [--dry-run] [--json]
     team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] [--dry-run] [--json]
+    team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] --request [--reason <text>] [--json]
+    team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] --approval <request-id> [--dry-run] [--json]
     team grant --client <client-id> --entity <entity> --public-key <file> [--team <team>] [--seat <seat>] [--expires <ISO|never>] [--inbox] [--allow-grant] [--grant-entity <entity,...>] [--grant-project <project-id,...>] [--grant-team <team,...>] [--json]
+    team grant --client <client-id> --entity <entity> --public-key <file> [--inbox] --request [--reason <text>] [--json]
+    team grant --client <client-id> --entity <entity> --public-key <file> [--inbox] --approval <request-id> [--dry-run] [--json]
     team grant --client <client-id> --entity <entity> --public-key <file> --request [--team <team>] [--seat <seat>] [--expires <ISO|never>] [--inbox] [--allow-grant] [--grant-entity <entity,...>] [--grant-project <project-id,...>] [--grant-team <team,...>] [--json]
     team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --up [--down] [--expires <ISO|never>] [--json]
     team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --up [--down] --request [--expires <ISO|never>] [--json]
@@ -1908,7 +1925,7 @@ Usage:
     team grant --deny <request-id> [--json]
     team grant --add-owner-seat --team <team> --signer <name> [--entity <entity>] [--json]
     team grant --add-owner-signer --signer <name> --type <mac-keystore|webauthn> [--signer-public-key <hex>] [--credential-id <id>] [--rp-id <id>] [--json]
-    team grant --approve-as-owner-seat <request-id> <oui|always|non> [--signer <name>] [--assertion <file>] [--at <ISO>] [--json]
+    team grant --approve-as-owner-seat <gr_…|oa_…> <oui|always|non> [--signer <name>] [--assertion <file>] [--at <ISO>] [--json]
     team grant --owner-seat-inbox [--json]
     team grant --approvals [--json]
     team grant --revoke-approval <rule-id> [--json]
@@ -1926,6 +1943,7 @@ Usage:
 | `--add-owner-signer` | no | no | no |
 | `--allow-grant` | no | no | no |
 | `--answer` | yes | no | no |
+| `--approval` | yes | no | no |
 | `--approvals` | no | no | no |
 | `--approve` | yes | no | no |
 | `--approve-as-owner-seat` | yes | no | no |
@@ -1956,6 +1974,7 @@ Usage:
 | `--name` | yes | no | no |
 | `--owner-seat-inbox` | no | no | no |
 | `--public-key` | yes | no | no |
+| `--reason` | yes | no | no |
 | `--request` | no | no | no |
 | `--revoke-approval` | yes | no | no |
 | `--rp-id` | yes | no | no |
@@ -3619,6 +3638,8 @@ Hidden: no
 Usage:
 
     team register <seat> [--session <name>] [--pane <id>] [--dry-run] [--json]
+    team register <seat> --pane <id> --request [--reason <text>] [--json]
+    team register <seat> --pane <id> --approval <oa_id> [--dry-run] [--json]
 
 ### Who may run it
 
@@ -3628,12 +3649,15 @@ Usage:
 
 | Flag | Takes a value | Repeatable | Hidden |
 | --- | --- | --- | --- |
+| `--approval` | yes | no | no |
 | `--dry-run` | no | no | no |
 | `--general` | yes | no | no |
 | `--help` | no | no | no |
 | `--json` | no | no | no |
 | `--key` | yes | no | no |
 | `--pane` | yes | no | no |
+| `--reason` | yes | no | no |
+| `--request` | no | no | no |
 | `--session` | yes | no | no |
 | `-h` | no | no | yes |
 
@@ -3752,9 +3776,7 @@ Usage:
 
 | Flag | Takes a value | Repeatable | Hidden |
 | --- | --- | --- | --- |
-| `--general` | yes | no | no |
 | `--help` | no | no | no |
-| `--key` | yes | no | no |
 | `-h` | no | no | yes |
 
 ### Positionals
@@ -3780,10 +3802,8 @@ Usage:
 | `--as` | yes | no | no |
 | `--entity` | yes | no | no |
 | `--from-machine` | yes | no | no |
-| `--general` | yes | no | no |
 | `--help` | no | no | no |
 | `--json` | no | no | no |
-| `--key` | yes | no | no |
 | `-h` | no | no | yes |
 
 #### Positionals
@@ -3812,10 +3832,8 @@ Usage:
 | `--approval` | yes | no | no |
 | `--entity` | yes | no | no |
 | `--from-machine` | yes | no | no |
-| `--general` | yes | no | no |
 | `--help` | no | no | no |
 | `--json` | no | no | no |
-| `--key` | yes | no | no |
 | `--reason` | yes | no | no |
 | `--request` | no | no | no |
 | `--seat` | yes | no | no |
@@ -3844,10 +3862,8 @@ Usage:
 | `--as` | yes | no | no |
 | `--entity` | yes | no | no |
 | `--from-machine` | yes | no | no |
-| `--general` | yes | no | no |
 | `--help` | no | no | no |
 | `--json` | no | no | no |
-| `--key` | yes | no | no |
 | `-h` | no | no | yes |
 
 #### Positionals
@@ -3873,10 +3889,8 @@ Usage:
 | `--as` | yes | no | no |
 | `--entity` | yes | no | no |
 | `--from-machine` | yes | no | no |
-| `--general` | yes | no | no |
 | `--help` | no | no | no |
 | `--json` | no | no | no |
-| `--key` | yes | no | no |
 | `--stdin` | no | no | no |
 | `-h` | no | no | yes |
 
@@ -3904,10 +3918,8 @@ Usage:
 | Flag | Takes a value | Repeatable | Hidden |
 | --- | --- | --- | --- |
 | `--entity` | yes | no | no |
-| `--general` | yes | no | no |
 | `--help` | no | no | no |
 | `--json` | no | no | no |
-| `--key` | yes | no | no |
 | `-h` | no | no | yes |
 
 #### Positionals
@@ -3933,10 +3945,8 @@ Usage:
 | `--as` | yes | no | no |
 | `--entity` | yes | no | no |
 | `--from-machine` | yes | no | no |
-| `--general` | yes | no | no |
 | `--help` | no | no | no |
 | `--json` | no | no | no |
-| `--key` | yes | no | no |
 | `--stdin` | no | no | no |
 | `--subject` | yes | no | no |
 | `-h` | no | no | yes |
@@ -3965,10 +3975,8 @@ Usage:
 | Flag | Takes a value | Repeatable | Hidden |
 | --- | --- | --- | --- |
 | `--entity` | yes | no | no |
-| `--general` | yes | no | no |
 | `--help` | no | no | no |
 | `--json` | no | no | no |
-| `--key` | yes | no | no |
 | `-h` | no | no | yes |
 
 #### Positionals
@@ -4128,6 +4136,7 @@ Hidden: no
 Usage:
 
     team resume [<name>] [--seat <seat>] [--team <team>] [--all] [--json]
+    team resume --quota --seat <seat> [--json]
     team resume --client <grant-file> --key <client-key> [--team <team>] [--json]
 
 ### Who may run it
@@ -4146,6 +4155,7 @@ A run with no terminal is refused: only the owner or the orchestrator runs this,
 | `--help` | no | no | no |
 | `--json` | no | no | no |
 | `--key` | yes | no | no |
+| `--quota` | no | no | no |
 | `--seat` | yes | no | no |
 | `--team` | yes | no | no |
 | `-h` | no | no | yes |

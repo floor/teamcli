@@ -28,7 +28,7 @@ import { rosterOf } from '../permissions/who.ts';
 import { readState } from '../state.ts';
 import { approvalStanding } from '../store/store.ts';
 import { createPresetFolder, presetFolder, rollbackPresetFolder, type PresetAllocation } from './folder.ts';
-import { performSwapLaunch, type SwapLaunch } from './launch.ts';
+import { performSwapLaunch, swapAccountNotice, type SwapLaunch } from './launch.ts';
 
 type Recipe = SeatModelFields & { launcher?: string };
 const NO_DEV = { on: false, by: null, governed: false, ignored: false, expired: null, refusals: [] };
@@ -201,9 +201,14 @@ export async function runPresetSwap(argv: string[], io: Io, options: SwapCommand
     return [k, { from: declared[key] ?? null, to: next[key] ?? null }];
   }));
   if (args.flags.has('dry-run')) {
+    const accountNotice = swapAccountNotice(declared, next);
     if (json) writeJson(io, 'team.swap', { format: 1, dry_run: true, project: team.project, session: team.session, seat: name, preset,
-      status: 'planned', action_summary: `swap: ${name} to ${preset}`, changes, worktree: folder.create ?? null, fresh: true });
-    else io.stdout(`swap ${name} to ${preset} (dry run)\n${JSON.stringify(changes, null, 2)}\n${folder.create ? `create worktree ${folder.cwd}\n` : ''}restart fresh\n`);
+      status: 'planned', action_summary: `swap: ${name} to ${preset}`, changes, worktree: folder.create ?? null, fresh: true,
+      ...(accountNotice === null ? {} : { notes: [accountNotice] }) });
+    else {
+      io.stdout(`swap ${name} to ${preset} (dry run)\n${JSON.stringify(changes, null, 2)}\n${folder.create ? `create worktree ${folder.cwd}\n` : ''}restart fresh\n`);
+      if (accountNotice !== null) io.stderr(`team swap: ${name}: ${accountNotice}\n`);
+    }
     return 0; // exit: swap.preset-planned
   }
   const sources = options.sources ?? realSources;

@@ -438,7 +438,7 @@ row and is refused the close, and a delegate pane is refused it the same way.
   the hook, which cannot see a dialog the CLI stopped at after its last turn ended. `done` from the file's
   `stopped` or from a retained record stands only while herdr names no agent for the seat: a live
   agent is the observation, and a file's `stopped` beside a running seat is a difference of its
-  own, never the state. A process the comparison calls `restored, not launched by team` is
+  own, never the state. A process the comparison cannot tie to the seat (`unknown`) is
   untrusted: neither its screen nor herdr's word for it is read, and the reading is TeamCLI's own
   records or nothing — `unknown`, blind by its trace's age. A seat blind — `unknown` past the
   blind threshold, 5m shipped, tightened by every level and opened again only by a project —

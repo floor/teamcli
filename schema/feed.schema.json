@@ -152,6 +152,57 @@
                   "gone"
                 ]
               },
+              "seat_condition": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "state",
+                  "reason",
+                  "reason_text",
+                  "since"
+                ],
+                "properties": {
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "working",
+                      "ready",
+                      "blocked",
+                      "draft",
+                      "exited",
+                      "not_running",
+                      "unknown"
+                    ]
+                  },
+                  "reason": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "enum": [
+                      "dialog",
+                      "usage",
+                      "context_full",
+                      "model_error",
+                      "other",
+                      "unread",
+                      null
+                    ]
+                  },
+                  "reason_text": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "since": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                }
+              },
               "event": {
                 "type": "string",
                 "enum": [

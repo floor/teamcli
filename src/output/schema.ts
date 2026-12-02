@@ -1,3 +1,4 @@
+import { SEAT_CONDITION_SCHEMA } from '../status/seat-condition.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdirSync, writeFileSync } from '../host/guarded-fs.ts';
 import { dirname, join } from 'node:path';
@@ -304,6 +305,7 @@ const PRESENCE_PROVENANCE_SCHEMA: JsonSchema = {
     event: { type: 'string', enum: ['turn-start', 'turn-end', 'human-wait', 'session-end'] },
     since: { type: 'string', minLength: 1 },
     live: { type: 'boolean' },
+    seat_condition: SEAT_CONDITION_SCHEMA,
   },
 };
 
@@ -355,13 +357,15 @@ export const STATUS_OUTPUT_SCHEMA: CommandSchemaSpec = {
               role: { type: 'string' },
               nickname: { type: ['string', 'null'] },
               cli: { type: 'string' },
-              state: { type: 'string', minLength: 1 },
+              state: { type: 'string', minLength: 1, description: 'deprecated, kept for one build: read seat_condition' },
+              state_text: { type: 'string', minLength: 1 },
+              seat_condition: SEAT_CONDITION_SCHEMA,
               model: { type: 'string', minLength: 1 },
               effort: { type: ['string', 'null'] },
               last_active: { type: ['string', 'null'] },
               pane: { type: 'string', minLength: 1 },
               reach: { type: 'string', enum: ['socket', 'typed'] },
-              seen: { type: 'boolean' },
+              seen: { type: 'boolean', description: 'deprecated, kept for one build' },
               launch_line: { type: ['string', 'null'] },
               seat_state: { type: 'string' },
               seat_state_source: { type: 'string' },
@@ -525,7 +529,9 @@ export const SEATS_OUTPUT_SCHEMA: CommandSchemaSpec = {
           cli: { type: 'string', minLength: 1 },
           model: { type: 'string', minLength: 1 },
           effort: { type: ['string', 'null'] },
-          status: { type: 'string', minLength: 1 },
+          status: { type: 'string', minLength: 1, description: 'deprecated, kept for one build: read seat_condition' },
+          status_text: { type: 'string', minLength: 1 },
+          seat_condition: SEAT_CONDITION_SCHEMA,
           state: { type: 'string', minLength: 1 },
           state_source: { type: 'string', minLength: 1 },
           presence: PRESENCE_PROVENANCE_SCHEMA,
@@ -671,6 +677,34 @@ export const CHECK_OUTPUT_SCHEMA: CommandSchemaSpec = {
     session: { type: 'string', minLength: 1 },
     // The declared limitation of a client app key: the exact runtime line, never a claim of isolation.
     key_isolation: { type: 'string', minLength: 1 },
+    containment: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['seat', 'start_cwd', 'basis', 'record_notice', 'execution_mode', 'mode_source', 'declared_folders', 'launch_script'],
+        properties: {
+          seat: { type: 'string' },
+          start_cwd: { type: ['string', 'null'] },
+          basis: { type: 'string', enum: ['launch_record', 'preview'] },
+          record_notice: { type: ['string', 'null'], enum: ['recorded by the launch, not sealed', null] },
+          execution_mode: { type: 'string', enum: ['bypass', 'restricted', 'unknown'] },
+          mode_source: { type: 'string', enum: ['line', 'script', 'profile', 'unknown'] },
+          declared_folders: { type: 'array', items: { type: 'string' } },
+          launch_script: {
+            type: ['object', 'null'],
+            additionalProperties: false,
+            required: ['path', 'sha256', 'baseline_sha256', 'state'],
+            properties: {
+              path: { type: 'string' },
+              sha256: { type: ['string', 'null'], pattern: '^[0-9a-f]{64}$' },
+              baseline_sha256: { type: ['string', 'null'], pattern: '^[0-9a-f]{64}$' },
+              state: { type: 'string', enum: ['unchanged', 'changed', 'missing', 'unreadable', 'no_baseline'] },
+            },
+          },
+        },
+      },
+    },
     notice: { type: ['string', 'null'] },
     warnings: {
       type: 'array',
@@ -771,6 +805,7 @@ export const LIST_OUTPUT_SCHEMA: CommandSchemaSpec = {
                   properties: {
                     name: { type: ['string', 'null'] },
                     status: { type: ['string', 'null'] },
+                    seat_condition: SEAT_CONDITION_SCHEMA,
                     id: { type: ['string', 'null'] },
                     role: { type: ['string', 'null'] },
                     cli: { type: ['string', 'null'] },
@@ -830,6 +865,7 @@ export const INIT_OUTPUT_SCHEMA: CommandSchemaSpec = buildActionSchemaSpec({
     restored: { type: 'boolean' },
     request_id: { type: 'string', minLength: 1 },
     text: { type: 'string' },
+    next: { type: 'string' },
     approved_by: { type: 'string' },
     rule_id: { type: 'string' },
     rules: { type: 'array', items: { type: 'object' } },
@@ -1180,7 +1216,7 @@ export const PAUSE_OUTPUT_SCHEMA: CommandSchemaSpec = buildActionSchemaSpec({
  *  that was cleared, stop points and all, so the caller keeps what the pause held. `target` is
  *  `team` for a team-wide resume and `seat` for one seat (`value` is its name); `still_paused`
  *  names the seats whose own records a team-wide resume left standing. */
-export const RESUME_OUTPUT_SCHEMA: CommandSchemaSpec = buildActionSchemaSpec({
+const PAUSE_RESUME_OUTPUT_SCHEMA = buildActionSchemaSpec({
   name: 'team.resume',
   fileName: 'resume.schema.json',
   title: 'team resume --json output',
@@ -1203,6 +1239,30 @@ export const RESUME_OUTPUT_SCHEMA: CommandSchemaSpec = buildActionSchemaSpec({
     },
   },
 });
+
+const QUOTA_RESUME_OUTPUT_SCHEMA = buildActionSchemaSpec({
+  name: 'team.resume',
+  fileName: 'resume.schema.json',
+  title: 'team resume --json output',
+  statuses: ['quota-cleared'],
+  required: ['project', 'session', 'target', 'value', 'quota'],
+  properties: {
+    target: { const: 'seat' },
+    value: { type: 'string', minLength: 1 },
+    quota: {
+      type: 'object', additionalProperties: false, required: ['name', 'scope'],
+      properties: { name: { type: 'string', minLength: 1 }, scope: { enum: ['account', 'seat'] } },
+    },
+  },
+});
+
+export const RESUME_OUTPUT_SCHEMA: CommandSchemaSpec = {
+  ...PAUSE_RESUME_OUTPUT_SCHEMA,
+  oneOf: [PAUSE_RESUME_OUTPUT_SCHEMA, QUOTA_RESUME_OUTPUT_SCHEMA].map((spec) => ({
+    type: 'object', additionalProperties: false, required: ['schema', ...(spec.required ?? [])],
+    properties: { schema: schemaTagFragment(spec.name), ...spec.properties },
+  })),
+};
 
 /** Published `--json` output schema for `team raise` (`schema/raise.schema.json`). `record` is the
  *  owner mailbox record's id, null on a dry run; `count` is the record's reading after this call,
@@ -1594,6 +1654,7 @@ export const FEED_OUTPUT_SCHEMA: CommandSchemaSpec = {
               session: { type: 'string' },
               seat: { type: 'string' },
               state: { type: 'string', enum: [...PRESENCE_STATES] },
+              seat_condition: SEAT_CONDITION_SCHEMA,
               event: { type: 'string', enum: [...PRESENCE_EVENTS] },
               source: { type: 'string', enum: [...PRESENCE_WRITER_SOURCES] },
               // The launch binding the transition was written under.
@@ -3070,7 +3131,9 @@ export const SEAT_OUTPUT_SCHEMA: CommandSchemaSpec = {
         cli: { type: 'string', minLength: 1 },
         model: { type: ['string', 'null'] },
         effort: { type: ['string', 'null'] },
-        status: { type: 'string', minLength: 1 },
+        status: { type: 'string', minLength: 1, description: 'deprecated, kept for one build: read seat_condition' },
+        status_text: { type: 'string', minLength: 1 },
+        seat_condition: SEAT_CONDITION_SCHEMA,
         state: { type: 'string', minLength: 1 },
         state_source: { type: 'string', minLength: 1 },
         blind: { type: 'boolean', const: true },

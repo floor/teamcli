@@ -3,6 +3,7 @@ import { logLine } from '../log.ts';
 import { registeredRootOf, teamIdOf } from '../registry/teams.ts';
 import { parseYaml, toValue, type YamlValue } from '../yaml.ts';
 import { join } from 'node:path';
+import { effortRank } from '../profiles/efforts.ts';
 import { CLIS } from '../clis.ts';
 import { DURATION, PERCENT, SIZE, parseMeasure } from './sections/units.ts';
 
@@ -64,6 +65,7 @@ function publicValue(path: string[], value: Value): boolean {
   // These path lengths follow the sections' schema: section.key or seats.name.key.
   if (path.length === 3 && path[0] === 'seats') {
     if (['stopped', 'human', 'assistant', 'leads'].includes(path[2]!)) return typeof value === 'boolean';
+    if (path[2] === 'effort') return typeof value === 'string' && effortRank(value) >= 0;
     if (path[2] === 'cli') return typeof value === 'string' && CLIS.includes(value);
   }
   if (path.length !== 2) return false;

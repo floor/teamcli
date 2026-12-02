@@ -17,6 +17,10 @@ export type FakeCli = {
   ignores?: readonly ('SIGTERM' | 'SIGKILL')[];
   /** The CLI's process name; default: the record's seat CLI profile's first process name. */
   name?: string;
+  /** The pane's text once the CLI is gone; default: an empty shell prompt. */
+  prompt?: string;
+  /** The panes of the seat's workspace; default: the pane alone. */
+  panes?: string[] | null;
   /** Every signal sent, as `pid:SIGNAL`. */
   signals?: string[];
   /** The pane's process reading as the test's own launch reports it while the CLI runs (a seat the
@@ -35,8 +39,14 @@ function recordOf(dir: string | (() => string), session: string, seat: string): 
 /** The `stopIo` a fake DownLaunch or UpLaunch carries. `dir` is the team folder whose state the
  *  stop reads its record from; `cli` scripts the pane. */
 export function stopIoFor(dir: string | (() => string), cli: FakeCli, cliName = 'claude-code'): (session: string, pane: string, seat: string) => StopIo {
+  // The process outlives its record: a stop that drops the record leaves the same shell.
+  const kept = new Map<string, StopRecord>();
   return (session, pane, seat) => {
-    const record = () => recordOf(dir, session, seat);
+    const record = () => {
+      const now = recordOf(dir, session, seat);
+      if (now !== undefined) kept.set(`${session}/${pane}/${seat}`, now);
+      return now ?? kept.get(`${session}/${pane}/${seat}`);
+    };
     const own = () => cli.processes?.(pane, session) ?? null;
     const shellOf = () => own()?.shell ?? record()?.pane_shell ?? record()?.launched?.shell ?? 10;
     const cliPids = () => {
@@ -60,6 +70,9 @@ export function stopIoFor(dir: string | (() => string), cli: FakeCli, cliName = 
       },
       readProcess: (pid) => (pid === shellOf() ? { ppid: 1, name: 'zsh' } : { ppid: shellOf(), name }),
       namedHere: () => true,
+      // Once its CLI is gone the pane is its shell at an empty prompt, alone in its workspace.
+      shellText: () => (cli.running(pane) ? '' : cli.prompt ?? '~/acme\n❯ '),
+      panesOf: () => (cli.panes === undefined ? [pane] : cli.panes),
       signal(pid, signal) {
         cli.signals?.push(`${pid}:${signal}`);
         if (!(cli.ignores ?? []).includes(signal)) cli.end(pane);
@@ -69,4 +82,9 @@ export function stopIoFor(dir: string | (() => string), cli: FakeCli, cliName = 
       now: () => at,
     };
   };
+}
+
+/** The `stopIo` of a pane whose CLI has already left: its shell alone, at an empty prompt. */
+export function exitedStopIo(dir: string | (() => string)): (session: string, pane: string, seat: string) => StopIo {
+  return stopIoFor(dir, { running: () => false, end: () => {} });
 }

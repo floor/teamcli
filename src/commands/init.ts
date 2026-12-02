@@ -9,7 +9,7 @@ import { readArgs } from '../args.ts';
 import { admitGeneral } from '../client/general-grant.ts';
 import { callerLabel, callerOf, describeCaller, detachedRefusal, isOwner } from '../caller.ts';
 import { charterGate, passCharterOwner } from '../charter/check.ts';
-import { admitOwnerAction, approveOwnerAction, canonicalRoot, createOwnerActionRequest, OWNER_ACTION_ID_PATTERN } from '../client/owner-action.ts';
+import { admitOwnerAction, approveOwnerAction, canonicalRoot, createOwnerActionRequest, OWNER_ACTION_ID_PATTERN, type OwnerAction } from '../client/owner-action.ts';
 import { ownerAdmitsRecord } from '../client/owner-action-step.ts';
 import { canonicalScope } from '../client/emission.ts';
 import { devModeCallerGate, devModeExpiryNote, logDevMode, logDevModeState, resolveDevMode } from '../dev_mode.ts';
@@ -28,6 +28,8 @@ import { approvalStanding, LEGACY_LINE, type Standing } from '../store/store.ts'
 import { buildIdentity, version } from '../version.ts';
 import { readArchive, type ArchiveManifest } from './archive.ts';
 import { realSources as doctorSources, type DoctorSources } from './doctor.ts';
+import { ownerMachinePinned } from '../client/owner-pin-path.ts';
+import { readOwnerPin } from '../client/owner-pin.ts';
 import { systemOwnerSeatKeyStore, type OwnerSeatKeyStore } from '../client/owner-seat.ts';
 import { ruleRelaxed } from '../security/profile.ts';
 import { admitTeamCreate, approveTeamCreate, createTeamCreateRequest, listApprovalModes, listTeamCreateRules, revokeTeamCreateRule, setApprovalMode } from '../client/team-create.ts';
@@ -238,6 +240,10 @@ export const USAGE = `Usage: team init [--restore] [--from-archive <folder>] [--
        team init --approval-mode <none|always-rule|per-action> --scope <folder> [--signer <name>] [--assertion <file>] [--json]
        team init --approval-modes [--json]
 
+On a machine whose owner seat is pinned from another machine, --request records an owner-action
+request (oa_…) that travels as files: team approvals export here, team approvals sign on the
+machine that holds the owner's signers, team approvals answer here, then --execute <request-id>.
+
 Exits 0 when the team file is written or restored, 1 when init is refused, 2 when the invocation can't be read or this folder is not a git repository.
 `;
 
@@ -305,20 +311,25 @@ export async function runInit(
   }
   if (actionOutcome !== 'refused' && args.flags.has('request')) {
     const root = findRoot(io.cwd);
+    const pin = readOwnerPin(actionHome);
     if (root === null) actionRefusal('not inside a git repository');
     else if (existsSync(join(root, TEAM_FILE))) actionRefusal(`${TEAM_FILE} exists already`);
+    else if (pin.kind === 'refused') actionRefusal(`${pin.why}; no owner-seat approval is possible on this machine`);
     else {
+      // On a machine whose owner seat is pinned from another machine, the creation is an
+      // owner-action request, carried between the machines as any other.
+      const actions: OwnerAction[] = args.flags.has('then-up') ? ['team-create', 'team-up'] : ['team-create'];
       // `--then-up` bundles the first `team up` into the same request: one owner-seat answer
       // creates the team and starts it (src/client/owner-action.ts).
       const ask = { requestedBy: callerLabel(callerOf(io)), ...(args.values.reason === undefined ? {} : { reason: args.values.reason }) };
-      const made = args.flags.has('then-up')
+      const made = actions.length > 1 || pin.kind === 'pinned'
         ? createOwnerActionRequest(actionHome, {
-          actions: ['team-create', 'team-up'], root, team: basename(root), head: git(root, 'rev-parse', 'HEAD'),
-          args: { 'team-create': [], 'team-up': [] }, ...ask,
+          actions, root, team: basename(root), head: git(root, 'rev-parse', 'HEAD'),
+          args: Object.fromEntries(actions.map((action) => [action, []])), ...ask,
         }, now)
         : createTeamCreateRequest(actionHome, root, git(root, 'rev-parse', 'HEAD'), now, ask);
       if (!made.ok) actionRefusal(made.why);
-      else actionDone('requested', `team init: request recorded`, { request_id: made.record.request_id, text: made.text, ...(made.inbox !== null ? { inbox: made.inbox } : {}) });
+      else actionDone('requested', `team init: request recorded`, { request_id: made.record.request_id, text: made.text, ...(made.inbox !== null ? { inbox: made.inbox } : {}), ...(pin.kind === 'pinned' ? { next: `team approvals export ${made.record.request_id} --out <file>` } : {}) });
       actionOutcome = made.ok ? 'done' : 'refused';
     }
     actionOutcome ??= 'refused';
@@ -413,6 +424,9 @@ export async function runInit(
     const id = args.values.execute;
     const admitted = root === null
       ? { ok: false as const, why: 'not inside a git repository' }
+      : (args.flags.has('restore') || fromArchive !== undefined) && ownerMachinePinned(actionHome)
+        // The carried answer covers the skeleton this command writes, not a file from elsewhere.
+        ? { ok: false as const, why: 'on this machine --execute writes the skeleton the owner approved; it takes no --restore or --from-archive' }
       : OWNER_ACTION_ID_PATTERN.test(id)
         ? admitOwnerAction(actionHome, id, { action: 'team-create', root, team: basename(root), head: git(root, 'rev-parse', 'HEAD'), words: [], claim: true }, store, now)
         : admitTeamCreate(actionHome, id, root, store, now);
