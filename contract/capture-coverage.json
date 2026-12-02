@@ -114,17 +114,17 @@
     },
     "claude-code": {
       "idle": {
-        "real": 11,
+        "real": 12,
         "constructed": 2,
         "undocumented": 0
       },
       "working": {
-        "real": 3,
+        "real": 4,
         "constructed": 0,
         "undocumented": 0
       },
       "unsent": {
-        "real": 11,
+        "real": 12,
         "constructed": 3,
         "undocumented": 0
       },
@@ -2010,6 +2010,88 @@
           },
           "login": {
             "real": 1,
+            "constructed": 0,
+            "undocumented": 0
+          }
+        },
+        "2.1.333": {
+          "idle": {
+            "real": 1,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "working": {
+            "real": 1,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "unsent": {
+            "real": 1,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "scroll back": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "permission": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "question": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "exit question": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "trust": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "vendor notice": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "provider error": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "rate limit": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "plan approval": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "confirmation": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "unknown": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "feedback survey": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "login": {
+            "real": 0,
             "constructed": 0,
             "undocumented": 0
           }
@@ -4546,6 +4628,24 @@
       "file": "claude-code/2.1.331/not-logged-in.txt",
       "cli": "claude-code",
       "kind": "login",
+      "provenance": "capture"
+    },
+    {
+      "file": "claude-code/2.1.333/mail-queued.txt",
+      "cli": "claude-code",
+      "kind": "working",
+      "provenance": "capture"
+    },
+    {
+      "file": "claude-code/2.1.333/mail-settled.txt",
+      "cli": "claude-code",
+      "kind": "idle",
+      "provenance": "capture"
+    },
+    {
+      "file": "claude-code/2.1.333/mail-staged.txt",
+      "cli": "claude-code",
+      "kind": "unsent",
       "provenance": "capture"
     },
     {
