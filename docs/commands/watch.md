@@ -320,6 +320,12 @@ report this watch also publishes as an event is rung once and recorded once: the
 already made is not repeated when the event's copy comes back on the bus, and that copy's record is
 the one in the mailbox.
 
+When unread mail is waiting for a seat and the delivery router finds no live wake route, the
+first watch pass reports it to the owner and the team's lead. The owner gets a desktop
+notification and a signed mailbox record, and the lead gets a signed inbox record. The
+watch reports once while the route stays missing with mail waiting. It waits for neither
+the unread deadline nor a pane wake.
+
 The watch builds four fixed lines and types none of them in this build: the ring, when a message
 waits for a seat; a pause notice, when a pause lands; a retry for a marker a send left; and the
 unread wake, for a seat whose message has been unread for its seat's unread window — the file's
