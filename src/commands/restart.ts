@@ -2734,9 +2734,9 @@ function hostOf(input: {
     shellBack: (_name, pane) => launch.shellBack?.(session, pane) ?? null,
     agentStatus: (_name, pane) => launch.agentStatus?.(session, pane) ?? null,
     processInfo: (_name, pane, fresh) => launch.processInfo?.(session, pane, fresh) ?? null,
-    // The launch's own birth reader, as `team up` and `team add` hand it on: absent, the run reads
-    // the process table itself.
+    // Keep the launch's process readers together. Without them the executor reads the process table.
     ...(launch.processStartOf ? { processStartOf: launch.processStartOf } : {}),
+    ...(launch.readProcess ? { readProcess: launch.readProcess } : {}),
     sleep: launch.sleep,
     now: () => input.now().getTime(),
     allow(name) {

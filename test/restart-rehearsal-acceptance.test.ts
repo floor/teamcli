@@ -137,6 +137,7 @@ type World = {
   /** Each pid's birth (ms) and parent, as the process table reads them. */
   births: Map<number, number>;
   parents: Map<number, number>;
+  processReads: Set<number>;
 };
 
 const conv = (name: string): string => `conv-${name}`;
@@ -162,7 +163,7 @@ function makeWorld(unprovable: readonly Name[] = []): World {
       screen: name === 'drafty' ? UNSENT : CLAUDE_IDLE, shell: P + 700 + at, cli: P + 800 + at, session: conv(name),
     });
   });
-  return { clock, panes, restarts: [], ran: [], closed: [], overlap: 0, inFlight: 0, probes: [], notices: [], next: 0, births, parents };
+  return { clock, panes, restarts: [], ran: [], closed: [], overlap: 0, inFlight: 0, probes: [], notices: [], next: 0, births, parents, processReads: new Set() };
 }
 
 /** The record each seat had before the restart: ready, launched through its line, its conversation. */
@@ -286,6 +287,11 @@ function launchOf(w: World): Launch {
       return one.cli === 0 ? { shell: one.shell, foreground: [one.shell] } : { shell: one.shell, foreground: [one.cli] };
     },
     processStartOf: (pid) => w.births.get(pid) ?? null,
+    readProcess: (pid) => {
+      w.processReads.add(pid);
+      const ppid = w.parents.get(pid);
+      return ppid === undefined ? null : { ppid, name: 'claude' };
+    },
     processParent: (pid) => {
       const ppid = w.parents.get(pid);
       const birth = w.births.get(pid);
@@ -465,6 +471,8 @@ const restartsOf = (w: World): string[] => w.restarts.map((one) => one.argv[0]!)
 const noticesFor = (w: World, text: string) => w.notices.filter((one) => one.body.includes(text));
 
 describe('a machine restart, rehearsed: every Claude seat ends with a working push or an honest fallback', () => {
+  // Five sweeps, five relaunches and six sends do real registry and Git I/O on the scratch tree.
+  // Allow for a busy CI worker while keeping the shorter rehearsal on the default timeout.
   test('relaunch through the launch line one at a time, never the orchestrator or a busy pane; honest sends; one unreachable report', async () => {
     mkdirSync(join(base, 'sockets'), { recursive: true });
     const w = makeWorld();
@@ -492,6 +500,7 @@ describe('a machine restart, rehearsed: every Claude seat ends with a working pu
       expect(ran[0]!.command).toContain(`claude --model claude-opus-5-5 ${FLAG} --resume ${conv(name)} `);
       expect(held(name)?.channel_launch).toBe(true);
       expect(held(name)?.agent_session).toBe(conv(name));
+      expect(w.processReads.has(w.panes.get(ran[0]!.pane)!.cli), name).toBe(true);
       expect(first.summary.line).toContain(`${name}: relaunched through its launch line with its conversation ${conv(name)}`);
     }
     // The restore re-tie recorded every pane the host resumed as carrying no channel flag.
@@ -586,7 +595,7 @@ describe('a machine restart, rehearsed: every Claude seat ends with a working pu
     expect(orchestrator.legs.find((leg) => leg.leg === 'drop')?.state).toBe('attempted');
     expect(orchestrator.text).toContain('its channel is not a working push: the process in its pane was not started from its launch line');
     expect(readdirSync(seatMailDirIn(dir, SESSION, 'boss', 'stamped')).some((one) => one.endsWith(SEND_TAIL))).toBe(true);
-  });
+  }, 15_000);
 
   test('a seat the rebind could not prove is still taken; a seat whose launch would fall back without the channel is not restarted', async () => {
     mkdirSync(join(base, 'sockets'), { recursive: true });
