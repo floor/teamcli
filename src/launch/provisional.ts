@@ -53,8 +53,9 @@ export function provisionalBindings(
 
   return {
     canWrite,
-    /** Called under the state lock, before writing the candidate or updating its pane index. */
-    record(current: SessionState, name: string, next: SeatState, replace: boolean, keepWaiting = false):
+    /** Called under the state lock, before writing the candidate or updating its pane index.
+     * A launch waiting at a dialog or backed by fresh live proof can publish before ready. */
+    record(current: SessionState, name: string, next: SeatState, replace: boolean, publishUnready = false):
       { ok: false } | { ok: true; priorPane?: string; provisional?: true; publishedPane?: string } {
       const prior = current.seats[name];
       let candidate = candidates.get(name);
@@ -68,7 +69,7 @@ export function provisionalBindings(
         return { ok: true, ...(next.pane !== undefined && prior?.pane !== next.pane && prior?.pane !== undefined ? { priorPane: prior.pane } : {}) };
       }
       if (next.pane !== candidate.pane) return { ok: false };
-      if (next.stage === 'ready' || keepWaiting) {
+      if (next.stage === 'ready' || publishUnready) {
         candidate.published = true;
         delete next.launch_attempt;
         const old = candidate.prior.pane;

@@ -2,7 +2,7 @@ import { namedLaunchDialog, signInStop } from './named-dialog.ts';
 import { mkdirSync, writeFileSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
 import { dirname } from 'node:path';
-import { PANE_RUN_PROMPT_WAIT_MS, SIDEBAR_TTL_CAP_MS, type ConfigReload, type HerdrAgent, type PaneProcesses, type SidebarApply } from '../herdr.ts';
+import { PANE_RUN_PROMPT_WAIT_MS, SIDEBAR_TTL_CAP_MS, type AgentRenameResult, type ConfigReload, type HerdrAgent, type PaneProcesses, type SidebarApply } from '../herdr.ts';
 
 function saveTextFile(path: string, text: string): boolean {
   try {
@@ -44,7 +44,7 @@ import {
   type WaitingProblem,
   type WaitingReads,
 } from './pause.ts';
-import { plainPaneText, plainText } from './plain.ts';
+import { plainLine, plainPaneText, plainText } from './plain.ts';
 import { bareShellEmptyPrompt } from './bare-shell.ts';
 import { grokLaunchFrame, grokSubmission, proveGrokProcess, type GrokProcessReads, type GrokSubmission } from './linux-grok.ts';
 import type { LaunchShell, SeatLaunchLine } from './shell-launch.ts';
@@ -207,6 +207,8 @@ export type Host = {
     seconds: number,
   ): Promise<boolean | 'no-agent' | Refusal>;
   renameAgent(session: string, pane: string, name: string): boolean;
+  renameAgentResult?(session: string, pane: string, name: string): AgentRenameResult;
+  clearAgentName?(session: string, pane: string, name: string): boolean;
   /** Declares the pane an agent of the seat's CLI to herdr (`herdr pane report-agent`), for a
    *  CLI herdr does not detect on its own. Absent: the rename waits on herdr alone. */
   reportAgent?(session: string, pane: string, agent: string): boolean;
@@ -227,7 +229,7 @@ export type Host = {
   agentPanes(session: string): string[] | null;
   /** The session's agents as herdr lists them now; null when the list can't be read. The repair
    *  step reads it again, immediately before the close, to bind the seat to its pane. */
-  agentList?(session: string): HerdrAgent[] | null;
+  agentList?(session: string, fresh?: true): HerdrAgent[] | null;
   /** Pane ids in a workspace as herdr lists them now; null when the list can't be read. The repair
    *  step checks that the workspace holds only the seat's pane before closing it. */
   workspacePanes?(session: string, workspace: string): string[] | null;
@@ -306,6 +308,8 @@ export type Host = {
       /** How this launch leaves the seat watching for drops (`CliWatcher`). */
       watcher?: CliWatcher;
     },
+    /** Publish the proof of a launch still alive after naming failed. */
+    keepProvenLaunch?: true,
   ): void;
   /**
    * A seat's launch command has started in `pane`: the session registry records the session's
@@ -384,6 +388,7 @@ export type Report = {
   /** `team down` asked the terminal host to stop the session and it did not. */
   sessionLeft?: true;
   dropped: readonly string[];
+  namingFailures?: Readonly<Record<string, string>>;
   /** The restore sweep's outcome per seat, in the plan's order. Empty when the caller passed
    *  no `restoreSeats` (`down`, `restart`, `reload`, `add`, `remove`). */
   restoreBuckets: readonly SeatRestoreBucket[];
@@ -862,6 +867,7 @@ export async function executePlan(
   // tracked where they are decided, and a refusal's own words are the final record's.
   const finalReady = new Set<string>();
   const leftOutReasons = new Map<string, string>();
+  const namingFailures = new Map<string, string>();
   const skippedWorking = new Set<string>();
   const provedRestored = new Set<string>();
   /** The seats this run is restoring, when the caller named them. A plan-time refusal is held
@@ -1272,12 +1278,14 @@ export async function executePlan(
   };
   /** Writes the seat's record; false when the restore guard refused the seat, which leaves it
    *  out: a caller about to run a command stops there. */
-  const recordSeat = (seat: string, patch: Parameters<Host['record']>[1], proved = false): boolean => {
+  const recordSeat = (seat: string, patch: Parameters<Host['record']>[1], proved = false, keepProvenLaunch?: true): boolean => {
     // `proved`: the adoption's re-tie, written only after its own fresh proof that the recorded
     // pane holds this seat's own process; it touches no pane, so the restore guard does not hold it.
     if (!proved && !guardRestore(seat)) return false;
     const line = recordLines.get(seat);
-    host.record(seat, line === undefined || patch.launch_line !== undefined ? keptStarts(seat, patch) : { ...keptStarts(seat, patch), launch_line: line });
+    const write = line === undefined || patch.launch_line !== undefined ? keptStarts(seat, patch) : { ...keptStarts(seat, patch), launch_line: line };
+    if (keepProvenLaunch === true) host.record(seat, write, true);
+    else host.record(seat, write);
     return true;
   };
   // The seats this run launched: only a launch carries rules; a seat already running is never
@@ -2916,6 +2924,48 @@ export async function executePlan(
           host.agentList?.(session)?.some((agent) => agent.pane === here.pane && agent.name === op.seat) === true;
         const verify = (ms: number): Promise<boolean> =>
           verifiedName(host, session, here.pane, op.seat, ms, sharedSleep, cancelled);
+        const freshGrok = () => identities.get(op.seat)?.grok === undefined
+          ? null : grokInFront(op.seat, here.pane, host.paneText?.(session, here.pane) ?? null);
+        const nameHolder = () => {
+          const agents = host.agentList?.(session, true);
+          if (!agents || agents.some((agent) => agent.pane === here.pane && agent.name !== null && agent.name !== op.seat)) return null;
+          const holders = agents.filter((agent) => agent.name === op.seat);
+          return holders.length === 1 && holders[0]?.pane !== here.pane ? holders[0] ?? null : null;
+        };
+        const releaseOldName = (): boolean => {
+          const candidate = freshGrok()?.grok;
+          const old = nameHolder();
+          const records = host.seatStates?.(session);
+          if (!candidate || !old || !records || !host.clearAgentName
+            || Object.entries(records).some(([name, record]) => name !== op.seat && record?.pane === old.pane)) return false;
+          const cwd = host.paneCwd?.(session, old.pane) ?? old.cwd;
+          if (cwd === null || host.grokProcesses?.realpath(cwd) !== candidate.cwd) return false;
+          const front = () => host.processInfo?.(session, old.pane, true) ?? null;
+          const before = front();
+          if (before === null || !paneHoldsOnlyShell(before)) return false;
+          const born = bornOf(before.shell);
+          if (born === null || !bareShellEmptyPrompt(host.paneText?.(session, old.pane) ?? null, undefined, cwd)) return false;
+          const current = nameHolder();
+          if (current?.pane !== old.pane || current.workspace !== old.workspace || !guardRestore(op.seat)) return false;
+          const after = front();
+          return after?.shell === before.shell && paneHoldsOnlyShell(after) && bornOf(before.shell) === born
+            && host.clearAgentName(session, old.pane, op.seat);
+        };
+        let renameError: string | undefined;
+        let handoffTried = false;
+        const askName = (): boolean => {
+          const result = () => host.renameAgentResult?.(session, here.pane, op.seat)
+            ?? { ok: host.renameAgent(session, here.pane, op.seat) };
+          let answer: AgentRenameResult = result();
+          if (!answer.ok && answer.code === 'agent_name_taken' && op.cli === 'grok' && !handoffTried) {
+            handoffTried = true;
+            if (releaseOldName()) answer = result();
+          }
+          if (!answer.ok && (answer.code || answer.message)) {
+            renameError = plainLine([answer.code, answer.message].filter(Boolean).join(': '));
+          }
+          return answer.ok;
+        };
         // A CLI herdr does not detect (`herdr_status: unreliable`, the jules TUI on herdr 0.7.x)
         // is never listed, so no rename of its pane can be verified. The pane is declared an
         // agent to herdr first, and the rename below is verified against the list as for any
@@ -2933,7 +2983,7 @@ export async function executePlan(
           outcome = 'other seat';
         } else if (listsName()) {
           outcome = 'named';
-        } else if (host.renameAgent(session, here.pane, op.seat) && await verify(RENAME_VERIFY_MS)) {
+        } else if (askName() && await verify(RENAME_VERIFY_MS)) {
           outcome = 'named';
         } else {
           // The first answer is not a listed name: wait for herdr to detect the pane as an
@@ -2949,7 +2999,7 @@ export async function executePlan(
             outcome = 'other seat';
           } else if (listsName()) {
             outcome = 'named';
-          } else if (host.renameAgent(session, here.pane, op.seat) && await verify(RENAME_VERIFY_MS)) {
+          } else if (askName() && await verify(RENAME_VERIFY_MS)) {
             outcome = 'named';
           } else {
             outcome = 'not named';
@@ -2967,8 +3017,20 @@ export async function executePlan(
           break;
         }
         if (outcome !== 'named') {
+          const live = freshGrok();
+          const listed = live === null ? null : host.agentList?.(session, true) ?? null;
+          if (live !== null && listed !== null
+            && !listed.some((agent) => agent.pane === here.pane && agent.name !== null && agent.name !== op.seat)) {
+            recordSeat(op.seat, { stage: 'launched', pane: here.pane, launched: live,
+              ...(here.workspace === undefined ? {} : { workspace: here.workspace }),
+              ...laterLaunchSession(op.seat, here.pane, op.cli ?? ''),
+            }, false, true);
+          }
           dropped.add(op.seat);
-          final(op.seat, { kind: 'left out', reason: 'its name was not listed after the rename; left at launched' });
+          if (renameError) namingFailures.set(op.seat, renameError);
+          final(op.seat, { kind: 'left out', reason: renameError === undefined
+            ? 'its name was not listed after the rename; left at launched'
+            : `herdr refused its name (${renameError}); left at launched` });
           break;
         }
         recordSeat(op.seat, {
@@ -4283,7 +4345,10 @@ export async function executePlan(
     settledReady: finalReady,
     reasons: leftOutReasons,
   });
-  return { serverFailed, watchFailed, held, ...(sessionLeft ? { sessionLeft: true as const } : {}), dropped: [...dropped], restoreBuckets };
+  return {
+    serverFailed, watchFailed, held, ...(sessionLeft ? { sessionLeft: true as const } : {}), dropped: [...dropped], restoreBuckets,
+    ...(namingFailures.size === 0 ? {} : { namingFailures: Object.fromEntries(namingFailures) }),
+  };
 }
 
 // A vendor notice is classified by its predicate whatever version the CLI reports — a reading is
