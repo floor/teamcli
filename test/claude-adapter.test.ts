@@ -882,6 +882,23 @@ describe('the early no-route notice rechecks settlement', () => {
 });
 
 describe('missing live message routes', () => {
+  test('check and status show a drop-only seat even if a listener still stands', async () => {
+    const at = place([], ['drop'], { helper: 'claude --dangerously-load-development-channels server:team-inbox' });
+    const state = readState(at.dir);
+    state.sessions[SESSION]!.seats[SEAT]!.channel_launch = false;
+    writeFileSync(join(at.dir, 'team.state.json'), JSON.stringify(state));
+    const scene = pass(at, new Date(), []);
+    const sources = { home: at.home, live: () => scene.live, now: () => scene.now, branch: () => 'main', standing: () => ({ kind: 'none' as const }) };
+    const { runTeamCheck } = await import('../src/check/team.ts');
+    const { runStatus } = await import('../src/commands/status.ts');
+    const check = testIo(at.root, { kind: 'owner' });
+    runTeamCheck({ file: '.agents/team.yaml' }, check, sources);
+    const status = testIo(at.root, { kind: 'owner' });
+    await runStatus(['--file', '.agents/team.yaml'], status, sources);
+    expect(check.out + check.err).toContain(`${SEAT}: drop-only`);
+    expect(status.out + status.err).toContain(`${SEAT}: drop-only`);
+  });
+
   test('the first pending mail reaches the owner and the lead before the unread deadline', () => {
     const at = place([], ['drop'], { helper: 'claude --dangerously-load-development-channels server:team-inbox' });
     const context = { to: 'lead', root: at.root, session: SESSION };
@@ -902,7 +919,7 @@ describe('missing live message routes', () => {
     expect(notices()).toHaveLength(1);
     const noticeId = notices()[0]!.id;
     expect(verifiedRecordAt(recordFile(leadDir, noticeId), noticeId, keyOf(at.home))?.body).toBe(owner[0]);
-    expect(JSON.parse(readFileSync(join(at.dir, 'messages', 'owner', `${noticeId}.json`), 'utf8')).payload.body).toBe(owner[0]);
+    expect(JSON.parse(readFileSync(join(at.dir, 'messages', 'owner', `live-route-loss-${noticeId}.json`), 'utf8')).payload.body).toBe(owner[0]);
     expect(existsSync(reportedPath(dropOf(at), ID))).toBe(false);
     tick(3);
     expect(owner).toHaveLength(1);

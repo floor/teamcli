@@ -13,6 +13,7 @@ import { readTeamConfig } from '../src/file/team-config.ts';
 import { cliHookSettingsPath } from '../src/launch/cli-hook.ts';
 import { buildCommandOutputSchema, SEND_OUTPUT_SCHEMA } from '../src/output/schema.ts';
 import { LOG_FILE } from '../src/state.ts';
+import { activate } from '../src/queue/floor.ts';
 import { assertMatchesOutputSchema, validateAgainstJsonSchema } from './helpers/output.ts';
 import { dropDir, fake, owner, scripted, world, type World } from './send-native-fixtures.ts';
 
@@ -20,6 +21,17 @@ let cleanup: () => void = () => {};
 afterEach(() => {
   cleanup();
   cleanup = () => {};
+});
+
+test('a configured Claude channel with no listener leaves a held record and tells the sender', async () => {
+  const made = world(['drop'], [], { helper: 'claude --dangerously-load-development-channels server:team-inbox' });
+  cleanup = made.cleanup;
+  expect(activate(made.root, { home: made.home, build: 'fixture', actors: () => [{ kind: 'daemon', name: 'daemon', pid: 1, build: 'fixture', level: 3 }] }).kind).toBe('activated');
+  const io = owner(made.root);
+  const host = fake(made);
+  await runSend(['helper', 'scratch message'], io, host);
+  expect(io.out + io.err).toContain('held, not woken: no live route');
+  expect(host.frames).toEqual([]);
 });
 
 /** The receiving seat's own launch declaration at its generated settings path. The file predates

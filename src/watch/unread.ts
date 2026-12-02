@@ -68,7 +68,7 @@ import { mkdirSync, openSync, renameSync, unlinkSync, writeFileSync } from '../h
 import { dirname, join } from 'node:path';
 import { appendEvent } from '../bus/log.ts';
 import { nudgeBus } from '../bus/server.ts';
-import { OWNER_MAILBOX, writeRuntimeMailboxRecord } from '../bus/owner.ts';
+import { LIVE_ROUTE_NOTICE_PREFIX, OWNER_MAILBOX, writeRuntimeMailboxRecord } from '../bus/owner.ts';
 import { postArrivalWebhook } from '../bus/webhook.ts';
 import { strayWebhookOf } from '../send/webhook.ts';
 import type { Seat, SeatWebhook } from '../file/types.ts';
@@ -3178,7 +3178,7 @@ function reportMissingRoute(
   const { text, at } = episode;
   if (!episode.ownerStored) {
     episode.ownerStored = writeRuntimeMailboxRecord({
-      home, root: scene.root, session: scene.session, to: OWNER_MAILBOX, id, text, at, once: true,
+      home, root: scene.root, session: scene.session, to: OWNER_MAILBOX, id: LIVE_ROUTE_NOTICE_PREFIX + id, text, at, once: true,
     }).ok;
   }
   if (!episode.leadStored) {
