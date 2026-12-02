@@ -1,0 +1,14 @@
+
+  ┃
+  ┃  ›  Allow (read-only) example command
+  ┃  │ (read-only) cat example.txt
+  ┃  ← scope: local
+  ┃
+  ┃  2 (○)  Always allow: (read-only) cat example.txt
+  ┃  3 (●)  Yes
+  ┃  4 (○)  No, reject (type to add feedback)
+  ┃  5 (○)  Never allow: (read-only) cat example.txt
+  ┃    (○)  Yes, and don't ask again for anything (always-approve mode)
+  ┃
+
+  2/5:select  │  Tab:next option  │  ←:scope  │  Ctrl+c:cancel  │  Esc:scrollback
