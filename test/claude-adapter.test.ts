@@ -17,7 +17,7 @@ import { writeDaemonState } from '../src/daemon/state.ts';
 import type { SendHost } from '../src/commands/send.ts';
 import { listenerKeyOf, offerAcks, proveOffer } from '../src/comms/offer.ts';
 import { loadTeamFile } from '../src/file/load.ts';
-import { readMessage, writeListener, type InboxListener } from '../src/mcp/inbox.ts';
+import { listUnread, readMessage, removeListener, writeListener, type InboxListener } from '../src/mcp/inbox.ts';
 import { activate, deactivate, queuesFolder, type FloorActor } from '../src/queue/floor.ts';
 import { attemptLedger, EXPOSURES, noteAttemptOutcome, offeredCopies, reserveAttempt, takeCopyNumber } from '../src/queue/handover.ts';
 import { nativePendingDir, seatMailDirIn } from '../src/queue/mail-tree.ts';
@@ -26,7 +26,7 @@ import { channelUnproven, CHANNEL_OVERDUE_MS, overdueChannelRecords } from '../s
 import { registerAgent } from '../src/registry/agents.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { publishRecordRead } from '../src/send/read-receipt.ts';
-import { clearedFile, leadAckReceiptAt, signReceiptPayload, signRecord, stampedPayload, stampedSettled, stampedSettlement, writeRecord, type RecordPayload } from '../src/send/record.ts';
+import { clearedFile, leadAckReceiptAt, recordFile, signReceiptPayload, signRecord, stampedPayload, stampedSettled, stampedSettlement, verifiedRecordAt, writeRecord, type RecordPayload } from '../src/send/record.ts';
 import { pointerLine, deliverTypedWake, type TypedWakeResult } from '../src/send/typed-wake.ts';
 import { acquireSeatLock } from '../src/launch/seat-lock.ts';
 import { typedWakeMaxFor } from '../src/send/readable-wake.ts';
@@ -63,8 +63,8 @@ function keyOf(home: string) {
 
 /** An active root whose `helper` (a Claude seat) has a recorded pane and a live level-3 channel
  *  listener, and whose `lead` is a registered sender. */
-function place(extra: Parameters<typeof world>[1] = [], order: readonly string[] | null = null): Place {
-  const at = world(order, extra);
+function place(extra: Parameters<typeof world>[1] = [], order: readonly string[] | null = null, launches?: Parameters<typeof world>[2]): Place {
+  const at = world(order, extra, launches);
   cleanups.push(at.cleanup);
   expect(activate(at.root, { home: at.home, build: 'b', actors: () => [daemon] }).kind).toBe('activated');
   const root = realpathSync(at.root);
@@ -878,6 +878,78 @@ describe('the early no-route notice rechecks settlement', () => {
     ack(at, ID, 'ack');
     reportUnreadDrops({ ...pass(at, new Date(), []), mail, eventLegs: () => ({ channel: false, socket: false, pointer: false }) }, { unreadAfter: 600 });
     expect(existsSync(noRouteReportedPath(dropOf(at), ID))).toBe(false);
+  });
+});
+
+describe('missing live message routes', () => {
+  test('the first pending mail reaches the owner and the lead before the unread deadline', () => {
+    const at = place([], ['drop'], { helper: 'claude --dangerously-load-development-channels server:team-inbox' });
+    const context = { to: 'lead', root: at.root, session: SESSION };
+    const leadDir = seatMailDirIn(at.dir, SESSION, 'lead');
+    const owner: string[] = [];
+    const reports = { episodes: new Map(), notifyOwner: (text: string) => owner.push(text) };
+    const now = Date.now();
+    const tick = (offset: number) => reportUnreadDrops(pass(at, new Date(now + offset), []), { unreadAfter: 30 * 60 * 60 }, undefined, reports);
+    const notices = () => listUnread(leadDir, context, at.home);
+    stamped(at, ID);
+    tick(1);
+    expect(owner).toEqual([]);
+    removeListener(dropOf(at), process.pid);
+    tick(2);
+    expect(owner).toHaveLength(1);
+    expect(owner[0]).toContain(`${SEAT} has no live message route`);
+    expect(owner[0]).toContain(ID);
+    expect(notices()).toHaveLength(1);
+    const noticeId = notices()[0]!.id;
+    expect(verifiedRecordAt(recordFile(leadDir, noticeId), noticeId, keyOf(at.home))?.body).toBe(owner[0]);
+    expect(JSON.parse(readFileSync(join(at.dir, 'messages', 'owner', `${noticeId}.json`), 'utf8')).payload.body).toBe(owner[0]);
+    expect(existsSync(reportedPath(dropOf(at), ID))).toBe(false);
+    tick(3);
+    expect(owner).toHaveLength(1);
+    expect(notices()).toHaveLength(1);
+    expect(writeListener(dropOf(at), at.listener)).toBe(true);
+    tick(4);
+    removeListener(dropOf(at), process.pid);
+    tick(5);
+    expect(owner).toHaveLength(2);
+    expect(notices()).toHaveLength(2);
+  });
+
+  test('a hosted pass tells the owner when the missing route is the main lead’s own', async () => {
+    const at = place([], ['typed', 'drop']);
+    const file = join(at.dir, 'team.yaml');
+    const lobby = resolveLobby(at.home, { entity: 'acme' });
+    mkdirSync(lobby, { recursive: true });
+    writeFileSync(file, `${readFileSync(file, 'utf8').replace(lobbyDir(at.home), lobby)}entity: acme\n`);
+    stampedTo(at, 'lead', ID, null);
+    const owner: string[] = [];
+    const keys: string[] = [];
+    const scene = pass(at, new Date(Date.now() + 1_000), keys, { seat: 'lead' });
+    const io = testIo(at.root, { kind: 'owner' });
+    expect(await runWatch(['--file', file, '--no-notify'], io, {
+      ...scene.sources,
+      live: () => scene.live,
+      machine: () => ({ loadPerCore: 1, memoryFree: 50, diskFree: 200e9, swapTotal: 9e9, swapFree: 8e9, swapUsed: 1e9 }),
+      standing: () => ({ kind: 'none' }),
+      readChecks: () => [],
+      foreground: () => ['claude'],
+      notify: () => {},
+      notifyRouteLoss: (text) => owner.push(text),
+      now: () => scene.now,
+      wait: async () => false,
+      alive: () => false,
+      pid: process.pid,
+      home: at.home,
+      hosted: hostedLoop(),
+    })).toBe(0);
+    expect(owner).toHaveLength(1);
+    expect(owner[0]).toContain('lead has no live message route');
+    expect(keys).toEqual([]);
+    const leadDir = seatMailDirIn(at.dir, SESSION, 'lead');
+    const context = { to: 'lead', root: at.root, session: SESSION };
+    const notices = listUnread(leadDir, context, at.home).filter(({ from }) => from === 'runtime');
+    expect(notices).toHaveLength(1);
+    expect(io.out).toContain(owner[0]!);
   });
 });
 

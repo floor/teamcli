@@ -3155,7 +3155,40 @@ function notifyNoRoute(scene: RetryScene, seat: string, dropDir: string, id: str
   scene.say(`${seat}: no route is left to wake it for ${id}; its sender was told`, true);
 }
 
-export function reportUnreadDrops(scene: RetryScene, window: UnreadWindow, reading?: StuckReading): void {
+export type MissingRouteReports = {
+  episodes: Map<string, { at: string; text: string; ownerStored: boolean; leadStored: boolean }>;
+  notifyOwner(text: string): void;
+};
+
+/** Report once per outage with pending mail. The owner is reached independently of the
+ *  missing wake route, and mailbox writes are retried under the same id. */
+function reportMissingRoute(
+  scene: RetryScene, reports: MissingRouteReports, seat: string, reason: string, pendingId: string,
+  home: string, lead: ReportTarget | null,
+): void {
+  let episode = reports.episodes.get(seat);
+  if (episode === undefined) {
+    const text = `${scene.team.project}: ${seat} has no live message route (${reason}). Unread mail is held in its inbox (id ${pendingId}).`;
+    episode = { at: scene.now.toISOString(), text, ownerStored: false, leadStored: false };
+    reports.episodes.set(seat, episode);
+    reports.notifyOwner(text);
+  }
+  const hex = createHash('sha256').update(`live-route-loss\0${scene.root}\0${scene.session}\0${seat}\0${episode.at}`).digest('hex');
+  const id = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+  const { text, at } = episode;
+  if (!episode.ownerStored) {
+    episode.ownerStored = writeRuntimeMailboxRecord({
+      home, root: scene.root, session: scene.session, to: OWNER_MAILBOX, id, text, at, once: true,
+    }).ok;
+  }
+  if (!episode.leadStored) {
+    episode.leadStored = lead === null || writeRuntimeNotice({
+      home, root: lead.root, session: lead.session, lead: lead.to, id, body: text, at,
+    }).ok;
+  }
+}
+
+export function reportUnreadDrops(scene: RetryScene, window: UnreadWindow, reading?: StuckReading, missingRoutes?: MissingRouteReports): void {
   const home = scene.home;
   if (home === undefined) return;
   const key = messageKeyState(home);
@@ -3200,7 +3233,10 @@ export function reportUnreadDrops(scene: RetryScene, window: UnreadWindow, readi
     const context: StatusContext = { to: seat.name, root: scene.root, session: scene.session, lead: scene.team.orchestrator };
     // The seat's class is read only for a seat something waits at, as the wake pass reads it.
     const unread = mail.unread(seat.name);
-    if (unread.length === 0) continue;
+    if (unread.length === 0) {
+      missingRoutes?.episodes.delete(seat.name);
+      continue;
+    }
     // Two audiences, two rules. The senders are told as always, whatever the seat's state: the
     // drop is theirs and this 2N word is the one it is owed. The lead hears the generic line only
     // while no stuck episode already speaks for the seat and no proven working turn may yet read
@@ -3209,11 +3245,24 @@ export function reportUnreadDrops(scene: RetryScene, window: UnreadWindow, readi
     const leadSpeaks = stuckEpisodeFor(mail, seat.name, dropDir) === null && !youngWorking(seat.name);
     // Twice this seat's own window: the wake at N and the report at 2N read one value.
     const threshold = windowForSeat(window, seat) * 1000 * 2;
-    // A confirmed protected pane on an active root (the route lookup answers, and it permits no
-    // pointer) whose channel offer its sender gave up before any push: no wake is coming until the
-    // channel server's re-offer. Its sender is told now, under its own marker and heading; the
-    // generic report at 2N (lead and senders) is untouched by it.
     const legs = scene.eventLegs?.(seat.name);
+    if (missingRoutes !== undefined && legs !== undefined && legs.why === undefined && !seat.stopped && !seat.parked) {
+      if (legs.noLiveRoute === undefined) {
+        missingRoutes.episodes.delete(seat.name);
+      } else {
+        const episode = missingRoutes.episodes.get(seat.name);
+        if (episode?.ownerStored !== true || episode.leadStored !== true) {
+          const pending = unread.find(({ id }) => {
+            const payload = mail.recordAt(recordFile(dropDir, id), id);
+            return payload !== null && payload.rule !== LEAD_REPORT_RULE
+              && !isReadOrCleared(dropDir, id, context, key.key, claimBindingIn(scene.root, scene.session, seat.name, id));
+          });
+          if (pending !== undefined) reportMissingRoute(scene, missingRoutes, seat.name, legs.noLiveRoute, pending.id, home, lead);
+        }
+      }
+    }
+    // A protected pane whose first channel offer was given up can still get a later re-offer.
+    // The sender gets its own notice now, independently of the missing-route report above.
     // Only an explicit verdict counts: a lookup that could not read the settings or the delivery
     // chain answers without `pointer`, and that is not a protected pane.
     const protectedPane = legs?.pointer === false

@@ -1223,6 +1223,7 @@ type WalkOrderPlan = {
   eventLegs: WalkLeg[];
   typingSetAside: DeliveryLeg[];
   noEventAdapter: boolean;
+  adapterRoot: boolean;
   chosen: readonly WalkLeg[];
 };
 
@@ -1494,6 +1495,7 @@ function resolveWalkOrder(input: WalkOrderInput): WalkOrderPlan {
     eventLegs,
     typingSetAside,
     noEventAdapter,
+    adapterRoot,
     chosen,
   };
 }
@@ -7242,6 +7244,8 @@ export type PermittedEventLegs = {
    *  its team file or settings). Absent reads as not permitted. */
   pointer?: boolean;
   why?: string;
+  /** The resolved walk has no wake route, including the watch's permitted pointer. */
+  noLiveRoute?: string;
 };
 
 /**
@@ -7260,6 +7264,7 @@ export function permittedEventLegs(input: {
   seat: string;
   team: TeamFile;
   now: () => Date;
+  build?: () => BuildIdentity;
 }): PermittedEventLegs {
   const declared = input.team.seats.find((one) => one.name === input.seat);
   if (declared === undefined) return { channel: false, socket: false, why: 'the team file names no such seat' };
@@ -7292,6 +7297,7 @@ export function permittedEventLegs(input: {
     rawChain,
     overrides: read.overrides,
     now: input.now,
+    ...(input.build === undefined ? {} : { build: input.build }),
   });
   if (plan.human) return { channel: false, socket: false, pointer: false, why: 'its pane is a human\'s' };
   // The protected panes take no key, and wait for their hook or a pull:
@@ -7304,7 +7310,20 @@ export function permittedEventLegs(input: {
   // Every other seat, other teams' leads included, takes the pointer through the guarded seam.
   const mainOrchestrator = isMainOrchestrator(input.team, input.seat);
   const pointer = !mainOrchestrator && (!plan.declaredOrder || plan.ordered.includes('typed'));
-  return { channel: plan.chosen.includes('channel'), socket: plan.chosen.includes('socket'), pointer };
+  const channel = plan.chosen.includes('channel');
+  const socket = plan.chosen.includes('socket');
+  const watchPointer = pointer && (plan.adapterRoot
+    || (plan.typedWake !== null && (declared.watchWake ?? profileFor(declared.cli)?.watchWake) === true));
+  const directWake = plan.chosen.some((leg) => {
+    if (leg === 'socket') return plan.socketNow;
+    if (leg === 'webhook') return plan.webhookReason === null;
+    return leg !== 'drop';
+  });
+  if (watchPointer || directWake) return { channel, socket, pointer };
+  const reason = declared.cli === 'claude-code'
+    ? plan.channelFailed ?? plan.channelSkip ?? 'its resolved delivery order has no wake route'
+    : 'its resolved delivery order has no wake route';
+  return { channel, socket, pointer, noLiveRoute: reason };
 }
 
 /** The result of the watch's one socket redelivery for a channel push no receipt confirmed. */

@@ -20,6 +20,7 @@
 // (`team drops --read`), or its inbox client's `inbox_read` — promotes it the same way. A drop no
 // watcher read is given up on with the file's path once the age bound ends, and is never called lost.
 import type { StatusClimb } from './status-events.ts';
+import type { PermittedEventLegs } from '../commands/send.ts';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ChildOptions } from '../child.ts';
@@ -134,7 +135,7 @@ export type RetryScene = {
   resendStamped?(seat: Seat, dropDir: string, id: string, typedRequest: () => boolean, startAfter?: 'typed'): Promise<string | null>;
   /** The event legs the seat's own resolved order permits a re-offer on (`permittedEventLegs`):
    *  the send walk's own answer, exclusions included. Absent, the unread pass re-offers nothing. */
-  eventLegs?(seat: string): { channel: boolean; socket: boolean; pointer?: boolean; why?: string };
+  eventLegs?(seat: string): PermittedEventLegs;
   /** The pass's shared mail reading: the folds' unread and unacked lists, already taken once.
    *  Absent, this pass takes its own — the same answer, read once more in the pass. */
   mail?: MailPass;

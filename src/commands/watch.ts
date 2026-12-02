@@ -70,7 +70,7 @@ import { modelRuleOfPass } from '../watch/rule-pass.ts';
 import { promoteInboxDrops, retryHeldDrops } from '../watch/retry.ts';
 import { expirePendingNative } from '../watch/native.ts';
 import { confirmTakenDrops } from '../watch/taken.ts';
-import { reportStuckSeats, reportUnreadDrops, wakeUnreadDrops } from '../watch/unread.ts';
+import { reportStuckSeats, reportUnreadDrops, wakeUnreadDrops, type MissingRouteReports } from '../watch/unread.ts';
 import { limitContextOf, limitLaunchOf, readLimitWake } from '../quota/limit-reset.ts';
 import { quotaSeat, accountQuotaHold, observeAccountQuotaTurn, recordAccountQuotaHold } from '../quota/account-hold.ts';
 import { wakeRefusalOf } from '../quota/wake-refusal.ts';
@@ -223,6 +223,8 @@ export type WatchSources = {
   // delivery reads back the instant it typed, with nothing to wait on, is the fault itself.
   sleep(ms: number): Promise<void>;
   notify(text: string): void;
+  /** The hosted watch's owner-only notification for a missing delivery route. */
+  notifyRouteLoss?(text: string): void;
   now(): Date;
   // Waits between passes; false ends the watch. `onTick`, when the source honours it, runs
   // about every five seconds inside the wait: the label sweep, so a running seat's status line
@@ -1069,6 +1071,13 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
     if (notify) sources.notify(text);
   };
   const say = (text: string, desktop: boolean) => tell(text, desktop && !args.flags.has('no-notify'));
+  const missingRoutes: MissingRouteReports = {
+    episodes: new Map(),
+    notifyOwner(text: string) {
+      tell(text, hosted === undefined);
+      if (hosted !== undefined) sources.notifyRouteLoss?.(text);
+    },
+  };
 
   // A hosted pass yields to the daemon's beat between its blocking reads and synchronous sub-steps:
   // it fires the host's cross-route beat and yields a macrotask so an interval beat timer on this
@@ -2135,9 +2144,13 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             { dir, session, root, home: sources.home, team, live, processes, readOptions, ownPane, sources, now: sources.now(), say, ...(mail === undefined ? {} : { mail }),
               // The same route lookup the wake scene binds: the report pass tells a confirmed
               // protected pane from a missing lookup by it.
-              eventLegs: (seat: string) => permittedEventLegs({ dir, root, home: sources.home ?? realHost.home, session, seat, team, now: sources.now }) },
+              eventLegs: (seat: string) => permittedEventLegs({
+                dir, root, home: sources.home ?? realHost.home, session, seat, team, now: sources.now,
+                ...(realHost.build === undefined ? {} : { build: realHost.build }),
+              }) },
             { unreadAfter: inForce.unreadAfter, seatWindow: unreadWindowOf },
             stuckReading,
+            missingRoutes,
           );
         }
         if (!foreign && sources.home !== undefined && current.ok && current.notice === undefined) {
