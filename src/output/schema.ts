@@ -682,12 +682,13 @@ export const CHECK_OUTPUT_SCHEMA: CommandSchemaSpec = {
       items: {
         type: 'object',
         additionalProperties: false,
-        required: ['seat', 'start_cwd', 'basis', 'record_notice', 'execution_mode', 'mode_source', 'declared_folders', 'launch_script'],
+        required: ['seat', 'start_cwd', 'basis', 'record_notice', 'host_wall', 'execution_mode', 'mode_source', 'declared_folders', 'launch_script'],
         properties: {
           seat: { type: 'string' },
           start_cwd: { type: ['string', 'null'] },
           basis: { type: 'string', enum: ['launch_record', 'preview'] },
           record_notice: { type: ['string', 'null'], enum: ['recorded by the launch, not sealed', null] },
+          host_wall: { type: 'string', const: 'unverified' },
           execution_mode: { type: 'string', enum: ['bypass', 'restricted', 'unknown'] },
           mode_source: { type: 'string', enum: ['line', 'script', 'profile', 'unknown'] },
           declared_folders: { type: 'array', items: { type: 'string' } },

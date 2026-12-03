@@ -207,7 +207,7 @@ test('check reads live seats, compares the launch baseline, and leaves the sessi
     return JSON.parse(io.out).containment as { seat: string }[];
   };
   expect(json()).toEqual(expect.arrayContaining([
-    expect.objectContaining({ seat: 'lead', start_cwd: root, execution_mode: 'bypass', mode_source: 'profile', declared_folders: [] }),
+    expect.objectContaining({ seat: 'lead', start_cwd: root, execution_mode: 'bypass', mode_source: 'profile', declared_folders: [], host_wall: 'unverified' }),
     expect.objectContaining({ seat: 'scripted', basis: 'preview', mode_source: 'line',
       launch_script: expect.objectContaining({ path: script, state: 'no_baseline', baseline_sha256: null }) }),
     expect.objectContaining({ seat: 'opaque', execution_mode: 'unknown', mode_source: 'unknown' }),
@@ -231,6 +231,7 @@ test('check reads live seats, compares the launch baseline, and leaves the sessi
   const io = testIo(root, { kind: 'owner' });
   runTeamCheck({}, io, sources);
   expect(io.out).toContain('folders none declared');
+  expect(io.out).toContain('host wall unverified');
   expect(io.out).toContain('no baseline');
   expect(io.out).toContain('recorded by the launch, not sealed');
   expect(io.out).toContain(`SHA-256 ${checksum(next)}, changed`);

@@ -62,6 +62,7 @@
           "start_cwd",
           "basis",
           "record_notice",
+          "host_wall",
           "execution_mode",
           "mode_source",
           "declared_folders",
@@ -93,6 +94,10 @@
               "recorded by the launch, not sealed",
               null
             ]
+          },
+          "host_wall": {
+            "type": "string",
+            "const": "unverified"
           },
           "execution_mode": {
             "type": "string",
