@@ -1133,6 +1133,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
    *  automatic typed path read it. Empty until the first pass has read the store. */
   const noticeTimer = dueTimer();
   let nativeHeldNow: ReadonlySet<string> = new Set();
+  let seatPausesNow: ReturnType<typeof readState>['seat_pauses'] = undefined;
   /** The seats whose proven presence says a turn is running, and since when. Replaced with the
    *  hold before every pass that could report a stuck seat. */
   let workingSinceNow: ReadonlyMap<string, string> = new Map();
@@ -1351,6 +1352,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         }
         noteWorked(dir, session, live, sources.now());
         const whole = readState(dir);
+        seatPausesNow = whole.seat_pauses;
         // A team hold (`team hold`, which `up --no-launch` places for its quiet start) types
         // nothing automatic, as `--no-nudge` does: no work offer, no ring, no unread wake, no
         // held-drop retry and no swap. Reading and reporting go on; `team hold --release` ends it.
@@ -1429,6 +1431,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             publish: sources.busPublish,
             nativeHeld: () => nativeHeldNow,
             nativeWorking: () => new Set(workingSinceNow.keys()),
+            seatPauses: () => seatPausesNow ?? null,
             ...(hosted !== undefined
               ? {
                 deliverClimb: (climb: StatusClimb): boolean => {
