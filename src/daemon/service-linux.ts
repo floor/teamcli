@@ -512,6 +512,38 @@ export function linuxServiceManager(options: ServiceManagerOptions & { userRunti
       });
     },
 
+    refreshRuntime(home, program): ServiceInstallResult {
+      const label = labelFor(home);
+      if (label === null) return accountUnreadInstall();
+      const path = unitPathFor(home, label);
+      const reload = () => systemctl('daemon-reload');
+      const offer = (): ServiceRunResult => {
+        const loaded = reload();
+        return loaded.status === 0 ? systemctl('restart', `${label}.service`) : loaded;
+      };
+      return installUnit({
+        home, program, path, runtime, wordsOf: execStartWords, namesAuthorization,
+        text: (words) => unitText(home, words, program.path),
+        refresh: {
+          replaceEntry: ({ text, words }, entry) => {
+            const previous = `ExecStart=${words.map(quoteWord).join(' ')}`;
+            const lines = text.split('\n');
+            const at = lines.indexOf(previous);
+            if (at < 0 || lines.lastIndexOf(previous) !== at) return null;
+            const next = [...words];
+            next[1] = entry;
+            lines[at] = `ExecStart=${next.map(quoteWord).join(' ')}`;
+            const updated = lines.join('\n');
+            const parsed = execStartWords(updated);
+            return parsed?.length === next.length && parsed.every((word, i) => word === next[i]) ? updated : null;
+          },
+          reloadAfterRefusal: reload,
+        },
+        firstOffer: offer,
+        commands: { stop: () => { systemctl('stop', `${label}.service`); }, load: offer, removeWritten: () => {} },
+      });
+    },
+
     uninstall(home): ServiceUninstallResult {
       const label = labelFor(home);
       if (label === null) return accountUnreadUninstall();

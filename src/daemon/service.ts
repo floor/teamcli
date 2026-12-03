@@ -259,6 +259,8 @@ export type ServiceManager = {
    * failure carries.
    */
   install(home: string, program: ServiceProgram): ServiceInstallResult;
+  /** Refreshes just the retained program entry of the existing unit. */
+  refreshRuntime?(home: string, program: ServiceProgram): ServiceInstallResult;
   uninstall(home: string): ServiceUninstallResult;
   /**
    * Stops the daemon the manager holds under the installed unit and loads that same unit again.

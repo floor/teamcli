@@ -16,9 +16,11 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { ownerSeatPinFile } from '../src/client/owner-pin-path.ts';
 import { runDaemon, type DaemonCommandSources } from '../src/commands/daemon.ts';
 import type { DaemonHealth } from '../src/daemon/health.ts';
 import { DAEMON_LABEL, daemonLogPath, daemonRuntimeRoot } from '../src/daemon/paths.ts';
+import { recordInstalledProgram } from '../src/daemon/runtime-entry.ts';
 import { linuxServiceManager } from '../src/daemon/service-linux.ts';
 import {
   systemServiceManager,
@@ -27,6 +29,8 @@ import {
   type ServiceRunResult,
   type ServiceRunner,
 } from '../src/daemon/service.ts';
+import { writeDevelopmentMode } from '../src/development_mode.ts';
+import { keyOf } from '../src/store/keys.ts';
 import { testIo } from './helpers.ts';
 
 const TEAM = `format: 1
@@ -99,6 +103,100 @@ const START_REFUSED: ServiceRunResult = {
 };
 const LINGERS: ServiceRunResult = { status: 0, stdout: 'Linger=yes\n', stderr: '' };
 const NO_LINGER: ServiceRunResult = { status: 0, stdout: 'Linger=no\n', stderr: '' };
+
+const ANSWERING: DaemonHealth = {
+  daemon: 'teamcli',
+  socket: '/synthetic/daemon.sock',
+  state: 'running',
+  running: true,
+  pid: 42,
+  uid: 501,
+  since: '2026-11-13T00:00:00.000Z',
+  startedBy: 'system-service-manager',
+  version: 'test',
+  gitHead: null,
+  heartbeatAt: null,
+  heartbeatSeconds: null,
+  features: null,
+  stuck: [],
+  roots: [],
+  probe: { state: 'answered', at: '2026-11-13T00:00:01.000Z' },
+  why: null,
+};
+
+test('a pinned lead restarts the upgraded package and changes only the retained entry in the unit', async () => {
+  const { root, home } = scratch();
+  const oldHead = 'c79f56c76';
+  const newHead = 'b4f6a2931';
+  const entry = programFiles(home, 'installed', oldHead);
+  const calls: string[] = [];
+  let runningHead: string | null = null;
+  let refuseRestart = false;
+  const manager: ServiceManager = linuxServiceManager({ accountHome: home, uid: UID, userRuntime: () => null, runner: (_command, args) => {
+    calls.push(args.slice(1).join(' '));
+    if (args[1] === 'restart') {
+      if (refuseRestart) return START_REFUSED;
+      runningHead = readFileSync(manager.unit(home)!.programArguments![1]!, 'utf8');
+    }
+    return OK;
+  } });
+  const installed = manager.install(home, {
+    execPath: EXEC, entry, roots: [root], path: '/owner/bin:/usr/bin', presence: true, sendServer: true,
+  });
+  expect(installed.ok).toBe(true);
+  if (!installed.ok) return;
+  expect(recordInstalledProgram(home, { entry, root: dirname(entry) })).toBe(true);
+  const unitPath = manager.unitPath(home);
+  const before = readFileSync(unitPath, 'utf8').replace(
+    ' --presence --send-server', ` --root ${root} --presence --send-server`,
+  ) + '\n# The owner keeps this line.\n';
+  writeFileSync(unitPath, before);
+  const oldEntry = manager.unit(home)!.programArguments![1]!;
+  expect<string | null>(runningHead).toBe(oldHead);
+  writeFileSync(entry, newHead);
+  keyOf(home);
+  const now = new Date('2026-12-03T08:12:00Z');
+  expect(writeDevelopmentMode({ home, mode: 'local-fast', now, caller: 'test' }).ok).toBe(true);
+  writeFileSync(ownerSeatPinFile(home), 'pinned');
+  writeFileSync(join(root, '.agents', 'team.state.json'), JSON.stringify({
+    format: 1, sessions: { acme: { seats: { clerk: { stage: 'ready', pane: 'pane1' } }, worktrees: {} } },
+  }));
+  const seenHeads: (string | null)[] = [];
+  const restart = async () => {
+    const io = testIo(root, { kind: 'seat', name: 'clerk', pane: 'pane1', session: 'acme' });
+    io.env = { HOME: home, PATH: '/seat/bin' };
+    calls.length = 0;
+    seenHeads.length = 0;
+    const code = await runDaemon(['restart', '--json'], io, {
+      home, service: manager, now: () => now,
+      health: async () => {
+        seenHeads.push(runningHead);
+        return { ...ANSWERING, gitHead: runningHead };
+      },
+    });
+    return { code, io };
+  };
+
+  const { code, io } = await restart();
+  expect(code, io.out + io.err).toBe(0);
+  expect(seenHeads).toEqual([newHead]);
+  expect(JSON.parse(io.out)).toMatchObject({ restarted: true, refreshed: true });
+  const newEntry = manager.unit(home)!.programArguments![1]!;
+  expect(newEntry).not.toBe(oldEntry);
+  expect(readFileSync(unitPath, 'utf8')).toBe(before.replace(oldEntry, newEntry));
+  expect(readFileSync(oldEntry, 'utf8')).toBe(oldHead);
+  expect(calls).toEqual(['daemon-reload', `restart ${DAEMON_LABEL}.service`]);
+
+  const refreshed = readFileSync(unitPath, 'utf8');
+  refuseRestart = true;
+  writeFileSync(entry, 'e68729526');
+  const refused = await restart();
+  expect(refused.code, refused.io.out + refused.io.err).toBe(1);
+  expect(JSON.parse(refused.io.out).error.message).toContain('a daemon is running and answers');
+  expect(seenHeads).toEqual([newHead]);
+  expect(readFileSync(unitPath, 'utf8')).toBe(refreshed);
+  expect(calls).toEqual(['daemon-reload', `restart ${DAEMON_LABEL}.service`, 'daemon-reload']);
+});
 
 /** The offers one install makes before it gives up: the first, then the nine of the bounded
  *  retry — the same count the other platform's install makes. */
@@ -700,26 +798,6 @@ describe('an install says when the daemon stops at logout', () => {
       if (result.ok) expect(result.stopsAtLogout).toBeUndefined();
     }
   });
-
-  const ANSWERING: DaemonHealth = {
-    daemon: 'teamcli',
-    socket: '/synthetic/daemon.sock',
-    state: 'running',
-    running: true,
-    pid: 42,
-    uid: 501,
-    since: '2026-11-13T00:00:00.000Z',
-    startedBy: 'system-service-manager',
-    version: 'test',
-    gitHead: null,
-    heartbeatAt: null,
-    heartbeatSeconds: null,
-    features: null,
-    stuck: [],
-    roots: [],
-    probe: { state: 'answered', at: '2026-11-13T00:00:01.000Z' },
-    why: null,
-  };
 
   function sourcesOf(home: string, service: ServiceManager): DaemonCommandSources {
     return {
