@@ -1224,6 +1224,39 @@ describe('team restart <seat>', () => {
     expect(doc.action_summary).toContain('pull-only: the record names no agent session');
   });
 
+  test.each([true, false])('a placed lead can plan a Codex trust restart only for its recorded folder (%s)', async (owned) => {
+    const yaml = CODEX_TEAM_YAML.replace('  mode: shared\n', '  mode: shared\n  protected: []\n')
+      .replace('    launch: codex -m gpt-6.1-sol', '    cwd: own-folder\n    launch: codex -m gpt-6.1-sol');
+    const fixture = makeFixture(yaml);
+    const cwd = join(fixture.root, 'own-folder');
+    mkdirSync(cwd, { mode: 0o700 });
+    updateState(fixture.dir, (state) => {
+      state.sessions.acme = { worktrees: {}, seats: {
+        lead: { stage: 'ready', pane: 'pane-lead', workspace: 'ws-lead' },
+        worker: { stage: 'launched', pane: 'pane-old', workspace: 'ws-old', start_cwd: cwd,
+          launched: { shell: 50001, cli: [50002], cli_start: [50002] } },
+      } };
+    });
+    const frame = readFileSync(new URL('./fixtures/codex/0.167.0/trust.txt', import.meta.url), 'utf8')
+      .replace('<workspace>', owned ? cwd : join(fixture.root, 'other'));
+    const run = makeHarness(fixture, { foregroundArgv0: 'codex', newPaneScreen: CODEX_NEW_IDLE, workerText: frame, doctorVersion: '0.167.0' });
+    run.sources.screen = () => readScreen('codex', frame);
+    run.sources.upLaunch.paneCwd = () => cwd;
+    run.sources.upLaunch.processInfo = () => ({ shell: 50001, foreground: [50002] });
+    const io = testIo(fixture.root, { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'acme' });
+    expect(await runRestart(['worker', '--dry-run'], io, run.sources), io.out + io.err).toBe(owned ? 0 : 1);
+    expect(run.did.closed).toEqual([]);
+    expect(run.did.typed).toEqual([]);
+    if (owned) {
+      const stop = run.sources.launch!.stopIo!;
+      run.sources.launch!.stopIo = (session, pane, name) => ({ ...stop(session, pane, name)!, shellText: () => frame });
+      expect(await runRestart(['worker'], io, run.sources), io.out + io.err).toBe(0);
+      expect(run.did.closed).toEqual(['ws-old']);
+      expect(run.did.typed).toEqual([]);
+      expect(run.did.signals).toEqual([]);
+    }
+  });
+
   test('a dev-mode restart records the mark and the caller it admitted', async () => {
     const fixture = makeFixture(withoutChannel('worker'));
     updateState(fixture.dir, (state) => {

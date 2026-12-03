@@ -78,7 +78,7 @@ export type Op =
    *  records it. A refusal names the session and fails nothing else: the file holds the layout,
    *  and check names any session without a record. */
   | { do: 'sidebar-reload'; session: string; rows: readonly (readonly string[])[]; indicators: SidebarIndicator }
-  | { do: 'create'; seat: string; label: string; cwd: string; repairLine: string; notice?: string; lobby?: true; watcher?: CliWatcher; channel?: ChannelLaunchScope }
+  | { do: 'create'; seat: string; label: string; cwd: string; repairLine: string; notice?: string; lobby?: true; watcher?: CliWatcher; channel?: ChannelLaunchScope; codexFolder?: true; makeCodexFolder?: true }
   /** The watchdog's workspace: no seat, so no seat repair either. */
   | { do: 'create'; seat?: undefined; label: string; cwd: string; notice?: string; lobby?: undefined; bus?: true }
   /** `cli` and `cwd` let the launch register the seat's team inbox in its folder before the
@@ -1512,10 +1512,12 @@ export function upPlan(input: UpInput): Step[] {
     // A seat whose folder is the team's seat folder (it names no cwd) gets that folder made when
     // it is missing, whatever its CLI, as a Grok or Cursor seat's start check makes it: only inside
     // the team's folder, never its state folder. Its inbox registration and its pane start there.
+    let makeCodexFolder = false;
     if (seat.cwdDefaulted === true && channelPlace === null && !existsSync(cwd)) {
       const below = relative(input.root, cwd);
       if (below !== '' && !below.startsWith('..') && !isAbsolute(below) && below.split(sep)[0] !== '.agents') {
-        try { mkdirSync(cwd, { recursive: true }); } catch { /* the start checks below report it */ }
+        if (profile.cli === 'codex') makeCodexFolder = true;
+        else try { mkdirSync(cwd, { recursive: true }); } catch { /* the start checks below report it */ }
       }
     }
     const channel = channelFallback === undefined && claudeChannelSeat(asChannel)
@@ -2132,7 +2134,7 @@ export function upPlan(input: UpInput): Step[] {
           ...(said ? { note: `${said}; would launch` } : {}),
           // A seat that waits in the lobby is created in it: the host confirms that folder again
           // directly before this create (`execute.ts`), with nothing in between.
-          do: { do: 'create', seat: seat.name, label: seat.label, cwd, repairLine: seat.repairLine, ...(seat.lobby ? { lobby: true as const } : {}), ...(said ? { notice: said } : {}), watcher, ...(channel === undefined ? {} : { channel }) },
+          do: { do: 'create', seat: seat.name, label: seat.label, cwd, repairLine: seat.repairLine, ...(seat.lobby ? { lobby: true as const } : {}), ...(said ? { notice: said } : {}), watcher, ...(channel === undefined ? {} : { channel }), ...(profile.cli === 'codex' ? { codexFolder: true as const } : {}), ...(makeCodexFolder ? { makeCodexFolder: true as const } : {}) },
         });
       }
     }

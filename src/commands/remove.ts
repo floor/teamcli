@@ -1103,6 +1103,8 @@ export async function stopRunning(input: {
   savedDraft?: string;
   /** What the close proves the pane against. Absent: the state's record. */
   closeRecord?: Parameters<typeof closeProblem>[3];
+  /** A measured startup dialog a caller can re-prove immediately before a no-input close. */
+  notStarted?: (frame: string) => boolean;
   /** The caller's proof of a pane the record does not name (`bindPane`). */
   binding?: Extract<PaneBinding, { kind: 'proven' }>;
   /** The pane is listed under no name: the caller's proof that its own launch is in front, asked
@@ -1156,11 +1158,13 @@ export async function stopRunning(input: {
     // A pane kept for a relaunch closes nothing here: the restart asks this guard itself before its
     // own closes. Every other stop is guarded here.
     closeProblem: async (_session, seatName, at) => (input.keepPane === true ? null : closeProblem(
-      { seat: seatName, cli: seat.cli, pane: at.pane, workspace: at.workspace, ...(seat.proven === undefined ? {} : { proven: true }), conversation: input.conversation === undefined ? readState(input.dir).sessions[session]?.seats[seatName]?.agent_session : input.conversation ?? undefined },
+      { seat: seatName, cli: seat.cli, pane: at.pane, workspace: at.workspace,
+        ...(seat.proven !== undefined || (input.notStarted !== undefined && input.unnamed !== undefined) ? { proven: true } : {}),
+        conversation: input.conversation === undefined ? readState(input.dir).sessions[session]?.seats[seatName]?.agent_session : input.conversation ?? undefined },
       launch.stopIo?.(session, at.pane, seatName),
       () => freshAgents(sources, session),
       input.closeRecord ?? readState(input.dir).sessions[session]?.seats[seatName],
-      at.notStarted,
+      at.notStarted ? input.notStarted ?? true : undefined,
     )),
     renameAgent: () => false,
     closeWorkspace: input.keepPane === true && !input.abandon && input.closeUnasked !== true ? () => true : launch.closeWorkspace,

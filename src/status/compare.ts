@@ -208,6 +208,7 @@ function waitingView(
       what: `${name}: ${phrase}`,
       repair,
       needs: 'approve',
+      ...(isTrust ? { promptSeat: name } : {}),
     },
   };
 }
