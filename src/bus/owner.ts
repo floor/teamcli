@@ -35,7 +35,8 @@ export const OWNER_MAILBOX = 'owner';
 export const OWNER_RECORD_FROM = 'runtime';
 
 export const LIVE_ROUTE_NOTICE_PREFIX = 'live-route-loss-';
-const LIVE_ROUTE_NOTICE = /^live-route-loss-[0-9a-f-]{36}\.json$/;
+export const OWNER_ALARM_PREFIX = 'unreached-alarm-';
+const ROUTE_NOTICE = /^(?:live-route-loss-[0-9a-f-]{36}|unreached-alarm-[0-9a-f]{32})\.json$/;
 
 /** The owner page reads the watch's signed notices from registered team mailboxes. */
 export function ownerRouteNotices(home: string): Array<{ id: string; text: string; at: string }> {
@@ -49,7 +50,7 @@ export function ownerRouteNotices(home: string): Array<{ id: string; text: strin
       if (teamIdOf(team.root) !== teamId) continue;
       const folder = dirname(messageFile(team.root, OWNER_MAILBOX, 'notice'));
       for (const name of readdirSync(folder)) {
-        if (!LIVE_ROUTE_NOTICE.test(name)) continue;
+        if (!ROUTE_NOTICE.test(name)) continue;
         try {
           const raw = readStateFile(join(folder, name), 8192, team.root);
           if (raw === null) continue;
