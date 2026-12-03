@@ -1,7 +1,9 @@
 // `team swap` at its edges: the rule's own proposal, an aimed target, the queue record in the
 // state, the owner's force, the cancel, and the wait the resolved policy chain gives it
 // (Policies rules 10 and 11).
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { stopIoFor } from './helpers/stop-io.ts';
+import type { StopIo } from '../src/launch/stop-signal.ts';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, test } from 'bun:test';
@@ -10,16 +12,19 @@ import type { DoctorSources } from '../src/commands/doctor.ts';
 import type { DownLaunch } from '../src/commands/down.ts';
 import { queuedRowProblem, runSwap, type SwapCommandOptions } from '../src/commands/swap.ts';
 import type { Launch } from '../src/commands/up.ts';
-import type { RestartSources } from '../src/commands/restart.ts';
+import { performRestart as runPerform, runRestart, type RestartSources } from '../src/commands/restart.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import type { HerdrAgent } from '../src/herdr.ts';
+import { cliHookSettingsPath } from '../src/launch/cli-hook.ts';
 import { launchedCliBinary } from '../src/launch/line.ts';
 import { SWAP_OUTPUT_SCHEMA } from '../src/output/index.ts';
 import { writePolicySet } from '../src/policy/index.ts';
 import { beginSession } from '../src/sessions/registry.ts';
 import { askCheckpoint } from '../src/checkpoint/checkpoint.ts';
-import { readState } from '../src/state.ts';
+import { readState, updateState } from '../src/state.ts';
 import { SECRET_ABSENT, systemSecretStore, type SecretRead, type SecretStore } from '../src/secrets/store.ts';
+import { managedClaudeSettings, routedSettingsFile } from '../src/settings/claude-auth-policy.ts';
+import { CLAUDE_TOKEN_ENTRY, claudeRouteEnv } from '../src/settings/claude-auth.ts';
 import type { Screen } from '../src/watch/screen.ts';
 import { CLAUDE_IDLE, claudeBox, testIo } from './helpers.ts';
 import { assertJsonErrorShape, assertMatchesOutputSchema } from './helpers/output.ts';
@@ -32,10 +37,8 @@ const CODEX_IDLE = readFileSync(new URL('./fixtures/codex/0.161.0/idle.txt', imp
 const CODEX_LUNA_IDLE = readFileSync(new URL('./fixtures/codex/0.161.0/idle.txt', import.meta.url), 'utf8')
   .replace('gpt-5.6-terra', 'gpt-6-luna')
   .replace('GPT-5.6-Terra', 'GPT-6-Luna');
-const CODEX_EXIT_TYPED = readFileSync(new URL('./fixtures/codex/0.161.0/exit-typed.txt', import.meta.url), 'utf8');
 const GROK_IDLE = readFileSync(new URL('./fixtures/grok/1.0.52/idle.txt', import.meta.url), 'utf8');
 const GROK_FAST_IDLE = GROK_IDLE.replaceAll('Grok 4.7 (high)', 'Grok 4.7 Fast (high)');
-const GROK_EXIT_TYPED = readFileSync(new URL('./fixtures/grok/1.0.52/exit-typed.txt', import.meta.url), 'utf8');
 const GROK_SESSION = '7c2e9a14-6b0d-4f83-9a21-0d5e8c3b71a6';
 
 const TEAM = `format: 1
@@ -179,6 +182,10 @@ type FakeHerdr = {
     typed: string[];
     closed: string[];
     runs: string[];
+    /** The panes an Enter went to, after their launch. */
+    enters: string[];
+    /** Each signal the stop sent, as `pid:SIGNAL`. */
+    signals: string[];
     /** Each inbox registration the launch made, as its own arguments. */
     inboxes: [string, string, string, string, string | undefined][];
   };
@@ -207,13 +214,17 @@ function fakeHerdr(
     argv0?: string;
     /** The old pane's idle capture, when it is not Claude's. */
     oldScreen?: string;
-    /** The old pane once `/exit` has been typed, so the stop can read that text back. */
-    exitScreen?: string;
     /** The doctor version this CLI's tested range accepts. */
     doctorVersion?: string;
+    /** Each new pane's own screen, in the order they are made; past the list, `newScreen`. */
+    newScreens?: string[];
+    /** The new panes (1-based, in order) whose launch line does not run. */
+    runRefused?: number[];
+    /** Answers the reads a proven close makes: a pane's process and its workspace's panes. */
+    closeProofs?: boolean;
   } = {},
 ): FakeHerdr {
-  const did = { typed: [] as string[], closed: [] as string[], runs: [] as string[], inboxes: [] as [string, string, string, string, string | undefined][] };
+  const did = { typed: [] as string[], closed: [] as string[], runs: [] as string[], enters: [] as string[], signals: [] as string[], inboxes: [] as [string, string, string, string, string | undefined][] };
   let clock = NOW.getTime();
   const now = (): Date => new Date(clock);
   // A handover turn that is still finishing when its file lands: the old pane reads `working`
@@ -274,11 +285,21 @@ function fakeHerdr(
     }
     return true;
   };
+  // A pane whose launch line did not run is at its own shell; one whose CLI was signalled too.
+  const ended = new Set<string>();
+  const refused = (pane: string): boolean => opts.runRefused?.includes(Number(pane.replace('pane-new-', ''))) === true;
+  const stops = stopIoFor(join(root, '.agents'), {
+    running: (pane) => (pane === 'pane-old' ? !shelled : newPanes.has(pane) && !ended.has(pane) && !refused(pane)),
+    end: (pane) => { if (pane === 'pane-old') shelled = true; else ended.add(pane); },
+    get name() { return [...binaries.values()].at(-1) ?? opts.argv0 ?? 'claude'; },
+    signals: did.signals,
+    processes: (pane, session) => (opts.closeProofs === true && pane !== 'pane-old' ? upLaunch.processInfo?.(session, pane) : undefined),
+  });
   const downLaunch: DownLaunch = {
     typeText(_session, pane, text) {
       did.typed.push(text);
       if (pane === 'pane-old') {
-        boxedText = opts.exitScreen !== undefined && text.includes('/exit') ? opts.exitScreen : (opts.oldScreen === undefined ? claudeBox(text) : boxedText);
+        boxedText = opts.oldScreen === undefined ? claudeBox(text) : boxedText;
       }
       return true;
     },
@@ -292,6 +313,11 @@ function fakeHerdr(
     stopSession: () => true,
     deleteSession: () => true,
     kill: () => true,
+    // The stop types nothing: it signals the old pane's CLI, which leaves it at its shell.
+    stopIo: (session, pane, seat) => {
+      const io = stops(session, pane, seat);
+      return { ...io, shellText: () => (ended.has(pane) || refused(pane) || (pane === 'pane-old' && shelled) ? '~/acme\n❯ ' : pane === 'pane-old' ? boxedText : newPanes.get(pane)?.text ?? null) };
+    },
     sleep,
     now,
   };
@@ -312,11 +338,21 @@ function fakeHerdr(
       created += 1;
       const pane = `pane-new-${created}`;
       const workspace = `ws-new-${created}`;
-      newPanes.set(pane, { text: opts.newScreen ?? CLAUDE_IDLE, agent: false, name: null, workspace });
+      newPanes.set(pane, { text: opts.newScreens?.[created - 1] ?? opts.newScreen ?? CLAUDE_IDLE, agent: false, name: null, workspace });
       return { pane, workspace };
     },
+    ...(opts.closeProofs === true
+      ? {
+          workspacePanes: (_session: string, workspace: string) => [...newPanes.entries()].filter(([, slot]) => slot.workspace === workspace).map(([pane]) => pane),
+          // A pane whose line did not run is at its own shell.
+          processInfo: (_session: string, pane: string) => (newPanes.has(pane)
+            ? { shell: 100, foreground: [opts.runRefused?.includes(Number(pane.replace('pane-new-', ''))) === true ? 100 : 101] }
+            : null),
+        }
+      : {}),
     paneRun(_session, pane, command) {
       did.runs.push(command);
+      if (opts.runRefused?.includes(Number(pane.replace('pane-new-', ''))) === true) return false;
       // The binary the pane runs is the CLI the line ends at: the assignments before it — a
       // vendor's env words among them — are the line's environment, not its program.
       binaries.set(pane, launchedCliBinary(command) ?? 'claude');
@@ -365,10 +401,11 @@ function fakeHerdr(
       return true;
     },
     pressEnter(_session, pane) {
+      did.enters.push(pane);
       const slot = newPanes.get(pane);
       if (slot !== undefined) {
         // The line was sent: the box is empty again and the seat starts its turn.
-        slot.text = opts.newScreen ?? CLAUDE_IDLE;
+        slot.text = opts.newScreens?.[Number(pane.replace('pane-new-', '')) - 1] ?? opts.newScreen ?? CLAUDE_IDLE;
         workingLeft = 1;
       }
       return true;
@@ -407,6 +444,25 @@ function fakeHerdr(
     doctor,
   };
   return { sources, did };
+}
+
+/** A conversation the registry holds for the seat, on the pane the scene calls old. */
+function plantSession(seatName = 'lead', cliSession = 'ses_0123456789ab'): void {
+  const parsed = validateTeamFile(readFileSync(join(root, '.agents', 'team.yaml'), 'utf8'));
+  if (!parsed.ok) throw new Error(JSON.stringify(parsed.errors));
+  const seat = parsed.team.seats.find((one) => one.name === seatName);
+  if (seat === undefined) throw new Error(`no ${seatName}`);
+  const made = beginSession({
+    home,
+    root,
+    team: parsed.team,
+    session: parsed.team.session,
+    seat,
+    pane: 'pane-old',
+    cli_session: cliSession,
+    now: NOW,
+  });
+  if ('note' in made) throw new Error(made.note);
 }
 
 describe('team swap queue', () => {
@@ -1011,23 +1067,6 @@ describe('team swap now and --run', () => {
 
   // The registry's own record of the seat's last conversation, planted the way a launch writes
   // it: a swap that finds an id on an unchanged CLI resumes it rather than handing over.
-  function plantSession(seatName = 'lead', cliSession = 'ses_0123456789ab'): void {
-    const parsed = validateTeamFile(readFileSync(join(root, '.agents', 'team.yaml'), 'utf8'));
-    if (!parsed.ok) throw new Error(JSON.stringify(parsed.errors));
-    const seat = parsed.team.seats.find((one) => one.name === seatName);
-    if (seat === undefined) throw new Error(`no ${seatName}`);
-    const made = beginSession({
-      home,
-      root,
-      team: parsed.team,
-      session: parsed.team.session,
-      seat,
-      pane: 'pane-old',
-      cli_session: cliSession,
-      now: NOW,
-    });
-    if ('note' in made) throw new Error(made.note);
-  }
 
   test('a recorded session on an unchanged CLI is resumed, not handed over', async () => {
     place();
@@ -1054,7 +1093,6 @@ describe('team swap now and --run', () => {
       seat: 'helper',
       argv0: 'codex',
       oldScreen: CODEX_IDLE,
-      exitScreen: CODEX_EXIT_TYPED,
       newScreen: CODEX_LUNA_IDLE,
       doctorVersion: '0.161.0',
     });
@@ -1065,6 +1103,9 @@ describe('team swap now and --run', () => {
     expect(log).toContain('helper: resuming session ses_codex on the new declaration');
     expect(log).toContain('resumed session ses_codex');
     expect(world.did.typed.join('\n')).not.toContain('write a handover');
+    // The old Codex was stopped by its signal: no exit text was typed under its slash popup.
+    expect(world.did.typed).not.toContain('/exit');
+    expect(world.did.signals).toEqual(['11:SIGTERM']);
   });
 
   test('a recorded Grok session on an unchanged CLI resumes with -r <id>', async () => {
@@ -1082,7 +1123,6 @@ describe('team swap now and --run', () => {
       seat: 'grok',
       argv0: 'grok',
       oldScreen: GROK_IDLE,
-      exitScreen: GROK_EXIT_TYPED,
       newScreen: GROK_FAST_IDLE,
       doctorVersion: '1.0.52',
     });
@@ -1093,6 +1133,8 @@ describe('team swap now and --run', () => {
     expect(log).toContain(`grok: resuming session ${GROK_SESSION} on the new declaration`);
     expect(log).toContain(`resumed session ${GROK_SESSION}`);
     expect(world.did.typed.join('\n')).not.toContain('write a handover');
+    expect(world.did.typed).not.toContain('/exit');
+    expect(world.did.signals).toEqual(['11:SIGTERM']);
   });
 
   test('a swap to another CLI queues the target recipe and names the handover file', async () => {
@@ -1285,4 +1327,430 @@ test('a queued row the team file would refuse is refused before the record is wr
   // vendor command carrying `"` and `$` is valid where it used to end its string early.
   const quoted = TEAM.replace('launch: claude --model claude-opus-5-5', 'launch: "claude --model claude-opus-5-5"');
   expect(queuedRowProblem(quoted, 'lead', { ...bad, display: 'Kimi K2.5 2.5', launch: 'claude -a "$USER" --model kimi-k2.5' })).toBeNull();
+});
+
+// The sign-in follows the declaration the seat launches on, never the one it is leaving. Every
+// store here is a fake that answers by name: no scene reads a value or holds a real token.
+describe.skipIf(managedClaudeSettings() !== null)('a swap decides the Claude sign-in on the new declaration', () => {
+  const TOKEN_WORD = `${CLAUDE_TOKEN_ENTRY}="$(fake-store-lookup ${CLAUDE_TOKEN_ENTRY})"`;
+  const HAIKU_IDLE = CLAUDE_IDLE.replaceAll('Opus 5.5', 'Haiku 4.5');
+  const tokenStore: SecretStore = {
+    read: async () => { throw new Error('a launch never reads a value'); },
+    lookupCommand: (name) => ({ ok: true, command: `fake-store-lookup ${typeof name === 'string' ? name : name.secret}` }),
+    holds: (name) => (typeof name === 'string' ? name : name.secret) === CLAUDE_TOKEN_ENTRY,
+  };
+  const storeAuth = (): void => {
+    const wrote = writePolicySet(home, { level: 'entity', target: 'lab', name: 'claude-auth', value: 'store' }, { now: NOW });
+    if (!wrote.ok) throw new Error(wrote.why);
+  };
+  const withStore = (world: FakeHerdr): FakeHerdr => {
+    world.sources.upLaunch.secretStore = tokenStore;
+    return world;
+  };
+  const settingsOf = (seat: string): string => cliHookSettingsPath(join(root, '.agents'), 'acme', seat)!;
+  const codexPane = { argv0: 'codex', oldScreen: CODEX_IDLE };
+
+  test('Codex to Claude on the shipped launcher: the route is in the file and the token on the line', async () => {
+    place();
+    storeAuth();
+    const world = withStore(fakeHerdr({ seat: 'helper', ...codexPane, newScreen: HAIKU_IDLE }));
+    const ran = await swap(['helper', 'claude-code', '--model', 'Claude Haiku', '--version', '4.5'], OWNER, { sources: world.sources });
+    expect(ran.code, `${ran.err}${ran.out}`).toBe(0);
+    expect(routedSettingsFile(settingsOf('helper'))).toBe(true);
+    expect(world.did.runs.join('\n')).toContain(TOKEN_WORD);
+  });
+
+  test('Codex to Claude on a plain line from the queue: the plan reads the new vendor', async () => {
+    place();
+    storeAuth();
+    setRule('*=!openai');
+    const queued = await swap(['queue', 'helper', '--to', 'claude-code:claude opus']);
+    expect(queued.code, queued.err).toBe(0);
+    const world = withStore(fakeHerdr({ seat: 'helper', ...codexPane }));
+    const ran = await swap(['--run'], OWNER, { sources: world.sources });
+    expect(ran.code, `${ran.err}${ran.out}`).toBe(0);
+    expect(routedSettingsFile(settingsOf('helper'))).toBe(true);
+    expect(world.did.runs.join('\n')).toContain(TOKEN_WORD);
+  });
+
+  test('Claude to Codex: no token on the line, and the old file no longer holds the route', async () => {
+    place();
+    storeAuth();
+    const path = settingsOf('lead');
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, `${JSON.stringify({ env: claudeRouteEnv(), hooks: {} })}\n`, { mode: 0o600 });
+    expect(routedSettingsFile(path)).toBe(true);
+    const world = withStore(fakeHerdr({ newScreen: CODEX_IDLE, doctorVersion: '0.161.0' }));
+    const ran = await swap(['lead', 'codex', '--model', 'GPT Sol', '--version', '5.0'], OWNER, { sources: world.sources });
+    expect(ran.code, `${ran.err}${ran.out}`).toBe(0);
+    const line = world.did.runs.join('\n');
+    expect(line).toContain('codex');
+    expect(line).not.toContain(CLAUDE_TOKEN_ENTRY);
+    expect(line).not.toContain('ANTHROPIC_BASE_URL');
+    expect(existsSync(path)).toBe(true);
+    expect(routedSettingsFile(path)).toBe(false);
+    expect((JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>).hooks).toEqual({});
+  });
+
+  test('Claude on Anthropic to Claude Code on another vendor: neither route nor token', async () => {
+    place();
+    storeAuth();
+    setRule('*=!anthropic');
+    const queued = await swap(['queue', 'lead', '--to', 'claude-code:deepseek flash']);
+    expect(queued.code, queued.err).toBe(0);
+    const world = withStore(fakeHerdr({ newScreen: CLAUDE_IDLE.replace('Opus 5.5 · Acme billing', 'deepseek-flash · API Usage Billing') }));
+    const ran = await swap(['--run'], OWNER, { sources: world.sources });
+    expect(ran.code, `${ran.err}${ran.out}`).toBe(0);
+    expect(world.did.runs.join('\n')).toContain('claude --model deepseek-flash');
+    expect(world.did.runs.join('\n')).not.toContain(CLAUDE_TOKEN_ENTRY);
+    expect(routedSettingsFile(settingsOf('lead'))).toBe(false);
+  });
+
+  test('a restart of a seat a record edit put back on Codex takes the route out of its old file', async () => {
+    place();
+    storeAuth();
+    const path = settingsOf('helper');
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, `${JSON.stringify({ env: { ...claudeRouteEnv(), KEPT_WORD: 'stays' }, hooks: {} })}\n`, { mode: 0o600 });
+    const world = withStore(fakeHerdr({ seat: 'helper', ...codexPane, newScreen: CODEX_IDLE, doctorVersion: '0.161.0' }));
+    const io = testIo(root, OWNER);
+    const code = await runRestart(['helper'], io, world.sources);
+    expect(code, `${io.err}${io.out}`).toBe(0);
+    expect(routedSettingsFile(path)).toBe(false);
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ env: { KEPT_WORD: 'stays' }, hooks: {} });
+    expect(world.did.runs.join('\n')).not.toContain(CLAUDE_TOKEN_ENTRY);
+  });
+
+  test('a plain restart with no swap keeps the route and the token', async () => {
+    place();
+    storeAuth();
+    const world = withStore(fakeHerdr());
+    const io = testIo(root, OWNER);
+    const code = await runRestart(['lead'], io, world.sources);
+    expect(code, `${io.err}${io.out}`).toBe(0);
+    expect(routedSettingsFile(settingsOf('lead'))).toBe(true);
+    expect(world.did.runs.join('\n')).toContain(TOKEN_WORD);
+  });
+});
+
+describe.skipIf(managedClaudeSettings() !== null)('a swap whose launch does not complete leaves the seat as it was', () => {
+  const TRUST = readFileSync(new URL('./fixtures/claude-code/2.1.302/trust.txt', import.meta.url), 'utf8');
+  const SIGN_IN = 'Session expired. Please sign in to authenticate your account.\n';
+  const HAIKU_IDLE = CLAUDE_IDLE.replaceAll('Opus 5.5', 'Haiku 4.5');
+  const toClaude = ['helper', 'claude-code', '--model', 'Claude Haiku', '--version', '4.5'];
+  const codexPane = { seat: 'helper', argv0: 'codex', oldScreen: CODEX_IDLE, closeProofs: true };
+  const teamText = () => readFileSync(join(root, '.agents', 'team.yaml'), 'utf8');
+  const settingsOf = (seat: string): string => cliHookSettingsPath(join(root, '.agents'), 'acme', seat)!;
+  const tokenStore: SecretStore = {
+    read: async () => { throw new Error('a launch never reads a value'); },
+    lookupCommand: (name) => ({ ok: true, command: `fake-store-lookup ${typeof name === 'string' ? name : name.secret}` }),
+    holds: (name) => (typeof name === 'string' ? name : name.secret) === CLAUDE_TOKEN_ENTRY,
+  };
+  const storeAuth = (): void => {
+    const wrote = writePolicySet(home, { level: 'entity', target: 'lab', name: 'claude-auth', value: 'store' }, { now: NOW });
+    if (!wrote.ok) throw new Error(wrote.why);
+  };
+  const withStore = (world: FakeHerdr): FakeHerdr => {
+    world.sources.upLaunch.secretStore = tokenStore;
+    world.sources.doctor.version = (binary: string) => (binary === 'codex' ? '0.161.0' : '2.1.288');
+    return world;
+  };
+
+  /** The new pane's own readings, as the close's guard takes them. */
+  const stopped = (world: FakeHerdr, at: Partial<StopIo>): void => {
+    const io = world.sources.launch!.stopIo!;
+    world.sources.launch!.stopIo = (session, pane, seat) => (pane === 'pane-new-1' ? { ...io(session, pane, seat), ...at } : io(session, pane, seat));
+  };
+
+  test('a trust stop: the seat is back on Codex, the dialog is named and no key went to it', async () => {
+    place();
+    storeAuth();
+    const before = teamText();
+    const world = withStore(fakeHerdr({ ...codexPane, newScreens: [TRUST, CODEX_IDLE] }));
+    const ran = await swap(toClaude, OWNER, { sources: world.sources });
+    expect(ran.code).toBe(1);
+    expect(ran.err).toContain("Claude Code's folder trust dialog");
+    const lobby = join(home, '.config', 'team', 'lobbies', 'lab', 'helper');
+    expect(ran.err).toContain(`in ${lobby}.`);
+    expect(ran.err).toContain(`\`cd ${lobby} && claude\``);
+    expect(ran.err).toContain('TeamCLI never answers it');
+    expect(ran.err).toContain('Its declaration and launch settings are back as they were.');
+    expect(ran.err).toContain('runs again in pane-new-2');
+    expect(teamText()).toBe(before);
+    expect(existsSync(settingsOf('helper'))).toBe(false);
+    // The dialog's pane got no key and no text, and was closed; the old CLI runs in a new one.
+    expect(world.did.enters).not.toContain('pane-new-1');
+    expect(world.did.closed).toContain('ws-new-1');
+    expect(world.did.runs).toHaveLength(2);
+    expect(world.did.runs[0]).toContain('claude');
+    expect(world.did.runs[1]).toContain('codex');
+    expect(world.did.runs[1]).not.toContain(CLAUDE_TOKEN_ENTRY);
+    const held = readState(join(root, '.agents')).sessions.acme?.seats.helper;
+    expect(held?.pane).toBe('pane-new-2');
+    expect(held?.waiting).toBeUndefined();
+    expect(held?.cli).toBe('codex');
+  });
+
+  test('the old CLI goes back to its recorded conversation', async () => {
+    place();
+    plantSession('helper', 'ses_codex');
+    const world = withStore(fakeHerdr({ ...codexPane, newScreens: [TRUST, CODEX_IDLE] }));
+    const ran = await swap(toClaude, OWNER, { sources: world.sources });
+    expect(ran.code).toBe(1);
+    expect(ran.err).toContain('its recorded conversation asked for');
+    expect(world.did.runs[0]).not.toContain('ses_codex');
+    expect(world.did.runs[1]).toContain('resume ses_codex');
+  });
+
+  test('a sign-in stop names the sign-in screen and its command', async () => {
+    place();
+    const before = teamText();
+    const world = withStore(fakeHerdr({ ...codexPane, newScreens: ['Sign in to continue\n', CODEX_IDLE] }));
+    let calls = 0;
+    // No shipped profile reads a sign-in screen yet, so the stop the launch records is written here.
+    const presetRestart: NonNullable<SwapCommandOptions['presetRestart']> = async (input) => {
+      calls += 1;
+      if (calls > 1) return runPerform(input);
+      expect(input.declare?.().ok).toBe(true);
+      const made = world.sources.upLaunch.createWorkspace('acme', root, 'helper') as { pane: string; workspace: string };
+      world.sources.upLaunch.paneRun('acme', made.pane, 'claude');
+      updateState(join(root, '.agents'), (state) => {
+        (state.sessions.acme ??= { seats: {}, worktrees: {} }).seats.helper = {
+          stage: 'launched', pane: made.pane, workspace: made.workspace, launched: { shell: 100, cli: [101] },
+          waiting: { state: 'waiting-owner', classification: 'login' },
+        };
+      });
+      return { kind: 'not-ready', message: 'helper did not reach a ready prompt', folder: root };
+    };
+    const ran = await swap(toClaude, OWNER, { sources: world.sources, presetRestart });
+    expect(ran.code).toBe(1);
+    expect(ran.err).toContain(`Claude Code's sign-in screen in ${root}.`);
+    expect(ran.err).toContain('`claude auth login`');
+    // No reading of this build recognises that frame: its workspace is left open, and said.
+    expect(ran.err).toContain('The pane it left is still open and no key was pressed');
+    expect(ran.err).toContain('was not relaunched while that pane stands');
+    expect(teamText()).toBe(before);
+    expect(world.did.enters).not.toContain('pane-new-1');
+    expect(world.did.closed).not.toContain('ws-new-1');
+  });
+
+  for (const [name, change] of [
+    ['a sibling pane', (w: FakeHerdr) => { stopped(w, { panesOf: () => ['pane-new-1', 'pane-mine'] }); }],
+    ['a process that is not its launch\'s', (w: FakeHerdr) => { stopped(w, { processes: () => ({ shell: 100, foreground: [777] }) }); }],
+    ['a dialog answered since', (w: FakeHerdr) => { stopped(w, { shellText: () => claudeBox('my words') }); }],
+    ['a host that calls it working', (w: FakeHerdr) => {
+      const listed = w.sources.agents;
+      w.sources.agents = (at) => (listed(at) ?? []).map((one) => (one.pane === 'pane-new-1' ? { ...one, status: 'working' } : one));
+    }],
+  ] as const) {
+    test(`a failed new launch with ${name} is left open, said, and nothing else is launched`, async () => {
+      place();
+      const before = teamText();
+      const world = withStore(fakeHerdr({ ...codexPane, newScreens: [TRUST, CODEX_IDLE] }));
+      change(world);
+      const ran = await swap(toClaude, OWNER, { sources: world.sources });
+      expect(ran.code).toBe(1);
+      expect(ran.err).toContain('The pane it left is still open and no key was pressed');
+      expect(world.did.closed).not.toContain('ws-new-1');
+      expect(world.did.runs).toHaveLength(1);
+      expect(teamText()).toBe(before);
+    });
+  }
+
+  for (const [name, text, closes] of [['an empty prompt', '~/acme\n❯ ', true], ['text at its prompt', '~/acme\n❯ git status', false]] as const) {
+    test(`a launch line that did not run, its shell at ${name}, is ${closes ? 'closed' : 'left open'}`, async () => {
+      place();
+      const world = withStore(fakeHerdr({ ...codexPane, newScreens: [HAIKU_IDLE, CODEX_IDLE], runRefused: [1] }));
+      stopped(world, { shellText: () => text });
+      const ran = await swap(toClaude, OWNER, { sources: world.sources });
+      expect(ran.code).toBe(1);
+      expect(world.did.closed.includes('ws-new-1')).toBe(closes);
+    });
+  }
+
+  for (const [name, launched] of [
+    ['no recorded process', undefined],
+    ['the record of the CLI it replaced', { shell: 100, cli: [101] }],
+  ] as const) {
+    test(`a failed launch with ${name}: a CLI now in front of its pane gets no signal, and its workspace stays open, named`, async () => {
+      place();
+      const world = withStore(fakeHerdr({ ...codexPane, newScreens: [HAIKU_IDLE] }));
+      const before = launched === undefined ? undefined : { shell: launched.shell, cli: [...launched.cli] };
+      if (before !== undefined) {
+        updateState(join(root, '.agents'), (state) => {
+          (state.sessions.acme ??= { seats: {}, worktrees: {} }).seats.helper = { stage: 'ready', pane: 'pane-old', workspace: 'ws-old', launched: before };
+        });
+      }
+      const presetRestart: NonNullable<SwapCommandOptions['presetRestart']> = async (input) => {
+        expect(input.declare?.().ok).toBe(true);
+        const made = world.sources.upLaunch.createWorkspace('acme', root, 'helper') as { pane: string; workspace: string };
+        // The host took no line; somebody then started the same CLI there, idle at an empty box.
+        world.sources.upLaunch.paneRun('acme', made.pane, 'claude');
+        updateState(join(root, '.agents'), (state) => {
+          (state.sessions.acme ??= { seats: {}, worktrees: {} }).seats.helper = { stage: 'launched', pane: made.pane, workspace: made.workspace, pane_shell: 100, ...(before === undefined ? {} : { launched: before }) };
+        });
+        return { kind: 'not-ready', message: 'helper did not reach a ready prompt' };
+      };
+      const ran = await swap(toClaude, OWNER, { sources: world.sources, presetRestart });
+      expect(ran.code).toBe(1);
+      expect(world.did.signals).toEqual([]);
+      expect(world.did.closed).toEqual([]);
+      expect(ran.err).toContain('The pane it left is still open and no key was pressed');
+      expect(ran.err).toContain('ws-new-1');
+    });
+  }
+
+  test('a sibling seat in the workspace: the failed launch\'s idle CLI at its empty box gets no signal, and nothing closes', async () => {
+    for (const panes of [['pane-new-1', 'pane-sibling'], ['pane-sibling'], [], null]) {
+      place();
+      const world = withStore(fakeHerdr({ ...codexPane, newScreens: [HAIKU_IDLE] }));
+      const presetRestart: NonNullable<SwapCommandOptions['presetRestart']> = async (input) => {
+        expect(input.declare?.().ok).toBe(true);
+        const made = world.sources.upLaunch.createWorkspace('acme', root, 'helper') as { pane: string; workspace: string };
+        world.sources.upLaunch.paneRun('acme', made.pane, 'claude');
+        updateState(join(root, '.agents'), (state) => {
+          (state.sessions.acme ??= { seats: {}, worktrees: {} }).seats.helper = { stage: 'launched', pane: made.pane, workspace: made.workspace, launched: { shell: 100, cli: [101] } };
+        });
+        return { kind: 'not-ready', message: 'helper did not reach a ready prompt' };
+      };
+      // The sibling is there before and after the signal would go; the close alone never saw it.
+      let reads = 0;
+      stopped(world, { panesOf: () => { reads += 1; return panes; } });
+      const ran = await swap(toClaude, OWNER, { sources: world.sources, presetRestart });
+      expect(ran.code).toBe(1);
+      expect(reads).toBeGreaterThan(0);
+      expect(world.did.signals).toEqual([]);
+      expect(world.did.closed).toEqual([]);
+      expect(ran.err).toContain('The pane it left is still open and no key was pressed');
+    }
+  });
+
+  test('a reused old workspace is never closed by the rollback', async () => {
+    place();
+    const world = withStore(fakeHerdr({ ...codexPane, newScreens: [CODEX_IDLE] }));
+    updateState(join(root, '.agents'), (state) => {
+      (state.sessions.acme ??= { seats: {}, worktrees: {} }).seats.helper = { stage: 'ready', pane: 'pane-old', workspace: 'ws-old' };
+    });
+    let calls = 0;
+    const presetRestart: NonNullable<SwapCommandOptions['presetRestart']> = async (input) => {
+      calls += 1;
+      if (calls > 1) return { kind: 'not-ready', message: 'not asked' };
+      expect(input.declare?.().ok).toBe(true);
+      updateState(join(root, '.agents'), (state) => { state.sessions.acme!.seats.helper = { stage: 'launched', pane: 'pane-old', workspace: 'ws-old' }; });
+      // The line was never typed: the pane is the seat's own, back at its empty shell.
+      world.sources.launch!.pressEnter('acme', 'pane-old');
+      return { kind: 'not-ready', message: 'helper did not reach a ready prompt' };
+    };
+    const ran = await swap(toClaude, OWNER, { sources: world.sources, presetRestart });
+    expect(ran.code).toBe(1);
+    expect(world.did.closed).toEqual([]);
+    expect(ran.err).toContain('ws-old is left open');
+  });
+
+  test('a real signed-out prompt that herdr calls idle: the swap rolls back and nothing is typed', async () => {
+    place();
+    storeAuth();
+    const before = teamText();
+    const signedOut = readFileSync(new URL('./fixtures/claude-code/2.1.331/not-logged-in.txt', import.meta.url), 'utf8');
+    const world = withStore(fakeHerdr({ ...codexPane, newScreens: [signedOut, CODEX_IDLE] }));
+    const ran = await swap(toClaude, OWNER, { sources: world.sources });
+    expect(ran.code).toBe(1);
+    expect(ran.err).toContain("it stopped at Claude Code's sign-in screen in ");
+    expect(ran.err).toContain('`claude auth login`');
+    expect(ran.err).toContain('runs again');
+    expect(teamText()).toBe(before);
+    expect(world.did.enters).not.toContain('pane-new-1');
+    expect(world.did.closed).toContain('ws-new-1');
+  });
+
+  test('a launch line that does not run: the declaration comes back and the old CLI starts', async () => {
+    place();
+    const before = teamText();
+    const world = withStore(fakeHerdr({ ...codexPane, newScreens: [HAIKU_IDLE, CODEX_IDLE], runRefused: [1] }));
+    const ran = await swap(toClaude, OWNER, { sources: world.sources });
+    expect(ran.code).toBe(1);
+    expect(ran.err).toContain('did not complete');
+    expect(ran.err).toContain('Its declaration and launch settings are back as they were.');
+    expect(teamText()).toBe(before);
+    expect(world.did.runs.at(-1)).toContain('codex');
+  });
+
+  test('a run that throws after the record is written still puts the declaration back', async () => {
+    place();
+    const before = teamText();
+    const world = withStore(fakeHerdr({ ...codexPane, newScreens: [CODEX_IDLE] }));
+    let calls = 0;
+    const presetRestart: NonNullable<SwapCommandOptions['presetRestart']> = async (input) => {
+      calls += 1;
+      if (calls > 1) return runPerform(input);
+      expect(input.declare?.().ok).toBe(true);
+      expect(teamText()).not.toBe(before);
+      throw new Error('killed between the record and the launch');
+    };
+    const ran = await swap(toClaude, OWNER, { sources: world.sources, presetRestart });
+    expect(ran.code).toBe(1);
+    expect(ran.err).toContain('killed between the record and the launch');
+    expect(ran.err).toContain('Its declaration and launch settings are back as they were.');
+    expect(teamText()).toBe(before);
+  });
+
+  test('an old CLI that cannot start again is said, with the declaration still back', async () => {
+    place();
+    const before = teamText();
+    const world = withStore(fakeHerdr({ ...codexPane, newScreens: [TRUST, CODEX_IDLE], runRefused: [2] }));
+    const ran = await swap(toClaude, OWNER, { sources: world.sources });
+    expect(ran.code).toBe(1);
+    expect(ran.err).toContain('could not be relaunched');
+    expect(ran.err).toContain('so the seat is stopped');
+    expect(ran.err).toContain('`team up` starts it');
+    expect(ran.err).not.toContain('runs again');
+    expect(teamText()).toBe(before);
+  });
+
+  test('a seat that held the route gets its exact settings file back', async () => {
+    place();
+    storeAuth();
+    const path = settingsOf('lead');
+    mkdirSync(dirname(path), { recursive: true });
+    const held = `${JSON.stringify({ env: claudeRouteEnv(), hooks: { kept: true } })}\n`;
+    writeFileSync(path, held, { mode: 0o600 });
+    const before = teamText();
+    const world = withStore(fakeHerdr({ closeProofs: true, newScreens: [TRUST, CLAUDE_IDLE], doctorVersion: '0.161.0' }));
+    // The swap is refused at the dialog of the CLI it moves to; a Claude seat keeps its route.
+    const ran = await swap(['lead', 'claude-code', '--model', 'Claude Haiku', '--version', '4.5'], OWNER, { sources: world.sources });
+    expect(ran.code).toBe(1);
+    expect(teamText()).toBe(before);
+    expect(world.did.runs.at(-1)).toContain('claude');
+    expect(routedSettingsFile(path)).toBe(true);
+  });
+
+  test('the queued form: the record is halted, no pass repeats it, and `now` runs it again', async () => {
+    place();
+    storeAuth();
+    setRule('*=!openai');
+    expect((await swap(['queue', 'helper', '--to', 'claude-code:claude opus'])).code).toBe(0);
+    // The rule no longer refuses the old model, so the old CLI may start again.
+    setRule('*=!xai');
+    const before = teamText();
+    const world = withStore(fakeHerdr({ ...codexPane, newScreens: [TRUST, CODEX_IDLE, TRUST, CODEX_IDLE] }));
+    const first = await swap(['--run'], OWNER, { sources: world.sources });
+    expect(first.code).toBe(1);
+    expect(first.err).toContain('folder trust dialog');
+    expect(first.err).toContain('`team swap now helper`');
+    expect(teamText()).toBe(before);
+    expect(queue().helper?.halted?.why).toContain('folder trust dialog');
+    expect(queue().helper?.forced).toBeUndefined();
+    const launches = world.did.runs.length;
+    const second = await swap(['--run'], OWNER, { sources: world.sources });
+    expect(second.code).toBe(0);
+    expect(second.out).toContain('halted');
+    expect(world.did.runs).toHaveLength(launches);
+    expect(first.err).toContain('runs again in pane-new-2');
+    // The owner's force takes the mark off and goes for the seat again; this scene's pane does
+    // not act out the typed exit, so the retry stops there and the record stands, unmarked.
+    const forced = await swap(['now', 'helper'], OWNER, { sources: world.sources });
+    expect(forced.out).toContain('swap forced');
+    expect(forced.out).toContain('could not be stopped');
+    expect(queue().helper?.halted).toBeUndefined();
+  });
 });

@@ -105,8 +105,8 @@ export async function prefetchPresence(input: {
 
 /** The seat facts a verdict is taken against, read from the one state record every caller shares,
  *  so the watch gate and an independent caller (a swap run, the send daemon) cannot construct
- *  the proof differently. A missing session or seat record is simply unfenced and unbound: the
- *  verdict then holds unless the read itself is an explicit absence or unsupported channel. */
+ *  the proof differently. A missing session or seat record is simply unfenced and unbound: no
+ *  native source reports it, so a readable projection gives the labelled fallback. */
 export function presenceSeatOf(
   session: SessionState | undefined,
   name: string,
@@ -161,13 +161,22 @@ function parseFence(value: unknown): ActivityFence | string {
  * projection sequence applied to the canonical activity clock, on a healthy channel, and with
  * timestamps that are not in the future. A record from a predecessor binding, a stale or
  * unapplied fence, a missing managed identity or an unreadable channel is `invalid` and must
- * hold the dispatcher. `observedAt` is an ingest instant, not a heartbeat: old age alone never
+ * hold the dispatcher. A seat that records no binding at all has no native source: a readable
+ * projection is a predecessor's, and the labelled fallback answers. `observedAt` is an ingest instant, not a heartbeat: old age alone never
  * expires a state.
  */
 export function presenceVerdict(read: PresenceRead, seat: PresenceSeat, clock: PresenceClock): PresenceVerdict {
   if (read.kind === 'absent') return { idle: false, reason: 'fallback-absent', why: read.why };
   if (read.kind === 'unsupported') return { idle: false, reason: 'fallback-unsupported', why: read.why };
   if (read.kind === 'invalid') return invalid(read.why);
+  // Every launch that gives a seat a native source records its binding first: a Claude seat's
+  // hook install, a managed Codex launch. A seat that records none runs without one (a Codex seat
+  // launched --no-daemon, a Claude line with its own settings), so a readable projection on disk
+  // is a predecessor's and says nothing about this incarnation: the labelled fallback answers.
+  // A projection that cannot be read still holds.
+  if (!isPresenceBinding(seat.binding)) {
+    return { idle: false, reason: 'fallback-unsupported', why: 'the seat records no runtime binding, so no native source reports this incarnation' };
+  }
 
   const reading = read.reading;
   const now = clock.now.getTime();
@@ -182,9 +191,6 @@ export function presenceVerdict(read: PresenceRead, seat: PresenceSeat, clock: P
   }
   if (PRESENCE_STATE_OF[reading.event] !== reading.state) {
     return invalid('the native reading state does not match its event');
-  }
-  if (!isPresenceBinding(seat.binding)) {
-    return invalid('the seat has no current runtime binding, so the projection cannot be shown current');
   }
   if (reading.binding !== seat.binding) {
     return invalid('the projection was emitted by a predecessor runtime binding');

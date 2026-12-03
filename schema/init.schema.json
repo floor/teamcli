@@ -120,6 +120,9 @@
     "text": {
       "type": "string"
     },
+    "next": {
+      "type": "string"
+    },
     "approved_by": {
       "type": "string"
     },

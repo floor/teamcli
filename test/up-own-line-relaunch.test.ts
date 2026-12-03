@@ -7,7 +7,7 @@
 // that cannot carry the conversation types nothing, a working or unsent pane is left where it
 // stands before any key is typed, and a drifted model on a pane whose name the restore cleared
 // keeps the conversation the records name. All of it is synthetic: no live host, no CLI.
-import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -189,6 +189,8 @@ type Trace = {
   created: string[];
   closed: string[];
   typed: string[];
+  /** Every stop signal, as `pid:SIGNAL`. */
+  signals: string[];
   runs: { pane: string; command: string }[];
   renamed: { pane: string; name: string }[];
 };
@@ -211,7 +213,7 @@ type Scene = {
 /** The readings one run takes: the host's list with the seat's pane unnamed, and a pane whose
  *  process is the restored one. */
 function sources(scene: Scene = {}): { sources: UpSources; trace: Trace } {
-  const trace: Trace = { created: [], closed: [], typed: [], runs: [], renamed: [] };
+  const trace: Trace = { created: [], closed: [], typed: [], runs: [], renamed: [], signals: [] };
   const made = new Map<string, string>();
   const madeSpaces = new Map<string, string[]>();
   // The bare CLI the restore left was exited by the run's own typing: the pane is its shell
@@ -268,12 +270,31 @@ function sources(scene: Scene = {}): { sources: UpSources; trace: Trace } {
       if (workspace === WORKSPACE) return [PANE];
       return madeSpaces.get(workspace) ?? null;
     },
-    paneText: (_session, pane) => (pane === PANE && scene.screen !== undefined ? scene.screen : made.get(pane) ?? CLAUDE_IDLE),
+    // Its CLI gone, the pane is its shell at an empty prompt until a line runs there.
+    paneText: (_session, pane) => (pane === PANE && exited ? '~/acme\n❯ ' : pane === PANE && scene.screen !== undefined ? scene.screen : made.get(pane) ?? CLAUDE_IDLE),
     foreground: () => (scene.foreground === undefined ? ['claude'] : scene.foreground),
     processInfo: (_session, pane) => {
       if (pane === PANE && scene.process !== undefined) return scene.process;
       if (pane === PANE && exited) return { shell: RESTORED.shell, foreground: [RESTORED.shell] };
       return RESTORED;
+    },
+    // The stop types nothing: it signals the restored pane's own CLI pid (the pane's reading,
+    // never the record's pre-restore pids), and the pane is then its shell alone.
+    stopIo: (session, pane) => {
+      let at = 0;
+      return {
+        processes: () => launch.processInfo!(session, pane),
+        startOf: () => null,
+        readProcess: (pid) => ({ ppid: launch.processInfo!(session, pane)?.shell ?? 0, name: pid === RESTORED.shell ? 'zsh' : 'claude' }),
+        namedHere: () => (agents() ?? []).some((agent) => agent.pane === pane && agent.name === SEAT),
+        signal(pid, signal) {
+          trace.signals.push(`${pid}:${signal}`);
+          if (pane === PANE && scene.process === undefined) exited = true;
+          return true;
+        },
+        sleep: async (ms) => { at += ms; },
+        now: () => at,
+      };
     },
     sleep: async () => {},
     now: () => NOW,
@@ -341,8 +362,9 @@ test('a wrapper seat restored to its bare CLI is relaunched in place, with the r
   expect(await runUp(['--dry-run'], dry, sources().sources)).toBe(0);
   expect(dry.out).not.toContain(`workspace close ${WORKSPACE}`);
   expect(dry.out).not.toContain(`--label ${SEAT}`);
-  expect(dry.out).toContain(`pane run ${PANE} /exit`);
-  expect(dry.out).toContain('its pane holds the bare restored CLI, not its launch line; exited in place and launched again here');
+  expect(dry.out).toContain(`kill -TERM '<${SEAT} CLI pid>'`);
+  expect(dry.out).not.toContain(`pane run ${PANE} /exit`);
+  expect(dry.out).toContain('its pane holds the bare restored CLI, not its launch line; its CLI is ended in place, nothing typed, and launched again here');
   expect(dry.out).toContain(`team-deepseek --resume ${SESSION_ID}`);
   expect(dry.out).toContain(`agent rename ${PANE} ${SEAT}`);
   expect(seatState()?.launched).toEqual(RECORD.launched);
@@ -350,10 +372,11 @@ test('a wrapper seat restored to its bare CLI is relaunched in place, with the r
   const made = sources();
   const io = testIo(root, { kind: 'owner' });
   expect(await runUp([], io, made.sources)).toBe(0);
-  // The recorded pane is kept: the exit is typed into it and the seat's line runs in it.
+  // The recorded pane is kept: nothing is typed, its restored CLI (pid 201) is signalled, and the seat's line runs in it.
   expect(made.trace.closed).toEqual([]);
   expect(seatCreated(made.trace)).toEqual([]);
-  expect(made.trace.typed).toEqual(['/exit']);
+  expect(made.trace.typed).toEqual([]);
+  expect(made.trace.signals).toEqual(['201:SIGTERM']);
   // Exactly one launch, and it is the seat's own line carrying the conversation, never `claude`.
   expect(seatRuns(made.trace)).toHaveLength(1);
   expect(seatRuns(made.trace)[0]?.pane).toBe(PANE);
@@ -368,13 +391,15 @@ test('a wrapper seat restored to its bare CLI is relaunched in place, with the r
 test('an exit the pane never acknowledges leaves the record exactly as it was', async () => {
   setup(WRAPPER);
   record(WRAPPER, { ...RECORD, agent_session: SESSION_ID });
-  // /exit is typed, but the process reading never comes back as the shell alone: the wait runs
+  // The CLI is signalled, but the process reading never comes back as the shell alone: the wait runs
   // out, nothing is launched in the pane, and the record the next run reads is the one it wrote.
   const made = sources({ process: RESTORED });
   const io = testIo(root, { kind: 'owner' });
   expect(await runUp([], io, made.sources)).toBe(1);
-  expect(io.err).toContain('its pane was not back at its shell in 30 s; left as it is');
-  expect(made.trace.typed).toEqual(['/exit']);
+  // Nothing is typed: the CLI gets SIGTERM, then one SIGKILL to the same pid, and is left.
+  expect(io.err).toContain('the pane was not back at its shell after SIGTERM and SIGKILL to pid 201; left as it is');
+  expect(made.trace.typed).toEqual([]);
+  expect(made.trace.signals).toEqual(['201:SIGTERM', '201:SIGKILL']);
   expect(seatRuns(made.trace)).toEqual([]);
   expect(made.trace.closed).toEqual([]);
   expect(seatCreated(made.trace)).toEqual([]);
@@ -383,6 +408,96 @@ test('an exit the pane never acknowledges leaves the record exactly as it was', 
   expect(seatState()?.workspace).toBe(WORKSPACE);
   expect(seatState()?.launched).toEqual(RECORD.launched);
   expect(seatState()?.agent_session).toBe(SESSION_ID);
+});
+
+test('a draft that appears at the last reading before the stop is never signalled', async () => {
+  setup(WRAPPER);
+  // How many times a clean relaunch reads the seat's pane before its one stop.
+  record(WRAPPER, { ...RECORD, agent_session: SESSION_ID });
+  const counting = (draftAt: number) => {
+    const made = sources();
+    const launch = made.sources.launch!;
+    const text = launch.paneText;
+    let reads = 0;
+    let atStop = 0;
+    launch.paneText = (session, pane) => {
+      if (pane !== PANE) return text(session, pane);
+      reads += 1;
+      return reads >= draftAt ? claudeBox('half a thought') : text(session, pane);
+    };
+    const stopIo = launch.stopIo!;
+    launch.stopIo = (...at) => {
+      if (atStop === 0) atStop = reads;
+      return stopIo(...at);
+    };
+    return { made, atStop: () => atStop };
+  };
+  const clean = counting(Number.POSITIVE_INFINITY);
+  expect(await runUp([], testIo(root, { kind: 'owner' }), clean.made.sources)).toBe(0);
+  expect(clean.made.trace.signals).toEqual(['201:SIGTERM']);
+  expect(clean.atStop()).toBeGreaterThan(1);
+
+  // The same run, with a person's text on the pane at that last reading alone.
+  record(WRAPPER, { ...RECORD, agent_session: SESSION_ID });
+  const drafted = counting(clean.atStop());
+  const io = testIo(root, { kind: 'owner' });
+  expect(await runUp([], io, drafted.made.sources)).toBe(1);
+  expect(drafted.made.trace.signals).toEqual([]);
+  expect(drafted.made.trace.typed).toEqual([]);
+  expect(seatRuns(drafted.made.trace)).toEqual([]);
+  expect(io.out + io.err).toContain('is not at an idle prompt; nothing was signalled');
+});
+
+describe('the stop of a relaunch asks the host again', () => {
+  /** A run in which the host's answer changes once the stop has begun (`at: 'stop'`), or once the
+   *  SIGTERM has gone out to a CLI that ignores it (`at: 'term'`). */
+  async function moved(at: 'stop' | 'term', change: (entry: HerdrAgent) => HerdrAgent | null | 'unreadable') {
+    setup(WRAPPER);
+    record(WRAPPER, { ...RECORD, agent_session: SESSION_ID });
+    const made = sources(at === 'term' ? { process: RESTORED } : {});
+    const launch = made.sources.launch!;
+    let on = false;
+    const agents = launch.agents!;
+    launch.agents = (session) => {
+      const list = agents(session);
+      if (!on || list === null) return list;
+      const changed = list.map(change);
+      return changed.includes('unreadable') ? null : changed.filter((one): one is HerdrAgent => one !== null && one !== 'unreadable');
+    };
+    const stopIo = launch.stopIo!;
+    launch.stopIo = (...args) => {
+      if (at === 'stop') on = true;
+      const io = stopIo(...args);
+      return { ...io, signal: (pid, signal) => { const sent = io.signal(pid, signal); if (at === 'term') on = true; return sent; } };
+    };
+    const io = testIo(root, { kind: 'owner' });
+    const code = await runUp([], io, made.sources);
+    return { code, trace: made.trace, out: io.out + io.err };
+  }
+  const changes: [string, (entry: HerdrAgent) => HerdrAgent | null | 'unreadable'][] = [
+    ['a turn started', (entry) => ({ ...entry, status: 'working' })],
+    ['it is blocked', (entry) => ({ ...entry, status: 'blocked' })],
+    ['it runs another conversation', (entry) => ({ ...entry, session: 'another-conversation' })],
+    ['its pane is named for another seat', (entry) => ({ ...entry, name: 'stranger' })],
+    ['its pane is gone', () => null],
+    ['the list cannot be read', () => 'unreadable'],
+  ];
+  for (const [label, change] of changes) {
+    test(`${label}: nothing is signalled`, async () => {
+      const run = await moved('stop', change);
+      expect(run.code).toBe(1);
+      expect(run.trace.signals).toEqual([]);
+      expect(run.trace.closed).toEqual([]);
+      expect(seatRuns(run.trace)).toEqual([]);
+    });
+    test(`${label} after the SIGTERM: no SIGKILL`, async () => {
+      const run = await moved('term', change);
+      expect(run.code).toBe(1);
+      expect(run.trace.signals).toEqual(['201:SIGTERM']);
+      expect(run.trace.closed).toEqual([]);
+      expect(seatRuns(run.trace)).toEqual([]);
+    });
+  }
 });
 
 test('a launch that does not run after the exit keeps the seat on its pane, not a closed record', async () => {
@@ -394,7 +509,8 @@ test('a launch that does not run after the exit keeps the seat on its pane, not 
   const made = sources({ failLaunch: true });
   const io = testIo(root, { kind: 'owner' });
   expect(await runUp([], io, made.sources)).toBe(1);
-  expect(made.trace.typed).toEqual(['/exit']);
+  expect(made.trace.typed).toEqual([]);
+  expect(made.trace.signals).toEqual(['201:SIGTERM']);
   expect(seatRuns(made.trace)).toHaveLength(1);
   expect(seatRuns(made.trace)[0]?.pane).toBe(PANE);
   expect(firstWord(seatRuns(made.trace)[0]?.command ?? '')).toBe('team-deepseek');
@@ -406,6 +522,12 @@ test('a launch that does not run after the exit keeps the seat on its pane, not 
   expect(seatState()?.launched).toEqual(RECORD.launched);
   expect(seatState()?.agent_session).toBe(SESSION_ID);
   expect(findAgent(home, { team: teamIdOf(root), seat: SEAT })?.lifecycle).toBe('running');
+  // The run ended the CLI and could not launch it again: said loudly, with the way back, in the
+  // run's output and in the team log, never as an ordinary skip.
+  const loud = `its CLI was ended for the relaunch, and the relaunch did not run:`;
+  expect(io.out + io.err).toContain(loud);
+  expect(io.out + io.err).toContain(`the seat is not running — restart it: team restart ${SEAT}`);
+  expect(readFileSync(join(dir, 'team.log'), 'utf8')).toContain(loud);
 });
 
 test('a seat whose launch line is the CLI itself is still adopted in place', async () => {
@@ -450,6 +572,7 @@ test('a wrapper pane that is working or holds unsent text is left as it is, befo
   const dry = testIo(root, { kind: 'owner' });
   expect(await runUp(['--dry-run'], dry, working.sources)).toBe(0);
   expect(dry.out).toContain('the process in its pane is working; nothing closed');
+  expect(dry.out).not.toContain(`kill -TERM '<${SEAT} CLI pid>'`);
   expect(dry.out).not.toContain(`pane run ${PANE} /exit`);
   expect(dry.out).not.toContain('--resume');
 
@@ -462,8 +585,9 @@ test('a wrapper pane that is working or holds unsent text is left as it is, befo
   expect(seatState()?.launched).toEqual(RECORD.launched);
   expect(seatState()?.pane).toBe(PANE);
 
-  // An unsent box is a refusal: the run exits 1 and nothing is typed into it either.
-  const unsent = sources({ screen: claudeBox('/exit') });
+  // An unsent box is a refusal: the run exits 1 and nothing is typed into it either. (A box
+  // holding only TeamCLI's own `/exit` is not unsent text: src/watch/own-box.ts.)
+  const unsent = sources({ screen: claudeBox('a draft of mine') });
   const denied = testIo(root, { kind: 'owner' });
   expect(await runUp([], denied, unsent.sources)).toBe(1);
   expect(denied.err).toContain(
@@ -522,7 +646,8 @@ test('a restored seat whose model is not the record is relaunched in place from 
   const io = testIo(root, { kind: 'owner' });
   expect(await runUp([], io, made.sources)).toBe(0);
   expect(made.trace.closed).toEqual([]);
-  expect(made.trace.typed).toEqual(['/exit']);
+  expect(made.trace.typed).toEqual([]);
+  expect(made.trace.signals).toEqual(['201:SIGTERM']);
   expect(seatRuns(made.trace)).toHaveLength(1);
   const command = seatRuns(made.trace)[0]?.command ?? '';
   expect(firstWord(command)).toBe('claude');
@@ -545,7 +670,8 @@ test('a restored channel seat with no live channel is relaunched from the record
   const made = sources();
   const io = testIo(root, { kind: 'owner' });
   expect(await runUp([], io, made.sources)).toBe(0);
-  expect(made.trace.typed).toEqual(['/exit']);
+  expect(made.trace.typed).toEqual([]);
+  expect(made.trace.signals).toEqual(['201:SIGTERM']);
   expect(made.trace.typed.join('\n')).not.toContain('/mcp');
   expect(seatRuns(made.trace)).toHaveLength(1);
   const command = seatRuns(made.trace)[0]?.command ?? '';
@@ -600,7 +726,8 @@ test('the same pane id in another session is not the caller\'s pane: the repair 
   const io = testIo(root, { kind: 'owner' });
   io.env = { HERDR_PANE_ID: PANE, HERDR_SOCKET_PATH: '/home/x/.config/herdr/sessions/elsewhere/herdr.sock' };
   expect(await runUp([], io, made.sources)).toBe(0);
-  expect(made.trace.typed).toEqual(['/exit']);
+  expect(made.trace.typed).toEqual([]);
+  expect(made.trace.signals).toEqual(['201:SIGTERM']);
   expect(seatRuns(made.trace)[0]?.pane).toBe(PANE);
 });
 
@@ -630,10 +757,31 @@ test("the orchestrator's restored pane is left unless the run names it", async (
   expect(unnamed.trace.typed).toEqual([]);
   expect(seatRuns(unnamed.trace)).toEqual([]);
   expect(io.out + io.err).toContain("the orchestrator's live pane is not exited by a restore that does not name it");
-  // Named, the same repair runs: the exit is typed and the seat's own line runs in its pane.
+  // Named, the same repair runs: its CLI is signalled and the seat's own line runs in its pane.
   const named = sources();
   const io2 = testIo(root, { kind: 'owner' });
   await runUp([SEAT], io2, named.sources);
-  expect(named.trace.typed).toEqual(['/exit']);
+  expect(named.trace.typed).toEqual([]);
+  expect(named.trace.signals).toEqual(['201:SIGTERM']);
   expect(seatRuns(named.trace)[0]?.pane).toBe(PANE);
+});
+
+test('the daemon\'s restore pass leaves a seat of a paused team exactly as it is', async () => {
+  // 2026-11-28: after a daemon restart the restore pass ended two idle Codex seats of the paused
+  // floor team for an own-line relaunch, and they were left dead. A pause means nothing new: the
+  // restore pass neither stops nor relaunches such a seat, and says why in the log.
+  setup(WRAPPER);
+  record(WRAPPER, { ...RECORD, agent_session: SESSION_ID });
+  updateState(dir, (state) => {
+    state.pause = { by: 'orchestrator', at: '2026-11-25T10:00:00.000Z', stops: [{ seat: SEAT }] };
+  });
+  const made = sources();
+  const io = testIo(root, { kind: 'owner' });
+  await runUp([], io, made.sources, { restore: true });
+  expect(made.trace.signals).toEqual([]);
+  expect(made.trace.typed).toEqual([]);
+  expect(seatRuns(made.trace)).toEqual([]);
+  expect(made.trace.closed).toEqual([]);
+  expect(seatState()?.launched).toEqual(RECORD.launched);
+  expect(readFileSync(join(dir, 'team.log'), 'utf8')).toContain(`${SEAT}: left as it is: paused since 2026-11-25T10:00:00.000Z by orchestrator; a restore pass does not stop, relaunch or start a paused seat`);
 });

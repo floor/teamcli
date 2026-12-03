@@ -403,7 +403,9 @@ test('from the inner root each seat command binds to the inner team', async () =
     });
     expect(downCode, streams(down)).toBe(0);
     expect(projectOf(down.out)).toBe('inner');
-    expect(down.out).toContain(pane);
+    // The stop names the inner seat's CLI, signalled without typing; the pane id is read and
+    // proven by the live step, so a dry run prints the seat, not the pane.
+    expect(down.out).toContain(`kill -TERM <${SEAT} CLI pid>`);
   } finally {
     discard(held.base);
   }

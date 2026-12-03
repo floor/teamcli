@@ -17,11 +17,12 @@ import { systemOwnerSeatKeyStore, type OwnerSeatKeyStore } from './owner-seat.ts
 import { findRoot } from '../file/load.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import type { TeamFile } from '../file/types.ts';
-import { ownerSubjectProof } from '../dev_mode.ts';
+import { devModeOwnerLift, ownerSubjectProof } from '../dev_mode.ts';
 import { abandonGateOf, leadsCommandExcluded, leadsOwnTeamAdmits, leadsOwnTeamAtCwd } from '../leads-authority.ts';
 import { readTeams } from '../registry/teams.ts';
 import type { Io } from '../io.ts';
 import { refuse } from '../output/index.ts';
+import { shellQuote } from '../profiles/profile.ts';
 
 export type OwnerSeatSources = {
   home?: string;
@@ -108,6 +109,35 @@ function leadsAdmissionAt(
   });
 }
 
+/** Whether dev mode's owner lift admits the caller to this gate in every folder the run changes,
+ *  asked exactly as the command's own run asks it. Nothing is logged: no run happens here. */
+function devModeAdmitsRequest(
+  io: Io,
+  home: string,
+  command: string,
+  gate: string,
+  sources: OwnerSeatSources,
+  targets: readonly string[],
+  now: Date,
+): boolean {
+  const roots = targets.length > 0 ? [...targets] : [sources.root ?? findRoot(io.cwd)].filter((one): one is string => one !== null);
+  if (roots.length === 0) return false;
+  for (const root of roots) {
+    let loaded: ReturnType<typeof readTeamConfig>;
+    try {
+      loaded = readTeamConfig(root, { home });
+    } catch {
+      return false;
+    }
+    if (!loaded.ok) return false;
+    const lift = devModeOwnerLift(io, {
+      command, gate, refusal: 'an owner card was asked', home, team: loaded.team, root: loaded.root, dir: dirname(loaded.path), now, audit: 'later',
+    });
+    if (!lift.lifted) return false;
+  }
+  return true;
+}
+
 /** `--request` and `--approval <id>` for one command. `none` when neither was passed.
  *  `targets` are the folders the command will change. The charter is asked for every one of
  *  them; an empty list is no charter admission and never falls back to the caller's cwd.
@@ -116,7 +146,15 @@ export function ownerSeatStep(
   command: 'up' | 'add' | 'import' | 'send' | 'down' | 'bus' | 'approvals' | 'forget' | 'config' | 'client' | 'development-mode',
   action: OwnerAction,
   argv: readonly string[],
-  ask: { request: boolean; approval: string | undefined; dry: boolean; json: boolean; reason?: string; gate?: string },
+  ask: {
+    request: boolean; approval: string | undefined; dry: boolean; json: boolean; reason?: string; gate?: string;
+    /** The gate the command's own run asks dev mode to lift (`devModeOwnerLift`). With it, a
+     *  `--request` from a caller dev mode would admit records no card and says to run it. */
+    devGate?: string;
+    /** This run needs the answer to its own card. Standing admission cannot answer it. */
+    ownerAnswerOnly?: true;
+    quoteRerun?: true;
+  },
   io: Io,
   sources: OwnerSeatSources,
   targets: readonly string[] = [],
@@ -163,13 +201,26 @@ export function ownerSeatStep(
   // look a team up for it. Abandon is the same: the reserved table's gate, when the caller
   // names one, is not this door's to open. `--request` records the card and writes nothing,
   // even when the default rule would have admitted the run.
+  // Dev mode already admits this caller to this gate: a card would ask the owner for a run that
+  // needs no answer. Nothing is recorded, and the refusal names the line to run instead. An
+  // owner-reserved gate is never lifted, so its card is still recorded.
+  if (ask.request && ask.devGate !== undefined && !ownerCaller && command !== 'development-mode'
+    && devModeAdmitsRequest(io, home, command, ask.devGate, sources, targets, now)) {
+    refuse(io, ask.json, command, {
+      id: `${command}.approval-refused`,
+      message: 'dev mode admits this call: run it without --request',
+      repair: `team ${command} ${rerunWords(argv).join(' ')}`.trim(),
+    });
+    return { kind: 'refused' };
+  }
   const gate = 'gate' in ask ? ask.gate : abandonGateOf(command, argv.includes('--abandon'));
-  const leads = ask.request || leadsCommandExcluded(command, gate) ? null : leadsAdmissionAt(io, home, command, sources, targets, now);
+  const leads = ask.request || ask.ownerAnswerOnly || leadsCommandExcluded(command, gate) ? null
+    : leadsAdmissionAt(io, home, command, sources, targets, now);
   if (leads !== null) {
     return { kind: 'admitted', admission: { ok: true, via: 'leads', signer: leads.role } };
   }
   // A caller who asked for the card gets the card. The charter may admit a run that did not.
-  if (charterSigner !== null && !ask.request) {
+  if (charterSigner !== null && !ask.request && !ask.ownerAnswerOnly) {
     // A charter's admission is the owner's authority, never decided in the warm send host.
     hostedFallbackPoint('a charter admits this line');
     return { kind: 'admitted', admission: { ok: true, via: 'charter', signer: charterSigner } };
@@ -178,7 +229,10 @@ export function ownerSeatStep(
   if (ask.request && ask.approval !== undefined) return ownerRequestDoor(command, action, argv, ask, io, sources, null);
   const root = sources.root ?? findRoot(io.cwd);
   if (root === null) return ownerRequestDoor(command, action, argv, ask, io, sources, null);
-  return ownerRequestDoor(command, action, argv, ask, io, sources, { root, team: teamNameAt(root, home), head: headOf(root) });
+  return ownerRequestDoor(command, action, argv, ask, io, sources, {
+    root, team: teamNameAt(root, home), head: headOf(root),
+    ...(ask.quoteRerun ? { rerun: rerunWords(argv) } : {}),
+  });
 }
 
 /** What a request outside a repository binds in place of the repository, team and HEAD: a folder
@@ -190,6 +244,8 @@ export type OwnerRequestBinding = {
   /** The action's words as the command's own parser read them, every value resolved, in place of
    *  the line's words. Absent: the line's words (`boundWords`). */
   words?: readonly string[];
+  /** Resolved command arguments when the displayed rerun needs to work from another folder. */
+  rerun?: readonly string[];
 };
 
 /** The line as the owner reruns it: every word but `--request`, `--reason <text>` and `--json`. */
@@ -247,7 +303,9 @@ export function ownerRequestDoor(
     // `--request` files the card and stops. It does not present Touch ID and it does not run the
     // command in this process; `--approval` is the run, once the owner has answered.
     const shown = binding.words === undefined ? words : rerunWords(argv);
-    const run = `team ${command} ${[...shown, '--approval', made.record.request_id].join(' ')}`.replace(/\s+/g, ' ');
+    const run = binding.rerun === undefined
+      ? `team ${command} ${[...shown, '--approval', made.record.request_id].join(' ')}`.replace(/\s+/g, ' ')
+      : `team ${command} ${[...binding.rerun, '--approval', made.record.request_id].map(shellQuote).join(' ')}`;
     const where = made.page === 'live' ? 'the owner page is already open and will show this card' : 'the owner answers it on the owner page';
     if (ask.json) io.stdout(`${JSON.stringify({ format: 1, status: 'requested', request_id: made.record.request_id, expires_at: made.record.expires_at, text: made.text, page: made.page, run })}\n`);
     else io.stdout(`team ${command}: owner-seat request ${made.record.request_id} recorded; ${where}\nthen run: ${run}\n`);

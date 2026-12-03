@@ -18,9 +18,11 @@
 // Anything weaker is refused. The caller has already proven the pane's place (the live agent is
 // uniquely placed on the recorded pane, named for this seat or unnamed) and re-reads it after.
 import { launchedIdentity, seatProcessVerdict, type LaunchedIdentity } from './identity.ts';
-import { reportedLiveAgent } from './agent.ts';
+import { reportedAgentIsCli, reportedLiveAgent } from './agent.ts';
+import { CLI_PROCESSES, processNameMatches } from '../clis.ts';
 import { profileFor } from '../profiles/index.ts';
-import type { PaneProcesses } from '../herdr.ts';
+import type { HerdrAgent, PaneProcesses } from '../herdr.ts';
+import type { SeatState } from '../state.ts';
 import type { ProcessParent } from '../process-parent-adapter.ts';
 
 /** Clock granularity of a process start reading (one second) plus a small margin. */
@@ -185,4 +187,96 @@ export function rebootRebindProof(input: RebootRebindInput): RebootRebind {
     return no('the pane does not hold the recorded launched CLI process, and its live shell is not a later start than the recorded launch');
   }
   return { ok: true, launched: next, shell: next.shell, shellStart, tree };
+}
+
+/** What proves a launch from its record alone. */
+export type LaunchRecord = { launched?: LaunchedIdentity; pane_shell?: number; pane_shell_start?: number };
+
+export type OwnLaunchInput = {
+  cli: string;
+  recorded: LaunchRecord;
+  processes: PaneProcesses | null;
+  startOf: (pid: number) => number | null;
+  /** A process's parent and command name. Arguments are never read. */
+  readProcess: (pid: number) => { ppid: number; name: string } | null;
+};
+
+/** Interpreter names a CLI's own children run under: their name alone says no CLI. */
+const INTERPRETERS = new Set(['node', 'bun', 'python', 'python3', 'ruby', 'deno']);
+const OTHER_CLIS = CLI_PROCESSES.filter((name) => !INTERPRETERS.has(name));
+
+/**
+ * Whether the seat's own launch is in front of its pane: the one proof an unnamed pane is stopped,
+ * rebound or read as the seat's by. The recorded shell and the recorded CLI itself — its anchor, or
+ * the one recorded process under its CLI's names, never a helper or a wrapper's child — each read
+ * now at its recorded birth, the CLI under that shell, and nothing else in front but its own,
+ * none of it under any CLI's name: a recorded process at its birth on the CLI's branch, or its child. A
+ * birth not recorded, not read or not equal, and any other process in front, prove nothing.
+ */
+export function ownLaunchInFront(input: OwnLaunchInput): boolean {
+  const { recorded, processes, startOf, readProcess } = input;
+  const launched = recorded.launched;
+  const starts = launched?.cli_start;
+  const names = profileFor(input.cli)?.processNames ?? [];
+  if (launched === undefined || starts === undefined || starts.length !== launched.cli.length || recorded.pane_shell_start === undefined || processes === null || names.length === 0) return false;
+  const shell = processes.shell;
+  if (shell !== launched.shell || (recorded.pane_shell !== undefined && recorded.pane_shell !== shell)) return false;
+  if (startOf(shell) !== recorded.pane_shell_start) return false;
+  const front = processes.foreground.filter((pid) => pid !== shell);
+  const bornAsRecorded = (pid: number): boolean => {
+    const at = launched.cli.indexOf(pid);
+    return at !== -1 && startOf(pid) === starts[at];
+  };
+  const named = (pid: number): boolean => {
+    const node = readProcess(pid);
+    return node !== null && processNameMatches(node.name, names);
+  };
+  const own = front.filter((pid) => bornAsRecorded(pid) && named(pid) && (launched.cli_anchor === undefined || pid === launched.cli_anchor));
+  if (own.length !== 1) return false;
+  const cli = own[0]!;
+  /** The pids from `pid` up to the shell, or null where the walk does not reach it. */
+  const branch = (pid: number): number[] | null => {
+    const path: number[] = [];
+    for (let at = pid, depth = 0; depth < ANCESTRY_DEPTH; depth++) {
+      path.push(at);
+      const node = readProcess(at);
+      if (node === null || node.ppid <= 1) return null;
+      if (node.ppid === shell) return path;
+      at = node.ppid;
+    }
+    return null;
+  };
+  const above = branch(cli);
+  if (above === null) return false;
+  return front.every((pid) => {
+    if (pid === cli) return true;
+    const node = readProcess(pid);
+    // Every one but the CLI itself, a recorded one too: any CLI's name makes the foreground mixed.
+    if (node === null || processNameMatches(node.name, OTHER_CLIS) || (processNameMatches(node.name, names) && !INTERPRETERS.has(node.name))) return false;
+    if (launched.cli.includes(pid)) return bornAsRecorded(pid) && (above.includes(pid) || branch(pid)?.includes(cli) === true);
+    return branch(pid)?.includes(cli) === true;
+  });
+}
+
+/**
+ * The host's one entry on the seat's recorded pane, listed under no name, while its own launch is
+ * proven in front of it (`ownLaunchInFront`): the seat, its name dropped by the host. Undefined
+ * where any of it is not so: another CLI or workspace, the seat's name on another pane, or another
+ * seat's record of this one.
+ */
+export function ownProcessEntry(input: OwnLaunchInput & {
+  name: string;
+  recorded: LaunchRecord & Pick<SeatState, 'pane' | 'workspace'>;
+  agents: readonly HerdrAgent[];
+  records: Readonly<Record<string, Pick<SeatState, 'pane'>>>;
+}): HerdrAgent | undefined {
+  const { name, recorded, agents } = input;
+  if (recorded.pane === undefined || agents.some((one) => one.name === name)) return undefined;
+  if (Object.entries(input.records).some(([other, held]) => other !== name && held.pane === recorded.pane)) return undefined;
+  const on = agents.filter((one) => one.pane === recorded.pane);
+  const entry = on[0];
+  if (on.length !== 1 || entry === undefined || (entry.name !== null && entry.name !== '')) return undefined;
+  if (recorded.workspace !== undefined && entry.workspace !== '' && entry.workspace !== recorded.workspace) return undefined;
+  if (!reportedAgentIsCli(entry.agent, input.cli, profileFor(input.cli)?.processNames ?? [])) return undefined;
+  return ownLaunchInFront(input) ? entry : undefined;
 }

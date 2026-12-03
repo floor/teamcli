@@ -76,7 +76,7 @@ afterEach(() => {
 
 describe('bus kinds, privileged self-subscription, and routing (RFC 002 Amendment 01 §4.3, §4.4)', () => {
   test('validates closed event kinds, privileged kinds, owner-at-once defaults, and threshold constants', () => {
-    expect(EVENT_KINDS.length).toBe(39);
+    expect(EVENT_KINDS.length).toBe(40);
     expect(isEventKind('seat.status')).toBe(true);
     expect(isEventKind('config.changed')).toBe(true);
     expect(isEventKind('message.arrived')).toBe(true);

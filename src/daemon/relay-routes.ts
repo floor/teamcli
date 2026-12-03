@@ -47,7 +47,7 @@ import { deliveryChainOf, DeliveryChainUnreadable, type DeliveryChain } from '..
 import type { FallbackNote } from '../send/fallback-events.ts';
 import { beginFallbackWalk, type FallbackWalk, type WalkAttempt } from '../send/fallback-walk.ts';
 import { compactReaderLine, existingRecordIdsIn, frameFor, readerLine } from '../send/frame.ts';
-import { attributedBody } from '../send/sender-claim.ts';
+import { attributedBody, copySender } from '../send/sender-claim.ts';
 import {
   declaredInboundOf,
   heldSocketPath,
@@ -906,7 +906,8 @@ function resolveSocketFrameFor(
     home: plan.home,
     root: plan.route.root,
     compact,
-  }), plan.dropDir, id, record !== undefined && isStampedPayload(record), 'socket');
+  }), plan.dropDir, id, record !== undefined && isStampedPayload(record), 'socket',
+  () => copySender(from, { ...(record === undefined ? {} : { record }), home: plan.home, root: plan.route.root }));
   const existingIds = existingRecordIdsIn(plan.dropDir);
   return frameFor(
     content,

@@ -14,7 +14,7 @@ import {
 } from '../../src/profiles/profile.ts';
 import { classifyComposer, readScreen, screenData } from '../../src/watch/screen.ts';
 import { boxHoldsText, deliverRules, type Delivery } from '../../src/launch/deliver.ts';
-import { type ExitIo, typeExit } from '../../src/commands/down.ts';
+import { stopFrame } from '../helpers/stop-frame.ts';
 import { upPlan } from '../../src/launch/plan.ts';
 import { runningModel } from '../../src/status/statusline.ts';
 
@@ -114,95 +114,6 @@ describe('Gemini CLI launch and captured screens', () => {
   });
 });
 
-describe('Gemini CLI exit typing', () => {
-  /** A pane whose screen follows its two captures: the idle box until `/exit` has been typed
-   *  and drawn, the exit-typed capture from then on — and the idle box again once a delivered
-   *  Enter has sent the text out of it, the shape the two-frame fake could not draw. */
-  function exitPane() {
-    let typed = false;
-    let drawn = false;
-    let entered = false;
-    let clock = 1_000_000;
-    const sent: { key: string; holds: boolean }[] = [];
-    const types: string[] = [];
-    const screen = () => (entered ? fixture('idle') : typed && drawn ? fixture('exit-typed') : fixture('idle'));
-    const send = (key: string) => {
-      sent.push({ key, holds: boxHoldsText('gemini', '/exit', screen()) });
-      if (key === 'enter') entered = true;
-      return true;
-    };
-    const io: ExitIo = {
-      typeText: (line) => {
-        types.push(line);
-        typed = true;
-        return true;
-      },
-      sendKey: send,
-      pressEnter: () => send('enter'),
-      screen,
-      status: () => 'idle',
-      foreground: () => ['gemini'],
-      sleep: async (ms) => {
-        drawn = true;
-        clock += ms;
-      },
-      now: () => clock,
-    };
-    return { io, sent, types };
-  }
-
-  test('the exit text is typed once into the idle box and entered on the drawing that holds it', async () => {
-    const pane = exitPane();
-    expect(await typeExit(pane.io, 'gemini', '/exit')).toBe(true);
-    expect(pane.types).toEqual(['/exit']);
-    expect(pane.sent).toEqual([{ key: 'enter', holds: true }]);
-  });
-
-  test('a box left holding /exit from an earlier stop is cleared with ctrl+c first, then typed and entered', async () => {
-    // The fresh Enter sends the fresh text out of the box — the pane past it draws the idle
-    // box again.
-    let cleared = false;
-    let typed = false;
-    let drawn = false;
-    let entered = false;
-    let clock = 1_000_000;
-    const sent: { key: string; holds: boolean }[] = [];
-    const types: string[] = [];
-    const screen = () => (entered ? fixture('idle') : !cleared || !drawn ? fixture('exit-typed') : typed ? fixture('exit-typed') : fixture('idle'));
-    const io: ExitIo = {
-      typeText: (line) => {
-        types.push(line);
-        typed = true;
-        return true;
-      },
-      sendKey: (key) => {
-        sent.push({ key, holds: boxHoldsText('gemini', '/exit', screen()) });
-        if (key === 'ctrl+c') cleared = true;
-        return true;
-      },
-      pressEnter: () => {
-        sent.push({ key: 'enter', holds: boxHoldsText('gemini', '/exit', screen()) });
-        entered = true;
-        return true;
-      },
-      screen,
-      status: () => 'idle',
-      foreground: () => ['gemini'],
-      sleep: async (ms) => {
-        drawn = true;
-        clock += ms;
-      },
-      now: () => clock,
-    };
-    expect(await typeExit(io, 'gemini', '/exit')).toBe(true);
-    expect(sent).toEqual([
-      { key: 'ctrl+c', holds: true },
-      { key: 'enter', holds: true },
-    ]);
-    expect(types).toEqual(['/exit']);
-  });
-});
-
 describe('the plan launches gemini and delivers its rules as the first message', () => {
   test('the launch command carries --approval-mode yolo and the plan delivers and waits for ready', () => {
     const plan = upPlan({
@@ -268,5 +179,13 @@ describe('the plan launches gemini and delivers its rules as the first message',
     };
     const retired = await deliverRules('gemini', rulesLine, 30, io);
     expect(retired).toBe(false);
+  });
+});
+
+describe('the stop of a gemini seat', () => {
+  test('its idle box and a box holding the exit text are ended by one SIGTERM', async () => {
+    expect((await stopFrame('gemini', fixture('idle'))).signals).toEqual(['11:SIGTERM']);
+    expect((await stopFrame('gemini', fixture('exit-typed'))).signals).toEqual(['11:SIGTERM']);
+    expect((await stopFrame('gemini', fixture('exit-typed'), { status: 'working' })).signals).toEqual([]);
   });
 });

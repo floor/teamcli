@@ -118,9 +118,9 @@ describe('the native proof', () => {
       .toMatchObject({ idle: false, reason: 'invalid' });
   });
 
-  test('a mismatched or missing incarnation is invalid, never a fallback', () => {
+  test('a mismatched incarnation is invalid; a seat with no binding has no native source', () => {
     expect(verdict({ binding: 'prs_ffffffffffff' })).toMatchObject({ idle: false, reason: 'invalid' });
-    expect(verdict({}, { binding: null })).toMatchObject({ idle: false, reason: 'invalid' });
+    expect(verdict({}, { binding: null })).toMatchObject({ idle: false, reason: 'fallback-unsupported' });
     expect(verdict({}, { seatId: null })).toMatchObject({ idle: false, reason: 'invalid' });
   });
 
@@ -150,9 +150,10 @@ describe('the native proof', () => {
       .toMatchObject({ idle: false, reason: 'invalid' });
     expect(verdict({ state: 'waiting-for-a-person', event: 'human-wait' }, { channelHealthy: false }))
       .toMatchObject({ idle: false, reason: 'invalid' });
-    // The session end is not a way around the exact binding/fence proof.
+    // The session end is not a way around the exact binding/fence proof. A seat with no binding
+    // has no native source at all, so its file is not read as a session end either.
     expect(verdict(gone, { channelHealthy: false, binding: null }))
-      .toMatchObject({ idle: false, reason: 'invalid' });
+      .toMatchObject({ idle: false, reason: 'fallback-unsupported' });
     expect(verdict(gone, { channelHealthy: false, fence: { seat_id: SEAT_ID, binding: BINDING, seq: 6, applied_at: iso(9 * MIN) } }))
       .toMatchObject({ idle: false, reason: 'invalid' });
     expect(verdict(gone, { channelHealthy: false, fence: { seat_id: 'seat_ffffffffffff', binding: BINDING, seq: 7, applied_at: iso(9 * MIN) } }))
@@ -477,5 +478,31 @@ describe('the allow list that licenses an automatic typed path', () => {
     expect(held({ kind: 'absent', why: 'no projection' })).toEqual([]);
     expect(held({ kind: 'unsupported', why: 'this seat has no native channel' })).toEqual([]);
     expect(held(undefined)).toEqual([]);
+  });
+
+  test('a seat relaunched with no runtime binding is not held by the projection its predecessor left', () => {
+    // A Codex seat launched with codex-daemon off runs --no-daemon: no binding is minted, so no
+    // native source reports this incarnation. The projection on disk is an earlier managed one's.
+    const relaunched = writerState();
+    const record = relaunched.seats.writer as Record<string, unknown>;
+    delete record.presence_binding;
+    delete record.presence_applied;
+    const heldNow = (read: PresenceRead, channelHealthy: boolean): string[] => [...nativeHeldSeats({
+      team, state: relaunched, presence: new Map([['writer', read]]), channelHealthy: () => channelHealthy, now: new Date(NOW),
+    })];
+    for (const healthy of [true, false]) {
+      expect(heldNow({ kind: 'native', reading: reading({ state: 'working', event: 'turn-start' }) }, healthy)).toEqual([]);
+      expect(heldNow({ kind: 'native', reading: reading() }, healthy)).toEqual([]);
+      // A projection that cannot be read is no proof either way: it still holds.
+      expect(heldNow({ kind: 'invalid', why: 'the projection is unreadable' }, healthy)).toEqual(['writer']);
+    }
+    // A seat that does hold a binding keeps every hold: a predecessor's reading, an unknown
+    // channel and a running turn still hold it.
+    const bound = (read: PresenceRead, channelHealthy = true): string[] => [...nativeHeldSeats({
+      team, state: writerState(), presence: new Map([['writer', read]]), channelHealthy: () => channelHealthy, now: new Date(NOW),
+    })];
+    expect(bound({ kind: 'native', reading: reading({ binding: 'prs_ffffffffffff' }) })).toEqual(['writer']);
+    expect(bound({ kind: 'native', reading: reading() }, false)).toEqual(['writer']);
+    expect(bound({ kind: 'native', reading: reading({ state: 'working', event: 'turn-start' }) })).toEqual(['writer']);
   });
 });

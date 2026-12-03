@@ -160,6 +160,107 @@ Usage:
 
 None.
 
+## `alarms`
+
+Hidden: no
+
+Usage:
+
+    team alarms export [--json]
+    team alarms ack <id...> [--json]
+    team alarms pull [--node <name>] [--from <ssh-target>] [--json]
+
+### Who may run it
+
+`any-caller` — the verbs move alarms between machines for the entity's orchestrator: export and ack refuse a seat, so no seat reads or silences its own team's alarms; pull writes only alarms whose signature verifies against the pinned machine key
+
+### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--help` | no | no | no |
+| `-h` | no | no | yes |
+
+### Positionals
+
+None.
+
+### `ack`
+
+Hidden: no
+
+Usage:
+
+    team alarms ack <id...> [--json]
+
+#### Who may run it
+
+`any-caller` — it marks alarms another machine took; the command refuses a seat, so a seat cannot silence its own team's alarms
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+| Name | Optional | Repeatable |
+| --- | --- | --- |
+| `id...` | no | no |
+
+### `export`
+
+Hidden: no
+
+Usage:
+
+    team alarms export [--json]
+
+#### Who may run it
+
+`any-caller` — it prints the alarms this machine keeps for an entity orchestrator on another machine and changes nothing but the read time; the command refuses a seat
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+None.
+
+### `pull`
+
+Hidden: no
+
+Usage:
+
+    team alarms pull [--node <name>] [--from <ssh-target>] [--json]
+
+#### Who may run it
+
+`any-caller` — it reads another machine's alarm outbox over this user's own ssh access and writes only alarms whose signature verifies against the pinned machine key, as runtime records in the entity orchestrator's mailbox
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--from` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--node` | yes | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+None.
+
 ## `analyse`
 
 Hidden: no
@@ -741,6 +842,8 @@ Usage:
     team client general-grant --to <client-id> --public-key <client.pub> [--entities <a,b|*>] [--ops <list|all|*>] [--may-issue] [--days <n>] --request [--reason <text>] [--json]
     team client general-grant --to <client-id> --public-key <client.pub> [--entities <a,b|*>] [--ops <list|all|*>] [--may-issue] [--days <n>] --approval <id> [--json]
     team client general-grant --to <client-id> --public-key <client.pub> [--entities <a,b|*>] [--ops <list|all|*>] [--may-issue] [--days <n>] --via <grant.json> --key <client.key> [--json]
+    team client bridge --client <grant-file> --key <client.key> --sink <sink.json> --state <dir> [--from <latest|reply-id>] [--once] [--ping]
+    team client bridge --status --state <dir> [--json]
 
 ### Who may run it
 
@@ -756,6 +859,40 @@ Usage:
 | `-h` | no | no | yes |
 
 ### Positionals
+
+None.
+
+### `bridge`
+
+Hidden: no
+
+Usage:
+
+    team client bridge --client <grant-file> --key <client.key> --sink <sink.json> --state <dir> [--from <latest|reply-id>] [--once] [--ping]
+    team client bridge --status --state <dir> [--json]
+
+#### Who may run it
+
+`any-caller` — it reads only the inbox of the client whose owner-signed grant and key it is handed, refuses inside a team pane, and writes to the sink that client configured: the grant, not the caller, is the authority
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--client` | yes | no | no |
+| `--from` | yes | no | no |
+| `--general` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--key` | yes | no | no |
+| `--once` | no | no | no |
+| `--ping` | no | no | no |
+| `--sink` | yes | no | no |
+| `--state` | yes | no | no |
+| `--status` | no | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
 
 None.
 
@@ -887,6 +1024,9 @@ Usage:
     team config keys [<level>] [--json]
     team config get <path> [--json]
     team config set <path> <value>
+    team config set <effort-path> <level> [--dry-run] [--when-idle | --live] [--json]
+    team config set <assignment> [<more-assignments>] [--dry-run] [--when-idle | --live] [--json]
+    team config set --from <yaml> [--dry-run] [--when-idle | --live] [--json]
     team config unset <path>
     team config set <path> <value> --request [--reason <text>] [--json]
     team config set <path> <value> --approval <request-id> [--json]
@@ -1001,6 +1141,9 @@ Hidden: no
 Usage:
 
     team config set <path> <value>
+    team config set <effort-path> <level> [--dry-run] [--when-idle | --live] [--json]
+    team config set <assignment> [<more-assignments>] [--dry-run] [--when-idle | --live] [--json]
+    team config set --from <yaml> [--dry-run] [--when-idle | --live] [--json]
     team config set <path> <value> --request [--reason <text>] [--json]
     team config set <path> <value> --approval <request-id> [--json]
     team config set <path> <value> --general <grant.json> --key <client.key> [--json]
@@ -1014,20 +1157,28 @@ Usage:
 | Flag | Takes a value | Repeatable | Hidden |
 | --- | --- | --- | --- |
 | `--approval` | yes | no | no |
+| `--dry-run` | no | no | no |
+| `--from` | yes | no | no |
 | `--general` | yes | no | no |
 | `--help` | no | no | no |
 | `--json` | no | no | no |
 | `--key` | yes | no | no |
+| `--live` | no | no | no |
 | `--reason` | yes | no | no |
 | `--request` | no | no | no |
+| `--when-idle` | no | no | no |
 | `-h` | no | no | yes |
 
 #### Positionals
 
 | Name | Optional | Repeatable |
 | --- | --- | --- |
-| `path` | no | no |
-| `value` | no | no |
+| `path` | yes | no |
+| `value` | yes | no |
+| `effort-path` | yes | no |
+| `level` | yes | no |
+| `assignment` | yes | no |
+| `more-assignments` | yes | no |
 
 ### `unset`
 
@@ -1544,6 +1695,40 @@ Usage:
 
 None.
 
+## `events`
+
+Hidden: no
+
+Usage:
+
+    team events --json [--follow] [--since <seq>] [--kind <kinds>] [--team <teams>] [--entity <entity>] [--heartbeat <seconds>]
+    team events --client <grant-file> --key <client-key-file> --json [--follow] [--since <seq>] [--kind <kinds>] [--team <teams>] [--heartbeat <seconds>]
+
+### Who may run it
+
+`team-read` — the change feed is a read of the team: a seat on its recorded pane or an approved delegate reads its own team, the owner reads the entity, and a client reads the teams its signed grants carrying events name
+
+### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--client` | yes | no | no |
+| `--entity` | yes | no | no |
+| `--follow` | no | no | no |
+| `--general` | yes | no | no |
+| `--heartbeat` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--key` | yes | no | no |
+| `--kind` | yes | no | no |
+| `--since` | yes | no | no |
+| `--team` | yes | no | no |
+| `-h` | no | no | yes |
+
+### Positionals
+
+None.
+
 ## `fallback`
 
 Hidden: no
@@ -1722,7 +1907,11 @@ Usage:
     team grant <seat> --scope <act,...> [--dry-run] [--json]
     team grant <seat|@team> --capabilities <cap,...> [--scope <path,...>] [--expires <date>] [--name <stem>] [--dry-run] [--json]
     team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] [--dry-run] [--json]
+    team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] --request [--reason <text>] [--json]
+    team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] --approval <request-id> [--dry-run] [--json]
     team grant --client <client-id> --entity <entity> --public-key <file> [--team <team>] [--seat <seat>] [--expires <ISO|never>] [--inbox] [--allow-grant] [--grant-entity <entity,...>] [--grant-project <project-id,...>] [--grant-team <team,...>] [--json]
+    team grant --client <client-id> --entity <entity> --public-key <file> [--inbox] --request [--reason <text>] [--json]
+    team grant --client <client-id> --entity <entity> --public-key <file> [--inbox] --approval <request-id> [--dry-run] [--json]
     team grant --client <client-id> --entity <entity> --public-key <file> --request [--team <team>] [--seat <seat>] [--expires <ISO|never>] [--inbox] [--allow-grant] [--grant-entity <entity,...>] [--grant-project <project-id,...>] [--grant-team <team,...>] [--json]
     team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --up [--down] [--expires <ISO|never>] [--json]
     team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --up [--down] --request [--expires <ISO|never>] [--json]
@@ -1730,13 +1919,14 @@ Usage:
     team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --down --request [--expires <ISO|never>] [--json]
     team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --bundle <default|observer|operator|manager> [--seat <seats>] [--expires <ISO|never>] [--json]
     team grant --client <client-id> --entity <entity> --public-key <file> --team <team> [--bundle <default|observer|operator|manager>] --request [--seat <seats>] [--expires <ISO|never>] [--json]
+    team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --events [--request] [--expires <ISO|never>] [--json]
     team grant --execute <request-id> --code <code> [--approve <once|always>] [--json]
     team grant --execute <request-id> [--json]
     team grant --answer <request-id> <oui|always|non> [--json]
     team grant --deny <request-id> [--json]
     team grant --add-owner-seat --team <team> --signer <name> [--entity <entity>] [--json]
     team grant --add-owner-signer --signer <name> --type <mac-keystore|webauthn> [--signer-public-key <hex>] [--credential-id <id>] [--rp-id <id>] [--json]
-    team grant --approve-as-owner-seat <request-id> <oui|always|non> [--signer <name>] [--assertion <file>] [--at <ISO>] [--json]
+    team grant --approve-as-owner-seat <gr_…|oa_…> <oui|always|non> [--signer <name>] [--assertion <file>] [--at <ISO>] [--json]
     team grant --owner-seat-inbox [--json]
     team grant --approvals [--json]
     team grant --revoke-approval <rule-id> [--json]
@@ -1754,6 +1944,7 @@ Usage:
 | `--add-owner-signer` | no | no | no |
 | `--allow-grant` | no | no | no |
 | `--answer` | yes | no | no |
+| `--approval` | yes | no | no |
 | `--approvals` | no | no | no |
 | `--approve` | yes | no | no |
 | `--approve-as-owner-seat` | yes | no | no |
@@ -1769,6 +1960,7 @@ Usage:
 | `--down` | no | no | no |
 | `--dry-run` | no | no | no |
 | `--entity` | yes | no | no |
+| `--events` | no | no | no |
 | `--execute` | yes | no | no |
 | `--expires` | yes | no | no |
 | `--from` | yes | no | no |
@@ -1783,6 +1975,7 @@ Usage:
 | `--name` | yes | no | no |
 | `--owner-seat-inbox` | no | no | no |
 | `--public-key` | yes | no | no |
+| `--reason` | yes | no | no |
 | `--request` | no | no | no |
 | `--revoke-approval` | yes | no | no |
 | `--rp-id` | yes | no | no |
@@ -3446,6 +3639,8 @@ Hidden: no
 Usage:
 
     team register <seat> [--session <name>] [--pane <id>] [--dry-run] [--json]
+    team register <seat> --pane <id> --request [--reason <text>] [--json]
+    team register <seat> --pane <id> --approval <oa_id> [--dry-run] [--json]
 
 ### Who may run it
 
@@ -3455,12 +3650,15 @@ Usage:
 
 | Flag | Takes a value | Repeatable | Hidden |
 | --- | --- | --- | --- |
+| `--approval` | yes | no | no |
 | `--dry-run` | no | no | no |
 | `--general` | yes | no | no |
 | `--help` | no | no | no |
 | `--json` | no | no | no |
 | `--key` | yes | no | no |
 | `--pane` | yes | no | no |
+| `--reason` | yes | no | no |
+| `--request` | no | no | no |
 | `--session` | yes | no | no |
 | `-h` | no | no | yes |
 
@@ -3555,6 +3753,236 @@ Usage:
 | Name | Optional | Repeatable |
 | --- | --- | --- |
 | `seat` | no | no |
+
+## `remote-main`
+
+Hidden: no
+
+Usage:
+
+    team remote-main allow --entity <entity> --seat <address> --from-machine <name> --request [--reason <text>] [--json]
+    team remote-main allow --entity <entity> --seat <address> --from-machine <name> --approval <request-id> [--json]
+    team remote-main show --entity <entity> [--json]
+    team remote-main revoke --entity <entity> [--json]
+    team remote-main send <address> [<message>] --entity <entity> --as <address> --from-machine <name> [--stdin] [--subject <text>] [--json]
+    team remote-main reply <id> [<message>] --entity <entity> --as <address> --from-machine <name> [--stdin] [--json]
+    team remote-main export --entity <entity> --as <address> --from-machine <name> [--json]
+    team remote-main ack <id...> --entity <entity> --as <address> --from-machine <name> [--json]
+
+### Who may run it
+
+`any-caller` — the entity's main orchestrator of another machine: allow writes its record only on the owner's signed answer, revoke refuses a seat, and send, reply, export and ack admit only a call that arrived over ssh, named in a record that verifies against this machine's owner key
+
+### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--help` | no | no | no |
+| `-h` | no | no | yes |
+
+### Positionals
+
+None.
+
+### `ack`
+
+Hidden: no
+
+Usage:
+
+    team remote-main ack <id...> --entity <entity> --as <address> --from-machine <name> [--json]
+
+#### Who may run it
+
+`any-caller` — admitted as send is; it marks outbox messages the other machine wrote into the orchestrator's mailbox
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--as` | yes | no | no |
+| `--entity` | yes | no | no |
+| `--from-machine` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+| Name | Optional | Repeatable |
+| --- | --- | --- |
+| `id...` | no | no |
+
+### `allow`
+
+Hidden: no
+
+Usage:
+
+    team remote-main allow --entity <entity> --seat <address> --from-machine <name> --request [--reason <text>] [--json]
+    team remote-main allow --entity <entity> --seat <address> --from-machine <name> --approval <request-id> [--json]
+
+#### Who may run it
+
+`any-caller` — an agent may ask, but the record is written only with --approval on the owner's signed answer to exactly that entity, seat and machine; a plain run writes nothing
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--approval` | yes | no | no |
+| `--entity` | yes | no | no |
+| `--from-machine` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--reason` | yes | no | no |
+| `--request` | no | no | no |
+| `--seat` | yes | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+None.
+
+### `export`
+
+Hidden: no
+
+Usage:
+
+    team remote-main export --entity <entity> --as <address> --from-machine <name> [--json]
+
+#### Who may run it
+
+`any-caller` — admitted as send is; it prints the main orchestrator outbox of the entity, signed by this machine's key
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--as` | yes | no | no |
+| `--entity` | yes | no | no |
+| `--from-machine` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+None.
+
+### `reply`
+
+Hidden: no
+
+Usage:
+
+    team remote-main reply <id> [<message>] --entity <entity> --as <address> --from-machine <name> [--stdin] [--json]
+
+#### Who may run it
+
+`any-caller` — admitted as send is; it answers a seat that wrote to the main orchestrator outbox
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--as` | yes | no | no |
+| `--entity` | yes | no | no |
+| `--from-machine` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--stdin` | no | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+| Name | Optional | Repeatable |
+| --- | --- | --- |
+| `id` | no | no |
+| `message` | yes | no |
+
+### `revoke`
+
+Hidden: no
+
+Usage:
+
+    team remote-main revoke --entity <entity> [--json]
+
+#### Who may run it
+
+`any-caller` — it moves the record aside so it admits nothing; the command refuses a seat
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--entity` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+None.
+
+### `send`
+
+Hidden: no
+
+Usage:
+
+    team remote-main send <address> [<message>] --entity <entity> --as <address> --from-machine <name> [--stdin] [--subject <text>] [--json]
+
+#### Who may run it
+
+`any-caller` — admitted only for a call over ssh, with no terminal host or agent of this machine between, that names the verified record's entity, seat and machine; the send is the ordinary one, to a declared seat of that entity's teams
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--as` | yes | no | no |
+| `--entity` | yes | no | no |
+| `--from-machine` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--stdin` | no | no | no |
+| `--subject` | yes | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+| Name | Optional | Repeatable |
+| --- | --- | --- |
+| `address` | no | no |
+| `message` | yes | no |
+
+### `show`
+
+Hidden: no
+
+Usage:
+
+    team remote-main show --entity <entity> [--json]
+
+#### Who may run it
+
+`any-caller` — it reads the record and says whether it verifies; it writes nothing
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--entity` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+None.
 
 ## `remove`
 
@@ -3709,6 +4137,7 @@ Hidden: no
 Usage:
 
     team resume [<name>] [--seat <seat>] [--team <team>] [--all] [--json]
+    team resume --quota --seat <seat> [--json]
     team resume --client <grant-file> --key <client-key> [--team <team>] [--json]
 
 ### Who may run it
@@ -3727,6 +4156,7 @@ A run with no terminal is refused: only the owner or the orchestrator runs this,
 | `--help` | no | no | no |
 | `--json` | no | no | no |
 | `--key` | yes | no | no |
+| `--quota` | no | no | no |
 | `--seat` | yes | no | no |
 | `--team` | yes | no | no |
 | `-h` | no | no | yes |
@@ -4650,6 +5080,60 @@ Usage:
 ### Positionals
 
 None.
+
+## `wait`
+
+Hidden: no
+
+Usage:
+
+    team wait ci <pr> [--repo <owner/name>]
+
+### Who may run it
+
+`owner-or-own-team` — a seat of this team asks to be told once when CI ends on one pull request: one record in the machine folder and one detached watcher that reads the checks with the seat's own GitHub identity; it writes nothing else and types nothing
+
+### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--general` | yes | no | no |
+| `--help` | no | no | no |
+| `--key` | yes | no | no |
+| `--run` | yes | no | yes |
+| `-h` | no | no | yes |
+
+### Positionals
+
+None.
+
+### `ci`
+
+Hidden: no
+
+Usage:
+
+    team wait ci <pr> [--repo <owner/name>]
+
+#### Who may run it
+
+`owner-or-own-team` — the only verb: a seat of this team records one CI wait and starts its watcher; the owner and any other caller are refused by the command itself
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--general` | yes | no | no |
+| `--help` | no | no | no |
+| `--key` | yes | no | no |
+| `--repo` | yes | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+| Name | Optional | Repeatable |
+| --- | --- | --- |
+| `pr` | no | no |
 
 ## `waits`
 

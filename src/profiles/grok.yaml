@@ -17,6 +17,7 @@
 format: 1
 cli: grok
 binary: grok
+live_effort: none
 process_names:
   - grok
 # From a run: `grok --version` printed `grok 1.0.52 (0920c8169e27) [stable]`, exit 0.
@@ -61,9 +62,10 @@ typed_wake: screen
 # 1.0.77 (a 190-column pane): lines of 150, 300, 500, 800, 1200 and 2000 bytes each read back
 # whole once the box reader takes the side `│` Grok draws on wrapped rows; 4000 did not.
 typed_wake_max: 1500
-# Enter does not submit on Grok Build. The wake asks herdr to prompt the agent, and still waits
-# for the working screen. Nothing is typed into the pane. The read hint stays the shipped
-# `Read it with: team drops --read.`
+# On macOS the wake asks herdr to prompt the agent and still waits for the working screen.
+# On Linux with Grok 1.0.92 under bubblewrap, herdr's agent prompt can report agent_not_found.
+# A launch re-proven through its recorded bubblewrap process uses pane text and Enter instead.
+# The read hint stays `Read it with: team drops --read.`
 wake: agent-prompt
 login:
   check:
@@ -170,6 +172,12 @@ status_model:
 # falls back to the launch line's model, labelled, never the bare unread marker.
 unread_model: launch
 screen:
+  # Grok Build 2.0.9 restores to this chooser when it needs a sign-in method.
+  login:
+    - all:
+        - '^\s*Choose a sign-in method\s*$'
+        - '^\s*(?:▶\s+)?Sign in with Grok(?:\s+last used)?\s*$'
+        - '^\s*Select ↑/↓ \| Continue Enter \| Quit Ctrl\+q\s*$'
   unknown:
     - any: ['Resume this session with:']
   # The folder trust dialog, from the 1.0.77 capture (`grok/1.0.77/trust.txt`): a fresh start
@@ -192,6 +200,14 @@ screen:
         - '^\s*┃\s*2 \(.\) Yes, proceed\s*$'
         - '^\s*┃\s*3 \(.\) No, reject'
         - '^\s*[0-9]+/[0-9]+:select\s*│\s*Tab:next option'
+    # 1.0.92 adds scoped allow and deny choices. Match the fixed rows and select footer,
+    # even when the first choice is not drawn. The command and its scope vary.
+    - all:
+        - '^\s*┃\s*2 \([○●]\)\s+Always allow:'
+        - '^\s*┃\s*3 \([○●]\)\s+Yes\s*$'
+        - '^\s*┃\s*4 \([○●]\)\s+No, reject \(type to add feedback\)\s*$'
+        - '^\s*┃\s*5 \([○●]\)\s+Never allow:'
+        - '^\s*[1-5]/5:select\s*│\s*Tab:next option'
   # The answer widget, from the 1.0.52 capture. A choice and a write approval draw the same
   # chrome: `Waiting on answers`, the ┃ frame, `↑/↓ navigate`, `Enter:submit`, and
   # `Tab:next answer`. A fresh directory drew no trust dialog, and a shell command in the

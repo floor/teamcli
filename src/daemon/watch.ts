@@ -42,6 +42,8 @@ export type HostedWatchInput = {
    *  cross-route pulse, never this route's own. It must be synchronous and must not touch this
    *  route's state: the yielding pass can hold that state's lock. */
   onBeat?: () => void;
+  /** Reports the actual start of each run and its transition to running. */
+  onStartupState?: (state: HostedWatchState) => void;
   /** Runs when a hosted pass finishes one loop turn. */
   onCycle?: (at: Date) => void;
   now?: () => Date;
@@ -49,6 +51,8 @@ export type HostedWatchInput = {
 
 export type HostedWatch = HostedWatchHandle & {
   route: HostedRoute;
+  /** When the current startup began or last reached a work seam, in epoch milliseconds. */
+  startupProgressAt(): number | null;
   /**
    * Ends the run currently in flight as a requested diagnostic fault. The run's outstanding
    * host wait settles false and its next wait — if it reaches one — is answered false too, so
@@ -73,7 +77,9 @@ type Waiter = { due: number; between: boolean; resolve(ok: boolean): void };
 
 export function createHostedWatch(input: HostedWatchInput): HostedWatch {
   const now = input.now ?? (() => new Date());
-  const startedAt = now().toISOString();
+  const born = now();
+  let startedAt = born.toISOString();
+  let startupProgressAt = born.getTime();
   const effectsOf = (): HostedEffects =>
     (typeof input.effects === 'function' ? input.effects() : input.effects ?? 'blocked');
   const required = input.required ?? true;
@@ -151,7 +157,10 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
       lastCycleOutcome = 'pass';
       // A completed pass answers the failure reason a restarted run was carrying.
       why = null;
-      if (phase === 'starting') phase = 'running';
+      if (phase === 'starting') {
+        phase = 'running';
+        input.onStartupState?.(state());
+      }
       input.onCycle?.(at);
     },
     nudge() {
@@ -184,6 +193,7 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
             // A stop owns the exit: nothing beats after it. Whether a beat is due, and which routes
             // still need one, is the daemon's decision, not this host's.
             if (stopped) return;
+            if (phase === 'starting') startupProgressAt = Math.max(startupProgressAt, now().getTime());
             input.onBeat?.();
           },
         }),
@@ -245,11 +255,15 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
    * Starts one run. Only ever called with no run in flight, so one hosted loop never doubles;
    * a fresh run reuses the same host handle and the same waits.
    */
-  const begin = (): void => {
+  const begin = (at: Date): void => {
     if (stopped || phase === 'standby' || terminalFailure) return;
     restartPending = false;
     pulseClosed = false;
     inFlight = true;
+    phase = 'starting';
+    startedAt = at.toISOString();
+    startupProgressAt = at.getTime();
+    input.onStartupState?.(state());
     let result: Promise<number>;
     try {
       result = Promise.resolve(input.run(loop));
@@ -265,7 +279,7 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
     })();
   };
 
-  if (input.standby === undefined) begin();
+  if (input.standby === undefined) begin(born);
   else settleDone();
 
   const tick = (at: Date): void => {
@@ -310,8 +324,7 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
     // leaves again re-arms and waits for the next beat, so the repair cadence is the heartbeat,
     // never a hot spin.
     if (restartPending && !inFlight) {
-      phase = 'starting';
-      begin();
+      begin(now());
     }
     const ms = at.getTime();
     for (const waiter of [...waiters]) {
@@ -321,21 +334,23 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
     }
   };
 
-  const state = (): HostedWatchState => ({
-    routeId: routeId(input.route),
-    root: input.route.root,
-    team: input.route.team,
-    session: input.route.session,
-    phase,
-    startedAt,
-    lastCycleAt,
-    lastCycleOutcome,
-    cycles,
-    failures,
-    effects: effectsOf(),
-    required,
-    why,
-  });
+  function state(): HostedWatchState {
+    return {
+      routeId: routeId(input.route),
+      root: input.route.root,
+      team: input.route.team,
+      session: input.route.session,
+      phase,
+      startedAt,
+      lastCycleAt,
+      lastCycleOutcome,
+      cycles,
+      failures,
+      effects: effectsOf(),
+      required,
+      why,
+    };
+  }
 
   /**
    * The diagnostic entry: it ends the run in flight and nothing else. A standby, a stopped host
@@ -381,6 +396,7 @@ export function createHostedWatch(input: HostedWatchInput): HostedWatch {
   return {
     route: input.route,
     state,
+    startupProgressAt: () => phase === 'starting' && faultDiagnostic === undefined ? startupProgressAt : null,
     tick,
     fault,
     stop,

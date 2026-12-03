@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { verifiedOf } from '../src/approve/approval.ts';
 import { runStatus } from '../src/commands/status.ts';
+import { cliHookSettingsPath } from '../src/launch/cli-hook.ts';
 import { runWatch, type WatchSources } from '../src/commands/watch.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import type { TeamFile } from '../src/file/types.ts';
@@ -289,4 +290,134 @@ test('temporary seats also have queue depths and rate-limit state', async () => 
   const io = testIo(root, { kind: 'owner' });
   await runStatus(['--file', file, '--json'], io, { live: () => live, branch: () => 'main', standing: () => verifiedOf(team, text, root), now: () => new Date(), home });
   expect(JSON.parse(io.out).rows.find((row: { name: string }) => row.name === 'helper')).toMatchObject({ queue_depth: 1, state: 'blocked: quota, resets at 11:00, temporary' });
+});
+
+test('status shows a full context and a paused seat whose wakes are held', async () => {
+  // The two screens that hold a typed wake read as what they are, never as a free prompt, and a
+  // paused seat's row says its wakes wait for the resume (src/watch/wake-pause.ts).
+  live.screens['first:pane'] = `❯ team: 2 unread messages waiting\n  ⎿  Prompt is too long · automatic compaction failed: API Error: 500 boom\n\n${idle}`;
+  live.screens['lead:pane'] = `❯ team: 1 unread message waiting\n  ⎿  Prompt is too long · automatic compaction failed: API Error: Request rejected (429) · [1310][Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-11-29 16:33:28][x] · /clear to start fresh\n\n${idle}`;
+  updateState(join(root, '.agents'), (state) => {
+    state.seat_pauses = { second: { by: 'lead', at: '2026-11-26T11:59:46Z', stops: [{ seat: 'second' }] } };
+  });
+  const sources = { live: () => live, branch: () => 'main', standing: () => verifiedOf(team, text, root), now: () => new Date(), home };
+  const json = testIo(root, { kind: 'owner' });
+  await runStatus(['--file', file, '--json'], json, sources);
+  const rows = JSON.parse(json.out).rows as { name: string; state: string }[];
+  expect(rows.find((row) => row.name === 'first')?.state).toBe('blocked (context full: compaction failed, needs a fresh start)');
+  expect(rows.find((row) => row.name === 'second')?.state).toBe('idle, paused — wakes held');
+  // A turn that failed on its model (md3io's Kimi seat, 2026-11-28): blocked, never finished.
+  live.screens['second:pane'] = readFileSync(new URL('./fixtures/fallback-reads/claude-code/model-fault-kimi-ansi.txt', import.meta.url), 'utf8');
+  live.agents.find((agent) => agent.name === 'second')!.status = 'done';
+  const again = testIo(root, { kind: 'owner' });
+  await runStatus(['--file', file, '--json'], again, sources);
+  expect((JSON.parse(again.out).rows as { name: string; state: string }[]).find((row) => row.name === 'second')?.state).toBe('blocked (model error), paused — wakes held');
+  // Out of quota as well: the reset the row names, read as printed (it carries no zone).
+  expect(rows.find((row) => row.name === 'lead')?.state).toBe('blocked (context full and out of quota: compaction failed on the usage limit, resets at 2026-11-29 16:33:28)');
+});
+
+test('a report addressed to two recipients is one line in the log', async () => {
+  // Seen live on 2026-11-28: a rate limit is reported to the operator and to the owner, and the
+  // watch logged the same sentence twice in the same millisecond. It is one line now.
+  const wall = `❯ team: 1 unread message waiting\n  ⎿  API Error: Request rejected (429) · [1310][Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-11-29 16:33:28][x]\n\n${idle}`;
+  live.screens['second:pane'] = wall;
+  let now = 0;
+  let tick = 0;
+  const sources: WatchSources = withHostedLoop({
+    live: () => live, machine: () => machine, standing: () => verifiedOf(team, text, root), readChecks: () => [],
+    screen: (pane) => live.screens[pane] ?? null,
+    status: (pane) => live.agents.find((agent) => agent.pane === pane)?.status ?? null,
+    foreground: () => ['claude'], typeText: () => true, pressEnter: () => true,
+    sleep: async (ms) => { now += ms; }, notify: () => {}, now: () => new Date(now),
+    wait: async () => { tick++; now += 1000; return tick < 3; },
+    alive: () => false, pid: 987654321, home,
+  });
+  const io = testIo(root, { kind: 'owner' });
+  expect(await runWatch(['--file', file, '--no-notify'], io, sources), io.err).toBe(0);
+  const log = readFileSync(join(root, '.agents/team.log'), 'utf8').split('\n').filter((line) => line.includes('second is out of quota'));
+  expect(log).toHaveLength(1);
+  expect(log[0]).toContain('resets at 2026-11-29 16:33:28');
+});
+
+test('status names TeamCLI\'s own leftover exit text, and a person\'s draft as unsent text', async () => {
+  // A typed stop's `/exit` left in a box (2026-11-22 on) is TeamCLI's own, never a person's input.
+  live.screens['first:pane'] = claudeBox('/exit');
+  live.screens['second:pane'] = claudeBox('/exit after the tests pass');
+  const sources = { live: () => live, branch: () => 'main', standing: () => verifiedOf(team, text, root), now: () => new Date(), home };
+  const json = testIo(root, { kind: 'owner' });
+  await runStatus(['--file', file, '--json'], json, sources);
+  const rows = JSON.parse(json.out).rows as { name: string; state: string }[];
+  expect(rows.find((row) => row.name === 'first')?.state).toBe("idle (TeamCLI's own exit text, left by an earlier typed stop; the watch clears it)");
+  expect(rows.find((row) => row.name === 'second')?.state).toBe('idle (unsent text)');
+});
+
+test('the watch pass reports a person\'s draft, never TeamCLI\'s own leftover exit text', () => {
+  live.screens['first:pane'] = claudeBox('/exit');
+  live.screens['second:pane'] = claudeBox('a draft somebody is writing');
+  const memory = newMemory();
+  cycle(memory, 0);
+  const later = cycle(memory, (team.watch.unsentAfter + 1) * 1000).reports.map((report) => report.key);
+  expect(later).toContain('unsent:second');
+  expect(later).not.toContain('unsent:first');
+});
+
+test('the watch tells the lead once of a running seat whose settings file carries no command guard', async () => {
+  // A seat launched with a settings file that names no guard (src/launch/guard-check.ts): only a
+  // relaunch gives it the installed guard, and the lead hears it once, not every pass.
+  const unguarded = cliHookSettingsPath(join(root, '.agents'), 'acme', 'second')!;
+  mkdirSync(join(unguarded, '..'), { recursive: true });
+  writeFileSync(unguarded, JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'true' }] }] } }));
+  updateState(join(root, '.agents'), (state) => {
+    const session = (state.sessions.acme ??= emptySession());
+    session.seats.second = { stage: 'ready', pane: 'second:pane', workspace: 'second', launch_line: `claude --settings ${unguarded}` } as never;
+  });
+  let now = 0;
+  let tick = 0;
+  const sources: WatchSources = withHostedLoop({
+    live: () => live, machine: () => machine, standing: () => verifiedOf(team, text, root), readChecks: () => [],
+    screen: (pane) => live.screens[pane] ?? null,
+    status: (pane) => live.agents.find((agent) => agent.pane === pane)?.status ?? null,
+    foreground: () => ['claude'], typeText: () => true, pressEnter: () => true,
+    sleep: async (ms) => { now += ms; }, notify: () => {}, now: () => new Date(now),
+    wait: async () => { tick++; now += 1000; return tick < 3; },
+    alive: () => false, pid: 987654321, home,
+  });
+  const io = testIo(root, { kind: 'owner' });
+  expect(await runWatch(['--file', file, '--no-notify'], io, sources), io.err).toBe(0);
+  const told = readFileSync(join(root, '.agents/team.log'), 'utf8').split('\n').filter((line) => line.includes('second: its settings file carries no command guard; relaunch this seat (team restart second)'));
+  expect(told).toHaveLength(1);
+});
+
+test('a seat whose pane lost its host name is reported unnamed, not gone', () => {
+  // tester-codex (floor, 2026-11-28): the watch said "was running and is gone" while its own
+  // launched Codex still ran in its recorded pane, unnamed after a host restore.
+  const second = live.agents.find((agent) => agent.name === 'second')!;
+  second.name = null;
+  live.processes = { [second.pane]: { shell: 70, foreground: [71] } };
+  const state = emptySession();
+  state.seats.second = { stage: 'ready', pane: second.pane, workspace: 'second', launched: { shell: 70, cli: [71] } } as never;
+  const result = pass({ team, watch: team.watch, state, live, machine, now: 0, memory: newMemory(), queueDepths: { lead: 0, first: 0, second: 0 }, queueBacklog: null });
+  const said = result.reports.filter((report) => report.key === 'missing:second').map((report) => report.text);
+  expect(said).toEqual([`second lost its herdr name: its own launched process still runs in ${second.pane}; team up second renames it back`]);
+  // Another process on that pane is still a seat that is gone.
+  live.processes = { [second.pane]: { shell: 70, foreground: [72] } };
+  const other = pass({ team, watch: team.watch, state, live, machine, now: 0, memory: newMemory(), queueDepths: { lead: 0, first: 0, second: 0 }, queueBacklog: null });
+  expect(other.reports.filter((report) => report.key === 'missing:second').map((report) => report.text)).toEqual(['second was running and is gone (its pane closed, or its CLI ended)']);
+});
+
+test('the watch distinguishes a pre-boot missing seat from a missing seat launched this boot', () => {
+  live.agents = live.agents.filter((agent) => agent.name === 'lead');
+  const state = emptySession();
+  state.seats.first = { stage: 'ready', pane: 'first:pane', pane_shell_start: 10_000 };
+  state.seats.second = {
+    stage: 'ready', pane: 'second:pane', pane_shell_start: 10_000, launched: { shell: 10, cli: [11], cli_start: [30_000] },
+  };
+  const result = pass({
+    team, watch: team.watch, state, live, machine, now: 40_000, machineBootAt: 20_000, memory: newMemory(),
+  });
+  const missing = result.reports.filter((report) => report.key.startsWith('missing:')).map((report) => report.text);
+  expect(missing).toEqual([
+    'first has not returned since the machine restarted',
+    'second was running and is gone (its pane closed, or its CLI ended)',
+  ]);
 });

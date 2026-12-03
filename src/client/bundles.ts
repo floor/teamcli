@@ -74,6 +74,7 @@ const OP_PHRASES: Readonly<Record<BundleOp, (seats: readonly string[], file: str
   check: () => 'check the team',
   feed: () => 'read the feed',
   messages: () => 'read its messages',
+  events: () => 'follow its change events (no message text)',
   send: (seats) => `send to ${seats.length === 0 ? 'no seat' : seats.join(', ')}`,
   up: (_seats, file) => `start${file !== null ? ` (file ${file})` : ''}`,
   down: () => 'stop',

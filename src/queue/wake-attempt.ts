@@ -34,7 +34,8 @@ const ORDER: AttemptStateName[] = ['prepared', 'emitted', 'confirmed', 'uncertai
 
 export type AttemptScope = { root: string; session: string; seat: string; incarnation: string };
 
-export type AttemptTarget = { msg_id: string; seq: number | null };
+/** `wake_line`: the exact line this attempt types, so a later pass can tell it from anyone's text. */
+export type AttemptTarget = { msg_id: string; seq: number | null; wake_line?: string };
 
 export type AttemptPayload = AttemptScope & {
   v: 1;
@@ -173,6 +174,19 @@ export function attemptGate(scope: AttemptScope, target: AttemptTarget, home: st
   return { kind: 'open', enforced: true, create };
 }
 
+/** How many of a seat's latest typed lines a later pass compares its box with. */
+const LEFTOVER_LINES = 16;
+
+/** The exact lines this seat's process was sent, newest first: the only text a later pass may
+ *  take out of its box. An attempt that never reached `emitted` put no key in the pane. */
+export function sentWakeLines(scope: AttemptScope, home: string): string[] {
+  const attempts = attemptsOf(scope, home) ?? [];
+  const lines = attempts
+    .filter((attempt) => attempt.state !== 'prepared' && typeof attempt.target.wake_line === 'string')
+    .map((attempt) => attempt.target.wake_line!);
+  return [...new Set(lines.reverse())].slice(0, LEFTOVER_LINES);
+}
+
 /** The token text embedded in a wake line, so scrollback can prove the line was typed. */
 export function tokenText(token: string): string {
   return `[w:${token}]`;
@@ -198,13 +212,14 @@ export function prepareAttempt(scope: AttemptScope, target: AttemptTarget, home:
 
 /** Prepares an attempt under the gate's `create` answer. `none` records nothing and returns null:
  *  the caller types as before E6 (only the existing fences, already checked by the gate, apply). */
-export function prepareAttemptAs(scope: AttemptScope, target: AttemptTarget, home: string, create: 'enforce' | 'shadow' | 'none', faults?: DurableFaults): AttemptHandle | null {
+export function prepareAttemptAs(scope: AttemptScope, target: AttemptTarget, home: string, create: 'enforce' | 'shadow' | 'none', faults?: DurableFaults, lineFor?: (token: string) => string): AttemptHandle | null {
   if (create === 'none') return null;
   const enforced = create === 'enforce';
   const existing = attemptsOf(scope, home);
   if (existing === null && enforced) return null;
   const n = (existing ?? []).reduce((max, a) => Math.max(max, a.n), 0) + 1;
-  const attempt: Attempt = { n, state: 'prepared', target, token: randomBytes(2).toString('hex'), at: new Date().toISOString() };
+  const token = randomBytes(2).toString('hex');
+  const attempt: Attempt = { n, state: 'prepared', target: lineFor === undefined ? target : { ...target, wake_line: lineFor(token) }, token, at: new Date().toISOString() };
   const prepared = writeState(scope, attempt, 'prepared', home, faults);
   if (prepared !== 'created' && enforced) return null;
   let emitted = false;

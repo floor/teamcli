@@ -202,6 +202,7 @@ export function labOfRunningModel(line: string | undefined): string | undefined 
   const text = line.toLowerCase();
   if (/\bdeepseek\b/.test(text)) return 'deepseek';
   if (/\bglm\b|\bzai\b|zhipu/.test(text)) return 'zai';
+  if (/\bkimi\b|\bmoonshot\b/.test(text)) return 'moonshot';
   if (/\bgrok\b/.test(text)) return 'xai';
   if (/\bgemini\b/.test(text)) return 'google-gemini';
   if (/\bgpt\b|\bcodex\b|\bopenai\b/.test(text)) return 'openai';
@@ -245,6 +246,7 @@ export function payingAccountOf(seat: SeatLike, runningModel?: string): string {
       // The launcher answers only when the running line names no maker: a stale file's launcher
       // is the last resort, not the first answer.
       if (/\bclaude-glm\.sh\b/.test(seat.launch)) return 'zai';
+      if (/\bclaude-kimi\.sh\b/.test(seat.launch)) return 'moonshot';
       if (/\bclaude-deepseek\.sh\b/.test(seat.launch)) return 'deepseek';
       return 'anthropic';
     }

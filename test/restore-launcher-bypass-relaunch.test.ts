@@ -172,6 +172,8 @@ type Trace = {
   runs: { pane: string; command: string }[];
   renamed: { pane: string; name: string }[];
   managed: { dir: string; seat: string }[];
+  /** Every stop signal, as `pid:SIGNAL`. */
+  signals: string[];
 };
 
 type Scene = {
@@ -193,7 +195,7 @@ type Scene = {
 };
 
 function sources(scene: Scene = {}): { sources: UpSources; trace: Trace } {
-  const trace: Trace = { created: [], closed: [], typed: [], runs: [], renamed: [], managed: [] };
+  const trace: Trace = { created: [], closed: [], typed: [], runs: [], renamed: [], managed: [], signals: [] };
   let exited = false;
   // After the relaunch the pane shows the fresh CLI's clean idle prompt.
   let relaunched = false;
@@ -243,7 +245,8 @@ function sources(scene: Scene = {}): { sources: UpSources; trace: Trace } {
     agentPanes: () => [PANE],
     agents,
     workspacePanes: (_session, workspace) => (workspace === SPACE ? [PANE] : null),
-    paneText: () => (relaunched ? CLEAN : scene.screen ?? IDLE),
+    // Its CLI gone, the pane is its shell at an empty prompt until a line runs there.
+    paneText: () => (exited ? '~/acme\n❯ ' : relaunched ? CLEAN : scene.screen ?? IDLE),
     foreground: () => (exited ? ['zsh'] : ['claude']),
     processInfo: (_session, pane) => {
       if (pane === PANE) {
@@ -254,6 +257,31 @@ function sources(scene: Scene = {}): { sources: UpSources; trace: Trace } {
       if (pane === PANE && scene.process !== undefined) return scene.process;
       if (pane === PANE && exited) return { shell: RESTORED.shell, foreground: [RESTORED.shell] };
       return RESTORED;
+    },
+    // The stop types nothing: it signals the restored pane's own CLI pid (the pane's reading,
+    // never the record's pre-restore pids), and the pane is then its shell alone. Read without
+    // counting, so a scene's process-read hook sees the plan's and execution's reads only.
+    stopIo: (_session, pane) => {
+      let at = 0;
+      const paneNow = (): PaneProcesses | null => {
+        if (pane === OLD_PANE) return null;
+        if (pane === PANE && scene.process !== undefined) return scene.process;
+        if (pane === PANE && exited) return { shell: RESTORED.shell, foreground: [RESTORED.shell] };
+        return RESTORED;
+      };
+      return {
+        processes: paneNow,
+        startOf: () => null,
+        readProcess: (pid) => ({ ppid: paneNow()?.shell ?? 0, name: pid === RESTORED.shell ? 'zsh' : 'claude' }),
+        namedHere: () => (agentsRaw() ?? []).some((agent) => agent.pane === pane && agent.name === SEAT),
+        signal(pid, signal) {
+          trace.signals.push(`${pid}:${signal}`);
+          if (pane === PANE && scene.process === undefined) exited = true;
+          return true;
+        },
+        sleep: async (ms) => { at += ms; },
+        now: () => at,
+      };
     },
     codexEndpoint: {
       async managed(input) {
@@ -326,7 +354,8 @@ test('a restored DeepSeek wrapper seat is relaunched in place through its own li
   const made = sources({ name: SEAT });
   const io = testIo(root, { kind: 'owner' });
   expect(await runUp([], io, made.sources), said(io)).toBe(0);
-  expect(made.trace.typed).toEqual(['/exit']);
+  expect(made.trace.typed).toEqual([]);
+  expect(made.trace.signals).toEqual(['201:SIGTERM']);
   expect(made.trace.closed).toEqual([]);
   expect(made.trace.created.filter((label) => label === SEAT)).toEqual([]);
   expect(seatRuns(made.trace)).toHaveLength(1);
@@ -347,7 +376,8 @@ test('a restored wrapper seat at a clean idle prompt is relaunched: the bypass i
   const made = sources({ name: SEAT, screen: CLEAN });
   const io = testIo(root, { kind: 'owner' });
   expect(await runUp([], io, made.sources), said(io)).toBe(0);
-  expect(made.trace.typed).toEqual(['/exit']);
+  expect(made.trace.typed).toEqual([]);
+  expect(made.trace.signals).toEqual(['201:SIGTERM']);
   expect(seatRuns(made.trace)).toHaveLength(1);
   expect(seatRuns(made.trace)[0]?.command).toContain('claude-deepseek.sh');
 });
@@ -442,7 +472,8 @@ describe('round 3: structure triggers the relaunch, screen text never does', () 
     const made = sources({ name: SEAT, screen: LIVE_FAULT });
     const io = testIo(root, { kind: 'owner' });
     expect(await runUp([], io, made.sources), said(io)).toBe(0);
-    expect(made.trace.typed).toEqual(['/exit']);
+    expect(made.trace.typed).toEqual([]);
+    expect(made.trace.signals).toEqual(['201:SIGTERM']);
     expect(seatRuns(made.trace)).toHaveLength(1);
     expect(seatRuns(made.trace)[0]?.command).toContain('claude-deepseek.sh');
     expect(seatRuns(made.trace)[0]?.command).toContain(`--resume ${THREAD}`);
@@ -493,7 +524,8 @@ describe('round 3: structure triggers the relaunch, screen text never does', () 
     const made = sources({ name: SEAT, screen: LIVE_FAULT });
     const io = testIo(root, { kind: 'owner' });
     expect(await runUp([], io, made.sources), said(io)).toBe(0);
-    expect(made.trace.typed).toEqual(['/exit']);
+    expect(made.trace.typed).toEqual([]);
+    expect(made.trace.signals).toEqual(['201:SIGTERM']);
     expect(seatRuns(made.trace)).toHaveLength(1);
     expect(seatRuns(made.trace)[0]?.pane).toBe(PANE);
     expect(seatRuns(made.trace)[0]?.command).toContain(`--resume ${THREAD}`);
@@ -521,7 +553,9 @@ describe('a restored wrapper seat in another conversation, in its own worktree',
     const made = sources({ name: null, session: OTHER_THREAD, screen: CLEAN, cwd: seatFolder() });
     const io = testIo(root, { kind: 'owner' });
     expect(await runUp([], io, made.sources), said(io)).toBe(0);
-    expect(made.trace.typed.filter((text) => text === '/exit')).toHaveLength(1);
+    // One stop: nothing typed, one SIGTERM to the restored CLI.
+    expect(made.trace.typed).toEqual([]);
+    expect(made.trace.signals).toEqual(['201:SIGTERM']);
     expect(seatRuns(made.trace)).toHaveLength(1);
     expect(seatRuns(made.trace)[0]?.command).toContain(OTHER_THREAD);
     expect(seatRuns(made.trace)[0]?.command).not.toContain(THREAD);

@@ -20,7 +20,7 @@ test('status reads panes and calls no writing function', async () => {
   expect(parsed.err).toBe('');
   expect(parsed.code).toBe(1);
   expect(parsed.out).toContain('team acme, session "acme-web"');
-  expect(parsed.out).toMatch(/lead\s+idle\s+Claude Opus 5\.5\s+%1/);
+  expect(parsed.out).toMatch(/lead\s+ready\s+Claude Opus 5\.5\s+%1/);
   // Exactly the readers, in order, each pane read on the one window `status` and the watch share
   // — every writing function would have thrown, so the record holding none is the whole claim.
   expect(parsed.calls).toEqual([

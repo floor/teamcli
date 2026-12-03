@@ -1,6 +1,6 @@
 // rfc-event-comms E7b (R3.4): the one re-send scheduler. Every stamped record that is not settled
 // is offered again through the seat's current adapter after its backoff (60 s, doubling, capped at
-// 30 minutes, no attempt cap, no last day), whatever leg the seat takes: a Codex seat's native
+// 30 minutes, with two automatic reoffers), whatever leg the seat takes: a Codex seat's native
 // queue, a profile's typed wake (the watch's own guarded one), the cross-session socket, the
 // webhook, the development channel, or none at all (a drop-only seat, whose next copy is its own
 // next inbox read). Only an ack, a reply or a clearance settles a record; a dark root has nothing
@@ -22,7 +22,7 @@ import { cliHookSettingsPath } from '../src/launch/cli-hook.ts';
 import { listenerPath, readMessage } from '../src/mcp/inbox.ts';
 import { runMcpServe } from '../src/mcp/serve.ts';
 import { activate, type FloorActor } from '../src/queue/floor.ts';
-import { attemptLedger, backoffMs, copyHistory, EXPOSURES, reserveAttempt, resendDue, takeCopyNumber } from '../src/queue/handover.ts';
+import { attemptLedger, backoffMs, copyHistory, EXPOSURES, rereadDue, reserveAttempt, resendDue, takeCopyNumber } from '../src/queue/handover.ts';
 import { seatMailDirIn } from '../src/queue/mail-tree.ts';
 import { channelOwnsSeat, resendCandidates, resendPass, reserveDue, type ResendSeat } from '../src/queue/resend.ts';
 import { registerAgent } from '../src/registry/agents.ts';
@@ -133,7 +133,9 @@ const AGY_IDLE = readFileSync(join(import.meta.dir, 'fixtures', 'antigravity', '
 /** The one pointer line a re-send types to the agy seat with one message waiting. */
 const AGY_POINTER = 'team: 1 unread message waiting — read them all with: team drops --read --seat agy';
 
-const headerOf = (text: string | undefined): string => (text ?? '').split('\n')[0] ?? '';
+/** A copy's delivery line: the last line naming its message and number, after the content. */
+// The delivery line, without the signed sender line a copy carries after it (` · from …`).
+const headerOf = (text: string | undefined): string => ((text ?? '').split('\n').filter((line) => RESEND_NOTE.test(line)).at(-1) ?? '').replace(/ · from .*$/, '');
 const numberOf = (text: string | undefined): number | null => {
   const match = RESEND_NOTE.exec(headerOf(text));
   return match === null ? null : Number(match[1]);
@@ -152,7 +154,33 @@ function adapter(at: World, host: SendHost, cli: string, seat: string, dropDir: 
   return (id: string) => send.resendStampedRecord({ host: rest, dir: at.dir, root: at.root, project: team.project, session: SESSION, seat, cli, dropDir, id, team });
 }
 
-describe('the schedule: from the delivery history, 60 s doubling to 30 minutes, no cap, no last day', () => {
+describe('the schedule: two automatic reoffers from the delivery history', () => {
+  test('an unacknowledged message stops after two automatic reoffers even when both fail', async () => {
+    const at = made(['native']);
+    activateRoot(at);
+    const dropDir = stamped(at, 'native', ID);
+    const seat = seatOf(at, dropDir, 'native');
+    const offer = async () => null;
+    const first = Date.now() + 2 * MIN;
+    expect(await resendPass(seat, first, offer, 'watch')).toHaveLength(1);
+    expect(await resendPass(seat, first + 3 * MIN, offer, 'channel')).toHaveLength(1);
+    const later = first + 24 * 60 * MIN;
+    expect(await resendPass(seat, later, offer, 'watch')).toHaveLength(0);
+    expect(reserveDue({ ...seat, unproven: () => true }, ID, later, 'watch')).toBeNull();
+    expect(reserveDue({ ...seat, admit: () => true }, ID, later, 'channel')).toBeNull();
+    expect(existsSync(join(stampedFolder(at, 'native'), ID))).toBe(true);
+  });
+
+  test('the turn-start hook stops presenting the body after three handoffs, and an explicit read can still serve it', () => {
+    const at = made(['drop']);
+    activateRoot(at);
+    const dropDir = stamped(at, 'helper', ID);
+    const folder = stampedFolder(at, 'helper');
+    for (const n of [1, 2, 3]) expect(takeCopyNumber(dropDir, ID, 'read')).toBe(n);
+    expect(rereadDue(folder, ID, Date.now() + 24 * 60 * MIN)).toBe(false);
+    expect(readMessage({ dropDir, root: at.root, session: SESSION, seat: 'helper' }, ID, at.home).ok).toBe(true);
+  });
+
   test('the send\'s delivery is attempt one; a copy only moves the clock; each scheduler attempt doubles the wait', async () => {
     const at = made(['native']);
     activateRoot(at);
@@ -173,7 +201,7 @@ describe('the schedule: from the delivery history, 60 s doubling to 30 minutes, 
     expect([1, 2, 3, 4, 5, 6, 10, 40].map(backoffMs)).toEqual([60_000, 120_000, 240_000, 480_000, 960_000, 1_800_000, 1_800_000, 1_800_000]);
   });
 
-  test('copy 1, then an offer that carried nothing: the next waits 120 s, then 240 s; no cap', async () => {
+  test('copy 1, then an offer that carried nothing: the next waits 120 s and ends the retries', async () => {
     const at = made(['native']);
     activateRoot(at);
     const dropDir = stamped(at, 'native', ID);
@@ -193,14 +221,12 @@ describe('the schedule: from the delivery history, 60 s doubling to 30 minutes, 
     expect(offers).toHaveLength(2);
     let t = t0 + 120_500 + 240_500;
     await resendPass(seat, t, none, 'test');
-    expect(offers).toHaveLength(3);
     for (let n = 0; n < 20; n += 1) {
       t += 30 * MIN + 1_000;
       await resendPass(seat, t, none, 'test');
     }
-    expect(offers).toHaveLength(23);
-    expect(resendDue(folder, ID, t + 29 * MIN, null)).toBe(false);
-    expect(resendDue(folder, ID, t + 30 * MIN + 1_000, null)).toBe(true);
+    expect(offers).toHaveLength(2);
+    expect(resendDue(folder, ID, t + 30 * MIN + 1_000, null, true)).toBe(false);
   });
 
   test('a crash after the reservation and before the offer still counts and spaces the attempt', () => {
@@ -294,12 +320,12 @@ describe('the schedule: from the delivery history, 60 s doubling to 30 minutes, 
     // A reservation by the channel server starts the clock at its own time.
     const k = reserveAttempt(folder, ID, 'channel', Date.now() - 10_000);
     expect(k).toBe(1);
+    expect(resendDue(folder, ID, Date.now() + backoffMs(2) - 15_000, null)).toBe(false);
+    expect(resendDue(folder, ID, Date.now() + backoffMs(2), null)).toBe(true);
     // The newest offer is that attempt; a pointer reserved after it is the newest (not channel).
     expect(reserveAttempt(folder, ID, 'watch', Date.now())).toBe(2);
     expect(resendCandidates({ ...seat, unproven: () => true }, Date.now())).toEqual([]);
-    // Without a change, the one clock is the backoff from the newest attempt: 240 s after two attempts.
-    expect(resendDue(folder, ID, Date.now() + backoffMs(3) + 1, null)).toBe(true);
-    expect(resendDue(folder, ID, Date.now() + backoffMs(3) - 5_000, null)).toBe(false);
+    expect(resendDue(folder, ID, Date.now() + backoffMs(3) + 1, null, true)).toBe(false);
   });
 
   test('a dark root has no stamped folder: nothing is a candidate and nothing is offered', async () => {
@@ -1039,6 +1065,79 @@ seats:
       // This listener's own push is not re-offered by it again: the watch's pointer is next.
       await new Promise((resolve) => setTimeout(resolve, 200));
       expect(notices(stream.replies)).toHaveLength(2);
+    } finally {
+      stream.end();
+      await running;
+    }
+  });
+
+  test('its own push, never acknowledged, is offered again on the channel past the 90 s deadline, on the capped backoff, and the trace says so', async () => {
+    // The live sequence: `sent (channel)`, no ack, and nothing more for 14 hours. Only the pane's
+    // typed pointer could follow, and a pane that never read as an empty prompt never took it.
+    const at = channelPlace();
+    activateRoot(at);
+    const io = testIo(at.root, { kind: 'seat', name: 'lead', pane: 'pane-lead', session: SESSION });
+    const stream = feed();
+    const running = runMcpServe({ seat: 'lead', session: SESSION, redeliverMs: 20 }, io, stream, { home: at.home });
+    try {
+      await until(() => existsSync(listenerPath(at.dropDir)));
+      const payload: RecordPayload = {
+        kind: 'message', id: ID, to: 'lead', to_id: at.leadId, root: at.root, session: SESSION, at: new Date().toISOString(),
+        body: 'from a worker — admitted by: the owner\n\nplease ack', from: 'worker', from_id: at.workerId, rule: 'the owner', thread: ID,
+      };
+      mkdirSync(at.dropDir, { recursive: true, mode: 0o700 });
+      expect(writeRecord(at.dropDir, signRecord(stampedPayload(payload, at.home), at.home)).ok).toBe(true);
+      await until(() => notices(stream.replies).length >= 1);
+      expect(headerOf(notices(stream.replies)[0])).toBe(`message ${ID} · delivery 1`);
+      // Inside the deadline this server stays quiet.
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(notices(stream.replies)).toHaveLength(1);
+      // The push is now two minutes old and nobody acknowledged it.
+      const folder = seatFolderOf(at.dropDir, ID);
+      const then = new Date(Date.now() - 2 * MIN);
+      utimesSync(join(folder, EXPOSURES, ID, '1'), then, then);
+      utimesSync(join(folder, ID), then, then);
+      await until(() => notices(stream.replies).length >= 2, 400);
+      expect(notices(stream.replies)).toHaveLength(2);
+      expect(headerOf(notices(stream.replies)[1]).split(' — ')[0]).toBe(`message ${ID} · delivery 2`);
+      // The next one waits its backoff: no storm.
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(notices(stream.replies)).toHaveLength(2);
+      const history = readHistory('acme', at.root, at.home);
+      if (!history.ok) throw new Error(history.reason);
+      expect(history.entries.filter((one) => one.id === ID && one.note === 'not acknowledged; re-sent on the channel' && one.via === 'channel' && one.outcome === 'awaiting receipt')).toHaveLength(1);
+    } finally {
+      stream.end();
+      await running;
+    }
+  });
+
+  test('its own overdue push is not re-offered to a process that runs without the channel flag', async () => {
+    const at = channelPlace();
+    activateRoot(at);
+    const io = testIo(at.root, { kind: 'seat', name: 'lead', pane: 'pane-lead', session: SESSION });
+    const stream = feed();
+    const running = runMcpServe({ seat: 'lead', session: SESSION, redeliverMs: 20 }, io, stream, { home: at.home });
+    try {
+      await until(() => existsSync(listenerPath(at.dropDir)));
+      const payload: RecordPayload = {
+        kind: 'message', id: ID, to: 'lead', to_id: at.leadId, root: at.root, session: SESSION, at: new Date().toISOString(),
+        body: 'from a worker — admitted by: the owner\n\nplease ack', from: 'worker', from_id: at.workerId, rule: 'the owner', thread: ID,
+      };
+      mkdirSync(at.dropDir, { recursive: true, mode: 0o700 });
+      expect(writeRecord(at.dropDir, signRecord(stampedPayload(payload, at.home), at.home)).ok).toBe(true);
+      await until(() => notices(stream.replies).length >= 1);
+      const statePath = join(at.root, '.agents', 'team.state.json');
+      const state = JSON.parse(readFileSync(statePath, 'utf8')) as { sessions: Record<string, { seats: Record<string, Record<string, unknown>> }> };
+      state.sessions[SESSION]!.seats.lead!.channel_launch = false;
+      writeFileSync(statePath, JSON.stringify(state));
+      const folder = seatFolderOf(at.dropDir, ID);
+      const then = new Date(Date.now() - 2 * MIN);
+      utimesSync(join(folder, EXPOSURES, ID, '1'), then, then);
+      utimesSync(join(folder, ID), then, then);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(notices(stream.replies)).toHaveLength(1);
+      expect(attemptLedger(folder, ID).attempts).toBe(0);
     } finally {
       stream.end();
       await running;

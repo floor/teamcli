@@ -180,9 +180,9 @@ export type ChoresChildMessage =
   | { type: 'note'; text: string }
   | { type: 'stopped'; why: string };
 
-/** One frame's bound in each direction. A frame past it is a protocol fault, not a message: the
- *  only bulk the contract carries is per-root notes, which are a handful of lines. */
+/** One frame's bound, excluding the newline delimiter. Child output is measured in UTF-8 bytes. */
 export const CHORES_FRAME_LIMIT = 64 * 1024;
+export const CHORES_FRAME_NOTICE_MS = 60_000;
 
 const PRESENCE_CHANNELS = new Set<string>(['connecting', 'connected', 'unknown', 'gone', 'stopped']);
 const PRESENCE_STREAMS = new Set<string>(['uninitialized', 'initialized', 'lost']);

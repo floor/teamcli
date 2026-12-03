@@ -124,6 +124,7 @@ describe('checkLogin with fake command results', () => {
       startupReads: [],
       mcpInbox: null,
       settings: null,
+      liveEffort: { kind: 'none' },
       typedWake: null,
       typedWakeSettleMs: null,
       readHint: null,

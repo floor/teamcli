@@ -22,6 +22,10 @@ only when it covers every team being forgotten, not the caller's folder. `--requ
 <text>` is the short reason the card shows) and removes nothing, including when that charter
 covers the teams; the owner answers on the owner page. `--approval` runs that answer once. A
 signed always rule for `team-forget` admits the run only when it covers every team being forgotten.
+With dev mode on, a team's placed lead may forget its own team, and the main orchestrator a team
+under it, with the `dev mode continues` warning and an audit line; every team in the list must
+admit the caller ([development mode](development-mode.md)). Such a caller's `--request` records no
+card: it is told to run the line without `--request`.
 A run with no terminal and no such answer is refused:
 `team forget: only the owner runs this, from a terminal outside herdr`.
 
@@ -56,7 +60,9 @@ admits anyone else only when it covers every team being forgotten, not the calle
 (--reason <text> is the short reason the card shows) and removes nothing, including when that
 charter covers the teams; --approval <request-id> runs it once the owner has answered on the owner page.
 One card and one Touch ID cover the whole list. A signed always rule for team-forget admits the
-run only when it covers every team being forgotten.
+run only when it covers every team being forgotten. With dev mode on, a team's placed lead forgets
+its own team and the main orchestrator a team under it, with a warning; their --request records no
+card and says to run the line without it.
 
 Exits 0 when the records are removed or a request is recorded, 1 when it is refused or a record
 is not there, 2 when the invocation can't be read.

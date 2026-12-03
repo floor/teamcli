@@ -10,6 +10,7 @@ import { currentCodexRecipe, seatPins, seatPinWords } from '../launch/features.t
 import {
   appendOnLaunchLine,
   appendPositionalOnLaunchLine,
+  cliArgumentBodyOf,
   cliBodyOn,
   cliWordListOf,
   isShellName,
@@ -23,7 +24,7 @@ import {
 import { DialectError, compilePattern } from '../watch/dialect.ts';
 import { loadProfileModule } from './module-loader.ts';
 import type { ComposeProfile } from './compose.ts';
-import { shippedEfforts } from './efforts.ts';
+import { effortRank, launchEffortLevels, shippedEfforts } from './efforts.ts';
 import { WINDOWS, type QuotaPattern, type WindowName } from './quota.ts';
 import { YamlError, parseYaml, type YamlEntry, type YamlNode } from '../yaml.ts';
 import { MESSAGE_HINT_MAX } from '../settings/message-display.ts';
@@ -56,6 +57,10 @@ export type InputBlock = {
  */
 /** A model id a vendor offers, with the model and version the seat row records. */
 export type VendorModel = { id: string; model: string; version: string; display: string };
+
+export type LiveEffort = { kind: 'none' } | { kind: 'native' } | {
+  kind: 'typed'; versions: readonly string[]; command: string; panel: string; sessionKey: string; readback: RegExp;
+};
 
 /** One provider a CLI can run on: the env words it reads for that provider, the credential item
  *  the machine must hold, and the models the provider offers. Only the adapter that owns the
@@ -136,6 +141,10 @@ export interface Profile {
    *  `''` is the CLI's positional initial prompt; any other value is the option that precedes
    *  it (`-i`). Null: the CLI takes no initial prompt at launch, and its rules are not delivered. */
   rulesPrompt: string | null;
+  /** For a first-message seat: the CLI's setting for standing instructions, when it has one. A
+   *  fresh launch gives it the seat's whole rules (`standingRulesText`) over the app-server's
+   *  socket, so the seat spends no model turn on them and they are in no process argument. */
+  rulesStandingConfig?: string | null;
   /** Rules the profile carries for every seat of this CLI, over the team file's: a safety line
    *  the CLI itself makes necessary. They ride with the file's rules in every delivery. Empty
    *  when the CLI needs none. */
@@ -188,6 +197,7 @@ export interface Profile {
   /** A session-settings option the launch carries, with `{cwd}` filled from the seat's own
    *  launch folder. Null when the CLI takes none. */
   settings: SettingsBlock | null;
+  liveEffort: LiveEffort;
   /** The one wake a send may type into this CLI's pane, when the profile declares one
    *  (`typed_wake`). Null, the default, keeps the no-pane-messaging rule: the typed leg never
    *  runs for this CLI. `screen` means one trigger line into an empty idle box the send saw on
@@ -430,7 +440,7 @@ export function fillInboxPlace(text: string, place: InboxPlace): string {
  *  read as its shells split it, at every layer — a quoted script included — so a flag inside a
  *  prompt or config value is one word with the value and does not suppress a default, and a
  *  flag whose name is quoted (`"--sandbox"`) is still the flag the CLI reads. */
-function unattendedOptions(profile: Profile, launch: string): string[] {
+export function unattendedOptions(profile: Profile, launch: string, cliPermissions = false): string[] {
   // A wrapper's CLI is read inside its trailing quoted script: a `zsh -lc "codex --sandbox
   // read-only"` line set its own sandbox, and adding the profile's default would widen it. The
   // words are the decoded ones, so a quoted flag name still reads as a flag.
@@ -446,7 +456,9 @@ function unattendedOptions(profile: Profile, launch: string): string[] {
     const flag = profile.unattended[i]!;
     const next = profile.unattended[i + 1];
     const value = !flag.includes('=') && next !== undefined && !next.startsWith('-') ? next : undefined;
-    if (!flags.has(optionKey(profile.cli, flag))) {
+    const key = optionKey(profile.cli, flag);
+    const permission = key === '--ask-for-approval' || key === '--sandbox' || key === '--permission-mode' || key === '--yolo';
+    if ((!cliPermissions || !permission) && !flags.has(key)) {
       options.push(flag);
       if (value !== undefined) options.push(value);
     }
@@ -508,7 +520,7 @@ export function launchCommandOrRefusal(
   cliHook?: string | null,
   place?: InboxPlace,
   displayName?: string,
-  runtimePolicies?: { codexDaemon?: 'on' | 'off'; desktopControl?: boolean },
+  runtimePolicies?: { codexDaemon?: 'on' | 'off'; desktopControl?: boolean; cliPermissions?: boolean },
   rulesLine?: string,
   warn?: (text: string) => void,
   /** The seat's absolute launch folder, filled into a profile settings value's `{cwd}`. Absent:
@@ -548,7 +560,7 @@ export function launchCommandOrRefusal(
   const hasNoDaemon = words === null
     ? new Set(launch.trim().split(/\s+/)).has('--no-daemon')
     : hasFlag(words, ['--no-daemon']);
-  const options = unattendedOptions(profile, launch);
+  const options = unattendedOptions(profile, launch, runtimePolicies?.cliPermissions === true);
   if (profile.cli === 'codex' && runtimePolicies?.codexDaemon === 'off' && !hasNoDaemon) {
     const altIdx = options.indexOf('--no-alt-screen');
     if (altIdx >= 0) options.splice(altIdx, 0, '--no-daemon');
@@ -641,6 +653,19 @@ export function launchCommandOrRefusal(
   const line = placed.line;
   const prefixed = /^AGENT_UNATTENDED=1(?:\s|$)/.test(line);
   return { command: prefixed ? line : `AGENT_UNATTENDED=1 ${line}` };
+}
+
+/** The most rules text that travels as standing instructions in one protocol request. Longer
+ *  rules keep the first-message path, which names a file. */
+export const STANDING_RULES_MAX_BYTES = 64_000;
+
+/** The text a seat takes as standing instructions, or null when this CLI has no such setting or
+ *  the text is over the bound. It goes over the app-server's socket, never on a command line
+ *  (`src/launch/codex-standing-thread.ts`). */
+export function standingRulesText(profile: Pick<Profile, 'rulesStandingConfig'>, rules: string): string | null {
+  const key = profile.rulesStandingConfig;
+  if (key === undefined || key === null) return null;
+  return Buffer.byteLength(rules, 'utf8') > STANDING_RULES_MAX_BYTES ? null : rules;
 }
 
 /** The command alone, as 0.5.10 built it: for a caller that is not launching this line (a
@@ -745,9 +770,13 @@ function sessionIdBinary(cli: string): string {
  *  TeamCLI does not mint that id; a relaunch appends `-r <id>` from the registry record's
  *  `reach.agent_session`, on the same line a wrapper such as `zsh …/as-floor.sh grok …`
  *  forwards.
+ *
+ *  Vibe's form was measured on 3.1.4: `vibe --resume <id>` reopens that conversation with its
+ *  memory, by the 8-character id its exit screen prints. The CLI has no flag that sets the id of a
+ *  new session and herdr has no `vibe` kind, so TeamCLI holds no recorded id for a Vibe seat yet.
  */
 export function supportsSessionResume(cli: string): boolean {
-  return cli === 'claude-code' || cli === 'codex' || cli === 'antigravity' || cli === 'grok';
+  return cli === 'claude-code' || cli === 'codex' || cli === 'antigravity' || cli === 'grok' || cli === 'vibe';
 }
 
 /** The session id a launch line already names with `--session-id`, if it names one. The line is
@@ -842,6 +871,10 @@ export function withResume(cli: string, command: string, sessionId: string): str
   if (cli === 'grok') {
     if (words !== null && hasFlag(words, ['--session-id', '--resume', '-r'])) return null;
     return placedOnLaunchLine(command, `-r ${sessionId}`, 'grok');
+  }
+  if (cli === 'vibe') {
+    if (words !== null && hasFlag(words, ['--resume', '--continue', '-c'])) return null;
+    return placedOnLaunchLine(command, `--resume ${sessionId}`, 'vibe');
   }
   if (words !== null && hasFlag(words, ['--session-id', '--resume', '-r', '--continue', '-c'])) return null;
   return placedOnLaunchLine(command, `--resume ${sessionId}`, 'claude');
@@ -1149,6 +1182,11 @@ export function namedResumeTarget(cli: string, command: string): string | null {
     if (named !== null) return named;
     return hasFlag(words, ['--conversation']) ? '' : null;
   }
+  if (cli === 'vibe') {
+    const named = flagValueIn(words, ['--resume'], /^[A-Za-z0-9._:-]+$/);
+    if (named !== null) return named;
+    return hasFlag(words, ['--resume', '--continue', '-c']) ? '' : null;
+  }
   if (cli !== 'claude-code') return null;
   const named = flagValueIn(words, ['--resume', '-r'], /^[A-Za-z0-9._-]+$/);
   if (named !== null) return named;
@@ -1384,6 +1422,98 @@ export function withLaunchOverrides(
   return next;
 }
 
+const EFFORT_SUFFIX = /-(low|medium|high|xhigh|max)(?=(?:-fast)?$)/;
+
+/** A wrapped line must name the CLI once as its own literal word. Its prefix is untouched. */
+function wrappedCliProgramAt(binary: string, words: readonly ShellWord[]): number {
+  let program = -1;
+  for (const [at, word] of words.entries()) {
+    if (program >= 0 && word.text === '--') break;
+    if (word.expands || word.text.startsWith('-') || word.text.includes('=') || word.text.split('/').pop() !== binary) continue;
+    if (program >= 0) return -1;
+    program = at;
+  }
+  return program;
+}
+
+/** A model flag we can rewrite in place, including the prefix of a literal wrapper. */
+export function explicitSeatModel(cli: string, command: string): { id: string; wrapper: string | null; withId: (id: string) => string | null } | null {
+  const profile = profileFor(cli);
+  if (profile === null) return null;
+  const { binary } = profile;
+  const body = cliArgumentBodyOf(binary, command, (words) => wrappedCliProgramAt(binary, words));
+  if (body === null) return null;
+  const args = body.words.slice(body.program + 1);
+  const separator = args.findIndex((word) => word.text === '--');
+  const options = separator === -1 ? args : args.slice(0, separator);
+  const flags = [profile.modelFlag('', '').option, '-m', '--model'];
+  if (options.some((word) => word.expands) || options.filter((word) => flags.some((flag) =>
+    word.text === flag || word.text.startsWith(`${flag}=`))).length !== 1) return null;
+  if (['antigravity', 'cursor'].includes(cli) && options.some((word) => /^--(?:reasoning-)?effort(?:$|=)/.test(word.text))) return null;
+  const literalId = (id: string): boolean => /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(id);
+  const site = flagValueSite(options, flags, literalId);
+  if (site === null) return null;
+  const start = body.start + (site.attached ? site.flagStart : site.valueStart);
+  const end = body.start + (site.attached ? site.flagEnd : site.valueEnd);
+  const offset = command.slice(start, end).lastIndexOf(site.value);
+  if (offset < 0) return null;
+  const at = start + offset;
+  const wrapper = body.direct ? null : command.slice(0, body.start + body.words[body.program]!.start);
+  return { id: site.value, wrapper, withId: (id) => literalId(id) ? `${command.slice(0, at)}${id}${command.slice(at + site.value.length)}` : null };
+}
+
+/** Edit a CLI's own effort word. Only a direct CLI launch can take a newly added flag. */
+export function seatEffortLine(cli: string, command: string, effort: string, model?: string, version?: string, vendor?: string): { line: string; from: string | null; setting: string } | null {
+  const profile = profileFor(cli);
+  if (profile === null || !launchEffortLevels(cli, vendor).includes(effort)) return null;
+  const body = cliArgumentBodyOf(profile.binary, command, (words) => wrappedCliProgramAt(profile.binary, words));
+  if (body === null) return null;
+  const { words, program, direct } = body;
+  const args = words.slice(program + 1);
+  const separator = args.findIndex((word) => word.text === '--');
+  const options = separator === -1 ? args : args.slice(0, separator);
+  const rankedModel = cli === 'cursor' || cli === 'antigravity';
+  const flags = cli === 'codex' ? ['-c', '--config'] : rankedModel ? ['--model', '-m'] : ['--effort', '--reasoning-effort'];
+  const wanted = (value: string): boolean => cli !== 'codex' || value.startsWith('model_reasoning_effort=');
+  const site = flagValueSite(options, flags, wanted);
+  const count = options.filter((word, index) => flags.some((flag) =>
+    word.text === flag ? wanted(options[index + 1]?.text ?? '') : word.text.startsWith(`${flag}=`) && wanted(word.text.slice(flag.length + 1)))).length;
+  if (count > 1 || (count === 1 && site === null)) return null;
+  if (!direct && (site === null || options.some((word) => word.expands))) return null;
+  if (!direct && rankedModel && options.some((word) => /^--(?:reasoning-)?effort(?:$|=)/.test(word.text))) return null;
+  let value = effort;
+  let from = site?.value ?? null;
+  if (rankedModel) {
+    const id = site?.value ?? profile.modelFlag(model ?? '', version ?? '').id;
+    if (id === null || !/^[a-zA-Z0-9._-]+$/.test(id) || !EFFORT_SUFFIX.test(id)) return null;
+    value = id.replace(EFFORT_SUFFIX, `-${effort}`);
+    if (profile.modelOf(`--model ${value}`) === null) return null;
+    from = site === null ? null : EFFORT_SUFFIX.exec(id)![1]!;
+  } else if (cli === 'codex') {
+    value = `model_reasoning_effort=${effort}`;
+    from = site?.value.slice('model_reasoning_effort='.length) ?? null;
+    if (from !== null) from = from.replace(/^(["'])(.*)\1$/, '$2');
+  }
+  if (!direct && (from === null || effortRank(from) < 0)) return null;
+  const flag = site?.flag ?? (cli === 'codex' ? '-c' : cli === 'grok' ? '--reasoning-effort' : rankedModel ? '--model' : '--effort');
+  const setting = `${flag}${site?.attached === true ? '=' : ' '}${value}`;
+  if (site !== null) {
+    if (from === effort) return { line: command, from, setting };
+    const start = body.start + (site.attached ? site.flagStart : site.valueStart);
+    const end = body.start + (site.attached ? site.flagEnd : site.valueEnd);
+    const source = command.slice(start, end);
+    // Keep quotes, spacing, TOML quoting and all neighbouring flags as written.
+    const replacement = from !== null && /^[a-z]+$/.test(from) && source.includes(from)
+      ? source.slice(0, source.lastIndexOf(from)) + effort + source.slice(source.lastIndexOf(from) + from.length)
+      : null;
+    return replacement === null ? null : { line: `${command.slice(0, start)}${replacement}${command.slice(end)}`, from, setting };
+  }
+  const addition = setting;
+  const next = separator < 0 ? placedOnLaunchLine(command, addition, profile.binary)
+    : `${command.slice(0, body.start + args[separator]!.start)}${addition} ${command.slice(body.start + args[separator]!.start)}`;
+  return next === null ? null : { line: next, from, setting };
+}
+
 /**
  * One rule that reads a model off a line. A `status_model` rule also declares what it can read:
  * `yields` is the closed list of exact model names its templates spell, and `versionLike` the
@@ -1401,7 +1531,7 @@ export type ModelRule = {
 
 type Shipped = { profile: Profile; status: ModelRule[]; quota: QuotaPattern[] };
 
-const NAMES = ['claude-code', 'codex', 'cursor', 'antigravity', 'grok', 'gemini', 'muse', 'jules'] as const;
+const NAMES = ['claude-code', 'codex', 'cursor', 'antigravity', 'grok', 'gemini', 'muse', 'jules', 'vibe'] as const;
 // The keys every profile carries. `status_model` and `last_used_model` are optional: a profile
 // without the first belongs to a CLI whose screen doesn't show its model; the second says the
 // CLI starts on its last-used model when a launch names none, and no shipped profile sets it.
@@ -1412,7 +1542,23 @@ const LAUNCH_KEYS = ['binary', 'process_names', 'tested', 'unattended', 'rules',
 // (the delivery CLI a session runs and the public-only declaration the send path proves),
 // `features` (the pinned feature set the launch and the recorded line carry) and the watch
 // retry (`watch_wake`, `watch_wake_tries`).
-const OPTIONAL_LAUNCH_KEYS = ['exit', 'exit_keys', 'models', 'compose_module', 'session_cli', 'status_model', 'last_used_model', 'unread_model', 'exit_clear', 'exit_confirm', 'exit_completion', 'input', 'lobby_files', 'startup_reads', 'standing_rules', 'herdr_status', 'mcp_inbox', 'settings', 'typed_wake', 'typed_wake_settle_ms', 'typed_wake_max', 'wake', 'read_hint', 'watch_wake', 'watch_wake_tries', 'not_started', 'abandon_answers', 'public_only', 'features', 'desktop_control'] as const;
+const OPTIONAL_LAUNCH_KEYS = ['exit', 'exit_keys', 'models', 'compose_module', 'session_cli', 'status_model', 'last_used_model', 'unread_model', 'exit_clear', 'exit_confirm', 'exit_completion', 'input', 'lobby_files', 'startup_reads', 'standing_rules', 'herdr_status', 'mcp_inbox', 'settings', 'typed_wake', 'typed_wake_settle_ms', 'typed_wake_max', 'wake', 'read_hint', 'watch_wake', 'watch_wake_tries', 'not_started', 'abandon_answers', 'public_only', 'features', 'desktop_control', 'live_effort'] as const;
+
+function liveEffortOf(entry: YamlEntry | undefined): LiveEffort {
+  if (entry === undefined || stringOf(entry.value) === 'none') return { kind: 'none' };
+  if (stringOf(entry.value) === 'native') return { kind: 'native' };
+  const fields = mapping(entry.value, 'live_effort');
+  only(fields, ['command', 'versions', 'panel', 'session_key', 'readback']);
+  const versions = strings(required(fields, 'versions', entry.line).value, 'live_effort.versions');
+  const command = text(required(fields, 'command', entry.line), 'live_effort.command');
+  const panel = text(required(fields, 'panel', entry.line), 'live_effort.panel');
+  const sessionKey = text(required(fields, 'session_key', entry.line), 'live_effort.session_key');
+  const readback = text(required(fields, 'readback', entry.line), 'live_effort.readback');
+  if (!/^\/[a-z][a-z-]+$/.test(command) || !/^[a-z]$/.test(sessionKey) || !panel.includes(`${sessionKey} to `)) {
+    fail(entry.line, 'live_effort needs one literal slash command and a panel naming its session-only key');
+  }
+  return { kind: 'typed', versions, command, panel, sessionKey, readback: pattern(readback, false, entry.line) };
+}
 // The keys `pane send-keys` takes that can empty an input box, one of which a profile may name
 // to clear an exit text that did not read back as typed. `enter` is not among them on purpose:
 // it sends what the box holds. Established by run on herdr 0.7.1 with each CLI's own box.
@@ -2037,6 +2183,7 @@ function launchOf(root: YamlNode): Shipped {
       rulesFileOption: rules.fileOption ?? null,
       rulesMode: rules.mode,
       rulesPrompt: rules.prompt,
+      ...(rules.standingConfig === undefined ? {} : { rulesStandingConfig: rules.standingConfig }),
       publicOnly: publicOnlyEntry ? boolOf(publicOnlyEntry.value, 'public_only') : false,
       standingRules: standingRulesEntry ? strings(standingRulesEntry.value, 'standing_rules') : [],
       herdrStatus: herdrStatusEntry ? herdrStatusOf(herdrStatusEntry) : 'reliable',
@@ -2054,6 +2201,7 @@ function launchOf(root: YamlNode): Shipped {
       startupReads: startupReadsEntry ? startupReadsOf(startupReadsEntry) : [],
       mcpInbox: mcpInboxEntry ? inboxOf(mcpInboxEntry) : null,
       settings: settingsEntry ? settingsOf(settingsEntry.value) : null,
+      liveEffort: liveEffortOf(optional(entries, 'live_effort')),
       typedWake,
       typedWakeSettleMs,
       typedWakeMax,
@@ -2429,18 +2577,25 @@ function template(text: string, line: number): void {
   if (rest.includes('{') || rest.includes('}')) fail(line, 'a template is "{n}" or "{n:title}"');
 }
 
-function rulesOf(node: YamlNode): { mode: 'option' | 'message' | 'prepend'; option: string | null; prompt: string | null; fileOption?: string } {
+function rulesOf(node: YamlNode): { mode: 'option' | 'message' | 'prepend'; option: string | null; prompt: string | null; fileOption?: string; standingConfig?: string } {
   if (node.kind === 'scalar' && node.value === 'first-message') return { mode: 'message', option: null, prompt: null };
   if (node.kind === 'scalar' && node.value === 'prepend') return { mode: 'prepend', option: null, prompt: null };
   const entries = mapping(node, 'rules');
-  only(entries, ['option', 'launch_prompt', 'file_option']);
+  only(entries, ['option', 'launch_prompt', 'file_option', 'standing_config']);
   const fileOption = optional(entries, 'file_option');
   const prompt = optional(entries, 'launch_prompt');
+  const standing = optional(entries, 'standing_config');
   if (prompt !== undefined) {
     if (optional(entries, 'option') !== undefined) fail(prompt.line, '"option" and "launch_prompt" are one or the other, not both');
     const word = text(prompt, 'launch_prompt');
-    return { mode: 'message', option: null, prompt: word === 'positional' ? '' : word };
+    return {
+      mode: 'message',
+      option: null,
+      prompt: word === 'positional' ? '' : word,
+      ...(standing === undefined ? {} : { standingConfig: text(standing, 'standing_config') }),
+    };
   }
+  if (standing !== undefined) fail(standing.line, '"standing_config" goes with "launch_prompt"');
   return {
     mode: 'option',
     option: text(required(entries, 'option', node.line), 'option'),
@@ -2623,6 +2778,9 @@ function resumeSite(cli: string, words: readonly ShellWord[]): FlagValueSite | n
   if (cli === 'claude-code') {
     return flagValueSite(words, ['--resume', '-r'], (value) => /^[A-Za-z0-9._-]+$/.test(value));
   }
+  if (cli === 'vibe') {
+    return flagValueSite(words, ['--resume'], (value) => /^[A-Za-z0-9._:-]+$/.test(value));
+  }
   return null;
 }
 
@@ -2648,7 +2806,7 @@ function stripResumeSite(body: string, site: FlagValueSite): string {
 export function withoutResume(cli: string, command: string): string | null {
   const binary = profileFor(cli)?.binary;
   if (binary === undefined) return null;
-  if (cli !== 'claude-code' && cli !== 'codex' && cli !== 'grok') return null;
+  if (cli !== 'claude-code' && cli !== 'codex' && cli !== 'grok' && cli !== 'vibe') return null;
   const trimmed = command.trimEnd();
   // A line whose quoting never closes has no knowable words: nothing may be stripped from it.
   if (shellWords(trimmed) === null) return null;

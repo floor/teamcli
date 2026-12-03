@@ -5,12 +5,9 @@ import { join } from 'node:path';
 import { describe, expect, test } from 'bun:test';
 import { executePlan, type Host } from '../../src/launch/execute.ts';
 import type { Step } from '../../src/launch/plan.ts';
+import { sendSeatLaunchLine } from '../../src/launch/shell-launch.ts';
 
-// 0.5.10: the runtime "No conversation found" relaunch types a launch line into the pane, so it
-// runs only once the CLI is gone — the same evidence 10139bc22 uses: herdr reads the pane's shell
-// back, or no foreground process is one the seat's profile runs as. The names are the profile's
-// own, never "anything that is not the pane's shell": a wrapper that has not exec'd its CLI is a
-// foreground process of its own, and it is not the CLI that printed the error.
+// The runtime retry after a missing conversation goes only to an empty prompt in the pane's shell.
 const SES = 'ses_a1b2c3d4e5f6';
 const MISSING = `claude --resume ${SES}`;
 const screenOf = (command: string): string => `${command}\nNo conversation found with session ID: ${SES}\n❯ `;
@@ -43,11 +40,9 @@ function hostOf(input: {
     paneText: () => screenOf(command),
     // Herdr reads its shell back in the scene that says so.
     shellBack: () => input.front === 'unread',
-    // The pids in front say nothing on their own: a wrapper's own interpreter is one of them and
-    // is not the CLI. The argv0 names are the reading.
     processInfo: () => (input.front === 'cli' || input.front === 'wrapper'
       ? { shell: 100, foreground: [200] }
-      : { shell: 100, foreground: [] }),
+      : input.front === 'shell' ? { shell: 100, foreground: [100] } : null),
     ...(input.front === 'unread' || input.front === 'noread' ? {} : {
       foreground: () => {
         if (input.front === 'cli') return ['claude'];
@@ -91,7 +86,7 @@ describe('the runtime relaunch types only once the CLI is gone', () => {
     expect(typed).toEqual([]);
   });
 
-  test('a pane whose foreground names no CLI is back at its shell: the relaunch runs once, fresh', async () => {
+  test('a pane back at its shell runs the relaunch once, fresh', async () => {
     const { host, runs, typed } = hostOf({ front: 'shell' });
     await executePlan(steps(), 'acme', host);
     expect(runs.length).toBe(2);
@@ -101,22 +96,37 @@ describe('the runtime relaunch types only once the CLI is gone', () => {
     expect(typed).toEqual([]);
   });
 
-  test('a wrapper alive after its CLI exited is not a CLI: the relaunch runs, its pids notwithstanding', async () => {
-    // The pane still lists a non-shell foreground pid; its argv0 is a wrapper's interpreter and
-    // then a child of it, neither of them the CLI that printed the error.
+  test('a wrapper still in front keeps the pane, even when its argv0 does not match the CLI', async () => {
     const { host, runs, typed } = hostOf({ front: 'wrapper' });
     await executePlan(steps(), 'acme', host);
-    expect(runs.length).toBe(2);
-    expect(runs[1]).not.toContain('--resume');
-    expect(runs[1]).toContain('--session-id');
+    expect(runs).toHaveLength(1);
     expect(typed).toEqual([]);
   });
 
-  test('herdr reading the shell back is enough without a process read', async () => {
+  for (const composer of [false, true]) {
+    test(`checks the shell again before the fresh line, with ${composer ? 'a live composer' : 'an empty shell'}`, async () => {
+      const { host, runs } = hostOf({ front: 'shell' });
+      let clock = 0;
+      host.now = () => clock;
+      host.processStartOf = () => 123;
+      host.sleep = async (ms) => { clock += ms; };
+      host.seatLaunch = (session, pane, command, expected, beforeSend) => sendSeatLaunchLine({
+        expected, beforeSend, born: () => 123,
+        processes: () => ({ shell: 100, foreground: composer && runs.length > 0 ? [200] : [100] }),
+        cwd: () => '/worktree',
+        frame: () => '~/worktree\n❯ ',
+        send: () => host.paneRun(session, pane, command),
+      });
+      const create: Step = { kind: 'run', argv: [], do: { do: 'create', seat: 'worker', label: 'worker', cwd: '/worktree', repairLine: 'team up' } };
+      await executePlan([create, ...steps()], 'acme', host);
+      expect(runs).toHaveLength(composer ? 1 : 2);
+    });
+  }
+
+  test('herdr reporting the shell back still needs the process identity', async () => {
     const { host, runs } = hostOf({ front: 'unread' });
     await executePlan(steps(), 'acme', host);
-    expect(runs.length).toBe(2);
-    expect(runs[1]).not.toContain('--resume');
+    expect(runs.length).toBe(1);
   });
 
   test('a pane whose foreground cannot be read is not taken as gone: no fresh line is typed', async () => {

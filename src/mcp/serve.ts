@@ -16,9 +16,7 @@ import { carriedPointer, carrierDeliveryOf, recordDeliveredBody } from '../send/
 // the flag, MCP is client-pull and the seat notices a message when it calls `inbox_check`, with
 // the drop-folder watch as the bounded fall-back.
 import { listenerKeyOf, newOfferToken, proveOffer } from '../comms/offer.ts';
-import { spawn } from 'node:child_process';
-import type { ChildProcess } from 'node:child_process';
-import { lstatSync, readdirSync, realpathSync, statSync, watch, type FSWatcher } from 'node:fs';
+import { lstatSync, readFileSync, readdirSync, realpathSync, statSync, watch, type FSWatcher } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -33,6 +31,9 @@ import type { Io } from '../io.ts';
 import { isBriefEpoch } from '../launch/brief-id.ts';
 import { currentBriefClaim, isGeneralBriefRecord } from '../launch/general-brief.ts';
 import { registeredRootOf, teamIdOf, teamsFile } from '../registry/teams.ts';
+import { recordedSeatSession } from '../registry/resume.ts';
+import { kernelProcessArguments } from '../process-kernel.ts';
+import { processStartOf } from '../watch/process-adapter.ts';
 import { projectsFile } from '../registry/projects.ts';
 import { teamConfigRecordPath } from '../registry/team-config-store.ts';
 import { entitiesPath } from '../entities.ts';
@@ -41,11 +42,15 @@ import { machineSettingsPath } from '../settings/declared.ts';
 import { publishRecordRead } from '../send/read-receipt.ts';
 
 import { alreadyReadSentence, DELIVERY_LEVEL, readSealedRecord, recordAuthOfSealed, recordStampAt, settledReadOf, stampedSettled } from '../send/record.ts';
-import { attributedBody, renderedIdentity } from '../send/sender-claim.ts';
+import { attributedBody, copySenderOf, renderedIdentity } from '../send/sender-claim.ts';
 import { registryIdentityView } from '../comms/identity.ts';
 import { bodyWithReaderLine, existingRecordIdsIn, replyLine, takesReaderLine } from '../send/frame.ts';
 import { messageKeyState } from '../store/keys.ts';
-import { readState, type SeatState, type State } from '../state.ts';
+import { readState, updateState, type SeatState, type State } from '../state.ts';
+import { claimLimitWake, heldWakeRefusal, limitContextOf, refusalProbeOf } from '../quota/limit-reset.ts';
+import { accountQuotaHold, accountQuotaProbeDue, claimAccountQuotaProbe, quotaRefusalOf, quotaSeat } from '../quota/account-hold.ts';
+import { acquireSeatLock } from '../launch/seat-lock.ts';
+import { wakePauseOf } from '../watch/wake-pause.ts';
 import { buildIdentity, installIdentity, version } from '../version.ts';
 import { agentList, paneProcesses, paneRootPid } from '../herdr.ts';
 import { profileFor } from '../profiles/profile.ts';
@@ -62,7 +67,7 @@ import {
   CHANNEL_SAFETY_MS,
   CHANNEL_TICK_MS,
   channelAborted,
-  channelLaunchEnabled,
+  channelArgumentsEnabled, channelLaunchEnabled,
   channelNotified,
   channelPushHeld,
   markChannelNotified,
@@ -85,16 +90,18 @@ import {
   type BriefRead,
   type InboxListener,
 } from './inbox.ts';
-import { selfRunner } from './register.ts';
 import { ACTOR_LEVEL } from '../queue/floor.ts';
 import { exposeBody, exposurePointer } from '../queue/exposure.ts';
-import { channelAckLine, liveChannelCopy, takeCopyNumber, wrapCopy } from '../queue/handover.ts';
+import { channelAckLine, liveChannelCopy, takeCopyNumber, wrapCopy, type CopySender } from '../queue/handover.ts';
 import { channelLaunchFallback, claudeChannelSeat } from './launch-config.ts';
 import { readClientThreadGrant } from '../client/records.ts';
 import { bundleAckGate, type BundleAckGate } from '../client/bundle-ack.ts';
-import { channelFlagDropped, channelOfferStartedGivenUp, channelOwnsSeat, claudeAdapterRoot, resendCandidates, resendPass } from '../queue/resend.ts';
+import { channelFlagDropped, channelOfferOverdue, channelOfferStartedGivenUp, channelOwnsSeat, claudeAdapterRoot, resendCandidates, resendPass } from '../queue/resend.ts';
+import { appendHistory } from '../send/history.ts';
+import type { KeyObject } from 'node:crypto';
 import { queuePlaceOf } from '../queue/append.ts';
-import { hostedCommit } from '../host/request-scope.ts';
+import { SERVE_REPLACEMENT_ENV } from './supervisor.ts';
+export { SERVE_REPLACEMENT_ENV } from './supervisor.ts';
 import { heldAt } from '../held.ts';
 import { seatListingDirs } from '../queue/mail-tree.ts';
 import { seatFolderOf } from '../send/drop-folder.ts';
@@ -140,7 +147,10 @@ export type ServeHost = {
   home: string;
   build?: BuildIdentity;
   installed?: () => InstallIdentity;
-  restart?: (installed: InstallIdentity) => void;
+  restart?: (installed: InstallIdentity, epoch: string | undefined) => void | Promise<void>;
+  /** The live IPC parent of a supervised worker, checked against the process walk. */
+  supervisorPid?: number;
+  cliArguments?(pid: number): readonly string[] | null;
   /** Test seam. When set, replaces the completion-flag write. False means the handoff marker
    *  stays and no read receipt is written. */
   channelMark?: (dropDir: string, id: string) => boolean;
@@ -155,136 +165,12 @@ function installChanged(running: BuildIdentity, onDisk: InstallIdentity): boolea
   return running.version !== onDisk.version || (running.head ?? null) !== onDisk.head;
 }
 
-/** The signals a client's shutdown arrives as. The process waiting on a fresh server is the one
- *  a session or service manager stops, and the fresh server is the one that must receive it. */
-const SHUTDOWN_SIGNALS: readonly NodeJS.Signals[] = ['SIGTERM', 'SIGINT', 'SIGHUP'];
-
-/** Where shutdown signals are listened for. The launch passes none; a scene supplies a fake so it
- *  can deliver a signal without sending one to a real process. */
-export type SignalWatch = {
-  on: (signal: NodeJS.Signals, listener: () => void) => unknown;
-  off: (signal: NodeJS.Signals, listener: () => void) => unknown;
-};
-
-/** The spawn and exit `restartSelf` uses. The launch passes none; a scene supplies them so it can
- *  drive the child's events without spawning a process or ending the suite. */
-export type RestartHooks = {
-  /** The launch epoch this process is bound to. The replacement is started bound to exactly it,
-   *  and marked as a replacement, so it never adopts a later launch's claim. */
-  epoch?: string;
-  spawnChild?: typeof spawn;
-  exit?: (code: number) => void;
-  say?: (line: string) => void;
-  signals?: SignalWatch;
-};
-
-/** Starts a fresh server from the entry this process loaded and leaves this one. The new process
- *  inherits the client's stdio, so it is the same MCP session; the listener marker is removed
- *  before this is called, and the fresh process writes its own. A stdin line the old process had
- *  already read is not replayed: the client's next call is the new process's first.
- *
- *  The old process stays the fresh one's parent until the fresh one exits. The serve proves its
- *  caller by its parent processes on every call, and a process whose parent has left is
- *  reparented: the fresh server's walk would no longer reach the seat's CLI, pane root and herdr,
- *  and it would be refused at start or on its next call. The parent link is the proof the kernel
- *  keeps — a handoff record could not stand in for it, because every seat on this home can read
- *  the key such a record would carry. This process reads nothing more and writes nothing; it
- *  leaves when the fresh server does, with that server's own exit code (1 when a signal ended
- *  it). A shutdown signal aimed at the client's session is carried to the fresh server, whose
- *  exit is then what ends this process.
- *
- *  A start that fails reports `error` on the child after `spawn` has already returned, so the
- *  failure cannot be caught around the call: this process leaves only after the child's `error`
- *  (exit 1) or its `exit` (its own code). A quiet exit 0 would end the client's session as if
- *  the fresh server had taken over. */
-/** Set on a server started by `restartSelf`: it serves only the launch its parent was bound to. */
-export const SERVE_REPLACEMENT_ENV = 'TEAMCLI_SERVE_REPLACEMENT';
-
-/** The arguments without any `--epoch <value>` or `--epoch=<value>`. */
-function withoutEpoch(args: readonly string[]): string[] {
-  const kept: string[] = [];
-  for (let index = 0; index < args.length; index += 1) {
-    const word = args[index]!;
-    if (word === '--epoch') {
-      index += 1;
-      continue;
-    }
-    if (word.startsWith('--epoch=')) continue;
-    kept.push(word);
-  }
-  return kept;
-}
-
-export function restartSelf(hooks: RestartHooks = {}): void {
-  const start = hooks.spawnChild ?? spawn;
-  const say = hooks.say ?? ((line: string) => process.stderr.write(line));
-  // A replacement that never started has no code of its own to leave with: the failure is this
-  // process's, and it leaves 1. A scene's `exit` sees the same call it always did.
-  const failed = (): void => {
-    say('team mcp serve: the fresh server could not start; the next launch reloads\n');
-    if (hooks.exit) {
-      hooks.exit(1);
-      return;
-    }
-    // exit: team.mcp-serve-restart-failed
-    process.exit(1);
-  };
-  const exit = hooks.exit ?? ((code: number): void => {
-    if (code === 0) {
-      // exit: team.mcp-serve-handed-over
-      process.exit(0);
-    }
-    // exit: team.mcp-serve-replacement-ended
-    process.exit(code);
-  });
-  const signals = hooks.signals ?? process;
-  const { command, entry } = selfRunner();
-  let child: ChildProcess;
-  try {
-    const args = withoutEpoch(process.argv.slice(2));
-    hostedCommit('node:child_process.spawn');
-    child = start(command, [entry, ...args, ...(hooks.epoch === undefined ? [] : ['--epoch', hooks.epoch])], {
-      stdio: 'inherit',
-      env: { ...process.env, [SERVE_REPLACEMENT_ENV]: '1' },
-    });
-  } catch {
-    failed();
-    return;
-  }
-  // The client's shutdown is aimed at the server that serves it. This process carries the signal
-  // to the fresh server instead of ending beside it, and then leaves with that server's result.
-  const listening = SHUTDOWN_SIGNALS.map((signal) => {
-    const forward = (): void => {
-      try {
-        child.kill(signal);
-      } catch {
-        // The fresh server is already gone; its exit or error is what ends this process.
-      }
-    };
-    signals.on(signal, forward);
-    return [signal, forward] as const;
-  });
-  const forget = (): void => {
-    for (const [signal, forward] of listening) signals.off(signal, forward);
-  };
-  child.once('spawn', () => {
-    // The fresh server's proof runs through this process, so this one must not leave first.
-    child.once('exit', (code) => {
-      forget();
-      exit(code ?? 1);
-    });
-  });
-  child.once('error', () => {
-    forget();
-    failed();
-  });
-}
-
 type Serving = {
   project: string;
   seat: string;
   session: string;
   root: string;
+  stateDir: string;
   dropDir: string;
   home: string;
   team: TeamFile;
@@ -337,12 +223,12 @@ function toolList(serving: Serving): unknown[] {
   const tools: unknown[] = [
     {
       name: 'inbox_check',
-      description: "List the messages waiting in this seat's inbox. Call it at the start and the end of every turn.",
+      description: "List the messages waiting in this seat's inbox. Not needed for a message shown in full in your turn, or one a line names by id (call inbox_read). Call it to start any other turn, and to end a turn that did other work.",
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     },
     {
       name: 'inbox_read',
-      description: "Read one message from this seat's inbox. The call marks it read.",
+      description: "Read one message from this seat's inbox. The call marks it read, and its reply ends by saying what else waits, so no inbox_check is needed after it.",
       inputSchema: {
         type: 'object',
         properties: { id: { type: 'string', description: 'the id inbox_check returned' } },
@@ -397,7 +283,7 @@ function negotiate(params: unknown): string {
 /** One channel notification: the message-display header, the signed body whole, then the reader
  *  line. The record's complete raw payload must carry this key's signature before any field is
  *  read: a tampered or unsupported record is shown nowhere, not even as a header. */
-function channelPushOf(serving: Serving, id: string): { content: string; meta: Record<string, string> } | null {
+function channelPushOf(serving: Serving, id: string): { content: string; meta: Record<string, string>; sender: CopySender } | null {
   const dropDir = seatFolderOf(serving.dropDir, id);
   const looked = readSealedRecord(join(dropDir, id));
   if (!looked.ok || looked.sealed === null) return null;
@@ -458,6 +344,7 @@ function channelPushOf(serving: Serving, id: string): { content: string; meta: R
       : payload.lvl === DELIVERY_LEVEL && serving.listenerKey !== undefined ? `${content}\n\n${replyLine(id, existingRecordIdsIn(dropDir))}`
         : bodyWithReaderLine(content, id, existingRecordIdsIn(dropDir)),
     meta: { id, from: payload.from, seat: serving.seat, team: serving.project },
+    sender: copySenderOf(identity),
   };
 }
 
@@ -563,7 +450,11 @@ function watchChannel(
    *  so it is not retried. `retry` means the commit lock was
    *  busy: the name stays unseen and the caller must not remember this mtime. `rejected` means
    *  the body is not a channel record: remember the name and mtime, and do not read it again. */
-  const pushOne = (id: string): 'done' | 'retry' | 'rejected' => {
+  const scope = quotaSeat(serving.root, serving.session, serving.team.seats.find((seat) => seat.name === serving.seat));
+  const wakeHeld = () => quotaRefusalOf(serving.home, scope, heldWakeRefusal(serving.stateDir, serving.session, serving.seat));
+  const accountHeld = () => accountQuotaHold(serving.home, scope, Date.now());
+  const pushOne = (id: string, probe?: () => boolean): 'done' | 'retry' | 'rejected' | 'held' => {
+    if (probe === undefined && (accountHeld() !== undefined || wakeHeld() !== undefined)) return 'held';
     if (seen.has(id)) return 'done';
     seen.add(id);
     // One push reads the team, the registry and the key once (the run memo every CLI run has),
@@ -621,6 +512,7 @@ function watchChannel(
         // The launch flag is read now, not at startup: a seat whose record says its process runs
         // without the channel flag cannot take this line, so no notified marker is written for it.
         if (channelFlagDropped(serving.root, serving.session, serving.seat)) return 'skip' as const;
+        if ((accountHeld() !== undefined || wakeHeld() !== undefined) && (probe === undefined || !probe())) return 'held' as const;
         // The exposure claim (rfc-event-comms §3, E6), immediately before the frame can carry the
         // body: on an active root only its creator pushes the body; any other push carries a pointer.
         const exposure = exposeBody({ dropDir: dropDir, root: serving.root, session: serving.session, seat: serving.seat, msgId: id }, 'channel', serving.home);
@@ -644,10 +536,10 @@ function watchChannel(
           offer = serving.listenerKey === undefined ? null : newOfferToken();
           const n = takeCopyNumber(dropDir, id, 'channel', Date.now(), offer === null || serving.listenerKey === undefined ? undefined : { token: offer, listener: serving.listenerKey });
           if (n === null) return 'skip' as const;
-          push.content = wrapCopy(push.content, id, n, offer === null ? undefined : channelAckLine(id));
+          push.content = wrapCopy(push.content, id, n, push.sender, offer === null ? undefined : channelAckLine(id));
         } else if (!recordChannelPush(dropDir, { v: 1, kind: 'channel-push', id, at: new Date().toISOString() })) return 'skip' as const;
         // No marker keeps the token: only the copy's private history entry does.
-        write(JSON.stringify({ jsonrpc: '2.0', method: CHANNEL_METHOD, params: offer === null ? push : { content: push.content, meta: { ...push.meta, offer } } }));
+        write(JSON.stringify({ jsonrpc: '2.0', method: CHANNEL_METHOD, params: { content: push.content, meta: offer === null ? push.meta : { ...push.meta, offer } } }));
         const marked = serving.channelMark
           ? serving.channelMark(dropDir, id)
           : markChannelNotified(dropDir, id);
@@ -666,6 +558,10 @@ function watchChannel(
         seen.delete(id);
         scheduleRetry(id);
         return 'retry';
+      }
+      if (committed === 'held') {
+        seen.delete(id);
+        return 'held';
       }
       gaveUp.delete(id);
       const pending = retryTimer.get(id);
@@ -692,7 +588,7 @@ function watchChannel(
   /** Watch names that arrived while the prime listing was still running. They are parsed once
    *  the prime has finished, not folded into the names the prime already found. */
   const queued: string[] = [];
-  const remember = (name: string, mtime: number, outcome: 'done' | 'retry' | 'rejected'): void => {
+  const remember = (name: string, mtime: number, outcome: 'done' | 'retry' | 'rejected' | 'held'): void => {
     if (outcome === 'rejected') rejected.set(name, mtime);
     if (outcome === 'done' || outcome === 'rejected') known.set(name, mtime);
   };
@@ -978,41 +874,106 @@ function watchChannel(
   // the record's channel attempt (any markers move into its history) and pushes the next numbered
   // copy.
   let resending = false;
-  const ownsSeat = async (): Promise<boolean | 'given-up'> => {
+  const ownsSeat = async () => {
     const team = serving.loadTeam();
-    if (team === null) return false;
+    if (team === null) return null;
     const { permittedEventLegs } = await import('../commands/send.ts');
     const legs = permittedEventLegs({ dir: join(serving.root, '.agents'), root: serving.root, home: serving.home, session: serving.session, seat: serving.seat, team, now: () => new Date() });
     const declared = team.seats.find((one) => one.name === serving.seat);
-    // The Claude adapter (§2.3): on an active root this server re-sends nothing of its own pushes.
-    // Its push of each new arrival is the channel offer; an offer that stays unsettled for 90 s
-    // makes the seat unproven, and the next attempt is the watch's pointer. The exception is an
-    // offer that never reached this listener: a send's channel leg that gave up before any push,
-    // or a push an earlier listener made (a restarted or fresh session never saw it). That is
-    // re-offered here on the channel, numbered, on the ordinary backoff (`notOfferedHere`).
-    if (claudeAdapterRoot(declared?.cli ?? 'claude-code', serving.root, serving.home, declared?.webhook !== undefined)) return 'given-up';
-    return channelOwnsSeat({ dropDir: serving.dropDir, root: serving.root, session: serving.session, seat: serving.seat, walkTakesChannel: legs.channel });
+    // The Claude adapter (§2.3): on an active root this server's push of each new arrival is the
+    // channel offer; an offer that stays unsettled for 90 s makes the seat unproven, and the
+    // watch's pointer follows on the first empty idle prompt. This server re-offers on the
+    // channel, numbered, on the ordinary capped backoff, what no pointer can be counted on for:
+    // an offer that never reached this listener (a send's channel leg that gave up before any
+    // push, or a push an earlier listener made), and its own push once it is overdue, because a
+    // pane that never shows an empty prompt takes no pointer at all (`reofferHere`).
+    const adapter = claudeAdapterRoot(declared?.cli ?? 'claude-code', serving.root, serving.home, declared?.webhook !== undefined);
+    const owns = channelOwnsSeat({ dropDir: serving.dropDir, root: serving.root, session: serving.session, seat: serving.seat, walkTakesChannel: legs.channel });
+    return { owned: adapter ? 'given-up' as const : owns, channelOnly: legs.channel && legs.pointer === false,
+      vendor: declared?.vendor, lead: serving.seat === team.orchestrator || serving.seat === team.operator };
   };
-  const notOfferedHere = (folder: string, id: string): boolean => channelOfferStartedGivenUp(folder, id)
-    || liveChannelCopy(folder, id)?.listener !== serving.listenerKey;
+  const reofferHere = (folder: string, id: string, nowMs: number, arrived: number): boolean => channelOfferStartedGivenUp(folder, id)
+    || liveChannelCopy(folder, id)?.listener !== serving.listenerKey
+    // A process running without the channel flag cannot take the line: only the pointer can help.
+    || (channelOfferOverdue(folder, id, nowMs, arrived) && !channelFlagDropped(serving.root, serving.session, serving.seat));
+  /** The re-offer's line in the delivery history, so `team trace` shows the retry. It says what is
+   *  known: the line was offered again and no receipt stands. Best effort: a record that does not
+   *  read, or a store that takes no line, never stops the offer. */
+  const noteReoffer = (folder: string, id: string, key: KeyObject): void => {
+    try {
+      const looked = readSealedRecord(join(folder, id));
+      if (!looked.ok || looked.sealed === null) return;
+      const auth = recordAuthOfSealed(looked.sealed, key);
+      if (auth.kind !== 'ok') return;
+      const payload = auth.value.payload;
+      appendHistory(serving.project, serving.root, serving.home, {
+        ts: new Date().toISOString(),
+        from: payload.from,
+        to: serving.seat,
+        body: payload.body,
+        id,
+        thread: payload.thread,
+        outcome: 'awaiting receipt',
+        note: 'not acknowledged; re-sent on the channel',
+        via: 'channel',
+      });
+    } catch {
+      // The offer stands without its line.
+    }
+  };
   const redeliverPass = (): void => {
     if (halted() || resending) return;
+    const held = accountHeld();
+    if (held !== undefined && !accountQuotaProbeDue(held, Date.now())) return;
     const keyNow = messageKeyState(serving.home);
     if (keyNow.kind !== 'key') return;
     resending = true;
     const base = { dropDir: serving.dropDir, context: { to: serving.seat, root: serving.root, session: serving.session, ...leadOf(serving) }, key: keyNow.key, agentsDir: join(serving.root, '.agents') };
     void (async () => {
-      const owned = await ownsSeat();
-      if (owned === false) return;
-      const seat = owned === 'given-up' ? { ...base, admit: notOfferedHere } : base;
+      const route = await ownsSeat();
+      if (route === null || route.owned === false) return;
+      const refusal = wakeHeld();
+      const account = accountHeld();
+      if ((account !== undefined || refusal !== undefined) && !route.channelOnly) return;
+      if (account !== undefined && !accountQuotaProbeDue(account, Date.now())) return;
+      const probe = refusal === undefined ? null
+        : refusalProbeOf(refusal, limitContextOf(serving.stateDir, serving.session, serving.seat, Date.now(), route.vendor));
+      if (account === undefined && refusal !== undefined && probe === null) return;
+      const probing = account !== undefined || probe !== null;
+      const seat = route.owned === 'given-up' && !probing ? { ...base, admit: reofferHere } : base;
       if (resendCandidates(seat, Date.now()).length === 0) return;
       await resendPass(seat, Date.now(), async (name) => {
         const folder = seatFolderOf(serving.dropDir, name);
-        if (!retireChannelAttempt(folder, name, Date.now())) return null;
-        seen.delete(name);
-        pushOne(name);
-        return channelNotified(folder, name) ? 'channel' : null;
-      }, 'channel');
+        if (probing) {
+          const lock = acquireSeatLock(serving.stateDir, serving.session, serving.seat);
+          if (!('release' in lock)) return null;
+          try {
+            if (wakePauseOf(readState(serving.stateDir), serving.seat, route.lead) !== null) return null;
+            let claim: () => boolean;
+            if (account !== undefined && scope !== undefined) {
+              claim = () => claimAccountQuotaProbe(serving.home, scope, account.since, Date.now());
+            } else {
+              const still = wakeHeld();
+              if (refusal === undefined || still?.launch !== refusal.launch || still.since !== refusal.since || still.key !== refusal.key) return null;
+              const fresh = refusalProbeOf(still, limitContextOf(serving.stateDir, serving.session, serving.seat, Date.now(), route.vendor));
+              if (fresh === null || accountHeld() !== undefined) return null;
+              claim = () => accountHeld() === undefined && claimLimitWake(serving.dropDir, fresh.wall, Date.now(), fresh.renewAfter);
+            }
+            if (!retireChannelAttempt(folder, name, Date.now())) return null;
+            seen.delete(name);
+            pushOne(name, claim);
+          } finally {
+            lock.release();
+          }
+        } else {
+          if (!retireChannelAttempt(folder, name, Date.now())) return null;
+          seen.delete(name);
+          pushOne(name);
+        }
+        if (!channelNotified(folder, name)) return null;
+        noteReoffer(folder, name, keyNow.key);
+        return 'channel';
+      }, 'channel', probing ? 1 : undefined);
     })().catch(() => undefined).finally(() => {
       resending = false;
     });
@@ -1188,10 +1149,26 @@ function callTool(params: unknown, serving: Serving): unknown {
       }
       return toolError(read.reason);
     }
-    return toolText(read.body);
+    return toolText(`${read.body}\n\n${inboxTail(serving, id)}`);
   }
   if (name === 'ack') return ackTool(args, serving);
   return toolError(`unknown tool ${JSON.stringify(String(name))}`);
+}
+
+/** The last line of an `inbox_read` reply: what else waits, so the read needs no `inbox_check`
+ *  after it. A listing that fails says nothing about the inbox, and asks for the check. */
+function inboxTail(serving: Serving, readId: string): string {
+  try {
+    const others = inQueueOrder(listUnread(
+      serving.dropDir,
+      { to: serving.seat, root: serving.root, session: serving.session, lead: serving.team.orchestrator },
+      serving.home,
+    ).filter((message) => message.id !== readId && !legacyDropAt(join(seatFolderOf(serving.dropDir, message.id), message.id))));
+    if (others.length === 0) return '[inbox: nothing else waits]';
+    return `[inbox: ${String(others.length)} more waiting: ${others.map((message) => message.id).join(', ')}]`;
+  } catch {
+    return '[inbox: could not be listed; call inbox_check]';
+  }
 }
 
 /** One line in, at most one line out. Notifications and blank lines write nothing. */
@@ -1463,8 +1440,9 @@ export const SERVE_PLACEMENT_BACKOFF_POLL_MS = 5000;
 /**
  * Why this server is not the restored seat CLI's own child in the pane the seat's record names,
  * or null when it is. The pids decide, never a variable: herdr is among the ancestors; the
- * server's direct parent is a live process named as the seat CLI's profile names it; that CLI is
- * one of the recorded pane's foreground processes; herdr's root for the pane is above it; and,
+ * server's direct parent (or its supervisor's direct parent) is a live process named as the seat
+ * CLI's profile names it. That CLI is one of the recorded pane's foreground processes and
+ * herdr's root for the pane is above it. Finally,
  * when herdr reports the pane's conversation and the record holds one, the two are the same. A
  * sibling or background job under the pane's shell, a process in another pane and a caller
  * outside herdr all fail it. Read when the restored-pane wait opens and again before it binds.
@@ -1478,17 +1456,20 @@ export function restoredLineageMiss(
   name: string,
   recorded: string,
   cliNames: readonly string[],
+  supervisorPid?: number,
 ): string | null {
   const sources = io.callerSources?.(session);
   const ancestors = sources ? sources.ancestors() : callerAncestors(io);
   if (ancestors === null || ancestors.length === 0) return 'its parent processes cannot be read';
   if (!ancestors.some((one) => one.name === 'herdr')) return 'it does not run under herdr';
-  const parent = ancestors[0]!;
-  if (cliNames.length === 0 || !cliNames.includes(parent.name)) {
+  if (supervisorPid !== undefined && ancestors[0]?.pid !== supervisorPid) return 'its inbox supervisor is no longer its parent';
+  const cliAt = supervisorPid === undefined ? 0 : 1;
+  const parent = ancestors[cliAt];
+  if (parent === undefined || !cliNames.includes(parent.name)) {
     return `its parent process is not the seat's CLI (${cliNames.join(', ') || 'the CLI names no process'})`;
   }
   const root = sources ? sources.paneRootPid(recorded) : paneRootPid(recorded, session);
-  if (root === null || !ancestors.slice(1).some((one) => one.pid === root)) return `its CLI does not run in pane ${recorded}`;
+  if (root === null || !ancestors.slice(cliAt + 1).some((one) => one.pid === root)) return `its CLI does not run in pane ${recorded}`;
   const processes = sources ? (sources.paneProcesses?.(recorded) ?? null) : paneProcesses(recorded, session);
   if (processes === null || !processes.foreground.includes(parent.pid)) {
     return `its CLI is not the foreground process of pane ${recorded}`;
@@ -1521,6 +1502,7 @@ export function placementReading(
   name: string,
   /** The seat CLI's process names; without them the restored-pane window never opens. */
   cliNames: readonly string[] = [],
+  supervisorPid?: number,
 ): StartReading {
   const verdict = placementOf(io, stateDir, session, name);
   if (verdict.ok) return { ok: true, value: true };
@@ -1536,10 +1518,10 @@ export function placementReading(
   // waited for, bounded, and proven by the same placement. A variable that names another pane than
   // the record's, a process in another pane, and a caller outside herdr are refused at once.
   if ((pane === undefined || pane === '') && recorded !== undefined
-    && restoredLineageMiss(io, stateDir, session, name, recorded, cliNames) === null) {
+    && restoredLineageMiss(io, stateDir, session, name, recorded, cliNames, supervisorPid) === null) {
     return {
       ok: false, wait: true, why: verdict.why, waitBoundMs: SERVE_RESTORED_PLACEMENT_WAIT_MS,
-      lineage: () => restoredLineageMiss(io, stateDir, session, name, recorded, cliNames),
+      lineage: () => restoredLineageMiss(io, stateDir, session, name, recorded, cliNames, supervisorPid),
     };
   }
   return { ok: false, wait: false, why: verdict.why };
@@ -1756,6 +1738,64 @@ function seatTakesChannel(team: TeamFile, seat: TeamFile['seats'][number], root:
   return claudeChannelSeat(seat) && channelLaunchFallback(team, seat, root, home) === undefined;
 }
 
+function liveCliArguments(pid: number): readonly string[] | null {
+  if (process.platform !== 'linux') return kernelProcessArguments(pid);
+  try {
+    const raw = readFileSync(`/proc/${pid}/cmdline`, 'utf8');
+    return raw.endsWith('\0') ? raw.slice(0, -1).split('\0') : null;
+  } catch {
+    return null;
+  }
+}
+
+type ChannelRecovery = {
+  seatId: string; pane: string; shell: number; shellBorn: number;
+  cli: number; cliBorn: number; conversation: string; epoch: string;
+};
+
+/** Reprove an epochless child's own running conversation. The pane name or a recorded PID
+ *  alone is insufficient. None of the proof comes from the child's environment or tool args. */
+function recoverableChannel(io: Io, host: ServeHost, team: TeamFile, seat: TeamFile['seats'][number], root: string, dir: string): ChannelRecovery | null {
+  if (!claudeChannelSeat(seat) || (!channelLaunchEnabled(seat.launch) && channelLaunchFallback(team, seat, root, host.home) !== undefined)) return null;
+  try {
+    const session = readState(dir).sessions[team.session];
+    const row = session?.seats[seat.name];
+    const claim = currentBriefClaim(session?.briefs?.[seat.name]);
+    if (row?.stage !== 'ready' || row.id === undefined || row.pane === undefined || row.pane_shell === undefined
+      || row.pane_shell_start === undefined || claim?.stage !== 'ready') return null;
+    if ((claim.seat_handle !== undefined && claim.seat_handle !== row.id)
+      || (claim.pane !== undefined && claim.pane !== row.pane)
+      || (claim.pane_root_pid !== undefined && claim.pane_root_pid !== row.pane_shell)) return null;
+    const recorded = recordedSeatSession({ home: host.home, root, herdrSession: team.session, seat, state: row });
+    if (recorded.kind !== 'bound' || recorded.recorded.seatHandle !== row.id || recorded.recorded.pane !== row.pane) return null;
+    const cliNames = profileFor(seat.cli)?.processNames ?? [];
+    if (restoredLineageMiss(io, dir, team.session, seat.name, row.pane, cliNames, host.supervisorPid) !== null) return null;
+    const sources = io.callerSources?.(team.session);
+    const ancestry = sources ? sources.ancestors() : callerAncestors(io);
+    const parent = ancestry?.[host.supervisorPid === undefined ? 0 : 1];
+    if (parent === undefined || !cliNames.includes(parent.name)) return null;
+    const agents = sources ? sources.agents() : agentList(team.session);
+    const names = agents?.filter((agent) => agent.name === seat.name || agent.pane === row.pane);
+    if (names?.length !== 1 || names[0]?.name !== seat.name || names[0].pane !== row.pane
+      || names[0].session !== recorded.recorded.sessionId) return null;
+    const startOf = sources ? sources.processStartOf : processStartOf;
+    const cliBorn = startOf?.(parent.pid) ?? null;
+    const shell = sources ? sources.paneProcesses?.(row.pane) : paneProcesses(row.pane, team.session);
+    if (shell?.shell !== row.pane_shell || !shell.foreground.includes(parent.pid)
+      || startOf?.(row.pane_shell) !== row.pane_shell_start || cliBorn === null || cliBorn < row.pane_shell_start) return null;
+    const recordedPid = row.launched?.cli.indexOf(parent.pid) ?? -1;
+    const recordedBirth = recordedPid < 0 ? undefined : row.launched?.cli_start?.[recordedPid];
+    if (recordedBirth !== undefined && recordedBirth !== cliBorn) return null;
+    if (recordedPid < 0 && (row.launched?.cli_start ?? []).some((previous) => previous >= cliBorn)) return null;
+    const argv = (host.cliArguments ?? liveCliArguments)(parent.pid);
+    if (argv === null || !channelArgumentsEnabled(argv.slice(1)) || startOf?.(parent.pid) !== cliBorn) return null;
+    return { seatId: row.id, pane: row.pane, shell: row.pane_shell, shellBorn: row.pane_shell_start,
+      cli: parent.pid, cliBorn, conversation: recorded.recorded.sessionId, epoch: claim.epoch };
+  } catch {
+    return null;
+  }
+}
+
 /** Why a server bound to `epoch` no longer belongs to the seat's launch, or null while it does.
  *  A claim with no launch epoch is served: the seat still gets its inbox. A server that bound
  *  no epoch serves only while the seat has no current claim: the claim a relaunch writes makes
@@ -1851,6 +1891,7 @@ export async function runMcpServe(
     seat: TeamFile['seats'][number];
     stateDir: string;
     boundEpoch: string | undefined;
+    recoveredChannel?: ChannelRecovery;
   };
   /**
    * One reading of everything the start must prove, before the inbox is opened. Claude Code
@@ -1887,18 +1928,29 @@ export async function runMcpServe(
     const stoppedNow = declarationRefusal(team, team.session, seat.name);
     if (stoppedNow !== null) return { ok: false, wait: false, why: stoppedNow };
     const stateDir = dirname(loaded.path);
-    const placed = placementReading(io, stateDir, team.session, seat.name, profileFor(seat.cli)?.processNames ?? []);
+    const placed = placementReading(io, stateDir, team.session, seat.name, profileFor(seat.cli)?.processNames ?? [], host.supervisorPid);
     if (!placed.ok) return placed;
     const generation = generationOf(stateDir, team.session, seat.name);
     if (generation.kind === 'unreadable') {
       return { ok: false, wait: true, why: `the team state cannot be read, so this server cannot prove the launch it belongs to: ${generation.message}` };
     }
-    if (generation.kind === 'unbound') return { ok: true, value: { loaded, team, seat, stateDir, boundEpoch: undefined } };
+    if (generation.kind === 'unbound') {
+      if (replacement && options.epoch !== undefined) {
+        return { ok: false, wait: true, why: 'the replacement still needs its original launch epoch' };
+      }
+      return { ok: true, value: { loaded, team, seat, stateDir, boundEpoch: undefined } };
+    }
     if (generation.kind === 'none') {
       if (options.epoch === undefined) return { ok: true, value: { loaded, team, seat, stateDir, boundEpoch: undefined } };
       return { ok: false, wait: true, why: `--epoch ${JSON.stringify(options.epoch)} names a launch the seat's state no longer holds` };
     }
     if (options.epoch === generation.epoch) return { ok: true, value: { loaded, team, seat, stateDir, boundEpoch: generation.epoch } };
+    if (options.epoch === undefined && !replacement) {
+      const recoveredChannel = recoverableChannel(io, host, team, seat, loaded.root, stateDir);
+      if (recoveredChannel?.epoch === generation.epoch) {
+        return { ok: true, value: { loaded, team, seat, stateDir, boundEpoch: generation.epoch, recoveredChannel } };
+      }
+    }
     // An epoch from an earlier launch, or none, binds the current claim only when that launch is
     // proven to be this server's own. A state that records no launched CLI proves nothing: a
     // server with no epoch keeps the binding it always had, and a stale epoch waits.
@@ -1937,7 +1989,10 @@ export async function runMcpServe(
     firstRead = readOnce();
   }
   const declaredFirst = firstRead.ok ? firstRead.team.seats.find((one) => one.name === seatName) : undefined;
-  const pendingChannel = declaredFirst === undefined || !firstRead.ok ? false : seatTakesChannel(firstRead.team, declaredFirst, firstRead.root, host.home, dirname(firstRead.path));
+  const pendingChannel = declaredFirst === undefined || !firstRead.ok ? false
+    : seatTakesChannel(firstRead.team, declaredFirst, firstRead.root, host.home, dirname(firstRead.path))
+      || (options.epoch === undefined && !replacement
+        && recoverableChannel(io, host, firstRead.team, declaredFirst, firstRead.root, dirname(firstRead.path)) !== null);
   let unplacedWhy = 'the start has not been read yet';
   const pendingTeam: TeamFile | null = firstRead.ok ? firstRead.team : null;
   const pending: Serving = {
@@ -1945,6 +2000,7 @@ export async function runMcpServe(
     seat: seatName,
     session: pendingTeam?.session ?? options.session ?? '',
     root: firstRead.ok ? firstRead.root : io.cwd,
+    stateDir: firstRead.ok ? dirname(firstRead.path) : '',
     dropDir: '',
     home: host.home,
     team: (pendingTeam ?? { seats: [] }) as TeamFile,
@@ -1967,7 +2023,7 @@ export async function runMcpServe(
     deps,
   });
   if (!placed.ok) return refuse(placed.why);
-  const { loaded, team, seat, stateDir } = placed.value;
+  const { loaded, team, seat, stateDir, recoveredChannel } = placed.value;
   // Mutable for one case only: a server bound to no claim takes the first claim of a launch
   // proven to be its own (see `alive` below).
   let boundEpoch = placed.value.boundEpoch;
@@ -1975,7 +2031,32 @@ export async function runMcpServe(
   // this server. Nothing on the command line turns it on separately, and a marker without it is
   // an ordinary inbox the send walks past.
   // A channel the handshake did not declare is never started: the client was told of none.
-  const channel = pendingChannel && seatTakesChannel(team, seat, loaded.root, host.home, dirname(loaded.path));
+  const currentRecovery = (current: TeamFile) => {
+    const declared = current.seats.find((row) => row.name === seat.name);
+    return recoveredChannel !== undefined && declared !== undefined && current.session === team.session
+      && JSON.stringify(recoverableChannel(io, host, current, declared, loaded.root, stateDir)) === JSON.stringify(recoveredChannel);
+  };
+  let channel = pendingChannel && seatTakesChannel(team, seat, loaded.root, host.home, stateDir);
+  if (recoveredChannel !== undefined) {
+    try {
+      channel = pendingChannel && updateState(stateDir, (state) => {
+        const fresh = readTeamFresh();
+        if (!fresh.ok || fresh.root !== loaded.root || dirname(fresh.path) !== stateDir || !currentRecovery(fresh.team)) return false;
+        const row = state.sessions[team.session]?.seats[seat.name];
+        if (row === undefined) return false;
+        // The restore sweep must see the verified CLI too, or it would withdraw the new
+        // channel on its next pass because the old launch PIDs are gone.
+        row.launched = {
+          shell: recoveredChannel.shell, cli: [recoveredChannel.cli], cli_start: [recoveredChannel.cliBorn], cli_anchor: recoveredChannel.cli,
+        };
+        row.channel_launch = true;
+        return true;
+      }, { writeWhen: (rebound) => rebound });
+    } catch {
+      return refuse('the recovered channel could not be recorded');
+    }
+    if (!channel) return refuse('the live channel proof changed before it could be bound');
+  }
   const dropDir = ensureInboxFolder(loaded.root, team.session, seat.name);
   if (dropDir === null) {
     return refuse('the inbox folder is not a real folder: a link, a file or a failed write stands in its path');
@@ -2002,7 +2083,6 @@ export async function runMcpServe(
   // the installed entry. A pinned build with no installed source is its own install, so a scene
   // that states a build never reloads unless it says how.
   const installedNow = host.installed ?? (host.build === undefined ? installIdentity : () => installIdentityOf(host.build as BuildIdentity));
-  const restart = host.restart ?? (() => restartSelf(boundEpoch === undefined ? {} : { epoch: boundEpoch }));
   let installed: InstallIdentity | null = null;
   const notice = (): boolean => {
     if (installed !== null) return true;
@@ -2034,7 +2114,10 @@ export async function runMcpServe(
   const brief: BriefRead = { claim: claimOf, ...(boundEpoch === undefined ? {} : { epoch: boundEpoch }) };
   const proveAlive = (): string | null => {
     const now = placementOf(io, stateDir, team.session, seat.name);
-    if (!now.ok) return now.why;
+    if (!now.ok) {
+      if (recoveredChannel !== undefined) removeListener(dropDir, process.pid);
+      return now.why;
+    }
     const generationNow = generationOf(stateDir, team.session, seat.name);
     // A server that bound no claim (it started before its launch wrote one) takes its own
     // launch's first claim, once that launch is proven to be its own; any other claim stays a
@@ -2046,12 +2129,19 @@ export async function runMcpServe(
       writeListener(dropDir, { ...listener, epoch: generationNow.epoch });
     }
     const staleLaunchNow = staleLaunch(generationNow, boundEpoch, seat.name);
-    if (staleLaunchNow !== null) return staleLaunchNow;
+    if (staleLaunchNow !== null) {
+      if (recoveredChannel !== undefined) removeListener(dropDir, process.pid);
+      return staleLaunchNow;
+    }
     // The declaration is read fresh for the authorization, never the kept read: a witness taken
     // after a read, or a stamp of a link rather than the file it names, could hold an old roster.
     const file = readTeamFresh();
     if (!file.ok) {
       return `the team file cannot be read now, so this server cannot prove its seat is still declared: ${file.errors[0]?.message ?? 'the team file could not be read'}`;
+    }
+    if (recoveredChannel !== undefined && (file.root !== loaded.root || dirname(file.path) !== stateDir || !currentRecovery(file.team))) {
+      removeListener(dropDir, process.pid);
+      return 'the recovered channel no longer proves its live conversation';
     }
     return declarationRefusal(file.team, team.session, seat.name);
   };
@@ -2060,6 +2150,7 @@ export async function runMcpServe(
     seat: seat.name,
     session: team.session,
     root: loaded.root,
+    stateDir,
     dropDir,
     home: host.home,
     team,
@@ -2126,7 +2217,14 @@ export async function runMcpServe(
     streams.close?.();
     removeListener(dropDir, process.pid);
   }
-  if (installed !== null) restart(installed);
+  if (installed !== null) {
+    if (host.restart === undefined) {
+      io.stderr('team mcp serve: the install changed without an inbox supervisor; reconnect the inbox\n');
+      // exit: mcp.serve-reconnect
+      return 1;
+    }
+    await host.restart(installed, boundEpoch);
+  }
   // exit: mcp.serve-ended
   return 0;
 }

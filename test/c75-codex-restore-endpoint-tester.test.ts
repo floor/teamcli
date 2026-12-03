@@ -155,6 +155,8 @@ type Trace = {
   managed: { dir: string; seat: string }[];
   keys: string[];
   waits: { sockets: string[]; threadId: string }[];
+  /** Every stop signal, as `pid:SIGNAL`. */
+  signals: string[];
 };
 
 type Scene = {
@@ -183,7 +185,7 @@ type Scene = {
 };
 
 function sources(scene: Scene = {}): { sources: UpSources; trace: Trace } {
-  const trace: Trace = { created: [], closed: [], typed: [], runs: [], renamed: [], managed: [], keys: [], waits: [] };
+  const trace: Trace = { created: [], closed: [], typed: [], runs: [], renamed: [], managed: [], keys: [], waits: [], signals: [] };
   let exited = false;
   let exitTyped = false;
   let paneReads = 0;
@@ -279,6 +281,31 @@ function sources(scene: Scene = {}): { sources: UpSources; trace: Trace } {
       if (pane === PANE && exited) return { shell: RESTORED.shell, foreground: [RESTORED.shell] };
       return RESTORED;
     },
+    // The stop types nothing: it signals the restored pane's own Codex pid (the pane's reading,
+    // never the record's pre-restore pids); the host names the seat there only as it lists it.
+    // Read without counting the screen reads a scene scripts.
+    stopIo: (_session, pane, seat) => {
+      let at = 0;
+      const paneNow = (): PaneProcesses | null => {
+        if (pane === PANE && scene.gone === true) return null;
+        if (pane === PANE && scene.process !== undefined) return scene.process;
+        if (pane === PANE && exited) return { shell: RESTORED.shell, foreground: [RESTORED.shell] };
+        return RESTORED;
+      };
+      return {
+        processes: paneNow,
+        startOf: () => null,
+        readProcess: (pid) => ({ ppid: pid === paneNow()?.shell ? 1 : paneNow()?.shell ?? 0, name: pid === paneNow()?.shell ? 'zsh' : 'codex' }),
+        namedHere: () => (agents() ?? []).some((agent) => agent.pane === pane && agent.name === seat),
+        signal(pid, signal) {
+          trace.signals.push(`${pid}:${signal}`);
+          if (pane === PANE && scene.process === undefined) exited = true;
+          return true;
+        },
+        sleep: async (ms) => { at += ms; },
+        now: () => at,
+      };
+    },
     codexEndpoint: {
       async managed(input) {
         trace.managed.push({ dir: input.dir, seat: input.seat });
@@ -348,7 +375,8 @@ test('a dead endpoint relaunches the seat in place on a freshly ensured endpoint
   const made = sources({ name: SEAT });
   const io = testIo(root, { kind: 'owner' });
   expect(await runUp([], io, made.sources), said(io)).toBe(0);
-  expect(made.trace.typed).toEqual(['/exit']);
+  expect(made.trace.typed).toEqual([]);
+  expect(made.trace.signals).toEqual(['201:SIGTERM']);
   expect(made.trace.closed).toEqual([]);
   expect(made.trace.created.filter((label) => label === SEAT)).toEqual([]);
   expect(seatRuns(made.trace)).toHaveLength(1);
@@ -369,7 +397,8 @@ test('a name-cleared seat whose endpoint died is relaunched in place without a r
   const made = sources({ name: null, session: null });
   const io = testIo(root, { kind: 'owner' });
   expect(await runUp([], io, made.sources), said(io)).toBe(0);
-  expect(made.trace.typed).toEqual(['/exit']);
+  expect(made.trace.typed).toEqual([]);
+  expect(made.trace.signals).toEqual(['201:SIGTERM']);
   expect(made.trace.closed).toEqual([]);
   expect(seatRuns(made.trace)).toHaveLength(1);
   expect(seatRuns(made.trace)[0]?.pane).toBe(PANE);
@@ -390,7 +419,8 @@ test('an endpoint that will not start leaves the seat out, with no --no-daemon l
   });
   const io = testIo(root, { kind: 'owner' });
   expect(await runUp([], io, made.sources), said(io)).not.toBe(0);
-  expect(made.trace.typed).toEqual(['/exit']);
+  expect(made.trace.typed).toEqual([]);
+  expect(made.trace.signals).toEqual(['201:SIGTERM']);
   expect(seatRuns(made.trace)).toEqual([]);
   expect(said(io)).toContain('the managed Codex endpoint was not started: the app-server could not start');
   expect(seatState()?.stage).toBe('launched');
@@ -418,7 +448,8 @@ test('an absent endpoint record is relaunched onto a fresh one', async () => {
   const made = sources({ name: null, session: null, socket: true, alive: true });
   const io = testIo(root, { kind: 'owner' });
   expect(await runUp([], io, made.sources), said(io)).toBe(0);
-  expect(made.trace.typed).toEqual(['/exit']);
+  expect(made.trace.typed).toEqual([]);
+  expect(made.trace.signals).toEqual(['201:SIGTERM']);
   expect(seatRuns(made.trace)).toHaveLength(1);
   expect(seatRuns(made.trace)[0]?.command).toContain(`--remote ${APP_URL}`);
   expect(seatRuns(made.trace)[0]?.command).not.toContain('--no-daemon');
@@ -475,11 +506,13 @@ test('an exit the pane never answers leaves the record untouched', async () => {
   const made = sources({ name: SEAT, process: RESTORED });
   const io = testIo(root, { kind: 'owner' });
   expect(await runUp([], io, made.sources), said(io)).toBe(1);
-  expect(made.trace.typed).toEqual(['/exit']);
+  // Nothing is typed: SIGTERM, then one SIGKILL to the same pid, and the seat is left.
+  expect(made.trace.typed).toEqual([]);
+  expect(made.trace.signals).toEqual(['201:SIGTERM', '201:SIGKILL']);
   expect(seatRuns(made.trace)).toEqual([]);
   expect(made.trace.managed).toEqual([]);
   expect(made.trace.closed).toEqual([]);
-  expect(said(io)).toContain('its pane was not back at its shell in 30 s; left as it is');
+  expect(said(io)).toContain('the pane was not back at its shell after SIGTERM and SIGKILL to pid 201; left as it is');
   expect(seatState()?.stage).toBe('ready');
   expect(seatState()?.pane).toBe(PANE);
   expect(seatState()?.launched).toEqual(RECORDED);
@@ -521,7 +554,8 @@ test('the restore pass relaunches a dead-endpoint Codex seat in its own pane, re
   const made = sources({ name: null });
   const io = testIo(root, { kind: 'owner' });
   expect(await runUp([], io, made.sources, SWEEP), said(io)).toBe(0);
-  expect(made.trace.typed).toEqual(['/exit']);
+  expect(made.trace.typed).toEqual([]);
+  expect(made.trace.signals).toEqual(['201:SIGTERM']);
   expect(made.trace.closed).toEqual([]);
   expect(made.trace.created).toEqual([]);
   expect(seatRuns(made.trace)).toHaveLength(1);
@@ -530,6 +564,48 @@ test('the restore pass relaunches a dead-endpoint Codex seat in its own pane, re
   expect(made.trace.managed).toEqual([{ dir, seat: SEAT }]);
   expect(seatState()?.stage).toBe('ready');
   expect(seatState()?.pane).toBe(PANE);
+});
+
+// The seat's own launch shell, at the birth the launch recorded, with the CLI gone from in front.
+const SHELL_BIRTH = NOW.getTime() - 60_000;
+function atRecordedShell(birthNow: number): ReturnType<typeof sources> {
+  updateState(dir, (state) => {
+    const held = state.sessions[SESSION]!.seats[SEAT]!;
+    held.pane_shell = RECORDED.shell;
+    held.pane_shell_start = SHELL_BIRTH;
+  });
+  const made = sources({ name: null, process: { shell: RECORDED.shell, foreground: [RECORDED.shell] }, screen: SHELL });
+  made.sources.launch!.processStartOf = () => birthNow;
+  return made;
+}
+
+test('the restore pass does not relaunch a seat whose CLI exited in its recorded shell', async () => {
+  setup();
+  record();
+  const made = atRecordedShell(SHELL_BIRTH);
+  const io = testIo(root, { kind: 'owner' });
+  await runUp([], io, made.sources, SWEEP);
+  expect(seatRuns(made.trace)).toEqual([]);
+  expect(made.trace.typed).toEqual([]);
+  expect(made.trace.managed).toEqual([]);
+  expect(made.trace.closed).toEqual([]);
+  expect(made.trace.created).toEqual([]);
+  expect(said(io)).toContain(`${SEAT}: left out: its CLI exited in its own pane; a restore does not restart it (team restart ${SEAT})`);
+  expect(said(io)).not.toContain(`${SEAT}: ready`);
+  expect(seatState()?.stage).toBe('ready');
+  expect(seatState()?.launched).toEqual(RECORDED);
+});
+
+test('the restore pass still relaunches a restored pane whose shell reuses the recorded pid', async () => {
+  setup();
+  record();
+  // A real reboot: the same pid number, but a shell born after the recorded one.
+  const made = atRecordedShell(SHELL_BIRTH + 3_600_000);
+  const io = testIo(root, { kind: 'owner' });
+  expect(await runUp([], io, made.sources, SWEEP), said(io)).toBe(0);
+  expect(seatRuns(made.trace)).toHaveLength(1);
+  expect(made.trace.created).toEqual([]);
+  expect(made.trace.closed).toEqual([]);
 });
 
 test('the restore pass leaves a working dead-endpoint pane untouched', async () => {
@@ -630,7 +706,8 @@ test('records naming A and a pane proven in B by its worktree, with a dead endpo
   const made = sources({ name: null, session: OTHER_THREAD, cwd: seatFolder() });
   const io = testIo(root, { kind: 'owner' });
   expect(await runUp([], io, made.sources), said(io)).toBe(0);
-  expect(made.trace.typed).toEqual(['/exit']);
+  expect(made.trace.typed).toEqual([]);
+  expect(made.trace.signals).toEqual(['201:SIGTERM']);
   expect(seatRuns(made.trace)).toHaveLength(1);
   expect(seatRuns(made.trace)[0]?.command).toContain(`resume ${OTHER_THREAD}`);
   expect(seatRuns(made.trace)[0]?.command).not.toContain(THREAD);
@@ -659,7 +736,8 @@ test('an unready record whose endpoint died is relaunched in place, not adopted'
   const made = sources({ name: null });
   const io = testIo(root, { kind: 'owner' });
   expect(await runUp([], io, made.sources), said(io)).toBe(0);
-  expect(made.trace.typed).toEqual(['/exit']);
+  expect(made.trace.typed).toEqual([]);
+  expect(made.trace.signals).toEqual(['201:SIGTERM']);
   expect(made.trace.closed).toEqual([]);
   expect(seatRuns(made.trace)).toHaveLength(1);
   expect(seatRuns(made.trace)[0]?.pane).toBe(PANE);
@@ -684,14 +762,15 @@ test('an unready record on a live endpoint is still adopted where it stands', as
 // 17 Nov: the restored TUI could not open its conversation because another app-server still held
 // it ("This conversation is open in another app"). The relaunch leaves that screen by its own
 // exit key, waits until no app-server lists the conversation, then resumes it on a fresh endpoint.
-test('a lock screen is exited by its key, and the resume waits for the conversation to be free', async () => {
+test('a lock screen is ended by a signal, never its key, and the resume waits for the conversation to be free', async () => {
   setup();
   record();
   const made = sources({ name: SEAT, screen: LOCKED, threadWait: [{ free: true, waitedMs: 42_000 }] });
   const io = testIo(root, { kind: 'owner' });
   expect(await runUp([], io, made.sources), said(io)).toBe(0);
   expect(made.trace.typed).toEqual([]);
-  expect(made.trace.keys).toEqual(['q']);
+  expect(made.trace.keys).toEqual([]);
+  expect(made.trace.signals).toEqual(['201:SIGTERM']);
   expect(made.trace.waits).toHaveLength(1);
   expect(made.trace.waits[0]?.threadId).toBe(THREAD);
   expect(made.trace.waits[0]?.sockets.some((socket) => socket.endsWith('app-server-control.sock'))).toBe(true);
@@ -706,18 +785,20 @@ test('a conversation still held past the wait is not resumed into a lock', async
   const made = sources({ name: SEAT, screen: LOCKED, threadWait: [{ free: false, heldBy: '/fixture/shared.sock', waitedMs: 120_000 }] });
   const io = testIo(root, { kind: 'owner' });
   await runUp([], io, made.sources);
-  expect(made.trace.keys).toEqual(['q']);
+  expect(made.trace.keys).toEqual([]);
+  expect(made.trace.signals).toEqual(['201:SIGTERM']);
   expect(seatRuns(made.trace)).toEqual([]);
   expect(said(io)).toContain('its conversation is still held by another Codex app-server (/fixture/shared.sock still lists it after 120 s)');
 });
 
-test('an idle restored Codex seat is still exited with its exit word, not the lock key', async () => {
+test('an idle restored Codex seat is ended by the same signal, with no key and no word typed', async () => {
   setup();
   record();
   const made = sources({ name: SEAT, threadWait: [{ free: true, waitedMs: 0 }] });
   const io = testIo(root, { kind: 'owner' });
   expect(await runUp([], io, made.sources), said(io)).toBe(0);
-  expect(made.trace.typed).toEqual(['/exit']);
+  expect(made.trace.typed).toEqual([]);
+  expect(made.trace.signals).toEqual(['201:SIGTERM']);
   expect(made.trace.keys).toEqual([]);
   expect(made.trace.waits).toHaveLength(1);
 });
@@ -788,8 +869,9 @@ describe('the lock key needs the exact lock frame', () => {
     const io = testIo(root, { kind: 'owner' });
     await runUp([], io, made.sources);
     expect(made.trace.keys).toEqual([]);
+    expect(made.trace.signals).toEqual([]);
     expect(seatRuns(made.trace)).toEqual([]);
-    expect(said(io)).toContain('its screen or its process changed before the exit key; nothing typed');
+    expect(said(io)).toContain('its screen or its process changed before the stop; nothing was signalled');
   });
 });
 

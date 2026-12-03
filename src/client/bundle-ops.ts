@@ -22,14 +22,16 @@
 /** The ops the `observer` and `operator` bundles may carry, in the one canonical order a record
  *  lists them. `status`, `list`, `check`, `feed` and `messages` read; `send` writes to the granted
  *  seats; `up` and `down` start and stop the one team. Not every op has a client route yet: see
- *  `BUNDLE_OP_ROUTES`. A bundle never carries more than its own list (`bundleOpsOf`). */
-export const BUNDLE_ELIGIBLE_OPS = ['status', 'list', 'check', 'feed', 'messages', 'send', 'up', 'down'] as const;
+ *  `BUNDLE_OP_ROUTES`. A bundle never carries more than its own list (`bundleOpsOf`). `events` reads the
+ *  change feed: it is eligible but in no default list, so it is signed only when asked for by name
+ *  (`ASKED_BY_NAME_OPS`). */
+export const BUNDLE_ELIGIBLE_OPS = ['status', 'list', 'check', 'feed', 'messages', 'events', 'send', 'up', 'down'] as const;
 
 /**
  * The ops the `manager` bundle may carry, in the one canonical order a record lists them: the
  * observer's and operator's, and what a team's day-to-day manager also does.
  *
- * - READ: `status`, `list`, `check`, `feed`, `messages`, `seats`, `seat` (the read form), `sessions`,
+ * - READ: `status`, `list`, `check`, `feed`, `messages`, `events`, `seats`, `seat` (the read form), `sessions`,
  *   `usage`, `drops`, `projects`, `issues`, `plan`, `next`, `brief`, `watch`, `doctor`, `commits`.
  * - TALK: `send`, `reply`, `ack`, `ask-show`.
  * - TEAM LIFECYCLE: `up`, `down`, `restart`, `reload`.
@@ -40,7 +42,7 @@ export const BUNDLE_ELIGIBLE_OPS = ['status', 'list', 'check', 'feed', 'messages
  * forbidden list for it. The `developer` bundle (`DEVELOPER_ELIGIBLE_OPS`) carries them.
  */
 export const MANAGER_ELIGIBLE_OPS = [
-  'status', 'list', 'check', 'feed', 'messages', 'seats', 'seat', 'sessions', 'usage', 'drops', 'projects', 'issues', 'plan', 'next', 'brief', 'watch', 'doctor', 'commits',
+  'status', 'list', 'check', 'feed', 'messages', 'events', 'seats', 'seat', 'sessions', 'usage', 'drops', 'projects', 'issues', 'plan', 'next', 'brief', 'watch', 'doctor', 'commits',
   'send', 'reply', 'ack', 'ask-show',
   'up', 'down', 'restart', 'reload',
   'add', 'remove',
@@ -103,6 +105,7 @@ export const BUNDLE_OP_ROUTES: Readonly<Record<BundleOp, boolean>> = {
   check: false,
   feed: false,
   messages: false,
+  events: true,
   seats: true,
   seat: true,
   sessions: true,
@@ -272,6 +275,11 @@ export function isBundleName(name: unknown): name is BundleName {
   return typeof name === 'string' && (BUNDLE_NAMES as readonly string[]).includes(name);
 }
 
+/** The ops a bundle carries only when the request names them (`team grant --events`) or a
+ *  `client-bundles` policy lists them. A new right joins no default list: a client that checks the
+ *  ops of its grant keeps matching the grants it asks for, and no grant grows by a rebuild. */
+export const ASKED_BY_NAME_OPS: readonly BundleOp[] = ['events'];
+
 /** What the `observer` bundle expands to unless a policy says otherwise. The study's list; ONE
  *  constant, so the owner's decision (status and usage, or this list) is a one-line change. */
 export const OBSERVER_DEFAULT_OPS: readonly BundleOp[] = ['status', 'list', 'check', 'feed', 'messages'];
@@ -283,10 +291,10 @@ export const OPERATOR_DEFAULT_OPS: readonly BundleOp[] = [...OBSERVER_DEFAULT_OP
 /** What the `manager` bundle expands to unless a policy says otherwise: every op it may ever carry,
  *  the ones with no client route yet included (they admit nothing until their route arrives, and the
  *  grant never has to be re-signed for it). */
-export const MANAGER_DEFAULT_OPS: readonly BundleOp[] = [...MANAGER_ELIGIBLE_OPS];
+export const MANAGER_DEFAULT_OPS: readonly BundleOp[] = MANAGER_ELIGIBLE_OPS.filter((op) => !ASKED_BY_NAME_OPS.includes(op));
 
 /** What the `developer` bundle expands to unless a policy says otherwise: every op it may ever carry. */
-export const DEVELOPER_DEFAULT_OPS: readonly BundleOp[] = [...DEVELOPER_ELIGIBLE_OPS];
+export const DEVELOPER_DEFAULT_OPS: readonly BundleOp[] = DEVELOPER_ELIGIBLE_OPS.filter((op) => !ASKED_BY_NAME_OPS.includes(op));
 
 /** How long a bundle grant lasts by default, and the most the `client-bundles` policy may write
  *  after `@` (1 to 90 days): ninety days, the same as the one-op `up` grant. It is no longer the
@@ -306,6 +314,9 @@ export type BundleSpec = {
   /** True when the `client-bundles` policy wrote `@<days>d` for this bundle: then the days also
    *  bound the grant (a narrowing); otherwise they are only the default length. */
   expiryExplicit?: boolean;
+  /** True when the `client-bundles` policy wrote this bundle's ops: an op asked for by name must
+   *  then be on its list too. */
+  opsExplicit?: boolean;
 };
 
 /** The release defaults, used where no policy says otherwise. */
@@ -366,7 +377,7 @@ export function bundleSpecsFrom(named: Partial<Record<BundleName, { ops: BundleO
   const base = defaultBundleSpecs();
   for (const name of BUNDLE_NAMES) {
     const over = named[name];
-    if (over !== undefined) base[name] = { ops: [...over.ops], expiryDays: over.expiryDays ?? base[name].expiryDays, ...(over.expiryDays !== undefined ? { expiryExplicit: true } : {}) };
+    if (over !== undefined) base[name] = { ops: [...over.ops], expiryDays: over.expiryDays ?? base[name].expiryDays, ...(over.expiryDays !== undefined ? { expiryExplicit: true } : {}), opsExplicit: true };
   }
   return base;
 }

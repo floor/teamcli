@@ -6,11 +6,20 @@ import type { LauncherDefinition } from './types.ts';
 import type { LaunchAccount } from './accounts.ts';
 import { keychainLookupCommand } from '../secrets/store-darwin.ts';
 import { NO_SECRET_STORE, type SecretLookup, type SecretStore } from '../secrets/store.ts';
+import type { Seat } from '../file/types.ts';
+import { profileFor, resolveModelOverride } from '../profiles/profile.ts';
 import { PROVIDER_SWITCHES } from '../settings/claude-auth.ts';
 
 /** What a seat may ask of a shipped launcher. `keyCommand` is the machine store's own command
  *  that prints the account's key (`accountKeyCommand`); absent, it is the Keychain's lookup. */
-export type ShippedOptions = { role?: string; access?: 'read' | 'write'; effort?: string; version?: string; vendor?: string; model?: string; account?: LaunchAccount; keyCommand?: string };
+export type ShippedOptions = {
+  role?: string; access?: 'read' | 'write'; effort?: string; version?: string; vendor?: string; model?: string;
+  permissionMode?: Seat['permissionMode'];
+  account?: LaunchAccount; keyCommand?: string;
+  /** The absolute path of the seat's rules file, when its rules travel as a first message that
+   *  names it. A CLI that refuses paths outside its folder is let read exactly this file. */
+  rulesFile?: string;
+};
 
 /** The seat roles that only read: they get the CLI's own denials for writes, edits and git. */
 const READ_ONLY_ROLES: ReadonlySet<string> = new Set(['reviewer', 'tester', 'assistant']);
@@ -101,7 +110,8 @@ function claudeCode(options: ShippedOptions): LauncherDefinition {
     name: 'claude-code',
     kind: 'custom',
     summary: `Claude Code${provider}`,
-    argv: ['claude', ...(model === null ? [] : ['--model', model]), ...claudePermissions(options.role, options.access)],
+    argv: ['claude', ...(model === null ? [] : ['--model', model]),
+      ...(options.permissionMode === 'default' ? [] : claudePermissions(options.role, options.permissionMode === 'bypass' ? 'write' : options.access))],
   };
 }
 
@@ -132,7 +142,20 @@ function codex(options: ShippedOptions): LauncherDefinition {
     kind: 'custom',
     summary: `Codex${model === null ? '' : `, ${model}`}${readOnly ? ', read-only seat' : ''}`,
     argv: ['codex', ...(model === null ? [] : ['-m', model]), ...effort,
-      '-a', 'never', '-s', readOnly ? 'read-only' : 'danger-full-access'],
+      ...(options.permissionMode === 'default' ? [] : ['-a', 'never', '-s', readOnly ? 'read-only' : 'danger-full-access'])],
+  };
+}
+
+function muse(options: ShippedOptions): LauncherDefinition {
+  const profile = profileFor('muse');
+  const model = profile === null || options.model === undefined || options.version === undefined
+    ? null : resolveModelOverride(profile, `${options.model} ${options.version}`);
+  const effort = options.effort !== undefined && /^[a-z]+$/.test(options.effort) ? ['--effort', options.effort] : [];
+  return {
+    format: 1,
+    name: 'muse',
+    kind: 'custom',
+    argv: ['muse', ...(options.permissionMode === 'bypass' ? ['--yolo'] : []), ...(model === null ? [] : ['--model', model.id]), ...effort],
   };
 }
 
@@ -163,12 +186,88 @@ function antigravity(options: ShippedOptions): LauncherDefinition {
   };
 }
 
+/** The alias Vibe 3.1.4 selects a model by, for the two Mistral coding models it ships. */
+function vibeModelAlias(model: string | undefined, version: string | undefined): string | null {
+  if (model === 'Mistral Large' && version === '4') return 'mistral-large-4-0';
+  if (model === 'Mistral Medium' && version === '3.5') return 'mistral-medium-3.5';
+  return null;
+}
+
+/** Mistral Vibe. `--trust` covers this run's folder and writes nothing; `smart-approve` is the
+ *  narrowest built-in mode that runs unattended (measured on 3.1.4: `accept-edits` stops at a
+ *  dialog for any shell redirection, and `--auto-approve` retires the per-call rules, the
+ *  outside-the-folder refusal included). The settings it needs are in `shippedEnv`, so the CLI's
+ *  own config file and stored sign-in are left as they are. */
+function vibe(options: ShippedOptions): LauncherDefinition {
+  const model = vibeModelAlias(options.model, options.version);
+  const readOnly = readsOnly(options.role, options.access);
+  return {
+    format: 1,
+    name: 'vibe',
+    kind: 'custom',
+    summary: `Mistral Vibe${model === null ? '' : `, ${model}`}${readOnly ? ', read-only seat' : ''}`,
+    argv: ['vibe', '--trust', '--approval-policy', 'smart-approve'],
+  };
+}
+
+/** The paths a rules grant may name: absolute, and only the characters a rules file's path is
+ *  ever built of (src/launch/rules-file.ts), so the single-quoted value holds no quote of its own. */
+const VIBE_GRANTABLE = /^\/[A-Za-z0-9._/@+-]+$/;
+
+/** The shell word that lets Vibe's read tool open exactly one file outside the folder, or null
+ *  when there is no path or it cannot be written safely. Measured on 3.1.4 through the CLI's own
+ *  environment layer and file-permission resolver: a `VIBE_TOOLS__<TOOL>__<KEY>` value under the
+ *  `tools` table is read as JSON, so the allowlist is a JSON list; a `vibe-path:exact:<path>`
+ *  entry is the CLI's own grant of that one path (a sibling file, a longer name and the folder
+ *  above it stay refused under `outside_workdir = deny`); an allowlisted path is checked before
+ *  the outside-the-folder refusal. The shell, the write and edit tools get no grant. */
+export function vibeRulesGrant(path: string | undefined): string | null {
+  if (path === undefined || !VIBE_GRANTABLE.test(path) || path.split('/').includes('..')) return null;
+  // Only the value is quoted: a shell reads `NAME=value` as an assignment only when the name and
+  // the `=` stand unquoted, and a fully quoted word is run as a command instead.
+  return `VIBE_TOOLS__READ_FILE__ALLOWLIST='["vibe-path:exact:${path}"]'`;
+}
+
+/** The Vibe settings a seat runs with, as the CLI's own `VIBE_<KEY>` variables: they rank above
+ *  a project's config file and change no file. Measured on 3.1.4 through the effective config a
+ *  headless run exports. A path outside the folder is refused, not asked; the shell needs no
+ *  prompt for a plain command; the web tools, subagents, update checks and telemetry are off. A
+ *  read-only seat also loses the write and edit tools. Its shell stays, so `team` works, and a
+ *  shell redirection can still write: its read-only limit on the shell is a rule it is given.
+ *  The seat's rules file lies in the project state folder, outside its own folder, and its first
+ *  message tells it to read that file: the read tool alone is granted exactly that one path. */
+function vibeEnv(options: ShippedOptions): string[] {
+  const model = vibeModelAlias(options.model, options.version);
+  const rulesGrant = vibeRulesGrant(options.rulesFile);
+  return [
+    ...(model === null ? [] : [`VIBE_ACTIVE_MODEL=${model}`]),
+    'VIBE_OUTSIDE_WORKDIR=deny',
+    ...(rulesGrant === null ? [] : [rulesGrant]),
+    'VIBE_TOOLS__BASH__PERMISSION=always',
+    'VIBE_TOOLS__WEB_FETCH__PERMISSION=never',
+    'VIBE_TOOLS__WEB_SEARCH__PERMISSION=never',
+    ...(readsOnly(options.role, options.access)
+      ? ['VIBE_TOOLS__WRITE_FILE__PERMISSION=never', 'VIBE_TOOLS__EDIT__PERMISSION=never']
+      : []),
+    'VIBE_ENABLE_SUBAGENTS=false',
+    'VIBE_ENABLE_AUTO_UPDATE=false',
+    'VIBE_ENABLE_UPDATE_CHECKS=false',
+    'VIBE_ENABLE_TELEMETRY=false',
+  ];
+}
+
 const SHIPPED: Readonly<Record<string, (options: ShippedOptions) => LauncherDefinition>> = {
   'grok-build': grokBuild,
   'claude-code': claudeCode,
   codex,
   antigravity,
+  muse,
+  vibe,
 };
+
+export function supportsShippedPermission(name: string | undefined): boolean {
+  return name === 'claude-code' || name === 'codex' || name === 'muse';
+}
 
 /** The command a provider seat's pane runs to print its account's key: the machine's secret
  *  store's own lookup of the account's entry (src/secrets/store.ts), or why this machine's store
@@ -209,6 +308,7 @@ export function claudeProviderEnv(account: LaunchAccount, declaredModel?: string
  *  nothing nested inside, so the shell and TeamCLI's own line reader split the line the same way;
  *  every store's lookup is written to need no quote of its own. */
 export function shippedEnv(name: string | undefined, options: ShippedOptions): string[] {
+  if (name === 'vibe') return vibeEnv(options);
   if (name !== 'claude-code') return [];
   const words: string[] = [];
   const account = options.account;
@@ -236,6 +336,18 @@ export function isShippedLauncher(name: string | undefined): boolean {
   return name !== undefined && Object.prototype.hasOwnProperty.call(SHIPPED, name);
 }
 
+/** The declaration every seat-launch entry point passes into the shared planner. */
+export function launcherFieldsOf(seat: Seat): Pick<Seat, 'launcher' | 'gitIdentity' | 'permissionMode' | 'access'> & Partial<Pick<Seat, 'role' | 'vendor' | 'account'>> {
+  if (seat.launcher === undefined) return {};
+  return {
+    launcher: seat.launcher, role: seat.role, vendor: seat.vendor,
+    ...(seat.access === undefined ? {} : { access: seat.access }),
+    ...(seat.account === undefined ? {} : { account: seat.account }),
+    ...(seat.gitIdentity === undefined ? {} : { gitIdentity: seat.gitIdentity }),
+    ...(seat.permissionMode === undefined ? {} : { permissionMode: seat.permissionMode }),
+  };
+}
+
 /** The shipped launcher `name` as this seat configures it, or null when TeamCLI ships none
  *  by that name. */
 export function shippedLauncher(name: string | undefined, options: ShippedOptions): LauncherDefinition | null {
@@ -248,8 +360,8 @@ export function shippedLauncher(name: string | undefined, options: ShippedOption
  *  sockets open so the seat can still send (measured live 2026-11-11 on Claude Code 2.1.322:
  *  a shell write, git and the Write tool refused; team send delivered). Undefined for any other
  *  seat. The excluded command is named in three spellings; `["team"]` alone did not take effect. */
-export function shippedClaudeSettings(launcher: string | undefined, role: string | undefined, access?: 'read' | 'write'): Record<string, unknown> | undefined {
-  if (launcher !== 'claude-code' || !readsOnly(role, access)) return undefined;
+export function shippedClaudeSettings(launcher: string | undefined, role: string | undefined, access?: 'read' | 'write', mode?: Seat['permissionMode']): Record<string, unknown> | undefined {
+  if (launcher !== 'claude-code' || mode !== undefined || !readsOnly(role, access)) return undefined;
   return {
     sandbox: {
       enabled: true,

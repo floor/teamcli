@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { generateKeyPairSync, sign as cryptoSign, type KeyObject } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { PINNED_TERMINAL_REASON, type Caller } from '../src/caller.ts';
 import { ownerActionHash, readOwnerActionRecord, type OwnerActionRecord } from '../src/client/owner-action.ts';
 import { cardPrompt, cardWhole, ownerActionCard, PROMPT_MAX, shortDigest } from '../src/client/approval-card.ts';
@@ -258,18 +258,11 @@ describe("an entity's record on a machine whose owner seat is pinned", () => {
     expect(early.io.err).toContain('has no owner-seat answer yet');
 
     const carried = await carry(s, [id]);
-    // The owner's card names the change and the machine, never a folder.
     expect(s.mac.store.prompts).toHaveLength(1);
-    // The owner's card names the change in full: the operation, the key, the exact value and the file.
-    expect(s.mac.store.prompts[0]).toContain("Change where an entity's projects sit");
-    expect(s.mac.store.prompts[0]).toContain('Entity acme on server');
-    // The prompt carries the change whole when it fits, else its length and digest; the terminal
-    // shows it whole before the prompt either way.
     const whole = `set "acme.root" to "~/Code/acme" in "${entitiesPath(s.server.home)}"`;
-    const digest = shortDigest(JSON.stringify({ path: 'acme.root', value: '~/Code/acme', file: entitiesPath(s.server.home) }));
-    const prompt = s.mac.store.prompts[0]!;
-    expect(prompt.includes(whole) || prompt.includes(`set root to a value of 11 characters, digest ${digest}, shown in full on screen`), prompt).toBe(true);
-    expect(prompt.length).toBeLessThanOrEqual(PROMPT_MAX);
+    expect(s.mac.store.prompts[0]).toBe(`Entity acme on server — lead — ${whole}`);
+    expect(s.mac.store.prompts[0]!.length).toBeLessThanOrEqual(PROMPT_MAX);
+    expect(carried.signIo.err).toContain("Change where an entity's projects sit");
     expect(carried.signIo.err).toContain(whole);
     expect((await answerOn(s, carried.answer)).code).toBe(0);
 
@@ -365,7 +358,7 @@ describe('the machine daemon on a machine whose owner seat is pinned', () => {
     const record = readOwnerActionRecord(s.server.home, id) as OwnerActionRecord;
     expect(record.params.words?.['team-daemon']).toEqual(['install', `home=${realpathSync(s.server.home)}`, `registered=${realpathSync(repo)}`, 'presence', 'effective-presence=on', 'effective-watch=off']);
     const carried = await carry(s, [id]);
-    expect(carried.signIo.err).toContain(`hosting the teams registered for this account (now "${realpathSync(repo)}"), with presence`);
+    expect(carried.signIo.err).toContain(`teams now "${relative(realpathSync(s.server.home), realpathSync(repo))}";presence`);
     expect((await answerOn(s, carried.answer)).code).toBe(0);
     // A dry run checks the answer and spends nothing.
     expect((await run(['install', '--presence', '--dry-run', '--approval', id])).code).toBe(0);
@@ -405,7 +398,7 @@ describe('the machine daemon on a machine whose owner seat is pinned', () => {
     expect(record.params.words?.['team-daemon']).toContain('effective-presence=off');
     expect(record.params.words?.['team-daemon']).toContain('effective-watch=off');
     const carried = await carry(s, [id]);
-    expect(carried.signIo.err).not.toContain('with presence');
+    expect(carried.signIo.err).not.toContain('; presence');
     expect((await answerOn(s, carried.answer)).code).toBe(0);
     // The unit gains both opt-ins before the answer is redeemed: the same plain install would now
     // keep them, which is not the install the owner read, so the answer admits nothing.
@@ -435,7 +428,7 @@ describe('the machine daemon on a machine whose owner seat is pinned', () => {
     expect(asked.code, asked.io.err).toBe(0);
     const id = idOf(asked.io.out);
     const carried = await carry(s, [id]);
-    expect(carried.signIo.err).toContain('with presence and watch');
+    expect(carried.signIo.err).toContain(';presence,watch');
     expect((await answerOn(s, carried.answer)).code).toBe(0);
     const installed = await run(['install', '--approval', id]);
     expect(installed.code, installed.io.err).toBe(0);
@@ -482,24 +475,27 @@ describe('an exact change is never bundled, and is shown whole before it is sign
     expect(s.mac.store.prompts).toHaveLength(0);
   });
 
-  test('a change the prompt cannot carry is not signed where it cannot be shown whole', async () => {
+  test('an oversized config change is refused by a device signer even at a terminal', async () => {
     const s = scene();
-    const rule = 'every seat keeps its own worktree and never pushes to the main branch without the lead reading the change first';
-    const asked = await configOn(s, ['set', 'acme.rules', `[ "${rule}" ]`, '--request'], SEAT);
+    const rule = 'every seat keeps its own worktree and never pushes without the lead reading the change first';
+    const value = JSON.stringify([rule, rule]);
+    const asked = await configOn(s, ['set', 'acme.rules', value, '--request'], SEAT);
     const id = idOf(asked.io.out);
     const request = join(s.files, 'request.json');
     expect(await runApprovals(['export', id, '--out', request], testIo(s.server.root, TERMINAL), { home: s.server.home, now: () => NOW })).toBe(0);
-    const io = testIo(s.mac.home);
-    expect(await runApprovals(['sign', '--from', request, '--out', join(s.files, 'answer.json'), '--answer', 'oui'], io, { home: s.mac.home, now: () => NOW, ownerSeatStore: s.mac.store })).toBe(1);
-    expect(io.err).toContain('has no terminal to show it whole');
+    const pending = readOwnerActionRecord(s.server.home, id) as OwnerActionRecord;
+    const prompt = cardPrompt(ownerActionCard(pending.params));
+    expect(prompt.length).toBeGreaterThan(PROMPT_MAX);
+
+    for (const terminal of [false, true]) {
+      const io = testIo(s.mac.home);
+      io.stderrIsTTY = terminal;
+      expect(await runApprovals(['sign', '--from', request, '--out', join(s.files, 'answer.json'), '--answer', 'oui'], io, { home: s.mac.home, now: () => NOW, ownerSeatStore: s.mac.store })).toBe(1);
+      expect(io.err).toContain(rule);
+      expect(io.err).toContain(`does not fit the confirmation prompt (${prompt.length} characters, limit ${PROMPT_MAX})`);
+      expect(io.err).toContain('nothing was signed');
+    }
     expect(s.mac.store.prompts).toHaveLength(0);
-    // At a terminal the change is printed whole, then signed.
-    const carried = await carry(s, [id]);
-    expect(carried.signIo.err).toContain('the confirmation that follows answers request');
-    expect(carried.signIo.err).toContain(rule);
-    expect(s.mac.store.prompts).toHaveLength(1);
-    expect(s.mac.store.prompts[0]).toContain('shown in full on screen');
-    expect(s.mac.store.prompts[0]!.length).toBeLessThanOrEqual(PROMPT_MAX);
   });
 
   test("a project's rules through an answer name the project by its exact id", async () => {

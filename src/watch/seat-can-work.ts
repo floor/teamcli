@@ -11,7 +11,7 @@ import { readScreen, type Screen } from './screen.ts';
  *  pass in the same episode stays quiet. */
 export const SEAT_WORK_REPORT_MS = 3 * 60 * 1000;
 
-export type CantWorkReason = 'no CLI' | 'model failing' | 'out of tokens' | 'wake not taken';
+export type CantWorkReason = 'no CLI' | 'not signed in' | 'model failing' | 'out of tokens' | 'wake not taken';
 
 export type SeatWorkInput = {
   seat: string;
@@ -95,7 +95,10 @@ function stopped(seat: string, reason: CantWorkReason, input: SeatWorkInput): Se
 
 export function seatCanWork(input: SeatWorkInput): SeatWork {
   if (cliIsGone(input.recorded, input.processes ?? null)) return stopped(input.seat, 'no CLI', input);
-  if (screenKind(input.cli, input.screen) === 'provider error') return stopped(input.seat, 'model failing', input);
+  const kind = screenKind(input.cli, input.screen);
+  // A CLI with no sign-in can only answer with an error: nothing is pushed or typed into it.
+  if (kind === 'login') return stopped(input.seat, 'not signed in', input);
+  if (kind === 'provider error') return stopped(input.seat, 'model failing', input);
   if (input.tokens?.reason === 'out of tokens' || tokensOnScreen(input.screen)) {
     return stopped(input.seat, 'out of tokens', input);
   }

@@ -235,5 +235,12 @@ describe('principals with no seat', () => {
     const view = viewOf({});
     expect(senderIdentity(view, { kind: 'owner' })).toEqual({ name: 'the owner' });
     expect(senderIdentity(view, { kind: 'runtime' })).toEqual({ name: 'TeamCLI runtime' });
+    // The daemon's own notices, the watch's and a launch brief name their process; a plain
+    // `runtime` record, which the watch and the daemon's chores both write, stays TeamCLI runtime.
+    expect(senderIdentity(view, { kind: 'runtime', word: 'runtime' })).toEqual({ name: 'TeamCLI runtime' });
+    expect(senderIdentity(view, { kind: 'runtime', word: 'daemon' })).toEqual({ name: 'the daemon' });
+    expect(senderIdentity(view, { kind: 'runtime', word: 'the daemon' })).toEqual({ name: 'the daemon' });
+    expect(senderIdentity(view, { kind: 'runtime', word: 'watch' })).toEqual({ name: 'the watch' });
+    expect(senderIdentity(view, { kind: 'runtime', word: 'the launch' })).toEqual({ name: 'the launch' });
   });
 });

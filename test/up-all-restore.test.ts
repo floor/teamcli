@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { approvalOf } from '../src/approve/approval.ts';
 import { doctorFindings, type DoctorSources } from '../src/commands/doctor.ts';
+import { runConfig } from '../src/commands/config.ts';
 import { runUp, type Launch, type UpSources } from '../src/commands/up.ts';
 import { readChildMessage, readHostMessage } from '../src/daemon/chores/protocol.ts';
 import { DAEMON_LABEL, daemonLogPath, machineConfigDir, restoreInheritPath } from '../src/daemon/paths.ts';
@@ -385,6 +386,35 @@ describe('team up --all single-command multi-team restore', () => {
     expect(io.err).toContain('alpha (session alpha):');
     expect(io.err).toContain('beta (session beta):');
     expect(io.err).toContain('all teams: 3 teams swept');
+  });
+
+  test('the first restore launch uses a newly saved effort', async () => {
+    const path = join(alphaTeam.dir, 'team.yaml');
+    const before = teamYaml(alphaTeam).replace('    stopped: true\n', '');
+    writeFileSync(path, before);
+    const old = loadTeamFile(alphaTeam.root, { file: path, home });
+    if (!old.ok) throw new Error(JSON.stringify(old.errors));
+    writeApproval(storePath(old.team.project, old.root, home), { approval: approvalOf(old.team, old.root, NOW), file: before }, old.team.seats, home);
+    const edit = testIo(alphaTeam.root, { kind: 'owner' });
+    expect(await runConfig(['set', `seats.${alphaTeam.worker}.effort`, 'medium'], edit, { home, env: { TEAM_CONFIG_SOURCE: 'file' }, now: () => NOW }), edit.err).toBe(0);
+    const { sources } = buildMultiSources();
+    const started: HerdrAgent[] = [];
+    const lines: string[] = [];
+    const launch = sources.launch!;
+    const existing = launch.agents!;
+    launch.agents = (session) => [...(existing(session) ?? []), ...(session === 'alpha' ? started : [])];
+    launch.agentPanes = (session) => (launch.agents!(session) ?? []).map((agent) => agent.pane);
+    launch.paneRun = (session, pane, command) => {
+      if (session === 'alpha') {
+        lines.push(command);
+        started.push({ name: alphaTeam.worker, pane, agent: 'codex', status: 'idle', cwd: alphaTeam.root, workspace: `ws-${alphaTeam.worker}` });
+      }
+      return true;
+    };
+    const restore = testIo(neutralCwd, { kind: 'owner' });
+    await runUp(['--all'], restore, sources);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('model_reasoning_effort=medium');
   });
 
   function missingCursorSources() {

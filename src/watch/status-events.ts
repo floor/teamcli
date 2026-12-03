@@ -7,6 +7,8 @@
 //   clear it within `prompt_escalation_seconds`, escalates to the entity's orchestrator and the
 //   owner at once with a desktop notification)
 // - `done` -> `seat.done` (`"<seat> finished its turn"`)
+// - `idle` after `done` -> `seat.seen`: a person focused the pane. A record for people only: it
+//   routes to nobody and leaves the idle stretch the finished turn started exactly as it was
 // - `idle` for N (`idle_lead_seconds`) -> `seat.idle` (once per idle stretch, never repeated;
 //   marks one nudge due for eligible worker seats)
 // - `working` after `blocked` -> `seat.unblocked` (closes the open at-prompt notice and cancels
@@ -20,7 +22,8 @@
 //    source and are never handed to `herdr agent wait`.
 // 3. Status waiters are strictly read-only and never send text or keys into any pane.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { homedir } from 'node:os';
+import { join, relative } from 'node:path';
 import type { TeamFile } from '../file/types.ts';
 import {
   isHerdrAgentStatus,
@@ -35,15 +38,20 @@ import {
 } from '../herdr.ts';
 import { leadSeatsOf, recipientsForEvent, type TeamRoutingRoles } from '../bus/kinds.ts';
 import { GENERAL_BRIEF_FROM, GENERAL_BRIEF_SHA256 } from '../launch/general-brief.ts';
+import { logLine } from '../log.ts';
+import { probeUnreadWork } from '../mcp/inbox.ts';
+import { ALARM_PIN_STANDING, queueAlarm } from '../alarms/outbox.ts';
 import { appendEvent, eventLogPath, type EventAppendInput, type SignedEventRecord } from '../bus/log.ts';
 import { writeRuntimeMailboxRecord } from '../bus/owner.ts';
 import { readEntityOrchestrator } from '../bus/seats.ts';
 import type { BusPublishOutcome } from '../bus/server.ts';
 import { EVENT_THRESHOLDS } from '../policy/events.ts';
 import { herdrUnreliable } from '../profiles/index.ts';
-import { teamIdOf } from '../registry/teams.ts';
+import { heldWakeRefusal } from '../quota/limit-reset.ts';
+import { quotaSeat, accountQuotaHold, quotaRefusalOf } from '../quota/account-hold.ts';
+import { readTeams, teamIdOf } from '../registry/teams.ts';
 import { isReadOrCleared, readRecord, RECEIPT_STATUSES, sameFolder, verifyRecord, type StatusContext } from '../send/record.ts';
-import { readState } from '../state.ts';
+import { readState, type PauseRecord } from '../state.ts';
 import { messageKeyState } from '../store/keys.ts';
 import { minutes } from './check.ts';
 import { notify as defaultNotify } from './notify.ts';
@@ -175,6 +183,7 @@ export function reconcileStatusWithScreen(
     || screen.kind === 'exit question'
     || screen.kind === 'plan approval'
     || screen.kind === 'confirmation'
+    || screen.kind === 'login'
     || screen.kind === 'vendor notice'
     || screen.kind === 'rate limit'
   ) {
@@ -448,6 +457,10 @@ export type SeatStatusEngineInput = {
    *  authoritative idle source, and this event only speaks where native presence does not
    *  contradict it. Read afresh when an idle event is due, never cached across passes. */
   nativeHeld?: () => ReadonlySet<string>;
+  /** The seats a proven native presence says are mid-turn: the team-idle check counts them at work. */
+  nativeWorking?: () => ReadonlySet<string>;
+  /** The watch's current pause reading, shared with dispatch. */
+  seatPauses?: () => Readonly<Record<string, PauseRecord>> | null;
   /** Optional assigned-work predicate overriding or supplementing disk checks. */
   hasAssignedWork?: (seatName: string, atMs: number) => boolean;
   /** Optional set/list of seats with assigned work in unit tests without disk state. */
@@ -488,9 +501,14 @@ export type SeatStatusEngine = {
   drainNudges(): string[];
   /** Read-only snapshot of a seat's current tracked status. */
   statusOf(seatName: string): HerdrAgentStatus | undefined;
+  /** Judges from `next` from now on: the roster, the leads and the thresholds. Each seat keeps
+   *  its tracked state; a seat no longer in the file loses it. */
+  refresh(next: TeamFile): void;
 };
 
-/** Checks whether `seatName` currently has assigned work on disk under `root`:
+type OpenWorkOptions = { project?: string; home?: string; lead?: string };
+
+/** The first kind of work `seatName` has open on disk under `root`, in words, or null:
  *  1. Active lease in `.agents/leases/<id>.json` (`lease.seat === seatName && Date.parse(lease.until) > atMs`)
  *  2. Assigned worktree (`worktrees[task].seat === seatName`) or temporary seat task in `.agents/state.json`
  *  3. Unacked message drop in `.agents/send-drops/<session>/<seatName>` (excluding the startup brief — its
@@ -502,13 +520,24 @@ export type SeatStatusEngine = {
  *     taken, never work waiting. An unread, unsigned or unverifiable receipt proves nothing and
  *     the drop stays work)
  *  4. Open `work.claimed` event for `seatName` in `.agents/events.jsonl` not yet closed by `work.done` or `work.released`. */
-export function seatHasAssignedWorkOnDisk(
+export function seatOpenWorkOnDisk(
   root: string,
   session: string,
   seatName: string,
   atMs: number,
-  options?: { project?: string; home?: string; lead?: string },
-): boolean {
+  options?: OpenWorkOptions,
+): string | null {
+  return openWorkOnDisk(root, session, seatName, atMs, options);
+}
+
+function openWorkOnDisk(
+  root: string,
+  session: string,
+  seatName: string,
+  atMs: number,
+  options?: OpenWorkOptions,
+  alarmMail?: (mailDir: string, context: StatusContext, excluded: (id: string) => boolean) => boolean,
+): string | null {
   const agentsDir = existsSync(join(root, '.agents')) ? join(root, '.agents') : root;
 
   // 1. Live lease in `.agents/leases/*.json`.
@@ -524,7 +553,7 @@ export function seatHasAssignedWorkOnDisk(
           };
           if (parsed.seat !== seatName) continue;
           const untilMs = typeof parsed.until === 'string' ? Date.parse(parsed.until) : Number.POSITIVE_INFINITY;
-          if (!Number.isNaN(untilMs) && untilMs > atMs) return true;
+          if (!Number.isNaN(untilMs) && untilMs > atMs) return 'a live lease';
         } catch {
           // Ignore malformed lease files.
         }
@@ -542,75 +571,79 @@ export function seatHasAssignedWorkOnDisk(
     const sessionState = state.sessions[session];
     briefId = sessionState?.briefs?.[seatName]?.id;
     supersededBriefs = new Set(sessionState?.briefs?.[seatName]?.superseded ?? []);
-    if (sessionState?.seats?.[seatName]?.temporary?.task) return true;
+    if (sessionState?.seats?.[seatName]?.temporary?.task) return 'a temporary task';
     for (const wt of Object.values(sessionState?.worktrees ?? {})) {
-      if (wt.seat === seatName) return true;
+      if (wt.seat === seatName) return 'an assigned worktree';
     }
   } catch {
     // Ignore unreadable state.
   }
 
-  // 3. Unacked message drop in `.agents/send-drops/<session>/<seatName>`.
-  //
-  // A receipt or a brief record settles a name only when this checkout's message key proves it; a
-  // home with no usable key proves nothing, so every name left below is still work.
-  const keyState = messageKeyState(options?.home);
-  const key = keyState.kind === 'key' ? keyState.key : undefined;
   const context: StatusContext = { to: seatName, root, session, ...(options?.lead === undefined ? {} : { lead: options.lead }) };
-  // E7b revision 3: the seat's stamped folder holds work too (src/queue/mail-tree.ts).
-  for (const dropDir of seatListingDirs(seatMailDirIn(agentsDir, session, seatName))) {
-    if (existsSync(dropDir)) {
-      try {
-        for (const name of readdirSync(dropDir)) {
-          if (
-            name.startsWith('.')
-            || name.startsWith('work-')
-            || name.endsWith('.pending')
-            || name.endsWith('.delivered')
-            || name.endsWith('.closed.json')
-            // The mark a send leaves beside a record it posted to the seat's webhook adapter: the
-            // wake already happened, and the name is no unacked message. Its claim, while the post
-            // is in flight, is the same kind of note.
-            || name.endsWith('.posted')
-            || name.endsWith('.posting')
-            || RECEIPT_STATUSES.some((status) => name.endsWith(`.${status}.json`))
-            || (briefId !== undefined && name === briefId)
-            || supersededBriefs.has(name)
-          ) {
-            continue;
-          }
-          if (key !== undefined) {
-            // The seat took this message: a signed read or reply receipt verifies for its id, this
-            // seat, this checkout and this session — or a lead's clearance settles it for a seat
-            // that is not coming back. A tampered, foreign-key or other-session receipt is not a
-            // read, and the name stays work.
-            if (isReadOrCleared(dropDir, name, context, key)) continue;
-            // Every delivery of this build's brief is the launch's, not assigned work: the current
-            // id is skipped above from the claim, and a superseded id the state no longer lists is
-            // recognized from the record itself — same key, same sender, same checkout, same
-            // delivered body. The key is the home's, shared by every checkout it serves, so the
-            // record's root must name this checkout too; another checkout's brief is not work this
-            // seat has taken.
-            const held = readRecord(join(dropDir, name), name);
+  if (alarmMail === undefined) {
+    // 3. Unacked message drop in `.agents/send-drops/<session>/<seatName>`.
+    //
+    // A receipt or a brief record settles a name only when this checkout's message key proves it; a
+    // home with no usable key proves nothing, so every name left below is still work.
+    const keyState = messageKeyState(options?.home);
+    const key = keyState.kind === 'key' ? keyState.key : undefined;
+    // E7b revision 3: the seat's stamped folder holds work too (src/queue/mail-tree.ts).
+    for (const dropDir of seatListingDirs(seatMailDirIn(agentsDir, session, seatName))) {
+      if (existsSync(dropDir)) {
+        try {
+          for (const name of readdirSync(dropDir)) {
             if (
-              held.ok
-              && held.record !== null
-              && held.record.payload.to === seatName
-              && held.record.payload.session === session
-              && sameFolder(held.record.payload.root, root)
-              && held.record.payload.from === GENERAL_BRIEF_FROM
-              && held.record.payload.brief_sha256 === GENERAL_BRIEF_SHA256
-              && verifyRecord(held.record, key)
+              name.startsWith('.')
+              || name.startsWith('work-')
+              || name.endsWith('.pending')
+              || name.endsWith('.delivered')
+              || name.endsWith('.closed.json')
+              // The mark a send leaves beside a record it posted to the seat's webhook adapter: the
+              // wake already happened, and the name is no unacked message. Its claim, while the post
+              // is in flight, is the same kind of note.
+              || name.endsWith('.posted')
+              || name.endsWith('.posting')
+              || RECEIPT_STATUSES.some((status) => name.endsWith(`.${status}.json`))
+              || (briefId !== undefined && name === briefId)
+              || supersededBriefs.has(name)
             ) {
               continue;
             }
+            if (key !== undefined) {
+              // The seat took this message: a signed read or reply receipt verifies for its id, this
+              // seat, this checkout and this session — or a lead's clearance settles it for a seat
+              // that is not coming back. A tampered, foreign-key or other-session receipt is not a
+              // read, and the name stays work.
+              if (isReadOrCleared(dropDir, name, context, key)) continue;
+              // Every delivery of this build's brief is the launch's, not assigned work: the current
+              // id is skipped above from the claim, and a superseded id the state no longer lists is
+              // recognized from the record itself — same key, same sender, same checkout, same
+              // delivered body. The key is the home's, shared by every checkout it serves, so the
+              // record's root must name this checkout too; another checkout's brief is not work this
+              // seat has taken.
+              const held = readRecord(join(dropDir, name), name);
+              if (
+                held.ok
+                && held.record !== null
+                && held.record.payload.to === seatName
+                && held.record.payload.session === session
+                && sameFolder(held.record.payload.root, root)
+                && held.record.payload.from === GENERAL_BRIEF_FROM
+                && held.record.payload.brief_sha256 === GENERAL_BRIEF_SHA256
+                && verifyRecord(held.record, key)
+              ) {
+                continue;
+              }
+            }
+            return 'unread mail';
           }
-          return true;
+        } catch {
+          // Ignore unreadable directory.
         }
-      } catch {
-        // Ignore unreadable directory.
       }
     }
+  } else if (alarmMail(seatMailDirIn(agentsDir, session, seatName), context, (id) => id === briefId || supersededBriefs.has(id))) {
+    return 'unread mail';
   }
 
   // 4. Open `work.claimed` in `events.jsonl` (store or `.agents`) not yet closed by `work.done` or `work.released`.
@@ -647,13 +680,38 @@ export function seatHasAssignedWorkOnDisk(
           // Ignore malformed lines.
         }
       }
-      if (openClaims > 0) return true;
+      if (openClaims > 0) return 'an open work claim';
     } catch {
       // Ignore unreadable events log.
     }
   }
 
-  return false;
+  return null;
+}
+
+/** Whether the seat has work open on disk (`seatOpenWorkOnDisk`). */
+export function seatHasAssignedWorkOnDisk(
+  root: string,
+  session: string,
+  seatName: string,
+  atMs: number,
+  options?: OpenWorkOptions,
+): boolean {
+  return seatOpenWorkOnDisk(root, session, seatName, atMs, options) !== null;
+}
+
+/**
+ * Why a climb from this team reaches nobody, or null when the entity's orchestrator is found here
+ * (or is this team's own lead: the entity's main team has nobody above it). The orchestrator is
+ * looked up in this machine's registry only, so a team whose entity's main team runs on another
+ * machine reaches nobody. The team log's line and `team doctor` share these words.
+ */
+export function climbTargetGap(home: string, root: string): string | null {
+  let entity: string | null = null;
+  try { entity = readTeams(home)[teamIdOf(root)]?.entity ?? null; } catch { return 'the registry cannot be read'; }
+  if (entity === null) return 'the team names no entity';
+  if (readEntityOrchestrator(home, teamIdOf(root)) !== null) return null;
+  return `no main team of the entity ${entity} with a lead is registered on this machine`;
 }
 
 /** The lead climb the blocked-seat branch writes (`evt-prompt-lead-` through
@@ -671,25 +729,53 @@ export function climbUnreadLead(input: {
   /** A hosted watch's sink: the climb goes out as the daemon's notice to the target's real
    *  inbox. True when it took the climb; absent or false keeps the runtime record. */
   deliver?: (climb: StatusClimb) => boolean;
-}): void {
+  /** The record id's prefix: the unread alarm's by default. */
+  idPrefix?: string;
+}): 'told' | 'queued' | 'nobody' {
   const target = readEntityOrchestrator(input.home, teamIdOf(input.root));
-  if (target === null || target.seat === input.seat) return;
-  const id = `evt-prompt-lead-${input.seat}-${input.episode}`;
+  const id = `${input.idPrefix ?? 'evt-prompt-lead'}-${input.seat}-${input.episode}`;
   const text = `${input.project}: ${input.why}`;
-  if (input.deliver?.({ seat: input.seat, id, text, at: input.at, target: { seat: target.seat, root: target.root, session: target.session } }) === true) return;
+  if (target === null) return queueRemoteAlarm({ home: input.home, root: input.root, project: input.project, seat: input.seat, id, text, at: input.at }) ? 'queued' : 'nobody';
+  if (target.seat === input.seat) return 'nobody';
+  if (input.deliver?.({ seat: input.seat, id, text, at: input.at, target: { seat: target.seat, root: target.root, session: target.session } }) === true) return 'told';
   writeRuntimeMailboxRecord({
     root: target.root,
     home: input.home,
     to: target.seat,
-    id: `evt-prompt-lead-${input.seat}-${input.episode}`,
-    text: `${input.project}: ${input.why}`,
+    id,
+    text,
     session: target.session,
     at: input.at,
   });
+  return 'told';
+}
+
+/**
+ * A climb whose entity has no main team registered on this machine: kept in this machine's alarm
+ * outbox (src/alarms/outbox.ts), signed, once per id, for the machine that hosts the entity's
+ * orchestrator to pull. False when the team names no entity or the alarm cannot be kept.
+ */
+export function queueRemoteAlarm(input: { home: string; root: string; project: string; seat: string; id: string; text: string; at: string }): boolean {
+  let entity: string | null = null;
+  try { entity = readTeams(input.home)[teamIdOf(input.root)]?.entity ?? null; } catch { return false; }
+  if (entity === null) return false;
+  return queueAlarm(input.home, { id: input.id, entity, project: input.project, seat: input.seat, text: input.text, at: input.at }) !== 'failed';
+}
+
+/**
+ * The seat notice's up-route when the entity's main team is not registered on this machine: kept
+ * in the alarm outbox like any other climb. `none` where no outbox applies: the main team runs
+ * here (the notice goes to it directly), or the team names no entity.
+ */
+export function keepSeatNoticeRemote(input: { home: string; root: string; project: string; seat: string; id: string; text: string; at: string }): 'queued' | 'none' | 'failed' {
+  const gap = climbTargetGap(input.home, input.root);
+  if (gap === null || !gap.startsWith('no main team of the entity')) return 'none';
+  return queueRemoteAlarm(input) ? 'queued' : 'failed';
 }
 
 export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatusEngine {
-  const { team } = input;
+  // The team file in force: `refresh` swaps it when the watch reads a changed file.
+  let team = input.team;
   const session = input.session ?? team.session;
   const now = input.now ?? (() => Date.now());
   const source = input.source ?? herdrStatusSource({ session, now });
@@ -703,25 +789,115 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
 
   const states = new Map<string, SeatTrackerState>();
   const pendingNudges = new Set<string>();
-  const leads = leadSeatsOf(team);
+  let leads = leadSeatsOf(team);
   const assignedSeatSet = input.assignedSeats !== undefined
     ? (input.assignedSeats instanceof Set ? input.assignedSeats : new Set(input.assignedSeats))
     : undefined;
+  const unreadableMailLogged = new Set<string>();
 
   function hasAssignedWorkForSeat(seatName: string, atMs: number): boolean {
-    if (input.hasAssignedWork !== undefined && input.hasAssignedWork(seatName, atMs)) return true;
-    if (assignedSeatSet !== undefined && assignedSeatSet.has(seatName)) return true;
-    if (
-      input.root !== undefined
-      && seatHasAssignedWorkOnDisk(input.root, session, seatName, atMs, {
-        project: team.project,
-        home: input.home,
-        lead: team.orchestrator,
-      })
-    ) {
-      return true;
+    if (input.hasAssignedWork?.(seatName, atMs) || assignedSeatSet?.has(seatName)) return true;
+    return input.root !== undefined && seatHasAssignedWorkOnDisk(input.root, session, seatName, atMs, {
+      project: team.project, home: input.home, lead: team.orchestrator,
+    });
+  }
+
+  /** What the seat has open, in words, or null: the injected readings first, then the disk. */
+  function openWorkOfSeat(seatName: string, atMs: number): string | null {
+    if (input.hasAssignedWork !== undefined && input.hasAssignedWork(seatName, atMs)) return 'assigned work';
+    if (assignedSeatSet !== undefined && assignedSeatSet.has(seatName)) return 'assigned work';
+    const root = input.root;
+    if (root === undefined) return null;
+    return openWorkOnDisk(root, session, seatName, atMs, {
+      project: team.project, home: input.home, lead: team.orchestrator,
+    }, (mailDir, context, excluded) => {
+      const mail = probeUnreadWork(mailDir, context, input.home ?? homedir(), excluded);
+      for (const folder of mail.unreadable) {
+        if (unreadableMailLogged.has(folder)) continue;
+        try {
+          logLine(join(root, '.agents'), 'watch', team.orchestrator,
+            `${seatName}: unread mail is unknown because ${relative(root, folder)} could not be read`, new Date(atMs));
+          unreadableMailLogged.add(folder);
+        } catch { /* The log is best effort. */ }
+      }
+      return mail.kind === 'unread';
+    });
+  }
+
+  /** The whole team's idle episode: when its last seat went idle, and whether it was told. */
+  let teamIdleEpisode: { since: number; told: boolean } | null = null;
+
+  /**
+   * The team-idle notice, once per episode: every automated seat that is neither stopped, parked nor paused,
+   * the lead included, idle at its prompt (never held by the native gate) for `watch.team_idle`,
+   * while some seat has work open. The entity's main orchestrator is told what is open; the
+   * entity's own main team has nobody above its lead and sends nothing. A seat that works again,
+   * or one the engine has not observed, ends or prevents the episode. Open work found later in the
+   * same episode is told then; once told, the episode says nothing more.
+   */
+  function teamIdleTick(atMs: number): void {
+    // Only seats this engine has observed are judged: a seat the watch never reads (not running,
+    // or stopped since this engine's copy of the file was taken) is not working, and must not keep
+    // the whole team from ever reading idle.
+    const dir = input.root === undefined ? undefined : join(input.root, '.agents');
+    const pauses = input.seatPauses === undefined
+      ? (dir === undefined ? undefined : readState(dir).seat_pauses)
+      : input.seatPauses();
+    const members = team.seats.filter((seat) => seat.human !== true && seat.stopped !== true && seat.parked !== true
+      && pauses?.[seat.name] === undefined && states.has(seat.name));
+    // A seat is at work when its status says so, or when a proven native presence says a turn is
+    // running. A seat the native gate merely will not type into (an unqualified projection) is
+    // judged by its status: that gate is about typing, not about work.
+    const working = input.nativeWorking?.() ?? new Set<string>();
+    let since = 0;
+    const quota = new Set<string>();
+    for (const seat of members) {
+      const scope = input.root === undefined ? undefined : quotaSeat(input.root, session, seat);
+      const refusal = dir === undefined ? undefined : quotaRefusalOf(input.home, scope, heldWakeRefusal(dir, session, seat.name));
+      const hold = accountQuotaHold(input.home, scope, atMs) ?? (refusal?.quota === true ? refusal : undefined);
+      if (hold !== undefined) {
+        quota.add(seat.name);
+        since = Math.max(since, hold.since);
+        continue;
+      }
+      const state = states.get(seat.name)!;
+      const quiet = quietSince.get(seat.name);
+      if ((state.status !== 'idle' && state.status !== 'done') || quiet === undefined || working.has(seat.name)) {
+        teamIdleEpisode = null;
+        return;
+      }
+      since = Math.max(since, quiet);
     }
-    return false;
+    if (members.length === 0) {
+      teamIdleEpisode = null;
+      return;
+    }
+    if (teamIdleEpisode === null || teamIdleEpisode.since !== since) teamIdleEpisode = { since, told: false };
+    if (teamIdleEpisode.told || atMs - since < team.watch.teamIdle * 1000) return;
+    if (input.home === undefined || input.root === undefined || team.orchestrator === '') return;
+    const open: string[] = [];
+    for (const seat of members) {
+      const what = openWorkOfSeat(seat.name, atMs);
+      if (what !== null) open.push(`${seat.name} (${what}${quota.has(seat.name) ? ', out of quota' : ''})`);
+    }
+    if (open.length === 0) return;
+    const word = quota.size === 0 ? 'idle' : 'idle or out of quota';
+    const why = `every seat, the lead included, has been ${word} for ${minutes(atMs - since)} minutes with open work: ${open.join('; ')}`;
+    const outcome = climbUnreadLead({
+      home: input.home, root: input.root, project: team.project, seat: team.orchestrator,
+      episode: new Date(since).toISOString().replace(/[^0-9A-Za-z]/g, ''), why, at: new Date(atMs).toISOString(),
+      idPrefix: 'evt-team-idle',
+      ...(input.deliverClimb === undefined ? {} : { deliver: input.deliverClimb }),
+    });
+    teamIdleEpisode.told = true;
+    // One line per episode in the team's own log, whichever way it went: a team whose entity has
+    // no main team registered on this machine has nobody to tell, and says so rather than nothing.
+    const line = outcome === 'told'
+      ? `team idle with open work: the entity's orchestrator was told: ${why}`
+      : outcome === 'queued'
+        ? `team idle with open work: kept in this machine's alarm outbox for the entity's orchestrator on another machine (${ALARM_PIN_STANDING}): ${why}`
+        : `team idle with open work: nobody to tell: ${climbTargetGap(input.home, input.root) ?? "the entity's orchestrator is this team's own lead"}: ${why}`;
+    try { logLine(join(input.root, '.agents'), 'watch', team.orchestrator, line, new Date(atMs)); } catch { /* the log is best effort */ }
   }
 
   function resolveEntityTarget(): { seat: string; root: string; session: string } | null {
@@ -841,6 +1017,17 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
           });
           if (outcome.ok) escalatedMailboxPaths.push(outcome.path);
         }
+      } else if (target === null) {
+        // The entity's orchestrator runs on another machine: the alarm waits in this machine's
+        // outbox for that machine to pull, under the same id, so it is kept once per episode.
+        const stamp = (eventInput.ts ?? new Date(now()).toISOString()).replace(/[^0-9A-Za-z]/g, '');
+        const climbed = eventInput.kind === 'seat.prompt-escalated';
+        const rung = eventInput.record_id.startsWith('status:prompt-reminder:') ? 'remind' : climbed ? 'climb' : 'lead';
+        queueRemoteAlarm({
+          home: input.home, root: input.root, project: team.project, seat: eventInput.seat,
+          id: `evt-prompt-${rung}-${eventInput.seat}-${stamp}`, text: `${team.project}: ${options.climbMailboxWhy}`,
+          at: eventInput.ts ?? new Date(now()).toISOString(),
+        });
       }
     }
 
@@ -859,7 +1046,25 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
     };
   }
 
-  function applyStatusTransition(
+  /** When each seat was first seen quiet (idle or done) since it last worked, kept apart from the
+   *  idle stretch: the native gate drops that stretch for a seat it will not type into, which says
+   *  nothing about whether the seat works. The team-idle check reads this. */
+  const quietSince = new Map<string, number>();
+
+  function applyStatusTransition(...args: Parameters<typeof applyStatusTransitionCore>): SeatStatusStep {
+    const step = applyStatusTransitionCore(...args);
+    const [seatName, , at] = args;
+    const now = states.get(seatName)?.status;
+    if (step.skipped !== undefined || now === undefined) return step;
+    if (now === 'idle' || now === 'done') {
+      if (!quietSince.has(seatName)) quietSince.set(seatName, at);
+    } else if (step.status !== 'unknown') {
+      quietSince.delete(seatName);
+    }
+    return step;
+  }
+
+  function applyStatusTransitionCore(
     seatName: string,
     rawStatus: HerdrAgentStatus,
     at: number,
@@ -903,6 +1108,7 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
         || screen.kind === 'exit question'
         || screen.kind === 'plan approval'
         || screen.kind === 'confirmation'
+        || screen.kind === 'login'
         || screen.kind === 'vendor notice'
         || screen.kind === 'rate limit'
       ) {
@@ -1134,7 +1340,25 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
 
     // `status === 'idle'`
     delete state.promptSpell;
+    // herdr turns `done` into `idle` only when a person focuses the pane: the finished turn was
+    // seen. People see that (the feed, the console); a lead never does, and the idle stretch the
+    // finished turn started carries on, so no new idle episode begins here.
+    const seen = state.status === 'done';
     state.status = 'idle';
+    if (seen) {
+      state.seq += 1;
+      events.push(
+        recordEvent({
+          ts,
+          kind: 'seat.seen',
+          session,
+          record_id: `status:seen:${seatName}:${ts}:${String(state.seq)}`,
+          seat: seatName,
+          subject: seatName,
+          reason: `${seatName}'s finished turn was seen`,
+        }),
+      );
+    }
     // The canonical `presence.changed` record is the authoritative idle source. This legacy,
     // screen-derived event is suppressed for a seat the watch's native gate holds: a turn, a
     // person wait, a session end or an unproven projection must not be published as idle. The
@@ -1277,6 +1501,7 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
         );
       }
     }
+    teamIdleTick(atMs);
     return emitted;
   }
 
@@ -1342,6 +1567,7 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
               || screen.kind === 'exit question'
               || screen.kind === 'plan approval'
               || screen.kind === 'confirmation'
+              || screen.kind === 'login'
               || screen.kind === 'vendor notice'
               || screen.kind === 'rate limit'
             )
@@ -1568,6 +1794,15 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
 
     statusOf(seatName) {
       return states.get(seatName)?.status;
+    },
+
+    refresh(next) {
+      team = next;
+      leads = leadSeatsOf(team);
+      const names = new Set(team.seats.map((seat) => seat.name));
+      for (const name of [...states.keys()]) if (!names.has(name)) states.delete(name);
+      for (const name of [...pendingNudges]) if (!names.has(name)) pendingNudges.delete(name);
+      for (const name of [...quietSince.keys()]) if (!names.has(name)) quietSince.delete(name);
     },
   };
 }

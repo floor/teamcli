@@ -17,6 +17,7 @@
 //
 // The fixture ('vega') is this file's own. Cleanup uses the system trash per the standing rule:
 // no recursive rm.
+import { stopIoFor } from './helpers/stop-io.ts';
 import { execFileSync } from 'node:child_process';
 import { discardFixtures } from './fixture-cleanup.ts';
 import type { KeyObject } from 'node:crypto';
@@ -296,6 +297,8 @@ function harness(fx: Fixture, over: Partial<Harness['world']> = {}): Harness {
     stopSession: () => true,
     deleteSession: () => true,
     kill: () => true,
+    // The stop types nothing: it signals the old pane's CLI, which leaves it at its shell.
+    stopIo: stopIoFor(fx.dir, { running: (pane) => pane === 'pane-old' && !shelled, end: () => { shelled = true; } }),
     sleep: async (ms) => {
       clock += ms;
     },

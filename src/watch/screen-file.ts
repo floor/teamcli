@@ -51,7 +51,7 @@ export function loadScreen(text: string, baseDir?: string, profileFile?: string)
   // declaration, the pinned feature set and the vendor list with its credential store are each
   // read by profile.ts, so a screen-only snippet may name all of them, as it may the watch
   // retry keys.
-  only(entries, ['format', 'cli', 'screen', 'screen_module', 'quota', 'trust_answer', 'question_answer', 'binary', 'process_names', 'tested', 'unattended', 'features', 'desktop_control', 'rules', 'delivery', 'standing_rules', 'herdr_status', 'login', 'exit', 'exit_keys', 'compose_module', 'session_cli', 'public_only', 'exit_clear', 'exit_confirm', 'exit_completion', 'input', 'lobby_files', 'startup_reads', 'mcp_inbox', 'settings', 'typed_wake', 'typed_wake_settle_ms', 'typed_wake_max', 'wake', 'read_hint', 'watch_wake', 'watch_wake_tries', 'timeouts', 'models', 'vendors', 'credentials', 'status_model', 'last_used_model', 'unread_model', 'not_started', 'abandon_answers']);
+  only(entries, ['format', 'cli', 'screen', 'screen_module', 'quota', 'trust_answer', 'question_answer', 'binary', 'process_names', 'tested', 'unattended', 'features', 'desktop_control', 'rules', 'delivery', 'standing_rules', 'herdr_status', 'login', 'exit', 'exit_keys', 'compose_module', 'session_cli', 'public_only', 'exit_clear', 'exit_confirm', 'exit_completion', 'input', 'lobby_files', 'startup_reads', 'mcp_inbox', 'settings', 'live_effort', 'typed_wake', 'typed_wake_settle_ms', 'typed_wake_max', 'wake', 'read_hint', 'watch_wake', 'watch_wake_tries', 'timeouts', 'models', 'vendors', 'credentials', 'status_model', 'last_used_model', 'unread_model', 'not_started', 'abandon_answers']);
   const format = required(entries, 'format', root.line);
   if (format.value.kind !== 'scalar' || format.value.value !== 1) fail(format.line, '"format" must be 1');
   const cli = required(entries, 'cli', root.line);
@@ -414,12 +414,12 @@ function ruleOf(node: YamlNode, ignoreCase: boolean, allowCase = true, allowReas
   // composer that cannot be read leaves the whole window, never a free prompt.
   const atComposer = optional(entries, 'at_composer');
   if (atComposer) {
-    const on = boolOf(atComposer.value, 'at_composer');
+    const on = stringOf(atComposer.value) === 'empty' ? 'empty' : boolOf(atComposer.value, 'at_composer');
     if (on && !any && !all) fail(atComposer.line, '"at_composer" narrows "any" or "all": it needs one of them');
     if (on && (footer || onFooter || below || withoutRule || noneAfter || onlyAfter)) {
       fail(atComposer.line, '"at_composer" reads with "any" or "all" alone, never beside another primitive');
     }
-    if (on) rule.atComposer = true;
+    if (on) rule.atComposer = on;
   }
   // A rule matches on a primitive: `any`, `all`, `footer`, `below_last_rule`, `none_after`,
   // `only_after`, `block` (returned above), or `without_rule: true`. `on_footer`, `live`,
@@ -603,17 +603,19 @@ function composerOf(node: YamlNode): Composer {
     };
   }
   if (name === 'two-rules-footer-below') {
-    only(entries, ['mode', 'ignore_case', 'prompt', 'rule', 'footers', 'placeholders', 'fold', 'placeholder_style', 'placeholder_fg', 'wrap', 'frame_rows']);
+    only(entries, ['mode', 'ignore_case', 'prompt', 'rule', 'footers', 'footer_panel', 'placeholders', 'fold', 'placeholder_style', 'placeholder_fg', 'wrap', 'frame_rows']);
     const flag = optional(entries, 'ignore_case');
     const ignoreCase = flag ? boolOf(flag.value, 'ignore_case') : false;
     // Any line below the closing rule matches any pattern in the list.
     const footers = required(entries, 'footers', node.line);
+    const panel = optional(entries, 'footer_panel');
     const fold = optional(entries, 'fold');
     return {
       mode: name,
       prompt: regexField(entries, 'prompt', node.line, ignoreCase),
       rule: regexField(entries, 'rule', node.line, ignoreCase),
       footers: footersOf(footers, ignoreCase),
+      ...(panel ? { footerPanel: footerPanelOf(panel, ignoreCase) } : {}),
       placeholders: placeholdersOf(required(entries, 'placeholders', node.line).value),
       fold: fold ? patternOf(stringOf(fold.value) ?? fail(fold.line, '"fold" must be a string'), ignoreCase, fold.line) : null,
       placeholderStyle,
@@ -623,6 +625,15 @@ function composerOf(node: YamlNode): Composer {
     };
   }
   fail(mode.line, `"mode" must be box-to-rule, status-last, status-then-one or two-rules-footer-below`);
+}
+
+function footerPanelOf(entry: YamlEntry, ignoreCase: boolean): { row: RegExp; status: RegExp } {
+  const entries = mapping(entry.value, 'footer_panel');
+  only(entries, ['row', 'status']);
+  return {
+    row: regexField(entries, 'row', entry.line, ignoreCase),
+    status: regexField(entries, 'status', entry.line, ignoreCase),
+  };
 }
 
 // The composer's wrap rule: the continuation starts at the text column and the break is at a
@@ -820,15 +831,18 @@ function statusFieldOf(entries: YamlEntry[]): RegExp[] {
 // Where the status row must sit. A bare pattern is the line directly under the row — the
 // workspace line — which must then be the pane's last non-empty one. A map names that line with
 // `line` and may exempt rows with `except`: a row matching it keeps its grammar-only reading.
+// `last` names a row that may stand as the pane's last line, with the input row still in place.
 function statusBelowOf(entry: YamlEntry): StatusBelow {
   const node = entry.value;
-  if (node.kind === 'scalar') return { line: composerString(node, 'status_below', entry.line), except: null };
+  if (node.kind === 'scalar') return { line: composerString(node, 'status_below', entry.line), except: null, last: null };
   const entries = mapping(node, 'status_below');
-  only(entries, ['line', 'except']);
+  only(entries, ['line', 'except', 'last']);
   const except = optional(entries, 'except');
+  const last = optional(entries, 'last');
   return {
     line: composerString(required(entries, 'line', node.line).value, 'status_below', node.line),
     except: except ? composerString(except.value, 'status_below', except.line) : null,
+    last: last ? composerString(last.value, 'status_below', last.line) : null,
   };
 }
 

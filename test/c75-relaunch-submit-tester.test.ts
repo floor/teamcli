@@ -14,6 +14,8 @@ const SPACE = 'fixture-space';
 const SHELL = 700;
 const CLI = 900;
 const PROMPT = '~ >';
+/** The shell before any line: its folder, then its glyph alone. The line is typed only there. */
+const EMPTY_SHELL = '~/acme\n❯ \n';
 const IDLE_SCREEN = 'fixture stand-in is up\n>\n';
 
 const atPrompt = (command: string): string => `${PROMPT} ${command}\n`;
@@ -139,7 +141,7 @@ test('a dropped first Enter is pressed once more at 12 s and the seat reaches re
       running = true;
       return true;
     },
-    screen: () => (running ? IDLE_SCREEN : typed !== null ? atPrompt(typed) : `${PROMPT}\n`),
+    screen: () => (running ? IDLE_SCREEN : typed !== null ? atPrompt(typed) : EMPTY_SHELL),
     classify: () => (running ? 'idle' : 'unknown'),
     foreground: () => (running ? ['claude'] : ['fixture-shell']),
     shellBack: () => !running,
@@ -158,7 +160,7 @@ test('a slow shell that executes at 10 s gets no extra Enter', async () => {
       typed = command;
     },
     press: () => true,
-    screen: () => (clock >= 10_000 ? IDLE_SCREEN : typed !== null ? atPrompt(typed) : `${PROMPT}\n`),
+    screen: () => (clock >= 10_000 ? IDLE_SCREEN : typed !== null ? atPrompt(typed) : EMPTY_SHELL),
     classify: () => (clock >= 10_000 ? 'idle' : 'unknown'),
     foreground: () => (clock >= 10_000 ? ['claude'] : ['fixture-shell']),
     shellBack: () => clock < 10_000,
@@ -176,10 +178,11 @@ test('a slow shell that executes at 10 s gets no extra Enter', async () => {
 });
 
 test('a pane whose echo was never seen gets no key', async () => {
+  let ran = false;
   const scene = sceneOf({
-    run: () => {},
+    run: () => { ran = true; },
     press: () => true,
-    screen: () => 'restarted\n~ >\n',
+    screen: () => (ran ? 'restarted\n~ >\n' : EMPTY_SHELL),
     classify: () => 'unknown',
     foreground: () => ['fixture-shell'],
     shellBack: () => true,
@@ -191,10 +194,11 @@ test('a pane whose echo was never seen gets no key', async () => {
 });
 
 test('an unreadable pane gets no key', async () => {
+  let ran = false;
   const scene = sceneOf({
-    run: () => {},
+    run: () => { ran = true; },
     press: () => true,
-    screen: () => null,
+    screen: () => (ran ? null : EMPTY_SHELL),
     classify: () => 'unknown',
     foreground: () => ['fixture-shell'],
     shellBack: () => true,
@@ -212,7 +216,7 @@ test('a live CLI in front of the pane gets no key', async () => {
       typed = command;
     },
     press: () => true,
-    screen: () => (typed !== null ? atPrompt(typed) : `${PROMPT}\n`),
+    screen: () => (typed !== null ? atPrompt(typed) : EMPTY_SHELL),
     classify: () => 'unknown',
     foreground: () => ['claude'],
     shellBack: () => false,

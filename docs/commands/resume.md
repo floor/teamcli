@@ -12,6 +12,7 @@ every `seat_pauses` record standing and prints each as `still paused: <seat> (<p
 ## Synopsis
 
     team resume [<name>] [--seat <seat>] [--team <team>] [--all] [--json]
+    team resume --quota --seat <seat> [--json]
     team resume --client <grant-file> --key <client-key> [--team <team>] [--json]
 
 The first positional is resolved against the seats the current folder's team declares first, then
@@ -20,8 +21,15 @@ against the registered teams, exactly as `team pause` resolves it; `--seat <name
 
 ## What it reads and writes
 
+`team resume --quota --seat <seat>` clears the named seat's quota hold. An explicit `account:`
+shared by several seats gives them one hold, including across teams on this machine. A seat
+without an explicit account keeps its own hold. A hold with no known reset allows one automatic
+probe per 24 hours when mail is waiting. The watch clears the hold when it sees a successful
+turn finish at a clean prompt. The quota form leaves team and seat pauses in place. Its JSON
+result has status `quota-cleared` and identifies the account or seat in `quota`.
+
 Reads the team file in the current folder, or the registered team `<team>` names, and the state
-beside its file. With `--all`, it reads every team in the machine's registry. It deletes the
+beside its file. With `--all`, it reads every team in the machine's registry. The pause form deletes the
 top-level `pause` record from the state, or one entry of the top-level `seat_pauses` map, and
 writes nothing else:
 
@@ -50,7 +58,7 @@ seat.
 | a run with no terminal | nothing: `team resume: only the owner or the orchestrator runs this, from a terminal outside herdr or its own seat` |
 | any other seat, or an agent-run CLI | nothing: `team resume: only the owner or the orchestrator resumes the team; this call is <caller>` |
 | the orchestrator's seat, when the state records no pane for it | nothing: `team resume: no pane is recorded for seat <name> in this session: a lead stops that seat and runs \`team up\`` |
-| the same seat on a pane the state doesn't record for it | nothing: `team resume: the state records pane <recorded> for seat <name> in this session, not the pane this call is on: a lead stops the team and starts it again (\`team down\`, then \`team up\`)` |
+| the same seat on a pane the state doesn't record for it | nothing: `team resume: the state records pane <recorded> for seat <name> in this session, not the pane this call is on: a lead stops the team and starts it again (\`team down\`, then \`team up\`; \`team down --abandon\` first where that stop leaves the seat)` |
 
 ## Flags
 
@@ -59,6 +67,7 @@ seat.
 | `<team>` | a registered team's id, project or session name; without it, the team file of the current folder |
 | `<seat>` | a seat the current folder's team declares; resumes that seat alone |
 | `--seat <seat>` | the explicit seat form: the named seat of the current folder's team |
+| `--quota` | clear the quota hold for the required `--seat <seat>` |
 | `--team <team>` | the explicit team-wide form, even when a declared seat has that name; with `--client`, the team the grant is for, so the run can be made from outside its folder |
 | `--all` | every registered team; a team whose file does not load is named on `stderr` and left as it is; refused with `--seat`, `--team` and `--json` |
 | `--client <grant-file>` | the client form: an owner-signed developer bundle grant that carries `resume`, see [A client's resume](#a-clients-resume) |
@@ -82,6 +91,7 @@ A client with no terminal that the owner signed a **developer** bundle grant for
 | `team resume: --seat takes no positional name` (with the usage) | 2 |
 | `team resume: --team takes no positional name` (with the usage) | 2 |
 | `team resume: --all and --json can't be used together` (with the usage) | 2 |
+| `team resume: --quota requires --seat <seat>` (with the usage) | 2 |
 | `team resume: <why the team file did not load>` | 2 |
 | `team resume: no team named "<team>" is registered on this machine` | 2 |
 | `team resume: "<team>" names more than one team on this machine; name one by its id` | 2 |
@@ -93,14 +103,15 @@ A client with no terminal that the owner signed a **developer** bundle grant for
 | `team resume: only the owner or the orchestrator runs this, from a terminal outside herdr or its own seat` | 1 |
 | `team resume: only the owner or the orchestrator resumes the team; this call is <caller>` | 1 |
 | `team resume: no pane is recorded for seat <name> in this session: a lead stops that seat and runs \`team up\`` | 1 |
-| `team resume: the state records pane <recorded> for seat <name> in this session, not the pane this call is on: a lead stops the team and starts it again (\`team down\`, then \`team up\`)` | 1 |
+| `team resume: the state records pane <recorded> for seat <name> in this session, not the pane this call is on: a lead stops the team and starts it again (\`team down\`, then \`team up\`; \`team down --abandon\` first where that stop leaves the seat)` | 1 |
 | `team resume: not paused` — `not paused: <project>` per team under `--all`, `not paused: <seat>` for a seat | 1 |
+| `team resume: no quota hold for <seat>` | 1 |
 | `team resume: the team is paused, not the seat; team resume clears the team` | 1 |
 | `team resume: <why the state or the registry could not be read or written>` | 1 |
 
 ## Exit codes
 
-- `0` — the team, or the one seat, resumed.
+- `0` — the team or seat resumed, or the quota hold was cleared.
 - `1` — it was refused: the caller may not resume, no pause stands on the target, the run has no
   terminal, or the state or the registry can't be read or written.
 - `2` — the invocation can't be read, the team file can't, or the name resolves to no seat and no

@@ -100,8 +100,25 @@ const EN = {
   'card.what.team-daemon.fault-watch': 'test one watch of the machine daemon',
   'card.scope.entity': 'Entity {team} · changes its record',
   'card.scope.entity.machine': 'Entity {team} on {machine} · changes its record',
-  'card.scope.daemon': 'This machine · the machine daemon',
-  'card.scope.daemon.machine': 'Machine {machine} · the machine daemon',
+  'card.title.daemon.install': 'Install machine daemon',
+  'card.scope.daemon': 'This machine',
+  'card.scope.daemon.machine': 'Machine {machine}',
+  // The entity's main orchestrator on another machine, admitted here over ssh (src/remote-main/).
+  'card.what.team-remote-main': "add the entity's main orchestrator of another machine",
+  'card.scope.remote-main': 'Entity {team} · reached over ssh',
+  'card.scope.remote-main.machine': 'Entity {team} on {machine} · reached over ssh',
+  // One owner-signed send grant in the home's grants folder (src/send/grants.ts): one sender may
+  // reach one receiver until the grant's expiry. The card's change line names the pair and the date.
+  'card.what.team-send-grant': 'issue a send grant',
+  'card.what.team-client-grant': 'issue a client grant',
+  'card.scope.send-grant': 'This machine · lets one sender reach one receiver',
+  'card.scope.send-grant.machine': 'Machine {machine} · lets one sender reach one receiver',
+  // A seat whose record lost its pane, re-attached to the pane it runs in (`team register --pane
+  // --request`): the change line names the pane, its folder, the seat and the team.
+  'card.what.team-register-reattach': "re-attach a seat's pane",
+  'card.what.team-owner-relaunch': 'relaunch the owner pane',
+  'card.scope.register-reattach': "Team {team} · records one seat's pane",
+  'card.scope.register-reattach.machine': "Team {team} on {machine} · records one seat's pane",
   'card.title.development-mode': 'Set the development mode',
   'card.title.development-mode.local-fast': 'Turn on fast local development',
   'card.title.development-mode.pr-per-change': 'Use a pull request for every change',

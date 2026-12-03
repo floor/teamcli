@@ -48,6 +48,11 @@ export type Caller =
   // seat, it never falls back to the owner label, and it may never address the owner or a
   // person's pane.
   | { kind: 'daemon' }
+  // The entity's main orchestrator of another machine, on a call that arrived over ssh: set only
+  // by `team remote-main send` after `admitRemoteMain` verified the owner-signed record and the
+  // sshd ancestry (src/remote-main/admit.ts), and never returned by `placeCaller`. A non-seat
+  // sender: admission judges it by its own branch, and it may never address the owner.
+  | { kind: 'remote-main'; entity: string; seat: string; team: string; machine: string }
   // `pinned` marks the one unplaced reading that stands where the owner stood: a process outside
   // herdr with no agent parent, on a machine whose owner seat is pinned from another machine
   // (`PINNED_TERMINAL_REASON`). Dev mode lifts nothing for it (src/dev_mode.ts).
@@ -530,7 +535,9 @@ export function noPaneRefusal(name: string): string {
  * but not on the pane the state holds for it. No single command re-records that pane while
  * the seat runs, and which one works depends on reads a caller cannot make, so the refusal names
  * the sequence that repairs every case. (Runs on a fake host through the real commands, round 4,
- * for the seat live on a new pane, the seat gone, and the recorded pane gone:) `team up` alone
+ * for the seat live on a new pane, the seat gone, and the recorded pane gone:) a live seat stops
+ * where its launch's process or its conversation proves the new pane; where nothing but the host's
+ * title does, the stop leaves it and names `team down --abandon`. `team up` alone
  * bails on the record it can still read (`herdr no longer shows this seat on its recorded pane;
  * nothing closed`), and `team add` bails with the same line; `team remove` of the orchestrator's
  * or the operator's name — the two this refusal can name — is refused by the file's own
@@ -545,7 +552,7 @@ export function noPaneRefusal(name: string): string {
  * `down`, the launched pane after `up`.)
  */
 export function anotherPaneRefusal(name: string, recordedPane: string): string {
-  return `the state records pane ${recordedPane} for seat ${name} in this session, not the pane this call is on: a lead stops the team and starts it again (\`team down\`, then \`team up\`)`;
+  return `the state records pane ${recordedPane} for seat ${name} in this session, not the pane this call is on: a lead stops the team and starts it again (\`team down\`, then \`team up\`; \`team down --abandon\` first where that stop leaves the seat)`;
 }
 
 /**
@@ -689,6 +696,7 @@ export function describeCaller(caller: Caller): string {
   }
   if (caller.kind === 'watch') return 'the watch';
   if (caller.kind === 'daemon') return 'the daemon';
+  if (caller.kind === 'remote-main') return `${caller.seat}@${caller.team} on ${caller.machine}, the main orchestrator of entity ${caller.entity}`;
   return `unplaced (${caller.reason})`;
 }
 
@@ -704,6 +712,7 @@ export function logTag(caller: Caller): string {
   if (caller.kind === 'pane') return caller.session === undefined ? caller.pane : `${caller.session}/${caller.pane}`;
   if (caller.kind === 'watch') return 'watch';
   if (caller.kind === 'daemon') return 'daemon';
+  if (caller.kind === 'remote-main') return `${caller.seat}@${caller.team}(${caller.machine})`;
   return caller.name;
 }
 

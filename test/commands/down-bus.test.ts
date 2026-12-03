@@ -14,6 +14,7 @@ import { loadTeamFile } from '../../src/file/load.ts';
 import { emptySession, readState, updateState } from '../../src/state.ts';
 import { storePath, writeApproval } from '../../src/store/store.ts';
 import { gitEnv, testIo } from '../helpers.ts';
+import { exitedStopIo } from '../helpers/stop-io.ts';
 
 const NOW = new Date('2026-10-15T11:30:00Z');
 const owner = { kind: 'owner' } as const;
@@ -106,6 +107,7 @@ function launchOf(over: Partial<DownLaunch> = {}): DownLaunch {
     stopSession: () => true,
     deleteSession: () => true,
     kill: () => true,
+    stopIo: exitedStopIo('/nonexistent'),
     sleep: async () => {},
     now: () => NOW,
     ...over,

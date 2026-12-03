@@ -16,6 +16,16 @@ in the entity's teams with the donor each recipe came from; `queue` puts a swap 
 that is due now; `cancel` takes a swap out of the queue. `team status` prints each queued swap as
 a `note:` line, and `team next` refuses a claim for the seat a swap waits on.
 
+A swap whose launch does not complete (a trust or sign-in dialog, a launch line that did not run, a
+run that fails after the new declaration was written) leaves the seat as it was: its declaration
+and its generated settings file go back, the pane the launch left is closed with no key sent where the stop guard lets it (at its trust dialog, or
+back at an empty shell; else it is left open and said, and a workspace reused for the launch is
+never closed), and
+the old CLI is started again. The refusal names the dialog, the folder and the step that gets past
+it, and says whether the old CLI runs again. TeamCLI never answers the dialog. A queued swap stays
+in the queue marked `halted`, so no pass repeats it, until `team swap now <seat>` runs it again or
+`team swap cancel <seat>` drops it.
+
 ## Synopsis
 
     team swap <seat> <preset> [--model <model>] [--version <version>] [--vendor <vendor>] [--effort <effort>] [--dry-run] [--file <path>] [--json]
@@ -29,8 +39,8 @@ a `note:` line, and `team next` refuses a claim for the seat a swap waits on.
 `team swap <seat> <preset>` installs a recipe at once and starts the seat fresh. The `<preset>` is
 a launcher TeamCLI ships, a preset launcher file in the team's `.agents/launchers/`, or another
 seat of the team whose fields are copied. A shipped launcher gives its own CLI, vendor and default
-model: `grok-build` Grok 4.7, `codex` GPT Sol 6.1, `antigravity` Gemini Argon 4 at high effort, and
-`claude-code` the seat's own Claude model on its vendor (another vendor names `--model` and
+model: `grok-build` Grok 4.7, `codex` GPT Sol 6.1, `muse` Muse Wonder 1.0,
+`antigravity` Gemini Argon 4 at high effort, and `claude-code` the seat's own Claude model on its vendor (another vendor names `--model` and
 `--version`). `--model`, `--version`, `--vendor` and `--effort` override that default and apply to
 a shipped launcher only. The seat keeps its name, role, label and access; a Grok seat with no
 folder of its own gets the team's seat folder (`worktrees/{project}/{team}/{seat}`), and the
@@ -145,7 +155,7 @@ is not a rollback.
 | `team swap: only the owner runs this, from a terminal outside herdr or its own seat` | 1 |
 | `team swap: only the owner, the orchestrator or the operator queues, runs or cancels a swap; this call is <caller>` | 1 |
 | `team swap: no pane is recorded for seat <name> in this session: a lead stops that seat and runs \`team up\`` | 1 |
-| `team swap: the state records pane <recorded> for seat <name> in this session, not the pane this call is on: a lead stops the team and starts it again (\`team down\`, then \`team up\`)` | 1 |
+| `team swap: the state records pane <recorded> for seat <name> in this session, not the pane this call is on: a lead stops the team and starts it again (\`team down\`, then \`team up\`; \`team down --abandon\` first where that stop leaves the seat)` | 1 |
 | `team swap: no seat "<name>" is declared in <project>` | 1 |
 | `team swap: <seat> waits on no swap` | 1 |
 | `team swap: <why the entity's model rule cannot be read, or that none is declared>` | 1 |

@@ -214,10 +214,14 @@ function eraseChannelSpans(command: string, spans: readonly ChannelSpan[]): stri
  */
 export function channelLaunchEnabled(launch: string | undefined | null, server: string = CHANNEL_SERVER): boolean {
   if (typeof launch !== 'string' || launch.trim() === '') return false;
-  const words = launch.trim().split(/\s+/);
+  return channelArgumentsEnabled(launch.trim().split(/\s+/), server);
+}
+
+export function channelArgumentsEnabled(words: readonly string[], server: string = CHANNEL_SERVER): boolean {
   const chosen = `server:${server}`;
   for (let at = 0; at < words.length; at += 1) {
     const word = words[at]!;
+    if (word === '--') return false;
     if (word === CHANNEL_FLAG) {
       const value = words[at + 1];
       if (value !== undefined && value.split(',').includes(chosen)) return true;

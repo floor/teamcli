@@ -5,13 +5,14 @@
 // connector reads the same records. Nothing here waits on a seat, and a held or unreachable seat
 // silences neither the notification nor the record.
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, existsSync, fsyncSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, readdirSync } from 'node:fs';
 import { mkdirSync, openSync, renameSync, unlinkSync, writeSync } from '../host/guarded-fs.ts';
 import { dirname, join } from 'node:path';
 import type { TeamFile } from '../file/types.ts';
-import { messageFile, type MessagePayload } from '../commands/messages.ts';
-import { teamIdOf } from '../registry/teams.ts';
-import { type Json, messageKeyOf, MESSAGE_DOMAIN, signDomain } from '../store/keys.ts';
+import { messageFile, messagePayload, type MessagePayload } from '../commands/messages.ts';
+import { readTeams, teamIdOf } from '../registry/teams.ts';
+import { type Json, messageKeyOf, messageKeyState, MESSAGE_DOMAIN, signDomain, verifyDomain } from '../store/keys.ts';
+import { readStateFile } from '../file-write.ts';
 import {
   isOwnerAtOnce,
   leadSeatsOf,
@@ -32,6 +33,39 @@ export const OWNER_MAILBOX = 'owner';
 
 /** The writer the record names: the Runtime, never a seat. */
 export const OWNER_RECORD_FROM = 'runtime';
+
+export const LIVE_ROUTE_NOTICE_PREFIX = 'live-route-loss-';
+export const OWNER_ALARM_PREFIX = 'unreached-alarm-';
+const ROUTE_NOTICE = /^(?:live-route-loss-[0-9a-f-]{36}|unreached-alarm-[0-9a-f]{32})\.json$/;
+
+/** The owner page reads the watch's signed notices from registered team mailboxes. */
+export function ownerRouteNotices(home: string): Array<{ id: string; text: string; at: string }> {
+  const key = messageKeyState(home);
+  if (key.kind !== 'key') return [];
+  let teams;
+  try { teams = readTeams(home); } catch { return []; }
+  const notices: Array<{ id: string; text: string; at: string }> = [];
+  for (const [teamId, team] of Object.entries(teams)) {
+    try {
+      if (teamIdOf(team.root) !== teamId) continue;
+      const folder = dirname(messageFile(team.root, OWNER_MAILBOX, 'notice'));
+      for (const name of readdirSync(folder)) {
+        if (!ROUTE_NOTICE.test(name)) continue;
+        try {
+          const raw = readStateFile(join(folder, name), 8192, team.root);
+          if (raw === null) continue;
+          const record = JSON.parse(raw);
+          const payload = messagePayload(record);
+          if (payload === null || payload.to !== OWNER_MAILBOX || payload.from !== OWNER_RECORD_FROM
+            || payload.id + '.json' !== name || payload.root !== team.root || payload.session !== team.session
+            || !verifyDomain(MESSAGE_DOMAIN, payload as unknown as Json, record.signature, key.key)) continue;
+          notices.push({ id: payload.id, text: payload.body, at: payload.at });
+        } catch { /* An unreadable record is not a notice. */ }
+      }
+    } catch { /* A team may have no owner mailbox yet. */ }
+  }
+  return notices.sort((a, b) => b.at.localeCompare(a.at)).slice(0, 20);
+}
 
 /** The shape `ownerDigestId` writes. A digest is a summary of events already delivered, not a
  *  message: it must never raise `message.arrived` or be batched into a later digest. */

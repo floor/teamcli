@@ -23,8 +23,15 @@ After a machine restart the recorded pids are gone. `--rebind` then ties the res
 when the record's launch predates this boot, the pane holds exactly the recorded conversation,
 and the declared CLI is in front. This works for any CLI (Codex, Cursor, Grok, Claude Code on
 another provider), and for a pane the host restored without its name: the pane is named back
-once the record is written. Outside a restart, only a Claude Code seat with a live socket is
-rebound, and an unnamed pane is never tied on its pids alone.
+once the record is written. Outside a restart, the seat's own launch proves the pane: the recorded
+shell and the recorded CLI itself in front, each read at its recorded birth, again at the write, and
+no other CLI beside it: any CLI, with no socket, and a pane whose name the host dropped (a `/clear` in a Claude Code seat drops it and starts
+another conversation). The pane is named back and the new conversation recorded. A seat without
+that proof is rebound only for a named Claude Code seat with a live socket.
+
+The conversation TeamCLI itself put on the recorded launch line follows the rebind, so the next
+`team restart <seat>` resumes the rebound one. A selection in the seat's declared launch line is the
+person's and stays; the rebind then says it must be cleared before a restart can resume.
 
 To re-tie a whole running team after a restart without starting anything, run:
 
@@ -410,7 +417,7 @@ would not repair.
 | `--all` with a single-team flag | the invocation refusal (`up.invocation`) | 2 |
 | a caller the run does not admit | a real run: `deny`, and nothing else: no `team up:` prefix, no reason, no plan. A `--dry-run`: `! up would refuse: <the reason>`, `! to unblock: <a leads seat's own run, or the owner's>`, then the plan where the run reached one | 1 |
 | the run is refused | one `team up: <reason>` per reason, on stderr, before the first step | 1 |
-| a seat was left out, the server did not start, the watch did not start | the seats' records and the run's own lines | 1 |
+| a seat was left out, the server did not start, the watch did not start | the seats' records and the run's own lines. A dialog known by its words is named with the owner's step: Claude Code's Bypass Permissions warning names the command that shows it, and TeamCLI never answers it | 1 |
 | the up grant, or the client run it admits, does not verify (`up.client-refused`) | `team up: <reason and the owner's next step>`; nothing ran | 1 |
 | the invocation can't be read | `team up: <problem>` and the usage | 2 |
 | the team file can't be read | `team up: line <n>: <message>` (`team up: <message>` when the problem names no line) | 2 |

@@ -214,7 +214,7 @@ describe('team feed acceptance over the actual publisher and verified bus', () =
     // or outcome was invented for a state that nobody sent.
     expect(Object.keys(presence).sort()).toEqual([
       'binding', 'event', 'event_id', 'id', 'kind', 'observed_at', 'presence_seq',
-      'seat', 'seq', 'session', 'source', 'state', 'ts',
+      'seat', 'seat_condition', 'seq', 'session', 'source', 'state', 'ts',
     ]);
     expect(presence).toMatchObject({
       kind: 'presence.changed', ts: staged.ts, session: SESSION, seat: SEAT,

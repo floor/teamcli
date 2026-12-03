@@ -118,7 +118,7 @@ function makeFixture(worker: string = CODEX_SEAT): Fixture {
   return { base, root, home, file, dir, yaml };
 }
 
-type Did = { typed: string[]; pasted: string[]; closed: string[]; created: number; runs: string[] };
+type Did = { typed: string[]; pasted: string[]; closed: string[]; created: number; runs: string[]; signals: string[] };
 
 /** The conversation the launch line actually starts: the id after a resume subcommand, what the
  *  fixture's `--last` resolves to, or a fresh one when the line resumes nothing. The line read is
@@ -133,7 +133,7 @@ function makeHarness(
   fixture: Fixture,
   opts: { liveSession: string; listedPane?: string; agent?: string; idle?: string },
 ): { sources: RestartSources; did: Did } {
-  const did: Did = { typed: [], pasted: [], closed: [], created: 0, runs: [] };
+  const did: Did = { typed: [], pasted: [], closed: [], created: 0, runs: [], signals: [] };
   const agentName = opts.agent ?? 'codex';
   const idle = opts.idle ?? IDLE;
   let workerAlive = true;
@@ -185,6 +185,28 @@ function makeHarness(
     stopSession: () => true,
     deleteSession: () => true,
     kill: () => true,
+    // The stop types nothing: it signals the restored pane's own CLI pid (101/201, never the
+    // record's pre-restore 100/200), and the pane is then its shell alone.
+    stopIo: (_session, pane) => {
+      let at = 0;
+      const paneNow = () => (pane === 'pane-old' && shelled ? { shell: 101, foreground: [101] } : { shell: 101, foreground: [201] });
+      return {
+        processes: paneNow,
+        startOf: () => 1,
+        // Its CLI gone, the pane is its shell at an empty prompt, alone in its workspace.
+        shellText: () => (shelled ? '~/acme\n❯ ' : ''),
+        panesOf: () => [pane],
+        readProcess: (pid) => ({ ppid: pid === 101 ? 1 : 101, name: pid === 101 ? 'zsh' : agentName }),
+        namedHere: () => true,
+        signal(pid, signal) {
+          did.signals.push(`${pid}:${signal}`);
+          if (pane === 'pane-old') shelled = true;
+          return true;
+        },
+        sleep: async (ms) => { at += ms; },
+        now: () => at,
+      };
+    },
     sleep: async () => {},
     now: () => NOW,
   };

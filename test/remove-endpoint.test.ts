@@ -10,7 +10,8 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { approvalOf } from '../src/approve/approval.ts';
-import { realSources as downSources, type DownLaunch } from '../src/commands/down.ts';
+import { type DownLaunch } from '../src/commands/down.ts';
+import { stopIoFor } from './helpers/stop-io.ts';
 import { runRemove, type RemoveSources } from '../src/commands/remove.ts';
 import { loadTeamFile } from '../src/file/load.ts';
 import { readState, emptySession, updateState } from '../src/state.ts';
@@ -143,7 +144,7 @@ function sourcesOf(
 ): { sources: RemoveSources; calls: StopSeen[] } {
   const calls: StopSeen[] = [];
   const sources: RemoveSources = {
-    ...downSources,
+    alive: () => false,
     home: place.home,
     sessionRunning: () => false,
     agents: () => [],
@@ -237,11 +238,12 @@ describe('a removal that stops the seat’s CLI', () => {
     expect(stateSeat(at)).toBeUndefined();
   });
 
-  test('a running CLI is exited first, and the endpoint stops after it', async () => {
+  test('a running CLI is ended first, with nothing typed, and the endpoint stops after it', async () => {
     const at = place();
     seedEndpoint(at);
     let typed = '';
     let shelled = false;
+    const signals: string[] = [];
     const { sources, calls } = sourcesOf(at, {
       sessionRunning: () => true,
       agents: () => [agent('worker')],
@@ -251,9 +253,11 @@ describe('a removal that stops the seat’s CLI', () => {
       launch: launchOf({
         typeText: (_session, _pane, text) => { typed = text; return true; },
         pressEnter: () => { shelled = true; return true; },
+        // The stop signals the seat's CLI; the pane is then back at its shell.
+        stopIo: stopIoFor(at.dir, { running: () => !shelled, end: () => { shelled = true; }, signals }),
       }),
     }, () => {
-      // The CLI's exit is confirmed before the endpoint is touched: the pane read as its shell.
+      // The CLI's end is confirmed before the endpoint is touched: the pane read as its shell.
       expect(shelled).toBe(true);
       return { stopped: true };
     });
@@ -261,6 +265,9 @@ describe('a removal that stops the seat’s CLI', () => {
     expect(await runRemove(['worker'], io, sources)).toBe(0);
     expect(calls).toHaveLength(1);
     expect(stateSeat(at)).toBeUndefined();
+    // Nothing was typed into the pane; the CLI got one SIGTERM.
+    expect(typed).toBe('');
+    expect(signals.map((one) => one.split(':')[1])).toEqual(['SIGTERM']);
   });
 });
 

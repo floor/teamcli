@@ -10,7 +10,9 @@ export const unsent: SeatCheck = {
   name: 'unsent',
   run(seat, ctx) {
     const since = ctx.memory<Record<string, number>>('unsent', () => ({}));
-    if (!seat.running || !seat.quiet || seat.working || seat.prompt || seat.screen.kind !== 'unsent') {
+    // A line TeamCLI itself typed is not somebody's input: the watch takes it back out
+    // (src/watch/unread.ts), and nobody is told a person left it.
+    if (!seat.running || !seat.quiet || seat.working || seat.prompt || seat.screen.kind !== 'unsent' || seat.ownBox !== undefined) {
       delete since[seat.name];
       return [];
     }

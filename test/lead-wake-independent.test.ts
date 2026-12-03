@@ -27,6 +27,7 @@ import { registerLaunch } from '../src/registry/sync.ts';
 import { teamIdOf } from '../src/registry/teams.ts';
 import { emptySession, updateState } from '../src/state.ts';
 import { CLAUDE_IDLE, claudeBox, testIo } from './helpers.ts';
+import { stopIoFor } from './helpers/stop-io.ts';
 
 const NOW = new Date('2026-11-10T20:00:00Z');
 
@@ -362,6 +363,7 @@ seats:
     stopSession: () => true,
     deleteSession: () => true,
     kill: () => true,
+    stopIo: stopIoFor(dir, { running: (pane) => !(pane === 'pane-old' && shelled), end: (pane) => { if (pane === 'pane-old') shelled = true; } }),
     sleep: async () => {},
     now: () => NOW,
   };

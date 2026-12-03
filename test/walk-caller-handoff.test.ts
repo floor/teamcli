@@ -181,14 +181,13 @@ test('walkCaller: a server process among the ancestors still answers the under-h
 
 // --- the dev-mode lead lift, end to end --------------------------------------------------------
 
-test('config set: the handoff lead is admitted through the dev-mode lift, with its warning and audit line', async () => {
+test('config set: the handoff lead is admitted as its own team\'s lead, with no dev-mode warning', async () => {
   const { root, home } = repo();
   const journal: Journal = { rootQueries: [], agentReads: 0 };
   const ran = await configSet(root, home, handoffSources(journal));
   expect(ran.code).toBe(0);
-  expect(ran.err).toBe(`warning: ${CONFIG_LINE}; dev mode continues\n`);
+  expect(ran.err).not.toContain(CONFIG_LINE);
   expect(teamFile(root)).toContain('inbound: accept');
-  expect(logOf(root)).toContain(`config [lead] warning: ${CONFIG_LINE}; dev mode continues; admitted as lead\n`);
 });
 
 test('config set: a root pid that is not an ancestor is refused and writes nothing', async () => {

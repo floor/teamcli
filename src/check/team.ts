@@ -14,6 +14,8 @@
 // and a caller that does not pass as one of the three gets one fixed sentence and nothing else,
 // whatever failed underneath — a loader error, a refused standing, herdr's silence, an aimed flag
 // and every caller detail among them (the two-phase rule, §4).
+import { guardProblemsOf } from '../launch/guard-check.ts';
+import { cliHookLegacySettingsPath, cliHookSettingsPath } from '../launch/cli-hook.ts';
 import { existsSync, readdirSync, readSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, isAbsolute, relative, resolve } from 'node:path';
@@ -57,7 +59,7 @@ import { isLeadSeat, relaunchRepair } from '../file/sections/lead.ts';
 import { displayAgent, labelPersona, LEAD_NAME, seatNickname, workspaceLabel } from '../file/sections/seats.ts';
 import { inboxRegistration } from '../mcp/register.ts';
 import type { LoadResult, Problem, Seat, TeamFile } from '../file/types.ts';
-import { agentList, hasCustomHerdrRun, foregroundArgv0, PANE_WINDOW, paneProcesses, paneProcessesOf, paneProcessInfo, paneRead, reportDisplayAgent, sessionList, sessionRunning, SIDEBAR_TTL_CAP_MS, workspaceList, workspacePanes, workspaceRename, type PaneProcesses } from '../herdr.ts';
+import { agentList, hasCustomHerdrRun, foregroundArgv0, PANE_WINDOW, paneProcesses, paneProcessesOf, paneProcessInfo, paneRead, reportDisplayAgent, sessionList, sessionRunning, SIDEBAR_TTL_CAP_MS, workspaceList, workspacePanes, workspaceRename, paneCwd, type PaneProcesses } from '../herdr.ts';
 import { sidebarPolicy } from '../settings/sidebar-policy.ts';
 import type { Io } from '../io.ts';
 import { GENERAL_BRIEF_SHA256, briefBindingOf, currentBriefClaim, generalBriefRecord } from '../launch/general-brief.ts';
@@ -68,6 +70,8 @@ import { logLine } from '../log.ts';
 import { resolveLobby } from '../lobby/gate.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
 import { ownStartFolderProblem, placedStartFolders, seatCwdRefusal } from '../worktree/place.ts';
+import { orphanLine, orphanRepair, seatPaneLine, seatPaneRepair } from '../launch/orphan-panes.ts';
+import { declaredOrphanSeats, teamSeatReading, teamPlaces } from '../launch/orphan-records.ts';
 import { listUnread } from '../mcp/inbox.ts';
 import {
   collapseNotes,
@@ -129,6 +133,7 @@ import {
 } from '../settings/inherit.ts';
 import { deliveryOrder, resolveOrderSetting } from '../settings/resolve.ts';
 import { emptySession, liveHold, pidAlive, readState, recordedStartFolder, seatOfFile, updateState, type SeatState, type SessionState, type State } from '../state.ts';
+import { limitContextOf } from '../quota/limit-reset.ts';
 import { compare, orderAndAnnotateDifferences, paneShowsSeat, seatRecordsOf, socketLegOf, type Difference, type Live } from '../status/compare.ts';
 import { observeLabel } from '../labels/observe.ts';
 import { toolTrace } from '../labels/traces.ts';
@@ -138,6 +143,7 @@ import { messageKeyState } from '../store/keys.ts';
 import type { Standing } from '../store/store.ts';
 import { listModelRuleBreaches, type RuleLookup } from '../swap/rule.ts';
 import { plainLine, plainText } from '../launch/plain.ts';
+import { dropOnlySeatNotes } from '../commands/send.ts';
 import type { Attention } from '../watch/check.ts';
 import { watchSitting } from '../watch/liveness.ts';
 import { processCommOf, processFoldersOf, processStartOf, processTable } from '../watch/process-adapter.ts';
@@ -145,6 +151,7 @@ import { EVENT_LOG_TOTAL_BYTES } from '../bus/kinds.ts';
 import { retainedLogBytes } from '../bus/log.ts';
 import { busLogSizeNotes, busProblemNotes } from '../bus/notes.ts';
 import { pingpongLegDifferences } from './pingpong-legs.ts';
+import { containmentLines, containmentRows } from './containment.ts';
 import { closeOrphans, orphanReading, type OrphanCloseSources, type OrphanProcessSources, type OrphanReading } from './orphans.ts';
 import {
   EMPTY_SIDEBAR_REPAIR,
@@ -214,6 +221,9 @@ export type CheckSources = {
   /** The panes in a workspace (`pane list --workspace`). Wired in `realCheckSources`; a scene
    *  stands in for it. */
   workspacePanes?: (session: string, workspace: string) => readonly string[] | null;
+  /** The folder a pane was started in (`pane get`'s cwd). Absent: the adapter's, under a scene's
+   *  own terminal host. */
+  paneCwd?: (session: string, pane: string) => string | null;
   /** A pane's process identity (`pane process-info --pane`). Wired in `realCheckSources`; a scene
    *  stands in for it. */
   processes?: (session: string, pane: string) => PaneProcesses | null;
@@ -665,7 +675,7 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
     team,
     session,
     state,
-    live,
+    { ...live, limits: (seat) => limitContextOf(dir, session, seat, sources.now().getTime()) },
     sources.now(),
     inForce,
     undefined,
@@ -678,6 +688,10 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
     sources.daemon !== undefined && hostedWatchRunning(sources.daemon, root, session),
     watchRepairOf(sources.daemon),
   );
+  const containment = containmentRows({
+    team, root, home: sources.home ?? homedir(), session, state, live, rows: comparison.rows,
+    ...(sources.paneCwd === undefined ? {} : { paneCwd: sources.paneCwd }),
+  });
   // Dev mode is the local override, read from the caller's place: under it the approval and
   // overrides state rows fold into quiet notes, and a seat recorded under it is counted rather
   // than named seat by seat — `team seats` keeps the mark, and `team status --all --json` keeps
@@ -721,6 +735,7 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
     }
     return on;
   };
+  const seatOrphanPanes = seatOrphanDifferences(team, state, live, root, sources.home, session, sources);
   comparison.differences = orderAndAnnotateDifferences([
     // A seat the check names itself in its own stuck-prompt line is not named again in
     // `compare()`'s plain words: one line per held seat, the richer one.
@@ -736,6 +751,7 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
     ...startFolderDifferences(team, state, root, sources.home ?? homedir(), session),
     ...seatCwdDifferences(team, state, root),
     ...featureDifferences(team, state, desktopOf),
+    ...guardHookDifferences(team, state, live, dir, session, sources.home ?? homedir()),
     ...unmanagedCodexServerDifferences(team, state, live, dir, session, continuityIds, sources, desktopOf),
     ...rosterDifferences(team, state, live, root, sources.home),
     ...registryDifferences(team, root, sources.home),
@@ -765,7 +781,10 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
     ...rulesFileDifferences(standing, team, root, sources.home, rulesOriginOf(current.source)),
     ...launchLineDifferences(team, root, sources.home ?? homedir(), sources.launchPlace ?? realLaunchPlace()),
     ...staleDifferences(stale),
-    ...unrecordedWorkspaceDifferences(team, state, live, root, sources.home, session, sources),
+    ...unrecordedWorkspaceDifferences(team, state, live, root, sources.home, session, sources, seatOrphanPanes.workspaces),
+    // A workspace `team` made for one of this team's seats that no record names any more: one
+    // line per pane, with the launch that closes it. Read-only.
+    ...seatOrphanPanes.differences,
     // A live agent CLI no pane holds: named with its pid, age and the record it answers to, with
     // the team's own close where a state record or the daemon's start proves it the team's.
     ...(orphans?.differences ?? []),
@@ -811,6 +830,8 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
   const green = sources.pendingGreen === undefined ? null : readPendingGreen(sources.pendingGreen, dir);
   const leftoverLine = leftoverNote(current.leftover);
   const idleNotes = [
+    ...(live?.running === true && sources.home !== undefined
+      ? dropOnlySeatNotes({ dir, root, home: sources.home, session, team, seats: state.seats, now: sources.now, ...(live.processes === undefined ? {} : { processes: live.processes }) }) : []),
     ...(leftoverLine !== null ? [leftoverLine] : []),
     ...(idleWork !== undefined ? idleWorkNotes(idleWork) : []),
     ...greenNotes(green),
@@ -917,6 +938,7 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
       warnings,
       repaired,
       notes,
+      containment,
       ...(idleWork !== undefined ? { idle_work: idleWork } : {}),
       ...(green?.kind === 'slices' ? { green_slices: green.slices } : {}),
       ...(green?.kind === 'refused' ? { green_notice: green.why } : {}),
@@ -933,6 +955,7 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
     for (const line of repaired) io.stdout(`repaired: ${line}\n`);
     for (const line of closedLines) io.stdout(`${line}\n`);
     for (const line of renderNotes(notes, { home: sources.home })) io.stdout(`${line}\n`);
+    for (const line of containmentLines(containment)) io.stdout(`${line}\n`);
     for (const line of renderDifferences(differences, style, sources.home)) io.stdout(`${line}\n`);
     if (sidebarChecked.tomlBlock !== null) io.stdout(`${sidebarChecked.tomlBlock}\n`);
     // One line, once, after the per-seat lines: this build's brief is ahead of a seat's claim,
@@ -1105,6 +1128,59 @@ function collectDelegatePanes(
 }
 
 /**
+ * The orphaned seat panes of this team (src/launch/orphan-panes.ts): a workspace `team` made for a
+ * declared seat — its title, every pane started in a place the team starts seats — that no record of any team in
+ * the session names. One difference per pane, naming the pane, its workspace and the folder, and
+ * the launch that closes it. Read-only: the check closes nothing; `team up` and `team restart`
+ * close a seat's orphans before its launch, each re-proved first. Not part of `--repair`, which
+ * writes records and sidebar lines only and never closes a pane a process runs in.
+ */
+function seatOrphanDifferences(
+  team: TeamFile,
+  state: SessionState,
+  live: Live,
+  root: string,
+  home: string | undefined,
+  session: string,
+  sources: CheckSources,
+): { differences: Difference[]; workspaces: Set<string> } {
+  const none = { differences: [], workspaces: new Set<string>() };
+  if (!live.running || live.workspaces.length === 0) return none;
+  if (sources.workspacePanes === undefined && !hasCustomHerdrRun()) return none;
+  const readPanes = sources.workspacePanes ?? ((s: string, w: string) => workspacePanes(w, s === 'default' ? undefined : s));
+  const readCwd = sources.paneCwd ?? ((s: string, pane: string) => paneCwd(pane, s === 'default' ? undefined : s));
+  const readProcesses = sources.processes ?? ((s: string, pane: string) => paneProcesses(pane, s === 'default' ? undefined : s));
+  const seats = declaredOrphanSeats({ ...team, session }, root, home, state);
+  const { orphans, seatPanes } = teamSeatReading({
+    places: teamPlaces({ ...team, session }, root, home),
+    declared: team.seats,
+    root,
+    home,
+    session,
+    state,
+    seats,
+    reads: {
+      workspaces: live.workspaces,
+      agents: live.agents,
+      workspacePanes: (workspace) => readPanes(session, workspace), paneCwd: (pane) => readCwd(session, pane),
+      processes: (pane) => readProcesses(session, pane),
+      foreground: (pane) => foregroundArgv0(paneProcessInfo(pane, session === 'default' ? undefined : session)),
+    },
+  });
+  return {
+    differences: [
+      ...orphans.flatMap((orphan) => orphan.panes.map((pane) => ({
+        what: orphanLine(orphan, pane),
+        repair: orphanRepair(orphan.seat),
+      }))),
+      // The seat itself on a pane its record lost: named for the re-attach, never for a close.
+      ...seatPanes.map((one) => ({ what: seatPaneLine(one), repair: seatPaneRepair(one) })),
+    ],
+    workspaces: new Set([...orphans.map((orphan) => orphan.workspace), ...seatPanes.map((one) => one.workspace)]),
+  };
+}
+
+/**
  * Workspaces in `session` that no team record names and whose panes are all bare shells, read
  * fresh through the terminal host role (`pane list --workspace` and `pane process-info --pane`).
  * Read-only: `team check` never closes an unrecorded workspace, because it may belong to the
@@ -1120,6 +1196,8 @@ function unrecordedWorkspaceDifferences(
   home: string | undefined,
   session: string,
   sources: CheckSources,
+  /** Seat orphans, named on their own line with their own repair: not named twice. */
+  seatOrphans: ReadonlySet<string> = new Set(),
 ): Difference[] {
   if (!live.running || live.workspaces.length === 0) return [];
   if (
@@ -1174,7 +1252,7 @@ function unrecordedWorkspaceDifferences(
 
   const out: Difference[] = [];
   for (const workspace of live.workspaces) {
-    if (recordedWorkspaces.has(workspace.id)) continue;
+    if (recordedWorkspaces.has(workspace.id) || seatOrphans.has(workspace.id)) continue;
     recordedWorkspaces.add(workspace.id);
     const panes = readPanes(session, workspace.id);
     if (panes === null || panes.length === 0) continue;
@@ -1262,14 +1340,15 @@ function devModeDifferences(
   return { differences: out, notes: marked > 0 ? [`${pluralCount(marked, 'seat')} recorded under dev mode`] : [] };
 }
 
-/** The actions a card may still ask for while dev mode is on: a change to the general grant, and
- *  the loosening of a security policy (the machine's own `development-mode` record). Every other
+/** The actions a card may still ask for while dev mode is on: a change to the general grant, the
+ *  loosening of a security policy (the machine's own `development-mode` record), and a send grant,
+ *  whose gate dev mode never lifts. Every other
  *  pending request for this team is policy drift there — the lift already admits the record edit a
  *  card would ask for, and a seat model, CLI or label change is never carded under it. */
-const LIFT_CARD_ACTIONS: readonly string[] = ['team-general-grant', 'development-mode'];
+const LIFT_CARD_ACTIONS: readonly string[] = ['team-general-grant', 'development-mode', 'team-send-grant'];
 
 /**
- * Pending owner cards for this team while dev mode is on, other than the two actions that may
+ * Pending owner cards for this team while dev mode is on, other than the actions that may
  * still be carded. A request that expired or was answered is not pending and is not this
  * finding's; a request for another folder is another team's. Read-only: the check names the card
  * and the action it asks for, and the repair is to answer it or let it expire.
@@ -1949,6 +2028,28 @@ function labelDrifts(
 // process's command line, and a record that holds no line says unknown rather than a guess. The
 // repair is the relaunch that writes the pinned line; a seat the state does not record was not
 // left running by this session and is not named.
+/** A running Claude Code seat whose settings file does not run the current command guard: a hook
+ *  that names a retained daemon runtime copy, one whose script is gone, or a file with no guard
+ *  (src/launch/guard-check.ts). The file is the one the seat's recorded launch line names, else
+ *  the one TeamCLI wrote for it; a seat on its own line's settings alone is not read. */
+function guardHookDifferences(team: TeamFile, state: SessionState, live: Live, dir: string, session: string, home: string): Difference[] {
+  const found = guardProblemsOf({
+    seats: team.seats,
+    launchLineOf: (seat) => state.seats[seat]?.launch_line,
+    cliStartOf: (seat) => {
+      const starts = state.seats[seat]?.launched?.cli_start;
+      return starts === undefined || starts.length === 0 ? undefined : Math.min(...starts);
+    },
+    running: (seat) => live.agents.some((agent) => agent.name === seat),
+    settingsOf: (seat) => [cliHookSettingsPath(dir, session, seat), cliHookLegacySettingsPath(dir, session, seat)],
+    home,
+  });
+  return Object.entries(found).map(([seat, { words }]) => ({
+    what: words.slice(0, words.lastIndexOf('; relaunch this seat')),
+    repair: `relaunch this seat: team restart ${seat}`,
+  }));
+}
+
 function featureDifferences(team: TeamFile, state: SessionState, desktopOf: (seat: string) => boolean = () => true): Difference[] {
   const out: Difference[] = [];
   for (const seat of team.seats) {
@@ -2014,6 +2115,7 @@ function missingEndpointRecordNotes(
       stateDir: dir,
       launch,
       command: launch,
+      ...(seat.gitIdentity === undefined ? {} : { gitIdentity: seat.gitIdentity }),
     })) continue;
     const recordedLine = held.launch_line;
     const noDaemon = recordedLine !== undefined && codexCommandHasFlag(recordedLine, '--no-daemon');

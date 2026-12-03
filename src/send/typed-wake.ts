@@ -16,9 +16,10 @@ import { typedWakeMaxFor } from './readable-wake.ts';
 // line, and the profile's `working` rule is the acknowledgement.
 import { writeFileSync } from '../host/guarded-fs.ts';
 import { agentPromptAsync, paneReadAsync, pressEnterAsync, sendKeyAsync, typeTextAsync } from '../herdr.ts';
-import { boxHoldsText } from '../launch/deliver.ts';
+import { boxHoldsText, boxHoldsTextAndEmptyRows } from '../launch/deliver.ts';
 import { captureDraft, dropPathOf, keepDraft, keepSeatDraft } from './deliver.ts';
-import { profileFor, WAKE_IDLE_SETTLE_FLOOR_MS, WAKE_IDLE_SETTLE_MS } from '../profiles/profile.ts';
+import { clearPresses, profileFor, WAKE_IDLE_SETTLE_FLOOR_MS, WAKE_IDLE_SETTLE_MS } from '../profiles/profile.ts';
+import { pastWall, type LimitOverride } from '../quota/limit-reset.ts';
 import { classifyComposer, readBox, readScreen, screenData } from '../watch/screen.ts';
 import { POLL_MS } from './native.ts';
 
@@ -118,6 +119,11 @@ export type TypedWakeOptions = {
    *  `beforeFirstKey`): a false answer sends no key, then or later, and the wake ends there. The
    *  caller's proof that the pane still belongs to the seat. */
   beforeEachKey?: () => boolean;
+  /** Linux Grok's recorded sandboxed launch uses pane keys instead of agent prompt. */
+  grokPaneKeys?: true;
+  /** The reset of a wall that is past it (src/quota/limit-reset.ts): the one wake allowed there
+   *  reads the pane without that refusal. Any other wall, dialog or turn stops it as ever. */
+  past?: LimitOverride;
   /** Set, the result says `lineWritten` when the wake put its own line into the pane. */
   reportLine?: true;
   /** The gap between the two idle reads. Defaults to the profile's own `typed_wake_settle_ms`,
@@ -159,7 +165,10 @@ export type TypedWakeOptions = {
   /** Where an unsent draft is kept. The wake writes the screen there and presses no Enter
    *  while the draft is in the box. Absent, the draft is left in the box and still not submitted. */
   draftFile?: string;
-
+  /** The last-resort line into the owner's pane (src/send/main-pane-fallback.ts): only a screen
+   *  that reads as an empty idle prompt takes a key. No return or survey key, no Enter into a line
+   *  already there, no wait on a busy screen, and no clear key takes a line back out. */
+  emptyBoxOnly?: true;
 };
 
 /** The two marks one walk observed, filled in as its reads show them. */
@@ -359,6 +368,18 @@ async function restoreDraft(
  * A dialog, a box that still holds text, or a screen that cannot be read keeps the draft in
  * the seat directory. A box that cannot be copied is left as it was and the wake line is not typed.
  */
+/** The pane read without a wall that is past its reset, when the caller named one. */
+function readPastWall(host: TypedWakeHost, cli: string, past: LimitOverride | undefined): TypedWakeHost {
+  if (past === undefined) return host;
+  return {
+    ...host,
+    read: async (pane) => {
+      const text = await host.read(pane);
+      return text === null ? null : pastWall(cli, text, past);
+    },
+  };
+}
+
 export async function deliverLeadTypedWake(
   host: TypedWakeHost,
   pane: string,
@@ -366,6 +387,7 @@ export async function deliverLeadTypedWake(
   cli: string,
   options: TypedWakeOptions = {},
 ): Promise<TypedWakeResult> {
+  host = readPastWall(host, cli, options.past);
   // Every key this wake may press, the draft-clearing keys included, waits behind the attempt's
   // `emitted` step (rfc-event-comms §5, E6).
   if (options.beforeFirstKey !== undefined || options.beforeEachKey !== undefined) host = keyFenced(host, options.beforeFirstKey, options.beforeEachKey);
@@ -373,6 +395,11 @@ export async function deliverLeadTypedWake(
   const kind = screen === null ? 'unreadable' : readScreen(cli, screen).kind;
   const holdsLine = screen !== null && boxHoldsText(cli, line, screen);
   let draft: string | null = null;
+  // Past a reset nothing has shown the CLI takes a line again: no key of any kind goes to a box
+  // that does not read empty now, and no text is captured or cleared out of one.
+  if (options.past !== undefined && kind !== 'idle') {
+    return { delivered: false, typed: false, tries: 0, reason: `the box under a limit past its reset read ${kind}, not empty; nothing was typed` };
+  }
   if (kind === 'unsent' && !holdsLine) {
     const captured = screen === null ? { why: 'the screen could not be read' } : captureDraft(cli, screen);
     if (!('text' in captured)) {
@@ -427,12 +454,13 @@ export async function deliverTypedWake(
     return { delivered: false, typed: false, tries: 0, reason: `the wake does not fit ${String(max)} bytes; nothing was typed` };
   }
   const marks: WakeMarks = {};
+  host = readPastWall(host, cli, options.past);
   const fenced = options.beforeFirstKey === undefined && options.beforeEachKey === undefined ? host : keyFenced(host, options.beforeFirstKey, options.beforeEachKey);
   const result = await walkTypedWake(fenced, pane, line, cli, options, marks);
   const { lineWritten, ...rest } = marks;
   // The watch never leaves its own text in a composer: a line this wake wrote and did not see
   // submitted (or a receipt that came while it still sat) is taken back out of the box.
-  const back = lineWritten === true && (!result.delivered || result.reason === RECEIPT_REASON)
+  const back = options.emptyBoxOnly !== true && options.past === undefined && lineWritten === true && (!result.delivered || result.reason === RECEIPT_REASON)
     ? await withdrawLine(fenced, pane, cli, line, options.enterSettleMs ?? WAKE_ENTER_SETTLE_MS)
     : null;
   const written = lineWritten === true && (result.delivered || back?.removed !== true);
@@ -466,6 +494,8 @@ async function withdrawLine(
   const input = profileFor(cli)?.input ?? null;
   if (input === null || host.key === undefined) return null;
   const flat = (text: string): string => text.replace(/\s+/g, '');
+  /** Whether a refused per-key proof was already asked again during this take-back. */
+  let reproved = false;
   for (let pressed = 0; ; pressed += 1) {
     const screen = await host.read(pane);
     if (screen === null) return { removed: false, note: 'the box could not be read, so the line may still be in it' };
@@ -478,11 +508,148 @@ async function withdrawLine(
     const working = readScreen(cli, screen).kind === 'working' || readScreen(cli, screen, WAKE_SCREEN).kind === 'working';
     const keys = input.clearWorking ?? (working ? null : input.clear);
     if (keys === null || keys.length === 0) return { removed: false, note: 'no key is measured to clear the box on this screen; the line was left in it' };
-    for (const key of keys) {
-      if (!(await host.key(pane, key))) return { removed: false, note: 'the pane did not take the clear key; the line may still be in the box' };
+    let refusedFirst = false;
+    for (const [at, key] of keys.entries()) {
+      if (await host.key(pane, key)) continue;
+      // A per-key proof that refused the first key of a press is asked again once: a proof that
+      // passes now re-reads the box from the top, so the press goes only onto exactly the line.
+      if (at === 0 && !reproved && await reopenFence(host)) {
+        refusedFirst = true;
+        break;
+      }
+      return { removed: false, note: 'the pane did not take the clear key; the line may still be in the box' };
+    }
+    if (refusedFirst) {
+      reproved = true;
+      pressed -= 1;
+      continue;
     }
     await host.wait(settleMs);
   }
+}
+
+/**
+ * Whether a box's whole text is exactly a line TeamCLI types into this seat, on a floor that kept
+ * no record of it: the pointer line for this seat, or one of `messageLines`, each with or without
+ * its attempt token. Anything before, after or between those words is somebody's draft.
+ */
+export function isOwnWakeLine(text: string, seat: string, messageLines: () => readonly string[]): boolean {
+  const bare = text.replace(/ \[w:[0-9a-f]{4}\]$/, '');
+  const pointer = /^team: ([1-9][0-9]*) unread message(s?) waiting — read them all with: team drops --read --seat (\S+)$/.exec(bare);
+  if (pointer !== null) return pointer[3] === seat && (pointer[1] === '1') === (pointer[2] === '');
+  return messageLines().includes(bare);
+}
+
+/** What one clear did. `pressed`: a key reached the pane. `repeat`: this line already had its one
+ *  clear, so nothing was pressed. */
+export type LeftoverClear = { line: string; removed: boolean; pressed: boolean; note: string; repeat?: true };
+
+/**
+ * An earlier wake's own line, left in the box when its Enter did not submit it. Two spaced looks
+ * must show a screen with no turn running and a box holding exactly one of `lines`, then the
+ * profile's clear keys are pressed once and the pane is read again. A line still there is reported
+ * and gets no second press; `claim`, asked before the first key, keeps that true across passes.
+ * Other text, a dialog, a working screen or an unreadable screen gets no key. Null when there is
+ * no such line or no clear key. The next pass wakes the seat on the empty box.
+ */
+export async function clearLeftoverWake(
+  host: TypedWakeHost,
+  pane: string,
+  cli: string,
+  lines: readonly string[],
+  options: { settleMs?: number; beforeEachKey?: () => boolean; claim?: (line: string) => boolean; emptyRows?: true; exitClear?: true } = {},
+): Promise<LeftoverClear | null> {
+  const settleMs = options.settleMs ?? WAKE_ENTER_SETTLE_MS;
+  const profile = profileFor(cli);
+  const input = profile?.input ?? null;
+  // `exitClear`: a line that is the profile's exit text is taken out with the profile's own
+  // `exit_clear` key — measured live on Codex, where ctrl+u left `/exit` under the slash popup and one
+  // backspace per character cleared it (src/profiles/codex.yaml).
+  const keys = input?.clearWorking ?? input?.clear ?? [];
+  const exitText = profile?.exit ?? null;
+  const exitKey = options.exitClear === true && exitText !== null ? profile?.exitClear ?? null : null;
+  if ((exitKey === null && keys.length === 0) || host.key === undefined) return null;
+  const sitting = (screen: string | null, line: string): boolean => screen !== null
+    && readScreen(cli, screen, WAKE_SCREEN).kind === 'unsent'
+    // `emptyRows`: the line may stand above empty rows of the CLI's own frame (src/watch/own-box.ts).
+    && (boxHoldsText(cli, line, screen) || (options.emptyRows === true && boxHoldsTextAndEmptyRows(cli, line, screen)));
+  const first = await host.read(pane);
+  const line = lines.find((one) => sitting(first, one));
+  if (line === undefined) return null;
+  await host.wait(settleMs);
+  if (!sitting(await host.read(pane), line)) return null;
+  // The exit key's attempt is its own: a clear an earlier build spent on the wake line's keys
+  // (which Codex ignores under its slash popup) does not use up this one.
+  const byExitKey = exitKey !== null && line === exitText;
+  if (options.claim !== undefined && !options.claim(byExitKey ? `${line} (${exitKey})` : line)) {
+    return { line, removed: false, pressed: false, repeat: true, note: 'the line already had its one clear; no key was pressed' };
+  }
+  const fenced = options.beforeEachKey === undefined ? host : keyFenced(host, undefined, options.beforeEachKey);
+  if (byExitKey) return clearByExitKey(host, fenced, pane, cli, line, exitKey, settleMs, options.emptyRows === true);
+  if (keys.length === 0) return { line, removed: false, pressed: false, note: 'the profile names no clear key for this line; no key was pressed' };
+  let pressed = false;
+  for (const key of keys) {
+    if (!(await fenced.key!(pane, key))) {
+      return { line, removed: false, pressed, note: 'the pane did not take the clear key; the line may still be in the box' };
+    }
+    pressed = true;
+  }
+  await host.wait(settleMs);
+  const after = await host.read(pane);
+  if (after === null) return { line, removed: false, pressed, note: 'the box could not be read after the clear; no further key was pressed' };
+  if (emptyBox(cli, after)) return { line, removed: true, pressed, note: 'the line was taken back out of the box' };
+  return { line, removed: false, pressed, note: 'the line did not leave the box after one clear; no further key was pressed' };
+}
+
+/**
+ * The exit text taken out with the profile's `exit_clear` key, once per character for a
+ * backspace (`clearPresses`). Before each key the box is read again and must hold exactly what
+ * the keys so far leave — the text, then one character shorter each time — and the pane must
+ * still be the seat's (the fence): anything else stops the clear at once, with no further key.
+ * The note names the keys that reached the pane, so a log line proves what was pressed.
+ */
+async function clearByExitKey(
+  host: TypedWakeHost,
+  fenced: TypedWakeHost,
+  pane: string,
+  cli: string,
+  line: string,
+  key: string,
+  settleMs: number,
+  emptyRows: boolean,
+): Promise<LeftoverClear> {
+  const presses = clearPresses(key, line);
+  const chars = [...line];
+  // The first look is the whole box: exactly the text, over at most the frame's empty rows. After
+  // a key, the input row alone must read as what the keys left: the CLI may draw its slash popup
+  // under a shortened `/exi`, rows it draws itself, never typed text.
+  const holds = (screen: string | null, text: string, first: boolean): boolean => {
+    if (screen === null || readScreen(cli, screen, WAKE_SCREEN).kind !== 'unsent') return false;
+    if (first) return boxHoldsText(cli, text, screen) || (emptyRows && boxHoldsTextAndEmptyRows(cli, text, screen));
+    return readBox(cli, screen)?.first === text;
+  };
+  const words = (count: number): string => (count === 0 ? 'no key' : `${key} ×${String(count)}`);
+  let pressed = 0;
+  for (let at = 0; at < presses.length; at += 1) {
+    // What the box holds before this key: the whole text, less one character per backspace sent.
+    const expected = key === 'backspace' ? chars.slice(0, chars.length - at).join('') : line;
+    const now = at === 0 ? await host.read(pane) : (await host.wait(settleMs), await host.read(pane));
+    if (at > 0 && now !== null && emptyBox(cli, now)) {
+      return { line, removed: true, pressed: true, note: `the line was taken back out of the box (${words(pressed)})` };
+    }
+    if (!holds(now, expected, at === 0)) {
+      return { line, removed: false, pressed: pressed > 0, note: `the box no longer held what the clear left (${words(pressed)}); no further key was pressed` };
+    }
+    if (!(await fenced.key!(pane, presses[at]!))) {
+      return { line, removed: false, pressed: pressed > 0, note: `the pane did not take the clear key (${words(pressed)}); the line may still be in the box` };
+    }
+    pressed += 1;
+  }
+  await host.wait(settleMs);
+  const after = await host.read(pane);
+  if (after === null) return { line, removed: false, pressed: true, note: `the box could not be read after the clear (${words(pressed)}); no further key was pressed` };
+  if (emptyBox(cli, after)) return { line, removed: true, pressed: true, note: `the line was taken back out of the box (${words(pressed)})` };
+  return { line, removed: false, pressed: true, note: `the line did not leave the box after one clear (${words(pressed)}); no further key was pressed` };
 }
 
 /** The host with every key path behind two gates: `each` is asked before every key of any kind,
@@ -490,16 +657,23 @@ async function withdrawLine(
  *  key and every later one (the pane takes nothing more). Reads pass through. */
 function keyFenced(host: TypedWakeHost, gate?: () => boolean, each?: () => boolean): TypedWakeHost {
   let state: 'closed' | 'open' | 'refused' = gate === undefined ? 'open' : 'closed';
+  /** Set when the one-shot gate itself refused: that answer is final and is never asked again. */
+  let gateRefused = false;
+  let gateOpened = gate === undefined;
   const pass = (): boolean => {
     if (state === 'refused') return false;
     if (each !== undefined && !each()) {
       state = 'refused';
       return false;
     }
-    if (state === 'closed') state = gate!() ? 'open' : 'refused';
+    if (state === 'closed') {
+      state = gate!() ? 'open' : 'refused';
+      if (state === 'open') gateOpened = true;
+      else gateRefused = true;
+    }
     return state === 'open';
   };
-  return {
+  const fenced: TypedWakeHost = {
     read: (pane) => host.read(pane),
     wait: (ms) => host.wait(ms),
     type: (pane, text) => (pass() ? host.type(pane, text) : false),
@@ -507,6 +681,40 @@ function keyFenced(host: TypedWakeHost, gate?: () => boolean, each?: () => boole
     ...(host.prompt === undefined ? {} : { prompt: (pane: string, text: string) => (pass() ? host.prompt!(pane, text) : false) }),
     ...(host.key === undefined ? {} : { key: (pane: string, key: string) => (pass() ? host.key!(pane, key) : false) }),
   };
+  // A per-key proof that refused is asked again, only on the wake's own request and only after the
+  // gate opened: the one-shot gate's own refusal is final. Every key after a reopen still passes
+  // the proof again, as every key always does.
+  reopeners.set(fenced, async () => {
+    if (state !== 'refused') return true;
+    if (gateRefused || !gateOpened || each === undefined) return false;
+    for (let look = 0; look < REPROVE_LOOKS; look += 1) {
+      await host.wait(REPROVE_WAIT_MS);
+      if (each()) {
+        state = 'open';
+        return true;
+      }
+    }
+    return false;
+  });
+  return fenced;
+}
+
+/** How many times a per-key proof that refused after the wake's line was typed is asked again,
+ *  and the wait before each ask. A Claude lead's foreground set holds short-lived children (tool
+ *  shells, its status line, sub-agents) that can come and go during one ancestry walk, so one
+ *  failed walk is not proof the pane changed hands; a proof that keeps failing still sends nothing. */
+const REPROVE_LOOKS = 3;
+const REPROVE_WAIT_MS = 250;
+
+/** The reopen of each fenced host, by the host keyFenced returned. */
+const reopeners = new WeakMap<TypedWakeHost, () => Promise<boolean>>();
+
+/** Asks a fenced host's per-key proof again after it refused. True when keys may go again (the
+ *  fence was open, or the proof passed now); false for an unfenced host's refusal or a gate that
+ *  refused, and for a proof that failed every time it was asked. */
+async function reopenFence(host: TypedWakeHost): Promise<boolean> {
+  const reopen = reopeners.get(host);
+  return reopen === undefined ? false : reopen();
 }
 
 async function walkTypedWake(
@@ -524,6 +732,13 @@ async function walkTypedWake(
   const ackSettleMs = options.ackSettleMs ?? pollMs;
   const verifyMs = options.verifyMs ?? WAKE_VERIFY_MS;
   const clock = options.now ?? Date.now;
+  if (options.grokPaneKeys === true && (cli !== 'grok' || options.beforeEachKey === undefined)) {
+    return { delivered: false, typed: false, tries: 0, reason: 'the Linux Grok wake requires a per-key launch proof' };
+  }
+  if (options.grokPaneKeys === true && line.includes('\n')) {
+    return { delivered: false, typed: false, tries: 0, reason: 'the Linux Grok wake requires a single-line pointer' };
+  }
+  const agentPrompt = options.grokPaneKeys !== true && profileFor(cli)?.wake === 'agent-prompt';
   let firstScreen = await host.read(pane);
   let first = seenOf(cli, firstScreen);
   // A first read the classifier cannot place — no screen at all, or a frame that matches no
@@ -536,6 +751,9 @@ async function walkTypedWake(
     await host.wait(options.rereadMs ?? WAKE_FIRST_REREAD_MS);
     firstScreen = await host.read(pane);
     first = seenOf(cli, firstScreen);
+  }
+  if ((options.emptyBoxOnly === true || options.past !== undefined || options.grokPaneKeys === true) && first !== 'idle') {
+    return { delivered: false, typed: false, tries: 0, reason: `the first read showed ${first}, not an empty idle prompt; nothing was typed` };
   }
   // The line may already be in the box — a wake child killed after typing, a wake asked twice,
   // an Enter that did not submit. That wake presses Enter into exactly this line and never types
@@ -550,6 +768,8 @@ async function walkTypedWake(
   let previous: string | null = null;
   let previousHeld = false;
   let settleLooks = 0;
+  /** Whether this wake already asked a refused per-key proof again before an Enter. */
+  let reproved = false;
   if (heldAtFirstLook) {
     await host.wait(enterSettleMs);
     const reread = await host.read(pane);
@@ -572,7 +792,7 @@ async function walkTypedWake(
     // typed path waits for before its first Enter. A profile that submits by agent prompt does
     // not prompt into that leftover and does not press a key into it. The line stays where an
     // older wake left it, and this wake types nothing.
-    if (profileFor(cli)?.wake === 'agent-prompt') {
+    if (agentPrompt) {
       return {
         delivered: false,
         typed: false,
@@ -668,7 +888,7 @@ async function walkTypedWake(
         ...(second === 'unknown' ? { unrecognised: true } : {}),
       };
     }
-    if (profileFor(cli)?.wake === 'agent-prompt') {
+    if (agentPrompt) {
       return submitByAgentPrompt(host, pane, line, cli, pollMs, ackSettleMs, verifyMs, clock, keyedReturn, marks, options.receipt);
     }
     if (!(await host.type(pane, line))) {
@@ -787,6 +1007,19 @@ async function walkTypedWake(
     }
     // Muse and Antigravity submit with Enter. The host's enter is that key, not Return.
     if (!(await host.enter(pane))) {
+      // A per-key proof that refused this Enter after the line was in the box is asked again,
+      // once per wake (2026-11-26: a lead's line sat unsent because one ancestry walk failed).
+      // A proof that passes now starts the Enter's guard over: two fresh looks must agree that
+      // the box holds exactly the line and no turn runs, or no Enter goes and the take-back
+      // below handles the line.
+      if (!reproved && putKeys() && options.emptyBoxOnly !== true && options.past === undefined && await reopenFence(host)) {
+        reproved = true;
+        previous = null;
+        previousHeld = false;
+        settleLooks = 0;
+        screen = await host.read(pane);
+        continue;
+      }
       return { delivered: false, typed: putKeys(), tries, reason: 'the pane did not take the Enter; no further Enter was pressed' };
     }
     tries += 1;

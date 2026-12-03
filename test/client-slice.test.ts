@@ -53,7 +53,7 @@ import { CANONICAL_RECORD_VERSION } from '../src/file/canonical-record.ts';
 import { canonicalTeam } from '../src/file/team-config.ts';
 import { sha256, TEAM_CONFIG_RECORD_FORMAT, writeStoredTeamConfig } from '../src/registry/team-config-store.ts';
 import { registerAgent, updateAgent } from '../src/registry/agents.ts';
-import { readHistory, type HistoryEntry } from '../src/send/history.ts';
+import { appendHistory, readHistory, type HistoryEntry } from '../src/send/history.ts';
 import { signedRecordOf, signReceiptPayload, verifyRecord } from '../src/send/record.ts';
 import type { SendOutcome } from '../src/send/uds.ts';
 import type { TypedWakeHost } from '../src/send/typed-wake.ts';
@@ -1245,8 +1245,8 @@ function walkHost(
 }
 
 /** The receiving team's history, oldest first. */
-function walkHistory(w: WalkWorld): HistoryEntry[] {
-  const read = readHistory('floor', w.teamRoot, w.home);
+function walkHistory(w: WalkWorld, project = 'floor'): HistoryEntry[] {
+  const read = readHistory(project, w.teamRoot, w.home);
   if (!read.ok) throw new Error(read.reason);
   return read.entries;
 }
@@ -1363,8 +1363,13 @@ describe('the client send walk', () => {
     { cli: 'codex', launch: 'codex', idle: 'codex/0.161.0/idle.txt', working: 'codex/0.161.0/working.txt', composer: '› Ask Codex to do anything' },
     { cli: 'grok', launch: 'grok', idle: 'grok/1.0.70/idle.txt', working: 'grok/1.0.52/working.txt', composer: null },
   ] as const) {
-    test(`a ${scene.cli} seat takes the client drop through its profile's typed wake, as a seat send does`, async () => {
-      const w = walkFixture(`walk-${scene.cli}`);
+    for (const main of [false, true]) test(main
+      ? `a ${scene.cli} main orchestrator's pane takes no typed line for a client drop: it waits in the inbox`
+      : `a ${scene.cli} seat takes the client drop through its profile's typed wake, as a seat send does`, async () => {
+      const w = walkFixture(`walk-${scene.cli}${main ? '-main' : ''}`);
+      // A team whose project is the entity makes its orchestrator the main orchestrator, whose
+      // pane only the watch may type into; a team with its own project has an ordinary seat.
+      if (!main) writeFileSync(join(w.dir, 'team.yaml'), readFileSync(join(w.dir, 'team.yaml'), 'utf8').replace('project: floor\n', 'project: beacon\n'));
       const file = join(w.dir, 'team.yaml');
       writeFileSync(file, readFileSync(file, 'utf8').replace('cli: claude-code', `cli: ${scene.cli}`).replace('launch: claude', `launch: ${scene.launch}`).replace('vendor: anthropic', `vendor: ${scene.cli === 'codex' ? 'openai' : 'xai'}`));
       const idle = readFileSync(join(import.meta.dir, 'fixtures', scene.idle), 'utf8');
@@ -1388,6 +1393,15 @@ describe('the client send walk', () => {
       const host = { ...walkHost(w), typedWake: () => pane, wakeVerifyMs: 50, wakePollMs: 1 } as unknown as WalkHost;
       const io = capture(w, { caller: owner });
       expect(await runSend(clientArgs(w), io.io, host)).toBe(0);
+      if (main) {
+        expect(typed).toEqual([]);
+        expect(prompted).toEqual([]);
+        expect(enters).toBe(0);
+        expect(host.frames).toEqual([]);
+        expect(walkHistory(w).at(-1)).toMatchObject({ via: 'drop', outcome: 'queued, not woken' });
+        expect(readFileSync(join(w.dir, LOG_FILE), 'utf8')).toContain("the main orchestrator's pane takes a typed line only as the watch's last resort");
+        return;
+      }
       expect(io.out()).toBe('sent: orchestrator@floor (drop drop-1)\n');
       // Codex types its one line and presses Enter; Grok's profile submits by agent prompt.
       if (scene.cli === 'codex') {
@@ -1399,7 +1413,7 @@ describe('the client send walk', () => {
       }
       expect(reads).toBeGreaterThan(0);
       expect(host.frames).toEqual([]);
-      expect(walkHistory(w).at(-1)).toMatchObject({ via: 'typed', outcome: 'delivered (typed wake)' });
+      expect(walkHistory(w, 'beacon').at(-1)).toMatchObject({ via: 'typed', outcome: 'delivered (typed wake)' });
       expect(readFileSync(join(w.dir, LOG_FILE), 'utf8')).toContain('orchestrator: delivered (typed wake) for client drop drop-1');
     });
   }
@@ -1425,6 +1439,16 @@ describe('the client send walk', () => {
     // A verified reply on the message's own thread in the client's inbox is the replied event.
     const replied = clientSentStatuses({ home: w.home, teams, clientId: w.grant.clientId, key, replies: [{ id: 'r-1', at: NOW.toISOString(), from: 'orchestrator', from_id: '', to: `client:${w.grant.clientId}`, body: 'ok', thread: 'drop-1', grantId: w.grant.grantId }], limit: 20 });
     expect(replied[0]?.status).toBe('replied');
+  });
+
+  test('a channel handoff alone is not a delivery: the client reads it as queued', () => {
+    const w = walkFixture('walk-channel-handoff');
+    appendHistory('floor', w.teamRoot, w.home, {
+      ts: NOW.toISOString(), from: `client:${w.grant.clientId}`, to: 'orchestrator', body: 'handed to the channel', id: 'drop-9', thread: 'drop-9', outcome: 'sent (channel)', via: 'channel',
+    });
+    const coordinator = { entity: 'floor', teamId: TEAM_ID, teamRoot: w.teamRoot, session: 'floor', recipientId: w.grant.recipientId, recipientSeat: 'orchestrator' };
+    const rows = clientSentStatuses({ home: w.home, teams: sentTeamsOf(w.home, coordinator), clientId: w.grant.clientId, key: messageKeyOf(w.home), replies: [], limit: 20 });
+    expect(rows.find((one) => one.id === 'drop-9')?.status).toBe('queued');
   });
 
   test('an accepted send whose delivery walk cannot run is still in the client\'s status list, as queued, then read', async () => {
@@ -1574,7 +1598,7 @@ describe('a client drop on the coordinator seat\'s own channel', () => {
     try {
       for (let at = 0; at < 400 && notices(stream.replies).length === 0; at += 1) await new Promise((resolve) => setTimeout(resolve, 5));
       expect(notices(stream.replies)).toHaveLength(1);
-      expect(notices(stream.replies)[0]!.split('\n')[0]).toBe(`message ${drop.id} · delivery 1`);
+      expect(notices(stream.replies)[0]!.split('\n').some((line) => line === `message ${drop.id} · delivery 1` || line.startsWith(`message ${drop.id} · delivery 1 · from `))).toBe(true);
       expect(notices(stream.replies)[0]).toContain('held off once');
     } finally {
       stream.end();

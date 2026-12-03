@@ -15,7 +15,7 @@ import { issueOwnerGeneralGrant } from '../src/client/general-grant.ts';
 import { newClientKeyPair, writeClientKeyFiles } from '../src/client/records.ts';
 import { lobbyDir, lobbyTrustEntry, resolveLobby } from '../src/lobby/gate.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
-import { readSendGrantReads, readSendGrants } from '../src/send/grants.ts';
+import { readSendGrantReads, readSendGrants, writeSendGrant } from '../src/send/grants.ts';
 import type { NativePane } from '../src/send/native.ts';
 import { updateState } from '../src/state.ts';
 import { keyOf, signDomain } from '../src/store/keys.ts';
@@ -84,9 +84,10 @@ type World = {
 };
 
 /** Three teams in two entities. `floor` (project floor, session studio) holds the sender; `teamcli`
- *  (same entity) holds the lead seat `lead` — deliberately not called `orchestrator`, so the grant's
- *  reserved `orchestrator@<entity>` is the only spelling that reaches it; `other` is another entity
- *  and its lead seat is literally `orchestrator`, so the old `seat@team` reading would reach it. */
+ *  (same entity) holds the lead seat `chief` — deliberately not called `orchestrator`, so only the
+ *  lead address (`lead@…`, or an older record's reserved `orchestrator@…`) reaches it; `other` is
+ *  another entity and its lead seat is literally `orchestrator`, so a plain `seat@team` reading
+ *  reaches it. */
 function world(where: { under?: string } = {}): World {
   base = realpathSync(mkdtempSync(join(where.under ?? tmpdir(), 'team-cross-team-send-')));
   const home = join(base, 'home');
@@ -101,9 +102,9 @@ function world(where: { under?: string } = {}): World {
     ],
   });
   const teamcliRoot = mkdirTeam('teamcli', {
-    project: 'teamcli', entity: 'floor', session: 'teamcli', coordinator: 'lead', lobby: lobbyTrustEntry(home, { entity: 'floor' }),
+    project: 'teamcli', entity: 'floor', session: 'teamcli', coordinator: 'chief', lobby: lobbyTrustEntry(home, { entity: 'floor' }),
     seats: [
-      { name: 'lead', role: 'lead', cli: 'codex', launch: 'codex -m test' },
+      { name: 'chief', role: 'lead', cli: 'codex', launch: 'codex -m test' },
       { name: 'builder-1', role: 'builder', cli: 'claude-code', launch: 'claude' },
     ],
   });
@@ -117,7 +118,7 @@ function world(where: { under?: string } = {}): World {
   const floorId = teamIdOf(root);
   const architect = registerSeat('architect', 'architect', 'pane1', { team: floorId, session: 'studio' });
   const builder = registerSeat('builder', 'builder', 'pane2', { team: floorId, session: 'studio' });
-  const lead = registerSeat('lead', 'lead', 'pane3', { team: 'teamcli', session: 'teamcli' });
+  const lead = registerSeat('chief', 'lead', 'pane3', { team: 'teamcli', session: 'teamcli' });
   const builderOne = registerSeat('builder-1', 'builder', 'pane4', { team: 'teamcli', session: 'teamcli' });
   const orchestrator = registerSeat('orchestrator', 'lead', 'pane5', { team: 'other', session: 'other' });
   upsertTeam(home, floorId, {
@@ -130,7 +131,7 @@ function world(where: { under?: string } = {}): World {
   upsertTeam(home, 'teamcli', {
     project: 'teamcli', entity: 'floor', session: 'teamcli', root: teamcliRoot, lobby: lobbyDir(home), lifecycle: 'running', by: 'test',
     roster: [
-      { agent: lead, seat: 'lead', role: 'lead', leads: true },
+      { agent: lead, seat: 'chief', role: 'lead', leads: true },
       { agent: builderOne, seat: 'builder-1', role: 'builder' },
     ],
   });
@@ -207,7 +208,7 @@ function fake(sockets: string, home: string): SendHost {
     agents: () => [
       { name: 'architect', pane: 'pane1' },
       { name: 'builder', pane: 'pane2' },
-      { name: 'lead', pane: 'pane3' },
+      { name: 'chief', pane: 'pane3' },
       { name: 'builder-1', pane: 'pane4' },
       { name: 'orchestrator', pane: 'pane5' },
     ],
@@ -313,14 +314,14 @@ function dropBodies(dir: string, session: string, seat: string): string[] {
     .map((name) => recordBody(join(drops, name)));
 }
 
-describe('team send: the entity-bound send grant', () => {
+describe('team send: the entity-bound send grant, in a record written before the lead address', () => {
 
   test('the dry run names the grant that admits the pair', async () => {
     const w = world();
     signSendRecord(w.home, 'builder-to-lead', { from: 'builder@floor', to: 'orchestrator@floor', expires: FUTURE });
     const { code, out, err } = sendAsBuilder(w, 'lead@teamcli', ['--dry-run']);
     expect(await code).toBe(0);
-    expect(`${out()}${err()}`).toContain('lead: dry-run:');
+    expect(`${out()}${err()}`).toContain('chief: dry-run:');
     expect(`${out()}${err()}`).toContain('admitted by: an owner-signed grant naming send (builder-to-lead)');
     expect(existsSync(join(w.teamcliDir, 'send-drops'))).toBe(false);
   });
@@ -345,12 +346,100 @@ describe('team send: the entity-bound send grant', () => {
     expect(existsSync(join(w.otherDir, 'send-drops'))).toBe(false);
   });
 
+  test('orchestrator@<team> names that team\'s lead, as team send reads it; not its other seats', async () => {
+    const w = world();
+    signSendRecord(w.home, 'builder-to-teamcli-lead', { from: 'builder@floor', to: 'orchestrator@teamcli', expires: FUTURE });
+    const lead = sendAsBuilder(w, 'lead@teamcli', ['--dry-run']);
+    expect(await lead.code).toBe(0);
+    expect(`${lead.out()}${lead.err()}`).toContain('admitted by: an owner-signed grant naming send (builder-to-teamcli-lead)');
+    const other = sendAsBuilder(w, 'builder-1@teamcli');
+    expect(await other.code).toBe(1);
+    expect(other.err()).toContain('no rule admits it');
+  });
+
+  test('orchestrator@<team> of another entity is still refused', async () => {
+    const w = world();
+    signSendRecord(w.home, 'builder-to-other-team', { from: 'builder@floor', to: 'orchestrator@other', expires: FUTURE });
+    const { code, err } = sendAsBuilder(w, 'orchestrator@other');
+    expect(await code).toBe(1);
+    expect(err()).toContain('no rule admits it');
+  });
+
   test('an expired record admits nothing, signed or not', async () => {
     const w = world();
     signSendRecord(w.home, 'lapsed', { from: 'builder@floor', to: 'orchestrator@floor', expires: PAST });
     const { code, err } = sendAsBuilder(w, 'lead@teamcli');
     expect(await code).toBe(1);
     expect(err()).toContain('no rule admits it');
+  });
+
+  test('an unsigned older record re-issues as lead@, so the re-signed record keeps its meaning', async () => {
+    const w = world();
+    unsignedSendRecord(w.home, 'old-entity', { from: 'builder@floor', to: 'orchestrator@floor', expires: FUTURE });
+    const { code, err } = sendAsBuilder(w, 'lead@teamcli');
+    expect(await code).toBe(1);
+    expect(printedLine(err())).toBe("team grant --send --from 'builder@floor' --to 'lead@floor' --expires '2027-06-01T00:00:00.000Z' --name 'old-entity'");
+  });
+});
+
+describe('team send: the lead address in a record team grant --send writes now', () => {
+  /** A record as the writer writes it: `version: 2`, signed under the version-2 domain. */
+  function grantNow(home: string, name: string, to: string): void {
+    const written = writeSendGrant(home, { name, from: 'builder@floor', to, expires: FUTURE }, { now: NOW });
+    if (!written.ok) throw new Error(written.why);
+  }
+
+  test("lead@<team> reaches that team's lead, which is not named orchestrator, and no other seat", async () => {
+    const w = world();
+    grantNow(w.home, 'to-teamcli-lead', 'lead@teamcli');
+    const lead = sendAsBuilder(w, 'lead@teamcli', ['--dry-run']);
+    expect(await lead.code).toBe(0);
+    expect(`${lead.out()}${lead.err()}`).toContain('chief: dry-run:');
+    expect(`${lead.out()}${lead.err()}`).toContain('admitted by: an owner-signed grant naming send (to-teamcli-lead)');
+    const other = sendAsBuilder(w, 'builder-1@teamcli');
+    expect(await other.code).toBe(1);
+    expect(other.err()).toContain('no rule admits it');
+  });
+
+  test("lead@<entity> reaches any lead of the sender's entity; another entity's lead is refused", async () => {
+    const w = world();
+    grantNow(w.home, 'to-floor-leads', 'lead@floor');
+    grantNow(w.home, 'to-other-lead', 'lead@other');
+    const lead = sendAsBuilder(w, 'chief@teamcli', ['--dry-run']);
+    expect(await lead.code).toBe(0);
+    expect(`${lead.out()}${lead.err()}`).toContain('admitted by: an owner-signed grant naming send (to-floor-leads)');
+    const foreign = sendAsBuilder(w, 'lead@other');
+    expect(await foreign.code).toBe(1);
+    expect(foreign.err()).toContain('no rule admits it');
+    expect(existsSync(join(w.otherDir, 'send-drops'))).toBe(false);
+  });
+
+  test('a new orchestrator@<team> is the plain seat: it names the seat called orchestrator, never a lead by role', async () => {
+    const w = world();
+    grantNow(w.home, 'to-teamcli-orchestrator', 'orchestrator@teamcli');
+    grantNow(w.home, 'to-other-orchestrator', 'orchestrator@other');
+    // teamcli's lead is `chief`: the plain address names no seat of it.
+    const lead = sendAsBuilder(w, 'lead@teamcli');
+    expect(await lead.code).toBe(1);
+    expect(lead.err()).toContain('no rule admits it');
+    // other's seat is literally named orchestrator, and team send still reaches it by that name.
+    const plain = sendAsBuilder(w, 'orchestrator@other', ['--dry-run']);
+    expect(await plain.code).toBe(0);
+    expect(`${plain.out()}${plain.err()}`).toContain('orchestrator: dry-run:');
+    expect(`${plain.out()}${plain.err()}`).toContain('admitted by: an owner-signed grant naming send (to-other-orchestrator)');
+  });
+
+  test('stripping the version from a new record does not move it to the older reading', async () => {
+    const w = world();
+    grantNow(w.home, 'to-floor-orchestrator', 'orchestrator@floor');
+    const file = join(grantsFolder(w.home), 'to-floor-orchestrator.json');
+    const record = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+    expect(record.version).toBe(2);
+    delete record.version;
+    writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`);
+    expect(readSendGrants(w.home)).toEqual([]);
+    const { code } = sendAsBuilder(w, 'lead@teamcli');
+    expect(await code).toBe(1);
   });
 });
 

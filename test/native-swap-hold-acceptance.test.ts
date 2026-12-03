@@ -13,6 +13,7 @@
 // a person wait, a session end, an unfenced record, a predecessor binding and an unproven
 // channel; each scene carries its own control (a qualified native idle and an unbound seat take
 // the ordinary path) and the one override is the owner's explicit `now`.
+import { stopIoFor } from './helpers/stop-io.ts';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -231,7 +232,7 @@ async function prepared(binding = BINDING): Promise<void> {
 
 type FakeHerdr = {
   sources: RestartSources;
-  did: { typed: string[]; closed: string[]; runs: string[] };
+  did: { typed: string[]; closed: string[]; runs: string[]; signals: string[] };
 };
 
 /**
@@ -243,7 +244,7 @@ type FakeHerdr = {
 function fakeHerdr(
   opts: { status?: string; screen?: 'idle' | 'working' | 'unsent' | 'provider error' | 'rate limit'; unreadable?: boolean } = {},
 ): FakeHerdr {
-  const did = { typed: [] as string[], closed: [] as string[], runs: [] as string[] };
+  const did = { typed: [] as string[], closed: [] as string[], runs: [] as string[], signals: [] as string[] };
   let clock = NOW.getTime();
   const now = (): Date => new Date(clock);
   let handoverTurn = false;
@@ -311,6 +312,8 @@ function fakeHerdr(
     stopSession: () => true,
     deleteSession: () => true,
     kill: () => true,
+    // The stop types nothing: it signals the old pane's CLI, which leaves it at its shell.
+    stopIo: stopIoFor(() => dir, { running: (pane) => pane === 'pane-old' && !shelled, end: (pane) => { if (pane === 'pane-old') shelled = true; }, signals: did.signals }),
     sleep,
     now,
   };
@@ -673,7 +676,9 @@ describe('team swap holds for the native proof (0dbe31113)', () => {
     const ran = await swap(['--run'], OWNER, { sources: world.sources, presenceChannelHealthy: () => true });
     if (ran.code !== 0) throw new Error(`run failed: ${ran.code} ${ran.err} ${ran.out}`);
     expect(world.did.closed).toEqual(['ws-old']);
-    expect(world.did.typed.length).toBeGreaterThan(0);
+    // The swap ran: the old CLI was signalled, and its stop typed no exit text.
+    expect(world.did.signals.length).toBeGreaterThan(0);
+    expect(world.did.typed).not.toContain('/exit');
     expect(queue()).toEqual({});
   });
 
@@ -704,7 +709,8 @@ describe('team swap holds for the native proof (0dbe31113)', () => {
       presenceChannelHealthy: () => true,
     });
     if (forced.code !== 0) throw new Error(`force failed: ${forced.code} ${forced.err} ${forced.out}`);
-    expect(world.did.typed.length).toBeGreaterThan(0);
+    expect(world.did.signals.length).toBeGreaterThan(0);
+    expect(world.did.typed).not.toContain('/exit');
     expect(queue()).toEqual({});
   });
 });

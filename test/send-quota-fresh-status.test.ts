@@ -7,6 +7,8 @@ import { runSend } from '../src/commands/send.ts';
 import { loadTeamFile } from '../src/file/load.ts';
 import { readMessage } from '../src/mcp/inbox.ts';
 import { quotaFor } from '../src/profiles/profile.ts';
+import { markAfterReading } from '../src/quota/out-of-tokens.ts';
+import { recordTokenMark } from '../src/quota/token-fallback.ts';
 import { figuresOf } from '../src/profiles/quota.ts';
 import { requestDaemon, startSendDaemon, type DaemonHost, type SendDaemonHandle } from '../src/send/daemon.ts';
 import { dialogKind } from '../src/send/deliver.ts';
@@ -16,7 +18,7 @@ import type { TypedWakeHost } from '../src/send/typed-wake.ts';
 import { storePath } from '../src/store/store.ts';
 import { readScreen, screenWord, statusRow } from '../src/watch/screen.ts';
 import { claudeBox } from './helpers.ts';
-import { dropDir, fake, owner, quietNative, world, type World } from './send-native-fixtures.ts';
+import { dropDir, fake, NOW, owner, quietNative, world, type World } from './send-native-fixtures.ts';
 
 const LIMIT = 'You’ve hit your usage limit for 5h. Switch to another model now, or try again at 3:05 PM.';
 const RESET = { kind: 'at', value: '3:05 PM' } as const;
@@ -203,6 +205,56 @@ describe('send availability with a synthetic recipient', () => {
       expect(pane.wakeReads).toEqual([]);
     });
   }
+});
+
+/** A stale mark: the watch marks a seat out of tokens and clears the mark only on its next pass. A
+ *  send's own reading of the pane, taken after the mark, is the newer word. */
+describe('a stored out-of-tokens mark and the send\'s own reading', () => {
+  const CLEAR = ['• Done.', '', '› ', '', FULL].join('\n');
+  const mark = (made: World, at: number): void =>
+    recordTokenMark(made.dir, 'native', { vendor: 'openai', held: 'task', at });
+
+  test('a mark older than a clear reading does not refuse the send: it goes exactly as with no mark', async () => {
+    const run = async (marked: boolean) => {
+      const made = fixture();
+      if (marked) mark(made, NOW.getTime() - 60_000);
+      const pane = paneHost(made, CLEAR);
+      const io = owner(made.root);
+      const code = await runSend(['native', 'after the reset'], io, pane.host);
+      return { code, err: io.err.replace(/\(id [0-9a-f-]+\)/g, '(id)'), out: io.out.replace(/\(id [0-9a-f-]+\)/g, '(id)'), typed: pane.typed.map((one) => one.pane) };
+    };
+    const withMark = await run(true);
+    expect(withMark.err).not.toContain('out of tokens');
+    // The wake reached the pane: the mark held nothing back.
+    expect(withMark.typed).toEqual([PANE]);
+    expect(withMark).toEqual(await run(false));
+  });
+
+  test('only a later, readable, non-limit reading outranks a timed mark', () => {
+    const timed = { reason: 'out of tokens' as const, at: 1_000 };
+    expect(markAfterReading({ reason: 'out of tokens' }, 'codex', { text: CLEAR, at: 2_000 })).toEqual({ reason: 'out of tokens' });
+    expect(markAfterReading(timed, 'codex', { text: CLEAR, at: 1_000 })).toBe(timed);
+    expect(markAfterReading(timed, 'codex', { text: '', at: 2_000 })).toBe(timed);
+    expect(markAfterReading(timed, 'codex', { text: frame(EMPTY), at: 2_000 })).toBe(timed);
+    expect(markAfterReading(timed, 'codex', { text: CLEAR, at: 2_000 })).toBeUndefined();
+    expect(markAfterReading(undefined, 'codex', { text: CLEAR, at: 2_000 })).toBeUndefined();
+  });
+
+  test('a mark with no readable screen, or newer than the reading, still refuses', async () => {
+    for (const [name, at, screen] of [
+      ['no readable screen', NOW.getTime() - 60_000, null],
+      ['a mark written after the reading', NOW.getTime() + 60_000, CLEAR],
+    ] as const) {
+      const made = fixture();
+      mark(made, at);
+      const pane = paneHost(made, CLEAR);
+      if (screen === null) pane.host.native = { ...pane.host.native, paneText: () => null };
+      const io = owner(made.root);
+      expect(await runSend(['native', 'held note'], io, pane.host), name).toBe(1);
+      expect(io.err, name).toContain('not delivered: out of tokens');
+      expect(pane.typed, name).toEqual([]);
+    }
+  });
 });
 
 describe('the restart and status screen reading', () => {

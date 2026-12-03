@@ -77,6 +77,14 @@ function buildGates(): Record<string, Gate> {
       why: 'marking a message read is the record\'s addressee on its own pane, or the owner: the signed receipt is the same gate team messages writes, and it never reaches another seat\'s folder',
       terminal: { who: 'the owner or a seat of this team', where: 'a terminal outside herdr or its own pane' },
     },
+    wait: {
+      kind: 'owner-or-own-team',
+      why: 'a seat of this team asks to be told once when CI ends on one pull request: one record in the machine folder and one detached watcher that reads the checks with the seat\'s own GitHub identity; it writes nothing else and types nothing',
+    },
+    'wait:ci': {
+      kind: 'owner-or-own-team',
+      why: 'the only verb: a seat of this team records one CI wait and starts its watcher; the owner and any other caller are refused by the command itself',
+    },
     git: {
       kind: 'owner-or-own-team',
       why: 'git push, fetch and pull with the entity\'s GitHub identity: the token is read for that one command and handed to that process only; force pushes, pushes to main or master, deletes and mirrors are refused before anything runs',
@@ -247,6 +255,10 @@ function buildGates(): Record<string, Gate> {
     client: {
       kind: 'any-caller',
       why: 'its one verb writes a fresh app key pair and reads no team file, seat or terminal: the key is the caller\'s own, and only the owner\'s signed grant makes it authoritative',
+    },
+    'client:bridge': {
+      kind: 'any-caller',
+      why: 'it reads only the inbox of the client whose owner-signed grant and key it is handed, refuses inside a team pane, and writes to the sink that client configured: the grant, not the caller, is the authority',
     },
     'client:general-grant': {
       kind: 'any-caller',
@@ -570,6 +582,54 @@ function buildGates(): Record<string, Gate> {
       why: 'removing an always rule is the owner\'s, from a terminal outside herdr or by an owner-seat answer for that revoke',
       terminal: { who: 'the owner', where: 'a terminal outside herdr' },
     },
+    alarms: {
+      kind: 'any-caller',
+      why: 'the verbs move alarms between machines for the entity\'s orchestrator: export and ack refuse a seat, so no seat reads or silences its own team\'s alarms; pull writes only alarms whose signature verifies against the pinned machine key',
+    },
+    'alarms:export': {
+      kind: 'any-caller',
+      why: 'it prints the alarms this machine keeps for an entity orchestrator on another machine and changes nothing but the read time; the command refuses a seat',
+    },
+    'alarms:ack': {
+      kind: 'any-caller',
+      why: 'it marks alarms another machine took; the command refuses a seat, so a seat cannot silence its own team\'s alarms',
+    },
+    'alarms:pull': {
+      kind: 'any-caller',
+      why: 'it reads another machine\'s alarm outbox over this user\'s own ssh access and writes only alarms whose signature verifies against the pinned machine key, as runtime records in the entity orchestrator\'s mailbox',
+    },
+    'remote-main': {
+      kind: 'any-caller',
+      why: 'the entity\'s main orchestrator of another machine: allow writes its record only on the owner\'s signed answer, revoke refuses a seat, and send, reply, export and ack admit only a call that arrived over ssh, named in a record that verifies against this machine\'s owner key',
+    },
+    'remote-main:allow': {
+      kind: 'any-caller',
+      why: 'an agent may ask, but the record is written only with --approval on the owner\'s signed answer to exactly that entity, seat and machine; a plain run writes nothing',
+    },
+    'remote-main:show': {
+      kind: 'any-caller',
+      why: 'it reads the record and says whether it verifies; it writes nothing',
+    },
+    'remote-main:revoke': {
+      kind: 'any-caller',
+      why: 'it moves the record aside so it admits nothing; the command refuses a seat',
+    },
+    'remote-main:send': {
+      kind: 'any-caller',
+      why: 'admitted only for a call over ssh, with no terminal host or agent of this machine between, that names the verified record\'s entity, seat and machine; the send is the ordinary one, to a declared seat of that entity\'s teams',
+    },
+    'remote-main:reply': {
+      kind: 'any-caller',
+      why: 'admitted as send is; it answers a seat that wrote to the main orchestrator outbox',
+    },
+    'remote-main:export': {
+      kind: 'any-caller',
+      why: 'admitted as send is; it prints the main orchestrator outbox of the entity, signed by this machine\'s key',
+    },
+    'remote-main:ack': {
+      kind: 'any-caller',
+      why: 'admitted as send is; it marks outbox messages the other machine wrote into the orchestrator\'s mailbox',
+    },
     'approvals:export': {
       kind: 'any-caller',
       why: 'it writes a waiting request of a machine whose owner seat is pinned to a file; the request grants nothing until the owner signs an answer on the machine that holds the signers',
@@ -718,6 +778,10 @@ function buildGates(): Record<string, Gate> {
       kind: 'any-caller',
       why: 'runs a workflow definition in pure in-memory dry mode against a script: writes no state or ledger, so any seat, CI or the owner may run it',
     },
+  };
+  gates.events = {
+    kind: 'team-read',
+    why: 'the change feed is a read of the team: a seat on its recorded pane or an approved delegate reads its own team, the owner reads the entity, and a client reads the teams its signed grants carrying events name',
   };
   for (const word of READ_SURFACES) {
     gates[word] = {

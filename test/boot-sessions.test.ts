@@ -56,6 +56,8 @@ test('the boot id is the kernel boot session uuid, never a clock reading', async
   expect(await bootId(async () => 'f80266ef-87a4-4e2f-970f-fd832d002c52\n')).toBe('F80266EF-87A4-4E2F-970F-FD832D002C52');
   expect(await bootId(async () => '{ sec = 1763403968, usec = 1 }')).toBeNull();
   expect(await bootId(async () => { throw new Error('no sysctl'); })).toBeNull();
+  // Linux's procfs boot id is the same shape and passes the same check.
+  expect(await bootId(async () => '3f2a9c1e-7b44-4d10-9a6e-1c5d8e2f7a30\n')).toBe('3F2A9C1E-7B44-4D10-9A6E-1C5D8E2F7A30');
 });
 
 test('a queue is planned once from another boot\'s observation; a same-boot queue is resumed', () => {
@@ -419,7 +421,9 @@ test('two processes: a team down holding the session run lock means no spawn; re
 test('the socket probe proves absence only for a missing or refused socket', async () => {
   const { socketProbe } = await import('../src/herdr-direct.ts');
   const probe = socketProbe();
-  if (probe === null) return; // not macOS/Bun: the probe is unbound and every look is unknown
+  // Both platforms a daemon runs on have a probe: without one a machine restart starts nothing.
+  if (process.platform === 'darwin' || process.platform === 'linux') expect(probe).not.toBeNull();
+  if (probe === null) return;
   const dir = join(home, 'sock');
   mkdirSync(dir, { recursive: true });
   // No socket file: proven absent.
@@ -434,6 +438,35 @@ test('the socket probe proves absence only for a missing or refused socket', asy
   // A file that is not a socket: not proof of absence.
   writeFileSync(join(dir, 'plain'), '');
   expect(probe(join(dir, 'plain'))).not.toBe('listening');
+});
+
+test('the Linux probe tells a dead socket file from a live listener by the kernel table', async () => {
+  const { linuxSocketProbe } = await import('../src/herdr-direct.ts');
+  const dir = mkdtempSync('/tmp/boot-probe-');
+  try {
+    const path = join(dir, 'herdr.sock');
+    const header = 'Num       RefCount Protocol Flags    Type St Inode Path\n';
+    const server = Bun.listen({ unix: path, socket: { data() {} } });
+    try {
+      const listener = `0000000000000000: 00000002 00000000 00010000 0001 01 4242 ${path}\n`;
+      const peer = `0000000000000000: 00000003 00000000 00000000 0001 03 4243 ${path}\n`;
+      expect(linuxSocketProbe(() => header + peer + listener)(path)).toBe('listening');
+      // A socket file with no listener in the table is what a power cut leaves.
+      expect(linuxSocketProbe(() => header + peer)(path)).toBe('absent');
+      expect(linuxSocketProbe(() => header)(path)).toBe('absent');
+      // A table that cannot be read proves nothing.
+      expect(linuxSocketProbe(() => { throw new Error('no table'); })(path)).toBe('unknown');
+      expect(linuxSocketProbe(() => 'not the table')(path)).toBe('unknown');
+    } finally {
+      server.stop(true);
+    }
+    expect(linuxSocketProbe(() => header)(join(dir, 'none.sock'))).toBe('absent');
+    writeFileSync(join(dir, 'plain'), '');
+    expect(linuxSocketProbe(() => header)(join(dir, 'plain'))).toBe('unknown');
+    expect(linuxSocketProbe(() => header)(join(dir, 'x'.repeat(120)))).toBe('unknown');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 const SHARED: BootRoute = { root: '/w/docs', team: 'docs', session: 'floor' };

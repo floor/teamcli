@@ -27,6 +27,7 @@ import { registerEnd, registerSessionEnd } from '../registry/sync.ts';
 import {
   agentList,
   agentStatus,
+  evictHerdrAgentList,
   paneForeground,
   paneForegroundCwd,
   paneRead,
@@ -44,23 +45,24 @@ import {
   type PaneProcesses,
 } from '../herdr.ts';
 import type { Command, Io } from '../io.ts';
-import type { ExitKeys, ExitTyping, Host } from '../launch/execute.ts';
+import type { Host } from '../launch/execute.ts';
 import { executePlan } from '../launch/execute.ts';
 import { seatRecordsCodexEndpoint, stopSeatCodexEndpoint, type EndpointStopRead } from '../launch/codex-endpoint.ts';
-import { reportedLiveAgent } from '../launch/agent.ts';
-import { downPlan, formatPlan, type DownSeat } from '../launch/plan.ts';
+import { downPlan, formatPlan, type DownSeat, type Step } from '../launch/plan.ts';
 import { acquireRunLock, runLockText } from '../launch/run-lock.ts';
 import { resetCliHookState } from '../launch/cli-hook.ts';
 import { removeInbox, type InboxRemoval } from '../mcp/register.ts';
-import { boxHoldsOther, boxHoldsText, boxHoldsTextAndEmptyRow, DRAW_WAIT_MS, EXIT_COMPLETION_SETTLE_MS, settleScreen } from '../launch/deliver.ts';
+import { boxHoldsText, DRAW_WAIT_MS } from '../launch/deliver.ts';
 import { approvalStanding, type Standing } from '../store/store.ts';
 import { herdrUnreliable, profileFor } from '../profiles/index.ts';
 import { abandonAnswerKeys, clearPresses, isNotStartedScreen } from '../profiles/profile.ts';
 import { logLine } from '../log.ts';
-import { seatProcessVerdict } from '../launch/identity.ts';
+import { paneHoldsOnlyShell, seatProcessVerdict } from '../launch/identity.ts';
 import { emptySession, readState, updateState, type SeatState } from '../state.ts';
+import { liveStopIo, type StopIo } from '../launch/stop-signal.ts';
+import { bindPane, boxHoldsOwnExit, closeProblem, endSeatCli, restingStatus, type PaneBinding } from '../launch/stop-guard.ts';
 import { forgetLaunchedPane } from '../file/launched-file.ts';
-import { readBox, readScreen, type Screen, type ScreenOptions } from '../watch/screen.ts';
+import { readBox, readScreen, stopReading, type Screen, type ScreenOptions } from '../watch/screen.ts';
 import { processCommandOf, processStartOf, watchLaunchOf, watchStopRead } from '../watch/pane.ts';
 import { processWorkingFolderOf } from '../watch/process-adapter.ts';
 import { hasJsonFlag, planStepsOf, refuse, writeJson, type PlanStep } from '../output/index.ts';
@@ -145,6 +147,9 @@ export type DownLaunch = {
   /** Clears the session this run stopped, so a later `up` starts from the beginning. */
   deleteSession(session: string): boolean;
   kill(pid: number): boolean;
+  /** The readers and the signal the stop uses on one seat's pane (src/launch/stop-signal.ts).
+   *  Absent: this run cannot end a CLI process, and the seat is left as it is. */
+  stopIo?(session: string, pane: string, seat: string): StopIo;
   sleep(ms: number): Promise<void>;
   now(): Date;
 };
@@ -177,6 +182,7 @@ const realLaunch: DownLaunch = {
       return false;
     }
   },
+  stopIo: liveStopIo,
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   now: () => new Date(),
 };
@@ -267,7 +273,8 @@ export function stateOfPane(
   return stateOf(status, screen, pane.cli);
 }
 
-export function stateOf(status: string, screen: Screen, cli?: string): DownSeat['state'] {
+export function stateOf(status: string, seen: Screen, cli?: string): DownSeat['state'] {
+  const screen = stopReading(seen);
   if (screen.kind === 'unsent') return 'unsent';
   // A framed exit question already on screen was left by an earlier stop. This run did not ask
   // it, so it is blocked: no key is sent, and `--abandon` closes it only as it closes every
@@ -289,348 +296,10 @@ export function stateOf(status: string, screen: Screen, cli?: string): DownSeat[
   return 'unknown';
 }
 
-/** What `typeExit` may do to one pane, so `down` and `remove` share the whole sequence and the
- *  tests can stand in for every part of it. */
-export type ExitIo = {
-  typeText(text: string): boolean;
-  sendKey(key: string): boolean;
-  pressEnter(): boolean;
-  screen(): string | undefined;
-  status(): string | null;
-  foreground(): string[] | null;
-  foregroundCwd?(): string | null;
-  home?: string;
-  sleep(ms: number): Promise<void>;
-  now(): number;
-};
-
-/**
- * The whole live exit typing for one pane: what `team` sends, and when. The exit text is typed
- * once, into a box that reads empty and idle; a box that already holds exactly this exit text —
- * an earlier run typed it and never confirmed it — is emptied with the profile's one clearing
- * key first, never sent and never typed onto. After the typing, the Enter goes only to a box
- * that reads back as exactly the typed text, the same comparison delivery makes. When the
- * read-back does not confirm the text, nothing is sent on a screen that is not the CLI's own
- * composer; a box that holds exactly the typed text is cleared with the profile's one key, and
- * a profile without one leaves the text for the owner, saying so. A box whose first row is this
- * run's text is cleared on every profile — an Enter the pane refused, or one that went out and
- * never ran, leaves exactly that — and, where the profile declares the completion row, even
- * when a row under it is not the one the profile names — a row Muse moved between versions —
- * so a failed exit leaves the box as it was found; the typed-newline frame gets one backspace
- * first, because the clearing key alone does nothing on it (measured on Muse Code 1.4.14). The
- * caller check that precedes every key precedes each of these too.
- */
-export async function typeExit(io: ExitIo, cli: string, text: string): Promise<ExitTyping> {
-  const names = profileFor(cli)?.processNames ?? [];
-  // The caller check that precedes every key: the CLI itself must be the pane's foreground
-  // process at the key, not when the seat was read.
-  const live = () => reportedLiveAgent(io.foreground(), names);
-  // A profile herdr cannot report faithfully is at rest when its own screen reads idle; the
-  // screen check below each call is the reading there, and it stays the gate for every key.
-  const resting = () => {
-    if (herdrUnreliable(cli)) return true;
-    const status = io.status();
-    return status === 'idle' || status === 'done';
-  };
-  const screenOpts = (): ScreenOptions => ({
-    cwd: io.foregroundCwd ? io.foregroundCwd() : undefined,
-    home: io.home,
-  });
-  // One reading of the pane, as text: the kind and the box both come from it, so they cannot
-  // disagree. A screen that is not the CLI's composer — a dialog over it, a shell after it —
-  // never reaches a key.
-  const kindOf = () => readScreen(cli, io.screen(), screenOpts()).kind;
-  const holds = () => boxHoldsText(cli, text, io.screen(), screenOpts());
-  // A CLI whose composer draws a completion row for the exit text: the Enter waits for the row
-  // to settle, an Enter that lands early is retried on the typed-newline frame it leaves, and an
-  // exit the CLI never runs is cleared. The profile declares the row itself as the composer's
-  // own (`own_rows`), which is what makes the box read back while the row is drawn.
-  const completion = profileFor(cli)?.exitCompletion ?? false;
-  // The profile's clearing key, pressed as often as the exit text needs (a backspace once per
-  // character), the caller check before each press.
-  const pressClear = (key: string): boolean => clearPresses(key, text).every((k) => live() && io.sendKey(k));
-  // The reading that decides a key, waiting out the pane's late drawing — the one wait the exit
-  // typing, the watch's nudge and delivery share (settleScreen in launch/deliver.ts).
-  const settle = (undrawn: Screen['kind']): Promise<Screen['kind']> => settleScreen(undrawn, kindOf, io);
-  const otherRow = (): string => {
-    const other = boxHoldsOther(cli, text, io.screen(), screenOpts());
-    if (other === null) return '';
-    return ` (first row that differs: ${other === '' ? 'a blank row' : other})`;
-  };
-  // The reading the clearing keys use: this run's text is the box's first row, whatever rows the
-  // CLI drew under it. `holds` is the Enter's question — every row is the text's own; the clearing
-  // only needs the text this run typed to still be there, so a completion row the profile does
-  // not name (a row Muse moved between versions) does not leave the box for the owner.
-  const typedInBox = (): boolean => {
-    const box = readBox(cli, io.screen(), screenOpts());
-    return box !== null && box.first === text;
-  };
-  // The text this run typed is cleared with the profile's one key, and the box is left as it was
-  // found. Muse's typed-newline frame is not cleared by ctrl+u (measured: nothing happens there),
-  // so one backspace takes the empty row off first and draws the completion row back, and the key
-  // then clears that frame (both measured on 1.4.14). Every gate is read again before each key;
-  // `null` is "not cleared here", and the caller keeps its own refusal.
-  const clearTyped = async (): Promise<ExitTyping | null> => {
-    const clear = profileFor(cli)?.exitClear ?? null;
-    if (clear === null) return null;
-    if (!live()) return 'no-agent';
-    if (!resting() || kindOf() !== 'unsent' || !typedInBox()) return null;
-    // A row under the text that the run did not type is cleared only on the profile that declares
-    // the completion row: there the row is the pane's own answer to this text. A profile without
-    // one cannot tell such a row from a person's, and keeps its refusal.
-    if (!completion && !holds()) return null;
-    if (completion && boxHoldsTextAndEmptyRow(cli, text, io.screen(), screenOpts())) {
-      if (!io.sendKey('backspace')) {
-        return { left: 'its exit was not confirmed; the newline under the exit text was not removed; the text was left; left running' };
-      }
-      // Both frames read `unsent`, so the kind cannot see the redraw the backspace makes: the wait
-      // is on the box, until the empty row is gone.
-      const deadline = io.now() + DRAW_WAIT_MS;
-      while (boxHoldsTextAndEmptyRow(cli, text, io.screen(), screenOpts())) {
-        if (!live()) return 'no-agent';
-        if (io.now() >= deadline) break;
-        const before = io.now();
-        await io.sleep(100);
-        if (io.now() <= before) break;
-      }
-      if (!live()) return 'no-agent';
-      if (boxHoldsTextAndEmptyRow(cli, text, io.screen(), screenOpts())) {
-        return { left: 'its exit was not confirmed; the newline under the exit text was not removed; the text was left; left running' };
-      }
-      const frame = kindOf();
-      if (frame === 'idle' && resting()) return 'cleared';
-      if (frame !== 'unsent' || !resting() || !typedInBox()) {
-        return { left: `its exit was not confirmed; the text could not be cleared; the screen was reading ${frame}; left running` };
-      }
-    }
-    if (!pressClear(clear)) {
-      return { left: `its exit was not confirmed; the clearing key (${clear}) was not delivered; the text was left; left running` };
-    }
-    const after = await settle('unsent');
-    if (after === 'idle' && resting()) return 'cleared';
-    return { left: `its exit was not confirmed; the clearing key (${clear}) left the screen reading ${after}; left running` };
-  };
-  // The Enter above sends the exit text. A second key is only the profile's `exit_confirm`,
-  // and only once the screen reads as that CLI's own exit question. A quote of the choice
-  // row is an ordinary question and gets nothing. A question the profile cannot confirm, or
-  // one that stays after the key, is reported at once: the seat could not be stopped by asking.
-  const sendExit = async (): Promise<ExitTyping> => {
-    if (!live()) return 'no-agent';
-    if (!resting()) {
-      return { left: 'its exit was not confirmed; the exit text was typed and not sent; left running' };
-    }
-    if (kindOf() !== 'unsent' || !holds()) {
-      // The box is not the exact read-back — a completion row the profile does not name reads as
-      // text the run did not type — so no Enter goes. The text is this run's own all the same,
-      // and is cleared before the refusal.
-      const cleared = await clearTyped();
-      if (cleared !== null) return cleared;
-      return { left: 'its exit was not confirmed; the exit text was typed and not sent; left running' };
-    }
-    // Wait out the CLI's completion row before the Enter, where the profile declares one: an
-    // Enter pressed on the row too early is drawn as a typed newline instead of running the
-    // command. Every gate is read again after the wait, so the wait is not a window a changed
-    // pane can send into.
-    if (completion) {
-      await io.sleep(EXIT_COMPLETION_SETTLE_MS);
-      if (!live()) return 'no-agent';
-      if (!resting() || kindOf() !== 'unsent' || !holds()) {
-        const cleared = await clearTyped();
-        if (cleared !== null) return cleared;
-        return { left: 'its exit was not confirmed; the exit text was typed and not sent; left running' };
-      }
-    }
-    if (!io.pressEnter()) {
-      // The Enter never went out. The text this run typed is still the box's — the gates above
-      // held it exact — so it is cleared with the profile's one key on every profile that has
-      // one, not only those that declare a completion row: a refused Enter is this run's own
-      // refusal, and the box is left as it was found. A profile without a key, or a gate that
-      // no longer holds (clearTyped reads them again), keeps the refusal below.
-      const cleared = await clearTyped();
-      if (cleared !== null) return cleared;
-      return { left: 'its exit was not confirmed; the exit text was typed and not sent; left running' };
-    }
-    const confirm = profileFor(cli)?.exitConfirm ?? null;
-    const deadline = io.now() + DRAW_WAIT_MS;
-    let confirmed = false;
-    let retried = false;
-    for (;;) {
-      if (!live()) return true;
-      // The frame an Enter that landed before the completion row had settled leaves: the text
-      // plus one empty row, the row gone. One more Enter on it runs the text (measured 10/10 on
-      // 1.4.14); it goes after the same settle, once, and every gate is read again first.
-      if (completion && !retried && boxHoldsTextAndEmptyRow(cli, text, io.screen(), screenOpts())) {
-        await io.sleep(EXIT_COMPLETION_SETTLE_MS);
-        if (!live()) return 'no-agent';
-        if (resting() && kindOf() === 'unsent' && boxHoldsTextAndEmptyRow(cli, text, io.screen(), screenOpts())) {
-          if (!io.pressEnter()) {
-            // The retry Enter never went out; the typed-newline frame is this run's own and is
-            // cleared off the box.
-            const cleared = await clearTyped();
-            if (cleared !== null) return cleared;
-            return { left: 'its exit was not confirmed; the exit text was typed and not sent; left running' };
-          }
-          retried = true;
-          continue;
-        }
-      }
-      if (kindOf() === 'exit question') {
-        if (confirm === null) {
-          return { left: 'its exit was not confirmed; its profile names no key for the exit question; left running' };
-        }
-        if (!confirmed) {
-          if (!live()) return 'no-agent';
-          if (!io.sendKey(confirm)) {
-            return { left: 'its exit was not confirmed; the exit question was not answered; left running' };
-          }
-          confirmed = true;
-          continue;
-        }
-      }
-      if (io.now() >= deadline) break;
-      const before = io.now();
-      await io.sleep(100);
-      if (io.now() <= before) break;
-    }
-    if (!live()) return true;
-    if (kindOf() === 'exit question') {
-      return { left: 'its exit was not confirmed; the exit question stayed open; left running' };
-    }
-    // The exit text did not run: it is still the box's first row, so it is this run's own on
-    // every profile — with the completion frame it drew, or a row under it the profile does not
-    // name — and it is cleared with the profile's one key, so the box is left as it was found.
-    // An Enter the pane swallowed leaves exactly this frame, and a stop that times out waiting
-    // for the departure would otherwise strand its own typed text in a still-running seat. A
-    // box whose first row is anything else proved nothing about where the text went, and the
-    // departure wait below stays the answer. Muse's ctrl+u was measured to clear `/exit` and its
-    // completion row to the idle box, with the CLI still running; a key that leaves anything
-    // else is reported, not retried.
-    if (kindOf() === 'unsent' && typedInBox()) {
-      const cleared = await clearTyped();
-      if (cleared !== null) return cleared;
-    }
-    return true;
-  };
-
-  if (!live()) return 'no-agent';
-  if (!resting()) return false;
-  // The leftover exit text: cleared with the profile's one key, then typed fresh, so the Enter
-  // provably sends only what this run read back. A profile without a key leaves it; the plan
-  // or the refusal that sent the seat here says so in its own line.
-  const start = kindOf();
-  if (start !== 'idle') {
-    if (start !== 'unsent' || !holds()) return false;
-    const key = profileFor(cli)?.exitClear ?? null;
-    // The caller check first: a CLI gone at this key is `no-agent` whether or not the profile
-    // carries a clearing key, and "not typed" is for a key-less profile the CLI is still on.
-    if (!live()) return 'no-agent';
-    if (!resting()) return false;
-    // The box is read again on this fresh frame, exactly as before the first reading: a draft
-    // typed while the caller check ran is the user's, and only the exit text this run found is
-    // cleared. The kind alone does not tell a newer draft from the text.
-    if (kindOf() !== 'unsent' || !holds()) return false;
-    if (key === null) return false;
-    if (!pressClear(key)) return false;
-    const after = await settle('unsent');
-    // The wait can swallow the CLI as well: the caller check precedes the typing, exactly as it
-    // precedes every key.
-    if (!live()) return 'no-agent';
-    if (after !== 'idle' || !resting()) {
-      return { left: `its box already held this exit text; the clearing key (${key}) left the screen reading ${after}; left running` };
-    }
-  }
-  // The typing lands on a box read again right here: a draft that appeared after the reading
-  // above is the user's, and the exit text is never typed onto it.
-  if (!live()) return 'no-agent';
-  if (!resting()) return false;
-  if (kindOf() !== 'idle') return false;
-  if (!io.typeText(text)) return false;
-  if (!live()) return 'no-agent';
-  if (!resting()) return false;
-  // An idle screen right after the typing is the text not rendered yet, not an empty box; the
-  // wait settles that before the comparison. Only a box that reads back as exactly the typed
-  // text gets the Enter.
-  if (holds()) return sendExit();
-  const kind = await settle('idle');
-  // The wait is a window the pane's state can change in — the CLI can go, a turn can start —
-  // so the caller check is taken again here, before the Enter this reading leads to.
-  if (!live()) return 'no-agent';
-  if (!resting()) return false;
-  if (kind !== 'unsent' && kind !== 'idle') {
-    // A dialog the CLI drew over the composer hides the box without emptying it: the text typed
-    // a moment ago is still in it, so "its exit was not typed" would be the wrong report — the
-    // line says what the screen was reading instead. Every other reading (a turn that started, a
-    // screen the reader cannot name) proves nothing about where the typed text went, and keeps
-    // that report.
-    const dialog =
-      kind === 'permission' || kind === 'plan approval' || kind === 'confirmation' || kind === 'login' || kind === 'trust' || kind === 'question' || kind === 'exit question' || kind === 'feedback survey' || kind === 'provider error' || kind === 'rate limit';
-    if (!dialog) return false;
-    return { left: `its exit was not confirmed; the screen was reading ${kind} before the Enter; left running` };
-  }
-  if (holds()) return sendExit();
-  if (kind === 'idle') {
-    return { left: 'its exit was not confirmed; the pane never drew the typed text; its box is empty; left running' };
-  }
-  // The box holds something. The caller check precedes the clearing key, exactly as it precedes
-  // every other key.
-  if (!live()) return 'no-agent';
-  if (!resting()) return false;
-  if (kindOf() !== 'unsent') return false;
-  const key = profileFor(cli)?.exitClear ?? null;
-  if (key === null) {
-    return holds()
-      ? { left: 'its exit was not confirmed; the text was left in its box; the owner clears it in its pane' }
-      : { left: `its exit was not confirmed; its box was left holding other text${otherRow()}; the owner clears it in its pane` };
-  }
-  if (!holds()) {
-    // A completion row the profile does not name reads as other text; where the profile declares
-    // the row, this run's text is still the box's first row and is cleared, so the box is left as
-    // it was found. Every other box keeps the line that says what it holds.
-    if (completion && typedInBox()) {
-      const cleared = await clearTyped();
-      if (cleared !== null) return cleared;
-    }
-    return { left: `its exit was not confirmed; its box holds text that is not only the exit text${otherRow()}; nothing more was sent; left running` };
-  }
-  if (!pressClear(key)) {
-    return { left: `its exit was not confirmed; the clearing key (${key}) was not delivered; the text was left; left running` };
-  }
-  const after = await settle('unsent');
-  if (after === 'idle' && resting()) return 'cleared';
-  return { left: `its exit was not confirmed; the clearing key (${key}) left the screen reading ${after}; left running` };
-}
-
-/**
- * The live key exit for one pane: a CLI whose TUI takes no exit text leaves on its own key at
- * its idle screen. The caller check that precedes every key precedes each one, and the screen
- * is read fresh right before it: a key goes only to a screen that reads idle, so a prompt that
- * appeared between the planning and the key takes nothing. Every key is pressed at such a
- * screen; once one is pressed the seat counts as asked, and the wait after the step says
- * whether it left.
- */
-export async function keyExit(io: ExitIo, cli: string, keys: readonly string[]): Promise<ExitKeys> {
-  const names = profileFor(cli)?.processNames ?? [];
-  // The caller check that precedes every key: the CLI itself must be the pane's foreground
-  // process at the key, not when the seat was read.
-  const live = () => reportedLiveAgent(io.foreground(), names);
-  // The same reading as `typeExit`: a profile whose herdr status is unreliable is at rest at
-  // its own idle screen, and the screen check right after this one is what gates the key.
-  const resting = () => {
-    if (herdrUnreliable(cli)) return true;
-    const status = io.status();
-    return status === 'idle' || status === 'done';
-  };
-  const kindOf = () =>
-    readScreen(cli, io.screen(), { cwd: io.foregroundCwd ? io.foregroundCwd() : undefined, home: io.home }).kind;
-  let pressed = 0;
-  for (const key of keys) {
-    if (!live()) return pressed > 0 ? true : 'no-agent';
-    if (!resting()) return pressed > 0 ? true : false;
-    if (kindOf() !== 'idle') return pressed > 0 ? true : false;
-    if (!io.sendKey(key)) return pressed > 0 ? true : false;
-    pressed++;
-  }
-  return true;
+/** The host's agent list, asked now: a command scope's own snapshot is never the answer. */
+export function freshAgents(sources: Pick<DownSources, 'agents'>, session: string): HerdrAgent[] | null {
+  evictHerdrAgentList(aim(session));
+  return sources.agents(session);
 }
 
 /** This seat's pane when the state records that pane and that workspace for exactly one seat.
@@ -1443,13 +1112,12 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
     });
     // A profile's not-started startup screen (Codex's daemon dialog): nothing ran in the pane, so
     // it is closed like an exited CLI — its workspace closed, nothing typed, no option chosen.
-    if (reading === 'unknown' && isNotStartedScreen(profile, sources.screenText(session, agent.pane, cli))) reading = 'exited';
-    // An unsent box that holds exactly the profile's exit text — an earlier run typed it and
-    // never confirmed it — is named as such either way: the profile's one clearing key decides
-    // whether this run empties it and asks again (the plan's run step) or the owner does (its
-    // skip line). Anything else unsent keeps the ordinary unsent line.
-    const exitInBox = reading === 'unsent' && profile !== null && profile.exit !== null
-      && boxHoldsText(cli, profile.exit, sources.screenText(session, agent.pane, cli), { cwd: liveCwd ?? undefined, home: sources.home });
+    const notStarted = reading === 'unknown' && isNotStartedScreen(profile, sources.screenText(session, agent.pane, cli));
+    if (notStarted) reading = 'exited';
+    // An unsent box that holds exactly the profile's exit text is TeamCLI's own leftover and no
+    // obstacle to the stop. Anything else unsent keeps the ordinary unsent line.
+    const exitInBox = reading === 'unsent' && restingStatus(agent.status, cli)
+      && boxHoldsOwnExit(cli, sources.screenText(session, agent.pane, cli), { cwd: liveCwd ?? undefined, home: sources.home });
     // `--abandon` only: a prompt the profile answers itself, or a box of unsent text saved under
     // `.agents/abandoned-input/` and then cleared, so the seat can be asked to exit and close fully.
     let abandonPlan: { answerKeys?: readonly string[]; unsentText?: string; saveTo?: string } = {};
@@ -1476,6 +1144,7 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
       pane: agent.pane,
       workspace: agent.workspace,
       state: reading,
+      ...(notStarted ? { notStarted: true as const } : {}),
       ...abandonPlan,
       ...(humanOf.has(name) ? { human: true as const } : {}),
       ...(exitInBox ? { exitInBox: true } : {}),
@@ -1627,46 +1296,67 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
     const now = () => sources.now();
     // The lines the plan's own steps print as they run: the last one is the run's outcome.
     const said: string[] = [];
+    // What the plan knows of the seat's pane: its workspace, and the host's word for it where the
+    // state's own record claims a pane the host has not named, or titled otherwise.
+    const claimOf = (name: string) => {
+      const planned = seats.find((one) => one.name === name);
+      return {
+        workspace: planned?.workspace,
+        ...(planned?.unnamed ? { proven: true } : {}),
+        ...(planned?.title === undefined ? {} : { title: planned.title }),
+      };
+    };
+    // The seat's record, read again at each question, as the plan bound it (`state`, read before the
+    // plan): see `bindPane`.
+    const provenPanes = new Map<string, { shell: number; born: number }>();
+    const bindingOf = (name: string, pane: string, stop: StopIo | undefined): PaneBinding => bindPane({
+      name, pane, stop,
+      ...(claimOf(name).workspace === undefined ? {} : { workspace: claimOf(name).workspace }),
+      records: readState(dir).sessions[session]?.seats ?? {},
+      planned: state?.seats[name],
+      ended: provenPanes.get(name),
+      agents: () => freshAgents(sources, session),
+    });
     const host: Host = {
       startServer: () => false,
       sessionUp: () => true,
       createWorkspace: () => null,
       paneRun: () => false,
-      async typeLine(sessionName, pane, text) {
-        // Free was decided when the plan was built. Look again, and once more between the text and
-        // the Enter: a prompt that appeared would take the key, as the watch's nudge does. Herdr's
-        // status is asked both times; the Enter waits until it is idle or done and the box reads
-        // back as exactly the typed text. The whole sequence, the clearing key included, is
-        // `typeExit`'s, shared with `remove`.
-        const cli = seats.find((seat) => seat.pane === pane)?.cli ?? '';
-        return typeExit({
-          typeText: (line) => launch.typeText(sessionName, pane, line),
-          sendKey: (key) => launch.sendKey(sessionName, pane, key),
-          pressEnter: () => launch.pressEnter(sessionName, pane),
+      typeLine: () => false,
+      async endCli(sessionName, pane, seat, cli, seconds, proven) {
+        // Nothing is typed: the seat's own CLI process, proven against its record, is signalled.
+        const stop = launch.stopIo?.(sessionName, pane, seat);
+        const binding = bindingOf(seat, pane, stop);
+        if (binding.kind === 'no') return { ok: false, why: `${binding.why}; nothing was signalled` };
+        const shell = binding.kind === 'proven' ? stop?.processes()?.shell : undefined;
+        const born = shell === undefined ? null : stop?.startOf(shell) ?? null;
+        const ended = await endSeatCli(stop, {
+          seat, cli, pane,
+          ...claimOf(seat),
+          ...(binding.kind === 'proven' && binding.by === 'conversation' ? { byConversation: true } : {}),
+          conversation: readState(dir).sessions[session]?.seats[seat]?.agent_session,
+        }, {
+          agents: () => freshAgents(sources, sessionName),
           screen: () => sources.screenText(sessionName, pane, cli),
           status: () => sources.status(sessionName, pane),
-          foreground: () => sources.foreground(sessionName, pane),
           foregroundCwd: () => (sources.foregroundCwd ? sources.foregroundCwd(sessionName, pane) : null),
           home: sources.home,
-          sleep: sources.sleep ?? launch.sleep,
-          now: () => sources.now().getTime(),
-        }, cli, text);
+        }, binding.record, seconds, proven);
+        // The close that follows is of this very shell.
+        if (ended.ok && ended.how !== 'gone' && shell !== undefined && born !== null) provenPanes.set(seat, { shell, born });
+        return ended;
       },
-      async pressKeys(sessionName, pane, cli, keys) {
-        // As `typeLine`: the whole key sequence — the caller check, the fresh idle reading, the
-        // key itself — is `keyExit`'s, shared with `remove`.
-        return keyExit({
-          typeText: (line) => launch.typeText(sessionName, pane, line),
-          sendKey: (key) => launch.sendKey(sessionName, pane, key),
-          pressEnter: () => launch.pressEnter(sessionName, pane),
-          screen: () => sources.screenText(sessionName, pane, cli),
-          status: () => sources.status(sessionName, pane),
-          foreground: () => sources.foreground(sessionName, pane),
-          foregroundCwd: () => (sources.foregroundCwd ? sources.foregroundCwd(sessionName, pane) : null),
-          home: sources.home,
-          sleep: sources.sleep ?? launch.sleep,
-          now: () => sources.now().getTime(),
-        }, cli, keys);
+      closeProblem: async (sessionName, seat, at) => {
+        const stop = launch.stopIo?.(sessionName, at.pane, seat);
+        const binding = bindingOf(seat, at.pane, stop);
+        if (binding.kind === 'no') return binding.why;
+        return closeProblem(
+          { seat, cli: seats.find((one) => one.name === seat)?.cli ?? '', pane: at.pane, ...claimOf(seat), workspace: at.workspace, conversation: readState(dir).sessions[session]?.seats[seat]?.agent_session },
+          stop,
+          () => freshAgents(sources, sessionName),
+          binding.record,
+          at.notStarted,
+        );
       },
       renameAgent: () => false,
       closeWorkspace: launch.closeWorkspace,
@@ -1793,7 +1483,18 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
       log: (who, what) => logLine(dir, 'down', describeCaller(caller), `${who}: ${what}`, now()),
     };
     const report = await executePlan(plan, session, host);
-    if (!report.held) noteStopped();
+    // The record says what is true: a team with anything still up in its session stays running.
+    const stillUp = seatsStillUp(plan, seats, (name) => readState(dir).sessions[session]?.seats[name] !== undefined);
+    // A person's pane is never this run's to close, so it does not hold the team's state up.
+    const humans = seats.filter((seat) => seat.human && stillUp.includes(seat.name)).map((seat) => seat.name);
+    const agentsUp = stillUp.filter((name) => !humans.includes(name));
+    const partial = report.held || report.sessionLeft === true || agentsUp.length > 0 || extra > 0;
+    if (!partial) {
+      noteStopped();
+      if (humans.length > 0) host.say(`team ${team.project}: stopped. A person's pane (${humans.join(', ')}) stays up; it is theirs to close.\n`);
+    } else if (stillUp.length > 0 || extra > 0 || report.sessionLeft === true) {
+      host.say(`${stillUpLine(team.project, stillUp, humans, extra)}\n`);
+    }
     if (json) {
       const lines = said.filter((line) => line !== '');
       const summary = lines.at(-1) ?? `session ${session}: stopped`;
@@ -1804,11 +1505,12 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
         writeJson(io, 'team.down', {
           format: 1 as const,
           dry_run: false,
-          status: 'stopped',
+          status: partial ? 'partial' : 'stopped',
           action_summary: summary,
           project: team.project,
           session,
           seats: seatNames,
+          ...(partial ? { still_running: stillUp } : {}),
           notes,
         });
       }
@@ -1819,6 +1521,29 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
   } finally {
     runLock.release();
   }
+}
+
+/** The seats a finished stop left up: the plan never acted on them, or its act left their
+ *  record in place because the seat could not be proven gone. */
+export function seatsStillUp(plan: readonly Step[], seats: readonly { name: string }[], recorded: (name: string) => boolean): string[] {
+  const acted = new Set<string>();
+  for (const step of plan) {
+    if (step.kind !== 'skip' && step.do !== undefined && 'seat' in step.do && typeof step.do.seat === 'string') acted.add(step.do.seat);
+  }
+  return [...new Set(seats.map((seat) => seat.name))].filter((name) => !acted.has(name) || recorded(name));
+}
+
+/** The closing line of a stop that left something up: what is up, and the way to stop it. */
+export function stillUpLine(project: string, names: readonly string[], humans: readonly string[], extra: number): string {
+  const others = extra > 0 ? [`${extra} agent${extra === 1 ? '' : 's'} this team does not name`] : [];
+  const up = [...names, ...others];
+  const what = up.length > 0 ? `Still up: ${up.join(', ')}.` : 'Its session is still up.';
+  const stoppable = names.some((name) => !humans.includes(name)) || extra > 0;
+  const how = stoppable
+    ? ' `team down --wait` gives a working seat time to finish; the owner\'s `team down --abandon` closes a seat without asking.'
+    : up.length === 0 ? ' Run `team down` again.' : '';
+  const person = humans.length > 0 ? ` A person's pane (${humans.join(', ')}) is theirs to close.` : '';
+  return `team ${project}: not stopped, it stays running. ${what}${how}${person}`;
 }
 
 /** A team file read directly, with the project root and the `.agents` directory beside it. */

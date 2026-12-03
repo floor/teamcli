@@ -231,11 +231,13 @@ a day: a 1 MB log holds ≈40 days of that, and three are kept, ≈5 months.
 | `<seat> is still at a <prompt> prompt after <n> minutes: the team's lead has not cleared it, and the entity's lead and the owner are told` | a permission, plan-approval, confirmation, question, vendor-notice or rate-limit prompt held for `prompt_escalation_seconds` (5m in this release): once per prompt, the team's lead having cleared none of it |
 | `<seat> is blocked, and its screen is not one the watch recognises` | herdr says blocked and the screen says nothing the watch knows |
 | `<seat>: herdr reports the status "<status>"` | a status that is neither idle, done, working nor blocked; a seat whose profile says herdr cannot report it is read from its screen, so this is said only when that screen cannot be read either |
-| `<seat> holds text in its input box that was never sent` | unsent text for `watch.unsent_after`; the watch types nothing, so no pass sends or clears anything a box holds |
+| `<seat>: its input box reads as holding text; nothing is typed there` | a person's unsent text for `watch.unsent_after`: no pass sends or clears it. TeamCLI's own leftover is not reported here: its exit text or an earlier wake line, alone in the box, is taken out once with the profile's clear keys |
+| `<seat>: <what its command guard is>; relaunch this seat (team restart <seat>)` | a Claude Code seat whose settings file runs a retained copy of the command guard, names one that is gone, or has none (`command-guard`); told to its lead once while it stands |
 | `<seat> has been idle since the watch started` | quiet for `watch.idle_first`, and never seen working (reported to its lead once; repeated every `watch.idle_repeat` when set) |
 | `<seat> has been idle for <n> minutes` | quiet for `watch.idle_first` since its last turn (reported to its lead once per idle period; repeated every `watch.idle_repeat` when set) |
 | `<seat> has been idle for <n> minutes — reported to the owner` (or `… since the watch started — reported to the owner`) | the same idle period, quiet for `watch.idle_owner`: said once per idle period, and it is the owner's |
 | `every agent is idle` | every seat that is not the orchestrator, the operator or parked, quiet for `watch.team_idle` |
+| `<project>: every seat, the lead included, has been idle for <n> minutes with open work: <seat> (<what>); …` (to the entity's main orchestrator) | every seat that is not stopped, parked or a person's, the lead included, idle for `watch.team_idle` while a seat has open work: a live lease, a temporary task, an assigned worktree, unread mail or an open work claim. Said once per idle episode; a seat that works again starts a new one. The entity's own main team sends nothing. Each episode leaves one `team idle with open work:` line in the team log: `the entity's orchestrator was told`, or `nobody to tell` with why, when no main team of the entity with a lead is registered on this machine |
 | `<seat> runs <model> <version>; the registry says <declared>: it signs with the wrong model — <repair>` (`<declared>` is the model and version the seat's signed registry record keeps) | the running model or version is not the one the seat's signed registry record keeps; the team file is only the roster projection and is not read as a fallback here, so a seat with no signed record has no baseline in this check and is not reported. `<repair>` is `team remove <seat> --keep, then team add <seat>`; a lead is not removed, so it is `team down, then team up` (to restart the whole team). The watch does not start the seat |
 | `<seat>: declares vendor <vendor>, which the entity model rule <rule> refuses; <action>` | the entity's model rule (Policies rule 10) refuses the vendor the seat's file declares. `<action>` is `a swap to <cli> <model> <version> from <team>/<seat> is proposed`, or the reason no recipe is proposed; the swap is queued with `team swap queue <seat>`. The same breach is a `team check` difference in this team; a rule that cannot be read is said once to the owner, and no breach is judged |
 | `<name> (<pane>) is running and is not in the file` | an agent in the session no seat claims, a workspace labelled `Watch · <project>` aside |
@@ -317,6 +319,18 @@ is the `owner-at-once` setting, the owner's alone, and `--no-notify` silences ne
 report this watch also publishes as an event is rung once and recorded once: the notification it
 already made is not repeated when the event's copy comes back on the bus, and that copy's record is
 the one in the mailbox.
+
+When unread mail is waiting for a seat and the delivery router finds no live wake route, the
+first watch pass reports it to the owner and the team's lead. The owner gets a desktop
+notification and a signed mailbox record that appears on the owner page. The lead gets a
+signed inbox record. The watch reports once while the route stays missing with mail waiting.
+`team send` says “held, not woken: no live route” when a Claude seat's channel is absent and
+the send can only store the record. `team check` and `team status` name drop-only Claude seats.
+
+An epochless Claude inbox child can recover its channel without restarting the seat when the
+live foreground CLI still carries the channel flag and its process ancestry, pane, and
+conversation agree with the seat's records. If that proof goes away, the recovered listener
+is withdrawn. A Claude session launched without the channel flag cannot receive a channel push.
 
 The watch builds four fixed lines and types none of them in this build: the ring, when a message
 waits for a seat; a pause notice, when a pause lands; a retry for a marker a send left; and the
@@ -801,6 +815,6 @@ seats:
 ```console
 $ team up ; echo "exit $?"
 team up: line 9: watch.checks can't turn off attention: attention, missing, model-drift, model-rule, prompt-escalation, approval always run
-team up: line 10: unknown check "disks" in watch.checks: the checks are missing, restored, model-drift, model-rule, attention, provider-error, out-of-tokens, unsent, idle, extra, team-idle, prompt-escalation, approval, load, memory, disk, swap-growth, budget
+team up: line 10: unknown check "disks" in watch.checks: the checks are missing, restored, model-drift, model-rule, attention, provider-error, out-of-tokens, unsent, command-guard, idle, extra, team-idle, prompt-escalation, approval, load, memory, disk, swap-growth, budget
 exit 2
 ```

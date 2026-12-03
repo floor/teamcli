@@ -43,6 +43,7 @@ import { addressedTeam } from '../registry/binding.ts';
 import { teamIdOf } from '../registry/teams.ts';
 import { readState, type QueuedSwap } from '../state.ts';
 import { WAIT_FOR, waitSecondsFor } from '../swap/auto.ts';
+import { swapAccountNotice } from '../swap/launch.ts';
 import {
   cancelSwap,
   enqueueSwap,
@@ -75,8 +76,8 @@ export const USAGE = `Usage: team swap <seat> <preset> [--model <model>] [--vers
 
 <seat> <preset> installs that recipe and starts the seat fresh; --dry-run plans it and writes nothing.
 A <preset> may be a launcher TeamCLI ships: grok-build (Grok 4.7), codex (GPT Sol 6.1), antigravity
-(Gemini Argon 4, high) or claude-code (the seat's own Claude model, or the one --model and --version
-name). --model, --version, --vendor and --effort override the launcher's default; they apply to a
+(Gemini Argon 4, high), vibe (Mistral Large 4) or claude-code (the seat's own Claude model, or the one
+--model and --version name). --model, --version, --vendor and --effort override the launcher's default; they apply to a
 shipped launcher only. The seat keeps its name, role, label and access.
 With no subcommand the command lists the queue. --rule reads the entity rule and takes no seat. --run drains the queue and takes no seat.
 A <target> is <cli>:<model>, and the recipe is copied from a seat of the entity that already runs it.
@@ -630,6 +631,7 @@ async function execute(argv: string[], rawIo: Io, options: SwapCommandOptions): 
     `${seat.name}: queued ${queued.from.cli} ${queued.from.model} -> ${queued.to.cli} ${queued.to.model} (${queued.to.vendor} ${queued.to.model} ${queued.to.version}), runs by ${queued.deadline}`,
     now,
   );
+  const accountNotice = swapAccountNotice(seat, choice.recipe);
   if (json) {
     writeJson(rawIo, 'team.swap', {
       ...base,
@@ -640,9 +642,11 @@ async function execute(argv: string[], rawIo: Io, options: SwapCommandOptions): 
       seat: seat.name,
       swap: queued,
       ...(choice.donor === null ? {} : { donor: choice.donor }),
+      ...(accountNotice === null ? {} : { notes: [accountNotice] }),
     });
   } else {
     io.stdout(`swap queued: ${swapLine(seat.name, queued, now)}\n`);
+    if (accountNotice !== null) io.stderr(`team swap: ${seat.name}: ${accountNotice}\n`);
   }
   return 'queued';
 }

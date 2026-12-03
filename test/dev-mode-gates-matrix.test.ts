@@ -9,7 +9,7 @@
 // public actions. Every file, caller and pane below is synthetic.
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { approvalOf } from '../src/approve/approval.ts';
@@ -29,6 +29,10 @@ import { runSwap } from '../src/commands/swap.ts';
 import { runUp, type Launch, type UpSources } from '../src/commands/up.ts';
 import { runReload, type ReloadSources } from '../src/commands/reload.ts';
 import { devModeCallerGate, devModeOwnerLift, devModeOwnerLiftAtCwd, resolveDevMode, DEV_MODE_COMMANDS } from '../src/dev_mode.ts';
+import { ownerSeatStep } from '../src/client/owner-action-step.ts';
+import { actionRequestsFolder } from '../src/client/team-create.ts';
+import { runForget } from '../src/commands/forget.ts';
+import { getTeam, teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import type { DoctorSources } from '../src/commands/doctor.ts';
 import { loadTeamFile } from '../src/file/load.ts';
 import type { HerdrAgent } from '../src/herdr.ts';
@@ -41,6 +45,7 @@ import type { Machine } from '../src/watch/machine.ts';
 import type { Screen } from '../src/watch/screen.ts';
 import { config } from './check/fixtures.ts';
 import { claudeBox, CLAUDE_IDLE, gitEnv, testIo, recordRenames } from './helpers.ts';
+import { stopIoFor } from './helpers/stop-io.ts';
 
 const IDLE = CLAUDE_IDLE;
 const NOW = new Date('2026-10-15T12:00:00Z');
@@ -406,6 +411,7 @@ function removeWorld(home: string, screen: Screen = { kind: 'idle' }, status = '
     stopSession: () => false,
     deleteSession: () => false,
     kill: () => false,
+    stopIo: stopIoFor(() => join(home, 'no-team-record'), { running: (pane) => running[0] === true || (!sent && running[0] !== false), end: (pane) => { sent = true; running[0] = false; } }),
     sleep: async (ms) => { clock += ms; },
     now: () => new Date(clock),
   };
@@ -1158,4 +1164,67 @@ test('the public action reads alike in every mode', async () => {
   expect(off.out).toContain('the pull request body refused');
   expect(on.out).toBe(off.out);
   expect(on.err).toBe(off.err);
+});
+
+// --- dev mode sends the owner no card for what it already admits --------------------------------
+
+describe('dev mode and owner cards', () => {
+  const cards = (home: string): number => (existsSync(actionRequestsFolder(home)) ? readdirSync(actionRequestsFolder(home)).filter((name) => /^oa_[0-9a-f]{24}\.json$/.test(name)).length : 0);
+  const registered = (home: string, root: string): string => {
+    const id = teamIdOf(root);
+    upsertTeam(home, id, { project: 'acme', session: 'acme', root, roster: [{ agent: 'agt_lead00000000', seat: 'lead', role: 'coordinator', leads: true }], lifecycle: 'running' });
+    return id;
+  };
+
+  test('--request from a caller dev mode admits records no card and says to run it directly', () => {
+    const { root, home } = placedRepo();
+    const io = testIo(root, PLACED_LEAD);
+    io.env = { TEAMCLI_DEV_MODE: '1' };
+    const step = ownerSeatStep('config', 'team-config', ['set', 'project', 'x', '--request'], { request: true, approval: undefined, dry: false, json: false, devGate: 'record' }, io, { home, root, now: () => NOW }, [root]);
+    expect(step.kind).toBe('refused');
+    expect(io.err).toContain('dev mode admits this call: run it without --request');
+    expect(cards(home)).toBe(0);
+  });
+
+  test('an owner-reserved gate, dev mode off, or a plain seat still records the card', () => {
+    for (const [caller, dev, gate] of [[PLACED_LEAD, '1', 'trust'], [PLACED_LEAD, undefined, 'record'], [PLACED_WORKER, '1', 'record']] as const) {
+      const { root, home } = placedRepo();
+      const io = testIo(root, caller);
+      io.env = dev === undefined ? {} : { TEAMCLI_DEV_MODE: dev };
+      const step = ownerSeatStep('config', 'team-config', ['set', 'project', 'x', '--request'], { request: true, approval: undefined, dry: false, json: false, devGate: gate }, io, { home, root, now: () => NOW }, [root]);
+      expect(step.kind).toBe('requested');
+      expect(cards(home)).toBe(1);
+    }
+  });
+
+  test('forget: a placed lead forgets its own team under dev mode, with the warning; refused with it off', async () => {
+    const off = placedRepo();
+    const offId = registered(off.home, off.root);
+    const refused = testIo(off.root, PLACED_LEAD);
+    expect(await runForget([offId], refused, { home: off.home, now: () => NOW })).toBe(1);
+    expect(getTeam(off.home, offId)).not.toBeNull();
+
+    const on = placedRepo();
+    const onId = registered(on.home, on.root);
+    const io = testIo(on.root, PLACED_LEAD);
+    io.env = { TEAMCLI_DEV_MODE: '1' };
+    expect(await runForget([onId], io, { home: on.home, now: () => NOW }), io.err).toBe(0);
+    expect(io.err).toContain('dev mode continues');
+    expect(getTeam(on.home, onId)).toBeNull();
+    expect(readFileSync(join(on.root, '.agents', 'team.log'), 'utf8')).toContain('admitted as lead');
+  });
+
+  test('forget --request under dev mode records no card; a plain seat is still refused', async () => {
+    const { root, home } = placedRepo();
+    const id = registered(home, root);
+    const io = testIo(root, PLACED_LEAD);
+    io.env = { TEAMCLI_DEV_MODE: '1' };
+    expect(await runForget([id, '--request'], io, { home, now: () => NOW })).not.toBe(0);
+    expect(io.err + io.out).toContain('dev mode admits this call: run it without --request');
+    expect(cards(home)).toBe(0);
+    const worker = testIo(root, PLACED_WORKER);
+    worker.env = { TEAMCLI_DEV_MODE: '1' };
+    expect(await runForget([id], worker, { home, now: () => NOW })).toBe(1);
+    expect(getTeam(home, id)).not.toBeNull();
+  });
 });

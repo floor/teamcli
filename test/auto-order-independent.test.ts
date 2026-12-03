@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { stopIoFor } from './helpers/stop-io.ts';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -237,6 +238,8 @@ function createCommandWorld(
     stopSession: () => true,
     deleteSession: () => true,
     kill: () => true,
+    // The stop types nothing: it signals the pane's CLI, which leaves it at its shell.
+    stopIo: stopIoFor(fixture.dir, { running: (pane) => !shelledPanes.has(pane), end: (pane) => { shelledPanes.add(pane); } }),
     sleep: async () => {},
     now: () => NOW,
   };

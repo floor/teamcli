@@ -4,6 +4,12 @@
 format: 1
 cli: claude-code
 binary: claude
+live_effort:
+  versions: ['2.1.333']
+  command: /effort
+  panel: '←/→ to adjust · s to use this session only · Enter to save · Esc to cancel'
+  session_key: s
+  readback: '^[\s⎿]*Set effort level to (low|medium|high|xhigh|max) \(this session only\):'
 process_names:
   - claude
 tested:
@@ -368,6 +374,16 @@ screen:
         anchor: 'Enter to select|↑/↓ to navigate|Enter to confirm|Esc to cancel'
         patterns:
           - '^\s*[❯›>]\s*$'
+  # Claude Code with no sign-in draws its ordinary prompt, so a seat in this state looks idle.
+  # The one row that says otherwise is this right-aligned notice directly above the box
+  # (`claude-code/2.1.331/not-logged-in.txt`, a real launch with no credential). The banner's
+  # `API Usage Billing` is not the signal: a seat on a provider route shows it too. The row must
+  # stand alone, indented, at the composer, so a transcript that quotes the words is not it.
+  login:
+    - any:
+        - match: '^\s{8,}Not logged in · run /login\s*$'
+          ignore_case: true
+      at_composer: true
   # The prompt is back and the error is still on the pane. Herdr calls the seat done. The
   # sentence is the one a seat printed; no capture shows a retry key, so none is named. `live`
   # reads it on the live region alone: the newest turn above the box, never a turn the pane has
@@ -387,6 +403,19 @@ screen:
   # that goes on after it, is not the wall. A window whose composer cannot be read falls back
   # to the whole window, exactly as before the field: a wall that was held stays held.
   rate_limit:
+    # Kimi's monthly refusal wraps under the API error, or draws a numbered retry
+    # above the composer. The billing-cycle sentence gives no reset clock.
+    - any:
+        - '^\s{2,}in the next cycle\.'
+        - '^\s{2,}https://www\.kimi\.com/settings/subscription\?tab=quota\s*$'
+      all:
+        - '^\s*[⏺●]\s+API Error: Request rejected \(429\) · You.ve reached your monthly usage limit for this billing cycle\.'
+      at_composer: empty
+      reason: 'monthly usage limit'
+    - any:
+        - '^\s*✻ 429 You.ve reached your monthly usage limit for this billing cycle\..* · retrying in \d+s · attempt \d+/\d+\s*$'
+      at_composer: empty
+      reason: 'monthly usage limit'
     # The retained rejected-line capture reads above the box. `at_composer` keeps a quoted
     # sentence with later prose under it from becoming the wall; the reset time the TUI wraps
     # onto its own row below the sentence (digits, no letters) is the one continuation allowed,
@@ -397,6 +426,47 @@ screen:
         - 'Your limit will reset at'
       live: true
       at_composer: true
+    # A GLM endpoint's limit, seen live on 2026-11-28 (team material, tester-glm): the CLI's own
+    # error row, drawn with `⎿` under the turn's prompt echo, reads
+    #   ⎿  Prompt is too long · automatic compaction failed: API Error: Request rejected (429) ·
+    #      [1310][Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-11-29 16:33:28][…] ·
+    #      /clear to start fresh
+    # Every rule below anchors on that `⎿` row: a prompt echo (`❯ …`, where a typed line or a
+    # person's words stand) never carries it, so a body quoting the sentence is not the wall.
+    # `at_composer` keeps a tool's quoted output with any later row under it from being read;
+    # the second `any` pattern lets the error row's own wrapped continuation rows (indented to
+    # the text column) stay in the block. The rules are tried in order and the first one wins.
+    #
+    # The conversation is full and its compaction failed on the usage limit: both at once. The
+    # reset is read from the same row; waiting for it alone does not clear a full context.
+    - any:
+        - '^\s*⎿\s+(?:Prompt is too long|API Error)'
+        - '^\s{4,}\S'
+      all:
+        - '^\s*⎿\s+Prompt is too long'
+        - 'compaction failed'
+        - 'Request rejected \((?:429|403)\)'
+        - 'Limit Exhausted'
+      at_composer: true
+      reason: 'context full and out of quota: compaction failed on the usage limit'
+    # The usage limit alone, worded the GLM way: a plain quota wall with the reset it names.
+    - any:
+        - '^\s*⎿\s+(?:Prompt is too long|API Error)'
+        - '^\s{4,}\S'
+      all:
+        - '^\s*⎿\s+API Error: Request rejected \((?:429|403)\)'
+        - 'Limit Exhausted'
+      at_composer: true
+    # The conversation is full and the automatic compaction failed on anything else: no reset
+    # clears it, only a fresh start (`/clear`, or `team restart <seat> --fresh`).
+    - any:
+        - '^\s*⎿\s+Prompt is too long'
+        - '^\s{4,}\S'
+      all:
+        - '^\s*⎿\s+Prompt is too long'
+        - 'compaction failed'
+      at_composer: true
+      reason: 'context full: compaction failed, needs a fresh start'
   working:
     - any:
         - '\besc to interrupt\b'

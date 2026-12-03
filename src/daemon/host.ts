@@ -35,7 +35,10 @@ import { plainLine, plainText } from '../launch/plain.ts';
 import type { RestoreSweepResult } from '../launch/restore-sweep.ts';
 import { runRestoreSweepInChild, runSelfRestartsInChild } from './restore/spawn.ts';
 import { hasSelfRestartRequests, SELF_RESTART_LOOK_MS } from '../launch/self-restart.ts';
-import { createRestoreAttachWatch, sessionsRunningMap, type RestorePending } from './restore/attach-watch.ts';
+import { ownerChannelRestoreDue } from '../launch/owner-channel-restore.ts';
+import { managedHandoffDue } from '../launch/managed-restore.ts';
+import { managedRestoreReachDue } from '../launch/restore-relaunch.ts';
+import { createRestoreAttachWatch, sessionsRunningMap, type RestoreHold, type RestorePending } from './restore/attach-watch.ts';
 import { restoreLifecycleProblem } from '../launch/restore-lifecycle.ts';
 import { spawnWakeChild } from './wake/spawn.ts';
 import { pidAlive, readState, type State } from '../state.ts';
@@ -81,6 +84,7 @@ import { logLine as teamLogLine } from '../log.ts';
 import { createStuckBook, type StuckFacts } from './stuck-child.ts';
 import type { HostedLoop } from '../watch/hosted.ts';
 import { reminderTick, type ReminderSend, type ReminderSpec } from '../reminder/run.ts';
+import { ciWaitTick } from '../ci/wait.ts';
 import {
   ensureMachineDir,
   serializeDaemonState,
@@ -180,6 +184,7 @@ export type StartMachineDaemonInput = {
    *  seat's session socket under it. */
   tempDir?: string;
   version: string;
+  buildId?: string | null;
   /** The packaged commit this build was installed from; null or absent in a source checkout. */
   gitHead?: string | null;
   now?: () => Date;
@@ -778,11 +783,6 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   const hostedWatches: { status: MachineRootStatus; watch: HostedWatch }[] = [];
   /** Restarts of a stuck watch or a late chores child, per root, so three in an hour is the cap. */
   const stuckBook = createStuckBook();
-  /** When this root's watch entered `starting`. A restart gets a fresh limit. A watch already
-   *  starting when it is first seen keeps that start; one that had left `starting` is timed
-   *  from the return. */
-  const watchStartingAt = new Map<string, number>();
-  const watchLeftStarting = new Set<string>();
   /** The presence work per accepted route, and this process's one in-flight run per route. */
   const presenceWork: {
     /** Sources retired by a rebind whose close has not settled yet; the daemon's close drains
@@ -826,6 +826,13 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   /** Ends a restore child whose pass is still running when the daemon closes: the child's own
    *  flag stops the pass between seat steps, and the spawner bounds the step it is inside. */
   const restoreAbort = new AbortController();
+  const restoreRunner = typeof input.restoreSweep === 'function'
+    ? input.restoreSweep
+    : (root: string, teamFile: string | undefined, scope?: { session: string }) =>
+        runRestoreSweepInChild({
+          home, root, ...(teamFile === undefined ? {} : { teamFile }),
+          ...(scope === undefined ? {} : { session: scope.session }), signal: restoreAbort.signal,
+        });
   // The hosted send server may take a delivery while this start is still wiring the presence
   // answers. Until the verdict helper below exists the per-seat answer is false, which holds
   // typing instead of reading a helper that is not initialised yet.
@@ -1052,6 +1059,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       gitHead: input.gitHead ?? null,
       heartbeatAt,
       socket: socketPath,
+      ...(input.buildId == null ? {} : { buildId: input.buildId }),
       floorLevel: ACTOR_LEVEL,
       features,
       stuck: stuckNow(),
@@ -2729,10 +2737,30 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       logLine(`reminders: the beat failed — ${messageOf(error)}`);
     });
   };
+  // CI waits ride the same beat as reminders, and the same rule: with a machine child in the fleet,
+  // the child delivers them; without one, this beat does. One tick at a time.
+  let ciRunning = false;
+  const ciBeat = (): void => {
+    if (closed || remindersInFleet || ciRunning) return;
+    ciRunning = true;
+    void (async () => {
+      let send = input.reminderSend;
+      if (send === undefined) {
+        const [{ sendDaemonDirect }, { realHost }] = await Promise.all([import('../reminder/direct-send.ts'), import('../commands/send.ts')]);
+        send = (context, request) => sendDaemonDirect(context, request, { ...realHost, home });
+      }
+      await ciWaitTick({ home, now: now(), hosted: input.reminderHosted ?? routes.map((route) => route.root), send, log: (line) => logLine(line) });
+    })()
+      .catch((error: unknown) => {
+        logLine(`ci waits: the beat failed — ${messageOf(error)}`);
+      })
+      .finally(() => {
+        ciRunning = false;
+      });
+  };
   /**
-   * One root at a time. A watch still in `starting` past this team's limit, or a chores child
-   * that has missed more heartbeats than the limit, is stopped and started again. Only the
-   * child this daemon started for that root; every other root and this daemon keep running.
+   * One root at a time. A watch that makes no startup progress within this team's limit, or a
+   * dedicated chores child that misses too many heartbeats, is stopped and started again.
    * Three such restarts in an hour is the cap, and the one past it is left for a person.
    */
   const restartStuckChildren = (at: Date): void => {
@@ -2741,44 +2769,22 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       const root = hosted.watch.route.root;
       const team = teams.get(root);
       if (team === undefined) continue;
-      const reading = hosted.watch.state();
+      const { phase, cycles } = hosted.watch.state();
       const stuck = choresFleet?.stuckOf(root) ?? null;
-      const hostsWatch = stuck !== null && stuck.watchPhase !== null;
-      const phase = stuck !== null && stuck.watchPhase !== null ? stuck.watchPhase : reading.phase;
-      const startedAt = stuck !== null && stuck.watchPhase !== null ? stuck.watchStartedAt : reading.startedAt;
-      const cycles = stuck !== null && stuck.watchPhase !== null ? stuck.cycles : reading.cycles;
       const missed = stuck?.missed ?? 0;
-      const watchStuck = phase === 'starting';
-      const late = missed > (team.watch.childLateLimit ?? 30);
-      // The chores child is the one to stop when it hosts the watch or it is the late child.
-      // An in-process watch is stopped through its own fault, which restarts it on the next beat.
-      const child: StuckFacts['child'] = (hostsWatch || late) && stuck !== null ? 'chores' : 'watch';
-      if (child === 'watch' && !watchStuck) continue;
-      if (child === 'chores' && !watchStuck && !late) continue;
-      const reportedStart = startedAt === null ? Number.NaN : Date.parse(startedAt);
-      if (phase !== 'starting') {
-        watchStartingAt.delete(root);
-        watchLeftStarting.add(root);
-      } else if (!watchStartingAt.has(root)) {
-        watchStartingAt.set(
-          root,
-          watchLeftStarting.has(root) || Number.isNaN(reportedStart) ? at.getTime() : reportedStart,
-        );
-      }
-      // Lead decision 2026-11-11 05:55Z: a hosted child reports its latest real watch work
-      // seam as the startup clock. Preserve the existing configured silence bound and never
-      // let an older mirror move the clock backwards. Ordinary heartbeats do not change it.
-      if (hostsWatch && phase === 'starting' && Number.isFinite(reportedStart)) {
-        watchStartingAt.set(root, Math.max(watchStartingAt.get(root) ?? reportedStart, reportedStart));
-      }
+      const childLateLimit = team.watch.childLateLimit ?? 30;
+      const late = missed > childLateLimit;
+      if (phase !== 'starting' && !late) continue;
+      // A shared child's watch is faulted through its own handle, leaving its siblings alive.
+      const child: StuckFacts['child'] = stuck?.hostsWatch === true || late ? 'chores' : 'watch';
       const facts: StuckFacts = {
         nowMs: at.getTime(),
         watchPhase: phase,
-        watchStartedAtMs: phase === 'starting' ? watchStartingAt.get(root) ?? null : null,
+        watchProgressAtMs: hosted.watch.startupProgressAt(),
         cycles,
         missed,
         watchStartLimitMs: (team.watch.watchStartLimit ?? 120) * 1000,
-        childLateLimit: team.watch.childLateLimit ?? 30,
+        childLateLimit,
         child,
       };
       const decision = stuckBook.consider(root, facts);
@@ -2789,10 +2795,6 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
           : hosted.watch.fault(decision.text);
         if (!stopped) continue;
         stuckBook.committed(root, at.getTime());
-        // The child just started again. The next limit is measured from this beat, so a watch
-        // that is still `starting` inside that limit is not stopped on the following beat.
-        watchStartingAt.set(root, at.getTime());
-        watchLeftStarting.add(root);
       }
       const entry = routeTeams.get(root);
       if (entry !== undefined) teamLogLine(dirname(entry.handle), 'daemon', 'daemon', decision.text, at);
@@ -2817,12 +2819,58 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   /** When the request folders were last looked at: once a second at most, never every beat. A
    *  queued request waits for its seat to come idle anyway, so a second is no delay to it. */
   let selfRestartLookedAt = 0;
+  const HANDOFF_POLL_MS = 15_000;
+  let handoffsLookedAt = 0;
+  let handoffRun: Promise<void> | null = null;
+  const noteHandoff = (root: string, result: RestoreSweepResult): void => {
+    if (result.kind !== 'ran' || result.retry !== undefined) return;
+    const status = roots.find((row) => row.root === root);
+    if (status === undefined) return;
+    if (result.handoffHold !== undefined) {
+      const previous = status.restore;
+      status.restore = { reason: 'handoff', since: previous?.reason === 'handoff' ? previous.since : now().toISOString(), detail: result.handoffHold };
+    } else if (status.restore?.reason === 'handoff') {
+      delete status.restore;
+    }
+  };
+  const handoffBeat = (): void => {
+    if (closed || input.restoreSweep === false || handoffRun !== null) return;
+    const lookAt = now().getTime();
+    if (lookAt - handoffsLookedAt < HANDOFF_POLL_MS) return;
+    handoffsLookedAt = lookAt;
+    const due = routes.filter((route) => {
+      const entry = routeTeams.get(route.root);
+      if (entry === undefined) return false;
+      const dir = dirname(entry.handle);
+      return managedHandoffDue(route.root, dir, route.session) || managedRestoreReachDue(dir, route.session);
+    });
+    if (due.length === 0) return;
+    const run = (async (): Promise<void> => {
+      for (const route of due) {
+        const entry = routeTeams.get(route.root);
+        if (closed || entry === undefined) continue;
+        try {
+          const result = await restoreRunner(route.root, entry.file, { session: route.session });
+          noteHandoff(route.root, result);
+          if (result.kind === 'ran' && result.handoffHold === undefined) logLine(`restore ${route.root}: ${result.summary.line}`);
+        } catch (error) {
+          logLine(`restore ${route.root}: ${messageOf(error)}`);
+        }
+      }
+    })().finally(() => { if (handoffRun === run) handoffRun = null; });
+    handoffRun = run;
+  };
   const selfRestartBeat = (): void => {
     if (closed || input.selfRestart === false || selfRestartRun !== null) return;
     const lookAt = now().getTime();
     if (lookAt - selfRestartLookedAt < SELF_RESTART_LOOK_MS) return;
     selfRestartLookedAt = lookAt;
-    const due = [...routeTeams.values()].filter((entry) => hasSelfRestartRequests(dirname(entry.handle)));
+    const due = routes.flatMap((route) => {
+      const entry = routeTeams.get(route.root);
+      if (entry === undefined) return [];
+      const dir = dirname(entry.handle);
+      return hasSelfRestartRequests(dir) || ownerChannelRestoreDue(home, dir, route.session, lookAt) ? [entry] : [];
+    });
     if (due.length === 0) return;
     const runner = typeof input.selfRestart === 'function'
       ? input.selfRestart
@@ -2881,7 +2929,9 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
     // go unswept here. With none left, the beat does nothing at this point.
     if (closed) return;
     reminderBeat();
+    ciBeat();
     traceBeatWork('self-restart (sync)', () => selfRestartBeat());
+    traceBeatWork('managed handoff (sync)', () => handoffBeat());
     const fleet = choresFleet;
     const inlineRoots = fleet === null
       ? sweepRoots
@@ -3153,6 +3203,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       ...presenceRuns.values(),
       ...(restoreSweepRun === null ? [] : [restoreSweepRun]),
       ...(selfRestartRun === null ? [] : [selfRestartRun]),
+      ...(handoffRun === null ? [] : [handoffRun]),
       // A fallback pass mid-walk ends at its next slice boundary once `closed` is set; the
       // drain keeps its durable writes from landing after ownership is released.
       ...(sweepRun === null ? [] : [sweepRun]),
@@ -3244,20 +3295,27 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   // can repeat, name a folder with no accepted route, or differ in spelling from the route's own
   // root.
   if (input.restoreSweep !== false && routes.length > 0) {
-    const runner = typeof input.restoreSweep === 'function'
-      ? input.restoreSweep
-      : (root: string, teamFile: string | undefined, scope?: { session: string }) =>
-          runRestoreSweepInChild({
-            home,
-            root,
-            ...(teamFile === undefined ? {} : { teamFile }),
-            ...(scope === undefined ? {} : { session: scope.session }),
-            signal: restoreAbort.signal,
-          });
+    const runner = restoreRunner;
     // A hosted route whose registry row still says stopped is the same team when the row's id
     // is the canonical root, that root still realpath's to the row, and the terminal host
     // reports the row's own session running. The write is the compare-and-set; a failed proof
     // leaves the row stopped and the refusal below is today's.
+    // `team down` leaves a person's pane up, so their session still runs after a complete stop.
+    // With no other seat on record there, the running session is not a sign the team is back.
+    const onlyHumansLeft = (route: HostedRoute, session: string): boolean => {
+      const entry = routeTeams.get(route.root);
+      if (entry === undefined) return false;
+      try {
+        const loaded = readRouteTeam(entry, home);
+        if (!loaded.ok) return false;
+        const humans = new Set(loaded.team.seats.filter((seat) => seat.human).map((seat) => seat.name));
+        if (humans.size === 0) return false;
+        const recorded = Object.keys(readState(dirname(loaded.path)).sessions[session]?.seats ?? {});
+        return recorded.every((name) => humans.has(name));
+      } catch {
+        return false;
+      }
+    };
     const noteLiveStopped = async (route: HostedRoute): Promise<boolean> => {
       let canonical: string;
       try { canonical = realpathSync(route.root); }
@@ -3275,8 +3333,12 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       catch { return false; }
       if (stored !== canonical) return false;
       const provedSession = record.session;
+      // Herdr's default session is never stopped, so its running says nothing about this team:
+      // a complete `team down` there records stopped with the session still up.
+      if (provedSession === 'default') return false;
       const running = await sessionRunningAsync(provedSession, { signal: restoreAbort.signal });
       if (running !== true) return false;
+      if (onlyHumansLeft(route, provedSession)) return false;
       let wrote = false;
       try { wrote = noteStoppedTeamRunning(home, id, canonical, provedSession); }
       catch { return false; }
@@ -3406,16 +3468,26 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       // reads running. The running-routes record is kept current for the next restart.
       const bootRun = bootSessionsEnabled ? runBootWork(bootDeps()) : Promise.resolve();
       let pendingRoutes: HostedRoute[] = [];
-      const loadReasons = new Map<string, string>();
+      const holds = new Map<string, RestoreHold & { since: string }>();
       /** Routes whose pass refused a seat on a timeout: retried once on the retry schedule. */
       const timeoutRetry = new Set<string>();
       const timeoutRetried = new Set<string>();
-      const loadHeld = (route: HostedRoute, result: RestoreSweepResult): boolean => {
-        if ((result.kind !== 'refused' && result.kind !== 'ran') || result.retry !== 'load') return false;
-        const reason = result.detail ?? 'the load guard refused this restore';
-        if (loadReasons.get(route.root) !== reason) logLine(`restore ${route.root}: waiting for load guard: ${reason}`);
-        loadReasons.set(route.root, reason);
-        notePending(route, { reason: 'load', since: new Date().toISOString(), detail: reason });
+      const holdOf = (result: RestoreSweepResult): RestoreHold | null => {
+        if (result.kind === 'lock-held') return { reason: 'prerequisite', detail: 'another session-mutating run holds the session' };
+        if ((result.kind !== 'refused' && result.kind !== 'ran') || result.retry === undefined) return null;
+        const detail = result.detail ?? (result.retry === 'load' ? 'the load guard refused this restore' : 'a restore prerequisite is still unmet');
+        return { reason: result.retry, detail };
+      };
+      const markHold = (route: HostedRoute, result: RestoreSweepResult): boolean => {
+        const hold = holdOf(result);
+        if (hold === null) { holds.delete(route.root); return false; }
+        const previous = holds.get(route.root);
+        if (previous?.reason !== hold.reason || previous.detail !== hold.detail) {
+          logLine(`restore ${route.root}: waiting for ${hold.reason === 'load' ? 'load guard' : 'a prerequisite'}: ${hold.detail}`);
+        }
+        const pending = { ...hold, since: previous?.reason === hold.reason ? previous.since : new Date().toISOString() };
+        holds.set(route.root, pending);
+        notePending(route, pending);
         return true;
       };
       // A seat refused only because its launch timed out (a loaded machine after a restart) gets
@@ -3457,19 +3529,19 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
           const result = await traceBeatWork(`restore child wait (wall):${route.root}`, () => runner(route.root, entry.file, { session: route.session }));
           if (result.kind === 'not-running') return 'not-running';
           if (result.kind === 'ran') logLine(`restore ${route.root}: ${result.summary.line}`);
-          if ((result.kind === 'ran' || result.kind === 'refused') && result.retry === 'load') return 'load';
+          const hold = holdOf(result);
+          if (hold !== null) {
+            if (result.kind === 'lock-held') logLine(`restore ${route.root}: ${hold.detail}; tried again at a later poll`);
+            else if (hold.detail !== undefined) logLine(`restore ${route.root}: ${hold.detail}`);
+            return hold;
+          }
+          noteHandoff(route.root, result);
           if (timedOut(route, result)) {
             // The same one extra pass the start-up schedule gives; the next poll runs it.
             timeoutRetry.delete(route.root);
             timeoutRetried.add(route.root);
             logLine(`restore ${route.root}: a seat timed out; one more pass at the next poll`);
             return 'retry';
-          }
-          // Another run holding the session (a hand-run `team up`) is not a settled answer: the
-          // pass is tried again on a later poll, inside the same bounded budget.
-          if (result.kind === 'lock-held') {
-            logLine(`restore ${route.root}: another session-mutating run holds the session; tried again at a later poll`);
-            return 'load';
           }
           if (result.kind === 'unreadable') logLine(`restore ${route.root}: ${result.reason}`);
           else if (result.kind === 'refused') {
@@ -3482,7 +3554,11 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
         closing: () => closed || restoreAbort.signal.aborted,
         now: () => Date.now(),
         log: logLine,
-        onPending: notePending,
+        onPending: (route, pending) => {
+          // A completed attach clears the attach wait. Its handoff is watched independently.
+          if (pending === null && roots.find((row) => row.root === route.root)?.restore?.reason === 'handoff') return;
+          notePending(route, pending);
+        },
       });
       const watchRun = watch.run();
 
@@ -3505,22 +3581,18 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
         }
         try {
           const result = await traceBeatWork(`restore child wait (wall):${route.root}`, () => runner(route.root, entry.file, { session: route.session }));
+          if (result.kind === 'ran') logLine(`restore ${route.root}: ${result.summary.line}`);
+          if (markHold(route, result)) return true;
+          notePending(route, null);
           if (result.kind === 'ran') {
-            logLine(`restore ${route.root}: ${result.summary.line}`);
-            if (loadHeld(route, result)) return true;
-            notePending(route, null);
+            noteHandoff(route.root, result);
             if (timedOut(route, result)) return true;
-          } else if (result.kind === 'lock-held') {
-            logLine(`restore ${route.root}: another session-mutating run holds the session; tried again on the retry schedule`);
-            return true;
           } else if (result.kind === 'not-running') {
             if (!retrying) logLine(`restore ${route.root}: the session is ${result.state ?? 'unreadable'}; skipped`);
-            loadReasons.delete(route.root);
             watch.add(route);
           } else if (result.kind === 'unreadable') {
             logLine(`restore ${route.root}: ${result.reason}`);
           } else if (result.kind === 'refused') {
-            if (loadHeld(route, result)) return true;
             const detail = result.detail === undefined ? '' : `: ${result.detail}`;
             logLine(`restore ${route.root}: the run exited ${String(result.exit)} before it planned a seat${detail}`);
           }
@@ -3550,10 +3622,12 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       while (pendingRoutes.length > 0 && elapsedMs < budgetMs && !closed && !restoreAbort.signal.aborted) {
         const delayMs = Math.min(currentDelayMs, maxDelayMs, budgetMs - elapsedMs);
         if (delayMs <= 0) break;
-        const loadCount = pendingRoutes.filter((route) => loadReasons.has(route.root)).length;
+        const loadCount = pendingRoutes.filter((route) => holds.get(route.root)?.reason === 'load').length;
+        const prerequisites = pendingRoutes.filter((route) => holds.get(route.root)?.reason === 'prerequisite').length;
         const timeoutCount = pendingRoutes.filter((route) => timeoutRetry.has(route.root)).length;
         const waits = [
           ...(loadCount === 0 ? [] : [`${loadCount} waiting for load guard`]),
+          ...(prerequisites === 0 ? [] : [`${prerequisites} waiting for other prerequisites`]),
           ...(timeoutCount === 0 ? [] : [`${timeoutCount} retrying a seat that timed out`]),
         ];
         logLine(
@@ -3574,16 +3648,16 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
         pendingRoutes = stillPending;
       }
 
-      const loadHeldRoutes = pendingRoutes.filter((route) => loadReasons.has(route.root));
-      if (loadHeldRoutes.length > 0 && !closed && !restoreAbort.signal.aborted) {
-        const at = new Date().toISOString();
-        for (const route of loadHeldRoutes) {
-          const detail = loadReasons.get(route.root);
-          notePending(route, { reason: 'load-bound', since: at, ...(detail === undefined ? {} : { detail }) });
+      if (!closed && !restoreAbort.signal.aborted) {
+        let loadBound = 0;
+        for (const route of pendingRoutes) {
+          const hold = holds.get(route.root);
+          if (hold === undefined) continue;
+          notePending(route, { ...hold, reason: `${hold.reason}-bound` });
+          if (hold.reason === 'load') loadBound++;
+          else logLine(`restore: pending for ${route.root} (${hold.detail}; retry wait bound reached after ${formatWait(elapsedMs)})`);
         }
-        logLine(
-          `restore: pending (${loadHeldRoutes.length} session${loadHeldRoutes.length === 1 ? '' : 's'}, ${loadHeldRoutes.length} still load-held after ${formatWait(elapsedMs)}; retry wait bound reached; run "team up --all" once the load guard clears)`,
-        );
+        if (loadBound > 0) logLine(`restore: pending (${loadBound} still load-held after ${formatWait(elapsedMs)}; retry wait bound reached; run "team up --all" once the load guard clears)`);
       }
       watch.seal();
       await watchRun;

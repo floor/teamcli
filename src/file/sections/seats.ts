@@ -20,6 +20,7 @@ import { readSenderName } from './sender_name.ts';
 import { readDesktopControl } from './desktop_control.ts';
 import { readMessaging } from './messaging.ts';
 import { MODES } from './workspace.ts';
+import { isShippedLauncher, supportsShippedPermission } from '../../launchers/shipped.ts';
 
 /** The words a seat's `inbound` key may name: the same three the receiving CLI accepts. */
 const INBOUND_WORDS: readonly CrossSessionInbound[] = ['accept', 'hold', 'refuse'];
@@ -80,10 +81,12 @@ export const seats: Section = {
         launch: { type: 'string', minLength: 1 },
         launcher: { type: 'string', minLength: 1, $comment: 'the declarative launcher whose argv this seat runs when the launch is asked to resolve one; omitted, the launch line is unchanged and the digest is unchanged' },
         access: { enum: ['read', 'write'], $comment: 'overrides the role default of a shipped launcher: read holds the seat to reads and team commands, write lets it write whatever its role; omitted, the role decides (reviewer, tester and assistant read)' },
+        git_identity: { enum: ['entity'], $comment: 'binds a shipped launch to the team entity GitHub account, independently of the vendor account' },
+        permission_mode: { enum: ['default', 'bypass'], $comment: 'explicit launch permission for the shipped codex, muse and claude-code launchers' },
         brief: { type: 'string', minLength: 1, $comment: 'a file whose text is added to this seat\'s own rules at every launch, after the team\'s; relative to the team root or absolute' },
         cwd: { type: 'string', $comment: 'relative to the project, or a trust path' },
         label: { type: 'string', $comment: 'the workspace title when written; left out, the title is the seat name and its role, and this stored value stays the model and version in lowercase' },
-        effort: { type: 'string', minLength: 1, $comment: 'optional; a lab with a vocabulary warns when the word is outside it, and check still passes; launch does not read it' },
+        effort: { type: 'string', minLength: 1, $comment: 'optional; a shipped launcher that supports effort reads it, and a lab with a vocabulary warns when the word is outside it' },
         delivery_order: {
           type: 'array',
           minItems: 1,
@@ -194,7 +197,7 @@ function readSeats(
   const assistants: { name: string; line: number }[] = [];
   for (const item of entry.value.items) {
     const fields = check.fields(item, 'a seat', [
-      'role', 'name', 'nickname', 'cli', 'vendor', 'account', 'model_from', 'model', 'version', 'display', 'launch', 'launcher', 'access', 'brief', 'cwd', 'label', 'effort', 'mode',
+      'role', 'name', 'nickname', 'cli', 'vendor', 'account', 'model_from', 'model', 'version', 'display', 'launch', 'launcher', 'access', 'git_identity', 'permission_mode', 'brief', 'cwd', 'label', 'effort', 'mode',
       'parked', 'stopped', 'count', 'leads', 'assistant', 'human', 'channel', 'watch_wake', 'public_only', 'compact_delivery', 'inbound', 'webhook', 'reach', 'delivery_order', 'sender_name', 'messaging', 'liveness', 'desktop_control',
     ]);
     if (item.kind !== 'map') continue;
@@ -246,6 +249,14 @@ function readSeats(
     const version = readVersion(fields.get('version'), at, line, check);
     const launch = check.required(fields.get('launch'), `${at}: launch`, line);
     const launcherName = check.text(fields.get('launcher'), `${at}: launcher`);
+    const gitIdentity = check.oneOf(fields.get('git_identity'), `${at}: git_identity`, ['entity']) as Seat['gitIdentity'];
+    const permissionMode = check.oneOf(fields.get('permission_mode'), `${at}: permission_mode`, ['default', 'bypass']) as Seat['permissionMode'];
+    if (gitIdentity !== undefined && !isShippedLauncher(launcherName)) {
+      check.fail(fields.get('git_identity')?.line ?? line, `${at}: git_identity requires a shipped launcher`);
+    }
+    if (permissionMode !== undefined && (launcherName !== cli || !supportsShippedPermission(launcherName))) {
+      check.fail(fields.get('permission_mode')?.line ?? line, `${at}: permission_mode requires the shipped launcher for codex, muse or claude-code`);
+    }
     const access = check.oneOf(fields.get('access'), `${at}: access`, ['read', 'write']) as 'read' | 'write' | undefined;
     const brief = check.text(fields.get('brief'), `${at}: brief`);
     const display = check.text(fields.get('display'), `${at}: display`) ?? (model && version ? `${model} ${version}` : undefined);
@@ -257,11 +268,12 @@ function readSeats(
     // A Claude Code seat on the shipped launcher gets one too (2026-11-12): the shared lobby gives
     // it nothing (its hooks, settings and rules come from TeamCLI's machine folder), and a builder
     // there writes into a folder every team shares. The orchestrator and a lead keep the lobby.
-    // The same for a Codex or Antigravity seat on its shipped launcher. An operator keeps its
+    // The same for a Codex, Antigravity or Vibe seat on its shipped launcher. An operator keeps its
     // placement too: it works across checkouts (merges), not in one folder of its own.
     const onLauncher = (cli === 'claude-code' && launcherName === 'claude-code')
       || (cli === 'codex' && launcherName === 'codex')
-      || (cli === 'antigravity' && launcherName === 'antigravity');
+      || (cli === 'antigravity' && launcherName === 'antigravity')
+      || (cli === 'vibe' && launcherName === 'vibe');
     const claudeOnLauncher = onLauncher && role !== 'orchestrator' && role !== 'lead' && role !== 'operator';
     const ownFolder = fields.get('cwd') === undefined && (cli === 'grok' || cli === 'cursor' || claudeOnLauncher)
       && folder !== undefined && folder.team !== '' && name !== undefined;
@@ -368,6 +380,8 @@ function readSeats(
       seats.push({
         role, cli, vendor, model, version, display, launch, cwd, parked, stopped, line,
         ...(launcherName !== undefined ? { launcher: launcherName } : {}),
+        ...(gitIdentity === undefined ? {} : { gitIdentity }),
+        ...(permissionMode === undefined ? {} : { permissionMode }),
         ...(ownFolder ? { cwdDefaulted: true as const } : {}),
         ...(access !== undefined ? { access } : {}),
         ...(brief !== undefined ? { brief } : {}),

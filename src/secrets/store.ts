@@ -54,6 +54,9 @@ export type SecretStore = {
    * answers as one that holds nothing. A launch line still names the entry only.
    */
   holds?(name: SecretName): boolean | null;
+  /** True when this store keeps one file per entity and none was named, so it has no file to
+   *  open. Says why `holds` cannot answer; absent on a store that needs no entity. */
+  needsEntity?(): boolean;
 };
 
 export type SecretStoreOptions = {

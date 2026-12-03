@@ -11,7 +11,7 @@
 //   (b) a seat working, or holding unsent text, is not touched until it is idle and empty;
 //   (c) after the sweep a send walks the channel only to a relaunched seat; the orchestrator's
 //       send skips it and says why (the honest fallback: the stored copy and the pointer);
-//   (d) the owner's line names `team restart <orchestrator> --resume <its conversation>`;
+//   (d) the owner is directed to their page and can sign for an idle relaunch;
 //   (e) a relaunched seat still unproven past the bound is said once to the lead as unreachable,
 //       and `team doctor` fails it.
 // Synthetic throughout: no live herdr, no live process, no live send.
@@ -21,9 +21,11 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runApprove } from '../src/approve/command.ts';
+import { acceptOwnerSigner, registerOwnerSeat } from '../src/client/owner-seat.ts';
+import { serveOwnerPage } from '../src/security/owner-page.ts';
 import { runDoctor, type DoctorSources } from '../src/commands/doctor.ts';
 import type { DownLaunch } from '../src/commands/down.ts';
-import { runRestart, type RestartSources } from '../src/commands/restart.ts';
+import { restartDraftPath, runRestart, type RestartSources } from '../src/commands/restart.ts';
 import * as send from '../src/commands/send.ts';
 import type { Launch, UpSources } from '../src/commands/up.ts';
 import { listenerKeyOf, proveOffer } from '../src/comms/offer.ts';
@@ -31,6 +33,7 @@ import { loadTeamFile } from '../src/file/load.ts';
 import type { HerdrAgent, HerdrWorkspace, PaneProcesses } from '../src/herdr.ts';
 import type { Io } from '../src/io.ts';
 import { runRestoreSweepForRoute, type RestoreSweepResult } from '../src/launch/restore-sweep.ts';
+import { ownerChannelRestoreDue, runOwnerChannelRestore } from '../src/launch/owner-channel-restore.ts';
 import type { RestoreRelaunchDeps } from '../src/launch/restore-relaunch.ts';
 import { inboxLive, writeListener, type InboxListener } from '../src/mcp/inbox.ts';
 import { pendingProbe, placeChannelProbe } from '../src/queue/channel-probe.ts';
@@ -46,8 +49,10 @@ import { beginSession } from '../src/sessions/registry.ts';
 import { readState, type SeatState } from '../src/state.ts';
 import { messageKeyOf, messageKeyState } from '../src/store/keys.ts';
 import type { Machine } from '../src/watch/machine.ts';
+import { readScreen } from '../src/watch/screen.ts';
 import { CLAUDE_IDLE, claudeBox, testIo } from './helpers.ts';
 import { registerDefaultChannelFixture } from './helpers/default-channel.ts';
+import { fakeOwnerStore } from './helpers/owner-seat.ts';
 import { fake, quietNative } from './send-native-fixtures.ts';
 
 const SESSION = 'drill';
@@ -86,10 +91,11 @@ session: ${SESSION}
 trust:
   - ~/.config/team/lobbies/drill
   - ${root}
+  - ${join(root, '..', 'boss')}
 workspace:
   mode: shared
 seats:
-${seat('boss', 'coordinator', '    cwd: boss\n')}${seat('lead2', 'operator')}${seat('worker-a', 'implementer')}${seat('worker-b', 'implementer')}${seat('busy', 'implementer')}${seat('drafty', 'implementer')}`;
+${seat('boss', 'coordinator', '    cwd: ../boss\n')}${seat('lead2', 'operator')}${seat('worker-a', 'implementer')}${seat('worker-b', 'implementer')}${seat('busy', 'implementer')}${seat('drafty', 'implementer')}`;
 }
 
 let base: string;
@@ -110,7 +116,7 @@ beforeEach(() => {
   mkdirSync(home, { recursive: true, mode: 0o700 });
   execFileSync('git', ['init', '-q'], { cwd: root });
   // The orchestrator starts in its own folder, so its channel start needs no project pair.
-  mkdirSync(join(root, 'boss'), { mode: 0o755 });
+  mkdirSync(join(base, 'boss'), { mode: 0o755 });
   writeFileSync(teamFile, teamText(root));
 });
 
@@ -137,6 +143,7 @@ type World = {
   /** Each pid's birth (ms) and parent, as the process table reads them. */
   births: Map<number, number>;
   parents: Map<number, number>;
+  processReads: Set<number>;
 };
 
 const conv = (name: string): string => `conv-${name}`;
@@ -152,10 +159,8 @@ function makeWorld(unprovable: readonly Name[] = []): World {
     // Before the restart: the launch line's shell and CLI, an hour ago. After it: the host's own.
     births.set(P + 100 + at, clock - 3_600_000);
     births.set(P + 200 + at, clock - 3_599_000);
-    if (!unprovable.includes(name)) {
-      births.set(P + 700 + at, clock - 60_000);
-      births.set(P + 800 + at, clock - 59_000);
-    }
+    births.set(P + 700 + at, clock - 60_000);
+    if (!unprovable.includes(name)) births.set(P + 800 + at, clock - 59_000);
     parents.set(P + 800 + at, P + 700 + at);
     // The host restored each pane and resumed its conversation: a new shell and CLI, not the ones
     // the launch line started, and no development-channel flag on the process.
@@ -164,7 +169,7 @@ function makeWorld(unprovable: readonly Name[] = []): World {
       screen: name === 'drafty' ? UNSENT : CLAUDE_IDLE, shell: P + 700 + at, cli: P + 800 + at, session: conv(name),
     });
   });
-  return { clock, panes, restarts: [], ran: [], closed: [], overlap: 0, inFlight: 0, probes: [], notices: [], next: 0, births, parents };
+  return { clock, panes, restarts: [], ran: [], closed: [], overlap: 0, inFlight: 0, probes: [], notices: [], next: 0, births, parents, processReads: new Set() };
 }
 
 /** The record each seat had before the restart: ready, launched through its line, its conversation. */
@@ -175,14 +180,15 @@ function recordBeforeRestart(w: World, leadPair = true): void {
   if (!loaded.ok) throw new Error(`the drill team does not load: ${JSON.stringify(loaded.errors)}`);
   const seats: Record<string, SeatState> = {};
   SEATS.forEach((name, at) => {
+    const handle = `seat_${String(at + 1).padStart(12, '0')}`;
     seats[name] = {
-      stage: 'ready', pane: `p-${name}`, workspace: `ws-${name}`, cli: 'claude-code',
+      id: handle, stage: 'ready', pane: `p-${name}`, workspace: `ws-${name}`, cli: 'claude-code',
       launched: { shell: P + 100 + at, cli: [P + 200 + at], cli_start: [w.births.get(P + 200 + at)!] }, pane_shell: P + 100 + at,
       pane_shell_start: w.births.get(P + 100 + at)!, agent_session: conv(name), channel_launch: true,
     } as SeatState;
     const seat = loaded.team.seats.find((one) => one.name === name)!;
     registerAgent(home, {
-      name, signing: { model: 'Claude Opus', version: '5.5', role: seat.role }, lab: 'anthropic', cli: 'claude-code', launcher: null, launch: LINE,
+      name, seat_handle: handle, signing: { model: 'Claude Opus', version: '5.5', role: seat.role }, lab: 'anthropic', cli: 'claude-code', launcher: null, launch: LINE,
       reach: { team: teamIdOf(root), seat: name, session: SESSION, pane: `p-${name}`, address: null, agent_session: conv(name) },
       mcp: [], skills: [], lifecycle: 'running', by: 'team up',
     });
@@ -288,6 +294,11 @@ function launchOf(w: World): Launch {
       return one.cli === 0 ? { shell: one.shell, foreground: [one.shell] } : { shell: one.shell, foreground: [one.cli] };
     },
     processStartOf: (pid) => w.births.get(pid) ?? null,
+    readProcess: (pid) => {
+      w.processReads.add(pid);
+      const ppid = w.parents.get(pid);
+      return ppid === undefined ? null : { ppid, name: 'claude' };
+    },
     processParent: (pid) => {
       const ppid = w.parents.get(pid);
       const birth = w.births.get(pid);
@@ -340,6 +351,31 @@ function restartSources(w: World): RestartSources {
     stopSession: () => true,
     deleteSession: () => true,
     kill: () => true,
+    // The stop types nothing: the pane's verified CLI pid is signalled and the pane is back at
+    // its shell, as the Enter on a typed exit used to leave it.
+    stopIo: (_session, pane) => ({
+      processes: () => upLaunch.processInfo!(SESSION, pane),
+      startOf: (pid) => w.births.get(pid) ?? null,
+      readProcess: (pid) => {
+        const ppid = w.parents.get(pid);
+        return ppid === undefined ? null : { ppid, name: 'claude' };
+      },
+      namedHere: () => w.panes.get(pane)?.name !== null,
+      // Its CLI gone, the pane is its shell at an empty prompt, alone in its workspace.
+      shellText: () => (w.panes.get(pane)?.cli === 0 ? '~/acme\n❯ ' : ''),
+      panesOf: () => [pane],
+      signal: (pid) => {
+        const one = w.panes.get(pane);
+        if (one === undefined || one.cli !== pid) return false;
+        one.cli = 0;
+        one.box = undefined;
+        one.screen = '';
+        one.session = null;
+        return true;
+      },
+      sleep: async (ms) => { w.clock += ms; },
+      now: () => w.clock,
+    }),
     sleep: async () => {},
     now: () => new Date(w.clock),
   };
@@ -350,7 +386,7 @@ function restartSources(w: World): RestartSources {
     agents: () => agentsOf(w),
     workspaces: () => [...w.panes.values()].map((one) => ({ id: one.workspace })),
     alive: () => true,
-    screen: () => ({ kind: 'idle' }),
+    screen: (_session, pane, cli) => readScreen(cli, claudeBox(w.panes.get(pane)?.box ?? '')),
     screenText: (_session, pane) => claudeBox(w.panes.get(pane)?.box ?? ''),
     status: () => 'idle',
     foreground: upLaunch.foreground,
@@ -365,15 +401,16 @@ function restartSources(w: World): RestartSources {
 
 /** The relaunch's wiring as the daemon builds it (restore-sweep.ts realRelaunchDeps): the real
  *  restart command, channel proof, probe and lead notice, over the fake host and the test clock. */
-function relaunchDeps(w: World): RestoreRelaunchDeps {
+function relaunchDeps(w: World, beforeRestart?: (seat: string) => void): RestoreRelaunchDeps {
   const lead = 'boss';
   return {
-    restart: async (argv, io: Io) => {
+    restart: async (argv, io: Io, request) => {
+      beforeRestart?.(argv[0]!);
       w.inFlight += 1;
       w.overlap = Math.max(w.overlap, w.inFlight);
       try {
         const said: string[] = [];
-        const exit = await runRestart(argv, { ...io, stdout: (text) => { said.push(text); io.stdout(text); }, stderr: (text) => { said.push(text); io.stderr(text); } }, restartSources(w));
+        const exit = await runRestart(argv, { ...io, stdout: (text) => { said.push(text); io.stdout(text); }, stderr: (text) => { said.push(text); io.stderr(text); } }, restartSources(w), { selfRequest: request });
         w.restarts.push({ argv, exit, said: said.join('') });
         return exit;
       } finally {
@@ -442,6 +479,72 @@ const restartsOf = (w: World): string[] => w.restarts.map((one) => one.argv[0]!)
 const noticesFor = (w: World, text: string) => w.notices.filter((one) => one.body.includes(text));
 
 describe('a machine restart, rehearsed: every Claude seat ends with a working push or an honest fallback', () => {
+  test.each(['resume', 'different process', 'expired'] as const)('the protected pane offers the owner a one-time relaunch on the owner page (%s)', async (mode) => {
+    const w = makeWorld();
+    const store = fakeOwnerStore();
+    messageKeyOf(home);
+    expect(registerOwnerSeat(home, { team: 'drill', signer: 'mac' }, store).ok).toBe(true);
+    expect(acceptOwnerSigner(home, 'drill', 'mac').ok).toBe(true);
+    expect(activate(root, { home, build: 'b', actors: () => [daemon] }).kind).toBe('activated');
+    recordBeforeRestart(w);
+    listenersUp();
+    await approve(w);
+    const loaded = loadTeamFile(root, { home });
+    if (!loaded.ok) throw new Error('test team failed to load');
+    const scope = { root, dir, team: loaded.team, sources: { ...upSources(w), ownerSeatStore: store }, launchFile: teamFile };
+    const pass = () => runOwnerChannelRestore(scope, relaunchDeps(w).restart);
+    const page = await serveOwnerPage({ home, store, port: 0, now: () => new Date(w.clock) });
+    try {
+      await sweep(w);
+      await sweep(w);
+      const call = (path: string, body?: unknown) => fetch(`http://localhost:${page.port}/api/${path}?t=${page.token}`, {
+        ...(body === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+      });
+      const state = await call('state').then((res) => res.json());
+      expect(state.requests).toEqual([expect.objectContaining({ title: 'Relaunch boss', onceOnly: true, ownerRelaunch: true })]);
+      const { id, shown, description, change } = state.requests[0];
+      expect(description).toContain('resuming this conversation at the next empty idle prompt');
+      expect(change).toContain('Resume conv-boss');
+      expect(ownerChannelRestoreDue(home, dir, SESSION, w.clock)).toBe(false);
+      expect(await pass()).toEqual([]);
+      expect(restartsOf(w)).not.toContain('boss');
+      expect((await call('relaunch/touch-id', { id, shown: 'changed', word: 'oui' })).status).toBe(409);
+      expect((await call('relaunch/touch-id', { id, shown, word: 'always' })).status).toBe(400);
+      expect(store.prompts).toEqual([]);
+      const boss = fromPane(w, 'boss');
+      boss.status = 'working';
+      expect((await call('relaunch/touch-id', { id, shown, word: 'oui' })).status).toBe(200);
+      expect(store.prompts).toEqual([expect.stringMatching(/Relaunch boss.*Resume conv-boss.*Ends .* UTC/)]);
+      expect(ownerChannelRestoreDue(home, dir, SESSION, w.clock)).toBe(true);
+      expect(await pass()).toEqual([]);
+      expect(restartsOf(w)).not.toContain('boss');
+      boss.status = 'idle';
+      if (mode === 'different process') {
+        boss.cli += 1_000;
+        w.births.set(boss.cli, w.clock);
+        w.parents.set(boss.cli, boss.shell);
+        expect(await pass()).toEqual(['owner relaunch withdrawn because the pane, conversation or launch changed']);
+        expect(restartsOf(w)).not.toContain('boss');
+        return;
+      }
+      if (mode === 'expired') {
+        w.clock += 15 * 60_000 + 1;
+        expect(await pass()).toEqual([]);
+        expect(ownerChannelRestoreDue(home, dir, SESSION, w.clock)).toBe(false);
+        expect(restartsOf(w)).not.toContain('boss');
+        return;
+      }
+      expect(await pass()).toEqual(["boss: relaunched with the owner's one-time answer"]);
+      expect(w.ran.find((run) => run.command.includes('--name boss '))?.command).toContain(`${FLAG} --resume conv-boss `);
+      expect(held('boss')?.channel_launch).toBe(true);
+      expect(ownerChannelRestoreDue(home, dir, SESSION, w.clock)).toBe(false);
+      expect(await pass()).toEqual([]);
+      expect(restartsOf(w).filter((seat) => seat === 'boss')).toHaveLength(1);
+    } finally { page.server.close(); }
+  }, 15_000);
+
+  // Five sweeps, five relaunches and six sends do real registry and Git I/O on the scratch tree.
+  // Allow for a busy CI worker while keeping the shorter rehearsal on the default timeout.
   test('relaunch through the launch line one at a time, never the orchestrator or a busy pane; honest sends; one unreachable report', async () => {
     mkdirSync(join(base, 'sockets'), { recursive: true });
     const w = makeWorld();
@@ -469,6 +572,7 @@ describe('a machine restart, rehearsed: every Claude seat ends with a working pu
       expect(ran[0]!.command).toContain(`claude --model claude-opus-5-5 ${FLAG} --resume ${conv(name)} `);
       expect(held(name)?.channel_launch).toBe(true);
       expect(held(name)?.agent_session).toBe(conv(name));
+      expect(w.processReads.has(w.panes.get(ran[0]!.pane)!.cli), name).toBe(true);
       expect(first.summary.line).toContain(`${name}: relaunched through its launch line with its conversation ${conv(name)}`);
     }
     // The restore re-tie recorded every pane the host resumed as carrying no channel flag.
@@ -478,11 +582,11 @@ describe('a machine restart, rehearsed: every Claude seat ends with a working pu
     }
     // (d) The orchestrator in the owner's pane is not restarted: the owner is named the restart.
     expect(first.summary.line).toContain('boss: restored without its launch line, so its channel push is off');
-    expect(first.summary.line).toContain('the owner approves `team restart boss --resume conv-boss`');
-    expect(noticesFor(w, 'team restart boss --resume conv-boss')).toHaveLength(1);
-    expect(noticesFor(w, 'team restart boss --resume conv-boss')[0]!.lead).toBe('boss');
+    expect(first.summary.line).toContain('approve its relaunch on the owner page');
+    expect(noticesFor(w, 'approve its relaunch on the owner page')).toHaveLength(1);
+    expect(noticesFor(w, 'approve its relaunch on the owner page')[0]!.lead).toBe('boss');
     // (b) The working seat and the one holding unsent text are left exactly as they were.
-    expect(first.retry).toBe('load');
+    expect(first.retry).toBe('prerequisite');
     expect(first.detail).toContain('busy is not idle at an empty prompt; relaunched on a later pass');
     expect(first.detail).toContain('drafty is not idle at an empty prompt; relaunched on a later pass');
     for (const name of ['boss', 'busy', 'drafty'] as const) {
@@ -502,7 +606,7 @@ describe('a machine restart, rehearsed: every Claude seat ends with a working pu
     expect(restartsOf(w)).toHaveLength(3);
     expect(fromPane(w, 'busy')).toEqual(before.get('busy')!);
     expect(fromPane(w, 'drafty')).toEqual(before.get('drafty')!);
-    expect(noticesFor(w, 'owner approves')).toHaveLength(1);
+    expect(noticesFor(w, 'approve its relaunch on the owner page')).toHaveLength(1);
 
     // Pass 3: both are idle at an empty prompt now, and each comes back the same way, one at a time.
     fromPane(w, 'busy').status = 'idle';
@@ -563,11 +667,43 @@ describe('a machine restart, rehearsed: every Claude seat ends with a working pu
     expect(orchestrator.legs.find((leg) => leg.leg === 'drop')?.state).toBe('attempted');
     expect(orchestrator.text).toContain('its channel is not a working push: the process in its pane was not started from its launch line');
     expect(readdirSync(seatMailDirIn(dir, SESSION, 'boss', 'stamped')).some((one) => one.endsWith(SEND_TAIL))).toBe(true);
-  });
+  }, 15_000);
+
+  test('a draft that arrives after the restore idle check waits for a later pass', async () => {
+    const w = makeWorld();
+    messageKeyOf(home);
+    expect(activate(root, { home, build: 'b', actors: () => [daemon] }).kind).toBe('activated');
+    recordBeforeRestart(w);
+    listenersUp();
+    await approve(w);
+    const pane = fromPane(w, 'worker-a');
+    const oldCli = pane.cli;
+    const first = await runRestoreSweepForRoute({
+      home, root, teamFile, sources: upSources(w),
+      relaunchDeps: relaunchDeps(w, (seat) => {
+        if (seat === 'worker-a') pane.box = 'draft added after the restore check';
+      }),
+    });
+    expect(first.kind).toBe('ran');
+    if (first.kind !== 'ran') return;
+    expect(first.detail).toContain('worker-a is not idle at an empty prompt');
+    expect(held('worker-a')?.channel_launch).toBe(false);
+    expect(pane.cli).toBe(oldCli);
+    expect(pane.box).toBe('draft added after the restore check');
+    expect(existsSync(restartDraftPath(dir, SESSION, 'worker-a'))).toBe(false);
+    expect(w.closed).not.toContain(pane.workspace);
+    expect(w.ran.some((run) => run.command.includes('--name worker-a '))).toBe(false);
+
+    pane.box = undefined;
+    await sweep(w);
+    expect(w.ran.find((run) => run.command.includes('--name worker-a '))?.command).toContain(`${FLAG} --resume conv-worker-a `);
+    expect(held('worker-a')?.channel_launch).toBe(true);
+    expect(restartsOf(w)).not.toContain('boss');
+  }, 15_000);
 
   test('a seat the rebind could not prove is still taken; a seat whose launch would fall back without the channel is not restarted', async () => {
     mkdirSync(join(base, 'sockets'), { recursive: true });
-    // boss and worker-a come back with no readable process birth: the rebind refuses both, and
+    // boss and worker-a come back with a CLI whose birth cannot be read: the rebind refuses both, and
     // their records still name the pre-restart launch with the channel flag on. lead2's folder
     // has no channel pair, so the planning would launch it without the flag: restoring it would
     // close its conversation for a launch that still has no channel.
@@ -586,7 +722,7 @@ describe('a machine restart, rehearsed: every Claude seat ends with a working pu
     expect(held('worker-a')?.channel_launch).toBe(true);
     // The orchestrator the rebind could not prove: not restarted, the owner named the restart,
     // and a send routes around its channel.
-    expect(first.summary.line).toContain('the owner approves `team restart boss --resume conv-boss`');
+    expect(first.summary.line).toContain('approve its relaunch on the owner page');
     expect(held('boss')?.channel_launch).toBe(false);
     const orchestrator = await sendTo(w, 'boss');
     expect(orchestrator.legs.find((leg) => leg.leg === 'channel')).toEqual({ leg: 'channel', state: 'skipped', reason: send.CHANNEL_FLAG_DROPPED });

@@ -72,6 +72,7 @@ export const CONFIG_REGISTRY: Readonly<Record<ConfigKey, ConfigSpec>> = {
     levels: ['seat'],
     type: 'effort',
     allowed: "one of the CLI profile's effort levels",
+    governedBy: 'seat-effort-max',
     applies: 'restart-resume',
   },
   nickname: {

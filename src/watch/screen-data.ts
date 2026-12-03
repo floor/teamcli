@@ -41,8 +41,9 @@ export type Rule = {
    *  later prose between it and the box is not. A window whose composer cannot be read falls
    *  back to the whole window, exactly as a rule without this field reads it: adjacency is a
    *  narrowing, never a new way to let a typed wall through. Never a default: a profile opts in
-   *  from a capture or a reported frame that shows where its CLI draws the notice. */
-  atComposer?: true;
+   *  from a capture or a reported frame that shows where its CLI draws the notice. The
+   *  'empty' form requires a readable idle box and has no whole-window fallback. */
+  atComposer?: true | 'empty';
   noneAfter?: { anchor: LinePattern; patterns: LinePattern[] };
   /** Every non-blank row after the block's last anchor must match one of these: the block's
    *  own tail, with nothing of another dialog's after it. */
@@ -145,7 +146,7 @@ type Box = {
 /** Where a status row must sit, from the composer section. `line` is the line directly under the
  *  row (the workspace line), which must be the pane's last non-empty one; a row matching `except`
  *  is read as it was before this field — by its grammar alone. */
-export type StatusBelow = { line: RegExp; except: RegExp | null };
+export type StatusBelow = { line: RegExp; except: RegExp | null; last: RegExp | null };
 
 /** The status line's patterns — one, or a list where no single pattern fits the dialect's length
  *  cap. A line is a candidate when it matches any of them. */
@@ -187,6 +188,8 @@ type TwoRules = {
   rule: RegExp;
   /** Any line below the closing rule matches any pattern in the list. */
   footers: RegExp[];
+  /** An optional framed panel between the composer and its status footer. */
+  footerPanel?: { row: RegExp; status: RegExp };
   placeholders: Placeholder[];
   /** A row that stands for hidden rows of a folded paste; capture 1 is the hidden count. */
   fold: RegExp | null;

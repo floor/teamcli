@@ -43,6 +43,7 @@
       "type": "string",
       "enum": [
         "stopped",
+        "partial",
         "idle",
         "dry-run"
       ]
@@ -105,6 +106,13 @@
       ]
     },
     "seats": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "still_running": {
       "type": "array",
       "items": {
         "type": "string",

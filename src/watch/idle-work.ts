@@ -3,6 +3,7 @@
 // dispatcher read this one function, so they cannot disagree about who is idle or what is
 // takeable. Nothing here claims, releases, sends, types or writes: the reading is a photograph,
 // and the dispatcher's decision is taken on it elsewhere.
+import { NO_PRESENCE_STEP } from '../daemon/presence/health.ts';
 import { projectIdOfTeam } from '../dev_mode.ts';
 import type { TeamFile } from '../file/types.ts';
 import type { IdleWorkInput, IdleWorkReport, PresenceSource } from '../idle_work.ts';
@@ -245,10 +246,42 @@ export function presenceWorkingSince(input: {
   return working;
 }
 
+/** The seats a proven presence says are idle, with the instant that idle began. A turn shorter
+ *  than the watch's interval is never seen running, and this instant is what still shows it. */
+export function presenceIdleSince(input: {
+  team: IdleWorkInput['team'];
+  state: IdleWorkInput['state'];
+  presence: ReadonlyMap<string, PresenceRead>;
+  channelHealthy?: (seat: string) => boolean;
+  now: Date;
+}): ReadonlyMap<string, number> {
+  const idle = new Map<string, number>();
+  for (const seat of input.team.seats) {
+    if (seat.human === true) continue;
+    const read = input.presence.get(seat.name);
+    if (read === undefined || read.kind !== 'native' || read.reading.state !== 'idle') continue;
+    const verdict = presenceVerdict(
+      read,
+      presenceSeatOf(input.state, seat.name, input.channelHealthy),
+      { now: input.now, thresholdSeconds: 0 },
+    );
+    const since = Date.parse(read.reading.since);
+    if (verdict.idle && Number.isFinite(since)) idle.set(seat.name, since);
+  }
+  return idle;
+}
+
 /** What the watch measured about a native presence it could not prove: the reason in its own
  *  words, and the projection the seat last showed. Display detail for the stuck report, never a
  *  verdict. */
-export type PresenceUnproven = { word: string; state: string; since: string };
+export type PresenceUnproven = {
+  word: string;
+  state: string;
+  since: string;
+  /** The whole measurement is that no presence step finished in the window: no failure of the
+   *  channel was measured, so a CLI proven mid-turn explains it for a while. */
+  noStep?: true;
+};
 
 /** The seats whose native presence this pass could not prove, with the words the lead's notice
  *  uses. Only a reading the proof refuses is carried here: a proven working word is aged by
@@ -282,6 +315,7 @@ export function presenceUnproven(input: {
         : `presence channel unhealthy (${measured})`,
       state: read.reading.state,
       since: read.reading.since,
+      ...(measured === NO_PRESENCE_STEP ? { noStep: true as const } : {}),
     });
   }
   return unproven;

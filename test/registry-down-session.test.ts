@@ -14,6 +14,7 @@ import { getTeam, teamIdOf } from '../src/registry/teams.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import { emptySession, updateState } from '../src/state.ts';
 import { claudeBox, gitEnv, testIo } from './helpers.ts';
+import { stopIoFor } from './helpers/stop-io.ts';
 
 const NOW = new Date('2026-10-16T02:00:00Z');
 
@@ -109,6 +110,7 @@ function downSources(fixture: Fixture): DownSources {
     stopSession: () => true,
     deleteSession: () => true,
     kill: () => true,
+    stopIo: stopIoFor(fixture.dir, { running: (pane) => !shelled.has(pane), end: (pane) => { shelled.add(pane); } }),
     sleep: async () => {},
     now: () => NOW,
   };

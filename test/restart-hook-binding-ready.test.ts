@@ -15,6 +15,7 @@ import { cliHookSettingsPath } from '../src/launch/cli-hook.ts';
 import type { HerdrAgent } from '../src/herdr.ts';
 import { emptySession, readState, updateState } from '../src/state.ts';
 import { CLAUDE_IDLE, claudeBox, gitEnv, testIo } from './helpers.ts';
+import { stopIoFor } from './helpers/stop-io.ts';
 
 const NOW = new Date('2026-10-21T08:00:00Z');
 const SESSION = 'acme';
@@ -174,6 +175,7 @@ function makeHarness(
     stopSession: () => true,
     deleteSession: () => true,
     kill: () => true,
+    stopIo: stopIoFor(fixture.dir, { running: (pane) => !(pane === 'pane-old' && shelled), end: (pane) => { if (pane === 'pane-old') shelled = true; } }),
     sleep: async () => {},
     now: () => new Date(clock),
   };

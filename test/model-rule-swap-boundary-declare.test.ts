@@ -10,6 +10,7 @@
 // launch seams faked at their documented types and synthetic temporary homes, so what is pinned
 // is the command's own behavior, not a reading of its source. The fixture ('lyra') is this
 // file's own. Cleanup uses the system trash per the standing rule: no recursive rm.
+import { stopIoFor } from './helpers/stop-io.ts';
 import { execFileSync } from 'node:child_process';
 import { discardFixtures } from './fixture-cleanup.ts';
 import { afterEach, describe, expect, test } from 'bun:test';
@@ -34,7 +35,6 @@ const NOW = new Date('2026-10-19T09:00:00Z');
 const SESSION = 'lyra';
 const OWNER: Caller = { kind: 'owner' };
 const IDLE = CLAUDE_IDLE;
-const EXIT_TEXT = '/exit';
 const RULE = '*=!openai';
 const HANDOVER_WORDS = /successor to /;
 
@@ -250,6 +250,8 @@ function harness(fx: Fixture, over: Partial<Harness['world']> = {}): Harness {
     stopSession: () => true,
     deleteSession: () => true,
     kill: () => true,
+    // The stop types nothing: it signals the old pane's CLI, which leaves it at its shell.
+    stopIo: stopIoFor(fx.dir, { running: (pane) => pane === 'pane-old' && !shelled, end: () => { shelled = true; } }),
     sleep: async (ms) => {
       clock += ms;
     },
@@ -551,9 +553,9 @@ describe('a declaration write that returns ok:false aborts before hooks and laun
     // The queue record is the one this run read: same seat, same moment.
     expect(held(fx)?.queuedAt).toBe(queuedAt);
     // Nothing was launched and no new pane was recorded. Whether the old conversation had
-    // already been closed is the sequence's own fact, not the ruling's; only the stop's exit
-    // text may have been typed.
-    expect(h.did.downTyped.every((text) => text === EXIT_TEXT)).toBe(true);
+    // already been closed is the sequence's own fact, not the ruling's; the stop signals the CLI
+    // and types nothing.
+    expect(h.did.downTyped).toEqual([]);
     expect(h.did.runs).toEqual([]);
     expect(h.did.created).toEqual([]);
     expect(seatPane(fx)).not.toBe('pane-new');

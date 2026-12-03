@@ -26,6 +26,7 @@ import { RESTART_OUTPUT_SCHEMA } from '../src/output/schema.ts';
 import { CLAUDE_IDLE, claudeBox, gitEnv, testIo } from './helpers.ts';
 import { assertMatchesOutputSchema } from './helpers/output.ts';
 import { discardFixtures } from './fixture-cleanup.ts';
+import { stopIoFor } from './helpers/stop-io.ts';
 
 const NOW = new Date('2026-11-04T12:00:00Z');
 
@@ -156,6 +157,7 @@ function makeHarness(fixture: Fixture): { sources: RestartSources; did: { typed:
     stopSession: () => true,
     deleteSession: () => true,
     kill: () => true,
+    stopIo: stopIoFor(fixture.dir, { running: (pane) => !shelled.has(pane), end: (pane) => { shelled.add(pane); } }),
     sleep: async () => {},
     now: () => NOW,
   };
@@ -230,8 +232,9 @@ describe('team restart reads the standing checkpoint', () => {
     const code = await runRestart(['worker'], io, sources);
     expect(code, `${io.out}${io.err}`).toBe(0);
 
-    // The file is used, never asked for: no line is typed into the old conversation but the exit.
-    expect(did.typed).toEqual(['/exit']);
+    // The file is used, never asked for: no line is typed into the old conversation, not even an
+    // exit — the stop signals the old CLI.
+    expect(did.typed).toEqual([]);
     const log = readFileSync(join(fixture.dir, 'team.log'), 'utf8');
     expect(log).toContain(`worker: using the handover already at ${path}`);
     // The new conversation is told to read it before anything else: the sentence rides the rules
@@ -305,7 +308,7 @@ describe('team restart reads the standing checkpoint', () => {
 
     // The file is there, at the shape the ask mints, and none of it is this session's: no
     // handover is used, no stale line is said, and the chain carries no path on either side.
-    expect(did.typed).toEqual(['/exit']);
+    expect(did.typed).toEqual([]);
     const log = readFileSync(join(fixture.dir, 'team.log'), 'utf8');
     expect(log).not.toContain('using the handover already at');
     expect(log).not.toContain('the handover request was not typed');

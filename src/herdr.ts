@@ -36,6 +36,7 @@ export type HerdrAgent = {
    * returns it beside the other fields (probed 2026-10-17 against herdr 0.7.1).
    */
   displayAgent?: string;
+  sessionSource?: string;
 };
 
 export type HerdrRun = (args: string[], session?: string) => unknown;
@@ -184,6 +185,8 @@ function agentsOf(result: unknown): HerdrAgent[] | null {
     if (typeof agent.pane_id !== 'string' || agent.pane_id === ''
       || typeof agent.workspace_id !== 'string' || agent.workspace_id === '') return null;
     const session = agentSessionOf(agent.agent_session);
+    const source = agent.agent_session as { source?: unknown } | null | undefined;
+    const sessionSource = typeof source?.source === 'string' ? source.source : undefined;
     const displayAgent = typeof agent.display_agent === 'string' && agent.display_agent ? agent.display_agent : undefined;
     agents.push({
       name: typeof agent.name === 'string' && agent.name ? agent.name : null,
@@ -193,6 +196,7 @@ function agentsOf(result: unknown): HerdrAgent[] | null {
       status: typeof agent.agent_status === 'string' ? agent.agent_status : 'unknown',
       cwd: typeof agent.cwd === 'string' ? agent.cwd : null,
       ...(session ? { session } : {}),
+      ...(sessionSource === undefined ? {} : { sessionSource }),
       ...(displayAgent ? { displayAgent } : {}),
     });
   }
@@ -234,12 +238,18 @@ export function paneRootPid(pane: string, session?: string): number | null {
 
 // argv0 of each foreground process, in herdr's order, or null when the pane can't be
 // read. `name` is not the process: a Claude entry's name is its version. After a CLI
-// exits, herdr keeps the pane and the foreground process is the shell.
+// exits, herdr keeps the pane and the foreground process is the shell. On Linux herdr 0.9.5
+// reports no `argv0` field, only the `argv` list: its first word is the same value, and no
+// other word of the list is read.
 export function foregroundArgv0(result: unknown): string[] | null {
-  const list = (result as { process_info?: { foreground_processes?: { argv0?: unknown }[] } } | null)
+  const list = (result as { process_info?: { foreground_processes?: { argv0?: unknown; argv?: unknown }[] } } | null)
     ?.process_info?.foreground_processes;
   if (!Array.isArray(list)) return null;
-  return list.map((proc) => (typeof proc?.argv0 === 'string' ? proc.argv0 : ''));
+  return list.map((proc) => {
+    if (typeof proc?.argv0 === 'string') return proc.argv0;
+    const first = Array.isArray(proc?.argv) ? proc.argv[0] : undefined;
+    return typeof first === 'string' ? first : '';
+  });
 }
 
 export function paneForeground(pane: string, session?: string): string[] | null {
@@ -260,6 +270,19 @@ export function paneForegroundCwd(pane: string, session?: string): string | null
     const result = run(['pane', 'get', pane], session) as { pane?: { foreground_cwd?: unknown } };
     const cwd = result.pane?.foreground_cwd;
     return typeof cwd === 'string' ? cwd : null;
+  } catch {
+    return null;
+  }
+}
+
+// The folder a pane was started in: `pane get`'s `cwd`, which keeps the start folder where
+// `foreground_cwd` follows the program. A bare shell whose CLI exited has no agent row to carry a
+// cwd, and this is the reading that says where its pane stands. Null when herdr can't say.
+export function paneCwd(pane: string, session?: string): string | null {
+  try {
+    const result = run(['pane', 'get', pane], session) as { pane?: { cwd?: unknown } };
+    const cwd = result.pane?.cwd;
+    return typeof cwd === 'string' && cwd !== '' ? cwd : null;
   } catch {
     return null;
   }
@@ -549,17 +572,18 @@ export function setCaptureExec(exec: CaptureExec | null): void {
 
 // What a herdr command printed, or null when it did not run. Exit status is not the answer: a
 // command aimed at a session that does not exist can print an error and exit 0.
-function capture(args: string[], session?: string): string | null {
-  return traceChildStep(`terminal-host ${args.slice(0, 2).join(' ')}`, () => captureMeasured(args, session));
+function capture(args: string[], session?: string, readError = false): string | null {
+  return traceChildStep(`terminal-host ${args.slice(0, 2).join(' ')}`, () => captureMeasured(args, session, readError));
 }
 
-function captureMeasured(args: string[], session?: string): string | null {
+function captureMeasured(args: string[], session?: string, readError = false): string | null {
   if (customCapture) return customCapture(args, session);
   const full = [...(session ? ['--session', session] : []), ...args];
   try {
     return captureExec(full);
-  } catch {
-    return null;
+  } catch (error) {
+    const stdout = (error as { stdout?: unknown } | null)?.stdout;
+    return readError && typeof stdout === 'string' && isHerdrError(parsed(stdout)) ? stdout : null;
   }
 }
 
@@ -910,7 +934,9 @@ function waitsForPrompt(said: string): boolean {
   return said.includes('pane_send_failed') && said.includes('canonical mode');
 }
 
-export function paneRun(pane: string, command: string, session?: string): boolean {
+/** `once`: the line is offered a single time. A pane a CLI ran in before was proven at an empty prompt
+ *  right before this send; offered again later, the line could follow a person's text there. */
+export function paneRun(pane: string, command: string, session?: string, once = false): boolean {
   hostedCommit('herdr paneRun');
   const deadline = Date.now() + PANE_RUN_PROMPT_WAIT_MS;
   for (;;) {
@@ -933,7 +959,7 @@ export function paneRun(pane: string, command: string, session?: string): boolea
       refused = out;
     }
     // The shell is still starting: the same line is offered again once it is at its prompt.
-    if (!waitsForPrompt(refused) || Date.now() >= deadline) return false;
+    if (once || !waitsForPrompt(refused) || Date.now() >= deadline) return false;
     blockFor(PANE_RUN_RETRY_MS);
   }
 }
@@ -1618,18 +1644,61 @@ export function reportAgentPresent(pane: string, agent: string, session?: string
   return true;
 }
 
-export function agentRename(pane: string, name: string, session?: string): boolean {
+/** Attach a shell-only receipt to the native provider's saved session. */
+export function reportRestoreHandoff(pane: string, agent: string, source: string, conversation: string, receipt: string, session?: string): boolean {
+  hostedCommit('herdr reportRestoreHandoff');
+  const seq = String(BigInt(Date.now()) * 1_000_000n + 999_999n);
+  const out = capture([
+    'pane', 'report-agent-session', pane, '--source', source, '--agent', agent, '--seq', seq,
+    '--session-start-source', 'resume', '--agent-session-id', conversation, '--',
+    'sh', '-c', 'test "$HERDR_PANE_ID" = "$1" || exit 1; if test -e "$2" || test -L "$2"; then touch -h "$2"; else (umask 077; set -C; : > "$2"); fi',
+    'teamcli-handoff', pane, receipt,
+  ], session);
+  return out !== null && !isHerdrError(parsed(out));
+}
+
+export type AgentRenameResult = { ok: true } | { ok: false; code?: string; message?: string };
+
+function renameCall(pane: string, word: string, session: string | undefined): AgentRenameResult {
   hostedCommit('herdr agentRename');
+  const out = capture(['agent', 'rename', pane, word], session, true);
+  const body = out === null ? null : parsed(out);
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) return { ok: false };
+  if (isHerdrError(body)) {
+    const error = body.error as { code?: unknown; message?: unknown } | null | undefined;
+    return {
+      ok: false,
+      ...(typeof error?.code === 'string' ? { code: error.code } : {}),
+      ...(typeof error?.message === 'string' ? { message: error.message } : {}),
+    };
+  }
+  return { ok: 'result' in body };
+}
+
+export function agentRenameResult(pane: string, name: string, session?: string): AgentRenameResult {
   const named = (listed: HerdrAgent[] | null): boolean =>
     listed?.some((agent) => agent.pane === pane && agent.name === name) === true;
-  if (named(agentList(session))) return true;
-  const out = capture(['agent', 'rename', pane, name], session);
-  if (out === null) return false;
-  const body = parsed(out);
-  if (body === null || typeof body !== 'object' || Array.isArray(body) || !('result' in body) || isHerdrError(body)) {
-    return false;
-  }
-  return named(agentList(session));
+  evictHerdrAgentList(session);
+  if (named(agentList(session))) return { ok: true };
+  const result = renameCall(pane, name, session);
+  if (!result.ok) return result;
+  evictHerdrAgentList(session);
+  return { ok: named(agentList(session)) };
+}
+
+export function agentRename(pane: string, name: string, session?: string): boolean {
+  return agentRenameResult(pane, name, session).ok;
+}
+
+/** Callers prove the old pane's shell before asking to release its exact name. */
+export function clearAgentName(pane: string, name: string, session?: string): boolean {
+  evictHerdrAgentList(session);
+  const before = agentList(session);
+  if (before?.filter((agent) => agent.name === name).length !== 1
+    || !before.some((agent) => agent.pane === pane && agent.name === name)) return false;
+  if (!renameCall(pane, '--clear', session).ok) return false;
+  evictHerdrAgentList(session);
+  return agentList(session)?.every((agent) => agent.pane !== pane || agent.name !== name) === true;
 }
 
 // Brings an agent's pane to the owner's attention and changes nothing in it: no key, no text.

@@ -1,3 +1,5 @@
+import { linuxGrokProcesses } from '../launch/linux-grok.ts';
+import { liveLaunchProcesses, liveSeatLaunchLine } from '../launch/shell-launch.ts';
 import { homedir } from 'node:os';
 import { claudeTokenSeats } from '../settings/claude-auth-policy.ts';
 import { dirname, join, resolve } from 'node:path';
@@ -25,11 +27,12 @@ import {
   agentRename,
   agentStatus,
   paneForeground,
-  paneProcesses,
   paneRead,
   paneRun,
   paneShellBack,
   pressEnter,
+  reportAgentPresent,
+  reportRestoreHandoff,
   reportDisplayAgent,
   sendKey,
   SIDEBAR_TTL_CAP_MS,
@@ -58,9 +61,11 @@ import { currentBriefEpochs, deliverBriefForAttribution, walkBriefDeliveries } f
 import { installCliHooks, plannedCliHooks, refreshCliHooks, resetCliHookState, restorePresenceBinding } from '../launch/cli-hook.ts';
 import { plainLine } from '../launch/plain.ts';
 import { registryLaunches, upPlan } from '../launch/plan.ts';
+import { isShippedLauncher, launcherFieldsOf } from '../launchers/shipped.ts';
 import { seatDesktopControl } from '../launch/desktop-control.ts';
 import { recordText } from '../launch/progress.ts';
 import { acquireRunLock, runLockText } from '../launch/run-lock.ts';
+import { withFirstTurn } from '../launch/first-turn.ts';
 import { rulesFileHash, rulesFileHolds, seatDeliveryOf, typeablePath, writeRulesFile } from '../launch/rules-file.ts';
 import { inheritedRulesProblem, rulesOf, rulesOriginOf, withRulesProblem } from '../launch/rules.ts';
 import { unreadAdvice, unreadIdle } from '../launch/unread.ts';
@@ -77,9 +82,11 @@ import { ensureSeatLine, registerEnd, registerLaunch } from '../registry/sync.ts
 import { beginSession } from '../sessions/registry.ts';
 import { refreshAgentAddress } from '../send/address.ts';
 import { watchLabel } from '../watch/pane.ts';
-import { readScreen } from '../watch/screen.ts';
+import { readScreen, stopReading } from '../watch/screen.ts';
 import { realSources as doctorSources } from './doctor.ts';
 import { rulesFileProblem } from './status.ts';
+import { armManagedRestore } from '../launch/managed-restore.ts';
+import { processStartOf } from '../watch/pane.ts';
 import type { Launch } from './up.ts';
 import { registerInbox } from '../mcp/register.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
@@ -130,7 +137,9 @@ const realLaunch: Launch = {
   startServer: () => false,
   sessionUp: () => null,
   createWorkspace: (session, cwd, label) => workspaceCreate(cwd, label, aim(session)),
-  paneRun: (session, pane, command) => paneRun(pane, command, aim(session)),
+  paneRun: (session, pane, command, once) => paneRun(pane, command, aim(session), once),
+  seatLaunch: liveSeatLaunchLine,
+  ...(linuxGrokProcesses === undefined ? {} : { grokProcesses: linuxGrokProcesses }),
   registerInbox: (cli, seat, cwd, session, teamFile) =>
     registerInbox({ cli, seat, cwd, session, ...(teamFile === undefined ? {} : { file: teamFile }) }),
   codexEndpoint: {
@@ -141,6 +150,9 @@ const realLaunch: Launch = {
   reportDisplayAgent: (session, pane, text, ttlMs = SIDEBAR_TTL_CAP_MS) =>
     reportDisplayAgent(pane, text, aim(session), ttlMs),
   renameAgent: (session, pane, name) => agentRename(pane, name, aim(session)),
+  processStartOf,
+  reportRestoreHandoff: (session, pane, agent, source, id, receipt) => reportRestoreHandoff(pane, agent, source, id, receipt, aim(session)),
+  reportAgent: (session, pane, agent) => reportAgentPresent(pane, agent, aim(session)),
   closeWorkspace: (session, workspace) => workspaceClose(workspace, aim(session)),
   agentPanes(session) {
     const agents = agentList(aim(session));
@@ -154,7 +166,7 @@ const realLaunch: Launch = {
   sendKey: (session, pane, key) => sendKey(pane, key, aim(session)),
   agentStatus: (session, pane) => agentStatus(pane, aim(session)),
   foreground: (session, pane) => paneForeground(pane, aim(session)),
-  processInfo: (session, pane) => paneProcesses(pane, aim(session)),
+  processInfo: liveLaunchProcesses,
   shellBack: (session, pane) => paneShellBack(pane, aim(session)),
   sleep: (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms)),
   now: () => new Date(),
@@ -627,7 +639,7 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
     const listed = sources.launch.agents(session)?.find((agent) => agent.name === seat.name);
     if (listed && listed.pane === recorded.pane && listed.workspace === recorded.workspace) {
       const text = sources.launch.paneText(session, recorded.pane);
-      const kind = readScreen(seat.cli, text ?? undefined).kind;
+      const kind = stopReading(readScreen(seat.cli, text ?? undefined)).kind;
       if (listed.status === 'working' || kind === 'working') {
         refuse(io, json, 'reload', { id: 'reload.working', message: `${seat.name} is working; nothing closed`, repair: null });
         // exit: reload.working
@@ -691,6 +703,7 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
       // the seat instead of closing or typing into a human's pane.
       ...(seat.human ? { human: true as const } : {}),
       launch: seat.launch,
+      ...(isShippedLauncher(seat.launcher) ? launcherFieldsOf(seat) : {}),
       cwd: start.cwd,
       ...(tree === undefined ? {} : { worktree: tree.path }),
       label: workspaceLabel(seat),
@@ -718,7 +731,7 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
       // The same delivery a fresh `up` gives the seat: a message seat needs its per-seat file
       // and the one line to read, written and typed by the host below; an option seat needs
       // nothing here (its rules ride the launch line).
-      ...(home === undefined ? {} : seatDeliveryOf(standing, team, seat, root, home, standing.kind !== 'verified' || owner, rulesOriginOf(loaded.source))),
+      ...(home === undefined ? {} : withFirstTurn(seatDeliveryOf(standing, team, seat, root, home, standing.kind !== 'verified' || owner, rulesOriginOf(loaded.source)), root, team.session, seat.name, home)),
       repair: {
         pane: recorded.pane,
         workspace: recorded.workspace,
@@ -742,7 +755,7 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
     // The state hook lands before the plan types the launch line. A seat whose settings file did
     // not land is said once, in the log, and relaunches with the file's own line.
     const plannedHooks = plannedCliHooks(dir, session, [planned]);
-    const installed = installCliHooks(dir, session, [{ ...planned, fresh: true, ...(home !== undefined && claudeTokenSeats({ home, root, team, ...(sources.launch.secretStore === undefined ? {} : { store: sources.launch.secretStore }) }).has(planned.name) ? { claudeRoute: true as const } : {}), desktopControl: seatDesktopControl({ team, seat: planned.name, home: home ?? null, root }), ...(team.seats.find((item) => item.name === planned.name)?.inbound === undefined ? {} : { inbound: team.seats.find((item) => item.name === planned.name)!.inbound! }) }], home === undefined ? undefined : { project: team.project, root, home, entity: team.entity });
+    const installed = installCliHooks(dir, session, [{ ...planned, fresh: true, ...(home !== undefined && claudeTokenSeats({ home, root, team, ...(sources.launch.secretStore === undefined ? {} : { store: sources.launch.secretStore }) }).has(planned.name) ? { claudeRoute: true as const } : {}), desktopControl: seatDesktopControl({ team, seat: planned.name, home: home ?? null, root }), ...(team.seats.find((item) => item.name === planned.name)?.inbound === undefined ? {} : { inbound: team.seats.find((item) => item.name === planned.name)!.inbound! }) }], home === undefined ? undefined : { project: team.project, root, home, entity: team.entity }, undefined, undefined, (line: string) => says(`${line}\n`));
     if (plannedHooks[planned.name] !== undefined && installed[planned.name] === undefined) {
       logLine(dir, 'reload', who, `${planned.name}: no state hook written; its launch line is the file's own`,
         sources.now ? sources.now() : new Date());
@@ -780,7 +793,7 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
     const host: Host = {
       agentList: (current) => launch.agents(current),
       workspacePanes: (current, workspace) => launch.workspacePanes?.(current, workspace) ?? null,
-      processInfo: (current, pane) => launch.processInfo?.(current, pane) ?? null,
+      processInfo: (current, pane, fresh) => launch.processInfo?.(current, pane, fresh) ?? null,
       paneText: (current, pane) => launch.paneText(current, pane),
       classify(current, pane, cli) {
         return launchKind(readScreen(cli, launch.paneText(current, pane) ?? undefined).kind);
@@ -792,7 +805,10 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
       agentStatus: (current, pane) => launch.agentStatus?.(current, pane) ?? null,
       agentPanes: (current) => launch.agentPanes(current),
       createWorkspace: (current, cwd, label) => launch.createWorkspace(current, cwd, label),
-      paneRun: (current, pane, command) => launch.paneRun(current, pane, command),
+      paneRun: (current, pane, command, once) => launch.paneRun(current, pane, command, once),
+      ...(launch.seatLaunch === undefined ? {} : { seatLaunch: launch.seatLaunch }),
+      ...(launch.grokProcesses === undefined ? {} : { grokProcesses: launch.grokProcesses }),
+      home: sources.home ?? homedir(),
       ...(launch.codexEndpoint === undefined
         ? {}
         : {
@@ -804,6 +820,8 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
         ? { registerInbox: (cli: string, seat: string, cwd: string, session: string, teamFile?: string) => launch.registerInbox!(cli, seat, cwd, session, teamFile) }
         : {}),
       renameAgent: (current, pane, next) => launch.renameAgent(current, pane, next),
+      ...(launch.reportAgent === undefined ? {} : { reportAgent: launch.reportAgent }),
+      seatStates: () => readState(dir).sessions[session]?.seats ?? null,
       reportDisplayAgent: (current, pane, text) =>
         launch.reportDisplayAgent?.(
           current,
@@ -896,6 +914,7 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
           pane: started.pane,
           ...(started.workspace === undefined ? {} : { workspace: started.workspace }),
           ...(started.cli_session === undefined ? {} : { cli_session: started.cli_session }),
+          ...(started.containment === undefined ? {} : { containment: started.containment }),
           now: now(),
         });
         if ('note' in began) logLine(dir, 'reload', who, began.note, now());
@@ -986,6 +1005,11 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
     if (outcome.launched && !report.dropped.includes(seat.name)) {
       const after = readState(dir).sessions[session]?.seats[seat.name];
       if (after?.stage === 'ready') {
+        if (home !== undefined) {
+          for (const note of await armManagedRestore({
+            root, dir, session, team, only: new Set([seat.name]), sources: { home, launch: sources.launch },
+          })) logLine(dir, 'reload', who, note, now());
+        }
         const summary = `team reload: ${seat.name} reloaded`;
         if (json) {
           writeJson(io, 'team.reload', {

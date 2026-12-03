@@ -16,6 +16,8 @@ import { OWNER_PAGE_HTML, ownerPageRequest, serveOwnerPage, spkiToPoint } from '
 import { OWNER_ACTIONS } from '../src/client/owner-action.ts';
 import { proposeSecurityProfile, readSecurityProfile } from '../src/security/profile.ts';
 import { keyOf } from '../src/store/keys.ts';
+import { writeRuntimeMailboxRecord } from '../src/bus/owner.ts';
+import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 
 const made: string[] = [];
 const servers: Array<{ close: () => void }> = [];
@@ -80,6 +82,18 @@ async function registerPhone(s: Awaited<ReturnType<typeof setup>>, p: ReturnType
 }
 
 describe('owner page', () => {
+  test('shows a runtime route-loss notice apart from requests that can be approved', async () => {
+    const s = await setup();
+    const root = join(s.base, 'team');
+    mkdirSync(root);
+    upsertTeam(s.home, teamIdOf(root), { project: 'fixture', root, session: 'fixture' });
+    const id = 'live-route-loss-aaaaaaaa-0000-4000-8000-000000000101';
+    const text = 'fixture: lead has no live message route';
+    expect(writeRuntimeMailboxRecord({ root, session: 'fixture', home: s.home, to: 'owner', text, id }).ok).toBe(true);
+    const response = await s.call('GET', '/api/state');
+    expect(response.body.notices).toEqual([expect.objectContaining({ id, text })]);
+    expect(response.body.requests).toEqual([]);
+  });
   test('spkiToPoint reads the P-256 point out of SubjectPublicKeyInfo', () => {
     const p = phone();
     expect(spkiToPoint(Buffer.from(p.spki, 'base64url'))).toBe(raw(p.pair.publicKey));
@@ -283,6 +297,11 @@ describe('owner page', () => {
       'development-mode': 'Set the development mode',
       'team-entity-config': "Change an entity's record",
       'team-daemon': 'Change the machine daemon',
+      'team-remote-main': "Add the entity's main orchestrator of another machine",
+      'team-send-grant': 'Issue a send grant',
+      'team-client-grant': 'Issue a client grant',
+      'team-register-reattach': "Re-attach a seat's pane",
+      'team-owner-relaunch': 'Relaunch the owner pane',
     };
     for (const action of OWNER_ACTIONS) {
       const card = ownerPageRequest({
@@ -293,8 +312,8 @@ describe('owner page', () => {
       });
       expect(card.title).toBe(titles[action] ?? '');
       expect(card.description).not.toMatch(/oui|non|Always allow/);
-      // A migration, an entity's record and the machine daemon offer no standing rule.
-      expect(card.onceOnly).toBe(action === 'team-migrate' || action === 'team-entity-config' || action === 'team-daemon');
+      // These approvals have an exact change and offer no standing rule.
+      expect(card.onceOnly).toBe(action === 'team-migrate' || action === 'team-entity-config' || action === 'team-daemon' || action === 'team-remote-main' || action === 'team-send-grant' || action === 'team-client-grant' || action === 'team-register-reattach' || action === 'team-owner-relaunch');
     }
     const migration = ownerPageRequest({
       request_id: `oa_${'cd'.repeat(12)}`,

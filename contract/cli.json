@@ -309,6 +309,153 @@
       "flags": [
         {
           "hidden": false,
+          "name": "--help",
+          "repeatable": false,
+          "takesValue": false
+        },
+        {
+          "hidden": true,
+          "name": "-h",
+          "repeatable": false,
+          "takesValue": false
+        }
+      ],
+      "hidden": false,
+      "name": "alarms",
+      "positionals": [],
+      "subcommands": [
+        {
+          "flags": [
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--json",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "ack",
+          "positionals": [
+            {
+              "name": "id...",
+              "optional": false,
+              "repeatable": false
+            }
+          ],
+          "subcommands": [],
+          "usage": [
+            "team alarms ack <id...> [--json]"
+          ],
+          "who": {
+            "gate": "any-caller",
+            "why": "it marks alarms another machine took; the command refuses a seat, so a seat cannot silence its own team's alarms"
+          }
+        },
+        {
+          "flags": [
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--json",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "export",
+          "positionals": [],
+          "subcommands": [],
+          "usage": [
+            "team alarms export [--json]"
+          ],
+          "who": {
+            "gate": "any-caller",
+            "why": "it prints the alarms this machine keeps for an entity orchestrator on another machine and changes nothing but the read time; the command refuses a seat"
+          }
+        },
+        {
+          "flags": [
+            {
+              "hidden": false,
+              "name": "--from",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--json",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--node",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "pull",
+          "positionals": [],
+          "subcommands": [],
+          "usage": [
+            "team alarms pull [--node <name>] [--from <ssh-target>] [--json]"
+          ],
+          "who": {
+            "gate": "any-caller",
+            "why": "it reads another machine's alarm outbox over this user's own ssh access and writes only alarms whose signature verifies against the pinned machine key, as runtime records in the entity orchestrator's mailbox"
+          }
+        }
+      ],
+      "usage": [
+        "team alarms export [--json]",
+        "team alarms ack <id...> [--json]",
+        "team alarms pull [--node <name>] [--from <ssh-target>] [--json]"
+      ],
+      "who": {
+        "gate": "any-caller",
+        "why": "the verbs move alarms between machines for the entity's orchestrator: export and ack refuse a seat, so no seat reads or silences its own team's alarms; pull writes only alarms whose signature verifies against the pinned machine key"
+      }
+    },
+    {
+      "flags": [
+        {
+          "hidden": false,
           "name": "--general",
           "repeatable": false,
           "takesValue": true
@@ -1507,6 +1654,94 @@
           "flags": [
             {
               "hidden": false,
+              "name": "--client",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--from",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--general",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--json",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--key",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--once",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--ping",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--sink",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--state",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--status",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "bridge",
+          "positionals": [],
+          "subcommands": [],
+          "usage": [
+            "team client bridge --client <grant-file> --key <client.key> --sink <sink.json> --state <dir> [--from <latest|reply-id>] [--once] [--ping]",
+            "team client bridge --status --state <dir> [--json]"
+          ],
+          "who": {
+            "gate": "any-caller",
+            "why": "it reads only the inbox of the client whose owner-signed grant and key it is handed, refuses inside a team pane, and writes to the sink that client configured: the grant, not the caller, is the authority"
+          }
+        },
+        {
+          "flags": [
+            {
+              "hidden": false,
               "name": "--approval",
               "repeatable": false,
               "takesValue": true
@@ -1660,7 +1895,9 @@
         "team client keygen --out <dir> [--json]",
         "team client general-grant --to <client-id> --public-key <client.pub> [--entities <a,b|*>] [--ops <list|all|*>] [--may-issue] [--days <n>] --request [--reason <text>] [--json]",
         "team client general-grant --to <client-id> --public-key <client.pub> [--entities <a,b|*>] [--ops <list|all|*>] [--may-issue] [--days <n>] --approval <id> [--json]",
-        "team client general-grant --to <client-id> --public-key <client.pub> [--entities <a,b|*>] [--ops <list|all|*>] [--may-issue] [--days <n>] --via <grant.json> --key <client.key> [--json]"
+        "team client general-grant --to <client-id> --public-key <client.pub> [--entities <a,b|*>] [--ops <list|all|*>] [--may-issue] [--days <n>] --via <grant.json> --key <client.key> [--json]",
+        "team client bridge --client <grant-file> --key <client.key> --sink <sink.json> --state <dir> [--from <latest|reply-id>] [--once] [--ping]",
+        "team client bridge --status --state <dir> [--json]"
       ],
       "who": {
         "gate": "any-caller",
@@ -1952,6 +2189,18 @@
             },
             {
               "hidden": false,
+              "name": "--dry-run",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--from",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
               "name": "--general",
               "repeatable": false,
               "takesValue": true
@@ -1976,6 +2225,12 @@
             },
             {
               "hidden": false,
+              "name": "--live",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
               "name": "--reason",
               "repeatable": false,
               "takesValue": true
@@ -1983,6 +2238,12 @@
             {
               "hidden": false,
               "name": "--request",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--when-idle",
               "repeatable": false,
               "takesValue": false
             },
@@ -1998,18 +2259,41 @@
           "positionals": [
             {
               "name": "path",
-              "optional": false,
+              "optional": true,
               "repeatable": false
             },
             {
               "name": "value",
-              "optional": false,
+              "optional": true,
+              "repeatable": false
+            },
+            {
+              "name": "effort-path",
+              "optional": true,
+              "repeatable": false
+            },
+            {
+              "name": "level",
+              "optional": true,
+              "repeatable": false
+            },
+            {
+              "name": "assignment",
+              "optional": true,
+              "repeatable": false
+            },
+            {
+              "name": "more-assignments",
+              "optional": true,
               "repeatable": false
             }
           ],
           "subcommands": [],
           "usage": [
             "team config set <path> <value>",
+            "team config set <effort-path> <level> [--dry-run] [--when-idle | --live] [--json]",
+            "team config set <assignment> [<more-assignments>] [--dry-run] [--when-idle | --live] [--json]",
+            "team config set --from <yaml> [--dry-run] [--when-idle | --live] [--json]",
             "team config set <path> <value> --request [--reason <text>] [--json]",
             "team config set <path> <value> --approval <request-id> [--json]",
             "team config set <path> <value> --general <grant.json> --key <client.key> [--json]"
@@ -2096,6 +2380,9 @@
         "team config keys [<level>] [--json]",
         "team config get <path> [--json]",
         "team config set <path> <value>",
+        "team config set <effort-path> <level> [--dry-run] [--when-idle | --live] [--json]",
+        "team config set <assignment> [<more-assignments>] [--dry-run] [--when-idle | --live] [--json]",
+        "team config set --from <yaml> [--dry-run] [--when-idle | --live] [--json]",
         "team config unset <path>",
         "team config set <path> <value> --request [--reason <text>] [--json]",
         "team config set <path> <value> --approval <request-id> [--json]",
@@ -3155,6 +3442,94 @@
       "flags": [
         {
           "hidden": false,
+          "name": "--client",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
+          "name": "--entity",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
+          "name": "--follow",
+          "repeatable": false,
+          "takesValue": false
+        },
+        {
+          "hidden": false,
+          "name": "--general",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
+          "name": "--heartbeat",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
+          "name": "--help",
+          "repeatable": false,
+          "takesValue": false
+        },
+        {
+          "hidden": false,
+          "name": "--json",
+          "repeatable": false,
+          "takesValue": false
+        },
+        {
+          "hidden": false,
+          "name": "--key",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
+          "name": "--kind",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
+          "name": "--since",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
+          "name": "--team",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": true,
+          "name": "-h",
+          "repeatable": false,
+          "takesValue": false
+        }
+      ],
+      "hidden": false,
+      "name": "events",
+      "positionals": [],
+      "subcommands": [],
+      "usage": [
+        "team events --json [--follow] [--since <seq>] [--kind <kinds>] [--team <teams>] [--entity <entity>] [--heartbeat <seconds>]",
+        "team events --client <grant-file> --key <client-key-file> --json [--follow] [--since <seq>] [--kind <kinds>] [--team <teams>] [--heartbeat <seconds>]"
+      ],
+      "who": {
+        "gate": "team-read",
+        "why": "the change feed is a read of the team: a seat on its recorded pane or an approved delegate reads its own team, the owner reads the entity, and a client reads the teams its signed grants carrying events name"
+      }
+    },
+    {
+      "flags": [
+        {
+          "hidden": false,
           "name": "--general",
           "repeatable": false,
           "takesValue": true
@@ -3492,6 +3867,12 @@
         },
         {
           "hidden": false,
+          "name": "--approval",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
           "name": "--approvals",
           "repeatable": false,
           "takesValue": false
@@ -3582,6 +3963,12 @@
         },
         {
           "hidden": false,
+          "name": "--events",
+          "repeatable": false,
+          "takesValue": false
+        },
+        {
+          "hidden": false,
           "name": "--execute",
           "repeatable": false,
           "takesValue": true
@@ -3661,6 +4048,12 @@
         {
           "hidden": false,
           "name": "--public-key",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
+          "name": "--reason",
           "repeatable": false,
           "takesValue": true
         },
@@ -3773,7 +4166,11 @@
         "team grant <seat> --scope <act,...> [--dry-run] [--json]",
         "team grant <seat|@team> --capabilities <cap,...> [--scope <path,...>] [--expires <date>] [--name <stem>] [--dry-run] [--json]",
         "team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] [--dry-run] [--json]",
+        "team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] --request [--reason <text>] [--json]",
+        "team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] --approval <request-id> [--dry-run] [--json]",
         "team grant --client <client-id> --entity <entity> --public-key <file> [--team <team>] [--seat <seat>] [--expires <ISO|never>] [--inbox] [--allow-grant] [--grant-entity <entity,...>] [--grant-project <project-id,...>] [--grant-team <team,...>] [--json]",
+        "team grant --client <client-id> --entity <entity> --public-key <file> [--inbox] --request [--reason <text>] [--json]",
+        "team grant --client <client-id> --entity <entity> --public-key <file> [--inbox] --approval <request-id> [--dry-run] [--json]",
         "team grant --client <client-id> --entity <entity> --public-key <file> --request [--team <team>] [--seat <seat>] [--expires <ISO|never>] [--inbox] [--allow-grant] [--grant-entity <entity,...>] [--grant-project <project-id,...>] [--grant-team <team,...>] [--json]",
         "team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --up [--down] [--expires <ISO|never>] [--json]",
         "team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --up [--down] --request [--expires <ISO|never>] [--json]",
@@ -3781,13 +4178,14 @@
         "team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --down --request [--expires <ISO|never>] [--json]",
         "team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --bundle <default|observer|operator|manager> [--seat <seats>] [--expires <ISO|never>] [--json]",
         "team grant --client <client-id> --entity <entity> --public-key <file> --team <team> [--bundle <default|observer|operator|manager>] --request [--seat <seats>] [--expires <ISO|never>] [--json]",
+        "team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --events [--request] [--expires <ISO|never>] [--json]",
         "team grant --execute <request-id> --code <code> [--approve <once|always>] [--json]",
         "team grant --execute <request-id> [--json]",
         "team grant --answer <request-id> <oui|always|non> [--json]",
         "team grant --deny <request-id> [--json]",
         "team grant --add-owner-seat --team <team> --signer <name> [--entity <entity>] [--json]",
         "team grant --add-owner-signer --signer <name> --type <mac-keystore|webauthn> [--signer-public-key <hex>] [--credential-id <id>] [--rp-id <id>] [--json]",
-        "team grant --approve-as-owner-seat <request-id> <oui|always|non> [--signer <name>] [--assertion <file>] [--at <ISO>] [--json]",
+        "team grant --approve-as-owner-seat <gr_…|oa_…> <oui|always|non> [--signer <name>] [--assertion <file>] [--at <ISO>] [--json]",
         "team grant --owner-seat-inbox [--json]",
         "team grant --approvals [--json]",
         "team grant --revoke-approval <rule-id> [--json]",
@@ -6904,6 +7302,12 @@
       "flags": [
         {
           "hidden": false,
+          "name": "--approval",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
           "name": "--dry-run",
           "repeatable": false,
           "takesValue": false
@@ -6940,6 +7344,18 @@
         },
         {
           "hidden": false,
+          "name": "--reason",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
+          "name": "--request",
+          "repeatable": false,
+          "takesValue": false
+        },
+        {
+          "hidden": false,
           "name": "--session",
           "repeatable": false,
           "takesValue": true
@@ -6962,7 +7378,9 @@
       ],
       "subcommands": [],
       "usage": [
-        "team register <seat> [--session <name>] [--pane <id>] [--dry-run] [--json]"
+        "team register <seat> [--session <name>] [--pane <id>] [--dry-run] [--json]",
+        "team register <seat> --pane <id> --request [--reason <text>] [--json]",
+        "team register <seat> --pane <id> --approval <oa_id> [--dry-run] [--json]"
       ],
       "who": {
         "gate": "owner-or-own-team",
@@ -7134,6 +7552,439 @@
       "who": {
         "gate": "owner-or-leads",
         "why": "the `start` row for a running seat, as `restart`: closing and relaunching one seat is the same act"
+      }
+    },
+    {
+      "flags": [
+        {
+          "hidden": false,
+          "name": "--help",
+          "repeatable": false,
+          "takesValue": false
+        },
+        {
+          "hidden": true,
+          "name": "-h",
+          "repeatable": false,
+          "takesValue": false
+        }
+      ],
+      "hidden": false,
+      "name": "remote-main",
+      "positionals": [],
+      "subcommands": [
+        {
+          "flags": [
+            {
+              "hidden": false,
+              "name": "--as",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--entity",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--from-machine",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--json",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "ack",
+          "positionals": [
+            {
+              "name": "id...",
+              "optional": false,
+              "repeatable": false
+            }
+          ],
+          "subcommands": [],
+          "usage": [
+            "team remote-main ack <id...> --entity <entity> --as <address> --from-machine <name> [--json]"
+          ],
+          "who": {
+            "gate": "any-caller",
+            "why": "admitted as send is; it marks outbox messages the other machine wrote into the orchestrator's mailbox"
+          }
+        },
+        {
+          "flags": [
+            {
+              "hidden": false,
+              "name": "--approval",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--entity",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--from-machine",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--json",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--reason",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--request",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--seat",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "allow",
+          "positionals": [],
+          "subcommands": [],
+          "usage": [
+            "team remote-main allow --entity <entity> --seat <address> --from-machine <name> --request [--reason <text>] [--json]",
+            "team remote-main allow --entity <entity> --seat <address> --from-machine <name> --approval <request-id> [--json]"
+          ],
+          "who": {
+            "gate": "any-caller",
+            "why": "an agent may ask, but the record is written only with --approval on the owner's signed answer to exactly that entity, seat and machine; a plain run writes nothing"
+          }
+        },
+        {
+          "flags": [
+            {
+              "hidden": false,
+              "name": "--as",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--entity",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--from-machine",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--json",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "export",
+          "positionals": [],
+          "subcommands": [],
+          "usage": [
+            "team remote-main export --entity <entity> --as <address> --from-machine <name> [--json]"
+          ],
+          "who": {
+            "gate": "any-caller",
+            "why": "admitted as send is; it prints the main orchestrator outbox of the entity, signed by this machine's key"
+          }
+        },
+        {
+          "flags": [
+            {
+              "hidden": false,
+              "name": "--as",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--entity",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--from-machine",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--json",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--stdin",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "reply",
+          "positionals": [
+            {
+              "name": "id",
+              "optional": false,
+              "repeatable": false
+            },
+            {
+              "name": "message",
+              "optional": true,
+              "repeatable": false
+            }
+          ],
+          "subcommands": [],
+          "usage": [
+            "team remote-main reply <id> [<message>] --entity <entity> --as <address> --from-machine <name> [--stdin] [--json]"
+          ],
+          "who": {
+            "gate": "any-caller",
+            "why": "admitted as send is; it answers a seat that wrote to the main orchestrator outbox"
+          }
+        },
+        {
+          "flags": [
+            {
+              "hidden": false,
+              "name": "--entity",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--json",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "revoke",
+          "positionals": [],
+          "subcommands": [],
+          "usage": [
+            "team remote-main revoke --entity <entity> [--json]"
+          ],
+          "who": {
+            "gate": "any-caller",
+            "why": "it moves the record aside so it admits nothing; the command refuses a seat"
+          }
+        },
+        {
+          "flags": [
+            {
+              "hidden": false,
+              "name": "--as",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--entity",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--from-machine",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--json",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--stdin",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--subject",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "send",
+          "positionals": [
+            {
+              "name": "address",
+              "optional": false,
+              "repeatable": false
+            },
+            {
+              "name": "message",
+              "optional": true,
+              "repeatable": false
+            }
+          ],
+          "subcommands": [],
+          "usage": [
+            "team remote-main send <address> [<message>] --entity <entity> --as <address> --from-machine <name> [--stdin] [--subject <text>] [--json]"
+          ],
+          "who": {
+            "gate": "any-caller",
+            "why": "admitted only for a call over ssh, with no terminal host or agent of this machine between, that names the verified record's entity, seat and machine; the send is the ordinary one, to a declared seat of that entity's teams"
+          }
+        },
+        {
+          "flags": [
+            {
+              "hidden": false,
+              "name": "--entity",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--json",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "show",
+          "positionals": [],
+          "subcommands": [],
+          "usage": [
+            "team remote-main show --entity <entity> [--json]"
+          ],
+          "who": {
+            "gate": "any-caller",
+            "why": "it reads the record and says whether it verifies; it writes nothing"
+          }
+        }
+      ],
+      "usage": [
+        "team remote-main allow --entity <entity> --seat <address> --from-machine <name> --request [--reason <text>] [--json]",
+        "team remote-main allow --entity <entity> --seat <address> --from-machine <name> --approval <request-id> [--json]",
+        "team remote-main show --entity <entity> [--json]",
+        "team remote-main revoke --entity <entity> [--json]",
+        "team remote-main send <address> [<message>] --entity <entity> --as <address> --from-machine <name> [--stdin] [--subject <text>] [--json]",
+        "team remote-main reply <id> [<message>] --entity <entity> --as <address> --from-machine <name> [--stdin] [--json]",
+        "team remote-main export --entity <entity> --as <address> --from-machine <name> [--json]",
+        "team remote-main ack <id...> --entity <entity> --as <address> --from-machine <name> [--json]"
+      ],
+      "who": {
+        "gate": "any-caller",
+        "why": "the entity's main orchestrator of another machine: allow writes its record only on the owner's signed answer, revoke refuses a seat, and send, reply, export and ack admit only a call that arrived over ssh, named in a record that verifies against this machine's owner key"
       }
     },
     {
@@ -7551,6 +8402,12 @@
         },
         {
           "hidden": false,
+          "name": "--quota",
+          "repeatable": false,
+          "takesValue": false
+        },
+        {
+          "hidden": false,
           "name": "--seat",
           "repeatable": false,
           "takesValue": true
@@ -7580,6 +8437,7 @@
       "subcommands": [],
       "usage": [
         "team resume [<name>] [--seat <seat>] [--team <team>] [--all] [--json]",
+        "team resume --quota --seat <seat> [--json]",
         "team resume --client <grant-file> --key <client-key> [--team <team>] [--json]"
       ],
       "who": {
@@ -9617,6 +10475,103 @@
       "who": {
         "gate": "seat-record",
         "why": "a read surface of the Runtime and the modules: any seat with a registry record, and the `read` scope is not enforced in 0.5.0"
+      }
+    },
+    {
+      "flags": [
+        {
+          "hidden": false,
+          "name": "--general",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
+          "name": "--help",
+          "repeatable": false,
+          "takesValue": false
+        },
+        {
+          "hidden": false,
+          "name": "--key",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": true,
+          "name": "--run",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": true,
+          "name": "-h",
+          "repeatable": false,
+          "takesValue": false
+        }
+      ],
+      "hidden": false,
+      "name": "wait",
+      "positionals": [],
+      "subcommands": [
+        {
+          "flags": [
+            {
+              "hidden": false,
+              "name": "--general",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--key",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--repo",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "ci",
+          "positionals": [
+            {
+              "name": "pr",
+              "optional": false,
+              "repeatable": false
+            }
+          ],
+          "subcommands": [],
+          "usage": [
+            "team wait ci <pr> [--repo <owner/name>]"
+          ],
+          "who": {
+            "gate": "owner-or-own-team",
+            "why": "the only verb: a seat of this team records one CI wait and starts its watcher; the owner and any other caller are refused by the command itself"
+          }
+        }
+      ],
+      "usage": [
+        "team wait ci <pr> [--repo <owner/name>]"
+      ],
+      "who": {
+        "gate": "owner-or-own-team",
+        "why": "a seat of this team asks to be told once when CI ends on one pull request: one record in the machine folder and one detached watcher that reads the checks with the seat's own GitHub identity; it writes nothing else and types nothing"
       }
     },
     {

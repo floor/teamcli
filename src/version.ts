@@ -1,4 +1,15 @@
 import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+
+/** The digest of the entire emitted program, written beside the CLI by the build. */
+export function programBuildId(entry: string): string | null {
+  try {
+    const id = readFileSync(join(dirname(realpathSync(entry)), 'build-id'), 'utf8').trim();
+    return /^[0-9a-f]{64}$/.test(id) ? id : null;
+  } catch {
+    return null;
+  }
+}
 
 type Manifest = {
   version: string;
@@ -66,12 +77,27 @@ export function installIdentity(): InstallIdentity {
  *  only for a listener marker that records no identity of its own. */
 export type BuildIdentity = { version: string; build: string | null; builtAt: number; head: string | null };
 
+/** The file that names this build. A helper the program starts from inside its own folder (the
+ *  daemon's chores child) runs another entry file of the same build, so the program's CLI beside
+ *  this module stands for it. An entry outside that folder is read as it is. */
+function programEntry(real: string): string {
+  const { fileURLToPath } = process.getBuiltinModule('node:url');
+  const { sep } = process.getBuiltinModule('node:path');
+  try {
+    const folder = realpathSync(fileURLToPath(new URL('./', import.meta.url)));
+    if (!real.startsWith(`${folder}${sep}`)) return real;
+    return realpathSync(fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? './cli.ts' : './cli.js', import.meta.url)));
+  } catch {
+    return real;
+  }
+}
+
 export function buildIdentity(argv: readonly string[] = process.argv): BuildIdentity {
   const entry = typeof argv[1] === 'string' ? argv[1] : '';
   let build: string | null = null;
   let builtAt = 0;
   try {
-    const real = realpathSync(entry);
+    const real = programEntry(realpathSync(entry));
     // node:crypto is loaded only here, when a build digest is asked for: the thin send client
     // imports this module for `version()` alone and never pays for it.
     const { createHash } = process.getBuiltinModule('node:crypto');

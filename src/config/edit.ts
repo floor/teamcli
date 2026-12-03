@@ -28,6 +28,7 @@ import {
 import { charterGate, passCharterOwner } from '../charter/check.ts';
 import { devModeOwnerLiftAtCwd } from '../dev_mode.ts';
 import { gateVerdict } from '../permissions/who.ts';
+import { leadsOwnTeamAdmits } from '../leads-authority.ts';
 import { findRoot, TEAM_FILE } from '../file/load.ts';
 import { labelPersona, nicknameProblem, SEAT_NAME } from '../file/sections/seats.ts';
 import { readTeamText, teamTextTarget, writeTeamText } from '../file/team-text.ts';
@@ -43,6 +44,8 @@ import { parseYaml, toValue, YamlError, type YamlValue } from '../yaml.ts';
 import { editedRecordText, getAt, parsePath, parseValue, reservedKeyIn, shownValue, withValue, type RecordPath } from './team-record.ts';
 import type { ConfigSources } from '../commands/config.ts';
 import { hostedCommit } from '../host/request-scope.ts';
+import { effortInput, launchEffortWord, writeSeatSettings } from './seat-effort.ts';
+import { modelInput } from './seat-model.ts';
 
 function realRoot(cwd: string): string {
   return findRoot(cwd) ?? resolve(cwd);
@@ -85,13 +88,24 @@ function runEditor(path: string, env: Record<string, string | undefined>): numbe
 export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: ConfigSources = {}): Promise<number> {
   const io = cleanedIo(rawIo);
   const json = hasJsonFlag(argv);
-  const args = readArgs(argv, ['approval', 'general', 'key', 'reason'], ['json', 'request']);
+  const args = readArgs(argv, ['approval', 'general', 'key', 'reason', 'from'], ['json', 'request', 'dry-run', 'when-idle', 'live']);
   const [verb, rawPath, rawValue, extra] = args.rest;
   const usage = (await import('../commands/config.ts')).USAGE;
+  const dry = args.flags.has('dry-run');
+  const idle = args.flags.has('when-idle');
+  const live = args.flags.has('live');
+  const seatEdit = args.error === undefined
+    ? modelInput(args.rest, dry, idle) ?? effortInput(args.rest, args.values.from, dry, idle, io.cwd, live) : null;
+  if (typeof seatEdit === 'string') return usageRefused(io, json, seatEdit, usage);
+  if (live && (idle || seatEdit?.kind !== 'effort')) return usageRefused(io, json, '--live takes only seat effort and cannot be combined with --when-idle', usage);
+  if (seatEdit !== null && (args.flags.has('request') || args.values.approval !== undefined || args.values.general !== undefined || args.values.key !== undefined || args.values.reason !== undefined || (seatEdit.kind === 'model' && args.values.from !== undefined))) {
+    return usageRefused(io, json, `seat ${seatEdit.kind} takes a direct set by an admitted caller`, usage);
+  }
+  if (seatEdit === null && dry) return usageRefused(io, json, '--dry-run takes seat model and version assignments or seat effort settings', usage);
   const wants = verb === 'edit' ? 0 : verb === 'set' ? 2 : 1;
   const given = args.rest.length - 1;
   let why: string | null = args.error ?? null;
-  if (why === null && given !== wants) {
+  if (seatEdit === null && why === null && given !== wants) {
     why = given > wants ? `unexpected "${args.rest[wants + 1] ?? extra}"` : verb === 'set' && given === 1 ? 'a value is required: team config set <path> <value>' : 'a path is required';
   }
   if (why === null && (args.flags.has('request') || args.values.approval !== undefined) && verb !== 'set' && verb !== 'unset') {
@@ -99,12 +113,12 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
   }
   if (why === null && (args.values.general !== undefined) !== (args.values.key !== undefined)) why = '--general and --key go together';
   if (why === null && args.values.general !== undefined && verb !== 'set' && verb !== 'unset') why = '--general takes set or unset';
-  const path = why === null && rawPath !== undefined ? parsePath(rawPath) : [];
+  const path = seatEdit === null && why === null && rawPath !== undefined ? parsePath(rawPath) : [];
   if (why === null && typeof path === 'string') why = path;
   if (why !== null || typeof path === 'string') return usageRefused(io, json, why ?? 'invalid path', usage);
   const home = sources.home ?? homedir();
   const env = sources.env ?? process.env;
-  const seat = path[0] === 'seats' && path[1] !== undefined && !/^\d+$/.test(path[1]) ? path[1] : undefined;
+  const seat = seatEdit?.edits[0]?.seat ?? (path[0] === 'seats' && path[1] !== undefined && !/^\d+$/.test(path[1]) ? path[1] : undefined);
   const binding = addressedTeam(home, io.cwd, seat, io);
   if (binding.kind === 'ambiguous' || binding.kind === 'unreadable') return refuseUnreadable(io, json, binding.message);
   const root = binding.kind === 'bound' ? binding.team.root : realRoot(io.cwd);
@@ -132,6 +146,10 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
     text = readTeamText(file, { home, env });
   } catch (error) {
     return unreadable(io, json, error instanceof Error ? error.message : String(error));
+  }
+  if (seatEdit !== null) {
+    return writeSeatSettings(seatEdit, rawIo, json, { root, file, home, text, source: target.kind, ...(binding.kind === 'bound' ? { binding: binding.team } : {}) }, sources,
+      (seats) => { syncAgentLaunches(home, teamIdOf(root), text, seats, root); });
   }
   const where = target.kind === 'registry' ? "the registry's record" : TEAM_FILE;
   // A reserved name is refused only where the path addresses it as a key the record does not
@@ -185,8 +203,27 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
   let auditRule = 'owner-only';
   let auditClient = rawIo.general?.clientId;
   if (rawIo.general !== undefined) auditRule = `general-grant:${rawIo.general.grantId}`;
+  // A request is checked whole before its card is recorded: a path the record cannot take, or a
+  // record the change would leave invalid, is refused here, and the owner is never asked about it.
+  if (args.flags.has('request') && (verb === 'set' || verb === 'unset') && parsed !== null) {
+    const value: YamlValue | undefined = verb === 'set' ? parseValue(rawValue as string) : undefined;
+    const pre = withValue(parsed, path, value);
+    if (!pre.ok) {
+      refuse(io, json, 'config', { id: 'config.path', message: `${rawPath}: ${pre.why}; nothing was written and no request was recorded`, repair: null });
+      // exit: config.path
+      return 1;
+    }
+    if (pre.changed) {
+      const after = validateTeamFile(editedRecordText(text, path, value, pre.root).text, { home, root });
+      if (!after.ok) {
+        refuse(io, json, 'config', { id: 'config.invalid', message: `the change does not validate, and no request was recorded: ${after.errors.map((p) => (p.line ? `line ${p.line}: ` : '') + p.message).join('; ')}`, repair: null });
+        // exit: config.invalid
+        return 1;
+      }
+    }
+  }
   if (args.flags.has('request') || args.values.approval !== undefined) {
-    const step = ownerSeatStep('config', 'team-config', argv, { request: args.flags.has('request'), approval: args.values.approval, dry: false, json, reason: args.values.reason }, io, { home, root, ...(sources.now ? { now: sources.now } : {}), ...(sources.ownerSeatStore ? { ownerSeatStore: sources.ownerSeatStore } : {}), ...(sources.present !== undefined ? { present: sources.present } : {}) }, [root]);
+    const step = ownerSeatStep('config', 'team-config', argv, { request: args.flags.has('request'), approval: args.values.approval, dry: false, json, reason: args.values.reason, devGate: path[0] === 'trust' ? 'trust' : 'record' }, io, { home, root, ...(sources.now ? { now: sources.now } : {}), ...(sources.ownerSeatStore ? { ownerSeatStore: sources.ownerSeatStore } : {}), ...(sources.present !== undefined ? { present: sources.present } : {}) }, [root]);
     if (step.kind === 'requested') {
       // exit: config.approval-requested
       return 0;
@@ -253,7 +290,10 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
     // `team restart` makes when it revives that seat. Every other key, verb and seat keeps the
     // owner door. This allowance is the team's own power, not dev mode's: it takes no warning
     // and leaves no audit line, and it reaches no further than the one key it names.
-    if (!isOwner(caller) && !liftsStopped(caller, verb, path, rawIo, root, home, sources)) {
+    const ownTeam = isOwner(caller) ? null : leadEditsOwnRecord(caller, verb, path, rawIo, root, home, sources);
+    if (ownTeam !== null) {
+      auditRule = `leads-own-team:${ownTeam}`;
+    } else if (!isOwner(caller) && !liftsStopped(caller, verb, path, rawIo, root, home, sources)) {
       const message = `only the owner edits the team's record, from a terminal outside herdr; this call is ${describeCaller(caller)}`;
       // Dev mode's owner admission for exactly this gate, read through the one resolver the
       // sibling owner-only writers use: a placed orchestrator continues with the warning and
@@ -341,6 +381,15 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
   const namesAfter = validateTeamFile(next, { home, root });
   if (namesAfter.ok) {
     const namesBefore = validateTeamFile(text, { home, root });
+    if (!isOwner(callerOf(rawIo)) && !seatApproved && namesBefore.ok && namesAfter.team.seats.some((seat) => {
+      const before = namesBefore.team.seats.find((row) => row.name === seat.name);
+      if (seat.effort !== undefined && before?.effort !== seat.effort) return true;
+      if (seat.launch === before?.launch) return false;
+      const level = launchEffortWord(seat);
+      return level !== null && (before === undefined || launchEffortWord(before) !== level);
+    })) {
+      return usageRefused(io, json, 'set effort with named seats.<seat>.effort settings', usage);
+    }
     const names = nicknameChangeGate({
       home,
       teamId: teamIdOf(root),
@@ -549,6 +598,42 @@ function syncSeatNames(
  * map admits it in. Every other key, verb, seat and caller is not this allowance and keeps the
  * owner door.
  */
+/**
+ * The team's own record is the team's (`leads.authority`, default `own-team`): its placed lead
+ * and operator set and unset its rules, seats, labels and launch lines with no owner card and no
+ * dev mode, on every machine (owner, 2026-11-27: "a lead should be able to edit its own team even
+ * when dev mode is off"). `trust` and the `orchestrator` key stay the owner's, as does every
+ * other team's record: the proof is this record's own seat on the pane its state records.
+ * `owner-asks` restores the owner door. Returns the admitted role, or null.
+ */
+function leadEditsOwnRecord(
+  caller: Caller,
+  verb: string | undefined,
+  path: RecordPath,
+  io: Pick<Io, 'env' | 'stdinIsTTY' | 'caller' | 'callerSources'>,
+  root: string,
+  home: string,
+  sources: ConfigSources,
+): 'lead' | 'operator' | null {
+  if ((verb !== 'set' && verb !== 'unset') || caller.kind !== 'seat') return null;
+  if (path.length === 0 || path[0] === 'trust' || path[0] === 'orchestrator' || path[0] === 'coordinator') return null;
+  const loaded = readTeamConfig(root, { home, ...(sources.env === undefined ? {} : { env: sources.env }) });
+  if (!loaded.ok) return null;
+  const dir = join(root, '.agents');
+  const judged = judgeCallerIn(io, dir, loaded.team);
+  const admitted = leadsOwnTeamAdmits({
+    caller: judged.caller,
+    team: loaded.team,
+    teamFile: loaded.team,
+    at: standingOf(dir, judged.session, judged.caller),
+    home,
+    root,
+    command: 'config',
+    now: sources.now?.() ?? new Date(),
+  });
+  return admitted?.role ?? null;
+}
+
 function liftsStopped(
   caller: Caller,
   verb: string | undefined,

@@ -76,7 +76,7 @@ import type { ReminderSpec } from '../reminder/run.ts';
 import { readRemindersState } from '../reminder/state.ts';
 import { reminderStatus, type ReminderReading } from '../reminder/status.ts';
 import { pidAlive } from '../state.ts';
-import { version as installedVersion, gitHead as installedGitHead } from '../version.ts';
+import { version as installedVersion, gitHead as installedGitHead, programBuildId } from '../version.ts';
 
 export const USAGE = `Usage: team daemon status [--json]
        team daemon run [--root <folder>] [--started-by <source>] [--presence] [--watch] [--send-server]
@@ -1643,6 +1643,7 @@ export async function runDaemon(argv: string[], rawIo: Io, sources: DaemonComman
       reminderHosted: hosted,
       version: sources.version ?? installedVersion(),
       gitHead: sources.gitHead === undefined ? installedGitHead() : sources.gitHead,
+      buildId: programBuildId(sources.program?.entry ?? process.argv[1] ?? ''),
       onFatal: (why: string) => {
         fatalWhy = why;
         endRun?.();
@@ -1700,6 +1701,14 @@ export async function runDaemon(argv: string[], rawIo: Io, sources: DaemonComman
           log: (line) => appendDaemonLog(home, line, sources.now?.() ?? new Date()),
         })
       : null;
+    // Alarms kept on another machine for an entity orchestrator here, pulled while an
+    // entity names that machine in its alarm-sources policy. Nothing runs without one.
+    const alarmPull = await import('../daemon/alarm-pull.ts');
+    const alarmPuller = alarmPull.startAlarmPuller({
+      configured: () => alarmPull.alarmPullConfigured(home, sources.now?.() ?? new Date()),
+      pull: alarmPull.realAlarmPull(home),
+      log: (line) => appendDaemonLog(home, line, sources.now?.() ?? new Date()),
+    });
     let disarm = (): void => {};
     if (fatalWhy === null) {
       await new Promise<void>((settle) => {
@@ -1710,6 +1719,7 @@ export async function runDaemon(argv: string[], rawIo: Io, sources: DaemonComman
       io.stderr(`team daemon: ${fatalWhy}\n`);
     }
     disarm();
+    alarmPuller.stop();
     await sendServer?.stop();
     await machine.close();
     appendDaemonLog(home, 'daemon stopped', sources.now?.() ?? new Date());

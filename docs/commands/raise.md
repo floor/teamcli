@@ -50,7 +50,7 @@ The line is the lead's: the orchestrator's seat, or a seat the team file marks `
 | any other seat | nothing: `team raise: only the orchestrator's seat or a lead's raises to the owner; this call is <name>` |
 | an agent-run CLI | nothing: `team raise: only the orchestrator's seat or a lead's raises to the owner; this call is unplaced (it is run by an agent (claude) outside herdr)` |
 | a lead's seat, when the state records no pane for it | nothing: `team raise: no pane is recorded for seat <name> in this session: a lead stops that seat and runs \`team up\`` |
-| a lead's seat on a pane the state doesn't record for it | nothing: `team raise: the state records pane <recorded> for seat <name> in this session, not the pane this call is on: a lead stops the team and starts it again (\`team down\`, then \`team up\`)` |
+| a lead's seat on a pane the state doesn't record for it | nothing: `team raise: the state records pane <recorded> for seat <name> in this session, not the pane this call is on: a lead stops the team and starts it again (\`team down\`, then \`team up\`; \`team down --abandon\` first where that stop leaves the seat)` |
 
 ## Flags
 
@@ -74,7 +74,7 @@ The line is the lead's: the orchestrator's seat, or a seat the team file marks `
 | `team raise: <why the team file did not load>` | 2 |
 | `team raise: only the orchestrator's seat or a lead's raises to the owner; this call is <caller>` | 1 |
 | `team raise: no pane is recorded for seat <name> in this session: a lead stops that seat and runs \`team up\`` | 1 |
-| `team raise: the state records pane <recorded> for seat <name> in this session, not the pane this call is on: a lead stops the team and starts it again (\`team down\`, then \`team up\`)` | 1 |
+| `team raise: the state records pane <recorded> for seat <name> in this session, not the pane this call is on: a lead stops the team and starts it again (\`team down\`, then \`team up\`; \`team down --abandon\` first where that stop leaves the seat)` | 1 |
 | `team raise: ten raises have reached the owner today; this <kind> line was not delivered` | 1 |
 | `team raise: the event log can't be read: <why>`, `the event log can't be written: <why>`, or `the owner's record can't be written: <why>` | 1 |
 

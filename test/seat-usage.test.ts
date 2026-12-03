@@ -36,16 +36,18 @@ const UNREAD = "no money cost was read from this seat's screen this run";
 const SEAT: Caller = { kind: 'seat', name: 'lead', pane: 'w1:p1', session: 'acme-web' };
 
 describe('a seat’s spend is its own', () => {
-  test('a screen no CLI profile recognizes reads no cost and is not an unread pane, beside a seat whose status line printed one', () => {
+  test('a screen no CLI profile recognizes reads no cost and is not an unread pane, beside a seat whose status line printed one', async () => {
     // What the packed run showed: the observer reads both panes, the claude-code row yields its
     // measured cost stamped with the run, and the grok screen yields nothing — not a zero, not a
     // borrowed figure, and not a "pane could not be read" note either, because it was read.
     const machine = {
+      machineAccounts: [],
       teams: [{
         kind: 'team',
         root: '/mine',
         usage: {
           session: 'acme-web',
+          accounts: [],
           seatAccounts: [
             { seat: 'lead', cli: 'claude-code', account: 'anthropic', pane: 'w1:p1' },
             { seat: 'mystery', cli: 'grok', account: 'xai', pane: 'w2:p1' },
@@ -57,10 +59,10 @@ describe('a seat’s spend is its own', () => {
     } as unknown as MachineUsage;
     const screens: Record<string, string> = { 'w1:p1': REAL_SCREEN, 'w2:p1': GROK_SCREEN };
     const reads: string[] = [];
-    const live = observeQuota(machine, { full: false, mine: '/mine' }, {
+    const live = await observeQuota(machine, { full: false, mine: '/mine' }, {
       now: NOW.getTime(),
       pane: (pane) => { reads.push(pane); return screens[pane] ?? null; },
-      usage: () => { throw new Error('no seat here runs a CLI with a usage command'); },
+      usage: () => ({ failure: 'interactive' }),
     });
     // Only the two seats the state records a pane for are read, once each.
     expect(reads).toEqual(['w1:p1', 'w2:p1']);
@@ -76,7 +78,7 @@ describe('a seat’s spend is its own', () => {
     }]);
     // The grok screen printed no window and no money figure; it is still an answered pane.
     expect(live.observations.map((one) => `${one.account}/${one.window}`)).toEqual(['anthropic/session', 'anthropic/weekly']);
-    expect(live.notes).toEqual([]);
+    expect(live.notes).toEqual([{ why: 'xai usage via grok unavailable (requires interactive /usage)', count: 1 }]);
   });
 
   test('one run’s report gives the measured spend to the seat that printed it, and `unknown` with its reason to an unrecognized CLI and a seat with no state record', async () => {

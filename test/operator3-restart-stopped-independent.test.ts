@@ -128,18 +128,14 @@ const ordinaryLeadEdits = [
   ['unset', 'seats.paused.leads'],
 ];
 for (const args of ordinaryLeadEdits) for (const dev of [false, true]) {
-  test(`ordinary config ${args.join(' ')} ${dev ? 'uses the established dev-mode lift' : 'requires the owner'}`, () => underRegistry(async () => {
+  // The team's own record is its lead's (owner, 2026-11-27): the ordinary edit is admitted with
+  // dev mode on or off, as the team's own power, with no dev-mode warning.
+  test(`ordinary config ${args.join(' ')} is the own lead's; dev mode ${dev}`, () => underRegistry(async () => {
     const w = world(dev, args[1] === 'seats.paused.leads' ? '    leads: false\n' : ''), before = w.text(), io = w.io(lead);
     const exit = await runConfig(args, io.value, { home: w.home, now, env: io.value.env, present: false });
-    if (dev) {
-      expect(exit).toBe(0);
-      expect(io.output()).toContain('warning:'); expect(io.output()).toContain('dev mode continues');
-      const audit = readFileSync(join(w.dir, LOG_FILE), 'utf8');
-      expect(audit).toContain('config'); expect(audit).toContain('captain'); expect(audit).toContain('dev mode');
-    } else {
-      expect(exit).not.toBe(0); expect(w.text()).toBe(before);
-      expect(io.output()).not.toContain('dev mode continues');
-    }
+    expect(exit).toBe(0);
+    expect(w.text()).not.toBe(before);
+    expect(io.output()).not.toContain('dev mode continues');
   }));
 }
 for (const args of [['unset', 'seats.paused.launch'], ['unset', 'seats.missing.stopped']]) {

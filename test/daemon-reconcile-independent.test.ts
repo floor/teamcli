@@ -158,21 +158,23 @@ test('the persisted heartbeat advances during the initial reconciliation of 2200
     if (passSettled) return;
     const state = readDaemonState(w.home);
     if (state.kind !== 'ok') return;
-    const entry = state.state.roots.find(root => root.root === w.root);
-    if (entry === undefined) return;
-    beats.add(state.state.heartbeatAt);
-    if (entry.firstPass?.running === true) passSeen = true;
-    if (entry.firstPass?.running === false) passSettled = true;
+    const firstPass = state.state.roots.find(root => root.root === w.root)?.firstPass;
+    if (firstPass?.running === true) {
+      passSeen = true;
+      beats.add(state.state.heartbeatAt);
+    }
+    if (firstPass?.running === false) passSettled = true;
   }, 2);
   try {
     await machine(w, { sendStart: async () => ({ kind: 'already-running', socketPath: join(w.base, 'unused-send.sock'), pid: process.pid }) });
-    await until(() => passSettled, 30_000);
+    // Keep the 2,200 actual appends. Their durable writes can take over 40 seconds on CI.
+    await until(() => passSettled, 120_000);
     expect(passSeen).toBe(true);
     expect(beats.size).toBeGreaterThanOrEqual(2);
     expect(events(w).filter(event => event.payload.kind === 'message.arrived' && event.payload.record_id.startsWith('bulk-'))).toHaveLength(2200);
     expect(w.paneEffects()).toBe(0);
   } finally { clearInterval(observer); }
-}, 40_000);
+}, 150_000);
 
 test('an unchanged pass reads no drop or signed-record bytes a second time', async () => {
   const w = world();
@@ -426,24 +428,30 @@ for (const mode of ['sync', 'async'] as const) {
 
 test('a contended event lock lets timers run and its append lands after the timer releases it', async () => {
   const w = world();
-  const state = driver.createReconcileState?.() as AsyncOptions['state'];
+  const state = reconcile.createReconcileState();
   const options = { ...w.options, state, sliceMs: 0, appendRetryMs: 600 };
   expect((await driver.reconcilePassAsync!(options)).ok).toBe(true);
   drop(w, 'contended-record');
   const unlock = holdEventLock(w);
   let ticks = 0;
-  const timer = setInterval(() => { ticks += 1; }, 5);
-  const writer = setTimeout(unlock, 75);
+  const timer = setInterval(() => {
+    // Count turns only once the writer has actually found the lock held. The same timer
+    // releases it so a delayed event loop cannot run the unlock ahead of the second tick.
+    if (state.deferred.length === 0) return;
+    ticks += 1;
+    if (ticks === 2) unlock();
+  }, 5);
   const began = performance.now();
   let result: ReconcileResult;
   try { result = await driver.reconcilePassAsync!(options); }
-  finally { clearInterval(timer); clearTimeout(writer); unlock(); }
+  finally { clearInterval(timer); unlock(); }
   const elapsed = performance.now() - began;
   expect(elapsed).toBeLessThan(1500);
   expect(ticks).toBeGreaterThanOrEqual(2);
   expect(result.ok).toBe(true);
   if (!result.ok) throw new Error(result.reason);
   expect(result.raised.some(event => event.payload.record_id === 'contended-record')).toBe(true);
+  expect(events(w).filter(event => event.payload.record_id === 'contended-record')).toHaveLength(1);
 }, 15_000);
 
 async function bus(w: World) {
@@ -457,17 +465,23 @@ async function bus(w: World) {
 test('a bus writes nothing after close resolves while its reconciliation was in flight', async () => {
   const w = world();
   const first = await bus(w);
-  for (let n = 0; n < 200; n += 1) drop(w, 'close-flight-' + String(n).padStart(3, '0'));
-  const running = first.reconcileNow();
-  await first.close();
+  const records = ['close-flight-a', 'close-flight-b', 'close-flight-c'];
+  for (const id of records) drop(w, id);
+  const unlock = holdEventLock(w);
+  let running: Promise<SignedEventRecord[]>;
+  try {
+    running = first.reconcileNow();
+    await first.close();
+  } finally { unlock(); }
   const atClose = events(w);
+  expect(atClose.some(event => records.includes(event.payload.record_id))).toBe(false);
   await running;
   await new Promise(resolve => setTimeout(resolve, 25));
   expect(events(w)).toEqual(atClose);
   // Cancellation may leave records for the next process. A new bus must recover all of them,
   // exactly once, rather than claiming that close completed a pass it deliberately stopped.
   const replacement = await bus(w);
-  expect(events(w).filter(event => event.payload.record_id.startsWith('close-flight-'))).toHaveLength(200);
+  expect(events(w).filter(event => event.payload.record_id.startsWith('close-flight-')).map(event => event.payload.record_id).sort()).toEqual(records);
   expect(await replacement.reconcileNow()).toEqual([]);
 });
 

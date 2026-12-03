@@ -45,3 +45,23 @@ test('daemon and inbox identity readers both report null without a packaged comm
   expect(identity.installIdentity().head).toBeNull();
   expect(identity.buildIdentity([]).head).toBeNull();
 });
+
+test('a helper started from inside the program has the build of its CLI', async () => {
+  const identity = await readers({});
+  const src = join(fixtures[0]!, 'src');
+  writeFileSync(join(src, 'cli.ts'), '// the cli\n');
+  mkdirSync(join(src, 'daemon'));
+  writeFileSync(join(src, 'daemon', 'entry.ts'), '// a helper\n');
+  const cli = identity.buildIdentity(['bun', join(src, 'cli.ts')]);
+  expect(cli.build).toMatch(/^[0-9a-f]{16}$/);
+  expect(identity.buildIdentity(['bun', join(src, 'daemon', 'entry.ts')]).build).toBe(cli.build);
+});
+
+test('an entry outside the program keeps its own digest', async () => {
+  const identity = await readers({});
+  const root = fixtures[0]!;
+  writeFileSync(join(root, 'src', 'cli.ts'), '// the cli\n');
+  writeFileSync(join(root, 'other.ts'), '// another program\n');
+  expect(identity.buildIdentity(['bun', join(root, 'other.ts')]).build)
+    .not.toBe(identity.buildIdentity(['bun', join(root, 'src', 'cli.ts')]).build);
+});

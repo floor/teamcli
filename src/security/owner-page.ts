@@ -14,6 +14,7 @@
 // Every API call carries the per-run token from the link and must come to Host localhost:<port>.
 
 import { msg } from '../client/grant-messages.ts';
+import { ownerRouteNotices } from '../bus/owner.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { clearOwnerPageLink, writeOwnerPageLink } from '../client/owner-page-link.ts';
@@ -22,7 +23,7 @@ import { addOwnerSigner, answerDeadline, deferralUntil, ownerSeatMessages, owner
 import { grantCard, ownerActionCard, ownerActionDetails, teamCreateCard, teamCreateDetails } from '../client/approval-card.ts';
 import { actionRequestsFolder, approveTeamCreate, readTeamCreateRecord, TEAM_CREATE_ID_PATTERN, TEAM_CREATE_TTL_MS, teamCreateSummary, type TeamCreateParams } from '../client/team-create.ts';
 import { approveOwnerAction, EXACT_ANSWER_ACTIONS, OWNER_ACTION_ID_PATTERN, OWNER_ACTION_TTL_MS, OWNER_ACTIONS, ownerActionSummary, readOwnerActionRecord, type OwnerAction, type OwnerActionParams } from '../client/owner-action.ts';
-import { answerChoiceOf, approveAsOwnerSeat, deferUntilOf, GRANT_REQUEST_ID_PATTERN, GRANT_REQUEST_TTL_MS, grantRequestsFolder, pendingGrantPrompt } from '../client/emission.ts';
+import { answerChoiceOf, approveAsOwnerSeat, boundGrantCard, deferUntilOf, GRANT_REQUEST_ID_PATTERN, GRANT_REQUEST_TTL_MS, grantRequestsFolder, pendingGrantPrompt } from '../client/emission.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { writeFileSync } from '../host/guarded-fs.ts';
 import { openRequestLink } from '../client/request-link.ts';
@@ -65,6 +66,7 @@ export type OwnerPageRequest = {
   change?: string;
   /** Approve once and Deny only. Migrations, and grants a standing rule cannot cover. */
   onceOnly: boolean;
+  ownerRelaunch?: true;
   /**
    * The record, folded under the card: request id, repository, HEAD, bound arguments, hashes. It
    * is never a card line; the card carries at most three plain lines.
@@ -99,7 +101,7 @@ function isTeamCreate(summary: unknown): summary is TeamCreateParams {
   return typeof summary === 'object' && summary !== null && (summary as { kind?: string }).kind === 'team-create';
 }
 
-type GrantCard = { text?: string; master?: boolean; up?: unknown; expires?: string | null };
+type GrantCard = { text?: string; master?: boolean; up?: unknown; expires?: string | null; onceOnly?: boolean };
 
 function isGrantCard(summary: unknown): summary is GrantCard {
   return typeof summary === 'object' && summary !== null && typeof (summary as { text?: unknown }).text === 'string';
@@ -128,8 +130,9 @@ export function ownerPageRequest(message: { request_id: string; text?: string; k
     // A migration, an entity's record and the machine daemon are answered once or denied: no
     // standing rule is offered for them.
     const onceOnly = params.actions.some((action) => MIGRATION_ACTIONS.has(action) || EXACT_ANSWER_ACTIONS.has(action));
+    const ownerRelaunch = params.actions.length === 1 && params.actions[0] === 'team-owner-relaunch';
     const details = ownerActionDetails({ request_id: id, params, ...(hash === undefined ? {} : { params_sha256: hash }) });
-    return { id, text, title: card.title, description: card.question, ...(card.scope === undefined ? {} : { scope: card.scope }), ...(card.change === undefined ? {} : { change: card.change }), onceOnly, details: details.join('\n') };
+    return { id, text, title: card.title, description: card.question, ...(card.scope === undefined ? {} : { scope: card.scope }), ...(card.change === undefined ? {} : { change: card.change }), onceOnly, ...(ownerRelaunch ? { ownerRelaunch: true as const } : {}), details: details.join('\n') };
   }
   if (kind === 'team-create-confirmation' || isTeamCreate(summary)) {
     if (!isTeamCreate(summary)) return unknown(strippedPrompt(text));
@@ -139,7 +142,7 @@ export function ownerPageRequest(message: { request_id: string; text?: string; k
   }
   if (kind === 'grant-confirmation' || id.startsWith('gr_')) {
     const grant = isGrantCard(summary) ? summary : null;
-    const onceOnly = grant !== null && (grant.master === true || grant.up != null || grant.expires === null);
+    const onceOnly = grant !== null && (grant.onceOnly === true || grant.master === true || grant.up != null || grant.expires === null);
     const prompt = grantPrompt ?? (typeof (summary as { prompt?: unknown } | null)?.prompt === 'string' ? (summary as { prompt: string }).prompt : null);
     const card = grantCard({ prompt: prompt ?? msg('card.grant.question'), ...(grant?.master === true ? { master: true } : {}), ...(grant?.up != null ? { up: true } : {}) });
     const full = grant?.text ?? strippedPrompt(text);
@@ -152,6 +155,9 @@ export function ownerPageRequest(message: { request_id: string; text?: string; k
 export function ownerPageHandler(options: OwnerPageOptions & { port: number; token: string }) {
   const { home, store, token } = options;
   const now = options.now ?? (() => new Date());
+  const instance = randomBytes(12).toString('hex');
+  const html = OWNER_PAGE_HTML.replace('const pageInstance = "";', `const pageInstance = "${instance}";`);
+  const registrationMs = 5 * 60_000;
   const registrations = new Map<string, number>();
   const pendingAnswers = new Map<string, { at: Date; challenge: string; shown?: string }>();
 
@@ -230,6 +236,12 @@ export function ownerPageHandler(options: OwnerPageOptions & { port: number; tok
   ): { ok: true; choice: 'later'; until: string; notice: string } | { ok: false; why: string } => {
     const resolved = recordWindow(id);
     if (resolved === null) return { ok: false, why: `request ${id} has no readable record to defer` };
+    if (OWNER_ACTION_ID_PATTERN.test(id)) {
+      const request = readOwnerActionRecord(home, id);
+      if (typeof request !== 'string' && request.params.actions.includes('team-owner-relaunch')) {
+        return { ok: false, why: 'a relaunch request has a fixed expiry. Approve once or deny it' };
+      }
+    }
     if (via.expect !== undefined && (resolved.window.params_sha256 !== via.expect || currentHash(id) !== via.expect)) return { ok: false, why: msg('page.changed') };
     if (!(answerDeadline(home, resolved.folder, id, resolved.window, store, at, ttlOf(id), resolved.entity) > at.getTime())) {
       return { ok: false, why: `request ${id} expired at ${resolved.window.expires_at}` };
@@ -327,6 +339,11 @@ export function ownerPageHandler(options: OwnerPageOptions & { port: number; tok
       const text = `Team request ${id}: ${teamCreateSummary(record.params)}`;
       return { ...ownerPageRequest({ request_id: id, kind: 'team-create-confirmation', text, summary: record.params, params_sha256: record.params_sha256 }), shown: record.params_sha256 };
     }
+    const bound = boundGrantCard(home, id, now());
+    if (bound !== null) {
+      const text = `Grant request ${id}: ${bound.summary.text}`;
+      return { ...ownerPageRequest({ request_id: id, kind: 'grant-confirmation', text, summary: bound.summary }, bound.prompt), shown: bound.hash };
+    }
     const card = ownerPageRequest(m, GRANT_REQUEST_ID_PATTERN.test(id) ? pendingGrantPrompt(home, id, now(), webauthnSignerName()) : null);
     const shown = currentHash(id);
     return shown === null ? card : { ...card, shown };
@@ -349,12 +366,27 @@ export function ownerPageHandler(options: OwnerPageOptions & { port: number; tok
         .filter((m) => SHOWN_KINDS.has((m as { kind?: string }).kind ?? ''))
         .filter((m) => !answeredOrHidden(m.request_id))
         .map((m) => ({ ...pageCard(m as { request_id: string; text?: string; kind?: string; summary?: unknown }), defer: deferChoices() })),
+      notices: ownerRouteNotices(home),
       rp_id: OWNER_PAGE_RP_ID,
     };
   };
 
   const routes: Record<string, (body: Record<string, unknown>) => { status: number; body: unknown }> = {
-    'GET /api/state': () => ({ status: 200, body: state() }),
+    'GET /api/state': () => ({ status: 200, body: { ...state(), instance } }),
+    'POST /api/relaunch/touch-id': (b) => {
+      const id = String(b.id ?? '');
+      const request = readOwnerActionRecord(home, id);
+      if (typeof request === 'string' || request.params.actions.length !== 1 || request.params.actions[0] !== 'team-owner-relaunch') {
+        return { status: 400, body: { error: 'this is not an owner-pane relaunch request' } };
+      }
+      if (typeof b.shown !== 'string' || request.params_sha256 !== b.shown) {
+        return { status: 409, body: { error: msg('page.changed') } };
+      }
+      const signer = readOwnerSeat(home)?.signers.find((one) => one.type === 'mac-keystore');
+      if (signer === undefined) return { status: 400, body: { error: 'no Touch ID signer on the owner seat' } };
+      const result = approveOwnerAction(home, id, String(b.word ?? ''), store, now(), { signer: signer.name, expect: b.shown });
+      return result.ok ? { status: 200, body: { ok: true, choice: result.choice } } : { status: 400, body: { error: result.why } };
+    },
     'POST /api/register/options': () => {
       if (readOwnerSeat(home) === null) return { status: 409, body: { error: 'no owner seat yet: the orchestrator runs team owner-seat setup first' } };
       const challenge = randomBytes(32).toString('base64url');
@@ -371,7 +403,7 @@ export function ownerPageHandler(options: OwnerPageOptions & { port: number; tok
         return { status: 400, body: { error: 'no client data' } };
       }
       const issued = registrations.get(clientData.challenge ?? '');
-      if (clientData.type !== 'webauthn.create' || issued === undefined || now().getTime() - issued > 5 * 60_000) return { status: 400, body: { error: 'the registration is not for a challenge this page issued' } };
+      if (clientData.type !== 'webauthn.create' || issued === undefined || now().getTime() - issued > registrationMs) return { status: 400, body: { error: 'the registration is not for a challenge this page issued' } };
       registrations.delete(clientData.challenge!);
       const point = spkiToPoint(Buffer.from(String(b.publicKey ?? ''), 'base64url'));
       if (point === null) return { status: 400, body: { error: 'the passkey is not a P-256 key (ES256)' } };
@@ -466,7 +498,7 @@ export function ownerPageHandler(options: OwnerPageOptions & { port: number; tok
     return { status: 404, body: { error: 'not found' } };
   };
 
-  return async (req: IncomingMessage, res: ServerResponse) => {
+  const handle = async (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
     const send = (status: number, body: unknown, type = 'application/json') => {
       res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store', 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer' });
@@ -495,7 +527,7 @@ export function ownerPageHandler(options: OwnerPageOptions & { port: number; tok
       }
     }
     if (url.searchParams.get('t') !== token) return send(403, { error: 'missing or wrong page token' });
-    if (req.method === 'GET' && url.pathname === '/') return send(200, OWNER_PAGE_HTML, 'text/html; charset=utf-8');
+    if (req.method === 'GET' && url.pathname === '/') return send(200, html, 'text/html; charset=utf-8');
     const route = routes[`${req.method} ${url.pathname}`];
     if (route === undefined) return send(404, { error: 'not found' });
     let body: Record<string, unknown> = {};
@@ -515,9 +547,16 @@ export function ownerPageHandler(options: OwnerPageOptions & { port: number; tok
       return send(500, { error: String((error as Error).message ?? error) });
     }
   };
+  const busy = () => {
+    const at = now().getTime();
+    return [...registrations.values()].some((issued) => at - issued <= registrationMs)
+      || [...pendingAnswers.values()].some((answer) => at - answer.at.getTime() <= 120_000)
+      || [...linkSessions.values()].some((session) => session.until > at && !answeredOrHidden(session.id));
+  };
+  return Object.assign(handle, { busy });
 }
 
-export function serveOwnerPage(options: OwnerPageOptions): Promise<{ server: Server; url: string; port: number; token: string }> {
+export function serveOwnerPage(options: OwnerPageOptions): Promise<{ server: Server; url: string; port: number; token: string; busy: () => boolean }> {
   const token = options.token ?? randomBytes(18).toString('base64url');
   hostedCommit('node:http.createServer');
   const server = createServer();
@@ -526,11 +565,17 @@ export function serveOwnerPage(options: OwnerPageOptions): Promise<{ server: Ser
     server.listen(options.port ?? 7391, '127.0.0.1', () => {
       const address = server.address();
       const port = typeof address === 'object' && address !== null ? address.port : (options.port ?? 7391);
-      server.on('request', ownerPageHandler({ ...options, port, token }));
+      const handle = ownerPageHandler({ ...options, port, token });
+      let active = 0;
+      server.on('request', (req, res) => {
+        active++;
+        res.once('close', () => { active--; });
+        return handle(req, res);
+      });
       const link = { pid: process.pid, port, url: `http://localhost:${port}/?t=${token}` };
       writeOwnerPageLink(options.home, link);
       server.on('close', () => clearOwnerPageLink(options.home, link));
-      resolve({ server, url: link.url, port, token });
+      resolve({ server, url: link.url, port, token, busy: () => active !== 0 || handle.busy() });
     });
   });
 }
@@ -549,6 +594,7 @@ button{font-size:16px;padding:.6em 1em;margin:.3em .3em .3em 0;border-radius:8px
 .hint{color:#555;font-size:14px;margin:.6em 0;white-space:pre-wrap}.card p{margin:.4em 0}#log{color:#555;white-space:pre-wrap}</style></head>
 <body><h1>Owner seat</h1><p id="profile"></p><div id="cards"></div><p id="log"></p>
 <script>
+const pageInstance = "";
 const t = new URLSearchParams(location.search).get('t');
 const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');
 const unb64u = (s) => Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/') + '==='.slice((s.length+3)%4)), c => c.charCodeAt(0));
@@ -570,6 +616,11 @@ async function register() {
 }
 async function signProfile() { const a = await assertOver(S.proposal.challenge); const r = await api('POST', '/api/profile/sign', a); log('Profile signed. ' + r.profile); load(); }
 async function answer(card, word) {
+  if (card.ownerRelaunch && S.seat.signers.some(s => s.type === 'mac-keystore')) {
+    log('Confirm with Touch ID on the Mac…');
+    const r = await api('POST', '/api/relaunch/touch-id', { id: card.id, word, shown: card.shown });
+    log('Answer saved: ' + r.choice); load(); return;
+  }
   const first = S.seat.signers.find(s => s.type === 'webauthn');
   const id = card.id;
   const ch = await api('POST', '/api/team-create/challenge', { id, word, credentialId: first.credential_id, shown: card.shown });
@@ -582,7 +633,12 @@ let stamp = '';
 async function load() {
   if (busy) return;
   const next = await api('GET', '/api/state');
-  const mark = JSON.stringify([next.profile, next.proposal, (next.requests || []).map(r => r.id + '\\n' + (r.title || '') + '\\n' + r.onceOnly + '\\n' + (r.description || '') + '\\n' + (r.scope || '') + '\\n' + (r.change || '') + '\\n' + (r.details || '') + '\\n' + r.text + '\\n' + (r.shown || '')), next.seat]);
+  if (busy) return;
+  if (next.instance && pageInstance !== next.instance) {
+    location.reload();
+    return;
+  }
+  const mark = JSON.stringify([next.profile, next.proposal, (next.requests || []).map(r => r.id + '\\n' + (r.title || '') + '\\n' + r.onceOnly + '\\n' + (r.description || '') + '\\n' + (r.scope || '') + '\\n' + (r.change || '') + '\\n' + (r.details || '') + '\\n' + r.text + '\\n' + (r.shown || '')), next.seat, next.notices]);
   S = next;
   if (mark === stamp) return;
   stamp = mark;
@@ -590,16 +646,23 @@ async function load() {
   const cards = document.getElementById('cards'); cards.innerHTML = '';
   const esc = (s) => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
   const card = (html) => { const d = document.createElement('div'); d.className = 'card'; d.innerHTML = html; cards.appendChild(d); return d; };
+  for (const n of S.notices || []) card('<b>Message delivery</b><p>' + esc(n.text) + '</p><p class="hint">' + esc(n.at) + '</p>');
   if (!S.seat) { card('No owner seat yet. Ask the orchestrator to run setup.'); return; }
   const hasPasskey = S.seat.signers.some(s => s.type === 'webauthn');
   const reg = card('<b>Passkey</b>: ' + (hasPasskey ? 'saved.' : 'none yet.') + '<br><button>Add a passkey (iPhone or Mac)</button>'); reg.querySelector('button').onclick = run(register);
   if (S.proposal && hasPasskey) { const d = card('<b>Proposed security profile</b>: ' + esc(S.proposal.profile) + ' until ' + esc(S.proposal.expires) + '<br><button>Approve with my passkey</button>'); d.querySelector('button').onclick = run(signProfile); }
   if (hasPasskey && S.requests.length === 0) card('<p class="hint">${msg('page.no_pending')}</p>');
   for (const r of S.requests) {
-    if (!hasPasskey) break;
+    if (!hasPasskey && !(r.ownerRelaunch && S.seat.signers.some(s => s.type === 'mac-keystore'))) continue;
     // The card is at most three plain lines; the record is only in the fold. The request id is
     // in the fold too, never beside the title.
     const scope = (r.change ? '<p><b>' + esc(r.change) + '</b></p>' : '') + (r.scope ? '<p class="hint">' + esc(r.scope) + '</p>' : '');
+    if (r.ownerRelaunch) {
+      const details = '<details><summary>Details</summary><p class="hint">' + esc(r.details || '') + '</p></details>';
+      const d = card('<b>' + esc(r.title) + '</b><p>' + esc(r.description) + '</p>' + scope + details + '<button data-w="oui">Relaunch when idle</button><button data-w="non">Deny</button>');
+      d.querySelectorAll('button').forEach(btn => btn.onclick = run(() => answer(r, btn.dataset.w)));
+      continue;
+    }
     if (r.id.startsWith('gr_')) {
       const always = r.onceOnly ? '' : '<button data-w="always">${msg('page.always_allow')}</button>';
       const details = '<details><summary>${msg('page.details')}</summary><p class="hint">' + esc(r.details || '') + '</p></details>';

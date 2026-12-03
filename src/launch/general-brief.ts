@@ -126,6 +126,8 @@ export type CurrentBriefClaim = {
   pane?: string;
   pane_root_pid?: number;
   superseded: readonly string[];
+  /** The seat holds this brief in its standing instructions: no read of it is owed. */
+  carried?: true;
 };
 
 export function currentBriefClaim(claim: BriefRecord | undefined): CurrentBriefClaim | null {
@@ -145,7 +147,27 @@ export function currentBriefClaim(claim: BriefRecord | undefined): CurrentBriefC
     ...(claim.pane === undefined ? {} : { pane: claim.pane }),
     ...(claim.pane_root_pid === undefined ? {} : { pane_root_pid: claim.pane_root_pid }),
     superseded: claim.superseded ?? [],
+    ...(claim.carried === true ? { carried: true as const } : {}),
   };
+}
+
+/**
+ * Marks the seat's current brief as carried by the launch that just ran with it in its standing
+ * instructions. Only a claim of this build's own brief text is marked: another text is not what
+ * the instructions hold, and stays mail. False when nothing was marked; the brief then stays
+ * unread and the watch wakes the seat for it, as for any launch.
+ */
+export function markBriefCarried(dir: string, session: string, seat: string): boolean {
+  try {
+    return updateState(dir, (state) => {
+      const claim = state.sessions[session]?.briefs?.[seat];
+      if (claim === undefined || claim.sha256 !== GENERAL_BRIEF_SHA256) return false;
+      claim.carried = true;
+      return true;
+    }, { writeWhen: (marked) => marked });
+  } catch {
+    return false;
+  }
 }
 
 /** The three fields a record, a claim and a read receipt are compared on. */

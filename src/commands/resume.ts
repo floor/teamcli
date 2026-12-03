@@ -20,6 +20,7 @@ import { plainLine } from '../launch/plain.ts';
 import { logLine } from '../log.ts';
 import { hasJsonFlag, writeJson, writeJsonError } from '../output/index.ts';
 import { resolveTargets, type PauseTarget, type TargetFailure } from '../pause/targets.ts';
+import { clearAccountQuotaHold, quotaSeat } from '../quota/account-hold.ts';
 import { pauseText, stopText, updateState, type PauseRecord } from '../state.ts';
 
 // `team resume` clears the team's pause and restarts the queue: from that instant `team next`
@@ -34,6 +35,10 @@ claims and the watch nudges again. <name> is a seat the current folder's team de
 registered team's name, project or id; --seat and --team say which one a name that is both means.
 --all is every registered team. A seat's resume leaves a team-wide pause standing, and a team's
 resume leaves seats paused on their own. The owner or the team's orchestrator runs it.
+
+       team resume --quota --seat <seat> [--json]
+
+Clears the named seat's quota hold, including peers on the same explicitly declared account.
 
        team resume --client <grant-file> --key <client-key> [--team <team>] [--json]
 
@@ -64,7 +69,7 @@ type Outcome =
 export async function runResume(argv: string[], io: Io, sources: ResumeSources = realResumeSources): Promise<number> {
   let out = cleanedIo(io);
   const json = hasJsonFlag(argv);
-  const args = readArgs(argv, ['seat', 'client', 'key', 'team'], ['all', 'json']);
+  const args = readArgs(argv, ['seat', 'client', 'key', 'team'], ['all', 'json', 'quota']);
   if (args.error) return invocation(out, args.error, json);
   const clientProblem = clientFormProblem(args.values, 'team resume --client <grant-file> --key <client-key-file>', { ownTeam: true })
     ?? (args.values.client !== undefined && (args.rest.length > 0 || args.flags.has('all'))
@@ -82,6 +87,8 @@ export async function runResume(argv: string[], io: Io, sources: ResumeSources =
     team = plainLine(args.values.team).trim();
     if (team === '') return invocation(out, '--team needs a team name', json);
   }
+  const quota = args.flags.has('quota');
+  if (quota && seat === undefined) return invocation(out, '--quota requires --seat <seat>', json);
   if (args.values.client !== undefined && seat !== undefined) return invocation(out, '--client resumes the one team its grant names and takes no --seat', json);
   if (all && seat !== undefined) return invocation(out, '--all and --seat can\'t be used together', json);
   if (all && team !== undefined) return invocation(out, '--all and --team can\'t be used together', json);
@@ -156,6 +163,34 @@ export async function runResume(argv: string[], io: Io, sources: ResumeSources =
     if (stood !== null) {
       auditClientRefusal('resume', clientRun.grant, stood, now);
       return clientRefused(out, json, stood);
+    }
+  }
+  if (quota) {
+    const entry = judged[0];
+    const declared = entry?.target.team.seats.find((one) => one.name === entry.target.seat);
+    if (entry === undefined || declared === undefined) return invocation(out, '--quota requires a declared seat', json);
+    const { target, by, session } = entry;
+    try {
+      const hold = clearAccountQuotaHold(sources.home ?? homedir(), quotaSeat(target.root, session, declared), now.getTime());
+      if (hold === undefined) {
+        const message = `no quota hold for ${declared.name}`;
+        if (json) writeJsonError(out, 'resume.not-paused', message, null, 1, undefined, notice);
+        else out.stderr(`team resume: ${message}\n`);
+        // exit: resume.not-paused
+        return 1;
+      }
+      const summary = `cleared quota hold for ${hold.shared ? 'account' : 'seat'} ${hold.account}`;
+      logLine(target.dir, 'resume', by, summary, now);
+      if (json) writeJson(out, 'team.resume', {
+        format: 1, dry_run: false, status: 'quota-cleared', action_summary: summary, project: target.team.project,
+        session, target: 'seat', value: declared.name, quota: { name: hold.account, scope: hold.shared ? 'account' : 'seat' },
+        ...(notice === undefined ? {} : { notice }),
+      });
+      else out.stdout(`${summary}\n`);
+      // exit: resume.resumed
+      return 0;
+    } catch (error) {
+      return ioRefuse(out, error instanceof Error ? error.message : String(error), json, notice);
     }
   }
   const outcomes: Outcome[] = [];

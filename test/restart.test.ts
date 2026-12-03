@@ -1,6 +1,10 @@
 import { execFileSync } from 'node:child_process';
+import type { StopIo } from '../src/launch/stop-signal.ts';
+import { exitedStopIo, stopIoFor } from './helpers/stop-io.ts';
+import { runUp } from '../src/commands/up.ts';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { readScreen } from '../src/watch/screen.ts';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import type { Caller, CallerSources } from '../src/caller.ts';
 import { standingOf } from '../src/caller.ts';
@@ -30,6 +34,7 @@ import { setRoster, teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { placedCallerTeam, teamBinding } from '../src/registry/binding.ts';
 import { registerLaunch } from '../src/registry/sync.ts';
 import { approvalOf } from '../src/approve/approval.ts';
+import { cliWordList } from '../src/profiles/profile.ts';
 import { unverifiedRecordSentence } from '../src/approve/unverified-record.ts';
 import { recordedGeneration } from '../src/store/keys.ts';
 import { approvalStanding, storePath, writeApproval } from '../src/store/store.ts';
@@ -42,23 +47,20 @@ import { assertJsonErrorShape, assertMatchesOutputSchema } from './helpers/outpu
 
 const NOW = new Date('2026-10-16T02:00:00Z');
 const IDLE = CLAUDE_IDLE;
-// The old pane's own Codex screens: idle before the stop, its composer holding `/exit` after the
-// one text this scene types. Captured from codex 0.161.0, the version its launch line declares.
+// The old pane's own Codex screen: idle until the stop signals its CLI (nothing is typed into it).
+// Captured from codex 0.161.0, the version its launch line declares.
 const CODEX_OLD_IDLE = readFileSync(new URL('./fixtures/codex/0.161.0/idle.txt', import.meta.url), 'utf8');
-const CODEX_EXIT_TYPED = readFileSync(new URL('./fixtures/codex/0.161.0/exit-typed.txt', import.meta.url), 'utf8');
 // The same screen naming this scene's recipe: model GPT Sol, version 6.1.
 const CODEX_NEW_IDLE = CODEX_OLD_IDLE.replace('gpt-5.6-terra', 'gpt-6.1-sol').replace('GPT-5.6-Terra', 'GPT-6.1-Sol');
 // Cursor's own idle screen, captured from cursor-agent 2026.10.01: the relaunched pane must draw
 // a prompt this version reads as ready for a cursor seat to have launched.
 const CURSOR_IDLE = readFileSync(new URL('./fixtures/cursor/2026.10.01/idle.txt', import.meta.url), 'utf8');
-// Antigravity's own screens: idle before the stop, `/exit` in the composer after the one text
-// this scene types. The footer names Gemini Flash 3.8, the model this scene's file declares.
+// Antigravity's own idle screen, until the stop signals its CLI. The footer names Gemini Flash
+// 3.8, the model this scene's file declares.
 const AGY_IDLE = readFileSync(new URL('./fixtures/antigravity/1.2.16/idle.txt', import.meta.url), 'utf8');
-const AGY_EXIT_TYPED = readFileSync(new URL('./fixtures/antigravity/1.2.16/exit-typed.txt', import.meta.url), 'utf8');
 const AGY_CONVERSATION = 'b4b1b021-e8af-4213-9b7e-470b233b712f';
 // Grok's own screens. The idle footer names Grok 4.7, the model this scene's file declares.
 const GROK_IDLE = readFileSync(new URL('./fixtures/grok/1.0.52/idle.txt', import.meta.url), 'utf8');
-const GROK_EXIT_TYPED = readFileSync(new URL('./fixtures/grok/1.0.52/exit-typed.txt', import.meta.url), 'utf8');
 const GROK_SESSION = '7c2e9a14-6b0d-4f83-9a21-0d5e8c3b71a6';
 
 const TEAM_YAML = `format: 1
@@ -425,6 +427,8 @@ function makeHarness(
      *  seat whose name is another team's own (the main orchestrator's, for one). */
     workerName?: string;
     workerScreen?: 'idle' | 'working' | 'permission' | 'unsent' | 'unknown';
+    /** The running pane's whole screen, read by the shipped profile. */
+    workerText?: string;
     /** The text the unsent box draws, when `workerScreen` is `unsent`. */
     workerDraft?: string;
     workerSession?: string;
@@ -444,11 +448,11 @@ function makeHarness(
   } = {},
 ): {
   sources: RestartSources;
-  did: { typed: string[]; pasted: string[]; closed: string[]; created: number; runs: string[] };
+  did: { typed: string[]; pasted: string[]; closed: string[]; created: number; runs: string[]; signals: string[] };
 } {
-  const did = { typed: [] as string[], pasted: [] as string[], closed: [] as string[], created: 0, runs: [] as string[] };
+  const did = { typed: [] as string[], pasted: [] as string[], closed: [] as string[], created: 0, runs: [] as string[], signals: [] as string[] };
   let workerAlive = opts.initialRunning ?? true;
-  let boxedText = opts.workerScreen === 'unsent' ? claudeBox(opts.workerDraft ?? 'draft') : claudeBox('');
+  let boxedText = opts.workerScreen === 'unsent' ? claudeBox(opts.workerDraft ?? 'draft') : opts.workerText ?? claudeBox('');
   let shelled = false;
   // The delivered rules line is this seat's first turn: a CLI whose rules arrive as a message
   // (Codex's line cannot carry them) starts working once Enter takes it.
@@ -507,6 +511,17 @@ function makeHarness(
     stopSession: () => true,
     deleteSession: () => true,
     kill: () => true,
+    // The stop types nothing: it signals the worker's verified CLI, which leaves to its shell.
+    stopIo: stopIoFor(fixture.dir, {
+      running: (pane) => pane !== 'pane-old' || (workerAlive && !shelled),
+      end: (pane) => { if (pane === 'pane-old') shelled = true; },
+      signals: did.signals,
+      // The process name the scene's foreground reports: the CLI it declares.
+      name: opts.foregroundArgv0 ?? 'claude',
+      // The pane's pids as the scene's own launch reads them: a host-restored pane runs pids
+      // its record does not name, and the restart's proof is made on this reading.
+      processes: (pane, session) => upLaunch.processInfo?.(session, pane),
+    }),
     sleep: async () => {},
     now: () => NOW,
   };
@@ -603,6 +618,7 @@ function makeHarness(
     workspaces: () => currentAgents().map((a) => ({ id: a.workspace })),
     alive: () => true,
     screen: () => {
+      if (opts.workerText !== undefined) return readScreen('claude-code', opts.workerText);
       if (screenKind === 'working') return { kind: 'working' };
       if (screenKind === 'permission') return { kind: 'permission' };
       if (screenKind === 'unsent') return { kind: 'unsent' };
@@ -672,6 +688,230 @@ describe('the fixture temp folder', () => {
 });
 
 describe('team restart <seat>', () => {
+  test.each(['launch shell', 'recorded process', 'legacy launch record', 'legacy foreign group', 'provisional launch', 'provisional other pane', 'dry run', 'rename retry', 'live name holder', 'shell draft', 'wrong sandbox', 'no sandbox', 'other worktree', 'changed process'] as const)(
+    'recovers an unnamed Linux Grok launch from a stale name (%s)', async (evidence) => {
+      const fixture = makeFixture(GROK_TEAM_YAML);
+      const cwd = join(fixture.base, 'worker-tree');
+      mkdirSync(cwd);
+      const sandbox = 'team-seat-acme-worker';
+      const grok = { shell: 400, shellBirth: 100, after: 110, cwd, sandbox, group: 410, groupBirth: 111, pid: 411, birth: 112 };
+      const saved = evidence === 'recorded process' || evidence === 'changed process';
+      const legacy = evidence === 'legacy launch record' || evidence === 'legacy foreign group';
+      updateState(fixture.dir, (state) => {
+        const session = (state.sessions.acme ??= emptySession());
+        session.seats.lead = { stage: 'ready', pane: 'pane-lead', workspace: 'ws-lead' };
+        session.worktrees.worker = { path: cwd, branch: 'fix/worker', setup: 'ok' };
+        session.seats.worker = { stage: 'launched', pane: 'pane-recorded', workspace: 'ws-recorded',
+          pane_shell: 400, pane_shell_start: 7, start_cwd: cwd,
+          ...(evidence === 'provisional launch' || evidence === 'provisional other pane' ? {
+            launch_attempt: { token: 'interrupted', file: fixture.file,
+              ...(evidence === 'provisional other pane' ? { prior: { pane: 'pane-foreign', file: fixture.file } } : {}) },
+          } : {}),
+          ...(saved ? { launched: { shell: 400, cli: [410], grok } } : legacy
+            ? { launched: { shell: 400, cli: [evidence === 'legacy foreign group' ? 409 : 410], cli_start: [7] } } : {}) };
+      });
+      const before = readState(fixture.dir).sessions.acme?.seats.worker;
+      const { sources, did } = makeHarness(fixture, { doctorVersion: '1.0.52' });
+      sources.autoOrder = () => null;
+      let oldNamed = true;
+      let named = false;
+      const effects: string[] = [];
+      const launch = sources.upLaunch;
+      const oldList = sources.agents;
+      sources.agents = (session) => [
+        ...(oldList(session) ?? []).filter((row) => row.pane !== 'pane-old'),
+        { name: oldNamed ? 'worker' : null, agent: 'grok', pane: 'pane-old', workspace: 'ws-old', status: 'idle', cwd },
+        { name: named ? 'worker' : null, agent: 'grok', pane: 'pane-recorded', workspace: 'ws-recorded', status: 'idle', cwd },
+      ];
+      launch.agents = sources.agents;
+      launch.workspacePanes = (_session, workspace) => workspace === 'ws-recorded' ? ['pane-recorded'] : ['pane-old'];
+      launch.paneCwd = () => cwd;
+      launch.processStartOf = () => 7;
+      launch.processInfo = (_session, pane) => pane === 'pane-recorded' ? { shell: 400, foreground: [410] }
+        : pane === 'pane-old' ? { shell: 300, foreground: [evidence === 'live name holder' ? 301 : 300] } : null;
+      launch.grokProcesses = {
+        ticks: () => 200,
+        process: (pid) => {
+          if (pid === 400) return { pid, name: 'zsh', ppid: 2, group: 400, session: 400, foreground: 410, birth: 100 };
+          if (pid === 410) return { pid, name: 'bwrap', ppid: 400, group: 410, session: 400, foreground: 410, birth: 111 };
+          if (pid === 411) return { pid, name: 'grok-1.0.92-lin', ppid: 410, group: 410, session: 400, foreground: 410,
+            birth: evidence === 'changed process' ? 113 : 112 };
+          return null;
+        },
+        children: (pid) => pid === 410 ? [411] : [],
+        cwd: () => evidence === 'other worktree' ? fixture.root : cwd,
+        realpath: (path) => path,
+      };
+      const prompt = '~/worker-tree\n❯ ';
+      const marker = evidence === 'no sandbox' ? '' : `sandbox:${evidence === 'wrong sandbox' ? 'team-seat-other-worker' : sandbox}\n`;
+      launch.paneText = (_session, pane) => pane === 'pane-recorded' ? `${marker}${GROK_IDLE}`
+        : evidence === 'shell draft' ? `${prompt}draft` : prompt;
+      sources.screenText = (session, pane) => launch.paneText(session, pane) ?? undefined;
+      launch.clearAgentName = (_session, pane) => { effects.push(`clear ${pane}`); oldNamed = false; return true; };
+      launch.renameAgentResult = (_session, pane) => {
+        effects.push(`name ${pane}`);
+        if (evidence === 'rename retry' && effects.length === 2) return { ok: false, code: 'agent_not_found' };
+        named = true;
+        return { ok: true };
+      };
+
+      const makeIo = () => testIo(fixture.root, { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'acme' });
+      if (evidence === 'rename retry') {
+        const first = makeIo();
+        expect(await runRestart(['worker'], first, sources)).toBe(1);
+        expect(first.err).toContain('agent_not_found');
+        expect(readState(fixture.dir).sessions.acme?.seats.worker).toEqual(before);
+      }
+      const io = makeIo();
+      const dry = evidence === 'dry run';
+      const adopt = evidence === 'launch shell' || evidence === 'recorded process' || evidence === 'legacy launch record' || evidence === 'provisional launch' || evidence === 'rename retry';
+      expect(await runRestart(dry ? ['worker', '--dry-run'] : ['worker'], io, sources), io.err).toBe(adopt || dry ? 0 : 1);
+      expect(effects).toEqual(adopt ? ['clear pane-old', 'name pane-recorded', ...(evidence === 'rename retry' ? ['name pane-recorded'] : [])] : []);
+      if (dry) expect(io.out).toContain('adopt the live Grok launch');
+      expect({ typed: did.typed, signals: did.signals, closed: did.closed, created: did.created, runs: did.runs })
+        .toEqual({ typed: [], signals: [], closed: [], created: 0, runs: [] });
+      const after = readState(fixture.dir).sessions.acme?.seats.worker;
+      if (adopt) {
+        expect(io.out).toContain('adopted the live Grok launch');
+        expect(after?.launch_attempt).toBeUndefined();
+        expect(after).toMatchObject({ pane: 'pane-recorded', stage: 'ready', launched: { grok: { pid: 411, group: 410 } } });
+      } else {
+        expect(after).toEqual(before);
+      }
+    },
+  );
+
+  test.each(['empty', 'draft', 'empty with old launch record'] as const)('a wrapped Grok restart preserves its launch through the name handoff (%s)', async (oldPrompt) => {
+    const fixture = makeFixture(GROK_TEAM_YAML);
+    const empty = oldPrompt !== 'draft';
+    const cwd = join(fixture.base, 'worker-tree');
+    mkdirSync(cwd);
+    updateState(fixture.dir, (state) => {
+      const session = (state.sessions.acme ??= emptySession());
+      session.seats.lead = { stage: 'ready', pane: 'pane-lead', workspace: 'ws-lead' };
+      session.worktrees.worker = { path: cwd, branch: 'fix/worker', setup: 'ok' };
+      session.seats.worker = { stage: 'launched', pane: 'pane-recorded', workspace: 'ws-recorded',
+        pane_shell: 400, pane_shell_start: 7, start_cwd: cwd,
+        ...(oldPrompt === 'empty with old launch record' ? { launched: { shell: 400, cli: [409], cli_start: [7] } } : {}) };
+    });
+    const { sources, did } = makeHarness(fixture, { doctorVersion: '1.0.52' });
+    let started = false;
+    let named = false;
+    const cleared: string[] = [];
+    const launch = sources.upLaunch;
+    const oldList = sources.agents;
+    sources.agents = (session) => {
+      const entries = (oldList(session) ?? []).filter((row) => row.pane !== 'pane-old');
+      if (!cleared.length) entries.push({ name: 'worker', agent: 'grok', pane: 'pane-old', workspace: 'ws-old', status: 'idle', cwd });
+      if (started) entries.push({ name: named ? 'worker' : null, agent: 'grok', pane: 'pane-recorded', workspace: 'ws-recorded', status: 'idle', cwd });
+      return entries;
+    };
+    launch.agents = sources.agents;
+    launch.workspacePanes = (_session, workspace) => workspace === 'ws-recorded' ? ['pane-recorded'] : ['pane-old'];
+    launch.paneCwd = () => cwd;
+    launch.processStartOf = () => 7;
+    launch.processInfo = (_session, pane) => pane === 'pane-recorded' ? { shell: 400, foreground: [started ? 410 : 400] }
+      : pane === 'pane-old' ? { shell: 300, foreground: [300] } : null;
+    launch.grokProcesses = {
+      ticks: () => 110,
+      process: (pid) => {
+        if (pid === 400) return { pid, name: 'zsh', ppid: 2, group: 400, session: 400, foreground: started ? 410 : 400, birth: 100 };
+        if (started && pid === 410) return { pid, name: 'bwrap', ppid: 400, group: 410, session: 400, foreground: 410, birth: 111 };
+        if (started && pid === 411) return { pid, name: 'grok-1.0.92-lin', ppid: 410, group: 410, session: 400, foreground: 410, birth: 112 };
+        return null;
+      },
+      children: (pid) => pid === 410 ? [411] : [],
+      cwd: () => cwd,
+      realpath: (path) => path,
+    };
+    const prompt = '~/worker-tree\n❯ ';
+    launch.paneText = (_session, pane) => pane === 'pane-recorded' && started ? `sandbox:team-seat-acme-worker\n${GROK_IDLE}`
+      : pane === 'pane-old' && oldPrompt === 'draft' ? prompt + 'draft' : prompt;
+    sources.screenText = (session, pane) => launch.paneText(session, pane) ?? undefined;
+    launch.foreground = () => started ? ['bwrap'] : ['zsh'];
+    launch.shellBack = (_session, pane) => pane === 'pane-old' || !started;
+    launch.seatLaunch = (_session, pane, command, _expected, beforeSend) => {
+      expect(pane).toBe('pane-recorded');
+      beforeSend?.(400, 7);
+      did.runs.push(command);
+      started = true;
+      return { sent: true };
+    };
+    launch.clearAgentName = (_session, pane) => { cleared.push(pane); return true; };
+    launch.renameAgentResult = () => {
+      if (cleared.length === 0) return { ok: false, code: 'agent_name_taken', message: 'agent name worker is already used' };
+      named = true;
+      return { ok: true };
+    };
+    const io = testIo(fixture.root, { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'acme' });
+    expect(await runRestart(['worker'], io, sources), io.err).toBe(empty ? 0 : 1);
+    expect(cleared).toEqual(empty ? ['pane-old'] : []);
+    expect(did.runs).toHaveLength(1);
+    expect({ typed: did.typed, signals: did.signals, closed: did.closed, created: did.created })
+      .toEqual({ typed: [], signals: [], closed: [], created: 0 });
+    const held = readState(fixture.dir).sessions.acme?.seats.worker;
+    expect(held).toMatchObject({ pane: 'pane-recorded', stage: empty ? 'ready' : 'launched',
+      launched: { grok: { pid: 411, group: 410 } } });
+    expect(held?.launch_attempt).toBeUndefined();
+    if (empty) expect(io.out).toContain('retired its dead launch record and started Grok fresh');
+    if (oldPrompt === 'draft') {
+      expect(io.err).toContain('agent_name_taken: agent name worker is already used');
+      expect(io.err).not.toContain('did not reach a ready prompt');
+    }
+  });
+
+  test.each(['shell', 'live', 'unreadable', 'draft', 'launch refusal'] as const)('the lead repairs a launch shell only with safe evidence (%s)', async (evidence) => {
+    const fixture = makeFixture();
+    const folder = join(fixture.home, '.config', 'team', 'lobby', 'worker');
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    updateState(fixture.dir, (state) => {
+      const session = (state.sessions.acme ??= emptySession());
+      session.seats.lead = { stage: 'ready', pane: 'pane-lead', workspace: 'ws-lead' };
+      session.seats.worker = { stage: 'launched', pane: 'pane-recorded', workspace: 'ws-recorded', pane_shell: 400, pane_shell_start: 7, start_cwd: folder };
+    });
+    const { sources, did } = makeHarness(fixture);
+    const before = readState(fixture.dir).sessions.acme?.seats.worker;
+    const prompt = '~/acme\n❯ ';
+    let started = false;
+    let named = false;
+    const priorList = sources.agents;
+    sources.agents = (session) => {
+      const list = priorList(session) ?? [];
+      if (started) list.push({ name: named ? 'worker' : null, agent: 'claude-code', pane: 'pane-recorded', workspace: 'ws-recorded', status: 'idle', cwd: folder });
+      return list;
+    };
+    sources.upLaunch.agents = sources.agents;
+    sources.upLaunch.workspacePanes = (_session, workspace) => workspace === 'ws-recorded' ? ['pane-recorded'] : ['pane-old'];
+    sources.upLaunch.processStartOf = () => 7;
+    sources.upLaunch.processInfo = (_session, pane) => pane === 'pane-recorded' ? { shell: 400, foreground: [started ? 401 : 400] }
+      : pane === 'pane-old' && evidence !== 'unreadable' ? { shell: 300, foreground: [evidence === 'live' ? 301 : 300] } : null;
+    sources.upLaunch.paneText = (_session, pane) => pane !== 'pane-recorded' ? prompt
+      : started ? IDLE : evidence === 'draft' ? `${prompt}some text` : prompt;
+    sources.screenText = (session, pane) => sources.upLaunch.paneText(session, pane) ?? undefined;
+    sources.upLaunch.shellBack = (_session, pane) => pane === 'pane-recorded' ? !started : pane === 'pane-old';
+    sources.upLaunch.paneRun = (_session, pane, command) => {
+      expect(pane).toBe('pane-recorded');
+      did.runs.push(command);
+      if (evidence === 'launch refusal') return false;
+      started = true;
+      return true;
+    };
+    sources.upLaunch.renameAgent = (_session, pane) => {
+      expect(pane).toBe('pane-recorded');
+      named = true;
+      return true;
+    };
+    const io = testIo(fixture.root, { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'acme' });
+    expect(await runRestart(['worker'], io, sources), io.err).toBe(evidence === 'shell' ? 0 : 1);
+    expect(did.runs).toHaveLength(evidence === 'shell' || evidence === 'launch refusal' ? 1 : 0);
+    expect(did.signals).toEqual([]);
+    expect(did.closed).toEqual([]);
+    expect(did.created).toBe(0);
+    const after = readState(fixture.dir).sessions.acme?.seats.worker;
+    if (evidence === 'shell') expect(after).toMatchObject({ pane: 'pane-recorded', stage: 'ready' });
+    else expect(after).toEqual(before);
+  });
+
   test('a seat whose CLI exits back to its shell is relaunched in the same pane, keeping its sidebar place', async () => {
     // Owner, 2026-11-13: a restarted seat moved to the end of the sidebar, because the restart
     // closed its workspace and opened a new one. A clean exit now leaves the pane at its shell and
@@ -687,21 +927,98 @@ describe('team restart <seat>', () => {
     });
     const { sources, did } = makeHarness(fixture);
     let exited = false;
-    const typeText = sources.launch!.typeText;
-    sources.launch!.typeText = (session, pane, text) => { if (text === '/exit') exited = true; return typeText(session, pane, text); };
+    // The stop types nothing: the moment the worker's CLI is signalled is its exit.
+    const stopIo = sources.launch!.stopIo!;
+    sources.launch!.stopIo = (session, pane, seat) => {
+      const io = stopIo(session, pane, seat);
+      return { ...io, signal: (pid, signal) => { exited = true; return io.signal(pid, signal); } };
+    };
     // Before the exit the CLI is in front; after it only the shell (pid 300) is, until the
     // relaunch runs in the same pane and a new CLI (302) is in front again.
     sources.upLaunch.processInfo = () => (exited && did.runs.length === 0 ? { shell: 300, foreground: [300] } : { shell: 300, foreground: [exited ? 302 : 301] });
+    sources.upLaunch.paneText = (_session, pane) => (pane === 'pane-old' && exited && did.runs.length === 0 ? '~/acme\n❯ ' : IDLE);
     sources.upLaunch.workspacePanes = (_session, workspace) => (workspace === 'ws-old' ? ['pane-old'] : []);
     const io = testIo(fixture.root, { kind: 'owner' });
 
     const code = await runRestart(['worker'], io, sources);
     expect(code, io.err).toBe(0);
-    expect(did.typed).toContain('/exit');
+    // Nothing is typed for the stop: the CLI got SIGTERM.
+    expect(did.typed).toEqual([]);
+    expect(did.signals.some((one) => one.endsWith(':SIGTERM'))).toBe(true);
     expect(did.closed).toEqual([]);
     expect(did.created).toBe(0);
     expect(readState(fixture.dir).sessions.acme?.seats.worker?.pane).toBe('pane-old');
     expect(readState(fixture.dir).sessions.acme?.seats.worker?.start_cwd).toBe(folder);
+  });
+
+  for (const [name, at] of [
+    ['a draft at its prompt', { text: '~/acme\n❯ git status' }],
+    ['no readable prompt', { text: null }],
+    ['a continuation prompt', { text: '~/acme\n❯ cat <<EOF\nheredoc>' }],
+    ['a job started while the prompt was read', { job: true }],
+    ['another shell than the one its CLI exited to', { shell: 305 }],
+    ['a shell of another birth', { birth: true }],
+  ] as const) {
+    test(`a pane kept for the relaunch that shows ${name} takes no line: the seat stays stopped, and is named with the way on`, async () => {
+      const fixture = makeFixture();
+      const s = at as { text?: string | null; job?: boolean; shell?: number; birth?: boolean };
+      const folder = join(fixture.home, '.config', 'team', 'lobby', 'worker');
+      mkdirSync(folder, { recursive: true, mode: 0o700 });
+      updateState(fixture.dir, (state) => {
+        (state.sessions.acme ??= emptySession()).seats.worker = { stage: 'ready', pane: 'pane-old', workspace: 'ws-old', id: 'seat_0123456789ab', start_cwd: folder };
+      });
+      const { sources, did } = makeHarness(fixture);
+      let exited = false;
+      let shown = 0;
+      const stopIo = sources.launch!.stopIo!;
+      sources.launch!.stopIo = (session, pane, seat) => {
+        const io = stopIo(session, pane, seat);
+        return { ...io, signal: (pid, signal) => { exited = true; return io.signal(pid, signal); } };
+      };
+      sources.upLaunch.processInfo = () => {
+        if (!exited) return { shell: 300, foreground: [301] };
+        if (shown > 0 && s.job === true) return { shell: 300, foreground: [300, 400] };
+        const shell = shown > 0 && s.shell !== undefined ? s.shell : 300;
+        return { shell, foreground: [shell] };
+      };
+      sources.upLaunch.processStartOf = () => (shown > 0 && s.birth === true ? 2 : 1);
+      sources.upLaunch.workspacePanes = (_session, workspace) => (workspace === 'ws-old' ? ['pane-old'] : []);
+      sources.upLaunch.paneText = (_session, pane) => {
+        if (pane !== 'pane-old' || !exited) return IDLE;
+        shown += 1;
+        return s.text === undefined ? '~/acme\n❯ ' : s.text;
+      };
+      const io = testIo(fixture.root, { kind: 'owner' });
+      expect(await runRestart(['worker'], io, sources)).toBe(1);
+      expect(did.signals).toEqual(['301:SIGTERM']);
+      expect(did.runs).toEqual([]);
+      expect(did.typed).toEqual([]);
+      expect(did.closed).toEqual([]);
+      expect(io.err + io.out).toContain('its shell in pane pane-old');
+      expect(io.err + io.out).toContain('team restart worker');
+    });
+  }
+
+  test('a pane kept for the relaunch is sent its line once: a refusal is named with the way on, and nothing is sent again', async () => {
+    const fixture = makeFixture();
+    const folder = join(fixture.home, '.config', 'team', 'lobby', 'worker');
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    updateState(fixture.dir, (state) => {
+      (state.sessions.acme ??= emptySession()).seats.worker = { stage: 'ready', pane: 'pane-old', workspace: 'ws-old', id: 'seat_0123456789ab', start_cwd: folder };
+    });
+    const { sources, did } = makeHarness(fixture, { paneRunFails: true });
+    const exited = () => did.signals.length > 0;
+    sources.upLaunch.processInfo = () => (exited() ? { shell: 300, foreground: [300] } : { shell: 300, foreground: [301] });
+    sources.upLaunch.paneText = (_session, pane) => (pane === 'pane-old' && exited() ? '~/acme\n❯ ' : IDLE);
+    sources.upLaunch.workspacePanes = (_session, workspace) => (workspace === 'ws-old' ? ['pane-old'] : []);
+    const once: (boolean | undefined)[] = [];
+    const run = sources.upLaunch.paneRun;
+    sources.upLaunch.paneRun = (session, pane, command, only) => { once.push(only); return run(session, pane, command); };
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker'], io, sources)).toBe(1);
+    expect(once).toEqual([true]);
+    expect(did.closed).toEqual([]);
+    expect(io.err + io.out).toContain('did not take the line in pane pane-old, so nothing was typed there; team restart worker');
   });
 
   test('a legacy relative folder on record is read against the team root before it is compared', async () => {
@@ -716,9 +1033,14 @@ describe('team restart <seat>', () => {
     });
     const { sources, did } = makeHarness(fixture);
     let exited = false;
-    const typeText = sources.launch!.typeText;
-    sources.launch!.typeText = (session, pane, text) => { if (text === '/exit') exited = true; return typeText(session, pane, text); };
+    // The stop types nothing: the moment the worker's CLI is signalled is its exit.
+    const stopIo = sources.launch!.stopIo!;
+    sources.launch!.stopIo = (session, pane, seat) => {
+      const io = stopIo(session, pane, seat);
+      return { ...io, signal: (pid, signal) => { exited = true; return io.signal(pid, signal); } };
+    };
     sources.upLaunch.processInfo = () => (exited && did.runs.length === 0 ? { shell: 300, foreground: [300] } : { shell: 300, foreground: [exited ? 302 : 301] });
+    sources.upLaunch.paneText = (_session, pane) => (pane === 'pane-old' && exited && did.runs.length === 0 ? '~/acme\n❯ ' : IDLE);
     sources.upLaunch.workspacePanes = (_session, workspace) => (workspace === 'ws-old' ? ['pane-old'] : []);
     const io = testIo(fixture.root, { kind: 'owner' });
     expect(process.cwd()).not.toBe(realpathSync(fixture.root));
@@ -736,9 +1058,14 @@ describe('team restart <seat>', () => {
     });
     const { sources, did } = makeHarness(fixture);
     let exited = false;
-    const typeText = sources.launch!.typeText;
-    sources.launch!.typeText = (session, pane, text) => { if (text === '/exit') exited = true; return typeText(session, pane, text); };
+    // The stop types nothing: the moment the worker's CLI is signalled is its exit.
+    const stopIo = sources.launch!.stopIo!;
+    sources.launch!.stopIo = (session, pane, seat) => {
+      const io = stopIo(session, pane, seat);
+      return { ...io, signal: (pid, signal) => { exited = true; return io.signal(pid, signal); } };
+    };
     sources.upLaunch.processInfo = () => (exited && did.runs.length === 0 ? { shell: 300, foreground: [300] } : { shell: 300, foreground: [exited ? 302 : 301] });
+    sources.upLaunch.paneText = (_session, pane) => (pane === 'pane-old' && exited && did.runs.length === 0 ? '~/acme\n❯ ' : IDLE);
     sources.upLaunch.workspacePanes = (_session, workspace) => (workspace === 'ws-old' ? ['pane-old'] : []);
     const io = testIo(fixture.root, { kind: 'owner' });
     expect(await runRestart(['worker'], io, sources), io.err).toBe(0);
@@ -761,7 +1088,8 @@ describe('team restart <seat>', () => {
 
     const code = await runRestart(['worker'], io, sources);
     expect(code).toBe(0);
-    expect(did.typed).toEqual(['/exit']);
+    expect(did.typed).toEqual([]);
+    expect(did.signals.some((one) => one.endsWith(':SIGTERM'))).toBe(true);
     expect(did.closed).toEqual(['ws-old']);
     expect(did.created).toBe(1);
     expect(io.out).toContain('worker: input box: empty\n');
@@ -872,7 +1200,7 @@ describe('team restart <seat>', () => {
         agent.pane.startsWith('pane-new') ? { ...agent, agent: 'codex' } : agent
       ));
       run.sources.screenText = (_session, pane) =>
-        pane === 'pane-old' ? (run.did.typed.length > 0 ? CODEX_EXIT_TYPED : CODEX_OLD_IDLE) : CODEX_NEW_IDLE;
+        pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
       return { fixture, run, io: testIo(fixture.root, { kind: 'owner' }) };
     }
 
@@ -1473,6 +1801,8 @@ describe('team restart <seat>', () => {
 
     // 4. The placed operator is admitted to restart another seat. The map row still names `leads`;
     //    the default rule admits the operator at the gate.
+    // The host lists the seat on its first pane again; its record names that pane.
+    updateState(fixture.dir, (state) => { state.sessions.acme!.seats.worker = { stage: 'ready', pane: 'pane-old', workspace: 'ws-old' }; });
     const opsRun = makeHarness(fixture);
     const ioOps = testIo(fixture.root, { kind: 'seat', name: 'ops', pane: 'pane-ops', session: 'acme' });
     expect(await runRestart(['worker'], ioOps, opsRun.sources)).toBe(0);
@@ -1581,6 +1911,102 @@ describe('team restart <seat>', () => {
     expect(docRun.did.created).toBe(0);
   });
 
+  // A turn that ended in a model or quota error leaves the CLI at its own empty prompt: nothing
+  // waits for an answer, whatever the transcript above it says. Refused three times as "blocked at
+  // a prompt" (2026-11-28 and 29); the screens are those panes', as captured.
+  describe('a seat whose last turn ended in an error', () => {
+    const KIMI = readFileSync(new URL('./fixtures/fallback-reads/claude-code/model-fault-kimi-ansi.txt', import.meta.url), 'utf8');
+    const GLM_ECHO = '❯ team: 11 unread messages waiting — read them all with: team drops --read --seat worker [w:9cfb]';
+    const GLM_FULL = '  ⎿  Prompt is too long · automatic compaction failed: API Error: Request rejected (429) · [1310][Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-11-29 16:33:28][20261128064658cbdff62381d941a7] · /clear to start fresh';
+    const GLM = (box: string): string => `${GLM_ECHO}\n${GLM_FULL}\n\n${claudeBox(box)}`;
+    const CONNECTION = readFileSync(new URL('./fixtures/claude-code/provider-error.txt', import.meta.url), 'utf8');
+    const PERMISSION = readFileSync(new URL('./fixtures/claude-code/2.1.289/permission-create-ansi.txt', import.meta.url), 'utf8');
+    const BLOCKED = 'team restart: worker is blocked at a prompt, which team never answers; left as it is\n';
+
+    for (const [name, text] of [
+      ['a model error, its box showing the CLI\'s own placeholder', KIMI],
+      ['a full context and a quota refusal, with an empty box', GLM('')],
+      ['a lost connection, with an empty box', CONNECTION],
+    ] as const) {
+      for (const status of ['idle', 'done']) {
+        test(`${name}, is restarted without typing (${status})`, async () => {
+          const runFixture = makeFixture();
+          const run = makeHarness(runFixture, { workerText: text, workerStatus: status });
+          const io = testIo(runFixture.root, { kind: 'owner' });
+          expect(await runRestart(['worker'], io, run.sources), io.err).toBe(0);
+          expect(run.did.typed).toEqual([]);
+          expect(run.did.closed).toEqual(['ws-old']);
+          expect(run.did.created).toBe(1);
+        });
+      }
+    }
+
+    // The last inspection is not the close: the machine and endpoint checks run between them.
+    for (const [name, text, change] of [
+      ['a person types', GLM(''), (run: ReturnType<typeof makeHarness>) => { run.sources.screen = () => readScreen('claude-code', GLM('wait')); run.sources.screenText = () => GLM('wait'); }],
+      ['a permission dialog opens', GLM(''), (run: ReturnType<typeof makeHarness>) => { run.sources.screen = () => ({ kind: 'permission' }); run.sources.screenText = () => PERMISSION; }],
+      ['the screen cannot be read', KIMI, (run: ReturnType<typeof makeHarness>) => { run.sources.screen = () => ({ kind: 'unknown' }); run.sources.screenText = () => undefined; }],
+      ['a turn starts', KIMI, (run: ReturnType<typeof makeHarness>) => { const listed = run.sources.agents; run.sources.agents = (at) => (listed(at) ?? []).map((one) => (one.name === 'worker' ? { ...one, status: 'working' } : one)); }],
+      ['the conversation changes', GLM(''), (run: ReturnType<typeof makeHarness>) => { const listed = run.sources.agents; run.sources.agents = (at) => (listed(at) ?? []).map((one) => (one.name === 'worker' ? { ...one, session: 'ses_other' } : one)); }],
+      ['the pane list cannot be read', GLM(''), (run: ReturnType<typeof makeHarness>) => { run.sources.agents = () => null; }],
+      ['a person types into an idle seat', undefined, (run: ReturnType<typeof makeHarness>) => { run.sources.screen = () => ({ kind: 'unsent' }); run.sources.screenText = () => claudeBox('wait'); }],
+    ] as const) {
+      test(`${name} between the last inspection and the close: nothing is closed or signalled`, async () => {
+        const runFixture = makeFixture();
+        const run = makeHarness(runFixture, { workerSession: 'ses_kept', ...(text === undefined ? {} : { workerText: text }) });
+        let reads = 0;
+        run.sources.machine = () => {
+          reads += 1;
+          if (reads === 2) change(run);
+          return { loadPerCore: 0.1, memoryFree: 90, diskFree: 900e9, swapTotal: 9e9, swapFree: 9e9, swapUsed: 0 };
+        };
+        const io = testIo(runFixture.root, { kind: 'owner' });
+        expect(await runRestart(['worker'], io, run.sources)).toBe(1);
+        expect(reads).toBe(2);
+        expect(io.err).toContain('worker could not be stopped; left as it is');
+        expect(io.out).toContain('; nothing was signalled');
+        expect(run.did.closed).toEqual([]);
+        expect(run.did.signals).toEqual([]);
+        expect(run.did.created).toBe(0);
+      });
+    }
+
+    test('a person\'s text in the box under the error is refused, and named as text', async () => {
+      const runFixture = makeFixture();
+      const run = makeHarness(runFixture, { workerText: GLM('keep this thought'), workerStatus: 'idle' });
+      const io = testIo(runFixture.root, { kind: 'owner' });
+      expect(await runRestart(['worker'], io, run.sources)).toBe(1);
+      expect(io.err).toBe('team restart: worker holds unsent text in its input box; left as it is\n');
+      expect(run.did.closed).toEqual([]);
+    });
+
+    test('a turn that is running, or an error with no readable box, is refused', async () => {
+      const busyFixture = makeFixture();
+      const busy = makeHarness(busyFixture, { workerText: GLM(''), workerStatus: 'working' });
+      const busyIo = testIo(busyFixture.root, { kind: 'owner' });
+      expect(await runRestart(['worker'], busyIo, busy.sources)).toBe(1);
+      expect(busy.did.closed).toEqual([]);
+      const noBoxFixture = makeFixture();
+      const noBox = makeHarness(noBoxFixture, { workerText: 'API Error: Connection lost mid-response. The response above may be incomplete.\n', workerStatus: 'idle' });
+      const noBoxIo = testIo(noBoxFixture.root, { kind: 'owner' });
+      expect(await runRestart(['worker'], noBoxIo, noBox.sources)).toBe(1);
+      expect(noBoxIo.err).toBe(BLOCKED);
+      expect(noBox.did.closed).toEqual([]);
+    });
+
+    for (const kind of ['permission', 'login', 'trust'] as const) {
+      test(`a ${kind} dialog is refused`, async () => {
+        const runFixture = makeFixture();
+        const run = makeHarness(runFixture, { workerStatus: 'idle' });
+        run.sources.screen = () => ({ kind });
+        const io = testIo(runFixture.root, { kind: 'owner' });
+        expect(await runRestart(['worker'], io, run.sources)).toBe(1);
+        expect(io.err).toBe(BLOCKED);
+        expect(run.did.closed).toEqual([]);
+      });
+    }
+  });
+
   test('never launches beside a pane that failed to close or holds a replaced process', async () => {
     const fixture = makeFixture();
     const closeFail = makeHarness(fixture, { closeFails: true });
@@ -1672,7 +2098,8 @@ describe('team restart <seat>', () => {
       // The write cleared that seat's mark and no other: the fixture's own signed-off seat stands.
       expect(seatIsStopped(storedTeam(fixture.root, fixture.home)?.text ?? '', 'parked-seat')).toBe(true);
       expect(readFileSync(fixture.file, 'utf8')).toBe(fixture.yaml);
-      expect(did.typed).toEqual(['/exit']);
+      expect(did.typed).toEqual([]);
+      expect(did.signals.some((one) => one.endsWith(':SIGTERM'))).toBe(true);
       expect(did.closed).toEqual(['ws-old']);
       expect(did.created).toBe(1);
       const after = readState(fixture.dir).sessions.acme?.seats.worker;
@@ -1869,7 +2296,8 @@ describe('team restart <seat>', () => {
     cwdTargetForReach(fixture, head, io);
 
     expect(await runRestart(['orchestrator'], io, sources), io.err).toBe(0);
-    expect(did.typed).toEqual(['/exit']);
+    expect(did.typed).toEqual([]);
+    expect(did.signals.some((one) => one.endsWith(':SIGTERM'))).toBe(true);
     expect(did.closed).toEqual(['ws-old']);
     expect(did.created).toBe(1);
     expect(io.out).toContain('team restart: restarted orchestrator; pane pane-old -> pane-new\n');
@@ -1921,7 +2349,8 @@ describe('team restart <seat>', () => {
     cwdTargetForReach(fixture, head, io);
 
     expect(await runRestart(['orchestrator'], io, sources), io.err).toBe(0);
-    expect(did.typed).toEqual(['/exit']);
+    expect(did.typed).toEqual([]);
+    expect(did.signals.some((one) => one.endsWith(':SIGTERM'))).toBe(true);
     expect(did.closed).toEqual(['ws-old']);
     expect(did.created).toBe(1);
     expect(io.out).toContain('team restart: restarted orchestrator; pane pane-old -> pane-new\n');
@@ -2032,10 +2461,39 @@ describe('team restart <seat>', () => {
       const io = testIo(fixture.root);
       io.callerSources = sharedFleetSources({ headPane: 'pane-main', headRoot: head.root, targetRoot: fixture.root });
       expect(await runRestart(['orchestrator@acme'], io, sources), io.err).toBe(0);
-      expect(did.typed).toEqual(['/exit']);
+      expect(did.typed).toEqual([]);
+      expect(did.signals.some((one) => one.endsWith(':SIGTERM'))).toBe(true);
       expect(did.closed).toEqual(['ws-old']);
       expect(did.created).toBe(1);
       expect(io.out).toContain('team restart: restarted orchestrator; pane pane-old -> pane-new\n');
+    });
+
+    // Pane ids are one session's own: the main orchestrator in pane-old of session `floor` is not
+    // the seat the target's state records in pane-old of session `acme` (seen 2026-11-28).
+    test("the caller's pane id, in another session, is not the target's recorded pane", async () => {
+      const { fixture, head } = addressWorld();
+      recordMainOrchestrator(head.dir, head.session, 'pane-old');
+      const perSession = (session?: string): CallerSources => ({
+        ancestors: () => [{ pid: 501, name: 'zsh' }, { pid: 500, name: 'herdr' }],
+        agents: () => [{ name: 'orchestrator', agent: 'claude-code', pane: 'pane-old', workspace: 'ws-old', status: 'idle', cwd: session === 'floor' ? head.root : fixture.root }],
+        paneRootPid: (pane) => (pane === 'pane-old' && session !== 'acme' ? 501 : null),
+        env: {},
+        stdinIsTTY: false,
+      });
+      const { sources, did } = makeHarness(fixture, { workerName: 'orchestrator' });
+      const io = testIo(fixture.root);
+      io.callerSources = perSession;
+      expect(await runRestart(['orchestrator@acme', '--dry-run'], io, sources), io.err).toBe(0);
+      expect(io.out).toContain('stop orchestrator in pane-old (free)\n');
+      expect(io.out + io.err).not.toContain('cannot restart its own recorded pane');
+
+      // The same seat on the same pane of its own session is still its own.
+      const own = makeHarness(fixture, { workerName: 'orchestrator' });
+      const ownIo = testIo(head.root);
+      ownIo.callerSources = perSession;
+      expect(await runRestart(['orchestrator'], ownIo, own.sources)).toBe(1);
+      expect(ownIo.err).toContain('cannot restart its own recorded pane');
+      expect(did.closed).toEqual([]);
     });
 
     test('a head-team seat that is not the main orchestrator is refused the address, dev mode included', async () => {
@@ -2500,39 +2958,56 @@ describe('team restart <seat>', () => {
     expect(readState(fixture.dir).sessions.acme?.seats.worker?.pane).toBe('pane-new');
   });
 
-  test('an unread screen on a seat herdr calls idle does not block a lead: closed without typing, then restarted', async () => {
-    const fixture = makeFixture();
-    updateState(fixture.dir, (state) => {
-      const session = (state.sessions.acme ??= emptySession());
-      session.seats.worker = { stage: 'ready', pane: 'pane-old', workspace: 'ws-old' };
-      session.seats.lead = { stage: 'ready', pane: 'pane-lead', workspace: 'ws-lead' };
-    });
-    const { sources, did } = makeHarness(fixture, { workerScreen: 'unknown' });
-    const io = testIo(fixture.root, { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'acme' });
-    const code = await runRestart(['worker'], io, sources);
-    expect(code, io.err).toBe(0);
-    // The workspace is closed without a typed exit: the screen is not recognised.
-    expect(did.typed).toEqual([]);
-    expect(did.closed).toEqual(['ws-old']);
-    expect(did.created).toBe(1);
-    expect(io.out).toContain('worker: input box: not read (the screen is not recognised)\n');
-    expect(io.out).toContain('worker: screen: not recognised; herdr reports it idle; the workspace is closed without typing into it\n');
-    expect(io.out).toContain('team restart: restarted worker; pane pane-old -> pane-new\n');
-    expect(readState(fixture.dir).sessions.acme?.seats.worker?.pane).toBe('pane-new');
-  });
+  // A live CLI whose box cannot be read may hold a person's text or a dialog: herdr's idle word
+  // closes nothing (cross-lab review of 2026-11-29). Before, such a seat was closed unread.
+  for (const [what, set] of [
+    ['an unrecognised screen', { workerScreen: 'unknown' as const }],
+    ['a screen that could not be captured', { workerText: '' }],
+  ] as const) {
+    for (const status of ['idle', 'done']) {
+      test(`${what} on a live seat herdr calls ${status} is left as it is, and --abandon closes it`, async () => {
+        const unreadFixture = makeFixture();
+        updateState(unreadFixture.dir, (state) => {
+          const session = (state.sessions.acme ??= emptySession());
+          session.seats.worker = { stage: 'ready', pane: 'pane-old', workspace: 'ws-old' };
+          session.seats.lead = { stage: 'ready', pane: 'pane-lead', workspace: 'ws-lead' };
+        });
+        const lead = { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'acme' } as const;
+        const left = makeHarness(unreadFixture, { ...set, workerStatus: status });
+        const io = testIo(unreadFixture.root, lead);
+        expect(await runRestart(['worker'], io, left.sources)).toBe(1);
+        expect(io.err).toContain('worker shows a screen the profile does not recognise; left as it is (run this again once its screen can be read, or team restart worker --abandon closes its workspace without typing)');
+        expect(left.did.closed).toEqual([]);
+        expect(left.did.signals).toEqual([]);
+        const dryIo = testIo(unreadFixture.root, lead);
+        expect(await runRestart(['worker', '--dry-run'], dryIo, left.sources)).toBe(1);
 
-  test('a dry run on an unread screen says how the workspace is closed', async () => {
-    const fixture = makeFixture();
-    updateState(fixture.dir, (state) => {
-      (state.sessions.acme ??= emptySession()).seats.worker = { stage: 'ready', pane: 'pane-old', workspace: 'ws-old' };
-    });
-    const { sources, did } = makeHarness(fixture, { workerScreen: 'unknown' });
-    const io = testIo(fixture.root, { kind: 'owner' });
-    expect(await runRestart(['worker', '--dry-run'], io, sources)).toBe(0);
-    expect(io.out).toContain('stop worker in pane-old (unknown)\n');
-    expect(io.out).toContain('worker: screen: not recognised; herdr reports it idle; the workspace is closed without typing into it\n');
-    expect(did.closed).toEqual([]);
-    expect(did.created).toBe(0);
+        const taken = makeHarness(unreadFixture, { ...set, workerStatus: status });
+        const takenIo = testIo(unreadFixture.root, lead);
+        expect(await runRestart(['worker', '--abandon'], takenIo, taken.sources), takenIo.err).toBe(0);
+        expect(taken.did.typed).toEqual([]);
+        expect(taken.did.closed).toEqual(['ws-old']);
+        expect(takenIo.out).toContain('worker: input box: not read (the screen is not recognised)\n');
+      });
+    }
+  }
+
+  test('a scrolled-back live seat is left as it is, and one whose CLI exited is restarted', async () => {
+    const scrolledFixture = makeFixture();
+    const scrolled = makeHarness(scrolledFixture);
+    scrolled.sources.screen = () => ({ kind: 'scroll back' });
+    const io = testIo(scrolledFixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker'], io, scrolled.sources)).toBe(1);
+    expect(scrolled.did.closed).toEqual([]);
+    const goneFixture = makeFixture();
+    const gone = makeHarness(goneFixture, { workerScreen: 'unknown' });
+    gone.sources.foreground = () => ['zsh'];
+    gone.sources.shellBack = () => true;
+    gone.sources.launch!.stopIo = exitedStopIo(goneFixture.dir);
+    gone.sources.upLaunch.processInfo = () => ({ shell: 100, foreground: [100] });
+    const goneIo = testIo(goneFixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker'], goneIo, gone.sources), goneIo.err).toBe(0);
+    expect(gone.did.created + gone.did.runs.length).toBeGreaterThan(0);
   });
 
   test('--json: a restarted seat is the team.restart document, its working lines collapsed to notes', async () => {
@@ -2864,7 +3339,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     run.sources.upLaunch.processInfo = () => ({ shell: 300, foreground: [301] });
     // The old pane draws Codex's own screens around the one exit text the stop types.
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? CODEX_EXIT_TYPED : CODEX_OLD_IDLE) : CODEX_NEW_IDLE;
+      pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
     expect(await runRestart(['worker'], io, run.sources), io.err).toBe(0);
@@ -2908,7 +3383,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     // The old pane draws Codex's own screens around the one exit text the stop types; the new
     // pane draws the idle prompt, but herdr lists no session for it.
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? CODEX_EXIT_TYPED : CODEX_OLD_IDLE) : CODEX_NEW_IDLE;
+      pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
     expect(await runRestart(['worker'], io, run.sources), io.err).toBe(0);
@@ -2973,7 +3448,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     };
     run.sources.upLaunch.processInfo = () => ({ shell: 300, foreground: [301] });
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? CODEX_EXIT_TYPED : CODEX_OLD_IDLE) : CODEX_NEW_IDLE;
+      pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
     expect(await runRestart(['worker'], io, run.sources), io.err).toBe(0);
@@ -3024,7 +3499,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     } as unknown as NonNullable<Launch['codexEndpoint']>;
     run.sources.upLaunch.processInfo = () => ({ shell: 300, foreground: [301] });
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? CODEX_EXIT_TYPED : CODEX_OLD_IDLE) : CODEX_NEW_IDLE;
+      pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
     const before = readState(fixture.dir).sessions.acme?.seats.worker;
     const io = testIo(fixture.root, { kind: 'owner' });
 
@@ -3053,7 +3528,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     } as unknown as NonNullable<Launch['codexEndpoint']>;
     run.sources.upLaunch.processInfo = () => ({ shell: 300, foreground: [301] });
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? CODEX_EXIT_TYPED : CODEX_OLD_IDLE) : CODEX_NEW_IDLE;
+      pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
     await runRestart(['worker'], io, run.sources);
@@ -3080,7 +3555,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     } as unknown as NonNullable<Launch['codexEndpoint']>;
     run.sources.upLaunch.processInfo = () => ({ shell: 300, foreground: [301] });
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? CODEX_EXIT_TYPED : CODEX_OLD_IDLE) : CODEX_NEW_IDLE;
+      pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
     const code = await runRestart(['worker'], io, run.sources);
@@ -3104,7 +3579,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     });
     run.sources.upLaunch.processInfo = () => ({ shell: 300, foreground: [301] });
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? CODEX_EXIT_TYPED : CODEX_OLD_IDLE) : CODEX_NEW_IDLE;
+      pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
     expect(await runRestart(['worker'], io, run.sources), io.err).toBe(0);
@@ -3123,7 +3598,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     run.sources.upLaunch.processInfo = () => ({ shell: 101, foreground: [201] });
     const io = testIo(fixture.root, { kind: 'owner' });
 
-    expect(await runRestart(['worker'], io, run.sources)).toBe(0);
+    expect(await runRestart(['worker'], io, run.sources), io.err + io.out).toBe(0);
     expect(run.did.closed).toContain('ws-old');
     expect(run.did.runs.join('\n')).toContain('claude --model claude-opus-5-5 --resume ses_keep');
     expect(run.did.runs.join('\n')).toContain(CHANNEL_FLAG);
@@ -3150,7 +3625,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     // The old pane draws its exit text once the stop types it; the new pane draws the idle
     // prompt this declaration's model names.
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? CODEX_EXIT_TYPED : CODEX_OLD_IDLE) : CODEX_NEW_IDLE;
+      pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
     expect(await runRestart(['worker'], io, run.sources)).toBe(0);
@@ -3180,7 +3655,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     run.sources.upLaunch.processInfo = () => ({ shell: 101, foreground: [201] });
     run.sources.doctor = { ...run.sources.doctor, version: () => '1.4.2' };
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? AGY_EXIT_TYPED : AGY_IDLE) : AGY_IDLE;
+      pane === 'pane-old' ? AGY_IDLE : AGY_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
     expect(await runRestart(['worker'], io, run.sources)).toBe(0);
@@ -3209,7 +3684,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     run.sources.upLaunch.processInfo = () => ({ shell: 101, foreground: [201] });
     run.sources.doctor = { ...run.sources.doctor, version: () => '1.4.2' };
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? AGY_EXIT_TYPED : AGY_IDLE) : AGY_IDLE;
+      pane === 'pane-old' ? AGY_IDLE : AGY_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
     expect(await runRestart(['worker'], io, run.sources)).toBe(0);
@@ -3236,7 +3711,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     run.sources.upLaunch.processInfo = () => ({ shell: 101, foreground: [201] });
     run.sources.doctor = { ...run.sources.doctor, version: () => '1.0.52' };
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? GROK_EXIT_TYPED : GROK_IDLE) : GROK_IDLE;
+      pane === 'pane-old' ? GROK_IDLE : GROK_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
     expect(await runRestart(['worker'], io, run.sources)).toBe(0);
@@ -3317,7 +3792,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     run.sources.upLaunch.processInfo = () => ({ shell: 101, foreground: [201] });
     run.sources.doctor = { ...run.sources.doctor, version: () => '1.0.52' };
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? GROK_EXIT_TYPED : GROK_IDLE) : GROK_IDLE;
+      pane === 'pane-old' ? GROK_IDLE : GROK_IDLE;
     mkdirSync(join(fixture.root, 'web'), { recursive: true });
     const io = testIo(fixture.root, { kind: 'owner' });
     expect(await runRestart(['worker'], io, run.sources)).toBe(1);
@@ -3348,7 +3823,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     expect(readState(fixture.dir).sessions.acme?.seats.worker?.start_cwd).toBe(join(fixture.root, 'web'));
   });
 
-  /** The Grok seat at pane-old, its CLI (200) in front until /exit is typed; then the pane stands
+  /** The Grok seat at pane-old, its CLI (200) in front until it is signalled; then the pane stands
    *  at its shell (100) until a relaunch runs there and draws Grok's idle prompt. */
   function grokKeptPane(yaml: string, startCwd: (fixture: Fixture) => string) {
     const scene = seeded({
@@ -3358,13 +3833,14 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     const { fixture, run } = scene;
     updateState(fixture.dir, (state) => { state.sessions.acme!.seats.worker!.start_cwd = startCwd(fixture); });
     run.sources.doctor = { ...run.sources.doctor, version: () => '1.0.52' };
-    const exited = () => run.did.typed.length > 0;
+    // The stop types nothing: the worker's CLI has exited once it was signalled.
+    const exited = () => run.did.signals.length > 0;
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (exited() && run.did.runs.length === 0 ? GROK_EXIT_TYPED : GROK_IDLE) : GROK_IDLE;
+      pane === 'pane-old' ? GROK_IDLE : GROK_IDLE;
     run.sources.upLaunch.processInfo = (_session, pane) =>
       (pane === 'pane-old' && exited() && run.did.runs.length === 0 ? { shell: 100, foreground: [100] } : { shell: 100, foreground: [200] });
     const paneText = run.sources.upLaunch.paneText;
-    run.sources.upLaunch.paneText = (session, pane) => (pane === 'pane-old' && run.did.runs.length > 0 ? GROK_IDLE : paneText(session, pane));
+    run.sources.upLaunch.paneText = (session, pane) => (pane !== 'pane-old' ? paneText(session, pane) : run.did.runs.length > 0 ? GROK_IDLE : exited() ? '~/acme\n❯ ' : paneText(session, pane));
     run.sources.upLaunch.workspacePanes = (_session, workspace) => (workspace === 'ws-old' ? ['pane-old'] : []);
     return scene;
   }
@@ -3415,7 +3891,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     run.sources.upLaunch.processInfo = () => ({ shell: 101, foreground: [201] });
     run.sources.doctor = { ...run.sources.doctor, version: () => '1.0.52' };
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? GROK_EXIT_TYPED : GROK_IDLE) : GROK_IDLE;
+      pane === 'pane-old' ? GROK_IDLE : GROK_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
     expect(await runRestart(['worker'], io, run.sources)).toBe(0);
@@ -3637,6 +4113,41 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     expect(argv[10]).toMatch(/worker\.json$/);
   });
 
+  test.each(['plain', 'quoted script', 'shipped launcher', 'directory already set'] as const)('a Codex restart makes its resume directory explicit (%s)', async (form) => {
+    const recipe = 'codex -m gpt-6.1-sol';
+    const launch = form === 'quoted script' ? `zsh -c '${recipe}'`
+      : form === 'directory already set' ? `${recipe} -C./explicit` : recipe;
+    const launcher = form === 'shipped launcher' ? '    launcher: codex\n' : '';
+    const yaml = CODEX_TEAM_YAML.replace('  mode: shared\n', '  mode: shared\n  protected: []\n')
+      .replace('    launch: codex -m gpt-6.1-sol', `${launcher}    cwd: "new work"\n    launch: ${JSON.stringify(launch)}`);
+    const { fixture, run } = seeded({ registry: 'ses_codex', declaredCli: 'codex', workerSession: 'ses_codex', launched: true, yaml, launch });
+    const cwd = join(fixture.root, 'new work');
+    mkdirSync(cwd);
+    const old = join(fixture.root, 'old work');
+    mkdirSync(old);
+    updateState(fixture.dir, (state) => { state.sessions.acme!.seats.worker!.start_cwd = old; });
+    run.sources.upLaunch.processInfo = () => ({ shell: 101, foreground: [201] });
+    run.sources.screenText = (_session, pane) => pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
+
+    const preview = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker', '--dry-run'], preview, run.sources), preview.err).toBe(0);
+    expect(preview.out).toContain(form === 'directory already set' ? '-C./explicit' : '--cd');
+    expect(run.did.runs).toEqual([]);
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker'], io, run.sources), io.err).toBe(0);
+    const words = cliWordList('codex', run.did.runs.at(-1)!)!;
+    const resume = words.indexOf('resume');
+    expect(words[resume + 1]).toBe('ses_codex');
+    const options = words.filter((word) => word === '--cd' || word.startsWith('--cd=') || word.startsWith('-C'));
+    expect(options).toEqual(form === 'directory already set' ? ['-C./explicit'] : ['--cd']);
+    if (form !== 'directory already set') {
+      expect(words[words.indexOf('--cd') + 1]).toBe(cwd);
+      const saved = readState(fixture.dir).sessions.acme!.seats.worker!;
+      expect(saved.launch_line).toBeDefined();
+      expect(saved.launch_line).not.toContain('--cd');
+    }
+  });
+
   test('a restored Codex wrapper keeps resume <id> after the flags the seat already names', async () => {
     const launch = 'zsh /home/owner/as-floor.sh codex -m gpt-6.1-sol -c model_reasoning_effort=high';
     const { fixture, run } = seeded({
@@ -3649,7 +4160,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     });
     run.sources.upLaunch.processInfo = () => ({ shell: 101, foreground: [201] });
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? CODEX_EXIT_TYPED : CODEX_OLD_IDLE) : CODEX_NEW_IDLE;
+      pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
     expect(await runRestart(['worker'], io, run.sources)).toBe(0);
@@ -3689,7 +4200,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
       stop: () => ({ stopped: true }),
     } as unknown as NonNullable<Launch['codexEndpoint']>;
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? CODEX_EXIT_TYPED : CODEX_OLD_IDLE) : CODEX_NEW_IDLE;
+      pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
     expect(await runRestart(['worker'], io, run.sources)).toBe(0);
@@ -3699,6 +4210,8 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     expect(command).not.toMatch(/(?:^|\s)(?:-a|-s)(?=\s|$)/);
     expect(command).toContain('--no-alt-screen');
     expect(command).toContain(' --remote unix:///tmp/worker.sock');
+    const words = cliWordList('codex', command)!;
+    expect(words[words.indexOf('--cd') + 1]).toBe(join(fixture.home, '.config', 'team', 'lobby'));
     expect(readState(fixture.dir).sessions.acme?.seats.worker?.agent_session).toBe('ses_codex');
     expect(findAgent(fixture.home, { team: teamIdOf(fixture.root), seat: 'worker' })?.reach.agent_session).toBe('ses_codex');
     expect(io.err).not.toContain('starts a fresh Codex thread');
@@ -3815,7 +4328,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     run.sources.upLaunch.processInfo = () => ({ shell: 101, foreground: [201] });
     const io = testIo(fixture.root, { kind: 'owner' });
 
-    expect(await runRestart(['worker', '--abandon'], io, run.sources)).toBe(0);
+    expect(await runRestart(['worker', '--abandon'], io, run.sources), io.err).toBe(0);
     // The stop is made and the record's own line runs, with no resume word on it.
     expect(run.did.closed).toContain('ws-old');
     expect(run.did.runs.join('\n')).toContain('cursor-agent --model cursor-model');
@@ -3827,18 +4340,16 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     // Seen live: the record carried no conversation, the line ran `codex … resume <id>`, and the
     // context line said "without passing the old transcript". The line says what it runs.
     const { fixture, run } = seeded({
-      registry: 'ses_codex',
       declaredCli: 'codex',
-      workerSession: 'ses_live',
       launched: true,
-      launch: 'codex -m gpt-6.1-sol resume ses_pinned',
+      yaml: CODEX_TEAM_YAML.replace('launch: codex -m gpt-6.1-sol', 'launch: codex -m gpt-6.1-sol resume ses_pinned'),
     });
     run.sources.upLaunch.processInfo = () => ({ shell: 100, foreground: [200] });
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? CODEX_EXIT_TYPED : CODEX_OLD_IDLE) : CODEX_NEW_IDLE;
+      pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
-    expect(await runRestart(['worker'], io, run.sources)).toBe(0);
+    expect(await runRestart(['worker'], io, run.sources), io.err).toBe(0);
     expect(run.did.runs.join('\n')).toContain('resume ses_pinned');
     expect(io.out).toContain('and resumes conversation ses_pinned, named in its launch line');
     expect(io.out).not.toContain('without passing the old transcript');
@@ -3855,7 +4366,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     });
     run.sources.upLaunch.processInfo = () => ({ shell: 101, foreground: [201] });
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? CODEX_EXIT_TYPED : CODEX_OLD_IDLE) : CODEX_NEW_IDLE;
+      pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
     expect(await runRestart(['worker'], io, run.sources)).toBe(0);
@@ -3878,7 +4389,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     });
     run.sources.upLaunch.processInfo = () => ({ shell: 101, foreground: [201] });
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? CODEX_EXIT_TYPED : CODEX_OLD_IDLE) : CODEX_NEW_IDLE;
+      pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
     const code = await runRestart(['worker', '--abandon'], io, run.sources);
@@ -3918,10 +4429,10 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     const { fixture, run } = seeded({ registry: 'ses_codex', declaredCli: 'codex', workerSession: 'ses_codex', launched: true });
     run.sources.upLaunch.processInfo = () => ({ shell: 101, foreground: [201] });
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? CODEX_EXIT_TYPED : CODEX_OLD_IDLE) : CODEX_NEW_IDLE;
+      pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
-    expect(await runRestart(['worker', '--abandon'], io, run.sources)).toBe(0);
+    expect(await runRestart(['worker', '--abandon'], io, run.sources), io.err).toBe(0);
     expect(run.did.closed).toContain('ws-old');
     expect(run.did.runs.join('\n')).not.toMatch(/(?:^|\s)resume(?=\s|$)/);
     expect(run.did.runs.join('\n')).toContain('codex -m gpt-6.1-sol');
@@ -3948,7 +4459,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
       ...(agent.pane.startsWith('pane-new') ? { agent: 'codex', session: 'ses_fresh' } : {}),
     }));
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? CODEX_EXIT_TYPED : CODEX_OLD_IDLE) : CODEX_NEW_IDLE;
+      pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
     expect(await runRestart(['worker', '--fresh'], io, run.sources)).toBe(0);
@@ -3972,7 +4483,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     });
     run.sources.upLaunch.processInfo = () => ({ shell: 101, foreground: [201] });
     run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? (run.did.typed.length > 0 ? CODEX_EXIT_TYPED : CODEX_OLD_IDLE) : CODEX_NEW_IDLE;
+      pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
     expect(await runRestart(['worker', '--fresh'], io, run.sources), io.err + io.out).toBe(0);
@@ -4110,7 +4621,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     run.sources.screenText = (_session, pane) => (pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE);
     const io = testIo(fixture.root, { kind: 'owner' });
 
-    expect(await runRestart(['worker', '--abandon'], io, run.sources)).toBe(0);
+    expect(await runRestart(['worker', '--abandon'], io, run.sources), io.err).toBe(0);
     expect(run.did.typed).toEqual([]);
     expect(run.did.closed).toContain('ws-old');
     expect(run.did.runs.join('\n')).toContain('codex -m gpt-6.1-sol');
@@ -4167,23 +4678,117 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     expect(io.err).toContain('worker: not resuming its recorded session (the record ran codex, the seat now declares claude-code)');
   });
 
-  test('a live pane running another conversation is never resumed', async () => {
-    const { fixture, run } = seeded({ registry: 'ses_keep', state: 'ses_keep' });
-    // The pane on the recorded endpoint says it is running a different conversation: resuming the
-    // recorded one would put two live copies of the seat's history beside each other.
+  // Before the cross-lab review of 2026-11-29 the seat was closed and started fresh: the pane was
+  // not the recorded seat's conversation, and it was stopped as if it were.
+  test('a live pane running another conversation is left as it is, whatever process is in front; --abandon takes it', async () => {
+    const { fixture, run } = seeded({ registry: 'ses_keep', state: 'ses_keep', launched: true });
+    run.sources.upLaunch.processInfo = () => ({ shell: 100, foreground: [200] });
     const listed = run.sources.agents;
     run.sources.agents = (session) => (listed(session) ?? []).map((agent) => (
       agent.name === 'worker' && agent.pane === 'pane-old' ? { ...agent, session: 'ses_live' } : agent
     ));
+    for (const argv of [['worker'], ['worker', '--fresh']]) {
+      const io = testIo(fixture.root, { kind: 'owner' });
+      expect(await runRestart(argv, io, run.sources)).toBe(1);
+      expect(io.err).toContain('worker: its pane runs conversation ses_live, and its record names ses_keep; left as it is (resume conversation ses_keep in the seat\'s own CLI, then run this again; team restart worker --abandon closes it instead)');
+      expect(run.did.closed).toEqual([]);
+      expect(run.did.signals).toEqual([]);
+    }
     const io = testIo(fixture.root, { kind: 'owner' });
-
-    expect(await runRestart(['worker'], io, run.sources)).toBe(0);
+    expect(await runRestart(['worker', '--abandon'], io, run.sources), io.err).toBe(0);
+    expect(run.did.closed).toContain('ws-old');
     expect(run.did.runs.join('\n')).not.toContain('--resume');
-    expect(io.err).toContain('worker: not resuming its recorded session (its live agent session is not the recorded one)');
-    // The context line repeats the reason the run gave: it never reads as a silent fresh start.
-    expect(io.out).toContain(
-      'worker: context: relaunch runs "claude --model claude-opus-5-5" in its own pane once the CLI exits (a new workspace if the pane does not return to its shell) without passing the old transcript; not resuming its recorded conversation (its live agent session is not the recorded one)\n',
-    );
+    expect(run.did.runs.join('\n')).not.toContain('ses_live');
+    expect(run.did.runs.join('\n')).not.toContain('ses_keep');
+  });
+
+  for (const [name, launch, declared, ends] of [
+    ['TeamCLI\'s own selection on the recorded line', 'claude --model claude-opus-5-5 --resume ses_keep', undefined, true],
+    ['an older selection on the recorded line', 'claude --model claude-opus-5-5 --resume ses_older', undefined, true],
+    ['a person\'s own selection in the declared line', 'claude --model claude-opus-5-5 --resume ses_pinned', 'claude --model claude-opus-5-5 --resume ses_pinned', false],
+  ] as const) {
+    test(`a cleared seat with ${name}: rebind names it and records the new conversation, and ${ends ? 'the restart after it resumes that one' : 'says what the restart needs'}`, async () => {
+      const { fixture, run } = seeded({ registry: 'ses_keep', state: 'ses_keep', launched: true, launch, ...(declared === undefined ? {} : { yaml: TEAM_YAML.replace(/(name: worker[\s\S]*?launch: ).*/, `$1${declared}`) }) });
+      registerDefaultChannel(fixture);
+      updateState(fixture.dir, (state) => { Object.assign(state.sessions.acme!.seats.worker!, { launched: { shell: 100, cli: [200], cli_start: [1] }, pane_shell: 100, pane_shell_start: 1, launch_line: launch }); });
+      run.sources.sockets = join(fixture.base, 'no-socks');
+      let exited = false;
+      const stopIo = run.sources.launch!.stopIo!;
+      run.sources.launch!.stopIo = (session, pane, seat) => {
+        const io = stopIo(session, pane, seat);
+        return { ...io, signal: (pid, sent) => { exited = true; return io.signal(pid, sent); } };
+      };
+      run.sources.upLaunch.processInfo = (_session, pane) => (pane === 'pane-old' ? { shell: 100, foreground: [exited ? 100 : 200] } : { shell: 700, foreground: [701] });
+      run.sources.upLaunch.processStartOf = () => 1;
+      run.sources.upLaunch.readProcess = (pid) => (pid === 200 ? { ppid: 100, name: 'claude' } : { ppid: 1, name: 'zsh' });
+      const given: { name: string | null } = { name: null };
+      const rename = run.sources.upLaunch.renameAgent;
+      run.sources.upLaunch.renameAgent = (session, pane, to) => { if (pane === 'pane-old') { given.name = to; return true; } return rename(session, pane, to); };
+      for (const host of [run.sources, run.sources.upLaunch]) {
+        const listed = host.agents.bind(host);
+        host.agents = (session: string) => (listed(session) ?? []).map((one) => (one.pane === 'pane-old' ? { ...one, name: given.name, session: 'ses_live' } : one));
+      }
+      const refused = testIo(fixture.root, { kind: 'owner' });
+      expect(await runRestart(['worker'], refused, run.sources)).toBe(1);
+      expect(run.did.created).toBe(0);
+      const up = testIo(fixture.root, { kind: 'owner' });
+      expect(await runUp(['--rebind', 'worker'], up, { ...run.sources, launch: run.sources.upLaunch } as never), up.err).toBe(0);
+      expect(up.out).toContain('rebound to the live conversation');
+      expect(given.name).toBe('worker');
+      const record = findAgent(fixture.home, { team: teamIdOf(fixture.root), seat: 'worker' })!;
+      expect(record.reach.agent_session).toBe('ses_live');
+      expect(readState(fixture.dir).sessions.acme?.seats.worker?.agent_session).toBe('ses_live');
+      const io = testIo(fixture.root, { kind: 'owner' });
+      if (ends) {
+        expect(record.launch).not.toContain('--resume');
+        expect(await runRestart(['worker'], io, run.sources), io.err).toBe(0);
+        expect(run.did.runs.join('\n')).toContain('--resume ses_live');
+        expect(run.did.signals).toEqual(['200:SIGTERM']);
+      } else {
+        expect(up.out).toContain('its declared launch line names a conversation of its own');
+        expect(record.launch).toBe(launch);
+        expect(await runRestart(['worker'], io, run.sources)).toBe(1);
+        expect(run.did.signals).toEqual([]);
+      }
+    });
+  }
+
+  test('an in-place conversation change names the rebind exactly when its proof holds, and the restart after it resumes the live one', async () => {
+    const { fixture, run } = seeded({ registry: 'ses_keep', state: 'ses_keep', launched: true });
+    registerDefaultChannel(fixture);
+    const sockets = join(fixture.base, 'socks');
+    mkdirSync(sockets);
+    run.sources.sockets = sockets;
+    run.sources.upLaunch.processInfo = () => ({ shell: 100, foreground: [200] });
+    for (const host of [run.sources, run.sources.upLaunch]) {
+      const listed = host.agents.bind(host);
+      host.agents = (session: string) => (listed(session) ?? []).map((agent) => (agent.pane === 'pane-old' ? { ...agent, session: 'ses_live' } : agent));
+    }
+    const refusal = async (): Promise<string> => {
+      const io = testIo(fixture.root, { kind: 'owner' });
+      expect(await runRestart(['worker'], io, run.sources)).toBe(1);
+      expect(run.did.signals).toEqual([]);
+      expect(run.did.closed).toEqual([]);
+      return io.err;
+    };
+    const rebind = 'left as it is (team up --rebind worker records the conversation it runs now, then run this again)';
+    // No socket: the rebind is not proven, and is not named.
+    expect(await refusal()).not.toContain('--rebind');
+    writeFileSync(join(sockets, '200.sock'), '');
+    expect(await refusal()).toContain(rebind);
+    // A pid that is not the launch's in front, and a conversation another pane reports too.
+    run.sources.upLaunch.processInfo = () => ({ shell: 100, foreground: [200, 201] });
+    writeFileSync(join(sockets, '200.sock'), '');
+    const upAgents = run.sources.upLaunch.agents.bind(run.sources.upLaunch);
+    run.sources.upLaunch.agents = (session) => (upAgents(session) ?? []).map((agent) => (agent.name === 'ops' ? { ...agent, session: 'ses_live' } : agent));
+    expect(await refusal()).not.toContain('--rebind');
+    run.sources.upLaunch.agents = upAgents;
+    run.sources.upLaunch.processInfo = () => ({ shell: 100, foreground: [200] });
+    const up = testIo(fixture.root, { kind: 'owner' });
+    expect(await runUp(['--rebind', 'worker'], up, { ...run.sources, launch: run.sources.upLaunch } as never), up.err).toBe(0);
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker'], io, run.sources), io.err).toBe(0);
+    expect(run.did.runs.join('\n')).toContain('--resume ses_live');
   });
 
   test('a record that changes between the caller\'s read and the run lock is not resumed', async () => {
@@ -4455,6 +5060,28 @@ describe('independent checks: restart --fresh', () => {
     const before = readFileSync(agentPath, 'utf8');
     const signingOf = (text: string) => text.slice(text.indexOf('signing:\n'), text.indexOf('lab:'));
     const settingsOf = (text: string) => text.slice(text.indexOf('settings:\n'));
+    // A refused restart changes no record: a seat mid-turn, one running another conversation, and
+    // a text typed between the decision and the stop.
+    for (const refuse of [
+      { workerSession: pin, workerStatus: 'working', workerScreen: 'working' as const },
+      { workerSession: 'ses_other' },
+      { workerSession: pin, late: true },
+    ]) {
+      const left = makeHarness(fixture, refuse);
+      left.sources.upLaunch.processInfo = () => ({ shell: 101, foreground: [201] });
+      if ('late' in refuse) {
+        let reads = 0;
+        left.sources.machine = () => {
+          reads += 1;
+          if (reads === 2) left.sources.screenText = () => claudeBox('my words');
+          return ROOMY;
+        };
+      }
+      const refused = testIo(fixture.root, { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'acme' });
+      expect(await runRestart(['worker', '--fresh'], refused, left.sources)).toBe(1);
+      expect(left.did.signals).toEqual([]);
+      expect(readFileSync(agentPath, 'utf8')).toBe(before);
+    }
     const { sources, did } = makeHarness(fixture, { workerSession: pin });
     sources.upLaunch.processInfo = () => ({ shell: 101, foreground: [201] });
     const agents = sources.upLaunch.agents;
@@ -4495,93 +5122,477 @@ describe('independent checks: restart --fresh', () => {
   });
 });
 
-describe('independent checks: restart clears unsent /exit on refused or swallowed Enter', () => {
-  test('refused or swallowed Enter during restart clears our /exit with exit_clear and leaves the seat running', async () => {
+describe('independent checks: a restart stops its seat without typing', () => {
+  // From 2026-11-22 the stop typed the CLI's exit text, and under Codex's slash popup the Enter
+  // never sent it: the seat was left "not back at its shell" with `/exit` in its box. The stop now
+  // signals the verified CLI process; nothing goes into the pane.
+  const readyWorker = (fixture: Fixture, launched?: { shell: number; cli: number[] }): void => {
+    updateState(fixture.dir, (state) => {
+      (state.sessions.acme ??= emptySession()).seats.worker = {
+        stage: 'ready',
+        pane: 'pane-old',
+        workspace: 'ws-old',
+        id: 'seat_0123456789ab',
+        ...(launched === undefined ? {} : { launched }),
+      };
+    });
+  };
+  /** The harness's stop io with some signals the scripted CLI survives, or a pane whose shell is
+   *  not the one the record names. */
+  const scripted = (sources: RestartSources, did: { signals: string[] }, options: { ignores?: string[]; shell?: number }): void => {
+    const stopIo = sources.launch!.stopIo!;
+    sources.launch!.stopIo = (session, pane, seat) => {
+      const io = stopIo(session, pane, seat);
+      return {
+        ...io,
+        ...(options.shell === undefined ? {} : {
+          processes: () => {
+            const read = io.processes();
+            return read === null ? null : { shell: options.shell!, foreground: read.foreground.map((pid) => (pid === read.shell ? options.shell! : pid)) };
+          },
+        }),
+        signal: (pid, signal) => {
+          if (!(options.ignores ?? []).includes(signal)) return io.signal(pid, signal);
+          did.signals.push(`${pid}:${signal}`);
+          return true;
+        },
+      };
+    };
+  };
+
+  /** The stop proves the exit on its own reading; every later one, at the close, reads `at`. */
+  const after = (sources: RestartSources, at: Partial<StopIo>): void => {
+    const stopIo = sources.launch!.stopIo!;
+    let exited = false;
+    sources.launch!.stopIo = (session, pane, seat) => {
+      const io = stopIo(session, pane, seat);
+      if (exited) return { ...io, ...at };
+      return { ...io, signal: (pid, signal) => { exited = true; return io.signal(pid, signal); } };
+    };
+  };
+
+  test('a pane whose Enter is refused or swallowed (Codex\'s slash popup) still ends at its shell: no text, no Enter, no key', async () => {
     for (const mode of ['refused', 'swallowed'] as const) {
       const fixture = makeFixture();
-      updateState(fixture.dir, (state) => {
-        (state.sessions.acme ??= emptySession()).seats.worker = {
-          stage: 'ready',
-          pane: 'pane-old',
-          workspace: 'ws-old',
-          id: 'seat_0123456789ab',
-        };
-      });
+      readyWorker(fixture);
       const { sources, did } = makeHarness(fixture);
       const keysSent: string[] = [];
       let enterCalls = 0;
-      let screenBox = claudeBox('');
-      sources.screenText = () => screenBox;
-      sources.launch!.typeText = (_session, _pane, text) => {
-        did.typed.push(text);
-        screenBox = claudeBox(text);
-        return true;
-      };
       sources.launch!.pressEnter = () => {
         enterCalls += 1;
-        // Refused Enter returns false; swallowed Enter returns true without emptying the box or exiting to zsh.
         return mode === 'swallowed';
       };
       sources.launch!.sendKey = (_session, _pane, key) => {
         keysSent.push(key);
-        if (key === 'ctrl+c') screenBox = claudeBox('');
         return true;
       };
-
       const io = testIo(fixture.root, { kind: 'owner' });
-      expect(await runRestart(['worker'], io, sources), mode).toBe(1);
-      expect(did.typed, mode).toEqual(['/exit']);
-      expect(enterCalls, mode).toBe(1);
-      expect(keysSent, mode).toEqual(['ctrl+c']);
-      expect(did.closed, mode).toEqual([]);
-      expect(did.created, mode).toBe(0);
-      expect(io.out, mode).toContain(
-        'worker: its exit was not confirmed; the text was cleared; left running (team restart worker --abandon closes it)\n',
-      );
-      expect(io.err, mode).toBe('team restart: worker could not be stopped; left as it is\n');
+      expect(await runRestart(['worker'], io, sources), `${mode}: ${io.err}`).toBe(0);
+      expect(did.typed, mode).toEqual([]);
+      expect(enterCalls, mode).toBe(0);
+      expect(keysSent, mode).toEqual([]);
+      expect(did.signals, mode).toEqual(['11:SIGTERM']);
+      expect(io.out, mode).toContain('team restart: restarted worker');
     }
   });
 
-  test('person typing into the box or adding a continuation row after /exit during restart is never cleared', async () => {
-    for (const boxAfterEnter of [claudeBox('my own draft'), claudeBox('/exit now'), claudeBox('/exit\n  second row')]) {
+  test('a CLI that survives SIGTERM gets one SIGKILL, to the same verified pid', async () => {
+    const fixture = makeFixture();
+    readyWorker(fixture, { shell: 300, cli: [301] });
+    const { sources, did } = makeHarness(fixture);
+    scripted(sources, did, { ignores: ['SIGTERM'] });
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker'], io, sources), io.err).toBe(0);
+    expect(did.typed).toEqual([]);
+    expect(did.signals).toEqual(['301:SIGTERM', '301:SIGKILL']);
+  });
+
+  // Second cross-lab review of 2026-11-29: the screen read before a signal takes time, and the
+  // process that was proven before it may not be the one in front after it.
+  for (const [name, stays] of [['leaves the front', { shell: 300, foreground: [300, 302] }], ['is under another shell', { shell: 305, foreground: [305, 301] }], ['cannot be read', null]] as const) {
+    test(`a target that ${name} during the last screen read is not signalled`, async () => {
+      const fixture = makeFixture();
+      readyWorker(fixture, { shell: 300, cli: [301] });
+      const { sources, did } = makeHarness(fixture);
+      let moved = false;
+      let stopping = false;
+      const stopIo = sources.launch!.stopIo!;
+      sources.launch!.stopIo = (session, pane, seat) => {
+        const io = stopIo(session, pane, seat);
+        return { ...io, processes: () => { stopping = true; return moved ? (stays === null ? null : { ...stays, foreground: [...stays.foreground] }) : io.processes(); } };
+      };
+      const screenText = sources.screenText;
+      sources.screenText = (...args) => { if (stopping) moved = true; return screenText(...args); };
+      const io = testIo(fixture.root, { kind: 'owner' });
+      expect(await runRestart(['worker'], io, sources)).toBe(1);
+      expect(moved).toBe(true);
+      expect(did.signals).toEqual([]);
+      expect(did.closed).toEqual([]);
+      expect(did.created).toBe(0);
+    });
+  }
+
+  for (const [kind, frame] of [['a draft', claudeBox('my words')], ['nothing', ''], ['a permission dialog', readFileSync(new URL('./fixtures/claude-code/2.1.289/permission-create-ansi.txt', import.meta.url), 'utf8')]] as const) {
+    test(`a screen that shows ${kind} after SIGTERM is not killed`, async () => {
+      const fixture = makeFixture();
+      readyWorker(fixture, { shell: 300, cli: [301] });
+      const { sources, did } = makeHarness(fixture);
+      scripted(sources, did, { ignores: ['SIGTERM'] });
+      const screenText = sources.screenText;
+      sources.screenText = (...args) => (did.signals.length > 0 ? frame : screenText(...args));
+      const io = testIo(fixture.root, { kind: 'owner' });
+      expect(await runRestart(['worker'], io, sources)).toBe(1);
+      expect(did.signals).toEqual(['301:SIGTERM']);
+      expect(did.closed).toEqual([]);
+      expect(did.created).toBe(0);
+    });
+  }
+
+  // The close that follows the exit (another start folder, or a shell that was not read) is made
+  // on readings of its own.
+  for (const [name, why, change] of [
+    ['a process in front of the shell', 'its pane is not its idle shell any more', (s: RestartSources) => after(s, { processes: () => ({ shell: 300, foreground: [300, 400] }) })],
+    ['a shell read that fails', 'its pane is not its idle shell any more', (s: RestartSources) => after(s, { processes: () => null })],
+    ['a sibling pane', 'its workspace holds another pane', (s: RestartSources) => after(s, { panesOf: () => ['pane-old', 'pane-mine'] })],
+    ['a pane list that cannot be read', 'the panes of its workspace cannot be read', (s: RestartSources) => after(s, { panesOf: () => null })],
+    ['a new shell draft', 'its shell is not at a proven empty prompt', (s: RestartSources) => after(s, { shellText: () => '~/acme\n❯ git status' })],
+  ] as const) {
+    test(`an exited seat's workspace with ${name} is left open and named; the record stays`, async () => {
+      const fixture = makeFixture();
+      readyWorker(fixture, { shell: 300, cli: [301] });
+      const { sources, did } = makeHarness(fixture);
+      change(sources);
+      const io = testIo(fixture.root, { kind: 'owner' });
+      expect(await runRestart(['worker'], io, sources)).toBe(1);
+      expect(did.signals).toEqual(['301:SIGTERM']);
+      expect(did.closed).toEqual([]);
+      expect(did.created).toBe(0);
+      expect(io.err).toContain(`its workspace ws-old is left open (${why}); nothing launched`);
+      expect(readState(fixture.dir).sessions.acme?.seats.worker).toMatchObject({ pane: 'pane-old', id: 'seat_0123456789ab' });
+    });
+  }
+
+  // A record of another pane yields only to the launch's own process, its exited CLI in the recorded
+  // shell, or its conversation on this pane alone: the host's title is not that proof.
+  const CONFLICT = { pane: 'pane-elsewhere', workspace: 'ws-elsewhere' };
+  for (const [name, scene] of [
+    ['nothing else', {}],
+    ['another conversation', { record: { agent_session: 'ses_keep' }, session: undefined }],
+    ['its conversation, and another seat\'s record of the pane', { record: { agent_session: 'ses_keep' }, session: 'ses_keep', other: true }],
+    ['its conversation, reported by another pane too', { record: { agent_session: 'ses_keep' }, session: 'ses_keep', twice: true }],
+    ['its launch\'s pids at another birth', { record: { launched: { shell: 300, cli: [301], cli_start: [7] }, pane_shell: 300, pane_shell_start: 7 }, birth: 8 }],
+  ] as const) {
+    test(`a record of another pane, with ${name}: refused, nothing signalled or closed, and the way on named`, async () => {
+      const fixture = makeFixture();
+      const s = scene as { record?: object; session?: string; other?: boolean; twice?: boolean; birth?: number };
+      updateState(fixture.dir, (state) => {
+        const seats = (state.sessions.acme ??= emptySession()).seats;
+        seats.worker = { stage: 'ready', id: 'seat_0123456789ab', ...CONFLICT, ...s.record };
+        if (s.other === true) seats.ops = { stage: 'ready', pane: 'pane-old', workspace: 'ws-old' };
+      });
+      const { sources, did } = makeHarness(fixture, s.session === undefined ? {} : { workerSession: s.session });
+      if (s.birth !== undefined) sources.upLaunch.processInfo = (_session, pane) => (pane === 'pane-elsewhere' ? null : { shell: 300, foreground: [301] });
+      const stopIo = sources.launch!.stopIo!;
+      sources.launch!.stopIo = (session, pane, seat) => ({ ...stopIo(session, pane, seat), ...(s.birth === undefined ? {} : { startOf: () => s.birth! }) });
+      if (s.twice === true) {
+        const listed = sources.agents;
+        sources.agents = (session) => (listed(session) ?? []).map((one) => (one.name === 'ops' ? { ...one, session: 'ses_keep' } : one));
+      }
+      const io = testIo(fixture.root, { kind: 'owner' });
+      expect(await runRestart(['worker'], io, sources)).toBe(1);
+      expect(io.err).toContain('its record names pane pane-elsewhere, and nothing proves pane-old is its');
+      expect(io.err).toContain('team restart worker --abandon');
+      expect(did.signals).toEqual([]);
+      expect(did.closed).toEqual([]);
+      expect(did.created).toBe(0);
+    });
+  }
+  test('a record of another pane yields to its conversation, or its launch\'s own process, on this one', async () => {
+    for (const by of ['conversation', 'process'] as const) {
       const fixture = makeFixture();
       updateState(fixture.dir, (state) => {
-        (state.sessions.acme ??= emptySession()).seats.worker = {
-          stage: 'ready',
-          pane: 'pane-old',
-          workspace: 'ws-old',
-          id: 'seat_0123456789ab',
-        };
+        (state.sessions.acme ??= emptySession()).seats.worker = { stage: 'ready', id: 'seat_0123456789ab', ...CONFLICT, agent_session: 'ses_keep', launched: by === 'process' ? { shell: 300, cli: [301] } : { shell: 40, cli: [41] } };
       });
+      const { sources, did } = makeHarness(fixture, by === 'conversation' ? { workerSession: 'ses_keep' } : {});
+      // The recorded pane is gone from the host; its reading names nothing.
+      sources.upLaunch.processInfo = (_session, pane) => (pane === 'pane-elsewhere' ? null : { shell: 300, foreground: [301] });
+      const io = testIo(fixture.root, { kind: 'owner' });
+      expect(await runRestart(['worker'], io, sources), `${by}: ${io.err}${io.out}`).toBe(0);
+      expect(did.signals).toEqual(['301:SIGTERM']);
+      expect(did.closed).toEqual(['ws-old']);
+    }
+  });
+
+  test('a saved draft whose workspace holds a sibling pane closes nothing, and its copy is named', async () => {
+    const fixture = makeFixture();
+    readyWorker(fixture, { shell: 300, cli: [301] });
+    const { sources, did } = makeHarness(fixture, { workerScreen: 'unsent', workerDraft: 'my own draft' });
+    after(sources, { panesOf: () => ['pane-old', 'pane-mine'] });
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker'], io, sources)).toBe(1);
+    expect(did.signals).toEqual(['301:SIGTERM']);
+    expect(did.closed).toEqual([]);
+    expect(io.err).toContain('its workspace holds another pane');
+    const copy = join(fixture.dir, 'restart-drafts', 'acme', 'worker.draft');
+    expect(io.err).toContain(copy);
+    expect(readFileSync(copy, 'utf8')).toContain('my own draft');
+  });
+
+  test('a draft that changes after it was saved is not signalled', async () => {
+    const fixture = makeFixture();
+    readyWorker(fixture, { shell: 300, cli: [301] });
+    const { sources, did } = makeHarness(fixture, { workerScreen: 'unsent', workerDraft: 'my own draft' });
+    let reads = 0;
+    sources.machine = () => { reads += 1; if (reads === 2) sources.screenText = () => claudeBox('my own draft, longer'); return ROOMY; };
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker'], io, sources)).toBe(1);
+    expect(reads).toBe(2);
+    expect(did.signals).toEqual([]);
+    expect(did.closed).toEqual([]);
+  });
+
+  test('a pane that switches from the bound conversation after preflight is not signalled', async () => {
+    const fixture = makeFixture();
+    updateState(fixture.dir, (state) => {
+      (state.sessions.acme ??= emptySession()).seats.worker = { stage: 'ready', pane: 'pane-old', workspace: 'ws-old', id: 'seat_0123456789ab', launched: { shell: 300, cli: [301] }, agent_session: 'ses_keep' };
+    });
+    // The host reports no conversation until the switch: only the record binds one.
+    const { sources, did } = makeHarness(fixture);
+    const listed = sources.agents;
+    let reads = 0;
+    sources.machine = () => {
+      reads += 1;
+      if (reads === 2) sources.agents = (at) => (listed(at) ?? []).map((one) => (one.name === 'worker' ? { ...one, session: 'ses_other' } : one));
+      return ROOMY;
+    };
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker'], io, sources)).toBe(1);
+    expect(reads).toBe(2);
+    expect(did.signals).toEqual([]);
+    expect(did.closed).toEqual([]);
+    expect(io.out).toContain('its pane runs another conversation than its record names; nothing was signalled');
+  });
+
+  // After `/clear` the host drops the seat's name and reports a new conversation; pane, shell and
+  // process are the record's (2026-11-29).
+  const cleared = (over: { session?: string; birth?: number; listed?: boolean; workspace?: string; agent?: string; legacy?: boolean; beside?: number } = {}) => {
+    const fixture = makeFixture();
+    updateState(fixture.dir, (state) => {
+      (state.sessions.acme ??= emptySession()).seats.worker = { stage: 'ready', pane: 'pane-old', workspace: 'ws-old', id: 'seat_0123456789ab', launched: { shell: 300, cli: [301], ...(over.legacy === true ? {} : { cli_start: [1] }) }, pane_shell: 300, pane_shell_start: 1, agent_session: 'ses_keep' };
+    });
+    const run = makeHarness(fixture);
+    let exited = false;
+    const stopIo = run.sources.launch!.stopIo!;
+    run.sources.launch!.stopIo = (session, pane, seat) => {
+      const io = stopIo(session, pane, seat);
+      return { ...io, signal: (pid, sent) => { exited = true; return io.signal(pid, sent); } };
+    };
+    run.sources.upLaunch.processInfo = (_session, pane) => (pane === 'pane-old' ? { shell: 300, foreground: exited ? [300] : [301, ...(over.beside === undefined ? [] : [over.beside])] } : { shell: 700, foreground: [701] });
+    run.sources.upLaunch.processStartOf = () => over.birth ?? 1;
+    run.sources.upLaunch.readProcess = (pid) => (pid === 301 ? { ppid: 300, name: 'claude' } : pid === 302 ? { ppid: 300, name: 'claude' } : { ppid: 1, name: 'zsh' });
+    for (const host of [run.sources, run.sources.upLaunch]) {
+      const listed = host.agents.bind(host);
+      host.agents = (session: string) => (listed(session) ?? []).flatMap((one) => (one.pane !== 'pane-old' ? [one] : over.listed === false ? []
+        : [{ ...one, name: null, ...(over.workspace === undefined ? {} : { workspace: over.workspace }), ...(over.agent === undefined ? {} : { agent: over.agent }), ...(over.session === undefined ? {} : { session: over.session }) }]));
+    }
+    return { fixture, run };
+  };
+
+  test('an unnamed agent over the seat\'s own live process is the seat: it is stopped through the guard, and no copy is made beside it', async () => {
+    for (const session of [undefined, 'ses_keep']) {
+      const { fixture, run } = cleared(session === undefined ? {} : { session });
+      const io = testIo(fixture.root, { kind: 'owner' });
+      expect(await runRestart(['worker'], io, run.sources), io.err).toBe(0);
+      expect(run.did.signals).toEqual(['301:SIGTERM']);
+      expect(run.did.closed).toEqual(['ws-old']);
+      expect(run.did.created).toBe(1);
+    }
+  });
+
+  for (const [name, over, said] of [
+    ['in another conversation', { session: 'ses_new' }, 'its pane runs conversation ses_new, and its record names ses_keep'],
+    ['of another birth', { birth: 2 }, 'is not proven its launch\'s'],
+    ['listed in another workspace', { workspace: 'ws-else' }, 'is not proven its launch\'s'],
+    ['listed as another CLI', { agent: 'codex' }, 'is not proven its launch\'s'],
+    ['the host lists as no agent', { listed: false }, 'is not proven its launch\'s'],
+    ['whose record holds no births', { legacy: true }, 'is not proven its launch\'s'],
+    ['beside another CLI', { beside: 302 }, 'is not proven its launch\'s'],
+  ] as const) {
+    test(`a live recorded process ${name}: refused with the way on, and nothing is launched beside it`, async () => {
+      const { fixture, run } = cleared(over);
+      const dry = testIo(fixture.root, { kind: 'owner' });
+      expect(await runRestart(['worker', '--dry-run'], dry, run.sources)).toBe(1);
+      const io = testIo(fixture.root, { kind: 'owner' });
+      expect(await runRestart(['worker'], io, run.sources)).toBe(1);
+      expect(io.err).toContain(said);
+      if (!('session' in over)) expect(io.err).toMatch(/close it by hand/);
+      expect(run.did.signals).toEqual([]);
+      expect(run.did.closed).toEqual([]);
+      expect(run.did.created).toBe(0);
+      expect(run.did.runs).toEqual([]);
+    });
+  }
+
+  for (const [name, over, way] of [
+    ['its launch proven', {}, 'team up --rebind worker'], ['its launch proven, in another conversation', { session: 'ses_new' }, 'team up --rebind worker'],
+    ['another birth', { birth: 2 }, 'herdr agent rename pane-old worker'], ['no recorded births', { legacy: true }, 'herdr agent rename pane-old worker'],
+    ['another CLI beside it', { beside: 302 }, 'herdr agent rename pane-old worker'],
+    ['its launch proven, listed as no agent', { listed: false }, 'close it by hand'], ['another birth, listed as no agent', { birth: 2, listed: false }, 'close it by hand'],
+  ] as const) {
+    test(`--abandon never closes an unnamed pane with ${name}, and names the way on`, async () => {
+      const { fixture, run } = cleared(over);
+      const io = testIo(fixture.root, { kind: 'owner' });
+      expect(await runRestart(['worker', '--abandon'], io, run.sources)).toBe(1);
+      expect(run.did.closed).toEqual([]);
+      expect(run.did.signals).toEqual([]);
+      expect(run.did.created).toBe(0);
+      expect(io.err).toContain('--abandon never closes a pane the host lists under no name');
+      expect(io.err).toContain(way);
+    });
+  }
+
+  test('a proof that fails after the decision stops the signal and the close', async () => {
+    {
+      const { fixture, run } = cleared();
+      let reads = 0;
+      run.sources.machine = () => {
+        reads += 1;
+        if (reads === 2) run.sources.upLaunch.processStartOf = () => 2;
+        return ROOMY;
+      };
+      const io = testIo(fixture.root, { kind: 'owner' });
+      expect(await runRestart(['worker'], io, run.sources)).toBe(1);
+      expect(reads).toBe(2);
+      expect(run.did.signals).toEqual([]);
+      expect(run.did.closed).toEqual([]);
+      expect(run.did.created).toBe(0);
+    }
+  });
+
+  test.each(['proved', 'named', 'vibe not listed', 'shared', 'claimed', 'foreign folder', 'draft', 'changed process', 'without abandon'] as const)(
+    '--abandon retires a restored workspace with fresh seat placement proof (%s)', async (evidence) => {
+      const vibe = evidence === 'vibe not listed';
+      const yaml = vibe ? TEAM_YAML.replace(
+        /(name: worker\n    label: worker\n)    cli: claude-code\n    vendor: anthropic\n    model: Claude Opus\n    version: "5.5"\n    launch: claude --model claude-opus-5-5/,
+        '$1    cli: vibe\n    vendor: mistral\n    model: Mistral Large\n    version: "4"\n    launch: vibe',
+      ) : TEAM_YAML;
+      const fixture = makeFixture(yaml);
+      const cwd = join(fixture.root, 'worker-tree');
+      mkdirSync(cwd);
+      updateState(fixture.dir, (state) => {
+        const { seats } = (state.sessions.acme ??= emptySession());
+        seats.worker = { stage: 'ready', pane: 'pane-old', workspace: 'ws-old',
+          launched: { shell: 300, cli: [301], cli_start: [2] },
+          pane_shell: 300, pane_shell_start: 1, start_cwd: cwd };
+        if (evidence === 'claimed') seats.observer = { stage: 'ready', workspace: 'ws-old' };
+      });
+      const vibeFrame = readFileSync(new URL('./fixtures/vibe/3.1.4/idle.txt', import.meta.url), 'utf8');
+      const { sources, did } = makeHarness(fixture, vibe
+        ? { foregroundArgv0: 'vibe-rs', workerText: vibeFrame, newPaneScreen: vibeFrame }
+        : evidence === 'draft' ? { workerScreen: 'unsent', workerDraft: 'unsent draft' } : {});
+      for (const host of [sources, sources.upLaunch]) {
+        const agents = host.agents.bind(host);
+        host.agents = (session: string) => (agents(session) ?? []).flatMap((one) => one.pane !== 'pane-old' ? [one]
+          : evidence === 'named' ? [{ ...one, name: null, cwd }] : []);
+      }
+      let closing = false;
+      sources.upLaunch.workspacePanes = (_session, ws) => ws === 'ws-old'
+        ? ['pane-old', ...(evidence === 'shared' ? ['other-pane'] : [])] : ['pane-new'];
+      sources.upLaunch.processInfo = (_session, pane) => pane === 'pane-old'
+        ? { shell: 400, foreground: [closing ? 402 : 401] } : { shell: 700, foreground: [701] };
+      sources.upLaunch.processStartOf = (pid) => pid;
+      sources.upLaunch.readProcess = (pid) => pid === 400 ? { ppid: 1, name: 'zsh' } : { ppid: 400, name: vibe ? 'vibe-rs' : 'claude' };
+      sources.foregroundCwd = () => evidence === 'foreign folder' ? fixture.home : cwd;
+      const machine = sources.machine;
+      let machineReads = 0;
+      if (evidence === 'changed process') sources.machine = (root) => {
+        if (++machineReads === 2) closing = true;
+        return machine?.(root) ?? ROOMY;
+      };
+      const allowed = evidence === 'proved' || evidence === 'named' || vibe;
+      const io = testIo(fixture.root, { kind: 'owner' });
+      expect(await runRestart(evidence === 'without abandon' ? ['worker', '--json'] : ['worker', '--abandon'], io, sources), io.err).toBe(allowed ? 0 : 1);
+      if (evidence === 'without abandon') {
+        const doc = JSON.parse(io.out) as { error: { repair: string | null } };
+        expect(doc.error.repair).toBe('team restart worker --abandon');
+      }
+      expect(did.closed).toEqual(allowed ? ['ws-old'] : []);
+      expect(did.created).toBe(allowed ? 1 : 0);
+      expect(did.signals).toEqual([]);
+      expect(did.typed).toEqual([]);
+    },
+  );
+
+  test('--abandon starts such a seat again, and closes its workspace only while its pane is still listed as the seat', async () => {
+    for (const listed of [true, false]) {
+      const fixture = makeFixture();
+      readyWorker(fixture, { shell: 300, cli: [301] });
       const { sources, did } = makeHarness(fixture);
+      after(sources, { processes: () => ({ shell: 300, foreground: [300, 400] }) });
+      expect(await runRestart(['worker'], testIo(fixture.root, { kind: 'owner' }), sources)).toBe(1);
+      expect(did.closed).toEqual([]);
+      for (const host of [sources, sources.upLaunch]) {
+        const agents = host.agents.bind(host);
+        host.agents = (session: string) => (agents(session) ?? []).filter((one) => listed || one.pane !== 'pane-old');
+      }
+      const again = testIo(fixture.root, { kind: 'owner' });
+      expect(await runRestart(['worker', '--abandon'], again, sources), again.err).toBe(0);
+      expect(did.closed.includes('ws-old')).toBe(listed);
+      expect(did.created).toBe(1);
+    }
+  });
+
+  test('a CLI that survives both signals is left as it is, with nothing typed', async () => {
+    const fixture = makeFixture();
+    readyWorker(fixture, { shell: 300, cli: [301] });
+    const { sources, did } = makeHarness(fixture);
+    scripted(sources, did, { ignores: ['SIGTERM', 'SIGKILL'] });
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker'], io, sources)).toBe(1);
+    expect(did.typed).toEqual([]);
+    expect(did.signals).toEqual(['301:SIGTERM', '301:SIGKILL']);
+    expect(did.closed).toEqual([]);
+    expect(did.created).toBe(0);
+    expect(io.err).toBe('team restart: worker could not be stopped; left as it is\n');
+  });
+
+  test('a pane whose shell is not the recorded one is refused: no pid is signalled', async () => {
+    const fixture = makeFixture();
+    readyWorker(fixture, { shell: 300, cli: [301] });
+    const { sources, did } = makeHarness(fixture);
+    scripted(sources, did, { shell: 999 });
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker'], io, sources)).toBe(1);
+    expect(did.signals).toEqual([]);
+    expect(did.typed).toEqual([]);
+    expect(did.closed).toEqual([]);
+    expect(io.out).toContain('the pane shell is not the recorded shell; nothing was signalled');
+  });
+
+  test('a person\'s draft in the box is never cleared or typed over: one row is carried over, more rows refuse the stop', async () => {
+    for (const draft of ['my own draft', '/exit now']) {
+      const fixture = makeFixture();
+      readyWorker(fixture);
+      const { sources, did } = makeHarness(fixture, { workerScreen: 'unsent', workerDraft: draft });
       const keysSent: string[] = [];
-      let screenBox = claudeBox('');
-      sources.screenText = () => screenBox;
-      sources.launch!.typeText = (_session, _pane, text) => {
-        did.typed.push(text);
-        screenBox = claudeBox(text);
-        return true;
-      };
-      sources.launch!.pressEnter = () => {
-        screenBox = boxAfterEnter;
-        return false;
-      };
       sources.launch!.sendKey = (_session, _pane, key) => {
         keysSent.push(key);
         return true;
       };
-
       const io = testIo(fixture.root, { kind: 'owner' });
-      expect(await runRestart(['worker'], io, sources)).toBe(1);
-      expect(did.typed).toEqual(['/exit']);
-      expect(keysSent).toEqual([]);
-      expect(did.closed).toEqual([]);
-      expect(did.created).toBe(0);
-      expect(io.out).toContain(
-        'worker: its exit was not confirmed; the exit text was typed and not sent; left running (team restart worker --abandon closes it)\n',
-      );
-      expect(io.err).toBe('team restart: worker could not be stopped; left as it is\n');
+      expect(await runRestart(['worker'], io, sources), `${draft}: ${io.err}`).toBe(0);
+      expect(did.typed, draft).toEqual([]);
+      expect(keysSent, draft).toEqual([]);
+      expect(did.pasted, draft).toEqual([`\x1b[200~${draft}\x1b[201~`]);
     }
+    const fixture = makeFixture();
+    readyWorker(fixture);
+    const { sources, did } = makeHarness(fixture, { workerScreen: 'unsent', workerDraft: '/exit\n  second row' });
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker'], io, sources)).toBe(1);
+    expect(did.typed).toEqual([]);
+    expect(did.signals).toEqual([]);
+    expect(did.closed).toEqual([]);
   });
 });
 

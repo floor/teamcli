@@ -7,7 +7,8 @@ the page.
 
 ## What the run does: the stop, the leave, the leftover
 
-Takes one seat out of the team: asks it to exit, waits for its pane to come back to its shell,
+Takes one seat out of the team: ends its CLI by signal with nothing typed (as [`down`](down.md)
+does), waits for its pane to come back to its shell,
 closes its workspace, and edits the file so the seat is not started again. `--keep` leaves the seat
 in the file as `stopped: true` instead of taking it out. A seat that is busy — working, blocked at a
 prompt, already showing its own exit question, showing a screen the profile does not recognise,
@@ -26,7 +27,7 @@ record that carries no cli reads an unknown screen, so idle or done still leaves
 is the gate there, not the screen — the states no profile can read are where a stuck seat hides —
 so a seat herdr reports working, or one whose screen shows a running turn, is never taken out; a
 seat the profile reads as free is stopped and taken out as always, and a box holding exactly this
-CLI's exit text is cleared inside that stop. Every other seat, and the session, are left alone.
+CLI's exit text is no obstacle to that stop. Every other seat, and the session, are left alone.
 
 A seat whose launch started a managed Codex endpoint is stopped through the process its state
 records, before the record that names it goes: the pid is signalled only after the same ownership
@@ -51,7 +52,7 @@ nothing is stopped and nothing is written, with the one-line repair every comman
 
 Writes the team file (the seat's entry taken out, or `stopped: true` added to it),
 `.agents/team.state.json` (the seat's record is dropped), `.agents/team.log`, and, through herdr:
-the exit typed into the pane, the wait for its shell, and the workspace closed — or, on the leave
+the stop signal to the seat's CLI, the wait for its shell, and the workspace closed — or, on the leave
 of a caller other than the owner (below), no typing and no close at all, and the
 pane's agent renamed out of the seat's name, best effort. A seat whose CLI keeps its inbox entry in
 a user-level store has exactly that entry removed as the record goes — one name, the seat's own, so
@@ -128,18 +129,15 @@ and it is no longer a seat — and the watch reports it as an agent that is runn
 the file.
 
 A seat that doesn't leave cleanly is printed once with what stopped it, and `remove` exits 1:
-`<seat>: its exit was not typed; left as it is (team remove <seat> --abandon closes it)`,
-`<seat>: its exit was not confirmed; <what happened>; left running (team remove <seat> --abandon closes it)`
-— the pane never drew the typed text, its box held other text, or the clearing key did not take —
+`<seat>: it is no longer free (<reading>); nothing was signalled; left as it is (team remove <seat> --abandon closes it)`,
+`<seat>: <what was not proven>; nothing was signalled; left as it is (team remove <seat> --abandon closes it)`,
 `<seat>: timed out leaving its pane; left as it is (team remove <seat> --abandon closes it)`,
 `<seat>: its workspace did not close`. The file is then not edited: the seat is still in the team.
 With `--abandon`, that same seat's workspace is closed in the run and the line says so, and the
 removal goes on.
 
-A box that holds exactly this CLI's exit text — an earlier run typed it and never confirmed it — is
-not the owner's text: when the profile carries the one key that empties a box, the text is cleared
-with it inside the stop and the exit typed fresh, and when it does not, the seat is left as it is
-with the text named, in the refusal below.
+A box that holds exactly this CLI's exit text is TeamCLI's own leftover, not the owner's text: the
+stop signals the CLI as on an empty box.
 
 Under `--json` the run writes one `team.remove` v1 document on stdout, its `schema` tag first:
 `format`, `dry_run` (always false — `remove` has no dry run), `status` (`removed`, `kept` for
@@ -165,7 +163,7 @@ same as without `--json`.
 | `team remove: --file is the owner's, from a terminal outside herdr; this call is <caller>` | 1 |
 | `team remove: --session is the owner's, from a terminal outside herdr; this call is <caller>` | 1 |
 | ``team remove: no pane is recorded for seat <name> in this session: a lead stops that seat and runs `team up` `` | 1 |
-| ``team remove: the state records pane <pane> for seat <name> in this session, not the pane this call is on: a lead stops the team and starts it again (`team down`, then `team up`) `` | 1 |
+| ``team remove: the state records pane <pane> for seat <name> in this session, not the pane this call is on: a lead stops the team and starts it again (`team down`, then `team up`; `team down --abandon` first where that stop leaves the seat) `` | 1 |
 | `team remove: only the owner abandons a seat, from a terminal outside herdr` | 1 |
 | `team remove: only the owner removes the orchestrator's or the operator's seat; this call is <caller>` | 1 |
 | `team remove: session can't be "default", herdr's own session` | 1 |

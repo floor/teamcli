@@ -19,6 +19,7 @@ import { admitSend, PROJECT_RULES } from '../src/send/admit.ts';
 import { emptySession, updateState } from '../src/state.ts';
 import { claudeBox, gitEnv, testIo, recordRenames } from './helpers.ts';
 import { intoRegistry, storedTeam, underRegistry } from './helpers/registry-team.ts';
+import { stopIoFor } from './helpers/stop-io.ts';
 
 const NOW = new Date('2026-10-16T02:00:00Z');
 const IDLE = `${'─'.repeat(40)}\n❯ \n${'─'.repeat(40)}\n  main · Opus 5.5\n`;
@@ -582,6 +583,7 @@ describe('team down ends the agents it stops', () => {
       stopSession: () => true,
       deleteSession: () => true,
       kill: () => true,
+      stopIo: stopIoFor(fixture.dir, { running: (pane) => !shelled.has(pane), end: (pane) => { shelled.add(pane); } }),
       sleep: async () => {},
       now: () => NOW,
     };
@@ -740,6 +742,7 @@ function makeHarness(fixture: Fixture): { sources: RestartSources } {
     stopSession: () => true,
     deleteSession: () => true,
     kill: () => true,
+    stopIo: stopIoFor(fixture.dir, { running: (pane) => !(pane === 'pane-old' && shelled), end: (pane) => { if (pane === 'pane-old') shelled = true; } }),
     sleep: async () => {},
     now: () => NOW,
   };

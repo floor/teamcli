@@ -31,7 +31,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { dirname, join } from 'node:path';
 import { approvalOf } from '../../src/approve/approval.ts';
 import { runRemove, type RemoveSources } from '../../src/commands/remove.ts';
-import { realSources as downSources, type DownLaunch } from '../../src/commands/down.ts';
+import { type DownLaunch } from '../../src/commands/down.ts';
 import type { CodexEndpointRecord } from '../../src/daemon/presence/endpoint-record.ts';
 import { loadTeamFile } from '../../src/file/load.ts';
 import { seatIsStopped } from '../../src/file/lines.ts';
@@ -46,6 +46,7 @@ import {
 import { emptySession, readState, updateState } from '../../src/state.ts';
 import { storePath, writeApproval } from '../../src/store/store.ts';
 import { CLAUDE_IDLE, claudeBox, gitEnv, shortSocketBase, testIo } from '../helpers.ts';
+import { stopIoFor } from '../helpers/stop-io.ts';
 
 const SESSION = 'acme';
 const SEAT = 'worker';
@@ -653,7 +654,7 @@ function removeSources(
 ): { sources: RemoveSources; calls: string[] } {
   const calls: string[] = [];
   const sources: RemoveSources = {
-    ...downSources,
+    alive: () => false,
     home: at.home,
     sessionRunning: () => false,
     agents: () => [],
@@ -731,11 +732,12 @@ describe('removal and the managed endpoint', () => {
     expect(readFileSync(at.file, 'utf8')).toContain('name: worker');
   });
 
-  test('a running CLI exits first, and the endpoint stops after it', async () => {
+  test('a running CLI is ended first, with nothing typed, and the endpoint stops after it', async () => {
     const at = place();
     seedRemovalEndpoint(at);
     let typed = '';
     let shelled = false;
+    const signals: string[] = [];
     const { sources, calls } = removeSources(
       at,
       {
@@ -748,10 +750,7 @@ describe('removal and the managed endpoint', () => {
             typed = text;
             return true;
           },
-          pressEnter: () => {
-            shelled = true;
-            return true;
-          },
+          stopIo: stopIoFor(at.dir, { running: () => !shelled, end: () => { shelled = true; }, signals }),
         }),
       },
       () => {
@@ -761,6 +760,8 @@ describe('removal and the managed endpoint', () => {
     );
     const io = testIo(at.root, { kind: 'owner' });
     expect(await runRemove(['worker'], io, sources)).toBe(0);
+    expect(typed).toBe('');
+    expect(signals).toEqual(['11:SIGTERM']);
     expect(calls).toEqual(['stop acme/worker']);
     expect(removeSeat(at)).toBeUndefined();
   });

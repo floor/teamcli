@@ -196,16 +196,49 @@ test('a wildcard grant never admits start as the owner', async () => {
   expect(readFileSync(all, 'utf8')).toContain('"*"');
 });
 
+test('a wildcard grant never runs remote-main, whatever its verb', async () => {
+  for (const verb of ['allow', 'show', 'revoke', 'send', 'reply', 'export', 'ack']) {
+    const ran = await run(['remote-main', verb, '--entity', 'lab', '--general', all, '--key', a.path]);
+    expect(ran.code).toBe(1);
+    expect(ran.err).toContain('team remote-main declines general grants');
+    expect(ran.err).not.toContain('admitted by general grant');
+    expect(ran.out).toBe('');
+  }
+  const json = await run(['remote-main', 'revoke', '--entity', 'lab', '--json', '--general', all, '--key', a.path]);
+  expect(json.code).toBe(1);
+  expect(JSON.parse(json.out).error.id).toBe('team.general-refused');
+});
+
 test('every command is a general-grant op or explicitly refused, never both', () => {
   for (const name of Object.keys(commands)) {
     expect(Number((GENERAL_OPS as readonly string[]).includes(name)) + Number(GENERAL_REFUSED_COMMANDS.has(name))).toBe(1);
   }
   // Launcher migration keeps its ordinary owner/own-team lead gate, outside general grants; git
-  // and gh act with the entity's own GitHub token, which no grant holder is; queues' state-changing
-  // verbs are the owner's, ping's sends run where no grant rides along, and names writes the
-  // entity's seat nicknames, an owner-level record edit.
-  expect([...GENERAL_REFUSED_COMMANDS]).toEqual(['start', 'launchers', 'git', 'gh', 'queues', 'ping', 'names']);
+  // and gh act with the entity's own GitHub token, which no grant holder is; queues runs only its
+  // status, activate and prove verbs under a wildcard grant, ping's sends run where no grant rides along, and names writes the
+  // entity's seat nicknames, an owner-level record edit. alarms moves alarms between machines
+  // under the user's own ssh access and machine key, which no grant holder is. remote-main's record
+  // is the owner's signed answer, and its verbs are admitted by ssh.
+  expect([...GENERAL_REFUSED_COMMANDS]).toEqual(['start', 'launchers', 'git', 'gh', 'queues', 'ping', 'names', 'alarms', 'remote-main']);
   expect(GENERAL_OPS as readonly string[]).not.toContain('start');
+});
+
+test('a wildcard grant runs queues status, activate and prove; never deactivate or reader', async () => {
+  const { generalDoor } = await import('../src/client/general-door.ts');
+  const io: Io = { stdout: () => {}, stderr: () => {}, cwd, env: { ...process.env, HOME: home }, stdinIsTTY: false };
+  for (const words of [['status'], ['activate'], ['prove'], ['prove', 'worker']]) {
+    expect(generalDoor('queues', [...words, '--general', all, '--key', a.path], io).kind).toBe('admitted');
+  }
+  for (const words of [['deactivate'], ['reader', 'on'], ['reader', 'off'], [], ['--json', 'activate'], ['activate', '--force']]) {
+    expect(generalDoor('queues', [...words, '--general', all, '--key', a.path], io).kind).toBe('refused');
+  }
+  const refused = generalDoor('queues', ['deactivate', '--general', all, '--key', a.path], io);
+  expect(refused.kind === 'refused' ? refused.why : '').toContain('status, activate and prove only');
+  // A listed grant cannot name queues, so it never reaches a verb.
+  expect(generalDoor('queues', ['activate', '--general', grant(['send']), '--key', a.path], io).kind).toBe('refused');
+  expect(() => grant(['queues' as GrantOp])).toThrow();
+  // The key must still prove the grant.
+  expect(generalDoor('queues', ['activate', '--general', all, '--key', b.path], io).kind).toBe('refused');
 });
 
 test('every command in the contract declares --general and --key, but the grant-issuing one', () => {

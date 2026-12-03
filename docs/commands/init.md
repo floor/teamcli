@@ -37,7 +37,7 @@ entities); this command only reads it.
 | `--restore` | — | write the copy of the team file this machine stored, instead of a skeleton |
 | `--from-archive` | `<folder>` | write the team file the archive at that folder holds, instead of a skeleton; `--restore` and this are two sources for the one file, and one of them is passed |
 | `--request` | — | record a team-create request for the owner seat; with `--then-up`, the first `team up` too, so one owner-seat answer creates and starts the team ([team up: Owner-seat approval](up.md#owner-seat-approval-no-owner-terminal)) |
-| `--execute` | `<request-id>` | write the team file once the owner seat signed the request |
+| `--execute` | `<request-id>` | write the team file once the owner seat signed the request; on a machine whose owner seat is pinned, never with `--restore` or `--from-archive` |
 | `--json` | — | the same outcome as one JSON document (`team.init`) instead of the line |
 | `--help`, `-h` | — | the usage, and exit 0 |
 
@@ -49,6 +49,30 @@ entities); this command only reads it.
 | a seat an active create-grant names by its own registry id | run it, on the paths that record covers and before it expires; `--restore` and `--from-archive` are not granted |
 | a run with no terminal | nothing: `team init: only the owner runs this, from a terminal outside herdr` — a caller outside herdr has no registry record, so no record admits it |
 | a seat no record names, or an agent-run CLI with no registry record | nothing: `team init: only the owner runs this, from a terminal outside herdr; this call is <caller>` |
+
+## On a machine whose owner seat is pinned
+
+A machine whose owner seat is pinned from another machine holds no owner signer, so the request
+is an owner-action request (`oa_…`) and travels as files, exactly as any other request of that
+machine ([team approvals](approvals.md#carrying-a-request-between-machines)):
+
+```text
+server$ team init --request --reason "the docs team"
+server$ team approvals export <request-id> --out request.json
+signer$ team approvals sign --from request.json --out answer.json --answer oui
+server$ team approvals answer --from answer.json
+server$ team init --execute <request-id>
+```
+
+The answer is bound to that machine (and, on a shared server, the account), the repository's
+root, the team's name, HEAD and the signed window of at most fifteen minutes. A repository with
+no commit is bound to still having none. The answer must verify against a pinned, accepted
+signer; it creates the team once, and `always` keeps no standing rule. A changed HEAD, another
+repository, an answer for another machine, an expired window, an unpinned signer and a denial are
+refused, and nothing is written. A request of the local kind (`tc_…`) creates nothing there.
+
+A machine with its own owner seat keeps its `tc_…` requests, and a machine with neither refuses
+`--request`.
 
 ## A create-grant's seat
 

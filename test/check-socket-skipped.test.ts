@@ -20,6 +20,7 @@ import { runTeamCheck } from '../src/check/team.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import { setHerdrRun } from '../src/herdr.ts';
 import { cliHookSettingsPath } from '../src/launch/cli-hook.ts';
+import { withGuard } from './helpers/guard-settings.ts';
 import { lobbyDir } from '../src/lobby/gate.ts';
 import { registerAgent } from '../src/registry/agents.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
@@ -160,7 +161,7 @@ function declare(w: World, seat: string, policy: string | null = 'accept'): stri
   const path = cliHookSettingsPath(w.dir, 'acme', seat);
   if (path === null) throw new Error(`the fixture declares no settings path for ${seat}`);
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, JSON.stringify({ crossSessionInbound: policy }));
+  writeFileSync(path, JSON.stringify(withGuard({ crossSessionInbound: policy })));
   const past = new Date(NOW.getTime() - 60_000);
   utimesSync(path, past, past);
   return path;
@@ -173,7 +174,7 @@ function declareNothing(w: World, seat: string): string {
   const path = cliHookSettingsPath(w.dir, 'acme', seat);
   if (path === null) throw new Error(`the fixture declares no settings path for ${seat}`);
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, JSON.stringify({ hooks: {} }));
+  writeFileSync(path, JSON.stringify(withGuard({ hooks: {} })));
   const past = new Date(NOW.getTime() - 60_000);
   utimesSync(path, past, past);
   return path;

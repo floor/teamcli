@@ -119,14 +119,14 @@ ${LEAD}${makeSeats(tool)}`;
   if (!parsed.ok) throw new Error(parsed.errors.map((problem) => problem.message).join('; '));
   upsertTeam(home, teamIdOf(root), { project: 'acme', session: 'acme', root, at: NOW.toISOString() });
   const writeMap = (scripts: Record<string, string>): void => {
-    writeFileSync(launcherMigrationsPath(home), `${JSON.stringify({ format: 1, scripts }, null, 2)}\n`);
+    writeFileSync(launcherMigrationsPath(home), `${JSON.stringify({ format: 1, scripts }, null, 2)}\n`, { mode: 0o600 });
   };
   const writeDecl = (name: string, as: 'json' | 'yaml' = 'json'): string => {
-    mkdirSync(declHome, { recursive: true });
+    mkdirSync(declHome, { recursive: true, mode: 0o700 });
     const path = join(declHome, as === 'json' ? `${name}.json` : `${name}.yaml`);
     writeFileSync(path, as === 'json'
       ? `${JSON.stringify({ name, harness: 'claude-code', argv: ['claude', '--model', 'claude-opus-5-5'] }, null, 2)}\n`
-      : `name: ${name}\nharness: claude-code\nargv:\n  - claude\n  - --model\n  - claude-opus-5-5\n`);
+      : `name: ${name}\nharness: claude-code\nargv:\n  - claude\n  - --model\n  - claude-opus-5-5\n`, { mode: 0o600 });
     return path;
   };
   const migrate = async (argv: string[]) => {
@@ -275,9 +275,9 @@ test('a key for a different script maps nothing, and two spellings of one path r
 
 test('an invalid, unreadable or unsafe map refuses the whole command before any write', async () => {
   const legs: { name: string; says: string; make: (w: World) => void }[] = [
-    { name: 'invalid json', says: 'must hold valid JSON', make: (w) => { writeFileSync(w.mapPath, '{ this is not json\n'); } },
-    { name: 'a format the command does not know', says: 'needs format 1 and scripts only', make: (w) => { writeFileSync(w.mapPath, `${JSON.stringify({ format: 2, scripts: {} }, null, 2)}\n`); } },
-    { name: 'a relative script key', says: 'needs an absolute script path', make: (w) => { writeFileSync(w.mapPath, `${JSON.stringify({ format: 1, scripts: { 'tools/wrapper-tool': 'wrapper-decl' } }, null, 2)}\n`); } },
+    { name: 'invalid json', says: 'must hold valid JSON', make: (w) => { writeFileSync(w.mapPath, '{ this is not json\n', { mode: 0o600 }); } },
+    { name: 'a format the command does not know', says: 'needs format 1 and scripts only', make: (w) => { writeFileSync(w.mapPath, `${JSON.stringify({ format: 2, scripts: {} }, null, 2)}\n`, { mode: 0o600 }); } },
+    { name: 'a relative script key', says: 'needs an absolute script path', make: (w) => { writeFileSync(w.mapPath, `${JSON.stringify({ format: 1, scripts: { 'tools/wrapper-tool': 'wrapper-decl' } }, null, 2)}\n`, { mode: 0o600 }); } },
     { name: 'an unreadable map', says: 'launcher migration map was refused', make: (w) => { writeFileSync(w.mapPath, '{"format":1,"scripts":{}}\n'); chmodSync(w.mapPath, 0o000); } },
     { name: 'a symlinked map', says: 'launcher migration map was refused', make: (w) => { const real = join(dirname(w.home), 'migrations-real.json'); writeFileSync(real, '{"format":1,"scripts":{}}\n'); symlinkSync(real, w.mapPath); } },
     { name: 'a group-writable map', says: 'group- or world-writable', make: (w) => { writeFileSync(w.mapPath, '{"format":1,"scripts":{}}\n'); chmodSync(w.mapPath, 0o664); } },

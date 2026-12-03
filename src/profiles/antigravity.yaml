@@ -12,6 +12,7 @@
 format: 1
 cli: antigravity
 binary: agy
+live_effort: none
 process_names:
   - agy
 tested:
@@ -197,10 +198,14 @@ models:
   option:
     - --model
   ids:
-    - match: '^gemini-([0-9]+(?:\.[0-9]+)?)-(flash|pro|argon)(?:-(high|medium|low))?$'
+    - match: '^gemini-([0-9]+(?:\.[0-9]+)?)-(flash|pro|argon|neon)(?:-(high|medium|low))?$'
       ignore_case: true
       model: 'Gemini {2:title}'
       version: '{1}'
+    - match: '^gemini-(flash|pro|argon|neon)-([0-9]+(?:\.[0-9]+)?)(?:-(high|medium|low))?$'
+      ignore_case: true
+      model: 'Gemini {1:title}'
+      version: '{2}'
 status_model:
   - match: '(?:^|[\s·|])Gemini\s+([0-9]+(?:\.[0-9]+)*)\s+(Flash|Pro|Argon)\b'
     ignore_case: true
@@ -313,6 +318,10 @@ screen:
         - '^\s*●\s+Running\b'
         # The turn footer under the box: `Press esc to interrupt generation.`
         - '\bPress esc to interrupt\b'
+    # A foreground turn can keep the cancel footer while task rows occupy the pane tail.
+    - any:
+        - '^\s*esc to cancel\s+.*·\s+[1-9][0-9]* task\(s\)\s+·\s+/tasks\s*$'
+      on_footer: true
   # The periodic post-turn feedback survey replaces the two-rule composer box at the bottom of
   # the pane (test/fixtures/antigravity/1.4.12/feedback-survey.txt): the question row and its
   # four numbered choices sit as two contiguous rows at the bottom of the pane (with at most the
@@ -366,6 +375,10 @@ screen:
       - 'Gemini\s+[0-9]'
       - 'esc to cancel'
       - '>\s*/exit\s+Exit'
+    # Running commands draw their own framed rows under the input box, before the status.
+    footer_panel:
+      row: '^ {2}● \[[0-9]{2}:[0-9]{2}:[0-9]{2}\] .+\s+running\s*$'
+      status: '^\s*(?:\? for shortcuts|esc to cancel)\s+.*·\s+[1-9][0-9]* task\(s\)\s+·\s+/tasks\s*$'
     # The empty box draws one of these hint rows. The same words with more text stay
     # text, and so does a draft that only starts with `/tasks`.
     # agy 1.5.10 draws its hint after a blue prompt glyph (38;5;12) in grey 38;5;8 with no faint

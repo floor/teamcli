@@ -21,7 +21,7 @@ message can wake it while it is idle.
 | `--team` | `<team>` | with `--client`, the team the grant is for |
 | `--all` | — | include the seats whose STATUS reads `stopped`; without it those rows are dropped, and every other state is listed either way |
 | `--watch` | — | refresh the table every 2 seconds until interrupted |
-| `--json` | — | print a JSON document (`format: 1`, `project`, `session`, `seats`), each seat carrying its own reading as `state` and `state_source`, its wakeability as `wake`, and `blind: true` where it applies; a seat the daemon observes also carries `presence` — the canonical four-state word (`working`, `idle`, `waiting-for-a-person`, `gone`), its runtime source (`runtime-hook`, `runtime-event`, `daemon-launch`), the event and its `since` instant, and `live` — beside the legacy state word |
+| `--json` | — | print a JSON document (`format: 1`, `project`, `session`, `seats`), each seat carrying its state for a machine as [`seat_condition`](status.md#seat_condition-for-a-machine) and as words in `status_text` (`status` holds the deprecated words, for one build), its own reading as `state` and `state_source`, its wakeability as `wake`, and `blind: true` where it applies; a seat the daemon observes also carries `presence` — the canonical four-state word (`working`, `idle`, `waiting-for-a-person`, `gone`), its runtime source (`runtime-hook`, `runtime-event`, `daemon-launch`), the event and its `since` instant, and `live` — beside the legacy state word |
 | `--help`, `-h` | — | the usage, and exit 0 |
 
 ## Columns
@@ -35,7 +35,7 @@ message can wake it while it is idle.
 | CLI | the CLI profile (`claude-code`, `codex`, `cursor`, `antigravity`, `grok`) |
 | MODEL | the live model reading or declared display |
 | EFFORT | the effort level, or `-` when unset |
-| STATUS | the comparison's phrase for the seat against the session (`working`, `missing`, `stopped`, …) |
+| STATUS | the seat's STATE as `team status` reads it (`working`, `ready`, `not running`, `stopped`, …) |
 | STATE | the seat's own reading, best source first — `working`, `idle`, `done`, `blocked`, `held`, `unreachable` or `unknown`; an `unknown` past the blind threshold (five minutes shipped, tightened by the machine, an entity, a project, the team or the seat, and opened again only by a project) reads `unknown (blind)` |
 | SOURCE | where that reading came from — `cli`, `presence`, `cli-hook`, `herdr`, `trace`, `process`, `hold` or `none`; `presence` is the daemon's reading of the seat's own turn events, its last known word when the route is not currently healthy, and `cli` is the screen's fallback classification, used only when no such reading exists |
 | LAST ACTIVE | `now` when working, relative age (`2m ago`), or `-` |
@@ -112,8 +112,8 @@ Without `--all`, stopped seats are omitted:
 ```console
 $ team seats ; echo "exit $?"
 team beacon, session "beacon"
-SEAT           NICKNAME   ID                 ROLE         CLI          MODEL            EFFORT  STATUS   STATE  SOURCE   LAST ACTIVE  PANE  WAKE
-claude-keeper  agamemnon  seat_0123456789ab  coordinator  claude-code  Claude Opus 5.5  max     missing  done   process  2m ago       -     !pull-on-turn
+SEAT           NICKNAME   ID                 ROLE         CLI          MODEL            EFFORT  STATUS       STATE  SOURCE   LAST ACTIVE  PANE  WAKE
+claude-keeper  agamemnon  seat_0123456789ab  coordinator  claude-code  Claude Opus 5.5  max     not running  done   process  2m ago       -     !pull-on-turn
 1 seat
 exit 0
 ```
@@ -123,9 +123,9 @@ With `--all`, stopped seats are included:
 ```console
 $ team seats --all ; echo "exit $?"
 team beacon, session "beacon"
-SEAT           NICKNAME   ID                 ROLE         CLI          MODEL            EFFORT  STATUS   STATE  SOURCE   LAST ACTIVE  PANE  WAKE
-claude-keeper  agamemnon  seat_0123456789ab  coordinator  claude-code  Claude Opus 5.5  max     missing  done   process  2m ago       -     !pull-on-turn
-claude-beacon  -          seat_fedcba987654  implementer  claude-code  Claude Opus 5.5  -       stopped  done   process  1h ago       -     !pull-on-turn
+SEAT           NICKNAME   ID                 ROLE         CLI          MODEL            EFFORT  STATUS       STATE  SOURCE   LAST ACTIVE  PANE  WAKE
+claude-keeper  agamemnon  seat_0123456789ab  coordinator  claude-code  Claude Opus 5.5  max     not running  done   process  2m ago       -     !pull-on-turn
+claude-beacon  -          seat_fedcba987654  implementer  claude-code  Claude Opus 5.5  -       stopped      done   process  1h ago       -     !pull-on-turn
 2 seats
 exit 0
 ```
@@ -155,6 +155,13 @@ $ team seats --json ; echo "exit $?"
       "model": "Claude Opus 5.5",
       "effort": "max",
       "status": "missing",
+      "status_text": "not running",
+      "seat_condition": {
+        "state": "not_running",
+        "reason": null,
+        "reason_text": null,
+        "since": null
+      },
       "state": "done",
       "state_source": "process",
       "last_active": "2026-10-04T08:58:00.000Z",

@@ -35,6 +35,7 @@
 // reader was not confirmed. The reply rules themselves — who may answer, the thread, and the
 // read an answer marks — are decided before the walk and are untouched by it.
 import { withSignedIdentity } from '../comms/identity.ts';
+import { hostedFallbackPoint } from '../host/request-scope.ts';
 import { appendDeliverySync } from '../queue/append.ts';
 import { queueLog } from '../queue/log.ts';
 import { relayIfConfined } from '../send/confined-outbox.ts';
@@ -60,7 +61,13 @@ import { resolveOwnerReplyTo } from '../policy/owner-reply.ts';
 import { findAgent, getAgent } from '../registry/agents.ts';
 import { findTeam, teamIdOf } from '../registry/teams.ts';
 import { sayThreshold } from '../settings/inherit.ts';
-import { MAIN_ORCHESTRATOR_REPLY_RULE, senderHeader } from '../send/admit.ts';
+import { MAIN_ORCHESTRATOR_REPLY_RULE, REMOTE_MAIN_FROM, senderHeader } from '../send/admit.ts';
+import { systemOwnerSeatKeyStore } from '../client/owner-seat.ts';
+import { queueMainMessage } from '../remote-main/outbox.ts';
+import { verifyRemoteMain } from '../remote-main/record.ts';
+import { readPulledOrigin, REMOTE_PULL_RULE } from '../remote-main/pull.ts';
+import { placedEntityMain, realRemoteMainRun, reportRemote } from '../remote-main/route.ts';
+import { resolveAlarmSources } from '../policy/alarm-sources.ts';
 import { namingFor } from '../send/names.ts';
 import { appendHistory } from '../send/history.ts';
 import { resolveTarget, type Target } from '../send/resolve.ts';
@@ -591,6 +598,50 @@ export async function runReply(argv: string[], io: Io, host: ReplyHost): Promise
     return clientThread ? clientRefused(io, json, why) : refused(io, json, why);
   }
 
+  // A message pulled from a team on another machine of the entity: the answer goes back
+  // over ssh, as one `team remote-main reply` on that machine, which admits it by its own record.
+  // Only the placed entity main orchestrator answers so; the record names where it came from.
+  if (answered.rule === REMOTE_PULL_RULE && answered.from_id === null && !close) {
+    hostedFallbackPoint('a reply to another machine of the entity runs over the caller\'s own ssh');
+    const origin = readPulledOrigin(host.home, answered.id);
+    const main = placedEntityMain(host.home, io);
+    if (origin === null) return refused(io, json, `record ${id} came from another machine, and where it came from is not recorded here; nothing was sent`);
+    if (main === null || main.seat !== me || main.entity !== origin.entity) {
+      return refused(io, json, `record ${id} came from ${origin.seat}@${origin.project} on ${origin.node}; only the placed main orchestrator of entity ${origin.entity} answers it there; this call is ${describeCaller(placed)}; nothing was sent`);
+    }
+    const machines = resolveAlarmSources(host.home, origin.entity, host.now());
+    const machine = machines.ok ? machines.nodes.find((one) => one.node === origin.node) : undefined;
+    if (machine === undefined) return refused(io, json, `record ${id} came from machine ${origin.node}, which entity ${origin.entity} no longer lists in alarm-sources; nothing was sent`);
+    const ran = (host.send?.remoteRun ?? realRemoteMainRun)(machine.target, [
+      'reply', origin.id, '--entity', origin.entity, '--as', `${main.seat}@${main.team}`, '--from-machine', main.machine, '--stdin', ...(json ? ['--json'] : []),
+    ], text);
+    return reportRemote(io, 'reply', origin.node, ran);
+  }
+
+  // A message the entity's main orchestrator of another machine sent here: the answer
+  // cannot be written into a folder of this machine, so it is kept, signed, in the main
+  // orchestrator outbox, which that orchestrator's machine pulls into its mailbox once. Only the
+  // seat it was sent to answers it, standing on its own pane, and only while the owner-signed
+  // record of this team's entity still verifies.
+  if (answered.from === REMOTE_MAIN_FROM && answered.from_id === null && !close) {
+    hostedFallbackPoint('a reply to the main orchestrator of another machine is kept in its outbox by the caller\'s own process');
+    if (placed.kind !== 'seat' || callerVerdict(placed, me, standing).kind !== 'ok') {
+      return refused(io, json, `only the seat this message was sent to answers it, from its own pane; this call is ${describeCaller(placed)}`);
+    }
+    const entity = team.entity ?? null;
+    const record = entity === null ? null : verifyRemoteMain(host.home, entity, host.send?.ownerSeatStore ?? systemOwnerSeatKeyStore(), host.now());
+    if (record === null || !record.ok) {
+      return refused(io, json, `record ${id} came from the entity's main orchestrator of another machine, and ${record === null ? 'this team names no entity' : record.why}; nothing was written`);
+    }
+    const queued = queueMainMessage(host.home, { entity: record.claim.entity, seat: me, project: team.project, body: text, inReplyTo: answered.id, at: host.now().toISOString(), ...(answered.subject === undefined ? {} : { subject: `re: ${answered.subject}` }) });
+    if (!queued.ok) return refused(io, json, `${queued.why}; nothing was written`);
+    const to = `${record.claim.seat}@${record.claim.team}`;
+    return written(io, json, {
+      format: 1, status: 'replied', delivery: 'queued', project: team.project, session, record: queued.id, thread: answered.thread, in_reply_to: answered.id,
+      to, machine: record.claim.fromMachine, reply: text, at: host.now().toISOString(),
+    }, `${contextLine(team.project, session)}\nreply queued for ${to} on ${record.claim.fromMachine} in the main orchestrator outbox (message ${queued.id}); that machine's alarm pull delivers it\n`);
+  }
+
   // The thread's life and cap are the owner's event thresholds, read from the caller's own chain:
   // the seat placing this call may carry a shorter word than the team. A chain that will not
   // load is the configuration refusal (`reply.configuration`), never a guess at the defaults.
@@ -894,11 +945,14 @@ export async function runReply(argv: string[], io: Io, host: ReplyHost): Promise
       return clientRefused(io, json, error instanceof Error ? `${error.message}; nothing was written` : 'the client grant lock could not be taken; nothing was written');
     }
     if (!locked.ok) return clientRefused(io, json, locked.why);
-    const summary = `client:${origin.grant.clientId}: replied`;
+    // The record is in the client's inbox folder, and nothing here knows whether it went further:
+    // only the client's bridge or its own read does. The words say so.
+    const summary = `client:${origin.grant.clientId}: reply queued in its inbox; not confirmed delivered`;
     logLine(dir, 'reply', who, summary, host.now());
     return written(io, json, {
       format: 1,
       status: 'replied',
+      delivery: 'queued',
       action_summary: summary,
       project: team.project,
       session,

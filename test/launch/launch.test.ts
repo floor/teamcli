@@ -108,7 +108,7 @@ describe('the rules of a seat', () => {
     expect(withInbox.slice(0, 4)).toEqual([
       'End every commit message and every pull request body with your signature, given below.',
       'Never stop at a question: tell the orchestrator (claude-coordinator-acme) in one line and keep working.',
-      'If your tools include `inbox_check`, call it at the start and the end of every turn and `inbox_read` for each message it lists, and act on what you read.',
+      'If your tools include `inbox_check`: a message shown in full in your turn is already delivered, so make no inbox call for it. Answer a quick one first, then acknowledge it as its last line says; before longer work, acknowledge it first. For a line that names a message id, call `inbox_read` with that id once; its reply says what else waits. Start any other turn with `inbox_check`. End a turn that did other work with `inbox_check`, call `inbox_read` for each message it lists, and act on what you read.',
       'Never run `team grant`, `team delegate` or `team revoke`, and never edit `trust:` in the team file.',
     ]);
     // A seat whose CLI carries no measured route is asked for no inbox tools: its read is the
@@ -389,10 +389,12 @@ describe('down --dry-run', () => {
     const plan = downPlan({ session: 'acme-web', seats: [seat('w1'), seat('w2')], extra: 0, watchPid: 4242, keep: [] });
     expect(formatPlan(plan)).toBe(
       [
-        '+ herdr --session acme-web pane run w1:p1 /exit',
+        "+ kill -TERM '<w1 CLI pid>'",
+        '    (nothing is typed: its verified CLI process gets SIGTERM, then at most one SIGKILL after 30 s)',
         "  wait until w1's pane is back at its shell (30 s at most); on a time-out it is left as it is",
         '+ herdr --session acme-web workspace close w1',
-        '+ herdr --session acme-web pane run w2:p1 /exit',
+        "+ kill -TERM '<w2 CLI pid>'",
+        '    (nothing is typed: its verified CLI process gets SIGTERM, then at most one SIGKILL after 30 s)',
         "  wait until w2's pane is back at its shell (30 s at most); on a time-out it is left as it is",
         '+ herdr --session acme-web workspace close w2',
         '+ kill 4242',
@@ -470,7 +472,7 @@ describe('down --dry-run', () => {
         kind: 'run',
         argv: ['herdr', '--session', 'acme-web', 'workspace', 'close', 'w1'],
         note: 'its CLI had exited; closed without typing',
-        do: { do: 'close', seat: 'w1', workspace: 'w1', said: 'its CLI had exited; its workspace was closed' },
+        do: { do: 'close', seat: 'w1', workspace: 'w1', said: 'its CLI had exited; its workspace was closed', vacated: { pane: 'w1:p1' } },
       },
       {
         kind: 'run',
@@ -525,7 +527,7 @@ describe('down --dry-run', () => {
 
   test('the default session is never stopped', () => {
     const plan = downPlan({ session: 'default', seats: [seat('w1')], extra: 0, watchPid: null, keep: [] });
-    expect(plan[0]).toMatchObject({ kind: 'run', argv: ['herdr', 'pane', 'run', 'w1:p1', '/exit'] });
+    expect(plan[0]).toMatchObject({ kind: 'run', argv: ['kill', '-TERM', '<w1 CLI pid>'], do: { do: 'end', seat: 'w1', pane: 'w1:p1' } });
     expect(plan.at(-1)).toEqual({ kind: 'skip', text: "session default: herdr's default session is never stopped" });
   });
 

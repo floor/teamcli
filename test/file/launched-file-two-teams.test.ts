@@ -18,6 +18,7 @@ import { emptySession, updateState, type SeatState } from '../../src/state.ts';
 import type { CallerSources } from '../../src/caller.ts';
 import type { Io } from '../../src/io.ts';
 import { claudeBox, testIo } from '../helpers.ts';
+import { stopIoFor } from '../helpers/stop-io.ts';
 
 const EXAMPLE = readFileSync(join(import.meta.dir, '../fixtures/example.yaml'), 'utf8');
 const FILE = ['--file', '.agents/team.yaml'];
@@ -175,25 +176,20 @@ describe('down over one of the two teams', () => {
     expect(readdirSync(paneStore())).toHaveLength(2);
 
     const agent: HerdrAgent = { name: 'deepseek-acme', agent: 'claude', pane: PANE, workspace: 'ws-7', status: 'idle', cwd: null };
-    // The pane is asked to exit and answers: the box carries what is typed, the CLI is the
-    // foreground process until the Enter, and the close follows.
+    // The seat's CLI is signalled and ends: it is the foreground process until the signal, and
+    // the close follows. Nothing is typed.
     let sent = false;
-    let box = claudeBox('');
+    const typed: string[] = [];
     const closed: string[] = [];
     let stopped = false;
     const launch: DownLaunch = {
       typeText: (_session, _pane, text) => {
-        box = claudeBox(text);
+        typed.push(text);
         return true;
       },
-      sendKey: (_session, _pane) => {
-        box = claudeBox('');
-        return true;
-      },
-      pressEnter: () => {
-        sent = true;
-        return true;
-      },
+      sendKey: () => true,
+      pressEnter: () => true,
+      stopIo: stopIoFor(join(secondRoot, '.agents'), { running: () => !sent, end: () => { sent = true; } }),
       agentPanes: () => (closed.length === 0 ? [PANE] : []),
       closeWorkspace: (_session, workspace) => {
         closed.push(workspace);
@@ -213,7 +209,7 @@ describe('down over one of the two teams', () => {
       agents: () => (closed.length === 0 ? [agent] : []),
       alive: () => false,
       screen: () => ({ kind: 'idle' }),
-      screenText: () => box,
+      screenText: () => claudeBox(''),
       status: () => 'idle',
       foreground: () => (sent ? [] : ['claude']),
       now: () => NOW,

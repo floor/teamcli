@@ -3,6 +3,7 @@
 // and an unrecognised screen are left as they are, an operator whose swap grant names another
 // seat is refused, and an approved delegate's `remove` word never
 // reaches a lead — only `swap` does.
+import { stopIoFor } from './helpers/stop-io.ts';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -107,6 +108,8 @@ function stopWorld(screen: Screen = { kind: 'idle' }, status = 'idle'): {
     stopSession: () => false,
     deleteSession: () => false,
     kill: () => false,
+    // The stop types nothing: it signals the seat's CLI, which leaves its pane.
+    stopIo: stopIoFor(() => join(dir, '.agents'), { running: () => !sent, end: () => { sent = true; } }),
     sleep: async () => {},
     now: () => NOW,
   };
@@ -201,6 +204,8 @@ async function stopOp(): Promise<ReturnType<typeof stopWorld>> {
   const code = await runRemove(['op', '--keep', '--file', file], io, made.sources);
   expect(code, `remove said:\n${io.out}\n${io.err}`).toBe(0);
   expect(session()?.swapping?.op?.by).toBe('owner');
+  // The stop signalled the CLI: nothing, its exit text included, was typed into the pane.
+  expect(made.typed).toEqual([]);
   return made;
 }
 

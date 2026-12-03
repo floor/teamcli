@@ -18,6 +18,7 @@ import { registerLaunch } from '../src/registry/sync.ts';
 import { teamIdOf } from '../src/registry/teams.ts';
 import { emptySession, updateState } from '../src/state.ts';
 import { CLAUDE_IDLE, claudeBox, shortSocketBase, testIo } from './helpers.ts';
+import { stopIoFor } from './helpers/stop-io.ts';
 
 const NOW = new Date('2026-11-08T10:00:00Z');
 // Codex and Grok stop on their own composer. A Claude box does not read as their idle
@@ -222,6 +223,8 @@ function open(form: Form, workerLaunch: string): Scene {
     stopSession: () => true,
     deleteSession: () => true,
     kill: () => true,
+    // The stop types nothing: it signals the seat's CLI, which then leaves its pane.
+    stopIo: stopIoFor(dir, { name: form.process, running: (pane) => !(pane === 'pane-old' && shelled), end: (pane) => { if (pane === 'pane-old') shelled = true; } }),
     sleep: async () => {},
     now: () => NOW,
   };

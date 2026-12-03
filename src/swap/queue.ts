@@ -92,6 +92,22 @@ export function forceSwap(dir: string, seat: string, by: string, now: Date): Que
     const held = state.swaps?.[seat];
     if (!held) return null;
     held.forced = { by, at: now.toISOString() };
+    delete held.halted;
+    return held;
+  });
+}
+
+/**
+ * Marks the record of a swap whose launch did not complete and whose seat is back on its old
+ * declaration. Only the record the run read is marked. The force is spent: it was an order to run
+ * this once, and a kept force would stop the seat again on the next pass.
+ */
+export function haltSwap(dir: string, seat: string, queuedAt: string, why: string, now: Date): QueuedSwap | null {
+  return updateState(dir, (state) => {
+    const held = state.swaps?.[seat];
+    if (!held || held.queuedAt !== queuedAt) return null;
+    delete held.forced;
+    held.halted = { at: now.toISOString(), why };
     return held;
   });
 }
@@ -137,6 +153,8 @@ export function swapDue(
   observed: { working: boolean; prompt: boolean; boundary: boolean; broken: boolean; unsent: boolean; nativeHeld?: boolean },
   now: Date,
 ): boolean {
+  // A launch that stopped at something only a person can clear is not retried by a pass.
+  if (swap.halted) return false;
   if (swap.forced) return true;
   // A runtime turn, a person wait, a session end or an unproven record is not a pause between
   // two turns: no automatic flag below may stop such a seat.
@@ -154,11 +172,12 @@ export function swapLine(seat: string, swap: QueuedSwap, now: Date): string {
   const parts = [
     `${seat}: ${from} -> ${to} (${swap.reason === 'model-rule' ? 'the entity model rule' : swap.reason})`,
     `queued ${swap.queuedAt}`,
+    ...(swap.halted ? [`halted at ${swap.halted.at}: ${swap.halted.why}`] : []),
     swap.forced
       ? `forced by ${swap.forced.by} at ${swap.forced.at}`
       : `waits for ${swap.waitFor}`,
   ];
-  if (!swap.forced) {
+  if (!swap.forced && !swap.halted) {
     const left = Math.ceil((Date.parse(swap.deadline) - now.getTime()) / 1000);
     parts.push(left > 0 ? `runs by ${swap.deadline}` : 'past its wait: next pause between two turns');
   }

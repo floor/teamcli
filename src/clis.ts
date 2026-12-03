@@ -14,6 +14,8 @@ export const PROFILES: Profile[] = [
   { cli: 'muse', processes: ['muse', 'muse-bin-*'] },
   // @google/jules 0.1.42 is a Go binary that runs under its own name (`jules`).
   { cli: 'jules', processes: ['jules'] },
+  // `vibe` is a Python entry script that hands over to the native `vibe-rs` (3.1.4).
+  { cli: 'vibe', processes: ['vibe-rs', 'vibe'] },
 ];
 
 export const CLIS: string[] = PROFILES.map((profile) => profile.cli);

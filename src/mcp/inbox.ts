@@ -1,4 +1,4 @@
-import { copyFor, takeCopyNumber, wrapCopy } from '../queue/handover.ts';
+import { copyFor, isFirstRead, takeCopyNumber, wrapCopy } from '../queue/handover.ts';
 import { hostedCommit } from '../host/request-scope.ts';
 import type { KeyObject } from 'node:crypto';
 // The seat's inbox: the drop folder `team send` already writes, read from the seat's own side.
@@ -20,7 +20,7 @@ import type { KeyObject } from 'node:crypto';
 // session or the seat refuses service; an id is a lowercase UUID — or the `unread-<uuid>` name a
 // build before 0.5.3 wrote for a runtime report to a lead — and nothing else, so no id can name a
 // path; a drop or receipt that is a link is refused, never followed.
-import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { lstatSync, opendirSync, readdirSync, readFileSync, realpathSync, type Dir } from 'node:fs';
 import { chmodSync, mkdirSync, unlinkSync } from '../host/guarded-fs.ts';
 import { claimRead, ownerOfClaim, READ_CLAIMS } from '../send/read-claim.ts';
 import { join } from 'node:path';
@@ -36,7 +36,7 @@ import { isBriefEpoch, type BriefBinding } from '../launch/brief-id.ts';
 import { heldAt } from '../launch/rules-file.ts';
 import { readNoFollow } from '../send/history.ts';
 import { dropMessage } from '../send/native.ts';
-import { attributedBody, attributeSenderClaim, type SenderAttribution } from '../send/sender-claim.ts';
+import { attributedBody, attributeSenderClaim, copySender, type SenderAttribution } from '../send/sender-claim.ts';
 import { bodyWithReaderLine, existingRecordIdsIn, takesReaderLine } from '../send/frame.ts';
 import { readState } from '../state.ts';
 import {
@@ -68,7 +68,7 @@ import { flushReceipt, publishReadReceipt } from './inbox-admission.ts';
 import { exposurePointer, isExposeOwner } from '../queue/exposure.ts';
 import { queuePlaceOf } from '../queue/append.ts';
 import { readerOrder } from '../queue/reader.ts';
-import { seatMailParts, stampedListing } from '../queue/mail-tree.ts';
+import { seatListingDirs, seatMailParts, stampedListing } from '../queue/mail-tree.ts';
 import { seatFolderOf } from '../send/drop-folder.ts';
 
 /** The listener marker's name in the seat's own drop folder. */
@@ -475,6 +475,50 @@ function supersededBrief(
     && payload.brief_sha256 === claim.sha256);
 }
 
+/** Checks for confirmed, unread work without sorting, queue reads or scanning archived mail.
+ *  Each live folder can prove either unread work or a directory read failure independently. */
+export function probeUnreadWork(
+  dropDir: string,
+  context: StatusContext,
+  home: string,
+  exclude: (id: string) => boolean,
+): { kind: 'unread' | 'empty' | 'unknown'; unreadable: string[] } {
+  const unreadable: string[] = [];
+  const readers: Dir[] = [];
+  let key: ReturnType<typeof messageKeyState> | undefined;
+  try {
+    // Open both before scanning so a failure is reported even if the sibling has work.
+    for (const folder of seatListingDirs(dropDir)) {
+      try {
+        if (lstatSync(folder).isDirectory()) readers.push(opendirSync(folder));
+        else unreadable.push(folder);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') unreadable.push(folder);
+      }
+    }
+    for (const dir of readers) {
+      for (;;) {
+        let entry;
+        try { entry = dir.readSync(); }
+        catch { unreadable.push(dir.path); break; }
+        if (entry === null) break;
+        const id = entry.name;
+        if (!entry.isFile() || !messageNameOk(id) || exclude(id)) continue;
+        key ??= messageKeyState(home);
+        if (key.kind !== 'key' || isReadOrCleared(dir.path, id, context, key.key)) continue;
+        const payload = verifiedPayloadAt(join(dir.path, id), id, key.key);
+        if (payload === null || isGeneralBriefRecord(payload)) continue;
+        if (payload.to === context.to && payload.session === context.session && sameRoot(payload.root, context.root)) {
+          return { kind: 'unread', unreadable };
+        }
+      }
+    }
+    return { kind: unreadable.length > 0 ? 'unknown' : 'empty', unreadable };
+  } finally {
+    for (const dir of readers) dir.closeSync();
+  }
+}
+
 /**
  * Every message waiting in this seat's own folder: a record-named regular file (a message id, or
  * the `unread-<uuid>` name an earlier build wrote for a lead's runtime report) with no signed read
@@ -534,6 +578,8 @@ export function listUnread(
     for (const name of folderNames) {
       if (!messageNameOk(name)) continue;
       if (superseded.has(name)) continue;
+      // The launch gave the seat this brief in its standing instructions: nothing waits.
+      if (claim?.carried === true && name === claim.id) continue;
       const at = join(folder, name);
       if (heldAt(at).kind !== 'file') continue;
       const binding = claim !== null && name === claim.id ? briefBindingOf(claim) : undefined;
@@ -677,6 +723,8 @@ export type InboxTarget = {
   /** The team's resolved lead, when the reader loaded the team: the one seat name a clearance
    *  receipt may carry and still settle the inbox read. */
   lead?: string;
+  /** The reader, when it is not the seat's own inbox call: signed on the read receipt. */
+  readBy?: string;
 };
 
 /**
@@ -918,6 +966,7 @@ export function readMessage(
       ...(servedClaim?.seat_handle === undefined ? {} : { brief_seat_handle: servedClaim.seat_handle }),
       ...(servedClaim?.pane_root_pid === undefined ? {} : { brief_pane_root_pid: servedClaim.pane_root_pid }),
     }),
+    ...(target.readBy === undefined ? {} : { read_by: target.readBy }),
   };
   // The signed writer provenance names the runtime this reader ran under: the launch's epoch,
   // or — for a manual read — the claim it served. It is never the key's own generation.
@@ -959,8 +1008,10 @@ export function readMessage(
   // now; the message stays unread and due.
   const numberedCopy = (): string | null => {
     if (!stampedRecord) return body;
+    const sender = copySender(payload.from, { record: payload, home, root: target.root });
+    const firstRead = isFirstRead(target.dropDir, id);
     const n = takeCopyNumber(target.dropDir, id, 'read');
-    return n === null ? null : wrapCopy(body, id, n);
+    return n === null ? null : wrapCopy(body, id, n, sender, undefined, undefined, firstRead);
   };
   const historyUnwritable = (): InboxRead => ({
     ok: false,
@@ -1107,7 +1158,7 @@ export function peekMessage(target: InboxTarget, id: string, home: string, seats
         rule: payload.rule,
       });
       const shown = takesReaderLine(payload, isGeneralBriefRecord(payload)) ? bodyWithReaderLine(attributed, id, existingRecordIdsIn(target.dropDir)) : attributed;
-      return copyFor(shown, target.dropDir, id, isStampedPayload(payload), 'read');
+      return copyFor(shown, target.dropDir, id, isStampedPayload(payload), 'read', () => copySender(payload.from, { record: payload, home, root: target.root }));
     })(),
   };
 }

@@ -8,6 +8,7 @@
 # declares that row, and `exit_completion` below carries the measured exit behaviour.
 format: 1
 cli: muse
+live_effort: none
 binary: muse
 # `~/.local/bin/muse` is a shell wrapper that execs `muse-bin-<version>-<build>`. herdr's
 # `pane process-info` reported `argv0: muse-bin-1.4.9-R6297.1` and the name `muse-bin-1.4.9-`:

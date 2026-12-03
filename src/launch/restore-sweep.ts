@@ -18,16 +18,21 @@ import { restoreSummaryOf, type Report, type RestoreSweepSummary } from './execu
 import { acquireRunLock } from './run-lock.ts';
 import { restoreLifecycleProblem } from './restore-lifecycle.ts';
 import { channelRepairLine, restoreLeadChannels, type RestoreChannelDeps } from './restore-channel.ts';
-import { relaunchRestoredSeats, type RestoreRelaunchDeps } from './restore-relaunch.ts';
+import { mainOrchestratorSeat, noteBootSeen, relaunchRestoredSeats, type RestoreRelaunchDeps } from './restore-relaunch.ts';
 import { runSelfRestarts } from './self-restart.ts';
+import { offerOwnerChannelRestore, runOwnerChannelRestore } from './owner-channel-restore.ts';
 import { realSources as restartRealSources, runRestart } from '../commands/restart.ts';
 import { channelUnproven } from '../queue/resend.ts';
 import { pendingProbe, placeChannelProbe } from '../queue/channel-probe.ts';
+import { claimRestoreProbe } from '../queue/channel-liveness.ts';
+import { floorState } from '../queue/floor.ts';
+import { bootId } from '../daemon/restore/boot-sessions.ts';
 import { seatDropDir } from '../queue/mail-tree.ts';
 import { messageKeyState } from '../store/keys.ts';
 import { inboxLive } from '../mcp/inbox.ts';
 import { listenerKeyOf } from '../comms/offer.ts';
 import { writeRuntimeNotice } from '../send/endpoint-notice.ts';
+import { managedRestoreReading } from './managed-restore.ts';
 
 /** The ownership the sweep judged the route as, as the owner of the machine's daemon. The
  *  sweep's caller is the daemon's own, never a seat's: it launches no seat under a seat name. */
@@ -49,7 +54,7 @@ export type RestoreSweepResult =
    *  daemon log names the refusal rather than only its exit. */
   | { kind: 'refused'; exit: number; detail?: string; retry?: 'load' }
   /** The sweep ran. `failed` is `runUp`'s exit: nonzero when the run refused a seat. */
-  | { kind: 'ran'; summary: RestoreSweepSummary; failed: boolean; retry?: 'load'; detail?: string };
+  | { kind: 'ran'; summary: RestoreSweepSummary; failed: boolean; retry?: 'load' | 'prerequisite'; detail?: string; handoffHold?: string };
 /** What a self-restart pass (`runSelfRestartsForRoute`) did, one line each; never a restore. */
 export type SelfRestartPassResult = { kind: 'self-restart'; lines: string[] };
 
@@ -158,6 +163,8 @@ export async function runRestoreSweepForRoute(input: RestoreSweepInput): Promise
   if ('held' in lock) return { kind: 'lock-held', holder: lock.held };
   let ran: Extract<RestoreSweepResult, { kind: 'ran' }>;
   let relaunchFile: string | undefined;
+  const handoffHolds = new Map<string, string>();
+  const managedRestored = new Set<string>();
   try {
     // Under the lock: a team downed while the sweep waited stays down, and a session the host
     // stopped or lost is never cold-started from here.
@@ -209,6 +216,8 @@ export async function runRestoreSweepForRoute(input: RestoreSweepInput): Promise
       restoreMissingOnly: true,
       // The session checked above and locked: the run's own reload must name the same one.
       expectedSession: session,
+      onHandoffHold: (seat, reason) => handoffHolds.set(seat, reason),
+      onHandoffRestored: (seat) => managedRestored.add(seat),
       onLoadDeferred: ({ reason, seat }) => {
         if (seat === undefined) loadReason = reason;
         else loadSeats.set(seat, reason);
@@ -233,25 +242,42 @@ export async function runRestoreSweepForRoute(input: RestoreSweepInput): Promise
   } finally {
     lock.release();
   }
+  const lead = team.seats.find((seat) => seat.name === team.orchestrator);
+  if (lead !== undefined && mainOrchestratorSeat(team, lead.name)
+    && managedRestoreReading({ root: loaded.root, dir, session, team, sources }, lead).kind === 'ready') {
+    const ticket = offerOwnerChannelRestore({
+      root: loaded.root, dir, team, sources, ...(relaunchFile === undefined ? {} : { launchFile: relaunchFile }),
+    });
+    if (ticket === 'ready') ran.summary.line += '; the signed owner relaunch card is ready';
+  }
+  if (handoffHolds.size > 0) {
+    ran.handoffHold = [...handoffHolds].map(([seat, why]) => `${seat}: ${why}`).join('; ');
+    ran.summary.line += `; pending TeamCLI restore: ${ran.handoffHold}`;
+  }
   // The pass's restored Claude seats come back through their launch lines, after the run lock is
   // released (the restart takes it itself), and each restored seat's reach is checked. A seat
-  // still working, the load, or a proof still awaited keeps the route on the load guard's retry.
+  // still working, a machine guard, or an awaited proof keeps the route on the retry schedule.
   // A test world (injected sources) relaunches nothing unless it hands its stand-ins in.
-  const deps = input.sources === undefined ? realRelaunchDeps(sources.home, loaded.root, session, team.orchestrator) : input.relaunchDeps;
+  const deps = input.sources === undefined ? realRelaunchDeps(sources.home, loaded.root, dir, session, team.orchestrator) : input.relaunchDeps;
   if (deps === undefined || input.isClosing?.() === true) return ran;
   const pass = await relaunchRestoredSeats({
     root: loaded.root, dir, session, team, sources, caller: OWNER, deps,
+    managed: { waiting: new Set(handoffHolds.keys()), restored: managedRestored },
     ...(relaunchFile === undefined ? {} : { launchFile: relaunchFile }),
   });
   if (pass.lines.length > 0) ran.summary.line = `${ran.summary.line}; ${pass.lines.join('; ')}`;
-  if (pass.pending !== null && ran.retry === undefined) return { ...ran, retry: 'load', detail: `restore relaunch pending: ${pass.pending}` };
+  if (pass.managedPending !== undefined) {
+    ran.handoffHold = [ran.handoffHold, pass.managedPending].filter(Boolean).join('; ');
+  }
+  if (pass.pending !== null && ran.retry === undefined) {
+    return { ...ran, retry: 'prerequisite', detail: `restore relaunch pending: ${pass.pending}` };
+  }
   return ran;
 }
 
 /**
- * The daemon's pass over one hosted route's queued self-restarts (`./self-restart.ts`), run in a
- * restore child: the team is read the way the restore sweep reads it, and each request runs the
- * ordinary restart as the daemon.
+ * The daemon's pass over one hosted route's idle restart requests, run in a restore child.
+ * The team is read as in the restore sweep, and each request uses the ordinary restart.
  */
 export async function runSelfRestartsForRoute(input: { home: string; root: string; teamFile?: string }): Promise<string[]> {
   const sources: UpSources = { ...realSources, home: input.home };
@@ -261,24 +287,33 @@ export async function runSelfRestartsForRoute(input: { home: string; root: strin
   if (!loaded.ok) return [];
   const { team } = loaded;
   const launchFile = launchTeamFile(loaded);
-  return runSelfRestarts({
+  const restart: RestoreRelaunchDeps['restart'] = (argv, io, request) =>
+    runRestart(argv, io, { ...restartRealSources, home: input.home }, { selfRequest: request });
+  const scope = {
+    root: loaded.root, dir: dirname(loaded.path), team, sources,
+    ...(launchFile === undefined ? {} : { launchFile }),
+  };
+  const owner = await runOwnerChannelRestore(scope, restart, runUp).catch((error: unknown) =>
+    [`owner channel relaunch could not be checked: ${error instanceof Error ? error.message : String(error)}`]);
+  const self = await runSelfRestarts({
     home: input.home, root: loaded.root, dir: dirname(loaded.path), team, sources, caller: OWNER,
     deps: {
       // The seat's own request rides into the restart, which enforces it under its run lock.
-      restart: (argv, io, request) => runRestart(argv, io, { ...restartRealSources, home: input.home }, { selfRequest: request }),
+      restart,
       // The notice goes to the lead in the request's own session.
       notify: (one) => writeRuntimeNotice({ home: input.home, root: loaded.root, session: one.session, lead: one.lead, id: one.id, body: one.body, at: new Date().toISOString() }).ok,
     },
     ...(launchFile === undefined ? {} : { launchFile }),
   });
+  return [...owner, ...self];
 }
 
 /** The relaunch's real world: the restart command, the channel proof, the probe and the lead
  *  notice, each through its existing writer. */
-function realRelaunchDeps(home: string, root: string, session: string, lead: string): RestoreRelaunchDeps {
+function realRelaunchDeps(home: string, root: string, dir: string, session: string, lead: string): RestoreRelaunchDeps {
   const restartSources = { ...restartRealSources, home };
   return {
-    restart: (argv, io) => runRestart(argv, io, restartSources),
+    restart: (argv, io, request) => runRestart(argv, io, restartSources, { selfRequest: request }),
     unproven: (seat) => {
       const key = messageKeyState(home);
       if (key.kind !== 'key') return 'no message key';
@@ -293,9 +328,13 @@ function realRelaunchDeps(home: string, root: string, session: string, lead: str
       const live = inboxLive(seatDropDir(root, session, seat), root, session, seat);
       if (!live.live || live.listener.channel !== true) return;
       const listenerKey = listenerKeyOf(live.listener);
+      const dropDir = seatDropDir(root, session, seat);
       if (pendingProbe({ root, session, seat, key: key.key, listenerKey, nowMs: Date.now(), ...(lead === '' ? {} : { lead }) }) !== null) return;
+      // One restore probe per listener: each ack costs an idle seat a turn.
+      if (!claimRestoreProbe(dropDir, listenerKey, Date.now())) return;
       placeChannelProbe({ home, root, session, seat, listenerKey, now: new Date() });
     },
+    afterBoot: async () => floorState(root, home).kind === 'active' && noteBootSeen(dir, await bootId(), Date.now()),
     notify: (one) => writeRuntimeNotice({ home, root, session, lead: one.lead, id: one.id, body: one.body, at: new Date().toISOString() }).ok,
   };
 }

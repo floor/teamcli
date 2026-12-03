@@ -128,16 +128,18 @@ function open(): CommandWorld {
   const { home, root } = baseFolders('.launchers-door-');
   mkdirSync(join(root, 'tools'), { recursive: true });
   const declHome = join(home, '.config', 'team', 'launchers');
-  mkdirSync(declHome, { recursive: true });
+  mkdirSync(declHome, { recursive: true, mode: 0o700 });
   writeFileSync(
     join(declHome, 'wrapper-repo.json'),
     `${JSON.stringify({ name: 'wrapper-repo', harness: 'claude-code', argv: ['claude', '--model', 'claude-opus-5-5'] }, null, 2)}\n`,
+    { mode: 0o600 },
   );
   const repoScript = join(root, 'tools', 'wrapper-repo');
   writeFileSync(repoScript, MARKER);
   writeFileSync(
     join(home, '.config', 'team', 'launcher-migrations.json'),
     `${JSON.stringify({ format: 1, scripts: { [repoScript]: 'wrapper-repo' } }, null, 2)}\n`,
+    { mode: 0o600 },
   );
   const teamFile = join(root, '.agents', 'team.yaml');
   const yaml = `format: 1

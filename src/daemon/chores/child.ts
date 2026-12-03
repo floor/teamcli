@@ -30,6 +30,7 @@ import { runWatchdogSlice, watchdogState, type WatchdogSeat, type WatchdogState 
 import type { RestartReady } from '../../seat-health/restart.ts';
 import {
   CHORES_FRAME_LIMIT,
+  CHORES_FRAME_NOTICE_MS,
   parseChoresFrame,
   readHostMessage,
   type ChoresChildConfig,
@@ -199,9 +200,19 @@ export async function serveChoresChild(input: ServeChoresChildInput): Promise<nu
     afterStop = resolve;
   });
 
+  const lastFrameNotice = new Map<ChoresChildMessage['type'], number>();
   const write = (message: ChoresChildMessage): void => {
     try {
-      stdout.write(`${JSON.stringify(message)}\n`);
+      let line = JSON.stringify(message);
+      const bytes = Buffer.byteLength(line);
+      if (bytes > CHORES_FRAME_LIMIT) {
+        const at = performance.now();
+        const last = lastFrameNotice.get(message.type);
+        if (last !== undefined && at - last < CHORES_FRAME_NOTICE_MS) return;
+        lastFrameNotice.set(message.type, at);
+        line = JSON.stringify({ type: 'note', text: `dropped oversized child ${message.type} frame (${bytes} bytes)` });
+      }
+      stdout.write(`${line}\n`);
     } catch {
       // The host is gone; the input's own end settles this child.
     }
@@ -234,6 +245,9 @@ export async function serveChoresChild(input: ServeChoresChildInput): Promise<nu
    *  whose earlier walk is still running, so a tick that lands mid-walk leaves it and the next
    *  tick notices whatever is still due. */
   let reminderBeat: (() => void) | null = null;
+  /** The machine's CI-wait delivery (src/ci/wait.ts), on the same beat and the same send as the
+   *  reminders: one notice per ended wait. One tick at a time; a beat that lands mid-tick skips. */
+  let ciBeat: (() => void) | null = null;
   if (config.machine !== undefined) {
     // The reminder modules load only for a token that carries machine work: a per-root child's
     // cold start is unchanged, and the send command's own module is not paid for by children
@@ -268,6 +282,19 @@ export async function serveChoresChild(input: ServeChoresChildInput): Promise<nu
       void reminderTick({ home: config.home, now: now(), specs, send, log: note }).catch((error: unknown) => {
         note(`reminders: the beat failed — ${error instanceof Error ? error.message : String(error)}`);
       });
+    };
+    const { ciWaitTick } = await import('../../ci/wait.ts');
+    let ciRunning = false;
+    ciBeat = (): void => {
+      if (ciRunning) return;
+      ciRunning = true;
+      void ciWaitTick({ home: config.home, now: now(), hosted, send, log: note })
+        .catch((error: unknown) => {
+          note(`ci waits: the beat failed — ${error instanceof Error ? error.message : String(error)}`);
+        })
+        .finally(() => {
+          ciRunning = false;
+        });
     };
   }
 
@@ -536,6 +563,7 @@ export async function serveChoresChild(input: ServeChoresChildInput): Promise<nu
         // The seat-health slice starts here and returns while a restart is still running.
         if (!stopping) {
           reminderBeat?.();
+          ciBeat?.();
           for (const route of config.routes) runHealth(route);
         }
       } else if (message.type === 'presence') {

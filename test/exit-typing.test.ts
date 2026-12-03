@@ -1,16 +1,15 @@
-// `typeExit` over real screens: it types the exit text once into an idle box and presses the
-// Enter on the second reading only — the box that reads back as exactly the typed text — never
-// on the reading taken the instant after the send, which is still the idle screen because the
-// pane has not drawn the text yet. The screens below are captures from a live pane (plain
+// The exit text and the CLI's own exit question over real screens, and what the live stop
+// (`endSeatCli`) does at each of them: it signals a seat at its empty idle box, or one whose box
+// holds exactly the exit text, and nothing else. The screens are captures from a live pane (plain
 // claude, codex and cursor-agent under herdr 0.7.1), except three constructed boundary screens
 // named as constructed in test/fixtures/exit-typing/README.md, which says how each file was
 // taken, built and what the box holds.
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { stripSgr } from '../src/ansi.ts';
-import { type ExitIo, typeExit } from '../src/commands/down.ts';
 import { boxHoldsOther, boxHoldsText } from '../src/launch/deliver.ts';
-import { clearPresses, exitConfirmKey, profileFor } from '../src/profiles/profile.ts';
+import { exitConfirmKey, profileFor } from '../src/profiles/profile.ts';
+import { stopFrame } from './helpers/stop-frame.ts';
 import { loadScreen } from '../src/watch/screen-file.ts';
 import { readScreen, screenData } from '../src/watch/screen.ts';
 
@@ -36,141 +35,6 @@ const BACKGROUND = [
   { idle: 'claude-code-scheduled-idle-ansi.txt', unsent: 'claude-code-scheduled-unsent-ansi.txt' },
 ] as const;
 
-/** A key that was sent, with the reading that was on the screen at the moment it went out. */
-type Sent = { key: string; kind: string; holds: boolean };
-
-/** One pane whose screen follows its two captures: `before` until the exit text has been typed
- *  and the pane has drawn it — herdr's `send-text` returns before the pane renders, so the
- *  drawing is the sleep — and `after` from then on. `status()` is herdr's own reading and stays
- *  resting; `foreground()` is what `pane process-info` answers for a seat launched by name
- *  (`"argv0":"claude"`), which is the caller check every key waits for. `opts` lets a case move
- *  the seat while the pane is drawing — the window the caller check has to survive — and `types`
- *  records every typing that went out, so a case can show one did not. */
-function paneOf(
-  cli: string,
-  binary: string,
-  before: string,
-  after: string,
-  opts: {
-    foreground?: (drawn: boolean) => string[];
-    status?: (drawn: boolean) => string;
-    /** Answers the Enter itself, instead of sending it (a scene about a refused Enter). */
-    enter?: () => boolean;
-    /** The frame the box takes once the profile's clearing key goes out: a pane whose composer
-     *  empties, as every profile with an exit_clear key was measured to do. */
-    cleared?: string;
-    /** The frame the box takes once a delivered Enter has sent the text out of it: the pane
-     *  past the Enter, a shape the static before/after pair could not draw. */
-    afterEnter?: string;
-  } = {},
-): { io: ExitIo; sent: Sent[]; types: string[] } {
-  const text = exitText(cli);
-  const clearKey = profileFor(cli)?.exitClear ?? '';
-  // The box empties once the last of the presses the key takes for the text has gone out.
-  let clearsLeft = clearPresses(clearKey, text).length;
-  let typed = false;
-  let drawn = false;
-  let wiped = false;
-  let entered = false;
-  let clock = 1_000_000;
-  const sent: Sent[] = [];
-  const types: string[] = [];
-  const screen = () => {
-    if (wiped && opts.cleared !== undefined) return opts.cleared;
-    if (entered && opts.afterEnter !== undefined) return opts.afterEnter;
-    return typed && drawn ? after : before;
-  };
-  const send = (key: string): boolean => {
-    sent.push({
-      key,
-      kind: readScreen(cli, screen(), { cwd: io.foregroundCwd?.() ?? undefined, home: io.home }).kind,
-      holds: boxHoldsText(cli, text, screen(), { cwd: io.foregroundCwd?.() ?? undefined, home: io.home }),
-    });
-    // The flip comes after the record, as in leftoverPane: the record keeps the reading the
-    // key was decided on, not the frame the key itself draws.
-    if (key === clearKey && opts.cleared !== undefined && --clearsLeft <= 0) wiped = true;
-    if (key === 'enter' && opts.afterEnter !== undefined) entered = true;
-    return true;
-  };
-  const io: ExitIo = {
-    typeText: (line) => {
-      types.push(line);
-      typed = true;
-      return true;
-    },
-    sendKey: send,
-    pressEnter: () => (opts.enter === undefined ? send('enter') : opts.enter()),
-    screen,
-    status: () => opts.status?.(drawn) ?? 'idle',
-    foreground: () => opts.foreground?.(drawn) ?? [binary],
-    sleep: async (ms) => {
-      drawn = true;
-      clock += ms;
-    },
-    now: () => clock,
-  };
-  return { io, sent, types };
-}
-
-/** One pane whose box already holds exactly the exit text when the run starts — the leftover of
- *  an earlier attempt: `leftover` until the profile's clearing key has gone out and the pane has
- *  drawn the cleared box, then `idle` until the text is typed and drawn, then `leftover` again —
- *  until `opts.afterEnter` names the frame a delivered Enter leaves, the box past its text.
- *  `opts.foreground` can move the seat while the sequence runs — per call and per draw — and
- *  `types` records every typing, as in `paneOf`. */
-function leftoverPane(
-  cli: string,
-  binary: string,
-  leftover: string,
-  idle: string,
-  opts: { foreground?: (drawn: boolean, calls: number) => string[]; afterEnter?: string } = {},
-): { io: ExitIo; sent: Sent[]; types: string[] } {
-  const text = exitText(cli);
-  const key = profileFor(cli)?.exitClear ?? '';
-  let clearsLeft = clearPresses(key, text).length;
-  let cleared = false;
-  let typed = false;
-  let drawn = false;
-  let entered = false;
-  let calls = 0;
-  let clock = 1_000_000;
-  const sent: Sent[] = [];
-  const types: string[] = [];
-  const screen = () => {
-    if (entered && opts.afterEnter !== undefined) return opts.afterEnter;
-    if (!cleared || !drawn) return leftover;
-    return typed ? leftover : idle;
-  };
-  const send = (keySent: string): boolean => {
-    sent.push({
-      key: keySent,
-      kind: readScreen(cli, screen(), { cwd: io.foregroundCwd?.() ?? undefined, home: io.home }).kind,
-      holds: boxHoldsText(cli, text, screen(), { cwd: io.foregroundCwd?.() ?? undefined, home: io.home }),
-    });
-    if (keySent === key && --clearsLeft <= 0) cleared = true;
-    if (keySent === 'enter' && opts.afterEnter !== undefined) entered = true;
-    return true;
-  };
-  const io: ExitIo = {
-    typeText: (line) => {
-      types.push(line);
-      typed = true;
-      return true;
-    },
-    sendKey: send,
-    pressEnter: () => send('enter'),
-    screen,
-    status: () => 'idle',
-    foreground: () => opts.foreground?.(drawn, calls++) ?? [binary],
-    sleep: async (ms) => {
-      drawn = true;
-      clock += ms;
-    },
-    now: () => clock,
-  };
-  return { io, sent, types };
-}
-
 describe('the captured pairs', () => {
   test('the first reading is the idle screen and the second holds exactly the exit text', () => {
     for (const { cli, idle, unsent } of CAPTURED) {
@@ -181,153 +45,12 @@ describe('the captured pairs', () => {
       expect(boxHoldsText(cli, text, fixture(unsent))).toBe(true);
     }
   });
-
-  for (const { cli, binary, idle, unsent } of CAPTURED) {
-    test(`${cli}: the Enter goes out at the second reading and nowhere else`, async () => {
-      // A delivered Enter sends the text out of the box; the pane past it is modeled by the
-      // idle capture — the box empty again while the CLI departs — a shape the static
-      // before/after pair could not draw.
-      const pane = paneOf(cli, binary, fixture(idle), fixture(unsent), { afterEnter: fixture(idle) });
-      expect(await typeExit(pane.io, cli, exitText(cli))).toBe(true);
-      expect(pane.sent).toEqual([{ key: 'enter', kind: 'unsent', holds: true }]);
-    });
-  }
-
-  for (const { idle, unsent } of BACKGROUND) {
-    test(`claude-code with background work: ${unsent} still gets the Enter at its own reading`, async () => {
-      const pane = paneOf('claude-code', 'claude', fixture(idle), fixture(unsent), { afterEnter: fixture(idle) });
-      expect(await typeExit(pane.io, 'claude-code', exitText('claude-code'))).toBe(true);
-      expect(pane.sent).toEqual([{ key: 'enter', kind: 'unsent', holds: true }]);
-    });
-  }
-});
-
-describe('a refused or swallowed Enter clears its own typed text', () => {
-  test('codex: an Enter the pane host refused is cleared, not left typed', async () => {
-    // The host's Enter never went out, so the box still holds exactly what this run typed —
-    // and the run does not leave its own text in a seat it was asked to stop.
-    const pane = paneOf('codex', 'codex', fixture('codex-idle-ansi.txt'), fixture('codex-unsent-ansi.txt'), {
-      enter: () => false,
-      cleared: fixture('codex-idle-ansi.txt'),
-    });
-    expect(await typeExit(pane.io, 'codex', exitText('codex'))).toBe('cleared');
-    expect(pane.types).toEqual(['/exit']);
-    expect(pane.sent).toEqual(Array.from({ length: 5 }, () => ({ key: 'backspace', kind: 'unsent', holds: true })));
-  });
-
-  test('codex: an Enter that went out and never ran is cleared at the draw-wait deadline', async () => {
-    // The Enter was delivered but the pane stays on the unsent frame — the host swallowed the
-    // key. The deadline passes with the text still the box's first row, this run's own typing,
-    // and it is cleared rather than stranded in a still-running seat.
-    const pane = paneOf('codex', 'codex', fixture('codex-idle-ansi.txt'), fixture('codex-unsent-ansi.txt'), {
-      cleared: fixture('codex-idle-ansi.txt'),
-    });
-    expect(await typeExit(pane.io, 'codex', exitText('codex'))).toBe('cleared');
-    expect(pane.types).toEqual(['/exit']);
-    expect(pane.sent).toEqual([
-      { key: 'enter', kind: 'unsent', holds: true },
-      ...Array.from({ length: 5 }, () => ({ key: 'backspace', kind: 'unsent', holds: true })),
-    ]);
-  });
-});
-
-// Seen live on Codex 0.167.0 after a machine restart: `/exit` typed, the slash popup drawn
-// (`› /exit  exit Codex`), and an Enter pressed at once stayed unsent under the popup; ctrl+u
-// then left the text there, while backspaces removed it. The pane below models that: an Enter
-// runs the exit only once the popup has had the settle, ctrl+u deletes nothing, and each
-// backspace deletes one character.
-describe('codex: the slash popup over /exit', () => {
-  function popupPane() {
-    let box = '';
-    let typedAt = 0;
-    let exited = false;
-    let clock = 1_000_000;
-    const keys: string[] = [];
-    const io: ExitIo = {
-      typeText: (line) => {
-        box += line;
-        typedAt = clock;
-        return true;
-      },
-      sendKey: (key) => {
-        keys.push(key);
-        if (key === 'backspace') box = [...box].slice(0, -1).join('');
-        return true;
-      },
-      pressEnter: () => {
-        keys.push('enter');
-        if (box === '/exit' && clock - typedAt >= 200) exited = true;
-        return true;
-      },
-      screen: () => (exited ? 'zsh $ ' : box === '' ? fixture('codex-idle-ansi.txt') : fixture('codex-unsent-ansi.txt')),
-      status: () => 'idle',
-      foreground: () => (exited ? ['zsh'] : ['codex']),
-      sleep: async (ms) => {
-        clock += ms;
-      },
-      now: () => clock,
-    };
-    return { io, keys, box: () => box };
-  }
-
-  test('the Enter waits for the popup, and the exit runs', async () => {
-    const pane = popupPane();
-    expect(profileFor('codex')?.exitCompletion).toBe(true);
-    expect(await typeExit(pane.io, 'codex', '/exit')).toBe(true);
-    expect(pane.keys).toEqual(['enter']);
-  });
-
-  test('an exit that never ran is cleared with one backspace per character, not ctrl+u', async () => {
-    const pane = popupPane();
-    pane.io.pressEnter = () => true;
-    expect(await typeExit(pane.io, 'codex', '/exit')).toBe('cleared');
-    expect(pane.box()).toBe('');
-    expect(pane.keys).toEqual(['backspace', 'backspace', 'backspace', 'backspace', 'backspace']);
-  });
 });
 
 describe('never a key on anything but the exact read-back', () => {
-  test('a box holding more than the exit text is reported, not sent into', async () => {
-    const pane = paneOf('claude-code', 'claude', fixture('claude-code-idle-ansi.txt'), fixture('claude-code-other-text-ansi.txt'));
+  test('a box holding more than the exit text reads as other text', async () => {
     expect(readScreen('claude-code', fixture('claude-code-other-text-ansi.txt')).kind).toBe('unsent');
     expect(boxHoldsOther('claude-code', '/exit', fixture('claude-code-other-text-ansi.txt'))).toBe('/exit now');
-    expect(await typeExit(pane.io, 'claude-code', exitText('claude-code'))).toEqual({
-      left: 'its exit was not confirmed; its box holds text that is not only the exit text (first row that differs: /exit now); nothing more was sent; left running',
-    });
-    expect(pane.sent).toEqual([]);
-  });
-
-  test('a pane that never draws the text is left running with the line that says so', async () => {
-    const pane = paneOf('claude-code', 'claude', fixture('claude-code-idle-ansi.txt'), fixture('claude-code-idle-ansi.txt'));
-    expect(await typeExit(pane.io, 'claude-code', exitText('claude-code'))).toEqual({
-      left: 'its exit was not confirmed; the pane never drew the typed text; its box is empty; left running',
-    });
-    expect(pane.sent).toEqual([]);
-  });
-
-  // C16: a dialog drawn during the post-typing settle. The text was typed and is in the box, so
-  // "its exit was not typed" was the wrong report; the line says what the screen was reading.
-  test('a dialog that covers the typed text is reported as typed, not as never typed', async () => {
-    const permission = readFileSync(new URL('./fixtures/claude-code/2.1.289/permission-create-ansi.txt', import.meta.url), 'utf8');
-    expect(readScreen('claude-code', permission).kind).toBe('permission');
-    const pane = paneOf('claude-code', 'claude', fixture('claude-code-idle-ansi.txt'), permission);
-    expect(await typeExit(pane.io, 'claude-code', exitText('claude-code'))).toEqual({
-      left: 'its exit was not confirmed; the screen was reading permission before the Enter; left running',
-    });
-    expect(pane.sent).toEqual([]);
-    expect(pane.types).toEqual(['/exit']);
-  });
-
-  // The other side of that line: only a dialog the CLI drew over the composer gets it. A screen
-  // the reader cannot name proves nothing about where the typed text went — there, the old
-  // "not typed" report stands, as the live suite's fail-closed shapes pin.
-  test('a screen the reader cannot name keeps the "not typed" report', async () => {
-    const gibberish = 'a screen neither profile draws';
-    expect(readScreen('claude-code', gibberish).kind).toBe('unknown');
-    const pane = paneOf('claude-code', 'claude', fixture('claude-code-idle-ansi.txt'), gibberish);
-    expect(await typeExit(pane.io, 'claude-code', exitText('claude-code'))).toBe(false);
-    expect(pane.sent).toEqual([]);
-    expect(pane.types).toEqual(['/exit']);
   });
 });
 
@@ -385,166 +108,6 @@ describe("the CLI's own exit question", () => {
     expect(screen).not.toContain('2. Stay');
     expect(screen).not.toContain('Move to background');
     expect(readScreen('claude-code', screen).kind).toBe('exit question');
-  });
-
-  test('ordinary text that quotes the choice row gets the one Enter on the exit text and no second key', async () => {
-    const quote = fixture('claude-code-exit-lines-quoted-question.txt');
-    expect(readScreen('claude-code', quote).kind).toBe('question');
-    expect(quote).toContain('❯ 1. Exit and stop tasks');
-    const idle = fixture('claude-code-idle-ansi.txt');
-    const unsent = fixture('claude-code-unsent-ansi.txt');
-    let phase = 0;
-    let clock = 1_000_000;
-    const sent: string[] = [];
-    const io: ExitIo = {
-      typeText: () => {
-        phase = 1;
-        return true;
-      },
-      sendKey: (key) => {
-        sent.push(key);
-        return true;
-      },
-      pressEnter: () => {
-        sent.push('enter');
-        phase = 2;
-        return true;
-      },
-      screen: () => (phase === 0 ? idle : phase === 1 ? unsent : quote),
-      status: () => 'idle',
-      foreground: () => ['claude'],
-      sleep: async (ms) => {
-        clock += ms;
-      },
-      now: () => clock,
-    };
-    expect(await typeExit(io, 'claude-code', '/exit')).toBe(true);
-    expect(sent).toEqual(['enter']);
-  });
-
-  // Both forms answer the one Enter the same way: the key is the profile's `exit_confirm`, it
-  // lands on the marked first choice, and nothing navigates toward a second row. The exact sent
-  // list is the pin — over the three-choice form a 'down' or any other key before the Enter
-  // would show here, and the second choice would be confirmed instead of "Exit and stop tasks".
-  for (const name of ['claude-code-shell-question-ansi.txt', 'claude-code-shell-move-question.txt']) {
-    test(`${name}: the profile key is sent once when the screen reads as the exit question, and a question that stays is reported`, async () => {
-      const question = fixture(name);
-      expect(readScreen('claude-code', question).kind).toBe('exit question');
-      const idle = fixture('claude-code-idle-ansi.txt');
-      const unsent = fixture('claude-code-unsent-ansi.txt');
-      let phase = 0;
-      let clock = 1_000_000;
-      const sent: string[] = [];
-      const io: ExitIo = {
-        typeText: () => {
-          phase = 1;
-          return true;
-        },
-        sendKey: (key) => {
-          sent.push(key);
-          return true;
-        },
-        pressEnter: () => {
-          sent.push('enter');
-          phase = 2;
-          return true;
-        },
-        screen: () => (phase === 0 ? idle : phase === 1 ? unsent : question),
-        status: () => 'idle',
-        foreground: () => ['claude'],
-        sleep: async (ms) => {
-          clock += ms;
-        },
-        now: () => clock,
-      };
-      expect(profileFor('claude-code')?.exitConfirm).toBe('enter');
-      const result = await typeExit(io, 'claude-code', '/exit');
-      expect(sent).toEqual(['enter', 'enter']);
-      expect(result).toEqual({ left: 'its exit was not confirmed; the exit question stayed open; left running' });
-    });
-  }
-
-  // The reviewer's reproduction of the fix's fault, as a test: driving `typeExit` against the
-  // altered frame sent `['enter', 'enter']` — the second key the confirming Enter, into a frame
-  // that is not this dialog. The frame now reads as the ordinary question it is, so the one
-  // Enter goes out (it sends the exit text) and no confirming key follows it.
-  test('a suffixed tail the rule used to admit gets no confirming key', async () => {
-    const frame = fixture('claude-code-exit-question-move-third-suffix.txt');
-    expect(frame).toContain('3. Stay — but leave tasks running');
-    expect(readScreen('claude-code', frame).kind).toBe('question');
-    const idle = fixture('claude-code-idle-ansi.txt');
-    const unsent = fixture('claude-code-unsent-ansi.txt');
-    let phase = 0;
-    let clock = 1_000_000;
-    const sent: string[] = [];
-    const io: ExitIo = {
-      typeText: () => {
-        phase = 1;
-        return true;
-      },
-      sendKey: (key) => {
-        sent.push(key);
-        return true;
-      },
-      pressEnter: () => {
-        sent.push('enter');
-        phase = 2;
-        return true;
-      },
-      screen: () => (phase === 0 ? idle : phase === 1 ? unsent : frame),
-      status: () => 'idle',
-      foreground: () => ['claude'],
-      sleep: async (ms) => {
-        clock += ms;
-      },
-      now: () => clock,
-    };
-    expect(await typeExit(io, 'claude-code', '/exit')).toBe(true);
-    expect(sent).toEqual(['enter']);
-  });
-
-  // The confirm key is the same caller check as every other key: the CLI as the pane's foreground
-  // process and the question on screen are both read in the same unbroken stretch, right before
-  // the key goes out — so a CLI that stopped being it at the question gets no key.
-  test('a CLI that is not the foreground process at the question gets no confirm key', async () => {
-    const question = fixture('claude-code-shell-question-ansi.txt');
-    const idle = fixture('claude-code-idle-ansi.txt');
-    const unsent = fixture('claude-code-unsent-ansi.txt');
-    let phase = 0;
-    let clock = 1_000_000;
-    const sent: string[] = [];
-    const io: ExitIo = {
-      typeText: () => {
-        phase = 1;
-        return true;
-      },
-      sendKey: (key) => {
-        sent.push(key);
-        return true;
-      },
-      pressEnter: () => {
-        sent.push('enter');
-        phase = 2;
-        return true;
-      },
-      screen: () => (phase === 0 ? idle : phase === 1 ? unsent : question),
-      status: () => 'idle',
-      foreground: () => (phase === 2 ? ['zsh'] : ['claude']),
-      sleep: async (ms) => {
-        clock += ms;
-      },
-      now: () => clock,
-    };
-    expect(await typeExit(io, 'claude-code', '/exit')).toBe(true);
-    expect(sent).toEqual(['enter']);
-  });
-
-  test('a pane that draws that question after the typing gets no Enter', async () => {
-    const pane = paneOf('claude-code', 'claude', fixture('claude-code-idle-ansi.txt'), fixture('claude-code-shell-question-ansi.txt'));
-    expect(await typeExit(pane.io, 'claude-code', exitText('claude-code'))).toEqual({
-      left: 'its exit was not confirmed; the screen was reading exit question before the Enter; left running',
-    });
-    expect(pane.sent).toEqual([]);
   });
 });
 
@@ -799,95 +362,6 @@ screen:
   });
 });
 
-describe('a box that already holds exactly the exit text', () => {
-  test('is cleared with the profile key and then typed fresh', async () => {
-    const pane = leftoverPane('claude-code', 'claude', fixture('claude-code-unsent-ansi.txt'), fixture('claude-code-idle-ansi.txt'), {
-      // The fresh Enter sends the fresh text out of the box, back to the idle frame.
-      afterEnter: fixture('claude-code-idle-ansi.txt'),
-    });
-    expect(profileFor('claude-code')?.exitClear).toBe('ctrl+c');
-    expect(await typeExit(pane.io, 'claude-code', exitText('claude-code'))).toBe(true);
-    expect(pane.sent).toEqual([
-      { key: 'ctrl+c', kind: 'unsent', holds: true },
-      { key: 'enter', kind: 'unsent', holds: true },
-    ]);
-  });
-
-  test('a clearing key that leaves the screen reading unsent stops there', async () => {
-    const pane = leftoverPane('claude-code', 'claude', fixture('claude-code-unsent-ansi.txt'), fixture('claude-code-unsent-ansi.txt'));
-    expect(await typeExit(pane.io, 'claude-code', exitText('claude-code'))).toEqual({
-      left: 'its box already held this exit text; the clearing key (ctrl+c) left the screen reading unsent; left running',
-    });
-    expect(pane.sent).toEqual([{ key: 'ctrl+c', kind: 'unsent', holds: true }]);
-  });
-
-  // A person can type into the box while the cleared box is waited for. The typing is gated on
-  // a reading taken right before it, so the exit text never lands on a newer draft.
-  test('a newer draft typed after the clearing key is never typed onto', async () => {
-    const pane = leftoverPane('claude-code', 'claude', fixture('claude-code-unsent-ansi.txt'), fixture('claude-code-idle-ansi.txt'));
-    const origScreen = pane.io.screen;
-    let reads = 0;
-    pane.io.screen = () => {
-      reads++;
-      // reads 1-4 are the leftover walk, 5-6 the cleared box settling; read 7 is the one the
-      // typing is gated on.
-      return reads >= 7 ? fixture('claude-code-other-text-ansi.txt') : origScreen();
-    };
-    expect(await typeExit(pane.io, 'claude-code', exitText('claude-code'))).toBe(false);
-    expect(pane.sent).toEqual([{ key: 'ctrl+c', kind: 'unsent', holds: true }]);
-    expect(pane.types).toEqual([]);
-  });
-
-  // The ordering the caller check needs: an agent gone at the clearing key is `no-agent`, not
-  // "its exit was not typed" — the two readings differ, and only the first says what happened.
-  test('a CLI gone at the clearing key is "no-agent", not "not typed"', async () => {
-    const pane = leftoverPane('claude-code', 'claude', fixture('claude-code-unsent-ansi.txt'), fixture('claude-code-idle-ansi.txt'), {
-      foreground: (_drawn, calls) => (calls === 0 ? ['claude'] : ['zsh']),
-    });
-    expect(await typeExit(pane.io, 'claude-code', exitText('claude-code'))).toBe('no-agent');
-    expect(pane.sent).toEqual([]);
-    expect(pane.types).toEqual([]);
-  });
-});
-
-describe('the caller check is taken again after a wait', () => {
-  // C10: the pane draws the typed /exit one poll into the wait, and the CLI is suspended while it
-  // does — a shell in front of the composer. The stale check sent the Enter to that shell, and
-  // the very next step of a stop then took the seat for gone and closed it though it was never
-  // asked. The caller check is taken again after the wait, so nothing goes.
-  test('the CLI suspended during the draw wait: no Enter goes to what is in front', async () => {
-    const pane = paneOf('claude-code', 'claude', fixture('claude-code-idle-ansi.txt'), fixture('claude-code-unsent-ansi.txt'), {
-      foreground: (drawn) => (drawn ? ['zsh'] : ['claude']),
-    });
-    expect(await typeExit(pane.io, 'claude-code', exitText('claude-code'))).toBe('no-agent');
-    expect(pane.sent).toEqual([]);
-    expect(pane.types).toEqual(['/exit']);
-  });
-
-  // C10b: the seat turned `working` under the wait — the watch's nudge landing in that window,
-  // the race `typeLine`'s comment names — and the stale check sent the exit text into a turn that
-  // had started.
-  test('the seat turned working during the draw wait: nothing is sent', async () => {
-    const pane = paneOf('claude-code', 'claude', fixture('claude-code-idle-ansi.txt'), fixture('claude-code-unsent-ansi.txt'), {
-      status: (drawn) => (drawn ? 'working' : 'idle'),
-    });
-    expect(await typeExit(pane.io, 'claude-code', exitText('claude-code'))).toBe(false);
-    expect(pane.sent).toEqual([]);
-  });
-
-  // C11: the box held the exit text, the clearing key was sent, and the CLI was suspended while
-  // the cleared box was waited for. The stale check typed the exit text with the shell in front;
-  // only the check after the typing caught it.
-  test('the CLI suspended during the clearing wait: the exit text is not typed after it', async () => {
-    const pane = leftoverPane('claude-code', 'claude', fixture('claude-code-unsent-ansi.txt'), fixture('claude-code-idle-ansi.txt'), {
-      foreground: (drawn) => (drawn ? ['zsh'] : ['claude']),
-    });
-    expect(await typeExit(pane.io, 'claude-code', exitText('claude-code'))).toBe('no-agent');
-    expect(pane.sent).toEqual([{ key: 'ctrl+c', kind: 'unsent', holds: true }]);
-    expect(pane.types).toEqual([]);
-  });
-});
-
 describe('Codex Pinned Suites: live foreground_cwd binding for wrapped paths', () => {
   const home = '/home/example';
   const startDir = '/home/example/start/dir';
@@ -922,13 +396,11 @@ describe('Codex Pinned Suites: live foreground_cwd binding for wrapped paths', (
     // And screen showing wrapped ~/start/dir when foregroundCwd is liveDir reads unknown
     expect(readScreen('cursor', wrappedIdleStart, { cwd: liveDir, home }).kind).toBe('unknown');
 
-    // typeExit with matching liveDir proceeds cleanly; the Enter sends the text out of the
-    // box, and the wrapped idle frame — the one this cwd reads — models the pane past it.
-    const pane = paneOf('cursor', 'cursor-agent', wrappedIdleLive, wrappedUnsentLive, { afterEnter: wrappedIdleLive });
-    pane.io.foregroundCwd = () => liveDir;
-    pane.io.home = home;
-    expect(await typeExit(pane.io, 'cursor', '/exit')).toBe(true);
-    expect(pane.sent).toEqual([{ key: 'enter', kind: 'unsent', holds: true }]);
+    // The live stop reads the pane with its own folder: idle or the exit text there is ended.
+    expect((await stopFrame('cursor', wrappedIdleLive, { cwd: liveDir, home })).signals).toEqual(['11:SIGTERM']);
+    expect((await stopFrame('cursor', wrappedUnsentLive, { cwd: liveDir, home })).signals).toEqual(['11:SIGTERM']);
+    expect((await stopFrame('cursor', wrappedIdleLive, { cwd: startDir, home })).signals).toEqual([]);
+    expect((await stopFrame('cursor', wrappedUnsentLive, { cwd: startDir, home })).signals).toEqual([]);
   });
 
   test('Suite 2: unreadable / null foregroundCwd fails closed', async () => {
@@ -936,33 +408,8 @@ describe('Codex Pinned Suites: live foreground_cwd binding for wrapped paths', (
     expect(readScreen('cursor', wrappedIdleLive, { cwd: null, home }).kind).toBe('unknown');
     expect(readScreen('cursor', wrappedIdleLive, { cwd: undefined, home }).kind).toBe('unknown');
     expect(readScreen('cursor', wrappedIdleLive).kind).toBe('unknown');
-
-    // typeExit refuses without sending any keys
-    const pane = paneOf('cursor', 'cursor-agent', wrappedIdleLive, wrappedUnsentLive);
-    pane.io.foregroundCwd = () => null;
-    pane.io.home = home;
-    expect(await typeExit(pane.io, 'cursor', '/exit')).toBe(false);
-    expect(pane.sent).toEqual([]);
-    expect(pane.types).toEqual([]);
-  });
-
-  test('Suite 3: changing foregroundCwd during wait refuses Enter fail-closed', async () => {
-    let currentCwd = liveDir;
-    const pane = paneOf('cursor', 'cursor-agent', wrappedIdleLive, wrappedUnsentLive);
-    pane.io.foregroundCwd = () => currentCwd;
-    pane.io.home = home;
-
-    // After typing, cwd flips to an un-matching directory
-    const origType = pane.io.typeText;
-    pane.io.typeText = (text) => {
-      const res = origType(text);
-      currentCwd = '/home/example/swapped/dir';
-      return res;
-    };
-
-    expect(await typeExit(pane.io, 'cursor', '/exit')).toBe(false);
-    expect(pane.sent).toEqual([]);
-    expect(pane.types).toEqual(['/exit']);
+    expect((await stopFrame('cursor', wrappedIdleLive, { cwd: null, home })).signals).toEqual([]);
+    expect((await stopFrame('cursor', wrappedUnsentLive, { cwd: null, home })).signals).toEqual([]);
   });
 
   test('Suite 4: adversarial suffixes fail closed to unknown', () => {
@@ -1023,85 +470,6 @@ describe('Codex Pinned Suites: live foreground_cwd binding for wrapped paths', (
   });
 });
 
-describe('per-key fresh witness contract in typeExit', () => {
-  const idle = fixture('claude-code-idle-ansi.txt');
-  const unsent = fixture('claude-code-unsent-ansi.txt');
-
-  test('resting status failure before typeText aborts', async () => {
-    const pane = paneOf('claude-code', 'claude', idle, unsent);
-    pane.io.status = () => 'working';
-    expect(await typeExit(pane.io, 'claude-code', '/exit')).toBe(false);
-    expect(pane.types).toEqual([]);
-    expect(pane.sent).toEqual([]);
-  });
-
-  test('non-idle screen before typeText aborts', async () => {
-    const pane = paneOf('claude-code', 'claude', fixture('claude-code-other-text-ansi.txt'), unsent);
-    expect(await typeExit(pane.io, 'claude-code', '/exit')).toBe(false);
-    expect(pane.types).toEqual([]);
-    expect(pane.sent).toEqual([]);
-  });
-
-  test('resting status failure before sendKey for exitClear aborts', async () => {
-    let call = 0;
-    const pane = leftoverPane('claude-code', 'claude', unsent, idle);
-    pane.io.status = () => {
-      call++;
-      return call === 1 ? 'idle' : 'working';
-    };
-    expect(await typeExit(pane.io, 'claude-code', '/exit')).toBe(false);
-    expect(pane.sent).toEqual([]);
-  });
-
-  test('resting status failure before pressEnter in sendExit returns typed and not sent', async () => {
-    let call = 0;
-    const pane = paneOf('claude-code', 'claude', idle, unsent);
-    pane.io.status = () => {
-      call++;
-      // The first four readings are the walks before and after the typing (the box is read
-      // again right before the typing); the fifth is inside sendExit, before its Enter.
-      return call >= 5 ? 'working' : 'idle';
-    };
-    expect(await typeExit(pane.io, 'claude-code', '/exit')).toEqual({
-      left: 'its exit was not confirmed; the exit text was typed and not sent; left running',
-    });
-    expect(pane.types).toEqual(['/exit']);
-    expect(pane.sent).toEqual([]);
-  });
-
-  test('screen classification failure before pressEnter in sendExit returns typed and not sent', async () => {
-    let screenCalls = 0;
-    const pane = paneOf('claude-code', 'claude', idle, unsent);
-    const origScreen = pane.io.screen;
-    pane.io.screen = () => {
-      screenCalls++;
-      // calls 1-6: progression up to the pre-typing read and the holds() before sendExit
-      // call 7: inside sendExit before pressEnter -> fails kindOf/holds
-      return screenCalls >= 7 ? fixture('claude-code-other-text-ansi.txt') : origScreen();
-    };
-    expect(await typeExit(pane.io, 'claude-code', '/exit')).toEqual({
-      left: 'its exit was not confirmed; the exit text was typed and not sent; left running',
-    });
-    expect(pane.types).toEqual(['/exit']);
-    expect(pane.sent).toEqual([]);
-  });
-
-  test('pressEnter failure in sendExit clears the text it typed', async () => {
-    // The host refused the Enter itself, so the box still holds exactly what this run typed —
-    // every gate still reads — and the run clears its own text instead of leaving it. The
-    // plain "typed and not sent" refusal is the one a changed pane keeps, as the two scenes
-    // above hold: a box that no longer reads back, or a seat no longer at rest, proves
-    // nothing about whose the text is, and nothing more is sent into it.
-    const pane = paneOf('claude-code', 'claude', idle, unsent, {
-      enter: () => false,
-      cleared: idle,
-    });
-    expect(await typeExit(pane.io, 'claude-code', '/exit')).toBe('cleared');
-    expect(pane.types).toEqual(['/exit']);
-    expect(pane.sent).toEqual([{ key: 'ctrl+c', kind: 'unsent', holds: true }]);
-  });
-});
-
 
 
 // Muse Code 1.4.14 draws its completion row for `/exit` inside the box, under the input row, so
@@ -1115,43 +483,6 @@ describe('muse: the exit text carries the composer’s own completion row', () =
   const menu = fixture('muse-unsent-ansi.txt');
   const newline = fixture('muse-unsent-newline-ansi.txt');
 
-  /** One Muse pane whose screen a case moves itself, with the clock at every key sent. Muse's
-   *  herdr status is unreliable, so the profile's own screen reading is its resting gate. */
-  function musePane(opts: {
-    screen: () => string;
-    foreground?: () => string[];
-    type?: () => void;
-    enter?: () => void;
-    key?: (key: string) => void;
-  }): { io: ExitIo; keys: Array<{ key: string; at: number }> } {
-    let clock = 1_000_000;
-    const keys: Array<{ key: string; at: number }> = [];
-    const io: ExitIo = {
-      typeText: () => {
-        opts.type?.();
-        return true;
-      },
-      sendKey: (key) => {
-        keys.push({ key, at: clock });
-        opts.key?.(key);
-        return true;
-      },
-      pressEnter: () => {
-        keys.push({ key: 'enter', at: clock });
-        opts.enter?.();
-        return true;
-      },
-      screen: () => opts.screen(),
-      status: () => 'idle',
-      foreground: () => opts.foreground?.() ?? ['muse'],
-      sleep: async (ms) => {
-        clock += ms;
-      },
-      now: () => clock,
-    };
-    return { io, keys };
-  }
-
   test('the captured frames: the completion row is the pane’s, the typed newline is not', () => {
     expect(readScreen('muse', idle).kind).toBe('idle');
     expect(readScreen('muse', menu).kind).toBe('unsent');
@@ -1161,286 +492,49 @@ describe('muse: the exit text carries the composer’s own completion row', () =
     expect(boxHoldsText('muse', '/exit', newline)).toBe(false);
     expect(boxHoldsOther('muse', '/exit', newline)).toBe('');
   });
-
-  test('the Enter waits the measured settle after the box reads back, then goes once', async () => {
-    let typed = false;
-    let drawn = false;
-    let gone = false;
-    const pane = musePane({
-      screen: () => (!typed || !drawn ? idle : menu),
-      type: () => {
-        typed = true;
-      },
-      // The measured outcome of the Enter that goes on the settled row: Muse runs `/exit`.
-      enter: () => {
-        gone = true;
-      },
-      foreground: () => (gone ? ['zsh'] : ['muse']),
-    });
-    // The pane draws the box one poll into the wait, as herdr's send returns before the render.
-    const sleep = pane.io.sleep;
-    pane.io.sleep = async (ms) => {
-      drawn = true;
-      await sleep(ms);
-    };
-    expect(await typeExit(pane.io, 'muse', '/exit')).toBe(true);
-    expect(pane.keys.map((one) => one.key)).toEqual(['enter']);
-    expect(pane.keys[0]?.at ?? 0).toBeGreaterThanOrEqual(1_000_000 + 250);
-  });
-
-  test('an Enter that typed a newline instead of running the text is pressed once more', async () => {
-    let phase: 'idle' | 'menu' | 'newline' | 'gone' = 'idle';
-    const pane = musePane({
-      screen: () => (phase === 'idle' ? idle : phase === 'menu' ? menu : newline),
-      type: () => {
-        phase = 'menu';
-      },
-      enter: () => {
-        if (phase === 'menu') phase = 'newline';
-        else if (phase === 'newline') phase = 'gone';
-      },
-      foreground: () => (phase === 'gone' ? ['zsh'] : ['muse']),
-    });
-    expect(await typeExit(pane.io, 'muse', '/exit')).toBe(true);
-    expect(pane.keys.map((one) => one.key)).toEqual(['enter', 'enter']);
-    const [first, second] = pane.keys;
-    expect((second?.at ?? 0) - (first?.at ?? 0)).toBeGreaterThanOrEqual(250);
-  });
-
-  test('an exit the CLI never runs is cleared, so the box is left as it was found', async () => {
-    let phase: 'idle' | 'menu' | 'cleared' = 'idle';
-    const pane = musePane({
-      screen: () => (phase === 'menu' ? menu : idle),
-      type: () => {
-        phase = 'menu';
-      },
-      key: (key) => {
-        if (key === 'ctrl+u') phase = 'cleared';
-      },
-    });
-    expect(await typeExit(pane.io, 'muse', '/exit')).toBe('cleared');
-    expect(pane.keys.map((one) => one.key)).toEqual(['enter', 'ctrl+u']);
-  });
-
-  test('a box that already holds the exit text and its completion row is cleared and typed fresh', async () => {
-    let phase: 'leftover' | 'cleared' | 'menu' | 'gone' = 'leftover';
-    const pane = musePane({
-      screen: () => (phase === 'leftover' || phase === 'menu' ? menu : idle),
-      type: () => {
-        phase = 'menu';
-      },
-      key: (key) => {
-        if (key === 'ctrl+u') phase = 'cleared';
-      },
-      enter: () => {
-        phase = 'gone';
-      },
-      foreground: () => (phase === 'gone' ? ['zsh'] : ['muse']),
-    });
-    expect(await typeExit(pane.io, 'muse', '/exit')).toBe(true);
-    expect(pane.keys.map((one) => one.key)).toEqual(['ctrl+u', 'enter']);
-  });
 });
 
-describe('independent adversarial checks: refused or swallowed Enter clears only our own /exit', () => {
-  const claudeIdle = fixture('claude-code-idle-ansi.txt');
-  const claudeUnsent = fixture('claude-code-unsent-ansi.txt');
-  const claudeOther = fixture('claude-code-other-text-ansi.txt');
-
-  for (const { cli, binary, idle, unsent } of CAPTURED) {
-    test(`${cli}: both refused Enter and swallowed Enter clear /exit with the profile exit_clear key`, async () => {
-      const clearKey = profileFor(cli)?.exitClear ?? '';
-      expect(clearKey.length).toBeGreaterThan(0);
-
-      // 1. Refused Enter (`pressEnter` returns false): clears `/exit` with `exit_clear` and returns 'cleared'.
-      const refused = paneOf(cli, binary, fixture(idle), fixture(unsent), {
-        enter: () => false,
-        cleared: fixture(idle),
+describe('what the live stop does at each screen', () => {
+  const captured = [
+    ...CAPTURED.map((one) => [one.cli, one.idle, one.unsent] as const),
+    ...BACKGROUND.map((one) => ['claude-code', one.idle, one.unsent] as const),
+    ['muse', 'muse-idle-ansi.txt', 'muse-unsent-ansi.txt'] as const,
+  ];
+  for (const [cli, idle, unsent] of captured) {
+    test(`${cli}: ${idle} and the exit text of ${unsent} are ended by one SIGTERM`, async () => {
+      expect((await stopFrame(cli, fixture(idle))).signals).toEqual(['11:SIGTERM']);
+      expect((await stopFrame(cli, fixture(unsent))).signals).toEqual(['11:SIGTERM']);
+    });
+    if (profileFor(cli)?.herdrStatus === 'reliable') {
+      test(`${cli}: ${unsent} under a host word that is not idle or done gets no signal`, async () => {
+        for (const status of ['working', 'blocked', 'unknown', null]) {
+          expect((await stopFrame(cli, fixture(unsent), { status })).signals).toEqual([]);
+        }
       });
-      expect(await typeExit(refused.io, cli, exitText(cli))).toBe('cleared');
-      expect(refused.types).toEqual([exitText(cli)]);
-      expect(refused.sent).toEqual(clearPresses(clearKey, exitText(cli)).map((key) => ({ key, kind: 'unsent', holds: true })));
+    }
+  }
 
-      // 2. Swallowed Enter (`pressEnter` returns true, box stays unsent holding `/exit` through DRAW_WAIT_MS):
-      //    clears `/exit` with `exit_clear` and returns 'cleared'.
-      const swallowed = paneOf(cli, binary, fixture(idle), fixture(unsent), {
-        cleared: fixture(idle),
-      });
-      expect(await typeExit(swallowed.io, cli, exitText(cli))).toBe('cleared');
-      expect(swallowed.types).toEqual([exitText(cli)]);
-      expect(swallowed.sent).toEqual([
-        { key: 'enter', kind: 'unsent', holds: true },
-        ...clearPresses(clearKey, exitText(cli)).map((key) => ({ key, kind: 'unsent', holds: true })),
-      ]);
+  const unsent = fixture('claude-code-unsent-ansi.txt');
+  const permission = readFileSync(new URL('./fixtures/claude-code/2.1.289/permission-create-ansi.txt', import.meta.url), 'utf8');
+  const left: [string, string][] = [
+    ['another text', fixture('claude-code-other-text-ansi.txt')],
+    ['a same-row suffix', unsent.replace('/exit\x1b[0m', '/exit now\x1b[0m')],
+    ['an extra continuation row', unsent.replace('/exit\x1b[0m', '/exit\x1b[0m\n  keep my draft')],
+    ['a permission dialog', permission],
+    ['an ordinary question', ordinaryQuestion],
+    ['a screen no profile draws', 'a screen neither profile draws'],
+    ...['claude-code-shell-question-ansi.txt', 'claude-code-scheduled-question-ansi.txt', 'claude-code-shell-move-question.txt']
+      .map((name): [string, string] => [`the exit question of ${name}`, fixture(name)]),
+  ];
+  for (const [label, frame] of left) {
+    test(`${label} gets no signal`, async () => {
+      const stopped = await stopFrame('claude-code', frame);
+      expect(stopped.outcome.ok).toBe(false);
+      expect(stopped.signals).toEqual([]);
     });
   }
 
-  test('a person typing into the box between our /exit and clearTyped is never erased (refused or swallowed Enter)', async () => {
-    // 1. Refused Enter: right as `pressEnter` returns false, a person replaces `/exit` with their own draft.
-    let personTypedOnRefused = false;
-    const refused = paneOf('claude-code', 'claude', claudeIdle, claudeUnsent, {
-      enter: () => {
-        personTypedOnRefused = true;
-        return false;
-      },
-      cleared: claudeIdle,
-    });
-    const origRefusedScreen = refused.io.screen;
-    refused.io.screen = () => (personTypedOnRefused ? claudeOther : origRefusedScreen());
-
-    expect(await typeExit(refused.io, 'claude-code', '/exit')).toEqual({
-      left: 'its exit was not confirmed; the exit text was typed and not sent; left running',
-    });
-    expect(refused.sent).toEqual([]);
-
-    // 2. Swallowed Enter: Enter goes out, and while waiting (or right before clearTyped re-reads),
-    //    a person replaces `/exit` with their own text. `clearTyped` must NOT send `ctrl+c`.
-    let postEnterReads = 0;
-    let enterSent = false;
-    const swallowed = paneOf('claude-code', 'claude', claudeIdle, claudeUnsent, {
-      cleared: claudeIdle,
-    });
-    const origSwallowedEnter = swallowed.io.pressEnter;
-    swallowed.io.pressEnter = () => {
-      const ok = origSwallowedEnter();
-      enterSent = true;
-      return ok;
-    };
-    const origSwallowedScreen = swallowed.io.screen;
-    swallowed.io.screen = () => {
-      if (enterSent) {
-        postEnterReads += 1;
-        // Keep `/exit` during the loop check so `clearTyped()` is entered, then flip on the re-read inside `clearTyped()`.
-        if (postEnterReads >= 6) return claudeOther;
-      }
-      return origSwallowedScreen();
-    };
-
-    expect(await typeExit(swallowed.io, 'claude-code', '/exit')).toBe(true);
-    expect(swallowed.sent.map((s) => s.key)).toEqual(['enter']);
-
-    // 3. Status turns `working` or foreground process exits right when `pressEnter` is refused: no clear key is sent.
-    let refusedWorking = false;
-    const turnStarted = paneOf('claude-code', 'claude', claudeIdle, claudeUnsent, {
-      enter: () => {
-        refusedWorking = true;
-        return false;
-      },
-      status: () => (refusedWorking ? 'working' : 'idle'),
-      cleared: claudeIdle,
-    });
-    expect(await typeExit(turnStarted.io, 'claude-code', '/exit')).toEqual({
-      left: 'its exit was not confirmed; the exit text was typed and not sent; left running',
-    });
-    expect(turnStarted.sent).toEqual([]);
-
-    let refusedGone = false;
-    const processGone = paneOf('claude-code', 'claude', claudeIdle, claudeUnsent, {
-      enter: () => {
-        refusedGone = true;
-        return false;
-      },
-      foreground: () => (refusedGone ? ['zsh'] : ['claude']),
-      cleared: claudeIdle,
-    });
-    expect(await typeExit(processGone.io, 'claude-code', '/exit')).toBe('no-agent');
-    expect(processGone.sent).toEqual([]);
-  });
-
-  test('a box holding /exit plus more text (same-row suffix or extra continuation row) is never cleared', async () => {
-    const claudeSuffix = claudeUnsent.replace('/exit\x1b[0m', '/exit now\x1b[0m');
-    const claudeExtraRow = claudeUnsent.replace('/exit\x1b[0m', '/exit\x1b[0m\n  keep my draft');
-    expect(boxHoldsText('claude-code', '/exit', claudeSuffix)).toBe(false);
-    expect(boxHoldsOther('claude-code', '/exit', claudeSuffix)).toBe('/exit now');
-
-    // 1a. Same-row suffix (`/exit now`) appended between refused Enter and `clearTyped()`:
-    //     `typedInBox()` (`box.first === '/exit'`) is false, so `ctrl+c` is never sent.
-    let suffixAfterRefused = false;
-    const sameRowRefused = paneOf('claude-code', 'claude', claudeIdle, claudeUnsent, {
-      enter: () => {
-        suffixAfterRefused = true;
-        return false;
-      },
-      cleared: claudeIdle,
-    });
-    const origSameRowScreen = sameRowRefused.io.screen;
-    sameRowRefused.io.screen = () => (suffixAfterRefused ? claudeSuffix : origSameRowScreen());
-
-    expect(await typeExit(sameRowRefused.io, 'claude-code', '/exit')).toEqual({
-      left: 'its exit was not confirmed; the exit text was typed and not sent; left running',
-    });
-    expect(sameRowRefused.sent).toEqual([]);
-
-    // 1b. Extra continuation row (`❯ /exit\n  keep my draft`) on a non-completion profile:
-    //     `typedInBox()` (`box.first === '/exit'`) is STILL true, and `kindOf() === 'unsent'` is true,
-    //     so only `!completion && !holds()` in `clearTyped()` prevents erasing the person's second row!
-    expect(readScreen('claude-code', claudeExtraRow).kind).toBe('unsent');
-    expect(boxHoldsText('claude-code', '/exit', claudeExtraRow)).toBe(false);
-    expect(boxHoldsOther('claude-code', '/exit', claudeExtraRow)).toBe('keep my draft');
-
-    let extraRowAfterRefused = false;
-    const extraRowRefused = paneOf('claude-code', 'claude', claudeIdle, claudeUnsent, {
-      enter: () => {
-        extraRowAfterRefused = true;
-        return false;
-      },
-      cleared: claudeIdle,
-    });
-    const origExtraRowScreen = extraRowRefused.io.screen;
-    extraRowRefused.io.screen = () => (extraRowAfterRefused ? claudeExtraRow : origExtraRowScreen());
-
-    expect(await typeExit(extraRowRefused.io, 'claude-code', '/exit')).toEqual({
-      left: 'its exit was not confirmed; the exit text was typed and not sent; left running',
-    });
-    expect(extraRowRefused.sent).toEqual([]);
-
-    // 1c. Same extra continuation row appearing after a swallowed Enter: `typedInBox()` is true at the
-    //     loop's `if (kindOf() === 'unsent' && typedInBox())` guard, and `clearTyped()` refuses to clear
-    //     because `!completion && !holds()` is true.
-    let swallowedEntered = false;
-    const extraRowSwallowed = paneOf('claude-code', 'claude', claudeIdle, claudeUnsent, {
-      cleared: claudeIdle,
-    });
-    const origExtraSwallowedEnter = extraRowSwallowed.io.pressEnter;
-    extraRowSwallowed.io.pressEnter = () => {
-      const ok = origExtraSwallowedEnter();
-      swallowedEntered = true;
-      return ok;
-    };
-    const origExtraSwallowedScreen = extraRowSwallowed.io.screen;
-    extraRowSwallowed.io.screen = () => (swallowedEntered ? claudeExtraRow : origExtraSwallowedScreen());
-
-    expect(await typeExit(extraRowSwallowed.io, 'claude-code', '/exit')).toBe(true);
-    expect(extraRowSwallowed.sent.map((s) => s.key)).toEqual(['enter']);
-  });
-
-  test('a profile without exit_clear stays "typed and not sent" on a refused Enter and sends no clear key on a swallowed Enter', async () => {
-    const profile = profileFor('claude-code');
-    if (!profile) throw new Error('missing claude-code profile');
-    const prevClear = profile.exitClear;
-    profile.exitClear = null;
-    try {
-      // 1. Refused Enter with `exitClear === null` returns the "typed and not sent" refusal and sends no keys.
-      const refused = paneOf('claude-code', 'claude', claudeIdle, claudeUnsent, {
-        enter: () => false,
-        cleared: claudeIdle,
-      });
-      expect(await typeExit(refused.io, 'claude-code', '/exit')).toEqual({
-        left: 'its exit was not confirmed; the exit text was typed and not sent; left running',
-      });
-      expect(refused.types).toEqual(['/exit']);
-      expect(refused.sent).toEqual([]);
-
-      // 2. Swallowed Enter with `exitClear === null` sends only `enter` and never a clear key.
-      const swallowed = paneOf('claude-code', 'claude', claudeIdle, claudeUnsent, {
-        cleared: claudeIdle,
-      });
-      expect(await typeExit(swallowed.io, 'claude-code', '/exit')).toBe(true);
-      expect(swallowed.types).toEqual(['/exit']);
-      expect(swallowed.sent.map((s) => s.key)).toEqual(['enter']);
-    } finally {
-      profile.exitClear = prevClear;
-    }
+  test('a process that is not the CLI gets no signal', async () => {
+    expect((await stopFrame('claude-code', fixture('claude-code-idle-ansi.txt'), { process: 'vim' })).signals).toEqual([]);
   });
 });
-

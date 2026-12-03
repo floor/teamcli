@@ -31,6 +31,9 @@ import { registerAgent } from '../src/registry/agents.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { readEvents } from '../src/bus/log.ts';
 import { reconcilePass } from '../src/bus/reconcile.ts';
+import { ownerRouteNotices, writeRuntimeMailboxRecord } from '../src/bus/owner.ts';
+import { IMPORTED_ALARM_RULE, RUNTIME_FROM } from '../src/send/endpoint-notice.ts';
+import { SEAT_STATUS_RULE } from '../src/send/main-pane-fallback.ts';
 import type { HerdrAgent } from '../src/herdr.ts';
 import { appendHistory, readHistory, statusOfOutcome } from '../src/send/history.ts';
 import { storePath } from '../src/store/store.ts';
@@ -39,18 +42,31 @@ import { markPending, pendingDropPath } from '../src/send/pending.ts';
 import { readRecord, signReceiptPayload, signRecord, verifyRecord, writeReceipt } from '../src/send/record.ts';
 import { messageKeyOf } from '../src/store/keys.ts';
 import { takenDropPath } from '../src/send/taken.ts';
-import { emptySession, updateState } from '../src/state.ts';
+import { emptySession, updateState, type SessionState } from '../src/state.ts';
 import type { Live } from '../src/status/compare.ts';
 import { MailPass } from '../src/watch/mail-pass.ts';
 import type { RetrySources } from '../src/watch/retry.ts';
 import { defaultWatch } from '../src/file/sections/watch.ts';
 import { declaredUnreadAfter, UNREAD_AFTER_PULL_SECONDS, UNREAD_AFTER_WAKEABLE_SECONDS, unreadWindowSeconds } from '../src/watch/rhythm.ts';
 import { wakeAttemptOf } from '../src/watch/wake-attempt.ts';
-import { reportStuckSeats, reportUnreadDrops, reportedPath, wakeBackoffMs, wakeLinesPath, WAKE_SLOW_MAX_AGE_MS, wakePath, wakeTryPath, wakeUnreadDrops } from '../src/watch/unread.ts';
+import { incarnationOf, prepareAttemptAs } from '../src/queue/wake-attempt.ts';
+import { limitLaunchOf, readLimitWake } from '../src/quota/limit-reset.ts';
+import { recordAccountQuotaHold } from '../src/quota/account-hold.ts';
+import { applyBlockingNotices } from '../src/watch/blocking-notice.ts';
+import { reportStuckSeats, reportUnreadDrops, reportedPath, wakeBackoffMs, wakeLinesPath, wakeRetryDelayMs, WAKE_SLOW_MAX_AGE_MS, wakePath, wakeTryPath, wakeUnreadDrops } from '../src/watch/unread.ts';
+import { wakeClearPath, wakeHoldOf } from '../src/watch/wake-limit.ts';
+import { nativeHeldSeats } from '../src/watch/idle-work.ts';
+import type { PresenceRead } from '../src/watch/presence.ts';
+import { clearLeftoverWake } from '../src/send/typed-wake.ts';
+import { realWatchSources } from '../src/commands/watch.ts';
+import { hostedWatchSources } from '../src/daemon/watch-run.ts';
+import { floorState, queuesFolder } from '../src/queue/floor.ts';
+import { writePolicySet } from '../src/policy/sources.ts';
+import { getPolicySpec } from '../src/policy/types.ts';
 import type { TypedWakeResult } from '../src/send/typed-wake.ts';
 import { unrecognisedScreenPath } from '../src/send/unrecognised-screen.ts';
 import { seatMailDirIn } from '../src/queue/mail-tree.ts';
-import { readScreen } from '../src/watch/screen.ts';
+import { readBox, readScreen } from '../src/watch/screen.ts';
 import { claudeBox, testIo } from './helpers.ts';
 
 const NOW = new Date('2026-10-17T04:00:00.000Z');
@@ -262,6 +278,7 @@ function seedMessage(
   ts: Date,
   from = 'owner',
   fromId: string | null = null,
+  rule = 'the owner',
 ): string {
   const dropDir = join(at.dir, 'send-drops', session, seat);
   const record = signRecord({
@@ -275,7 +292,7 @@ function seedMessage(
     body,
     from,
     from_id: fromId,
-    rule: 'the owner',
+    rule,
     thread: id,
   }, at.home);
   dropMessage(dropDir, id, `${JSON.stringify(record, null, 2)}\n`);
@@ -391,6 +408,466 @@ function leadReportBody(dir: string, sourceId: string, seat = 'lead', session = 
 }
 
 describe('wakeUnreadDrops', () => {
+  test('an earlier wake line left in the box is taken out alone, and the next pass wakes the seat', async () => {
+    const made = world();
+    const team = teamOf(teamText(made.root, lobbyDir(made.home)));
+    seedMessage(made, 'acme', 'lead', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+    const scope = { root: realpathSync(made.root), session: 'acme', seat: 'lead', incarnation: incarnationOf(null, null) };
+    const earlier = prepareAttemptAs(scope, { msg_id: UNREAD_A, seq: null }, made.home, 'shadow', undefined,
+      (token) => `team: 1 unread message waiting — read them all with: team drops --read --seat lead [w:${token}]`)!;
+    earlier.emit();
+    const one = pane(claudeBox(earlier.attempt.target.wake_line!));
+    const said: string[] = [];
+    const sources = scripts(one, true);
+    const scene = sceneOf(made, team, one, said, { sources });
+
+    await wakeUnreadDrops(scene, { unreadAfter: N });
+
+    expect(one.keys).toHaveLength(1);
+    expect(one.typed).toEqual([]);
+    expect(one.enters).toBe(0);
+    expect(said.some((line) => line.includes('an earlier wake line was still in its box'))).toBe(true);
+
+    await wakeUnreadDrops(scene, { unreadAfter: N });
+
+    expect(one.typed).toHaveLength(1);
+    expect(one.enters).toBeGreaterThan(0);
+  });
+
+  describe('a floor that records no wake attempt', () => {
+    const OWN_POINTER = 'team: 2 unread messages waiting — read them all with: team drops --read --seat lead';
+    const unknownFloor = (made: World): void => {
+      const folder = queuesFolder(realpathSync(made.root));
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(join(folder, 'DEACTIVATING'), '{}\n');
+      expect(floorState(realpathSync(made.root), made.home).kind).toBe('unknown');
+    };
+    const pass = async (box: string, also = false) => {
+      const made = world();
+      const team = teamOf(teamText(made.root, lobbyDir(made.home)));
+      unknownFloor(made);
+      updateState(made.dir, (state) => {
+        state.sessions.acme = { seats: { lead: { stage: 'ready' as const, pane: 'w1:p1', agent_session: 'one-launch' } } } as never;
+      });
+      seedMessage(made, 'acme', 'lead', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+      if (also) seedMessage(made, 'acme', 'lead', UNREAD_B, 'second\n\nmessage', new Date(NOW.getTime() - 11 * MIN + 1));
+      const one = pane(claudeBox(box));
+      const said: string[] = [];
+      await wakeUnreadDrops(sceneOf(made, team, one, said, { sources: scripts(one, true) }), { unreadAfter: N });
+      return { one, said };
+    };
+
+    for (const [name, box] of [
+      ['a pointer line', OWN_POINTER],
+      ['a pointer line with its token', `${OWN_POINTER} [w:ab12]`],
+    ] as const) {
+      test(`${name} left in the box is taken out, and nothing is typed over it`, async () => {
+        const { one, said } = await pass(box);
+        expect(one.keys).toHaveLength(1);
+        expect(one.typed).toEqual([]);
+        expect(one.enters).toBe(0);
+        expect(said.some((line) => line.includes('an earlier wake line was still in its box'))).toBe(true);
+      });
+    }
+
+    test('the exact line of another unread message is taken out, and nothing is typed over it', async () => {
+      const line = (await pass('')).one.typed[0]!.replace('from the owner Read', 'second Read');
+      expect(line.startsWith('Message from owner')).toBe(true);
+      const { one, said } = await pass(line, true);
+      expect(one.keys).toHaveLength(1);
+      expect(one.typed).toEqual([]);
+      expect(one.enters).toBe(0);
+      expect(said.some((text) => text.includes('an earlier wake line was still in its box'))).toBe(true);
+    });
+
+    for (const [name, box] of [
+      ['words before a pointer line', `see ${OWN_POINTER}`],
+      ['words after a pointer line', `${OWN_POINTER} please`],
+      ['another seat\'s pointer line', OWN_POINTER.replace('--seat lead', '--seat helper')],
+      ['a pointer line with a malformed token', `${OWN_POINTER} [w:zz]`],
+      ['a pointer line whose plural does not agree', OWN_POINTER.replace('2 unread messages', '2 unread message')],
+      ['a person\'s draft', 'a sentence somebody is still writing'],
+    ] as const) {
+      test(`${name} stays a draft`, async () => {
+        const { said } = await pass(box);
+        expect(said.some((line) => line.includes('an earlier wake line was still in its box'))).toBe(false);
+      });
+    }
+
+    test('a near-copy of an unread message\'s line stays a draft', async () => {
+      const line = (await pass('')).one.typed[0]!;
+      const { said } = await pass(`${line} now`, true);
+      expect(said.some((text) => text.includes('an earlier wake line was still in its box'))).toBe(false);
+    });
+  });
+
+  describe('a non-Claude lead on the typed route', () => {
+    const CODEX_IDLE = readFileSync(new URL('./fixtures/codex/0.167.0/idle.txt', import.meta.url), 'utf8');
+    const codexLead = () => {
+      const made = world();
+      const text = teamText(made.root, lobbyDir(made.home)).replace('name: lead\n    cli: claude-code\n    vendor: test\n    model: Test\n    version: "1"\n    launch: claude', 'name: lead\n    cli: codex\n    vendor: test\n    model: Test\n    version: "1"\n    launch: codex');
+      writeFileSync(join(made.root, '.agents', 'team.yaml'), text);
+      return { made, team: teamOf(text) };
+    };
+    /** The live watch's bindings: the raw writers refuse, and the typed seam is the one way in. */
+    const liveBindings = (one: Pane, calls: { line: string; emptyBoxOnly?: true }[], refused: string[]): RetrySources => ({
+      screen: () => one.screen,
+      status: () => one.status,
+      typeText: () => { refused.push('type'); return false; },
+      pressEnter: () => { refused.push('enter'); return false; },
+      sendKey: () => { refused.push('key'); return false; },
+      sleep: async () => {},
+      typedWake: async (_pane, line, _cli, _session, options) => {
+        calls.push({ line, ...(options?.emptyBoxOnly === undefined ? {} : { emptyBoxOnly: options.emptyBoxOnly }) });
+        return TYPED_DELIVERED;
+      },
+    });
+
+    test('is woken through the typed seam, and never reaches a refused writer', async () => {
+      const { made, team } = codexLead();
+      seedMessage(made, 'acme', 'lead', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+      const one = pane(CODEX_IDLE);
+      const calls: { line: string; emptyBoxOnly?: true }[] = [];
+      const refused: string[] = [];
+      await wakeUnreadDrops(sceneOf(made, team, one, [], { sources: liveBindings(one, calls, refused) }), { unreadAfter: N });
+      expect(refused).toEqual([]);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.emptyBoxOnly).toBe(true);
+    });
+
+    const CODEX_UNSENT = readFileSync(new URL('./fixtures/codex/0.167.0/unsent.txt', import.meta.url), 'utf8');
+    const CODEX_DIALOG = readFileSync(new URL('./fixtures/codex/0.167.0/permission.txt', import.meta.url), 'utf8');
+    const OWN_LINE = 'team: 7 unread messages waiting — read them all with: team drops --read --seat lead';
+    const boxed = (text: string): string => CODEX_UNSENT.replace('Fix the failing test', text);
+    // The Codex box as measured live (src/profiles/codex.yaml): ctrl+u and ctrl+k empty a plain
+    // draft, but a box that starts with `/` (the slash popup's text) ignores them; a backspace
+    // takes one character off the end. `clears` false: the box ignores every key.
+    const withClear = (sources: RetrySources, one: Pane, keys: string[], clears: boolean): RetrySources => ({
+      ...sources,
+      clearWakeLine: (pane, cli, _session, lines, options) => clearLeftoverWake({
+        read: () => one.screen,
+        type: () => { throw new Error('a clear never types'); },
+        enter: () => { throw new Error('a clear never submits'); },
+        key: (_pane, key) => {
+          keys.push(key);
+          if (!clears || one.screen === null) return true;
+          const text = readBox('codex', one.screen)?.first ?? '';
+          if (key === 'backspace' && text !== '') {
+            const shorter = text.slice(0, -1);
+            const at = one.screen.lastIndexOf(text);
+            one.screen = shorter === '' ? CODEX_IDLE : `${one.screen.slice(0, at)}${shorter}${one.screen.slice(at + text.length)}`;
+          } else if ((key === 'ctrl+u' || key === 'ctrl+k') && !text.startsWith('/')) one.screen = CODEX_IDLE;
+          return true;
+        },
+        wait: async () => {},
+      }, pane, cli, lines, { ...options, settleMs: 1 }),
+    });
+    const BACKSPACES = ['backspace', 'backspace', 'backspace', 'backspace', 'backspace'];
+    const leadScene = (box: string, clears = true) => {
+      const { made, team } = codexLead();
+      const dropDir = seedMessage(made, 'acme', 'lead', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+      const one = pane(box);
+      const calls: { line: string; emptyBoxOnly?: true }[] = [];
+      const refused: string[] = [];
+      const keys: string[] = [];
+      const said: string[] = [];
+      const sources = withClear(liveBindings(one, calls, refused), one, keys, clears);
+      return { made, team, dropDir, one, calls, refused, keys, said, run: () => wakeUnreadDrops(sceneOf(made, team, one, said, { sources }), { unreadAfter: N }) };
+    };
+
+    test('its own wake line alone in the box gets one clear, and the empty box then wakes it', async () => {
+      const at = leadScene(boxed(OWN_LINE));
+      await at.run();
+      expect(at.keys).toEqual(['ctrl+u', 'ctrl+k']);
+      expect(at.calls).toEqual([]);
+      expect(existsSync(wakeClearPath(at.dropDir))).toBe(false);
+      await at.run();
+      expect(at.keys).toHaveLength(2);
+      expect(at.calls).toHaveLength(1);
+      expect(at.refused).toEqual([]);
+    });
+
+    test('a line that does not leave is logged once, and gets no second press', async () => {
+      const at = leadScene(boxed(OWN_LINE), false);
+      await at.run();
+      await at.run();
+      await at.run();
+      expect(at.keys).toEqual(['ctrl+u', 'ctrl+k']);
+      expect(at.calls).toEqual([]);
+      expect(at.said.filter((line) => line.includes('did not leave the box after one clear'))).toHaveLength(1);
+      expect(readFileSync(join(at.made.dir, 'team.log'), 'utf8')).toContain('did not leave the box after one clear');
+    });
+
+    for (const [name, box] of [
+      ['a person\'s draft', boxed('a person is still writing this')],
+      ['its own line with words after it', boxed(`${OWN_LINE} please`)],
+      ['a permission dialog', CODEX_DIALOG],
+    ] as const) {
+      test(`${name}: no key, no line`, async () => {
+        const at = leadScene(box);
+        await at.run();
+        expect(at.keys).toEqual([]);
+        expect(at.calls).toEqual([]);
+        expect(at.refused).toEqual([]);
+      });
+    }
+
+    // From 2026-11-22 a typed stop's `/exit` could stay unsent under Codex's slash popup. A box
+    // holding exactly the exit text is TeamCLI's own leftover: the watch clears it on its next
+    // pass, mail or none, once, and logs it once. A person's draft that merely starts with it is
+    // never touched.
+    test('a leftover exit text alone in the box is cleared once, with no mail waiting, and logged once', async () => {
+      const { made, team } = codexLead();
+      // Another seat's message makes the home's signing key; the lead itself has no mail.
+      seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nfor the helper', new Date(NOW.getTime() - MIN));
+      const one = pane(boxed('/exit'));
+      const keys: string[] = [];
+      const said: string[] = [];
+      const sources = withClear(liveBindings(one, [], []), one, keys, false);
+      for (let pass = 0; pass < 3; pass++) await wakeUnreadDrops(sceneOf(made, team, one, said, { sources }), { unreadAfter: N });
+      // A box that ignores every key: the first backspace leaves `/exit`, not `/exi`, so the clear
+      // stops there, once, and says which keys reached the pane.
+      expect(keys).toEqual(['backspace']);
+      const told = readFileSync(join(made.dir, 'team.log'), 'utf8').split('\n').filter((line) => line.includes("its box held this CLI's exit text (/exit)"));
+      expect(told).toHaveLength(1);
+      expect(told[0]).toContain('(backspace ×1); no further key was pressed');
+    });
+
+    test('a Codex box that ignores ctrl+u and ctrl+k is emptied by one backspace per character, and the keys are logged once under the seat', async () => {
+      const { made, team } = codexLead();
+      seedMessage(made, 'acme', 'helper', UNREAD_A, 'for the helper', new Date(NOW.getTime() - MIN));
+      const one = pane(LIVE_EXIT);
+      const keys: string[] = [];
+      const said: string[] = [];
+      const sources = withClear(liveBindings(one, [], []), one, keys, true);
+      await wakeUnreadDrops(sceneOf(made, team, one, said, { sources }), { unreadAfter: N });
+      expect(keys).toEqual(BACKSPACES);
+      expect(one.screen).toBe(CODEX_IDLE);
+      const log = readFileSync(join(made.dir, 'team.log'), 'utf8').split('\n').filter((line) => line.includes("exit text (/exit)"));
+      expect(log).toHaveLength(1);
+      expect(log[0]).toContain('[lead]');
+      expect(log[0]).toContain('the line was taken back out of the box (backspace ×5)');
+      // Said once, in the log under the seat: no second `[watch]` echo of the same clear.
+      expect(said.filter((line) => line.includes('exit text (/exit)'))).toEqual([]);
+    });
+
+    test('a clear an earlier build spent on ctrl+u and ctrl+k does not use up the exit key\'s one attempt', async () => {
+      const { made, team } = codexLead();
+      seedMessage(made, 'acme', 'helper', UNREAD_A, 'for the helper', new Date(NOW.getTime() - MIN));
+      const leadDir = seatMailDirIn(made.dir, 'acme', 'lead');
+      mkdirSync(leadDir, { recursive: true });
+      // What 3b02127bd left on all six live seats: the one clear taken for `/exit`, not settled.
+      writeFileSync(wakeClearPath(leadDir), `${JSON.stringify({ line: '/exit' })}\n`);
+      const one = pane(LIVE_EXIT);
+      const keys: string[] = [];
+      await wakeUnreadDrops(sceneOf(made, team, one, [], { sources: withClear(liveBindings(one, [], []), one, keys, true) }), { unreadAfter: N });
+      expect(keys).toEqual(BACKSPACES);
+      expect(one.screen).toBe(CODEX_IDLE);
+    });
+
+    test('a seat whose pane lost its host name still has its leftover cleared, on its own launched process', async () => {
+      // tester-codex (floor, 2026-11-28): status `wrong name`, its Codex alive with `› /exit`.
+      const { made, team } = codexLead();
+      seedMessage(made, 'acme', 'helper', UNREAD_A, 'for the helper', new Date(NOW.getTime() - MIN));
+      updateState(made.dir, (state) => {
+        state.sessions.acme = { seats: { lead: { stage: 'ready', pane: 'w1:p1', workspace: 'w1', launched: { shell: 70, cli: [71], cli_start: [500] }, pane_shell: 70 } } } as never;
+      });
+      const live: Live = { running: true, agents: [{ name: null, agent: 'codex', pane: 'w1:p1', workspace: 'w1', status: 'idle', cwd: null }], workspaces: [], screens: {} };
+      // The live owner reading spells the unnamed pane `''`, as the watch's own `keyOwner` does.
+      const owner = (cliStart: number) => ({
+        agents: () => [{ name: '', pane: 'w1:p1' }],
+        processes: () => ({ shell: 70, foreground: [71] }),
+        processStart: (pid: number) => (pid === 71 ? cliStart : 1),
+      });
+      const run = async (cliStart: number) => {
+        const one = pane(LIVE_EXIT);
+        const keys: string[] = [];
+        const sources = { ...withClear(liveBindings(one, [], []), one, keys, true), keyOwner: owner(cliStart) };
+        await wakeUnreadDrops(sceneOf(made, team, one, [], { sources, live }), { unreadAfter: N });
+        return keys;
+      };
+      expect(await run(500)).toEqual(BACKSPACES);
+      // The same pid at another birth is another process: refused, no key.
+      rmSync(join(seatMailDirIn(made.dir, 'acme', 'lead'), '.wake-clear.json'), { force: true });
+      expect(await run(999)).toEqual([]);
+    });
+
+    test('anything else in the box mid-clear stops it at once', async () => {
+      const { made, team } = codexLead();
+      seedMessage(made, 'acme', 'helper', UNREAD_A, 'for the helper', new Date(NOW.getTime() - MIN));
+      const one = pane(LIVE_EXIT);
+      const keys: string[] = [];
+      const sources: RetrySources = {
+        ...liveBindings(one, [], []),
+        clearWakeLine: (pane, cli, _session, lines, options) => clearLeftoverWake({
+          read: () => one.screen,
+          type: () => { throw new Error('a clear never types'); },
+          enter: () => { throw new Error('a clear never submits'); },
+          key: (_pane, key) => {
+            keys.push(key);
+            // Each backspace takes one character off; right after the second one a person types.
+            const text = readBox('codex', one.screen ?? '')?.first ?? '';
+            one.screen = LIVE_EXIT.replace('/exit', keys.length === 2 ? `${text.slice(0, -1)} and more` : text.slice(0, -1));
+            return true;
+          },
+          wait: async () => {},
+        }, pane, cli, lines, { ...options, settleMs: 1 }),
+      };
+      await wakeUnreadDrops(sceneOf(made, team, one, [], { sources }), { unreadAfter: N });
+      expect(keys).toEqual(['backspace', 'backspace']);
+    });
+
+    test('with mail waiting, the leftover exit text is taken out before the wake, and the empty box then wakes it', async () => {
+      const at = leadScene(boxed('/exit'));
+      await at.run();
+      expect(at.keys).toEqual(BACKSPACES);
+      expect(at.calls).toEqual([]);
+      await at.run();
+      expect(at.calls).toHaveLength(1);
+    });
+
+    // The live Codex frame of 2026-11-28: `› /exit` over an empty frame row, then the status row.
+    const LIVE_EXIT = readFileSync(new URL('./fixtures/exit-typing/codex-exit-leftover-ansi.txt', import.meta.url), 'utf8');
+
+    test('the live Codex leftover frame is cleared with no mail waiting', async () => {
+      const { made, team } = codexLead();
+      seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nfor the helper', new Date(NOW.getTime() - MIN));
+      const one = pane(LIVE_EXIT);
+      const keys: string[] = [];
+      const sources = withClear(liveBindings(one, [], []), one, keys, true);
+      await wakeUnreadDrops(sceneOf(made, team, one, [], { sources }), { unreadAfter: N });
+      expect(keys).toEqual(BACKSPACES);
+    });
+
+    test('the live Codex leftover frame is cleared with mail waiting, before the wake', async () => {
+      const at = leadScene(LIVE_EXIT);
+      await at.run();
+      expect(at.keys).toEqual(BACKSPACES);
+      expect(at.calls).toEqual([]);
+    });
+
+    test('a paused seat\'s leftover exit text is cleared without waiting for the resume', async () => {
+      const { made, team } = codexLead();
+      seedMessage(made, 'acme', 'lead', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+      updateState(made.dir, (state) => {
+        state.seat_pauses = { lead: { by: 'owner', at: '2026-10-17T03:00:00.000Z', stops: [{ seat: 'lead' }] } };
+      });
+      const one = pane(LIVE_EXIT);
+      const keys: string[] = [];
+      const calls: { line: string; emptyBoxOnly?: true }[] = [];
+      const sources = withClear(liveBindings(one, calls, []), one, keys, true);
+      await wakeUnreadDrops(sceneOf(made, team, one, [], { sources }), { unreadAfter: N });
+      expect(keys).toEqual(BACKSPACES);
+      // The pause still holds the wake itself.
+      expect(calls).toEqual([]);
+    });
+
+    // The live conditions of 2026-11-28 after aa2744f19: every md3io GPT seat held weeks-old mail
+    // too old to be retried, so the wake path that took the leftover out was never reached; the
+    // floor team was paused. The clear is housekeeping and runs ahead of all of that.
+    const OLD = 23 * 24 * 60 * MIN;
+    const leftoverRun = async (setup: (made: World) => void, options: Partial<Parameters<typeof wakeUnreadDrops>[1]> = {}, extra: Partial<RetrySources> = {}, live?: Live) => {
+      const { made, team } = codexLead();
+      const dropDir = seedMessage(made, 'acme', 'lead', UNREAD_A, 'from the owner\n\nweeks old', new Date(NOW.getTime() - OLD));
+      // Woken long ago and never read: its one wake is spent, so no wake is due for it again.
+      writeFileSync(wakePath(dropDir, UNREAD_A), `${JSON.stringify({ id: UNREAD_A, at: new Date(NOW.getTime() - OLD).toISOString(), state: 'typed' })}\n`);
+      setup(made);
+      const one = pane(LIVE_EXIT);
+      const keys: string[] = [];
+      const calls: { line: string; emptyBoxOnly?: true }[] = [];
+      const sources = { ...withClear(liveBindings(one, calls, []), one, keys, true), ...extra };
+      const scene = sceneOf(made, team, one, [], { sources, ...(live === undefined ? {} : { live }) });
+      await wakeUnreadDrops(scene, { unreadAfter: N, ...options });
+      return { made, keys, calls, one };
+    };
+
+    test('a seat whose only mail is weeks old still has its leftover cleared', async () => {
+      const at = await leftoverRun(() => {});
+      expect(at.keys).toEqual(BACKSPACES);
+      expect(at.calls).toEqual([]);
+    });
+
+    test('a seat of a paused team, or one its presence holds, still has its leftover cleared', async () => {
+      const paused = await leftoverRun((made) => updateState(made.dir, (state) => {
+        state.pause = { by: 'owner', at: '2026-10-17T03:00:00.000Z', stops: [{ seat: 'helper' }] };
+        state.seat_pauses = { lead: { by: 'owner', at: '2026-10-17T03:00:00.000Z', stops: [{ seat: 'lead' }] } };
+      }));
+      expect(paused.keys).toEqual(BACKSPACES);
+      const { made, team } = codexLead();
+      const one = pane(LIVE_EXIT);
+      const keys: string[] = [];
+      seedMessage(made, 'acme', 'helper', UNREAD_B, 'for the helper', new Date(NOW.getTime() - MIN));
+      await wakeUnreadDrops({ ...sceneOf(made, team, one, [], { sources: withClear(liveBindings(one, [], []), one, keys, true) }), nativeHeld: new Set(['lead']) }, { unreadAfter: N });
+      expect(keys).toEqual(BACKSPACES);
+    });
+
+    test('an unverified pace holds the wakes, not the clear; a watch that types nothing holds both', async () => {
+      expect((await leftoverRun(() => {}, { noNudge: true })).keys).toEqual(BACKSPACES);
+      expect((await leftoverRun(() => {}, { noNudge: true, keysHeld: true })).keys).toEqual([]);
+    });
+
+    test('a pane the host names for the seat is cleared though its launch proof fails; neither is refused, logged once', async () => {
+      const named = { agents: () => [{ name: 'lead', pane: 'w1:p1' }], processes: () => null, processStart: () => null };
+      expect((await leftoverRun(() => {}, {}, { keyOwner: named })).keys).toEqual(BACKSPACES);
+      const nobody = { agents: () => [], processes: () => null, processStart: () => null };
+      const { made, team } = codexLead();
+      seedMessage(made, 'acme', 'lead', UNREAD_A, 'weeks old', new Date(NOW.getTime() - OLD));
+      const one = pane(LIVE_EXIT);
+      const keys: string[] = [];
+      const sources = { ...withClear(liveBindings(one, [], []), one, keys, true), keyOwner: nobody };
+      for (let pass = 0; pass < 3; pass++) await wakeUnreadDrops(sceneOf(made, team, one, [], { sources }), { unreadAfter: N });
+      expect(keys).toEqual([]);
+      const refused = readFileSync(join(made.dir, 'team.log'), 'utf8').split('\n').filter((line) => line.includes('the clear was refused'));
+      expect(refused).toHaveLength(1);
+    });
+
+    test('a person\'s draft that starts with the exit text is not cleared', async () => {
+      const { made, team } = codexLead();
+      seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nfor the helper', new Date(NOW.getTime() - MIN));
+      const one = pane(boxed('/exit the loop first, then rerun'));
+      const keys: string[] = [];
+      const sources = withClear(liveBindings(one, [], []), one, keys, true);
+      await wakeUnreadDrops(sceneOf(made, team, one, [], { sources }), { unreadAfter: N });
+      expect(keys).toEqual([]);
+    });
+
+    test('the wake limit holds its retry, and names the value', async () => {
+      const at = leadScene(CODEX_IDLE);
+      const wrote = writePolicySet(at.made.home, { level: 'team', target: teamIdOf(at.made.root), teamRoot: at.made.root, name: 'wake-limit', value: 2 }, { now: NOW });
+      expect(wrote.ok).toBe(true);
+      writeFileSync(wakeLinesPath(at.dropDir), `${JSON.stringify({ at: [NOW.getTime() - MIN, NOW.getTime() - 2 * MIN], covered: [UNREAD_A] })}\n`);
+      await at.run();
+      expect(at.calls).toEqual([]);
+      expect(wakeHoldOf(at.dropDir, NOW.getTime())?.words).toBe('the hourly cap of 2 typed wake lines (set on the team)');
+    });
+
+    test('a person\'s seat takes no key and no line', async () => {
+      const made = world();
+      const text = teamText(made.root, lobbyDir(made.home)).replace('name: helper\n    cli: claude-code', 'name: helper\n    human: true\n    cli: codex');
+      writeFileSync(join(made.root, '.agents', 'team.yaml'), text);
+      const team = teamOf(text);
+      seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+      const one = pane(boxed(OWN_LINE.replace('--seat lead', '--seat helper')));
+      const calls: { line: string; emptyBoxOnly?: true }[] = [];
+      const refused: string[] = [];
+      const keys: string[] = [];
+      await wakeUnreadDrops(sceneOf(made, team, one, [], { sources: withClear(liveBindings(one, calls, refused), one, keys, true), live: liveWith('helper', 'helper-pane') }), { unreadAfter: N });
+      expect(keys).toEqual([]);
+      expect(calls).toEqual([]);
+      expect(refused).toEqual([]);
+    });
+
+    test('the live bindings keep every raw writer refused and add only the clear seam', () => {
+      expect(realWatchSources.typeText('p', 'x', 's')).toBe(false);
+      expect(realWatchSources.pressEnter('p', 's')).toBe(false);
+      expect(realWatchSources.sendKey?.('p', 'ctrl+u', 's')).toBe(false);
+      expect(typeof realWatchSources.clearWakeLine).toBe('function');
+      const hosted = hostedWatchSources({} as never, {} as never, realWatchSources);
+      expect(hosted.sendKey?.('p', 'ctrl+u', 's')).toBe(false);
+      expect(hosted.clearWakeLine).toBe(realWatchSources.clearWakeLine);
+    });
+  });
+
   test('a refused wake attempt leaves no reservation, so a second pass may still try', async () => {
     const made = world();
     const team = teamOf(teamText(made.root, lobbyDir(made.home)));
@@ -812,17 +1289,17 @@ describe("the watch's typed wake retry", () => {
     expect(calls[0]?.session).toBe('acme');
     expect(calls[0]?.line).toContain('team drops --read');
     expect(existsSync(wakePath(dropDir, UNREAD_A))).toBe(false);
-    expect(ledgerOf(dropDir, UNREAD_A)).toEqual({ id: UNREAD_A, tries: 1, typed: true, next_at: '2026-10-17T04:00:05.000Z', reason: TYPED_FAILED.reason });
+    expect(ledgerOf(dropDir, UNREAD_A)).toEqual({ id: UNREAD_A, tries: 1, typed: true, next_at: '2026-10-17T04:01:00.000Z', reason: TYPED_FAILED.reason });
 
     // Inside the wait the pass does not reach the seam at all.
-    await wakeUnreadDrops(sceneOf(made, team, one, [], { sources, live, now: new Date(NOW.getTime() + 4_000) }), { unreadAfter: N });
+    await wakeUnreadDrops(sceneOf(made, team, one, [], { sources, live, now: new Date(NOW.getTime() + 59_000) }), { unreadAfter: N });
     expect(calls).toHaveLength(1);
 
     // Due again at the recorded instant: a second attempt, and the next wait doubles.
-    await wakeUnreadDrops(sceneOf(made, team, one, [], { sources, live, now: new Date(NOW.getTime() + 5_000) }), { unreadAfter: N });
+    await wakeUnreadDrops(sceneOf(made, team, one, [], { sources, live, now: new Date(NOW.getTime() + 60_000) }), { unreadAfter: N });
     expect(calls).toHaveLength(2);
     expect(existsSync(wakePath(dropDir, UNREAD_A))).toBe(false);
-    expect(ledgerOf(dropDir, UNREAD_A)).toEqual({ id: UNREAD_A, tries: 2, typed: true, next_at: '2026-10-17T04:00:15.000Z', reason: TYPED_FAILED.reason });
+    expect(ledgerOf(dropDir, UNREAD_A)).toEqual({ id: UNREAD_A, tries: 2, typed: true, next_at: '2026-10-17T04:03:00.000Z', reason: TYPED_FAILED.reason });
   });
 
   test('a pass with no seam bound attempts nothing and spends nothing', async () => {
@@ -984,22 +1461,22 @@ describe("the watch's typed wake retry", () => {
     const { made, team } = typedWorld('muse');
     const dropDir = seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nstuck', new Date(NOW.getTime() - 11 * MIN));
     // Past the window only after the three attempts below: it must not be due alongside them.
-    seedMessage(made, 'acme', 'helper', UNREAD_B, 'from the owner\n\nfresh', new Date(NOW.getTime() - 565_000));
+    seedMessage(made, 'acme', 'helper', UNREAD_B, 'from the owner\n\nfresh', new Date(NOW.getTime() - 400_000));
     const one = pane(MUSE_IDLE);
     const calls: { pane: string; line: string; cli: string; session: string }[] = [];
     const sources = typedSources(one, typedSeam([TYPED_FAILED, TYPED_FAILED, TYPED_FAILED, TYPED_DELIVERED], calls));
     const live = liveWith('helper', 'helper-pane');
 
-    for (const at of [0, 5_000, 15_000]) {
+    for (const at of [0, 60_000, 180_000]) {
       await wakeUnreadDrops(sceneOf(made, team, one, [], { sources, live, now: new Date(NOW.getTime() + at) }), { unreadAfter: N });
     }
     expect(calls).toHaveLength(3);
     // The third failure spends the fast bound: the next attempt is a slow one, five minutes on.
-    expect(ledgerOf(dropDir, UNREAD_A)).toEqual({ id: UNREAD_A, tries: 3, typed: true, next_at: '2026-10-17T04:05:15.000Z', reason: TYPED_FAILED.reason });
+    expect(ledgerOf(dropDir, UNREAD_A)).toEqual({ id: UNREAD_A, tries: 3, typed: true, next_at: '2026-10-17T04:08:00.000Z', reason: TYPED_FAILED.reason });
 
     // The fast bound is reached: the fourth pass never asks the seam for the stuck message. The
     // newer one is past its window by then, and the same line wakes it.
-    await wakeUnreadDrops(sceneOf(made, team, one, [], { sources, live, now: new Date(NOW.getTime() + 35_000) }), { unreadAfter: N });
+    await wakeUnreadDrops(sceneOf(made, team, one, [], { sources, live, now: new Date(NOW.getTime() + 205_000) }), { unreadAfter: N });
     expect(calls).toHaveLength(4);
     expect(existsSync(wakePath(dropDir, UNREAD_A))).toBe(false);
     expect(ledgerOf(dropDir, UNREAD_A)?.tries).toBe(3);
@@ -1019,7 +1496,7 @@ describe("the watch's typed wake retry", () => {
     const live = liveWith('helper', 'helper-pane');
     const at = (ms: number) => sceneOf(made, team, one, [], { sources, live, now: new Date(NOW.getTime() + ms) });
 
-    for (const ms of [0, 5_000, 15_000]) await wakeUnreadDrops(at(ms), { unreadAfter: N });
+    for (const ms of [0, 60_000, 180_000]) await wakeUnreadDrops(at(ms), { unreadAfter: N });
     expect(calls).toHaveLength(3);
     // Inside the first slow wait (five minutes from the third attempt) nothing is typed.
     await wakeUnreadDrops(at(4 * MIN), { unreadAfter: N });
@@ -1044,7 +1521,7 @@ describe("the watch's typed wake retry", () => {
     const sources = typedSources(one, typedSeam([TYPED_FAILED, TYPED_FAILED, TYPED_FAILED, TYPED_DELIVERED], calls));
     const live = liveWith('helper', 'helper-pane');
     const at = (ms: number) => sceneOf(made, team, one, [], { sources, live, now: new Date(NOW.getTime() + ms) });
-    for (const ms of [0, 5_000, 15_000]) await wakeUnreadDrops(at(ms), { unreadAfter: N });
+    for (const ms of [0, 60_000, 180_000]) await wakeUnreadDrops(at(ms), { unreadAfter: N });
     expect(calls).toHaveLength(3);
     // The seat reads it on its own turn: no slow retry is ever typed for it.
     readInbox(made, UNREAD_A, 'helper', 'acme');
@@ -1053,23 +1530,55 @@ describe("the watch's typed wake retry", () => {
     expect(existsSync(wakePath(dropDir, UNREAD_A))).toBe(false);
   });
 
-  test('a pane takes at most six typed lines an hour from the retry, however many messages wait', async () => {
+  test('a pane takes at most the default thirty typed lines an hour from the retry, however many messages wait', async () => {
     const { made, team } = typedWorld('muse');
     const dropDir = seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
     const one = pane(MUSE_IDLE);
     const calls: { pane: string; line: string; cli: string; session: string }[] = [];
     const sources = typedSources(one, typedSeam([TYPED_FAILED, TYPED_FAILED], calls));
     const live = liveWith('helper', 'helper-pane');
-    // Six lines already typed into this pane within the hour: the due message waits.
-    const recent = Array.from({ length: 6 }, (_, k) => NOW.getTime() - (k + 1) * 5 * MIN);
+    // Thirty lines already typed into this pane within the hour: the due message waits.
+    const recent = Array.from({ length: 30 }, (_, k) => NOW.getTime() - (k + 1) * MIN);
     writeFileSync(wakeLinesPath(dropDir), `${JSON.stringify({ at: recent })}\n`);
     await wakeUnreadDrops(sceneOf(made, team, one, [], { sources, live }), { unreadAfter: N });
     expect(calls).toEqual([]);
     expect(existsSync(wakePath(dropDir, UNREAD_A))).toBe(false);
     // Once the oldest of them is more than an hour old, one more line may go.
-    await wakeUnreadDrops(sceneOf(made, team, one, [], { sources, live, now: new Date(NOW.getTime() + 31 * MIN) }), { unreadAfter: N });
+    await wakeUnreadDrops(sceneOf(made, team, one, [], { sources, live, now: new Date(NOW.getTime() + 30 * MIN + 1) }), { unreadAfter: N });
     expect(calls).toHaveLength(1);
-    expect(JSON.parse(readFileSync(wakeLinesPath(dropDir), 'utf8')).at).toHaveLength(6);
+    expect(JSON.parse(readFileSync(wakeLinesPath(dropDir), 'utf8')).at).toHaveLength(30);
+  });
+
+  test('retries of one unread message stop at the cap, and new mail still earns its one line', async () => {
+    const { made, team } = typedWorld('muse');
+    const dropDir = seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+    const one = pane(MUSE_IDLE);
+    const calls: { pane: string; line: string; cli: string; session: string }[] = [];
+    const sources = typedSources(one, typedSeam([TYPED_FAILED, TYPED_FAILED, TYPED_FAILED, TYPED_FAILED], calls));
+    const live = liveWith('helper', 'helper-pane');
+    // Load the first 29 lines as history; let the real retry claim the final slot.
+    const recent = Array.from({ length: 29 }, (_, k) => NOW.getTime() - (k + 1) * MIN);
+    writeFileSync(wakeLinesPath(dropDir), `${JSON.stringify({ at: recent, covered: [UNREAD_A] })}\n`);
+    const retry = async (minutes: number): Promise<void> => {
+      if (existsSync(wakeTryPath(dropDir, UNREAD_A))) {
+        writeFileSync(wakeTryPath(dropDir, UNREAD_A), `${JSON.stringify({ id: UNREAD_A, tries: 1, typed: true, next_at: NOW.toISOString() })}\n`);
+      }
+      await wakeUnreadDrops(sceneOf(made, team, one, [], { sources, live, now: new Date(NOW.getTime() + minutes * MIN) }), { unreadAfter: N });
+    };
+    await retry(0);
+    expect(calls).toHaveLength(1);
+    expect(JSON.parse(readFileSync(wakeLinesPath(dropDir), 'utf8')).at).toHaveLength(30);
+    await retry(1);
+    expect(calls).toHaveLength(1);
+    // A message the last line did not cover is not held by the cap, and one line covers both.
+    seedMessage(made, 'acme', 'helper', UNREAD_B, 'from the owner\n\nnew', new Date(NOW.getTime() - 10 * MIN));
+    await retry(2);
+    expect(calls).toHaveLength(2);
+    expect(JSON.parse(readFileSync(wakeLinesPath(dropDir), 'utf8')).covered.sort()).toEqual([UNREAD_A, UNREAD_B].sort());
+    // Both are covered now: the cap holds again.
+    writeFileSync(wakeTryPath(dropDir, UNREAD_B), `${JSON.stringify({ id: UNREAD_B, tries: 1, typed: true, next_at: NOW.toISOString() })}\n`);
+    await retry(3);
+    expect(calls).toHaveLength(2);
   });
 
   test('a line the hourly cap holds back is said: by the pass, and by the report at twice the window', async () => {
@@ -1079,16 +1588,184 @@ describe("the watch's typed wake retry", () => {
     const calls: { pane: string; line: string; cli: string; session: string }[] = [];
     const sources = typedSources(one, typedSeam([TYPED_FAILED], calls));
     const live = liveWith('helper', 'helper-pane');
-    const recent = Array.from({ length: 6 }, (_, k) => NOW.getTime() - (k + 1) * 5 * MIN);
+    const recent = Array.from({ length: 30 }, (_, k) => NOW.getTime() - (k + 1) * MIN);
     writeFileSync(wakeLinesPath(dropDir), `${JSON.stringify({ at: recent })}\n`);
     const said: string[] = [];
     await wakeUnreadDrops(sceneOf(made, team, one, said, { sources, live }), { unreadAfter: N });
     expect(calls).toEqual([]);
-    expect(said.some((line) => line.startsWith('helper: the hourly cap of 6 typed wake lines is reached; no wake line was typed this pass, 1 unread message waits'))).toBe(true);
+    expect(said.some((line) => line.startsWith('helper: the hourly cap of 30 typed wake lines (the default) is reached; no wake line was typed this pass, 1 unread message waits'))).toBe(true);
     // The report names the cap, not a bare "no wake line was typed".
     reportUnreadDrops(sceneOf(made, team, one, [], { sources, live, now: new Date(NOW.getTime() + 10 * MIN) }), { unreadAfter: N });
     const toOwner = mailboxBody(made.root, 'owner', `unread-${UNREAD_A}`);
-    expect(toOwner.body).toContain(`no wake line was typed; the hourly cap of 6 typed wake lines held a wake line back at ${NOW.toISOString()}`);
+    expect(toOwner.body).toContain(`no wake line was typed; the hourly cap of 30 typed wake lines (the default) held a wake line back at ${NOW.toISOString()}`);
+  });
+
+  describe('the wake-limit policy', () => {
+    const lastHour = (count: number): number[] => Array.from({ length: count }, (_, k) => NOW.getTime() - (k + 1) * 60_000 / 2);
+    const declare = (made: World, value: number | string, seatAgent?: string): void => {
+      const wrote = writePolicySet(made.home, seatAgent === undefined
+        ? { level: 'team', target: teamIdOf(made.root), teamRoot: made.root, name: 'wake-limit', value }
+        : { level: 'seat', target: seatAgent, name: 'wake-limit', value }, { now: NOW });
+      if (!wrote.ok) throw new Error(wrote.why);
+    };
+    const retried = async (made: World, team: ReturnType<typeof teamOf>, record: object, said: string[] = []) => {
+      const dropDir = seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+      writeFileSync(wakeLinesPath(dropDir), `${JSON.stringify(record)}\n`);
+      const one = pane(MUSE_IDLE);
+      const calls: { pane: string; line: string; cli: string; session: string }[] = [];
+      await wakeUnreadDrops(sceneOf(made, team, one, said, { sources: typedSources(one, typedSeam([TYPED_FAILED], calls)), live: liveWith('helper', 'helper-pane') }), { unreadAfter: N });
+      return { calls, dropDir };
+    };
+
+    test('takes off and a whole number, refuses anything else, and is 30 by default', () => {
+      const spec = getPolicySpec('wake-limit')!;
+      expect(spec.defaultValue).toBe(30);
+      expect(spec.levels).toEqual(['entity', 'project', 'team', 'seat']);
+      expect(spec.parseValue('off')).toBe('off');
+      expect(spec.parseValue(1)).toBe(1);
+      expect(spec.parseValue('45')).toBe(45);
+      expect(spec.parseValue(3600)).toBe(3600);
+      for (const bad of [0, -1, 1.5, 3601, '0', '030', '1.5', 'on', 'many', '', null, true]) expect(spec.parseValue(bad)).toBeNull();
+      const { made } = typedWorld('muse');
+      const refused = writePolicySet(made.home, { level: 'team', target: teamIdOf(made.root), teamRoot: made.root, name: 'wake-limit', value: 0 }, { now: NOW });
+      expect(refused.ok).toBe(false);
+      if (!refused.ok) expect(refused.why).toContain('is off, or a whole number');
+    });
+
+    test('with nothing declared, the 30th line goes and the next is held', async () => {
+      const { made, team } = typedWorld('muse');
+      expect((await retried(made, team, { at: lastHour(29) })).calls).toHaveLength(1);
+      const next = typedWorld('muse');
+      expect((await retried(next.made, next.team, { at: lastHour(30) })).calls).toEqual([]);
+    });
+
+    test('off types past any count', async () => {
+      const { made, team } = typedWorld('muse');
+      declare(made, 'off');
+      const { calls, dropDir } = await retried(made, team, { at: lastHour(100) });
+      expect(calls).toHaveLength(1);
+      expect(wakeHoldOf(dropDir, NOW.getTime())).toBeNull();
+    });
+
+    test('a seat\'s own value wins over its team\'s, in both directions, and the hold names it', async () => {
+      const tight = typedWorld('muse');
+      declare(tight.made, 40);
+      declare(tight.made, 2, registerSeat(tight.made.home, teamIdOf(tight.made.root), 'helper', 'acme'));
+      const said: string[] = [];
+      const held = await retried(tight.made, tight.team, { at: lastHour(2) }, said);
+      expect(held.calls).toEqual([]);
+      expect(said.some((line) => line.startsWith('helper: the hourly cap of 2 typed wake lines (set on the seat) is reached'))).toBe(true);
+      expect(wakeHoldOf(held.dropDir, NOW.getTime())?.words).toBe('the hourly cap of 2 typed wake lines (set on the seat)');
+      expect(readFileSync(join(tight.made.dir, 'team.log'), 'utf8')).toContain('the hourly cap of 2 typed wake lines (set on the seat) held a wake line back');
+
+      const open = typedWorld('muse');
+      declare(open.made, 1);
+      declare(open.made, 'off', registerSeat(open.made.home, teamIdOf(open.made.root), 'helper', 'acme'));
+      expect((await retried(open.made, open.team, { at: lastHour(5) })).calls).toHaveLength(1);
+    });
+
+    test('a team\'s value is named as the team\'s', async () => {
+      const { made, team } = typedWorld('muse');
+      declare(made, 3);
+      const { calls, dropDir } = await retried(made, team, { at: lastHour(3) });
+      expect(calls).toEqual([]);
+      expect(wakeHoldOf(dropDir, NOW.getTime())?.words).toBe('the hourly cap of 3 typed wake lines (set on the team)');
+    });
+
+    test('new mail is never held, whatever the limit', async () => {
+      const { made, team } = typedWorld('muse');
+      declare(made, 1);
+      const dropDir = seedMessage(made, 'acme', 'helper', UNREAD_B, 'from the owner\n\nnew', new Date(NOW.getTime() - 10 * MIN));
+      const { calls } = await retried(made, team, { at: lastHour(20), covered: [UNREAD_A] });
+      expect(calls).toHaveLength(1);
+      expect(wakeHoldOf(dropDir, NOW.getTime())).toBeNull();
+    });
+
+    test('at off, nothing is typed while an earlier wake line is in the box', async () => {
+      const made = world();
+      const team = teamOf(teamText(made.root, lobbyDir(made.home)));
+      declare(made, 'off');
+      seedMessage(made, 'acme', 'lead', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+      const scope = { root: realpathSync(made.root), session: 'acme', seat: 'lead', incarnation: incarnationOf(null, null) };
+      const earlier = prepareAttemptAs(scope, { msg_id: UNREAD_A, seq: null }, made.home, 'shadow', undefined,
+        (token) => `team: 1 unread message waiting — read them all with: team drops --read --seat lead [w:${token}]`)!;
+      earlier.emit();
+      const one = pane(claudeBox(earlier.attempt.target.wake_line!));
+      await wakeUnreadDrops(sceneOf(made, team, one, [], { sources: scripts(one, true) }), { unreadAfter: N });
+      expect(one.keys).toHaveLength(1);
+      expect(one.typed).toEqual([]);
+      expect(one.enters).toBe(0);
+    });
+
+    test('at off, a retry that landed a key waits longer each time, and a new message does not wait', async () => {
+      const { made, team } = typedWorld('muse');
+      declare(made, 'off');
+      const dropDir = seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nstuck', new Date(NOW.getTime() - 11 * MIN));
+      const one = pane(MUSE_IDLE);
+      const calls: { pane: string; line: string; cli: string; session: string }[] = [];
+      const sources = typedSources(one, typedSeam([TYPED_FAILED], calls));
+      const live = liveWith('helper', 'helper-pane');
+      const at = async (ms: number): Promise<void> => {
+        await wakeUnreadDrops(sceneOf(made, team, one, [], { sources, live, now: new Date(NOW.getTime() + ms) }), { unreadAfter: N });
+      };
+      await at(0);
+      expect(calls).toHaveLength(1);
+      await at(59_000);
+      expect(calls).toHaveLength(1);
+      await at(60_000);
+      expect(calls).toHaveLength(2);
+      await at(60_000 + 119_000);
+      expect(calls).toHaveLength(2);
+      seedMessage(made, 'acme', 'helper', UNREAD_B, 'from the owner\n\nnew', new Date(NOW.getTime() + 60_000 + 119_000 - 11 * MIN));
+      await at(60_000 + 119_000);
+      expect(calls).toHaveLength(3);
+      expect(existsSync(wakeTryPath(dropDir, UNREAD_B))).toBe(true);
+    });
+
+    test('the delay after a line that landed grows to its 30-minute cap; one that put no key stays fast', () => {
+      const minutes = (fast: number): number[] => [1, 2, 3, 4, 5, 6, 7].map((tries) => wakeRetryDelayMs(tries, fast, true) / MIN);
+      expect(minutes(10)).toEqual([1, 2, 4, 8, 16, 30, 30]);
+      expect(minutes(3)).toEqual([1, 2, 5, 10, 20, 30, 30]);
+      expect(wakeRetryDelayMs(1, 3)).toBe(5_000);
+      expect(wakeRetryDelayMs(2, 3)).toBe(10_000);
+    });
+  });
+
+  test('a seat with no runtime binding is not held by a predecessor projection: the typed retry wakes it, under the wake limit', async () => {
+    const binding = 'prs_0123456789ab';
+    const since = new Date(NOW.getTime() - 20 * MIN).toISOString();
+    const stale: PresenceRead = { kind: 'native', reading: { v: 1, seq: 7, id: `${since}-a1b2c3d4`, state: 'working', source: 'runtime-hook', event: 'turn-start', binding, since, observedAt: since } };
+    const unbound = emptySession();
+    unbound.seats.helper = { stage: 'ready', id: 'seat_0123456789ab' } as SessionState['seats'][string];
+    const pass = async (record: object | null) => {
+      const { made, team } = typedWorld('muse');
+      const dropDir = seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+      if (record !== null) writeFileSync(wakeLinesPath(dropDir), `${JSON.stringify(record)}\n`);
+      const nativeHeld = nativeHeldSeats({ team, state: unbound, presence: new Map([['helper', stale]]), channelHealthy: () => false, now: NOW });
+      const one = pane(MUSE_IDLE);
+      const calls: { pane: string; line: string; cli: string; session: string }[] = [];
+      const said: string[] = [];
+      const scene = { ...sceneOf(made, team, one, said, { sources: typedSources(one, typedSeam([TYPED_FAILED], calls)), live: liveWith('helper', 'helper-pane') }), nativeHeld };
+      await wakeUnreadDrops(scene, { unreadAfter: N });
+      return { calls, said, nativeHeld };
+    };
+    const woken = await pass(null);
+    expect([...woken.nativeHeld]).toEqual([]);
+    expect(woken.calls).toHaveLength(1);
+    const limited = await pass({ at: Array.from({ length: 30 }, (_, k) => NOW.getTime() - (k + 1) * MIN), covered: [UNREAD_A] });
+    expect(limited.calls).toEqual([]);
+    expect(limited.said.some((line) => line.includes('the hourly cap of 30 typed wake lines (the default) is reached'))).toBe(true);
+  });
+
+  test('a seat herdr reports done is woken exactly as an idle one', async () => {
+    for (const status of ['idle', 'done']) {
+      const { made, team } = typedWorld('muse');
+      seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+      const one = pane(MUSE_IDLE, status);
+      const calls: { pane: string; line: string; cli: string; session: string }[] = [];
+      await wakeUnreadDrops(sceneOf(made, team, one, [], { sources: typedSources(one, typedSeam([TYPED_DELIVERED], calls)), live: liveWith('helper', 'helper-pane', status) }), { unreadAfter: N });
+      expect(calls).toHaveLength(1);
+    }
   });
 
   test('a message older than the slow retries\' age bound is not retried again', async () => {
@@ -2092,7 +2769,11 @@ describe('team watch wakes an unread seat', () => {
     const typed: string[] = [];
     const io = testIo(directory, { kind: 'owner' });
     // Daemon-only watch: the hosted loop is the pass, and it still reports an unread message.
-    const code = await runWatch(['--file', file, '--no-nudge'], io, withHostedLoop(watchSources(directory, one, typed, clock)));
+    const routeNotices: string[] = [];
+    const code = await runWatch(['--file', file, '--no-nudge'], io, withHostedLoop({
+      ...watchSources(directory, one, typed, clock),
+      notifyRouteLoss: (text) => routeNotices.push(text),
+    }));
 
     expect(code).toBe(0);
     expect(typed).toEqual([]);
@@ -2101,7 +2782,11 @@ describe('team watch wakes an unread seat', () => {
     // this seat is the stuck notice the same pass wrote, never a second generic report.
     const owner = mailboxBody(directory, 'owner', `unread-${UNREAD_B}`);
     expect(owner.body).toContain('no wake line was typed');
-    expect(leadReportBody(join(directory, '.agents'), UNREAD_B, 'claude-coordinator-acme', 'acme-web')).toContain('screen idle, no wake reached it');
+    const lead = leadReportBody(join(directory, '.agents'), UNREAD_B, 'claude-coordinator-acme', 'acme-web');
+    expect(lead).toContain('screen idle, no wake reached it');
+    expect(routeNotices).toHaveLength(1);
+    expect(routeNotices[0]).toContain('deepseek-acme has no live message route');
+    expect(lead).toContain(routeNotices[0]!);
     expect(io.out).toContain('deepseek-acme: a message from owner was still unread after 21 min; reported to owner');
     expect(io.out).not.toContain('reported to owner and claude-coordinator-acme');
   });
@@ -3442,4 +4127,287 @@ describe('RFC event-comms E2: a ready seat\'s current launch brief is offered on
     expect(one.enters).toBe(0);
     expect(existsSync(wakePath(brief.dropDir, brief.id))).toBe(false);
   });
+});
+
+describe('a paused seat takes no typed wake', () => {
+  // Seen live on 2026-11-28: a seat its lead had paused was typed a pointer every pass, and every
+  // one failed on its full, out-of-quota conversation. A pause means "take nothing new": the mail
+  // stays in the inbox, the hold is logged once per pause, and the first pass after the resume
+  // wakes the seat as before.
+  const PAUSE = { by: 'lead', at: '2026-10-17T03:00:00.000Z', stops: [{ seat: 'helper' }] };
+  const logOf = (made: World): string[] => {
+    const path = join(made.dir, 'team.log');
+    return existsSync(path) ? readFileSync(path, 'utf8').split('\n').filter((line) => line.includes('typed wakes held')) : [];
+  };
+  const scene = (made: World, team: ReturnType<typeof teamOf>, calls: { pane: string; line: string; cli: string; session: string }[], now: Date) => {
+    const one = pane(MUSE_IDLE);
+    return sceneOf(made, team, one, [], { sources: typedSources(one, typedSeam([TYPED_DELIVERED], calls)), live: liveWith('helper', 'helper-pane'), now });
+  };
+
+  test('a seat paused on its own is not typed into, the hold is logged once, and a resume wakes it', async () => {
+    const made = world();
+    const team = teamOf(typedTeamText(made.root, lobbyDir(made.home), 'muse'));
+    const dropDir = seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+    updateState(made.dir, (state) => {
+      state.seat_pauses = { helper: PAUSE };
+    });
+    const calls: { pane: string; line: string; cli: string; session: string }[] = [];
+
+    await wakeUnreadDrops(scene(made, team, calls, NOW), { unreadAfter: N });
+    await wakeUnreadDrops(scene(made, team, calls, new Date(NOW.getTime() + 5 * MIN)), { unreadAfter: N });
+
+    expect(calls).toEqual([]);
+    expect(existsSync(wakePath(dropDir, UNREAD_A))).toBe(false);
+    // The message is still unread: nothing was taken from the inbox.
+    expect(listUnread(dropDir, { to: 'helper', root: made.root, session: 'acme', lead: team.orchestrator }, made.home).map((one) => one.id)).toEqual([UNREAD_A]);
+    // One line for the pause, however many passes held it.
+    const held = logOf(made);
+    expect(held).toHaveLength(1);
+    expect(held[0]).toContain('the seat is paused');
+    expect(held[0]).toContain('1 unread message stays in the inbox');
+
+    updateState(made.dir, (state) => {
+      delete state.seat_pauses;
+    });
+    await wakeUnreadDrops(scene(made, team, calls, new Date(NOW.getTime() + 10 * MIN)), { unreadAfter: N });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.line).toContain('team drops --read');
+  });
+
+  test('a team-wide pause holds a worker\'s wake but never the lead\'s', async () => {
+    const made = world();
+    const team = teamOf(typedTeamText(made.root, lobbyDir(made.home), 'muse'));
+    seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+    updateState(made.dir, (state) => {
+      state.pause = { ...PAUSE, stops: [{ seat: 'lead' }, { seat: 'helper' }] };
+    });
+    const calls: { pane: string; line: string; cli: string; session: string }[] = [];
+    await wakeUnreadDrops(scene(made, team, calls, NOW), { unreadAfter: N });
+    expect(calls).toEqual([]);
+    expect(logOf(made)[0]).toContain('the team is paused');
+
+    // The lead's own pane still takes its wake: it is who resumes the team.
+    const lead = world();
+    const leadTeam = teamOf(teamText(lead.root, lobbyDir(lead.home)));
+    updateState(lead.dir, (state) => {
+      state.sessions.acme = { seats: { lead: { stage: 'ready' as const, pane: 'w1:p1', agent_session: 'one-launch' } } } as never;
+      state.pause = { ...PAUSE, stops: [{ seat: 'lead' }, { seat: 'helper' }] };
+    });
+    seedMessage(lead, 'acme', 'lead', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+    const one = pane(claudeBox(''));
+    await wakeUnreadDrops(sceneOf(lead, leadTeam, one, [], { sources: scripts(one, true) }), { unreadAfter: N });
+    expect(logOf(lead)).toEqual([]);
+    expect(one.typed.length + one.enters).toBeGreaterThan(0);
+  });
+});
+
+describe('a seat out of quota or with a full context takes no typed wake', () => {
+  // The pane tester-glm showed on 2026-11-28, over and over: the pointer echoed at the prompt and,
+  // under it, the CLI's own error row. Every wake typed into it failed the same way.
+  const ECHO = '❯ team: 11 unread messages waiting — read them all with: team drops --read --seat helper [w:9cfb]';
+  const GLM = '  ⎿  Prompt is too long · automatic compaction failed: API Error: Request rejected (429) · [1310][Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-11-29 16:33:28][20261128064658cbdff62381d941a7] · /clear to start fresh';
+  const FULL = '  ⎿  Prompt is too long · automatic compaction failed: API Error: 500 {"type":"error"}';
+
+  for (const [name, row] of [['out of quota', GLM], ['context full', FULL]] as const) {
+    test(`${name}: the seat's screen is not an idle prompt, and no wake is typed`, async () => {
+      const made = world();
+      const team = teamOf(teamText(made.root, lobbyDir(made.home)).replace('operator: helper\n', 'operator: lead\n'));
+      updateState(made.dir, (state) => {
+        state.sessions.acme = { seats: { helper: { stage: 'ready' as const, pane: 'helper-pane', agent_session: 'one-launch' } } } as never;
+      });
+      const dropDir = seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+      const one = pane(`${ECHO}\n${row}\n\n${claudeBox('')}`);
+      expect(readScreen('claude-code', one.screen ?? '').kind).toBe('rate limit');
+      await wakeUnreadDrops(sceneOf(made, team, one, [], { sources: scripts(one, true), live: liveWith('helper', 'helper-pane') }), { unreadAfter: N });
+      expect(one.typed).toEqual([]);
+      expect(one.enters).toBe(0);
+      expect(existsSync(wakePath(dropDir, UNREAD_A))).toBe(false);
+      // The hold is in the log once, however many passes it lasts; an idle box ends it, and the
+      // next wall is logged again.
+      await wakeUnreadDrops(sceneOf(made, team, one, [], { sources: scripts(one, true), live: liveWith('helper', 'helper-pane'), now: new Date(NOW.getTime() + MIN) }), { unreadAfter: N });
+      const heldLines = (): string[] => readFileSync(join(made.dir, 'team.log'), 'utf8').split('\n').filter((line) => line.includes('typed wakes held: the screen reads rate limit'));
+      expect(heldLines()).toHaveLength(1);
+      expect(heldLines()[0]).toContain('1 unread message stays in the inbox');
+    });
+  }
+});
+
+test('a Kimi account spends one guarded probe a day and changing the launch cannot renew it', async () => {
+  const made = world();
+  const team = teamOf(teamText(made.root, lobbyDir(made.home)).replace('operator: helper\n', 'operator: lead\n')
+    .replaceAll('    vendor: test', '    vendor: kimi\n    account: moonshot')
+    + 'budgets:\n  accounts:\n    moonshot:\n      kind: subscription\n      reserve: 20%\n');
+  const launch = (shell: number): void => updateState(made.dir, (state) => {
+    state.sessions.acme = { seats: { helper: { stage: 'ready' as const, pane: 'helper-pane', launched: { shell, cli: [shell + 1] } } } } as never;
+  });
+  const heldAt = (now: number) => applyBlockingNotices(made.dir, {
+    session: 'acme', now, launchOf: (seat) => limitLaunchOf(made.dir, 'acme', seat),
+    reports: [{ key: 'rate-limit:helper', text: 'helper is out of quota, no reset known', to: 'orchestrator' }],
+    seats: [{ name: 'helper', state: 'wall', refusal: { key: 'monthly usage limit', quota: true, reset: null } }],
+  });
+  launch(100);
+  const start = NOW.getTime();
+  recordAccountQuotaHold(made.home, { name: 'lead', root: made.root, session: 'acme', account: 'moonshot' }, null, start);
+  const day = 24 * 60 * MIN;
+  expect(heldAt(start).reports).toHaveLength(1);
+  expect(heldAt(start + MIN).reports).toEqual([]);
+  const drops = seedMessage(made, 'acme', 'helper', UNREAD_A, 'from owner\n\nwaiting', new Date(start + MIN));
+  const retry = "✻ 429 You've reached your monthly usage limit for this billing cycle. Your quota will reset in … · retrying in 34s · attempt 7/10";
+  const one = pane(`${retry}\n\n${claudeBox('')}`);
+  const sources = typedSources(one, async (_pane, line, _cli, _session, options) => {
+    if (options?.beforeFirstKey?.() !== true) throw new Error('an unclaimed quota probe reached the typed wake');
+    one.typed.push(line);
+    return { delivered: false, typed: true, tries: 1, reason: 'the provider still refuses' };
+  });
+  const pass = (at: number) => wakeUnreadDrops(sceneOf(made, team, one, [], {
+    sources, live: liveWith('helper', 'helper-pane'), now: new Date(at),
+  }), { unreadAfter: 0 });
+  await pass(start + day - 1);
+  expect(one.typed).toEqual([]);
+  await pass(start + day);
+  await pass(start + day + MIN);
+  expect(one.typed).toHaveLength(1);
+  expect(existsSync(join(drops, UNREAD_A))).toBe(true);
+  launch(200);
+  heldAt(start + day + 2 * MIN);
+  await pass(start + day + 2 * MIN);
+  await pass(start + day + 3 * MIN);
+  expect(one.typed).toHaveLength(1);
+  await pass(start + 2 * day);
+  expect(one.typed).toHaveLength(2);
+});
+
+describe('a seat whose usage wall is past its own reset', () => {
+  // The Codex plan message, with the dated clock it prints; no zone, so it is read late.
+  const WALL = ['You’ve hit your usage limit for 5h. Switch to another model now, or try again at Oct 23rd, 2026 3:05 PM.', '', '› ', '', '  GPT-6.1-Sol ultra · Context 100% left · weekly 0% left'].join('\n');
+  const PAST = new Date('2026-10-24T04:00:00Z');
+
+  /** One pass over a Codex seat at that wall; the wake is the shipped one, its keys kept here. */
+  async function run(made: World, one: Pane, now: Date, typed: string[]): Promise<void> {
+    const team = teamOf(typedTeamText(made.root, lobbyDir(made.home), 'codex'));
+    const sources = typedSources(one, (at, line, cli, _session, options) => deliverTypedWake({
+      read: () => one.screen,
+      type: (_pane, text) => { typed.push(text); one.screen = (one.screen ?? '').replace(/^›\s*$/m, `› ${text}`); return true; },
+      enter: () => { one.enters += 1; one.screen = WALL; return true; },
+      key: () => true,
+      wait: async () => {},
+    }, at, line, cli, { ...options, verifyMs: 1, pollMs: 1 }));
+    await wakeUnreadDrops(sceneOf(made, team, one, [], { sources, live: liveWith('helper', 'helper-pane'), now }), { unreadAfter: N });
+  }
+
+  test('before it, no wake; past it, one wake and no second while the wall stands', async () => {
+    const made = world();
+    const dropDir = seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+    const one = pane(WALL);
+    const typed: string[] = [];
+    expect(readScreen('codex', WALL).kind).toBe('rate limit');
+    // Its clock has passed here, and not yet everywhere: the zone is unknown, so it holds.
+    await run(made, one, new Date('2026-10-24T03:04:00Z'), typed);
+    expect(typed).toEqual([]);
+    expect(readLimitWake(dropDir)).toBeNull();
+
+    await run(made, one, PAST, typed);
+    expect(typed).toHaveLength(1);
+    expect(typed[0]).toContain('team drops --read');
+    expect(readLimitWake(dropDir)?.at).toBe(PAST.getTime());
+
+    // The turn was refused again: the same wall is on the screen, and no later pass types at it.
+    for (const minutes of [1, 5, 60]) await run(made, one, new Date(PAST.getTime() + minutes * MIN), typed);
+    expect(typed).toHaveLength(1);
+  });
+
+  test('a relaunched seat at the same wall has a wake of its own', async () => {
+    const made = world();
+    const launch = (shell: number): void => updateState(made.dir, (state) => {
+      state.sessions.acme = { seats: { helper: { stage: 'ready' as const, pane: 'helper-pane', workspace: 'ws', launched: { shell, cli: [shell + 1] } } } } as never;
+    });
+    launch(100);
+    seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+    const one = pane(WALL);
+    const typed: string[] = [];
+    await run(made, one, PAST, typed);
+    await run(made, one, new Date(PAST.getTime() + 60 * MIN), typed);
+    expect(typed).toHaveLength(1);
+    launch(200);
+    await run(made, one, new Date(PAST.getTime() + 120 * MIN), typed);
+    expect(typed).toHaveLength(2);
+  });
+
+  test('a person\'s text under the old wall takes no key', async () => {
+    const made = world();
+    seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+    const typed: string[] = [];
+    const one = pane(WALL.replace('› \n', '› keep this thought\n'));
+    await run(made, one, PAST, typed);
+    expect(typed).toEqual([]);
+    expect(one.enters).toBe(0);
+  });
+
+  test('a paused seat stays held past its reset', async () => {
+    const made = world();
+    updateState(made.dir, (state) => { state.seat_pauses = { helper: { at: NOW.toISOString(), by: 'lead', stops: [{ seat: 'helper' }] } } as never; });
+    const dropDir = seedMessage(made, 'acme', 'helper', UNREAD_A, 'from the owner\n\nwaiting', new Date(NOW.getTime() - 11 * MIN));
+    const typed: string[] = [];
+    await run(made, pane(WALL), PAST, typed);
+    expect(typed).toEqual([]);
+    expect(readLimitWake(dropDir)).toBeNull();
+  });
+});
+
+test('after five minutes an unread daemon alarm with no live route appears on the owner page once', () => {
+  const made = world();
+  const team = teamOf(teamText(made.root, lobbyDir(made.home)));
+  upsertTeam(made.home, teamIdOf(made.root), {
+    project: 'acme', session: 'acme', root: made.root, lobby: 'acme-lobby', roster: [],
+  });
+  const alarm = 'the builder has not returned since the machine restarted';
+  seedMessage(made, 'acme', 'lead', UNREAD_A, alarm, NOW, 'daemon', null, SEAT_STATUS_RULE);
+  seedMessage(made, 'acme', 'lead', UNREAD_B, 'ordinary mail', NOW);
+  const due = NOW.getTime() + 5 * MIN;
+  const report = (now: number, routeMissing: boolean): void => {
+    reportUnreadDrops({
+      ...sceneOf(made, team, pane(claudeBox('')), [], { now: new Date(now) }),
+      eventLegs: () => routeMissing
+        ? { channel: false, socket: false, noLiveRoute: 'no listener' }
+        : { channel: true, socket: false },
+    }, { unreadAfter: N });
+  };
+  report(due - 1, true);
+  report(due, false);
+  expect(ownerRouteNotices(made.home)).toEqual([]);
+  report(due, true);
+  report(due + 10_000, true);
+  const notices = ownerRouteNotices(made.home);
+  expect(notices).toHaveLength(1);
+  expect(notices[0]?.text).toContain(alarm);
+  expect(notices[0]?.text).toContain('5 minutes');
+  expect(notices[0]?.at).toBe(new Date(due).toISOString());
+});
+
+test('the owner page receives imported and legacy climb alarms but suppresses a receipt after the listing', () => {
+  const made = world();
+  const team = teamOf(teamText(made.root, lobbyDir(made.home)));
+  upsertTeam(made.home, teamIdOf(made.root), {
+    project: 'acme', session: 'acme', root: made.root, lobby: 'acme-lobby', roster: [],
+  });
+  const scene = sceneOf(made, team, pane(claudeBox('')), [], { now: new Date(NOW.getTime() + 5 * MIN) });
+  const imported = 'alarm from the other machine';
+  const fallback = 'alarm left in the legacy mailbox';
+  const settled = 'alarm read after the listing';
+  seedMessage(made, 'acme', 'lead', UNREAD_A, imported, NOW, RUNTIME_FROM, null, IMPORTED_ALARM_RULE);
+  seedMessage(made, 'acme', 'lead', UNREAD_B, settled, NOW, 'daemon', null, SEAT_STATUS_RULE);
+  expect(writeRuntimeMailboxRecord({
+    home: made.home, root: made.root, session: 'acme', to: 'lead', id: 'evt-prompt-lead-helper-episode',
+    text: fallback, at: NOW.toISOString(),
+  }).ok).toBe(true);
+  const mail = new MailPass({ dir: made.dir, root: made.root, session: 'acme', home: made.home, lead: 'lead' });
+  expect(mail.unread('lead').map(({ id }) => id)).toContain(UNREAD_B);
+  readInbox(made, UNREAD_B, 'lead', 'acme');
+  reportUnreadDrops({
+    ...scene, mail, eventLegs: () => ({ channel: false, socket: false, noLiveRoute: 'no listener' }),
+  }, { unreadAfter: N });
+  const text = ownerRouteNotices(made.home).map((notice) => notice.text).join('\n');
+  expect(text).toContain(imported);
+  expect(text).toContain(fallback);
+  expect(text).not.toContain(settled);
 });

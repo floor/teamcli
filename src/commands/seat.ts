@@ -35,6 +35,9 @@ import { runRename } from './rename.ts';
 import { runRestart } from './restart.ts';
 import { readAllSessions, type SessionRecord } from '../sessions/registry.ts';
 import { emptySession, liveHold, readState } from '../state.ts';
+import { conditionOfPresence } from '../status/seat-condition.ts';
+import { conditionOfRow } from '../status/state-reading.ts';
+import { limitContextOf } from '../quota/limit-reset.ts';
 import { compare } from '../status/compare.ts';
 import { costText, shortStamp } from './sessions.ts';
 import {
@@ -245,7 +248,7 @@ export async function runSeat(argv: string[], rawIo: Io, sources: SeatSources = 
     seats: team.seats,
     states: state.seats,
   });
-  const comparison = compare(team, session, state, live, now, watchInForceOf(sources.standing(root), team), undefined, false, undefined, continuityIds);
+  const comparison = compare(team, session, state, { ...live, limits: (seat) => limitContextOf(dir, session, seat, now.getTime()) }, now, watchInForceOf(sources.standing(root), team), undefined, false, undefined, continuityIds);
   // One fresh daemon health probe for this display: its route verdict is the only thing that
   // makes a projection live. Default closed, never a persisted status word.
   const health = sources.daemonHealth === undefined || sources.home === undefined
@@ -341,7 +344,7 @@ export async function runSeat(argv: string[], rawIo: Io, sources: SeatSources = 
         ['session', session],
         ['role', row.role],
         ['id', row.id ?? '-'],
-        ['status', row.stored ?? row.status],
+        ['status', row.status],
         ['state', row.blind ? `${row.state} (blind)` : row.state],
         ['source', row.state_source],
         ['pane', row.pane ?? '-'],
@@ -377,7 +380,7 @@ function refuseNoSeat(io: Io, json: boolean, seatName: string, project: string):
 /** The newest hook reading inside the day, and only the seat's own: a pane `team` did not launch
  *  is read by `seatRegistryRows` the same way, and its hook file is not this seat's record. */
 function turnOf(row: SeatRegistryRow, dir: string, session: string, now: Date): Turn | null {
-  if (row.status === 'restored, not launched by team' || !supportsCliHook(row.cli)) return null;
+  if (row.untrusted === true || !supportsCliHook(row.cli)) return null;
   const hook = readCliHook(dir, session, row.name);
   if (hook === null) return null;
   const wrote = Date.parse(hook.since);
@@ -396,14 +399,17 @@ function statusJson(row: SeatRegistryRow): Record<string, unknown> {
     cli: row.cli,
     model: row.model,
     effort: row.effort,
-    status: row.stored ?? row.status,
+    // Deprecated, kept for one build: the words of before the closed set (legacy-words.ts).
+    status: row.legacy_status ?? row.status,
+    status_text: row.status,
+    seat_condition: row.condition ?? conditionOfRow({ state: row.status }),
     state: row.state,
     state_source: row.state_source,
     ...(row.blind ? { blind: true as const } : {}),
     last_active: row.last_active,
     pane: row.pane,
     launch_line: row.launch_line,
-    ...(row.presence !== undefined ? { presence: row.presence } : {}),
+    ...(row.presence !== undefined ? { presence: { ...row.presence, seat_condition: conditionOfPresence(row.presence) } } : {}),
     ...(row.presence_unreadable === true ? { presence_unreadable: true as const } : {}),
   };
 }

@@ -23,6 +23,8 @@ import type { Tempo } from '../file/sections/tempo.ts';
 import { pauseText, type PauseRecord, type SessionState } from '../state.ts';
 import type { Live } from '../status/compare.ts';
 import { workspaceLabel } from '../file/sections/seats.ts';
+import { limitStateOf } from '../quota/limit-reset.ts';
+import { wakeRefusalOf } from '../quota/wake-refusal.ts';
 import { recordSignedModel, runningModel, seatModel } from '../status/statusline.ts';
 import { liveDisplayAgent } from './seat-label.ts';
 import { seatCanWork, type SeatWorkRestart } from './seat-can-work.ts';
@@ -42,6 +44,8 @@ import {
 import { minutes } from './check.ts';
 import { attention } from './checks/attention.ts';
 import { outOfTokens } from './checks/out-of-tokens.ts';
+import { commandGuard } from './checks/command-guard.ts';
+import { ownBoxText } from './own-box.ts';
 import { providerError } from './checks/provider-error.ts';
 import { approval } from './checks/approval.ts';
 import { budget } from './checks/budget.ts';
@@ -217,7 +221,7 @@ export type SeatCantWork = {
 // order is the core's: a seat's wrong model is reported before its permission prompt, and every
 // seat before the team. Disabling a check in the `watch` section in force takes it out of the
 // run, except the six that can't be turned off.
-export const SEAT_CHECKS: SeatCheck[] = [missing, restored, modelDrift, modelRule, attention, providerError, outOfTokens, unsent, idle];
+export const SEAT_CHECKS: SeatCheck[] = [missing, restored, modelDrift, modelRule, attention, providerError, outOfTokens, unsent, commandGuard, idle];
 export const TEAM_CHECKS: TeamCheck[] = [extra, teamIdle, promptEscalation, approval, load, memoryCheck, disk, swapGrowth, budget];
 
 // The one exclusive reading of a seat's screen and herdr status. herdr can report a seat at a
@@ -276,6 +280,7 @@ export type PassInput = {
   machine: Machine;
   now: number;
   memory: Memory;
+  machineBootAt?: number;
   queueDepths?: QueueDepths | null;
   /** Unclaimed items in the queue directory's backlog file, read beside the depths. */
   queueBacklog?: number | null;
@@ -346,11 +351,17 @@ export type PassInput = {
   /** The first instant a seat's box held unsent text, or null once it does not. The caller
    *  persists it; the pass itself only reports the reading. */
   onUnsent?(name: string, since: number | null): void;
+  /** Every seat's reading of this pass, for the lead's seat notices (src/watch/seat-notice.ts). */
+  onObservations?(seats: readonly SeatObservation[]): void;
   /**
    * The team's `.agents` folder. Set, the out-of-tokens check records and clears the
    * unavailable mark there. Omitted, that check only reports.
    */
   agentsDir?: string;
+  /** Running Claude Code seats whose settings file does not run the current command guard, with
+   *  the sentence for each (src/launch/guard-check.ts): read by the caller, which knows the
+   *  session and the files. Absent, nothing is reported. */
+  guardProblems?: Readonly<Record<string, string>> | null;
 };
 
 // One pass of the watch. Pure: it reads what it is handed and changes only `memory`.
@@ -361,6 +372,7 @@ export function pass({
   machine,
   now,
   memory,
+  machineBootAt,
   queueDepths,
   queueBacklog,
   approval,
@@ -387,7 +399,9 @@ export function pass({
   modelRule: rule = null,
   queued,
   onUnsent,
+  onObservations,
   agentsDir,
+  guardProblems = null,
 }: PassInput): PassResult {
   const reports: Report[] = [];
   const current = new Set<string>();
@@ -470,10 +484,22 @@ export function pass({
     const liveness = limitsFor(seat);
     const agent = live.agents.find((candidate) => candidate.name === name);
     const lead = name === team.orchestrator || name === team.operator;
+    const held = state.seats[name];
+    const lastStart = Math.max(held?.pane_shell_start ?? 0, ...(held?.launched?.cli_start ?? []));
+    const predatesBoot = machineBootAt !== undefined && lastStart > 0 && lastStart < machineBootAt;
     if (!agent) {
       delete memory.history[name];
       delete memory.seatLabels[name];
+      // The host may list the seat's recorded pane with no name (a restore drops names) while the
+      // launch's own process still runs there: that seat lost its name, it is not gone.
+      const unnamed = held?.pane === undefined ? undefined
+        : live.agents.find((candidate) => candidate.pane === held.pane && (candidate.name === null || candidate.name === undefined));
+      const unnamedPane = unnamed !== undefined && seatProcessVerdict(held?.launched, (processes ?? live.processes)?.[unnamed.pane] ?? null) === 'same'
+        ? unnamed.pane
+        : undefined;
       observations.push({
+        ...(unnamedPane === undefined ? {} : { unnamedPane }),
+        ...(unnamedPane === undefined && predatesBoot ? { machineRestarted: true } : {}),
         name,
         seat,
         rule: rule !== null && rule.ok ? rule.breaches.get(name) : undefined,
@@ -523,7 +549,8 @@ export function pass({
     // status says.
     const working = agent.status === 'working' || screen.kind === 'working';
     const prompt = screen.kind === 'permission' || screen.kind === 'plan approval' || screen.kind === 'confirmation' || screen.kind === 'login' || screen.kind === 'trust' || screen.kind === 'question' || screen.kind === 'exit question' || screen.kind === 'vendor notice' || screen.kind === 'provider error' || screen.kind === 'rate limit';
-    const holding = quiet && !working && !prompt && screen.kind === 'unsent';
+    const ownBox = screen.kind === 'unsent' ? ownBoxText(cli, name, pane) : null;
+    const holding = quiet && !working && !prompt && screen.kind === 'unsent' && ownBox?.kind !== 'wake';
     const clock = (memory.slots['unsent'] ??= {}) as Record<string, number>;
     if (!holding) {
       delete clock[name];
@@ -573,6 +600,7 @@ export function pass({
       account,
       quota: quotaOf(cli, screen, pane, reportedLiveAgent(foreground?.[agent.pane] ?? null, profileFor(cli)?.processNames ?? []), patternsOf(cli)),
       identity: verdict,
+      ...(verdict === 'gone' && predatesBoot ? { machineRestarted: true } : {}),
       launcher: seat ? usesLauncher(seat) : false,
       continuity,
       running: true,
@@ -585,9 +613,15 @@ export function pass({
       blocked: blockedUnsent,
       stopped,
       ...(agentsDir === undefined ? {} : { agentsDir }),
+      ...(() => {
+        const limit = live.limits === undefined ? 'none' : limitStateOf(cli, pane, screen, { ...live.limits(name), vendor });
+        return limit === 'none' ? {} : { limit };
+      })(),
       ...(seat?.role === undefined ? {} : { role: seat.role }),
       attention: attentionOf(screen, agent.status, quiet, theirWord),
       dialogText: questionText(cli, pane),
+      ...(guardProblems?.[name] === undefined ? {} : { guardProblem: guardProblems[name] }),
+      ...(ownBox === null ? {} : { ownBox: ownBox.kind }),
       // The observation is read off the pane, except for a wrapper: Claude Code prints its own
       // default family whatever the launcher selected, so the model that seat runs is the
       // declaration it was launched from — the registry's signing where a record names one, the
@@ -605,6 +639,8 @@ export function pass({
     });
     if (seat) labels.push(...labelOf(seat, agent.pane, agent.workspace, live.screens[agent.pane], memory, continuity === 'restored'));
   }
+
+  onObservations?.(observations);
 
   // The figures this pass saw, folded into the readings the project keeps (§ 4.3, § 4.4). Only an
   // account whose `sources` name `status_line` takes a screen reading: a check-only account never
@@ -847,6 +883,9 @@ function seatWorkPlans(
   const plans: SeatCantWork[] = [];
   for (const obs of observations) {
     if (!obs.agent || obs.lead) continue;
+    // The blocking ledger owns this report and holds the scheduled wake. The generic
+    // wake-not-taken check would tell the lead about the same refusal a second time.
+    if (wakeRefusalOf(obs.screen) !== null) continue;
     const key = `cant-work:${obs.name}`;
     const pane = processes?.[obs.agent.pane];
     if (pane == null || pane.foreground.length === 0) {

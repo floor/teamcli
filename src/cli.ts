@@ -10,6 +10,8 @@ import { description, homepage, license, version } from './version.ts';
 // so a test can walk it: every command, `--help`, `-h` and a usage line.
 export const commands: Record<string, () => Promise<{ default: Command; USAGE: string }>> = {
   analyse: () => import('./commands/analyse.ts'),
+  alarms: () => import('./commands/alarms.ts'),
+  'remote-main': () => import('./commands/remote-main.ts'),
   brief: () => import('./commands/brief.ts'),
   check: () => import('./commands/check.ts'),
   checkpoint: () => import('./commands/checkpoint.ts'),
@@ -63,6 +65,7 @@ export const commands: Record<string, () => Promise<{ default: Command; USAGE: s
   show: () => import('./commands/show.ts'),
   route: () => import('./commands/route.ts'),
   feed: () => import('./commands/feed.ts'),
+  events: () => import('./commands/events.ts'),
   release: () => import('./commands/release.ts'),
   usage: () => import('./commands/usage.ts'),
   lock: () => import('./commands/lock.ts'),
@@ -91,6 +94,7 @@ export const commands: Record<string, () => Promise<{ default: Command; USAGE: s
   agents: () => import('./commands/agents.ts'),
   fallback: () => import('./commands/fallback.ts'),
   waits: () => import('./commands/waits.ts'),
+  wait: () => import('./commands/wait.ts'),
   queues: () => import('./commands/queues.ts'),
 };
 
@@ -278,6 +282,12 @@ export function processIo(): Io {
  *  `TEAMCLI_SEND_HOST=0` skips the host. */
 async function entry(argv: string[]): Promise<number> {
   const command = argv[0];
+  if (command === 'mcp' && argv.includes('serve')) {
+    const inbox = await import('./mcp/supervisor.ts');
+    if (inbox.isInboxServe(argv.slice(1)) && !inbox.isInboxWorker()) {
+      return inbox.superviseInbox(process.execPath, fileURLToPath(import.meta.url), argv);
+    }
+  }
   if (command !== undefined && HOSTED_COMMANDS.has(command) && process.env.TEAMCLI_SEND_HOST !== '0') {
     const env: Record<string, string> = {};
     for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;

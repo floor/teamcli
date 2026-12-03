@@ -10,10 +10,12 @@
 
 import { describe, expect, test } from 'bun:test';
 import {
-  CARD_KINDS, CARD_MAX_LINES, answerCard, cardLines, cardPrompt, grantCard, ownerActionCard, ownerActionDetails,
+  CARD_KINDS, CARD_MAX_LINES, answerCard, cardLines, cardPrompt, cardWhole, grantCard, PROMPT_MAX, ownerActionCard, ownerActionDetails,
   teamCreateCard, teamCreateDetails, type ApprovalCard,
+  ownerActionChange,
+  promptCarriesChange,
 } from '../src/client/approval-card.ts';
-import { actionArgsHash, OWNER_ACTIONS, type OwnerAction, type OwnerActionParams } from '../src/client/owner-action.ts';
+import { actionArgsHash, OWNER_ACTIONS, ownerActionSummary, type OwnerAction, type OwnerActionParams } from '../src/client/owner-action.ts';
 import { GRANT_PROMPT_MAX } from '../src/client/grant-prompt.ts';
 import { teamCreateHash, type TeamCreateParams } from '../src/client/team-create.ts';
 
@@ -24,7 +26,7 @@ const ROOT = '/synthetic/repo';
 const WORDS = ['set', 'seats.lead', '{"role":"builder","cli":"fake"}'];
 
 /** The first word of every title: an action verb, in plain words. */
-const VERBS = ['Add', 'Approve', 'Change', 'Create', 'Forget', 'Import', 'Install', 'Issue', 'Migrate', 'Remove', 'Restart', 'Revoke', 'Send', 'Set', 'Start', 'Stop', 'Test', 'Turn', 'Use'];
+const VERBS = ['Add', 'Approve', 'Change', 'Create', 'Forget', 'Import', 'Install', 'Issue', 'Migrate', 'Re-attach', 'Relaunch', 'Remove', 'Restart', 'Revoke', 'Send', 'Set', 'Start', 'Stop', 'Test', 'Turn', 'Use'];
 
 /** The kinds whose answer changes more than the team's own running state. */
 const CHANGING = new Set(['team-create', 'team-import', 'team-migrate', 'team-config', 'team-revoke-approval', 'team-general-grant']);
@@ -75,6 +77,37 @@ function cardFaults(card: ApprovalCard): string[] {
 }
 
 describe('the approval card', () => {
+  test('the complete owner relaunch card keeps its record out of the summary', () => {
+    const action = 'team-owner-relaunch';
+    const conversation = '8d692280-e575-4fa2-91fe-efd09421fb50';
+    const launch = 'd'.repeat(64);
+    const words = ['label=Atlas', 'seat=orchestrator', 'pane=w3:p1', `conversation=${conversation}`, `launch=${launch}`];
+    const params = ownerParams(action, {
+      requested_by: 'TeamCLI restore',
+      args: { [action]: actionArgsHash(action, words) },
+      words: { [action]: words },
+      window: { created: '2026-12-02T10:00:00.000Z', expires_at: '2026-12-02T10:15:00.000Z' },
+    });
+    const card = ownerActionCard(params);
+    expect(cardLines(card)).toEqual([
+      'Relaunch Atlas',
+      'TeamCLI restore wants to relaunch Atlas, resuming this conversation at the next empty idle prompt. OK?',
+      'Team demo · no permission change',
+    ]);
+    expect(cardFaults(card)).toEqual([]);
+    const summary = ownerActionSummary(params);
+    expect(summary).toBe(cardLines(card).join(' — '));
+    const details = ownerActionDetails({ request_id: REQUEST_ID, params, params_sha256: HASH }).join('\n');
+    for (const field of [REQUEST_ID, ROOT, HEAD, HASH, conversation, launch, words.join(' ')]) {
+      expect(summary).not.toContain(field);
+      expect(details).toContain(field);
+    }
+    const prompt = cardPrompt(card);
+    expect(prompt).toContain(`Resume ${conversation}`);
+    expect(prompt).toContain('Ends 2026-12-02 10:15:00.000 UTC');
+    expect(prompt.length).toBeLessThanOrEqual(PROMPT_MAX);
+  });
+
   test('every owner action kind follows the rule, with the record only in the details', () => {
     for (const action of OWNER_ACTIONS) {
       const params = ownerParams(action);
@@ -88,10 +121,22 @@ describe('the approval card', () => {
         expect(scope).toBe('This Mac · all teams');
       } else if (action === 'team-daemon') {
         // The machine daemon is the machine's too, and names no team.
-        expect(scope).toBe('This machine · the machine daemon');
+        expect(scope).toBe('This machine');
       } else if (action === 'team-entity-config') {
         // An entity's record is the entity's, not a team's.
         expect(scope).toBe('Entity demo · changes its record');
+      } else if (action === 'team-remote-main') {
+        // The entity's main orchestrator of another machine is the entity's word too.
+        expect(scope).toBe('Entity demo · reached over ssh');
+      } else if (action === 'team-send-grant') {
+        // A send grant lives in this machine's grants folder, no team's.
+        expect(scope).toBe('This machine · lets one sender reach one receiver');
+      } else if (action === 'team-client-grant') {
+        // The entity and reach are already in the grant's change line.
+        expect(scope).toBe('');
+      } else if (action === 'team-register-reattach') {
+        // A re-attach writes one seat's record of the team: its pane and process identity.
+        expect(scope).toBe("Team demo · records one seat's pane");
       } else {
         expect(scope.startsWith('Team demo · '), `${action}: ${scope}`).toBe(true);
         expect(scope === 'Team demo · no permission change', `${action}: ${scope}`).toBe(!CHANGING.has(action));
@@ -125,6 +170,8 @@ describe('the approval card', () => {
       title: "Change the team's record",
       question: "builder-5 wants to change the team's record. OK?",
       scope: 'Team demo · changes the team file',
+      change: `set "seats.lead" to ${JSON.stringify(WORDS[2])}`,
+      configPrompt: 'Team demo — builder-5',
     });
     // A pane caller's label is `session/pane`: the card names the pane, never the path-shaped label.
     expect(ownerActionCard(ownerParams('team-up', { requested_by: 'teamcli/pane-2' })).question).toBe('pane-2 wants to start the team. OK?');
@@ -271,5 +318,142 @@ describe('the approval card', () => {
     expect(text).toContain('never');
     expect(text).toContain(HASH);
     expect(text).toContain('team-up: set seats.lead {"role":"builder","cli":"fake"}');
+  });
+});
+
+const SERVER_ROOTS = ['/home/floor/repos/vlist', '/home/floor/repos/vlist.io', '/home/floor/teamtest',
+  '/home/floor/repos/material-optimisation', '/home/floor/repos/material-conformance'];
+
+for (const [name, roots, leaves, length] of [
+  ['five measured checkouts', SERVER_ROOTS, '"vlist","vlist.io","material-optimisation","material-conformance"', 185],
+  ['eight checkouts', [...SERVER_ROOTS, '/home/floor/repos/docs', '/home/floor/repos/floor', '/home/floor/repos/teamcli'], '"vlist","vlist.io","material-optimisation","material-conformance","docs","floor","teamcli"', 210],
+] as const) {
+  test(`daemon install for ${name} fits the Touch ID prompt whole at ${length} characters`, () => {
+    const words = ['install', 'home=/home/floor', ...roots.map((root) => `registered=${root}`), 'effective-presence=on', 'effective-watch=on', 'effective-send-server=on'];
+    const card = ownerActionCard(ownerParams('team-daemon', {
+      team: 'daemon', machine: { id: 'm_1', name: 'hetzner' }, account: 'floor', words: { 'team-daemon': words },
+    }));
+    const change = `home "/home/floor"; teams now in "repos":${leaves};"teamtest";presence,watch,send-server`;
+    expect(card.change).toBe(change);
+    expect(card.scope).toBe('floor@hetzner');
+    const answer = answerCard(card, 'once');
+    const prompt = cardPrompt(answer);
+    expect(prompt).toBe(`Install machine daemon — floor@hetzner — ${change}`);
+    expect(prompt.length).toBe(length);
+    expect(promptCarriesChange(answer)).toBe(true);
+  });
+}
+
+test('absolute checkouts stay whole and cannot be mistaken for siblings', () => {
+  const change = ownerActionChange('team-daemon', ['install', 'home=/home/floor', 'registered=/srv/other', 'registered=/home/floor/a, teamtest', 'registered=/home/floor2/x', 'registered=/srv/other2', 'registered=/home/floor/../outside'])!;
+  expect(change.change).toContain('now "/srv/other";"a, teamtest";"/home/floor2/x";"/srv/other2";"/home/floor/../outside"');
+});
+
+test('two groups and a folder containing apparent separators have different signed displays', () => {
+  const show = (...paths: string[]) => ownerActionChange('team-daemon', [
+    'install', 'home=/home/floor', ...paths.map((path) => `registered=/home/floor/${path}`),
+  ])!.change;
+  const real = show('repos/a', 'repos/b', 'other/c', 'other/d');
+  const lookalike = show('repos/a","b', 'other/c', 'other/d');
+  expect(real).toBe('home "/home/floor"; teams now in "repos":"a","b";in "other":"c","d"');
+  expect(lookalike).toContain(String.raw`"repos/a\",\"b";in "other":"c","d"`);
+  expect(lookalike).not.toBe(real);
+  expect(ownerActionChange('team-daemon', ['install', 'home=/home/floor', 'registered=a'])?.change)
+    .toBe('home "/home/floor"; teams now path "a"');
+  expect(show('a')).toBe('home "/home/floor"; teams now "a"');
+});
+
+test('a path cannot hide or turn around its own text, and a folder named ~ is not the home', () => {
+  const change = ownerActionChange('team-daemon', ['install', 'home=/home/floor', 'registered=/home/floor/a-\u202egpj.exe', 'registered=/home/floor/b\u200bc', 'registered=/home/floor/d\u034fe', 'registered=/home/floor/f\u00a0g', 'registered=/home/floor/h\u3164i', 'registered=/home/floor/j\u2800k', 'registered=/home/floor/~/work'])!;
+  expect(change.change).toMatch(/^[\x20-\x7e]+$/);
+  expect(change.change).toContain('d\\u034fe');
+  expect(change.change).toContain('"/home/floor/~/work"');
+});
+
+test('odd machine and account names stay distinct and quoted in the signing prompt', () => {
+  const prompt = (name: string, account: string) => cardPrompt(answerCard(ownerActionCard(ownerParams('team-daemon', {
+    machine: { id: 'm_1', name }, account, words: { 'team-daemon': ['install', 'home=/home/floor'] },
+  })), 'once'));
+  expect(prompt('hetz ner', 'flo or')).toContain(' — "flo or"@"hetz ner" — ');
+  expect(prompt('hetz@ner', 'flo@or')).toContain(' — "flo@or"@"hetz@ner" — ');
+  expect(prompt('hetzner', 'floor')).toContain(' — floor@hetzner — ');
+  expect(prompt('hetzner\n', 'floor\n')).toContain(` — ${String.raw`"floor\n"@"hetzner\n"`} — `);
+  expect(prompt('hetz\n\u202ener', 'Floor')).toContain(` — ${String.raw`"Floor"@"hetz\n\u202ener"`} — `);
+});
+
+test('the short daemon signing prompt names every effective flag and keeps the digest', () => {
+  const words = ['install', 'home=/home/floor', `registered=/srv/${'x'.repeat(200)}`,
+    'effective-presence=on', 'effective-watch=on', 'effective-send-server=on'];
+  const answered = answerCard(ownerActionCard(ownerParams('team-daemon', {
+    machine: { id: 'm_1', name: 'hetzner' }, account: 'floor', words: { 'team-daemon': words },
+  })), 'once');
+  expect(promptCarriesChange(answered)).toBe(false);
+  const prompt = cardPrompt(answered);
+  expect(prompt).toMatch(/^Install machine daemon — floor@hetzner — install, hosting the teams registered for this account \(1 now\), with presence, watch, send-server, digest [0-9a-f]{12}, shown in full on screen$/);
+  expect(prompt.length).toBeLessThanOrEqual(GRANT_PROMPT_MAX);
+});
+
+describe('exact config approval prompts', () => {
+  const remote = { root: '/home/runner/repos/demo.io', team: 'demo.io', account: 'runner', machine: { id: `m_${'1'.repeat(24)}`, name: 'build-host' } };
+  const requested = (path: string, raw: string) => ownerActionCard(ownerParams('team-config', {
+    ...remote,
+    requested_by: "unplaced (this machine's owner signs on another machine, and a terminal here is not the owner)",
+    words: { 'team-config': ['set', path, raw] },
+  }));
+
+  test('the exported trust request shape fits with every new folder and the full requester reason stays on the card', () => {
+    const card = requested('trust', '[/home/runner/.config/team/lobbies/runner, /home/runner/.config/team/lobby, /home/runner/repos/demo.io, /home/runner/worktrees/demo.io]');
+    const prompt = cardPrompt(answerCard(card, 'once'));
+    expect(prompt).toBe('Team demo.io on runner@build-host — an unplaced call — set "trust" to ["~/.config/team/lobbies/runner", "~/.config/team/lobby", "~/repos/demo.io", "~/worktrees/demo.io"] (home "/home/runner")');
+    expect(prompt.length).toBeLessThanOrEqual(PROMPT_MAX);
+    expect(cardWhole(card)).toContain("unplaced (this machine's owner signs on another machine, and a terminal here is not the owner)");
+    expect(cardPrompt(answerCard(card, 'deny'))).toBe(`refused, nothing changes — ${prompt}`);
+    expect(cardPrompt(answerCard(card, 'always'))).toBe(`always allows this, until revoked — ${prompt}`);
+  });
+
+  test('quotes and escapes hostile values and keeps paths outside the home whole', () => {
+    const value = [
+      '/home/runner/inside',
+      '/home/runner-neighbor/a"b' + String.fromCharCode(10, 0x202e) + 'c',
+      '/home/runner/../outside',
+    ];
+    const card = requested('trust', JSON.stringify(value));
+    const change = card.change!;
+    expect(change).toContain('"~/inside"');
+    expect(change).toContain(String.raw`"/home/runner-neighbor/a\"b\n\u202ec"`);
+    expect(change).toContain('"/home/runner/../outside"');
+    expect(change).not.toMatch(/[^ -~]/);
+
+    const literal = requested('trust', '[/home/runner/a, ~/a, /home/runner/a]');
+    expect(literal.change).toBe('set "trust" to ["/home/runner/a", "~/a", "/home/runner/a"]');
+
+    const label = requested('seats.demo.env.LABEL', 'a"b' + String.fromCharCode(10, 0x202e) + 'c');
+    expect(label.change).toBe(String.raw`set "seats.demo.env.LABEL" to "a\"b\n\u202ec"`);
+  });
+
+  test('set and unset name the whole entity key and file', () => {
+    const file = 'file=/home/runner/.config/team/entities.yaml';
+    const entity = (words: string[]) => ownerActionCard(ownerParams('team-entity-config', {
+      ...remote,
+      team: 'demo',
+      words: { 'team-entity-config': words },
+    }));
+    expect(cardPrompt(entity(['set', 'demo.names.pool', '[one, two]', file]))).toBe(
+      'Entity demo on runner@build-host — builder-5 — set "demo.names.pool" to ["one", "two"] in "~/.config/team/entities.yaml" (home "/home/runner")',
+    );
+    expect(cardPrompt(entity(['unset', 'demo.worktrees', file]))).toBe(
+      'Entity demo on runner@build-host — builder-5 — unset "demo.worktrees" in "~/.config/team/entities.yaml" (home "/home/runner")',
+    );
+    const unset = ownerActionCard(ownerParams('team-config', { words: { 'team-config': ['unset', 'seats.demo.delivery_order'] } }));
+    expect(cardPrompt(unset)).toBe('Team demo — builder-5 — unset "seats.demo.delivery_order"');
+  });
+
+  test('an oversized list is still rendered complete, without a signing summary', () => {
+    const values = Array.from({ length: 24 }, (_, n) => `/outside/path-${n}`);
+    const card = requested('trust', JSON.stringify(values));
+    const prompt = cardPrompt(answerCard(card, 'once'));
+    expect(prompt.length).toBeGreaterThan(PROMPT_MAX);
+    expect(card.changeShort).toBeUndefined();
+    expect(prompt.endsWith(`set "trust" to [${values.map((value) => JSON.stringify(value)).join(', ')}]`)).toBe(true);
   });
 });

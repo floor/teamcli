@@ -681,6 +681,68 @@ describe('send admission: the owner-signed grant, verified pair by pair', () => 
   });
 });
 
+// The lead is a role, not a seat name: `lead@<name>` in a grant is the seat holding `leads`, and
+// `orchestrator@<team>` in a record written now is the plain seat named orchestrator. A record
+// written before (`legacyOrchestrator`) keeps the older reserved reading of `orchestrator@`.
+describe('send admission: the lead address in a grant', () => {
+  // `labs` led by `chief`, with a legacy seat literally named `lead` and one named `orchestrator`
+  // that holds no lead; `teamcli` and `radio` as above.
+  const CHIEF = 'agt_0000000000c1';
+  const LEGACY_LEAD = 'agt_0000000000c2';
+  const PLAIN_ORCH = 'agt_0000000000c3';
+  const chief = agent(CHIEF, 'chief', 'labs');
+  const legacyLead = agent(LEGACY_LEAD, 'lead', 'labs');
+  const plainOrch = agent(PLAIN_ORCH, 'orchestrator', 'labs');
+  const roles: AdmitTeams = {
+    ...teams,
+    labs: {
+      project: 'labs',
+      entity: 'teamcli',
+      roster: [
+        { agent: CHIEF, seat: 'chief', role: 'coordinator', leads: true },
+        { agent: LEGACY_LEAD, seat: 'lead', role: 'builder' },
+        { agent: PLAIN_ORCH, seat: 'orchestrator', role: 'builder' },
+        { agent: BUILDER_LABS, seat: 'builder-1', role: 'builder' },
+      ],
+    },
+  };
+  const grantOf = (caller: Agent, target: Agent, to: string, legacy = false): SendGrant | undefined =>
+    sendGrantFor(caller, target, [{ name: 'g', from: `${caller.reach.seat}@${caller.reach.team}`, to, expires: '2026-11-16T00:00:00.000Z', ...(legacy ? { legacyOrchestrator: true as const } : {}) }], roles, NOW);
+
+  test('lead@<team> admits that team\'s lead whatever its name, and no other seat of it', () => {
+    expect(grantOf(tester1, chief, 'lead@labs')).toEqual({ name: 'g' });
+    expect(grantOf(tester1, builderLabs, 'lead@labs')).toBeUndefined();
+    expect(grantOf(tester1, plainOrch, 'lead@labs')).toBeUndefined();
+  });
+
+  test('lead@<team> never reaches a seat named lead', () => {
+    expect(grantOf(tester1, legacyLead, 'lead@labs')).toBeUndefined();
+  });
+
+  test('lead@<entity> admits any team lead of the sender\'s entity, and another entity\'s lead is refused', () => {
+    expect(grantOf(tester1, chief, 'lead@teamcli')).toEqual({ name: 'g' });
+    expect(grantOf(builderLabs, orchCli, 'lead@teamcli')).toEqual({ name: 'g' });
+    expect(grantOf(tester1, builderLabs, 'lead@teamcli')).toBeUndefined();
+    // radio is another entity: neither its entity nor its team spelling reaches its lead.
+    expect(grantOf(tester1, orchRadio, 'lead@radio')).toBeUndefined();
+    expect(grantOf(tester1, orchRadio, 'lead@teamcli')).toBeUndefined();
+  });
+
+  test('a new orchestrator@<team> names only the seat named orchestrator', () => {
+    expect(grantOf(tester1, plainOrch, 'orchestrator@labs')).toEqual({ name: 'g' });
+    expect(grantOf(tester1, chief, 'orchestrator@labs')).toBeUndefined();
+    // The entity is no team: a new record's orchestrator@<entity> names no lead at all.
+    expect(grantOf(tester1, chief, 'orchestrator@teamcli')).toBeUndefined();
+  });
+
+  test('an older record\'s orchestrator@<name> keeps the lead reading it was signed with', () => {
+    expect(grantOf(tester1, chief, 'orchestrator@teamcli', true)).toEqual({ name: 'g' });
+    expect(grantOf(tester1, chief, 'orchestrator@labs', true)).toEqual({ name: 'g' });
+    expect(grantOf(tester1, plainOrch, 'orchestrator@labs', true)).toBeUndefined();
+    expect(grantOf(tester1, orchRadio, 'orchestrator@radio', true)).toBeUndefined();
+  });
+});
+
 describe('the drop file header', () => {
   test('an agent\'s header carries its readable name and the admitting rule, and never its registry id', () => {
     const header = senderHeader(builder1, "a seat to its own team's orchestrator");

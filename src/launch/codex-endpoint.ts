@@ -96,6 +96,8 @@ export type ManagedEndpointRead =
   | {
       kind: 'up';
       url: string;
+      /** The optional per-turn relay is the TUI endpoint. The control socket is still `url`. */
+      attachUrl?: string;
       /** True when this call started the server; false when it reused one still proven live. */
       started: boolean;
       /** Things the launch must say: a predecessor endpoint that could not be proven and was
@@ -1071,6 +1073,11 @@ export async function launchCodexEndpoint(
   }
   const read = await ensureCodexEndpoint(input);
   rememberEndpointFallback(input, read.kind === 'unmanaged' ? read.why : null);
+  if (read.kind === 'up' && input.deps === undefined && process.platform === 'linux') {
+    const { startCodexTurnRelay } = await import('./codex-live-effort.ts');
+    const attachUrl = await startCodexTurnRelay(input, read.url).catch(() => null);
+    if (attachUrl !== null) return { ...read, attachUrl };
+  }
   return read;
 }
 

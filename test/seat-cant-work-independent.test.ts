@@ -331,7 +331,7 @@ test('a cursor empty prompt after the wake line is not delivered and the drop st
 
 const RETRY_AT = new Date('2026-11-08T12:00:00.000Z');
 const RETRY_ID = 'e0b7ee00-1111-4000-8000-0000000000b1';
-const BACKOFF_MS = 5_000;
+const BACKOFF_MS = 60_000;
 
 /** One watch wake. The first stays on the empty prompt. A later one shows the working screen
  *  only after the wake line, which is what confirms it. */
@@ -432,7 +432,7 @@ test('a wake the empty prompt did not take is retried once and the confirmed one
   expect(delivered()).toBe(1);
   expect(said.filter((line) => line.includes('delivered'))).toHaveLength(1);
 
-  await wakeUnreadDrops(scene(new Date(RETRY_AT.getTime() + 60_000)), { unreadAfter: 600 });
+  await wakeUnreadDrops(scene(new Date(RETRY_AT.getTime() + 2 * BACKOFF_MS)), { unreadAfter: 600 });
   expect(calls).toBe(2);
   expect(delivered()).toBe(1);
   expect(said.filter((line) => line.includes('delivered'))).toHaveLength(1);

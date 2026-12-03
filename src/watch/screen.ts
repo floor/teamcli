@@ -4,7 +4,7 @@
 // runs on the plain form, and the styling tells a greyed suggestion from typed text.
 import { readFileSync } from 'node:fs';
 import { stripSgr } from '../ansi.ts';
-import { modelFaultTail, outOfTokensReset, outOfTokensTail } from '../quota/token-fallback.ts';
+import { modelFaultTail, outOfTokensReset, outOfTokensTail, repeatedApiErrorTail } from '../quota/token-fallback.ts';
 import { classifyLines, composerBox, composeLines, foldMarked, foldOf, questionTextOf, statusRowOf, type Box, type Fold, type QuestionReading, type ReadClock, type ScreenOptions } from './screen-core.ts';
 import type { ScreenData, VersionRange } from './screen-data.ts';
 import { quotaFor } from '../profiles/profile.ts';
@@ -41,9 +41,10 @@ export type Screen =
   | { kind: 'confirmation' }         // a confirmation the CLI or the agent raises before acting —
                                      // a mode switch, an unsent comment, a held message; read
                                      // before `permission` for the same reason, and answerable
-  | { kind: 'login' }                // the CLI's own login screen: read after `permission` so a
-                                     // shipped permission pattern keeps the reading it had, and
-                                     // never answered
+  | { kind: 'login'; composer?: 'idle' | 'unsent' } // the CLI's own login screen: read after
+                                     // `permission` so a shipped permission pattern keeps the
+                                     // reading it had, and never answered. `composer`: the notice
+                                     // stands over the CLI's own input box, which reads this way
   | { kind: 'trust' }                // a workspace trust question: left unanswered
   | { kind: 'question' }             // a question the agent asked: the operator's to act on
   | { kind: 'exit question' }        // the CLI's own question after the exit text was sent — its
@@ -52,10 +53,12 @@ export type Screen =
                                      // and this screen; an operator's to act on otherwise
   | { kind: 'vendor notice' }        // the CLI's own notice, an update screen for one: carried
                                      // only by a captured, versioned record, and never answered
-  | { kind: 'provider error'; reason?: 'model' } // the CLI's provider failed mid-response and
-                                     // the prompt is back: a transient error, never typed into;
-                                     // `model`: the turn failed on the model itself (a launch or
-                                     // model fault, never quota)
+  | { kind: 'provider error'; reason?: 'model' | 'repeated-api-error'; status?: string; wakeRefusal?: true } // the
+                                     // CLI's provider failed mid-response and the prompt is back:
+                                     // a transient error, never typed into; `model`: the turn
+                                     // failed on the model itself (a launch or model fault, never
+                                     // quota); `repeated-api-error`: consecutive turns ended on the
+                                     // same client error, named by `status`
   | { kind: 'rate limit'; reset: Reset | null; reason?: string } // a usage limit, with the reset the
                                      // screen names and how it words it, or null when it names none;
                                      // a matched rule may also name an action the screen requires
@@ -97,6 +100,7 @@ const DATA: Record<string, ScreenData> = {
   gemini: load('gemini'),
   muse: load('muse'),
   jules: load('jules'),
+  vibe: load('vibe'),
 };
 
 /** The shipped screen for a CLI, or null when this version has none. */
@@ -152,6 +156,18 @@ export function classifyComposer(cli: string | ScreenData, lines: string[], opti
   return composeLines(data, linesFor(data, lines), options);
 }
 
+/** What the CLI's own input box holds under a provider error or a usage wall drawn above it:
+ *  `idle` (empty, or its own placeholder), `unsent`, or `unknown` where no box can be read. Every
+ *  other reading of the composer refuses under such a row, so that nothing types from it; this one
+ *  answers only whether a person's text stands in the box. */
+export function boxUnderError(cli: string, text: string, options?: ScreenOptions): 'idle' | 'unsent' | 'unknown' {
+  const data = DATA[cli];
+  if (data === undefined || text === '') return 'unknown';
+  const { provider_error: _error, rate_limit: _limit, ...rest } = data;
+  const kind = composeLines(rest as ScreenData, linesFor(data, text.split('\n')), options).kind;
+  return kind === 'idle' || kind === 'unsent' ? kind : 'unknown';
+}
+
 // The core's history condition through its public composer and status-row readers: a
 // readable current prompt and quota left in every displayed window. A missing reading keeps
 // the tail eligible for the fallback; a profile, custom rule or floor verdict is kept below.
@@ -181,9 +197,18 @@ export function withOutOfTokens(cli: string, text: string, screen: Screen, optio
   if ((screen.kind === 'idle' || screen.kind === 'unknown') && modelFaultTail(cli, text) && !limitTailIsHistory(data, text, options)) {
     return { kind: 'provider error', reason: 'model' };
   }
+  if (screen.kind === 'idle' || screen.kind === 'unknown') {
+    const wakeFailure = screen.kind === 'idle' ? repeatedApiErrorTail(cli, text, true) : null;
+    if (wakeFailure === '429') {
+      return { kind: 'rate limit', reset: null, reason: 'repeated HTTP 429' };
+    }
+    const status = repeatedApiErrorTail(cli, text);
+    if (status !== null) return { kind: 'provider error', reason: 'repeated-api-error', status,
+      ...(wakeFailure === status ? { wakeRefusal: true } : {}) };
+  }
   if (!outOfTokensTail(cli, text)) return screen;
   if (limitTailIsHistory(data, text, options)) return screen;
-  const value = outOfTokensReset(text);
+  const value = outOfTokensReset(text, cli);
   return { kind: 'rate limit', reset: value === null ? null : { kind: 'at', value }, reason: 'out of tokens' };
 }
 
@@ -192,6 +217,14 @@ export function readScreen(cli: string | ScreenData, screen: string | undefined,
   const read = classify(cli, screen.split('\n'), options);
   if (typeof cli !== 'string') return read;
   return withOutOfTokens(cli, screen, read, options);
+}
+
+/** The reading a stop acts on. A CLI that is only signed out still has its own prompt under the
+ *  notice, and that prompt takes its exit command: for closing a seat it reads as the box it is,
+ *  so a signed-out seat can still be stopped, restarted or swapped away. Everything that would
+ *  give the seat work keeps the `login` reading. */
+export function stopReading(screen: Screen): Screen {
+  return screen.kind === 'login' && screen.composer !== undefined ? { kind: screen.composer } : screen;
 }
 
 /** The question text a dialog screen carries, as the profile places it — frame, marker and

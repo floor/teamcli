@@ -377,12 +377,13 @@ describe('the startup_reads a profile may name', () => {
       { path: '.claude/CLAUDE.md', directory: false, clis: ['claude-code', 'grok'] },
       { path: '.claude/rules', directory: true, clis: ['claude-code', 'grok'] },
       { path: '.claude/settings.json', directory: false, clis: ['claude-code'] },
-      { path: 'AGENTS.md', directory: false, clis: ['codex', 'cursor', 'antigravity', 'grok'] },
+      { path: 'AGENTS.md', directory: false, clis: ['codex', 'cursor', 'antigravity', 'grok', 'vibe'] },
       { path: '.codex/config.toml', directory: false, clis: ['codex'] },
       { path: '.cursorrules', directory: false, clis: ['cursor'] },
       { path: '.cursor/rules', directory: true, clis: ['cursor'] },
       { path: 'GEMINI.md', directory: false, clis: ['antigravity', 'gemini'] },
       { path: '.gemini/settings.json', directory: false, clis: ['gemini'] },
+      { path: '.vibe', directory: true, clis: ['vibe'] },
     ]);
   });
 });

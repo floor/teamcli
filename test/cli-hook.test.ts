@@ -24,10 +24,11 @@ import { readTriggerLine } from '../src/send/native.ts';
 import { NO_PANE_MESSAGING } from '../src/send/no-pane-messaging.ts';
 import { readHistory } from '../src/send/history.ts';
 import { readRecord, signRecord, signReceiptPayload, signedReceiptOf, verifyReceipt, verifyRecord, writeRecord } from '../src/send/record.ts';
+import { claudeRouteEnv, routedSettingsText } from '../src/settings/claude-auth.ts';
 import { DEFAULT_STATE_THRESHOLDS } from '../src/settings/inherit.ts';
 import { messageKeyState } from '../src/store/keys.ts';
 import {
-  cliHookSettings, cliHookSettingsPath, cliHookStatePath, dropReadRunner, hookCommand, hookRunnerFor, installCliHooks,
+  cliHookSettings, cliHookSettingsPath, cliHookStatePath, dropClaudeRoute, dropReadRunner, hookCommand, hookRunnerFor, installCliHooks,
   namesRuntimeCopy, plannedCliHooks, readCliHook, refreshCliHooks, resetCliHookState,
 } from '../src/launch/cli-hook.ts';
 import { recordInstalledProgram, stableHookPath } from '../src/daemon/runtime-entry.ts';
@@ -1234,5 +1235,59 @@ describe('the command guard hook reads the parsed gh word', () => {
     };
     expect(backslash.hookSpecificOutput.permissionDecision).toBe('deny');
     expect(run('gh pr view 1')).toBe('');
+  });
+});
+
+describe('the Claude route in a settings file', () => {
+  const SESSION = 'teamcli';
+  const routed = { env: { ...claudeRouteEnv(), KEPT_WORD: 'stays' }, hooks: { Stop: [] }, crossSessionInbound: 'accept' };
+  const plant = (body: unknown): string => {
+    const path = cliHookSettingsPath(dir, SESSION, 'worker')!;
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    writeFileSync(path, `${JSON.stringify(body)}\n`, { mode: 0o600 });
+    return path;
+  };
+  const codex = { name: 'worker', cli: 'codex', launch: 'codex --model gpt-sol' };
+
+  test('only the route goes: another env word and every other key stay', () => {
+    const path = plant(routed);
+    expect(dropClaudeRoute(dir, SESSION, 'worker')).toBe(true);
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ env: { KEPT_WORD: 'stays' }, hooks: { Stop: [] }, crossSessionInbound: 'accept' });
+  });
+
+  test('a file holding only the route loses the env key itself', () => {
+    const path = plant({ env: claudeRouteEnv(), hooks: {} });
+    expect(dropClaudeRoute(dir, SESSION, 'worker')).toBe(true);
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ hooks: {} });
+  });
+
+  test('an env that is not the whole route is not ours and stays byte for byte', () => {
+    const body = { env: { ANTHROPIC_BASE_URL: 'https://proxy.example' }, hooks: {} };
+    const path = plant(body);
+    const before = readFileSync(path, 'utf8');
+    expect(dropClaudeRoute(dir, SESSION, 'worker')).toBe(true);
+    expect(readFileSync(path, 'utf8')).toBe(before);
+  });
+
+  test('a launch of a seat with no generated file drops the route; its mtime stands', () => {
+    const path = plant(routed);
+    const old = new Date('2026-01-01T00:00:00Z');
+    utimesSync(path, old, old);
+    expect(installCliHooks(dir, SESSION, [{ ...codex, fresh: true }])).toEqual({});
+    expect(routedSettingsText(readFileSync(path, 'utf8'))).toBe(false);
+    expect(statSync(path).mtime.getTime()).toBe(old.getTime());
+  });
+
+  test('a refresh of a running seat, which is no launch, leaves its file alone', () => {
+    const path = plant(routed);
+    const before = readFileSync(path, 'utf8');
+    installCliHooks(dir, SESSION, [{ ...codex, fresh: false }]);
+    expect(readFileSync(path, 'utf8')).toBe(before);
+  });
+
+  test('a seat that does use the route is launched with it', () => {
+    plant(routed);
+    const landed = installCliHooks(dir, SESSION, [{ name: 'worker', cli: 'claude-code', launch: CLAUDE, fresh: true, claudeRoute: true }]);
+    expect(routedSettingsText(readFileSync(landed.worker!, 'utf8'))).toBe(true);
   });
 });

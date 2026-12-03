@@ -57,6 +57,7 @@ import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { emptySession, LOG_FILE, updateState } from '../src/state.ts';
 import { keyOf, signDomain } from '../src/store/keys.ts';
 import { CLAUDE_IDLE, claudeBox, gitEnv, testIo, recordRenames } from './helpers.ts';
+import { stopIoFor } from './helpers/stop-io.ts';
 
 const made: string[] = [];
 const realTmp = process.env.TMPDIR;
@@ -315,6 +316,7 @@ function downSourcesOf(w: World, now: () => Date, running = true): { sources: Do
     stopSession(session) { stopped.push(session); return true; },
     deleteSession: () => true,
     kill: () => true,
+    stopIo: stopIoFor(() => join(tmpdir(), 'no-team-record'), { running: (pane) => live, end: (pane) => { live = false; } }),
     sleep: async () => {},
     now,
   };

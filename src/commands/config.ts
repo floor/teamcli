@@ -9,6 +9,7 @@
 
 import { readArgs } from '../args.ts';
 import type { OwnerSeatKeyStore } from '../client/owner-seat.ts';
+import type { ModelCatalogue } from '../config/model-catalogue.ts';
 import {
   CONFIG_KEYS,
   CONFIG_LEVELS,
@@ -19,11 +20,15 @@ import {
 } from '../config/registry.ts';
 import { sayApply, sayConfigValue } from '../config/text.ts';
 import { cleanedIo, type Command, type Io } from '../io.ts';
+import type { RestartSources } from './restart.ts';
 import { hasJsonFlag, renderTable, ttyStyle, writeJson, writeJsonError } from '../output/index.ts';
 
 export const USAGE = `Usage: team config keys [<level>] [--json]
        team config get <path> [--json]
        team config set <path> <value>
+       team config set <effort-path> <level> [--dry-run] [--when-idle | --live] [--json]
+       team config set <assignment> [<more-assignments>] [--dry-run] [--when-idle | --live] [--json]
+       team config set --from <yaml> [--dry-run] [--when-idle | --live] [--json]
        team config unset <path>
        team config set <path> <value> --request [--reason <text>] [--json]
        team config set <path> <value> --approval <request-id> [--json]
@@ -50,6 +55,11 @@ change removes stays as a comment line where it was. A key a line-by-line change
 reach makes the command rewrite the record whole, which does not keep its comments; the
 command says so on stderr (comments_kept: false in --json). edit keeps the comments it
 leaves.
+
+A seat effort path is seats.<seat>.effort. An effort assignment is that path followed by = and its level. --from reads the same paths and levels from a small YAML map.
+--live saves the effort first, then applies it if the running seat and profile can prove the change. It reports saved, not applied when it cannot read back the effort. It sends no keys to human panes and cannot be combined with --when-idle.
+
+For an in-place model change, pass seats.<seat>.model=<display> and seats.<seat>.version=<version> together. Quote display names with spaces. The lead can change a named seat within its current CLI, vendor and account. The launch must spell the old model ID, the catalogue must list the new one, and the account wrapper is kept. A higher or unknown cost class needs the owner. --dry-run shows what each seat would take.
 
 A path whose last segment is names.unique, names.auto, names.pool, reminders, root or worktrees
 names one key of an entity's own record in the owner's entities file (<entity>.names.unique,
@@ -85,8 +95,10 @@ export default config;
 /** What a test hands in: the home whose registry holds the team, the editor, the clock. */
 export type ConfigSources = {
   home?: string;
+  restart?: RestartSources;
   /** Internal orchestration preflight: keep every admission/validation, publish nothing. */
   planOnly?: boolean;
+  modelCatalogue?: ModelCatalogue;
   /** The credential store a charter signature is confirmed against. Absent: the system one. */
   ownerSeatStore?: OwnerSeatKeyStore;
   /** Present an owner-seat request to Touch ID at once (see OwnerSeatSources.present). */
@@ -118,9 +130,9 @@ export async function runConfig(argv: string[], rawIo: Io, sources: ConfigSource
   const io = cleanedIo(rawIo);
   const json = hasJsonFlag(argv);
   const args = readArgs(
-    argv.filter((arg) => arg !== '--dry-run'),
-    ['approval', 'general', 'key', 'reason'],
-    ['json', 'request'],
+    argv,
+    ['approval', 'general', 'key', 'reason', 'from'],
+    ['json', 'request', 'dry-run', 'when-idle', 'live'],
   );
   const verb = args.rest[0];
   if (verb === 'get' || verb === 'set' || verb === 'unset' || verb === 'edit') {
@@ -129,7 +141,7 @@ export async function runConfig(argv: string[], rawIo: Io, sources: ConfigSource
     // (src/config/entity-edit.ts).
     const entityPath = args.rest[1] ?? '';
     if (
-      verb !== 'edit' &&
+      verb !== 'edit' && args.values.from === undefined && !args.flags.has('when-idle') && !args.flags.has('live') &&
       (entityPath.endsWith('.names.unique') ||
         entityPath.endsWith('.names.auto') ||
         entityPath.endsWith('.names.pool') ||
