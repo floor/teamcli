@@ -1758,8 +1758,13 @@ export async function executePlan(
         }
         if (op.seat && op.channel !== undefined && !channelAside.has(op.seat)) {
           const configured = prepareChannelConfig({ ...op.channel, seat: op.seat, session, cwd: op.cwd });
-          if (!configured.ok) noteChannelAside(op.seat, configured.reason);
-          else configured.lease.release();
+          if (!configured.ok) {
+            if (op.channel.bootstrapProject) {
+              leftOut(op.seat, `its bootstrap channel could not be prepared: ${configured.reason}`);
+              break;
+            }
+            noteChannelAside(op.seat, configured.reason);
+          } else configured.lease.release();
         }
         if (op.lobby && host.confirmLobby) {
           // The last look at the starting folder, with nothing between it and the create. The
@@ -1993,8 +1998,13 @@ export async function executePlan(
             : op.cwd === undefined || !(created.has(op.seat) || reusedPanes.has(op.seat))
               ? { ok: false as const, reason: 'a Claude channel requires a fresh scoped workspace; restart the seat' }
               : prepareChannelConfig({ ...op.channel, seat: op.seat, session, cwd: op.cwd });
-          if (!prepared.ok) noteChannelAside(op.seat, prepared.reason);
-          else channel = prepared;
+          if (!prepared.ok) {
+            if (op.channel.bootstrapProject) {
+              leftOut(op.seat, `its bootstrap channel could not be prepared: ${prepared.reason}`);
+              break;
+            }
+            noteChannelAside(op.seat, prepared.reason);
+          } else channel = prepared;
         }
         try {
         // The seat's inbox is registered before its command runs, in the folder the command
