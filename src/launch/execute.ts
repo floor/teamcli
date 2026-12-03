@@ -2310,38 +2310,8 @@ export async function executePlan(
         // when its argv0 is one of these: "anything that is not the pane's shell" also names a
         // wrapper's interpreter, which is not a prompt and not a launch.
         const processNames = op.cli ? profileFor(op.cli)?.processNames ?? [] : [];
-        // What an idle screen means for the seat, wherever it was found: the screen, then the
-        // process, then the model comparison. The model comes from that screen read, so the
-        // process read sits after it and before the comparison: a model the CLI is not running
-        // still leaves a `launched` identity, and the read stays ahead of the process read.
-        const idleOnwards = async (): Promise<void> => {
-          const submitted = grokSubmissions.get(op.seat);
-          const grokFrame = submitted === undefined ? null : host.paneText?.(session, here.pane) ?? null;
-          const grok = grokInFront(op.seat, here.pane, grokFrame);
-          const seen = grok !== null
-            ? readScreen('grok', grokFrame ?? undefined).kind === 'idle'
-            : identities.get(op.seat)?.grok === undefined && reportedLiveAgent(host.foreground?.(session, here.pane) ?? null, processNames);
-          if ((host.shellBack?.(session, here.pane) ?? null) === true
-            || (submitted !== undefined && (grokFrame === null || !grokLaunchFrame(grokFrame, submitted)))
-            || !seen) {
-            leftOut(op.seat, 'its CLI is not in the foreground; left at launched');
-            return;
-          }
-          const expected = options?.restoreConversation?.(op.seat);
-          const reported = liveSession(op.seat, here.pane, op.cli);
-          if (expected !== undefined) {
-            const endpoint = restoreEndpoints.get(op.seat);
-            const matches = endpoint !== undefined
-              ? await options?.verifyRestoreEndpoint?.(endpoint, expected) === true && (reported === undefined || reported === expected)
-              : (op.cli !== 'codex' || !codexCommandHasFlag(launchedCommands.get(op.seat) ?? op.command, '--remote'))
-                && reported === expected;
-            if (!matches) {
-              leftOut(op.seat, reported !== undefined && reported !== expected
-                ? 'the relaunched CLI reported another conversation; left at launched'
-                : 'the relaunched CLI did not prove its recorded conversation; left at launched');
-              return;
-            }
-          }
+        // Record readiness and compare the model without yielding the seat's launch slot.
+        const recordIdle = (grok: LaunchedIdentity | null, restoredSession?: string): void => {
           // What this run leaves watching for a drop is recorded before the screen is read, so
           // a seat whose identity cannot be read still carries the truth beside it.
           if (op.watcher) recordSeat(op.seat, { stage: 'launched', watcher: op.watcher });
@@ -2359,7 +2329,7 @@ export async function executePlan(
             // A same-pane relaunch skips workspace creation. Refresh its shell anchor beside
             // the launched CLI identity too, so it cannot keep a pre-anchor workspace record.
             const shellStart = (host.processStartOf ?? processStartOf)(identity.shell);
-            const sessionId = reported ?? launchSessions.get(op.seat);
+            const sessionId = restoredSession ?? liveSession(op.seat, here.pane, op.cli) ?? launchSessions.get(op.seat);
             const turnRoute = turnAttachments.get(op.seat);
             const turnAttachment = turnRoute?.pane === here.pane
               ? turnAttachmentOf(host.seatStates?.(session)?.[op.seat], here.pane, identity, turnRoute.url) : null;
@@ -2404,6 +2374,44 @@ export async function executePlan(
             }
           }
         };
+        // Only a managed endpoint readback needs to yield. Ordinary launches keep their
+        // existing ordering relative to the other seats in the parallel launch window.
+        const idleOnwards = (): Promise<void> | void => {
+          const submitted = grokSubmissions.get(op.seat);
+          const grokFrame = submitted === undefined ? null : host.paneText?.(session, here.pane) ?? null;
+          const grok = grokInFront(op.seat, here.pane, grokFrame);
+          const seen = grok !== null
+            ? readScreen('grok', grokFrame ?? undefined).kind === 'idle'
+            : identities.get(op.seat)?.grok === undefined && reportedLiveAgent(host.foreground?.(session, here.pane) ?? null, processNames);
+          if ((host.shellBack?.(session, here.pane) ?? null) === true
+            || (submitted !== undefined && (grokFrame === null || !grokLaunchFrame(grokFrame, submitted)))
+            || !seen) {
+            leftOut(op.seat, 'its CLI is not in the foreground; left at launched');
+            return;
+          }
+          const expected = options?.restoreConversation?.(op.seat);
+          if (expected === undefined) {
+            recordIdle(grok);
+            return;
+          }
+          const reported = liveSession(op.seat, here.pane, op.cli);
+          const finishRestore = (matches: boolean): void => {
+            if (matches) {
+              recordIdle(grok, expected);
+            } else {
+              leftOut(op.seat, reported !== undefined && reported !== expected
+                ? 'the relaunched CLI reported another conversation; left at launched'
+                : 'the relaunched CLI did not prove its recorded conversation; left at launched');
+            }
+          };
+          const endpoint = restoreEndpoints.get(op.seat);
+          const readback = endpoint === undefined ? undefined : options?.verifyRestoreEndpoint?.(endpoint, expected);
+          if (readback !== undefined) {
+            return readback.then((matches) => finishRestore(matches && (reported === undefined || reported === expected)));
+          }
+          finishRestore(endpoint === undefined && reported === expected
+            && (op.cli !== 'codex' || !codexCommandHasFlag(launchedCommands.get(op.seat) ?? op.command, '--remote')));
+        };
         if (op.waiting) {
           // §5: a seat recorded waiting. Its recorded pane and workspace are reused — nothing is
           // created for it — and its screen is read fresh, before any unnamed or wrong-name
@@ -2419,7 +2427,8 @@ export async function executePlan(
             ...(op.waiting.launched ? { launched: op.waiting.launched } : {}),
             repairLine: op.repairLine,
           });
-          if (settled === 'idle') await idleOnwards();
+          const readback = settled === 'idle' ? idleOnwards() : undefined;
+          if (readback !== undefined) await readback;
           break;
         }
         const startedAt = host.now();
@@ -2702,7 +2711,8 @@ export async function executePlan(
           break;
         }
         if (outcome === 'idle') {
-          await idleOnwards();
+          const readback = idleOnwards();
+          if (readback !== undefined) await readback;
           break;
         }
         if (outcome === 'sandbox unapplied') {
@@ -2733,7 +2743,8 @@ export async function executePlan(
             // for a dialog found before the seat was ever recorded — and it is the identity a
             // refused close writes back, so the next `up` has one to compare against.
             const settled = await atDialog(op.seat, here, op.label, reading, dialogIdentity(op.seat, here.pane), op.repairLine);
-            if (settled === 'idle') await idleOnwards();
+            const readback = settled === 'idle' ? idleOnwards() : undefined;
+            if (readback !== undefined) await readback;
             break;
           }
           // A trust question is closed with no key and no text. The same for a permission or a
@@ -2769,7 +2780,8 @@ export async function executePlan(
           // takes the same stop as any dialog it finds: closed without input, its record saying
           // the timeout — never left at launched, which only a run that can ask may do.
           const settled = await atDialog(op.seat, here, op.label, 'timeout', dialogIdentity(op.seat, here.pane), op.repairLine);
-          if (settled === 'idle') await idleOnwards();
+          const readback = settled === 'idle' ? idleOnwards() : undefined;
+          if (readback !== undefined) await readback;
           break;
         }
         dropped.add(op.seat);
