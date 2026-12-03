@@ -1805,16 +1805,25 @@ export async function executePlan(
           }
         }
         if (op.seat && op.channel !== undefined && !channelAside.has(op.seat)) {
-          const configured = prepareChannelConfig({ ...op.channel, seat: op.seat, session, cwd: op.cwd });
+          const configured = prepareChannelConfig(
+            { ...op.channel, seat: op.seat, session, cwd: op.cwd },
+            { retry: host.trustFreshLobby === true },
+          );
           if (!configured.ok) {
             if (op.channel.bootstrapProject) {
               leftOut(op.seat, `its bootstrap channel could not be prepared: ${configured.reason}`);
               break;
             }
+            if (configured.unpublished) {
+              leftOut(op.seat, `its lobby channel could not be prepared: ${configured.reason}`);
+              break;
+            }
             noteChannelAside(op.seat, configured.reason);
           } else {
-            if (configured.freshFolder !== undefined) freshFolders.set(op.seat, configured.freshFolder);
-            configured.lease.release();
+            if (configured.freshFolder !== undefined) {
+              freshFolders.set(op.seat, configured.freshFolder);
+              preparedChannels.set(op.seat, configured);
+            } else configured.lease.release();
           }
         }
         if (op.lobby && host.confirmLobby) {
@@ -2055,6 +2064,14 @@ export async function executePlan(
               break;
             }
             noteChannelAside(op.seat, prepared.reason);
+          } else if (heldChannel?.ok && heldChannel.freshFolder !== undefined) {
+            try {
+              prepared.lease.check();
+              channel = prepared;
+            } catch (error) {
+              freshFolders.delete(op.seat);
+              noteChannelAside(op.seat, error instanceof Error ? error.message : 'its channel lease was no longer current');
+            }
           } else channel = prepared;
         }
         try {
@@ -2287,7 +2304,10 @@ export async function executePlan(
             }),
           });
         const refused = !here ? null
-          : await sendLaunchLine(op.seat, here.pane, launch.command, knownSession, channel?.ok ? () => channel.lease.check() : undefined);
+          : await sendLaunchLine(op.seat, here.pane, launch.command, knownSession, channel?.ok ? () => {
+            channel.lease.check();
+            freshFolders.get(op.seat)?.submitting();
+          } : undefined);
         if (refused !== null || !here) {
           const notRun = !here || refused === null ? 'no pane was found for it' : launchRefusalText(op.seat, here.pane, refused);
           // The fresh-start fallback is logged with its real outcome, never as a launch that

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { runRemove } from '../src/commands/remove.ts';
 import { beginSession } from '../src/sessions/registry.ts';
-import { updateState } from '../src/state.ts';
+import { readState, updateState } from '../src/state.ts';
 import { readTeamConfig } from '../src/file/team-config.ts';
 import { executePlan, type Host } from '../src/launch/execute.ts';
 import { upPlan, type Step, type UpSeat } from '../src/launch/plan.ts';
@@ -323,6 +323,37 @@ test('a proven untouched lobby folder is archived whole and the next launch crea
   if (!readded.ok) throw new Error(readded.reason);
   readded.lease.release();
   expect(readded.freshFolder?.intact()).toBe(true);
+});
+
+test.each(['unused', 'occupied', 'edited', 'submitted'] as const)('retry checks an interrupted lobby folder (%s)', (scenario) => {
+  const w = world();
+  const dir = join(w.root, '.agents');
+  const cwd = join(w.lobby, 'beta');
+  updateState(dir, (state) => { state.sessions[SESSION]!.seats.beta = { stage: 'launched' }; });
+  const prepared = prepareChannelConfig(w.input('beta'), { retry: false });
+  if (!prepared.ok) throw new Error(prepared.reason);
+  prepared.lease.release();
+  expect(prepared.freshFolder?.intact()).toBe(true);
+  const original = statSync(cwd).ino;
+  const bytes = readFileSync(w.config('beta'));
+  if (scenario === 'edited') writeFileSync(join(cwd, 'CLAUDE.md'), 'keep this file');
+  if (scenario === 'submitted') prepared.freshFolder?.submitting();
+  updateState(dir, (state) => { state.sessions[SESSION]!.briefs!.beta!.epoch = NEXT; });
+
+  const retried = prepareChannelConfig(w.input('beta', NEXT), { retry: true, unused: () => scenario !== 'occupied' });
+  if (!retried.ok) throw new Error(retried.reason);
+  retried.lease.release();
+  if (scenario === 'unused') {
+    expect(retried.freshFolder?.intact()).toBe(true);
+    expect(statSync(cwd).ino).not.toBe(original);
+    const archive = readdirSync(w.lobby).find((name) => name.startsWith('.retired-channel-'))!;
+    expect(readFileSync(join(w.lobby, archive, 'beta', '.mcp.json'))).toEqual(bytes);
+    expect(entry(w, 'beta').args.at(-1)).toBe(NEXT);
+  } else {
+    expect(retried.freshFolder).toBeUndefined();
+    expect(statSync(cwd).ino).toBe(original);
+    expect(readdirSync(w.lobby)).toEqual(['beta']);
+  }
 });
 
 test.skipIf(process.platform !== 'linux').each([false, true])(
@@ -673,17 +704,15 @@ describe('named project channel approval', () => {
     const rename = fs.renameSync;
     let rejected = 0;
     const fail = spyOn(fs, 'renameSync').mockImplementation((from, to) => {
-      if (to === w.approval()) { rejected += 1; throw new Error('synthetic second-write failure'); }
+      if (String(to).endsWith('/.claude/settings.local.json')) { rejected += 1; throw new Error('synthetic second-write failure'); }
       return rename(from, to);
     });
     try {
       const report = await executePlan(plan(w).filter((step) => step.do?.do === 'create' || step.do?.do === 'launch'), SESSION, h.fake);
       expect(rejected).toBe(1);
-      expectAsideLaunch(h, report);
-      expect(entry(w).args.at(-1)).toBe(FIRST);
-      expect(existsSync(w.approval())).toBe(false);
-      expect(readdirSync(join(w.lobby, 'alpha/.claude'))).toEqual([]);
-      expect(existsSync(join(w.lobby, 'alpha/.team-channel.lock'))).toBe(false);
+      expect(report.dropped).toContain('alpha');
+      expect(h.calls).toEqual([]);
+      expect(existsSync(join(w.lobby, 'alpha'))).toBe(false);
     } finally { fail.mockRestore(); }
     prepare(w).release();
   });
@@ -754,6 +783,7 @@ describe('claim, config, create and spawn ordering', () => {
     expect(h.calls).toEqual(['create', 'register', 'spawn']);
     expect(h.patches.some(([, patch]) => patch.start_cwd === join(w.lobby, 'alpha'))).toBe(true);
     expect(existsSync(join(w.lobby, 'alpha/.team-channel.lock'))).toBe(false);
+    expect(readState(join(w.root, '.agents')).sessions[SESSION]?.prepared_lobby_folders?.alpha).toBeUndefined();
   });
 
   test('claim changes between create and spawn launch without the channel and do not rebind', async () => {

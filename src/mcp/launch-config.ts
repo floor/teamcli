@@ -152,9 +152,14 @@ export function channelLaunchFallback(
   return undefined;
 }
 
-export type FreshChannelFolder = { path: string; intact(): boolean; rememberClosed(identity: LaunchedIdentity | undefined, pane: string): void };
+export type FreshChannelFolder = {
+  path: string;
+  intact(): boolean;
+  submitting(): void;
+  rememberClosed(identity: LaunchedIdentity | undefined, pane: string): void;
+};
 type PreparedChannel =
-  { ok: true; lease: ChannelConfigLease; freshFolder?: FreshChannelFolder } | { ok: false; reason: string };
+  { ok: true; lease: ChannelConfigLease; freshFolder?: FreshChannelFolder } | { ok: false; reason: string; unpublished?: true };
 
 export type ChannelLaunchScope = { root: string; home?: string; epoch?: string; bootstrapProject?: true };
 export type ChannelConfigLease = { check(): void; release(): void };
@@ -192,7 +197,7 @@ export function channelDirectory(path: string, privateMode = true, records: Acco
   return stat;
 }
 
-function folderFingerprint(lobby: string, folder: string, team: string, session: string, seat: string): string | null {
+function folderFingerprint(lobby: string, folder: string, team: string, session: string, seat: string, destination = folder): string | null {
   const parent = channelDirectory(lobby);
   const own = channelDirectory(folder);
   const settings = join(folder, '.claude');
@@ -210,7 +215,7 @@ function folderFingerprint(lobby: string, folder: string, team: string, session:
     return [facts(stat), stat.ctimeMs, document.before];
   });
   return createHash('sha256').update(JSON.stringify([
-    team, session, seat, folder, facts(parent), facts(own), facts(approval), files,
+    team, session, seat, destination, facts(parent), facts(own), facts(approval), files,
   ])).digest('hex');
 }
 
@@ -220,7 +225,7 @@ function usablePid(pid: unknown): pid is number {
 
 /** Check the closed pane's process IDs and kernel session, and use readable same-account cwd
  * observations to catch reuse of the folder by another launch. No command lines or environment. */
-export function linuxLobbyUnused(folder: string, shell: number, processes: readonly number[]): boolean {
+export function linuxLobbyUnused(folder: string, shell: number | undefined, processes: readonly number[]): boolean {
   const uid = process.getuid?.();
   if (process.platform !== 'linux' || uid === undefined) return false;
   try {
@@ -496,7 +501,11 @@ export function publishChannelPair(plan: ChannelPairPlan, validate: () => void, 
 }
 
 /** Launch admission stays stricter than setup: a trusted registered lobby and current claim. */
-export function prepareChannelConfig(input: ChannelLaunchScope & { seat: string; session: string; cwd: string }): PreparedChannel {
+export function prepareChannelConfig(
+  input: ChannelLaunchScope & { seat: string; session: string; cwd: string },
+  preparation?: { retry: boolean; unused?: (folder: string) => boolean },
+): PreparedChannel {
+  let unpublished = false;
   try {
     if (input.home === undefined || !isBriefEpoch(input.epoch) || !SEAT_NAME.test(input.seat)) throw new ConfigRefusal('channel launch requires its home and explicit claimed epoch');
     const home = input.home; const epoch = input.epoch;
@@ -549,17 +558,76 @@ export function prepareChannelConfig(input: ChannelLaunchScope & { seat: string;
       if (current === null || current.epoch !== epoch) throw new ConfigRefusal('the channel launch epoch is no longer its current claim');
     };
     claimMatches();
-    // A lobby folder is one this run creates, so it stays private. A worktree already exists
-    // at the mode git gave it: owner-owned, with no group or other write, is enough.
     const privateFolder = start.lobby;
-    let born: Seen | undefined;
-    if (privateFolder) {
-      try { mkdirSync(input.cwd, { mode: 0o700 }); born = channelDirectory(input.cwd); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+    const dir = dirname(loaded.path);
+    const teamId = teamIdOf(loaded.root);
+    const fingerprint = (folder = at) => folderFingerprint(lobby, folder, teamId, input.session, input.seat, at);
+    if (privateFolder && preparation?.retry && present(at) !== null) {
+      const state = readState(dir).sessions;
+      const expected = state[input.session]?.prepared_lobby_folders?.[input.seat];
+      if (typeof expected === 'string') {
+        const unused = preparation.unused ?? ((folder: string) => linuxLobbyUnused(folder, undefined, []));
+        const unbound = Object.values(state).every((session) => {
+          const seat = session.seats[input.seat];
+          return session.retained_start_cwd?.[input.seat] === undefined
+            && (seat === undefined || (seat.stage === 'launched' && seat.pane === undefined
+              && seat.workspace === undefined && seat.launched === undefined && seat.last_active === undefined));
+        });
+        const agents = readAgentsComplete(home);
+        if (unbound && agents !== null && !agents.some((agent) => agent.reach.team === teamId
+          && agent.reach.seat === input.seat && agent.reach.pane !== null)
+          && fingerprint() === expected && unused(at)) {
+          claimMatches();
+          const archive = join(lobby, `.retired-channel-${randomBytes(12).toString('hex')}`);
+          mkdirSync(archive, { mode: 0o700 });
+          channelDirectory(archive);
+          if (fingerprint() !== expected || !unused(at)) throw new ConfigRefusal('the prepared lobby folder changed before retry');
+          renameSync(at, join(archive, input.seat));
+        }
+      }
     }
-    const prepared = publishChannelPair(planChannelPair(scope, privateFolder), claimMatches, [], () => {
-      if (!same(channelDirectory(lobby), lobbySeen)) throw new ConfigRefusal('the channel lobby changed');
-    });
+
+    let born: Seen | undefined;
+    let pending: string | null = null;
+    let prepared: PreparedChannel;
+    if (privateFolder && preparation !== undefined && present(at) === null) {
+      // Prepare off the launch path. Publish the exact folder proof before renaming the folder
+      // into place, so an interrupted pair write never strands a partial folder at the seat path.
+      unpublished = true;
+      const staged = join(lobby, `.pending-channel-${randomBytes(12).toString('hex')}`);
+      mkdirSync(staged, { mode: 0o700 });
+      const stagedPair = publishChannelPair(planChannelPair({ ...scope, cwd: staged }, true), claimMatches);
+      if (!stagedPair.ok) return { ...stagedPair, unpublished: true };
+      stagedPair.lease.release();
+      const proved = fingerprint(staged);
+      if (proved === null) throw new ConfigRefusal('the prepared lobby folder is not intact');
+      pending = proved;
+      updateState(dir, (state) => {
+        claimMatches();
+        const session = state.sessions[input.session]!;
+        (session.prepared_lobby_folders ??= {})[input.seat] = proved;
+      });
+      claimMatches();
+      if (present(at) !== null || fingerprint(staged) !== pending) throw new ConfigRefusal('the prepared lobby folder changed before publication');
+      renameSync(staged, at);
+      unpublished = false;
+      born = channelDirectory(at);
+      prepared = { ok: true, lease: {
+        check() {
+          claimMatches();
+          if (fingerprint() !== pending) throw new ConfigRefusal('the prepared lobby folder changed before launch');
+        },
+        release() {},
+      } };
+    } else {
+      if (privateFolder && preparation === undefined) {
+        try { mkdirSync(input.cwd, { mode: 0o700 }); born = channelDirectory(input.cwd); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+      }
+      prepared = publishChannelPair(planChannelPair(scope, privateFolder), claimMatches, [], () => {
+        if (!same(channelDirectory(lobby), lobbySeen)) throw new ConfigRefusal('the channel lobby changed');
+      });
+    }
     if (!prepared.ok || born === undefined) return prepared;
     const saved = born;
     const [projectConfig, localSettings] = (() => {
@@ -580,9 +648,19 @@ export function prepareChannelConfig(input: ChannelLaunchScope & { seat: string;
           && projectConfig.unchanged() && localSettings.unchanged();
       } catch { return false; }
     };
+    let submitted = false;
     return { ...prepared, freshFolder: {
       path: at,
       intact,
+      submitting() {
+        if (pending === null || submitted) return;
+        updateState(dir, (state) => {
+          const folders = state.sessions[input.session]?.prepared_lobby_folders;
+          if (folders?.[input.seat] !== pending) throw new ConfigRefusal('the prepared lobby folder proof changed');
+          delete folders[input.seat];
+        });
+        submitted = true;
+      },
       rememberClosed(identity, pane) {
         try {
           if (identity === undefined || !usablePid(identity.shell) || identity.cli.length === 0
@@ -611,6 +689,9 @@ export function prepareChannelConfig(input: ChannelLaunchScope & { seat: string;
 
 
   } catch (error) {
-    return { ok: false, reason: error instanceof ConfigRefusal ? error.message : 'the channel config could not be safely read or written' };
+    return {
+      ok: false, reason: error instanceof ConfigRefusal ? error.message : 'the channel config could not be safely read or written',
+      ...(unpublished ? { unpublished: true } : {}),
+    };
   }
 }
