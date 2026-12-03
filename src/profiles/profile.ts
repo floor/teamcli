@@ -1502,7 +1502,14 @@ export function seatEffortLine(cli: string, command: string, effort: string, mod
   let from = site?.value ?? null;
   if (rankedModel) {
     const id = site?.value ?? profile.modelFlag(model ?? '', version ?? '').id;
-    if (id === null || !/^[a-zA-Z0-9._-]+$/.test(id) || !EFFORT_SUFFIX.test(id)) return null;
+    if (id === null || !/^[a-zA-Z0-9._-]+$/.test(id)) return null;
+    if (!EFFORT_SUFFIX.test(id)) {
+      if (cli !== 'antigravity' || site === null || profile.modelOf(`--model ${id}`) === null) return null;
+      const ranked = `${id}-${effort}`;
+      const modelSite = explicitSeatModel(cli, command);
+      const line = modelSite?.id === id && profile.modelOf(`--model ${ranked}`) !== null ? modelSite.withId(ranked) : null;
+      return line === null ? null : { line, from: null, setting: `${site.flag}${site.attached ? '=' : ' '}${ranked}` };
+    }
     value = id.replace(EFFORT_SUFFIX, `-${effort}`);
     if (profile.modelOf(`--model ${value}`) === null) return null;
     from = site === null ? null : EFFORT_SUFFIX.exec(id)![1]!;

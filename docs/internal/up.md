@@ -49,11 +49,11 @@ resolves that path in its own process after the confirmation.
 A seat goes to its real folder itself: a worktree seat to the worktree its brief names; a shared
 seat to its configured `cwd` before any project work.
 
-The lobby is a folder no CLI has seen before, and `up` reads a trust question and never answers one:
-a seat that stops there waits for its owner — at a terminal `up` keeps the seat's workspace,
-records it waiting and asks with one prompt (below); a run without a terminal closes the workspace
-without an answer and records `<seat>: left out: trust (no terminal for owner)`. Nothing is run
-until the owner trusts the lobby once in that CLI. Then it starts.
+A placed lead's launch may answer the exact Claude Code folder question for a private channel
+folder created by that run. It proves the folder, launch process and selected row before
+confirming. Otherwise a seat at a trust question waits for the owner. An interactive run keeps
+and records the workspace, and a run without a terminal closes its proven workspace and records
+the refusal.
 
 ## What it reads and writes
 

@@ -2,7 +2,7 @@
 // shared lobby config or trust store is read or written here.
 import { socketSuppressed } from '../queue/floor.ts';
 import { randomBytes } from 'node:crypto';
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, readFileSync, realpathSync, type Stats } from 'node:fs';
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, readdirSync, readFileSync, realpathSync, type Stats } from 'node:fs';
 import { mkdirSync, openSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from '../host/guarded-fs.ts';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { readTeamConfig } from '../file/team-config.ts';
@@ -10,6 +10,7 @@ import { isLegacyTrust } from '../file/paths.ts';
 import { isLeadSeat } from '../file/sections/lead.ts';
 import type { TeamFile } from '../file/types.ts';
 import { SEAT_NAME } from '../file/sections/seats.ts';
+import { shellWords } from '../launch/shell-words.ts';
 import { currentBriefClaim } from '../launch/general-brief.ts';
 import { isBriefEpoch } from '../launch/brief-id.ts';
 import { verifyLobby } from '../lobby/gate.ts';
@@ -23,7 +24,7 @@ import { readInstalledProgram } from '../daemon/runtime-entry.ts';
 import { addJsonName, setJsonValue } from './json-text.ts';
 import { ownersPrivateGroup, systemAccountRecords, type AccountRecords } from './private-group.ts';
 
-type ChannelSeat = { name?: string; cli: string; cwd?: string; launch?: string; channelOff?: boolean; human?: boolean; stopped?: boolean };
+type ChannelSeat = { name?: string; cli: string; cwd?: string; launch?: string; launcher?: string; channelOff?: boolean; human?: boolean; stopped?: boolean };
 
 /** Every claude-code seat, unless its record says `channel: off` or the pane is a person's. */
 export function claudeChannelSeat(seat: ChannelSeat): boolean {
@@ -110,6 +111,16 @@ export function channelStart(seat: ChannelSeat & { name: string; cwd: string }, 
   return { cwd: declared, lobby: false };
 }
 
+function opaqueDeepSeekRoute(seat: ChannelSeat): boolean {
+  if (seat.launcher !== undefined || seat.launch === undefined) return false;
+  const words = shellWords(seat.launch);
+  if (words === null) return false;
+  const launcher = words.findIndex(({ text }) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(text));
+  const [shell, account, nested, provider] = words.slice(launcher).map(({ text }) => text);
+  return shell === 'zsh' && account?.endsWith('/tools/as-account.sh') === true
+    && nested === 'zsh' && provider?.endsWith('/tools/claude-deepseek.sh') === true;
+}
+
 /** A default channel never changes an admitted legacy start or moves a lead out of its project.
  *  The launch says and logs this repair once, while retaining the stored launch recipe. */
 export function channelLaunchFallback(
@@ -119,19 +130,27 @@ export function channelLaunchFallback(
   /** The home the root's floor state is read under: on an E7b-active root no socket is dialed
    *  (the Claude adapter §1), so the warning names the pointer instead. Absent, the dark words. */
   home?: string,
+  createsProjectPair = false,
 ): string | undefined {
   if (!claudeChannelSeat(seat)) return undefined;
   const fallback = home !== undefined && socketSuppressed(root, home)
     ? 'no proven channel: pointer wakes until the next `team restart`'
     : 'socket delivery remains available';
+  if (opaqueDeepSeekRoute(seat)) {
+    return `its legacy DeepSeek script does not prove that the Claude channel flag reaches Claude. Launching without the channel; ${fallback}. Use the shipped Claude Code provider launcher to enable the channel.`;
+  }
   if (isLegacyTrust(team.trust)) {
     return `its channel needs the current trust form. Launching without the channel; ${fallback}. Move trust to the current absolute-path form, or set channel: off to silence this warning.`;
   }
-  if (isLeadSeat(team, seat.name) && samePlace(resolve(root, seat.cwd), root) && !channelPairPresent(root, seat.name)) {
+  if (!createsProjectPair && isLeadSeat(team, seat.name) && samePlace(resolve(root, seat.cwd), root) && !channelPairPresent(root, seat.name)) {
     return `its project folder has no channel pair for this seat. Launching without the channel; ${fallback}. Add the seat's channel pair in this folder, or move the lead's cwd to opt in.`;
   }
   return undefined;
 }
+
+export type FreshChannelFolder = { path: string; intact(): boolean };
+type PreparedChannel =
+  { ok: true; lease: ChannelConfigLease; freshFolder?: FreshChannelFolder } | { ok: false; reason: string };
 
 export type ChannelLaunchScope = { root: string; home?: string; epoch?: string; bootstrapProject?: true };
 export type ChannelConfigLease = { check(): void; release(): void };
@@ -364,8 +383,7 @@ export function publishChannelPair(plan: ChannelPairPlan, validate: () => void, 
 }
 
 /** Launch admission stays stricter than setup: a trusted registered lobby and current claim. */
-export function prepareChannelConfig(input: ChannelLaunchScope & { seat: string; session: string; cwd: string }):
-  { ok: true; lease: ChannelConfigLease } | { ok: false; reason: string } {
+export function prepareChannelConfig(input: ChannelLaunchScope & { seat: string; session: string; cwd: string }): PreparedChannel {
   try {
     if (input.home === undefined || !isBriefEpoch(input.epoch) || !SEAT_NAME.test(input.seat)) throw new ConfigRefusal('channel launch requires its home and explicit claimed epoch');
     const home = input.home; const epoch = input.epoch;
@@ -415,12 +433,35 @@ export function prepareChannelConfig(input: ChannelLaunchScope & { seat: string;
     // A lobby folder is one this run creates, so it stays private. A worktree already exists
     // at the mode git gave it: owner-owned, with no group or other write, is enough.
     const privateFolder = start.lobby;
+    let born: Seen | undefined;
     if (privateFolder) {
-      try { mkdirSync(input.cwd, { mode: 0o700 }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+      try { mkdirSync(input.cwd, { mode: 0o700 }); born = channelDirectory(input.cwd); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
     }
-    return publishChannelPair(planChannelPair({ ...input, epoch }, privateFolder), claimMatches, [], () => {
+    const prepared = publishChannelPair(planChannelPair({ ...input, epoch }, privateFolder), claimMatches, [], () => {
       if (!same(channelDirectory(lobby), lobbySeen)) throw new ConfigRefusal('the channel lobby changed');
     });
+    if (!prepared.ok || born === undefined) return prepared;
+    const saved = born;
+    const [projectConfig, localSettings] = (() => {
+      try {
+        return [channelDocument(join(at, '.mcp.json')), channelDocument(join(at, '.claude', 'settings.local.json'))] as const;
+      } catch (error) {
+        prepared.lease.release();
+        throw error;
+      }
+    })();
+    return { ...prepared, freshFolder: { path: at, intact: () => {
+      try {
+        claimMatches();
+        if (!same(channelDirectory(at), saved)) return false;
+        channelDirectory(join(at, '.claude'), false);
+        return readdirSync(at).sort().join('\0') === '.claude\0.mcp.json'
+          && readdirSync(join(at, '.claude')).join('\0') === 'settings.local.json'
+          && projectConfig.unchanged() && localSettings.unchanged();
+      } catch { return false; }
+    } } };
+
   } catch (error) {
     return { ok: false, reason: error instanceof ConfigRefusal ? error.message : 'the channel config could not be safely read or written' };
   }

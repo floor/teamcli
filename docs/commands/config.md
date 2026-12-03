@@ -27,6 +27,11 @@ TeamCLI changes that word in the same write, including when a wrapper precedes t
 an effort word to a wrapper requires proof that the wrapper forwards it. TeamCLI refuses
 endpoints that take no effort and leaves CLI-wide defaults alone.
 
+A placed lead can include `effort` in a new `seats.<seat>` object. TeamCLI validates the
+ceiling and the CLI’s launch arguments before saving the object and adjusted launch together.
+For Antigravity, it can add a suffix to a recognized model ID already passed through an account
+wrapper.
+
 A dry run lists a verdict for each requested seat. It exits 1 if any seat is refused. A write
 applies the whole batch only after every seat passes validation.
 
