@@ -903,6 +903,12 @@ async function resendStampedDrops(scene: RetryScene, seat: Seat, key: KeyObject,
   const legs = scene.eventLegs?.(seat.name);
   const dropDir = seatMailDirIn(scene.dir, scene.session, seat.name);
   const context: StatusContext = { to: seat.name, root: scene.root, session: scene.session, lead: scene.team.orchestrator };
+  // A zero-key refusal withdraws the offer so it does not spend the reoffer budget. Respect
+  // the typed retry's separate backoff before reserving another offer for that message.
+  const admit = (_folder: string, id: string, at: number): boolean => {
+    const next = Date.parse(wakeTryOf(dropDir, id)?.next_at ?? '');
+    return !Number.isFinite(next) || at >= next;
+  };
   // The Claude adapter (§2.1, §2.4): on an active root a claude-code seat's attempt is the channel
   // push while its channel is proven (its channel server offers then), and otherwise the typed
   // pointer, which this pass's guarded typed wake types. No walk is asked.
@@ -920,7 +926,7 @@ async function resendStampedDrops(scene: RetryScene, seat: Seat, key: KeyObject,
       if (overdue === 'unreadable' || overdue.size === 0) return requested;
       only = new Set(overdue.keys());
     }
-    const results = await resendPass({ dropDir, context, key, agentsDir: scene.dir, unproven, ...(only === undefined ? {} : { only }) }, nowMs, async (id) => {
+    const results = await resendPass({ dropDir, context, key, agentsDir: scene.dir, admit, unproven, ...(only === undefined ? {} : { only }) }, nowMs, async (id) => {
       release(wakePath(dropDir, id));
       return TYPED_REQUESTED;
     }, 'watch');
@@ -928,7 +934,7 @@ async function resendStampedDrops(scene: RetryScene, seat: Seat, key: KeyObject,
     return requested;
   }
   if (channelOwnsSeat({ dropDir, root: scene.root, session: scene.session, seat: seat.name, walkTakesChannel: legs?.channel === true })) return requested;
-  const results = await resendPass({ dropDir, context, key, agentsDir: scene.dir }, nowMs, (id) => resend(seat, dropDir, id, () => {
+  const results = await resendPass({ dropDir, context, key, agentsDir: scene.dir, admit }, nowMs, (id) => resend(seat, dropDir, id, () => {
     // The pointer wake's single-writer marker belongs to the scheduler's attempt for a stamped
     // record: the earlier attempt's marker is let go, so this attempt's wake can reserve it.
     release(wakePath(dropDir, id));
@@ -963,11 +969,11 @@ async function resendStampedDrops(scene: RetryScene, seat: Seat, key: KeyObject,
  * nothing is typed and the message stays due. A source set that binds no owner reader (a test
  * host) keeps today's path.
  */
-function paneStillSeats(scene: RetryScene, seatName: string, pane: string, conversationFallback = false, refused?: (why: string) => void): boolean {
+function paneStillSeats(scene: RetryScene, seatName: string, pane: string, proofMode: boolean | 'anchored' = false, refused?: (why: string) => void): boolean {
   const owner = scene.sources.keyOwner;
   if (owner === undefined) return true;
   try {
-    const proof = typedPaneProof(readState(scene.dir).sessions[scene.session]?.seats[seatName], seatName, pane, scene.session, owner, conversationFallback);
+    const proof = typedPaneProof(readState(scene.dir).sessions[scene.session]?.seats[seatName], seatName, pane, scene.session, owner, proofMode);
     if (!proof.ok) refused?.(proof.why);
     return proof.ok;
   } catch {
@@ -1749,7 +1755,9 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     const status = passPaneStatus(scene, pane, agent?.pane === pane ? agent.status : undefined);
     const ownsWakePane = (conversationFallback = false, refused?: (why: string) => void): boolean => {
       if (accountQuotaHold(home, quotaSeat(scene.root, scene.session, seat), nowMs) !== undefined) return false;
-      if (grok === undefined || owner === undefined) return paneStillSeats(scene, seat.name, pane, conversationFallback, refused);
+      if (grok === undefined || owner === undefined) {
+        return paneStillSeats(scene, seat.name, pane, seat.cli === 'antigravity' ? 'anchored' : conversationFallback, refused);
+      }
       try {
         const current = readState(scene.dir).sessions[scene.session]?.seats[seat.name];
         const loaded = readTeamConfig(scene.root, { home });
@@ -2906,9 +2914,13 @@ export function reportStuckSeats(scene: RetryScene, window: UnreadWindow, readin
     // the hourly cap held back is said too.
     deliveredWakes ??= deliveredTypedWakesOf(scene, home);
     const woken = newestWakeOf(deliveredWakes, unreadIds);
+    const retry = wakeTryOf(dropDir, oldest.id);
+    const refusal = retry !== null && retry.tries > 0 && !retry.typed
+      ? '; the last recorded wake retry sent no keys'
+      : '';
     const typedWord = (woken === undefined
       ? 'no wake line was typed for any of them'
-      : `a typed wake was delivered at ${woken} and the seat has not read it since; this report typed nothing`) + capHeldWords(dropDir, nowMs);
+      : `a typed wake was delivered at ${woken} and the seat has not read it since; this report typed nothing`) + refusal + capHeldWords(dropDir, nowMs);
     // The screen words end in "no wake reached it": true of this pass, false of the message once
     // a delivered wake is known, so the clause goes and only what the pass saw stays.
     const word = woken === undefined ? reason.word : reason.word.replace(/, no wake reached it$/, '');
