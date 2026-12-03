@@ -11,6 +11,7 @@ import { executePlan, type Host } from '../src/launch/execute.ts';
 import { upPlan, type Step, type UpSeat } from '../src/launch/plan.ts';
 import { prepareChannelConfig } from '../src/mcp/launch-config.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
+import { seatStart } from '../src/worktree/place.ts';
 
 const FLAG = '--dangerously-load-development-channels';
 const EPOCH = 'run_0123456789ab';
@@ -123,6 +124,45 @@ ${treeMode === undefined ? '' : `  - name: tree
   if (!loaded.ok) throw new Error(JSON.stringify(loaded.errors));
   return { home, root, lobby, kept, team: loaded.team, tree };
 }
+
+test.each([undefined, 'shared', 'worktree', 'explicit folder', 'team folder pattern'] as const)(
+  'a shared Claude reviewer uses the lobby unless a folder was declared (%s)', (scenario) => {
+    const w = world();
+    const file = join(w.root, '.agents', 'team.yaml');
+    const written = readFileSync(file, 'utf8');
+    const explicit = scenario === 'explicit folder';
+    const custom = scenario === 'team folder pattern';
+    const worktree = scenario === 'worktree';
+    const reviewer = '  - name: glm\n    role: reviewer\n    launcher: claude-code'
+      + (scenario === 'shared' || worktree ? `\n    mode: ${scenario}` : '')
+      + (explicit ? '\n    cwd: own-review' : '');
+    let next = written.replace('  - name: glm\n    role: implementer', reviewer)
+      .replace('  launch: claude-glm --model glm-4.6', '  launch: claude --model glm-4.6');
+    if (custom) next = next.replace('workspace:', 'seat_folder: custom/{seat}\nworkspace:');
+    if (worktree) {
+      const external = join(w.home, 'tasks');
+      mkdirSync(external);
+      next = next.replace('workspace:\n  mode: shared', `  - ${external}\nworkspace:\n  mode: shared\n  base: main\n  path: ../home/tasks/{task}`);
+    }
+    writeFileSync(file, next);
+    const loaded = readTeamConfig(w.root, { home: w.home });
+    if (!loaded.ok) throw new Error(JSON.stringify(loaded.errors));
+    const seat = loaded.team.seats.find((row) => row.name === 'glm')!;
+    if (explicit || custom || worktree) {
+      expect(seat.cwd).toBe(explicit ? 'own-review' : custom ? 'custom/glm' : 'worktrees/synthetic-project/synthetic-project/glm');
+      expect(seatStart(loaded.team, seat, w.root, w.home)).toMatchObject({
+        problem: expect.stringContaining('inside the protected checkout'),
+      });
+      return;
+    }
+    const cwd = join(w.lobby, 'glm');
+    expect(seatStart(loaded.team, seat, w.root, w.home)).toEqual({ cwd, lobby: true });
+    const ready = prepareChannelConfig({ home: w.home, root: w.root, session: SESSION, seat: 'glm', cwd, epoch: EPOCH });
+    if (!ready.ok) throw new Error(ready.reason);
+    ready.lease.release();
+    expect(existsSync(join(cwd, '.mcp.json'))).toBe(true);
+  },
+);
 
 function planned(name: string, launch: string): UpSeat {
   return {
