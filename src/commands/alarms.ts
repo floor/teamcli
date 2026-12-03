@@ -261,6 +261,7 @@ export function pullOne(sources: AlarmsSources, node: string, target: string): P
     // UUID that is the same for the same alarm, so a second pull finds the first.
     const written = writeRuntimeNotice({
       home: sources.home, root: target.root, session: target.session, lead: target.seat, id: alarmNoticeId(node, alarm.payload.id), at: alarm.payload.at,
+      importedAlarm: true,
       body: `${alarm.payload.text} (from ${node}, alarm ${alarm.payload.id}; ${ALARM_PIN_STANDING})`,
     });
     if (!written.ok) {

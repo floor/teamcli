@@ -23,11 +23,13 @@ export const RUNTIME_FROM = 'runtime';
 
 /** The rule on every runtime notice to the lead, including a blocked Codex endpoint. */
 export const RUNTIME_RULE = "the team's unread-message report";
+export const IMPORTED_ALARM_RULE = "the runtime's imported alarm";
 
 /** The shared signed lead-notice path. A stable id makes a retry find the first notice. */
 export function writeRuntimeNotice(input: {
   home: string; root: string; session: string; lead: string; id: string; body: string; at: string;
   prepareOnly?: boolean;
+  importedAlarm?: true;
   /** The record this notice answers (E7b: a not-delivered notice names its message exactly). */
   inReplyTo?: string;
 }): { ok: true; payload: RecordPayload; existing: boolean } | { ok: false; reason: string } {
@@ -36,7 +38,8 @@ export function writeRuntimeNotice(input: {
     const payload: RecordPayload = {
       kind: 'message', id: input.id, to: input.lead, to_id: null,
       root: realpathSync(input.root), session: input.session, at: input.at,
-      body: input.body, from: RUNTIME_FROM, from_id: null, rule: RUNTIME_RULE, thread: input.id,
+      body: input.body, from: RUNTIME_FROM, from_id: null, thread: input.id,
+      rule: input.importedAlarm === true ? IMPORTED_ALARM_RULE : RUNTIME_RULE,
       ...(input.inReplyTo === undefined ? {} : { in_reply_to: input.inReplyTo }),
     };
     const leadDir = seatDropDir(input.root, input.session, input.lead);
