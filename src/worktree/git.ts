@@ -1,3 +1,5 @@
+import { realpathSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { syncChildTimeout } from '../child.ts';
 import { hostedCommit } from '../host/request-scope.ts';
@@ -91,4 +93,47 @@ export function git(cwd: string, args: string[], env = process.env): Run {
 
 export function firstLine(text: string): string {
   return text.trim().split('\n')[0] ?? '';
+}
+
+/** Inspect the worktree without refreshing its index on disk or running a configured fsmonitor. */
+export function worktreeStatus(path: string): Run {
+  return git(path, ['--no-optional-locks', '-c', 'core.fsmonitor=false', 'status', '--porcelain', '--untracked-files=normal']);
+}
+
+/** Git's own registration and branch for a folder. A detached worktree has no branch. */
+export function listedWorktree(root: string, absolute: string): { branch: string | null; locked: boolean } | null {
+  const listed = git(root, ['worktree', 'list', '--porcelain', '-z']);
+  if (listed.code !== 0) return null;
+  const want = realPath(absolute);
+  for (const block of listed.stdout.split('\0\0')) {
+    const [head, ...rows] = block.split('\0');
+    if (!head?.startsWith('worktree ') || realPath(head.slice('worktree '.length)) !== want) continue;
+    const branch = rows.find((line) => line.startsWith('branch refs/heads/'))?.slice('branch refs/heads/'.length) ?? null;
+    return { branch, locked: rows.some((line) => line === 'locked' || line.startsWith('locked ')) };
+  }
+  return null;
+}
+
+function realPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+/** Read commits reachable from the supplied heads that no remote-tracking branch contains.
+ *  When there are no remote-tracking refs, compare against the configured base. */
+export function unpublishedCommits(
+  root: string, worktree: string, heads: string[], base: string | null, firstOnly = false,
+): { ok: true; commits: string[] } | { ok: false; why: string } {
+  const remotes = git(root, ['for-each-ref', '--format=%(refname)', 'refs/remotes']);
+  if (remotes.code !== 0) return { ok: false, why: firstLine(remotes.stderr) };
+  const args = [
+    'rev-list', '--oneline', ...(firstOnly ? ['--max-count=1'] : []), ...heads,
+    '--not', remotes.stdout.trim() ? '--remotes' : base ?? 'HEAD',
+  ];
+  const listed = git(worktree, args);
+  if (listed.code !== 0) return { ok: false, why: firstLine(listed.stderr) };
+  return { ok: true, commits: listed.stdout.split('\n').filter((line) => line !== '') };
 }

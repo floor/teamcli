@@ -4054,8 +4054,8 @@ Hidden: no
 
 Usage:
 
-    team remove <name> [--keep] [--abandon] [--session <name>] [--file <path>] [--json]
-    team remove <name> --client <grant-file> --key <client-key> --team <team> [--json]
+    team remove <name> [--dry-run] [--keep] [--abandon] [--session <name>] [--file <path>] [--json]
+    team remove <name> --client <grant-file> --key <client-key> --team <team> [--dry-run] [--json]
 
 ### Who may run it
 
@@ -4067,6 +4067,7 @@ Usage:
 | --- | --- | --- | --- |
 | `--abandon` | no | no | no |
 | `--client` | yes | no | no |
+| `--dry-run` | no | no | no |
 | `--file` | yes | no | no |
 | `--general` | yes | no | no |
 | `--help` | no | no | no |
@@ -5380,7 +5381,7 @@ Usage:
     team worktree new <task> [--kind <kind>] [--seat <name>] [--session <name>] [--file <path>] [--json]
     team worktree list [--session <name>] [--file <path>] [--json]
     team worktree pull <task> --remote-session <id> [--seat <name>] [--session <name>] [--file <path>] [--json]
-    team worktree remove <task> [--branch <name>] [--session <name>] [--file <path>] [--json]
+    team worktree remove <task> [--dry-run] [--branch <name>] [--session <name>] [--file <path>] [--json]
 
 ### Who may run it
 
@@ -5497,7 +5498,7 @@ Hidden: no
 
 Usage:
 
-    team worktree remove <task> [--branch <name>] [--session <name>] [--file <path>] [--json]
+    team worktree remove <task> [--dry-run] [--branch <name>] [--session <name>] [--file <path>] [--json]
 
 #### Who may run it
 
@@ -5508,6 +5509,7 @@ Usage:
 | Flag | Takes a value | Repeatable | Hidden |
 | --- | --- | --- | --- |
 | `--branch` | yes | no | no |
+| `--dry-run` | no | no | no |
 | `--file` | yes | no | no |
 | `--general` | yes | no | no |
 | `--help` | no | no | no |

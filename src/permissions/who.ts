@@ -293,6 +293,7 @@ export function gateVerdict(
   command: string,
   at: SeatStanding,
   now: () => Date = () => new Date(),
+  audit = true,
 ): CallerVerdict {
   const gate = COMMAND_GATES[command];
   const askedAt = now();
@@ -302,7 +303,7 @@ export function gateVerdict(
   const leads = leadsOwnTeamAdmits({ caller, team, at, home, root, command, now: askedAt });
   const plain = gateVerdictPlain(caller, team, root, home, command, at, gate, now);
   if (leads !== null && plain.kind !== 'ok' && rosterOf(home, root).kind !== 'unreadable') {
-    logLine(join(root, '.agents'), command, logTag(caller), leads.warning, askedAt);
+    if (audit) logLine(join(root, '.agents'), command, logTag(caller), leads.warning, askedAt);
     return { kind: 'ok' };
   }
   return plain;

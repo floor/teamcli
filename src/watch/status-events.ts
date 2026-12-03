@@ -23,7 +23,7 @@
 // 3. Status waiters are strictly read-only and never send text or keys into any pane.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, relative } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import type { TeamFile } from '../file/types.ts';
 import {
   isHerdrAgentStatus,
@@ -40,6 +40,7 @@ import { leadSeatsOf, recipientsForEvent, type TeamRoutingRoles } from '../bus/k
 import { GENERAL_BRIEF_FROM, GENERAL_BRIEF_SHA256 } from '../launch/general-brief.ts';
 import { logLine } from '../log.ts';
 import { probeUnreadWork } from '../mcp/inbox.ts';
+import { git, listedWorktree, unpublishedCommits, worktreeStatus } from '../worktree/git.ts';
 import { ALARM_PIN_STANDING, queueAlarm } from '../alarms/outbox.ts';
 import { appendEvent, eventLogPath, type EventAppendInput, type SignedEventRecord } from '../bus/log.ts';
 import { writeRuntimeMailboxRecord } from '../bus/owner.ts';
@@ -536,7 +537,10 @@ function openWorkOnDisk(
   seatName: string,
   atMs: number,
   options?: OpenWorkOptions,
-  alarmMail?: (mailDir: string, context: StatusContext, excluded: (id: string) => boolean) => boolean,
+  alarm?: {
+    mail: (mailDir: string, context: StatusContext, excluded: (id: string) => boolean) => boolean;
+    base: string | null;
+  },
 ): string | null {
   const agentsDir = existsSync(join(root, '.agents')) ? join(root, '.agents') : root;
 
@@ -563,7 +567,7 @@ function openWorkOnDisk(
     }
   }
 
-  // 2. Assigned worktree or temporary task in `state.json`.
+  // 2. Temporary task or assigned worktree. Only the alarm asks whether the checkout has changes.
   let briefId: string | undefined;
   let supersededBriefs: ReadonlySet<string> = new Set();
   try {
@@ -573,14 +577,24 @@ function openWorkOnDisk(
     supersededBriefs = new Set(sessionState?.briefs?.[seatName]?.superseded ?? []);
     if (sessionState?.seats?.[seatName]?.temporary?.task) return 'a temporary task';
     for (const wt of Object.values(sessionState?.worktrees ?? {})) {
-      if (wt.seat === seatName) return 'an assigned worktree';
+      if (wt.seat !== seatName) continue;
+      if (alarm === undefined) return 'an assigned worktree';
+      const checkout = resolve(root, wt.path);
+      if (checkout === root || listedWorktree(root, checkout) === null) continue;
+      const status = worktreeStatus(checkout);
+      if (status.code === 0 && status.stdout.trim() !== '') return 'uncommitted files';
+      // A shared workspace may have no configured base. A checkout with no remote-tracking
+      // branch can still be compared to the team's primary checkout when it has a commit.
+      const base = alarm.base ?? (git(root, ['rev-parse', '--verify', 'HEAD']).stdout.trim() || null);
+      const pending = unpublishedCommits(root, checkout, ['HEAD'], base, true);
+      if (pending.ok && pending.commits.length > 0) return 'unpushed commits';
     }
   } catch {
     // Ignore unreadable state.
   }
 
   const context: StatusContext = { to: seatName, root, session, ...(options?.lead === undefined ? {} : { lead: options.lead }) };
-  if (alarmMail === undefined) {
+  if (alarm === undefined) {
     // 3. Unacked message drop in `.agents/send-drops/<session>/<seatName>`.
     //
     // A receipt or a brief record settles a name only when this checkout's message key proves it; a
@@ -642,7 +656,7 @@ function openWorkOnDisk(
         }
       }
     }
-  } else if (alarmMail(seatMailDirIn(agentsDir, session, seatName), context, (id) => id === briefId || supersededBriefs.has(id))) {
+  } else if (alarm.mail(seatMailDirIn(agentsDir, session, seatName), context, (id) => id === briefId || supersededBriefs.has(id))) {
     return 'unread mail';
   }
 
@@ -810,17 +824,20 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
     if (root === undefined) return null;
     return openWorkOnDisk(root, session, seatName, atMs, {
       project: team.project, home: input.home, lead: team.orchestrator,
-    }, (mailDir, context, excluded) => {
-      const mail = probeUnreadWork(mailDir, context, input.home ?? homedir(), excluded);
-      for (const folder of mail.unreadable) {
-        if (unreadableMailLogged.has(folder)) continue;
-        try {
-          logLine(join(root, '.agents'), 'watch', team.orchestrator,
-            `${seatName}: unread mail is unknown because ${relative(root, folder)} could not be read`, new Date(atMs));
-          unreadableMailLogged.add(folder);
-        } catch { /* The log is best effort. */ }
-      }
-      return mail.kind === 'unread';
+    }, {
+      base: team.workspace.base,
+      mail(mailDir, context, excluded) {
+        const mail = probeUnreadWork(mailDir, context, input.home ?? homedir(), excluded);
+        for (const folder of mail.unreadable) {
+          if (unreadableMailLogged.has(folder)) continue;
+          try {
+            logLine(join(root, '.agents'), 'watch', team.orchestrator,
+              `${seatName}: unread mail is unknown because ${relative(root, folder)} could not be read`, new Date(atMs));
+            unreadableMailLogged.add(folder);
+          } catch { /* The log is best effort. */ }
+        }
+        return mail.kind === 'unread';
+      },
     });
   }
 

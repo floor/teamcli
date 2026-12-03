@@ -51,7 +51,8 @@
             "created",
             "removed",
             "record-gone",
-            "pulled"
+            "pulled",
+            "dry-run"
           ]
         },
         "action_summary": {

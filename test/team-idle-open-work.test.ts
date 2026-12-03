@@ -3,6 +3,7 @@
 // main orchestrator is told once per idle episode, with what is open. A seat working again starts a
 // new episode. A team with no open work, a team with a seat at work, and the entity's own main team
 // (whose lead is the orchestrator to tell) send nothing. Homes, registries and screens are synthetic.
+import { execFileSync } from 'node:child_process';
 import { afterEach, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,7 +16,9 @@ import { GENERAL_BRIEF_SHA256, generalBriefRecord } from '../src/launch/general-
 import { probeUnreadWork } from '../src/mcp/inbox.ts';
 import { signRecord } from '../src/send/record.ts';
 import { emptySession, updateState } from '../src/state.ts';
-import { createSeatStatusEngine, type StatusClimb, type StatusSource } from '../src/watch/status-events.ts';
+import { createSeatStatusEngine, seatOpenWorkOnDisk, type StatusClimb, type StatusSource } from '../src/watch/status-events.ts';
+
+import { gitEnv } from './helpers.ts';
 
 const MIN = 60_000;
 const T0 = Date.parse('2026-11-24T12:00:00.000Z');
@@ -198,6 +201,47 @@ test('the unread-work probe stops examining candidates after the first verified 
   expect(result).toEqual({ kind: 'unread', unreadable: [] });
   expect(examined).toBe(1);
 });
+
+for (const state of ['clean', 'dirty', 'unpushed', 'local-only', 'published', 'claimed', 'mail'] as const) {
+  test(`team-idle worktree: ${state}`, async () => {
+    const at = world();
+    const git = (cwd: string, ...args: string[]) => execFileSync('git', [
+      '-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args,
+    ], { cwd, env: gitEnv(), stdio: 'pipe' });
+    git(at.root, 'init', '-q', '-b', 'main');
+    git(at.root, 'commit', '-q', '--allow-empty', '-m', 'base');
+    if (state !== 'local-only') git(at.root, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    const checkout = join(at.root, '..', 'tree');
+    git(at.root, 'worktree', 'add', '-q', '-b', 'task/tree', checkout);
+    updateState(join(at.root, '.agents'), (record) => {
+      const session = record.sessions.crew ??= emptySession();
+      session.worktrees.tree = { path: '../tree', branch: 'task/tree', seat: 'worker-1', setup: 'ok' };
+    });
+    if (state === 'dirty') writeFileSync(join(checkout, 'draft'), 'changes');
+    if (state === 'unpushed' || state === 'local-only' || state === 'published') {
+      git(checkout, 'commit', '-q', '--allow-empty', '-m', 'work on the branch');
+      if (state === 'published') git(checkout, 'update-ref', 'refs/remotes/origin/task/tree', 'HEAD');
+    }
+    if (state === 'claimed') {
+      writeFileSync(join(at.root, '.agents', 'events.jsonl'), `${JSON.stringify({ kind: 'work.claimed', seat: 'worker-1' })}\n`);
+    }
+    if (state === 'mail') writeSignedMail(at, mailFolder(at.root));
+
+    const climbs: StatusClimb[] = [];
+    const engine = engineOf(at, { now: T0 }, () => false, climbs);
+    await engine.observe('lead', 'idle', T0, 'p0', '');
+    await engine.observe('worker-1', 'idle', T0, 'p1', '');
+    await engine.tick(T0 + 10 * MIN);
+    const reason = {
+      clean: '', dirty: 'uncommitted files', unpushed: 'unpushed commits', 'local-only': 'unpushed commits',
+      published: '', claimed: 'an open work claim', mail: 'unread mail',
+    }[state];
+    expect(idleNotices(climbs).map((climb) => climb.text)).toEqual(reason === '' ? []
+      : [`crew: every seat, the lead included, has been idle for 10 minutes with open work: worker-1 (${reason})`]);
+    // The alarm is a separate reading from the guards for an assigned seat.
+    if (state === 'clean') expect(seatOpenWorkOnDisk(at.root, 'crew', 'worker-1', T0)).toBe('an assigned worktree');
+  });
+}
 
 test('every seat idle past team_idle with open work: the entity\'s orchestrator is told once, with what is open', async () => {
   const at = world();

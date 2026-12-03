@@ -20,13 +20,14 @@ stops the record instead.
 
 ## Synopsis
 
-    team remove <name> [--keep] [--abandon] [--session <name>] [--file <path>] [--json]
-    team remove <name> --client <grant-file> --key <client-key> --team <team> [--json]
+    team remove <name> [--dry-run] [--keep] [--abandon] [--session <name>] [--file <path>] [--json]
+    team remove <name> --client <grant-file> --key <client-key> --team <team> [--dry-run] [--json]
 
 ## Flags
 
 | Flag | Value | Effect |
 | --- | --- | --- |
+| `--dry-run` | — | check the caller and seat, then preview whether the seat would be stopped, removed or left running. No pane, registry or file changes |
 | `--keep` | — | leave the seat in the file with `stopped: true`: `team up` leaves it out; `team restart <name>` brings it back, clears the mark and launches it again (the owner, or the team's `leads` seat), and `team add <name>` also starts it again. On the orchestrator's or the operator's seat it is a swap: the file is not edited, the state records the swap, and `team add <name>` starts the new agent |
 | `--abandon` | — | the owner's: close the workspace of a seat that can't be asked, typing nothing into it |
 | `--session` | `<name>` | the herdr session, instead of `team.session`; the owner's alone |
@@ -103,7 +104,8 @@ seat.
 `--json` prints the `team.error` document on stdout — its `id` is the contract row for that
 refusal (`remove.caller`, `remove.busy`, `remove.edit`, …) — and nothing on stderr; a stop that
 could not be completed is `remove.stop-failed` (`remove.no-launch` when the call cannot reach
-herdr at all).
+herdr at all). A preview returns `dry_run: true`, `status: "dry-run"`, and the
+proposed action in `action_summary`. The real run also checks the live process before stopping it.
 
 ## Example
 
