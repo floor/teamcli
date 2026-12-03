@@ -1,5 +1,5 @@
-// A whole team idle with open work: when every seat that is not stopped, parked or a person's,
-// lead included, has been idle for `watch.team_idle` and some seat still has open work, the entity's
+// A whole team idle with open work: when every automated seat that is neither stopped, parked
+// nor paused, lead included, has been idle for `watch.team_idle` and some seat still has open work, the entity's
 // main orchestrator is told once per idle episode, with what is open. A seat working again starts a
 // new episode. A team with no open work, a team with a seat at work, and the entity's own main team
 // (whose lead is the orchestrator to tell) send nothing. Homes, registries and screens are synthetic.
@@ -343,4 +343,26 @@ test('a seat the native gate will not type into is judged by its status; one a p
     await engine.tick(T0 + 10 * MIN);
     expect(idleNotices(climbs), scene).toHaveLength(scene === 'held, quiet' ? 1 : 0);
   }
+});
+
+test('the idle alarm leaves paused unread mail out until the seat resumes', async () => {
+  const at = world();
+  const clock = { now: T0 };
+  const climbs: StatusClimb[] = [];
+  const dir = join(at.root, '.agents');
+  writeSignedMail(at, mailFolder(at.root));
+  const engine = engineOf(at, clock, () => false, climbs);
+  await engine.observe('lead', 'idle', T0, 'p0', '');
+  await engine.observe('worker-1', 'idle', T0, 'p1', '');
+  updateState(dir, (state) => {
+    state.seat_pauses = { 'worker-1': { by: 'lead', at: new Date(T0 + MIN).toISOString(), stops: [{ seat: 'worker-1', stage: 'ready' }] } };
+  });
+  clock.now = T0 + 10 * MIN;
+  await engine.tick(clock.now);
+  expect(idleNotices(climbs)).toEqual([]);
+
+  updateState(dir, (state) => { delete state.seat_pauses; });
+  clock.now += MIN;
+  await engine.tick(clock.now);
+  expect(idleNotices(climbs).map((notice) => notice.text)).toEqual([expect.stringContaining('worker-1 (unread mail)')]);
 });
