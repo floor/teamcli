@@ -2,12 +2,13 @@ import { execFileSync } from 'node:child_process';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { approvalDifferences, approvalOf } from '../src/approve/approval.ts';
 import { ownerSeatPinFile } from '../src/client/owner-pin-path.ts';
 import { runInit, skeleton } from '../src/commands/init.ts';
 import { runForget } from '../src/commands/forget.ts';
 import { runConfig } from '../src/commands/config.ts';
+import { bootstrapRecordProblem } from '../src/config/team-bootstrap.ts';
 import { runUp, type UpSources } from '../src/commands/up.ts';
 import { writeDevelopmentMode } from '../src/development_mode.ts';
 import { writePolicySet } from '../src/policy/sources.ts';
@@ -280,6 +281,83 @@ test.each(['normal', 'interrupted'] as const)('unused-skeleton retirement permit
   const init = testIo(root, lead);
   expect(await runInit([], init, home, undefined, initSources), init.err).toBe(0);
   expect(getTeam(home, id)?.bootstrap?.agent).toBe(findAgent(home, { team: teamIdOf(origin.root), seat: 'lead' })?.id);
+}));
+
+test('bootstrap reuses an exact same-entity launch and records only verified Git worktrees', () => underRegistry(async () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'team-bootstrap-worktree-')));
+  dirs.push(base);
+  const home = join(base, 'home');
+  const workspace = join(base, 'workspace');
+  const launch = 'zsh ~/.config/team/floor/tools/as-account.sh codex -m gpt-6.2-sol -c model_reasoning_effort=medium';
+  createTeamInHome(workspace, home, 'origin', makeTeamYaml({ project: 'origin', entity: 'floor', session: 'origin' }));
+  const sourceText = makeTeamYaml({ project: 'source', entity: 'floor', session: 'source' });
+  const source = createTeamInHome(workspace, home, 'source', sourceText.replace(
+    '    name: builder-1\n    label: builder-1\n    cli: claude-code\n    vendor: anthropic\n    model: Claude Opus\n    version: "5.5"\n    launch: claude --model claude-opus-5-5',
+    `    name: builder-1\n    label: builder-1\n    cli: codex\n    vendor: openai\n    model: GPT Sol\n    version: "6.2"\n    effort: medium\n    launch: ${launch}`,
+  ), 100);
+  intoRegistry(source.root, home);
+  pinnedLocalFast(workspace, home, false);
+  const root = join(workspace, 'new-team');
+  const tree = join(workspace, 'linked seat');
+  const unrelated = join(workspace, 'unrelated');
+  const git = (cwd: string, ...words: string[]) => execFileSync('git', words, { cwd, env: gitEnv() });
+  execFileSync('git', ['init', '-q', root], { env: gitEnv() });
+  git(root, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'initial', '--allow-empty');
+  git(root, 'worktree', 'add', '-q', '-b', 'seat', tree);
+  git(workspace, 'clone', '-q', root, unrelated);
+  const caller: Caller = { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'origin' };
+  const init = testIo(root, caller);
+  expect(await runInit([], init, home, undefined, { loggedIn: () => true, now: () => NOW }), init.err).toBe(0);
+  const seat = {
+    role: 'orchestrator', name: 'orchestrator', leads: true, model_from: 'launcher',
+    mode: 'shared', inbound: 'accept', delivery_order: ['typed', 'mcp-inbox'],
+    cli: 'codex', vendor: 'openai', model: 'GPT Sol', version: '6.2', effort: 'medium', launch, cwd: relative(root, tree),
+  };
+  const edit = async (rows: object[]) => {
+    const io = testIo(root, caller);
+    const code = await runConfig(['set', 'seats', JSON.stringify(rows)], io, { home, now: () => NOW });
+    return { code, err: io.err };
+  };
+  for (const [extra, expected] of [
+    [{ launch: launch.replace(' -m ', '  -m ') }, 'live team record'],
+    [{ launch: `${launch} --new-flag` }, 'live team record'],
+    [{ model: 'GPT Terra' }, 'live team record'],
+    [{ cwd: relative(root, unrelated) }, 'a Git worktree'],
+    [{ access: 'write' }, 'seat capabilities'],
+  ] as const) {
+    const refused = await edit([{ ...seat, ...extra }]);
+    expect(refused.code, refused.err).toBe(2);
+    expect(refused.err).toContain(expected);
+  }
+  upsertTeam(home, teamIdOf(source.root), { lifecycle: 'stopped' });
+  expect((await edit([seat])).err).toContain('live team record');
+  upsertTeam(home, teamIdOf(source.root), { lifecycle: 'running', entity: 'other' });
+  expect((await edit([seat])).err).toContain('live team record');
+  upsertTeam(home, teamIdOf(source.root), { entity: 'floor' });
+  const saved = await edit([seat]);
+  expect(saved.code, saved.err).toBe(0);
+  const loaded = loadTeamFile(root, { home });
+  if (!loaded.ok) throw new Error(JSON.stringify(loaded.errors));
+  expect(loaded.team.trust.slice(2)).toEqual([tree]);
+  const enrollment = getTeam(home, teamIdOf(root))?.bootstrap;
+  expect(enrollment).toBeDefined();
+  const launchCheck = () => bootstrapRecordProblem({ home, root, team: loaded.team, text: loaded.text, enrollment: enrollment!, now: NOW }, { checkSeats: true });
+  expect(launchCheck()).toBeNull();
+  const rules = testIo(root, caller);
+  expect(await runConfig(['set', 'rules', '["Run the tests."]'], rules, { home, now: () => NOW }), rules.err).toBe(0);
+  const trust = testIo(root, caller);
+  expect(await runConfig(['set', 'trust', JSON.stringify([tree, unrelated])], trust, { home, now: () => NOW })).toBe(1);
+  const setTrust = (folders: string[]) => runConfig(['set', 'trust', JSON.stringify(folders)], testIo(root, owner), { home, now: () => NOW });
+  expect(await setTrust([...loaded.team.trust, unrelated])).toBe(0);
+  expect((await edit([{ ...seat, cwd: '.' }])).err).toContain('owner changed the trust list');
+  expect(await setTrust(loaded.team.trust)).toBe(0);
+  git(root, 'worktree', 'remove', tree);
+  expect(launchCheck()).toContain('a Git worktree');
+  const changed = await edit([{ ...seat, cwd: '.' }]);
+  expect(changed.code, changed.err).toBe(0);
+  const reread = loadTeamFile(root, { home });
+  if (!reread.ok) throw new Error(JSON.stringify(reread.errors));
+  expect(reread.team.trust.slice(2)).toEqual([]);
 }));
 
 async function exerciseBootstrap() {

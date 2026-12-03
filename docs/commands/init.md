@@ -13,6 +13,13 @@ a sibling of the caller’s registered checkout. A machine with a remote owner p
 verified `local-fast` switch. Restore and combined creation and launch use their existing
 admission paths.
 
+On a `local-fast` skeleton the initiating lead can set rules and seats, then start the new
+lead. A seat can use a shipped launcher or reuse an identical entity-wrapper launch from a
+running team registered to the same entity on this machine. Model, account and role-effort
+limits still apply. A declared start folder outside the checkout must be an existing Git
+worktree of that repository. The seat edit records those exact folders in the team's trust
+list, and the start checks the worktrees again.
+
 On the legacy `file` source (`team-config.source: file`, deprecated and kept for tests and
 snapshots), it writes `.agents/team.yaml` instead, and the examples below show that source.
 

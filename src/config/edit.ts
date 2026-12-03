@@ -48,7 +48,7 @@ import type { ConfigSources } from '../commands/config.ts';
 import { hostedCommit } from '../host/request-scope.ts';
 import { effortInput, launchEffortWord, writeSeatSettings } from './seat-effort.ts';
 import { modelInput } from './seat-model.ts';
-import { bootstrapRecordProblem, teamBootstrapOf } from './team-bootstrap.ts';
+import { checkBootstrapRecord, teamBootstrapOf } from './team-bootstrap.ts';
 
 function realRoot(cwd: string): string {
   return findRoot(cwd) ?? resolve(cwd);
@@ -393,12 +393,16 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
   // A nickname this write newly sets is held to the entity's `names.unique` word, before the
   // record is touched: the same check for an owner's set, an edit and a general grant. A file
   // that does not validate is left to the writer below, whose refusal names its own problems.
-  const namesAfter = validateTeamFile(next, { home, root });
+  let namesAfter = validateTeamFile(next, { home, root });
   if (bootstrap !== null && namesAfter.ok) {
-    const why = bootstrapRecordProblem({
+    const checked = checkBootstrapRecord({
       home, root, team: namesAfter.team, text: next, enrollment: bootstrap.enrollment, now: sources.now?.() ?? new Date(),
-    }, { checkSeats: path[0] === 'seats' });
-    if (why !== null) return usageRefused(io, json, why, usage);
+    }, { checkSeats: path[0] === 'seats', ...(path[0] === 'seats' ? { previousTeam: bootstrap.team } : {}) });
+    if (!checked.ok) return usageRefused(io, json, checked.why, usage);
+    if (checked.text !== next) {
+      next = checked.text;
+      namesAfter = validateTeamFile(next, { home, root });
+    }
   }
   if (namesAfter.ok) {
     const namesBefore = validateTeamFile(text, { home, root });
@@ -438,7 +442,8 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
   // naming lock (src/registry/names.ts:withNamingLock): a name another checkout took between the
   // check above and this write is refused, never published twice.
   const bootstrapLock = bootstrap === null ? null : acquireRunLock(join(root, '.agents'), bootstrap.team.session);
-  const write = () => withNamingLock(home, () => {
+  type LockedWrite = ReturnType<typeof writeTeamText> | { conflict: true } | { taken: string } | { bootstrapRefused: string };
+  const write = (): LockedWrite => withNamingLock(home, () => {
     if (bootstrap !== null && teamBootstrapOf({ home, root, team: bootstrap.team }, rawIo) === null) {
       return { conflict: true as const };
     }
@@ -449,6 +454,12 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
       disk = readTeamText(file, { home, env });
     } catch {}
     if (disk !== text) return { conflict: true as const };
+    if (bootstrap !== null && namesAfter.ok) {
+      const checked = checkBootstrapRecord({
+        home, root, team: namesAfter.team, text: next, enrollment: bootstrap.enrollment, now: sources.now?.() ?? new Date(),
+      }, { checkSeats: path[0] === 'seats' });
+      if (!checked.ok) return { bootstrapRefused: checked.why };
+    }
     if (namesAfter.ok) {
       const again = validateTeamFile(text, { home, root });
       const names = nicknameChangeGate({ home, teamId: teamIdOf(root), root, before: again.ok ? again.team : null, after: namesAfter.team });
@@ -465,7 +476,7 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
     }
     return wrote;
   });
-  const locked = (() => {
+  const locked: LockedWrite = (() => {
     if (bootstrapLock !== null && 'held' in bootstrapLock) return { conflict: true as const };
     try {
       return write();
@@ -486,6 +497,9 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
     refuse(io, json, 'config', { id: 'config.name-taken', message: locked.taken, repair: null });
     // exit: config.name-taken
     return 1;
+  }
+  if ('bootstrapRefused' in locked) {
+    return usageRefused(io, json, locked.bootstrapRefused, usage);
   }
   const wrote = locked;
   if (!wrote.ok) {
