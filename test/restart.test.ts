@@ -3668,6 +3668,32 @@ describe('team restart resumes the seat\'s own recorded session', () => {
   });
 
   test('a restored Antigravity wrapper keeps --conversation=<id> on the forwarded launch line', async () => {
+    const neonIdle = AGY_IDLE.replaceAll('Gemini 3.8 Flash', 'Gemini 4 Neon').replace('(High)', '(Medium)').replace('· high', '· medium');
+    const launch = 'zsh /home/owner/as-floor.sh agy --model gemini-4-neon-medium';
+    const { fixture, run } = seeded({
+      registry: AGY_CONVERSATION,
+      cli: 'antigravity',
+      model: 'Gemini Neon',
+      version: '4',
+      yaml: AGY_TEAM_YAML.replace('Gemini Flash', 'Gemini Neon').replace('3.8', '4').replace('    launch: agy', `    launch: ${launch}`),
+      launch,
+      workerSession: AGY_CONVERSATION,
+      launched: true,
+      foregroundArgv0: 'agy',
+      newPaneScreen: neonIdle,
+    });
+    run.sources.upLaunch.processInfo = () => ({ shell: 101, foreground: [201] });
+    run.sources.doctor = { ...run.sources.doctor, version: () => '1.4.2' };
+    run.sources.screenText = () => neonIdle;
+    const io = testIo(fixture.root, { kind: 'owner' });
+
+    expect(await runRestart(['worker'], io, run.sources), io.err + io.out).toBe(0);
+    expect(run.did.runs.join('\n')).toContain(
+      `AGENT_UNATTENDED=1 ${launch} --conversation=${AGY_CONVERSATION} --dangerously-skip-permissions`,
+    );
+  });
+
+  test('a restored Antigravity wrapper on retired Flash refuses before closing its pane', async () => {
     const launch = 'zsh /home/owner/as-floor.sh agy --model gemini-3.8-flash';
     const { fixture, run } = seeded({
       registry: AGY_CONVERSATION,
@@ -3683,14 +3709,13 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     });
     run.sources.upLaunch.processInfo = () => ({ shell: 101, foreground: [201] });
     run.sources.doctor = { ...run.sources.doctor, version: () => '1.4.2' };
-    run.sources.screenText = (_session, pane) =>
-      pane === 'pane-old' ? AGY_IDLE : AGY_IDLE;
+    run.sources.screenText = () => AGY_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
 
-    expect(await runRestart(['worker'], io, run.sources)).toBe(0);
-    expect(run.did.runs.join('\n')).toContain(
-      `AGENT_UNATTENDED=1 ${launch} --conversation=${AGY_CONVERSATION} --dangerously-skip-permissions`,
-    );
+    expect(await runRestart(['worker'], io, run.sources)).toBe(1);
+    expect(io.err + io.out).toContain('Gemini 3.8 Flash is retired');
+    expect(run.did.closed).not.toContain('ws-old');
+    expect(run.did.runs).toEqual([]);
   });
 
   test('a restored Grok seat is proven by the registry binding and resumes that conversation through its launcher', async () => {

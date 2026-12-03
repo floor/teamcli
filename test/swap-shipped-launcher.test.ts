@@ -11,9 +11,10 @@ test('grok-build takes Grok 4.7 by default and a --version over it', () => {
   expect(shippedRecipe('grok-build', { version: '5' }, seat)).toMatchObject({ version: '5', display: 'Grok 5' });
 });
 
-test('codex takes GPT Sol 6.1, antigravity Gemini Argon 4 at high effort', () => {
+test('codex takes GPT Sol 6.1, antigravity Gemini Neon 4 at high effort', () => {
   expect(shippedRecipe('codex', {}, seat)).toMatchObject({ cli: 'codex', vendor: 'openai', model: 'GPT Sol', version: '6.1', launcher: 'codex' });
-  expect(shippedRecipe('antigravity', {}, seat)).toMatchObject({ cli: 'antigravity', vendor: 'google', model: 'Gemini Argon', version: '4', effort: 'high', launch: 'agy' });
+  expect(shippedRecipe('antigravity', {}, seat)).toMatchObject({ cli: 'antigravity', vendor: 'google', model: 'Gemini Neon', version: '4', effort: 'high', launch: 'agy' });
+  expect(shippedRecipe('antigravity', { model: 'Gemini Argon' }, seat)).toMatchObject({ why: 'Gemini 4 Argon is retired; choose a current Antigravity model' });
 });
 
 test('claude-code keeps the seat\'s own model on the same vendor, and asks for one on another', () => {

@@ -53,6 +53,7 @@ import { hostedWatchCheckNotes, hostedWatchDifferences, hostedWatchRunning, pane
 import { currentTeam } from '../file/current.ts';
 import { leftoverDifferences, leftoverNote } from '../file/team-config.ts';
 import { declaredModel } from '../file/model.ts';
+import { retiredModelDeclaration } from '../profiles/model-retirements.ts';
 import { isParseError, TEAM_FILE } from '../file/load.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import { isLeadSeat, relaunchRepair } from '../file/sections/lead.ts';
@@ -770,6 +771,14 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
     // names no entity, and an unreadable value say nothing here.
     ...ownerReplyDifferences(team, root, sources.home, sources.now()),
     ...modelRule.differences,
+    ...team.seats.flatMap((seat): Difference[] => {
+      const retired = retiredModelDeclaration(seat.cli, seat.model, seat.version);
+      return retired === null ? [] : [{
+        what: `${seat.name}: declares ${retired}, which Antigravity retired`,
+        repair: `use team config set to choose a current model for ${seat.name}`,
+        who: "the team's lead",
+      }];
+    }),
     // The nightly harness's latest per-leg result: a class over its send-to-read target, a lost
     // message, or a result older than a day. A team that has not run draws nothing.
     ...pingpongLegDifferences(dir, sources.now()),

@@ -1,5 +1,6 @@
 // The direct preset form. It keeps the queued model-rule form's stop/launch engine, but
 // installs a whole recipe at once and never borrows the old conversation's session id.
+import { retiredModelDeclaration } from '../profiles/model-retirements.ts';
 import { isShippedLauncher } from '../launchers/shipped.ts';
 import { homedir } from 'node:os';
 import { dirname } from 'node:path';
@@ -68,7 +69,10 @@ export function shippedRecipe(name: string, choice: ShippedChoice, seat: Seat): 
     case 'antigravity': {
       const vendor = choice.vendor ?? 'google';
       if (vendor !== 'google') return { why: 'antigravity runs Gemini models only through this launcher' };
-      return { cli: 'antigravity', vendor, ...pick('Gemini Argon', '4'), launch: 'agy', launcher: name, effort: effort ?? 'high' };
+      const model = pick('Gemini Neon', '4');
+      const retired = retiredModelDeclaration('antigravity', model.model, model.version);
+      if (retired !== null) return { why: `${retired} is retired; choose a current Antigravity model` };
+      return { cli: 'antigravity', vendor, ...model, launch: 'agy', launcher: name, effort: effort ?? 'high' };
     }
     case 'vibe':
       if (choice.vendor !== undefined && choice.vendor !== 'mistral') return { why: 'vibe runs Mistral models only' };
