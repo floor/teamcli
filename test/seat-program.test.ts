@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { installSeatProgram, seatProgramPath, seatRunner, SEAT_GUARD } from '../src/launch/seat-program.ts';
+import { recordInstalledProgram } from '../src/daemon/runtime-entry.ts';
 import { missingInboxFiles } from '../src/check/inbox-program.ts';
 import { shellQuote } from '../src/profiles/profile.ts';
 
@@ -34,6 +35,7 @@ test('one live hook and inbox command survive the removal of both the old packag
   const active = join(home, '.local/node/lib/node_modules/team');
   const original = packageAt(old, 'old');
   const replacement = packageAt(active, 'current');
+  expect(recordInstalledProgram(home, { root: old, entry: original })).toBe(true);
   expect(installSeatProgram(home, original)).toBe(true);
   const fixed = seatRunner(home, original);
   expect(seatRunner(home, replacement)).toEqual(fixed);
@@ -61,7 +63,7 @@ test('the publisher refuses a symlink at the stable runner path', () => {
 
 test('a bundled executable for an unavailable interpreter does not hide a working Bun', () => {
   const home = scratch();
-  const pkg = join(home, 'package');
+  const pkg = join(home, '.local/node/lib/node_modules/team');
   const cli = packageAt(pkg, 'working');
   const unusable = join(pkg, 'node_modules/@oven/bun-aaa-other-platform/bin/bun');
   mkdirSync(dirname(unusable), { recursive: true });
@@ -70,6 +72,16 @@ test('a bundled executable for an unavailable interpreter does not hide a workin
   const runner = seatRunner(home, cli);
   const result = spawnSync(runner.command, [runner.entry, 'mcp', '--help'], { encoding: 'utf8' });
   expect({ status: result.status, stdout: result.stdout }).toEqual({ status: 0, stdout: 'working\nmcp\n--help\n' });
+});
+
+test('a checkout build cannot select its own program for the account runner', () => {
+  const home = scratch();
+  const checkout = packageAt(join(home, 'worktree'), 'checkout');
+  packageAt(join(home, '.local/node/lib/node_modules/team'), 'account-install');
+  expect(installSeatProgram(home, checkout)).toBe(true);
+  const runner = seatRunner(home, checkout);
+  const result = spawnSync(runner.command, [runner.entry, 'mcp', '--help'], { encoding: 'utf8' });
+  expect({ status: result.status, stdout: result.stdout }).toEqual({ status: 0, stdout: 'account-install\nmcp\n--help\n' });
 });
 
 test('check reads the recorded Codex MCP words and reports only files for the named seat', () => {

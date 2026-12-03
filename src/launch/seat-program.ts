@@ -23,10 +23,10 @@ export function seatRunner(home: string = homedir(), cli = entry): { command: st
     : { command: '/bin/sh', entry: seatProgramPath(home) };
 }
 
-function packageRoots(home: string, cli: string): string[] {
-  const current = namesRuntimeCopy(cli) ? readInstalledProgram(home)?.root : dirname(dirname(cli));
+function packageRoots(home: string): string[] {
+  const installed = readInstalledProgram(home)?.root;
   return [...new Set([
-    ...(current === undefined ? [] : [current]),
+    ...(installed === undefined || namesRuntimeCopy(installed) ? [] : [installed]),
     join(home, '.local/node/lib/node_modules/team'),
     join(home, '.local/lib/node_modules/team'),
     '/opt/homebrew/lib/node_modules/team',
@@ -36,18 +36,17 @@ function packageRoots(home: string, cli: string): string[] {
   ])];
 }
 
-/** Resolve the package and Bun using absolute paths. Only a missing prerequisite selects the
- * next installation. The chosen program keeps stdin, stdout, cwd, argv and its exit status. */
-function scriptFor(home: string, cli: string): string {
+/** Only account install locations can select the package and Bun. A CLI run from a checkout
+ * cannot nominate the program other seats execute. The chosen program keeps its I/O and argv. */
+function scriptFor(home: string): string {
   const interpreters = [join(home, '.bun/bin/bun'), '/opt/homebrew/bin/bun', '/usr/local/bin/bun', '/usr/bin/bun'];
-  if (!namesRuntimeCopy(process.execPath)) interpreters.push(process.execPath);
   return `#!/bin/sh
 target=cli.js
 if [ "${'${1-}'}" = ${SEAT_GUARD} ]; then
   target=launch/command-guard-hook.js
   shift
 fi
-for pkg in ${packageRoots(home, cli).map(shellQuote).join(' ')}; do
+for pkg in ${packageRoots(home).map(shellQuote).join(' ')}; do
   [ -f "$pkg/dist/$target" ] && [ -r "$pkg/dist/$target" ] || continue
   for bun in "$pkg"/node_modules/@oven/bun-*/bin/bun "${'${pkg%/*}'}"/@oven/bun-*/bin/bun; do
     [ -f "$bun" ] && [ -x "$bun" ] || continue
@@ -76,7 +75,7 @@ export function installSeatProgram(home: string = homedir(), cli = entry): boole
   if (cli.endsWith('.ts')) return true;
   const path = seatProgramPath(home);
   const folder = dirname(path);
-  const content = scriptFor(home, cli);
+  const content = scriptFor(home);
   const owner = process.getuid?.();
   try {
     for (const dir of [join(home, '.config'), machineConfigDir(home), folder]) {
