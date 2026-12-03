@@ -149,6 +149,8 @@ export type SeatObservation = {
   // A box that reads as unsent and holds exactly a line TeamCLI typed (src/watch/own-box.ts): its
   // own leftover, never a person's draft. Absent for every other screen.
   ownBox?: 'exit' | 'wake' | 'rules';
+  /** First observation of these unchanged, readable input rows, in this watch process. */
+  draftSince?: number;
   // The seat's settings file does not run the current command guard (src/launch/guard-check.ts):
   // the sentence for its lead. Absent when it does, or when the caller did not read it.
   guardProblem?: string;
