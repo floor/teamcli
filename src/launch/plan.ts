@@ -1499,8 +1499,8 @@ export function upPlan(input: UpInput): Step[] {
     const asChannel = { ...seat, ...(declinesChannel ? { channelOff: true as const } : {}) };
     const bootstrapProject = input.bootstrapLead === seat.name && declaredChannelSeat !== undefined
       && claudeChannelSeat(declaredChannelSeat) && samePlace(resolve(input.root, declaredChannelSeat.cwd), input.root);
-    const channelFallback = input.team === undefined || bootstrapProject ? undefined : channelLaunchFallback(
-      input.team, { ...asChannel, cwd: declaredChannelSeat?.cwd ?? seat.cwd }, input.root, input.home,
+    const channelFallback = input.team === undefined ? undefined : channelLaunchFallback(
+      input.team, { ...asChannel, cwd: declaredChannelSeat?.cwd ?? seat.cwd }, input.root, input.home, bootstrapProject,
     );
     const channelPlace = channelFallback === undefined && claudeChannelSeat(asChannel) && input.home !== undefined && input.team !== undefined
       ? channelStart(asChannel, input.root, lobbyOf(input.home, input.root, input.team), isLeadSeat(input.team, seat.name))

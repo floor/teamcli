@@ -55,8 +55,9 @@ import { recordWhat, cleanRecord, classificationOf, type Classification, type Fi
 import type { LobbyRefusal } from '../lobby/gate.ts';
 import type { InboxRegistration } from '../mcp/register.ts';
 import { channelLaunchEnabled, withoutChannel } from '../mcp/channel.ts';
+import { freshFolderTrustChoice } from './fresh-folder-trust.ts';
 import { channelDialogAnswerLine, channelDialogFor, teamInboxChannel } from './channel-dialog.ts';
-import { prepareChannelConfig } from '../mcp/launch-config.ts';
+import { prepareChannelConfig, type FreshChannelFolder } from '../mcp/launch-config.ts';
 import { featureDialog, featureDialogClose } from './reboot.ts';
 import type { SeatState, WaitingRecord } from '../state.ts';
 import { continuitySessionOf } from '../registry/resume.ts';
@@ -189,6 +190,8 @@ export type Host = {
    * ever answered by a launch.
    */
   channelDialog?: 'answer' | 'leave';
+  /** The placed lead's normal launch may confirm only a folder this run created. */
+  trustFreshLobby?: true;
   /** The one key that answers that dialog: Enter, which confirms its marked first option.
    *  Absent: `pressEnter`, where the host has it; a host with neither answers nothing. */
   channelDialogKey?(session: string, pane: string): boolean | Promise<boolean>;
@@ -1301,6 +1304,9 @@ export async function executePlan(
   const launchedThisRun = new Set<string>();
   // The seats whose development-channels dialog this run's wait has already answered: a second
   // showing in the same launch is never answered, and the wait stops at it as at any dialog.
+  const freshFolders = new Map<string, FreshChannelFolder>();
+  const trustSelection = new Map<string, string>();
+  const trustAnswered = new Set<string>();
   const channelDialogAnswered = new Set<string>();
   const finishReady = (seat: string) => {
     ready.add(seat);
@@ -1387,6 +1393,35 @@ export async function executePlan(
     }
     host.log(seat, channelDialogAnswerLine(channel));
     hold(seat, `${seat}: ${channelDialogAnswerLine(channel)}\n`);
+    return true;
+  };
+
+  const advanceFolderTrust = (seat: string, pane: string, processNames: readonly string[]): boolean => {
+    const folder = freshFolders.get(seat);
+    const workspace = created.get(seat)?.workspace;
+    const shell = launchShells.get(seat);
+    if (!host.trustFreshLobby || folder === undefined || workspace === undefined || shell?.born == null
+      || trustAnswered.has(seat) || !launchedThisRun.has(seat) || reusedPanes.has(seat)
+      || host.sendKey === undefined || host.pressEnter === undefined) return false;
+    const agents = host.agentList?.(session) ?? null;
+    const panes = host.workspacePanes?.(session, workspace);
+    if (agents === null || agents.some((agent) => agent.pane === pane && agent.name !== null && agent.name !== seat)
+      || panes?.length !== 1 || panes[0] !== pane || host.paneCwd?.(session, pane) !== folder.path
+      || !folder.intact() || !guardRestore(seat)) return false;
+    const current = launchedIdentity(host.processInfo?.(session, pane, true), bornOf);
+    if (current?.shell !== shell.shell || bornOf(shell.shell) !== shell.born || current.cli_start === undefined
+      || current.cli_start.some((started) => started < shell.born!) || !reportedLiveAgent(host.foreground?.(session, pane) ?? null, processNames)) return false;
+    const proof = JSON.stringify(current.cli.map((pid, at) => [pid, current.cli_start![at]]).sort((a, b) => a[0]! - b[0]!));
+    const choice = freshFolderTrustChoice(host.paneText?.(session, pane) ?? null, folder.path, host.home);
+    const selected = trustSelection.get(seat);
+    if (selected === undefined && choice === 'exit') {
+      trustSelection.set(seat, proof);
+      return host.sendKey(session, pane, 'down');
+    }
+    if (selected !== proof || choice !== 'trust') return false;
+    trustAnswered.add(seat);
+    if (!host.pressEnter(session, pane)) return false;
+    host.log(seat, 'confirmed Claude Code’s trust dialog for its new TeamCLI lobby folder');
     return true;
   };
 
@@ -1764,7 +1799,10 @@ export async function executePlan(
               break;
             }
             noteChannelAside(op.seat, configured.reason);
-          } else configured.lease.release();
+          } else {
+            if (configured.freshFolder !== undefined) freshFolders.set(op.seat, configured.freshFolder);
+            configured.lease.release();
+          }
         }
         if (op.lobby && host.confirmLobby) {
           // The last look at the starting folder, with nothing between it and the create. The
@@ -2505,6 +2543,10 @@ export async function executePlan(
           if (kind === 'working' && op.readyWhileWorking !== undefined && inboxListenerUp(op.readyWhileWorking, session, op.seat, launchStarts.get(op.seat) ?? 0)) {
             outcome = 'idle';
             break;
+          }
+          if (kind === 'trust' && op.cli === 'claude-code' && advanceFolderTrust(op.seat, here.pane, processNames)) {
+            await sharedSleep(pollMs);
+            continue;
           }
           // Claude Code's development-channels question, on a line this run launched with the
           // team's inbox channel: the one dialog a launch answers (src/launch/channel-dialog.ts).

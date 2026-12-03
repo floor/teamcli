@@ -18,6 +18,23 @@ const SESSION = 'synthetic-session';
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
+test('the legacy DeepSeek provider script does not advertise an unproved channel', () => {
+  const w = world();
+  const launch = 'zsh ~/.config/team/floor/tools/as-account.sh zsh ~/.config/team/floor/tools/claude-deepseek.sh --dangerously-skip-permissions';
+  const reviewer = { ...w.team.seats.find((seat) => seat.name === 'glm')!, name: 'reviewer-1', launch };
+  const team = { ...w.team, seats: [...w.team.seats, reviewer] };
+  const steps = upPlan({
+    root: w.root, home: w.home, session: SESSION, sessionRunning: true, team,
+    seats: [{ ...planned(reviewer.name, launch), cwd: w.lobby, lobby: true }],
+    watchLabel: 'Watch', watchAlive: true,
+  });
+  const result = launchOf(steps, reviewer.name);
+  expect(result.command).toContain(launch);
+  expect(result.channelNotice).toContain('shipped Claude Code provider launcher');
+  expect(result.command).not.toContain('server:team-inbox');
+  expect(result.channel).toBeUndefined();
+});
+
 function world(treeMode?: number, legacyTrust = false) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'channel-default-')));
   dirs.push(base);

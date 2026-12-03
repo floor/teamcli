@@ -322,12 +322,11 @@ Before a seat starts, `up` pre-accepts its CLI's folder-trust question for the l
 or the project root (a seat that starts there), and for nothing else, in the record that CLI already
 reads: `projects[<folder>].hasTrustDialogAccepted` in `~/.claude.json` for Claude Code,
 `[projects."<folder>"] trust_level = "trusted"` in `~/.codex/config.toml` for Codex, the
-`trusted_folders.toml` table `grok --trust` writes, and the marker `cursor-agent --trust` writes. No
-key is ever typed into a pane for it. Antigravity has no such record, so nothing is written for it:
+`trusted_folders.toml` table `grok --trust` writes, and the marker `cursor-agent --trust` writes. Antigravity has no such record, so nothing is written for it:
 its launch carries the folder as trusted for that session only (`--settings`, never saved), and
 its dialog does not wait for the owner.
 
-One dialog a launch answers itself: Claude Code's development-channels warning. A Claude seat
+The launch can answer Claude Code’s development-channels warning. A Claude seat
 whose line carries the development-channels flag for the team's own inbox
 (`--dangerously-load-development-channels server:team-inbox`) is asked at every start whether that
 channel is for local development, and Claude Code offers no supported way to approve a named
@@ -337,8 +336,14 @@ on that seat's own pane (one the terminal host lists for no other seat, with the
 front), only for a line this run launched with that flag, and only when the screen is exactly that
 dialog naming that one channel. Each answer is logged with the seat, the channel and the time, and
 said under the seat's record. A second showing in the same wait is not answered: the wait stops at
-it as at any other dialog. No other dialog is answered, on any platform. `team restart`,
-`team reload` and `team add` launch the same way.
+it as at any other dialog. `team restart`, `team reload` and `team add` handle that notice the same way.
+
+A placed lead’s `team up` can also confirm the exact Claude Code workspace question for a
+private seat folder created by that launch. It verifies the displayed path, the generated inbox
+files and the pane’s process before selecting the trust row. It rechecks those proofs and reads
+the selected row before pressing Enter. A pre-existing folder or a different question follows
+the usual dialog path. Legacy DeepSeek provider scripts that cannot prove they forward Claude
+options are reported as having no channel. The shipped Claude Code provider launcher carries it.
 
 ## A create-grant's seat
 

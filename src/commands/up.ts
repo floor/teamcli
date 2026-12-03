@@ -5245,6 +5245,9 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       // The replacement's exit wait reads the same process table the plan did.
       alive: (pid) => sources.alive?.(pid) ?? pidAlive(pid),
       agentPanes: launch.agentPanes,
+      ...(ordinaryAdmitted && caller.kind === 'seat' && isLeadSeat(team, caller.name)
+        && standingOf(dir, session, caller).recordedPane === caller.pane
+        && delegated === null && clientUp === null ? { trustFreshLobby: true as const } : {}),
       agentList: launch.agents,
       ...(callerPane === undefined ? {} : { callerPane }),
       // The session's workspaces with their labels now; the pause compares the label of the pane's

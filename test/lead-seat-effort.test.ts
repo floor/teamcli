@@ -78,6 +78,37 @@ test('dry run previews both edits and one registry write survives a fresh read',
   expect(audit).toContain('"old":"high","new":"medium"');
 });
 
+test('a placed lead records a new wrapped Antigravity seat and its effort together', async () => {
+  const w = fixture();
+  const launch = 'zsh ~/.config/team/floor/tools/as-account.sh agy --model gemini-4-neon';
+  const row = { name: 'writer-1', role: 'writer', cli: 'antigravity', vendor: 'google',
+    model: 'Gemini Neon', version: '4', launch, effort: 'medium' };
+  const path = 'seats.writer-1';
+  const set = (effort: string) => ['set', path, JSON.stringify({ ...row, effort })];
+  const cap = writePolicySet(w.home, { level: 'team', target: teamIdOf(w.root), teamRoot: w.root,
+    name: 'seat-effort-max', value: 'writer=medium' }, { now: now() });
+  expect(cap.ok).toBe(true);
+  const old = w.text();
+  const options = { ...w.options, modelCatalogue: () => ['gemini-4-neon-medium'] };
+  const wider = testIo(w.root, lead);
+  expect(await runConfig(set('high'), wider, options)).not.toBe(0);
+  expect(wider.err).toContain('seat-effort-max of medium for writer');
+  expect(w.text()).toBe(old);
+  const yes = testIo(w.root, lead);
+  expect(await runConfig(set('medium'), yes, options), yes.err).toBe(0);
+  const stored = readTeamConfig(w.root, { home: w.home, env });
+  expect(stored.ok && stored.team.seats.find((seat) => seat.name === 'writer-1')).toMatchObject({
+    effort: 'medium', launch: `${launch}-medium`,
+  });
+});
+
+test('named Antigravity effort adds a suffix to the existing model ID through as-account', async () => {
+  const launch = 'zsh ~/.config/team/floor/tools/as-account.sh agy --model gemini-4-neon';
+  expect(seatEffortLine('antigravity', launch, 'medium', 'Gemini Neon', '4', 'google')).toMatchObject({
+    line: `${launch}-medium`, from: null, setting: '--model gemini-4-neon-medium',
+  });
+});
+
 test('a live effort with a different recorded CLI still saves the registry edit', async () => {
   const w = fixture();
   updateState(w.dir, (state) => { state.sessions.acme!.seats.worker = { stage: 'ready', pane: 'pane-worker', cli: 'claude-code',
