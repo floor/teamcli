@@ -5,11 +5,14 @@ import * as fs from 'node:fs';
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
+import { runRemove } from '../src/commands/remove.ts';
+import { beginSession } from '../src/sessions/registry.ts';
+import { updateState } from '../src/state.ts';
 import { readTeamConfig } from '../src/file/team-config.ts';
 import { executePlan, type Host } from '../src/launch/execute.ts';
 import { upPlan, type Step, type UpSeat } from '../src/launch/plan.ts';
 import { lobbyPretrustLine } from '../src/launch/pretrust.ts';
-import { planChannelPair, prepareChannelConfig, publishChannelPair } from '../src/mcp/launch-config.ts';
+import { planChannelPair, prepareChannelConfig, publishChannelPair, retireClosedChannelFolder } from '../src/mcp/launch-config.ts';
 import { readListener, writeListener } from '../src/mcp/inbox.ts';
 import { runMcpServe } from '../src/mcp/serve.ts';
 import { selfRunner } from '../src/mcp/register.ts';
@@ -223,6 +226,116 @@ test.each(['fresh folder', 'pre-existing folder', 'foreign path', 'replaced proc
     await executePlan(steps, SESSION, h.fake);
     const expected = scenario === 'fresh folder' ? ['down', 'enter'] : scenario === 'replaced process' ? ['down'] : [];
     expect(keys).toEqual(expected);
+  },
+);
+
+test.each([true, false])('failed fresh launch records folder retirement only when close succeeds (%s)', async (closed) => {
+  const w = world();
+  const h = host(w);
+  const cwd = join(w.lobby, 'alpha');
+  let now = 0;
+  Object.assign(h.fake, {
+    classify: () => 'trust',
+    paneText: () => h.command() ? 'trust this folder' : 'fixture % ',
+    paneCwd: () => cwd,
+    foreground: () => h.command() ? ['claude'] : ['zsh'],
+    agentList: () => [],
+    workspacePanes: () => ['pane-alpha'],
+    processInfo: () => ({ shell: 50001, foreground: h.command() ? [50002] : [50001] }),
+    processStartOf: (pid: number) => pid,
+    closeWorkspace: () => closed,
+    sessionStarted: (name: string, started: { pane: string; workspace?: string }) => {
+      const seat = w.team.seats.find((row) => row.name === name)!;
+      expect(beginSession({ home: w.home, root: w.root, team: w.team, session: SESSION, seat, pane: started.pane })).toHaveProperty('id');
+    },
+    drop: () => {
+      updateState(join(w.root, '.agents'), (state) => { delete state.sessions[SESSION]!.seats.alpha; });
+      return true;
+    },
+    now: () => now,
+    sleep: async (ms: number) => { now += ms; },
+  });
+  const steps = plan(w).filter((step) => ['create', 'launch', 'idle'].includes(step.do?.do ?? ''));
+  const result = await executePlan(steps, SESSION, h.fake);
+  expect(result.dropped).toContain('alpha');
+  const stored = JSON.parse(readFileSync(join(w.root, '.agents/team.state.json'), 'utf8'));
+  expect(Boolean(stored.sessions[SESSION].closed_lobby_folders?.alpha)).toBe(closed);
+  if (closed) {
+    expect(retireClosedChannelFolder({ ...w, dir: join(w.root, '.agents'), session: SESSION, seat: 'alpha' }, () => true))
+      .toContain('retired its untouched lobby folder');
+  }
+});
+
+function retirementWorld(prove = true) {
+  const w = world();
+  const dir = join(w.root, '.agents');
+  const prepared = prepareChannelConfig(w.input('beta'));
+  if (!prepared.ok) throw new Error(prepared.reason);
+  prepared.lease.release();
+  updateState(dir, (state) => {
+    const current = state.sessions[SESSION]!;
+    delete current.seats.beta;
+    current.seats.alpha = { stage: 'ready', pane: 'pane-alpha', cli: 'claude-code' };
+  });
+  if (prove) prepared.freshFolder?.rememberClosed({ shell: 2147483646, cli: [2147483647] }, 'pane-beta');
+  return { ...w, dir, seat: 'beta', session: SESSION, cwd: join(w.lobby, 'beta') };
+}
+
+test.each(['missing proof', 'planted file', 'replaced document', 'unreadable processes', 'prior binding', 'later session start'] as const)(
+  'retirement preserves a lobby folder with %s', (scenario) => {
+    const w = retirementWorld(scenario !== 'missing proof');
+    if (scenario === 'planted file') writeFileSync(join(w.cwd, 'CLAUDE.md'), 'keep');
+    if (scenario === 'replaced document') {
+      const current = w.config('beta');
+      renameSync(current, join(w.base, 'original'));
+      writeFileSync(current, readFileSync(join(w.base, 'original')), { mode: 0o600 });
+    }
+    if (scenario === 'prior binding') updateState(w.dir, (state) => {
+      state.sessions[SESSION]!.seats.beta = { stage: 'ready', pane: 'pane-beta' };
+    });
+    if (scenario === 'later session start') {
+      const seat = w.team.seats.find((row) => row.name === w.seat)!;
+      expect(beginSession({ ...w, seat, pane: 'pane-beta' })).toHaveProperty('id');
+    }
+    expect(retireClosedChannelFolder(w, () => scenario !== 'unreadable processes')).toContain('folder was kept');
+    expect(existsSync(w.config('beta'))).toBe(true);
+    expect(readdirSync(w.lobby)).toEqual(['beta']);
+  },
+);
+
+test('a proven untouched lobby folder is archived whole and the next launch creates a fresh one', () => {
+  const w = retirementWorld();
+  const config = readFileSync(w.config('beta'));
+  const approval = readFileSync(w.approval('beta'));
+  const note = retireClosedChannelFolder(w, () => true);
+  expect(note).toContain('retired its untouched lobby folder');
+  const archive = readdirSync(w.lobby)[0]!;
+  expect(readFileSync(join(w.lobby, archive, 'beta', '.mcp.json'))).toEqual(config);
+  expect(readFileSync(join(w.lobby, archive, 'beta', '.claude/settings.local.json'))).toEqual(approval);
+  expect(existsSync(w.cwd)).toBe(false);
+  const readded = prepareChannelConfig(w.input('beta'));
+  if (!readded.ok) throw new Error(readded.reason);
+  readded.lease.release();
+  expect(readded.freshFolder?.intact()).toBe(true);
+});
+
+test.skipIf(process.platform !== 'linux').each([false, true])(
+  'placed lead remove retires only an unused folder (occupied %s)', async (occupied) => {
+    const w = retirementWorld();
+    const child = occupied ? Bun.spawn(['/bin/sleep', '15'], { cwd: w.cwd }) : null;
+    try {
+      const io = testIo(w.root, { kind: 'seat', name: 'alpha', pane: 'pane-alpha', session: SESSION });
+      io.env.TEAMCLI_DEV_MODE = '1';
+      const code = await runRemove(['beta'], io, {
+        home: w.home, now: () => new Date(), sessionRunning: () => true, agents: () => [],
+        alive: () => false, screen: () => ({ kind: 'idle' }), screenText: () => undefined,
+        status: () => null, foreground: () => null,
+      });
+      expect({ code, stderr: code === 0 ? '' : io.err }).toEqual({ code: 0, stderr: '' });
+      expect(io.out).toContain(occupied ? 'its lobby folder was kept' : 'retired its untouched lobby folder');
+      expect(existsSync(w.cwd)).toBe(occupied);
+      expect(readFileSync(w.file, 'utf8')).not.toContain('name: beta');
+    } finally { if (child) { child.kill(); await child.exited; } }
   },
 );
 

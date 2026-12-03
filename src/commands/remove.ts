@@ -43,6 +43,8 @@ import { acquireRunLock, runLockText } from '../launch/run-lock.ts';
 import { plainText } from '../launch/plain.ts';
 import { hasJsonFlag, refuse, writeJson } from '../output/index.ts';
 import { readLaunchedTeam, readTeamText, writeTeamText } from '../file/team-text.ts';
+import { channelStart, retireClosedChannelFolder } from '../mcp/launch-config.ts';
+import { lobbyOf } from '../lobby/recorded.ts';
 
 export type RemoveSources = DownSources & {
   /** Foreground process names in the pane, or null when the pane can't be read. */
@@ -959,6 +961,14 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
       // signing itself stays the owner's for a delegate whatever reached here.
       if (parsed.ok && standing.kind === 'verified' && delegatePane === null) recordSeatDigestOf(standing, parsed.team, root, name, home);
     }
+    const retireNote = rewrote !== null && !swap && !abandon && !args.flags.has('keep')
+      && io.general === undefined && clientRun === null && verdict.kind === 'ok' && delegatePane === null
+      && caller.kind === 'seat' && !caller.confined && caller.name === team.orchestrator && caller.session === session
+      && listed.length === 0 && recorded === undefined && !leave && !human && copySeat !== undefined
+      && channelStart(copySeat, root, lobbyOf(home, root, team))?.lobby === true
+      ? retireClosedChannelFolder({ home, root, dir, team, session, seat: name })
+      : null;
+    if (retireNote !== null) logLine(dir, 'remove', whoText, `${name}: ${retireNote}`, sources.now());
     const hadRetained = Boolean(readState(dir).sessions[session]?.retained_seats?.[name]);
     if ((recorded && (!agent || leave)) || (!args.flags.has('keep') && hadRetained)) {
       updateState(dir, (file) => {
@@ -1041,7 +1051,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
       : left
         ? `${what} (${human ? "the pane is a human's; nothing is typed into it; left running" : `its pane ${left.pane} was left running; nothing was typed`}; ${left.renamed ? `it now reads as ${left.free}` : "it still carries the seat's name"})`
         : what;
-    const closing = roster === null ? closing0 : `${closing0}; ${roster}`;
+    const closing = [closing0, roster, retireNote].filter((part) => part !== null).join('; ');
     if (json) {
       // The status says what the run did; the closing line is the summary.
       writeJson(io, 'team.remove', {
