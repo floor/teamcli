@@ -21,9 +21,10 @@
 // is one this run names on the seat's launch line, and the hooks take nothing from the CLI's
 // stdin — no session id, no transcript path, no environment.
 import { guardHookProblem, guardProblemWords } from './guard-check.ts';
-import { claudeRouteEnv, routedSettingsText } from '../settings/claude-auth.ts';
 import { logLine } from '../log.ts';
-import { shippedClaudeSettings } from '../launchers/shipped.ts';
+import { ANTHROPIC_ENDPOINT, PROVIDER_SWITCHES, claudeRouteEnv, routedSettingsText } from '../settings/claude-auth.ts';
+import { claudeProviderEnv, shippedClaudeSettings } from '../launchers/shipped.ts';
+import { launchAccountFor } from '../launchers/accounts.ts';
 import { claudeDesktopDeny, claudeDesktopSettings } from './desktop-control.ts';
 import { closeSync, constants, lstatSync, readFileSync, readSync, realpathSync, type Stats } from 'node:fs';
 import { fchmodSync, lutimesSync, mkdirSync, openSync, renameSync, unlinkSync, writeSync } from '../host/guarded-fs.ts';
@@ -65,6 +66,11 @@ export type CliHookSeat = {
   /** The seat's shipped launcher and role, when it has them: a read-only seat on the claude-code
    *  launcher gets its sandbox and denials in this same settings file, since the CLI reads one. */
   launcher?: string;
+  vendor?: string;
+  account?: string;
+  model?: string;
+  /** A running seat keeps the non-secret provider route it launched with during hook refresh. */
+  providerEnv?: Record<string, string>;
   role?: string;
   /** The seat's own `access`, over its role's default (shipped launchers). */
   access?: 'read' | 'write';
@@ -730,6 +736,8 @@ export function restorePresenceBinding(
   }
 }
 
+type HookContext = CommandGuardContext & { entity?: string | null };
+
 /** Installs one settings file per planned seat. Returns the settings path of every seat whose
  *  file landed; a seat that failed is absent, and its launch goes without the flag. A claude-code
  *  seat's file also carries the PreToolUse command guard when the caller hands the context the
@@ -752,7 +760,7 @@ export function installCliHooks(
   dir: string,
   session: string,
   seats: readonly CliHookSeat[],
-  guard?: CommandGuardContext,
+  guard?: HookContext,
   root: string = dirname(dir),
   /** The CLI a hook command runs; see `cliHookSettings`. Callers leave it to this build. */
   runner?: string | null,
@@ -796,7 +804,7 @@ function writeCliHooks(
   dir: string,
   session: string,
   seats: readonly CliHookSeat[],
-  guard: CommandGuardContext | undefined,
+  guard: HookContext | undefined,
   root: string,
   runner: string | null | undefined,
 ): Record<string, string> {
@@ -837,9 +845,15 @@ function writeCliHooks(
     const claude = byName.get(seat)?.cli === 'claude-code';
     const deny = claude ? claudeDesktopDeny(byName.get(seat)?.desktopControl) : [];
     const denied = withDeny(shipped, deny);
+    const declaration = byName.get(seat);
+    const account = guard !== undefined && declaration?.launcher === 'claude-code'
+      && declaration.vendor !== undefined && declaration.vendor !== 'anthropic'
+      ? launchAccountFor(guard.home, guard.entity, declaration.account, declaration.vendor) : null;
+    const provider = declaration?.providerEnv ?? (account === null ? undefined : claudeProviderEnv(account, declaration?.model));
+    const env = declaration?.claudeRoute === true ? claudeRouteEnv() : provider;
     const off = {
-      ...(claude ? claudeDesktopSettings(byName.get(seat)?.desktopControl) : {}),
-      ...(claude && byName.get(seat)?.claudeRoute === true ? { env: claudeRouteEnv() } : {}),
+      ...(claude ? claudeDesktopSettings(declaration?.desktopControl) : {}),
+      ...(claude && env !== undefined ? { env } : {}),
     };
     const extra = Object.keys(off).length === 0 ? denied : { ...(denied ?? {}), ...off };
     const text = extra === undefined ? base : `${JSON.stringify({ ...extra, ...(JSON.parse(base) as Record<string, unknown>) }, null, 2)}\n`;
@@ -937,6 +951,31 @@ export type CliHookRefresh = {
   refused?: string;
 };
 
+/** Preserve only the non-secret words written by our provider settings on a live refresh. */
+function priorProviderEnv(text: string): Record<string, string> | undefined {
+  let value: Record<string, unknown> | undefined;
+  try {
+    value = (JSON.parse(text) as { env?: Record<string, unknown> } | null)?.env;
+  } catch {
+    return undefined;
+  }
+  if (typeof value?.ANTHROPIC_BASE_URL !== 'string' || value.ANTHROPIC_BASE_URL === ANTHROPIC_ENDPOINT
+    || typeof value.ANTHROPIC_MODEL !== 'string' || value.ANTHROPIC_API_KEY !== ''
+    || value.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST !== '') return undefined;
+  const keys = [
+    'ANTHROPIC_BASE_URL', 'ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL',
+    'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL', 'ANTHROPIC_DEFAULT_FABLE_MODEL',
+    'CLAUDE_CODE_SUBAGENT_MODEL',
+  ];
+  const models = Object.fromEntries(keys.flatMap((key) => typeof value[key] === 'string' ? [[key, value[key]]] : []));
+  return {
+    ...models,
+    ANTHROPIC_API_KEY: '', CLAUDE_CODE_OAUTH_TOKEN: '', CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: '',
+    ...Object.fromEntries(PROVIDER_SWITCHES.map((name) => [name, ''])),
+    ENABLE_TOOL_SEARCH: 'false', CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: '1',
+  };
+}
+
 /**
  * Rewrites the hook settings file of a running seat without launching or closing anything: the
  * command a seat's launch line would install today, written over the file its process already
@@ -975,9 +1014,12 @@ export function refreshCliHooks(
   if (running.length === 0) return result;
   // A running seat keeps the route its file was launched with: a refresh that dropped it would let
   // a lower settings file route the token elsewhere when the CLI reloads its settings.
-  const landed = installCliHooks(dir, session, running.map((seat) => ({
-    ...seat, fresh: false, claudeRoute: seat.claudeRoute ?? routedSettingsText(prior.get(seat.name)!.text),
-  })), guard, root);
+  const landed = installCliHooks(dir, session, running.map((seat) => {
+    const text = prior.get(seat.name)!.text;
+    const providerEnv = priorProviderEnv(text);
+    return { ...seat, fresh: false, claudeRoute: seat.claudeRoute ?? routedSettingsText(text),
+      ...(providerEnv === undefined ? {} : { providerEnv }) };
+  }), guard, root);
   for (const seat of running) {
     const before = prior.get(seat.name)!;
     const path = landed[seat.name];

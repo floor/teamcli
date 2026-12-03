@@ -8,6 +8,7 @@ import { keychainLookupCommand } from '../secrets/store-darwin.ts';
 import { NO_SECRET_STORE, type SecretLookup, type SecretStore } from '../secrets/store.ts';
 import type { Seat } from '../file/types.ts';
 import { profileFor, resolveModelOverride } from '../profiles/profile.ts';
+import { PROVIDER_SWITCHES } from '../settings/claude-auth.ts';
 
 /** What a seat may ask of a shipped launcher. `keyCommand` is the machine store's own command
  *  that prints the account's key (`accountKeyCommand`); absent, it is the Keychain's lookup. */
@@ -277,6 +278,28 @@ export function accountKeyCommand(account: LaunchAccount, store: SecretStore | n
   return store.lookupCommand({ keychain: account.keychain, secret: account.secret });
 }
 
+/** Pin the provider also in Claude Code's per-launch settings, which override the shell.
+ * This block contains routing metadata and clears inherited credentials for other providers. */
+export function claudeProviderEnv(account: LaunchAccount, declaredModel?: string): Record<string, string> | undefined {
+  const model = account.defaultModel ?? declaredModel ?? '';
+  if (!/^[A-Za-z0-9][A-Za-z0-9._:\[\]-]*$/.test(model)) return undefined;
+  return {
+    ANTHROPIC_BASE_URL: account.endpoint,
+    ANTHROPIC_MODEL: model,
+    ANTHROPIC_DEFAULT_OPUS_MODEL: account.opusModel ?? model,
+    ANTHROPIC_DEFAULT_SONNET_MODEL: account.sonnetModel ?? model,
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: account.haikuModel ?? model,
+    CLAUDE_CODE_SUBAGENT_MODEL: account.subagentModel ?? model,
+    ...(account.fableModel === undefined ? {} : { ANTHROPIC_DEFAULT_FABLE_MODEL: account.fableModel }),
+    ANTHROPIC_API_KEY: '',
+    CLAUDE_CODE_OAUTH_TOKEN: '',
+    CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: '',
+    ...Object.fromEntries(PROVIDER_SWITCHES.map((name) => [name, ''])),
+    ENABLE_TOOL_SEARCH: 'false',
+    CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: '1',
+  };
+}
+
 /** Shell words a shipped launcher sets in front of its CLI, as `env` assignments; empty when it
  *  needs none. For a provider, everything comes from the entity's launch account
  *  (specs/accounts-and-gates.md §3.3). A key is never a value here: the word is the secret
@@ -292,21 +315,12 @@ export function shippedEnv(name: string | undefined, options: ShippedOptions): s
   const effort = options.effort ?? account?.effortDefault;
   if (effort !== undefined && /^[a-z]+$/.test(effort)) words.push(`CLAUDE_CODE_EFFORT_LEVEL=${effort}`);
   if (account === undefined) return words;
-  const model = account.defaultModel ?? options.model ?? '';
-  if (!/^[A-Za-z0-9][A-Za-z0-9._:\[\]-]*$/.test(model)) return words;
+  const provider = claudeProviderEnv(account, options.model);
+  if (provider === undefined) return words;
   words.push(
-    `ANTHROPIC_BASE_URL=${account.endpoint}`,
+    ...Object.entries(provider).map(([key, value]) => `${key}=${value}`),
     `ANTHROPIC_AUTH_TOKEN="$(${options.keyCommand ?? keychainLookupCommand(account.keychain)})"`,
-    `ANTHROPIC_MODEL=${model}`,
-    `ANTHROPIC_DEFAULT_OPUS_MODEL=${account.opusModel ?? model}`,
-    `ANTHROPIC_DEFAULT_SONNET_MODEL=${account.sonnetModel ?? model}`,
-    `ANTHROPIC_DEFAULT_HAIKU_MODEL=${account.haikuModel ?? model}`,
-    `CLAUDE_CODE_SUBAGENT_MODEL=${account.subagentModel ?? model}`,
-    // No Anthropic key reaches a provider endpoint, and the betas and tool search the provider
-    // endpoints do not serve are off (the provider scripts this replaces, in use since 2026-10-02).
-    'ANTHROPIC_API_KEY=', 'ENABLE_TOOL_SEARCH=false', 'CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1',
   );
-  if (account.fableModel !== undefined) words.push(`ANTHROPIC_DEFAULT_FABLE_MODEL=${account.fableModel}`);
   if (account.autoCompactWindow !== undefined) words.push(`CLAUDE_CODE_AUTO_COMPACT_WINDOW=${account.autoCompactWindow}`);
   if (account.maxContextTokens !== undefined) words.push(`CLAUDE_CODE_MAX_CONTEXT_TOKENS=${account.maxContextTokens}`);
   if (account.timeoutMs !== undefined) words.push(`API_TIMEOUT_MS=${account.timeoutMs}`);
