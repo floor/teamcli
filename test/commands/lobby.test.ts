@@ -24,6 +24,8 @@ import { absoluteTrustProblem, canonicalLanding, insideTrust } from '../../src/f
 import { rulesFilePath } from '../../src/launch/rules-file.ts';
 import { rulesText, seatRules, type RulesInput } from '../../src/launch/rules.ts';
 import { defaultFs, findRepoRoot, lobbyDir, recheckLobby, verifyLobby, type FsReader } from '../../src/lobby/gate.ts';
+import { verifyLaunchLobby } from '../../src/lobby/launch-gate.ts';
+import { noteTeam } from '../../src/registry/teams.ts';
 import { shippedStartupReads } from '../../src/profiles/index.ts';
 import { seatStart } from '../../src/worktree/place.ts';
 import { emptySession, readState, SEAT_ID_PATTERN, updateState } from '../../src/state.ts';
@@ -515,6 +517,57 @@ describe('the lobby gate', () => {
     const gate = verifyLobby(home);
     expect(gate.ok).toBe(false);
     if (!gate.ok) expect(gate.text).toContain('is not a directory');
+  });
+
+  test('a recorded Git worktree in the shared lobby does not block another team’s fresh seat', async () => {
+    approveYaml(migratedTeamYaml());
+    mkdirSync(lobby, { recursive: true, mode: 0o700 });
+    const writerRoot = join(home, 'repos', 'marketing');
+    const writerDir = join(writerRoot, '.agents');
+    mkdirSync(writerDir, { recursive: true });
+    git(writerRoot, 'init', '-q', '-b', 'main');
+    writeFileSync(join(writerRoot, 'AGENTS.md'), 'instructions for marketing\n');
+    git(writerRoot, 'add', 'AGENTS.md');
+    git(writerRoot, 'commit', '-qm', 'sample instructions');
+    const path = '../../.config/team/lobby/.worktrees/marketing/{task}';
+    const writerFile = migratedTeamYaml().replace('project: acme', 'project: marketing')
+      .replace('../worktrees/{repo}/{task}', path).replace(`  - ${root}`, `  - ${writerRoot}`);
+    writeFileSync(join(writerDir, 'team.yaml'), writerFile);
+    noteTeam(home, writerRoot, { project: 'marketing', entity: null, session: 'marketing', lobby }, 'running', 'test');
+    const create = testIo(writerRoot, OWNER);
+    const created = await runWorktree(['new', 'writer-start', '--kind', 'fix', '--seat', 'worker', ...FILE], create, { home, now: () => NOW });
+    expect(created, create.err).toBe(0);
+    const folder = join(lobby, '.worktrees/marketing/writer-start');
+    expect(existsSync(join(folder, 'AGENTS.md'))).toBe(true);
+
+    const launch = world();
+    const ran = await runUpCmd([], launch);
+    expect(ran.code, ran.err).toBe(0);
+    expect(launch.workspaces).toContainEqual({ label: 'worker', cwd: join(lobby, 'worker') });
+    const check = () => verifyLaunchLobby(home, { lobby, reads: shippedStartupReads() });
+
+    const unrelated = join(lobby, '.worktrees/marketing/unrecorded');
+    mkdirSync(unrelated);
+    writeFileSync(join(unrelated, 'AGENTS.md'), 'not a recorded checkout\n');
+    expect(check()).toMatchObject({ ok: false, text: expect.stringContaining('unrecorded/AGENTS.md') });
+    rmSync(unrelated, { recursive: true });
+
+    symlinkSync(join(writerRoot, 'AGENTS.md'), join(folder, 'linked-instructions'));
+    expect(check()).toMatchObject({ ok: false, problem: 'symlink' });
+    rmSync(join(folder, 'linked-instructions'));
+
+    updateState(writerDir, (state) => {
+      state.sessions.marketing!.worktrees['writer-start']!.branch = 'another-branch';
+    });
+    expect(check()).toMatchObject({ ok: false, text: expect.stringContaining('writer-start/AGENTS.md') });
+  });
+
+  test('a worktree landing in the shared lobby has to use its team’s worktree directory', () => {
+    const file = migratedTeamYaml().replace('../worktrees/{repo}/{task}', '../home/.config/team/lobby/another-folder/{task}');
+    writeFileSync(join(dir, 'team.yaml'), file);
+    expect(loadTeamFile(root, { home })).toMatchObject({
+      ok: false, errors: expect.arrayContaining([expect.objectContaining({ message: expect.stringContaining('outside .worktrees/acme/{task}') })]),
+    });
   });
 
   test('a dotfile no shipped CLI reads at start passes', async () => {

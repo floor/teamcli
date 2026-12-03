@@ -39,7 +39,7 @@ import { declaredModel } from '../file/model.ts';
 import type { BudgetAccount, Deprecation, Seat, TeamFile } from '../file/types.ts';
 import { HERDR_TESTED, herdrVersion, paneProcesses, paneRead, sessionRunning, agentList, workspaceList, workspacePanes, type HerdrAgent, type PaneProcesses } from '../herdr.ts';
 import { cleanedIo, type Command, type Io } from '../io.ts';
-import { verifyLobby } from '../lobby/gate.ts';
+import { verifyLaunchLobby as verifyLobby } from '../lobby/launch-gate.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
 import { launchBinary, launchLineFindings } from '../launch/line.ts';
 import { DESKTOP_PIN_GAP, pinMismatch, seatPins } from '../launch/features.ts';

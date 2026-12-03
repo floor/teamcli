@@ -46,7 +46,8 @@ import { isLeadSeat, relaunchRepair } from '../file/sections/lead.ts';
 import { DAEMON_NAME, displayAgent, LEAD_NAME, workspaceLabel } from '../file/sections/seats.ts';
 import type { Problem, Seat, TeamFile } from '../file/types.ts';
 import { defaultLabel, validateTeamFile } from '../file/validate.ts';
-import { recheckLobby, verifyLobby, type FsReader, type LobbyRefusal, type LobbySeen } from '../lobby/gate.ts';
+import { type FsReader, type LobbyRefusal, type LobbySeen } from '../lobby/gate.ts';
+import { verifyLaunchLobby as verifyLobby, recheckLaunchLobby as recheckLobby } from '../lobby/launch-gate.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
 import {
   agentList, agentRename, agentStatus, paneCwd, paneForeground, paneProcesses, paneRead, paneRun, paneShellBack, pressEnter, reportDisplayAgent, sendKey, sessionRunning,
