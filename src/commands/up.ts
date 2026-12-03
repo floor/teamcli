@@ -3638,7 +3638,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       const target = handoff.target;
       const ownerRequiresAnswer = isMainOrchestrator(team, seat.name)
         && (ownerHandoff?.seat !== seat.name || ownerHandoff.generation !== target.generation);
-      const why = ownerRequiresAnswer ? 'its empty shell awaits approval on the owner page'
+      const why = ownerRequiresAnswer ? "its empty shell awaits the owner's signed answer on the owner page"
         : checkManagedConversation(managedScope, seat, target);
       if (why === null) {
         const { restoreKeep: _keep, stage: _stage, ...base } = planSeat({ reason: 'shell handoff', uncertain: false });
@@ -5539,7 +5539,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
         }
         if (isMainOrchestrator(team, name) && !ownerHandoffClaimed) {
           ownerHandoffClaimed = ownerHandoff?.seat === name && ownerHandoff.claim();
-          if (!ownerHandoffClaimed) return 'the owner’s approval for its exact restore handoff could not be claimed';
+          if (!ownerHandoffClaimed) return "the owner's signed answer could not be claimed for its exact restore handoff";
         }
         return null;
       },

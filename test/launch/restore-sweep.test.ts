@@ -659,7 +659,7 @@ test.each([
   otherClaims = true;
   const duplicate = await runRestoreSweepForRoute(input);
   if (ownerPane) {
-    expect(duplicate).toMatchObject({ kind: 'ran', handoffHold: expect.stringContaining('awaits approval on the owner page') });
+    expect(duplicate).toMatchObject({ kind: 'ran', handoffHold: expect.stringContaining("awaits the owner's signed answer on the owner page") });
     expect(made.runs).toEqual([]);
     return;
   }
