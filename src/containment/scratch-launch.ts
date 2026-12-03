@@ -4,6 +4,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { previewWall, type WallInput } from './linux-wall.ts';
+import { SEAT_MAIL_NAME, SEAT_MAIL_PATH } from './seat-mail.ts';
 import { ContainmentSupervisor, type Reservation, type SeatKey } from './supervisor.ts';
 
 type Started = { kind: 'started'; token: Reservation; exited: Promise<number | null> };
@@ -11,6 +12,7 @@ type Refused = { kind: 'unavailable'; reason: string };
 export type StagedOverlay = {
   configs?: readonly { name: string; target: string }[];
   linearSocket?: true;
+  seatMailSocket?: true;
 };
 
 /** Host broker hooks. The staging root is never visible to the seat as a directory. */
@@ -44,13 +46,14 @@ function stagedMounts(dir: string, cwd: string, overlay: StagedOverlay | void): 
   };
   const targets = new Set<string>();
   for (const { name, target } of overlay.configs ?? []) {
-    if (!CONFIG_TARGETS.has(target) || targets.has(target) || name === 'linear.sock') {
+    if (!CONFIG_TARGETS.has(target) || targets.has(target) || (name === 'linear.sock' || name === SEAT_MAIL_NAME)) {
       throw new Error('an overlay target is not a unique CLI config path');
     }
     targets.add(target);
     admit(name, join(cwd, target), false);
   }
   if (overlay.linearSocket === true) admit('linear.sock', '/run/team-linear/linear.sock', true);
+  if (overlay.seatMailSocket === true) admit(SEAT_MAIL_NAME, SEAT_MAIL_PATH, true);
   return args;
 }
 

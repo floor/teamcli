@@ -16,9 +16,9 @@ withdrawal and pipe failure cannot turn into permission to start.
 
 The supervisor reserves a stable team and seat key with a fresh generation before spawning.
 `holdsWalledReservation` is suitable for staging a disabled route. `onReserved` supplies a
-host-only staging directory for approved config files and one Linear socket. Only the exact files
-and socket are mounted. `onVerified` runs before release. `onRetired` drops the route, and a peer
-must still match the generation, both namespaces, and the live wall's ancestry.
+host-only staging directory for approved config files, the Linear socket and the seat mail
+socket. Only the exact files and sockets are mounted. `onVerified` runs before release.
+`onRetired` drops the route, and a peer must still match the generation, both namespaces, and the live wall's ancestry.
 
 The broker reads `linearFleet()`. A complete census and authority over all admission are required
 before the owner can switch on `requireWalls()`. That transition refuses every unwalled reservation
@@ -34,18 +34,21 @@ without credential files, sign-ins, or browser profiles.
 | Probe | Result |
 | --- | --- |
 | Shell, child, and mount visibility | Declared reads and writes worked. A read-only root stayed read-only. The planted file, its Unix socket, an escaping symlink and the host process entry stayed outside. The supplied agent and session bus variables were absent. The host Git helper and `gh` were masked. A planted checkout control refused the scratch plan. |
-| CLI executable start | Claude Code 2.1.333, Codex 0.167.0, Grok 1.0.92, Cursor 2026.11.22-e9042b2 and Antigravity 1.5.22 printed their versions inside a verified wall. Vibe and Muse were not on the server service path. Interactive start, sign-in, model turns and resume remain unmeasured. |
+| CLI executable start | Claude Code 2.1.333, Codex 0.167.0, Grok 1.0.92, Cursor 2026.11.22-e9042b2 and Antigravity 1.5.22 printed their versions inside a verified wall. Vibe and Muse were not on the server service path. All five binaries wrote to a scratch PTY. Antigravity showed a sign-in prompt. Gemini CLI was not measured. No vendor model turn or resume completed. |
 | Git, Bun and locks | Git created a private branch and linked worktree without host hooks. Bun 1.4.4 executed code. The hold script acquired and released locks under the private home. The host scheduler's lock crossing and shared Git handover are pending. |
-| Playwright | Chromium and Firefox rendered a local page. WebKit began launching after its libraries were staged, then closed before creating a page because its EGL backend could not create a display. Forcing surfaceless software EGL gave the same result. |
-| TeamCLI and overlays | The ordinary inbox and send both refused the fresh scratch caller. The separate host-staged read-only config and one bound Unix socket worked. The socket carried only a synthetic echo in this probe. |
+| Playwright | Chromium and Firefox rendered a local page. WebKit 26.6 rendered a local page with the Mesa EGL vendor manifest staged read-only. The GPU device stayed outside the wall. |
+| TeamCLI and overlays | Ordinary inbox and send refused the fresh scratch caller. With the seat mail socket, `team drops --read` and `team send <seat> <text>` exchanged signed scratch mail through the ordinary send and drop handlers using a host-selected fixture placement. The unwalled process of the same UID was refused before and after wall publication. The listener was gone at retirement. |
 | Admission withdrawal | Withdrawing the reservation before release left the command's marker absent. |
 
 The initial runtime bundle was rejected because it contained WebKit symlinks. The smaller
 runtime mounts passed after copying checked dependency targets. Cursor originally warned that
 system CA certificates were unavailable. It passed without that warning after adding the
 read-only system certificate directory. Firefox initially lacked GTK and reported its attempted
-nested user namespace was unavailable. WebKit initially lacked four loader libraries. Staging
-those libraries let Firefox render and moved WebKit to the page-creation failure above. An initial direct TeamCLI send was missing the packaged relay module. After staging it, the ordinary send reached its caller gate and refused. The short smoke commands took 2–9 ms to finish preflight and release the verified wall. Interactive startup and memory costs remain unmeasured.
+nested user namespace was unavailable. WebKit initially lacked four loader libraries. After those were staged, the process reached EGL
+initialization. A system-call trace showed both default EGL vendor directories absent. Supplying
+only the managed Mesa JSON manifest via `__EGL_VENDOR_LIBRARY_FILENAMES` let the browser load
+its bundled `libEGL_mesa.so.0` and render with `EGL_PLATFORM=surfaceless` and
+`LIBGL_ALWAYS_SOFTWARE=1`. The trace still showed `/dev/dri` absent. An initial direct TeamCLI send was missing the packaged relay module. After staging it, the ordinary send reached its caller gate and refused. The short smoke commands took 2–9 ms to finish preflight and release the verified wall. Interactive startup and memory costs remain unmeasured.
 
 ## Before live rollout
 
@@ -53,8 +56,10 @@ those libraries let Firefox render and moved WebKit to the page-creation failure
   owner-signed effective folder and mode records, service-owned prepared copies, and a host
   census paired with admission that survives daemon restart. A directory walk and same-UID
   file permissions do not seal a live tree against a concurrent writer.
-- The ordinary inbox, send, reply and receipt routes still need a generation-bound crossing.
-  The host terminal sockets and process ancestry the existing commands use remain outside.
-  The Git result above is a detached local worktree, without promotion or a shared store.
-- Finish the WebKit check, interactive launch and resume for every CLI, and production lock
-  and broker measurements before moving a live seat. The first rollout remains report-only.
+- The scratch mail callback used a fixture placement. The production callback still needs to
+  derive placement from the live launch binding and preserve durable inbox handover if the
+  socket disconnects. Host terminal sockets and ancestry stay outside. The Git result above
+  covers a detached local worktree. Promotion and the shared store need separate measurements.
+- The network namespace exposed only private loopback. Live interactive model turns and resume
+  need an authorized test route and test account. The production hold lock and live broker
+  admission also need measurement before moving a live seat. The rollout remains report-only.

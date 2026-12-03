@@ -288,6 +288,11 @@ async function entry(argv: string[]): Promise<number> {
       return inbox.superviseInbox(process.execPath, fileURLToPath(import.meta.url), argv);
     }
   }
+  if (process.platform === 'linux' && (command === 'send' || command === 'drops')) {
+    const { trySeatMail } = await import('./containment/seat-mail.ts');
+    const code = await trySeatMail(argv, processIo());
+    if (code !== null) return code;
+  }
   if (command !== undefined && HOSTED_COMMANDS.has(command) && process.env.TEAMCLI_SEND_HOST !== '0') {
     const env: Record<string, string> = {};
     for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;
