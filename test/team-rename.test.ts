@@ -360,6 +360,113 @@ test('bootstrap reuses an exact same-entity launch and records only verified Git
   expect(reread.team.trust.slice(2)).toEqual([]);
 }));
 
+test.each(['fresh start', 'conflicting server', 'owner warning'] as const)(
+  'a placed bootstrap lead prepares the Claude project channel on %s', (scenario) => underRegistry(async () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'team-bootstrap-channel-')));
+  dirs.push(base);
+  const home = join(base, 'home');
+  const workspace = join(base, 'workspace');
+  const recipe = 'zsh ~/.config/team/floor/tools/as-account.sh claude --model opus --dangerously-skip-permissions --dangerously-load-development-channels server:team-inbox';
+  const origin = createTeamInHome(workspace, home, 'origin', makeTeamYaml({
+    project: 'origin', entity: 'floor', session: 'origin',
+  }).replace('launch: claude --model claude-opus-5-5', `launch: ${recipe}`));
+  intoRegistry(origin.root, home);
+  pinnedLocalFast(workspace, home, false);
+  const root = join(workspace, 'new-team');
+  execFileSync('git', ['init', '-q', root], { env: gitEnv() });
+  const caller: Caller = { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'origin' };
+  const init = testIo(root, caller);
+  expect(await runInit([], init, home, undefined, { loggedIn: () => true, now: () => NOW }), init.err).toBe(0);
+  const settings = { home, now: () => NOW };
+  const seat = {
+    role: 'orchestrator', name: 'orchestrator', leads: true, cwd: '.',
+    cli: 'claude-code', vendor: 'anthropic', model: 'Claude Opus', version: '5.5', launch: recipe,
+  };
+  const edit = testIo(root, caller);
+  expect(await runConfig(['set', 'seats', JSON.stringify([seat])], edit, settings), edit.err).toBe(0);
+  const present = () => true;
+  const idle = readFileSync(new URL('./fixtures/claude-code/2.1.302/idle.txt', import.meta.url), 'utf8');
+  const dialog = scenario === 'owner warning'
+    ? readFileSync(new URL('./fixtures/claude-code/2.1.330/bypass-permissions.txt', import.meta.url), 'utf8')
+    : [
+    'WARNING: Loading development channels', 'Channels: server:team-inbox',
+    '❯ 1. I am using this for local development', '  2. Exit', '',
+    'Enter to confirm · Esc to cancel',
+  ].join('\n');
+  const pane = 'new-lead-pane';
+  const mcp = join(root, '.mcp.json');
+  const approval = join(root, '.claude', 'settings.local.json');
+  let running = false;
+  let created = false;
+  let named = false;
+  let clock = NOW.getTime();
+  let enters = 0;
+  let closed = 0;
+  const lines: string[] = [];
+  const sources: UpSources = { ...settings, sessionRunning: () => running, agents: () => [],
+    terminal: () => ({
+      isTTY: false, drain: () => {},
+      key: async () => { throw new Error('bootstrap has no owner terminal'); },
+    }),
+    doctor: { ...settings, sessionRunning: () => running, version: () => '2.1.302', onPath: present, loggedIn: present, herdrVersion: () => '0.7.1' },
+    launch: {
+      sessionState: () => running ? 'running' : 'absent',
+      sessionUp: () => running,
+      startServer: () => (running = true),
+      createWorkspace: () => { created = true; return { pane, workspace: 'new-lead' }; },
+      paneRun: (_session, _pane, command) => {
+        lines.push(command);
+        return true;
+      },
+      renameAgent: () => (named = true),
+      closeWorkspace: () => { closed += 1; return true; },
+      workspacePanes: () => created ? [pane] : [],
+      agentPanes: () => created ? [pane] : [],
+      agents: () => named ? [{ pane, workspace: 'new-lead', agent: 'claude', name: 'orchestrator', status: 'idle', cwd: root }] : [],
+      paneText: () => lines.length ? (enters === 0 ? dialog : idle) : 'fixture % ',
+      foreground: () => lines.length ? ['claude'] : ['zsh'],
+      processInfo: () => ({ shell: 50001, foreground: lines.length ? [50002] : [50001] }),
+      processStartOf: () => null,
+      pressEnter: () => { enters += 1; return true; },
+      sleep: async (ms) => { clock += ms; },
+      now: () => new Date(clock),
+    },
+  };
+  const preview = testIo(root, caller);
+  expect(await runUp(['orchestrator', '--dry-run'], preview, sources), preview.err).toBe(0);
+  expect(existsSync(mcp)).toBe(false);
+  expect(existsSync(approval)).toBe(false);
+  const unrelated = '{"mcpServers":{"team-inbox":{"command":"unrelated"}}}';
+  if (scenario === 'conflicting server') writeFileSync(mcp, unrelated);
+  const start = testIo(root, caller);
+  const code = await runUp(['orchestrator', '--json'], start, sources);
+  if (scenario === 'conflicting server') {
+    expect(code).toBe(1);
+    expect(start.out + start.err).toContain('already owned by another configuration');
+    expect(readFileSync(mcp, 'utf8')).toBe(unrelated);
+    expect(existsSync(approval)).toBe(false);
+    expect(lines).toHaveLength(0);
+    expect(enters).toBe(0);
+    return;
+  }
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toContain('--dangerously-load-development-channels server:team-inbox');
+  expect(JSON.parse(readFileSync(mcp, 'utf8')).mcpServers['team-inbox'].args).toContain('orchestrator');
+  expect(JSON.parse(readFileSync(approval, 'utf8')).enabledMcpjsonServers).toEqual(['team-inbox']);
+  if (scenario === 'owner warning') {
+    expect(code).toBe(1);
+    expect(start.out + start.err).toContain('Bypass Permissions warning');
+    expect(enters).toBe(0);
+    expect(closed).toBe(1);
+    expect(getTeam(home, teamIdOf(root))?.bootstrap?.complete).not.toBe(true);
+    return;
+  }
+  expect(code, start.out + start.err).toBe(0);
+  expect(enters).toBe(1);
+  expect(closed).toBe(0);
+  expect(getTeam(home, teamIdOf(root))?.bootstrap?.complete).toBe(true);
+}));
+
 async function exerciseBootstrap() {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'team-bootstrap-')));
   dirs.push(base);

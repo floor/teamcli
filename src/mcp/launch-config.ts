@@ -133,7 +133,7 @@ export function channelLaunchFallback(
   return undefined;
 }
 
-export type ChannelLaunchScope = { root: string; home?: string; epoch?: string };
+export type ChannelLaunchScope = { root: string; home?: string; epoch?: string; bootstrapProject?: true };
 export type ChannelConfigLease = { check(): void; release(): void };
 export type ObjectMap = Record<string, unknown>;
 type Seen = Stats;
@@ -382,8 +382,15 @@ export function prepareChannelConfig(input: ChannelLaunchScope & { seat: string;
     if (start === null) throw new ConfigRefusal('the registered seat does not declare a Claude channel launch');
     const at = resolve(input.cwd);
     if (!samePlace(at, start.cwd)) throw new ConfigRefusal('the channel must start in its own folder');
-    if (!start.lobby && samePlace(at, resolve(loaded.root))) {
-      if (!channelPairPresent(at, declared.name)) throw new ConfigRefusal('the project folder has no channel pair for this seat');
+    const project = !start.lobby && samePlace(at, resolve(loaded.root));
+    if (input.bootstrapProject && (!project || record.bootstrap === undefined || record.bootstrap.complete === true
+      || loaded.team.orchestrator !== declared.name || isLegacyTrust(loaded.team.trust))) {
+      throw new ConfigRefusal('the project channel is outside the current team bootstrap');
+    }
+    if (project) {
+      if (!input.bootstrapProject && !channelPairPresent(at, declared.name)) {
+        throw new ConfigRefusal('the project folder has no channel pair for this seat');
+      }
       // A pair an earlier build wrote pins the epoch of the launch it was written for. It is
       // rewritten, owned entry only, to name none, so this and every later launch serves.
       // The launch's own claim must still be current through the rewrite and up to the spawn: a
@@ -393,7 +400,7 @@ export function prepareChannelConfig(input: ChannelLaunchScope & { seat: string;
         if (current === null || current.epoch !== epoch) throw new ConfigRefusal('the channel launch epoch is no longer its current claim');
       };
       stillCurrent();
-      if (!channelPairPinsEpoch(at)) return { ok: true, lease: { check: stillCurrent, release() {} } };
+      if (!input.bootstrapProject && !channelPairPinsEpoch(at)) return { ok: true, lease: { check: stillCurrent, release() {} } };
       return publishChannelPair(planChannelPair({ ...input, epoch }, false), stillCurrent);
     }
     const gate = verifyLobby(home, { lobby, create: false });

@@ -789,6 +789,8 @@ export interface UpInput {
   /** This run gives every seat a task in its rules file (a quiet start's note), so each keeps its
    *  first turn rather than taking the rules as standing instructions. */
   keepFirstTurn?: boolean;
+  /** The admitted bootstrap may prepare its own lead channel in the new checkout. */
+  bootstrapLead?: string;
   /** Whether the herdr session is already running, empty. */
   sessionRunning: boolean;
   seats: readonly UpSeat[];
@@ -1495,7 +1497,9 @@ export function upPlan(input: UpInput): Step[] {
     const declaredChannelSeat = input.team?.seats.find((one) => one.name === seat.name);
     const declinesChannel = declaredChannelSeat?.channelOff === true;
     const asChannel = { ...seat, ...(declinesChannel ? { channelOff: true as const } : {}) };
-    const channelFallback = input.team === undefined ? undefined : channelLaunchFallback(
+    const bootstrapProject = input.bootstrapLead === seat.name && declaredChannelSeat !== undefined
+      && claudeChannelSeat(declaredChannelSeat) && samePlace(resolve(input.root, declaredChannelSeat.cwd), input.root);
+    const channelFallback = input.team === undefined || bootstrapProject ? undefined : channelLaunchFallback(
       input.team, { ...asChannel, cwd: declaredChannelSeat?.cwd ?? seat.cwd }, input.root, input.home,
     );
     const channelPlace = channelFallback === undefined && claudeChannelSeat(asChannel) && input.home !== undefined && input.team !== undefined
@@ -1515,7 +1519,7 @@ export function upPlan(input: UpInput): Step[] {
       }
     }
     const channel = channelFallback === undefined && claudeChannelSeat(asChannel)
-      ? { root: input.root, ...(input.home === undefined ? {} : { home: input.home }),
+      ? { root: input.root, ...(bootstrapProject ? { bootstrapProject: true as const } : {}), ...(input.home === undefined ? {} : { home: input.home }),
           ...(input.briefEpochs?.[seat.name] === undefined ? {} : { epoch: input.briefEpochs[seat.name] }) }
       : undefined;
     // A seat recorded waiting is never launched again: its recorded pane is reused, and the

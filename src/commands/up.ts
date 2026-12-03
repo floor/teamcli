@@ -4251,6 +4251,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
   const buildPlan = () => upPlan({
     // A quiet start's note is in each rules file: the first turn is what reads and obeys it.
     ...(noLaunch ? { keepFirstTurn: true } : {}),
+    ...(bootstrap === null || noLaunch ? {} : { bootstrapLead: team.orchestrator }),
     root,
     session,
     // A stopped session this team records was marked absent above, and this plan starts it.
