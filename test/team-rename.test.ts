@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { approvalDifferences, approvalOf } from '../src/approve/approval.ts';
 import { ownerSeatPinFile } from '../src/client/owner-pin-path.ts';
 import { runInit } from '../src/commands/init.ts';
+import { runConfig } from '../src/commands/config.ts';
+import { runUp, type UpSources } from '../src/commands/up.ts';
 import { writeDevelopmentMode } from '../src/development_mode.ts';
 import { writePolicySet } from '../src/policy/sources.ts';
 import type { Caller } from '../src/caller.ts';
@@ -103,6 +105,7 @@ function createTeamInHome(
   home: string,
   folderName: string,
   yamlText: string,
+  handleOffset = 0,
 ): TeamFixture {
   const root = join(base, folderName);
   const dir = join(root, '.agents');
@@ -130,13 +133,14 @@ function createTeamInHome(
   );
 
   const session = loaded.team.session;
+  const handle = (n: number) => `seat_${String(n + handleOffset).padStart(12, '0')}`;
   updateState(realDir, (current) => {
     current.sessions[session] = {
       ...emptySession(),
       seats: {
-        lead: { id: 'seat_000000000001', stage: 'ready', pane: 'pane-lead', workspace: 'ws-lead' },
-        'operator-1': { id: 'seat_000000000002', stage: 'ready', pane: 'pane-op', workspace: 'ws-op' },
-        'builder-1': { id: 'seat_000000000004', stage: 'ready', pane: 'pane-b1', workspace: 'ws-b1' },
+        lead: { id: handle(1), stage: 'ready', pane: 'pane-lead', workspace: 'ws-lead' },
+        'operator-1': { id: handle(2), stage: 'ready', pane: 'pane-op', workspace: 'ws-op' },
+        'builder-1': { id: handle(4), stage: 'ready', pane: 'pane-b1', workspace: 'ws-b1' },
       },
     };
   });
@@ -201,6 +205,114 @@ test.each(['local-fast', 'pinned local-fast', 'entity policy'] as const)('init r
   expect(io.err).toContain('dev mode continues');
   expect(getTeam(home, teamIdOf(target))?.entity).toBe('floor');
 });
+
+test.each(['file', 'registry'] as const)('only the initializing lead configures a new %s team before its own lead is placed',
+  (source) => source === 'registry' ? underRegistry(exerciseBootstrap) : exerciseBootstrap());
+
+async function exerciseBootstrap() {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'team-bootstrap-')));
+  dirs.push(base);
+  const home = join(base, 'home');
+  const workspace = join(base, 'workspace');
+  createTeamInHome(workspace, home, 'origin', makeTeamYaml({ project: 'origin', entity: 'floor', session: 'origin' }));
+  createTeamInHome(workspace, home, 'another', makeTeamYaml({ project: 'another', entity: 'floor', session: 'another' }), 100);
+  pinnedLocalFast(workspace, home, false);
+  const root = join(workspace, 'new-team');
+  execFileSync('git', ['init', '-q', root], { env: gitEnv() });
+  const initiator: Caller = { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'origin' };
+  const io = testIo(root, initiator);
+  expect(await runInit([], io, home, undefined, { loggedIn: () => true, now: () => NOW }), io.err).toBe(0);
+  const sources = { home, now: () => NOW };
+  const edit = async (caller: Caller, path: string, value: string) => {
+    const editIo = testIo(root, caller);
+    const code = await runConfig(['set', path, value], editIo, sources);
+    return { code, err: editIo.err };
+  };
+  expect((await edit({ ...initiator, session: 'another' }, 'rules', '["other lead"]')).code).toBe(1);
+  expect((await edit(initiator, 'trust', '["/"]')).code).toBe(1);
+  expect((await edit(initiator, 'delegates', '{}')).code).toBe(1);
+  expect((await edit(initiator, 'grant', '{}')).code).toBe(1);
+  expect((await edit(initiator, 'rules', '["Run the tests."]')).code).toBe(0);
+  const seats = [{
+    role: 'orchestrator', name: 'orchestrator', cli: 'codex', vendor: 'openai',
+    model: 'GPT Sol', version: '6.2', launcher: 'codex', launch: 'codex', effort: 'medium', permission_mode: 'default', leads: true,
+  }];
+  const configured = await edit(initiator, 'seats', JSON.stringify(seats));
+  expect(configured.code, configured.err).toBe(0);
+  const effort = await edit(initiator, 'seats', JSON.stringify([{ ...seats[0], effort: 'max' }]));
+  expect(effort.code).toBe(2);
+  expect(effort.err).toContain('seat-effort-max of high');
+  for (const [extra, code, expected] of [
+    [{ account: 'different-account' }, 1, 'is not in budgets.accounts'],
+    [{ cwd: '../origin' }, 2, 'start folder must be in'],
+    [{ launch: 'zsh ./outside.sh' }, 2, 'launch field must name the launcher binary alone'],
+    [{ assistant: true }, 2, 'cannot add launch scripts or seat capabilities'],
+  ] as const) {
+    const refused = await edit(initiator, 'seats', JSON.stringify([{ ...seats[0], ...extra }]));
+    expect(refused.code, refused.err).toBe(code);
+    expect(refused.err).toContain(expected);
+  }
+  expect(writePolicySet(home, { level: 'entity', target: 'floor', name: 'allowed-models', value: ['gpt-6.2-sol'] }, { now: NOW }).ok).toBe(true);
+  const model = await edit(initiator, 'seats', JSON.stringify([{ ...seats[0], model: 'GPT Terra' }]));
+  expect(model.code, model.err).toBe(2);
+  expect(model.err).toContain('allowed-models');
+
+  const builder = { ...seats[0], name: 'builder', role: 'builder', leads: false, cwd: '.' };
+  expect((await edit(initiator, 'seats', JSON.stringify([...seats, builder]))).code).toBe(0);
+  const present = () => true;
+  const upSources: UpSources = { ...sources, sessionRunning: () => false, agents: () => [],
+    doctor: { ...sources, sessionRunning: () => false, version: () => '0.167.0', onPath: present, loggedIn: present, herdrVersion: () => '0.7.1' } };
+  const plan = testIo(root, initiator);
+  expect(await runUp(['--dry-run'], plan, upSources), plan.out + plan.err).toBe(0);
+  expect(plan.out).toContain('orchestrator');
+  expect(plan.out).toContain('skip builder: not named in this run');
+  expect(plan.out).not.toContain('<pane of builder>');
+  const wrongSeat = testIo(root, initiator);
+  expect(await runUp(['builder', '--dry-run'], wrongSeat, upSources)).toBe(1);
+  expect(wrongSeat.err).toContain('bootstrap starts only orchestrator');
+  expect(writeDevelopmentMode({ home, mode: 'off', now: NOW, caller: 'test' }).ok).toBe(true);
+  expect((await edit(initiator, 'rules', '["mode off"]')).code).toBe(1);
+  expect(writeDevelopmentMode({ home, mode: 'local-fast', now: NOW, caller: 'test' }).ok).toBe(true);
+  const loaded = loadTeamFile(root, { home });
+  expect(loaded.ok).toBe(true);
+  if (!loaded.ok) return;
+  const team = loaded.team;
+  const idle = readFileSync(new URL('./fixtures/codex/0.161.0/idle.txt', import.meta.url), 'utf8')
+    .replace('gpt-5.6-terra', 'gpt-6.2-sol').replace('GPT-5.6-Terra', 'GPT-6.2-Sol');
+  const pane = 'new-lead-pane';
+  let running = false;
+  let created = false;
+  let named = false;
+  const lines: string[] = [];
+  const launch: NonNullable<UpSources['launch']> = {
+    sessionState: () => running ? 'running' : 'absent',
+    sessionUp: () => running,
+    startServer: () => (running = true),
+    createWorkspace: () => { created = true; return { pane, workspace: 'new-lead' }; },
+    paneRun: (_session, _pane, command) => { lines.push(command); return true; },
+    renameAgent: () => (named = true),
+    closeWorkspace: () => true,
+    agentPanes: () => created ? [pane] : [],
+    agents: () => named ? [{ pane, workspace: 'new-lead', agent: 'codex', name: team.orchestrator, status: 'idle', cwd: root }] : [],
+    paneText: () => lines.length ? idle : 'fixture % ',
+    foreground: () => lines.length ? ['codex'] : ['zsh'],
+    processInfo: () => ({ shell: 50001, foreground: lines.length ? [50002] : [50001] }),
+    processStartOf: () => null,
+    typeText: () => true,
+    sleep: async () => {},
+    now: () => NOW,
+  };
+  const start = testIo(root, initiator);
+  expect(await runUp([], start, { ...upSources, sessionRunning: () => running, launch }), start.out + start.err).toBe(0);
+  expect(lines).toHaveLength(1);
+  expect(readState(join(root, '.agents')).sessions[team.session]?.seats[team.orchestrator]).toMatchObject({ stage: 'ready', pane });
+  expect((await edit(initiator, 'rules', '["expired"]')).code).toBe(1);
+  const ownLead: Caller = { kind: 'seat', name: team.orchestrator, pane: 'new-lead-pane', session: team.session };
+  expect((await edit(ownLead, 'rules', '["The new lead takes over."]')).code).toBe(0);
+  expect(getTeam(home, teamIdOf(root))?.bootstrap?.complete).toBe(true);
+  updateState(join(root, '.agents'), (state) => { delete state.sessions[team.session]; });
+  expect((await edit(initiator, 'rules', '["the lead is down"]')).code).toBe(1);
+}
 
 test('a pinned machine lets its placed lead rekey a moved root without changing its session or grants', async () => {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'team-rekey-pinned-')));

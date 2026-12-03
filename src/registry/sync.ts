@@ -6,7 +6,9 @@
 // A registry that cannot be written is a note for the command's log, never a refusal: the launch
 // or the stop is done, and the next launch writes the record again. Every function here catches.
 import { findAgent, readAgents, registerAgent, updateAgent, type AgentDelegation, type AgentProvenancePatch } from '../registry/agents.ts';
-import { getTeam, noteTeam, setRoster, setTeamLifecycle, teamIdOf, type RosterEntry } from '../registry/teams.ts';
+import { getTeam, noteTeam, setRoster, setTeamLifecycle, teamIdOf, upsertTeam, type RosterEntry } from '../registry/teams.ts';
+import { join } from 'node:path';
+import { readState } from '../state.ts';
 import * as projects from '../registry/projects.ts';
 import { seatNicknames } from '../file/sections/seats.ts';
 import { readTeamConfig } from '../file/team-config.ts';
@@ -248,6 +250,15 @@ export function registerLaunch(
       });
     if (priorSeat) writeRoster(input, teamId, priorSeat, null);
     writeRoster(input, teamId, seat.name, { agent: agent.id, role: seat.role });
+    if (seat.name === team.orchestrator) {
+      const held = getTeam(home, teamId)?.bootstrap;
+      if (held && !held.complete) {
+        const standing = readState(join(input.root, '.agents')).sessions[reach.session]?.seats[seat.name];
+        if (standing?.stage === 'ready' && standing.pane === pane) {
+          upsertTeam(home, teamId, { bootstrap: { ...held, complete: true } });
+        }
+      }
+    }
     recordProjectLead(input, teamId);
     return { id: agent.id };
   } catch (error) {

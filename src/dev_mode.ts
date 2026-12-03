@@ -425,9 +425,9 @@ export function placedDevLead(
   io: Pick<Io, 'env' | 'stdinIsTTY' | 'caller' | 'callerSources'>,
   home: string,
   scope: (root: string, entity: string | null) => boolean,
-): (DevModeOwnerProof & { entity: string | null }) | null {
+): (DevModeOwnerProof & { entity: string | null; agent: string }) | null {
   try {
-    let found: (DevModeOwnerProof & { entity: string | null }) | null = null;
+    let found: (DevModeOwnerProof & { entity: string | null; agent: string }) | null = null;
     for (const record of Object.values(readTeams(home))) {
       if (record.lifecycle !== 'running' || !scope(record.root, record.entity)) continue;
       const caller = callerOf(io, record.session);
@@ -442,7 +442,7 @@ export function placedDevLead(
       const proof = roleAtTarget(caller, { team: loaded.team, dir: dirname(loaded.path) });
       if (proof?.role !== 'lead') continue;
       if (found !== null) return null;
-      found = { ...proof, entity: record.entity };
+      found = { ...proof, entity: record.entity, agent: agent.id };
     }
     return found;
   } catch {

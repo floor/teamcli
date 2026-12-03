@@ -7,9 +7,8 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { auditClientRefusal, authorizeClientRun, clientFormProblem, clientRosterText, verifyClientForm, type ClientRun } from '../client/client-form.ts';
 import { KEY_ISOLATION_LINE } from '../client/records.ts';
-import { launchEffortWord } from '../config/seat-effort.ts';
 import { editedRecordText, withValue } from '../config/team-record.ts';
-import { checkSeatModelPolicy } from '../config/value.ts';
+import { declarationModelId, seatDeclarationPolicyProblem } from '../config/seat-limits.ts';
 import { approvedFingerprints, budgetsInForceOf, ceilingsOf, notInForce, recordNamedSeatDigestsOf, recordSeatDigestOf } from '../approve/approval.ts';
 import { fingerprints } from '../approve/fingerprint.ts';
 import { readArgs } from '../args.ts';
@@ -66,8 +65,7 @@ import { lobbyPretrustLine, projectRootPretrust } from '../launch/pretrust.ts';
 import { charterTargetOf, ownerSeatRuleAdmits, ownerSeatStep } from '../client/owner-action-step.ts';
 import type { OwnerSeatKeyStore } from '../client/owner-seat.ts';
 import { formatPlan, registryLaunches, upPlan, type Step, type UpSeat } from '../launch/plan.ts';
-import { launchAccountFor } from '../launchers/accounts.ts';
-import { isShippedLauncher, launcherFieldsOf, shippedLauncher } from '../launchers/shipped.ts';
+import { isShippedLauncher, launcherFieldsOf } from '../launchers/shipped.ts';
 import { seatDesktopControl } from '../launch/desktop-control.ts';
 import { loadTeamLaunchers } from '../launch/resolve-flag.ts';
 import { plainLine, plainText } from '../launch/plain.ts';
@@ -76,8 +74,7 @@ import { acquireRunLock, runLockText } from '../launch/run-lock.ts';
 import { logLine } from '../log.ts';
 import { hasJsonFlag, planStepsOf, refuse, writeJson, type PlanStep } from '../output/index.ts';
 import { gateVerdict } from '../permissions/who.ts';
-import { loadAndResolvePolicyChain } from '../policy/sources.ts';
-import { effortRank, seatEffortCap } from '../profiles/efforts.ts';
+import { effortRank } from '../profiles/efforts.ts';
 import { profileFor, shippedStartupReads } from '../profiles/index.ts';
 import { cliWordList, explicitSeatModel, resolveEffortOverride, resolveModelOverride, seatEffortLine, shellQuote, supportsEffortLaunch, withLaunchOverrides, type Profile } from '../profiles/profile.ts';
 import { reachProjectionNote, writeReachProjection } from '../reach/projection.ts';
@@ -1009,7 +1006,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
 
   const copyPolicyProblem = (): string | null => {
     if (!isLiveTeam()) return 'the owner’s limits must be read from this team’s active record';
-    return declaredCopyPolicyProblem({
+    return seatDeclarationPolicyProblem({
       home: sources.home, root, team, seat: built.seat,
       now: sources.now(), projectId: projectIdOfTeam(sources.home, team, root),
     });
@@ -1777,45 +1774,9 @@ function declaredSeat(
   return { name, seat: { ...restored, stopped: false }, edited, temporary: undefined };
 }
 
-function declaredCopyPolicyProblem(input: {
-  home: string; root: string; team: TeamFile; seat: Seat; projectId?: string | null; now: Date;
-}): string | null {
-  const { home, root, team, seat, projectId, now } = input;
-  const chain = loadAndResolvePolicyChain({ home, team, teamRoot: root, projectId }, { now, upToLevel: 'team' });
-  if (!chain.ok) return `the owner's limits could not be verified (${chain.refusals[0]?.message ?? 'unreadable policy'})`;
-  const modelId = copyLaunchModelId(seat, team, home);
-  if (!modelId && chain.policies['allowed-models']?.value !== '*') {
-    return 'allowed-models in force requires a verifiable launch model ID';
-  }
-  const model = checkSeatModelPolicy(seat.model, modelId ?? 'unverified', seat, chain);
-  if (!model.ok) return model.refusal.why;
-  const effortPolicy = chain.policies['seat-effort-max'];
-  const cap = seatEffortCap(effortPolicy?.value, seat.role);
-  const commandEffort = seat.launcher === undefined ? launchEffortWord(seat) : null;
-  const effort = commandEffort !== null && (seat.effort === undefined || effortRank(commandEffort) > effortRank(seat.effort))
-    ? commandEffort : seat.effort;
-  const rank = effort === null || effort === undefined ? -1 : effortRank(effort);
-  const limit = `the owner's seat-effort-max of ${cap} for ${seat.role}`;
-  if (rank > effortRank(cap)) return `${effort} exceeds ${limit}`;
-  if (rank < 0 && (effort != null || (effortPolicy?.level !== 'default' && supportsEffortLaunch(seat.cli)))) {
-    return `${effort ?? 'the default effort'} cannot be checked against ${limit}`;
-  }
-  return null;
-}
-
-function copyLaunchModelId(seat: Seat, team: TeamFile, home: string): string | undefined {
-  if (seat.launcher === undefined) return explicitSeatModel(seat.cli, seat.launch)?.id;
-  if (seat.launcher === 'claude-code' && seat.vendor !== 'anthropic') {
-    return launchAccountFor(home, team.entity, seat.account, seat.vendor)?.defaultModel;
-  }
-  const { model, version, effort } = seat;
-  const argv = shippedLauncher(seat.launcher, { model, version, effort })?.argv;
-  return argv === undefined ? undefined : profileFor(seat.cli)?.modelIdOf(argv.join(' ')) ?? undefined;
-}
-
 function resolveCopyModel(raw: string, seat: Seat, profile: Profile, team: TeamFile, home: string):
   ReturnType<typeof resolveModelOverride> {
-  const modelId = copyLaunchModelId(seat, team, home);
+  const modelId = declarationModelId(seat, team, home);
   // Provider display names can put the version before the variant. A match for the template's
   // current model keeps its provider and its existing alias.
   if (modelId !== undefined && (raw === modelId || !modelDiffers({ model: raw, version: seat.version }, seat))) {
