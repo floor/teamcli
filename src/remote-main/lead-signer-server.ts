@@ -2,7 +2,7 @@ import { createPrivateKey, generateKeyPairSync } from 'node:crypto';
 import { chmodSync, closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { currentCaller, readAncestors, standingOf } from '../caller.ts';
-import { readTeamConfig } from '../file/team-config.ts';
+import { readTeamConfigForMail } from '../file/team-config.ts';
 import { peerReader, type PeerReader } from '../host/peer.ts';
 import { createExclusive } from '../queue/durable.ts';
 import { readTeams } from '../registry/teams.ts';
@@ -36,7 +36,7 @@ function place(home: string, entity: string, machine: string, pid: number): Lead
     if (caller.kind !== 'seat' || caller.session !== team.session || caller.name !== leads[0]?.seat) continue;
     const at = standingOf(join(team.root, '.agents'), team.session, caller);
     if (at.recordedPane === undefined || at.recordedPane !== caller.pane) continue;
-    const loaded = readTeamConfig(team.root, { home });
+    const loaded = readTeamConfigForMail(team.root, { home });
     if (!loaded.ok || loaded.root !== team.root || loaded.team.session !== team.session
       || loaded.team.entity !== entity || loaded.team.project !== team.project || loaded.team.orchestrator !== caller.name) continue;
     placed.push({ entity, machine, team: team.project, seat: caller.name });

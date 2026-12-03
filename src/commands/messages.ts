@@ -27,7 +27,7 @@ import { raiseRefusalEvent } from '../bus/refusals.ts';
 import { describeCaller, judgeCallerIn, type Caller } from '../caller.ts';
 import { runClientMessages } from '../client/inbox.ts';
 import { isNoRepository, withoutFileOffer } from '../file/load.ts';
-import { readTeamConfig } from '../file/team-config.ts';
+import { readTeamConfigForMail } from '../file/team-config.ts';
 import type { Command, Io } from '../io.ts';
 import { currentClaimIn } from '../mcp/inbox.ts';
 import { isGeneralBriefRecord, type CurrentBriefClaim } from '../launch/general-brief.ts';
@@ -906,7 +906,7 @@ export async function runMessages(argv: string[], io: Io, sources: MessagesSourc
   // beside it). A folder that is neither is the no-repository refusal — `team messages` takes no
   // `--file`, so the shared sentence must not offer one — and any other unreadable file keeps its
   // own exit.
-  const loaded = readTeamConfig(io.cwd, { home: sources.home });
+  const loaded = readTeamConfigForMail(io.cwd, { home: sources.home });
   if (!loaded.ok) {
     const problem = loaded.errors[0];
     const message = problem?.message ?? 'the team file can\'t be read';

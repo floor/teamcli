@@ -421,6 +421,8 @@ export type LoadTeamFileOptions = {
   file?: string;
   home?: string;
   checkOnly?: boolean;
+  /** A non-launching mail or repair read does not interpret the configured worktree landing. */
+  skipWorktreeLanding?: true;
   fs?: FsReader;
   session?: string;
   /** This read's source. Absent: the `team-config.source` resolution (registry by default). */
@@ -608,7 +610,7 @@ export function loadTeamText(
   text: string,
   root: string,
   path: string,
-  options: { home?: string; checkOnly?: boolean; fs?: FsReader; session?: string; unfilled?: 'strict' | 'keep' } = {},
+  options: { home?: string; checkOnly?: boolean; skipWorktreeLanding?: true; fs?: FsReader; session?: string; unfilled?: 'strict' | 'keep' } = {},
   reread?: () => string,
 ): LoadResult {
   return loadTeamTextOnce(text, root, path, options, reread);
@@ -642,7 +644,7 @@ function loadTeamTextOnce(
   text: string,
   root: string,
   path: string,
-  options: { home?: string; checkOnly?: boolean; fs?: FsReader; session?: string; unfilled?: 'strict' | 'keep' },
+  options: { home?: string; checkOnly?: boolean; skipWorktreeLanding?: true; fs?: FsReader; session?: string; unfilled?: 'strict' | 'keep' },
   reread?: () => string,
 ): LoadResult {
   let result = validatedText(text, root, options);
@@ -660,7 +662,7 @@ function loadTeamTextOnce(
   }
   if (!result.ok) return { ...result, path };
   if (options.checkOnly) return { ...result, root, path, text };
-  const errors = placedProblems(result.team, root, options.home, options.fs, options.session);
+  const errors = placedProblems(result.team, root, options.home, options.fs, options.session, options.skipWorktreeLanding);
   return errors.length ? { ok: false, errors, path } : { ...result, root, path, text };
 }
 
@@ -683,6 +685,7 @@ export function placedProblems(
   /** The session the command addresses: the lobby trust must list is that session's recorded
    *  one, which is the file's own unless the run names another (`up --session alt`). */
   session: string = team.session,
+  skipWorktreeLanding = false,
 ): Problem[] {
   const problems: Problem[] = [];
   const readLanding = (path: string) => {
@@ -701,7 +704,7 @@ export function placedProblems(
   };
 
   // What the workspace.path itself must never do: put worktrees in the project's parent or above.
-  const path = team.workspace.path;
+  const path = skipWorktreeLanding ? null : team.workspace.path;
   const folder = path ? path.split('/').slice(0, -1).join('/').replaceAll('{repo}', team.project) || '.' : null;
   if (path && folder && holdsProject(folder)) {
     problems.push({ line: 0, message: `workspace.path: "${path}" puts worktrees in the project's parent or a folder above it: give them a folder of their own` });
@@ -780,14 +783,14 @@ export function placedProblems(
     }
 
     // Workspace landing (workspace.path for any task)
-    if (team.workspace.path) {
-      const sample = team.workspace.path.replaceAll('{repo}', team.project).replace('{task}', 'task');
+    if (path) {
+      const sample = path.replaceAll('{repo}', team.project).replace('{task}', 'task');
       const wtPath = resolve(root, sample);
       const res = readLanding(wtPath);
       if ('error' in res) {
-        problems.push({ line: 0, message: `workspace.path: "${team.workspace.path}": ${res.error}` });
+        problems.push({ line: 0, message: `workspace.path: "${path}": ${res.error}` });
       } else if (res.symlink) {
-        problems.push({ line: 0, message: `workspace.path: "${team.workspace.path}" follows a symbolic link: ${res.symlink}` });
+        problems.push({ line: 0, message: `workspace.path: "${path}" follows a symbolic link: ${res.symlink}` });
       } else {
         const wtLanding = res.landing;
         const trusted = team.trust.some((entry) => {
@@ -796,7 +799,7 @@ export function placedProblems(
           if ('error' in landed) return false;
           return wtLanding === landed.landing || wtLanding.startsWith(landed.landing.endsWith(sep) ? landed.landing : landed.landing + sep);
         });
-        if (!trusted) problems.push({ line: 0, message: `workspace.path: "${team.workspace.path}" is outside trust` });
+        if (!trusted) problems.push({ line: 0, message: `workspace.path: "${path}" is outside trust` });
       }
     }
   }

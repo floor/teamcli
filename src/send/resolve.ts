@@ -5,7 +5,7 @@
 // records what it reaches. The registry's records are the address; the live herdr read is the
 // fallback for a record that carries no pane yet.
 
-import { readTeamConfig } from '../file/team-config.ts';
+import { readTeamConfigForMail } from '../file/team-config.ts';
 import { agentList } from '../herdr.ts';
 import type { Io } from '../io.ts';
 import { AGENT_ID_PATTERN, findAgent, getAgent, type Agent } from '../registry/agents.ts';
@@ -170,7 +170,7 @@ export function resolveTarget(
   }
   const binding = teamBinding(home, io.cwd, parsed.seat, io);
   if (binding.kind === 'ambiguous' || binding.kind === 'unreadable') return { error: binding.message, kind: 'ambiguous' };
-  const loaded = readTeamConfig(binding.kind === 'bound' ? binding.team.root : io.cwd, { home });
+  const loaded = readTeamConfigForMail(binding.kind === 'bound' ? binding.team.root : io.cwd, { home });
   if (!loaded.ok) return { error: `${spec}: the team of the caller's folder cannot be read (${io.cwd})` };
   const team = recordOfFolder(home, spec, loaded);
   if (team === null) return { error: `${spec}: this team has no registry record yet` };
@@ -287,7 +287,7 @@ function fromNickname(
   let self: TeamRecord | null = placedCallerTeam(home, io);
   let entity: string | null = self?.entity ?? null;
   if (self === null) {
-    const loaded = readTeamConfig(io.cwd, { home });
+    const loaded = readTeamConfigForMail(io.cwd, { home });
     if (loaded.ok) {
       const record = recordOfFolder(home, spec, loaded);
       if (record !== null && 'error' in record) return record;
@@ -451,7 +451,7 @@ function seatOfTarget(
  */
 function fileLeadOf(home: string, team: TeamRecord): string | null {
   if (team.roster.some((entry) => entry.leads === true)) return null;
-  const loaded = readTeamConfig(team.root, { home });
+  const loaded = readTeamConfigForMail(team.root, { home });
   return loaded.ok && loaded.team.orchestrator !== '' ? loaded.team.orchestrator : null;
 }
 

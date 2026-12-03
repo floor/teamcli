@@ -12,13 +12,14 @@ import { join, resolve } from 'node:path';
 import { readArgs } from '../args.ts';
 import { ownerSeatStep } from '../client/owner-action-step.ts';
 import { admitGeneral } from '../client/general-grant.ts';
-import { readTeamConfig } from '../file/team-config.ts';
+import { readTeamConfig, readTeamConfigForMail } from '../file/team-config.ts';
 import type { TeamFile } from '../file/types.ts';
 import { acquireRunLock } from '../launch/run-lock.ts';
 import { addressedTeam } from '../registry/binding.ts';
 import {
   callerLabel,
   callerOf,
+  callerVerdict,
   describeCaller,
   detachedRefusal,
   isOwner,
@@ -28,10 +29,10 @@ import {
   type SeatStanding,
 } from '../caller.ts';
 import { charterGate, passCharterOwner } from '../charter/check.ts';
-import { devModeOwnerLiftAtCwd } from '../dev_mode.ts';
+import { devModeOwnerLift, devModeOwnerLiftAtCwd } from '../dev_mode.ts';
 import { gateVerdict } from '../permissions/who.ts';
 import { leadsOwnTeamAdmits } from '../leads-authority.ts';
-import { findRoot, TEAM_FILE } from '../file/load.ts';
+import { findRoot, placedProblems, TEAM_FILE, validateWithWorkspaceMode } from '../file/load.ts';
 import { labelPersona, nicknameProblem, SEAT_NAME } from '../file/sections/seats.ts';
 import { readTeamText, teamTextTarget, writeTeamText } from '../file/team-text.ts';
 import { validateTeamFile } from '../file/validate.ts';
@@ -281,6 +282,10 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
       ...(sources.now !== undefined ? { now: sources.now() } : {}),
     });
   }
+  let workspaceRepair: (() => ReturnType<typeof devModeOwnerLift> | null) | undefined;
+  let workspaceRepairSession: string | undefined;
+  const editsWorkspacePath = (verb === 'set' || verb === 'unset') && path.length === 2
+    && path[0] === 'workspace' && path[1] === 'path';
   let liftAudit: (() => void) | null = null;
   let bootstrap: { enrollment: TeamBootstrap; team: TeamFile } | null = null;
   if (gate.kind === 'admit' && !seatApproved && rawIo.general === undefined) auditRule = 'charter';
@@ -306,11 +311,36 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
         if (enrollment !== null) bootstrap = { enrollment, team: current.team };
       }
     }
+    if (ownTeam === null && bootstrap === null && !isOwner(caller) && editsWorkspacePath) {
+      const selection = { home, env };
+      const broken = readTeamConfig(root, selection);
+      const identity = broken.ok ? null : readTeamConfigForMail(root, selection);
+      if (identity?.ok && identity.root === root && identity.text === text) {
+        const check = () => {
+          const session = identity.team.session;
+          const placed = callerOf(rawIo, session);
+          if (callerVerdict(placed, identity.team.orchestrator, standingOf(join(root, '.agents'), session, placed)).kind !== 'ok') return null;
+          return devModeOwnerLift(rawIo, {
+            command: 'config', gate: 'record', refusal: 'repairing the invalid workspace.path', home, root,
+            team: identity.team, dir: join(root, '.agents'), now: sources.now?.(), audit: 'later',
+          });
+        };
+        const lift = check();
+        if (lift?.lifted) {
+          workspaceRepair = check;
+          workspaceRepairSession = identity.team.session;
+          liftAudit = lift.audit;
+          auditRule = 'dev-mode:workspace-path-repair';
+          io.stderr(`${lift.warning}\n`);
+        }
+      }
+    }
     if (ownTeam !== null) {
       auditRule = `leads-own-team:${ownTeam}`;
     } else if (bootstrap !== null) {
       auditRule = `dev-team-bootstrap:${bootstrap.enrollment.agent}`;
-    } else if (!isOwner(caller) && (bootstrapManaged || !liftsStopped(caller, verb, path, rawIo, root, home, sources))) {
+    } else if (workspaceRepair === undefined && !isOwner(caller)
+      && (bootstrapManaged || !liftsStopped(caller, verb, path, rawIo, root, home, sources))) {
       const message = `only the owner edits the team's record, from a terminal outside herdr; this call is ${describeCaller(caller)}`;
       // Dev mode's owner admission for exactly this gate, read through the one resolver the
       // sibling owner-only writers use: a placed orchestrator continues with the warning and
@@ -333,7 +363,7 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
       liftAudit = lift.audit;
       auditRule = `dev-mode:${lift.role}`;
       io.stderr(`${lift.warning}\n`);
-    } else if (!isOwner(caller)) {
+    } else if (workspaceRepair === undefined && !isOwner(caller)) {
       auditRule = 'leads-own-team:clear-stopped';
     }
   }
@@ -384,6 +414,19 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
       next = paired.text;
       commentsKept = commentsKept && paired.kept;
       pairedNames = paired.changed;
+    }
+  }
+  const workspaceProblems = (): string | null => {
+    const checked = validateWithWorkspaceMode(next, root, { home });
+    const session = workspaceRepairSession ?? (binding.kind === 'bound' ? binding.team.session : undefined);
+    const problems = checked.ok ? placedProblems(checked.team, root, home, undefined, session) : checked.errors;
+    return problems.length === 0 ? null : problems.map((p) => p.message).join('; ');
+  };
+  if (editsWorkspacePath && next !== text) {
+    const why = workspaceProblems();
+    if (why !== null) {
+      refuse(io, json, 'config', { id: 'config.invalid', message: `workspace.path could not be saved: ${why}; nothing was written`, repair: null });
+      return 1;
     }
   }
   if (next === text) {
@@ -481,6 +524,7 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
       disk = readTeamText(file, { home, env });
     } catch {}
     if (disk !== text) return { conflict: true as const };
+    if (workspaceRepair !== undefined && (workspaceRepair()?.lifted !== true || workspaceProblems() !== null)) return { conflict: true as const };
     if (bootstrap !== null && namesAfter.ok) {
       const checked = checkBootstrapRecord({
         home, root, team: namesAfter.team, text: next, enrollment: bootstrap.enrollment, now: sources.now?.() ?? new Date(),

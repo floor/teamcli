@@ -25,7 +25,7 @@ import { relayStage } from './relay-stage.ts';
 import { createHostServer } from '../../packages/relay/host/server.js';
 import { seatNickname } from '../file/sections/seats.ts';
 import type { TeamFile } from '../file/types.ts';
-import { readTeamConfig } from '../file/team-config.ts';
+import { readTeamConfigForMail } from '../file/team-config.ts';
 import {
   agentListAsync, agentStatus, agentStatusAsync, paneProcessesAsync, paneRead, paneReadAsync,
   type PaneProcesses,
@@ -573,7 +573,7 @@ type PresenceState = { dir: string } | { why: string };
  *  hardcoded `.agents`: a plain-folder team keeps its state beside its own file. */
 function resolvePresenceStateDir(root: string, home: string): PresenceState {
   try {
-    const loaded = readTeamConfig(root, { home });
+    const loaded = readTeamConfigForMail(root, { home });
     if (!loaded.ok) return { why: loaded.errors[0]?.message ?? 'the team file could not be read' };
     return { dir: dirname(loaded.path) };
   } catch (error) {
@@ -758,7 +758,7 @@ export async function startSendDaemon(input: StartSendDaemonInput): Promise<Star
     const staleStop = input.team.seats.some((s) => s.name === seatName && s.stopped === true);
     if (!knows(input.team) || staleStop) {
       try {
-        const fresh = readTeamConfig(input.root, { home: host.home });
+        const fresh = readTeamConfigForMail(input.root, { home: host.home });
         if (fresh.ok && fresh.team.session === input.team.session && fresh.team.project === input.team.project) {
           input.team = fresh.team;
         }

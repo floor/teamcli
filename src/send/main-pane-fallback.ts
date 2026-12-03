@@ -12,7 +12,7 @@
 // A person's pane that is not the main orchestrator's takes no typed line at all.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { readTeamConfig } from '../file/team-config.ts';
+import { readTeamConfigForMail } from '../file/team-config.ts';
 import type { TeamFile } from '../file/types.ts';
 import { renameSync, writeFileSync } from '../host/guarded-fs.ts';
 import { readScreen } from '../watch/screen.ts';
@@ -44,7 +44,7 @@ export function isMainOrchestrator(team: Pick<TeamFile, 'entity' | 'project' | '
 export function typedPaneRefusal(root: string, home: string, seat: string): string | null {
   let team: TeamFile;
   try {
-    const loaded = readTeamConfig(root, { home });
+    const loaded = readTeamConfigForMail(root, { home });
     if (!loaded.ok) return `${seat}: its team file cannot be read, so its pane is treated as protected; nothing was typed`;
     team = loaded.team;
   } catch {

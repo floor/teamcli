@@ -11,11 +11,16 @@
 // each team's roster carries the same `leads` capability a real registration leaves, and each
 // team's file names its `entity:`. Every scene pins its caller: a seat of the team whose file is
 // the working folder, standing on the pane the state records for it.
+import { generateKeyPairSync } from 'node:crypto';
+import { deliverLeadMessage } from '../src/remote-main/lead-delivery.ts';
+import { leadKeyFingerprint, makeLeadEnvelope } from '../src/remote-main/lead.ts';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Caller } from '../src/caller.ts';
+import { listUnackedMessages, plantRecord } from '../src/commands/messages.ts';
+import { runReply } from '../src/commands/reply.ts';
 import { runSend, type SendHost } from '../src/commands/send.ts';
 import type { TeamFile } from '../src/file/types.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
@@ -281,6 +286,52 @@ async function record(from: { team: string; seat: string }, spec: string, extra:
 }
 
 describe('cross-team sends inside an entity', () => {
+  test.each(['send', 'reply', 'signed remote send'] as const)('a receiver worktree landing error does not block a signed %s', async (command) => {
+    const path = join(world.roots.api!, '.agents', 'team.yaml');
+    const before = readFileSync(path, 'utf8');
+    const root = world.roots.api!;
+    const bad = before.replace('workspace:\n', 'trust:\n  - ~/.config/team/lobbies/acme\n  - ' + root + '\nworkspace:\n  path: .agents/worktrees/{task}\n');
+    writeFileSync(path, bad);
+    const senderRoot = world.roots.web!;
+    const agent = findAgent(world.home, { team: teamIdOf(root), seat: 'api-lead' });
+    if (agent === null) throw new Error('test agent missing');
+    const io = testIo(command === 'send' ? world.base : senderRoot, { kind: 'owner' });
+    if (command === 'send') await runSend([`api-lead@${teamIdOf(root)}`, 'a status line'], io, host());
+    else if (command === 'reply') {
+      const id = 'c0ffee00-cafe-4000-8000-0123456789ab';
+      plantRecord(world.home, senderRoot, 'web', 'owner', id, 'original', { from: 'api-lead', from_id: agent.id, at: NOW.toISOString() });
+      await runReply([id, 'a status line'], io, { home: world.home, now: () => NOW });
+    }
+    else {
+      const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+      const packet = makeLeadEnvelope(privateKey, { entity: 'acme', machine: 'mac', team: 'web', seat: 'web-lead' }, {
+        id: 'c0ffee00-cafe-4000-8000-0123456789ab', at: NOW.toISOString(), body: 'original',
+        to: { machine: 'server', team: 'api', seat: 'api-lead' },
+      });
+      const routed = await deliverLeadMessage({
+        packet, host: host(), io, route: { pin: leadKeyFingerprint(publicKey), entity: 'acme', fromMachine: 'mac', localMachine: 'server' },
+      });
+      expect(routed).toMatchObject({ ok: true });
+    }
+    expect(io.err + io.out).not.toContain('puts worktrees inside');
+    const copies = listUnackedMessages(root, 'api', world.home);
+    expect(copies).toHaveLength(1);
+    expect(copies[0]?.to).toBe('api-lead');
+    expect(copies[0]?.body.endsWith(command === 'signed remote send' ? 'original' : 'a status line')).toBe(true);
+
+  });
+
+  test('mail still refuses an invalid receiver trust configuration', async () => {
+    const root = world.roots.api!;
+    const path = join(root, '.agents', 'team.yaml');
+    const before = readFileSync(path, 'utf8');
+    writeFileSync(path, before.replace('workspace:\n', `trust: [${root}]\nworkspace:\n`));
+    const io = testIo(world.base, { kind: 'owner' });
+    expect(await runSend([`api-lead@${teamIdOf(root)}`, 'a status line'], io, host())).toBe(2);
+    expect(io.err).toContain('must list the lobby');
+    expect(listUnackedMessages(root, 'api', world.home)).toEqual([]);
+  });
+
   test('a team lead reaches another team lead of the same entity', async () => {
     admitted(await send({ team: 'web', seat: 'web-lead' }, 'api-lead@api'));
   });
