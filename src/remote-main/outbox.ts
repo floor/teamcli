@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { machineConfigDir } from '../daemon/paths.ts';
 import { createExclusive } from '../queue/durable.ts';
 import { messageKeyOf, signDomain, verifyDomain, type Json } from '../store/keys.ts';
+import { verifyLeadEnvelope, type LeadEnvelope, type LeadReceiver } from './lead.ts';
 
 /** The signing domain: never a message record, an alarm, a receipt or an approval. */
 export const MAIN_OUTBOX_DOMAIN = 'team-main-outbox-v1\n';
@@ -40,6 +41,54 @@ export type SignedMainMessage = { payload: MainMessagePayload; signature: string
 
 export function mainOutboxDir(home: string): string {
   return join(machineConfigDir(home), 'main-outbox');
+}
+
+/** Addressed lead traffic shares the durable outbox. Only a host-signed envelope can enter
+ * this path, and the legacy scanner never exports it to an older main-orchestrator pull. */
+export function queueLeadMessage(home: string, input: unknown, route: LeadReceiver): { ok: true; id: string } | { ok: false; why: string } {
+  const verified = verifyLeadEnvelope(input, route);
+  if (!verified.ok) return verified;
+  const { message } = verified;
+  const id = message.payload.id;
+  const made = createExclusive(join(mainOutboxDir(home), `${id}.json`), `${JSON.stringify(message)}\n`);
+  if (made === 'created') return { ok: true, id };
+  if (made === 'exists' && readLeadMessage(home, id, route)?.signature === message.signature) return { ok: true, id };
+  return { ok: false, why: 'the lead envelope could not be stored under its id' };
+}
+
+function readLeadMessage(home: string, id: string, route: LeadReceiver): LeadEnvelope | null {
+  if (!ID.test(id)) return null;
+  try {
+    const disk = JSON.parse(readFileSync(join(mainOutboxDir(home), `${id}.json`), 'utf8')) as unknown;
+    const verified = verifyLeadEnvelope(disk, route);
+    return verified.ok && verified.message.payload.id === id ? verified.message : null;
+  } catch {
+    return null;
+  }
+}
+
+export function waitingLeadMessages(home: string, route: LeadReceiver): LeadEnvelope[] {
+  const dir = mainOutboxDir(home);
+  let names: string[];
+  try { names = readdirSync(dir); } catch { return []; }
+  const messages = names.flatMap((name) => {
+    if (!name.endsWith('.json')) return [];
+    const id = name.slice(0, -'.json'.length);
+    if (existsSync(join(dir, `${id}.acked`))) return [];
+    const message = readLeadMessage(home, id, route);
+    return message === null ? [] : [message];
+  });
+  return messages.sort((a, b) => a.payload.at.localeCompare(b.payload.at) || a.payload.id.localeCompare(b.payload.id));
+}
+
+export function ackLeadMessages(home: string, route: LeadReceiver, ids: readonly string[], now: Date): number {
+  const dir = mainOutboxDir(home);
+  let marked = 0;
+  for (const id of ids) {
+    if (readLeadMessage(home, id, route) === null) continue;
+    if (createExclusive(join(dir, `${id}.acked`), `${now.toISOString()}\n`) === 'created') marked += 1;
+  }
+  return marked;
 }
 
 export function signMainMessage(home: string, payload: MainMessagePayload): SignedMainMessage {

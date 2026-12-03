@@ -26,12 +26,14 @@ import { seatFolderOf } from '../send/drop-folder.ts';
 import { isChannelProbe } from '../queue/channel-probe.ts';
 import { SEAT_STATUS_RULE } from '../send/main-pane-fallback.ts';
 import { remoteMainPath } from '../remote-main/record.ts';
+import { readLeadMachineConfig } from '../remote-main/lead-config.ts';
+import { readLeadOrigin, REMOTE_LEAD_RULE } from '../remote-main/lead-origin.ts';
 
 export type ChannelAdmission = { ok: true; rule: string } | { ok: false; why: string };
 
 /** Whether this verified record may be pushed to `seat` under the team file now in force. */
 export function admitChannelDelivery(input: {
-  payload: Pick<RecordPayload, 'from' | 'from_id' | 'rule'> & Partial<Pick<RecordPayload, 'id' | 'to' | 'to_id' | 'in_reply_to' | 'thread' | 'root' | 'session'>>;
+  payload: Pick<RecordPayload, 'from' | 'from_id' | 'rule'> & Partial<Pick<RecordPayload, 'id' | 'to' | 'to_id' | 'in_reply_to' | 'thread' | 'root' | 'session' | 'body' | 'subject'>>;
   home: string;
   root: string;
   session: string;
@@ -112,6 +114,20 @@ export function admitChannelDelivery(input: {
     }
     if (!inPlace) return { ok: false, why: `no remote main orchestrator record is in place for entity ${entity}` };
     return { ok: true, rule: REMOTE_MAIN_RULE };
+  }
+  if (input.payload.rule === REMOTE_LEAD_RULE && input.payload.from_id === null) {
+    const uid = process.getuid?.();
+    const route = uid === undefined ? null : readLeadMachineConfig(uid);
+    const origin = route?.home === input.home && input.payload.id !== undefined
+      ? readLeadOrigin(input.home, input.payload.id, route.incoming)?.payload : undefined;
+    if (origin === undefined || origin.entity !== input.team.entity
+      || origin.to.team !== input.team.project || origin.to.seat !== input.seat || input.seat !== input.team.orchestrator
+      || input.payload.from !== `${origin.seat}@${origin.project} (${origin.machine})`
+      || input.payload.body !== origin.body || input.payload.subject !== origin.subject
+      || input.payload.thread !== origin.thread || input.payload.in_reply_to !== origin.in_reply_to) {
+      return { ok: false, why: 'the lead message does not verify for this channel' };
+    }
+    return { ok: true, rule: REMOTE_LEAD_RULE };
   }
   if (input.payload.from_id === null) {
     return { ok: false, why: `the signed record names no agent id for ${JSON.stringify(input.payload.from)}` };

@@ -1753,6 +1753,8 @@ export async function runDaemon(argv: string[], rawIo: Io, sources: DaemonComman
       pull: alarmPull.realAlarmPull(home),
       log: (line) => appendDaemonLog(home, line, sources.now?.() ?? new Date()),
     });
+    const { startConfiguredLeadLink } = await import('../daemon/lead-link.ts');
+    const leadLink = startConfiguredLeadLink(home, (line) => appendDaemonLog(home, line, sources.now?.() ?? new Date()));
     let disarm = (): void => {};
     if (fatalWhy === null) {
       await new Promise<void>((settle) => {
@@ -1764,6 +1766,7 @@ export async function runDaemon(argv: string[], rawIo: Io, sources: DaemonComman
     }
     disarm();
     alarmPuller.stop();
+    leadLink?.stop();
     await sendServer?.stop();
     await machine.close();
     appendDaemonLog(home, 'daemon stopped', sources.now?.() ?? new Date());

@@ -630,6 +630,14 @@ function buildGates(): Record<string, Gate> {
       kind: 'any-caller',
       why: 'admitted as send is; it marks outbox messages the other machine wrote into the orchestrator\'s mailbox',
     },
+    'remote-main:signer': {
+      kind: 'any-caller',
+      why: 'only an isolated service account with the protected host route, key and socket directory can run the signer',
+    },
+    'remote-main:signer-key': {
+      kind: 'any-caller',
+      why: 'only the isolated service account can create a key in its private directory, and the command prints only the public key fingerprint',
+    },
     'approvals:export': {
       kind: 'any-caller',
       why: 'it writes a waiting request of a machine whose owner seat is pinned to a file; the request grants nothing until the owner signs an answer on the machine that holds the signers',

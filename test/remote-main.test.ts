@@ -6,13 +6,13 @@
 // pane. Paths are temporary folders only.
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Caller, CallerSources, Process } from '../src/caller.ts';
 import { approveOwnerAction } from '../src/client/owner-action.ts';
-import { ownerActionCard } from '../src/client/approval-card.ts';
+import { answerCard, cardPrompt, ownerActionCard } from '../src/client/approval-card.ts';
 import { readOwnerActionRecord } from '../src/client/owner-action.ts';
 import { alarmPublicKeyPem } from '../src/alarms/outbox.ts';
 import { runAlarms } from '../src/commands/alarms.ts';
@@ -27,7 +27,11 @@ import { seatDropDir } from '../src/queue/mail-tree.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { admitRemoteMain } from '../src/remote-main/admit.ts';
 import { sshAncestry } from '../src/remote-main/ancestry.ts';
-import { ackMainMessages, waitingMainMessages } from '../src/remote-main/outbox.ts';
+import { ackMainMessages, waitingLeadMessages, waitingMainMessages } from '../src/remote-main/outbox.ts';
+import { createLeadSigner } from '../src/remote-main/lead-signer.ts';
+import { exchangeLeadMessages, type LeadRemoteRun } from '../src/remote-main/lead-exchange.ts';
+import { leadKeyFingerprint } from '../src/remote-main/lead.ts';
+import { leadInboxId } from '../src/remote-main/lead-origin.ts';
 import { pulledMessageId, pullMainOutbox, REMOTE_PULL_RULE } from '../src/remote-main/pull.ts';
 import { remoteMainPath, verifyRemoteMain } from '../src/remote-main/record.ts';
 import { remoteMainSshArgv, remoteSendArgs, type RemoteMainRun } from '../src/remote-main/route.ts';
@@ -38,6 +42,7 @@ import { fake } from './send-native-fixtures.ts';
 import { seatOwner, type FakeStore } from './helpers/owner-seat.ts';
 import { testIo, type TestIo } from './helpers.ts';
 import { defaultMachineName } from '../src/client/owner-pin.ts';
+import { intoRegistry } from './helpers/registry-team.ts';
 
 const NOW = new Date('2026-11-27T10:00:00.000Z');
 const MAC = defaultMachineName();
@@ -106,8 +111,8 @@ function sshIo(cwd: string, chain: Process[] = SSH_CHAIN): TestIo {
 }
 
 /** The owner's allow, as the two runs make it: the request, the owner's signature, the approval. */
-async function allow(s: Server, seat = 'chief@acme'): Promise<string> {
-  const words = ['allow', '--entity', 'acme', '--seat', seat, '--from-machine', MAC];
+async function allow(s: Server, seat = 'chief@acme', extra: string[] = []): Promise<string> {
+  const words = ['allow', '--entity', 'acme', '--seat', seat, '--from-machine', MAC, ...extra];
   const asked = testIo(s.home, { kind: 'owner-no-tty' });
   expect(await runRemoteMain([...words, '--request'], asked, { home: s.home, now: () => NOW, ownerSeatStore: s.store }), asked.err).toBe(0);
   const id = /owner-seat request (oa_[0-9a-f]{24})/.exec(asked.out)?.[1] ?? '';
@@ -120,6 +125,47 @@ async function allow(s: Server, seat = 'chief@acme'): Promise<string> {
 }
 
 describe('the owner-signed remote main orchestrator record', () => {
+  test('a seat account cannot use the signer key command to create its own lead key', async () => {
+    const s = server();
+    const path = join(s.home, 'signer.pem');
+    const io = testIo(s.home, { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'web' });
+    expect(await runRemoteMain(['signer-key', '--source-uid', String(process.getuid?.() ?? 1), '--private-key', path], io)).toBe(1);
+    expect(io.out).toBe('');
+    expect(existsSync(path)).toBe(false);
+  });
+
+  test('the owner card binds both lead-transport key fingerprints without changing legacy grants', async () => {
+    const s = server();
+    const sender = 'a'.repeat(64);
+    const local = 'b'.repeat(64);
+    const id = await allow(s, 'chief@acme', ['--lead-key', sender, '--local-lead-key', local]);
+    const record = readOwnerActionRecord(s.home, id);
+    if (typeof record === 'string') throw new Error(record);
+    const card = ownerActionCard({
+      ...record.params, team: 'floor', account: 'floor',
+      machine: { ...record.params.machine, name: 'hetzner', id: 'test-machine' } as NonNullable<typeof record.params.machine>,
+    });
+    expect(card.title).toBe('Allow cross-machine lead messages');
+    expect(card.scope).toBe('Entity floor · floor@hetzner');
+    expect(card.change).toContain(sender);
+    expect(card.change).toContain(local);
+    const prompt = cardPrompt(answerCard(card, 'once'));
+    expect(prompt).toContain('placed leads');
+    expect(prompt).toContain(sender.slice(0, 12));
+    expect(prompt).toContain(local.slice(0, 12));
+    expect(prompt.length).toBeLessThanOrEqual(210);
+    expect(verifyRemoteMain(s.home, 'acme', s.store, NOW)).toMatchObject({
+      ok: true, claim: { leadKeys: { from: sender, local } },
+    });
+    const path = remoteMainPath(s.home, 'acme');
+    const held = JSON.parse(readFileSync(path, 'utf8'));
+    held.lead_keys.from = 'c'.repeat(64);
+    writeFileSync(path, JSON.stringify(held));
+    expect(verifyRemoteMain(s.home, 'acme', s.store, NOW)).toMatchObject({
+      ok: false, why: expect.stringContaining('other words'),
+    });
+  });
+
   test('written only through the owner answer, it verifies; its card names the claim', async () => {
     const s = server();
     const id = await allow(s);
@@ -257,6 +303,68 @@ describe('the Mac side', () => {
 });
 
 describe('the answer comes back', () => {
+  test('a placed server lead can queue for a named Mac team lead while the Mac is down', async () => {
+    const s = server();
+    const m = mac();
+    const review = team(base(), m.home, 'review', ['review-lead', 'review-helper']);
+    intoRegistry(review, m.home);
+    intoRegistry(s.root, s.home);
+    const macKey = generateKeyPairSync('ed25519').privateKey;
+    const serverKey = generateKeyPairSync('ed25519').privateKey;
+    const macPin = leadKeyFingerprint(macKey);
+    const serverPin = leadKeyFingerprint(serverKey);
+    await allow(s, 'chief@acme', ['--lead-key', macPin, '--local-lead-key', serverPin]);
+    const towardMac = { entity: 'acme', pin: serverPin, fromMachine: 'server', localMachine: MAC };
+    const towardServer = { entity: 'acme', pin: macPin, fromMachine: MAC, localMachine: 'server' };
+    const serverSigner = createLeadSigner({ home: s.home, key: serverKey, incoming: towardServer, outgoing: towardMac, now: () => NOW });
+    const macSigner = createLeadSigner({ home: m.home, key: macKey, incoming: towardMac, outgoing: towardServer, now: () => NOW });
+    const host = { ...fake({ root: s.root, dir: join(s.root, '.agents'), sockets: join(s.home, 's'), home: s.home, cleanup: () => {} }), ownerSeatStore: s.store,
+      leadSigner: async (req: Parameters<typeof serverSigner>[1]) => serverSigner({ entity: 'acme', machine: 'server', team: 'web', seat: 'lead' }, req) };
+    const macHost = { ...fake({ root: review, dir: join(review, '.agents'), sockets: join(m.home, 's'), home: m.home, cleanup: () => {} }),
+      leadSigner: async (req: Parameters<typeof macSigner>[1]) => macSigner({ entity: 'acme', machine: MAC, team: 'review', seat: 'review-lead' }, req) };
+    const member = testIo(s.root, { kind: 'seat', name: 'helper', pane: 'pane-helper', session: 'web' });
+    expect(await runSend(['review-lead@review', 'check the result'], member, host)).toBe(1);
+    expect(waitingLeadMessages(s.home, towardMac)).toEqual([]);
+    const lead = testIo(s.root, { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'web' });
+    expect(await runSend(['review-lead@review', 'check the result'], lead, host), lead.err).toBe(0);
+    expect(lead.out).toContain('queued');
+    const waiting = waitingLeadMessages(s.home, towardMac);
+    expect(waiting).toMatchObject([{
+      payload: { entity: 'acme', seat: 'lead', project: 'web', body: 'check the result', to: { machine: MAC, team: 'review', seat: 'review-lead' } },
+    }]);
+    const link = { ownerRoute: { entity: 'acme', machine: MAC, seat: 'chief', team: 'acme' },
+      peerMachine: 'server', target: 'acme@server', localPin: macPin, peerPin: serverPin };
+    const toMac = testIo(review, { kind: 'seat', name: 'review-lead', pane: 'pane-review-lead', session: 'review' });
+    const run: LeadRemoteRun = async (_target, args, stdin) => {
+      const io = sshIo(s.home);
+      io.stdin = () => stdin;
+      const code = await runRemoteMain([...args], io, { machine: 'server', home: s.home, now: () => NOW, ownerSeatStore: s.store, sendHost: host });
+      return { ok: true, code, stdout: io.out, stderr: io.err };
+    };
+    const failed = await exchangeLeadMessages({
+      link, io: toMac, host: macHost, run: () => ({ ok: false, sent: false, why: 'offline' }),
+    });
+    expect(failed.error).toContain('could not be read');
+    expect(waitingLeadMessages(s.home, towardMac)).toEqual(waiting);
+    const lostAck: LeadRemoteRun = (target, args, stdin) => args[0] === 'ack'
+      ? { ok: false, sent: 'unknown', why: 'connection ended before the acknowledgement' } : run(target, args, stdin);
+    expect(await exchangeLeadMessages({ link, io: toMac, host: macHost, run: lostAck })).toEqual({
+      pushed: 0, pulled: 1, error: 'the peer could not acknowledge the imported lead messages',
+    });
+    expect(waitingLeadMessages(s.home, towardMac)).toEqual(waiting);
+    expect(await exchangeLeadMessages({ link, io: toMac, host: macHost, run })).toEqual({ pushed: 0, pulled: 0, error: null });
+    expect(waitingLeadMessages(s.home, towardMac)).toEqual([]);
+    const incoming = waiting[0]!.payload;
+    const id = leadInboxId('server', incoming.id);
+    const reply = await runReply([id, 'checked'], toMac, { home: m.home, now: () => NOW, send: macHost });
+    expect(reply, toMac.err).toBe(0);
+    expect(waitingLeadMessages(m.home, towardServer)).toMatchObject([{
+      payload: { thread: incoming.thread, in_reply_to: incoming.id, to: { machine: 'server', team: 'web', seat: 'lead' } },
+    }]);
+    expect(await exchangeLeadMessages({ link, io: toMac, host: macHost, run })).toEqual({ pushed: 1, pulled: 0, error: null });
+    expect(await exchangeLeadMessages({ link, io: toMac, host: macHost, run })).toEqual({ pushed: 0, pulled: 0, error: null });
+  });
+
   test('a placed lead’s plain send hands back before the audit, then queues once in the caller', async () => {
     const s = server();
     await allow(s);

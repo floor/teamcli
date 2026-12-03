@@ -30,3 +30,37 @@ An `<address>` is `<seat>@<team>`. A general grant never admits this command.
 
 Exits 0 when done, 1 when refused, 2 when the invocation is wrong; `send` and `reply` exit as the
 send they run.
+
+## Team leads on paired machines
+
+A route can also carry signed messages between placed leads of the same entity. Add
+`--lead-key <sha256> --local-lead-key <sha256>` to both halves of `allow`. The two
+values are the full SHA-256 digests of the remote and local host signers' Ed25519
+SPKI DER public keys. The owner sees both fingerprints in one request. The ordinary
+main-orchestrator route continues to use its existing request and commands.
+
+The administrator provisions the public route in
+`/etc/teamcli/lead-routes/acct-<seat-account-uid>.json`, owned by root with no group
+or world write access. Set `home`, `entity`, `machine`, `peer`, `local_key`, and
+`peer_key` to the account home and signed pair. On the Mac also set `ssh` to the
+existing server SSH target and `seat` and `team` to the route's main orchestrator.
+The Mac daemon opens the direct link. It uses SSH multiplexing for the existing
+`remote-main send/export/ack` exchange independently of alarms.
+
+Run `team remote-main signer-key --source-uid <uid> --private-key <absolute-path>` under the
+isolated service account before asking for the route. It creates the key atomically if absent
+and prints only the public SHA-256 fingerprint on every run.
+
+The administrator runs `team remote-main signer --source-uid <uid> --private-key <absolute-path>`
+from a host-owned install under a service account distinct from the seat account.
+The service needs a private key file accessible only to that account and a
+host-owned socket directory at `/var/run/teamcli-leads/acct-<uid>` accessible to
+the seat account's group. The signer verifies the socket peer and its current
+placement before it signs. The command process receives only the signed envelope
+and writes it to its durable outbox. The receiver checks the peer fingerprint and
+current lead address, stores each ID once, and runs its local wake routes.
+
+A lead uses the usual `team send <seat>@<team> <text>` and `team reply <id> <text>`.
+`Queued` means the sending machine has a durable signed record. A disconnected
+machine sees the same ID when the link returns. The receiver can queue a message
+in the lead's inbox even when no live wake route is available.

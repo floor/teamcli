@@ -64,6 +64,8 @@ import { sayThreshold } from '../settings/inherit.ts';
 import { MAIN_ORCHESTRATOR_REPLY_RULE, REMOTE_MAIN_FROM, senderHeader } from '../send/admit.ts';
 import { systemOwnerSeatKeyStore } from '../client/owner-seat.ts';
 import { queueMainMessage } from '../remote-main/outbox.ts';
+import { REMOTE_LEAD_RULE } from '../remote-main/lead-origin.ts';
+import { localLeadSigner } from '../remote-main/lead-client.ts';
 import { verifyRemoteMain } from '../remote-main/record.ts';
 import { readPulledOrigin, REMOTE_PULL_RULE } from '../remote-main/pull.ts';
 import { placedEntityMain, realRemoteMainRun, reportRemote } from '../remote-main/route.ts';
@@ -670,6 +672,28 @@ export async function runReply(argv: string[], io: Io, host: ReplyHost): Promise
   const state = threadStateOf(root, session, answered.thread, key, host.now(), thresholds.thresholds, [], [me, answered.from]);
   const at = host.now().toISOString();
   const startedAt = host.now().getTime();
+
+  if (answered.rule === REMOTE_LEAD_RULE && answered.from_id === null && !close) {
+    hostedFallbackPoint('a lead reply to another machine is queued by its host signer');
+    if (placed.kind !== 'seat' || callerVerdict(placed, me, standing).kind !== 'ok' || me !== team.orchestrator) {
+      return refused(io, json, 'only the placed lead who received this message can reply on the remote lead thread');
+    }
+    if (state.reason !== null) return refused(io, json, closedWords(answered.thread, state.reason, thresholds.thresholds));
+    const signer = host.send?.leadSigner ?? localLeadSigner(host.home);
+    if (signer === undefined) return refused(io, json, 'the host lead signer is unavailable');
+    const queued = await signer({ kind: 'reply', id: answered.id, body: text });
+    if (!queued.ok) return refused(io, json, queued.why);
+    const dropDir = recordDir(root, session, me);
+    try {
+      publishRecordRead({ dropDir, id: answered.id, to: me, root, session, home: host.home, key, at, readBy: 'reply', lead: team.orchestrator });
+      writeReceipt(dropDir, signReceiptPayload({ kind: 'receipt', status: 'replied', id: answered.id, to: me, root, session, at }, host.home), host.home);
+    } catch { /* the durable queued reply stands even when a local annotation fails */ }
+    const to = `${queued.to.seat}@${queued.to.team}`;
+    return written(io, json, {
+      format: 1, status: 'replied', delivery: 'queued', project: team.project, session, record: queued.id,
+      thread: answered.thread, in_reply_to: answered.id, to, machine: queued.to.machine, reply: text, at,
+    }, `${contextLine(team.project, session)}\nreply queued for ${to} on ${queued.to.machine} (message ${queued.id})\n`);
+  }
 
   if (close) {
     // Closing is the addressee's own act on its own thread: the standing check every write into

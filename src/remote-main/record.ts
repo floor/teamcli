@@ -30,9 +30,11 @@ export const REMOTE_MAIN_ACTION = 'team-remote-main' as const;
 /** A seat and team name as an address spells them; a machine name as the card shows it. */
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
 const MACHINE = /^[a-z0-9][a-z0-9.-]{0,62}$/;
+const KEY_DIGEST = /^[0-9a-f]{64}$/;
 const MAX_RECORD_BYTES = 256 * 1024;
 
-export type RemoteMainClaim = { entity: string; seat: string; team: string; fromMachine: string };
+export type LeadRouteKeys = { from: string; local: string };
+export type RemoteMainClaim = { entity: string; seat: string; team: string; fromMachine: string; leadKeys?: LeadRouteKeys };
 
 export type RemoteMainRecord = {
   format: 1;
@@ -41,6 +43,7 @@ export type RemoteMainRecord = {
   seat: string;
   team: string;
   from_machine: string;
+  lead_keys?: LeadRouteKeys;
   allowed_at: string;
   request: OwnerActionRecord;
   answer: SignedOwnerAnswer;
@@ -64,7 +67,17 @@ export function claimProblem(claim: RemoteMainClaim): string | null {
   if (!isEntityName(claim.entity)) return `"${claim.entity}" is not an entity name`;
   if (!NAME.test(claim.seat) || !NAME.test(claim.team)) return `"${claim.seat}@${claim.team}" is not a <seat>@<team> address`;
   if (!MACHINE.test(claim.fromMachine)) return `"${claim.fromMachine}" is not a machine name: lower case letters, digits, dots and dashes`;
+  if (claim.leadKeys !== undefined && !validLeadRouteKeys(claim.leadKeys)) {
+    return 'lead transport needs two distinct full lowercase SHA-256 public key fingerprints';
+  }
   return null;
+}
+
+function validLeadRouteKeys(value: unknown): value is LeadRouteKeys {
+  if (value === null || typeof value !== 'object') return false;
+  const { from, local } = value as Partial<LeadRouteKeys>;
+  return typeof from === 'string' && typeof local === 'string' && from !== local
+    && KEY_DIGEST.test(from) && KEY_DIGEST.test(local);
 }
 
 /** Splits `<seat>@<team>`, or null. */
@@ -78,13 +91,15 @@ export function splitSeatAddress(text: string): { seat: string; team: string } |
 
 /** The words an allow request binds: exactly the claim, nothing of how it was asked. */
 export function allowWords(claim: RemoteMainClaim): string[] {
-  return ['allow', `entity=${claim.entity}`, `seat=${claim.seat}@${claim.team}`, `from-machine=${claim.fromMachine}`];
+  return ['allow', `entity=${claim.entity}`, `seat=${claim.seat}@${claim.team}`, `from-machine=${claim.fromMachine}`,
+    ...(claim.leadKeys === undefined ? [] : [`lead-key=${claim.leadKeys.from}`, `local-lead-key=${claim.leadKeys.local}`])];
 }
 
 /** Writes the record for a request the owner answered and the allow run just spent. */
 export function writeRemoteMainRecord(home: string, claim: RemoteMainClaim, request: OwnerActionRecord, answer: SignedOwnerAnswer, now: Date): { ok: true; path: string } | { ok: false; why: string } {
   const record: RemoteMainRecord = {
     format: 1, kind: 'remote-main', entity: claim.entity, seat: claim.seat, team: claim.team, from_machine: claim.fromMachine,
+    ...(claim.leadKeys === undefined ? {} : { lead_keys: claim.leadKeys }),
     allowed_at: now.toISOString(), request, answer,
   };
   const path = remoteMainPath(home, claim.entity);
@@ -140,7 +155,13 @@ export function verifyRemoteMain(home: string, entity: string, store: OwnerSeatK
   if (record === null || typeof record !== 'object' || record.format !== 1 || record.kind !== 'remote-main') {
     return { ok: false, why: `the remote main orchestrator record of entity "${entity}" is not one this build reads` };
   }
-  const claim: RemoteMainClaim = { entity: String(record.entity), seat: String(record.seat), team: String(record.team), fromMachine: String(record.from_machine) };
+  if (record.lead_keys !== undefined && !validLeadRouteKeys(record.lead_keys)) {
+    return { ok: false, why: 'the record has invalid lead-transport key fingerprints' };
+  }
+  const claim: RemoteMainClaim = {
+    entity: String(record.entity), seat: String(record.seat), team: String(record.team), fromMachine: String(record.from_machine),
+    ...(record.lead_keys === undefined ? {} : { leadKeys: record.lead_keys }),
+  };
   if (claim.entity !== entity) return { ok: false, why: `the remote main orchestrator record of entity "${entity}" names entity "${claim.entity}"` };
   const shape = claimProblem(claim);
   if (shape !== null) return { ok: false, why: `the remote main orchestrator record of entity "${entity}": ${shape}` };

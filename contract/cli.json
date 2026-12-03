@@ -7612,6 +7612,12 @@
               "takesValue": false
             },
             {
+              "hidden": false,
+              "name": "--lead",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
               "hidden": true,
               "name": "-h",
               "repeatable": false,
@@ -7629,7 +7635,8 @@
           ],
           "subcommands": [],
           "usage": [
-            "team remote-main ack <id...> --entity <entity> --as <address> --from-machine <name> [--json]"
+            "team remote-main ack <id...> --entity <entity> --as <address> --from-machine <name> [--json]",
+            "team remote-main ack <id...> --entity <entity> --as <address> --from-machine <name> --lead"
           ],
           "who": {
             "gate": "any-caller",
@@ -7670,6 +7677,18 @@
             },
             {
               "hidden": false,
+              "name": "--lead-key",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--local-lead-key",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
               "name": "--reason",
               "repeatable": false,
               "takesValue": true
@@ -7698,8 +7717,8 @@
           "positionals": [],
           "subcommands": [],
           "usage": [
-            "team remote-main allow --entity <entity> --seat <address> --from-machine <name> --request [--reason <text>] [--json]",
-            "team remote-main allow --entity <entity> --seat <address> --from-machine <name> --approval <request-id> [--json]"
+            "team remote-main allow --entity <entity> --seat <address> --from-machine <name> --request [--lead-key <sha256>] [--local-lead-key <sha256>] [--reason <text>] [--json]",
+            "team remote-main allow --entity <entity> --seat <address> --from-machine <name> --approval <request-id> [--lead-key <sha256>] [--local-lead-key <sha256>] [--json]"
           ],
           "who": {
             "gate": "any-caller",
@@ -7739,6 +7758,12 @@
               "takesValue": false
             },
             {
+              "hidden": false,
+              "name": "--lead",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
               "hidden": true,
               "name": "-h",
               "repeatable": false,
@@ -7750,7 +7775,8 @@
           "positionals": [],
           "subcommands": [],
           "usage": [
-            "team remote-main export --entity <entity> --as <address> --from-machine <name> [--json]"
+            "team remote-main export --entity <entity> --as <address> --from-machine <name> [--json]",
+            "team remote-main export --entity <entity> --as <address> --from-machine <name> --lead"
           ],
           "who": {
             "gate": "any-caller",
@@ -7898,6 +7924,12 @@
             },
             {
               "hidden": false,
+              "name": "--lead",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
               "name": "--stdin",
               "repeatable": false,
               "takesValue": false
@@ -7931,7 +7963,8 @@
           ],
           "subcommands": [],
           "usage": [
-            "team remote-main send <address> [<message>] --entity <entity> --as <address> --from-machine <name> [--stdin] [--subject <text>] [--json]"
+            "team remote-main send <address> [<message>] --entity <entity> --as <address> --from-machine <name> [--stdin] [--subject <text>] [--json]",
+            "team remote-main send <address> --entity <entity> --as <address> --from-machine <name> --lead --stdin"
           ],
           "who": {
             "gate": "any-caller",
@@ -7976,17 +8009,100 @@
             "gate": "any-caller",
             "why": "it reads the record and says whether it verifies; it writes nothing"
           }
+        },
+        {
+          "flags": [
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--private-key",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--source-uid",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "signer",
+          "positionals": [],
+          "subcommands": [],
+          "usage": [
+            "team remote-main signer --source-uid <uid> --private-key <absolute-path>"
+          ],
+          "who": {
+            "gate": "any-caller",
+            "why": "only an isolated service account with the protected host route, key and socket directory can run the signer"
+          }
+        },
+        {
+          "flags": [
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--private-key",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--source-uid",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "signer-key",
+          "positionals": [],
+          "subcommands": [],
+          "usage": [
+            "team remote-main signer-key --source-uid <uid> --private-key <absolute-path>"
+          ],
+          "who": {
+            "gate": "any-caller",
+            "why": "only the isolated service account can create a key in its private directory, and the command prints only the public key fingerprint"
+          }
         }
       ],
       "usage": [
-        "team remote-main allow --entity <entity> --seat <address> --from-machine <name> --request [--reason <text>] [--json]",
-        "team remote-main allow --entity <entity> --seat <address> --from-machine <name> --approval <request-id> [--json]",
+        "team remote-main allow --entity <entity> --seat <address> --from-machine <name> --request [--lead-key <sha256>] [--local-lead-key <sha256>] [--reason <text>] [--json]",
+        "team remote-main allow --entity <entity> --seat <address> --from-machine <name> --approval <request-id> [--lead-key <sha256>] [--local-lead-key <sha256>] [--json]",
         "team remote-main show --entity <entity> [--json]",
         "team remote-main revoke --entity <entity> [--json]",
         "team remote-main send <address> [<message>] --entity <entity> --as <address> --from-machine <name> [--stdin] [--subject <text>] [--json]",
         "team remote-main reply <id> [<message>] --entity <entity> --as <address> --from-machine <name> [--stdin] [--json]",
         "team remote-main export --entity <entity> --as <address> --from-machine <name> [--json]",
-        "team remote-main ack <id...> --entity <entity> --as <address> --from-machine <name> [--json]"
+        "team remote-main ack <id...> --entity <entity> --as <address> --from-machine <name> [--json]",
+        "team remote-main send <address> --entity <entity> --as <address> --from-machine <name> --lead --stdin",
+        "team remote-main export --entity <entity> --as <address> --from-machine <name> --lead",
+        "team remote-main ack <id...> --entity <entity> --as <address> --from-machine <name> --lead",
+        "team remote-main signer --source-uid <uid> --private-key <absolute-path>",
+        "team remote-main signer-key --source-uid <uid> --private-key <absolute-path>"
       ],
       "who": {
         "gate": "any-caller",
