@@ -7,7 +7,7 @@ import { headOf } from '../client/owner-action-step.ts';
 import { ownerSeatHelperPath, readOwnerSeat, systemOwnerSeatKeyStore } from '../client/owner-seat.ts';
 import { actionRequestsFolder } from '../client/team-create.ts';
 import type { SelfRequest } from '../commands/restart.ts';
-import { runUp, type UpSources } from '../commands/up.ts';
+import type { runUp, UpSources } from '../commands/up.ts';
 import { readStateFile, writeStateFile } from '../file-write.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import type { TeamFile } from '../file/types.ts';
@@ -134,7 +134,9 @@ export function ownerChannelRestoreDue(home: string, dir: string, session: strin
 }
 
 /** The same child that runs idle restart requests carries out a signed owner-pane relaunch. */
-export async function runOwnerChannelRestore(scope: Scope, restart: (argv: string[], io: Io, request: SelfRequest) => Promise<number>): Promise<string[]> {
+export async function runOwnerChannelRestore(
+  scope: Scope, restart: (argv: string[], io: Io, request: SelfRequest) => Promise<number>, up: typeof runUp,
+): Promise<string[]> {
   const { root, dir, team, sources, launchFile } = scope;
   const { home } = sources;
   const ticket = ticketOf(dir, team.session);
@@ -192,7 +194,7 @@ export async function runOwnerChannelRestore(scope: Scope, restart: (argv: strin
       seat: target.seat, pane: target.pane, conversation: target.conversation, launched: target.launched,
       restoreChannel: true, ownerRestore: claim,
     })
-    : await runUp([target.seat, '--json', ...fileArgs], io, sources, {
+    : await up([target.seat, '--json', ...fileArgs], io, sources, {
       caller: { kind: 'owner' }, restore: true, restoreMissingOnly: true, nonInteractive: true,
       expectedSession: team.session, ownerHandoff: { seat: target.seat, generation: target.handoff, claim },
       onHandoffRestored: (seat) => recordManagedRestoreReach(dir, team.session, seat, now()),

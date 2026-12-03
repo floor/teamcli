@@ -14,6 +14,7 @@ import type { DoctorSources } from '../../src/commands/doctor.ts';
 import { runUp, type Launch, type UpSources } from '../../src/commands/up.ts';
 import { setHerdrRun, type HerdrAgent, type HerdrWorkspace, type PaneProcesses } from '../../src/herdr.ts';
 import { resolveLobby } from '../../src/lobby/gate.ts';
+import { managedHandoffDue } from '../../src/launch/managed-restore.ts';
 import { runRestoreSweepForRoute } from '../../src/launch/restore-sweep.ts';
 import { acquireRunLock, runLockText } from '../../src/launch/run-lock.ts';
 import type { Machine } from '../../src/watch/machine.ts';
@@ -627,12 +628,14 @@ test.each([
 
   shell += 100;
   running = false;
+  expect(managedHandoffDue(root, stateDir, 'sweep')).toBe(false);
   const waiting = await runRestoreSweepForRoute(input);
   expect(waiting).toMatchObject({ kind: 'ran', handoffHold: expect.stringContaining('has not handed back') });
   expect(made.runs).toEqual([]);
 
   writeFileSync(handoff, '');
   utimesSync(handoff, NOW, NOW);
+  expect(managedHandoffDue(root, stateDir, 'sweep')).toBe(true);
   otherClaims = true;
   const duplicate = await runRestoreSweepForRoute(input);
   if (ownerPane) {
@@ -660,6 +663,7 @@ test.each([
     expect(readState(stateDir).sessions.sweep?.seats.worker).toMatchObject({ stage: 'launched', agent_session: id });
   } else {
     expect(restoredPass).toMatchObject({ kind: 'ran', summary: { repaired_seats: [SEAT.name] } });
+    expect(managedHandoffDue(root, stateDir, 'sweep')).toBe(false);
     expect(readState(stateDir).sessions.sweep?.seats.worker).toMatchObject({ stage: 'ready', pane: SEAT.pane, agent_session: id });
   }
   expect(made.creates).toEqual([]);

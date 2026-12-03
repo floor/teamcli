@@ -53,6 +53,7 @@ import {
   agentRenameResult,
   clearAgentName,
   reportAgentPresent,
+  reportRestoreHandoff,
   agentStatus,
   paneForeground,
   paneForegroundCwd,
@@ -207,6 +208,8 @@ const realUpLaunch: Launch = {
   renameAgent: (session, pane, name) => agentRename(pane, name, aim(session)),
   renameAgentResult: (session, pane, name) => agentRenameResult(pane, name, aim(session)),
   clearAgentName: (session, pane, name) => clearAgentName(pane, name, aim(session)),
+  processStartOf,
+  reportRestoreHandoff: (session, pane, agent, source, id, receipt) => reportRestoreHandoff(pane, agent, source, id, receipt, aim(session)),
   reportAgent: (session, pane, agent) => reportAgentPresent(pane, agent, aim(session)),
   closeWorkspace: (session, workspace) => workspaceClose(workspace, aim(session)),
   agentPanes(session) {

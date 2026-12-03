@@ -294,7 +294,7 @@ export async function runSelfRestartsForRoute(input: { home: string; root: strin
     root: loaded.root, dir: dirname(loaded.path), team, sources,
     ...(launchFile === undefined ? {} : { launchFile }),
   };
-  const owner = await runOwnerChannelRestore(scope, restart).catch((error: unknown) =>
+  const owner = await runOwnerChannelRestore(scope, restart, runUp).catch((error: unknown) =>
     [`owner channel relaunch could not be checked: ${error instanceof Error ? error.message : String(error)}`]);
   const self = await runSelfRestarts({
     home: input.home, root: loaded.root, dir: dirname(loaded.path), team, sources, caller: OWNER,
