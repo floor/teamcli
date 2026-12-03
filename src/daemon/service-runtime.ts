@@ -43,12 +43,13 @@ import { hostedCommit } from '../host/request-scope.ts';
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0;
 
 /** The live runner: the platform's command, bounded so no manager call can hang the install. */
-export const realServiceRunner: ServiceRunner = (command, args): ServiceRunResult => {
+export const realServiceRunner: ServiceRunner = (command, args, options): ServiceRunResult => {
   hostedCommit('node:child_process.spawnSync');
   const result = spawnSync(command, args, {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
-    timeout: syncChildTimeout(10_000),
+    timeout: syncChildTimeout(options?.timeoutMs ?? 10_000),
+    ...(options?.env === undefined ? {} : { env: options.env }),
   });
   return {
     status: result.status,
@@ -925,17 +926,17 @@ export function uninstallUnit(input: {
 
 /**
  * Stops the daemon the manager holds under the installed unit and offers that same unit again
- * (see `ServiceManager.restart`). `offer` is the adapter's stop followed by its bounded load.
+ * (see `ServiceManager.restart`). The adapter supplies the restart request.
  */
 export function restartUnit(input: { path: string; offer: () => ServiceRunResult }): ServiceRestartResult {
   const { path, offer } = input;
-  // There is no daemon to restart without the unit: nothing is stopped, and the command
-  // names the install that writes one.
+  // Without a unit the adapter cannot request a restart. The command still checks for a
+  // running daemon before suggesting installation.
   if (!existsSync(path)) {
     return {
       ok: false,
       reason: 'not-installed',
-      why: 'no user service unit is installed, so there is no daemon to restart',
+      why: 'no user service unit is installed for the restart',
       detail: null,
     };
   }
@@ -958,7 +959,7 @@ export function restartUnit(input: { path: string; offer: () => ServiceRunResult
     return {
       ok: false,
       reason: 'refused',
-      why: 'the system\'s service manager refused to start the installed daemon again',
+      why: 'the system\'s service manager did not confirm the restart',
       detail: loadDetail(loaded),
     };
   }

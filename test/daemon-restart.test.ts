@@ -232,6 +232,43 @@ test('restart on a machine with no installed unit is refused and stops nothing',
   expect(fixture.events).toEqual([]);
 });
 
+test('a manager refusal checks whether the existing daemon still answers', async () => {
+  const fixture = fixtureScene(true);
+  fixture.seedPrevious();
+  const io = sceneIo(fixture, { kind: 'owner' });
+  const result = await runDaemon(['restart', '--json'], io, {
+    ...sourcesOf(fixture),
+    service: { ...fixture.manager, restart: () => ({
+      ok: false, reason: 'refused', why: 'the service manager refused the restart', detail: 'bus unavailable',
+    }) },
+  });
+  expect(result).toBe(1);
+  expect(fixture.healthReads).toHaveLength(1);
+  expect(JSON.parse(io.out).error).toMatchObject({
+    id: 'daemon.restart-failed', message: expect.stringContaining('a daemon is running and answers'), repair: null,
+  });
+  expect(fixture.events).toEqual([]);
+});
+
+test.each([
+  { state: 'not-running', livePid: process.pid, message: 'a daemon process is running but its health probe has not answered', repair: null },
+  { state: 'unknown', livePid: null, message: 'the daemon state could not be confirmed', repair: 'run `team daemon status` to check the daemon' },
+] as const)('a refused restart reports $message', async ({ state, livePid, message, repair }) => {
+  const fixture = fixtureScene(true);
+  const io = sceneIo(fixture, { kind: 'owner' });
+  expect(await runDaemon(['restart', '--json'], io, {
+    ...sourcesOf(fixture),
+    health: async () => ({ ...await fixture.health(), state, running: state === 'unknown' ? null : false }),
+    service: { ...fixture.manager,
+      job: () => livePid === null ? null : { pid: livePid, program: null },
+      restart: () => ({ ok: false, reason: 'refused', why: 'the manager refused the request', detail: null }),
+    },
+  })).toBe(1);
+  expect(JSON.parse(io.out).error).toMatchObject({
+    id: 'daemon.restart-failed', message: expect.stringContaining(message), repair,
+  });
+});
+
 test('a restarted daemon that answers late is restarted, never stopped again', async () => {
   // A daemon hosting several checkouts on a loaded machine answers seconds after its load: the
   // restart waits the cold-start window an install gives, and the late answer is a restart.
