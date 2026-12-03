@@ -423,6 +423,8 @@ export type SessionState = {
    * its `id` and `last_active` when relaunched, while `seats` holds only active runtime records.
    */
   retained_seats?: Record<string, RetainedSeat>;
+  /** Folder fingerprints from fresh Claude launches whose unready workspace was closed. */
+  closed_lobby_folders?: Record<string, { fingerprint: string; shell: number; processes: number[] }>;
   /**
    * The start folder of a seat whose record a relaunch dropped while its pane may still run,
    * by seat name, exactly as the record held it (a value that is no path is kept as it is). It is

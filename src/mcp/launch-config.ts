@@ -1,8 +1,8 @@
 // A Claude channel's project config belongs to one seat and one claimed launch. No CLI home,
 // shared lobby config or trust store is read or written here.
 import { socketSuppressed } from '../queue/floor.ts';
-import { randomBytes } from 'node:crypto';
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, readdirSync, readFileSync, realpathSync, type Stats } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, type Stats } from 'node:fs';
 import { mkdirSync, openSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from '../host/guarded-fs.ts';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { readTeamConfig } from '../file/team-config.ts';
@@ -17,7 +17,10 @@ import { isBriefEpoch } from '../launch/brief-id.ts';
 import { verifyLobby } from '../lobby/gate.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
 import { getTeam, registeredRootOf, teamIdOf } from '../registry/teams.ts';
-import { readState } from '../state.ts';
+import type { LaunchedIdentity } from '../launch/identity.ts';
+import { readState, updateState } from '../state.ts';
+import { readAgentsComplete } from '../registry/agents.ts';
+import { readStoreSessions, sessionsPath } from '../sessions/registry.ts';
 import { CHANNEL_SERVER } from './channel.ts';
 import { inboxServeArgs, selfRunner } from './register.ts';
 import { namesRuntimeCopy } from '../launch/cli-hook.ts';
@@ -149,7 +152,7 @@ export function channelLaunchFallback(
   return undefined;
 }
 
-export type FreshChannelFolder = { path: string; intact(): boolean };
+export type FreshChannelFolder = { path: string; intact(): boolean; rememberClosed(identity: LaunchedIdentity | undefined): void };
 type PreparedChannel =
   { ok: true; lease: ChannelConfigLease; freshFolder?: FreshChannelFolder } | { ok: false; reason: string };
 
@@ -187,6 +190,111 @@ export function channelDirectory(path: string, privateMode = true, records: Acco
   }
   if (realpathSync(path) !== resolve(path)) throw new ConfigRefusal('the channel folder resolves through a symbolic link');
   return stat;
+}
+
+function folderFingerprint(lobby: string, folder: string, team: string, session: string, seat: string): string | null {
+  const parent = channelDirectory(lobby);
+  const own = channelDirectory(folder);
+  const settings = join(folder, '.claude');
+  const approval = channelDirectory(settings);
+  if (readdirSync(folder).sort().join(',') !== '.claude,.mcp.json'
+    || readdirSync(settings).join(',') !== 'settings.local.json') return null;
+  const facts = (stat: Stats) => [stat.dev, stat.ino, stat.birthtimeMs, stat.mode, stat.uid];
+  const files = [join(folder, '.mcp.json'), join(settings, 'settings.local.json')].map((path) => {
+    const stat = lstatSync(path);
+    if (!stat.isFile() || stat.size > 64 * 1024 || (stat.mode & 0o7777) !== 0o600) {
+      throw new ConfigRefusal('the generated channel document changed');
+    }
+    const document = channelDocument(path);
+    if (!document.unchanged()) throw new ConfigRefusal('the generated channel document changed');
+    return [facts(stat), stat.ctimeMs, document.before];
+  });
+  return createHash('sha256').update(JSON.stringify([
+    team, session, seat, folder, facts(parent), facts(own), facts(approval), files,
+  ])).digest('hex');
+}
+
+function usablePid(pid: unknown): pid is number {
+  return typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 1;
+}
+
+/** Check the closed pane's process IDs and kernel session, and use readable same-account cwd
+ * observations to catch reuse of the folder by another launch. No command lines or environment. */
+export function linuxLobbyUnused(folder: string, shell: number, processes: readonly number[]): boolean {
+  const uid = process.getuid?.();
+  if (process.platform !== 'linux' || uid === undefined) return false;
+  try {
+    for (const pid of readdirSync('/proc')) {
+      if (!/^[0-9]+$/.test(pid)) continue;
+      const proc = `/proc/${pid}`;
+      try {
+        const status = readFileSync(join(proc, 'status'), 'utf8');
+        if (/^State:\s+[ZX]\s/m.test(status)) continue;
+        const id = Number(pid);
+        if (id === shell || processes.includes(id)) return false;
+        const sid = /^NSsid:[ \t]+(\d+)/m.exec(status);
+        if (sid === null || Number(sid[1]) === shell) return false;
+        const ids = /^Uid:\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)$/m.exec(status);
+        if (ids === null) return false;
+        if (!ids.slice(1).some((value) => Number(value) === uid)) continue;
+        let cwd: string;
+        try { cwd = readlinkSync(join(proc, 'cwd')); }
+        catch (error) {
+          // Other kernel sessions can contain non-dumpable account services. Their cwd
+          // is not evidence about the closed pane's process.
+          if ((error as NodeJS.ErrnoException).code === 'EACCES') continue;
+          throw error;
+        }
+        if (cwd === folder || cwd.startsWith(`${folder}/`) || cwd === `${folder} (deleted)`) return false;
+      } catch (error) {
+        if (!absent(error) || present(proc) !== null) return false;
+      }
+    }
+    return true;
+  } catch { return false; }
+}
+
+/** Move an untouched failed-launch folder aside. Called within removal's run lock, only for a
+ * placed lead's own seat. No existing folder can acquire proof from the remove path. */
+export function retireClosedChannelFolder(input: {
+  home: string; root: string; dir: string; team: TeamFile; session: string; seat: string;
+}, unused = linuxLobbyUnused): string | null {
+  const { home, root, dir, team, session, seat } = input;
+  if (!SEAT_NAME.test(seat)) return null;
+  try {
+    const lobby = lobbyOf(home, root, team);
+    const folder = join(lobby, seat);
+    if (present(folder) === null) return null;
+    const kept = 'its lobby folder was kept';
+    const teamId = teamIdOf(root);
+    const record = getTeam(home, teamId);
+    const all = readState(dir).sessions;
+    const proof = all[session]?.closed_lobby_folders?.[seat];
+    if (typeof proof?.fingerprint !== 'string' || !usablePid(proof.shell) || !Array.isArray(proof.processes)
+      || proof.processes.length === 0 || !proof.processes.every(usablePid) || record?.lobbies[session] !== lobby) return `${kept} (no fresh closed-launch proof)`;
+    if (Object.values(all).some((state) => state.seats[seat] !== undefined || state.retained_start_cwd?.[seat] !== undefined
+      || state.retained_seats?.[seat]?.last_active !== undefined)) return `${kept} (a prior seat binding exists)`;
+    const agents = readAgentsComplete(home);
+    const history = readStoreSessions(sessionsPath(team, root, home), home);
+    if (agents === null || !history.ok || agents.some((agent) => agent.reach.team === teamId && agent.reach.seat === seat
+      && (agent.reach.pane !== null || agent.reach.agent_session != null))
+      || history.sessions.some((item) => item.team === team.project && item.seat === seat)) return `${kept} (its launch history is present or unreadable)`;
+    const expected = () => folderFingerprint(lobby, folder, teamId, session, seat) === proof.fingerprint;
+    const stillUnused = () => unused(folder, proof.shell, proof.processes);
+    if (!expected()) return `${kept} (it changed after the failed launch)`;
+    if (!stillUnused()) return `${kept} (no proof that the folder is unused)`;
+    const archive = join(lobby, `.retired-channel-${randomBytes(12).toString('hex')}`);
+    mkdirSync(archive, { mode: 0o700 });
+    try {
+      channelDirectory(archive);
+      if (!stillUnused() || !expected()) throw new ConfigRefusal('the folder changed before retirement');
+      renameSync(folder, join(archive, seat));
+    } catch (error) {
+      try { rmdirSync(archive); } catch { /* leave anything added by another process */ }
+      throw error;
+    }
+    return `retired its untouched lobby folder to ${join(archive, seat)}`;
+  } catch { return 'its lobby folder was kept (retirement could not be proven safe)'; }
 }
 
 /** A snapshot of one owned project JSON file. Both snapshots are validated before publishing
@@ -462,7 +570,7 @@ export function prepareChannelConfig(input: ChannelLaunchScope & { seat: string;
         throw error;
       }
     })();
-    return { ...prepared, freshFolder: { path: at, intact: () => {
+    const intact = (): boolean => {
       try {
         claimMatches();
         if (!same(channelDirectory(at), saved)) return false;
@@ -471,7 +579,25 @@ export function prepareChannelConfig(input: ChannelLaunchScope & { seat: string;
           && readdirSync(join(at, '.claude')).join('\0') === 'settings.local.json'
           && projectConfig.unchanged() && localSettings.unchanged();
       } catch { return false; }
-    } } };
+    };
+    return { ...prepared, freshFolder: {
+      path: at,
+      intact,
+      rememberClosed(identity) {
+        try {
+          if (identity === undefined || !usablePid(identity.shell) || identity.cli.length === 0
+            || !identity.cli.every(usablePid) || !intact()) return;
+          const fingerprint = folderFingerprint(lobby, at, teamIdOf(loaded.root), input.session, input.seat);
+          if (fingerprint === null) return;
+          updateState(dirname(loaded.path), (state) => {
+            const session = state.sessions[input.session];
+            if (session === undefined || !intact()) return;
+            (session.closed_lobby_folders ??= {})[input.seat] = { fingerprint, shell: identity.shell, processes: identity.cli };
+          });
+        } catch { /* missing retirement proof leaves the folder in place */ }
+      },
+    } };
+
 
   } catch (error) {
     return { ok: false, reason: error instanceof ConfigRefusal ? error.message : 'the channel config could not be safely read or written' };

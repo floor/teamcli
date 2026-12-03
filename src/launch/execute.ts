@@ -1526,7 +1526,10 @@ export async function executePlan(
       }
       if (!dropRecord(seat)) return 'settled';
       dropped.add(seat);
-      if (here.workspace) closed.add(seat);
+      if (here.workspace) {
+        closed.add(seat);
+        freshFolders.get(seat)?.rememberClosed(identity);
+      }
       final(seat, { kind: 'left out', reason: `${stoppedBy} (no terminal for owner)` }, `  its workspace was closed without input\n${ownerStep}`);
       return 'settled';
     }
@@ -2806,6 +2809,7 @@ export async function executePlan(
           // reading — a reading is never made less cautious by a version — it is what the
           // detail adds.
           const untested = () => (outcome === 'vendor notice' ? untestedOn(op.cli, host.cliVersion?.(op.cli) ?? null) : '');
+          const closedIdentity = workspace && freshFolders.has(op.seat) ? dialogIdentity(op.seat, here.pane) : undefined;
           if (workspace && !host.closeWorkspace(session, workspace)) {
             // The close did not happen: nothing may claim it did, and the seat keeps its state
             // exactly as it is — a later `up` finds it where this run left it.
@@ -2815,6 +2819,7 @@ export async function executePlan(
             break;
           }
           if (!dropRecord(op.seat)) break;
+          if (workspace) freshFolders.get(op.seat)?.rememberClosed(closedIdentity);
           dropped.add(op.seat);
           const closed = `  its workspace was closed without ${outcome === 'trust' ? 'an answer' : 'input'} and the seat left out\n`;
           final(op.seat, { kind: 'left out', reason: signIn?.name ?? reading }, untested() + closed + (signIn === null ? '' : `  ${signIn.step}\n`));
