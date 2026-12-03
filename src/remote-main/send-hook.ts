@@ -10,13 +10,13 @@
 //
 // Null for every other send: it goes on exactly as before, and is refused as before.
 import { callerOf, describeCaller } from '../caller.ts';
-import { hostedFallbackPoint } from '../host/request-scope.ts';
+import { hostedFallbackPoint, hostedRequest } from '../host/request-scope.ts';
 import { systemOwnerSeatKeyStore, type OwnerSeatKeyStore } from '../client/owner-seat.ts';
 import type { Io } from '../io.ts';
 import { refuse } from '../output/index.ts';
 import { placedCallerTeam } from '../registry/binding.ts';
 import { findTeams, findTeamsByPreviousName } from '../registry/teams.ts';
-import { parseSpec } from '../send/resolve.ts';
+import { parseSpec, type ParsedSpec } from '../send/resolve.ts';
 import { queueMainMessage } from './outbox.ts';
 import { verifyRemoteMain } from './record.ts';
 import { realRemoteMainRun, remoteRouteOf, remoteSendArgs, reportRemote, type RemoteMainRun } from './route.ts';
@@ -35,8 +35,7 @@ export type CrossMachineSend = {
   remoteRun?: RemoteMainRun;
 };
 
-export async function crossMachineSend(input: CrossMachineSend): Promise<number | null> {
-  const { io, home, now, spec } = input;
+function outsideLocalRegistry(home: string, spec: string, now: Date): Extract<ParsedSpec, { kind: 'at' }> | null {
   const parsed = parseSpec(spec);
   if ('error' in parsed || parsed.kind !== 'at') return null;
   try {
@@ -44,6 +43,21 @@ export async function crossMachineSend(input: CrossMachineSend): Promise<number 
   } catch {
     return null;
   }
+  return parsed;
+}
+
+/** Before the lead gate can write its audit, hand a possible remote send back to the caller.
+ *  The caller still resolves the route and proves its authority through the usual send path. */
+export function handBackRemoteSend(home: string, spec: string, now: () => Date): void {
+  if (hostedRequest() !== null && outsideLocalRegistry(home, spec, now()) !== null) {
+    hostedFallbackPoint('a send outside the local team registry runs in the caller’s own process');
+  }
+}
+
+export async function crossMachineSend(input: CrossMachineSend): Promise<number | null> {
+  const { io, home, now, spec } = input;
+  const parsed = outsideLocalRegistry(home, spec, now);
+  if (parsed === null) return null;
   const route = remoteRouteOf(home, io, spec, now);
   if (route !== null) {
     // The ssh runs in the caller's own process, with its own ssh agent: never in the warm host.
