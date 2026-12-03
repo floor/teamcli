@@ -152,7 +152,7 @@ export function channelLaunchFallback(
   return undefined;
 }
 
-export type FreshChannelFolder = { path: string; intact(): boolean; rememberClosed(identity: LaunchedIdentity | undefined): void };
+export type FreshChannelFolder = { path: string; intact(): boolean; rememberClosed(identity: LaunchedIdentity | undefined, pane: string): void };
 type PreparedChannel =
   { ok: true; lease: ChannelConfigLease; freshFolder?: FreshChannelFolder } | { ok: false; reason: string };
 
@@ -278,7 +278,7 @@ export function retireClosedChannelFolder(input: {
     const history = readStoreSessions(sessionsPath(team, root, home), home);
     if (agents === null || !history.ok || agents.some((agent) => agent.reach.team === teamId && agent.reach.seat === seat
       && (agent.reach.pane !== null || agent.reach.agent_session != null))
-      || history.sessions.some((item) => item.team === team.project && item.seat === seat)) return `${kept} (its launch history is present or unreadable)`;
+      || history.sessions.some((item) => item.team === team.project && item.seat === seat && item.id !== proof.attempt)) return `${kept} (its launch history is present or unreadable)`;
     const expected = () => folderFingerprint(lobby, folder, teamId, session, seat) === proof.fingerprint;
     const stillUnused = () => unused(folder, proof.shell, proof.processes);
     if (!expected()) return `${kept} (it changed after the failed launch)`;
@@ -583,16 +583,27 @@ export function prepareChannelConfig(input: ChannelLaunchScope & { seat: string;
     return { ...prepared, freshFolder: {
       path: at,
       intact,
-      rememberClosed(identity) {
+      rememberClosed(identity, pane) {
         try {
           if (identity === undefined || !usablePid(identity.shell) || identity.cli.length === 0
             || !identity.cli.every(usablePid) || !intact()) return;
           const fingerprint = folderFingerprint(lobby, at, teamIdOf(loaded.root), input.session, input.seat);
           if (fingerprint === null) return;
+          const history = readStoreSessions(sessionsPath(loaded.team, loaded.root, home), home);
+          if (!history.ok) return;
+          const prior = history.sessions.filter((item) => item.team === loaded.team.project && item.seat === input.seat);
+          const attempt = prior[0];
+          if (prior.length > 1 || (attempt !== undefined && (
+            attempt.pane !== pane || attempt.herdr_session !== input.session || attempt.ended !== undefined
+            || !(Date.parse(attempt.ts) >= Math.floor(saved.birthtimeMs))
+          ))) return;
           updateState(dirname(loaded.path), (state) => {
             const session = state.sessions[input.session];
             if (session === undefined || !intact()) return;
-            (session.closed_lobby_folders ??= {})[input.seat] = { fingerprint, shell: identity.shell, processes: identity.cli };
+            (session.closed_lobby_folders ??= {})[input.seat] = {
+              fingerprint, shell: identity.shell, processes: identity.cli,
+              ...(attempt === undefined ? {} : { attempt: attempt.id }),
+            };
           });
         } catch { /* missing retirement proof leaves the folder in place */ }
       },

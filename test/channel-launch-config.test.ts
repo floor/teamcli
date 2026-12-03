@@ -6,6 +6,7 @@ import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { runRemove } from '../src/commands/remove.ts';
+import { beginSession } from '../src/sessions/registry.ts';
 import { updateState } from '../src/state.ts';
 import { readTeamConfig } from '../src/file/team-config.ts';
 import { executePlan, type Host } from '../src/launch/execute.ts';
@@ -243,7 +244,14 @@ test.each([true, false])('failed fresh launch records folder retirement only whe
     processInfo: () => ({ shell: 50001, foreground: h.command() ? [50002] : [50001] }),
     processStartOf: (pid: number) => pid,
     closeWorkspace: () => closed,
-    drop: () => true,
+    sessionStarted: (name: string, started: { pane: string; workspace?: string }) => {
+      const seat = w.team.seats.find((row) => row.name === name)!;
+      expect(beginSession({ home: w.home, root: w.root, team: w.team, session: SESSION, seat, pane: started.pane })).toHaveProperty('id');
+    },
+    drop: () => {
+      updateState(join(w.root, '.agents'), (state) => { delete state.sessions[SESSION]!.seats.alpha; });
+      return true;
+    },
     now: () => now,
     sleep: async (ms: number) => { now += ms; },
   });
@@ -252,6 +260,10 @@ test.each([true, false])('failed fresh launch records folder retirement only whe
   expect(result.dropped).toContain('alpha');
   const stored = JSON.parse(readFileSync(join(w.root, '.agents/team.state.json'), 'utf8'));
   expect(Boolean(stored.sessions[SESSION].closed_lobby_folders?.alpha)).toBe(closed);
+  if (closed) {
+    expect(retireClosedChannelFolder({ ...w, dir: join(w.root, '.agents'), session: SESSION, seat: 'alpha' }, () => true))
+      .toContain('retired its untouched lobby folder');
+  }
 });
 
 function retirementWorld(prove = true) {
@@ -265,11 +277,11 @@ function retirementWorld(prove = true) {
     delete current.seats.beta;
     current.seats.alpha = { stage: 'ready', pane: 'pane-alpha', cli: 'claude-code' };
   });
-  if (prove) prepared.freshFolder?.rememberClosed({ shell: 50001, cli: [50002] });
+  if (prove) prepared.freshFolder?.rememberClosed({ shell: 2147483646, cli: [2147483647] }, 'pane-beta');
   return { ...w, dir, seat: 'beta', session: SESSION, cwd: join(w.lobby, 'beta') };
 }
 
-test.each(['missing proof', 'planted file', 'replaced document', 'unreadable processes', 'prior binding'] as const)(
+test.each(['missing proof', 'planted file', 'replaced document', 'unreadable processes', 'prior binding', 'later session start'] as const)(
   'retirement preserves a lobby folder with %s', (scenario) => {
     const w = retirementWorld(scenario !== 'missing proof');
     if (scenario === 'planted file') writeFileSync(join(w.cwd, 'CLAUDE.md'), 'keep');
@@ -281,6 +293,10 @@ test.each(['missing proof', 'planted file', 'replaced document', 'unreadable pro
     if (scenario === 'prior binding') updateState(w.dir, (state) => {
       state.sessions[SESSION]!.seats.beta = { stage: 'ready', pane: 'pane-beta' };
     });
+    if (scenario === 'later session start') {
+      const seat = w.team.seats.find((row) => row.name === w.seat)!;
+      expect(beginSession({ ...w, seat, pane: 'pane-beta' })).toHaveProperty('id');
+    }
     expect(retireClosedChannelFolder(w, () => scenario !== 'unreadable processes')).toContain('folder was kept');
     expect(existsSync(w.config('beta'))).toBe(true);
     expect(readdirSync(w.lobby)).toEqual(['beta']);

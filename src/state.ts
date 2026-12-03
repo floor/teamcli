@@ -424,7 +424,11 @@ export type SessionState = {
    */
   retained_seats?: Record<string, RetainedSeat>;
   /** Folder fingerprints from fresh Claude launches whose unready workspace was closed. */
-  closed_lobby_folders?: Record<string, { fingerprint: string; shell: number; processes: number[] }>;
+  closed_lobby_folders?: Record<string, {
+    fingerprint: string; shell: number; processes: number[];
+    /** A start can be written before ready. Only the same failed attempt is allowed here. */
+    attempt?: string;
+  }>;
   /**
    * The start folder of a seat whose record a relaunch dropped while its pane may still run,
    * by seat name, exactly as the record held it (a value that is no path is kept as it is). It is

@@ -1528,7 +1528,7 @@ export async function executePlan(
       dropped.add(seat);
       if (here.workspace) {
         closed.add(seat);
-        freshFolders.get(seat)?.rememberClosed(identity);
+        freshFolders.get(seat)?.rememberClosed(identity, here.pane);
       }
       final(seat, { kind: 'left out', reason: `${stoppedBy} (no terminal for owner)` }, `  its workspace was closed without input\n${ownerStep}`);
       return 'settled';
@@ -2819,7 +2819,7 @@ export async function executePlan(
             break;
           }
           if (!dropRecord(op.seat)) break;
-          if (workspace) freshFolders.get(op.seat)?.rememberClosed(closedIdentity);
+          if (workspace) freshFolders.get(op.seat)?.rememberClosed(closedIdentity, here.pane);
           dropped.add(op.seat);
           const closed = `  its workspace was closed without ${outcome === 'trust' ? 'an answer' : 'input'} and the seat left out\n`;
           final(op.seat, { kind: 'left out', reason: signIn?.name ?? reading }, untested() + closed + (signIn === null ? '' : `  ${signIn.step}\n`));
