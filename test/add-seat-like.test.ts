@@ -7,6 +7,8 @@
 // when the record holds the source hash for hash, and the edit it writes is the copy the live text
 // makes. A launch that fails after the write leaves the entry declared, and the declared seat can
 // be started again by name.
+import { ownerSeatPinFile } from '../src/client/owner-pin-path.ts';
+import { writeDevelopmentMode } from '../src/development_mode.ts';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { generateKeyPairSync, sign } from 'node:crypto';
@@ -626,7 +628,7 @@ describe('the lead adds a declared seat within owner policy', () => {
     }
   });
 
-  test('copying a provider lead accepts the version before the variant and saves the effort', async () => {
+  test('a pinned lead can copy a provider seat within the model and effort limits', async () => {
     const anthropic = '    vendor: anthropic\n    model: Claude Opus\n    version: "5.5"\n    launch: claude --model claude-opus-5-5\n';
     const deepseek = '    vendor: deepseek\n    model: DeepSeek Flash\n    version: "V4.1"\n    display: DeepSeek V4.1 Flash\n'
       + '    model_from: launcher\n    launch: claude --model deepseek-flash\n';
@@ -637,6 +639,8 @@ describe('the lead adds a declared seat within owner policy', () => {
     approve(source);
     cap('builder=medium,coordinator=low');
     placeLead();
+    expect(writeDevelopmentMode({ home, mode: 'local-fast', now: NOW, caller: 'test' }).ok).toBe(true);
+    writeFileSync(ownerSeatPinFile(home), 'pinned');
     const allowed = writePolicySet(home, { level: 'team', target: teamIdOf(project), teamRoot: project,
       name: 'allowed-models', value: ['deepseek-flash'] }, { now: NOW });
     expect(allowed.ok).toBe(true);

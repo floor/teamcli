@@ -204,20 +204,13 @@ test('restart: a dry run says what it would refuse and the one command that unbl
   expect(existsSync(join(made.root, '.agents', 'team.log'))).toBe(false);
 });
 
-test('init: unset refuses without writing; 1 warns, writes the skeleton and logs', async () => {
-  const refused = base('team-dev-mode-gates-init-');
-  const bare = testIo(refused.root, HELPER);
-  expect(await runInit([], bare, refused.home, undefined, { loggedIn: () => true, now: () => NOW })).toBe(1);
-  expect(bare.err).toBe(`team init: ${INIT_LINE}\n`);
-  expect(existsSync(join(refused.root, '.agents'))).toBe(false);
-
+test('init: the legacy dev-mode variable does not admit a non-lead', async () => {
   const made = base('team-dev-mode-gates-init-');
-  const io = testIo(made.root, HELPER);
-  io.env = { TEAMCLI_DEV_MODE: '1' };
-  expect(await runInit([], io, made.home, undefined, { loggedIn: () => true, now: () => NOW })).toBe(0);
-  expect(io.err).toBe(`team init: warning: ${INIT_LINE}; dev mode continues\n`);
-  expect(io.out).toContain('Wrote .agents/team.yaml');
-  expect(existsSync(join(made.root, '.agents', 'team.yaml'))).toBe(true);
-  expect(readFileSync(join(made.root, '.agents', 'team.log'), 'utf8'))
-    .toContain(`${NOW.toISOString()} init [helper] warning: ${INIT_LINE}; dev mode continues\n`);
+  for (const env of [{}, { TEAMCLI_DEV_MODE: '1' }]) {
+    const io = testIo(made.root, HELPER);
+    io.env = env;
+    expect(await runInit([], io, made.home, undefined, { loggedIn: () => true, now: () => NOW })).toBe(1);
+    expect(io.err).toBe(`team init: ${INIT_LINE}\n`);
+    expect(existsSync(join(made.root, '.agents'))).toBe(false);
+  }
 });

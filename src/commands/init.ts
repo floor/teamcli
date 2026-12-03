@@ -12,11 +12,11 @@ import { charterGate, passCharterOwner } from '../charter/check.ts';
 import { admitOwnerAction, approveOwnerAction, canonicalRoot, createOwnerActionRequest, OWNER_ACTION_ID_PATTERN, type OwnerAction } from '../client/owner-action.ts';
 import { ownerAdmitsRecord } from '../client/owner-action-step.ts';
 import { canonicalScope } from '../client/emission.ts';
-import { devModeCallerGate, devModeExpiryNote, logDevMode, logDevModeState, resolveDevMode } from '../dev_mode.ts';
+import { devModeCallerGate, devModeExpiryNote, logDevMode, logDevModeState, machineLocalFast, placedDevLead, resolveDevMode } from '../dev_mode.ts';
 import { TEAM_FILE, findRoot } from '../file/load.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import { validateTeamFile } from '../file/validate.ts';
-import { entityGrantAdmits, isSameOrInside, readEntityCreateGrants } from '../grant.ts';
+import { entityGrantAdmits, teamDevPathAllowed, isSameOrInside, readEntityCreateGrants } from '../grant.ts';
 import type { Command, Io } from '../io.ts';
 import { logLine } from '../log.ts';
 import { profileFor } from '../profiles/index.ts';
@@ -139,7 +139,7 @@ function yamlWord(text: string): string {
   return bare ? text : JSON.stringify(text);
 }
 
-export function skeleton(project: string, head: string | null, teamVersion = version(), root?: string, cli = 'claude-code'): string {
+export function skeleton(project: string, head: string | null, teamVersion = version(), root?: string, cli = 'claude-code', entity?: string): string {
   const rootPath = root ?? `/path/to/${project}`;
   const picked = PICKED_SEATS[cli as (typeof PICKED_CLIS)[number]] ?? PICKED_SEATS['claude-code'];
   const launch = profileFor(cli)?.binary ?? 'claude';
@@ -147,7 +147,7 @@ export function skeleton(project: string, head: string | null, teamVersion = ver
 # The team of ${project}. Private to this clone: see .git/info/exclude.
 # The live file is what the commands read. Edit it, then run team up.
 format: 1
-project: ${yamlWord(project)}
+project: ${yamlWord(project)}${entity === undefined ? '' : `\nentity: ${yamlWord(entity)}`}
 # visibility: public          # public | private: whether forbidden_public applies
 # session: ${project}          # the herdr session; default <entity>-<project>, never "default"
 ${padded('operator: orchestrator', '# the seat the watch reports to')}
@@ -227,7 +227,7 @@ function startNewTeamFloor(root: string, home: string, now?: () => Date): string
   return `delivery stays dark (${outcome.kind}${why}); run team queues activate once the daemon is at this build`;
 }
 
-export const init: Command = (argv, io) => runInit(argv, io, undefined, undefined, { ...doctorSources, registryHome: homedir() });
+export const init: Command = (argv, io) => runInit(argv, io, homedir());
 export default init;
 
 export const USAGE = `Usage: team init [--restore] [--from-archive <folder>] [--json]
@@ -496,19 +496,29 @@ export async function runInit(
   const root = rootOf();
   const place = root ?? io.cwd;
   const standingFile = readTeamConfig(io.cwd, { ...(home !== undefined ? { home } : {}) });
+  const entity = declaredEntity(actionHome, place);
   const dev = resolveDevMode('init', io, {
     ...(home !== undefined ? { home } : {}),
-    entity: home !== undefined ? declaredEntity(home, place) : null,
+    entity,
     team: standingFile.ok ? standingFile.team : null,
     root: place,
     now: sources.now?.() ?? new Date(),
   });
+  // Dev mode only covers a fresh skeleton within a placed lead's scope. A pinned host needs
+  // the verified machine switch. Restores and a combined launch keep their own gates.
+  const candidateMode = dev.pinnedMachine ? machineLocalFast(actionHome) : dev;
+  const placed = candidateMode?.on === true && !isOwner(caller) && root !== null && !standingFile.ok
+    && !args.flags.has('restore') && fromArchive === undefined && !args.flags.has('then-up')
+    ? placedDevLead(io, actionHome, (prior, candidate) =>
+      (entity === null || candidate === entity) && teamDevPathAllowed(actionHome, candidate, root, io.cwd, prior))
+    : null;
+  const actor = placed?.caller ?? caller;
   // The configuration lines the run owes once — the variable ignored under a governing policy,
   // an expiry, a source that could not be read — written before the gate, so a refusal keeps
   // them. A run outside any repository has no folder of its own; it is refused below and
   // writes nothing.
   const initDir = root === null ? null : dirname(join(root, TEAM_FILE));
-  if (initDir !== null) logDevModeState(initDir, 'init', describeCaller(caller), dev, sources.now?.());
+  if (initDir !== null) logDevModeState(initDir, 'init', describeCaller(actor), dev, sources.now?.());
   // The who-may-run-it gate: dev mode says the owner line once, as a warning, and the run
   // continues — exactly as `up` does. Every other refusal stays a refusal. The warning is
   // logged where the run knows the folder it writes in.
@@ -516,9 +526,9 @@ export async function runInit(
   // Collapsed notes: the warnings plain output writes to stderr ride on the document instead.
   const notes: string[] = [];
   if (!isOwner(caller) && !createGranted && !charterAdmitted) {
-    const ownerLine = `only the owner runs this, from a terminal outside herdr; this call is ${describeCaller(caller)}${devModeExpiryNote(dev)}`;
-    const folded = devModeCallerGate(dev, ownerLine)
-      ?? (ruleRelaxed(actionHome, 'gate.owner-terminal', store, { now, what: `init by ${describeCaller(caller)}` }) ? `owner terminal gate relaxed by the owner-signed security profile (rule gate.owner-terminal); this call is ${describeCaller(caller)}` : null);
+    const ownerLine = `only the owner runs this, from a terminal outside herdr; this call is ${describeCaller(actor)}${devModeExpiryNote(dev)}`;
+    const folded = (placed === null || candidateMode === null ? null : devModeCallerGate(candidateMode, ownerLine))
+      ?? (ruleRelaxed(actionHome, 'gate.owner-terminal', store, { now, what: `init by ${describeCaller(actor)}` }) ? `owner terminal gate relaxed by the owner-signed security profile (rule gate.owner-terminal); this call is ${describeCaller(actor)}` : null);
     if (folded === null) {
       refuse(io, json, 'init', {
         id: 'init.not-owner',
@@ -539,7 +549,7 @@ export async function runInit(
     return 2;
   }
   const path = join(root, TEAM_FILE);
-  if (devOwnerLine !== null) logDevMode(dirname(path), 'init', describeCaller(caller), devOwnerLine, sources.now?.());
+  if (devOwnerLine !== null) logDevMode(dirname(path), 'init', describeCaller(actor), devOwnerLine, sources.now?.());
   if (git(root, 'ls-files', '--error-unmatch', TEAM_FILE) !== null) {
     refuse(io, json, 'init', {
       id: 'init.tracked',
@@ -646,7 +656,7 @@ export async function runInit(
     what = `restored the team file from the archive ${fromArchive}, written with teamcli ${archived.manifest.teamcli}`;
     first = `Restored ${TEAM_FILE} from an archive. ${archiveProvenance(archived.manifest)}\n`;
   } else {
-    text = skeleton(basename(root), git(root, 'rev-parse', 'HEAD'), version(), root, firstLoggedInCli(sources));
+    text = skeleton(basename(root), git(root, 'rev-parse', 'HEAD'), version(), root, firstLoggedInCli(sources), placed?.entity ?? undefined);
     const check = validateTeamFile(text, { home, root });
     if (!check.ok) {
       refuse(io, json, 'init', {
@@ -694,21 +704,21 @@ export async function runInit(
     first = first.replaceAll(TEAM_FILE, 'the team record').replace('Edit it, then run team up.', 'Edit it with team config, then run team up.');
   }
   const into = target.kind === 'registry' ? 'into the registry' : `as ${TEAM_FILE}`;
-  logLine(dirname(path), 'init', describeCaller(caller), `${restored ? 'restored the copy this machine stored' : what} ${into}; excluded ${pluralCount(added.length, 'path')}`);
+  logLine(dirname(path), 'init', describeCaller(actor), `${restored ? 'restored the copy this machine stored' : what} ${into}; excluded ${pluralCount(added.length, 'path')}`);
   // The registry is where the user-level state lives: the home the shipped command names, or the
   // one a test hands in. A caller that names neither leaves the machine's registry alone.
   const registryHome = sources.registryHome ?? home;
   if (registryHome !== undefined) {
     const written = readTeamConfig(root, { home: registryHome, checkOnly: true });
     if (written.ok) {
-      const unrecorded = noteTeam(registryHome, root, written.team, 'defined', describeCaller(caller));
+      const unrecorded = noteTeam(registryHome, root, written.team, 'defined', describeCaller(actor));
       if (unrecorded) {
         if (json) notes.push(unrecorded);
         else io.stderr(`team init: ${unrecorded}\n`);
       }
       if (newTeam) {
         const dark = startNewTeamFloor(written.root, registryHome, sources.now);
-        logLine(dirname(path), 'init', describeCaller(caller), dark ?? 'the new team starts on at-least-once delivery');
+        logLine(dirname(path), 'init', describeCaller(actor), dark ?? 'the new team starts on at-least-once delivery');
         if (dark !== null) {
           if (json) notes.push(dark);
           else io.stderr(`team init: ${dark}\n`);

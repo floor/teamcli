@@ -7,6 +7,12 @@ lists the team's runtime files in `.git/info/exclude`, so git never sees them. T
 from a terminal outside herdr; a seat whose own registry record an active create-grant names may
 run it as well. A team that already exists is never overwritten.
 
+In development mode, the placed lead of a running team can create a fresh skeleton under a
+declared root of the same entity. On a server with no root declarations, creation is limited to
+a sibling of the caller’s registered checkout. A machine with a remote owner pin requires a
+verified `local-fast` switch. Restore and combined creation and launch use their existing
+admission paths.
+
 On the legacy `file` source (`team-config.source: file`, deprecated and kept for tests and
 snapshots), it writes `.agents/team.yaml` instead, and the examples below show that source.
 
@@ -46,6 +52,7 @@ entities); this command only reads it.
 | Caller | May |
 | --- | --- |
 | the owner, from a terminal outside herdr | run it |
+| a placed team lead in development mode | create a fresh skeleton within the team’s permitted roots |
 | a seat an active create-grant names by its own registry id | run it, on the paths that record covers and before it expires; `--restore` and `--from-archive` are not granted |
 | a run with no terminal | nothing: `team init: only the owner runs this, from a terminal outside herdr` — a caller outside herdr has no registry record, so no record admits it |
 | a seat no record names, or an agent-run CLI with no registry record | nothing: `team init: only the owner runs this, from a terminal outside herdr; this call is <caller>` |

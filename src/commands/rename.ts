@@ -2,7 +2,8 @@ import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from '
 import { mkdirSync, renameSync, rmdirSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
-import { recordSeatRenameOf, recordTeamRenameOf } from '../approve/approval.ts';
+import { approvedFingerprints, recordSeatRenameOf, recordTeamRenameOf } from '../approve/approval.ts';
+import { compare, fingerprints } from '../approve/fingerprint.ts';
 import { readArgs } from '../args.ts';
 import {
   anotherPaneRefusal,
@@ -21,27 +22,29 @@ import {
   type SeatStanding,
 } from '../caller.ts';
 import { delegateGate, logDelegated } from '../delegate.ts';
-import { devModeCallerGate, devModeExpiryNote, logDevMode, logDevModeState, resolveDevMode } from '../dev_mode.ts';
+import { devModeCallerGate, devModeExpiryNote, logDevMode, logDevModeState, machineLocalFast, resolveDevMode } from '../dev_mode.ts';
 import { launchedTeamFile } from '../file/launched-file.ts';
-import { addressedTeam } from '../registry/binding.ts';
+import { addressedTeam, rootHolds } from '../registry/binding.ts';
 import { renameSeat, renameTeamIdentity } from '../file/lines.ts';
-import { findRoot } from '../file/load.ts';
+import { findRoot, loadTeamText, TEAM_FILE } from '../file/load.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import { nicknameProblem } from '../file/sections/seats.ts';
 import type { TeamFile } from '../file/types.ts';
 import { validateTeamFile } from '../file/validate.ts';
-import { entityGrantAdmits, readEntityCreateGrants } from '../grant.ts';
+import { entityGrantAdmits, readEntityCreateGrants, teamDevPathAllowed } from '../grant.ts';
 import { agentRename } from '../herdr.ts';
 import type { Command, Io } from '../io.ts';
 import { deliverBriefForAttribution, walkBriefDeliveries } from '../launch/general-brief.ts';
 import { plainText } from '../launch/plain.ts';
+import { leadsOwnTeamAdmits } from '../leads-authority.ts';
 import { logLine } from '../log.ts';
-import { reissueTeamGrants } from '../permissions/grants.ts';
+import { readGrants, reissueTeamGrants } from '../permissions/grants.ts';
 import { gateVerdict } from '../permissions/who.ts';
+import { readTeamPolicySource } from '../policy/sources.ts';
 import { reachProjectionNote, writeReachProjection } from '../reach/projection.ts';
 import { getAgent, updateAgent } from '../registry/agents.ts';
 import { registerRename, type RegistryTeam } from '../registry/sync.ts';
-import { rekeyStoredTeamConfig } from '../registry/team-config-store.ts';
+import { readStoredTeamConfig, rekeyStoredTeamConfig } from '../registry/team-config-store.ts';
 import {
   getTeam,
   readTeams,
@@ -896,6 +899,29 @@ function updateTeamMailboxMessages(
   return updated;
 }
 
+function missingRoot(path: string): boolean {
+  try {
+    lstatSync(path);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT';
+  }
+}
+
+function movedTeam(records: Record<string, TeamRecord>, root: string, name: string): TeamRecord | null {
+  if (records[teamIdOf(root)] !== undefined) return null;
+  const matches = Object.values(records).filter((record) => record.project === name && record.root !== root);
+  return matches.length === 1 ? matches[0]! : null;
+}
+
+function provesMovedSeat(home: string, prior: TeamRecord, caller: Caller): boolean {
+  if (caller.kind !== 'seat' || caller.session !== prior.session || prior.lifecycle !== 'running') return false;
+  const entry = prior.roster.find((row) => row.seat === caller.name);
+  const agent = entry === undefined ? null : getAgent(home, entry.agent);
+  return agent?.lifecycle === 'running' && agent.reach.team === prior.id && agent.reach.seat === caller.name
+    && agent.reach.session === caller.session && agent.reach.pane === caller.pane;
+}
+
 async function executeTeamRename(
   args: ReturnType<typeof readArgs>,
   io: Io,
@@ -936,9 +962,18 @@ async function executeTeamRename(
     return 'refused';
   }
 
+  const allTeams = readTeams(home);
+  const destination = rekey && args.values.file === undefined ? findRoot(io.cwd) : null;
+  const previous = destination === null ? null : movedTeam(allTeams, destination, fromNameOpt ?? newTeamName);
+  const stored = previous?.id !== undefined && missingRoot(previous.root)
+    ? readStoredTeamConfig(home, previous.id)
+    : null;
+  const movedText = destination !== null && previous !== null && stored?.root === previous.root ? stored.text : undefined;
   const binding = args.values.file !== undefined ? { kind: 'unbound' as const } : addressedTeam(home, io.cwd, undefined, io);
   const launched = args.values.file !== undefined || binding.kind === 'bound' ? undefined : launchedTeamFile(io, home);
-  const loaded = binding.kind === 'unreadable' || binding.kind === 'ambiguous'
+  const loaded = movedText !== undefined && destination !== null && previous !== null
+    ? loadTeamText(movedText, destination, join(destination, TEAM_FILE), { home, session: previous.session })
+    : binding.kind === 'unreadable' || binding.kind === 'ambiguous'
     ? { ok: false as const, errors: [{ line: 0, message: binding.message }] }
     : args.values.file !== undefined
       ? readTeamConfig(io.cwd, { file: args.values.file, home })
@@ -962,12 +997,26 @@ async function executeTeamRename(
 
   const verdictOf = (who: Caller, at: SeatStanding): ReturnType<typeof gateVerdict> =>
     gateVerdict(who, team, root, home, 'rename', at, sources.now);
-  const judged = judgeCallerIn(io, dir, team, verdictOf);
+  const priorRecord = movedTeam(allTeams, root, oldProject);
+  const rootMove = rekey && priorRecord !== null && missingRoot(priorRecord.root)
+    && args.values.file === undefined && root === destination
+    && priorRecord.project === oldProject && oldProject === newTeamName
+    && priorRecord.session === oldSession && sessionOpt === undefined && inProjectOpt === undefined
+    && priorRecord.entity === team.entity
+    && teamDevPathAllowed(home, team.entity, root, io.cwd, priorRecord.root);
+  const machineMode = rootMove ? machineLocalFast(home) : null;
+  const judged = machineMode === null
+    ? judgeCallerIn(io, dir, team, verdictOf)
+    : { ...judgeCallerOf(io, oldSession), session: oldSession };
   const { caller, shown, session } = judged;
-
-  const dev = resolveDevMode('rename', io, { home, team, root, now });
+  const at = standingOf(dir, session, caller);
+  const moveMode = machineMode !== null && priorRecord !== null && provesMovedSeat(home, priorRecord, caller)
+    && leadsOwnTeamAdmits({ caller, team, teamFile: team, at, home, root: priorRecord.root, command: 'rename', now }) !== null
+    ? machineMode : null;
+  const dev = moveMode ?? resolveDevMode('rename', io, { home, team, root, now });
   let devWarning: string | null = null;
-  const verdict = verdictOf(caller, standingOf(dir, session, caller));
+  const verdict = machineMode === null ? verdictOf(caller, at)
+    : { kind: isOwner(caller) || moveMode !== null ? 'ok' : 'refused' } as const;
 
   if (verdict.kind === 'no-pane') {
     io.stderr(`team rename: ${noPaneRefusal(verdict.name)}\n`);
@@ -978,7 +1027,8 @@ async function executeTeamRename(
     return 'refused';
   }
 
-  // Admission: owner, or the team's lead seat only while development mode is on.
+  // Team changes require the ordinary role gate and development mode. A root-only move
+  // additionally proves the caller against the old registry binding.
   if (caller.kind !== 'owner') {
     if (verdict.kind === 'refused') {
       const said = `only the owner or \`leads\` (in development mode) renames a team; this call is ${describeCaller(shown)}${devModeExpiryNote(dev)}`;
@@ -1000,27 +1050,15 @@ async function executeTeamRename(
     }
   }
 
-  // Root-move detection: never recompute a team id silently.
-  const allTeams = readTeams(home);
-  const currentRecord = allTeams[currentId] ?? null;
-  let priorRecord: TeamRecord | null = null;
-  if (currentRecord === null) {
-    const movedCandidates = Object.values(allTeams).filter(
-      (rec) => rec.project === oldProject && rec.id !== currentId && rec.root !== root,
-    );
-    if (movedCandidates.length === 1) {
-      priorRecord = movedCandidates[0]!;
-    }
-  }
   if (priorRecord !== null) {
     const priorId = priorRecord.id ?? teamIdOf(priorRecord.root);
     if (!rekey) {
       io.stderr(
-        `team rename: refused: root moved from ${priorRecord.root} (id ${priorId}) to ${root} (id ${currentId}); a team id is the hash of its root, and teams.yaml, team-config/${priorId}.json, state folder ${oldProject}-${priorId}, lobbies and team grants are keyed by ${priorId}. Pass --rekey as the owner to re-key explicitly.\n`,
+        `team rename: refused: root moved from ${priorRecord.root} (id ${priorId}) to ${root} (id ${currentId}); a team id is the hash of its root, and teams.yaml, team-config/${priorId}.json, state folder ${oldProject}-${priorId}, lobbies and team grants are keyed by ${priorId}. Pass --rekey to re-key explicitly.\n`,
       );
       return 'refused';
     }
-    if (caller.kind !== 'owner') {
+    if (caller.kind !== 'owner' && moveMode === null) {
       io.stderr(
         `team rename: refused: only the owner may --rekey a moved team root (re-issuing grants for ${priorId} -> ${currentId}); this call is ${describeCaller(shown)}\n`,
       );
@@ -1039,7 +1077,7 @@ async function executeTeamRename(
   }
 
   const where = { home, command: 'rename', keepWords: true };
-  const originalText = readTeamText(path, where);
+  const originalText = movedText ?? readTeamText(path, where);
   const nextText = renameTeamIdentity(originalText, {
     project: newTeamName,
     ...(inProjectOpt !== undefined ? { inProject: inProjectOpt } : {}),
@@ -1080,6 +1118,23 @@ async function executeTeamRename(
     const reason = standing.kind === 'refused' ? `: ${standing.why}` : ` (${standing.kind})`;
     io.stderr(`team rename: refused: approval must be verified before renaming the team${reason}\n`);
     return 'refused';
+  }
+
+  // Moving the team's record must not reissue grants or carry newly resolved owner fields
+  // into a signature. The owner route keeps its existing authority-bearing migration.
+  if (!isOwner(caller) && moveMode !== null) {
+    if (readStoredTeamConfig(home, currentId) !== null || !missingRoot(newStore)) {
+      io.stderr('team rename: refused: the destination already has a team configuration or state store\n');
+      return 'refused';
+    }
+    const scoped = readGrants(home).grants.some((grant) =>
+      (grant.kind === 'team' && grant.grantee === oldId) || grant.scope.some((scope) => rootHolds(oldRoot, scope)));
+    const differences = compare(approvedFingerprints(standing.record, home), fingerprints(validated.team));
+    if (scoped || team.grant !== null || team.delegates !== null
+      || differences.some((change) => change.kind === 'section') || !readTeamPolicySource(home, root, validated.team).ok) {
+      io.stderr('team rename: refused: this move affects existing authority; the owner must rekey it\n');
+      return 'refused';
+    }
   }
 
   const defaultOldLobby = join(home, '.config', 'team', 'lobbies', oldProject);

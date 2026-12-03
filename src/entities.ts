@@ -86,15 +86,27 @@ function entityEntries(home: string): YamlEntry[] {
   } catch {
     return [];
   }
-  if (root.kind !== 'map') return [];
-  if (
-    root.entries.length === 1 &&
-    root.entries[0]?.key === 'entities' &&
-    root.entries[0].value.kind === 'map'
-  ) {
+  return entityMapEntries(root) ?? [];
+}
+
+function entityMapEntries(root: YamlNode): YamlEntry[] | null {
+  if (root.kind !== 'map') return null;
+  if (root.entries.length === 1 && root.entries[0]?.key === 'entities' && root.entries[0].value.kind === 'map') {
     return root.entries[0].value.entries;
   }
   return root.entries;
+}
+
+/** A sibling checkout can inherit scope only when the machine has no root declarations.
+ * A malformed document or root entry cannot silently turn into that case. */
+export function noDeclaredProjectScopes(home: string): boolean {
+  try {
+    const entries = entityMapEntries(parseYaml(readFileSync(entitiesPath(home), 'utf8')));
+    return entries !== null && entries.every(({ value }) => value.kind === 'map'
+      && !value.entries.some(({ key }) => key === 'root' || key === 'roots'));
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT';
+  }
 }
 
 /**

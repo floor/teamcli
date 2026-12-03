@@ -18,6 +18,13 @@ registry record cannot be moved or used as the destination. These refusals use `
 (exit 1) and leave all files unchanged. A successful team dry run also writes no audit log and
 never creates a replacement signing key.
 
+After moving a checkout, run `team rename --team <same-name> --rekey` from its new root. With a
+verified `local-fast` switch, the team's placed lead or operator can carry the record across a
+root-only move within its declared entity. With no root declarations, the new checkout must be
+a sibling of the old one. The old checkout path must be absent and the caller's
+pane must agree with the old registry and the moved state. The team name and Herdr session stay
+the same. Moves that affect grants, delegation or approved owner fields still require the owner.
+
 ## What it carries over
 
 Renaming `<seat>` to `<new-seat>` moves the seat's name while keeping the same seat and agent identity:

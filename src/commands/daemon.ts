@@ -24,6 +24,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { readArgs } from '../args.ts';
 import { callerOf, describeCaller, isOwner } from '../caller.ts';
+import { ownerMachinePinned } from '../client/owner-pin-path.ts';
 import { admitGeneral } from '../client/general-grant.ts';
 import { ownerRequestDoor } from '../client/owner-action-step.ts';
 import type { OwnerSeatKeyStore } from '../client/owner-seat.ts';
@@ -461,11 +462,13 @@ function localProgram(sources: DaemonCommandSources): { execPath: string; entry:
  * run never spends. The plan the answer was checked against is the one the run executes: nothing
  * is resolved again after the gate. No charter, no rule and no lead admits the daemon this way.
  */
-type DaemonGate = { kind: 'allowed'; spend: () => boolean; plan: DaemonPlan | null } | { kind: 'requested' } | { kind: 'refused' };
+type DaemonGate = { kind: 'allowed'; spend: () => boolean; plan: DaemonPlan | null; retainedOnly?: true } | { kind: 'requested' } | { kind: 'refused' };
 
 function daemonGate(io: Io, argv: readonly string[], sources: DaemonCommandSources, parsed: Parsed): DaemonGate {
   if (!parsed.request && parsed.approval === undefined) {
-    return ownerAllows(io, sources, parsed.json, parsed.verb) ? { kind: 'allowed', spend: () => true, plan: null } : { kind: 'refused' };
+    const allowed = ownerAllows(io, sources, parsed.json, parsed.verb, parsed.dryRun);
+    if (allowed === null) return { kind: 'refused' };
+    return { kind: 'allowed', spend: () => true, plan: null, ...(allowed === 'retained' ? { retainedOnly: true } : {}) };
   }
   const home = sources.home ?? homedir();
   const plan = daemonPlan(io, parsed, home, (targetHome) => installedOptIns(managerOf(sources), targetHome));
@@ -585,41 +588,44 @@ function daemonPlan(io: Io, parsed: Parsed, home: string, installedFor?: (target
   return { targetHome, realTargetHome, roots, words };
 }
 
-function ownerAllows(io: Io, sources: DaemonCommandSources, json: boolean, verb: string | undefined): boolean {
+function ownerAllows(io: Io, sources: DaemonCommandSources, json: boolean, verb: string | undefined, dryRun: boolean): 'normal' | 'retained' | null {
+  const home = sources.home ?? homedir();
   const caller = callerOf(io);
-  if (isOwner(caller)) return true;
+  if (isOwner(caller)) return 'normal';
   if ((verb === 'install' || verb === 'restart') && io.general !== undefined) {
     const verified = admitGeneral(
-      sources.home ?? homedir(),
+      home,
       io.general.grant,
       io.general.key,
       'daemon',
       null,
       sources.now?.() ?? new Date(),
     );
-    if (verified.ok) return true;
+    if (verified.ok) return 'normal';
     // The grant the run was admitted with no longer stands: say which check failed, in the
     // grant's own words, instead of describing the caller the door already answered.
     refuse(io, json, 'daemon', { id: 'daemon.grant-refused', message: verified.why, repair: null, rule: 'general-grant' });
-    return false;
+    return null;
   }
+  const retainedRestart = verb === 'restart' && ownerMachinePinned(home);
   const message = `only the owner, a general grant naming daemon, or a lead in development mode installs, restarts or removes the machine daemon; this call is ${describeCaller(caller)}`;
   const lift = devModeOwnerLiftAtCwd(io, {
     command: 'daemon',
     gate: verb ?? 'daemon',
     refusal: message,
-    ...(sources.home !== undefined ? { home: sources.home } : {}),
+    home,
     ...(sources.now !== undefined ? { now: sources.now() } : {}),
     // The placed operator may restart the daemon, under the lead-gates policy — and
     // nothing else here: install, uninstall and fault-watch stay the owner's or the lead's.
     admitsOperator: verb === 'restart',
+    ...(dryRun && retainedRestart ? { audit: 'later' } : {}),
   });
   if (lift !== null && lift.lifted) {
     io.stderr(`${lift.warning}\n`);
-    return true;
+    return retainedRestart ? 'retained' : 'normal';
   }
   refuse(io, json, 'daemon', { id: 'daemon.not-owner', message, repair: null, rule: 'owner-only' });
-  return false;
+  return null;
 }
 
 /** Whether two executable paths name the same file. A path that cannot be resolved is a
@@ -1323,6 +1329,7 @@ async function restartInstalled(
   parsed: Parsed,
   home: string,
   sources: DaemonCommandSources,
+  retainedOnly = false,
 ): Promise<number> {
   if (parsed.dryRun) {
     if (parsed.json) {
@@ -1347,7 +1354,7 @@ async function restartInstalled(
   // old copy: the new code never reaches the daemon (seen 2026-11-12: a day of builds that a
   // restart never loaded). The restart then refreshes the copy as an install does, with the
   // installed unit's own opt-ins (`--presence`, `--watch`) and roots, and reports that it did.
-  const refreshed = refreshStaleCopy(manager, io, parsed, home, sources);
+  const refreshed = retainedOnly ? 'current' : refreshStaleCopy(manager, io, parsed, home, sources);
   if (refreshed === 'failed') {
     // exit: daemon.restart-refresh-failed
     return 1;
@@ -1771,7 +1778,7 @@ export async function runDaemon(argv: string[], rawIo: Io, sources: DaemonComman
   }
 
   if (parsed.verb === 'restart') {
-    return await restartInstalled(manager, io, parsed, home, sources);
+    return await restartInstalled(manager, io, parsed, home, sources, gate.retainedOnly);
   }
 
   let targetHome = answeredPlan === null ? home : answeredPlan.targetHome;
