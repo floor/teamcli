@@ -687,7 +687,7 @@ describe('the fixture temp folder', () => {
 });
 
 describe('team restart <seat>', () => {
-  test.each(['launch shell', 'recorded process', 'dry run', 'rename retry', 'live name holder', 'shell draft', 'wrong sandbox', 'no sandbox', 'other worktree', 'changed process'] as const)(
+  test.each(['launch shell', 'recorded process', 'legacy launch record', 'legacy foreign group', 'provisional launch', 'provisional other pane', 'dry run', 'rename retry', 'live name holder', 'shell draft', 'wrong sandbox', 'no sandbox', 'other worktree', 'changed process'] as const)(
     'recovers an unnamed Linux Grok launch from a stale name (%s)', async (evidence) => {
       const fixture = makeFixture(GROK_TEAM_YAML);
       const cwd = join(fixture.base, 'worker-tree');
@@ -695,13 +695,19 @@ describe('team restart <seat>', () => {
       const sandbox = 'team-seat-acme-worker';
       const grok = { shell: 400, shellBirth: 100, after: 110, cwd, sandbox, group: 410, groupBirth: 111, pid: 411, birth: 112 };
       const saved = evidence === 'recorded process' || evidence === 'changed process';
+      const legacy = evidence === 'legacy launch record' || evidence === 'legacy foreign group';
       updateState(fixture.dir, (state) => {
         const session = (state.sessions.acme ??= emptySession());
         session.seats.lead = { stage: 'ready', pane: 'pane-lead', workspace: 'ws-lead' };
         session.worktrees.worker = { path: cwd, branch: 'fix/worker', setup: 'ok' };
         session.seats.worker = { stage: 'launched', pane: 'pane-recorded', workspace: 'ws-recorded',
           pane_shell: 400, pane_shell_start: 7, start_cwd: cwd,
-          ...(saved ? { launched: { shell: 400, cli: [410], grok } } : {}) };
+          ...(evidence === 'provisional launch' || evidence === 'provisional other pane' ? {
+            launch_attempt: { token: 'interrupted', file: fixture.file,
+              ...(evidence === 'provisional other pane' ? { prior: { pane: 'pane-foreign', file: fixture.file } } : {}) },
+          } : {}),
+          ...(saved ? { launched: { shell: 400, cli: [410], grok } } : legacy
+            ? { launched: { shell: 400, cli: [evidence === 'legacy foreign group' ? 409 : 410], cli_start: [7] } } : {}) };
       });
       const before = readState(fixture.dir).sessions.acme?.seats.worker;
       const { sources, did } = makeHarness(fixture, { doctorVersion: '1.0.52' });
@@ -757,7 +763,7 @@ describe('team restart <seat>', () => {
       }
       const io = makeIo();
       const dry = evidence === 'dry run';
-      const adopt = evidence === 'launch shell' || evidence === 'recorded process' || evidence === 'rename retry';
+      const adopt = evidence === 'launch shell' || evidence === 'recorded process' || evidence === 'legacy launch record' || evidence === 'provisional launch' || evidence === 'rename retry';
       expect(await runRestart(dry ? ['worker', '--dry-run'] : ['worker'], io, sources), io.err).toBe(adopt || dry ? 0 : 1);
       expect(effects).toEqual(adopt ? ['clear pane-old', 'name pane-recorded', ...(evidence === 'rename retry' ? ['name pane-recorded'] : [])] : []);
       if (dry) expect(io.out).toContain('adopt the live Grok launch');
@@ -766,6 +772,7 @@ describe('team restart <seat>', () => {
       const after = readState(fixture.dir).sessions.acme?.seats.worker;
       if (adopt) {
         expect(io.out).toContain('adopted the live Grok launch');
+        expect(after?.launch_attempt).toBeUndefined();
         expect(after).toMatchObject({ pane: 'pane-recorded', stage: 'ready', launched: { grok: { pid: 411, group: 410 } } });
       } else {
         expect(after).toEqual(before);
@@ -773,8 +780,9 @@ describe('team restart <seat>', () => {
     },
   );
 
-  test.each(['empty', 'draft'] as const)('a wrapped Grok restart preserves its launch through the name handoff (%s)', async (oldPrompt) => {
+  test.each(['empty', 'draft', 'empty with old launch record'] as const)('a wrapped Grok restart preserves its launch through the name handoff (%s)', async (oldPrompt) => {
     const fixture = makeFixture(GROK_TEAM_YAML);
+    const empty = oldPrompt !== 'draft';
     const cwd = join(fixture.base, 'worker-tree');
     mkdirSync(cwd);
     updateState(fixture.dir, (state) => {
@@ -782,7 +790,8 @@ describe('team restart <seat>', () => {
       session.seats.lead = { stage: 'ready', pane: 'pane-lead', workspace: 'ws-lead' };
       session.worktrees.worker = { path: cwd, branch: 'fix/worker', setup: 'ok' };
       session.seats.worker = { stage: 'launched', pane: 'pane-recorded', workspace: 'ws-recorded',
-        pane_shell: 400, pane_shell_start: 7, start_cwd: cwd };
+        pane_shell: 400, pane_shell_start: 7, start_cwd: cwd,
+        ...(oldPrompt === 'empty with old launch record' ? { launched: { shell: 400, cli: [409], cli_start: [7] } } : {}) };
     });
     const { sources, did } = makeHarness(fixture, { doctorVersion: '1.0.52' });
     let started = false;
@@ -834,16 +843,16 @@ describe('team restart <seat>', () => {
       return { ok: true };
     };
     const io = testIo(fixture.root, { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'acme' });
-    expect(await runRestart(['worker'], io, sources), io.err).toBe(oldPrompt === 'empty' ? 0 : 1);
-    expect(cleared).toEqual(oldPrompt === 'empty' ? ['pane-old'] : []);
+    expect(await runRestart(['worker'], io, sources), io.err).toBe(empty ? 0 : 1);
+    expect(cleared).toEqual(empty ? ['pane-old'] : []);
     expect(did.runs).toHaveLength(1);
     expect({ typed: did.typed, signals: did.signals, closed: did.closed, created: did.created })
       .toEqual({ typed: [], signals: [], closed: [], created: 0 });
     const held = readState(fixture.dir).sessions.acme?.seats.worker;
-    expect(held).toMatchObject({ pane: 'pane-recorded', stage: oldPrompt === 'empty' ? 'ready' : 'launched',
+    expect(held).toMatchObject({ pane: 'pane-recorded', stage: empty ? 'ready' : 'launched',
       launched: { grok: { pid: 411, group: 410 } } });
     expect(held?.launch_attempt).toBeUndefined();
-    if (oldPrompt === 'empty') expect(io.out).toContain('retired its dead launch record and started Grok fresh');
+    if (empty) expect(io.out).toContain('retired its dead launch record and started Grok fresh');
     if (oldPrompt === 'draft') {
       expect(io.err).toContain('agent_name_taken: agent name worker is already used');
       expect(io.err).not.toContain('did not reach a ready prompt');

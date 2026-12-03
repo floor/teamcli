@@ -2049,7 +2049,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       ...(deadShell === undefined ? {} : { beforeLaunchLine: (_seat, pane) => {
         const latest = readState(dir).sessions[session]?.seats ?? {};
         const agents = agentsNow(sources, session);
-        const shell = agents === null ? undefined : repairableLaunchShell(session, name, latest[name], agents, sources, latest);
+        const shell = agents === null ? undefined : repairableLaunchShell(session, name, latest[name], agents, sources, latest, declared.cli === 'grok');
         if (shell?.pane !== deadShell.pane || pane !== deadShell.pane || shell.shell !== deadShell.shell || shell.born !== deadShell.born) {
           return 'its recorded shell or another pane changed before the launch line';
         }
@@ -2309,12 +2309,16 @@ async function adoptGrokLaunch(input: PerformInput): Promise<PerformResult | und
   const linux = launch.grokProcesses;
   const start = recordedStartFolder(recorded);
   if (linux === undefined || start === undefined || !recorded || recorded.stage === 'ready'
-    || recorded.waiting !== undefined || recorded.launch_attempt !== undefined
+    || recorded.waiting !== undefined
     || (recorded.cli !== undefined && recorded.cli !== 'grok')) return undefined;
-  const { pane, workspace, pane_shell: shell, pane_shell_start: born } = recorded;
+  const { pane, workspace, pane_shell: shell, pane_shell_start: born, launch_attempt: attempt } = recorded;
+  // A provisional launch may have survived its writer. Only a candidate for this file
+  // with no displaced pane can be published here. The run lock protects the final write.
+  if (attempt !== undefined && (attempt.file !== path || attempt.prior !== undefined)) return undefined;
   const saved = recorded.launched?.grok;
+  const legacy = saved === undefined ? recorded.launched : undefined;
   if (pane === undefined || workspace === undefined || shell === undefined || born === undefined
-    || (recorded.launched !== undefined && saved === undefined)) return undefined;
+    || (legacy !== undefined && legacy.shell !== shell)) return undefined;
   const cwd = linux.realpath(resolve(root, start));
   if (cwd === null) return undefined;
   const sandbox = grokSandboxProfileName(team.project, name);
@@ -2332,7 +2336,8 @@ async function adoptGrokLaunch(input: PerformInput): Promise<PerformResult | und
       && current.pane_shell_start === born && current.start_cwd === recorded.start_cwd
       && current.cli === recorded.cli && current.launch_line === recorded.launch_line
       && current.presence_binding === recorded.presence_binding && current.agent_session === recorded.agent_session
-      && current.launch_attempt === undefined && current.waiting === undefined
+      && current.launch_attempt?.token === attempt?.token && current.launch_attempt?.file === attempt?.file
+      && current.launch_attempt?.prior === undefined && current.waiting === undefined
       && JSON.stringify(current.launched) === JSON.stringify(recorded.launched)
       && !Object.entries(seats).some(([other, seat]) => other !== name && (seat.pane === pane || seat.workspace === workspace));
   };
@@ -2363,6 +2368,14 @@ async function adoptGrokLaunch(input: PerformInput): Promise<PerformResult | und
       || !grokLaunchFrame(frame, { ...submission, session: conversation }, saved === undefined)) return null;
     const front = processes(pane);
     const grok = proveGrokProcess(front, submission, linux, exact);
+    if (grok !== null && legacy !== undefined) {
+      // The old record must name a member of the proven sandbox launch and agree with
+      // any recorded births. The screen's sandbox label cannot by itself replace a record.
+      const member = legacy.cli.indexOf(grok.group) >= 0 ? grok.group : grok.pid;
+      const at = legacy.cli.indexOf(member);
+      if (at < 0 || (legacy.cli_start !== undefined && (legacy.cli_start.length !== legacy.cli.length
+        || startOf(member) !== legacy.cli_start[at]))) return null;
+    }
     const identity = grok === null ? null : launchedIdentity(front, startOf);
     return grok === null || identity === null ? null : { frame, launched: { ...identity, grok } };
   };
@@ -2422,6 +2435,7 @@ async function adoptGrokLaunch(input: PerformInput): Promise<PerformResult | und
       const ready: SeatState = { ...prior, id: prior.id ?? mintSeatId(), stage: 'ready', cli: 'grok',
         launched: confirmed.launched, last_active: sources.now().toISOString(),
         ...(conversation === undefined ? {} : { agent_session: conversation }) };
+      delete ready.launch_attempt;
       current.seats[name] = ready;
       current.launched_file = path;
       return ready;
@@ -2442,9 +2456,10 @@ async function adoptGrokLaunch(input: PerformInput): Promise<PerformResult | und
 
 function repairableLaunchShell(
   session: string, name: string, recorded: SeatState | undefined, agents: readonly HerdrAgent[],
-  sources: RestartSources, records: Readonly<Record<string, SeatState>>,
+  sources: RestartSources, records: Readonly<Record<string, SeatState>>, grok: boolean,
 ): DeadLaunchShell | undefined {
-  if (recorded?.stage !== 'launched' || recorded.launched !== undefined || recorded.waiting !== undefined) return undefined;
+  if (recorded?.stage !== 'launched' || recorded.waiting !== undefined
+    || (recorded.launched !== undefined && (!grok || recorded.launched.shell !== recorded.pane_shell))) return undefined;
   const { pane, workspace, pane_shell: shell, pane_shell_start: born } = recorded;
   const launch = sources.upLaunch;
   if (pane === undefined || workspace === undefined || shell === undefined || born === undefined) return undefined;
@@ -2593,9 +2608,12 @@ function inspectSeat(
   continuitySession?: string,
   records: Readonly<Record<string, SeatState>> = {},
 ): InspectedSeat {
-  if (draftCapture && !abandon && recorded?.stage === 'launched' && recorded.launched === undefined
-    && recorded.waiting === undefined && recorded.pane !== undefined && recorded.pane_shell !== undefined && recorded.pane_shell_start !== undefined) {
-    const deadShell = repairableLaunchShell(session, name, recorded, agents, sources, records);
+  if (draftCapture && !abandon && recorded?.stage === 'launched'
+    && recorded.waiting === undefined && recorded.pane !== undefined && recorded.pane_shell !== undefined && recorded.pane_shell_start !== undefined
+    && (recorded.launched === undefined || (declared.cli === 'grok'
+      && cliExitedInRecordedShell(recorded, sources.upLaunch.processInfo?.(session, recorded.pane, true),
+        sources.upLaunch.processStartOf ?? processStartOf)))) {
+    const deadShell = repairableLaunchShell(session, name, recorded, agents, sources, records, declared.cli === 'grok');
     if (deadShell === undefined) return { kind: 'busy', message: `${name}: its recorded launch shell or a competing pane could not be proven safe; left as it is` };
     return { kind: 'ok', agent: undefined, where: 'free', exitInBox: false, atExitQuestion: false, brokenScreen: false, deadShell };
   }
