@@ -246,6 +246,10 @@ export function restorePhrases(roots: DaemonRootState[]): string[] {
     if (restore.reason === 'load') {
       return [`restore pending for ${root.root} (held by the load guard since ${restore.since}${detail}; retrying)`];
     }
+    if (restore.reason === 'prerequisite' || restore.reason === 'prerequisite-bound') {
+      const progress = restore.reason === 'prerequisite' ? 'retrying' : 'retry bound reached';
+      return [`restore pending for ${root.root} (waiting for a prerequisite since ${restore.since}${detail}; ${progress})`];
+    }
     return [`restore pending for ${root.root} (held by the load guard since ${restore.since}${detail}; retry bound reached, run "team up --all" once the load clears)`];
   })];
 }
