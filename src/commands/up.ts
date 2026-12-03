@@ -3905,8 +3905,12 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
   const inboundOf = (name: string) => team.seats.find((item) => item.name === name)?.inbound;
   // The seats handed the store's subscription token get the direct route in their file.
   const tokenSeats = sources.home === undefined ? new Set<string>() : claudeTokenSeats({ home: sources.home, root, team, ...(sources.launch?.secretStore === undefined ? {} : { store: sources.launch.secretStore }) });
-  const hookSeats = (fresh: readonly string[] = []) => seats.map(({ name, cli, launch, human }) => ({
+  const hookSeats = (fresh: readonly string[] = []) => seats.map(({ name, cli, launch, human, launcher, vendor, account, model }) => ({
     name, cli, launch,
+    ...(launcher === undefined ? {} : { launcher }),
+    ...(vendor === undefined ? {} : { vendor }),
+    ...(account === undefined ? {} : { account }),
+    ...(model === undefined ? {} : { model }),
     ...(tokenSeats.has(name) ? { claudeRoute: true as const } : {}),
     desktopControl: seatDesktopControl({ team, seat: name, home: sources.home ?? null, root }),
     ...(inboundOf(name) === undefined ? {} : { inbound: inboundOf(name) }),
@@ -4618,7 +4622,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       dir,
       session,
       hookSeats(launchedSeats).filter((seat) => launched.has(seat.name)),
-      { project: team.project, root, home: sources.home },
+      { project: team.project, root, home: sources.home, entity: team.entity },
     );
     for (const name of Object.keys(cliHooks)) {
       if (installed[name] === undefined) {

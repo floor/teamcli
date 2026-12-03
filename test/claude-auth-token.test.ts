@@ -1,3 +1,4 @@
+import { launchAccountsPath } from '../src/launchers/accounts.ts';
 // A Claude Code seat on Anthropic signs in from the machine's secret store: when the entity's store
 // holds CLAUDE_CODE_OAUTH_TOKEN and `claude-auth` is `store` (the default), its launch line takes
 // the entry's secret word, filled with the store's lookup, so only the seat's own shell reads the
@@ -323,6 +324,33 @@ describe('the launch plan', () => {
 });
 
 describe('the seat\'s own settings file holds the route', () => {
+  test('a shipped DeepSeek seat pins its account endpoint and wire model in the generated settings', () => {
+    const w = world('login');
+    const dir = join(w.root, '.agents');
+    const path = launchAccountsPath(w.home, 'acme');
+    mkdirSync(join(path, '..'), { recursive: true });
+    writeFileSync(path, [
+      'accounts:', '  deepseek:', '    provider: deepseek',
+      '    endpoint: https://api.deepseek.com/anthropic', '    keychain: synthetic-entry',
+      '    default_model: deepseek-flash', '',
+    ].join('\n'), { mode: 0o600 });
+    const provider = { name: 'provider', cli: 'claude-code', launch: 'claude', launcher: 'claude-code', vendor: 'deepseek', model: 'DeepSeek Flash' };
+    const context = { project: 'acme', root: w.root, home: w.home, entity: 'acme' };
+    const landed = installCliHooks(dir, 'morning', [provider], context);
+    const settings = () => JSON.parse(readFileSync(landed.provider!, 'utf8')) as { env?: Record<string, string>; hooks?: unknown };
+    expect(settings().env).toMatchObject({
+      ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
+      ANTHROPIC_MODEL: 'deepseek-flash',
+      ANTHROPIC_DEFAULT_SONNET_MODEL: 'deepseek-flash',
+      CLAUDE_CODE_USE_BEDROCK: '',
+      ANTHROPIC_API_KEY: '',
+    });
+    expect(settings().env).not.toHaveProperty('ANTHROPIC_AUTH_TOKEN');
+    expect(settings().hooks).toBeDefined();
+    refreshCliHooks(dir, 'morning', [{ name: 'provider', cli: 'claude-code', launch: 'claude' }]);
+    expect(settings().env?.ANTHROPIC_MODEL).toBe('deepseek-flash');
+  });
+
   test('the install writes the direct route only for a seat handed the token, and a refresh keeps it', () => {
     const w = world('store');
     const dir = join(w.root, '.agents');
