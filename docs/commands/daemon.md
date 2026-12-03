@@ -165,12 +165,12 @@ system's service manager runs the installed unit again`, and only after the rest
 answers the same health reading an install confirms, within the same bounded wait. A restarted
 daemon that does not answer is undone: the job this restart started is stopped and the installed
 unit is offered again — that same unit, nothing rewritten — and the restart is reported as undone
-only after the daemon it started answers. When the manager refuses to load the installed unit
-again, or the daemon started again does not answer either, the command says no daemon is running
-and names the command that starts one; it exits 1 either way. A machine with no installed unit is
-refused with `no user service unit is installed, so there is no daemon to restart` and nothing is
-stopped or started; the repair names `team daemon install`. `--dry-run` prints the plan and the
-steps and stops or starts nothing.
+only after the daemon it started answers. A failed restart reports whether a daemon answers,
+whether its process is alive but silent, or whether the state could be confirmed. It names
+the install command when the health reading reports absence and the manager reports no live
+process. On Linux the restart uses the account’s user bus when it is available and asks the
+manager to order the stop and start in one job. `--dry-run` prints the plan and starts or stops
+nothing.
 
 On a machine with a remote owner pin, a verified `local-fast` switch admits a lead from the
 team's recorded pane. The placed operator can use the same path under `lead-gates: lead+operator`.

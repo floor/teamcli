@@ -528,30 +528,41 @@ describe('restart stops the held job and starts the installed unit again', () =>
     expect(calls).toEqual([]);
   });
 
-  test('the installed unit is stopped and offered again, and nothing is written', () => {
+  test('restart uses the account bus and leaves the installed unit untouched', () => {
     const { home } = scratch();
     const earlier = withEarlierUnit(home);
-    const { manager, calls } = managerWith(home);
+    const calls: string[][] = [];
+    const runtime = `/run/user/${UID}`;
+    const manager = linuxServiceManager({
+      accountHome: home,
+      uid: UID,
+      userRuntime: () => runtime,
+      runner: (_command, args, options) => {
+        calls.push(args);
+        const env = options?.env;
+        return env?.XDG_RUNTIME_DIR === runtime && env.DBUS_SESSION_BUS_ADDRESS === `unix:path=${runtime}/bus`
+          ? { ...OK }
+          : { status: 1, stdout: '', stderr: 'Failed to connect to bus: No medium found' };
+      },
+      sleep: () => {},
+    });
 
-    const result = manager.restart(home);
-
-    expect(result).toMatchObject({ ok: true, unitPath: manager.unitPath(home) });
-    expect(calls).toEqual([...STOP, ...offer('start')]);
+    expect(manager.restart(home)).toMatchObject({ ok: true, unitPath: manager.unitPath(home) });
+    expect(calls).toEqual([['--user', 'restart', UNIT]]);
     expect(readFileSync(manager.unitPath(home), 'utf8')).toBe(earlier);
   });
 
-  test('a start refused after every bounded retry is reported with no daemon running', () => {
+  test('a refused restart is reported without a second manager action', () => {
     const { home } = scratch();
     withEarlierUnit(home);
-    const sleeps: number[] = [];
-    const { manager } = managerWith(home, { start: [START_REFUSED] }, sleeps);
+    const { manager, calls } = managerWith(home, { restart: [START_REFUSED] });
 
     const result = manager.restart(home);
 
     expect(result).toMatchObject({ ok: false, reason: 'refused' });
     if (result.ok) return;
     expect(result.why).not.toMatch(PLATFORM_WORDS);
-    expect(sleeps).toEqual([100, 200, 400, 800, 1_000, 1_000, 1_000, 1_000]);
+    expect(calls).toEqual([`restart ${UNIT}`]);
   });
 });
 

@@ -1247,15 +1247,11 @@ async function reportInstallFailure(
   });
 }
 
-/**
- * The restart's steps, in the neutral words the dry run prints before anything runs: the daemon
- * the manager holds under the installed unit is stopped, that same unit is loaded again with the
- * same bounded, growing retry an install gives a load, and nothing on disk changes.
- */
+/** The retained-unit restart steps described by the dry run. */
 const RESTART_STEPS: readonly string[] = [
-  'the daemon the system\'s service manager holds under the installed unit is stopped',
-  'that same unit is loaded again, offered again with a bounded, growing wait while the manager refuses',
-  'nothing is written: the definition, its checkouts and its opt-ins stay the last install\'s',
+  'the service manager is asked to restart the installed daemon',
+  'the daemon is checked after the attempt',
+  'the installed unit, its checkouts and its opt-ins stay the last install\'s',
 ];
 
 /** What an install says when the service manager stops this user's services at logout. */
@@ -1275,7 +1271,7 @@ function copyEntryOf(words: readonly string[] | null | undefined): string | null
  * if so the refresh: the same program an install would write, with the unit's own `--presence`
  * and `--watch` and this run's roots. `current` when the copy is the installed program's (or
  * nothing can be compared: the plain restart runs), `refreshed` when an install replaced it,
- * `failed` when that install failed (it has already said why).
+ * a failure reason when that install failed.
  */
 function refreshStaleCopy(
   manager: ServiceManager,
@@ -1283,7 +1279,7 @@ function refreshStaleCopy(
   parsed: Parsed,
   home: string,
   sources: DaemonCommandSources,
-): 'current' | 'refreshed' | 'failed' {
+): 'current' | 'refreshed' | { failure: string } {
   const words = manager.unit(home)?.programArguments ?? null;
   const running = copyEntryOf(words);
   const program = localProgram(sources);
@@ -1308,12 +1304,26 @@ function refreshStaleCopy(
   const installed = manager.install(home, fullProgram);
   if (installed.ok) return 'refreshed';
   appendDaemonLog(home, `restart: refreshing the runtime copy failed: ${installed.detail ?? installed.why}`, sources.now?.() ?? new Date());
-  refuse(io, parsed.json, 'daemon', {
-    id: 'daemon.restart-refresh-failed',
-    message: `the installed program changed and its runtime copy could not be refreshed: ${installed.why}`,
-    repair: RESTART_REPAIR,
-  });
-  return 'failed';
+  return { failure: `the installed program changed and its runtime copy could not be refreshed: ${installed.why}` };
+}
+
+/** A refused manager request is not evidence that the earlier daemon went away. Read the
+ * socket health once and use the manager's live PID as evidence when the socket cannot answer. */
+async function restartFailureState(
+  home: string, sources: DaemonCommandSources, manager: ServiceManager, failure: string,
+): Promise<{ message: string; repair: string | null; plain?: string }> {
+  const reading = await (sources.health ?? daemonHealth)(home, { timeoutMs: 500 }).catch(() => null);
+  if (reading?.state === 'running' && reading.probe.state === 'answered') {
+    return { message: `${failure}; a daemon is running and answers`, repair: null };
+  }
+  if (reading?.state === 'running' || managerProcessAlive(manager, home)) {
+    return { message: `${failure}; a daemon process is running but its health probe has not answered`, repair: null };
+  }
+  if (reading?.state !== 'not-running') {
+    return { message: `${failure}; the daemon state could not be confirmed`, repair: 'run \`team daemon status\` to check the daemon' };
+  }
+  const message = `${failure}; no daemon is running`;
+  return { message, repair: RESTART_REPAIR, plain: `${message}; ${RESTART_REPAIR} to start a daemon again` };
 }
 
 /**
@@ -1321,7 +1331,7 @@ function refreshStaleCopy(
  * loads that same unit again, writing nothing. Success is reported only after the restarted
  * daemon answers the machine socket; one that does not is undone — stopped, and the installed
  * unit offered again — and the restart is reported as undone only after the daemon it started
- * answers. Exits 1 with the repair whenever it leaves no daemon running.
+ * answers. A failed request reports the daemon state observed after that attempt.
  */
 async function restartInstalled(
   manager: ServiceManager,
@@ -1355,7 +1365,11 @@ async function restartInstalled(
   // restart never loaded). The restart then refreshes the copy as an install does, with the
   // installed unit's own opt-ins (`--presence`, `--watch`) and roots, and reports that it did.
   const refreshed = retainedOnly ? 'current' : refreshStaleCopy(manager, io, parsed, home, sources);
-  if (refreshed === 'failed') {
+  if (typeof refreshed !== 'string') {
+    refuse(io, parsed.json, 'daemon', {
+      id: 'daemon.restart-refresh-failed',
+      ...await restartFailureState(home, sources, manager, refreshed.failure),
+    });
     // exit: daemon.restart-refresh-failed
     return 1;
   }
@@ -1365,22 +1379,13 @@ async function restartInstalled(
   if (refreshed === 'refreshed' && !parsed.json) io.stdout('team daemon: the installed program changed since the last install; its runtime copy was refreshed\n');
   if (!restarted.ok) {
     appendDaemonLog(home, `restart: ${restarted.detail ?? restarted.why}`, sources.now?.() ?? new Date());
+    const observed = await restartFailureState(home, sources, manager, restarted.why);
     if (restarted.reason === 'not-installed') {
-      refuse(io, parsed.json, 'daemon', {
-        id: 'daemon.not-installed',
-        message: restarted.why,
-        repair: RESTART_REPAIR,
-      });
+      refuse(io, parsed.json, 'daemon', { id: 'daemon.not-installed', ...observed });
       // exit: daemon.not-installed
       return 1;
     }
-    const why = `${restarted.why}; no daemon is running`;
-    refuse(io, parsed.json, 'daemon', {
-      id: 'daemon.restart-failed',
-      message: why,
-      repair: RESTART_REPAIR,
-      plain: `${why}; ${RESTART_REPAIR} to start a daemon again`,
-    });
+    refuse(io, parsed.json, 'daemon', { id: 'daemon.restart-failed', ...observed });
     // exit: daemon.restart-failed
     return 1;
   }
@@ -1427,7 +1432,7 @@ async function restartInstalled(
   }
   appendDaemonLog(home, 'restart: the restarted daemon did not answer the health probe', sources.now?.() ?? new Date());
   const undone = restarted.undo();
-  if (undone.ok && (await daemonAnswers(home, sources, { waits: COLD_START_WAIT_MS })).answered) {
+  if (undone.ok && (await daemonAnswers(home, sources, { waits: COLD_START_WAIT_MS, manager })).answered) {
     refuse(io, parsed.json, 'daemon', {
       id: 'daemon.restart-rolled-back',
       message: 'the restarted daemon did not answer the health probe; the installed unit was started again and its daemon answers',
@@ -1437,13 +1442,11 @@ async function restartInstalled(
     return 1;
   }
   const message = undone.ok
-    ? 'the restarted daemon did not answer the health probe, and the daemon started again did not answer either; no daemon is running'
-    : `the restarted daemon did not answer the health probe, and the installed daemon could not be started again: ${undone.why}; no daemon is running`;
+    ? 'the restarted daemon did not answer the health probe, and the daemon started again did not answer either'
+    : `the restarted daemon did not answer the health probe, and the installed daemon could not be started again: ${undone.why}`;
   refuse(io, parsed.json, 'daemon', {
     id: 'daemon.restart-rollback-failed',
-    message,
-    repair: RESTART_REPAIR,
-    plain: `${message}; ${RESTART_REPAIR} to start a daemon again`,
+    ...await restartFailureState(home, sources, manager, message),
   });
   // exit: daemon.restart-rollback-failed
   return 1;
