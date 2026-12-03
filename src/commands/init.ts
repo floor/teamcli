@@ -151,7 +151,7 @@ export function skeleton(project: string, head: string | null, teamVersion = ver
 format: 1
 project: ${yamlWord(project)}${entity === undefined ? '' : `\nentity: ${yamlWord(entity)}`}
 # visibility: public          # public | private: whether forbidden_public applies
-# session: ${project}          # the herdr session; default <entity>-<project>, never "default"
+# session: ${project}          # the herdr session; default the team name, never "default"
 ${padded('operator: orchestrator', '# the seat the watch reports to')}
 
 # identity:

@@ -155,20 +155,14 @@ describe('backward compatibility of the approval digest', () => {
     expect(OWNER_SECTIONS).not.toContain('lobby');
   });
 
-  test('adding entity changes the lobby trust and the derived session, and no other owner section', () => {
-    // Both fixtures omit `session`, so it is the default the entity moves.
+  test('adding entity changes only the lobby trust', () => {
     const plain = validateTeamFile(teamYaml().replace('session: acme\n', ''));
     const withEntity = validateTeamFile(teamYaml({ entity: 'floor', lobbyTrust: '~/.config/team/lobbies/floor' }).replace('session: acme\n', ''));
     if (!plain.ok || !withEntity.ok) throw new Error('fixtures did not validate');
     const before = fingerprints(plain.team).sections;
     const after = fingerprints(withEntity.team).sections;
-    // Exactly two owner sections differ, and the two are the whole list. `trust` is the lobby the
-    // migration writes. `session` is the entity-aware default: neither fixture writes the key, and
-    // an omitted session is `<entity>-<project>`, so adding an entity moves the session — the file
-    // is no longer the one the owner approved, and the digest has to say so. Every other owner
-    // section is untouched, and no `entity`/`lobby` section is fingerprinted at all.
     const changed = OWNER_SECTIONS.filter((name) => after[name] !== before[name]);
-    expect(changed.sort()).toEqual(['session', 'trust']);
+    expect(changed).toEqual(['trust']);
     expect(after).not.toHaveProperty('entity');
     expect(after).not.toHaveProperty('lobby');
   });

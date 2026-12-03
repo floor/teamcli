@@ -117,6 +117,7 @@ import { runPause, type PauseHost, type PauseInput } from '../launch/pause.ts';
 import { plainLine, plainText } from '../launch/plain.ts';
 import { unreadIdle } from '../launch/unread.ts';
 import { recordWhat, progressWriter, classificationOf } from '../launch/progress.ts';
+import { coldSessionHold, moveColdTeamSession, oldTeamSession } from '../launch/team-session-name.ts';
 import { acquireRunLock, runLockText } from '../launch/run-lock.ts';
 import { acquireSeatLock } from '../launch/seat-lock.ts';
 import { processSignals, terminalReader, type Terminal } from '../launch/terminal.ts';
@@ -3088,7 +3089,17 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
   }
   // Owner-only targets are honoured only when no gate decided: a delegated run is the default
   // file's own session, and an aimed run by anyone but the owner has already returned above.
-  const session = verdict !== null ? team.session : (args.values.session ?? team.session);
+  const oldSession = verdict !== null ? team.session : (args.values.session ?? team.session);
+  const legacyCold = internal === undefined && clientUp === null && delegated === null && !retie
+    && args.values.rebind === undefined && !aimed && args.values.file === undefined && oldTeamSession(team)
+    && sources.sessionState !== undefined
+    && (getTeam(sources.home, teamIdOf(root))?.session === oldSession
+      || readState(dirname(loaded.path)).sessions[team.project]?.renamed_from === oldSession)
+    && args.values.approval === undefined && !args.flags.has('request')
+    && ['absent', 'stopped'].includes(sources.sessionState(oldSession) ?? '');
+  const moveHold = legacyCold ? coldSessionHold(sources.home, root, team) : null;
+  const coldMove = legacyCold && moveHold === null;
+  const session = dry && coldMove ? team.project : oldSession;
   if (internal?.expectedSession !== undefined && internal.expectedSession !== session) {
     out.stderr(`team up: the team's session is now "${plainText(session)}", not the locked "${plainText(internal.expectedSession)}"; nothing was restored\n`);
     return 1;
@@ -3274,9 +3285,14 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     }
   }
 
+  if (dry && coldMove && state !== 'absent') {
+    refusals.push({ id: 'up.stopped', message: `herdr does not prove session ${team.project} is unused` });
+  }
   if (state === null) refusals.push({ id: 'up.herdr', message: "herdr doesn't answer" });
   if (state === 'stopped') {
-    if (Object.hasOwn(readState(dir).sessions, session)) {
+    if (coldMove) {
+      state = 'absent';
+    } else if (Object.hasOwn(readState(dir).sessions, session)) {
       clearStopped = true;
       state = 'absent';
     } else {
@@ -4426,6 +4442,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
         .filter(({ cls }) => !wakeableWhileIdle(cls))
         .map(({ seat, cli }) => `${seat.name} is a ${isLeadSeat(team, seat.name) ? 'lead' : 'reviewer'} seat and ${cli} cannot be woken while it is idle; time-bound work is never dispatched to it`);
   const warnings: string[] = [
+    ...(moveHold === null ? [] : [`keeping session ${oldSession} for this start because ${moveHold}`]),
     ...cliLookupWarnings,
     ...(folded ? [folded] : []),
     ...(gateApproval === null ? [] : [gateApproval]),
@@ -4589,6 +4606,34 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       if (skeletonLock !== null && 'release' in skeletonLock) skeletonLock.release();
       return bootstrapRefusal('the bootstrap authority, record or limits changed while planning the launch');
     }
+  }
+  if (!coldMove && !aimed && oldTeamSession(team)
+    && readState(dir).sessions[team.project]?.renamed_from === oldSession
+    && getTeam(sources.home, teamIdOf(root))?.session === team.project) {
+    runLock?.release();
+    if (skeletonLock !== null && 'release' in skeletonLock) skeletonLock.release();
+    refuse(io, json, 'up', { id: 'up.stopped', message: `session ${oldSession} was already moved to ${team.project}; retry with the registered session`, repair: null });
+    return 1;
+  }
+  if (coldMove && (ordinaryAdmitted || bootstrap !== null)) {
+    let moveProblem: string | null;
+    try {
+      moveProblem = await moveColdTeamSession({
+        home: sources.home, root, path: loaded.path, text: loaded.text, team,
+        state: (name) => resolveState(sources, name),
+        deleteSession: (name) => launch.deleteSession?.(name) ?? false,
+      });
+    } finally {
+      runLock?.release();
+      if (skeletonLock !== null && 'release' in skeletonLock) skeletonLock.release();
+    }
+    if (moveProblem !== null) {
+      refuse(io, json, 'up', { id: 'up.stopped', message: `session ${oldSession} could not move to ${team.project}: ${moveProblem}`, repair: null });
+      return 1;
+    }
+    logLine(dir, 'up', callerLabel(caller), `session ${oldSession} moved to ${team.project}`, sources.now?.() ?? new Date());
+    stderrLine(`team up: session ${oldSession} moved to ${team.project}\n`);
+    return runUp(argv, io, sources);
   }
   // At team up, every unnamed seat of the team gets a name, whether or not this run starts it —
   // a stopped or already running seat too (with `<seat...>`, every unnamed seat the run names):

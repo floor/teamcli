@@ -101,13 +101,13 @@ test('an omitted session is the project name when the file names no entity, and 
   });
 });
 
-test('an omitted session with an entity is the entity and the project name joined, and the bare project name steps past', () => {
+test('an omitted session with an entity is the team name without an entity prefix', () => {
   withFixture((base) => {
     const proj = join(base, 'proj');
     writeTeam(proj, withEntity(teamYaml('acme', null), 'acme', 'floor'));
     const reg = sessionAt(base, 'reg', [{ identity_cwd: proj }]);
-    expect(findTeam('floor-acme', reg, base)).toEqual(found('acme', proj));
-    expect(findTeam('acme', reg, base)).toBeNull();
+    expect(findTeam('acme', reg, base)).toEqual(found('acme', proj));
+    expect(findTeam('floor-acme', reg, base)).toBeNull();
   });
 });
 
@@ -116,27 +116,27 @@ test('a renamed project moves the default session with it: the new name claims t
     const proj = join(base, 'proj');
     writeTeam(proj, withEntity(teamYaml('acme', null), 'acme', 'floor'));
     const before = sessionAt(base, 'before', [{ identity_cwd: proj }]);
-    expect(findTeam('floor-acme', before, base)).toEqual(found('acme', proj));
+    expect(findTeam('acme', before, base)).toEqual(found('acme', proj));
 
     writeTeam(proj, withEntity(teamYaml('renamed', null), 'renamed', 'floor'));
     const after = sessionAt(base, 'after', [{ identity_cwd: proj }]);
-    expect(findTeam('floor-renamed', after, base)).toEqual(found('renamed', proj));
-    expect(findTeam('floor-acme', after, base)).toBeNull();
+    expect(findTeam('renamed', after, base)).toEqual(found('renamed', proj));
+    expect(findTeam('acme', after, base)).toBeNull();
   });
 });
 
-test('a team in a project derives <entity>-<project>-<team>, collapsed for the namesake, and the old default steps past', () => {
+test('teams in a project derive their own team names', () => {
   withFixture((base) => {
     const web = join(base, 'web');
     writeTeam(web, withInProject(teamYaml('web', null), 'web', 'floor', 'TeamCLI'));
     const reg = sessionAt(base, 'reg', [{ identity_cwd: web }]);
-    expect(findTeam('floor-teamcli-web', reg, base)).toEqual(found('web', web));
+    expect(findTeam('web', reg, base)).toEqual(found('web', web));
     expect(findTeam('floor-web', reg, base)).toBeNull();
 
     const cli = join(base, 'cli');
     writeTeam(cli, withInProject(teamYaml('teamcli', null), 'teamcli', 'floor', 'TeamCLI'));
     const reg2 = sessionAt(base, 'reg2', [{ identity_cwd: cli }]);
-    expect(findTeam('floor-teamcli', reg2, base)).toEqual(found('teamcli', cli));
+    expect(findTeam('teamcli', reg2, base)).toEqual(found('teamcli', cli));
     expect(findTeam('floor-teamcli-teamcli', reg2, base)).toBeNull();
   });
 });

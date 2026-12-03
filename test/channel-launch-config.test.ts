@@ -9,7 +9,7 @@ import { readTeamConfig } from '../src/file/team-config.ts';
 import { executePlan, type Host } from '../src/launch/execute.ts';
 import { upPlan, type Step, type UpSeat } from '../src/launch/plan.ts';
 import { lobbyPretrustLine } from '../src/launch/pretrust.ts';
-import { prepareChannelConfig } from '../src/mcp/launch-config.ts';
+import { planChannelPair, prepareChannelConfig, publishChannelPair } from '../src/mcp/launch-config.ts';
 import { readListener, writeListener } from '../src/mcp/inbox.ts';
 import { runMcpServe } from '../src/mcp/serve.ts';
 import { selfRunner } from '../src/mcp/register.ts';
@@ -75,6 +75,33 @@ ${['alpha', 'beta', 'plain'].map((name) => `  - name: ${name}
   const approval = (seat = 'alpha') => join(lobby, seat, '.claude/settings.local.json');
   return { base, home, root, lobby, file, claim, team: loaded.team, input, config, approval };
 }
+test('a cold session move rebinds only the team-owned project channel', () => {
+  const w = world();
+  const old = 'floor-synthetic-project';
+  const current = 'synthetic-project';
+  const id = teamIdOf(w.root);
+  const statePath = join(w.root, '.agents/team.state.json');
+  const definition = readFileSync(w.file, 'utf8').replace(`session: ${SESSION}`, 'entity: floor');
+  const oldClaim = JSON.parse(readFileSync(statePath, 'utf8')).sessions[SESSION];
+  const set = (session: string, claim: object) => {
+    writeFileSync(w.file, definition.replace('entity: floor', `entity: floor\nsession: ${session}`)
+      .replace(/    cwd: [^\n]+\n/, '    cwd: .\n'));
+    upsertTeam(w.home, id, { session, entity: 'floor', lobbies: { [session]: w.lobby } });
+    writeFileSync(statePath, JSON.stringify({ format: 1, sessions: { [session]: claim } }));
+  };
+  set(old, oldClaim);
+  const oldPair = publishChannelPair(planChannelPair({ ...w.input(), cwd: w.root, session: old }, false), () => {});
+  if (!oldPair.ok) throw new Error(oldPair.reason);
+  oldPair.lease.release();
+  set(current, { ...oldClaim, renamed_from: old });
+  const result = prepareChannelConfig({ ...w.input(), cwd: w.root, session: current });
+  if (!result.ok) throw new Error(result.reason);
+  result.lease.release();
+  const server = JSON.parse(readFileSync(join(w.root, '.mcp.json'), 'utf8')).mcpServers['team-inbox'];
+  expect(server.args.slice(-2)).toEqual(['--session', current]);
+  expect(JSON.parse(server.env.TEAMCLI_CHANNEL_SCOPE)).toMatchObject({ team: id, seat: 'alpha', session: current });
+});
+
 type World = ReturnType<typeof world>;
 
 function prepare(w: World, seat = 'alpha', epoch = FIRST) {

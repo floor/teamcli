@@ -139,15 +139,10 @@ budgets:                      # the owner's: reserve or floor per account, marks
       sources: [status_line]  # the figure comes off Codex's status line
 ```
 
-- `session` names the herdr session; `--session` overrides it. The default is
-  `<entity>-<project>` for a team that sits in a project (`in_project:`) and is its namesake,
-  `<entity>-<project>-<team>` for one that is not — two teams of one project never share a
-  default — and `<entity>-<team>` (the team's name alone with no entity) for a team that is its
-  own project. An explicit `session:` still wins, and one that differs from the default draws a
-  one-line warning, because a name that drifts from its entity and project is how a stale
-  session gets reused. A team the registry already lists keeps its recorded session over any
-  default, so no default's move renames a live team; `team check` names the move and the
-  `session:` line that keeps the old name.
+- `session` names the herdr session and defaults to the team name. `--session` overrides it.
+  An admitted cold start moves a historical default once the old session is inactive and the new
+  name is unused. A session with unread mail or a grant scoped to its old name keeps that name.
+  Explicit custom names are preserved.
 - `in_project` names this team's home project, by the project's display name (one path
   segment, 128 characters at most), while `project:` keeps meaning the team's own name;
   `project_lead: true` beside it marks the team that leads its home project — one team per project,

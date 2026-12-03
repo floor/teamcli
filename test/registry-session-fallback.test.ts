@@ -3,19 +3,22 @@
 // `session:` must not invent `<entity>-<project>` over the session the registry already records,
 // and the notice must not claim the team is absent from the registry.
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, test } from 'bun:test';
+import { plantMessage } from '../src/commands/messages.ts';
 import { runDown, type DownSources } from '../src/commands/down.ts';
-import { runUp } from '../src/commands/up.ts';
+import { realSources as restartSources, runRestart } from '../src/commands/restart.ts';
+import { runUp, type UpSources } from '../src/commands/up.ts';
 import { CANONICAL_RECORD_VERSION } from '../src/file/canonical-record.ts';
 import { currentTeam } from '../src/file/current.ts';
 import { FILE_FALLBACK_LISTED, FILE_FALLBACK_UNLISTED } from '../src/file/load.ts';
 import { canonicalTeam, readTeamConfig } from '../src/file/team-config.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import { sha256, writeStoredTeamConfig } from '../src/registry/team-config-store.ts';
-import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
+import { getTeam, teamIdOf, upsertTeam } from '../src/registry/teams.ts';
+import { emptySession, readState, updateState } from '../src/state.ts';
 import { gitEnv, testIo } from './helpers.ts';
 import { intoRegistry, storedTeam, underRegistry } from './helpers/registry-team.ts';
 
@@ -67,6 +70,98 @@ function listTeam(home: string, root: string, session: string): void {
     at: NOW.toISOString(),
   });
 }
+
+test.each(['', 'in_project: portfolio\n'])('new teams use their name as the session with project membership %j', (membership) => {
+  const validated = validateTeamFile(TEAM('docs', membership));
+  expect(validated.ok && validated.team.session).toBe('docs');
+});
+
+test.each(['absent', 'running', 'unread'] as const)('up previews the session move with old state %s', async (old) => {
+  const { home, root } = scene(TEAM('docs'));
+  writeFileSync(join(root, '.agents', 'team.yaml'), TEAM('docs', `trust: [${JSON.stringify(join(home, '.config/team/lobbies/floor'))}, ${JSON.stringify(root)}]\n`));
+  listTeam(home, root, 'floor-docs');
+  intoRegistry(root, home);
+  if (old === 'unread') plantMessage(home, root, 'lead', 'm-test-001', {
+    kind: 'message', id: 'm-test-001', from: 'owner', to: 'lead', session: 'floor-docs', root,
+    at: NOW.toISOString(), body: 'A waiting message',
+  });
+  await underRegistry(async () => {
+    const io = testIo(root, { kind: 'owner' });
+    expect(await runUp(['--dry-run'], io, {
+      home, sessionRunning: (name) => name === 'floor-docs' && old === 'running',
+      sessionState: (name) => name === 'floor-docs' && old === 'running' ? 'running' : 'absent',
+      agents: () => [],
+    }), io.err).toBe(0);
+    expect(io.out).toContain(`herdr --session ${old === 'absent' ? 'docs' : 'floor-docs'} `);
+    if (old === 'unread') expect(io.out + io.err).toContain('still has unread mail');
+    expect(readTeamConfig(root, { home })).toMatchObject({ ok: true, team: { session: 'floor-docs' } });
+  });
+});
+
+test.each(['implicit', 'explicit', 'restart', 'interrupted move', 'occupied destination', 'unknown host'] as const)(
+  'cold up handles a legacy session with %s', (scenario) => underRegistry(async () => {
+    const { home, root } = scene(TEAM('docs'));
+    const dir = join(root, '.agents');
+    const lobby = join(home, '.config/team/lobbies/floor');
+    const source = TEAM('docs', `trust: [${JSON.stringify(lobby)}, ${JSON.stringify(root)}]\n`
+      + (scenario === 'explicit' ? 'session: floor-docs\n' : ''));
+    writeFileSync(join(dir, 'team.yaml'), source);
+    intoRegistry(root, home);
+    listTeam(home, root, 'floor-docs');
+    upsertTeam(home, teamIdOf(root), { lobby, lobbies: { 'floor-docs': lobby }, lifecycle: 'stopped' });
+    updateState(dir, (state) => {
+      if (scenario === 'interrupted move') state.sessions.docs = { ...emptySession(), renamed_from: 'floor-docs' };
+      else state.sessions['floor-docs'] = emptySession();
+    });
+    const pane = 'new-lead-pane';
+    const idle = readFileSync(new URL('./fixtures/claude-code/2.1.302/idle.txt', import.meta.url), 'utf8');
+    const starts: string[] = [];
+    let old: 'stopped' | 'absent' | null = scenario === 'unknown host' ? null : scenario === 'interrupted move' ? 'absent' : 'stopped';
+    let launched = false;
+    let named = false;
+    const stateOf = (name: string) => name === 'floor-docs' ? old
+      : starts.includes(name) || scenario === 'occupied destination' ? 'running' as const : 'absent' as const;
+    const launch: NonNullable<UpSources['launch']> = {
+      sessionState: stateOf, sessionUp: (name) => stateOf(name) === 'running',
+      startServer: (name) => { starts.push(name); return name === 'docs'; },
+      deleteSession: (name) => { expect(name).toBe('floor-docs'); old = 'absent'; return true; },
+      createWorkspace: () => ({ pane, workspace: 'new-lead' }),
+      paneRun: () => (launched = true), renameAgent: () => (named = true), closeWorkspace: () => true,
+      agents: () => named ? [{ pane, workspace: 'new-lead', agent: 'claude', name: 'lead', status: 'idle', cwd: root }] : [],
+      agentPanes: () => [pane], paneText: () => launched ? idle : 'fixture % ',
+      foreground: () => launched ? ['claude'] : ['zsh'],
+      processInfo: () => ({ shell: 50001, foreground: launched ? [50002] : [50001] }),
+      processStartOf: () => null, typeText: () => true, sleep: async () => {}, now: () => NOW,
+    };
+    const io = testIo(root, { kind: 'owner' });
+    const sources: UpSources = {
+      home, sessionRunning: (name) => stateOf(name) === 'running', sessionState: stateOf,
+      agents: () => [], launch, now: () => NOW,
+    };
+    const code = scenario === 'restart' ? await runRestart(['lead', '--json'], io, {
+      ...restartSources, home, now: () => NOW,
+      sessionState: stateOf, sessionRunning: (name) => stateOf(name) === 'running',
+      agents: () => [], upLaunch: launch, workspaces: () => [], machine: undefined,
+      doctor: { home, now: () => NOW, sessionRunning: (name) => stateOf(name) === 'running', onPath: () => true,
+        version: () => '2.1.302', herdrVersion: () => '0.9.5', loggedIn: () => true },
+    }) : await runUp(['lead'], io, sources);
+    if (scenario === 'restart') {
+      expect(JSON.parse(io.out)).toMatchObject({ status: 'ready', session: 'docs', seat: 'lead' });
+    }
+    if (scenario === 'occupied destination' || scenario === 'unknown host') {
+      expect(code).toBe(1);
+      expect(getTeam(home, teamIdOf(root))?.session).toBe('floor-docs');
+      expect(starts).toEqual([]);
+      return;
+    }
+    expect(code, io.out + io.err).toBe(0);
+    expect(starts).toEqual(['docs']);
+    expect(getTeam(home, teamIdOf(root))).toMatchObject({ session: 'docs', lobbies: { docs: lobby } });
+    expect(readTeamConfig(root, { home })).toMatchObject({ ok: true, team: { session: 'docs' } });
+    expect(readState(dir).sessions['floor-docs']).toBeUndefined();
+    expect(readState(dir).sessions.docs?.seats.lead?.pane).toBe(pane);
+  }),
+);
 
 describe('a listed team with no config record', () => {
   test('a file that omits session uses the registry session, and does not say the team is unlisted', async () => {
@@ -128,7 +223,7 @@ describe('a listed team with no config record', () => {
       const read = readTeamConfig(root, { home });
       expect(read.ok).toBe(true);
       if (!read.ok) return;
-      expect(read.team.session).toBe('floor-docs');
+      expect(read.team.session).toBe('docs');
       expect(read.notice).toBe(FILE_FALLBACK_UNLISTED);
     });
   });
@@ -178,7 +273,7 @@ describe('a migrated config record that omits session', () => {
       // `--file` is the file as written: an omitted key is still the derived name.
       const filed = readTeamConfig(root, { home, file: join(root, '.agents', 'team.yaml') });
       expect(filed.ok && filed.source).toBe('team-file');
-      expect(filed.ok && filed.team.session).toBe('floor-docs');
+      expect(filed.ok && filed.team.session).toBe('docs');
 
       rmSync(join(root, '.agents', 'team.yaml'));
       const read = readTeamConfig(root, { home });
@@ -242,13 +337,13 @@ describe('a migrated config record that omits session', () => {
     });
   });
 
-  test('a record whose digest was taken on the derived session still reads the recorded one', async () => {
+  test('a record whose digest was taken on the old derived session still reads the recorded one', async () => {
     const { home, root } = scene(TEAM('docs'));
     const text = TEAM('docs');
     const validated = validateTeamFile(text, { root });
     expect(validated.ok).toBe(true);
     if (!validated.ok) return;
-    expect(validated.team.session).toBe('floor-docs');
+    expect(validated.team.session).toBe('docs');
     writeStoredTeamConfig(home, {
       format: 1,
       id: teamIdOf(root),
@@ -256,7 +351,7 @@ describe('a migrated config record that omits session', () => {
       text,
       text_sha256: sha256(text),
       record_version: CANONICAL_RECORD_VERSION,
-      record_sha256: sha256(canonicalTeam(validated.team)),
+      record_sha256: sha256(canonicalTeam({ ...validated.team, session: 'floor-docs' })),
       imported_from: join(root, '.agents', 'team.yaml'),
       imported_at: NOW.toISOString(),
       imported_by: 'migrate',
