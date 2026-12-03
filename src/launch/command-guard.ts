@@ -80,8 +80,9 @@ type Segment = { words: string[]; piped: boolean };
 /**
  * Splits a command line on unquoted `;`, a lone `&` and newlines (and `|`, remembering the pipe).
  * Quotes and backslash escapes are honoured, so `git commit -m "do not chmod"` is one word
- * sequence the guard never reads as a chmod. Redirects stay inside their command: `2>&1`, `>&2`
- * and `&>` are not segment breaks, and `|&` is one pipe. This is not a shell parser: it only
+ * sequence the guard never reads as a chmod. A standalone descriptor duplication such as
+ * `2>&1` is shell syntax, so it contributes no argument. Other redirects stay inside their
+ * command and `|&` is one pipe. This is not a shell parser: it only
  * needs to find where a command word stands.
  */
 function segments(line: string): Segment[] {
@@ -124,6 +125,20 @@ function segments(line: string): Segment[] {
       quote = char;
       justPiped = false;
       continue;
+    }
+    if (char === '>' && line[at + 1] === '&' && /^[0-9]+$/.test(word)) {
+      // Check the raw boundary too: a quoted or escaped descriptor is a shell word.
+      const start = at - word.length;
+      const boundary = start === 0 || /[ \t\n;&|]/.test(line[start - 1]!);
+      if (boundary && line.slice(start, at) === word) {
+        const duplicate = /^>&[0-9]+(?=$|[ \t\n;&|])/.exec(line.slice(at));
+        if (duplicate !== null) {
+          word = '';
+          at += duplicate[0].length - 1;
+          justPiped = false;
+          continue;
+        }
+      }
     }
     if (char === '&') {
       // `|&` is the pipe already taken; `>&`, `<&` and `&>` are redirects, not breaks.

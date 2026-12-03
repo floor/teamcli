@@ -25,6 +25,15 @@ test('the policy defaults to the three commands and a caller may only narrow the
 
 const none: readonly ActionsCommand[] = [];
 
+test('descriptor duplication beside a failed-jobs rerun belongs to the shell', () => {
+  const command = 'gh run rerun 47030319764 --failed 2>&1 | tail -3';
+  expect(refusedByGuard(command, ['rerun-failed'])).toBeNull();
+  expect(refusedByGuard(command, none)?.rule).toBe('github-actions');
+  expect(refusedByGuard('gh run rerun 47030319764 2>&1')?.rule).toBe('github-actions');
+  expect(refusedByGuard('gh run rerun 47030319764 --failed "2>&1"')?.rule).toBe('github-actions');
+  expect(refusedByGuard(command + ' && gh run cancel 47030319764')?.rule).toBe('github-actions');
+});
+
 test('the default allowlist permits the three commands and nothing else on Actions', () => {
   expect(refusedByGuard('gh run rerun --failed')).toBeNull();
   expect(refusedByGuard('gh run rerun --failed 12345')).toBeNull();
