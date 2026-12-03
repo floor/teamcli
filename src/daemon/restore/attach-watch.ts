@@ -10,33 +10,31 @@
 // This watch holds those routes instead. It reads the terminal host's session list once per poll
 // (one async call for every watched route, never a restore child), and a route is attempted
 // only when its own session reads running. A stopped session is watched for the daemon's life:
-// the poll is one cheap read. A route whose attempt is then held by the load guard is retried on
-// the same poll, inside its own bounded budget; past that bound it is dropped with a pending
-// line that names `team up --all`.
+// the poll is one cheap read. A held attempt is retried on that poll, inside a shared wait budget.
+// The pending row names the current hold and says when retries end.
 import type { HostedRoute } from '../routes.ts';
+import type { DaemonRootRestore } from '../state.ts';
 
+export type RestoreHold = { reason: 'load' | 'prerequisite'; detail?: string };
 /** What one attempt at a watched route came to. */
 export type RestoreAttachAttempt =
   /** The pass ran, or a refusal/lifecycle rule settled it: nothing more to do here. */
   | 'done'
   /** The restore child found the session not running after all: keep watching. */
   | 'not-running'
-  /** The load guard held the pass: retry on a later poll, inside the load budget. */
-  | 'load'
+  /** A guard or another prerequisite held the pass: retry within the existing budget. */
+  | RestoreHold
   /** The pass ran and asked for one more (a seat timed out): run it at the next poll. The caller
    *  owns the once-only limit. */
   | 'retry';
 
 /** The pending reading a route carries in the daemon state record while it waits. */
-export type RestorePending =
-  | { reason: 'stopped'; since: string }
-  | { reason: 'load'; since: string; detail?: string }
-  | { reason: 'load-bound'; since: string; detail?: string };
+export type RestorePending = DaemonRootRestore;
 
 export type RestoreAttachWatchInput = {
   /** Wait between session-list reads. */
   pollMs: number;
-  /** How long a route the load guard keeps holding is retried, from its first load hold. */
+  /** How long a held route is retried, from its first consecutive hold. */
   loadBudgetMs: number;
   /** One read of the terminal host's sessions: name to running. Null when the host did not answer. */
   sessionsRunning: () => Promise<ReadonlyMap<string, boolean> | null>;
@@ -49,7 +47,7 @@ export type RestoreAttachWatchInput = {
   onPending: (route: HostedRoute, pending: RestorePending | null) => void;
 };
 
-type Watched = { route: HostedRoute; loadSince: number | null };
+type Watched = { route: HostedRoute; heldSince: number | null; pending?: RestorePending };
 
 export type RestoreAttachWatch = {
   /** Starts watching a route whose session was not running. A route already watched stays once. */
@@ -70,7 +68,7 @@ export function createRestoreAttachWatch(input: RestoreAttachWatchInput): Restor
 
   const add = (route: HostedRoute): void => {
     if (watched.has(route.root)) return;
-    watched.set(route.root, { route, loadSince: null });
+    watched.set(route.root, { route, heldSince: null });
     input.onPending(route, { reason: 'stopped', since: iso(input.now()) });
     input.log(`restore ${route.root}: the session "${route.session}" is not running; the restore runs when it is attached`);
     wake?.();
@@ -112,20 +110,26 @@ export function createRestoreAttachWatch(input: RestoreAttachWatchInput): Restor
           watched.delete(route.root);
           input.onPending(route, null);
         } else if (outcome === 'retry') {
-          entry.loadSince = null;
+          entry.heldSince = null;
+          delete entry.pending;
           input.onPending(route, null);
         } else if (outcome === 'not-running') {
-          entry.loadSince = null;
+          entry.heldSince = null;
+          delete entry.pending;
           input.onPending(route, { reason: 'stopped', since: iso(input.now()) });
         } else {
           const at = input.now();
-          if (entry.loadSince === null) entry.loadSince = at;
-          if (at - entry.loadSince >= input.loadBudgetMs) {
+          if (entry.heldSince === null) entry.heldSince = at;
+          const since = entry.pending?.reason === outcome.reason ? entry.pending.since : iso(at);
+          const pending = { ...outcome, since };
+          if (at - entry.heldSince >= input.loadBudgetMs) {
             watched.delete(route.root);
-            input.onPending(route, { reason: 'load-bound', since: iso(entry.loadSince) });
-            input.log(`restore ${route.root}: pending (still load-held after the session was attached; retry wait bound reached; run "team up --all" once the load guard clears)`);
+            input.onPending(route, { ...pending, reason: `${outcome.reason}-bound` });
+            const why = outcome.detail ?? (outcome.reason === 'load' ? 'the load guard holds it' : 'a restore prerequisite is still unmet');
+            input.log(`restore ${route.root}: pending (${why}; retry wait bound reached)`);
           } else {
-            input.onPending(route, { reason: 'load', since: iso(entry.loadSince) });
+            entry.pending = pending;
+            input.onPending(route, pending);
           }
         }
       }

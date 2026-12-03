@@ -70,7 +70,7 @@ test('an unanswered session read keeps every route and attempts none', async () 
 });
 
 test('a route the load guard keeps holding after the attach is dropped at its bound with a load-bound reading', async () => {
-  const h = harness({ running: () => new Map([['alpha', true]]), attempt: () => 'load', loadBudgetMs: 60_000 });
+  const h = harness({ running: () => new Map([['alpha', true]]), attempt: () => ({ reason: 'load' }), loadBudgetMs: 60_000 });
   h.watch.add(route('alpha'));
   h.watch.seal();
   await h.watch.run();

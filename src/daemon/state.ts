@@ -144,14 +144,15 @@ export type DaemonRootState = {
   /**
    * The daemon-start restore's reading while it has not run for this route: `stopped` while the
    * session waits for the owner to attach it (the attach watch runs the pass then), `load` while
-   * the load guard holds it, `load-bound` once its retry bound was reached. Absent once the pass
+   * the load guard or another prerequisite holds it. The `-bound` suffix means its retry
+   * limit was reached. Absent once the pass
    * ran, and in older records. Display data: a malformed one is left out.
    */
   restore?: DaemonRootRestore;
 };
 
 export type DaemonRootRestore = {
-  reason: 'stopped' | 'load' | 'load-bound';
+  reason: 'stopped' | 'load' | 'load-bound' | 'prerequisite' | 'prerequisite-bound';
   since: string;
   detail?: string;
 };
@@ -408,7 +409,8 @@ function rootsOf(raw: unknown): DaemonRootState[] | null {
 function restoreOf(raw: unknown): DaemonRootRestore | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const entry = raw as Record<string, unknown>;
-  if (entry.reason !== 'stopped' && entry.reason !== 'load' && entry.reason !== 'load-bound') return null;
+  if (entry.reason !== 'stopped' && entry.reason !== 'load' && entry.reason !== 'load-bound'
+    && entry.reason !== 'prerequisite' && entry.reason !== 'prerequisite-bound') return null;
   if (typeof entry.since !== 'string' || entry.since === '') return null;
   if (!(entry.detail === undefined || typeof entry.detail === 'string')) return null;
   return {

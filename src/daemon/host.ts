@@ -36,7 +36,7 @@ import type { RestoreSweepResult } from '../launch/restore-sweep.ts';
 import { runRestoreSweepInChild, runSelfRestartsInChild } from './restore/spawn.ts';
 import { hasSelfRestartRequests, SELF_RESTART_LOOK_MS } from '../launch/self-restart.ts';
 import { ownerChannelRestoreDue } from '../launch/owner-channel-restore.ts';
-import { createRestoreAttachWatch, sessionsRunningMap, type RestorePending } from './restore/attach-watch.ts';
+import { createRestoreAttachWatch, sessionsRunningMap, type RestoreHold, type RestorePending } from './restore/attach-watch.ts';
 import { restoreLifecycleProblem } from '../launch/restore-lifecycle.ts';
 import { spawnWakeChild } from './wake/spawn.ts';
 import { pidAlive, readState, type State } from '../state.ts';
@@ -3425,16 +3425,26 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       // reads running. The running-routes record is kept current for the next restart.
       const bootRun = bootSessionsEnabled ? runBootWork(bootDeps()) : Promise.resolve();
       let pendingRoutes: HostedRoute[] = [];
-      const loadReasons = new Map<string, string>();
+      const holds = new Map<string, RestoreHold & { since: string }>();
       /** Routes whose pass refused a seat on a timeout: retried once on the retry schedule. */
       const timeoutRetry = new Set<string>();
       const timeoutRetried = new Set<string>();
-      const loadHeld = (route: HostedRoute, result: RestoreSweepResult): boolean => {
-        if ((result.kind !== 'refused' && result.kind !== 'ran') || result.retry !== 'load') return false;
-        const reason = result.detail ?? 'the load guard refused this restore';
-        if (loadReasons.get(route.root) !== reason) logLine(`restore ${route.root}: waiting for load guard: ${reason}`);
-        loadReasons.set(route.root, reason);
-        notePending(route, { reason: 'load', since: new Date().toISOString(), detail: reason });
+      const holdOf = (result: RestoreSweepResult): RestoreHold | null => {
+        if (result.kind === 'lock-held') return { reason: 'prerequisite', detail: 'another session-mutating run holds the session' };
+        if ((result.kind !== 'refused' && result.kind !== 'ran') || result.retry === undefined) return null;
+        const detail = result.detail ?? (result.retry === 'load' ? 'the load guard refused this restore' : 'a restore prerequisite is still unmet');
+        return { reason: result.retry, detail };
+      };
+      const markHold = (route: HostedRoute, result: RestoreSweepResult): boolean => {
+        const hold = holdOf(result);
+        if (hold === null) { holds.delete(route.root); return false; }
+        const previous = holds.get(route.root);
+        if (previous?.reason !== hold.reason || previous.detail !== hold.detail) {
+          logLine(`restore ${route.root}: waiting for ${hold.reason === 'load' ? 'load guard' : 'a prerequisite'}: ${hold.detail}`);
+        }
+        const pending = { ...hold, since: previous?.reason === hold.reason ? previous.since : new Date().toISOString() };
+        holds.set(route.root, pending);
+        notePending(route, pending);
         return true;
       };
       // A seat refused only because its launch timed out (a loaded machine after a restart) gets
@@ -3476,19 +3486,18 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
           const result = await traceBeatWork(`restore child wait (wall):${route.root}`, () => runner(route.root, entry.file, { session: route.session }));
           if (result.kind === 'not-running') return 'not-running';
           if (result.kind === 'ran') logLine(`restore ${route.root}: ${result.summary.line}`);
-          if ((result.kind === 'ran' || result.kind === 'refused') && result.retry === 'load') return 'load';
+          const hold = holdOf(result);
+          if (hold !== null) {
+            if (result.kind === 'lock-held') logLine(`restore ${route.root}: ${hold.detail}; tried again at a later poll`);
+            else if (hold.detail !== undefined) logLine(`restore ${route.root}: ${hold.detail}`);
+            return hold;
+          }
           if (timedOut(route, result)) {
             // The same one extra pass the start-up schedule gives; the next poll runs it.
             timeoutRetry.delete(route.root);
             timeoutRetried.add(route.root);
             logLine(`restore ${route.root}: a seat timed out; one more pass at the next poll`);
             return 'retry';
-          }
-          // Another run holding the session (a hand-run `team up`) is not a settled answer: the
-          // pass is tried again on a later poll, inside the same bounded budget.
-          if (result.kind === 'lock-held') {
-            logLine(`restore ${route.root}: another session-mutating run holds the session; tried again at a later poll`);
-            return 'load';
           }
           if (result.kind === 'unreadable') logLine(`restore ${route.root}: ${result.reason}`);
           else if (result.kind === 'refused') {
@@ -3524,22 +3533,17 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
         }
         try {
           const result = await traceBeatWork(`restore child wait (wall):${route.root}`, () => runner(route.root, entry.file, { session: route.session }));
+          if (result.kind === 'ran') logLine(`restore ${route.root}: ${result.summary.line}`);
+          if (markHold(route, result)) return true;
+          notePending(route, null);
           if (result.kind === 'ran') {
-            logLine(`restore ${route.root}: ${result.summary.line}`);
-            if (loadHeld(route, result)) return true;
-            notePending(route, null);
             if (timedOut(route, result)) return true;
-          } else if (result.kind === 'lock-held') {
-            logLine(`restore ${route.root}: another session-mutating run holds the session; tried again on the retry schedule`);
-            return true;
           } else if (result.kind === 'not-running') {
             if (!retrying) logLine(`restore ${route.root}: the session is ${result.state ?? 'unreadable'}; skipped`);
-            loadReasons.delete(route.root);
             watch.add(route);
           } else if (result.kind === 'unreadable') {
             logLine(`restore ${route.root}: ${result.reason}`);
           } else if (result.kind === 'refused') {
-            if (loadHeld(route, result)) return true;
             const detail = result.detail === undefined ? '' : `: ${result.detail}`;
             logLine(`restore ${route.root}: the run exited ${String(result.exit)} before it planned a seat${detail}`);
           }
@@ -3569,10 +3573,12 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       while (pendingRoutes.length > 0 && elapsedMs < budgetMs && !closed && !restoreAbort.signal.aborted) {
         const delayMs = Math.min(currentDelayMs, maxDelayMs, budgetMs - elapsedMs);
         if (delayMs <= 0) break;
-        const loadCount = pendingRoutes.filter((route) => loadReasons.has(route.root)).length;
+        const loadCount = pendingRoutes.filter((route) => holds.get(route.root)?.reason === 'load').length;
+        const prerequisites = pendingRoutes.filter((route) => holds.get(route.root)?.reason === 'prerequisite').length;
         const timeoutCount = pendingRoutes.filter((route) => timeoutRetry.has(route.root)).length;
         const waits = [
           ...(loadCount === 0 ? [] : [`${loadCount} waiting for load guard`]),
+          ...(prerequisites === 0 ? [] : [`${prerequisites} waiting for other prerequisites`]),
           ...(timeoutCount === 0 ? [] : [`${timeoutCount} retrying a seat that timed out`]),
         ];
         logLine(
@@ -3593,16 +3599,16 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
         pendingRoutes = stillPending;
       }
 
-      const loadHeldRoutes = pendingRoutes.filter((route) => loadReasons.has(route.root));
-      if (loadHeldRoutes.length > 0 && !closed && !restoreAbort.signal.aborted) {
-        const at = new Date().toISOString();
-        for (const route of loadHeldRoutes) {
-          const detail = loadReasons.get(route.root);
-          notePending(route, { reason: 'load-bound', since: at, ...(detail === undefined ? {} : { detail }) });
+      if (!closed && !restoreAbort.signal.aborted) {
+        let loadBound = 0;
+        for (const route of pendingRoutes) {
+          const hold = holds.get(route.root);
+          if (hold === undefined) continue;
+          notePending(route, { ...hold, reason: `${hold.reason}-bound` });
+          if (hold.reason === 'load') loadBound++;
+          else logLine(`restore: pending for ${route.root} (${hold.detail}; retry wait bound reached after ${formatWait(elapsedMs)})`);
         }
-        logLine(
-          `restore: pending (${loadHeldRoutes.length} session${loadHeldRoutes.length === 1 ? '' : 's'}, ${loadHeldRoutes.length} still load-held after ${formatWait(elapsedMs)}; retry wait bound reached; run "team up --all" once the load guard clears)`,
-        );
+        if (loadBound > 0) logLine(`restore: pending (${loadBound} still load-held after ${formatWait(elapsedMs)}; retry wait bound reached; run "team up --all" once the load guard clears)`);
       }
       watch.seal();
       await watchRun;
