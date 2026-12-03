@@ -34,6 +34,7 @@ import { setRoster, teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { placedCallerTeam, teamBinding } from '../src/registry/binding.ts';
 import { registerLaunch } from '../src/registry/sync.ts';
 import { approvalOf } from '../src/approve/approval.ts';
+import { cliWordList } from '../src/profiles/profile.ts';
 import { unverifiedRecordSentence } from '../src/approve/unverified-record.ts';
 import { recordedGeneration } from '../src/store/keys.ts';
 import { approvalStanding, storePath, writeApproval } from '../src/store/store.ts';
@@ -4103,6 +4104,41 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     expect(argv[10]).toMatch(/worker\.json$/);
   });
 
+  test.each(['plain', 'quoted script', 'shipped launcher', 'directory already set'] as const)('a Codex restart makes its resume directory explicit (%s)', async (form) => {
+    const recipe = 'codex -m gpt-6.1-sol';
+    const launch = form === 'quoted script' ? `zsh -c '${recipe}'`
+      : form === 'directory already set' ? `${recipe} -C./explicit` : recipe;
+    const launcher = form === 'shipped launcher' ? '    launcher: codex\n' : '';
+    const yaml = CODEX_TEAM_YAML.replace('  mode: shared\n', '  mode: shared\n  protected: []\n')
+      .replace('    launch: codex -m gpt-6.1-sol', `${launcher}    cwd: "new work"\n    launch: ${JSON.stringify(launch)}`);
+    const { fixture, run } = seeded({ registry: 'ses_codex', declaredCli: 'codex', workerSession: 'ses_codex', launched: true, yaml, launch });
+    const cwd = join(fixture.root, 'new work');
+    mkdirSync(cwd);
+    const old = join(fixture.root, 'old work');
+    mkdirSync(old);
+    updateState(fixture.dir, (state) => { state.sessions.acme!.seats.worker!.start_cwd = old; });
+    run.sources.upLaunch.processInfo = () => ({ shell: 101, foreground: [201] });
+    run.sources.screenText = (_session, pane) => pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
+
+    const preview = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker', '--dry-run'], preview, run.sources), preview.err).toBe(0);
+    expect(preview.out).toContain(form === 'directory already set' ? '-C./explicit' : '--cd');
+    expect(run.did.runs).toEqual([]);
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker'], io, run.sources), io.err).toBe(0);
+    const words = cliWordList('codex', run.did.runs.at(-1)!)!;
+    const resume = words.indexOf('resume');
+    expect(words[resume + 1]).toBe('ses_codex');
+    const options = words.filter((word) => word === '--cd' || word.startsWith('--cd=') || word.startsWith('-C'));
+    expect(options).toEqual(form === 'directory already set' ? ['-C./explicit'] : ['--cd']);
+    if (form !== 'directory already set') {
+      expect(words[words.indexOf('--cd') + 1]).toBe(cwd);
+      const saved = readState(fixture.dir).sessions.acme!.seats.worker!;
+      expect(saved.launch_line).toBeDefined();
+      expect(saved.launch_line).not.toContain('--cd');
+    }
+  });
+
   test('a restored Codex wrapper keeps resume <id> after the flags the seat already names', async () => {
     const launch = 'zsh /home/owner/as-floor.sh codex -m gpt-6.1-sol -c model_reasoning_effort=high';
     const { fixture, run } = seeded({
@@ -4165,6 +4201,8 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     expect(command).not.toMatch(/(?:^|\s)(?:-a|-s)(?=\s|$)/);
     expect(command).toContain('--no-alt-screen');
     expect(command).toContain(' --remote unix:///tmp/worker.sock');
+    const words = cliWordList('codex', command)!;
+    expect(words[words.indexOf('--cd') + 1]).toBe(join(fixture.home, '.config', 'team', 'lobby'));
     expect(readState(fixture.dir).sessions.acme?.seats.worker?.agent_session).toBe('ses_codex');
     expect(findAgent(fixture.home, { team: teamIdOf(fixture.root), seat: 'worker' })?.reach.agent_session).toBe('ses_codex');
     expect(io.err).not.toContain('starts a fresh Codex thread');
