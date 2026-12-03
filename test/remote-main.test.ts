@@ -20,6 +20,7 @@ import { plantRecord, recordDir } from '../src/commands/messages.ts';
 import { runRemoteMain, runRemoteMainNow } from '../src/commands/remote-main.ts';
 import { runReply } from '../src/commands/reply.ts';
 import { runSend } from '../src/commands/send.ts';
+import { armHostedGuard, disarmHostedGuard, HostedFallback, runAsHostedRequest } from '../src/host/request-scope.ts';
 import { resolveLobby } from '../src/lobby/gate.ts';
 import { writePolicySet } from '../src/policy/sources.ts';
 import { seatDropDir } from '../src/queue/mail-tree.ts';
@@ -256,6 +257,41 @@ describe('the Mac side', () => {
 });
 
 describe('the answer comes back', () => {
+  test('a placed lead’s plain send hands back before the audit, then queues once in the caller', async () => {
+    const s = server();
+    await allow(s);
+    const caller: Caller = { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'web' };
+    const argv = ['orchestrator@acme', 'a new message', '--subject', 'the subject'];
+    const host = { ...fake({ root: s.root, dir: join(s.root, '.agents'), sockets: join(s.home, 's'), home: s.home, cleanup: () => {} }), ownerSeatStore: s.store };
+    const log = join(s.root, '.agents', 'team.log');
+    const audit = () => existsSync(log) ? readFileSync(log, 'utf8') : '';
+    const before = audit();
+    armHostedGuard(() => null);
+    let guard: ReturnType<typeof disarmHostedGuard>;
+    try {
+      await expect(runAsHostedRequest({ peerPid: 4242, startPid: 4241, currentParent: () => 4241 },
+        () => runSend(argv, testIo(s.root, caller), host))).rejects.toBeInstanceOf(HostedFallback);
+    } finally {
+      guard = disarmHostedGuard();
+    }
+    expect(guard.first).toBeNull();
+    expect(audit()).toBe(before);
+    expect(waitingMainMessages(s.home, 'acme')).toEqual([]);
+
+    const io = testIo(s.root, caller);
+    expect(await runSend(argv, io, host), io.err).toBe(0);
+    expect(io.out).toContain('main orchestrator outbox');
+    expect(audit().slice(before.length).match(/admitted as lead/g)).toHaveLength(1);
+    const queued = waitingMainMessages(s.home, 'acme');
+    expect(queued).toHaveLength(1);
+    expect(queued[0]?.payload).toMatchObject({ entity: 'acme', seat: 'lead', project: 'web', body: 'a new message', subject: 'the subject' });
+
+    const member = testIo(s.root, { kind: 'seat', name: 'helper', pane: 'pane-helper', session: 'web' });
+    expect(await runSend(argv, member, host)).toBe(1);
+    expect(member.err).toContain("a team's lead writes to it");
+    expect(waitingMainMessages(s.home, 'acme')).toEqual(queued);
+  });
+
   test("a seat's reply on the server is queued, and the Mac's pull lands it once in the main orchestrator's drop", async () => {
     const s = server();
     const m = mac();

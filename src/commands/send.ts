@@ -82,7 +82,7 @@ import { livePlacement } from '../send/placement.ts';
 import { socketAddressOf, type SocketAddress } from '../send/address.ts';
 import { admitSend, REMOTE_MAIN_FROM, REMOTE_MAIN_RULE, RULE_SUMMARY, sendGrantFor, senderHeader, teamOf, unverifiedGrantFor, type AdmitContext, type AdmitProjects, type AdmitTeam, type AdmitTeams, type DeclaredSender, type RemoteMainSender, type ReplyContext, type SendSide } from '../send/admit.ts';
 import type { RemoteMainRun } from '../remote-main/route.ts';
-import { crossMachineSend } from '../remote-main/send-hook.ts';
+import { crossMachineSend, handBackRemoteSend } from '../remote-main/send-hook.ts';
 import { deliverCompose } from '../send/compose.ts';
 import { readSendGrantReads, unverifiedSendGrantRefusal } from '../send/grants.ts';
 import { appendHistory } from '../send/history.ts';
@@ -1704,6 +1704,9 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   }
   if (args.values.key !== undefined || args.values['request-id'] !== undefined) {
     return usage(io, '--key and --request-id are only meaningful with --client', report);
+  }
+  if (seatName !== undefined && internalCallerOf(host) === null) {
+    handBackRemoteSend(host.home, seatName, () => host.now());
   }
   // The owner-seat door, for a send that is not an internal principal's own. `--request` records
   // the send and returns before anything is written; `--approval` and an always rule admit this
