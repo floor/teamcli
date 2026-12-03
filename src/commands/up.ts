@@ -112,6 +112,7 @@ import { charterGate } from '../charter/check.ts';
 import { charterFolderPretrust, grantedFolderPretrust, lobbyPretrustLine, projectRootPretrust } from '../launch/pretrust.ts';
 import { pretrustModeOf } from '../policy/first-minute.ts';
 import { codexCommandHasFlag, formatPlan, launchWillRun, managedCodexLaunch, registryLaunches, upPlan, type Op, type UpSeat } from '../launch/plan.ts';
+import { proveCodexFolder } from '../launch/codex-folder.ts';
 import { seatDesktopControl } from '../launch/desktop-control.ts';
 import { runPause, type PauseHost, type PauseInput } from '../launch/pause.ts';
 import { plainLine, plainText } from '../launch/plain.ts';
@@ -5248,7 +5249,14 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       agentPanes: launch.agentPanes,
       ...(ordinaryAdmitted && caller.kind === 'seat' && isLeadSeat(team, caller.name)
         && standingOf(dir, session, caller).recordedPane === caller.pane
-        && delegated === null && clientUp === null ? { trustFreshLobby: true as const } : {}),
+        && caller.session === session && delegated === null && clientUp === null ? {
+          trustFreshLobby: true as const,
+          ...(pretrustModeOf({ home: sources.home ?? homedir(), entity: team.entity, teamRoot: root, team, now: now() }) === 'off' ? {} : {
+            codexTrustFolder: (name: string, cwd: string, created?: Parameters<typeof proveCodexFolder>[0]['created']) =>
+              proveCodexFolder({ dir, root, home: sources.home ?? homedir(), team, session, name, cwd,
+                ...(created === undefined ? {} : { created }) }),
+          }),
+        } : {}),
       agentList: launch.agents,
       ...(callerPane === undefined ? {} : { callerPane }),
       // The session's workspaces with their labels now; the pause compares the label of the pane's

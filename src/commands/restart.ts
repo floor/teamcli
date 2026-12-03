@@ -1,4 +1,8 @@
 import { grokLaunchFrame, linuxGrokProcesses, proveGrokProcess } from '../launch/linux-grok.ts';
+import { proveCodexFolder } from '../launch/codex-folder.ts';
+import { freshFolderTrustChoice } from '../launch/fresh-folder-trust.ts';
+import { pretrustModeOf } from '../policy/first-minute.ts';
+import { isLeadSeat } from '../file/sections/lead.ts';
 import { liveLaunchProcesses, liveSeatLaunchLine } from '../launch/shell-launch.ts';
 import { evictHerdrAgentList, evictHerdrPaneProcessInfo, type PaneProcesses } from '../herdr.ts';
 import { claudeTokenSeats } from '../settings/claude-auth-policy.ts';
@@ -947,6 +951,10 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
     endReason: 'restart',
     dry,
     allowGrokAdoption: !fresh && !abandon && pinnedResume === undefined && selfRequest === undefined && !declared.stopped,
+    allowCodexFolderTrust: declared.cli === 'codex' && !abandon && selfRequest === undefined && clientRun === null
+      && mayChange.kind === 'ok' && caller.kind === 'seat' && isLeadSeat(team, caller.name)
+      && recordsCallerAt(dir, session, caller)
+      && pretrustModeOf({ home, entity: team.entity, teamRoot: root, team, now: sources.now() }) !== 'off',
     ...(resume === undefined ? {} : { resume }),
     ...(pinnedResume === undefined && !internal.idleOnly ? {} : { pinnedResume: true }),
     ...(resumeNote === undefined ? {} : { resumeNote }),
@@ -1104,6 +1112,8 @@ export type PerformInput = {
   dry: boolean;
   /** An ordinary restart can finish naming a launch that already reached its prompt. */
   allowGrokAdoption?: boolean;
+  /** The ordinary gate proved the initiating lead at its own pane. */
+  allowCodexFolderTrust?: boolean;
   /** The recorded CLI session id the new launch resumes, where a swap keeps the conversation.
    *  Absent when the CLI changed or cannot resume: the run asks for a handover instead. */
   resume?: string;
@@ -1211,6 +1221,10 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
   } = input;
   const recordedSeat = input.recorded;
   const recordedSession = readState(dir).sessions[session] ?? emptySession();
+  const codexTrustRetry = input.allowCodexFolderTrust
+    ? (cwd: string, frame: string): boolean => freshFolderTrustChoice(frame, cwd, home, 'codex') === 'trust'
+      && proveCodexFolder({ dir, root, home, team, session, name, cwd })?.intact() === true
+    : undefined;
   // The declaration the launch reads: a swap's recipe, when one is handed in; a restart's own
   // file entry otherwise. The inspection above it reads the old declaration — the pane still
   // runs the old CLI.
@@ -1235,7 +1249,11 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
 
   // Inspect the target seat's current pane before any preflight or stop.
   let continuitySession = input.command === 'restart' ? (input.continuity ?? input.resume) : undefined;
-  const inspected = inspectSeat(root, session, name, declared, recordedSeat, agents, abandon, owner, sources, input.broken === true, input.command === 'restart', continuitySession, readState(dir).sessions[session]?.seats ?? {});
+  const inspect = (held: SeatState | undefined, listed: readonly HerdrAgent[],
+    records: Readonly<Record<string, SeatState>>) =>
+    inspectSeat(root, session, name, declared, held, listed, abandon, owner, sources, input.broken === true,
+      input.command === 'restart', continuitySession, records, codexTrustRetry);
+  const inspected = inspect(recordedSeat, agents, readState(dir).sessions[session]?.seats ?? {});
   if (inspected.kind === 'replaced') return { kind: 'replaced', takeable: inspected.takeable };
   if (inspected.kind === 'abandon-working') return { kind: 'abandon-working' };
   // A seat whose conversation changed in place (a `/clear`) has a way back that loses nothing: the
@@ -1528,7 +1546,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
         logLine(dir, 'restart', callerText, said, sources.now());
       }
     }
-    const rechecked = inspectSeat(root, session, name, declared, freshRecorded, freshAgents, abandon, owner, sources, input.broken === true, input.command === 'restart', continuitySession, readState(dir).sessions[session]?.seats ?? {});
+    const rechecked = inspect(freshRecorded, freshAgents, readState(dir).sessions[session]?.seats ?? {});
     if (rechecked.kind === 'replaced') return { kind: 'replaced', takeable: rechecked.takeable };
     if (rechecked.kind === 'abandon-working') return { kind: 'abandon-working' };
     if (rechecked.kind === 'busy') return input.selfRequest !== undefined ? deferredOf(busyText(rechecked), input.selfRequest) : { kind: 'busy', message: busyText(rechecked) };
@@ -1641,7 +1659,9 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       // `--json` they are collapsed notes on the document instead. A screen the profile cannot
       // read is not claimed empty: its input box was not read. The context line quotes the line
       // this run launches (`planSeat`'s, with the resume it carried), never the bare declaration.
-      const box = rechecked.settingsDialog === true
+      const box = rechecked.folderDialog !== undefined
+        ? 'not read (Codex folder trust dialog; closed without input)'
+        : rechecked.settingsDialog === true
         ? 'not read (Codex settings dialog; closed without input)'
         : rechecked.where === 'unknown'
         ? 'not read (the screen is not recognised)'
@@ -1686,7 +1706,8 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
         if (handoverPath === undefined && checkpoint !== null) handoverAsked = checkpoint.path;
         const fresh = sources.agents(session);
         if (fresh === null) return { kind: 'herdr' };
-        const seen = inspectSeat(root, session, name, declared, readState(dir).sessions[session]?.seats[name], fresh, abandon, owner, sources, input.broken === true, input.command === 'restart', continuitySession, readState(dir).sessions[session]?.seats ?? {});
+        const records = readState(dir).sessions[session]?.seats ?? {};
+        const seen = inspect(records[name], fresh, records);
         if (seen.kind === 'replaced') return { kind: 'replaced', takeable: seen.takeable };
         if (seen.kind === 'abandon-working') return { kind: 'abandon-working' };
         if (seen.kind === 'busy') return input.selfRequest !== undefined ? deferredOf(busyText(seen), input.selfRequest) : { kind: 'busy', message: busyText(seen) };
@@ -1726,7 +1747,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
           || last.agent_session !== input.selfRequest.conversation) {
           return { kind: 'not-ready', message: `${name}: its launch or conversation changed before the stop; left as it is` };
         }
-        const seen = inspectSeat(root, session, name, declared, last, newest, abandon, owner, sources, input.broken === true, input.command === 'restart', continuitySession, records);
+        const seen = inspect(last, newest, records);
         const problem = selfStrictProblem(name, input.selfRequest, seen);
         if (problem !== null) return problem;
         if (seen.kind === 'ok') stopObs = seen;
@@ -1743,7 +1764,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       // Only the explicit flag closes without asking. A settings dialog is closed by the guard's own
       // proof of it; every other reading is a stop by signal.
       const closesWithoutAsking = abandon && stopObs.where !== 'free';
-      const closesDialog = stopObs.settingsDialog === true && !abandon;
+      const closesDialog = (stopObs.settingsDialog === true || stopObs.folderDialog !== undefined) && !abandon;
       // An unnamed pane is the seat's only by its own launch in front: read again right before every
       // effect.
       const provenNow = (): boolean => {
@@ -1828,6 +1849,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
           // Its launch's own process proved it: the host's missing name is no other seat's.
           ...(retired === undefined && stopObs.agent.name === null && stopObs.proven === undefined ? { unnamed: provenNow } : {}),
           ...(closeRecord() === undefined ? {} : { closeRecord: closeRecord() }),
+          ...(stopObs.folderDialog === undefined ? {} : { notStarted: stopObs.folderDialog }),
           // The one-row draft copied above, exactly, stands for an empty box: the copy is pasted back.
           ...(draftText === undefined || draftCopy === undefined ? {} : { savedDraft: draftText }),
           unasked: `team ${input.command} ${name} --abandon closes it`,
@@ -2062,6 +2084,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       inLobby: planSeat.lobby === true,
       records,
       bindings,
+      allowCodexFolderTrust: input.allowCodexFolderTrust === true,
       ...(deadShell === undefined ? {} : { deadShell: deadShell.pane }),
       doctor: sources.doctor,
       workspaces: (s) => sources.workspaces(s)?.map((one) => ({ id: one.id, label: one.label ?? '' })) ?? null,
@@ -2602,6 +2625,7 @@ type InspectedSeat =
       brokenScreen: boolean;
       /** A proven settings dialog is closed directly, without typing an exit or a choice. */
       settingsDialog?: true;
+      folderDialog?: (frame: string) => boolean;
       /** The pane was a `replaced` doubt the caller's `--abandon` takes: close it without typing. */
       taken?: boolean;
       /** The pane reading this inspection proved is the seat's, when its pids are not the record's. */
@@ -2646,6 +2670,7 @@ function inspectSeat(
   draftCapture = true,
   continuitySession?: string,
   records: Readonly<Record<string, SeatState>> = {},
+  codexTrustRetry?: (cwd: string, frame: string) => boolean,
 ): InspectedSeat {
   if (draftCapture && !abandon && recorded?.stage === 'launched'
     && recorded.waiting === undefined && recorded.pane !== undefined && recorded.pane_shell !== undefined && recorded.pane_shell_start !== undefined
@@ -2753,6 +2778,16 @@ function inspectSeat(
   const liveCwd = sources.foregroundCwd ? sources.foregroundCwd(session, agent.pane) : null;
   const screen = sources.screen(session, agent.pane, declared.cli, liveCwd);
   const profile = profileFor(declared.cli);
+  if (codexTrustRetry !== undefined && screen.kind === 'trust' && verdict === 'same' && recorded?.stage !== 'ready'
+    && recorded?.start_cwd && agent.pane === recorded.pane && agent.workspace === recorded.workspace
+    && agent.status !== 'working') {
+    const cwd = recorded.start_cwd;
+    const folderDialog = (frame: string) => sources.upLaunch.paneCwd?.(session, agent.pane) === cwd && codexTrustRetry(cwd, frame);
+    const frame = sources.screenText(session, agent.pane, declared.cli);
+    if (frame !== undefined && folderDialog(frame)) {
+      return { kind: 'ok', agent, where: 'unknown', exitInBox: false, atExitQuestion: false, brokenScreen: false, folderDialog };
+    }
+  }
   if (draftCapture && agent.pane === recorded?.pane && agent.workspace === recorded?.workspace && featureDialogClose({
     screen: sources.screenText(session, agent.pane, declared.cli) ?? null,
     cli: declared.cli,
@@ -2969,6 +3004,7 @@ function hostOf(input: {
   inLobby: boolean;
   records: Progress;
   bindings: ReturnType<typeof provisionalBindings>;
+  allowCodexFolderTrust?: boolean;
   deadShell?: string;
   doctor: DoctorSources;
   /** The session's workspaces with their titles, read fresh: an orphan's close re-proves its title. */
@@ -2990,6 +3026,11 @@ function hostOf(input: {
     ...(launch.seatLaunch === undefined ? {} : { seatLaunch: launch.seatLaunch }),
     ...(launch.grokProcesses === undefined ? {} : { grokProcesses: launch.grokProcesses }),
     home: input.home,
+    ...(input.allowCodexFolderTrust ? {
+      codexTrustFolder: (name: string, cwd: string, created?: Parameters<typeof proveCodexFolder>[0]['created']) =>
+        proveCodexFolder({ dir, root: input.root, home: input.home, team: input.team, session, name, cwd,
+          ...(created === undefined ? {} : { created }) }),
+    } : {}),
     ...(launch.codexEndpoint === undefined
       ? {}
       : {
@@ -3090,6 +3131,7 @@ function hostOf(input: {
     classify: (_name, pane, cli) => launchKind(readScreen(cli, launch.paneText(session, pane) ?? undefined).kind),
     // The one dialog a launch answers itself (src/launch/channel-dialog.ts).
     channelDialogKey: (_name, pane) => launch.pressEnter?.(session, pane) ?? false,
+    ...(launch.pressEnter === undefined ? {} : { pressEnter: launch.pressEnter }),
     paneText: (_name, pane) => launch.paneText(session, pane),
     foreground: (_name, pane) => launch.foreground(session, pane),
     shellBack: (_name, pane) => launch.shellBack?.(session, pane) ?? null,

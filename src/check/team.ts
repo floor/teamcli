@@ -15,6 +15,9 @@
 // whatever failed underneath — a loader error, a refused standing, herdr's silence, an aimed flag
 // and every caller detail among them (the two-phase rule, §4).
 import { guardProblemsOf, missingTurnHookFiles, seatSettingsPath } from '../launch/guard-check.ts';
+import { proveCodexFolder } from '../launch/codex-folder.ts';
+import { freshFolderTrustChoice } from '../launch/fresh-folder-trust.ts';
+import { pretrustModeOf } from '../policy/first-minute.ts';
 import { missingInboxFiles } from './inbox-program.ts';
 import { cliHookLegacySettingsPath, cliHookSettingsPath } from '../launch/cli-hook.ts';
 import { existsSync, readdirSync, readSync } from 'node:fs';
@@ -712,7 +715,17 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
     quiet,
   );
   const provenance = devModeDifferences(team, root, sources.home, quiet);
-  const attention = attentionDifferences(team, state, live, sources.now(), continuityIds);
+  const attention = attentionDifferences(team, state, live, sources.now(), continuityIds,
+    (name, held, pane, frame) => {
+      const cwd = recordedStartFolder(held);
+      if (held?.launched === undefined || held.stage === 'ready' || cwd === undefined
+        || seatProcessVerdict(held.launched, live.processes?.[pane]) !== 'same'
+        || sources.paneCwd?.(session, pane) !== cwd) return false;
+      const home = sources.home ?? homedir();
+      return freshFolderTrustChoice(frame, cwd, home, 'codex') === 'trust'
+        && pretrustModeOf({ home, entity: team.entity, teamRoot: root, team, now: sources.now() }) !== 'off'
+        && proveCodexFolder({ dir, root, home, team, session, name, cwd }) !== null;
+    });
   const briefs = generalBriefDifferences(team, state, root, sources.home, session);
   const socketSkipped = socketSkippedDeliveries(
     team,
@@ -1913,6 +1926,7 @@ function attentionDifferences(
   live: Live,
   now: Date,
   continuityIds?: ReadonlyMap<string, string | null>,
+  codexRetry?: (name: string, held: SeatState | undefined, pane: string, frame: string | null) => boolean,
 ): { differences: Difference[]; named: Set<string> } {
   const differences: Difference[] = [];
   const named = new Set<string>();
@@ -1946,6 +1960,16 @@ function attentionDifferences(
     if (!paneShowsSeat(read.recorded, agent, live, continuitySessionOf(continuityIds, read.name, read.recorded?.agent_session))) continue;
     const text = live.screens[pane];
     const screen = readScreen(read.cli, text);
+    if (read.declared && read.cli === 'codex' && screen.kind === 'trust' && agent.status !== 'working'
+      && codexRetry?.(read.name, read.recorded, pane, text ?? null)) {
+      named.add(read.name);
+      differences.push({
+        what: `${read.name}: waiting at Codex folder trust for its verified seat folder`,
+        repair: `team restart ${read.name}`,
+        who: "the team's lead",
+      });
+      continue;
+    }
     // A launch's own waiting record already names the seat and the dialog it stopped at, with
     // the repair that resumes the launch (`waitingView`, `src/status/compare.ts`): the check
     // does not name the same seat a second time beside it. The watch's own line still reads.

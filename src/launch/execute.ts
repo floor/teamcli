@@ -2,6 +2,8 @@ import { namedLaunchDialog, signInStop } from './named-dialog.ts';
 import { mkdirSync, writeFileSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
 import { dirname } from 'node:path';
+import { realpathSync } from 'node:fs';
+import { ownedCodexFolder, type CodexFolderProof, type FolderStamp } from './codex-folder.ts';
 import { PANE_RUN_PROMPT_WAIT_MS, SIDEBAR_TTL_CAP_MS, type AgentRenameResult, type ConfigReload, type HerdrAgent, type PaneProcesses, type SidebarApply } from '../herdr.ts';
 
 function saveTextFile(path: string, text: string): boolean {
@@ -192,6 +194,8 @@ export type Host = {
   channelDialog?: 'answer' | 'leave';
   /** The placed lead's normal launch may confirm only a folder this run created. */
   trustFreshLobby?: true;
+  /** Available only on an ordinary placed lead's launch. Called before writing its new cwd. */
+  codexTrustFolder?(seat: string, cwd: string, created?: FolderStamp): CodexFolderProof | null;
   /** The one key that answers that dialog: Enter, which confirms its marked first option.
    *  Absent: `pressEnter`, where the host has it; a host with neither answers nothing. */
   channelDialogKey?(session: string, pane: string): boolean | Promise<boolean>;
@@ -1248,7 +1252,10 @@ export async function executePlan(
         }
         await host.sleep(SHELL_PROOF_MS);
       }
-      if (sentShell !== undefined) launchShells.set(seat, sentShell);
+      if (sentShell !== undefined) {
+        launchShells.set(seat, sentShell);
+        submittedShells.add(seat);
+      }
     }
     if (launch?.cli === 'grok' && host.grokProcesses !== undefined) {
       grokSubmissions.delete(seat);
@@ -1305,8 +1312,11 @@ export async function executePlan(
   // The seats whose development-channels dialog this run's wait has already answered: a second
   // showing in the same launch is never answered, and the wait stops at it as at any dialog.
   const freshFolders = new Map<string, FreshChannelFolder>();
+  const codexFolders = new Map<string, CodexFolderProof>();
+  const submittedShells = new Set<string>();
   const trustSelection = new Map<string, { proof: string; until: number; retried: boolean }>();
   const trustAnswered = new Set<string>();
+  const codexTrustWait = new Map<string, { proof: string; until: number }>();
   const channelDialogAnswered = new Set<string>();
   const finishReady = (seat: string) => {
     ready.add(seat);
@@ -1396,13 +1406,15 @@ export async function executePlan(
     return true;
   };
 
-  const advanceFolderTrust = (seat: string, pane: string, processNames: readonly string[]): boolean => {
-    const folder = freshFolders.get(seat);
-    const workspace = created.get(seat)?.workspace;
+  const advanceFolderTrust = async (seat: string, pane: string, cli: string, processNames: readonly string[]): Promise<boolean> => {
+    const codex = cli === 'codex';
+    const folder = codex ? codexFolders.get(seat) : freshFolders.get(seat);
+    const workspace = created.get(seat)?.workspace ?? (codex && reusedPanes.has(seat) ? launches.get(seat)?.workspace : undefined);
     const shell = launchShells.get(seat);
-    if (!host.trustFreshLobby || folder === undefined || workspace === undefined || shell?.born == null
-      || trustAnswered.has(seat) || !launchedThisRun.has(seat) || reusedPanes.has(seat)
-      || host.sendKey === undefined || host.pressEnter === undefined) return false;
+    if (folder === undefined || workspace === undefined || shell?.born == null
+      || !launchedThisRun.has(seat) || host.pressEnter === undefined
+      || (codex ? !submittedShells.has(seat) : (!host.trustFreshLobby || trustAnswered.has(seat)
+        || reusedPanes.has(seat) || host.sendKey === undefined))) return false;
     const agents = host.agentList?.(session, true) ?? null;
     const panes = host.workspacePanes?.(session, workspace);
     if (agents === null || agents.some((agent) => agent.pane === pane && agent.name !== null && agent.name !== seat)
@@ -1412,7 +1424,18 @@ export async function executePlan(
     if (current?.shell !== shell.shell || bornOf(shell.shell) !== shell.born || current.cli_start === undefined
       || current.cli_start.some((started) => started < shell.born!) || !reportedLiveAgent(host.foreground?.(session, pane) ?? null, processNames)) return false;
     const proof = JSON.stringify(current.cli.map((pid, at) => [pid, current.cli_start![at]]).sort((a, b) => a[0]! - b[0]!));
-    const choice = freshFolderTrustChoice(host.paneText?.(session, pane) ?? null, folder.path, host.home);
+    const choice = freshFolderTrustChoice(host.paneText?.(session, pane) ?? null, folder.path, host.home, cli);
+    if (codex) {
+      if (choice !== 'trust') return false;
+      const previous = codexTrustWait.get(seat);
+      if (previous !== undefined) return previous.proof === proof && host.now() < previous.until;
+      if (trustAnswered.has(seat)) return false;
+      trustAnswered.add(seat);
+      if (!(await host.pressEnter(session, pane))) return false;
+      codexTrustWait.set(seat, { proof, until: host.now() + 2 * IDLE_POLL_MS });
+      host.log(seat, 'confirmed Codex’s trust dialog for its verified TeamCLI seat folder');
+      return true;
+    }
     const selected = trustSelection.get(seat);
     if (selected !== undefined && selected.proof !== proof) return false;
     if (choice === 'exit') {
@@ -1424,13 +1447,13 @@ export async function executePlan(
       // A pane may still show the old selection after herdr accepts the key, or the CLI may
       // ignore the first key during startup. Wait for a redraw, then retry only this exact box
       // on the same process, once. Enter still needs a fresh read of the marked Yes row.
-      if (!host.sendKey(session, pane, 'down')) return false;
+      if (!host.sendKey?.(session, pane, 'down')) return false;
       trustSelection.set(seat, { proof, until: now + 2 * IDLE_POLL_MS, retried: selected !== undefined });
       return true;
     }
     if (selected === undefined || choice !== 'trust') return false;
     trustAnswered.add(seat);
-    if (!host.pressEnter(session, pane)) return false;
+    if (!(await host.pressEnter(session, pane))) return false;
     host.log(seat, 'confirmed Claude Code’s trust dialog for its new TeamCLI lobby folder');
     return true;
   };
@@ -1826,6 +1849,21 @@ export async function executePlan(
             } else configured.lease.release();
           }
         }
+        if (op.seat && op.codexFolder) {
+          let stamp: FolderStamp | undefined;
+          if (op.makeCodexFolder) {
+            try {
+              const parent = dirname(op.cwd);
+              mkdirSync(parent, { recursive: true });
+              if (realpathSync(parent) === parent) {
+                mkdirSync(op.cwd, { mode: 0o700 });
+                stamp = ownedCodexFolder(op.cwd) ?? undefined;
+              }
+            } catch { /* An existing or unproved folder never gains creation proof. */ }
+          }
+          const proof = host.codexTrustFolder?.(op.seat, op.cwd, stamp);
+          if (proof) codexFolders.set(op.seat, proof);
+        }
         if (op.lobby && host.confirmLobby) {
           // The last look at the starting folder, with nothing between it and the create. The
           // host call takes a path, not a handle, so the multiplexer resolves the path itself:
@@ -2050,6 +2088,10 @@ export async function executePlan(
           break;
         }
         if (!guardStart(op)) break;
+        if (op.cli === 'codex' && op.cwd !== undefined && !created.has(op.seat)) {
+          const proof = host.codexTrustFolder?.(op.seat, op.cwd);
+          if (proof) codexFolders.set(op.seat, proof);
+        }
         if (op.channelNotice !== undefined) noteChannelAside(op.seat, op.channelNotice, op.channelNotice);
         const heldChannel = preparedChannels.get(op.seat);
         let channel: { ok: true; lease: { check(): void; release(): void } } | undefined;
@@ -2577,8 +2619,8 @@ export async function executePlan(
             outcome = 'idle';
             break;
           }
-          if (op.cli === 'claude-code' && (kind === 'trust' || trustSelection.has(op.seat))
-            && advanceFolderTrust(op.seat, here.pane, processNames)) {
+          if ((op.cli === 'claude-code' || op.cli === 'codex') && (kind === 'trust' || trustSelection.has(op.seat))
+            && await advanceFolderTrust(op.seat, here.pane, op.cli, processNames)) {
             await sharedSleep(pollMs);
             continue;
           }

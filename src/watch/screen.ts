@@ -146,7 +146,19 @@ export function classifyData(data: ScreenData, lines: string[], options?: Screen
 export function classify(cli: string | ScreenData, lines: string[], options?: ScreenOptions | ReadClock): Screen {
   const data = typeof cli === 'string' ? DATA[cli] : cli;
   if (!data) return { kind: 'unknown' };
-  return classifyLines(data, linesFor(data, lines), options);
+  const recent = linesFor(data, lines);
+  const read = classifyLines(data, recent, options);
+  if (cli === 'grok' && read.kind === 'unknown' && lines.length > recent.length) {
+    // On a tall viewport the chooser is centered near the top and the key legend is at the
+    // bottom, with blank rows between. Use the existing login rule on that wider viewport
+    // only when the exact legend is the whole recent reading. A draft or another dialog wins.
+    const tail = recent.map((line) => stripSgr(line).trim()).filter(Boolean);
+    if (tail.length === 1 && tail[0] === 'Select ↑/↓ | Continue Enter | Quit Ctrl+q') {
+      const chooser = classifyLines(data, lines.slice(-96), options);
+      if (chooser.kind === 'login') return chooser;
+    }
+  }
+  return read;
 }
 
 /** The composer alone. A running turn would otherwise hide an empty input box. */
