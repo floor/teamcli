@@ -13,12 +13,13 @@ import { saveReadings, type Seen } from '../../src/budgets/readings.ts';
 import type { DoctorSources } from '../../src/commands/doctor.ts';
 import { runUp, type Launch, type UpSources } from '../../src/commands/up.ts';
 import { setHerdrRun, type HerdrAgent, type HerdrWorkspace, type PaneProcesses } from '../../src/herdr.ts';
+import { resolveLobby } from '../../src/lobby/gate.ts';
 import { runRestoreSweepForRoute } from '../../src/launch/restore-sweep.ts';
 import { acquireRunLock, runLockText } from '../../src/launch/run-lock.ts';
 import type { Machine } from '../../src/watch/machine.ts';
 import { CLAUDE_IDLE, testIo } from '../helpers.ts';
 import { intoRegistry, underRegistry } from '../helpers/registry-team.ts';
-import { updateState } from '../../src/state.ts';
+import { readState, updateState } from '../../src/state.ts';
 
 const NOW = new Date('2026-10-21T15:00:00Z');
 const AMPLE: Machine = {
@@ -550,4 +551,117 @@ describe('a route whose team lives in the registry', () => {
     expect(made.runs).toEqual([]);
     expect(made.creates).toEqual([]);
   });
+});
+
+test.each([
+  { cli: 'claude-code', wrongEndpoint: false },
+  { cli: 'codex', wrongEndpoint: false },
+  { cli: 'codex', wrongEndpoint: true },
+  { cli: 'claude-code', wrongEndpoint: false, ownerPane: true },
+  { cli: 'claude-code', wrongEndpoint: false, missingChannel: true },
+])('managed restore checks the pane and conversation for %o', async ({ cli, wrongEndpoint, ownerPane, missingChannel }) => {
+  const id = '01a00000-0000-7000-8000-000000000003';
+  const binary = cli === 'codex' ? 'codex' : 'claude';
+  if (cli === 'codex') {
+    writeFileSync(teamFile, teamText()
+      .replace('cli: claude-code', 'cli: codex').replace('vendor: anthropic', 'vendor: openai')
+      .replace('model: Claude Opus', 'model: GPT-5.6-Terra').replace('version: "5.5"', 'version: "5.6"')
+      .replace('launch: claude', 'launch: codex'));
+  }
+  if (ownerPane) {
+    const lobby = resolveLobby(home, { entity: 'sweep' });
+    mkdirSync(lobby, { recursive: true, mode: 0o700 });
+    writeFileSync(teamFile, teamText().replace('~/.config/team/lobby', lobby) + 'entity: sweep\n');
+  }
+  recordSeat();
+  await approve();
+  const made = world();
+  let handoff: string | undefined;
+  let shell = SEAT.shell;
+  let running = true;
+  let restored = false;
+  let otherClaims = false;
+  updateState(stateDir, (all) => {
+    Object.assign(all.sessions.sweep!.seats.worker!, {
+      id: 'seat_aabbccddeeff', cli, agent_session: id, launch_line: binary,
+      pane_shell: SEAT.shell, pane_shell_start: NOW.getTime() - 3_000, start_cwd: root,
+      ...(missingChannel ? { channel_launch: true } : {}),
+    });
+  });
+  const list = made.launch.agents;
+  made.launch.agents = (session) => (session === 'other'
+    ? otherClaims ? [{ ...list('sweep')![0]!, agent: binary, pane: 'w9:p1', session: id }] : []
+    : list(session)?.map((agent) => ({ ...agent, agent: binary, session: id, sessionSource: `herdr:${binary}` })) ?? null);
+  made.launch.processInfo = () => ({ shell, foreground: running ? [SEAT.cli] : [shell] });
+  made.launch.processStartOf = (pid) => pid === SEAT.shell ? NOW.getTime() - 3_000 : NOW.getTime() - 1_000;
+  made.launch.paneCwd = () => root;
+  made.launch.readProcess = (pid) => ({ ppid: pid === shell ? 1 : shell, name: pid === shell ? 'zsh' : binary });
+  const idle = cli === 'codex'
+    ? readFileSync(new URL('../fixtures/codex/0.161.0/idle.txt', import.meta.url), 'utf8') : CLAUDE_IDLE;
+  made.launch.paneText = () => running ? idle : `${root}\n❯ `;
+  made.launch.foreground = () => running ? [binary] : ['zsh'];
+  made.launch.paneRun = (_session, pane, command) => {
+    made.runs.push({ pane, command });
+    if (pane === SEAT.pane && command.includes(binary)) { running = true; restored = true; }
+    return true;
+  };
+  if (cli === 'codex') {
+    made.launch.codexEndpoint = {
+      managed: async () => ({ kind: 'up', url: 'unix:///fixture/own-endpoint.sock', started: true }),
+      stop: () => ({ stopped: true }),
+    };
+  }
+  Object.assign(made.launch, {
+    reportRestoreHandoff: (_session: string, _pane: string, _agent: string, _source: string, _id: string, path: string) => {
+      handoff = path;
+      return true;
+    },
+  });
+  const input = { home, root, teamFile, sources: sources(made, {
+    hostSessions: () => [{ name: 'sweep', running: true }, { name: 'other', running: true }],
+    codexThreads: async () => ({ kind: 'read', ids: [wrongEndpoint ? '01a00000-0000-7000-8000-000000000004' : id] }),
+  }) };
+  const enrolled = await runRestoreSweepForRoute(input);
+  expect(handoff, JSON.stringify(enrolled)).toBeDefined();
+  if (handoff === undefined) throw new Error('the pane was not enrolled');
+
+  shell += 100;
+  running = false;
+  const waiting = await runRestoreSweepForRoute(input);
+  expect(waiting).toMatchObject({ kind: 'ran', handoffHold: expect.stringContaining('has not handed back') });
+  expect(made.runs).toEqual([]);
+
+  writeFileSync(handoff, '');
+  utimesSync(handoff, NOW, NOW);
+  otherClaims = true;
+  const duplicate = await runRestoreSweepForRoute(input);
+  if (ownerPane) {
+    expect(duplicate).toMatchObject({ kind: 'ran', handoffHold: expect.stringContaining('awaits approval on the owner page') });
+    expect(made.runs).toEqual([]);
+    return;
+  }
+  expect(duplicate).toMatchObject({ kind: 'ran', handoffHold: expect.stringContaining('another pane reports') });
+  expect(made.runs).toEqual([]);
+
+  otherClaims = false;
+  const restoredPass = await runRestoreSweepForRoute(input);
+  if (missingChannel) {
+    expect(restoredPass).toMatchObject({ kind: 'ran', handoffHold: expect.stringContaining('does not carry the recorded channel') });
+    expect(made.runs).toEqual([]);
+    return;
+  }
+  expect(restored, JSON.stringify(restoredPass)).toBe(true);
+  expect(made.runs.filter((run) => run.pane === SEAT.pane).map((run) => run.command)).toEqual([
+    expect.stringContaining(cli === 'codex' ? `resume ${id}` : `--resume ${id}`),
+  ]);
+  if (cli === 'codex') expect(made.runs[0]?.command).toContain('--remote unix:///fixture/own-endpoint.sock');
+  if (wrongEndpoint) {
+    expect(restoredPass).toMatchObject({ kind: 'ran', handoffHold: expect.stringContaining('did not prove its recorded conversation') });
+    expect(readState(stateDir).sessions.sweep?.seats.worker).toMatchObject({ stage: 'launched', agent_session: id });
+  } else {
+    expect(restoredPass).toMatchObject({ kind: 'ran', summary: { repaired_seats: [SEAT.name] } });
+    expect(readState(stateDir).sessions.sweep?.seats.worker).toMatchObject({ stage: 'ready', pane: SEAT.pane, agent_session: id });
+  }
+  expect(made.creates).toEqual([]);
+  expect(made.closes).toEqual([]);
 });

@@ -1619,7 +1619,7 @@ export function upPlan(input: UpInput): Step[] {
     // never reaches here, because it carries no resume id.
     if (
       carried?.kind === 'refuse'
-      && (carried.why === 'its launch line resumes a different conversation'
+      && (seat.resumeRequired === true && seat.launcher === undefined || carried.why === 'its launch line resumes a different conversation'
         || carried.why === 'its launch line resumes without naming the recorded conversation')
     ) {
       const why = `its recorded conversation cannot be resumed: ${carried.why}; left as it is (its launch line names a conversation of its own: clear that selection from its launch line for a fresh start)`;

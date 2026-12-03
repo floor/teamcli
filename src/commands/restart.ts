@@ -142,6 +142,7 @@ import { blocksLaunch, doctorFindings, realSources as doctorSources, type Doctor
 import { freshAgents as agentsNow, realSources as downSources, stateOfPane } from './down.ts';
 import { stopRunning, type RemoveSources } from './remove.ts';
 import type { Launch } from './up.ts';
+import { armManagedRestore } from '../launch/managed-restore.ts';
 import { codexThreadFreeFor, shippedCodexThreadWait } from '../launch/codex-thread-release.ts';
 import { declaredSeatFolders, teamSeatOrphans, teamPlaces } from '../launch/orphan-records.ts';
 import { writeSelfRestartRequest } from '../launch/self-restart.ts';
@@ -2169,6 +2170,10 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     const record = nativePushBindingFor(launching.cli) === 'conversation'
       ? recordedSeatSession(lookedUp)
       : recordedSeatRecord(lookedUp);
+    for (const note of await armManagedRestore({
+      root, dir, session, team, only: new Set([name]),
+      sources: { home, launch: sources.upLaunch, codexThreads: sources.codexThreads },
+    })) logLine(dir, input.command, who, note, sources.now());
     const screen = sources.screenText(session, afterwards.pane, next.cli);
     const effortNote = restartEffortNote(launching, screen);
     if (deadShell !== undefined && next.cli === 'grok' && resumed === undefined) {

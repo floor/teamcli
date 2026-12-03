@@ -151,7 +151,7 @@ export type DaemonRootState = {
 };
 
 export type DaemonRootRestore = {
-  reason: 'stopped' | 'load' | 'load-bound';
+  reason: 'stopped' | 'load' | 'load-bound' | 'handoff';
   since: string;
   detail?: string;
 };
@@ -408,7 +408,7 @@ function rootsOf(raw: unknown): DaemonRootState[] | null {
 function restoreOf(raw: unknown): DaemonRootRestore | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const entry = raw as Record<string, unknown>;
-  if (entry.reason !== 'stopped' && entry.reason !== 'load' && entry.reason !== 'load-bound') return null;
+  if (entry.reason !== 'stopped' && entry.reason !== 'load' && entry.reason !== 'load-bound' && entry.reason !== 'handoff') return null;
   if (typeof entry.since !== 'string' || entry.since === '') return null;
   if (!(entry.detail === undefined || typeof entry.detail === 'string')) return null;
   return {
