@@ -13,6 +13,8 @@ import { readArgs } from '../args.ts';
 import { ownerSeatStep } from '../client/owner-action-step.ts';
 import { admitGeneral } from '../client/general-grant.ts';
 import { readTeamConfig } from '../file/team-config.ts';
+import type { TeamFile } from '../file/types.ts';
+import { acquireRunLock } from '../launch/run-lock.ts';
 import { addressedTeam } from '../registry/binding.ts';
 import {
   callerLabel,
@@ -37,7 +39,7 @@ import { cleanedIo, type Io } from '../io.ts';
 import { hasJsonFlag, refuse, writeJson } from '../output/index.ts';
 import { claimNames, nicknameChangeGate, withNamingLock } from '../registry/names.ts';
 import { readStoredTeamConfig } from '../registry/team-config-store.ts';
-import { teamIdOf } from '../registry/teams.ts';
+import { teamIdOf, type TeamBootstrap } from '../registry/teams.ts';
 import { refreshRoster } from '../registry/sync.ts';
 import { findAgent, updateAgent } from '../registry/agents.ts';
 import { parseYaml, toValue, YamlError, type YamlValue } from '../yaml.ts';
@@ -46,6 +48,7 @@ import type { ConfigSources } from '../commands/config.ts';
 import { hostedCommit } from '../host/request-scope.ts';
 import { effortInput, launchEffortWord, writeSeatSettings } from './seat-effort.ts';
 import { modelInput } from './seat-model.ts';
+import { bootstrapRecordProblem, teamBootstrapOf } from './team-bootstrap.ts';
 
 function realRoot(cwd: string): string {
   return findRoot(cwd) ?? resolve(cwd);
@@ -122,6 +125,7 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
   const binding = addressedTeam(home, io.cwd, seat, io);
   if (binding.kind === 'ambiguous' || binding.kind === 'unreadable') return refuseUnreadable(io, json, binding.message);
   const root = binding.kind === 'bound' ? binding.team.root : realRoot(io.cwd);
+  const bootstrapManaged = binding.kind === 'bound' && binding.team.bootstrap !== undefined;
   const file = join(root, TEAM_FILE);
   let target: ReturnType<typeof teamTextTarget>;
   try {
@@ -276,6 +280,7 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
     });
   }
   let liftAudit: (() => void) | null = null;
+  let bootstrap: { enrollment: TeamBootstrap; team: TeamFile } | null = null;
   if (gate.kind === 'admit' && !seatApproved && rawIo.general === undefined) auditRule = 'charter';
   if (gate.kind !== 'admit' && !seatApproved) {
     const caller = callerOf(rawIo);
@@ -290,17 +295,27 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
     // `team restart` makes when it revives that seat. Every other key, verb and seat keeps the
     // owner door. This allowance is the team's own power, not dev mode's: it takes no warning
     // and leaves no audit line, and it reaches no further than the one key it names.
-    const ownTeam = isOwner(caller) ? null : leadEditsOwnRecord(caller, verb, path, rawIo, root, home, sources);
+    const bootstrapPrivate = bootstrapManaged && ['grant', 'grants', 'delegates', 'trust', 'policies'].includes(path[0] ?? '');
+    const ownTeam = isOwner(caller) || bootstrapPrivate ? null : leadEditsOwnRecord(caller, verb, path, rawIo, root, home, sources, bootstrapManaged);
+    if (ownTeam === null && bootstrapManaged && (verb === 'set' || verb === 'unset') && (path[0] === 'rules' || path[0] === 'seats')) {
+      const current = validateTeamFile(text, { home, root });
+      if (current.ok) {
+        const enrollment = teamBootstrapOf({ home, root, team: current.team }, rawIo);
+        if (enrollment !== null) bootstrap = { enrollment, team: current.team };
+      }
+    }
     if (ownTeam !== null) {
       auditRule = `leads-own-team:${ownTeam}`;
-    } else if (!isOwner(caller) && !liftsStopped(caller, verb, path, rawIo, root, home, sources)) {
+    } else if (bootstrap !== null) {
+      auditRule = `dev-team-bootstrap:${bootstrap.enrollment.agent}`;
+    } else if (!isOwner(caller) && (bootstrapManaged || !liftsStopped(caller, verb, path, rawIo, root, home, sources))) {
       const message = `only the owner edits the team's record, from a terminal outside herdr; this call is ${describeCaller(caller)}`;
       // Dev mode's owner admission for exactly this gate, read through the one resolver the
       // sibling owner-only writers use: a placed orchestrator continues with the warning and
       // the audit line; the owner's own path above is untouched, and every other caller keeps
       // this refusal byte for byte. The audit waits for the write below: this gate answers
       // before the change is validated, and a refused or unchanged run writes no record line.
-      const lift = devModeOwnerLiftAtCwd(rawIo, {
+      const lift = bootstrapManaged ? null : devModeOwnerLiftAtCwd(rawIo, {
         command: 'config',
         gate: path[0] === 'trust' ? 'trust' : 'record',
         refusal: message,
@@ -379,9 +394,15 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
   // record is touched: the same check for an owner's set, an edit and a general grant. A file
   // that does not validate is left to the writer below, whose refusal names its own problems.
   const namesAfter = validateTeamFile(next, { home, root });
+  if (bootstrap !== null && namesAfter.ok) {
+    const why = bootstrapRecordProblem({
+      home, root, team: namesAfter.team, text: next, enrollment: bootstrap.enrollment, now: sources.now?.() ?? new Date(),
+    }, { checkSeats: path[0] === 'seats' });
+    if (why !== null) return usageRefused(io, json, why, usage);
+  }
   if (namesAfter.ok) {
     const namesBefore = validateTeamFile(text, { home, root });
-    if (!isOwner(callerOf(rawIo)) && !seatApproved && namesBefore.ok && namesAfter.team.seats.some((seat) => {
+    if (bootstrap === null && !isOwner(callerOf(rawIo)) && !seatApproved && namesBefore.ok && namesAfter.team.seats.some((seat) => {
       const before = namesBefore.team.seats.find((row) => row.name === seat.name);
       if (seat.effort !== undefined && before?.effort !== seat.effort) return true;
       if (seat.launch === before?.launch) return false;
@@ -416,7 +437,11 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
   // A nickname this write brings is checked again and written in one transaction under the
   // naming lock (src/registry/names.ts:withNamingLock): a name another checkout took between the
   // check above and this write is refused, never published twice.
-  const locked = withNamingLock(home, () => {
+  const bootstrapLock = bootstrap === null ? null : acquireRunLock(join(root, '.agents'), bootstrap.team.session);
+  const write = () => withNamingLock(home, () => {
+    if (bootstrap !== null && teamBootstrapOf({ home, root, team: bootstrap.team }, rawIo) === null) {
+      return { conflict: true as const };
+    }
     // The record as it stands now, against the text this edit started from: a write that landed
     // meanwhile — a handed-out name, another edit — is never overwritten by a stale draft.
     let disk: string | null = null;
@@ -440,6 +465,14 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
     }
     return wrote;
   });
+  const locked = (() => {
+    if (bootstrapLock !== null && 'held' in bootstrapLock) return { conflict: true as const };
+    try {
+      return write();
+    } finally {
+      bootstrapLock?.release();
+    }
+  })();
   if ('conflict' in locked) {
     refuse(io, json, 'config', {
       id: 'config.changed',
@@ -614,6 +647,7 @@ function leadEditsOwnRecord(
   root: string,
   home: string,
   sources: ConfigSources,
+  leadOnly = false,
 ): 'lead' | 'operator' | null {
   if ((verb !== 'set' && verb !== 'unset') || caller.kind !== 'seat') return null;
   if (path.length === 0 || path[0] === 'trust' || path[0] === 'orchestrator' || path[0] === 'coordinator') return null;
@@ -621,6 +655,7 @@ function leadEditsOwnRecord(
   if (!loaded.ok) return null;
   const dir = join(root, '.agents');
   const judged = judgeCallerIn(io, dir, loaded.team);
+  if (leadOnly && (judged.caller.kind !== 'seat' || judged.caller.name !== loaded.team.orchestrator)) return null;
   const admitted = leadsOwnTeamAdmits({
     caller: judged.caller,
     team: loaded.team,

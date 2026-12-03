@@ -13,11 +13,13 @@ import { admitOwnerAction, approveOwnerAction, canonicalRoot, createOwnerActionR
 import { ownerAdmitsRecord } from '../client/owner-action-step.ts';
 import { canonicalScope } from '../client/emission.ts';
 import { devModeCallerGate, devModeExpiryNote, logDevMode, logDevModeState, machineLocalFast, placedDevLead, resolveDevMode } from '../dev_mode.ts';
+import { bootstrapProtectedHash } from '../config/team-bootstrap.ts';
 import { TEAM_FILE, findRoot } from '../file/load.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import { validateTeamFile } from '../file/validate.ts';
 import { entityGrantAdmits, teamDevPathAllowed, isSameOrInside, readEntityCreateGrants } from '../grant.ts';
 import type { Command, Io } from '../io.ts';
+import { lobbyTrustEntry } from '../lobby/gate.ts';
 import { logLine } from '../log.ts';
 import { profileFor } from '../profiles/index.ts';
 import { hasJsonFlag, pluralCount, refuse, writeJson } from '../output/index.ts';
@@ -169,7 +171,7 @@ ${head ? `#   since: ${head}   # check reads no commit reachable from this one\n
 #   - Run the tests your change touches.
 
 trust:
-  - ~/.config/team/lobby
+  - ${entity === undefined ? '~/.config/team/lobby' : lobbyTrustEntry(undefined, { entity })}
   - ${rootPath}
 workspace:
   mode: shared                # worktree | shared
@@ -711,7 +713,10 @@ export async function runInit(
   if (registryHome !== undefined) {
     const written = readTeamConfig(root, { home: registryHome, checkOnly: true });
     if (written.ok) {
-      const unrecorded = noteTeam(registryHome, root, written.team, 'defined', describeCaller(actor));
+      const protectedHash = newTeam && placed !== null && devOwnerLine !== null && machineLocalFast(actionHome)?.on === true
+        ? bootstrapProtectedHash(written.root, text) : null;
+      const unrecorded = noteTeam(registryHome, root, written.team, 'defined', describeCaller(actor),
+        protectedHash !== null && placed !== null ? { bootstrap: { agent: placed.agent, protectedHash } } : {});
       if (unrecorded) {
         if (json) notes.push(unrecorded);
         else io.stderr(`team init: ${unrecorded}\n`);

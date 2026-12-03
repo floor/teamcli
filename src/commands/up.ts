@@ -25,6 +25,7 @@ import { readTeamText, writeTeamText } from '../file/team-text.ts';
 import { validateTeamFile } from '../file/validate.ts';
 import { autoNamedText, claimNames, namesAutoOf, unnamedSeat, withNamingLock } from '../registry/names.ts';
 import { leftoverNote, readTeamConfig } from '../file/team-config.ts';
+import { bootstrapRecordProblem, teamBootstrapOf } from '../config/team-bootstrap.ts';
 import { importForUp } from '../file/team-import.ts';
 import { derivedTrust, migrationText } from '../file/migrate.ts';
 import { insideTrust, isLegacyTrust, isMigratedTrust } from '../file/paths.ts';
@@ -144,7 +145,7 @@ import { linuxGrokProcesses, type GrokProcessReads } from '../launch/linux-grok.
 import { liveLaunchProcesses, liveSeatLaunchLine, type SeatLaunchLine } from '../launch/shell-launch.ts';
 import { proveSeatRebind, rebindRestartedSeats, runSeatRebind } from './up-rebind.ts';
 import { continuityIdOf, continuityIdsOf, recordedSeatContinuity, recordedSeatSession } from '../registry/resume.ts';
-import { readTeams, teamIdOf, type TeamRecord } from '../registry/teams.ts';
+import { getTeam, readTeams, teamIdOf, type TeamRecord } from '../registry/teams.ts';
 import { enterRunMemo, leaveRunMemo } from '../run-memo.ts';
 import { seatSessionName, senderNameModeFor } from '../send/names.ts';
 import { nativePushBindingFor } from '../send/push.ts';
@@ -2737,7 +2738,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
   const clientProblem = args.error === undefined ? scopeProblem ?? clientInvocationProblem(args) : null;
   const badInvocation = Boolean(args.error || clientProblem !== null);
   const scopedSeats = new Set(args.rest);
-  const scoped = scopedSeats.size > 0;
+  let scoped = scopedSeats.size > 0;
   const dry = args.flags.has('dry-run');
   // `--no-launch`: seats get their rules and nothing else — no general seat brief is dropped in
   // their folder and no launch-line inbox route names a brief epoch.
@@ -3134,7 +3135,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
   // the live file names for `up`, or the seat whose own registry record an active entity
   // create-grant names. A grant is a second door, read only where the map refused. Under
   // own-team it neither adds nor removes an admission the default rule already gave.
-  const named =
+  let named =
     ordinaryAdmitted ||
     ownerToken ||
     ownerSeat ||
@@ -3143,6 +3144,28 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     delegateNamedFor(team, 'up', io) ||
     createGranted ||
     clientUp !== null;
+
+  const bootstrapManaged = !named && internal === undefined && getTeam(sources.home, teamIdOf(root))?.bootstrap !== undefined;
+  const bootstrap = bootstrapManaged
+    ? teamBootstrapOf({ home: sources.home, root, team }, io) : null;
+  const bootstrapRefusal = (message: string): number => {
+    refuse(io, json, 'up', { id: 'up.placement', message: plainText(message), repair: null });
+    return 1;
+  };
+  if (bootstrapManaged) {
+    if (bootstrap === null) return bootstrapRefusal(placementRefusal(caller));
+    if (Object.keys(args.values).length > 0 || [...args.flags].some((flag) => flag !== 'dry-run' && flag !== 'json')
+      || [...scopedSeats].some((name) => name !== team.orchestrator)) {
+      return bootstrapRefusal(`bootstrap starts only ${team.orchestrator} in its declared session`);
+    }
+    const why = bootstrapRecordProblem({
+      home: sources.home, root, team, text: loaded.text, enrollment: bootstrap, now: sources.now?.() ?? new Date(),
+    }, { checkSeats: true });
+    if (why !== null) return bootstrapRefusal(why);
+    scopedSeats.add(team.orchestrator);
+    scoped = true;
+    named = true;
+  }
 
   // What would make `up` refuse. A dry run prints the plan anyway; a real run stops first.
   const refusals: UpRefusal[] = [];
@@ -4526,6 +4549,20 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     // exit: up.run-lock
     return 1;
   }
+  if (bootstrap !== null) {
+    let unchanged = false;
+    try {
+      unchanged = readTeamText(join(root, TEAM_FILE), { home: sources.home }) === loaded.text
+        && teamBootstrapOf({ home: sources.home, root, team }, io)?.agent === bootstrap.agent
+        && bootstrapRecordProblem({
+          home: sources.home, root, team, text: loaded.text, enrollment: bootstrap, now: sources.now?.() ?? new Date(),
+        }, { checkSeats: true }) === null;
+    } catch { /* an unreadable record is not a launch authority */ }
+    if (!unchanged) {
+      runLock?.release();
+      return bootstrapRefusal('the bootstrap authority, record or limits changed while planning the launch');
+    }
+  }
   // At team up, every unnamed seat of the team gets a name, whether or not this run starts it —
   // a stopped or already running seat too (with `<seat...>`, every unnamed seat the run names):
   // the first free name of its entity's pool, written as a manual name is
@@ -5622,7 +5659,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     // else's write in force leaves the mark for the owner.
     for (const note of registerRun(
       {
-        home: sources.home, team, root, by: callerLabel(caller), session, devMode: devModeMark(dev, warning !== ''), owner: caller.kind === 'owner',
+        home: sources.home, team, root, by: callerLabel(caller), session, devMode: bootstrap !== null || devModeMark(dev, warning !== ''), owner: caller.kind === 'owner',
         // The delegation this run was admitted by, on the record it writes: the owner as signer,
         // the gate's pane as actor, the one command `up` — never the pane as signer.
         ...(delegated === null ? {} : { delegated: { actor: delegated, command: 'up' as const } }),
