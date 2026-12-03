@@ -32,6 +32,7 @@ import {
   paneShellBack,
   pressEnter,
   reportAgentPresent,
+  reportRestoreHandoff,
   reportDisplayAgent,
   sendKey,
   SIDEBAR_TTL_CAP_MS,
@@ -84,6 +85,8 @@ import { watchLabel } from '../watch/pane.ts';
 import { readScreen, stopReading } from '../watch/screen.ts';
 import { realSources as doctorSources } from './doctor.ts';
 import { rulesFileProblem } from './status.ts';
+import { armManagedRestore } from '../launch/managed-restore.ts';
+import { processStartOf } from '../watch/pane.ts';
 import type { Launch } from './up.ts';
 import { registerInbox } from '../mcp/register.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
@@ -147,6 +150,8 @@ const realLaunch: Launch = {
   reportDisplayAgent: (session, pane, text, ttlMs = SIDEBAR_TTL_CAP_MS) =>
     reportDisplayAgent(pane, text, aim(session), ttlMs),
   renameAgent: (session, pane, name) => agentRename(pane, name, aim(session)),
+  processStartOf,
+  reportRestoreHandoff: (session, pane, agent, source, id, receipt) => reportRestoreHandoff(pane, agent, source, id, receipt, aim(session)),
   reportAgent: (session, pane, agent) => reportAgentPresent(pane, agent, aim(session)),
   closeWorkspace: (session, workspace) => workspaceClose(workspace, aim(session)),
   agentPanes(session) {
@@ -1000,6 +1005,11 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
     if (outcome.launched && !report.dropped.includes(seat.name)) {
       const after = readState(dir).sessions[session]?.seats[seat.name];
       if (after?.stage === 'ready') {
+        if (home !== undefined) {
+          for (const note of await armManagedRestore({
+            root, dir, session, team, only: new Set([seat.name]), sources: { home, launch: sources.launch },
+          })) logLine(dir, 'reload', who, note, now());
+        }
         const summary = `team reload: ${seat.name} reloaded`;
         if (json) {
           writeJson(io, 'team.reload', {

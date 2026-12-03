@@ -38,7 +38,7 @@ import type { UpSources } from '../commands/up.ts';
 import { offerOwnerChannelRestore } from './owner-channel-restore.ts';
 
 /** One seat's restore mark: the launch identity it describes, since when, and what was done. */
-type Mark = { launched: string; at: string; relaunched: boolean; reported?: true };
+type Mark = { launched: string; at: string; relaunched: boolean; reported?: true; managed?: true };
 type Marks = Record<string, Mark>;
 
 export type RestoreRelaunchDeps = {
@@ -60,6 +60,8 @@ export type RelaunchPass = {
   lines: string[];
   /** Why the route should be passed again (a seat working, the load, a proof still awaited). */
   pending: string | null;
+  /** Managed channel proof belongs to the handoff poll, alongside any bounded retry. */
+  managedPending?: string;
 };
 
 const marksPath = (dir: string, session: string): string => join(dir, 'restore-reach', `${session}.json`);
@@ -80,6 +82,26 @@ function writeMarks(dir: string, session: string, marks: Marks): void {
 }
 
 const identity = (launched: unknown): string => JSON.stringify(launched ?? null);
+
+export function managedRestoreReachDue(dir: string, session: string): boolean {
+  const pending = Object.entries(readMarks(dir, session)).filter(([, mark]) => mark?.managed === true && mark.reported !== true);
+  if (pending.length === 0) return false;
+  try {
+    const seats = readState(dir).sessions[session]?.seats;
+    return pending.some(([name, mark]) => {
+      const row = seats?.[name];
+      return row?.stage === 'ready' && row.channel_launch === true && mark.launched === identity(row.launched);
+    });
+  } catch { return false; }
+}
+
+export function recordManagedRestoreReach(dir: string, session: string, name: string, now: Date): void {
+  const seat = readState(dir).sessions[session]?.seats[name];
+  if (seat?.stage !== 'ready' || seat.launched === undefined || seat.channel_launch !== true) return;
+  const marks = readMarks(dir, session);
+  marks[name] = { launched: identity(seat.launched), at: now.toISOString(), relaunched: true, managed: true };
+  writeMarks(dir, session, marks);
+}
 
 /** A UUID-shaped id, stable for this seat's mark: a retry finds the first notice. */
 function markNoticeId(root: string, session: string, seat: string, at: string): string {
@@ -142,12 +164,13 @@ export function idleNow(sources: UpSources, session: string, pane: string, cli: 
 
 export async function relaunchRestoredSeats(input: {
   root: string; dir: string; session: string; team: TeamFile; sources: UpSources; caller: Caller;
-  launchFile?: string; deps: RestoreRelaunchDeps;
+  launchFile?: string; deps: RestoreRelaunchDeps; managed?: { waiting: ReadonlySet<string>; restored: ReadonlySet<string> };
 }): Promise<RelaunchPass> {
   const { root, dir, session, team, sources, deps } = input;
   const now = (): Date => sources.now?.() ?? new Date();
   const lines: string[] = [];
   const waits: string[] = [];
+  const managedWaits: string[] = [];
   const marks = readMarks(dir, session);
   let changed = false;
   const mark = (seat: string, next: Mark | undefined): void => {
@@ -161,6 +184,7 @@ export async function relaunchRestoredSeats(input: {
   const carriesChannel = (seat: Seat): boolean => claudeChannelSeat(seat)
     && channelLaunchFallback(team, seat, root, sources.home) === undefined;
   for (const seat of seats) {
+    if (input.managed?.waiting.has(seat.name)) continue;
     if (accountQuotaHold(sources.home, quotaSeat(root, session, seat), now().getTime()) !== undefined) continue;
     // Re-read right before each decision: the restart before it changed the state.
     const held = readState(dir).sessions[session]?.seats[seat.name];
@@ -182,6 +206,10 @@ export async function relaunchRestoredSeats(input: {
         if (one !== undefined && identity(one.launched) === identity(held.launched)) one.channel_launch = false;
       });
       held.channel_launch = readState(dir).sessions[session]?.seats[seat.name]?.channel_launch;
+    }
+    if (input.managed?.restored.has(seat.name) && held.channel_launch === true) {
+      own = { launched: identity(held.launched), at: now().toISOString(), relaunched: true, managed: true };
+      mark(seat.name, own);
     }
     const restored = held.channel_launch === false && carriesChannel(seat);
     if (restored && own?.relaunched !== true) {
@@ -250,7 +278,7 @@ export async function relaunchRestoredSeats(input: {
     if (own.relaunched && why === 'unproven since launch'
       && accountQuotaHold(sources.home, quotaSeat(root, session, seat), now().getTime()) === undefined) deps.probe(seat.name);
     if (now().getTime() - Date.parse(own.at) <= CHANNEL_OVERDUE_MS) {
-      if (own.relaunched) waits.push(`${seat.name} waits for its channel proof`);
+      if (own.relaunched) (own.managed ? managedWaits : waits).push(`${seat.name} waits for its channel proof`);
       continue;
     }
     const line = `${seat.name}: unreachable after restore: ${why}`;
@@ -258,7 +286,7 @@ export async function relaunchRestoredSeats(input: {
     if (team.orchestrator === '' || deps.notify({ lead: team.orchestrator, body: line, id: markNoticeId(root, session, seat.name, own.at) })) {
       mark(seat.name, { ...own, reported: true });
     } else {
-      waits.push(`${seat.name}: its notice to the lead was not written; written on a later pass`);
+      (own.managed ? managedWaits : waits).push(`${seat.name}: its notice to the lead was not written; written on a later pass`);
     }
   }
   // After a real boot every Claude seat gets one probe through its own channel: a seat restored
@@ -273,5 +301,6 @@ export async function relaunchRestoredSeats(input: {
   if (changed) {
     try { writeMarks(dir, session, marks); } catch { lines.push('the restore reach marks could not be written'); }
   }
-  return { lines, pending: waits.length === 0 ? null : waits.join('; ') };
+  return { lines, pending: waits.length === 0 ? null : waits.join('; '),
+    ...(managedWaits.length === 0 ? {} : { managedPending: managedWaits.join('; ') }) };
 }

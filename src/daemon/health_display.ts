@@ -243,6 +243,7 @@ export function restorePhrases(roots: DaemonRootState[]): string[] {
     const restore = root.restore;
     if (restore === undefined || restore.reason === 'stopped') return [];
     const detail = restore.detail === undefined ? '' : `: ${restore.detail}`;
+    if (restore.reason === 'handoff') return [`restore pending for ${root.root} (TeamCLI handoff since ${restore.since}${detail})`];
     if (restore.reason === 'load') {
       return [`restore pending for ${root.root} (held by the load guard since ${restore.since}${detail}; retrying)`];
     }

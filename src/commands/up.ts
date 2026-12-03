@@ -37,6 +37,7 @@ import { effectiveDeliveryClass, seatDeliveryClass, wakeableWhileIdle, type Deli
 import {
   agentList,
   reportAgentPresent,
+  reportRestoreHandoff,
   agentStatus,
   agentRename,
   agentRenameResult,
@@ -136,6 +137,8 @@ import { beginSession } from '../sessions/registry.ts';
 import { findAgent, recordProvenAgentAddress, recordProvenSeatConversation } from '../registry/agents.ts';
 import type { ProcessParent } from '../process-parent-adapter.ts';
 import { sameGeneration } from '../launch/reboot-rebind.ts';
+import { isMainOrchestrator } from '../send/main-pane-fallback.ts';
+import { armManagedRestore, checkManagedConversation, lockManagedConversation, managedRestoreReading, type ManagedRestore } from '../launch/managed-restore.ts';
 import { processStartOf as processStartOfPane } from '../watch/pane.ts';
 import { linuxGrokProcesses, type GrokProcessReads } from '../launch/linux-grok.ts';
 import { liveLaunchProcesses, liveSeatLaunchLine, type SeatLaunchLine } from '../launch/shell-launch.ts';
@@ -299,6 +302,7 @@ export type Launch = {
   clearAgentName?(session: string, pane: string, name: string): boolean;
   /** Declares a pane running the seat's CLI an agent to herdr, for a CLI herdr does not detect
    *  (`herdr_status: unreliable`). Absent: such a pane is never named. */
+  reportRestoreHandoff?(session: string, pane: string, agent: string, source: string, conversation: string, receipt: string): boolean;
   reportAgent?(session: string, pane: string, agent: string): boolean;
   closeWorkspace(session: string, workspace: string): boolean;
   agentPanes(session: string): string[] | null;
@@ -440,6 +444,8 @@ const realLaunch: Launch = {
   renameAgent: (session, pane, name) => agentRename(pane, name, aim(session)),
   renameAgentResult: (session, pane, name) => agentRenameResult(pane, name, aim(session)),
   clearAgentName: (session, pane, name) => clearAgentName(pane, name, aim(session)),
+  processStartOf: processStartOfPane,
+  reportRestoreHandoff: (session, pane, agent, source, id, receipt) => reportRestoreHandoff(pane, agent, source, id, receipt, aim(session)),
   reportAgent: (session, pane, agent) => reportAgentPresent(pane, agent, aim(session)),
   closeWorkspace: (session, workspace) => workspaceClose(workspace, aim(session)),
   agentPanes(session) {
@@ -2260,6 +2266,11 @@ export type UpInternal = {
   /** Restore-only observation of an unchanged load refusal. The sweep may retry it; this
    *  never changes this run's guard or exit, and a CLI caller cannot provide this callback. */
   onLoadDeferred?(input: { reason: string; seat?: string }): void;
+  /** The owner page has verified an answer for this exact shell handoff. Claim immediately
+   * before the launch effect, under the session and conversation locks. */
+  ownerHandoff?: { seat: string; generation: string; claim(): boolean };
+  onHandoffHold?(seat: string, reason: string): void;
+  onHandoffRestored?(seat: string): void;
 };
 
 type UpAllTeamEntry = {
@@ -3391,16 +3402,20 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     .map(([name, seat]) => [name, { pane: seat.pane, workspace: seat.workspace }]));
   const restoreKept = new Map<string, NonNullable<UpSeat['restoreKeep']>>();
   const restoreAtShell = new Set<string>();
+  const managedScope = { root, dir, session, team, sources };
+  const managedTargets = new Map<string, ManagedRestore>();
+  const managedHolds = new Set<string>();
+  const ownerHandoff = internal?.ownerHandoff;
   // Seats whose CLI exited in their own live shell: kept as they are, with no adoption or repair.
   const restoreExited = new Set<string>();
   // Seats the restore relaunches in their own pane for the managed Codex endpoint they lost: no
   // longer kept, so every later step (the guard, the rename, the record) treats them as planned.
   const restoreEndpointRepairs = new Set<string>();
   const restoreKeepOf = (name: string): UpSeat['restoreKeep'] => {
-    if (internal?.restoreMissingOnly !== true) return undefined;
-    if (restoreEndpointRepairs.has(name)) return undefined;
+    if (restoreEndpointRepairs.has(name) || managedTargets.has(name)) return undefined;
     const kept = restoreKept.get(name);
     if (kept !== undefined) return kept;
+    if (internal?.restoreMissingOnly !== true) return undefined;
     const reading = recordedPaneRead(restoreOriginals.get(name), {
       workspaces: () => sources.workspaces?.(session) ?? null,
       panes: (workspace) => sources.launch?.workspacePanes?.(session, workspace) ?? null,
@@ -3616,7 +3631,44 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       keep,
       restoreWorktreeOf(team, root, recorded, seat.name),
     );
-    let planned = planSeat(restoreKeepOf(seat.name));
+    const handoff = internal?.restore === true && !seat.human && !seat.stopped && !seat.parked
+      ? managedRestoreReading(managedScope, seat) : { kind: 'ordinary' as const };
+    let planned: UpSeat;
+    if (handoff.kind === 'ready') {
+      const target = handoff.target;
+      const ownerRequiresAnswer = isMainOrchestrator(team, seat.name)
+        && (ownerHandoff?.seat !== seat.name || ownerHandoff.generation !== target.generation);
+      const why = ownerRequiresAnswer ? 'its empty shell awaits approval on the owner page'
+        : checkManagedConversation(managedScope, seat, target);
+      if (why === null) {
+        const { restoreKeep: _keep, stage: _stage, ...base } = planSeat({ reason: 'shell handoff', uncertain: false });
+        managedTargets.set(seat.name, target);
+        restoreAtShell.add(seat.name);
+        planned = {
+          ...base,
+          ...provenResume(base, target.id),
+          launch: held?.launch_line ?? base.launch,
+          resolveSession: target.id,
+          resumeRequired: true,
+          ...(held?.start_cwd === undefined ? {} : { startCwd: held.start_cwd }),
+          repair: { pane: target.pane, workspace: target.workspace, launched: { shell: target.shell, cli: [] }, cli: seat.cli, reuse: true },
+        };
+      } else {
+        const kept = { reason: why, uncertain: true };
+        restoreKept.set(seat.name, kept);
+        managedHolds.add(seat.name);
+        internal?.onHandoffHold?.(seat.name, why);
+        planned = planSeat(kept);
+      }
+    } else if (handoff.kind === 'hold') {
+      const kept = { reason: handoff.reason, uncertain: true };
+      restoreKept.set(seat.name, kept);
+      managedHolds.add(seat.name);
+      internal?.onHandoffHold?.(seat.name, handoff.reason);
+      planned = planSeat(kept);
+    } else {
+      planned = planSeat(restoreKeepOf(seat.name));
+    }
     const quotaHold = !retie && !seat.human && !seat.stopped && (!scoped || scopedSeats.has(seat.name))
       ? accountQuotaHold(sources.home, quotaSeat(root, session, seat), readAt())
       : undefined;
@@ -3638,7 +3690,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     // is, but the seat is still read for an adoption: one in the very pane and workspace the
     // record names is carried, so the plan renames the pane back (by the adoption's own proof)
     // instead of leaving the team unplaced. Anything else the open reading planned is dropped.
-    if (planned.restoreKeep !== undefined && planned.restoreKeep.signedOut !== true && !planned.human && !planned.stopped && !restoreExited.has(seat.name)) {
+    if (!managedHolds.has(seat.name) && planned.restoreKeep !== undefined && planned.restoreKeep.signedOut !== true && !planned.human && !planned.stopped && !restoreExited.has(seat.name)) {
       const open = planSeat(undefined);
       const held = recorded?.seats[seat.name];
       if (open.adopted !== undefined && held !== undefined
@@ -5457,7 +5509,40 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       const lined = ensureSeatLine({ home: sources.home, team, root, by: callerLabel(caller), session }, seat);
       if ('note' in lined) logLine(dir, 'up', callerLabel(caller), lined.note, sources.now?.() ?? new Date());
     }
+    const managedLocks = new Map<string, { release(): void }>();
+    let ownerHandoffClaimed = false;
     const report = await executePlan(plan, session, host, {
+      restoreConversation: (name) => managedTargets.get(name)?.id,
+      noFreshFallback: new Set(managedTargets.keys()),
+      verifyRestoreEndpoint: async (endpoint, conversation) => {
+        const threads = await sources.codexThreads?.(endpoint);
+        return threads?.kind === 'read' && threads.ids.length === 1 && threads.ids[0] === conversation;
+      },
+      beforeLaunchLine: (name, pane, command) => {
+        const target = managedTargets.get(name);
+        if (target === undefined) return null;
+        const seat = team.seats.find((row) => row.name === name)!;
+        if (pane !== target.pane) return 'its TeamCLI restore is bound to another pane';
+        if (namedResumeTarget(seat.cli, command) !== target.id) return 'its final launch line does not select the recorded conversation';
+        if (seat.cli === 'codex' && !codexCommandHasFlag(command, '--remote')) {
+          if (target.requireEndpoint) return 'its managed Codex endpoint is missing from the final launch line';
+          if (!codexCommandHasFlag(command, '--no-daemon')) return 'its Codex launch would use the shared background server';
+        }
+        if (seat.cli === 'claude-code' && target.requireChannel && !channelLaunchEnabled(command)) return 'its final launch line does not carry the recorded channel';
+        if (!managedLocks.has(name)) return 'its restore is missing the conversation claim';
+        const why = checkManagedConversation(managedScope, seat, target);
+        if (why !== null) return why;
+        const current = managedRestoreReading(managedScope, seat);
+        if (current.kind !== 'ready' || current.target.generation !== target.generation
+          || current.target.shell !== target.shell || current.target.born !== target.born) {
+          return 'its pane or restore handoff changed before the launch';
+        }
+        if (isMainOrchestrator(team, name) && !ownerHandoffClaimed) {
+          ownerHandoffClaimed = ownerHandoff?.seat === name && ownerHandoff.claim();
+          if (!ownerHandoffClaimed) return 'the owner’s approval for its exact restore handoff could not be claimed';
+        }
+        return null;
+      },
       concurrency,
       continuityIds,
       restoreSeats: seats,
@@ -5484,12 +5569,25 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
         if (changed !== null) return changed;
         const seat = team.seats.find((one) => one.name === name);
         const hold = accountQuotaHold(sources.home, quotaSeat(root, session, seat), readAt());
-        return hold === undefined ? restoreKeepOf(name)?.reason ?? null : accountQuotaWords(hold);
+        if (hold !== undefined) return accountQuotaWords(hold);
+        const target = managedTargets.get(name);
+        if (target !== undefined && seat !== undefined && !managedLocks.has(name)) {
+          const lock = lockManagedConversation(sources.home, target.id);
+          if ('held' in lock) return 'another TeamCLI restore is holding its conversation';
+          managedLocks.set(name, lock);
+          const why = checkManagedConversation(managedScope, seat, target);
+          if (why !== null) return why;
+        }
+        return restoreKeepOf(name)?.reason ?? null;
       },
       ...(internal?.isClosing ? { isClosing: internal.isClosing } : {}),
     }).finally(() => {
+      for (const lock of managedLocks.values()) lock.release();
       for (const name of bindings.restoreUnfinished()) logLine(dir, 'up', callerLabel(caller), `${name}: restored its prior pane binding after the failed launch`, now());
     });
+    for (const entry of restoreSummaryOf(report.restoreBuckets).refused_seats) {
+      if (managedTargets.has(entry.seat)) internal?.onHandoffHold?.(entry.seat, entry.reason);
+    }
     internal?.onReport?.(daemonLine === '' ? report : { ...report, daemonHostNote: daemonLine });
     // A fresh install minted a binding for every seat this run planned to launch. A seat whose
     // line ran keeps the successor `sessionStarted` wrote back. A seat whose line never ran —
@@ -5610,6 +5708,13 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
         logLine(dir, 'up', callerLabel(caller), `${seat.name}: no thread was bound from its Codex endpoint (${bound.why})`, now());
       }
     }
+    for (const [name, target] of managedTargets) {
+      if (!report.dropped.includes(name) && afterwards[name]?.stage === 'ready'
+        && afterwards[name]?.agent_session === target.id && afterwards[name]?.pane === target.pane) {
+        internal?.onHandoffRestored?.(name);
+      }
+    }
+    for (const note of await armManagedRestore({ ...managedScope, ...(scoped ? { only: scopedSeats } : {}) })) logLine(dir, 'up', callerLabel(caller), note, now());
     const pullOnlyLine = pullOnly
       .map((one) => `pull-only: ${plainText(one.seat)} (${plainText(one.why)})`)
       .join('; ');

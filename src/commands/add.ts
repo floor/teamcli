@@ -1,4 +1,4 @@
-import { reportAgentPresent } from '../herdr.ts';
+import { reportAgentPresent, reportRestoreHandoff } from '../herdr.ts';
 import { linuxGrokProcesses } from '../launch/linux-grok.ts';
 import { liveLaunchProcesses, liveSeatLaunchLine } from '../launch/shell-launch.ts';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
@@ -17,6 +17,8 @@ import { callerOf, describeCaller, detachedRefusal, fileOwnerRefusal, isOwner, j
 import { blocksLaunch, doctorFindings, realSources as doctorSources, type DoctorSources } from '../commands/doctor.ts';
 import { seatBudget } from '../budgets/gate.ts';
 import { loadReadings, loadSpendReadings } from '../budgets/readings.ts';
+import { armManagedRestore } from '../launch/managed-restore.ts';
+import { processStartOf } from '../watch/pane.ts';
 import type { Launch } from '../commands/up.ts';
 import { ADD_DELEGATE_EDIT, delegateGate, logDelegated } from '../delegate.ts';
 import { devModeExpiryNote, devModeFileApproval, devModeMark, devModeOwnerLift, logDevMode, logDevModeState, projectIdOfTeam, resolveDevMode } from '../dev_mode.ts';
@@ -145,6 +147,8 @@ const realLaunch: Launch = {
   reportDisplayAgent: (session, pane, text, ttlMs = SIDEBAR_TTL_CAP_MS) =>
     reportDisplayAgent(pane, text, aim(session), ttlMs),
   renameAgent: (session, pane, name) => agentRename(pane, name, aim(session)),
+  processStartOf,
+  reportRestoreHandoff: (session, pane, agent, source, id, receipt) => reportRestoreHandoff(pane, agent, source, id, receipt, aim(session)),
   reportAgent: (session, pane, agent) => reportAgentPresent(pane, agent, aim(session)),
   closeWorkspace: (session, workspace) => workspaceClose(workspace, aim(session)),
   agentPanes(session) {
@@ -1674,6 +1678,12 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
         }
       });
       logLine(dir, 'add', who, `${built.name} runs its new agent (swap started by ${swapped.by} at ${swapped.at})`, sources.now());
+    }
+    if (launched && !built.temporary) {
+      for (const note of await armManagedRestore({
+        root, dir, session, team: prepared.team, only: new Set([built.name]),
+        sources: { home: sources.home, launch: sources.launch },
+      })) logLine(dir, 'add', who, note, sources.now());
     }
     if (launched && built.temporary) {
       recordLedger(storePath(team.project, root, sources.home), [built.seat]);

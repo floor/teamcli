@@ -36,6 +36,7 @@ export type HerdrAgent = {
    * returns it beside the other fields (probed 2026-10-17 against herdr 0.7.1).
    */
   displayAgent?: string;
+  sessionSource?: string;
 };
 
 export type HerdrRun = (args: string[], session?: string) => unknown;
@@ -184,6 +185,8 @@ function agentsOf(result: unknown): HerdrAgent[] | null {
     if (typeof agent.pane_id !== 'string' || agent.pane_id === ''
       || typeof agent.workspace_id !== 'string' || agent.workspace_id === '') return null;
     const session = agentSessionOf(agent.agent_session);
+    const source = agent.agent_session as { source?: unknown } | null | undefined;
+    const sessionSource = typeof source?.source === 'string' ? source.source : undefined;
     const displayAgent = typeof agent.display_agent === 'string' && agent.display_agent ? agent.display_agent : undefined;
     agents.push({
       name: typeof agent.name === 'string' && agent.name ? agent.name : null,
@@ -193,6 +196,7 @@ function agentsOf(result: unknown): HerdrAgent[] | null {
       status: typeof agent.agent_status === 'string' ? agent.agent_status : 'unknown',
       cwd: typeof agent.cwd === 'string' ? agent.cwd : null,
       ...(session ? { session } : {}),
+      ...(sessionSource === undefined ? {} : { sessionSource }),
       ...(displayAgent ? { displayAgent } : {}),
     });
   }
@@ -1638,6 +1642,19 @@ export function reportAgentPresent(pane: string, agent: string, session?: string
   const body = parsed(out);
   if (body !== null && typeof body === 'object' && !Array.isArray(body) && isHerdrError(body)) return false;
   return true;
+}
+
+/** Attach a shell-only receipt to the native provider's saved session. */
+export function reportRestoreHandoff(pane: string, agent: string, source: string, conversation: string, receipt: string, session?: string): boolean {
+  hostedCommit('herdr reportRestoreHandoff');
+  const seq = String(BigInt(Date.now()) * 1_000_000n + 999_999n);
+  const out = capture([
+    'pane', 'report-agent-session', pane, '--source', source, '--agent', agent, '--seq', seq,
+    '--session-start-source', 'resume', '--agent-session-id', conversation, '--',
+    'sh', '-c', 'test "$HERDR_PANE_ID" = "$1" || exit 1; if test -e "$2" || test -L "$2"; then touch -h "$2"; else (umask 077; set -C; : > "$2"); fi',
+    'teamcli-handoff', pane, receipt,
+  ], session);
+  return out !== null && !isHerdrError(parsed(out));
 }
 
 export type AgentRenameResult = { ok: true } | { ok: false; code?: string; message?: string };

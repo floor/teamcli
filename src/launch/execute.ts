@@ -699,7 +699,10 @@ async function verifiedName(
 
 export type ExecuteOptions = {
   /** A command-specific proof at the point the launch line can first be sent or retried. */
-  beforeLaunchLine?: (seat: string, pane: string) => string | null;
+  beforeLaunchLine?: (seat: string, pane: string, command: string) => string | null;
+  /** A restore which must confirm this exact conversation before recording the new CLI ready. */
+  restoreConversation?: (seat: string) => string | undefined;
+  verifyRestoreEndpoint?: (endpoint: string, conversation: string) => Promise<boolean>;
   /** Maximum number of seats to launch and wait on concurrently. Defaults to 1 (serial). */
   concurrency?: number;
   /** The continuity each seat's plan read, per seat: the registry's bound session where it
@@ -1203,7 +1206,7 @@ export async function executePlan(
     };
     const refusal = (): LineRefusal | null => {
       if (stopped || closing() || !guardRestore(seat)) return { why: 'its launch was stopped before the line was typed' };
-      const launchProblem = options?.beforeLaunchLine?.(seat, pane) ?? null;
+      const launchProblem = options?.beforeLaunchLine?.(seat, pane, command) ?? null;
       if (launchProblem !== null) return { why: launchProblem };
       try { checkLease?.(); } catch { return { why: 'its channel lease was no longer current' }; }
       return null;
@@ -1268,6 +1271,7 @@ export async function executePlan(
   // plan's command. Every other launch stores the pinned recipe, never the expanded command.
   // A seat this run did not launch has no entry, so a later record keeps what an earlier launch wrote.
   const recordLines = new Map<string, string>();
+  const restoreEndpoints = new Map<string, string>();
   const turnAttachments = new Map<string, { pane: string; url: string }>();
   // A reading of the very pids the record already names never drops the CLI starts the record
   // holds (a launch's, or the restart rebind's `rebindRestartedSeats`): plan-time and re-tie
@@ -1316,7 +1320,7 @@ export async function executePlan(
   // The identity read after the idle prompt, to carry into every later record of the seat.
   const identities = new Map<string, LaunchedIdentity>();
   const liveSession = (seat: string, pane: string, cli: string): string | undefined => {
-    const listed = host.agentList?.(session)?.find((agent) => agent.pane === pane
+    const listed = host.agentList?.(session, options?.restoreConversation?.(seat) === undefined ? undefined : true)?.find((agent) => agent.pane === pane
       && (agent.name === null || agent.name === undefined || agent.name === seat));
     // A reading explicitly attributed to another CLI is never a resume id for this one. Herdr
     // names the agent by kind, which is not always the process name (`cursor` for
@@ -1330,7 +1334,7 @@ export async function executePlan(
     if (!launchedThisRun.has(seat)
       || seatProcessVerdict(identities.get(seat), host.processInfo?.(session, pane)) !== 'same') return {};
     const id = liveSession(seat, pane, cli);
-    if (id === undefined) return {};
+    if (id === undefined || (options?.restoreConversation?.(seat) ?? id) !== id) return {};
     launchSessions.set(seat, id);
     return { agent_session: id };
   };
@@ -2148,6 +2152,7 @@ export async function executePlan(
             if (prompt !== undefined) command = appendOnLaunchLine(command, shellQuote(prompt), 'codex').line;
             startedEndpoint = read.started;
             attachedEndpoint = true;
+            if (options?.restoreConversation?.(op.seat) !== undefined) restoreEndpoints.set(op.seat, read.url);
             endpointConfig = config;
             for (const note of read.notes ?? []) hold(op.seat, `${op.seat}: ${note}\n`);
           } else {
@@ -2309,7 +2314,7 @@ export async function executePlan(
         // process, then the model comparison. The model comes from that screen read, so the
         // process read sits after it and before the comparison: a model the CLI is not running
         // still leaves a `launched` identity, and the read stays ahead of the process read.
-        const idleOnwards = (): void => {
+        const idleOnwards = async (): Promise<void> => {
           const submitted = grokSubmissions.get(op.seat);
           const grokFrame = submitted === undefined ? null : host.paneText?.(session, here.pane) ?? null;
           const grok = grokInFront(op.seat, here.pane, grokFrame);
@@ -2321,6 +2326,21 @@ export async function executePlan(
             || !seen) {
             leftOut(op.seat, 'its CLI is not in the foreground; left at launched');
             return;
+          }
+          const expected = options?.restoreConversation?.(op.seat);
+          const reported = liveSession(op.seat, here.pane, op.cli);
+          if (expected !== undefined) {
+            const endpoint = restoreEndpoints.get(op.seat);
+            const matches = endpoint !== undefined
+              ? await options?.verifyRestoreEndpoint?.(endpoint, expected) === true && (reported === undefined || reported === expected)
+              : (op.cli !== 'codex' || !codexCommandHasFlag(launchedCommands.get(op.seat) ?? op.command, '--remote'))
+                && reported === expected;
+            if (!matches) {
+              leftOut(op.seat, reported !== undefined && reported !== expected
+                ? 'the relaunched CLI reported another conversation; left at launched'
+                : 'the relaunched CLI did not prove its recorded conversation; left at launched');
+              return;
+            }
           }
           // What this run leaves watching for a drop is recorded before the screen is read, so
           // a seat whose identity cannot be read still carries the truth beside it.
@@ -2339,7 +2359,7 @@ export async function executePlan(
             // A same-pane relaunch skips workspace creation. Refresh its shell anchor beside
             // the launched CLI identity too, so it cannot keep a pre-anchor workspace record.
             const shellStart = (host.processStartOf ?? processStartOf)(identity.shell);
-            const sessionId = liveSession(op.seat, here.pane, op.cli) ?? launchSessions.get(op.seat);
+            const sessionId = reported ?? launchSessions.get(op.seat);
             const turnRoute = turnAttachments.get(op.seat);
             const turnAttachment = turnRoute?.pane === here.pane
               ? turnAttachmentOf(host.seatStates?.(session)?.[op.seat], here.pane, identity, turnRoute.url) : null;
@@ -2399,7 +2419,7 @@ export async function executePlan(
             ...(op.waiting.launched ? { launched: op.waiting.launched } : {}),
             repairLine: op.repairLine,
           });
-          if (settled === 'idle') idleOnwards();
+          if (settled === 'idle') await idleOnwards();
           break;
         }
         const startedAt = host.now();
@@ -2682,7 +2702,7 @@ export async function executePlan(
           break;
         }
         if (outcome === 'idle') {
-          idleOnwards();
+          await idleOnwards();
           break;
         }
         if (outcome === 'sandbox unapplied') {
@@ -2713,7 +2733,7 @@ export async function executePlan(
             // for a dialog found before the seat was ever recorded — and it is the identity a
             // refused close writes back, so the next `up` has one to compare against.
             const settled = await atDialog(op.seat, here, op.label, reading, dialogIdentity(op.seat, here.pane), op.repairLine);
-            if (settled === 'idle') idleOnwards();
+            if (settled === 'idle') await idleOnwards();
             break;
           }
           // A trust question is closed with no key and no text. The same for a permission or a
@@ -2749,7 +2769,7 @@ export async function executePlan(
           // takes the same stop as any dialog it finds: closed without input, its record saying
           // the timeout — never left at launched, which only a run that can ask may do.
           const settled = await atDialog(op.seat, here, op.label, 'timeout', dialogIdentity(op.seat, here.pane), op.repairLine);
-          if (settled === 'idle') idleOnwards();
+          if (settled === 'idle') await idleOnwards();
           break;
         }
         dropped.add(op.seat);
