@@ -5,7 +5,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync, type Stats } from 'n
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { syncChildTimeout } from '../child.ts';
-import { type FsReader } from '../lobby/gate.ts';
+import { lobbyWorktreesDir, type FsReader } from '../lobby/gate.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
 import { protectedLanding } from '../worktree/place.ts';
 import { canonicalLanding, fixedFolder, isLegacyTrust, isMigratedTrust } from './paths.ts';
@@ -786,6 +786,9 @@ export function placedProblems(
     if (path) {
       const sample = path.replaceAll('{repo}', team.project).replace('{task}', 'task');
       const wtPath = resolve(root, sample);
+      if ((wtPath === lobby || wtPath.startsWith(lobby + sep)) && dirname(wtPath) !== lobbyWorktreesDir(lobby, team.project)) {
+        problems.push({ line: 0, message: `workspace.path: "${path}" puts worktrees in the lobby outside .worktrees/${team.project}/{task}` });
+      }
       const res = readLanding(wtPath);
       if ('error' in res) {
         problems.push({ line: 0, message: `workspace.path: "${path}": ${res.error}` });

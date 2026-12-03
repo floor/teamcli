@@ -11,6 +11,11 @@ export function lobbyDir(home: string = homedir()): string {
   return join(home, '.config', 'team', 'lobby');
 }
 
+/** A team’s dedicated worktree directory within a shared lobby. */
+export function lobbyWorktreesDir(lobby: string, team: string): string {
+  return join(lobby, '.worktrees', team);
+}
+
 /** How a team names the lobby its seats start and wait in. A team that sets neither key uses the
  *  machine-global lobby (`lobbyDir`), the backward-compatible default; one that sets `entity`
  *  gets a lobby of its own under `<home>/.config/team/lobbies/<slug>`; one that sets `lobby`
@@ -171,6 +176,8 @@ export interface VerifyLobbyOptions {
   /** Paths a shipped CLI reads at start. A `directory` entry matches itself and everything
    *  under it, at any depth. Absent, nothing in the tree is refused for being read. */
   reads?: readonly LobbyRead[];
+  /** Confirms a separate Git checkout whose startup instructions belong to that checkout. */
+  checkout?: (path: string, stat: FsStats) => boolean;
   /** The resolved lobby the team operates on (`resolveLobby`). Absent, the machine-global lobby
    *  is used — the backward-compatible default for a team that sets neither `entity` nor
    *  `lobby`. The ancestor chain the gate verifies runs from the home down to this path. */
@@ -211,14 +218,14 @@ function readBy(rel: string, reads: readonly LobbyRead[]): readonly string[] {
  *  wherever it sits. A path a shipped CLI reads at start is refused at any depth, naming
  *  the file and those CLIs. Everything else passes. The gate only ever lists and stats:
  *  it opens none of these files, and never follows a name that might be a link. */
-function checkClosedTree(lobby: string, reads: readonly LobbyRead[], fs: FsReader, myUid: number): TreeCheck {
+function checkClosedTree(lobby: string, reads: readonly LobbyRead[], fs: FsReader, myUid: number, checkout?: VerifyLobbyOptions['checkout']): TreeCheck {
   const refuseRead = (rel: string, clis: readonly string[]): TreeCheck => ({
     ok: false, problem: 'startup-read',
     text: `the lobby ${lobby}: ${rel} is read at start by ${cliList(clis)}`,
     words: `the lobby: ${rel} is read at start by ${cliList(clis)}`,
   });
 
-  const walk = (rel: string): TreeCheck | null => {
+  const walk = (rel: string, checkReads: boolean): TreeCheck | null => {
     let entries: string[];
     try {
       entries = fs.readdir(rel === '' ? lobby : join(lobby, rel));
@@ -258,17 +265,18 @@ function checkClosedTree(lobby: string, reads: readonly LobbyRead[], fs: FsReade
       }
       // A directory is walked first, so a file under a read directory is named itself.
       // An empty directory that is itself a read is named after the walk finds nothing.
+      const ownCheckout = checkReads && stat.isDirectory() && checkout?.(full, stat) === true;
       if (stat.isDirectory()) {
-        const down = walk(childRel);
+        const down = walk(childRel, checkReads && !ownCheckout);
         if (down !== null) return down;
       }
-      const clis = readBy(childRel, reads);
+      const clis = checkReads && !ownCheckout ? readBy(childRel, reads) : [];
       if (clis.length) return refuseRead(childRel, clis);
     }
     return null;
   };
 
-  const refused = walk('');
+  const refused = walk('', reads.length > 0);
   if (refused !== null) return refused;
   return { ok: true, files: [] };
 }
@@ -488,7 +496,7 @@ export function verifyLobby(home: string, options?: VerifyLobbyOptions): LobbyGa
     };
   }
 
-  const tree = checkClosedTree(lobby, options?.reads ?? [], fs, myUid);
+  const tree = checkClosedTree(lobby, options?.reads ?? [], fs, myUid, options?.checkout);
   if (!tree.ok) return tree;
 
   const logicalRepo = searchRepo(lobby, fs);
@@ -567,9 +575,9 @@ export type LobbyRefusal = { reason: string; detail: string };
 export function recheckLobby(
   home: string,
   seen: LobbySeen,
-  options?: { getuid?: () => number; fs?: FsReader; reads?: readonly LobbyRead[]; lobby?: string },
+  options?: Omit<VerifyLobbyOptions, 'create'>,
 ): LobbyRefusal | null {
-  const again = verifyLobby(home, { create: false, getuid: options?.getuid, fs: options?.fs, reads: options?.reads, lobby: options?.lobby });
+  const again = verifyLobby(home, { ...options, create: false });
   if (!again.ok) return { reason: again.words, detail: again.text };
   if (!('path' in again)) {
     return { reason: 'the lobby: it is not there any more', detail: `the lobby ${seen.path}: it is not there any more` };

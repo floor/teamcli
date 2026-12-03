@@ -8,6 +8,15 @@ writes nothing. `pull` runs the seat CLI's own pull call in the worktree — the
 declares, with the session id and `--apply` — so a remote session's result lands as a local patch;
 it commits, pushes and creates no branch.
 
+A team whose trusted folders are its protected checkout and its lobby can set `workspace.path` to
+a checkout-relative path that ends in `<lobby>/.worktrees/<team>/{task}`. With `workspace.mode: worktree`
+and a `workspace.base`, `team worktree new <task> --seat <seat>` creates and records a
+linked checkout there without editing trust. Set the seat's `cwd` to that checkout to start it
+there. The lobby startup scan treats a recorded worktree on its recorded Git branch as a separate
+checkout. Its repository instructions stay with it. The scan still checks file ownership and
+symbolic links, and it checks startup files everywhere outside the confirmed checkout.
+
+
 ## Synopsis
 
     team worktree new <task> [--kind <kind>] [--seat <name>] [--session <name>] [--file <path>] [--json]

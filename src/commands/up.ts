@@ -125,7 +125,8 @@ import { inheritedRulesProblem, rulesOf, rulesOriginOf, type RulesOrigin, withRu
 import { withFirstTurn } from '../launch/first-turn.ts';
 import { quietRulesDelivery, rulesFileHash, rulesFileHolds, seatDeliveryOf, typeablePath, writeRulesFile } from '../launch/rules-file.ts';
 import { deliverRules, fileRefusalOf, type Refusal } from '../launch/deliver.ts';
-import { recheckLobby, verifyLobby, type FsReader, type LobbySeen } from '../lobby/gate.ts';
+import { type FsReader, type LobbySeen } from '../lobby/gate.ts';
+import { verifyLaunchLobby as verifyLobby, recheckLaunchLobby as recheckLobby } from '../lobby/launch-gate.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
 import { logLine } from '../log.ts';
 import { hasJsonFlag, planStepsOf, refuse, writeJson, type PlanStep } from '../output/index.ts';
