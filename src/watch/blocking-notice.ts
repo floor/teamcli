@@ -50,7 +50,14 @@ export type BlockingEntry = {
   refusal?: WakeRefusal & { launch: string; since: number; relaunched?: true };
 };
 
-export type BlockingLedger = { v: 1; sessions: Record<string, Record<string, BlockingEntry>> };
+type TokenNotice = { condition: string; resetAt: number | null; workingSince?: number };
+
+export type BlockingLedger = {
+  v: 1;
+  sessions: Record<string, Record<string, BlockingEntry>>;
+  /** Lead-only notices have their own entries: a different provider error cannot replace them. */
+  tokenNotices?: Record<string, Record<string, TokenNotice>>;
+};
 
 export type BlockingSeat = {
   name: string;
@@ -135,6 +142,8 @@ export function foldBlockingReports(
   input: BlockingInput,
 ): BlockingFold {
   const before = JSON.stringify(ledger.sessions[input.session] ?? {});
+  const noticesBefore = JSON.stringify(ledger.tokenNotices?.[input.session] ?? {});
+  const tokens = ledger.tokenNotices?.[input.session] ?? {};
   const held = (ledger.sessions[input.session] ??= {});
   const reports: Report[] = [];
   const logs: string[] = [];
@@ -143,6 +152,22 @@ export function foldBlockingReports(
   const fresh = new Set<string>();
   const observations = new Map(input.seats.map((seat) => [seat.name, seat]));
   for (const report of input.reports) {
+    if (report.tokenResetAt !== undefined) {
+      const seat = report.key.slice('out-of-tokens:'.length);
+      const previous = tokens[seat];
+      if (previous !== undefined) {
+        // If a later redraw supplies a missing reset, retain the original episode.
+        if (previous.resetAt === null) {
+          previous.resetAt = report.tokenResetAt;
+          previous.condition = report.text;
+          continue;
+        }
+        if (report.tokenResetAt === null || report.tokenResetAt === previous.resetAt || report.text === previous.condition) continue;
+      }
+      tokens[seat] = { resetAt: report.tokenResetAt, condition: report.text };
+      reports.push(report);
+      continue;
+    }
     const seat = seatOf(report.key);
     if (seat === null || (report.key.startsWith(REFUSAL_PREFIX) && observations.get(seat)?.refusal === undefined)) {
       reports.push(report);
@@ -221,7 +246,22 @@ export function foldBlockingReports(
     reports.push({ key: `${CLEARED_PREFIX}${seat}`, text: `${seat} is working again`, to: 'operator' });
   }
   if (Object.keys(held).length === 0) delete ledger.sessions[input.session];
-  return { reports, logs, changed: JSON.stringify(ledger.sessions[input.session] ?? {}) !== before };
+  for (const [seat, notice] of Object.entries(tokens)) {
+    const state = observations.get(seat)?.state;
+    if (state === 'wall') delete notice.workingSince;
+    if (notice.resetAt !== null && input.now < notice.resetAt) continue;
+    if (state === 'working') notice.workingSince ??= input.now;
+    const finished = state === 'idle' && notice.workingSince !== undefined;
+    const confirmed = state === 'working' && input.now - (notice.workingSince as number) >= CLEAR_CONFIRM_MS;
+    if (state === 'off' || finished || confirmed) delete tokens[seat];
+  }
+  if (Object.keys(tokens).length > 0) (ledger.tokenNotices ??= {})[input.session] = tokens;
+  else if (ledger.tokenNotices !== undefined) delete ledger.tokenNotices[input.session];
+  return {
+    reports,
+    logs,
+    changed: JSON.stringify(ledger.sessions[input.session] ?? {}) !== before || JSON.stringify(tokens) !== noticesBefore,
+  };
 }
 
 /** Reads the ledger in `dir`, folds this pass into it, and writes it back when it changed. */

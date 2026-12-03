@@ -13,8 +13,10 @@ import {
   CLEAR_CONFIRM_MS,
   readBlockingLedger,
   STILL_HOLDS_MS,
+  walledSeat,
 } from '../src/watch/blocking-notice.ts';
 import type { CheckContext, Report, SeatObservation } from '../src/watch/check.ts';
+import { outOfTokens } from '../src/watch/checks/out-of-tokens.ts';
 import { providerError } from '../src/watch/checks/provider-error.ts';
 import type { Screen } from '../src/watch/screen.ts';
 import { limitContextOf, wallOf } from '../src/quota/limit-reset.ts';
@@ -74,7 +76,8 @@ function watchDir(): string {
 
 /** One watch pass: the check over every seat, then the ledger. */
 function runPass(dir: string, rule: ReturnType<typeof onceRule>, seats: SeatObservation[], now: number) {
-  const reports = seats.flatMap((seat) => providerError.run(seat, rule.ctx));
+  rule.ctx.now = now;
+  const reports = seats.flatMap((seat) => [...providerError.run(seat, rule.ctx), ...outOfTokens.run(seat, rule.ctx)]);
   rule.finish();
   return applyBlockingNotices(dir, { session: 's', reports, seats: seats.map((seat) => blockingSeatOf(seat, new Set())), now });
 }
@@ -82,6 +85,47 @@ function runPass(dir: string, rule: ReturnType<typeof onceRule>, seats: SeatObse
 const T0 = Date.parse('2026-11-28T18:00:00Z');
 const STEP = 30_000;
 const quota = (reports: readonly Report[]) => reports.filter((report) => report.key.startsWith('rate-limit'));
+
+describe('the out-of-tokens notice', () => {
+  const name = 'worker';
+  const reset = '2026-12-06 16:33:28';
+  const tokens = (value: string | null, seat = name): SeatObservation => ({
+    ...wall(seat),
+    vendor: 'zai',
+    role: 'builder',
+    screen: { kind: 'rate limit', reason: 'out of tokens', reset: value === null ? null : { kind: 'at', value } },
+  });
+
+  test('one lead notice names the reset and stays quiet across restarts and redraws', () => {
+    const dir = watchDir();
+    const first = Date.parse('2026-12-03T21:42:48.167Z');
+    const reports = runPass(dir, onceRule(), [tokens(reset), tokens(reset, 'second-worker')], first).reports;
+    expect(reports.map(({ to, text }) => [to, text])).toEqual([
+      ['orchestrator', `worker (zai) is out of tokens, holding a task, resets at ${reset}`],
+      ['orchestrator', `second-worker (zai) is out of tokens, holding a task, resets at ${reset}`],
+    ]);
+
+    expect(walledSeat(dir, 's', name)).toBe(false); // The normal hosted mailbox notice is still enabled.
+    expect(runPass(dir, onceRule(), [wall(name)], first + STEP).reports).toHaveLength(2);
+    for (const [time, screen] of [
+      ['2026-12-03T21:51:39.000Z', { ...idle(name), screen: { kind: 'unknown' } }],
+      ['2026-12-03T21:51:40.579Z', tokens(null)],
+      ['2026-12-03T21:56:40.955Z', tokens(reset)],
+      ['2026-12-04T00:00:00.000Z', { ...tokens(reset), stopped: true, running: false }],
+      ['2026-12-06T08:33:27.999Z', { ...tokens(reset), role: 'reviewer' }],
+    ] as const) {
+      expect(runPass(dir, onceRule(), [screen as SeatObservation], Date.parse(time))).toEqual({ reports: [], logs: [] });
+    }
+
+    // The old screen can stay drawn past its reset. Only a new episode earns another notice.
+    const passed = Date.parse('2026-12-06T08:33:28.000Z');
+    const rule = onceRule();
+    expect(runPass(dir, rule, [tokens(reset)], passed).reports).toEqual([]);
+    const next = '2026-12-13 16:33:28';
+    expect(runPass(dir, rule, [tokens(next)], passed + STEP).reports.map((report) => report.text))
+      .toEqual([`worker (zai) is out of tokens, holding a task, resets at ${next}`]);
+  });
+});
 
 describe('a quota wall is reported once', () => {
   test('two seats on the same wall across ten passes, one flickering to working, are told once each', () => {
