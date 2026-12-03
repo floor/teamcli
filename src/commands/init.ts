@@ -37,7 +37,7 @@ import { ruleRelaxed } from '../security/profile.ts';
 import { admitTeamCreate, approveTeamCreate, createTeamCreateRequest, listApprovalModes, listTeamCreateRules, revokeTeamCreateRule, setApprovalMode } from '../client/team-create.ts';
 import { assertionFile } from '../client-cli.ts';
 import { teamTextTarget, writeTeamText } from '../file/team-text.ts';
-import { readStoredTeamConfig, teamConfigRecordPath } from '../registry/team-config-store.ts';
+import { hasRetiredTeamConfig, readStoredTeamConfig, teamConfigRecordPath } from '../registry/team-config-store.ts';
 import { hostedCommit } from '../host/request-scope.ts';
 import { LEGACY_TREE, STAMPED_TREE } from '../queue/mail-tree.ts';
 import { activate, queuesFolder } from '../queue/floor.ts';
@@ -208,10 +208,10 @@ export function exclude(root: string): string[] {
 
 /** Nothing of an earlier team stands in this root: no state record, no mail in either tree, no
  *  floor. Only then is a new team free of the older processes and old mail activation guards. */
-function holdsNoEarlierTeam(root: string): boolean {
+function holdsNoEarlierTeam(root: string, keepFloor = false): boolean {
   const agents = join(root, '.agents');
   return ![STATE_FILE, 'messages', LEGACY_TREE, STAMPED_TREE].some((name) => existsSync(join(agents, name)))
-    && !existsSync(queuesFolder(root));
+    && (keepFloor || !existsSync(queuesFolder(root)));
 }
 
 /** A new team starts on at-least-once delivery. The team file is already written, so a floor that
@@ -687,6 +687,7 @@ export async function runInit(
   }
   // Read before this run writes anything under .agents.
   const newTeam = !args.flags.has('restore') && fromArchive === undefined && holdsNoEarlierTeam(root);
+  const freshBootstrap = newTeam || (placed !== null && hasRetiredTeamConfig(actionHome, teamIdOf(root), root) && holdsNoEarlierTeam(root, true));
   mkdirSync(dirname(path), { recursive: true });
   const added = exclude(root);
   if (target.kind === 'registry') {
@@ -713,7 +714,7 @@ export async function runInit(
   if (registryHome !== undefined) {
     const written = readTeamConfig(root, { home: registryHome, checkOnly: true });
     if (written.ok) {
-      const protectedHash = newTeam && placed !== null && devOwnerLine !== null && machineLocalFast(actionHome)?.on === true
+      const protectedHash = freshBootstrap && placed !== null && devOwnerLine !== null && machineLocalFast(actionHome)?.on === true
         ? bootstrapProtectedHash(written.root, text) : null;
       const unrecorded = noteTeam(registryHome, root, written.team, 'defined', describeCaller(actor),
         protectedHash !== null && placed !== null ? { bootstrap: { agent: placed.agent, protectedHash } } : {});

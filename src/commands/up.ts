@@ -146,6 +146,7 @@ import { liveLaunchProcesses, liveSeatLaunchLine, type SeatLaunchLine } from '..
 import { proveSeatRebind, rebindRestartedSeats, runSeatRebind } from './up-rebind.ts';
 import { continuityIdOf, continuityIdsOf, recordedSeatContinuity, recordedSeatSession } from '../registry/resume.ts';
 import { getTeam, readTeams, teamIdOf, type TeamRecord } from '../registry/teams.ts';
+import { readStoredTeamConfig } from '../registry/team-config-store.ts';
 import { enterRunMemo, leaveRunMemo } from '../run-memo.ts';
 import { seatSessionName, senderNameModeFor } from '../send/names.ts';
 import { nativePushBindingFor } from '../send/push.ts';
@@ -3071,6 +3072,14 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     return 2;
   }
   const { root } = loaded;
+  // An untouched init can be retired while up is planning. Remember its generation so a
+  // launch under the run lock cannot start a definition retired or recreated in the meantime.
+  const registryDefinition = (() => {
+    try { return loaded.source === 'registry' ? readStoredTeamConfig(sources.home, teamIdOf(root)) : null; }
+    catch { return null; }
+  })();
+  const unusedSkeleton = registryDefinition?.created_by === 'init' && registryDefinition.edited_by === 'init'
+    && registryDefinition.edited_at === registryDefinition.created_at ? registryDefinition : null;
   let team = loaded.team;
   const leftover = imported === null ? leftoverNote(loaded.leftover) : null;
   if (leftover !== null) {
@@ -4539,8 +4548,11 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
   // A caller that already holds the session's run lock (the daemon's restore sweep) passed it
   // in: this run neither takes nor releases it, and the sweep's own release is the one that
   // ends the hold.
-  const runLock = internal?.lockHeld === true ? null : acquireRunLock(dir, session);
+  const skeletonLock = unusedSkeleton !== null && session !== team.session ? acquireRunLock(dir, team.session) : null;
+  const runLock = skeletonLock !== null && 'held' in skeletonLock
+    ? skeletonLock : internal?.lockHeld === true ? null : acquireRunLock(dir, session);
   if (runLock !== null && 'held' in runLock) {
+    if (skeletonLock !== null && 'release' in skeletonLock) skeletonLock.release();
     refuse(io, json, 'up', {
       id: 'up.run-lock',
       message: plainText(runLockText(runLock.held, session, dir, runLock.startedAt)),
@@ -4548,6 +4560,19 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     });
     // exit: up.run-lock
     return 1;
+  }
+  if (unusedSkeleton !== null || (loaded.source === 'registry' && registryDefinition === null)) {
+    let unchanged = false;
+    try {
+      const current = readStoredTeamConfig(sources.home, teamIdOf(root));
+      unchanged = unusedSkeleton !== null && current !== null && current.created_at === unusedSkeleton.created_at
+        && current.text === loaded.text;
+    } catch { /* a missing or unreadable definition cannot be launched */ }
+    if (!unchanged) {
+      runLock?.release();
+      if (skeletonLock !== null && 'release' in skeletonLock) skeletonLock.release();
+      return bootstrapRefusal('the stored skeleton was retired or changed while planning the launch');
+    }
   }
   if (bootstrap !== null) {
     let unchanged = false;
@@ -4560,6 +4585,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     } catch { /* an unreadable record is not a launch authority */ }
     if (!unchanged) {
       runLock?.release();
+      if (skeletonLock !== null && 'release' in skeletonLock) skeletonLock.release();
       return bootstrapRefusal('the bootstrap authority, record or limits changed while planning the launch');
     }
   }
@@ -5808,5 +5834,6 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     return failed ? 1 : 0;
   } finally {
     if (runLock !== null && 'release' in runLock) runLock.release();
+    if (skeletonLock !== null && 'release' in skeletonLock) skeletonLock.release();
   }
 }

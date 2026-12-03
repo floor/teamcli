@@ -13,11 +13,13 @@ import type { OwnerSeatKeyStore } from '../client/owner-seat.ts';
 import { callerOf, describeCaller, detachedRefusal, isOwner } from '../caller.ts';
 import { hasJsonFlag } from '../output/index.ts';
 import type { Command, Io } from '../io.ts';
-import { findTeams, forgetTeam } from '../registry/teams.ts';
+import { findTeams, forgetTeam, isTeamId } from '../registry/teams.ts';
+import { retireUnusedSkeleton } from '../registry/retire-skeleton.ts';
+import type { SessionState } from '../herdr.ts';
 import { devModeOwnerLift } from '../dev_mode.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 
-export const USAGE = `Usage: team forget <id...> [--json]
+export const USAGE = `Usage: team forget <id...> [--unused-skeleton] [--json]
        team forget <id...> --request [--reason <text>] [--json]
        team forget <id...> --approval <request-id> [--json]
 
@@ -25,6 +27,10 @@ Removes every named team from this machine's registry, in one command. Each word
 a project name, or a session name; a word that names more than one team is refused, and so is a
 repeated team. Each team's place in any project record is dropped with it. Panes are not stopped
 and the team file is not deleted. A bad word removes nothing.
+
+--unused-skeleton takes one team id from that checkout. A placed lead in local-fast
+may retire its untouched init definition and empty registry row, within the same
+root scope as init, if there has been no launch and there are no grants.
 
 The owner runs it from a terminal outside herdr, and a charter never refuses that run. A charter
 admits anyone else only when it covers every team being forgotten, not the caller's folder. --request records every id as one request
@@ -39,13 +45,13 @@ Exits 0 when the records are removed or a request is recorded, 1 when it is refu
 is not there, 2 when the invocation can't be read.
 `;
 
-export type ForgetSources = { home?: string; now?: () => Date; ownerSeatStore?: OwnerSeatKeyStore };
+export type ForgetSources = { home?: string; now?: () => Date; ownerSeatStore?: OwnerSeatKeyStore; sessionState?: (name: string) => SessionState | null };
 
 export const forget: Command = (argv, io) => runForget(argv, io);
 export default forget;
 
 export async function runForget(argv: string[], io: Io, sources: ForgetSources = {}): Promise<number> {
-  const args = readArgs(argv, ['approval', 'reason'], ['json', 'request']);
+  const args = readArgs(argv, ['approval', 'reason'], ['json', 'request', 'unused-skeleton']);
   const json = hasJsonFlag(argv);
   if (args.error || args.rest.length === 0) {
     io.stderr(`team forget: ${args.error ?? 'a team id is required'}\n${USAGE}`);
@@ -54,6 +60,18 @@ export async function runForget(argv: string[], io: Io, sources: ForgetSources =
   }
   const keys = args.rest;
   const home = sources.home ?? homedir();
+  if (args.flags.has('unused-skeleton')) {
+    const id = keys[0]!;
+    if (keys.length !== 1 || !isTeamId(id) || args.flags.has('request')
+      || args.values.approval !== undefined || args.values.reason !== undefined) {
+      return refused(io, json, '--unused-skeleton takes one team id and no approval flags');
+    }
+    const retired = retireUnusedSkeleton(home, id, io, sources.sessionState);
+    if (!retired.ok) return refused(io, json, retired.why);
+    if (json) io.stdout(`${JSON.stringify({ format: 1, forgot: [{ id, project: retired.project }] })}\n`);
+    else io.stdout(`team forget: retired unused skeleton ${id} (${retired.project}); run team init from the placed lead's pane\n`);
+    return 0;
+  }
   const now = sources.now?.() ?? new Date();
   const seatSources = { home, now: () => now, ...(sources.ownerSeatStore ? { ownerSeatStore: sources.ownerSeatStore } : {}) };
   const caller = callerOf(io);
