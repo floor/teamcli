@@ -423,6 +423,8 @@ export type SessionState = {
    * its `id` and `last_active` when relaunched, while `seats` holds only active runtime records.
    */
   retained_seats?: Record<string, RetainedSeat>;
+  /** Private Claude folders published by a launch before it submitted a command. */
+  prepared_lobby_folders?: Record<string, string>;
   /** Folder fingerprints from fresh Claude launches whose unready workspace was closed. */
   closed_lobby_folders?: Record<string, {
     fingerprint: string; shell: number; processes: number[];
