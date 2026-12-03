@@ -20,6 +20,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { shellQuote } from '../profiles/profile.ts';
 import { stableHookPath } from '../daemon/runtime-entry.ts';
+import { FAILED_SEAT_GUARD, installSeatProgram, seatRunner, SEAT_GUARD } from './seat-program.ts';
 import { ACTIONS_COMMANDS_DEFAULT, type ActionsCommand } from '../policy/types.ts';
 
 /** The command classes the guard denies. One rule name and one line of guidance each. */
@@ -969,11 +970,15 @@ export type CommandGuardContext = { project: string; root: string; home: string 
  * be named; the settings file then carries no guard.
  */
 export function commandGuardHookCommand(context: CommandGuardContext, session: string, seat: string): string | null {
-  const script = commandGuardScriptPath();
-  if (script === null) return null;
+  const runner = seatRunner(context.home);
+  const source = runner.entry.endsWith('.ts');
+  const program = source ? commandGuardScriptPath() : runner.entry;
+  if (program === null) return null;
+  if (!source && !installSeatProgram(context.home)) return FAILED_SEAT_GUARD;
   return [
-    shellQuote(process.execPath),
-    shellQuote(script),
+    shellQuote(runner.command),
+    shellQuote(program),
+    ...(source ? [] : [SEAT_GUARD]),
     '--project', shellQuote(context.project),
     '--root', shellQuote(context.root),
     '--home', shellQuote(context.home),
@@ -985,6 +990,7 @@ export function commandGuardHookCommand(context: CommandGuardContext, session: s
 /** True when the hook script this build would name is there: a settings file that names a
  *  missing script would make every Bash call report a broken hook. */
 export function commandGuardAvailable(): boolean {
+  if (!fileURLToPath(import.meta.url).endsWith('.ts')) return true;
   const script = commandGuardScriptPath();
   return script !== null && existsSync(script);
 }

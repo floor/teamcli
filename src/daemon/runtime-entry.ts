@@ -23,6 +23,11 @@ const MAX_RECORD_BYTES = 65_536;
  *  copy can share this name, and the cleanup that removes copies leaves it alone. */
 export const INSTALLED_PROGRAM_FILE = 'installed-program.json';
 
+/** Retained runtime folders are named by the digest of the program they hold. */
+export function namesRuntimeCopy(path: string): boolean {
+  return /(^|[\\/])daemon-runtime[\\/][0-9a-f]{64}(?=[\\/]|$)/.test(path);
+}
+
 /** The installed program a runtime copy was made from: the package root the copy reproduces and
  *  the entry the unit would run in place of the copy. */
 export type InstalledProgram = { format: 1; entry: string; root: string };

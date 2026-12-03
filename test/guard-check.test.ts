@@ -45,7 +45,7 @@ function world() {
 describe('the guard a settings file runs', () => {
   test('the installed build is current; a runtime copy, a gone script and no guard are named', () => {
     const at = world();
-    const run = (script: string) => `/usr/bin/node ${script} --project floor --root /r --home /h --session floor --seat orchestrator`;
+    const run = (script: string) => `/bin/sh ${script} --project floor --root /r --home /h --session floor --seat orchestrator`;
     expect(guardHookProblem(at.file('ok', settings(run(at.installed))), at.home)).toBeNull();
     expect(guardHookProblem(at.file('copy', settings(run(at.copy))), at.home)).toEqual({ kind: 'runtime-copy', script: at.copy });
     expect(guardHookProblem(at.file('gone', settings(run(join(at.home, 'gone', 'command-guard-hook.js')))), at.home)?.kind).toBe('missing-script');
@@ -56,9 +56,14 @@ describe('the guard a settings file runs', () => {
   test('a quoted interpreter and script are read as the words shellQuote wrote', () => {
     const at = world();
     const spaced = join(at.home, 'my lib', 'command-guard-hook.js');
+    const interpreter = join(at.home, 'my bin', 'bun');
     mkdirSync(join(spaced, '..'), { recursive: true });
     writeFileSync(spaced, '');
-    expect(guardHookProblem(at.file('quoted', settings(`'/opt/my node' '${spaced}' --seat x`)), at.home)).toBeNull();
+    const path = at.file('quoted', settings(`'${interpreter}' '${spaced}' --seat x`));
+    expect(guardHookProblem(path, at.home)).toEqual({ kind: 'missing-interpreter', script: interpreter });
+    mkdirSync(join(interpreter, '..'), { recursive: true });
+    writeFileSync(interpreter, '');
+    expect(guardHookProblem(path, at.home)).toBeNull();
   });
 
   test('the running seat\'s file is the TeamCLI file its launch line names, else the one on disk; never a wrapper\'s own', () => {
@@ -104,8 +109,8 @@ describe('the seats a check and the watch name', () => {
     // 2026-11-14 names the installed build; its CLI started 2026-11-28 02:30Z, restored by the host,
     // and its recorded line names no settings file. The shape is that real file's.
     const at = world();
-    const legacyCommand = `/opt/homebrew/Cellar/node/26.8.1/bin/node ${at.copy} --project floor --root /work/floor --home ${at.home} --session floor --seat orchestrator`;
-    const machine = at.file('machine', settings(`/opt/homebrew/Cellar/node/26.8.1/bin/node ${at.installed} --project floor --root /work/floor --home ${at.home} --session floor --seat orchestrator`));
+    const legacyCommand = `node ${at.copy} --project floor --root /work/floor --home ${at.home} --session floor --seat orchestrator`;
+    const machine = at.file('machine', settings(`node ${at.installed} --project floor --root /work/floor --home ${at.home} --session floor --seat orchestrator`));
     const legacy = at.file('legacy', settings(legacyCommand));
     const times: Record<string, number> = { [machine]: Date.parse('2026-11-14T15:43:00Z'), [legacy]: Date.parse('2026-11-02T04:00:00Z') };
     const read = (cliStart: number) => guardProblemsOf({
@@ -198,8 +203,12 @@ seats:
     const file = cliHookSettingsPath(join(root, '.agents'), 'acme', 'lead')!;
     mkdirSync(join(file, '..'), { recursive: true });
     writeFileSync(file, settings(`node ${copy} --seat lead`));
+    const inbox = join(home, 'removed', 'dist', 'cli.js');
+    writeFileSync(join(root, '.mcp.json'), JSON.stringify({
+      mcpServers: { 'team-inbox': { command: '/bin/sh', args: [inbox, 'mcp', 'serve', '--seat', 'lead', '--session', 'acme'] } },
+    }));
     updateState(join(root, '.agents'), (state) => {
-      state.sessions.acme = { seats: { lead: { stage: 'ready', pane: 'w1:p1', workspace: 'w1', launch_line: `claude --model claude-opus-5-5 --settings ${file}` } }, worktrees: {} } as never;
+      state.sessions.acme = { seats: { lead: { stage: 'ready', pane: 'w1:p1', workspace: 'w1', start_cwd: root, launch_line: `claude --model claude-opus-5-5 --settings ${file}` } }, worktrees: {} } as never;
     });
     const io = testIo(root, { kind: 'owner' });
     runTeamCheck({ file: '.agents/team.yaml' }, io, {
@@ -212,6 +221,7 @@ seats:
     const out = `${io.out}${io.err}`;
     // The check prints the home as `~`.
     expect(out).toContain(`lead: its command guard runs a retained daemon runtime copy (${copy.replace(home, '~')}), not the installed build`);
+    expect(out).toContain(`lead: its team inbox names a file that is gone (${inbox.replace(home, '~')})`);
     expect(out).toContain('relaunch this seat: team restart lead');
   });
 });
