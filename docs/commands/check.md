@@ -411,7 +411,8 @@ the existing session journal's launch-time checksum. Older launches without the 
 `no baseline`. The output labels journal evidence `recorded by the launch, not sealed`.
 A process running as the same operating-system account can rewrite the record, including the
 baseline checksum. JSON carries the same evidence in `containment`, with the label in
-`record_notice`. Containment rows are diagnostic and do not affect the exit code.
+`record_notice`. The host wall reads `unverified` in text and in `host_wall` until the
+launcher can supply live proof. Containment rows are diagnostic and do not affect the exit code.
 
 | Outcome | What is printed | Exit |
 | --- | --- | --- |
@@ -498,9 +499,9 @@ note: claude-keeper: no cross-session socket is live, so sends go to its drop fo
 note: claude-beacon: no cross-session socket is live, so sends go to its drop folder; its delivery class is pull-on-turn — claude-beacon reads it at its next turn, and nothing here gives it one (pull-only)
 note: worker: no cross-session socket is live, so sends go to its drop folder; its delivery class is pull-on-turn — worker reads it at its next turn, and nothing here gives it one (pull-only)
 note: watch: the recorded process 4242 is gone; the daemon health cannot say whether a hosted watch owns the route
-claude-keeper: containment preview, start ".", folders none declared, mode bypass from profile
-claude-beacon: containment preview, start ".", folders none declared, mode bypass from profile
-worker: containment preview, start ".", folders none declared, mode bypass from profile
+claude-keeper: containment preview, start ".", folders none declared, mode bypass from profile, host wall unverified
+claude-beacon: containment preview, start ".", folders none declared, mode bypass from profile, host wall unverified
+worker: containment preview, start ".", folders none declared, mode bypass from profile, host wall unverified
 difference: entity "lab" declares no owner-reply-to policy
   repair: team policy set entity owner-reply-to claude-keeper@beacon --entity lab --dry-run
   who: the owner
@@ -523,9 +524,9 @@ note: claude-keeper: no cross-session socket is live, so sends go to its drop fo
 note: claude-beacon: no cross-session socket is live, so sends go to its drop folder; its delivery class is pull-on-turn — claude-beacon reads it at its next turn, and nothing here gives it one (pull-only)
 note: worker: no cross-session socket is live, so sends go to its drop folder; its delivery class is pull-on-turn — worker reads it at its next turn, and nothing here gives it one (pull-only)
 note: watch: the recorded process 4242 is gone; the daemon health cannot say whether a hosted watch owns the route
-claude-keeper: containment preview, start ".", folders none declared, mode bypass from profile
-claude-beacon: containment preview, start ".", folders none declared, mode bypass from profile
-worker: containment preview, start ".", folders none declared, mode bypass from profile
+claude-keeper: containment preview, start ".", folders none declared, mode bypass from profile, host wall unverified
+claude-beacon: containment preview, start ".", folders none declared, mode bypass from profile, host wall unverified
+worker: containment preview, start ".", folders none declared, mode bypass from profile, host wall unverified
 difference: entity "lab" declares no owner-reply-to policy
   repair: team policy set entity owner-reply-to claude-keeper@beacon --entity lab --dry-run
   who: the owner

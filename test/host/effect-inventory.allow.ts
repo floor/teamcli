@@ -56,6 +56,8 @@ export const READS: Record<string, string> = {
   'src/send/push-adapters/relay-runtime.ts#runtimeRelayCapabilities relay.capabilities': 'relay capabilities: a pure table lookup',
   'src/send/session-cli.ts#originRepoOf node:child_process.spawnSync': 'git remote read',
   // The host's and the client's own bookkeeping, not a hosted line's effect.
+  'src/containment/seat-mail.ts#callSeatMail Bun.connect': 'scratch seat CLI entry only, before ordinary dispatch',
+  'src/containment/seat-mail.ts#serveSeatMail Bun.listen': 'host scratch launch staging, outside the hosted command',
   'src/host/client.ts#tryHost Bun.connect': 'runs in the client process, never in a hosted line',
   'src/host/run.ts#runHostedLine process.chdir': "the host sets the client's cwd for the line and restores its own",
   'src/host/server.ts#liveListener Bun.connect': "the host's own stale-socket probe, before any request",
@@ -66,6 +68,7 @@ export const READS: Record<string, string> = {
 
 /** Raw file-changing `node:fs` imports allowed in the closure, with the reason. */
 export const RAW_FS: Record<string, string> = {
+  'src/containment/seat-mail.ts: chmodSync from node:fs': 'private staged socket mode before the scratch seat is released',
   'src/host/main.ts: appendFileSync from node:fs': "the host's own log, outside the line's effects",
   'src/host/server.ts: chmodSync from node:fs': "the host's own socket mode, before any request",
   'src/host/server.ts: unlinkSync from node:fs': "the host's own stale socket, before any request or at close",
