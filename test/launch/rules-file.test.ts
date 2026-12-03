@@ -582,7 +582,7 @@ describe("the read sentences follow the seat's CLI", () => {
     '- At the end of every turn, run `team drops --read --seat codex-acme` and act on what it prints.',
     '- Never run `team grant`, `team delegate` or `team revoke`, and never edit `trust:` in the team file.',
     '- In a protected checkout, never switch the branch, reset or commit.',
-    '- Create scratch files only under `$TMPDIR`. Use `mktemp -d "$TMPDIR/name.XXXXXX"` or, on macOS, `mktemp -d -t name`. Never give `mktemp` a relative template.',
+    '- Create scratch files only under `$TMPDIR`. Use `mktemp -d "$TMPDIR/name.XXXXXX"`. Never give `mktemp` a relative template.',
     '- Run the tests your change touches, not the whole suite.',
     '- Run a script with its interpreter; never chmod, chown, sudo or recursive rm.',
     '- Your signature in a commit message, as a trailer, in a last paragraph of its own that holds trailers only: Agent: GPT-6 Sol · implementer',

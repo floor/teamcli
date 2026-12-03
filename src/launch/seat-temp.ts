@@ -5,7 +5,7 @@ import { mkdirSync, rm } from '../host/guarded-fs.ts';
 import { shellQuote } from '../profiles/profile.ts';
 import { readShellWords } from './shell-words.ts';
 
-export const SCRATCH_RULE = 'Create scratch files only under `$TMPDIR`. Use `mktemp -d "$TMPDIR/name.XXXXXX"` or, on macOS, `mktemp -d -t name`. Never give `mktemp` a relative template.';
+export const SCRATCH_RULE = 'Create scratch files only under `$TMPDIR`. Use `mktemp -d "$TMPDIR/name.XXXXXX"`. Never give `mktemp` a relative template.';
 
 export type SeatTemp = { home: string; root: string; path: string };
 
