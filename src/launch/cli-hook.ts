@@ -34,7 +34,9 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SEAT_NAME } from '../file/sections/seats.ts';
 import { inboundPolicyOf, wrapperInboundOf, type CrossSessionInbound } from './declaration.ts';
-import { stableHookPath } from '../daemon/runtime-entry.ts';
+import { namesRuntimeCopy, stableHookPath } from '../daemon/runtime-entry.ts';
+export { namesRuntimeCopy } from '../daemon/runtime-entry.ts';
+import { installSeatProgram, seatRunner } from './seat-program.ts';
 import type { CliHookReading } from '../labels/state.ts';
 import { cliWordList, profileFor, shellQuote, supportsCliHook } from '../profiles/profile.ts';
 import { STATE_FILE, emptySession, readState, updateState } from '../state.ts';
@@ -274,8 +276,9 @@ export function hookRunnerFor(here: string, home: string = homedir()): string | 
 }
 
 /** This install's own CLI entry for a hook command. */
-function cliRunner(): string | null {
-  return hookRunnerFor(fileURLToPath(import.meta.url));
+function cliRunner(home = homedir()): string | null {
+  const runner = seatRunner(home);
+  return `${shellQuote(runner.command)} ${shellQuote(runner.entry)}`;
 }
 
 /**
@@ -651,13 +654,6 @@ function settingsBefore(path: string): {
   return { text, word: wordIn(text), mode: held.mode & 0o777, atime: held.atime, mtime: held.mtime };
 }
 
-/** Whether one path lies inside a retained daemon runtime copy: a `daemon-runtime/<64-hex>`
- *  folder. A command naming one is the command a later install may remove, so a refresh never
- *  writes another one, and `team check` names the files that still hold one. */
-export function namesRuntimeCopy(path: string): boolean {
-  return /(^|[\\/])daemon-runtime[\\/][0-9a-f]{64}(?=[\\/]|$)/.test(path);
-}
-
 /** This build's CLI entry, the file a hook command this process writes would name. */
 function ownEntry(): string {
   const here = fileURLToPath(import.meta.url);
@@ -818,7 +814,8 @@ function writeCliHooks(
   if (!hooksFoldersFor(dir, folder).every((each) => ensureFolder(each)) || !ensureFolder(join(dir, 'seat-state'))
     || !ensureFolder(states)) return {};
   const guarded = guard !== undefined && commandGuardAvailable();
-  const cli = runner === undefined ? cliRunner() : runner;
+  const home = guard?.home ?? homedir();
+  const cli = runner === undefined ? (installSeatProgram(home) ? cliRunner(home) : null) : runner;
   const launches = new Map(seats.map((seat) => [seat.name, seat.launch]));
   const byName = new Map(seats.map((seat) => [seat.name, seat]));
   const landed: Record<string, string> = {};

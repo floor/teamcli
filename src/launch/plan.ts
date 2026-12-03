@@ -4,7 +4,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { ownStartFolderProblem, type StartFolder, type OwnStartFolderInput } from '../worktree/place.ts';
 import { DISPLAY_AGENT_SOURCE, type PaneProcesses } from '../herdr.ts';
 import { MAIL_FIRST_TURN } from './rules-file.ts';
-import { selfRunner } from '../mcp/register.ts';
+import { seatRunner } from './seat-program.ts';
 import { channelLaunchFallback, channelStart, claudeChannelSeat, type ChannelLaunchScope } from '../mcp/launch-config.ts';
 import { channelLaunchEnabled, withoutChannel } from '../mcp/channel.ts';
 import { isLeadSeat } from '../file/sections/lead.ts';
@@ -2012,7 +2012,7 @@ export function upPlan(input: UpInput): Step[] {
     const launchLine = (line: string, prompt: string | undefined, warn: (text: string) => void) => launchCommandOrRefusal(profile, line, seat.rules, input.cliHooks?.[seat.name], {
       seat: seat.name,
       session,
-      ...selfRunner(),
+      ...seatRunner(input.home),
       ...(input.teamFile === undefined ? {} : { file: input.teamFile }),
       ...(input.briefEpochs?.[seat.name] === undefined ? {} : { epoch: input.briefEpochs[seat.name] }),
     }, seat.sessionName, {

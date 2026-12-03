@@ -14,7 +14,8 @@
 // and a caller that does not pass as one of the three gets one fixed sentence and nothing else,
 // whatever failed underneath — a loader error, a refused standing, herdr's silence, an aimed flag
 // and every caller detail among them (the two-phase rule, §4).
-import { guardProblemsOf } from '../launch/guard-check.ts';
+import { guardProblemsOf, missingTurnHookFiles, seatSettingsPath } from '../launch/guard-check.ts';
+import { missingInboxFiles } from './inbox-program.ts';
 import { cliHookLegacySettingsPath, cliHookSettingsPath } from '../launch/cli-hook.ts';
 import { existsSync, readdirSync, readSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -753,6 +754,7 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
     ...seatCwdDifferences(team, state, root),
     ...featureDifferences(team, state, desktopOf),
     ...guardHookDifferences(team, state, live, dir, session, sources.home ?? homedir()),
+    ...inboxProgramDifferences(team, state, live, sources.home ?? homedir()),
     ...unmanagedCodexServerDifferences(team, state, live, dir, session, continuityIds, sources, desktopOf),
     ...rosterDifferences(team, state, live, root, sources.home),
     ...registryDifferences(team, root, sources.home),
@@ -2042,6 +2044,7 @@ function labelDrifts(
  *  (src/launch/guard-check.ts). The file is the one the seat's recorded launch line names, else
  *  the one TeamCLI wrote for it; a seat on its own line's settings alone is not read. */
 function guardHookDifferences(team: TeamFile, state: SessionState, live: Live, dir: string, session: string, home: string): Difference[] {
+  const settingsOf = (seat: string) => [cliHookSettingsPath(dir, session, seat), cliHookLegacySettingsPath(dir, session, seat)];
   const found = guardProblemsOf({
     seats: team.seats,
     launchLineOf: (seat) => state.seats[seat]?.launch_line,
@@ -2050,13 +2053,48 @@ function guardHookDifferences(team: TeamFile, state: SessionState, live: Live, d
       return starts === undefined || starts.length === 0 ? undefined : Math.min(...starts);
     },
     running: (seat) => live.agents.some((agent) => agent.name === seat),
-    settingsOf: (seat) => [cliHookSettingsPath(dir, session, seat), cliHookLegacySettingsPath(dir, session, seat)],
+    settingsOf,
     home,
   });
-  return Object.entries(found).map(([seat, { words }]) => ({
+  const differences: Difference[] = Object.entries(found).map(([seat, { words }]) => ({
     what: words.slice(0, words.lastIndexOf('; relaunch this seat')),
     repair: `relaunch this seat: team restart ${seat}`,
   }));
+  for (const seat of team.seats) {
+    if (seat.human || seat.stopped || !live.agents.some((agent) => agent.name === seat.name)) continue;
+    const settings = seatSettingsPath(state.seats[seat.name]?.launch_line, settingsOf(seat.name));
+    if (settings === null) continue;
+    const guard = found[seat.name]?.problem;
+    for (const path of missingTurnHookFiles(settings, home)) {
+      if (guard !== undefined && 'script' in guard && guard.script === path) continue;
+      differences.push({
+        what: `${seat.name}: its turn hook names a file that is gone (${plainLine(path)})`,
+        repair: `relaunch this seat: team restart ${seat.name}`,
+      });
+    }
+  }
+  return differences;
+}
+
+function inboxProgramDifferences(team: TeamFile, state: SessionState, live: Live, home: string): Difference[] {
+  const found: Difference[] = [];
+  for (const seat of team.seats) {
+    if (seat.human || seat.stopped) continue;
+    const agent = live.agents.find((agent) => agent.name === seat.name);
+    if (agent === undefined) continue;
+    const held = state.seats[seat.name];
+    const cwd = recordedStartFolder(held) ?? agent.cwd ?? undefined;
+    const inbox = profileFor(seat.cli)?.mcpInbox;
+    const files = missingInboxFiles({
+      cli: seat.cli, seat: seat.name, home, cwd, launch: held?.launch_line,
+      registered: inbox?.add && !inbox.target ? state.registered_inboxes?.[seat.name] : undefined,
+    });
+    for (const path of files) found.push({
+      what: `${seat.name}: its team inbox names a file that is gone (${plainLine(path)})`,
+      repair: `relaunch this seat: team restart ${seat.name}`,
+    });
+  }
+  return found;
 }
 
 function featureDifferences(team: TeamFile, state: SessionState, desktopOf: (seat: string) => boolean = () => true): Difference[] {

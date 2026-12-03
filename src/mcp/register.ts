@@ -28,8 +28,9 @@ import { fileURLToPath } from 'node:url';
 import { readTeamConfig } from '../file/team-config.ts';
 import { currentBriefClaim } from '../launch/general-brief.ts';
 import { fillInboxPlace, inboxEntryName, profileFor, type InboxPlace } from '../profiles/profile.ts';
+import { installSeatProgram, seatRunner } from '../launch/seat-program.ts';
 import { registeredRootOf, type RegisteredRoot } from '../registry/teams.ts';
-import { readState } from '../state.ts';
+import { readState, updateState } from '../state.ts';
 import { hostedCommit } from '../host/request-scope.ts';
 
 /** A registration's outcome: made, or refused with the reason the seat's line carries. */
@@ -116,7 +117,10 @@ export function registerInbox(input: {
 }): InboxRegistration | null {
   const profile = profileFor(input.cli);
   const block = profile?.mcpInbox;
-  if (!profile || !block || (block.add === null && block.file === null)) return null;
+  if (!profile || !block) return null;
+  const home = input.home ?? homedir();
+  if (!installSeatProgram(home)) return { ok: false, reason: 'the stable seat program could not be installed' };
+  if (block.add === null && block.file === null) return null;
   let folder: string;
   try {
     folder = lstatSync(input.cwd).isDirectory() ? input.cwd : '';
@@ -158,7 +162,7 @@ export function registerInbox(input: {
     // The runtime the seat's brief was delivered under: a server registered with it serves only
     // that delivery. Absent when the state holds no claim this run wrote.
     ...(epoch === undefined ? {} : { epoch }),
-    ...selfRunner(),
+    ...seatRunner(home),
   };
   const target = block.file ?? block.target;
   const run = input.run ?? ((command, argv) => runIn(folder)(command, argv));
@@ -167,7 +171,17 @@ export function registerInbox(input: {
     // the seat's folder to protect or to read back. The command's own exit is the answer
     // (measured on agy 1.4.12: `agy mcp add <name> ...` exits 0 and writes exactly that entry).
     const result = run(profile.binary, addWords(block.add!, place), folder);
-    return result.code === 0 ? { ok: true } : { ok: false, reason: addRefusal(profile.binary, result.code) };
+    if (result.code !== 0) return { ok: false, reason: addRefusal(profile.binary, result.code) };
+    try {
+      updateState(dirname(loaded.path), (state) => {
+        const held = state.sessions[place.session];
+        if (held !== undefined) (held.registered_inboxes ??= {})[place.seat] = {
+          command: place.command,
+          args: [place.entry, ...inboxServeArgs(place.seat, place.session, place.file, place.epoch)],
+        };
+      });
+    } catch { /* The registration succeeded. A missing observation cannot undo it. */ }
+    return { ok: true };
   }
   const refused = ignoreProblem(folder, target);
   if (refused !== null) return { ok: false, reason: refused };

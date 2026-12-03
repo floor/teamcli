@@ -11,11 +11,14 @@
 // The repair is the same for both: relaunch the seat, and its new file names the installed guard.
 // The reading names paths only; the command's other words (project, seat) are not reported.
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { resolve, sep } from 'node:path';
+import { isAbsolute, resolve, sep } from 'node:path';
 import { daemonRuntimeRoot } from '../daemon/paths.ts';
+import { FAILED_SEAT_GUARD, seatProgramPath, SEAT_GUARD } from './seat-program.ts';
 
 export type GuardProblem =
   | { kind: 'no-guard' }
+  | { kind: 'unavailable-guard' }
+  | { kind: 'missing-interpreter'; script: string }
   | { kind: 'missing-script'; script: string }
   | { kind: 'runtime-copy'; script: string };
 
@@ -28,26 +31,58 @@ function words(command: string): string[] {
 }
 
 /** The guard script a settings file's PreToolUse hook runs, or null when it carries none. */
-export function guardScriptOf(settings: string): string | null {
+function guardProgramOf(settings: string, home?: string): { interpreter: string; script: string } | null {
+  for (const command of hookCommands(settings, ['PreToolUse'])) {
+    const argv = words(command);
+    if (home !== undefined && argv[1] === seatProgramPath(home) && argv[2] === SEAT_GUARD) {
+      return { interpreter: argv[0]!, script: argv[1] };
+    }
+    const script = argv.find((word) => /command-guard-hook\.(?:js|ts)$/.test(word));
+    if (script !== undefined) return { interpreter: argv[0]!, script };
+  }
+  return null;
+}
+
+function hookCommands(settings: string, events: readonly string[]): string[] {
   let parsed: unknown;
   try {
     parsed = JSON.parse(settings);
   } catch {
-    return null;
+    return [];
   }
-  const entries = (parsed as { hooks?: { PreToolUse?: unknown } } | null)?.hooks?.PreToolUse;
-  if (!Array.isArray(entries)) return null;
-  for (const entry of entries) {
-    const hooks = (entry as { hooks?: unknown } | null)?.hooks;
-    if (!Array.isArray(hooks)) continue;
-    for (const hook of hooks) {
-      const command = (hook as { command?: unknown } | null)?.command;
-      if (typeof command !== 'string') continue;
-      const script = words(command).find((word) => /command-guard-hook\.(?:js|ts)$/.test(word));
-      if (script !== undefined) return script;
+  const config = (parsed as { hooks?: Record<string, unknown> } | null)?.hooks;
+  const commands: string[] = [];
+  for (const event of events) {
+    const entries = config?.[event];
+    if (!Array.isArray(entries)) continue;
+    for (const entry of entries) {
+      const hooks = (entry as { hooks?: unknown } | null)?.hooks;
+      if (!Array.isArray(hooks)) continue;
+      for (const hook of hooks) {
+        const command = (hook as { command?: unknown } | null)?.command;
+        if (typeof command === 'string') commands.push(command);
+      }
     }
   }
-  return null;
+  return commands;
+}
+
+/** Only TeamCLI's generated presence and drop-read commands use these fixed argv shapes. */
+export function missingTurnHookFiles(settingsPath: string, home: string): string[] {
+  let settings: string;
+  try { settings = readFileSync(settingsPath, 'utf8'); } catch { return []; }
+  const found = new Set<string>();
+  for (const command of hookCommands(settings, ['UserPromptSubmit', 'Stop', 'SessionStart', 'Notification'])) {
+    const [interpreter, script, action, option] = words(command.startsWith('ctx=$(') ? command.slice(6) : command);
+    if (script === undefined || (script !== seatProgramPath(home) && !/\/cli\.(?:js|ts)$/.test(script))) continue;
+    if (action !== 'presence-hook' && !(action === 'drops' && option === '--read')) continue;
+    for (const path of [interpreter, script]) if (path !== undefined && isAbsolute(path) && !existsSync(path)) found.add(path);
+  }
+  return [...found];
+}
+
+export function guardScriptOf(settings: string): string | null {
+  return guardProgramOf(settings)?.script ?? null;
 }
 
 /** What is wrong with the guard a seat's settings file runs, or null when it runs a script outside
@@ -59,12 +94,14 @@ export function guardHookProblem(settingsPath: string, home: string, exists: (pa
   } catch {
     return { kind: 'no-guard' };
   }
-  const script = guardScriptOf(text);
-  if (script === null) return { kind: 'no-guard' };
+  const program = guardProgramOf(text, home);
+  if (program === null) return hookCommands(text, ['PreToolUse']).includes(FAILED_SEAT_GUARD)
+    ? { kind: 'unavailable-guard' } : { kind: 'no-guard' };
   const runtime = resolve(daemonRuntimeRoot(home));
-  const absolute = resolve(script);
+  const absolute = resolve(program.script);
   if (absolute === runtime || absolute.startsWith(`${runtime}${sep}`)) return { kind: 'runtime-copy', script: absolute };
   if (!exists(absolute)) return { kind: 'missing-script', script: absolute };
+  if (isAbsolute(program.interpreter) && !exists(program.interpreter)) return { kind: 'missing-interpreter', script: program.interpreter };
   return null;
 }
 
@@ -74,7 +111,11 @@ export function guardProblemWords(seat: string, problem: GuardProblem): string {
     ? `its command guard runs a retained daemon runtime copy (${problem.script}), not the installed build`
     : problem.kind === 'missing-script'
       ? `its command guard names a script that is gone (${problem.script})`
-      : 'its settings file carries no command guard';
+      : problem.kind === 'missing-interpreter'
+        ? `its command guard names an interpreter that is gone (${problem.script})`
+        : problem.kind === 'unavailable-guard'
+          ? 'its stable command guard could not be installed'
+          : 'its settings file carries no command guard';
   return `${seat}: ${what}; relaunch this seat (team restart ${seat})`;
 }
 

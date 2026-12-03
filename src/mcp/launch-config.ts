@@ -22,9 +22,9 @@ import { readState, updateState } from '../state.ts';
 import { readAgentsComplete } from '../registry/agents.ts';
 import { readStoreSessions, sessionsPath } from '../sessions/registry.ts';
 import { CHANNEL_SERVER } from './channel.ts';
-import { inboxServeArgs, selfRunner } from './register.ts';
-import { namesRuntimeCopy } from '../launch/cli-hook.ts';
-import { readInstalledProgram } from '../daemon/runtime-entry.ts';
+import { inboxServeArgs } from './register.ts';
+import { installSeatProgram, seatRunner } from '../launch/seat-program.ts';
+import { namesRuntimeCopy } from '../daemon/runtime-entry.ts';
 import { addJsonName, setJsonValue } from './json-text.ts';
 import { ownersPrivateGroup, systemAccountRecords, type AccountRecords } from './private-group.ts';
 
@@ -371,6 +371,7 @@ export type ChannelDocument = ReturnType<typeof channelDocument>;
 export type ChannelWrite = { doc: ChannelDocument; text: string | undefined };
 export type ChannelPairPlan = {
   cwd: string;
+  home?: string;
   privateFolder: boolean;
   folder: Seen;
   approvalFolder: Seen | null;
@@ -378,21 +379,13 @@ export type ChannelPairPlan = {
 };
 export type ChannelPairScope = {
   root: string; seat: string; session: string; cwd: string; epoch?: string; previousSession?: string;
-  /** The home whose installed-program record names the stable entry, when this run's own CLI is
-   *  a retained daemon runtime copy (`team mcp setup` run by a daemon-hosted step). */
+  /** The account that owns the stable seat program. */
   home?: string;
 };
 
 /** The stable CLI entry a checkout pair names (the Claude adapter §5): this run's own, unless it is
  *  a retained daemon runtime copy, which a later install may remove; then the installed program
  *  the copy was made from. Null when the copy names no installed program. */
-export function stablePairRunner(home: string | undefined): { command: string; entry: string } | null {
-  const runner = selfRunner();
-  if (!namesRuntimeCopy(runner.entry)) return runner;
-  const installed = home === undefined ? null : readInstalledProgram(home);
-  return installed === null ? null : { command: runner.command, entry: installed.entry };
-}
-
 /** Shared, read-only preflight for launch and setup. Admission and placement belong to callers. */
 export function planChannelPair(input: ChannelPairScope, privateFolder = true): ChannelPairPlan {
   const folder = channelDirectory(input.cwd, privateFolder);
@@ -415,9 +408,7 @@ export function planChannelPair(input: ChannelPairScope, privateFolder = true): 
   }
   // A checkout pair outlives this run: it names the stable installed entry, never a retained
   // runtime copy (the Claude adapter §5). A lobby pair is written by each launch, as before.
-  const stable = privateFolder ? selfRunner() : stablePairRunner(input.home);
-  if (stable === null) throw new ConfigRefusal("this run's own CLI is a retained runtime copy and no installed program is recorded; run team mcp setup from the installed team");
-  const runner = stable;
+  const runner = seatRunner(input.home);
   // A pair in a checkout folder (a project root or a worktree) outlives the launch that wrote
   // it, so it names no epoch: a pinned epoch there goes stale at the next relaunch and the
   // server it names refuses. The server binds the seat's current claim at its own start, and a
@@ -428,7 +419,7 @@ export function planChannelPair(input: ChannelPairScope, privateFolder = true): 
     env: { [OWNER_ENV]: owner } };
   const approval = channelDocument(join(approvalDir, 'settings.local.json'));
   approveChannel(approval.value); // Validate rejection switches and both approval lists first.
-  return { cwd: input.cwd, privateFolder, folder, approvalFolder, documents: [
+  return { cwd: input.cwd, ...(input.home === undefined ? {} : { home: input.home }), privateFolder, folder, approvalFolder, documents: [
     { doc: mcp, text: setJsonValue(mcp.before ?? '{}\n', ['mcpServers', CHANNEL_SERVER], JSON.stringify(entry)) },
     { doc: approval, text: addJsonName(approval.before ?? '{}\n', 'enabledMcpjsonServers', CHANNEL_SERVER) },
   ] };
@@ -440,6 +431,8 @@ export function publishChannelPair(plan: ChannelPairPlan, validate: () => void, 
   let release: (() => void) | undefined;
   let cleanTemp: (() => void) | undefined;
   try {
+    validate();
+    if (!installSeatProgram(plan.home)) throw new ConfigRefusal('the stable seat program could not be installed');
     const { cwd: folder, privateFolder } = plan;
     const folderSeen = plan.folder;
     const approvalDir = join(folder, '.claude');
@@ -546,7 +539,15 @@ export function prepareChannelConfig(
         if (current === null || current.epoch !== epoch) throw new ConfigRefusal('the channel launch epoch is no longer its current claim');
       };
       stillCurrent();
-      if (!input.bootstrapProject && previousSession === undefined && !channelPairPinsEpoch(at)) return { ok: true, lease: { check: stillCurrent, release() {} } };
+      const runner = seatRunner(home);
+      const currentPair = channelDocument(join(at, '.mcp.json')).value.mcpServers;
+      const existing = object(currentPair) ? currentPair[CHANNEL_SERVER] : undefined;
+      const stablePair = runner.command !== '/bin/sh' || (object(existing) && existing.command === runner.command
+        && Array.isArray(existing.args) && existing.args[0] === runner.entry);
+      if (!input.bootstrapProject && previousSession === undefined && !channelPairPinsEpoch(at) && stablePair) {
+        if (!installSeatProgram(home)) throw new ConfigRefusal('the stable seat program could not be installed');
+        return { ok: true, lease: { check: stillCurrent, release() {} } };
+      }
       return publishChannelPair(planChannelPair(scope, false), stillCurrent);
     }
     const gate = verifyLobby(home, { lobby, create: false });

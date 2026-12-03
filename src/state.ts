@@ -425,6 +425,8 @@ export type SessionState = {
   retained_seats?: Record<string, RetainedSeat>;
   /** Private Claude folders published by a launch before it submitted a command. */
   prepared_lobby_folders?: Record<string, string>;
+  /** TeamCLI's entries in vendor MCP stores outside the checkout. */
+  registered_inboxes?: Record<string, { command: string; args: string[] }>;
   /** Folder fingerprints from fresh Claude launches whose unready workspace was closed. */
   closed_lobby_folders?: Record<string, {
     fingerprint: string; shell: number; processes: number[];
