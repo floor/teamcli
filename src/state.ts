@@ -414,6 +414,8 @@ export type ProcRecord = {
 };
 
 export type SessionState = {
+  /** The old runtime name, written before a cold migration changes the registry. */
+  renamed_from?: string;
   started?: { at: string; by: string };
   seats: Record<string, SeatState>;
   /**

@@ -37,13 +37,10 @@ and one server answers it. It runs headless:
 the connection's own refusal (`Error: Os { code: 61, kind: ConnectionRefused, … }`), which is what
 `team doctor` reports as herdr not answering.
 
-The definition names the session (`session:`, defaulting to `<entity>-<project>` for a team in a
-project it namesakes, `<entity>-<project>-<team>` for one it does not, and `<entity>-<team>` —
-the team's name alone with no entity — for a team that is its own project). When that key is
-omitted and the team
-registry already records a session for this checkout, `up`, `send`, `status`, `restart` and
-`down` address the recorded session, not a name derived again from the file. `--file`
-reads the file it names as written, so an omitted key there stays the derived name. The session
+The session defaults to the team name. An existing registry binding stays in use while its
+session runs. An admitted cold `team up` or `team restart` moves a historical default when
+herdr proves the destination unused. Custom names remain explicit in `session:`. `--file` reads
+the file it names as written. The session
 is never herdr's own `default`; that one is the only session a call of `team`'s aims at with no flag. The session's own calls name it in their arguments instead: `server`, `list`, `stop` and
 `delete`. `team` starts a server only when the session is absent — a second server for one that is
 already running has been seen to drop it (`src/herdr.ts`) — and `add` refuses a session that is

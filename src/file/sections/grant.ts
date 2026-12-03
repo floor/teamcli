@@ -3,6 +3,7 @@ import type { Grant, GrantScope } from '../types.ts';
 import { GRANT_SCOPES } from '../types.ts';
 import type { Ctx, Section } from './section.ts';
 import { valueOf } from './section.ts';
+import { legacyDefaultSession } from './session.ts';
 
 const NAMES = GRANT_SCOPES.join(', ');
 
@@ -14,7 +15,7 @@ const NAMES = GRANT_SCOPES.join(', ');
 export const grant: Section = {
   name: 'grant',
   owner: true,
-  after: ['orchestrator', 'session'],
+  after: ['orchestrator', 'session', 'entity', 'in_project'],
   validate(entry, ctx) {
     return readGrant(entry, ctx);
   },
@@ -26,7 +27,7 @@ export const grant: Section = {
       session: {
         type: 'string',
         minLength: 1,
-        $comment: 'the file\'s own session: the session key, or the default derived when that key is omitted (<entity>-<project> for a team in a project, <entity>-<team> for one that is its own)',
+        $comment: 'the file\'s own session: the session key, or the default derived when that key is omitted (the team name)',
       },
       seat: {
         type: 'string',
@@ -57,7 +58,13 @@ function readGrant(entry: YamlEntry | undefined, ctx: Ctx): Grant {
   const namedSession = ctx.check.required(fields.get('session'), 'grant.session', line);
   const namedSeat = ctx.check.required(fields.get('seat'), 'grant.seat', line);
   const scope = readScope(fields.get('scope'), ctx, line);
-  if (namedSession !== undefined && namedSession !== session) {
+  const project = valueOf<string>(ctx, 'project');
+  // A registered definition may still have the grant it wrote when this was its derived name.
+  // Read its original scope as written. The cold move refuses while this grant is present.
+  const legacySession = project && !ctx.top.has('session') ? legacyDefaultSession(
+    project, valueOf<string | null>(ctx, 'entity'), valueOf<string | null>(ctx, 'in_project'),
+  ) : null;
+  if (namedSession !== undefined && namedSession !== session && namedSession !== legacySession) {
     const at = fields.get('session')?.value.line ?? line;
     ctx.check.fail(at, `grant.session must be the file's session "${session}": "${namedSession}"`);
   }

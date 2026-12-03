@@ -98,7 +98,7 @@ import { plainLine, plainText } from '../launch/plain.ts';
 import { proveSeatRebind } from './up-rebind.ts';
 import { ownProcessEntry } from '../launch/reboot-rebind.ts';
 import { processStartOf } from '../watch/pane.ts';
-import { readWithPs } from '../caller.ts';
+import { callerLabel, readWithPs } from '../caller.ts';
 import { formatPlan, registryLaunches, upPlan, type DownSeat, type Step, type UpSeat } from '../launch/plan.ts';
 import { seatDesktopControl } from '../launch/desktop-control.ts';
 import { launcherCoverRefusal } from '../launch/launcher-cover.ts';
@@ -142,7 +142,8 @@ import { placedStartFolders, seatStart } from '../worktree/place.ts';
 import { blocksLaunch, doctorFindings, realSources as doctorSources, type DoctorSources } from './doctor.ts';
 import { freshAgents as agentsNow, realSources as downSources, stateOfPane } from './down.ts';
 import { stopRunning, type RemoveSources } from './remove.ts';
-import type { Launch } from './up.ts';
+import { realSources as realUpSources, runUp, type Launch } from './up.ts';
+import { coldSessionHold, oldTeamSession } from '../launch/team-session-name.ts';
 import { armManagedRestore } from '../launch/managed-restore.ts';
 import { codexThreadFreeFor, shippedCodexThreadWait } from '../launch/codex-thread-release.ts';
 import { declaredSeatFolders, teamSeatOrphans, teamPlaces } from '../launch/orphan-records.ts';
@@ -683,7 +684,36 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
   const liveState = sources.sessionState(session);
   const running = sources.sessionRunning(session);
   if (liveState === null || running === null) return herdrRefused(out, json);
-  if (liveState !== 'running' || !running) return noSessionRefused(out, json, session);
+  if (liveState !== 'running' || !running) {
+    // At a cold boundary a normal restart starts just its named seat through up. The same
+    // admission, pair of session locks and registry move cover both entry points.
+    if (!internal.idleOnly && internal.selfRequest === undefined && mayChange.kind === 'ok'
+      && !abandon && !fresh && pinnedResume === undefined && !declared.human && !declared.stopped
+      && clientRun === null && args.values.file === undefined && args.values.session === undefined
+      && session === team.session && oldTeamSession(team) && sources.sessionState(team.project) === 'absent'
+      && getTeam(home, teamIdOf(root))?.session === session && coldSessionHold(home, root, team) === null) {
+      let result = '';
+      let detail = '';
+      const exit = await runUp([name, '--json', ...(dry ? ['--dry-run'] : [])], {
+        ...io, cwd: root, stdout: (text) => { result += text; }, stderr: (text) => { detail += text; },
+      }, {
+        ...(sources === realSources ? realUpSources : {}), home, sessionRunning: sources.sessionRunning,
+        sessionState: sources.sessionState, agents: sources.agents, now: sources.now, launch: sources.upLaunch,
+        doctor: sources.doctor, ...(sources.standing === undefined ? {} : { standing: sources.standing }),
+      });
+      let reply: { plan?: PlanStep[]; error?: { message?: string } } = {};
+      try { reply = JSON.parse(result); } catch { /* a nested diagnostic may have no JSON document */ }
+      if (exit !== 0) return notReadyRefused(out, json, reply.error?.message ?? (detail.trim() || 'the cold start failed'));
+      if (dry) return dryRunExit(out, json, `session ${session} -> ${team.project}; would start ${name}\n`, {
+        project: team.project, seat: name, session: team.project, plan: reply.plan ?? [], notes,
+      });
+      const pane = readState(dir).sessions[team.project]?.seats[name]?.pane;
+      if (pane === undefined) return notReadyRefused(out, json, `${name}: no pane was recorded in session ${team.project}`);
+      return readyExit(out, json, dir, callerLabel(caller), name, recordedSeat?.pane ?? '(stopped)', pane,
+        sources.now(), team.project, team.project, notes);
+    }
+    return noSessionRefused(out, json, session);
+  }
 
   const agents = sources.agents(session);
   const workspaces = sources.workspaces(session);

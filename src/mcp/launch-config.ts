@@ -8,6 +8,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { readTeamConfig } from '../file/team-config.ts';
 import { isLegacyTrust } from '../file/paths.ts';
 import { isLeadSeat } from '../file/sections/lead.ts';
+import { legacyDefaultSession } from '../file/sections/session.ts';
 import type { TeamFile } from '../file/types.ts';
 import { SEAT_NAME } from '../file/sections/seats.ts';
 import { currentBriefClaim } from '../launch/general-brief.ts';
@@ -244,7 +245,7 @@ export type ChannelPairPlan = {
   documents: ChannelWrite[];
 };
 export type ChannelPairScope = {
-  root: string; seat: string; session: string; cwd: string; epoch?: string;
+  root: string; seat: string; session: string; cwd: string; epoch?: string; previousSession?: string;
   /** The home whose installed-program record names the stable entry, when this run's own CLI is
    *  a retained daemon runtime copy (`team mcp setup` run by a daemon-hosted step). */
   home?: string;
@@ -272,8 +273,12 @@ export function planChannelPair(input: ChannelPairScope, privateFolder = true): 
   const mcp = channelDocument(join(input.cwd, '.mcp.json'));
   const servers = mcp.value.mcpServers === undefined ? {} : mcp.value.mcpServers;
   if (!object(servers)) throw new ConfigRefusal('the channel project config has invalid mcpServers');
-  const owner = JSON.stringify({ v: 1, team: teamIdOf(input.root), seat: input.seat, session: input.session });
-  if (Object.hasOwn(servers, CHANNEL_SERVER) && !ownedEntry(servers[CHANNEL_SERVER], owner, input.seat, input.session)) {
+  const ownerOf = (session: string) => JSON.stringify({ v: 1, team: teamIdOf(input.root), seat: input.seat, session });
+  const owner = ownerOf(input.session);
+  const channel = servers[CHANNEL_SERVER];
+  const previous = input.previousSession;
+  if (Object.hasOwn(servers, CHANNEL_SERVER) && !ownedEntry(channel, owner, input.seat, input.session)
+    && (previous === undefined || !ownedEntry(channel, ownerOf(previous), input.seat, previous))) {
     throw new ConfigRefusal('the channel server name is already owned by another configuration');
   }
   // A checkout pair outlives this run: it names the stable installed entry, never a retained
@@ -383,6 +388,12 @@ export function prepareChannelConfig(input: ChannelLaunchScope & { seat: string;
     const at = resolve(input.cwd);
     if (!samePlace(at, start.cwd)) throw new ConfigRefusal('the channel must start in its own folder');
     const project = !start.lobby && samePlace(at, resolve(loaded.root));
+    const prior = readState(dirname(loaded.path)).sessions[input.session]?.renamed_from;
+    const { entity, inProject, project: teamName } = loaded.team;
+    const previousSession = input.session === teamName && prior !== input.session
+      && (prior === legacyDefaultSession(teamName, entity, inProject) || (entity !== null && prior === `${entity}-${teamName}`))
+      ? prior : undefined;
+    const scope = { ...input, epoch, ...(previousSession === undefined ? {} : { previousSession }) };
     if (input.bootstrapProject && (!project || record.bootstrap === undefined || record.bootstrap.complete === true
       || loaded.team.orchestrator !== declared.name || isLegacyTrust(loaded.team.trust))) {
       throw new ConfigRefusal('the project channel is outside the current team bootstrap');
@@ -400,8 +411,8 @@ export function prepareChannelConfig(input: ChannelLaunchScope & { seat: string;
         if (current === null || current.epoch !== epoch) throw new ConfigRefusal('the channel launch epoch is no longer its current claim');
       };
       stillCurrent();
-      if (!input.bootstrapProject && !channelPairPinsEpoch(at)) return { ok: true, lease: { check: stillCurrent, release() {} } };
-      return publishChannelPair(planChannelPair({ ...input, epoch }, false), stillCurrent);
+      if (!input.bootstrapProject && previousSession === undefined && !channelPairPinsEpoch(at)) return { ok: true, lease: { check: stillCurrent, release() {} } };
+      return publishChannelPair(planChannelPair(scope, false), stillCurrent);
     }
     const gate = verifyLobby(home, { lobby, create: false });
     if (!gate.ok || !('path' in gate)) throw new ConfigRefusal('the registered channel lobby is unsafe or missing');
@@ -418,7 +429,7 @@ export function prepareChannelConfig(input: ChannelLaunchScope & { seat: string;
     if (privateFolder) {
       try { mkdirSync(input.cwd, { mode: 0o700 }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
     }
-    return publishChannelPair(planChannelPair({ ...input, epoch }, privateFolder), claimMatches, [], () => {
+    return publishChannelPair(planChannelPair(scope, privateFolder), claimMatches, [], () => {
       if (!same(channelDirectory(lobby), lobbySeen)) throw new ConfigRefusal('the channel lobby changed');
     });
   } catch (error) {

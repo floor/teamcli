@@ -1,7 +1,3 @@
-// The default session moved to <entity>-<project>. A team approved under the old default (the
-// project name alone) reads, in `team check`, the same line the approval's comparison names: the
-// old and the new session and the way to keep the old one. A note, not a difference: the file
-// works, and the exit stays 0.
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -35,11 +31,11 @@ seats:
     launch: claude --model claude-opus-5-5
 `;
 
-/** The file as it stands: an entity, and no `session:`, so the default is `lab-acme`. */
+/** The file as it stands: an entity, and no `session:`, so the default is `acme`. */
 const MOVED = team('entity: lab\n');
 
 const NOTE =
-  'note: `session` changed: "acme" -> "lab-acme", the new default session (<entity>-<project>[-<team>]); set `session: acme` to keep the old one';
+  'note: `session` changed: "lab-acme" -> "acme", the new default session (team name); set `session: lab-acme` to keep the old one';
 
 const made: string[] = [];
 afterEach(() => {
@@ -116,9 +112,9 @@ function check(root: string, standing: Standing, json = false): { code: number; 
 }
 
 describe('team check names the default-session move', () => {
-  test('a team approved under the project name reads old -> new and how to keep the old one', () => {
+  test('a team approved under the entity prefix reads old -> new and how to keep the old one', () => {
     const root = place(MOVED);
-    const { code, out } = check(root, approvedUnder(team('entity: lab\nsession: acme\n'), root));
+    const { code, out } = check(root, approvedUnder(team('entity: lab\nsession: lab-acme\n'), root));
     expect(out).toContain(NOTE);
     expect(out).not.toContain('difference:');
     expect(code).toBe(0);
@@ -126,7 +122,7 @@ describe('team check names the default-session move', () => {
 
   test('the note carries in the --json report', () => {
     const root = place(MOVED);
-    const { code, out } = check(root, approvedUnder(team('entity: lab\nsession: acme\n'), root), true);
+    const { code, out } = check(root, approvedUnder(team('entity: lab\nsession: lab-acme\n'), root), true);
     expect(code).toBe(0);
     const doc = JSON.parse(out) as { notes: string[]; differences: unknown[] };
     expect(doc.notes).toContain(NOTE.replace(/^note: /, ''));
@@ -145,15 +141,14 @@ describe('team check names the default-session move', () => {
 });
 
 describe('team check names the move into a project', () => {
-  // The team joins project `platform`: the default session gains the project, and a team
-  // approved under the pre-project default reads old -> new and how to keep the old one.
+  // A team previously approved under the home project's prefixed session uses its team name.
   const JOINED = team('entity: floor\nin_project: platform\n');
   const JOINED_NOTE =
-    'note: `session` changed: "floor-acme" -> "floor-platform-acme", the new default session (<entity>-<project>[-<team>]); set `session: floor-acme` to keep the old one';
+    'note: `session` changed: "floor-platform-acme" -> "acme", the new default session (team name); set `session: floor-platform-acme` to keep the old one';
 
-  test('a team approved under <entity>-<team> reads old -> new and how to keep the old one', () => {
+  test('a team approved under <entity>-<project>-<team> reads old -> new and how to keep the old one', () => {
     const root = place(JOINED);
-    const { code, out } = check(root, approvedUnder(team('entity: floor\nsession: floor-acme\n'), root));
+    const { code, out } = check(root, approvedUnder(team('entity: floor\nsession: floor-platform-acme\n'), root));
     expect(out).toContain(JOINED_NOTE);
     expect(out).not.toContain('difference:');
     expect(code).toBe(0);
@@ -165,8 +160,8 @@ describe('team check names the move into a project', () => {
     expect(check(root, { kind: 'none' }).out).not.toContain('new default session');
   });
 
-  test('a namesake team whose default does not move draws no note', () => {
+  test('joining a project after approval does not change the default', () => {
     const root = place(team('entity: floor\nin_project: acme\n'));
-    expect(check(root, approvedUnder(team('entity: floor\nsession: floor-acme\n'), root)).out).not.toContain('new default session');
+    expect(check(root, approvedUnder(team('entity: floor\n'), root)).out).not.toContain('new default session');
   });
 });

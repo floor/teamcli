@@ -426,8 +426,7 @@ export function approvalDifferences(
 
 /**
  * The default-session move, as the one note `team check` prints: a verified record approved
- * under the old default (the project name alone) for a file whose session is now
- * `<entity>-<project>`. The same line the approval's own comparison names. Empty otherwise.
+ * under a historical prefixed default for a file whose session is now the team name. The same line the approval's own comparison names. Empty otherwise.
  */
 export function sessionDefaultMoveNotes(standing: Standing, team: TeamFile, home: string = homedir()): string[] {
   if (standing.kind !== 'verified') return [];

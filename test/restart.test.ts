@@ -2325,8 +2325,8 @@ describe('team restart <seat>', () => {
     expect(readFileSync(fixture.file, 'utf8')).not.toContain('stopped: true');
     expect(did.created).toBe(1);
     expect(did.runs).toHaveLength(1);
-    // The target names an entity, so its own session is `<entity>-<project>`.
-    const after = readState(fixture.dir).sessions['floor-acme']?.seats['parked-seat'];
+    // The target's own session is its team name.
+    const after = readState(fixture.dir).sessions.acme?.seats['parked-seat'];
     expect(after?.stage).toBe('ready');
     expect(after?.pane).toBe('pane-new');
   });

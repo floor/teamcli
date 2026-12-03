@@ -583,6 +583,7 @@ export function renameTeamSessions(
   newProject: string,
   oldSession: string,
   newSession: string,
+  options: { strict?: boolean } = {},
 ): number {
   const file = join(storeDir, SESSIONS_FILE);
   if (!existsSync(file)) return 0;
@@ -615,7 +616,8 @@ export function renameTeamSessions(
       }
       return updated;
     });
-  } catch {
+  } catch (error) {
+    if (options.strict) throw error;
     return 0;
   }
 }

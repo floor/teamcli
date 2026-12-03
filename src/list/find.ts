@@ -1,7 +1,6 @@
 import { lstatSync, readFileSync, readdirSync, realpathSync, type Stats } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { recordedSession, textDeclaresSession, withRecordedSession } from '../file/recorded-session.ts';
-import { defaultSession } from '../file/sections/session.ts';
 import type { TeamFile } from '../file/types.ts';
 import { validateTeamFile } from '../file/validate.ts';
 import { storesFolder } from '../store/store.ts';
@@ -40,17 +39,13 @@ function scalar(map: YamlNode, key: string): string | null {
   return entry.value.value;
 }
 
-/** `project`, `entity` and `session` as the file writes them. An omitted session is the section's
- *  own default (`defaultSession`: `<entity>-<project>` for a team in a project it namesakes,
- *  `<entity>-<project>-<team>` for one it does not, `<entity>-<team>` for a team that is its own
- *  project), so a file claimed here is the one the validator would seat in the session. Null when
- *  those cannot be read, so the file is not claimed for a session. */
+/** The team's written session, defaulting to the team name when the key is omitted. */
 function declared(text: string): { project: string; session: string } | null {
   try {
     const node = parseYaml(text);
     const project = scalar(node, 'project');
     if (!project) return null;
-    return { project, session: scalar(node, 'session') ?? defaultSession(project, scalar(node, 'entity'), scalar(node, 'in_project')) };
+    return { project, session: scalar(node, 'session') ?? project };
   } catch {
     return null;
   }

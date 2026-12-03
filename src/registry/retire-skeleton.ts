@@ -1,4 +1,6 @@
 // Retire an untouched registry-backed init, without disturbing its checkout or queue floor.
+import { withRecordedSession } from '../file/recorded-session.ts';
+import { legacyDefaultSession } from '../file/sections/session.ts';
 import { lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { clientGrantsFolder } from '../client/records.ts';
@@ -90,7 +92,7 @@ export function retireUnusedSkeleton(
     const { root } = stored;
     const parsed = validateTeamFile(stored.text, { home, root });
     if (!parsed.ok) return refuse('the stored definition could not be verified as an unused skeleton');
-    const { team } = parsed;
+    const team = withRecordedSession(parsed.team, stored.text, home, root);
     const proof = () => placedDevLead(io, home, (prior, entity) =>
       entity === team.entity && teamDevPathAllowed(home, entity, root, io.cwd, prior));
     const lead = proof();
@@ -130,7 +132,11 @@ export function retireUnusedSkeleton(
         if (agents === null || agents.some((agent) => agent.reach.team === id)) {
           return refuse('the agent registry has a seat for this team or could not be fully read');
         }
-        if (readSession(team.session) !== 'absent') return refuse('the terminal host does not confirm the skeleton session is absent');
+        const oldDefault = legacyDefaultSession(team.project, team.entity, team.inProject);
+        if (readSession(team.session) !== 'absent'
+          || (held === undefined && oldDefault !== team.session && readSession(oldDefault) !== 'absent')) {
+          return refuse('the terminal host does not confirm the skeleton session is absent');
+        }
         if (teamHasGrants(home, id, root, team.project, team.session)) return refuse('a grant names this team or its checkout');
 
         archiveUnusedTeamConfig(home, definition);
