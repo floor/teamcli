@@ -280,6 +280,7 @@ export type PassInput = {
   machine: Machine;
   now: number;
   memory: Memory;
+  machineBootAt?: number;
   queueDepths?: QueueDepths | null;
   /** Unclaimed items in the queue directory's backlog file, read beside the depths. */
   queueBacklog?: number | null;
@@ -371,6 +372,7 @@ export function pass({
   machine,
   now,
   memory,
+  machineBootAt,
   queueDepths,
   queueBacklog,
   approval,
@@ -482,12 +484,14 @@ export function pass({
     const liveness = limitsFor(seat);
     const agent = live.agents.find((candidate) => candidate.name === name);
     const lead = name === team.orchestrator || name === team.operator;
+    const held = state.seats[name];
+    const lastStart = Math.max(held?.pane_shell_start ?? 0, ...(held?.launched?.cli_start ?? []));
+    const predatesBoot = machineBootAt !== undefined && lastStart > 0 && lastStart < machineBootAt;
     if (!agent) {
       delete memory.history[name];
       delete memory.seatLabels[name];
       // The host may list the seat's recorded pane with no name (a restore drops names) while the
       // launch's own process still runs there: that seat lost its name, it is not gone.
-      const held = state.seats[name];
       const unnamed = held?.pane === undefined ? undefined
         : live.agents.find((candidate) => candidate.pane === held.pane && (candidate.name === null || candidate.name === undefined));
       const unnamedPane = unnamed !== undefined && seatProcessVerdict(held?.launched, (processes ?? live.processes)?.[unnamed.pane] ?? null) === 'same'
@@ -495,6 +499,7 @@ export function pass({
         : undefined;
       observations.push({
         ...(unnamedPane === undefined ? {} : { unnamedPane }),
+        ...(unnamedPane === undefined && predatesBoot ? { machineRestarted: true } : {}),
         name,
         seat,
         rule: rule !== null && rule.ok ? rule.breaches.get(name) : undefined,
@@ -595,6 +600,7 @@ export function pass({
       account,
       quota: quotaOf(cli, screen, pane, reportedLiveAgent(foreground?.[agent.pane] ?? null, profileFor(cli)?.processNames ?? []), patternsOf(cli)),
       identity: verdict,
+      ...(verdict === 'gone' && predatesBoot ? { machineRestarted: true } : {}),
       launcher: seat ? usesLauncher(seat) : false,
       continuity,
       running: true,

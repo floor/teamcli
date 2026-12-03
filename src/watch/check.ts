@@ -118,6 +118,8 @@ export type SeatObservation = {
   // The stage the session state records, when it records one. `named` and `ready` mean the
   // seat was running even when this pass sees no agent.
   recorded: 'launched' | 'named' | 'ready' | undefined;
+  /** A missing CLI whose last recorded process belongs to a previous machine boot. */
+  machineRestarted?: true;
   quiet: boolean;
   working: boolean;
   prompt: boolean;
