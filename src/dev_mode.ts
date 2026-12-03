@@ -420,12 +420,11 @@ export function ownerSubjectProof(
   return roleAtTarget(caller, options) ?? roleElsewhere(io, options);
 }
 
-/** The placed lead or policy-admitted operator of one registered team in this entity. */
-export function placedEntityDevRole(
+/** The placed lead of one registered team that can act at the target. */
+export function placedDevLead(
   io: Pick<Io, 'env' | 'stdinIsTTY' | 'caller' | 'callerSources'>,
   home: string,
   scope: (root: string, entity: string | null) => boolean,
-  now: Date,
 ): (DevModeOwnerProof & { entity: string | null }) | null {
   try {
     let found: (DevModeOwnerProof & { entity: string | null }) | null = null;
@@ -441,8 +440,7 @@ export function placedEntityDevRole(
       if (!loaded.ok || loaded.root !== record.root || loaded.team.session !== record.session
         || loaded.team.entity !== record.entity) continue;
       const proof = roleAtTarget(caller, { team: loaded.team, dir: dirname(loaded.path) });
-      if (proof === null || (proof.role === 'operator'
-        && !leadGatesAdmitOperator(io, { home, team: loaded.team, root: loaded.root, now }))) continue;
+      if (proof?.role !== 'lead') continue;
       if (found !== null) return null;
       found = { ...proof, entity: record.entity };
     }

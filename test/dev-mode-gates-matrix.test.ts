@@ -542,24 +542,16 @@ test('restart: unset, the caller gate refuses; set, it warns, logs and the run r
 });
 
 // --- init -------------------------------------------------------------------------------------
-// Under dev mode the gate warns and `init` writes the team file it was there to write; unset,
-// nothing is written at all.
 
-test('init: unset, the caller gate refuses and nothing is written; set, it warns, logs and writes', async () => {
-  const refused = emptyRepo();
-  const refusedIo = testIo(refused.root, UNPLACED);
-  expect(await runInit([], refusedIo, refused.home, undefined, { loggedIn: () => true, now: () => NOW })).toBe(1);
-  expect(refusedIo.err).toBe(`team init: ${INIT_LINE}\n`);
-  expect(existsSync(join(refused.root, '.agents'))).toBe(false);
-
-  const wrote = emptyRepo();
-  const wroteIo = testIo(wrote.root, UNPLACED);
-  wroteIo.env = { ...wroteIo.env, TEAMCLI_DEV_MODE: '1' };
-  expect(await runInit([], wroteIo, wrote.home, undefined, { loggedIn: () => true, now: () => NOW })).toBe(0);
-  expect(wroteIo.err).toBe(`team init: warning: ${INIT_LINE}; dev mode continues\n`);
-  expect(existsSync(join(wrote.root, '.agents', 'team.yaml'))).toBe(true);
-  expect(readFileSync(join(wrote.root, '.agents', 'team.log'), 'utf8'))
-    .toContain(`${NOW.toISOString()} init [unplaced (it runs under herdr)] warning: ${INIT_LINE}; dev mode continues\n`);
+test('init: an unplaced caller is refused with legacy dev mode on or off', async () => {
+  const made = emptyRepo();
+  for (const env of [{}, { TEAMCLI_DEV_MODE: '1' }]) {
+    const io = testIo(made.root, UNPLACED);
+    io.env = env;
+    expect(await runInit([], io, made.home, undefined, { loggedIn: () => true, now: () => NOW })).toBe(1);
+    expect(io.err).toBe(`team init: ${INIT_LINE}\n`);
+    expect(existsSync(join(made.root, '.agents'))).toBe(false);
+  }
 });
 
 // --- register ---------------------------------------------------------------------------------
@@ -860,7 +852,7 @@ test('init: an entity dev-mode off governs the place and retires the variable, b
   );
 });
 
-test('init: a declared parent root holds the place — the entity off refuses, the entity on lifts', async () => {
+test('init: a declared parent root holds the place — entity dev-mode still requires placement', async () => {
   const refused = emptyRepo();
   const refusedBase = dirname(refused.root);
   // The owner declared the folder holding the repo, not the repo itself: the root holds the
@@ -885,9 +877,9 @@ test('init: a declared parent root holds the place — the entity off refuses, t
   const on = writePolicySet(lifted.home, { level: 'entity', target: 'acme-corp', name: 'dev-mode', value: 'on' }, { now: NOW });
   if (!on.ok) throw new Error(on.why);
   const liftedIo = testIo(lifted.root, UNPLACED);
-  expect(await runInit([], liftedIo, lifted.home, undefined, { loggedIn: () => true, now: () => NOW })).toBe(0);
-  expect(liftedIo.err).toBe(`team init: warning: ${INIT_LINE}; dev mode continues (dev-mode on at entity level)\n`);
-  expect(existsSync(join(lifted.root, '.agents', 'team.yaml'))).toBe(true);
+  expect(await runInit([], liftedIo, lifted.home, undefined, { loggedIn: () => true, now: () => NOW })).toBe(1);
+  expect(liftedIo.err).toBe(`team init: ${INIT_LINE}\n`);
+  expect(existsSync(join(lifted.root, '.agents', 'team.yaml'))).toBe(false);
 });
 
 test('reload: a refused call logs the ignored variable before the gate returns', async () => {

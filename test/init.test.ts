@@ -5,6 +5,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { firstLoggedInCli, init, runInit, skeleton, USAGE } from '../src/commands/init.ts';
+import { writeDevelopmentMode } from '../src/development_mode.ts';
+import { keyOf } from '../src/store/keys.ts';
 import { writeArchive } from '../src/commands/archive.ts';
 import { approvalDifferences, approvalOf } from '../src/approve/approval.ts';
 import { fingerprints } from '../src/approve/fingerprint.ts';
@@ -324,15 +326,32 @@ describe('team init', () => {
   });
 
   test('refuses every caller but the owner, and writes nothing', async () => {
+    const home = join(base, 'home');
     for (const caller of [{ kind: 'seat', name: 'codex-acme', pane: 'w2:p1' }, { kind: 'unplaced', reason: 'it runs in a herdr pane without an agent' }] as const) {
       const io = testIo(project, caller);
-      expect(await init([], io)).toBe(1);
+      expect(await runInit([], io, home, undefined, noLogin)).toBe(1);
       expect(io.err).toContain('only the owner runs this');
     }
     const noTty = testIo(project, { kind: 'owner-no-tty' });
-    expect(await init([], noTty)).toBe(1);
+    expect(await runInit([], noTty, home, undefined, noLogin)).toBe(1);
     expect(noTty.err).toBe('team init: only the owner runs this, from a terminal outside herdr\n');
     expect(existsSync(join(project, '.agents'))).toBe(false);
+  });
+
+  test('a verified local-fast machine refuses unplaced callers and ordinary seats', async () => {
+    const home = join(base, 'home');
+    keyOf(home);
+    const now = new Date('2026-12-03T06:00:00Z');
+    expect(writeDevelopmentMode({ home, mode: 'local-fast', now, caller: 'owner' }).ok).toBe(true);
+    for (const caller of [
+      { kind: 'unplaced', reason: 'it runs in a herdr pane without an agent' },
+      { kind: 'seat', name: 'worker', pane: 'w2:p1', session: 'origin' },
+    ] as const) {
+      const io = testIo(project, caller);
+      expect(await runInit([], io, home, undefined, { ...noLogin, now: () => now }), io.out + io.err).toBe(1);
+      expect(io.err).toContain('only the owner runs this');
+      expect(existsSync(join(project, '.agents'))).toBe(false);
+    }
   });
 
   test('--restore brings back the copy this machine stored', async () => {

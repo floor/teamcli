@@ -7,6 +7,7 @@ import { approvalDifferences, approvalOf } from '../src/approve/approval.ts';
 import { ownerSeatPinFile } from '../src/client/owner-pin-path.ts';
 import { runInit } from '../src/commands/init.ts';
 import { writeDevelopmentMode } from '../src/development_mode.ts';
+import { writePolicySet } from '../src/policy/sources.ts';
 import type { Caller } from '../src/caller.ts';
 import { runFeed } from '../src/commands/feed.ts';
 import { listUnacked, plantMessage, runMessages } from '../src/commands/messages.ts';
@@ -163,13 +164,20 @@ function pinnedLocalFast(base: string, home: string, declared = true): void {
   writeFileSync(join(home, '.config', 'team', 'entities.yaml'), `floor: ${declared ? `\n  roots: [${base}]\n` : '{}\n'}`);
 }
 
-test('a pinned machine admits a placed lead to initialize a sibling when the server declares no roots', async () => {
+test.each(['local-fast', 'pinned local-fast', 'entity policy'] as const)('init requires the placed lead and a permitted root under %s', async (mode) => {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'team-init-pinned-')));
   dirs.push(base);
   const home = join(base, 'home');
   const workspace = join(base, 'workspace');
   createTeamInHome(workspace, home, 'origin', makeTeamYaml({ project: 'origin', entity: 'floor', session: 'origin' }));
-  pinnedLocalFast(workspace, home, false);
+  if (mode === 'pinned local-fast') {
+    pinnedLocalFast(workspace, home, false);
+  } else if (mode === 'local-fast') {
+    expect(writeDevelopmentMode({ home, mode: 'local-fast', now: NOW, caller: 'owner' }).ok).toBe(true);
+  } else {
+    writeFileSync(join(home, '.config', 'team', 'entities.yaml'), `floor:\n  roots: [${workspace}]\n`);
+    expect(writePolicySet(home, { level: 'entity', target: 'floor', name: 'dev-mode', value: 'on' }, { now: NOW }).ok).toBe(true);
+  }
   const target = join(workspace, 'new-team');
   mkdirSync(target);
   execFileSync('git', ['init', '-q', target], { env: gitEnv() });
@@ -178,6 +186,14 @@ test('a pinned machine admits a placed lead to initialize a sibling when the ser
   mkdirSync(otherParent);
   execFileSync('git', ['init', '-q', otherParent], { env: gitEnv() });
   expect(await runInit([], testIo(otherParent, caller), home, undefined, { loggedIn: () => true, now: () => NOW })).toBe(1);
+  for (const ordinary of [
+    { kind: 'seat', name: 'builder-1', pane: 'pane-b1', session: 'origin' },
+    { kind: 'seat', name: 'operator-1', pane: 'pane-op', session: 'origin' },
+    { kind: 'unplaced', reason: 'it runs in a herdr pane without an agent' },
+  ] as const) {
+    expect(await runInit([], testIo(target, ordinary), home, undefined, { loggedIn: () => true, now: () => NOW })).toBe(1);
+  }
+  expect(existsSync(join(target, '.agents'))).toBe(false);
   const misplaced = testIo(target, { ...caller, pane: 'other' });
   expect(await runInit([], misplaced, home, undefined, { loggedIn: () => true, now: () => NOW })).toBe(1);
   const io = testIo(target, caller);

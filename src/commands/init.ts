@@ -12,7 +12,7 @@ import { charterGate, passCharterOwner } from '../charter/check.ts';
 import { admitOwnerAction, approveOwnerAction, canonicalRoot, createOwnerActionRequest, OWNER_ACTION_ID_PATTERN, type OwnerAction } from '../client/owner-action.ts';
 import { ownerAdmitsRecord } from '../client/owner-action-step.ts';
 import { canonicalScope } from '../client/emission.ts';
-import { devModeCallerGate, devModeExpiryNote, logDevMode, logDevModeState, machineLocalFast, placedEntityDevRole, resolveDevMode } from '../dev_mode.ts';
+import { devModeCallerGate, devModeExpiryNote, logDevMode, logDevModeState, machineLocalFast, placedDevLead, resolveDevMode } from '../dev_mode.ts';
 import { TEAM_FILE, findRoot } from '../file/load.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import { validateTeamFile } from '../file/validate.ts';
@@ -504,16 +504,14 @@ export async function runInit(
     root: place,
     now: sources.now?.() ?? new Date(),
   });
-  // The pinned-machine path creates a fresh skeleton within the placed team's scope. Restores
-  // and a combined launch keep their own gates.
-  const pinnedMode = !isOwner(caller) && ownerMachinePinned(actionHome)
-    && root !== null && !standingFile.ok && !args.flags.has('restore')
-    && fromArchive === undefined && !args.flags.has('then-up')
-    ? machineLocalFast(actionHome)
+  // Dev mode only covers a fresh skeleton within a placed lead's scope. A pinned host needs
+  // the verified machine switch. Restores and a combined launch keep their own gates.
+  const candidateMode = dev.pinnedMachine ? machineLocalFast(actionHome) : dev;
+  const placed = candidateMode?.on === true && !isOwner(caller) && root !== null && !standingFile.ok
+    && !args.flags.has('restore') && fromArchive === undefined && !args.flags.has('then-up')
+    ? placedDevLead(io, actionHome, (prior, candidate) =>
+      (entity === null || candidate === entity) && teamDevPathAllowed(actionHome, candidate, root, io.cwd, prior))
     : null;
-  const placed = pinnedMode === null || root === null ? null : placedEntityDevRole(io, actionHome,
-    (prior, candidate) => (entity === null || candidate === entity) && teamDevPathAllowed(actionHome, candidate, root, io.cwd, prior), now);
-  const gateMode = placed === null ? dev : pinnedMode ?? dev;
   const actor = placed?.caller ?? caller;
   // The configuration lines the run owes once — the variable ignored under a governing policy,
   // an expiry, a source that could not be read — written before the gate, so a refusal keeps
@@ -529,7 +527,7 @@ export async function runInit(
   const notes: string[] = [];
   if (!isOwner(caller) && !createGranted && !charterAdmitted) {
     const ownerLine = `only the owner runs this, from a terminal outside herdr; this call is ${describeCaller(actor)}${devModeExpiryNote(dev)}`;
-    const folded = devModeCallerGate(gateMode, ownerLine)
+    const folded = (placed === null || candidateMode === null ? null : devModeCallerGate(candidateMode, ownerLine))
       ?? (ruleRelaxed(actionHome, 'gate.owner-terminal', store, { now, what: `init by ${describeCaller(actor)}` }) ? `owner terminal gate relaxed by the owner-signed security profile (rule gate.owner-terminal); this call is ${describeCaller(actor)}` : null);
     if (folded === null) {
       refuse(io, json, 'init', {
