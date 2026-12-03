@@ -19,12 +19,13 @@
 //   reply   one answer to a message the main orchestrator outbox carried from a seat here;
 //   export  the main orchestrator outbox of the entity, signed, and the entity's teams here;
 //   ack     marks outbox messages the other machine wrote into the orchestrator's mailbox.
-import { readFileSync } from 'node:fs';
+import { readFileSync, readSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { readArgs } from '../args.ts';
 import { callerOf, describeCaller } from '../caller.ts';
 import { alarmPublicKeyPem } from '../alarms/outbox.ts';
 import { ownerRequestDoor } from '../client/owner-action-step.ts';
+import { defaultMachineName } from '../client/owner-pin.ts';
 import { systemOwnerSeatKeyStore, type OwnerSeatKeyStore } from '../client/owner-seat.ts';
 import { mkdirSync } from '../host/guarded-fs.ts';
 import type { Command, Io } from '../io.ts';
@@ -33,25 +34,34 @@ import { plainLine } from '../launch/plain.ts';
 import { hasJsonFlag, refuse, writeJson } from '../output/index.ts';
 import { findTeams, readTeams } from '../registry/teams.ts';
 import { admitRemoteMain } from '../remote-main/admit.ts';
-import { ackMainMessages, isSignedMainMessage, mainOutboxDir, verifyMainMessage, waitingMainMessages } from '../remote-main/outbox.ts';
+import { ackLeadMessages, ackMainMessages, isSignedMainMessage, mainOutboxDir, verifyMainMessage, waitingLeadMessages, waitingMainMessages } from '../remote-main/outbox.ts';
+import { LEAD_EXCHANGE_BATCH, type LeadReceiver } from '../remote-main/lead.ts';
+import { readLeadMachineConfig } from '../remote-main/lead-config.ts';
 import { createPublicKey } from 'node:crypto';
 import { allowWords, answeredRequestOf, claimProblem, remoteMainDir, revokeRemoteMainRecord, splitSeatAddress, verifyRemoteMain, writeRemoteMainRecord, type RemoteMainClaim } from '../remote-main/record.ts';
 import { join } from 'node:path';
 import type { SendHost } from './send.ts';
 
-export const USAGE = `Usage: team remote-main allow --entity <entity> --seat <address> --from-machine <name> --request [--reason <text>] [--json]
-       team remote-main allow --entity <entity> --seat <address> --from-machine <name> --approval <request-id> [--json]
+export const USAGE = `Usage: team remote-main allow --entity <entity> --seat <address> --from-machine <name> --request [--lead-key <sha256>] [--local-lead-key <sha256>] [--reason <text>] [--json]
+       team remote-main allow --entity <entity> --seat <address> --from-machine <name> --approval <request-id> [--lead-key <sha256>] [--local-lead-key <sha256>] [--json]
        team remote-main show --entity <entity> [--json]
        team remote-main revoke --entity <entity> [--json]
        team remote-main send <address> [<message>] --entity <entity> --as <address> --from-machine <name> [--stdin] [--subject <text>] [--json]
        team remote-main reply <id> [<message>] --entity <entity> --as <address> --from-machine <name> [--stdin] [--json]
        team remote-main export --entity <entity> --as <address> --from-machine <name> [--json]
        team remote-main ack <id...> --entity <entity> --as <address> --from-machine <name> [--json]
+       team remote-main send <address> --entity <entity> --as <address> --from-machine <name> --lead --stdin
+       team remote-main export --entity <entity> --as <address> --from-machine <name> --lead
+       team remote-main ack <id...> --entity <entity> --as <address> --from-machine <name> --lead
+       team remote-main signer --source-uid <uid> --private-key <absolute-path>
+       team remote-main signer-key --source-uid <uid> --private-key <absolute-path>
 
 An <address> is <seat>@<team>.
 The entity's main orchestrator of another machine. allow records the owner's signed word that
 <seat>@<team> on machine <name> is the entity's main orchestrator here (--request asks the owner,
 --approval <id> writes the record once answered); show reads it; revoke moves it aside.
+The optional pair --lead-key and --local-lead-key binds the two host lead-signing keys.
+Each value is the full SHA-256 of that public key's Ed25519 SPKI DER.
 
 send, reply, export and ack are what the orchestrator's own machine runs over ssh. Each is
 admitted only when the record verifies against this machine's owner key, the call arrived over
@@ -67,12 +77,51 @@ export type RemoteMainSources = {
   ownerSeatStore?: OwnerSeatKeyStore;
   /** The send host the remote send runs on. Absent: the real one. */
   sendHost?: SendHost;
+  /** This host's machine binding, overridden in the two-host fixture. */
+  machine?: string;
 };
 
 export const remoteMain: Command = (argv, io) => runRemoteMain(argv, io);
 export default remoteMain;
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$/;
+const MAX_LEAD_INPUT = 512 * 1024;
+
+/** JSON escaping may expand the body. Bound bytes before parsing, including on an SSH pipe. */
+function readLeadInput(io: Io): unknown {
+  if (io.stdin !== undefined) {
+    const text = io.stdin();
+    if (Buffer.byteLength(text) > MAX_LEAD_INPUT) throw new Error('lead envelope exceeds its limit');
+    return JSON.parse(text);
+  }
+  const data = Buffer.alloc(MAX_LEAD_INPUT + 1);
+  let at = 0;
+  while (at < data.length) {
+    const n = readSync(0, data, at, data.length - at, null);
+    if (n === 0) break;
+    at += n;
+  }
+  if (at > MAX_LEAD_INPUT) throw new Error('lead envelope exceeds its limit');
+  return JSON.parse(data.subarray(0, at).toString('utf8'));
+}
+
+async function receiveLead(rawIo: Io, io: Io, home: string, address: string, route: LeadReceiver, sendHost: SendHost | undefined): Promise<number> {
+  let packet: unknown;
+  try { packet = readLeadInput(rawIo); }
+  catch { return refused(io, true, 'the lead envelope on stdin could not be read'); }
+  const { verifyLeadEnvelope } = await import('../remote-main/lead.ts');
+  const verified = verifyLeadEnvelope(packet, route);
+  if (!verified.ok) return refused(io, true, verified.why);
+  const { to } = verified.message.payload;
+  if (address !== `${to.seat}@${to.team}`) return refused(io, true, 'the address differs from the signed lead envelope');
+  const { realHost } = await import('./send.ts');
+  const { deliverLeadMessage } = await import('../remote-main/lead-delivery.ts');
+  const result = await deliverLeadMessage({ packet, route, io, host: { ...(sendHost ?? realHost), home } });
+  if (!result.ok) return refused(io, true, result.why);
+  io.stdout(`${JSON.stringify({ format: 1, stored: true, id: verified.message.payload.id })}\n`);
+  // exit: remote-main.sent
+  return 0;
+}
 
 export async function runRemoteMain(argv: string[], rawIo: Io, sources: RemoteMainSources = {}): Promise<number> {
   return runRemoteMainNow(argv, rawIo, sources);
@@ -83,7 +132,7 @@ export async function runRemoteMain(argv: string[], rawIo: Io, sources: RemoteMa
 export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainSources = {}): number | Promise<number> {
   const io = cleanedIo(rawIo);
   const json = hasJsonFlag(argv);
-  const args = readArgs(argv, ['entity', 'seat', 'from-machine', 'as', 'approval', 'reason', 'subject'], ['json', 'request', 'stdin']);
+  const args = readArgs(argv, ['entity', 'seat', 'from-machine', 'as', 'approval', 'reason', 'subject', 'lead-key', 'local-lead-key', 'source-uid', 'private-key'], ['json', 'request', 'stdin', 'lead']);
   if (args.error) return invocation(io, json, args.error);
   const verb = args.rest[0];
   const words = args.rest.slice(1);
@@ -92,14 +141,41 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
   const store = sources.ownerSeatStore ?? systemOwnerSeatKeyStore();
   const entity = args.values.entity;
   if (verb === undefined) return invocation(io, json, 'a verb is required: allow, show, revoke, send, reply, export or ack');
+  if (verb === 'signer' || verb === 'signer-key') {
+    const uid = args.values['source-uid'];
+    const key = args.values['private-key'];
+    if (words.length !== 0 || Object.keys(args.values).length !== 2 || args.flags.size !== 0
+      || uid === undefined || !/^[1-9][0-9]{0,8}$/.test(uid) || key === undefined) {
+      return invocation(io, json, `${verb} needs only --source-uid and --private-key`);
+    }
+    return verb === 'signer' ? serveLeadSigner(io, Number(uid), key) : prepareSignerKey(io, Number(uid), key);
+  }
+  if (args.values['source-uid'] !== undefined || args.values['private-key'] !== undefined) {
+    return invocation(io, json, 'signer settings are accepted only by signer and signer-key');
+  }
   if (entity === undefined) return invocation(io, json, `${verb} needs --entity <entity>`);
+  const leadKey = args.values['lead-key'];
+  const localLeadKey = args.values['local-lead-key'];
+  const leadTransport = args.flags.has('lead');
+  if (leadTransport && verb !== 'send' && verb !== 'export' && verb !== 'ack') {
+    return invocation(io, json, '--lead is accepted only by send, export or ack');
+  }
+  if (verb !== 'allow' && (leadKey !== undefined || localLeadKey !== undefined)) {
+    return invocation(io, json, 'lead key fingerprints are accepted only by allow');
+  }
 
   if (verb === 'allow') {
     if (words.length > 0) return invocation(io, json, `unexpected "${plainLine(words[0]!)}"`);
     const seat = args.values.seat === undefined ? null : splitSeatAddress(args.values.seat);
     const fromMachine = args.values['from-machine'];
     if (seat === null || fromMachine === undefined) return invocation(io, json, 'allow needs --seat <seat>@<team> and --from-machine <name>');
-    const claim: RemoteMainClaim = { entity, seat: seat.seat, team: seat.team, fromMachine };
+    if ((leadKey === undefined) !== (localLeadKey === undefined)) {
+      return invocation(io, json, 'allow needs both --lead-key and --local-lead-key for lead transport');
+    }
+    const claim: RemoteMainClaim = {
+      entity, seat: seat.seat, team: seat.team, fromMachine,
+      ...(leadKey === undefined || localLeadKey === undefined ? {} : { leadKeys: { from: leadKey, local: localLeadKey } }),
+    };
     const shape = claimProblem(claim);
     if (shape !== null) return invocation(io, json, shape);
     const request = args.flags.has('request');
@@ -195,6 +271,39 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
   const fromMachine = args.values['from-machine'];
   if (as === null || fromMachine === undefined) return invocation(io, json, `${verb} needs --as <seat>@<team> and --from-machine <name>`);
   const ask = { entity, as, fromMachine };
+  if (leadTransport) {
+    const admitted = admitRemoteMain(rawIo, home, ask, store, now());
+    if (!admitted.ok) return refused(io, json, admitted.why);
+    const keys = admitted.claim.leadKeys;
+    if (keys === undefined) return refused(io, json, 'the owner route has no pinned host keys for lead traffic');
+    const uid = process.getuid?.();
+    const configured = uid === undefined ? null : readLeadMachineConfig(uid);
+    if (sources.machine === undefined && (configured?.home !== home || configured.incoming.entity !== entity
+      || configured.incoming.fromMachine !== fromMachine || configured.incoming.pin !== keys.from
+      || configured.outgoing.pin !== keys.local)) {
+      return refused(io, json, 'the host lead route differs from the signed owner route');
+    }
+    const machine = sources.machine ?? configured?.incoming.localMachine ?? defaultMachineName();
+    const inbound: LeadReceiver = { entity, pin: keys.from, fromMachine, localMachine: machine };
+    const outbound: LeadReceiver = { entity, pin: keys.local, fromMachine: machine, localMachine: fromMachine };
+    if (verb === 'export') {
+      if (words.length > 0) return invocation(io, json, 'lead export takes no arguments');
+      io.stdout(`${JSON.stringify({ format: 1, entity, machine, messages: waitingLeadMessages(home, outbound).slice(0, LEAD_EXCHANGE_BATCH) })}\n`);
+      // exit: remote-main.export
+      return 0;
+    }
+    if (verb === 'ack') {
+      if (words.length === 0 || !words.every((id) => ID.test(id))) return invocation(io, json, 'lead ack needs message ids');
+      const acked = ackLeadMessages(home, outbound, words, now());
+      writeJson(io, 'team.remote-main.ack', { format: 1, acked });
+      // exit: remote-main.ack
+      return 0;
+    }
+    if (words.length !== 1 || !args.flags.has('stdin') || args.values.subject !== undefined) {
+      return invocation(io, json, 'lead send takes a target and the signed envelope on stdin');
+    }
+    return receiveLead(rawIo, io, home, words[0]!, inbound, sources.sendHost);
+  }
 
   if (verb === 'export') {
     if (words.length > 0) return invocation(io, json, `unexpected "${plainLine(words[0]!)}"`);
@@ -270,6 +379,39 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
   const team = mine[0]!;
   return runRemoteSend(rawIo, sources, home, { entity, claim: admitted.claim, recheck: () => admitRemoteMain(rawIo, home, ask, store, now()) }, team.root,
     [address.seat, body, ...(subject === undefined ? [] : ['--subject', subject]), ...(json ? ['--json'] : [])]);
+}
+
+async function serveLeadSigner(io: Io, sourceUid: number, key: string): Promise<number> {
+  try {
+    const { startConfiguredLeadSigner } = await import('../remote-main/lead-signer-server.ts');
+    const service = startConfiguredLeadSigner(sourceUid, key);
+    io.stdout('team remote-main: the isolated lead signer is listening\n');
+    await new Promise<void>((resolve) => {
+      const stop = () => {
+        process.removeListener('SIGINT', stop);
+        process.removeListener('SIGTERM', stop);
+        service.stop(true);
+        resolve();
+      };
+      process.once('SIGINT', stop);
+      process.once('SIGTERM', stop);
+    });
+    // exit: remote-main.sent
+    return 0;
+  } catch {
+    return refused(io, false, 'the isolated lead signer could not start');
+  }
+}
+
+async function prepareSignerKey(io: Io, sourceUid: number, key: string): Promise<number> {
+  try {
+    const { prepareLeadSignerKey } = await import('../remote-main/lead-signer-server.ts');
+    io.stdout(`${prepareLeadSignerKey(sourceUid, key)}\n`);
+    // exit: remote-main.sent
+    return 0;
+  } catch {
+    return refused(io, false, 'the isolated lead signer key could not be prepared');
+  }
 }
 
 /** The ordinary send, run in the receiving team's own folder as a reminder's is: the loaded file

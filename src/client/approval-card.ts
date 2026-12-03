@@ -247,6 +247,14 @@ export function ownerActionChange(action: string, words: readonly string[] | und
     const seat = boundValue(words, 'seat') ?? '';
     const from = boundValue(words, 'from-machine') ?? '';
     const change = `let ${quoted(seat)} on machine ${quoted(from)}, the main orchestrator of entity ${quoted(entity)}, send to and read for this machine's teams of that entity, over this account's ssh only`;
+    const peerKey = boundValue(words, 'lead-key');
+    const localKey = boundValue(words, 'local-lead-key');
+    if (peerKey !== undefined && localKey !== undefined) {
+      return {
+        change: `${change}. Also let placed leads of this entity message each other over SSH. Peer lead key SHA-256 ${peerKey}. Local lead key SHA-256 ${localKey}.`,
+        changeShort: `${seat} on ${from} and placed leads of ${entity} over SSH, peer key ${peerKey.slice(0, 12)}, local key ${localKey.slice(0, 12)}`,
+      };
+    }
     return { change, changeShort: `${seat} on ${from}, over ssh, digest ${shortDigest(JSON.stringify({ entity, seat, from }))}` };
   }
   if (action === 'team-send-grant') {
@@ -528,6 +536,19 @@ export function ownerActionCard(params: Pick<OwnerActionParams, 'actions' | 'tea
   const machine = machineOf(params, daemonInstall);
   if (params.actions.length === 1) {
     const action = params.actions[0]!;
+    if (action === 'team-remote-main') {
+      const words = params.words?.[action] ?? [];
+      if (boundValue(words, 'lead-key') !== undefined && boundValue(words, 'local-lead-key') !== undefined) {
+        const change = ownerActionChange(action, words);
+        const place = machineOf(params, true);
+        return {
+          title: 'Allow cross-machine lead messages',
+          question: questionOf(action, who, 'let placed leads of this entity message each other over SSH', params.reason, words),
+          scope: `Entity ${bare(params.team)}${place === undefined ? '' : ` · ${place}`}`,
+          ...(change === null ? {} : change),
+        };
+      }
+    }
     if (action === 'team-owner-relaunch') {
       const words = params.words?.[action] ?? [];
       const label = boundValue(words, 'label');

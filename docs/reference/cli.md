@@ -3761,14 +3761,19 @@ Hidden: no
 
 Usage:
 
-    team remote-main allow --entity <entity> --seat <address> --from-machine <name> --request [--reason <text>] [--json]
-    team remote-main allow --entity <entity> --seat <address> --from-machine <name> --approval <request-id> [--json]
+    team remote-main allow --entity <entity> --seat <address> --from-machine <name> --request [--lead-key <sha256>] [--local-lead-key <sha256>] [--reason <text>] [--json]
+    team remote-main allow --entity <entity> --seat <address> --from-machine <name> --approval <request-id> [--lead-key <sha256>] [--local-lead-key <sha256>] [--json]
     team remote-main show --entity <entity> [--json]
     team remote-main revoke --entity <entity> [--json]
     team remote-main send <address> [<message>] --entity <entity> --as <address> --from-machine <name> [--stdin] [--subject <text>] [--json]
     team remote-main reply <id> [<message>] --entity <entity> --as <address> --from-machine <name> [--stdin] [--json]
     team remote-main export --entity <entity> --as <address> --from-machine <name> [--json]
     team remote-main ack <id...> --entity <entity> --as <address> --from-machine <name> [--json]
+    team remote-main send <address> --entity <entity> --as <address> --from-machine <name> --lead --stdin
+    team remote-main export --entity <entity> --as <address> --from-machine <name> --lead
+    team remote-main ack <id...> --entity <entity> --as <address> --from-machine <name> --lead
+    team remote-main signer --source-uid <uid> --private-key <absolute-path>
+    team remote-main signer-key --source-uid <uid> --private-key <absolute-path>
 
 ### Who may run it
 
@@ -3792,6 +3797,7 @@ Hidden: no
 Usage:
 
     team remote-main ack <id...> --entity <entity> --as <address> --from-machine <name> [--json]
+    team remote-main ack <id...> --entity <entity> --as <address> --from-machine <name> --lead
 
 #### Who may run it
 
@@ -3806,6 +3812,7 @@ Usage:
 | `--from-machine` | yes | no | no |
 | `--help` | no | no | no |
 | `--json` | no | no | no |
+| `--lead` | no | no | no |
 | `-h` | no | no | yes |
 
 #### Positionals
@@ -3820,8 +3827,8 @@ Hidden: no
 
 Usage:
 
-    team remote-main allow --entity <entity> --seat <address> --from-machine <name> --request [--reason <text>] [--json]
-    team remote-main allow --entity <entity> --seat <address> --from-machine <name> --approval <request-id> [--json]
+    team remote-main allow --entity <entity> --seat <address> --from-machine <name> --request [--lead-key <sha256>] [--local-lead-key <sha256>] [--reason <text>] [--json]
+    team remote-main allow --entity <entity> --seat <address> --from-machine <name> --approval <request-id> [--lead-key <sha256>] [--local-lead-key <sha256>] [--json]
 
 #### Who may run it
 
@@ -3836,6 +3843,8 @@ Usage:
 | `--from-machine` | yes | no | no |
 | `--help` | no | no | no |
 | `--json` | no | no | no |
+| `--lead-key` | yes | no | no |
+| `--local-lead-key` | yes | no | no |
 | `--reason` | yes | no | no |
 | `--request` | no | no | no |
 | `--seat` | yes | no | no |
@@ -3852,6 +3861,7 @@ Hidden: no
 Usage:
 
     team remote-main export --entity <entity> --as <address> --from-machine <name> [--json]
+    team remote-main export --entity <entity> --as <address> --from-machine <name> --lead
 
 #### Who may run it
 
@@ -3866,6 +3876,7 @@ Usage:
 | `--from-machine` | yes | no | no |
 | `--help` | no | no | no |
 | `--json` | no | no | no |
+| `--lead` | no | no | no |
 | `-h` | no | no | yes |
 
 #### Positionals
@@ -3935,6 +3946,7 @@ Hidden: no
 Usage:
 
     team remote-main send <address> [<message>] --entity <entity> --as <address> --from-machine <name> [--stdin] [--subject <text>] [--json]
+    team remote-main send <address> --entity <entity> --as <address> --from-machine <name> --lead --stdin
 
 #### Who may run it
 
@@ -3949,6 +3961,7 @@ Usage:
 | `--from-machine` | yes | no | no |
 | `--help` | no | no | no |
 | `--json` | no | no | no |
+| `--lead` | no | no | no |
 | `--stdin` | no | no | no |
 | `--subject` | yes | no | no |
 | `-h` | no | no | yes |
@@ -3979,6 +3992,56 @@ Usage:
 | `--entity` | yes | no | no |
 | `--help` | no | no | no |
 | `--json` | no | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+None.
+
+### `signer`
+
+Hidden: no
+
+Usage:
+
+    team remote-main signer --source-uid <uid> --private-key <absolute-path>
+
+#### Who may run it
+
+`any-caller` — only an isolated service account with the protected host route, key and socket directory can run the signer
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--help` | no | no | no |
+| `--private-key` | yes | no | no |
+| `--source-uid` | yes | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+None.
+
+### `signer-key`
+
+Hidden: no
+
+Usage:
+
+    team remote-main signer-key --source-uid <uid> --private-key <absolute-path>
+
+#### Who may run it
+
+`any-caller` — only the isolated service account can create a key in its private directory, and the command prints only the public key fingerprint
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--help` | no | no | no |
+| `--private-key` | yes | no | no |
+| `--source-uid` | yes | no | no |
 | `-h` | no | no | yes |
 
 #### Positionals

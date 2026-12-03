@@ -18,6 +18,8 @@ import { placedCallerTeam } from '../registry/binding.ts';
 import { findTeams, findTeamsByPreviousName } from '../registry/teams.ts';
 import { parseSpec, type ParsedSpec } from '../send/resolve.ts';
 import { queueMainMessage } from './outbox.ts';
+import type { LeadSignerClient } from './lead-signer.ts';
+import { localLeadSigner } from './lead-client.ts';
 import { verifyRemoteMain } from './record.ts';
 import { realRemoteMainRun, remoteRouteOf, remoteSendArgs, reportRemote, type RemoteMainRun } from './route.ts';
 
@@ -33,6 +35,7 @@ export type CrossMachineSend = {
   unsupported: string | null;
   ownerSeatStore?: OwnerSeatKeyStore;
   remoteRun?: RemoteMainRun;
+  leadSigner?: LeadSignerClient;
 };
 
 function outsideLocalRegistry(home: string, spec: string, now: Date): Extract<ParsedSpec, { kind: 'at' }> | null {
@@ -68,7 +71,29 @@ export async function crossMachineSend(input: CrossMachineSend): Promise<number 
     const ran = (input.remoteRun ?? realRemoteMainRun)(route.target, remoteSendArgs(route.main, spec, { ...(input.subject === undefined ? {} : { subject: input.subject }), json: input.json }), body);
     return reportRemote(io, 'send', route.node, ran);
   }
-  return toMainOutbox(input, parsed.target, parsed.scope);
+  const legacy = toMainOutbox(input, parsed.target, parsed.scope);
+  if (legacy !== null) return legacy;
+  const signer = input.leadSigner ?? localLeadSigner(home);
+  if (signer === undefined) return null;
+  const placed = placedCallerTeam(home, io);
+  if (placed === null || placed.entity === null) return null;
+  const caller = callerOf(io, placed.session);
+  const leads = placed.roster.filter((entry) => entry.leads === true);
+  if (caller.kind !== 'seat' || leads.length !== 1 || caller.name !== leads[0]?.seat) {
+    return refused(io, input.json, `${spec}: only a placed team lead can send across machines`);
+  }
+  if (input.unsupported !== null) return refused(io, input.json, input.unsupported);
+  hostedFallbackPoint('a lead send to another machine is queued by its host signer');
+  const queued = await signer({
+    kind: 'send', to: spec, body: input.words.join(' '),
+    ...(input.subject === undefined ? {} : { subject: input.subject }),
+  });
+  if (!queued.ok) return refused(io, input.json, queued.why);
+  const to = `${queued.to.seat}@${queued.to.team}`;
+  if (input.json) io.stdout(`${JSON.stringify({ format: 1, status: 'queued', id: queued.id, to, machine: queued.to.machine })}\n`);
+  else io.stdout(`team send: queued for ${to} on ${queued.to.machine} (message ${queued.id})\n`);
+  // exit: send.main-outbox-queued
+  return 0;
 }
 
 /** A team lead of this machine writing to the entity's main orchestrator of another machine. */

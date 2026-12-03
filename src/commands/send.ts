@@ -82,6 +82,7 @@ import { livePlacement } from '../send/placement.ts';
 import { socketAddressOf, type SocketAddress } from '../send/address.ts';
 import { admitSend, REMOTE_MAIN_FROM, REMOTE_MAIN_RULE, RULE_SUMMARY, sendGrantFor, senderHeader, teamOf, unverifiedGrantFor, type AdmitContext, type AdmitProjects, type AdmitTeam, type AdmitTeams, type DeclaredSender, type RemoteMainSender, type ReplyContext, type SendSide } from '../send/admit.ts';
 import type { RemoteMainRun } from '../remote-main/route.ts';
+import type { LeadSignerClient } from '../remote-main/lead-signer.ts';
 import { crossMachineSend, handBackRemoteSend } from '../remote-main/send-hook.ts';
 import { deliverCompose } from '../send/compose.ts';
 import { readSendGrantReads, unverifiedSendGrantRefusal } from '../send/grants.ts';
@@ -560,6 +561,8 @@ export type SendHost = {
   /** Runs one command on another machine of the entity over this user's ssh (the Mac side of
    *  the remote main orchestrator). Absent: the real ssh (src/remote-main/route.ts). */
   remoteRun?: RemoteMainRun;
+  /** Requests a durable send from the host-owned lead signer. It never gives a seat a key. */
+  leadSigner?: LeadSignerClient;
   /** Optional process runner override for the `headless-resume` leg (`gemini` / `cursor-agent`). */
   headlessResumeSpawn?: HeadlessResumeSpawn;
   /** The Codex native route a reply's (and a re-send's) walk takes. Absent (the real host), the
@@ -1851,6 +1854,7 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
       unsupported,
       ...(host.ownerSeatStore === undefined ? {} : { ownerSeatStore: host.ownerSeatStore }),
       ...(host.remoteRun === undefined ? {} : { remoteRun: host.remoteRun }),
+      ...(host.leadSigner === undefined ? {} : { leadSigner: host.leadSigner }),
     });
     if (crossed !== null) return crossed;
   }
