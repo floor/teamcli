@@ -174,7 +174,7 @@ function expectAsideLaunch(h: ReturnType<typeof host>, report: { dropped: readon
   expect(h.logs[0]).toContain('Launching without the channel');
 }
 
-test.each(['fresh folder', 'pre-existing folder', 'foreign path', 'replaced process', 'planted file'] as const)(
+test.each(['fresh folder', 'selected frame unclassified', 'delayed redraw', 'first key ignored', 'keys ignored', 'pre-existing folder', 'foreign path', 'replaced process', 'planted file'] as const)(
   'the launch answers only the exact trust question for its %s', async (scenario) => {
     const w = world();
     const cwd = join(w.lobby, 'alpha');
@@ -191,26 +191,29 @@ test.each(['fresh folder', 'pre-existing folder', 'foreign path', 'replaced proc
     const pane = 'pane-alpha';
     const trust = readFileSync(new URL('./fixtures/claude-code/2.1.302/trust.txt', import.meta.url), 'utf8');
     const said = scenario === 'foreign path' ? w.root : cwd;
-    let selected = false;
+    let selectionAt = Number.POSITIVE_INFINITY;
+    const selected = () => now >= selectionAt;
     let answered = false;
     let now = 0;
     const keys: string[] = [];
     Object.assign(h.fake, {
       trustFreshLobby: true,
       paneText: () => !h.command() ? 'fixture % ' : answered ? 'idle' : trust.replace('<workspace>', said)
-        .replace('❯ No, exit', selected ? '  No, exit' : '❯ No, exit')
-        .replace('  Yes, I trust this folder', selected ? '❯ Yes, I trust this folder' : '  Yes, I trust this folder'),
-      classify: () => answered ? 'idle' : 'trust',
+        .replace('❯ No, exit', selected() ? '  No, exit' : '❯ No, exit')
+        .replace('  Yes, I trust this folder', selected() ? '❯ Yes, I trust this folder' : '  Yes, I trust this folder'),
+      classify: () => answered ? 'idle' : scenario === 'selected frame unclassified' && selected() ? 'unknown' : 'trust',
       paneCwd: () => cwd,
       foreground: () => h.command() ? ['claude'] : ['zsh'],
       agentList: () => [],
       workspacePanes: () => [pane],
-      processInfo: () => ({ shell: 50001, foreground: h.command() ? [selected && scenario === 'replaced process' ? 50003 : 50002] : [50001] }),
+      processInfo: () => ({ shell: 50001, foreground: h.command() ? [selected() && scenario === 'replaced process' ? 50003 : 50002] : [50001] }),
       processStartOf: (pid: number) => pid,
       sendKey: (_session: string, actual: string, key: string) => {
         expect(actual).toBe(pane);
         keys.push(key);
-        selected = true;
+        if (scenario !== 'keys ignored' && (scenario !== 'first key ignored' || keys.length > 1)) {
+          selectionAt = now + (scenario === 'delayed redraw' ? 2_500 : 0);
+        }
         return true;
       },
       pressEnter: (_session: string, actual: string) => {
@@ -224,7 +227,10 @@ test.each(['fresh folder', 'pre-existing folder', 'foreign path', 'replaced proc
     });
     const steps = plan(w).filter((step) => ['create', 'launch', 'idle'].includes(step.do?.do ?? ''));
     await executePlan(steps, SESSION, h.fake);
-    const expected = scenario === 'fresh folder' ? ['down', 'enter'] : scenario === 'replaced process' ? ['down'] : [];
+    const expected = scenario === 'first key ignored' ? ['down', 'down', 'enter']
+      : scenario === 'keys ignored' ? ['down', 'down']
+      : scenario === 'fresh folder' || scenario === 'selected frame unclassified' || scenario === 'delayed redraw' ? ['down', 'enter']
+      : scenario === 'replaced process' ? ['down'] : [];
     expect(keys).toEqual(expected);
   },
 );

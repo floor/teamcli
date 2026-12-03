@@ -52,11 +52,16 @@ export function launchAccountsPath(home: string, entity: string): string {
   return join(home, '.config', 'team', 'entities', entity, 'accounts.yaml');
 }
 
+/** The shipped alternate Claude providers that need a launch account on this machine. */
+export function defaultLaunchAccountName(vendor: string | undefined): string | undefined {
+  return vendor !== undefined && Object.hasOwn(VENDOR_ACCOUNT, vendor) ? VENDOR_ACCOUNT[vendor] : undefined;
+}
+
 /** The account a seat launches with, or null when the entity's file names none for it.
  *  `named` is the seat's own `account:`; without one, its vendor picks the account. */
 export function launchAccountFor(home: string, entity: string | null | undefined, named: string | undefined, vendor: string | undefined): LaunchAccount | null {
   if (entity === null || entity === undefined || !NAME.test(entity)) return null;
-  const key = named ?? (vendor === undefined ? undefined : VENDOR_ACCOUNT[vendor]);
+  const key = named ?? defaultLaunchAccountName(vendor);
   if (key === undefined) return null;
   const all = readAccounts(launchAccountsPath(home, entity));
   return all[key] ?? null;
