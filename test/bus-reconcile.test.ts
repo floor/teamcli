@@ -188,17 +188,20 @@ describe('bus reconciliation pass (RFC 002 Amendment 01 §4.2)', () => {
     dropRecord({ root, home }, 'worker-1', 'drop-9');
     // The bookkeeping the watch, the channel push and a thread close leave beside the record.
     // Their names match a record's shape, but none of them is a message any seat was sent.
-    for (const side of ['drop-9.wake', 'drop-9.reported', 'drop-9.channel-push.json', 'drop-9.closed.json']) {
+    for (const side of ['drop-9.wake', 'drop-9.wake-try', 'drop-9.reported', 'drop-9.channel-push.json', 'drop-9.closed.json']) {
       dropMessage(seatDir, side, '{"ok":true}');
     }
 
+    const refused: string[] = [];
     const pass = reconcilePass({
       project: 'acme',
       root,
       session: 'acme',
       home,
       now: new Date('2026-10-18T12:10:00.000Z'),
+      onRefused: (item) => refused.push(item.where),
     });
+    expect(refused).not.toContain('worker-1/drop-9.wake-try');
     expect(pass.ok).toBe(true);
     if (!pass.ok) return;
     const arrived = pass.raised

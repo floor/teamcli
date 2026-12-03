@@ -34,7 +34,7 @@ import { signRecord, stampedPayload, writeRecord, type RecordPayload } from '../
 import type { TypedWakeResult } from '../src/send/typed-wake.ts';
 import { messageKeyState } from '../src/store/keys.ts';
 import type { Live } from '../src/status/compare.ts';
-import { wakeUnreadDrops } from '../src/watch/unread.ts';
+import { reportStuckSeats, wakeTryPath, wakeUnreadDrops } from '../src/watch/unread.ts';
 import { retryHeldDrops, type RetryScene, type RetrySources } from '../src/watch/retry.ts';
 import { testIo } from './helpers.ts';
 import { fake, world, type World } from './send-native-fixtures.ts';
@@ -569,9 +569,10 @@ describe('every leg type takes copies 2 and 3, numbered', () => {
     takeCopyNumber(dropDir, ID, 'typed');
     const host = fake(at, { agents: () => [] });
     const lines: string[] = [];
+    let now = Date.now() + 31 * MIN;
     const pass = async (keyOwner: NonNullable<RetrySources['keyOwner']>): Promise<void> => {
-      age(stampedFolder(at, 'agy'), ID, 31 * MIN);
-      await wakeUnreadDrops(passScene(at, new Date(), host, { seat: 'agy', cli: 'agy', typedWake: typedSeam(lines), screen: AGY_IDLE, keyOwner }), { unreadAfter: 600 });
+      await wakeUnreadDrops(passScene(at, new Date(now), host, { seat: 'agy', cli: 'agy', typedWake: typedSeam(lines), screen: AGY_IDLE, keyOwner }), { unreadAfter: 600 });
+      now += 31 * MIN;
     };
     // The pane id stays the recorded one each time; what lives in it does not.
     await pass(owner('agy', 'pane-agy', { processes: { shell: 111, foreground: [333] } }));
@@ -626,6 +627,64 @@ describe('every leg type takes copies 2 and 3, numbered', () => {
   test('a launch recorded helper first: the whole recorded set in front, each born when recorded, is typed', async () => {
     const { pass, lines } = await helperFirst();
     await pass([222, 223]);
+    expect(lines).toHaveLength(1);
+  });
+
+  test('an aged unread lead message retries into the proven Antigravity launch after a helper exits', async () => {
+    const at = made(['typed'], [{ name: 'agy', role: 'implementer', cli: 'antigravity', launch: 'agy' }]);
+    activateRoot(at);
+    const pane = 'pane-agy';
+    const shell = 111;
+    const anchor = 222;
+    const child = 223;
+    const exitedHelper = 224;
+    writeFileSync(join(at.dir, 'team.state.json'), JSON.stringify({ format: 1, sessions: { [SESSION]: {
+      seats: { agy: {
+        stage: 'ready', pane, pane_shell: shell, pane_shell_start: 100,
+        launched: { shell, cli: [anchor, child, exitedHelper], cli_start: [200, 201, 202], cli_anchor: anchor },
+      } }, worktrees: {},
+    } } }));
+    const dropDir = stamped(at, 'agy', ID);
+    takeCopyNumber(dropDir, ID, 'typed');
+    const folder = stampedFolder(at, 'agy');
+    const lines: string[] = [];
+    const said: string[] = [];
+    const host = fake(at, { agents: () => [] });
+    const first = Date.now() + 250 * MIN;
+    let unrelated = true;
+    let proofReads = 0;
+    const keyOwner: NonNullable<RetrySources['keyOwner']> = {
+      agents: () => { proofReads += 1; return [{ name: 'agy', pane }]; },
+      processes: () => ({ shell, foreground: [anchor, child] }),
+      processStart: (pid) => pid === shell ? 100 : pid === anchor ? 200 : pid === child ? 201 : null,
+      processParent: (pid) => pid === anchor ? { pid, ppid: shell, birth: 200 }
+        : pid === child ? { pid, ppid: unrelated ? shell : anchor, birth: 201 } : null,
+    };
+    const sceneAt = (ms: number) => passScene(at, new Date(ms), host, {
+      seat: 'agy', cli: 'agy', screen: AGY_IDLE, typedWake: typedSeam(lines), keyOwner, said,
+    });
+    const window = { unreadAfter: 60 };
+    await wakeUnreadDrops(sceneAt(first), window);
+    expect(lines).toEqual([]);
+    expect(attemptLedger(folder, ID).attempts).toBe(0);
+    const refusedProofReads = proofReads;
+    expect(refusedProofReads).toBeGreaterThan(0);
+    const ledger = JSON.parse(readFileSync(wakeTryPath(dropDir, ID), 'utf8')) as { next_at: string };
+    await wakeUnreadDrops(sceneAt(first + 1_000), window);
+    expect(proofReads).toBe(refusedProofReads);
+
+    const reading = { workingSince: new Map<string, string>(), stuckAfterSeconds: 120 };
+    reportStuckSeats(sceneAt(first + 1_000), window, reading);
+    reportStuckSeats(sceneAt(first + 2_000), window, reading);
+    expect(said.filter(line => line.includes('last recorded wake retry sent no keys'))).toHaveLength(1);
+
+    unrelated = false;
+    await wakeUnreadDrops(sceneAt(Date.parse(ledger.next_at)), window);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toStartWith(AGY_POINTER);
+    expect(attemptLedger(folder, ID).attempts).toBe(1);
+    ack(at, dropDir, 'agy', ID);
+    await wakeUnreadDrops(sceneAt(first + 60 * MIN), window);
     expect(lines).toHaveLength(1);
   });
 
@@ -710,14 +769,13 @@ describe('every leg type takes copies 2 and 3, numbered', () => {
     const dropDir = stamped(at, 'agy', ID, 'short');
     takeCopyNumber(dropDir, ID, 'typed');
     const lines: string[] = [];
-    const scene = (keyOwner: NonNullable<RetrySources['keyOwner']>) => passScene(at, new Date(), fake(at, { agents: () => [] }), { seat: 'agy', cli: 'agy', typedWake: typedSeam(lines), screen: AGY_IDLE, keyOwner });
+    const now = Date.now() + 31 * MIN;
+    const scene = (keyOwner: NonNullable<RetrySources['keyOwner']>, ms: number) => passScene(at, new Date(ms), fake(at, { agents: () => [] }), { seat: 'agy', cli: 'agy', typedWake: typedSeam(lines), screen: AGY_IDLE, keyOwner });
     // The older proof still refuses a replaced shell start.
-    age(stampedFolder(at, 'agy'), ID, 31 * MIN);
-    await wakeUnreadDrops(scene(owner('agy', 'pane-agy', { start: 1_700_000_000_999 })), { unreadAfter: 600 });
+    await wakeUnreadDrops(scene(owner('agy', 'pane-agy', { start: 1_700_000_000_999 }), now), { unreadAfter: 600 });
     expect(lines).toEqual([]);
     // The recorded pane, seat, shell pid and start, and CLI pid: the wake goes out.
-    age(stampedFolder(at, 'agy'), ID, 31 * MIN);
-    await wakeUnreadDrops(scene(owner('agy', 'pane-agy')), { unreadAfter: 600 });
+    await wakeUnreadDrops(scene(owner('agy', 'pane-agy'), now + 31 * MIN), { unreadAfter: 600 });
     expect(lines).toHaveLength(1);
     expect(lines[0]).toStartWith(AGY_POINTER);
   });

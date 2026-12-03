@@ -83,7 +83,7 @@ export type TypedPaneSources = {
   agents(session: string): { name: string; pane: string; session?: string }[] | null;
   processes(pane: string, session: string): PaneProcesses | null;
   processStart(pid: number): number | null;
-  /** Atomic pid/parent/birth metadata; required only to prove new Claude descendants. */
+  /** Atomic pid/parent/birth metadata; required to prove foreground descendants. */
   processParent?(pid: number): ProcessParent | null;
   /** Linux Grok uses its recorded descendant even when the terminal host does not name it. */
   grok?: { processes: GrokProcessReads; screen(pane: string, session: string): string | null };
@@ -212,9 +212,11 @@ function descendantProof(recorded: number[], extra: number[], shell: number, own
   return { ok: true };
 }
 
-/** The typed ownership proof. Claude pointers additionally accept birth-checked descendants,
- *  and conversation continuity for legacy records lacking anchors. No arguments or environments. */
-export function typedPaneProof(held: TypedPaneRecord | undefined, seat: string, pane: string, session: string, owner: TypedPaneSources, claudePointer = false): PaneProof {
+/** The typed ownership proof. The anchored watch mode tolerates exited helpers only when the
+ *  original shell and CLI anchor can still prove the entire foreground. Claude pointers also
+ *  accept birth-checked descendants and legacy conversation continuity. */
+export function typedPaneProof(held: TypedPaneRecord | undefined, seat: string, pane: string, session: string, owner: TypedPaneSources, mode: boolean | 'anchored' = false): PaneProof {
+  const claudePointer = mode === true;
   const no = (why: string) => ({ ok: false as const, why });
   try {
     if (held === undefined || held.pane !== pane || held.launched === undefined) return no('the recorded pane or launched identity is absent or different');
@@ -247,20 +249,19 @@ export function typedPaneProof(held: TypedPaneRecord | undefined, seat: string, 
     const front = held.launched.cli.flatMap((pid, at) => processes.foreground.includes(pid) ? [{ pid, start: starts[at] }] : []);
     if (front.length === 0 || !front.every(one => owner.processStart(one.pid) === one.start)) return no('a recorded CLI process or its birth no longer matches');
     if (front.length < held.launched.cli.length) {
-      // A missing member fails closed: a helper left in front alone is not the seat. The one
-      // exception is a Claude pointer, whose launch reading at the idle prompt can hold
-      // short-lived children Claude Code starts in its own process group and that exit
-      // afterwards. There the recorded members still in front must include the CLI anchor the
-      // launch verified (`cli_anchor`), still a direct child of the recorded shell at its recorded
-      // birth, and every other process in front must descend from it, birth-checked. A record
-      // without an anchor keeps the whole-set rule.
-      if (!claudePointer) return no('a recorded CLI process or its birth no longer matches');
+      // A helper left in front alone is not the seat. Claude pointers and Antigravity watch
+      // wakes may tolerate an exited helper if the recorded CLI anchor is still a direct child
+      // of the recorded shell at its recorded birth. Every other foreground process must
+      // descend from that anchor. A record without an anchor keeps the whole-set rule.
+      if (!claudePointer && mode !== 'anchored') return no('a recorded CLI process or its birth no longer matches');
       const read = owner.processParent;
       if (read === undefined) return no('a recorded CLI process or its birth no longer matches');
       // Only the anchor the launch verified as the CLI stands for it: a surviving sibling, even
       // one the shell started, is not the CLI.
       const launch = held.launched.cli_anchor;
-      if (launch === undefined || !front.some(one => one.pid === launch) || read(launch)?.ppid !== processes.shell) return no('a recorded CLI process or its birth no longer matches');
+      if (launch === undefined || !front.some(one => one.pid === launch)) return no('a recorded CLI process or its birth no longer matches');
+      const anchor = read(launch);
+      if (anchor?.pid !== launch || anchor.ppid !== processes.shell) return no('a recorded CLI process or its birth no longer matches');
       const rest = processes.foreground.filter(pid => pid !== processes.shell && pid !== launch);
       const descendants = descendantProof([launch], rest, processes.shell, owner);
       if (!descendants.ok) return descendants;
@@ -268,6 +269,9 @@ export function typedPaneProof(held: TypedPaneRecord | undefined, seat: string, 
       if (current === null || current.shell !== processes.shell
         || current.foreground.length !== processes.foreground.length
         || !current.foreground.every(pid => processes.foreground.includes(pid))) return no('the foreground process set changed during the proof');
+      const latest = read(launch);
+      if (latest?.pid !== launch || latest.ppid !== anchor.ppid || latest.birth !== anchor.birth) return no('foreground process ancestry changed during the proof');
+      if (held.pane_shell_start !== undefined && owner.processStart(processes.shell) !== held.pane_shell_start) return no('the shell start does not match the recorded start');
       if (!front.every(one => owner.processStart(one.pid) === one.start)) return no('a recorded CLI process or its birth no longer matches');
       return { ok: true };
     }
