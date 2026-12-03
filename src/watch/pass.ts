@@ -2,6 +2,7 @@
 // runs the registered checks in the order it owns, applies the report-once rule, and names the
 // work drops and the ring. A check never reads herdr, a screen or the file itself — only the
 // observation it is handed (RFC 0002 § 4.2).
+import { createHash } from 'node:crypto';
 import { observe, observeCheck, type Seen } from '../budgets/readings.ts';
 import type { CheckOutcome } from '../budgets/run.ts';
 import { CLIS } from '../clis.ts';
@@ -64,7 +65,7 @@ import { idleQueueSummary, teamIdle } from './checks/team-idle.ts';
 import type { QueueDepths } from '../queues.ts';
 import { unsent } from './checks/unsent.ts';
 import type { Machine } from './machine.ts';
-import { questionText, readScreen, statusRow, type Screen } from './screen.ts';
+import { questionText, readBox, readFoldMark, readScreen, statusRow, type Screen } from './screen.ts';
 export {
   classifyPromptKind,
   createSeatStatusEngine,
@@ -478,6 +479,7 @@ export function pass({
     return { ...resolved, idle_lead_seconds: Math.max(1, Math.round(resolved.idle_lead_seconds * factor)) };
   };
 
+  const drafts = (memory.slots['drafts'] ??= {}) as Record<string, { fingerprint: string; since: number }>;
   for (const { name, cli, vendor, account, parked, stopped, seat } of seats) {
     // The pass is synchronous and can be long: a due daemon beat lands between seats.
     beat?.();
@@ -490,6 +492,8 @@ export function pass({
     if (!agent) {
       delete memory.history[name];
       delete memory.seatLabels[name];
+      delete drafts[name];
+      onUnsent?.(name, null);
       // The host may list the seat's recorded pane with no name (a restore drops names) while the
       // launch's own process still runs there: that seat lost its name, it is not gone.
       const unnamed = held?.pane === undefined ? undefined
@@ -550,18 +554,23 @@ export function pass({
     const working = agent.status === 'working' || screen.kind === 'working';
     const prompt = screen.kind === 'permission' || screen.kind === 'plan approval' || screen.kind === 'confirmation' || screen.kind === 'login' || screen.kind === 'trust' || screen.kind === 'question' || screen.kind === 'exit question' || screen.kind === 'vendor notice' || screen.kind === 'provider error' || screen.kind === 'rate limit';
     const ownBox = screen.kind === 'unsent' ? ownBoxText(cli, name, pane) : null;
-    const holding = quiet && !working && !prompt && screen.kind === 'unsent' && ownBox?.kind !== 'wake';
-    const clock = (memory.slots['unsent'] ??= {}) as Record<string, number>;
-    if (!holding) {
-      delete clock[name];
-      onUnsent?.(name, null);
+    const holding = quiet && !working && !prompt && screen.kind === 'unsent' && ownBox === null;
+    const box = holding && !readFoldMark(cli, pane) ? readBox(cli, pane) : null;
+    if (box === null) {
+      delete drafts[name];
     } else {
-      clock[name] ??= now;
-      onUnsent?.(name, clock[name] as number);
+      // Only a fingerprint of the composer rows lives in memory. Screen chrome and
+      // scrollback are excluded, and no draft text or fingerprint is persisted.
+      const fingerprint = createHash('sha256')
+        .update(JSON.stringify([agent.pane, lastStart, box.indent, box.first, box.rows]))
+        .digest('hex');
+      if (drafts[name]?.fingerprint !== fingerprint) drafts[name] = { fingerprint, since: now };
     }
-    const blockedUnsent = holding
+    const draftSince = drafts[name]?.since;
+    onUnsent?.(name, draftSince ?? null);
+    const blockedUnsent = draftSince !== undefined
       && queued?.has(name) === true
-      && now - (clock[name] as number) >= watch.unsentAfter * 1000;
+      && now - draftSince >= watch.unsentAfter * 1000;
     if (!lead && !parked) workers.push({ idle: quiet && !working && !prompt && !blockedUnsent });
 
     // The history the idle clock counts from. A seat seen working starts it again; a seat quiet
@@ -622,6 +631,7 @@ export function pass({
       dialogText: questionText(cli, pane),
       ...(guardProblems?.[name] === undefined ? {} : { guardProblem: guardProblems[name] }),
       ...(ownBox === null ? {} : { ownBox: ownBox.kind }),
+      ...(draftSince === undefined ? {} : { draftSince }),
       // The observation is read off the pane, except for a wrapper: Claude Code prints its own
       // default family whatever the launcher selected, so the model that seat runs is the
       // declaration it was launched from — the registry's signing where a record names one, the

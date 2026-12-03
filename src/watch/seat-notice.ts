@@ -20,14 +20,18 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { renameSync, writeFileSync } from '../host/guarded-fs.ts';
+import { resetInstant, resetKey } from '../quota/limit-reset.ts';
+import type { Reset } from './screen.ts';
 import type { HistoryEntry } from '../send/history.ts';
 import type { SeatObservation } from './check.ts';
 
 export const SEAT_NOTICE_POLICY = 'seat-notice';
 export const SEAT_NOTICE_DEFAULT_SECONDS = 10;
 
-/** A stuck screen must hold this long: a dialog or a draft can flash by inside a turn. */
+/** A stuck screen must hold this long: a dialog can flash by inside a turn. */
 export const STUCK_CONFIRM_MS = 5_000;
+/** Give the person typing in a quiet pane three minutes of unchanged input. */
+export const DRAFT_CONFIRM_MS = 3 * 60_000;
 /** A seat with no CLI must stay so this long: a swap or a restart passes through it. */
 export const EXITED_CONFIRM_MS = 10_000;
 /** A CLI first seen this soon after it started may still be on its launch turn. */
@@ -45,7 +49,11 @@ export type SeatReading =
   | { kind: 'wake' }
   | { kind: 'working' }
   | { kind: 'idle'; turn?: { from: number; to: number } }
-  | { kind: 'stuck'; cause: StuckCause; text: string; turn?: { from: number; to: number } };
+  | {
+    kind: 'stuck'; cause: StuckCause; text: string; turn?: { from: number; to: number };
+    draftSince?: number;
+    quota?: { reset: Reset | null; vendor: string };
+  };
 
 /** What one observation says about the seat, for this module alone. A stopped or parked seat is
  *  someone's decision and is not watched here. */
@@ -90,7 +98,10 @@ export function seatReadingOf(
     // A rule that names what the screen needs (a full context, a model switch) says that, not
     // a bare usage limit: the lead's repair differs.
     const what = screen.reason === undefined || screen.reason === 'out of tokens' ? 'a usage limit screen is up' : `its screen reads ${screen.reason}`;
-    return { kind: 'stuck', cause: 'limit', text: `${what}${reset}` };
+    const text = `${what}${reset}`;
+    return screen.reason?.startsWith('context full:') === true
+      ? { kind: 'stuck', cause: 'limit', text }
+      : { kind: 'stuck', cause: 'limit', text, quota: { reset: screen.reset, vendor: seat.vendor } };
   }
   if (screen.kind === 'provider error') {
     const status = screen.status === undefined ? '' : ` (${screen.status})`;
@@ -100,10 +111,15 @@ export function seatReadingOf(
   if (screen.kind === 'unsent') {
     // The box still holds text and must be left alone. Its exact TeamCLI pointer is neither a
     // person's draft nor evidence that a turn finished.
-    return seat.ownBox === 'wake' ? { kind: 'wake' } : { kind: 'stuck', cause: 'unsent', text: 'unsent text is sitting in its box' };
+    if (seat.ownBox === 'wake') return { kind: 'wake' };
+    return seat.draftSince === undefined
+      ? { kind: 'other' }
+      : { kind: 'stuck', cause: 'unsent', text: 'unsent text', draftSince: seat.draftSince };
   }
   return screen.kind === 'idle' ? { kind: 'idle' } : { kind: 'other' };
 }
+
+type QuotaNotice = { reset: Reset | null; resetAt: number | null; since: number; told?: true };
 
 export type SeatEntry = {
   phase: 'quiet' | 'working' | 'idle' | 'stuck';
@@ -116,14 +132,16 @@ export type SeatEntry = {
   tries?: number;
   /** A lasting trouble the lead already heard of, carried through the seat's later turns. */
   kept?: { cause: StuckCause; text: string };
+  /** A quota episode survives turn readings and a relaunch. */
+  quota?: QuotaNotice;
   /** The start of the CLI process this entry describes. */
   launch?: number;
   /** The next turn may be the launch's own: it counts only if a message reached the seat since. */
   boot?: true;
 };
 
-/** Troubles that outlast a turn: the same draft or limit is one notice, however many turns pass. */
-const LASTING: ReadonlySet<StuckCause> = new Set(['unsent', 'limit', 'api-error']);
+/** Non-quota limit screens and repeated API errors can persist across reported turns. */
+const LASTING: ReadonlySet<StuckCause> = new Set(['limit', 'api-error']);
 
 export type NoticeLedger = { v: 1; sessions: Record<string, Record<string, SeatEntry>> };
 
@@ -131,6 +149,28 @@ export type NoticeLedger = { v: 1; sessions: Record<string, Record<string, SeatE
  *  in its pane, when the state records one: a new process begins a new life, whose first turn may
  *  be only its launch. */
 export function stepSeat(held: SeatEntry | undefined, reading: SeatReading, now: number, launch: number | null = null): SeatEntry | undefined {
+  const quota = held?.quota;
+  if (reading.kind === 'stuck' && reading.quota !== undefined) {
+    const { reset, vendor } = reading.quota;
+    const resetAt = reset === null ? null : resetInstant(reset, quota?.since ?? now, vendor);
+    const same = quota !== undefined && (reset === null || quota.reset === null
+      || resetKey(reset) === resetKey(quota.reset) || (resetAt !== null && resetAt === quota.resetAt));
+    const legacy = held?.kept?.cause === 'limit' ? held.kept
+      : held?.stuck?.cause === 'limit' && held.stuck.told ? held.stuck : undefined;
+    const next: QuotaNotice = same
+      ? quota.reset === null && reset !== null ? { ...quota, reset, resetAt } : quota
+      : {
+        reset, resetAt: reset === null ? null : resetInstant(reset, now, vendor), since: now,
+        ...(quota === undefined && legacy?.text === reading.text ? { told: true as const } : {}),
+      };
+    const text = reset === null && next.reset !== null ? `${reading.text} (resets ${next.reset.value})` : reading.text;
+    return {
+      phase: 'stuck', quietAt: now, quota: next,
+      stuck: { cause: 'limit', text, since: next.since, ...(next.told ? { told: true as const } : {}) },
+      ...(same && held?.tries !== undefined ? { tries: held.tries } : {}),
+      ...(launch === null ? {} : { launch }),
+    };
+  }
   let entry = held;
   if (launch !== null && reading.kind !== 'off') {
     if (held === undefined) {
@@ -141,15 +181,24 @@ export function stepSeat(held: SeatEntry | undefined, reading: SeatReading, now:
       entry = { phase: 'quiet', quietAt: launch, launch, boot: true };
     }
   }
-  const next = stepPhase(entry, reading, now);
+  let next = stepPhase(entry, reading, now);
+  if (quota !== undefined) {
+    const beforeReset = quota.resetAt !== null && now < quota.resetAt;
+    const finished = reading.kind === 'idle' && (entry?.phase === 'working'
+      || (reading.turn !== undefined && reading.turn.to > (entry?.quietAt ?? quota.since) && reading.turn.to <= now));
+    const recovered = reading.kind === 'off' || finished;
+    if (beforeReset || !recovered) next = { ...(next ?? { phase: 'quiet' as const }), quota };
+    else if (next !== undefined) delete next.quota;
+  }
   return next === undefined || launch === null ? next : { ...next, launch };
 }
 
 /** The lasting trouble this entry carries, or the one it just told. */
 function keptOf(entry: SeatEntry | undefined): { kept?: { cause: StuckCause; text: string } } {
-  if (entry?.kept !== undefined) return { kept: entry.kept };
+  if (entry?.kept !== undefined && LASTING.has(entry.kept.cause)) return { kept: entry.kept };
   const stuck = entry?.stuck;
-  return stuck?.told === true && LASTING.has(stuck.cause) ? { kept: { cause: stuck.cause, text: stuck.text } } : {};
+  return stuck?.told === true && LASTING.has(stuck.cause) && (stuck.cause !== 'limit' || entry?.quota === undefined)
+    ? { kept: { cause: stuck.cause, text: stuck.text } } : {};
 }
 
 function stepPhase(entry: SeatEntry | undefined, reading: SeatReading, now: number): SeatEntry | undefined {
@@ -207,14 +256,16 @@ function stepPhase(entry: SeatEntry | undefined, reading: SeatReading, now: numb
         }
         return { ...entry, quietAt: now, ...(entry.phase === 'idle' ? { kept } : {}) };
       }
-      const same = entry?.stuck?.cause === reading.cause ? entry.stuck : undefined;
+      const same = entry?.stuck?.cause === reading.cause
+        && (reading.cause !== 'unsent' || entry.stuck.since === reading.draftSince)
+        ? entry.stuck : undefined;
       // A seat that came back from an exit starts afresh: its restart is not a finished turn.
       const turnFrom = CLI_ABSENT.has(reading.cause) ? undefined : entry?.turnFrom;
       return {
         phase: 'stuck',
         ...(turnFrom === undefined ? {} : { turnFrom }),
         quietAt: now,
-        stuck: same === undefined ? { cause: reading.cause, text: reading.text, since: now } : { ...same, text: reading.text },
+        stuck: same === undefined ? { cause: reading.cause, text: reading.text, since: reading.draftSince ?? now } : { ...same, text: reading.text },
         ...(same === undefined || entry?.tries === undefined ? {} : { tries: entry.tries }),
         ...boot,
       };
@@ -346,6 +397,12 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
     if (next !== undefined) seats[observation.name] = next;
   }
 
+  // A transient missing observation must not forget a quota episode.
+  for (const [name, entry] of Object.entries(held)) {
+    const quota = entry.quota;
+    if (!readings.has(name) && quota?.resetAt != null && input.now < quota.resetAt) seats[name] = { phase: 'quiet', quota };
+  }
+
   let nextDue: number | null = null;
   const dueAt = (at: number): void => { nextDue = nextDue === null ? at : Math.min(nextDue, at); };
   const delays = new Map<string, number | null>();
@@ -365,11 +422,12 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
 
   const stuckDue = Object.entries(seats).filter(([name, one]) => {
     if (one.phase !== 'stuck' || one.stuck === undefined || one.stuck.told === true || delayOf(name) === null) return false;
-    if (one.stuck.cause === 'unsent') {
+    if (one.stuck.cause === 'unsent' || one.stuck.cause === 'limit') {
       const current = readings.get(name);
-      if (current?.kind !== 'stuck' || current.cause !== 'unsent') return false;
+      if (current?.kind !== 'stuck' || current.cause !== one.stuck.cause) return false;
     }
-    const confirm = CLI_ABSENT.has(one.stuck.cause) ? EXITED_CONFIRM_MS : STUCK_CONFIRM_MS;
+    const confirm = one.stuck.cause === 'unsent' ? DRAFT_CONFIRM_MS
+      : CLI_ABSENT.has(one.stuck.cause) ? EXITED_CONFIRM_MS : STUCK_CONFIRM_MS;
     if (input.now - one.stuck.since >= confirm) return true;
     dueAt(one.stuck.since + confirm);
     return false;
@@ -382,7 +440,8 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
     const entries = input.history();
     for (const [name, one] of idleDue) {
       // A seat behind a wall the lead already heard of is not news when it idles again.
-      if (input.walled?.(name) === true) {
+      if (input.walled?.(name) === true
+        || (one.quota !== undefined && (one.quota.resetAt === null || input.now < one.quota.resetAt))) {
         delete one.boot;
         one.told = true;
         continue;
@@ -412,12 +471,14 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
       const stuck = one.stuck!;
       if (stuck.cause === 'limit' && input.walled?.(name) === true) {
         stuck.told = true;
+        if (one.quota !== undefined) one.quota.told = true;
         continue;
       }
       // The older notice names no restart command, so an exited seat always gets this one.
       const elsewhere = stuck.cause === 'exited' ? false : input.toldElsewhere?.(name, stuck.cause) ?? false;
       if (elsewhere === true) {
         stuck.told = true;
+        if (stuck.cause === 'limit' && one.quota !== undefined) one.quota.told = true;
         continue;
       }
       const restart = stuck.cause === 'exited'
@@ -426,8 +487,13 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
       const due: Due = {
         seat: name,
         key: `stuck:${name}:${stuck.cause}:${String(stuck.since)}`,
-        line: stuck.cause === 'machine-restart' ? `${name} ${stuck.text}.` : `${name} is stuck since ${clock(stuck.since)}: ${stuck.text}.${restart === '' ? '' : ` ${restart}`}`,
-        mark: (entry) => { if (entry.stuck !== undefined) entry.stuck.told = true; },
+        line: stuck.cause === 'unsent' ? `${name} has had unsent text for ${Math.floor((input.now - stuck.since) / 60_000)} min.`
+          : stuck.cause === 'machine-restart' ? `${name} ${stuck.text}.`
+            : `${name} is stuck since ${clock(stuck.since)}: ${stuck.text}.${restart === '' ? '' : ` ${restart}`}`,
+        mark: (entry) => {
+          if (entry.stuck !== undefined) entry.stuck.told = true;
+          if (stuck.cause === 'limit' && entry.quota !== undefined) entry.quota.told = true;
+        },
       };
       // A lead is never told about itself: its own trouble goes to the main orchestrator.
       if (name === input.lead) toMain.push(due);

@@ -67,7 +67,7 @@ describe('the unsent check never calls TeamCLI\'s own line somebody\'s input', (
   }) as unknown as CheckContext;
   const seat = (ownBox?: 'exit' | 'wake'): SeatObservation => ({
     name: 'builder', running: true, quiet: true, working: false, prompt: false, queued: false,
-    screen: { kind: 'unsent' }, ...(ownBox === undefined ? {} : { ownBox }),
+    screen: { kind: 'unsent' }, draftSince: 0, ...(ownBox === undefined ? {} : { ownBox }),
   }) as unknown as SeatObservation;
 
   test('its own exit text is not reported; a draft is', () => {

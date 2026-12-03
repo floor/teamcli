@@ -231,7 +231,7 @@ a day: a 1 MB log holds ≈40 days of that, and three are kept, ≈5 months.
 | `<seat> is still at a <prompt> prompt after <n> minutes: the team's lead has not cleared it, and the entity's lead and the owner are told` | a permission, plan-approval, confirmation, question, vendor-notice or rate-limit prompt held for `prompt_escalation_seconds` (5m in this release): once per prompt, the team's lead having cleared none of it |
 | `<seat> is blocked, and its screen is not one the watch recognises` | herdr says blocked and the screen says nothing the watch knows |
 | `<seat>: herdr reports the status "<status>"` | a status that is neither idle, done, working nor blocked; a seat whose profile says herdr cannot report it is read from its screen, so this is said only when that screen cannot be read either |
-| `<seat>: its input box reads as holding text; nothing is typed there` | a person's unsent text for `watch.unsent_after`: no pass sends or clears it. TeamCLI's own leftover is not reported here: its exit text or an earlier wake line, alone in the box, is taken out once with the profile's clear keys |
+| `<seat>: its input box reads as holding text; nothing is typed there` | a person's unchanged, readable unsent text for `watch.unsent_after`: no pass sends or clears it. TeamCLI's own leftover is not reported here: its exit text or an earlier wake line, alone in the box, is taken out once with the profile's clear keys |
 | `<seat>: <what its command guard is>; relaunch this seat (team restart <seat>)` | a Claude Code seat whose settings file runs a retained copy of the command guard, names one that is gone, or has none (`command-guard`); told to its lead once while it stands |
 | `<seat> has been idle since the watch started` | quiet for `watch.idle_first`, and never seen working (reported to its lead once; repeated every `watch.idle_repeat` when set) |
 | `<seat> has been idle for <n> minutes` | quiet for `watch.idle_first` since its last turn (reported to its lead once per idle period; repeated every `watch.idle_repeat` when set) |
@@ -252,6 +252,11 @@ a day: a 1 MB log holds ≈40 days of that, and three are kept, ≈5 months.
 | `<account> <window> left <n>%, inside its <n>% reserve` | a subscription account at or inside its `reserve` |
 | `<account> <n> <currency> left, at its <n> <currency> floor` | a spend account at or below its `floor` |
 | `<account> is unknown while <seat> runs on it` | nothing counts for an account whose seats are running |
+
+The daemon's seat-status notice treats a quota wall as one episode, including when a redraw
+briefly makes the seat look idle before the displayed reset. It reports a draft to the lead
+only after the same composer text has been observed for at least three minutes. Editing,
+clearing or losing sight of the draft restarts that clock.
 
 The idle and blind windows are liveness defaults, and they are settings in the inheritance —
 machine, then entity, project, team, seat. Every level has a file surface of its own:

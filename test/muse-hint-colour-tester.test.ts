@@ -124,7 +124,7 @@ test('the unsent check and status say the box holds text and never say to clear 
     keep: () => {},
     memory: () => since,
   };
-  const seat = { name: 'worker', running: true, quiet: true, working: false, prompt: false, screen } as SeatObservation;
+  const seat = { name: 'worker', running: true, quiet: true, working: false, prompt: false, screen, draftSince: 0 } as SeatObservation;
   expect(unsent.run(seat, ctx as never).length).toBe(0);
   ctx.now = 60_000;
   const reports = unsent.run(seat, ctx as never);

@@ -240,7 +240,6 @@ test('unsent text with queued mail reads blocked: unsent input, never idle', () 
   const place = open();
   const memory = newMemory();
   memory.history.maker = { lastWorking: undefined, idleSince: 0 };
-  memory.slots.unsent = { maker: 0 };
   const agents: HerdrAgent[] = [
     { name: 'maker', agent: 'claude', pane: MAKER_PANE, workspace: 'ws-maker', status: 'idle', cwd: null },
   ];
@@ -251,17 +250,19 @@ test('unsent text with queued mail reads blocked: unsent input, never idle', () 
     screens: { [MAKER_PANE]: frame(DRAFT) },
   };
   const machine: Machine = { loadPerCore: 1, memoryFree: 50, diskFree: 200e9, swapTotal: 9e9, swapFree: 8e9, swapUsed: 1e9 };
-  const result = pass({
+  const observe = (now: number) => pass({
     team: place.team,
     watch: place.team.watch,
     state: emptySession(),
     live,
     machine,
-    now: 10 * 60 * 1000,
+    now,
     memory,
     queued: new Set(['maker']),
     readScreen: () => ({ kind: 'unsent' }),
   });
+  observe(0);
+  const result = observe(10 * 60 * 1000);
   const texts = result.reports.map((report) => report.text);
   expect(texts).toContain('maker: blocked: unsent input');
   expect(texts.some((text) => text.includes('idle'))).toBe(false);

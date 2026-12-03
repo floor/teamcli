@@ -12,7 +12,7 @@ import { emptySession } from '../src/state.ts';
 import type { SeatObservation } from '../src/watch/check.ts';
 import { newMemory, pass } from '../src/watch/pass.ts';
 import type { Screen } from '../src/watch/screen.ts';
-import { EXITED_CONFIRM_MS, NOTICE_TRIES, runSeatNotices, SEAT_NOTICE_DEFAULT_SECONDS, seatNoticePath, seatNoticeTold, seatReadingOf, STUCK_CONFIRM_MS, type NoticeTarget, type SeatNoticeInput } from '../src/watch/seat-notice.ts';
+import { DRAFT_CONFIRM_MS, EXITED_CONFIRM_MS, NOTICE_TRIES, runSeatNotices, SEAT_NOTICE_DEFAULT_SECONDS, seatNoticePath, seatNoticeTold, seatReadingOf, STUCK_CONFIRM_MS, type NoticeTarget, type SeatNoticeInput } from '../src/watch/seat-notice.ts';
 import { lastFinishedTurn, newProbeMemory, noteProbe, NOTICE_WAKE_MIN_MS, presenceLeftWorking, startSeatNoticeWake } from '../src/watch/seat-notice-wake.ts';
 
 const SETTLE = SEAT_NOTICE_DEFAULT_SECONDS * 1000;
@@ -369,21 +369,38 @@ seats:
     const returned = T0 + 6_000;
     await w.at(returned, [observe(draft, returned).lead]);
     expect(w.sent).toEqual([]);
-    await w.at(returned + STUCK_CONFIRM_MS, [observe(draft, returned + STUCK_CONFIRM_MS).lead]);
+    await w.at(returned + DRAFT_CONFIRM_MS, [observe(draft, returned + DRAFT_CONFIRM_MS).lead]);
     expect(w.sent).toHaveLength(1);
     expect(w.sent[0]!.target.seat).toBe('chief');
-    expect(w.sent[0]!.body).toContain('unsent text is sitting in its box');
+    expect(w.sent[0]!.body).toContain('unsent text for 3 min');
+  });
+
+  test('typing into the lead pane does not raise an alarm until the same text holds for three minutes', async () => {
+    const w = world();
+    const observe = watchClaudeLead();
+    const staged = mailFrame('staged');
+    const first = staged.replace('[w:9ff9]', '[w:9ff9] first draft');
+    const edited = staged.replace('[w:9ff9]', '[w:9ff9] longer draft');
+    const now = Date.parse('2026-12-03T23:01:08Z');
+    await w.at(now, [observe(first, now).lead]);
+    await w.at(now + 5_000, [observe(first, now + 5_000).lead]);
+    expect(w.sent).toEqual([]);
+    const edit = now + 170_000;
+    await w.at(edit, [observe(edited, edit).lead]);
+    await w.at(now + 180_000, [observe(edited, now + 180_000).lead]);
+    expect(w.sent).toEqual([]);
+    await w.at(edit + 180_000, [observe(edited, edit + 180_000).lead]);
+    expect(w.sent.map(({ body }) => body)).toEqual(['Team acme, its lead: lead has had unsent text for 3 min.']);
   });
 
   test('an unreadable second look cannot confirm unsent text', async () => {
     const w = world();
-    await w.at(T0, [seat('lead'), seat('a', { kind: 'unsent' })]);
-    await w.at(T0 + STUCK_CONFIRM_MS, [seat('lead'), seat('a', { kind: 'unknown' })]);
+    await w.at(T0, [seat('lead'), seat('a', { kind: 'unsent', draftSince: T0 })]);
+    await w.at(T0 + DRAFT_CONFIRM_MS, [seat('lead'), seat('a', { kind: 'unknown' })]);
     expect(w.sent).toEqual([]);
   });
 
   const cases: [string, Partial<SeatObservation> & { kind?: Screen['kind'] }, string][] = [
-    ['unsent text', { kind: 'unsent' }, 'unsent text'],
     ['a permission dialog', { kind: 'permission', prompt: true, quiet: false, dialogText: 'Run this?' }, 'permission dialog'],
     ['a trust dialog', { kind: 'trust', prompt: true, quiet: false }, 'trust dialog'],
     ['a question', { kind: 'question', prompt: true, quiet: false }, 'question dialog'],
@@ -405,28 +422,21 @@ seats:
     });
   }
 
-  test('one draft is one notice across turns, and a turn that ends into it still says the seat is idle', async () => {
+  test('an unchanged draft reports once, and clearing the box starts a new clock', async () => {
     const w = world();
-    const draft = seat('a', { kind: 'unsent' });
-    await w.at(T0, [seat('lead'), draft]);
-    await w.at(T0 + STUCK_CONFIRM_MS, [seat('lead'), draft]);
+    const draft = (since: number) => seat('a', { kind: 'unsent', draftSince: since });
+    await w.at(T0, [seat('lead'), draft(T0)]);
+    await w.at(T0 + DRAFT_CONFIRM_MS, [seat('lead'), draft(T0)]);
+    expect(w.sent.map(({ body }) => body)).toEqual(['a has had unsent text for 3 min.']);
+    await w.at(T0 + DRAFT_CONFIRM_MS + SETTLE, [seat('lead'), draft(T0)]);
     expect(w.sent).toHaveLength(1);
-    await w.at(T0 + 20_000, [seat('lead'), working('a')]);
-    await w.at(T0 + 30_000, [seat('lead'), draft]);
-    await w.at(T0 + 30_000 + STUCK_CONFIRM_MS, [seat('lead'), draft]);
+    const next = T0 + DRAFT_CONFIRM_MS + 2 * SETTLE;
+    await w.at(next - 1, [seat('lead'), seat('a')]);
+    await w.at(next, [seat('lead'), draft(next)]);
+    await w.at(next + DRAFT_CONFIRM_MS - 1, [seat('lead'), draft(next)]);
     expect(w.sent).toHaveLength(1);
-    await w.at(T0 + 30_000 + SETTLE, [seat('lead'), draft]);
+    await w.at(next + DRAFT_CONFIRM_MS, [seat('lead'), draft(next)]);
     expect(w.sent).toHaveLength(2);
-    expect(w.sent[1]!.body).toContain('a is idle');
-    expect(w.sent[1]!.body).toContain('unsent text');
-    await w.at(T0 + 90_000, [seat('lead'), draft]);
-    expect(w.sent).toHaveLength(2);
-    // The box emptied: the next draft is a new trouble.
-    await w.at(T0 + 100_000, [seat('lead'), seat('a')]);
-    await w.at(T0 + 110_000, [seat('lead'), draft]);
-    await w.at(T0 + 110_000 + STUCK_CONFIRM_MS, [seat('lead'), draft]);
-    expect(w.sent).toHaveLength(3);
-    expect(w.sent[2]!.body).toContain('a is stuck');
   });
 
   test('a dialog that flashes by inside a turn says nothing', async () => {
@@ -743,6 +753,54 @@ describe('one quota wall is one notice', () => {
     }
     expect(w.sent).toHaveLength(1);
     expect(w.sent[0]!.body).toContain('a is stuck');
+  });
+
+  test('a Zai wall produces one lead notice across turn blips and an empty redraw', async () => {
+    const now = Date.parse('2026-12-03T23:10:27Z');
+    const reset = '2026-12-06 16:33:28';
+    const quota = (value: string | null) => seat('worker', {
+      vendor: 'zai', screen: { kind: 'rate limit', reason: 'out of tokens', reset: value === null ? null : { kind: 'at', value } },
+    });
+    const w = world();
+    w.history.push({ ...line('lead', 'worker', now - 60_000, ''), id: '9c347a38' });
+    await w.at(now, [seat('lead'), quota(reset)]);
+    await w.at(now + STUCK_CONFIRM_MS, [seat('lead'), quota(null)]);
+    for (const [offset, observation] of [
+      [60_000, working('worker')],
+      [61_000, seat('worker')],
+      [71_000, seat('worker')],
+      [75_000, quota(null)],
+      [85_000, quota(reset)],
+      [240_000, working('worker')],
+      [241_000, quota(reset)],
+      [251_000, quota(reset)],
+    ] as const) await w.at(now + offset, [seat('lead'), observation]);
+    expect(w.sent).toHaveLength(1);
+    expect(w.sent[0]!.body).toContain(`a usage limit screen is up (resets ${reset})`);
+    const after = Date.parse('2026-12-06T08:33:28Z');
+    const next = quota('2026-12-13 16:33:28');
+    await w.at(after, [seat('lead'), next]);
+    await w.at(after + STUCK_CONFIRM_MS, [seat('lead'), next]);
+    expect(w.sent).toHaveLength(2);
+    expect(w.sent[1]!.body).toContain('resets 2026-12-13 16:33:28');
+  });
+
+  test('a legacy idle notice that already named the wall survives an upgrade and a relaunch', async () => {
+    const now = Date.parse('2026-12-03T23:10:27Z');
+    const reset = '2026-12-06 16:33:28';
+    let launch = now - 60_000;
+    const w = world({ launchOf: () => launch });
+    writeFileSync(seatNoticePath(w.dir), JSON.stringify({ v: 1, sessions: { s: { worker: {
+      phase: 'idle', idleSince: now - 1_000, turnFrom: now - 5_000, launch,
+      kept: { cause: 'limit', text: `a usage limit screen is up (resets ${reset})` }, told: true,
+    } } } }));
+    const quota = seat('worker', { vendor: 'zai', screen: { kind: 'rate limit', reason: 'out of tokens', reset: { kind: 'at', value: reset } } });
+    await w.at(now, [seat('lead'), quota]);
+    launch = now + 30_000;
+    await w.at(launch, [seat('lead'), working('worker')]);
+    await w.at(launch + STUCK_CONFIRM_MS, [seat('lead'), quota]);
+    await w.at(launch + 2 * STUCK_CONFIRM_MS, [seat('lead'), quota]);
+    expect(w.sent).toEqual([]);
   });
 
   test('a wall the quota ledger already told sends no limit or idle notice', async () => {
