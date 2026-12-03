@@ -2034,7 +2034,7 @@ export const REMOVE_OUTPUT_SCHEMA: CommandSchemaSpec = buildActionSchemaSpec({
   name: 'team.remove',
   fileName: 'remove.schema.json',
   title: 'team remove --json output',
-  statuses: ['removed', 'kept', 'temporary', 'swapped'],
+  statuses: ['removed', 'kept', 'temporary', 'swapped', 'dry-run'],
   required: ['seat'],
   properties: {
     seat: { type: 'string', minLength: 1 },
@@ -2797,7 +2797,7 @@ const WORKTREE_ACTION_BRANCH: JsonSchema = {
     schema: schemaTagFragment('team.worktree', 1),
     format: { type: 'integer', const: 1 },
     dry_run: { type: 'boolean' },
-    status: { type: 'string', enum: ['created', 'removed', 'record-gone', 'pulled'] },
+    status: { type: 'string', enum: ['created', 'removed', 'record-gone', 'pulled', 'dry-run'] },
     action_summary: { type: 'string', minLength: 1 },
     project: { type: 'string', minLength: 1 },
     session: { type: 'string', minLength: 1 },

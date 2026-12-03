@@ -79,7 +79,7 @@ export const realSources: RemoveSources = {
   foregroundCwd: (session, pane) => paneForegroundCwd(pane, aim(session)),
 };
 
-export const USAGE = 'Usage: team remove <name> [--keep] [--abandon] [--session <name>] [--file <path>] [--json]\n       team remove <name> --client <grant-file> --key <client-key> --team <team> [--json]\n\nThe --client form is for a client with no terminal that the owner signed a manager bundle grant carrying remove for one team (team grant --client <id> --entity <entity> --public-key <file> --team <team> --bundle manager --request): it removes a seat of that one team, as signed, and nothing else. It never prompts, is never the owner, and takes no --keep, --abandon, --file or --session. It never removes a human\'s pane, the orchestrator or the operator.\n\nExits 0 when the seat is removed (or stopped for a swap), 1 when removal is refused or fails, 2 when the invocation or team file can\'t be read.\n';
+export const USAGE = 'Usage: team remove <name> [--dry-run] [--keep] [--abandon] [--session <name>] [--file <path>] [--json]\n       team remove <name> --client <grant-file> --key <client-key> --team <team> [--dry-run] [--json]\n\nThe --client form is for a client with no terminal that the owner signed a manager bundle grant carrying remove for one team (team grant --client <id> --entity <entity> --public-key <file> --team <team> --bundle manager --request): it removes a seat of that one team, as signed, and nothing else. It never prompts, is never the owner, and takes no --keep, --abandon, --file or --session. It never removes a human\'s pane, the orchestrator or the operator.\n\nExits 0 when the seat is removed (or stopped for a swap) or the dry-run plan is printed, 1 when removal is refused or fails, 2 when the invocation or team file can\'t be read.\n';
 
 /** The gate's refusal as this command prints it: the verdict's own sentence behind the prefix,
  *  and the verdict's own contract row under `--json`. Both delegate branches print it — the
@@ -170,7 +170,10 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
     // exit: remove.client-refused
     return 1;
   };
-  const args = readArgs(argv, ['session', 'file', 'client', 'key', 'team'], ['keep', 'abandon', 'json']);
+  const args = readArgs(argv, ['session', 'file', 'client', 'key', 'team'], ['keep', 'abandon', 'json', 'dry-run']);
+  const dry = args.flags.has('dry-run');
+  const removalFlags = [...args.flags].filter((flag) => flag !== 'dry-run').concat(Object.keys(args.values));
+  const readOptions = { ...(sources.home ? { home: sources.home } : {}), ...(dry ? { checkOnly: true } : {}) };
   // The lines plain output writes while it works (the stop's own lines) ride on the document as
   // notes under `--json`; nothing provisional or working reaches the terminal in that mode.
   const jsonNotes: string[] = [];
@@ -208,7 +211,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
     const at = sources.now();
     const verified = verifyClientForm({ home: sources.home ?? homedir(), now: at, io }, { op: 'remove', values: args.values, cwd: io.cwd });
     if (!verified.ok) {
-      auditClientRefusal('remove', verified.named, verified.why, at);
+      if (!dry) auditClientRefusal('remove', verified.named, verified.why, at);
       return clientRefused(plainLine(verified.why));
     }
     clientRun = verified.run;
@@ -235,14 +238,14 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
     ?? (args.values.session !== undefined && walked !== undefined && !isOwner(walked) ? sessionOwnerRefusal(walked) : undefined);
   // Guard both calls, then return the covered helper so the existing exit rows stay reachable.
   const refuseOwnerFlag = (message: string): number => {
-    const named = readTeamConfig(io.cwd, { ...(sources.home ? { home: sources.home } : {}) });
+    const named = readTeamConfig(io.cwd, readOptions);
     if (named.ok && named.team.delegates) {
       const flagged = (sources.delegateGate ?? delegateGate)({
         command: 'remove',
         team: named.team,
         root: named.root,
         dir: dirname(named.path),
-        flags: [...args.flags, ...Object.keys(args.values)],
+        flags: removalFlags,
         io,
       });
       if (flagged.kind === 'refused') return delegateRefused(io, json, flagged);
@@ -270,7 +273,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
     : launchedTeamFile(io, sources.home);
   const launchedRead = launchedForTarget === undefined
     ? undefined
-    : readLaunchedTeam(launchedForTarget, { ...(sources.home ? { home: sources.home } : {}) });
+    : readLaunchedTeam(launchedForTarget, readOptions);
   const targetRoot = clientRun !== null
     ? io.cwd
     : targetBinding.kind === 'bound'
@@ -294,7 +297,8 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
     // exit: remove.charter
     return 1;
   }
-  if (charter.kind === 'block') {
+  if (charter.kind === 'block' && dry) noteIo.stderr(`warning: ${charter.message}\n`);
+  if (charter.kind === 'block' && !dry) {
     passCharterOwner(io, charter.message, {
       dir: join(targetRoot, '.agents'),
       command: 'remove',
@@ -313,7 +317,6 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
   if (flagIsDetached && flagRefusal !== undefined) return refuseOwnerFlag(flagRefusal);
   const binding = targetBinding;
   const launched = launchedForTarget;
-  const readOptions = { ...(sources.home ? { home: sources.home } : {}) };
   // A launched pointer names where this session was launched from, not a copy to read: the team
   // is read where the edits write it, so a seat `team add` put into the registry's record is
   // removed from that record, never missed over the file the session launched from. A `--file`
@@ -354,7 +357,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
         ? `${plainLine(args.rest[0] ?? '')} is a human's pane: a client grant never removes it`
         : null;
     if (why !== null) {
-      auditClientRefusal('remove', clientRun.grant, why, sources.now());
+      if (!dry) auditClientRefusal('remove', clientRun.grant, why, sources.now());
       return clientRefused(why);
     }
   }
@@ -375,7 +378,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
   // where it stands, the file's own declaration where the registry holds no record of the team,
   // and the standing's pane proof for a seat the map admits.
   const verdictOf = (who: Caller, at: SeatStanding): ReturnType<typeof gateVerdict> =>
-    gateVerdict(who, team, root, sources.home ?? homedir(), 'remove', at, sources.now);
+    gateVerdict(who, team, root, sources.home ?? homedir(), 'remove', at, sources.now, !dry);
   const judged = args.values.session !== undefined
     ? { ...judgeCallerOf(io, args.values.session === 'default' ? undefined : args.values.session), session: args.values.session }
     : judgeCallerIn(io, dir, team, verdictOf);
@@ -399,7 +402,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
     root,
     now: sources.now(),
   });
-  logDevModeState(dir, 'remove', describeCaller(shown), dev, sources.now());
+  if (!dry) logDevModeState(dir, 'remove', describeCaller(shown), dev, sources.now());
   const verdict = verdictOf(caller, standingOf(dir, session, caller));
   // The delegate branch, tried only when the ordinary rule just refused and the file names a
   // delegate at all: with no `delegates` section every refusal below stays exactly today's, and
@@ -427,7 +430,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
       team,
       root,
       dir,
-      flags: [...args.flags, ...Object.keys(args.values)],
+      flags: removalFlags,
       io,
       // A swap is admitted by the entry's `swap` word alone, and its `--keep` is then the
       // delegate's: `remove` in an entry never reaches a lead.
@@ -442,7 +445,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
     if (decided.devApproval !== undefined) {
       if (json) collect(decided.devApproval);
       else io.stderr(`team remove: ${decided.devApproval}\n`);
-      logDevMode(dir, 'remove', describeCaller(shown), decided.devApproval, sources.now());
+      if (!dry) logDevMode(dir, 'remove', describeCaller(shown), decided.devApproval, sources.now());
     }
   }
   if (verdict.kind === 'no-pane' && delegatePane === null) {
@@ -473,7 +476,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
     }
     if (json) collect(folded);
     else io.stderr(`team remove: ${folded}\n`);
-    logDevMode(dir, 'remove', describeCaller(shown), folded, sources.now());
+    if (!dry) logDevMode(dir, 'remove', describeCaller(shown), folded, sources.now());
   }
   if (session === 'default') {
     refuse(io, json, 'remove', { id: 'remove.default-session', message: 'session can\'t be "default", herdr\'s own session', repair: null });
@@ -493,7 +496,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
     command: 'remove',
     gate: abandonGateOf('remove', true),
     now: sources.now(),
-    ...(abandonLogs ? { dir } : {}),
+    ...(abandonLogs && !dry ? { dir } : {}),
     teamFile: team,
   }) === null)) {
     // Abandoning a seat is owner-reserved. Dev mode does not lift it: the warning is not
@@ -508,13 +511,14 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
       dir,
       now: sources.now(),
       admitsOperator: true,
+      ...(dry ? { audit: 'later' as const } : {}),
     });
     if (!lift.lifted) {
       refuse(io, json, 'remove', { id: 'remove.abandon', message: 'only the owner abandons a seat, from a terminal outside herdr', repair: null });
       // exit: remove.abandon
       return 1;
     }
-    io.stderr(`${lift.warning}\n`);
+    (dry ? noteIo : io).stderr(`${lift.warning}\n`);
   }
   // A lead is taken out of the file by the owner alone. Its swap — `--keep` — is the owner's,
   // the granted seat's when the grant lists `swap`, or an approved delegate's whose entry lists
@@ -529,7 +533,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
     root,
     command: 'remove',
     now: sources.now(),
-    dir,
+    ...(dry ? {} : { dir }),
     teamFile: team,
   }) !== null;
   // The new sentence is the default rule's limit. A delegate, a grant and a client keep the base sentence.
@@ -565,7 +569,10 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
       return 1;
     }
     if (delegatePane === null) {
-      const said = (sources.grantGate ?? grantGate)({ act: 'swap', io: { ...io, cwd: root }, home: sources.home, dev });
+      const said = (sources.grantGate ?? grantGate)({
+        act: 'swap', io: { ...io, cwd: root }, home: sources.home, dev,
+        ...(dry ? { sources: { load: (cwd) => readTeamConfig(cwd, readOptions) } } : {}),
+      });
       if (said.kind === 'refused') {
         refuse(io, json, 'remove', {
           id: 'remove.swap-grant',
@@ -580,7 +587,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
       if (said.devApproval !== undefined) {
         if (json) collect(said.devApproval);
         else io.stderr(`team remove: ${said.devApproval}\n`);
-        logDevMode(dir, 'remove', describeCaller(shown), said.devApproval, sources.now());
+        if (!dry) logDevMode(dir, 'remove', describeCaller(shown), said.devApproval, sources.now());
       }
       // The grant names the orchestrator, and the self-swap was refused above: what passes here
       // is the orchestrator swapping the operator's seat.
@@ -630,7 +637,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
     }
     if (json) collect(folded);
     else io.stderr(`team remove: ${folded}\n`);
-    logDevMode(dir, 'remove', describeCaller(shown), folded, sources.now());
+    if (!dry) logDevMode(dir, 'remove', describeCaller(shown), folded, sources.now());
   }
   // The live file names the seat. A stored copy is not a second roster.
   const copySeat = team.seats.find((seat) => seat.name === name);
@@ -787,6 +794,43 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
     }
   }
 
+  // An unnamed process on the recorded pane is still running. Both paths use the same check.
+  const refusesUnnamedProcess = (): boolean => {
+    if (!live || agent || human || abandon || recorded?.pane === undefined || sources.processes === undefined) return false;
+    const paneNow = sources.processes(session, recorded.pane);
+    if (paneNow === null || paneHoldsOnlyShell(paneNow)) return false;
+    const why = `${name}: its pane ${recorded.pane} still runs a process beside its shell that the terminal host does not name; the seat was not stopped and is left running. Stop its CLI, or run \`team remove ${name} --abandon\`, then remove it again`;
+    if (json) refuse(io, json, 'remove', { id: 'remove.still-running', message: why, repair: null });
+    else io.stderr(`team remove: ${why}\n`);
+    if (!dry) logLine(dir, 'remove', whoText, why, sources.now());
+    return true;
+  };
+
+  if (dry) {
+    if (refusesUnnamedProcess()) {
+      // exit: remove.still-running
+      return 1;
+    }
+    const change = temporary ? `remove temporary ${name}`
+      : swap ? `stop ${name} for a swap and keep its declaration`
+        : args.flags.has('keep') ? `mark ${name} stopped and keep its declaration`
+          : `remove ${name} from the team`;
+    const pane = leave && agent ? `; would leave pane ${agent.pane} running`
+      : agent && abandon ? `; would close workspace ${agent.workspace} without typing`
+        : agent ? `; would stop the seat in pane ${agent.pane}` : '';
+    const summary = `would ${change}${pane}`;
+    if (json) {
+      writeJson(io, 'team.remove', {
+        format: 1, dry_run: true, status: 'dry-run', action_summary: summary,
+        project: team.project, session, seat: name, notes: jsonNotes,
+      });
+    } else {
+      io.stdout(`${summary}\n`);
+    }
+    // exit: remove.dry-run
+    return 0;
+  }
+
   // The session mutator lock: this run has effects from here — the delegated audit line, the
   // stop of a running seat below, the file edit and the state drops — and no other session
   // command may interleave its own. Every refusal above is decided first; a `--keep` run never
@@ -808,22 +852,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
         return clientRefused(plainLine(stood));
       }
     }
-    // A seat herdr names no agent for whose own recorded pane still runs a process beside its
-    // shell has a CLI nobody stopped: it is not marked stopped or removed while it runs (jedi,
-    // 2026-11-15 10:47Z). The reading comes first, before any endpoint, file, state or registry
-    // change; `--abandon` keeps its admitted path, and a pane the host no longer lists, or one
-    // that cannot be read, keeps today's behaviour.
-    if (live && !agent && !human && !abandon && recorded?.pane !== undefined && sources.processes !== undefined) {
-      const paneNow = sources.processes(session, recorded.pane);
-      if (paneNow !== null && !paneHoldsOnlyShell(paneNow)) {
-        const why = `${name}: its pane ${recorded.pane} still runs a process beside its shell that the terminal host does not name; the seat was not stopped and is left running. Stop its CLI, or run \`team remove ${name} --abandon\`, then remove it again`;
-        if (json) refuse(io, json, 'remove', { id: 'remove.still-running', message: why, repair: null });
-        else io.stderr(`team remove: ${why}\n`);
-        logLine(dir, 'remove', whoText, why, sources.now());
-        // exit: remove.still-running
-        return 1;
-      }
-    }
+    if (refusesUnnamedProcess()) return 1;
     // A seat herdr no longer lists has no CLI left to stop, but the endpoint its launch started
     // may still be alive. It is stopped before the file and state are written; a stop that
     // cannot prove the recorded process refuses the removal and keeps the record that names it.

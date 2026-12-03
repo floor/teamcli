@@ -45,7 +45,8 @@
         "removed",
         "kept",
         "temporary",
-        "swapped"
+        "swapped",
+        "dry-run"
       ]
     },
     "action_summary": {

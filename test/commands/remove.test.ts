@@ -149,6 +149,32 @@ afterEach(() => {
 });
 
 describe('team remove', () => {
+  test('dry run forecasts removal without signaling, writing state or changing the roster', async () => {
+    const made = world();
+    made.agents.push({ name: 'worker', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'idle', cwd: null });
+    recordLead();
+    const statePath = join(dir, '.agents', 'team.state.json');
+    const state = readFileSync(statePath, 'utf8');
+    const io = testIo(dir, owner);
+    expect(await runRemove(['worker', '--dry-run', '--json'], io, made.sources)).toBe(0);
+    expect(JSON.parse(io.out)).toMatchObject({ status: 'dry-run', dry_run: true, seat: 'worker' });
+    expect(io.out).toContain('would remove worker');
+    expect(made.signals).toEqual([]);
+    expect(made.closed).toEqual([]);
+    expect(readFileSync(file, 'utf8')).toBe(FILE);
+    expect(readFileSync(statePath, 'utf8')).toBe(state);
+    expect(existsSync(join(dir, '.agents', 'team.log'))).toBe(false);
+  });
+
+  test('dry run keeps the busy-seat refusal', async () => {
+    const made = world({ kind: 'working' }, 'working');
+    made.agents.push({ name: 'worker', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'working', cwd: null });
+    const io = testIo(dir, owner);
+    expect(await runRemove(['worker', '--dry-run', '--json'], io, made.sources)).toBe(1);
+    expect(JSON.parse(io.out).error.id).toBe('remove.busy');
+    expect(made.signals).toEqual([]);
+  });
+
   test('a free seat is signalled with nothing typed, then taken out, and the comment above the next seat stays', async () => {
     const made = world();
     made.agents.push({ name: 'worker', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'idle', cwd: null });

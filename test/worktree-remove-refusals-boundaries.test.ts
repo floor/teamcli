@@ -4,7 +4,7 @@
 // and that "nothing was removed" is literal — the folder and the record both survive as they were.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { approvalOf } from '../src/approve/approval.ts';
@@ -161,4 +161,24 @@ describe('the path check, and the branch the worktree really is on', () => {
     expect(record('select-width')?.path).toBe('../worktrees/acme/other-task');
     expect(existsSync(join(base, 'worktrees', 'acme', 'other-task', 'README.md'))).toBe(true);
   });
+});
+
+test('worktree remove --dry-run forecasts a safe removal and refuses dirty files without writing', async () => {
+  await make('preview');
+  const tree = join(base, 'worktrees', 'acme', 'preview');
+  const statePath = join(project, '.agents', 'team.state.json');
+  const state = readFileSync(statePath, 'utf8');
+  const log = readFileSync(join(project, '.agents', 'team.log'), 'utf8');
+  const io = testIo(project, owner);
+  expect(await runWorktree(['remove', 'preview', '--dry-run', '--json'], io, sources)).toBe(0);
+  expect(JSON.parse(io.out)).toMatchObject({ status: 'dry-run', dry_run: true, action: 'remove' });
+  expect(io.out).toContain('would remove preview');
+  expect(existsSync(tree)).toBe(true);
+  writeFileSync(join(tree, 'draft'), 'untracked');
+  const dirty = testIo(project, owner);
+  expect(await runWorktree(['remove', 'preview', '--dry-run', '--json'], dirty, sources)).toBe(1);
+  expect(JSON.parse(dirty.out).error.id).toBe('worktree.dirty');
+  expect(readFileSync(statePath, 'utf8')).toBe(state);
+  expect(readFileSync(join(project, '.agents', 'team.log'), 'utf8')).toBe(log);
+  expect(readFileSync(join(tree, 'draft'), 'utf8')).toBe('untracked');
 });

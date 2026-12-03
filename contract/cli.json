@@ -8125,6 +8125,12 @@
         },
         {
           "hidden": false,
+          "name": "--dry-run",
+          "repeatable": false,
+          "takesValue": false
+        },
+        {
+          "hidden": false,
           "name": "--file",
           "repeatable": false,
           "takesValue": true
@@ -8189,8 +8195,8 @@
       ],
       "subcommands": [],
       "usage": [
-        "team remove <name> [--keep] [--abandon] [--session <name>] [--file <path>] [--json]",
-        "team remove <name> --client <grant-file> --key <client-key> --team <team> [--json]"
+        "team remove <name> [--dry-run] [--keep] [--abandon] [--session <name>] [--file <path>] [--json]",
+        "team remove <name> --client <grant-file> --key <client-key> --team <team> [--dry-run] [--json]"
       ],
       "who": {
         "gate": "owner-or-leads",
@@ -11274,6 +11280,12 @@
             },
             {
               "hidden": false,
+              "name": "--dry-run",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
               "name": "--file",
               "repeatable": false,
               "takesValue": true
@@ -11326,7 +11338,7 @@
           ],
           "subcommands": [],
           "usage": [
-            "team worktree remove <task> [--branch <name>] [--session <name>] [--file <path>] [--json]"
+            "team worktree remove <task> [--dry-run] [--branch <name>] [--session <name>] [--file <path>] [--json]"
           ],
           "who": {
             "gate": "team-change",
@@ -11338,7 +11350,7 @@
         "team worktree new <task> [--kind <kind>] [--seat <name>] [--session <name>] [--file <path>] [--json]",
         "team worktree list [--session <name>] [--file <path>] [--json]",
         "team worktree pull <task> --remote-session <id> [--seat <name>] [--session <name>] [--file <path>] [--json]",
-        "team worktree remove <task> [--branch <name>] [--session <name>] [--file <path>] [--json]"
+        "team worktree remove <task> [--dry-run] [--branch <name>] [--session <name>] [--file <path>] [--json]"
       ],
       "who": {
         "gate": "team-change",
