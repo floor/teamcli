@@ -5422,6 +5422,60 @@ describe('independent checks: a restart stops its seat without typing', () => {
     }
   });
 
+  test.each(['proved', 'named', 'vibe not listed', 'shared', 'claimed', 'foreign folder', 'draft', 'changed process', 'without abandon'] as const)(
+    '--abandon retires a restored workspace with fresh seat placement proof (%s)', async (evidence) => {
+      const vibe = evidence === 'vibe not listed';
+      const yaml = vibe ? TEAM_YAML.replace(
+        /(name: worker\n    label: worker\n)    cli: claude-code\n    vendor: anthropic\n    model: Claude Opus\n    version: "5.5"\n    launch: claude --model claude-opus-5-5/,
+        '$1    cli: vibe\n    vendor: mistral\n    model: Mistral Large\n    version: "4"\n    launch: vibe',
+      ) : TEAM_YAML;
+      const fixture = makeFixture(yaml);
+      const cwd = join(fixture.root, 'worker-tree');
+      mkdirSync(cwd);
+      updateState(fixture.dir, (state) => {
+        const { seats } = (state.sessions.acme ??= emptySession());
+        seats.worker = { stage: 'ready', pane: 'pane-old', workspace: 'ws-old',
+          launched: { shell: 300, cli: [301], cli_start: [2] },
+          pane_shell: 300, pane_shell_start: 1, start_cwd: cwd };
+        if (evidence === 'claimed') seats.observer = { stage: 'ready', workspace: 'ws-old' };
+      });
+      const vibeFrame = readFileSync(new URL('./fixtures/vibe/3.1.4/idle.txt', import.meta.url), 'utf8');
+      const { sources, did } = makeHarness(fixture, vibe
+        ? { foregroundArgv0: 'vibe-rs', workerText: vibeFrame, newPaneScreen: vibeFrame }
+        : evidence === 'draft' ? { workerScreen: 'unsent', workerDraft: 'unsent draft' } : {});
+      for (const host of [sources, sources.upLaunch]) {
+        const agents = host.agents.bind(host);
+        host.agents = (session: string) => (agents(session) ?? []).flatMap((one) => one.pane !== 'pane-old' ? [one]
+          : evidence === 'named' ? [{ ...one, name: null, cwd }] : []);
+      }
+      let closing = false;
+      sources.upLaunch.workspacePanes = (_session, ws) => ws === 'ws-old'
+        ? ['pane-old', ...(evidence === 'shared' ? ['other-pane'] : [])] : ['pane-new'];
+      sources.upLaunch.processInfo = (_session, pane) => pane === 'pane-old'
+        ? { shell: 400, foreground: [closing ? 402 : 401] } : { shell: 700, foreground: [701] };
+      sources.upLaunch.processStartOf = (pid) => pid;
+      sources.upLaunch.readProcess = (pid) => pid === 400 ? { ppid: 1, name: 'zsh' } : { ppid: 400, name: vibe ? 'vibe-rs' : 'claude' };
+      sources.foregroundCwd = () => evidence === 'foreign folder' ? fixture.home : cwd;
+      const machine = sources.machine;
+      let machineReads = 0;
+      if (evidence === 'changed process') sources.machine = (root) => {
+        if (++machineReads === 2) closing = true;
+        return machine?.(root) ?? ROOMY;
+      };
+      const allowed = evidence === 'proved' || evidence === 'named' || vibe;
+      const io = testIo(fixture.root, { kind: 'owner' });
+      expect(await runRestart(evidence === 'without abandon' ? ['worker', '--json'] : ['worker', '--abandon'], io, sources), io.err).toBe(allowed ? 0 : 1);
+      if (evidence === 'without abandon') {
+        const doc = JSON.parse(io.out) as { error: { repair: string | null } };
+        expect(doc.error.repair).toBe('team restart worker --abandon');
+      }
+      expect(did.closed).toEqual(allowed ? ['ws-old'] : []);
+      expect(did.created).toBe(allowed ? 1 : 0);
+      expect(did.signals).toEqual([]);
+      expect(did.typed).toEqual([]);
+    },
+  );
+
   test('--abandon starts such a seat again, and closes its workspace only while its pane is still listed as the seat', async () => {
     for (const listed of [true, false]) {
       const fixture = makeFixture();
