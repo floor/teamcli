@@ -45,7 +45,7 @@ import { choresPhrase, failureAge, firstPassPhrases } from '../daemon/health_dis
 import { appendDaemonLog, startMachineDaemon, type MachineRootStatus, type StartMachineDaemonResult } from '../daemon/host.ts';
 import { daemonReaperAtStart, type ReaperRecord } from '../orphan-reaper.ts';
 import { DAEMON_LABEL, daemonLabel } from '../daemon/paths.ts';
-import { recordInstalledProgram } from '../daemon/runtime-entry.ts';
+import { readInstalledProgram, recordInstalledProgram } from '../daemon/runtime-entry.ts';
 import {
   migrateRuntimeHome,
   runtimeMigrationLines,
@@ -63,6 +63,7 @@ import {
   type ServiceManager,
   type ServicePlan,
   type ServiceProgram,
+  type ServiceRestartResult,
   type ServiceRuntime,
 } from '../daemon/service.ts';
 import type { DaemonHost } from '../send/daemon.ts';
@@ -1249,6 +1250,7 @@ async function reportInstallFailure(
 
 /** The retained-unit restart steps described by the dry run. */
 const RESTART_STEPS: readonly string[] = [
+  'an upgraded installed package refreshes the retained program entry when needed',
   'the service manager is asked to restart the installed daemon',
   'the daemon is checked after the attempt',
   'the installed unit, its checkouts and its opt-ins stay the last install\'s',
@@ -1268,10 +1270,8 @@ function copyEntryOf(words: readonly string[] | null | undefined): string | null
 
 /**
  * Whether the installed unit runs an older copy than the installed program would make now, and
- * if so the refresh: the same program an install would write, with the unit's own `--presence`
- * and `--watch` and this run's roots. `current` when the copy is the installed program's (or
- * nothing can be compared: the plain restart runs), `refreshed` when an install replaced it,
- * a failure reason when that install failed.
+ * if so refresh it. The pinned development-mode restart can only rebind the runtime entry
+ * to a copy of the package the install recorded. Other callers use the existing install path.
  */
 function refreshStaleCopy(
   manager: ServiceManager,
@@ -1279,30 +1279,66 @@ function refreshStaleCopy(
   parsed: Parsed,
   home: string,
   sources: DaemonCommandSources,
-): 'current' | 'refreshed' | { failure: string } {
+  retainedOnly: boolean,
+): 'current' | { restarted: ServiceRestartResult } | { failure: string } {
   const words = manager.unit(home)?.programArguments ?? null;
-  const running = copyEntryOf(words);
-  const program = localProgram(sources);
-  if (words === null || running === null || program === null) return 'current';
-  const named = rootsOf({ ...parsed, roots: [] }, io, home, 'install');
-  if ('problem' in named) return 'current';
-  const fullProgram: ServiceProgram = {
-    ...program,
-    roots: named.roots,
-    ...(words.includes('--presence') ? { presence: true } : {}),
-    ...(words.includes('--watch') ? { watch: true } : {}),
-    ...(words.includes('--send-server') ? { sendServer: true } : {}),
-    ...(io.env.PATH !== undefined && io.env.PATH !== '' ? { path: io.env.PATH } : {}),
-  };
+  const running = retainedOnly ? copyEntryOf(words?.slice(1, 2)) : copyEntryOf(words);
+  if (words === null || running === null) return 'current';
+  let program = localProgram(sources);
+  if (retainedOnly) {
+    // The restart uses the package the install recorded, never the seat's running CLI or PATH.
+    const installed = readInstalledProgram(home);
+    if (installed === null || words[0] === undefined) {
+      return { failure: 'the installed daemon package could not be identified for a runtime refresh' };
+    }
+    const runtime = programRuntime(installed.entry);
+    if (runtime !== undefined && runtime.root !== installed.root) {
+      return { failure: 'the installed daemon package no longer matches the recorded package root' };
+    }
+    program = { entry: installed.entry, execPath: words[0], ...(runtime === undefined ? {} : { runtime }) };
+  }
+  if (program === null) return 'current';
+  let fullProgram: ServiceProgram = { ...program, roots: [] };
+  if (!retainedOnly) {
+    const named = rootsOf({ ...parsed, roots: [] }, io, home, 'install');
+    if ('problem' in named) return 'current';
+    fullProgram = {
+      ...program,
+      roots: named.roots,
+      ...(words.includes('--presence') ? { presence: true } : {}),
+      ...(words.includes('--watch') ? { watch: true } : {}),
+      ...(words.includes('--send-server') ? { sendServer: true } : {}),
+      ...(io.env.PATH !== undefined && io.env.PATH !== '' ? { path: io.env.PATH } : {}),
+    };
+  }
   let planned: string | null;
   try {
     planned = copyEntryOf(manager.plan(home, fullProgram).program);
-  } catch {
-    return 'current';
+  } catch (error) {
+    return retainedOnly
+      ? { failure: `the installed daemon package could not be prepared for a runtime refresh: ${error instanceof Error ? error.message : String(error)}` }
+      : 'current';
   }
   if (planned === null || planned === running) return 'current';
-  const installed = manager.install(home, fullProgram);
-  if (installed.ok) return 'refreshed';
+  if (retainedOnly && manager.refreshRuntime === undefined) {
+    return { failure: 'the service manager cannot refresh just the retained runtime entry' };
+  }
+  const installed = retainedOnly ? manager.refreshRuntime!(home, fullProgram) : manager.install(home, fullProgram);
+  if (installed.ok) {
+    return { restarted: {
+      ok: true, unitPath: installed.unitPath,
+      undo: () => {
+        if (!retainedOnly) return manager.restart(home);
+        const undo = installed.undo?.();
+        if (undo === undefined) {
+          return { ok: false, reason: 'refused', why: 'the service manager did not provide a runtime rollback', detail: null };
+        }
+        return undo.outcome === 'restored'
+          ? { ok: true, unitPath: installed.unitPath, undo: () => manager.restart(home) }
+          : { ok: false, reason: 'refused', why: undo.why, detail: undo.detail };
+      },
+    } };
+  }
   appendDaemonLog(home, `restart: refreshing the runtime copy failed: ${installed.detail ?? installed.why}`, sources.now?.() ?? new Date());
   return { failure: `the installed program changed and its runtime copy could not be refreshed: ${installed.why}` };
 }
@@ -1328,7 +1364,7 @@ async function restartFailureState(
 
 /**
  * `team daemon restart`: stops the daemon the service manager holds under the installed unit and
- * loads that same unit again, writing nothing. Success is reported only after the restarted
+ * loads that same unit again, refreshing an older runtime copy when needed. Success is reported only after the restarted
  * daemon answers the machine socket; one that does not is undone — stopped, and the installed
  * unit offered again — and the restart is reported as undone only after the daemon it started
  * answers. A failed request reports the daemon state observed after that attempt.
@@ -1364,8 +1400,8 @@ async function restartInstalled(
   // old copy: the new code never reaches the daemon (seen 2026-11-12: a day of builds that a
   // restart never loaded). The restart then refreshes the copy as an install does, with the
   // installed unit's own opt-ins (`--presence`, `--watch`) and roots, and reports that it did.
-  const refreshed = retainedOnly ? 'current' : refreshStaleCopy(manager, io, parsed, home, sources);
-  if (typeof refreshed !== 'string') {
+  const refreshed = refreshStaleCopy(manager, io, parsed, home, sources, retainedOnly);
+  if (refreshed !== 'current' && 'failure' in refreshed) {
     refuse(io, parsed.json, 'daemon', {
       id: 'daemon.restart-refresh-failed',
       ...await restartFailureState(home, sources, manager, refreshed.failure),
@@ -1373,10 +1409,8 @@ async function restartInstalled(
     // exit: daemon.restart-refresh-failed
     return 1;
   }
-  const restarted = refreshed === 'refreshed'
-    ? { ok: true as const, unitPath: manager.unitPath(home), undo: () => manager.restart(home) }
-    : manager.restart(home);
-  if (refreshed === 'refreshed' && !parsed.json) io.stdout('team daemon: the installed program changed since the last install; its runtime copy was refreshed\n');
+  const restarted = refreshed === 'current' ? manager.restart(home) : refreshed.restarted;
+  if (refreshed !== 'current' && !parsed.json) io.stdout('team daemon: the installed program changed since the last install; its runtime copy was refreshed\n');
   if (!restarted.ok) {
     appendDaemonLog(home, `restart: ${restarted.detail ?? restarted.why}`, sources.now?.() ?? new Date());
     const observed = await restartFailureState(home, sources, manager, restarted.why);
@@ -1406,7 +1440,7 @@ async function restartInstalled(
         restarted: true,
         starting: true,
         unit_path: restarted.unitPath,
-        ...(refreshed === 'refreshed' ? { refreshed: true } : {}),
+        ...(refreshed !== 'current' ? { refreshed: true } : {}),
       });
     } else {
       io.stdout('team daemon: restarted; the daemon is alive and still starting (it has not answered yet); `team daemon status` shows when it does\n');
@@ -1422,7 +1456,7 @@ async function restartInstalled(
         dry_run: false,
         restarted: true,
         unit_path: restarted.unitPath,
-        ...(refreshed === 'refreshed' ? { refreshed: true } : {}),
+        ...(refreshed !== 'current' ? { refreshed: true } : {}),
       });
     } else {
       io.stdout('team daemon: restarted; the system\'s service manager runs the installed unit again\n');

@@ -7,13 +7,14 @@
 // real unit, key or grant, and no scene runs a service manager command.
 import { afterAll, expect, test } from 'bun:test';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { Caller } from '../src/caller.ts';
 import { ownerSeatPinFile } from '../src/client/owner-pin-path.ts';
 import { generalDoor } from '../src/client/general-door.ts';
 import { type GrantOp, issueOwnerGeneralGrant } from '../src/client/general-grant.ts';
 import { newClientKeyPair, writeClientKeyFiles } from '../src/client/records.ts';
 import { runDaemon } from '../src/commands/daemon.ts';
+import { recordInstalledProgram } from '../src/daemon/runtime-entry.ts';
 import { writeDevelopmentMode } from '../src/development_mode.ts';
 import { keyOf } from '../src/store/keys.ts';
 import { refreshFixture } from './adapters/service-refresh-fixture.ts';
@@ -341,7 +342,10 @@ test('the owner\'s dev-mode lift admits a placed lead to restart', async () => {
 
 test('a pinned machine admits its placed lead to restart the retained daemon in local-fast', async () => {
   const fixture = fixtureScene();
+  const packageRoot = dirname(fixture.nextEntry);
+  writeFileSync(join(packageRoot, 'package.json'), '{}\n');
   fixture.seedPrevious();
+  expect(recordInstalledProgram(fixture.home, { entry: fixture.nextEntry, root: packageRoot })).toBe(true);
   const before = readFileSync(fixture.unitPath, 'utf8');
   seedMachine(fixture);
   writeFileSync(ownerSeatPinFile(fixture.home), 'pinned');
@@ -356,8 +360,11 @@ test('a pinned machine admits its placed lead to restart the retained daemon in 
   expect(await runDaemon(['restart', '--dry-run'], refused, sourcesOf(fixture))).toBe(1);
   expect(await runDaemon(['install', '--dry-run'], sceneIo(fixture, lead), sourcesOf(fixture))).toBe(1);
   expect(await runDaemon(['restart'], sceneIo(fixture, lead), sourcesOf(fixture))).toBe(0);
-  expect(readFileSync(fixture.unitPath, 'utf8')).toBe(before);
-  expect(fixture.events.filter((event) => event.kind === 'load').at(-1)?.identity).toBe('previous');
+  const oldEntry = before.match(/<string>([^<]*\/previous-entry\.js)<\/string>/)?.[1];
+  const entry = fixture.manager.unit(fixture.home)?.programArguments?.[1];
+  expect(entry).not.toBe(oldEntry);
+  expect(readFileSync(fixture.unitPath, 'utf8')).toBe(before.replace(oldEntry!, entry!));
+  expect(fixture.events.filter((event) => event.kind === 'load').at(-1)?.identity).toBe('next');
 
   for (const mode of ['pr-per-change', 'off'] as const) {
     expect(writeDevelopmentMode({ home: fixture.home, mode, now: NOW, caller: 'test' }).ok).toBe(true);

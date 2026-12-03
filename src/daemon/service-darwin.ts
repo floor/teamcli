@@ -337,6 +337,32 @@ export function darwinServiceManager(options: ServiceManagerOptions = {}): Servi
       });
     },
 
+    refreshRuntime(home, program): ServiceInstallResult {
+      const label = labelFor(home);
+      if (label === null) return accountUnreadInstall();
+      const path = unitPathFor(home, label);
+      const stop = (): void => { run('launchctl', ['bootout', serviceForLabel(label)]); };
+      return installUnit({
+        home, program, path, runtime,
+        wordsOf: (text) => plistStrings(text, 'ProgramArguments'),
+        namesAuthorization,
+        text: (words) => unitText(home, label, words, program.path),
+        refresh: {
+          replaceEntry: ({ text, words }, entry) => {
+            const old = `<string>${escapeXml(words[1]!)}</string>`;
+            const at = text.indexOf(old);
+            if (at < 0 || text.lastIndexOf(old) !== at) return null;
+            const updated = text.slice(0, at) + `<string>${escapeXml(entry)}</string>` + text.slice(at + old.length);
+            const parsed = plistStrings(updated, 'ProgramArguments');
+            return parsed?.length === words.length && parsed.every((word, i) => word === (i === 1 ? entry : words[i]))
+              ? updated : null;
+          },
+        },
+        firstOffer: () => run('launchctl', ['bootstrap', domain, path]),
+        commands: { stop, load: () => loadWithRetry(path), removeWritten: () => {} },
+      });
+    },
+
     uninstall(home): ServiceUninstallResult {
       const label = labelFor(home);
       if (label === null) return accountUnreadUninstall();

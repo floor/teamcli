@@ -722,6 +722,13 @@ export type UnitInstall = {
   namesAuthorization(text: string): boolean;
   /** The unit text that runs these words. */
   text(words: string[]): string;
+  /** A restart can swap just the existing unit's retained entry. */
+  refresh?: {
+    replaceEntry(prior: PriorUnit, entry: string): string | null;
+    /** A refused attempt can leave the old job alive. Restore the manager's definition
+     *  without stopping or offering another restart in that case. */
+    reloadAfterRefusal?(): ServiceRunResult;
+  };
   /** The first offer of the unit just written. A refusal is followed by a stop and the bounded
    *  retries of `commands.load`. */
   firstOffer(): ServiceRunResult;
@@ -742,6 +749,13 @@ export function installUnit(input: UnitInstall): ServiceInstallResult {
   let prior: PriorUnit | null = null;
   if (existsSync(path)) {
     try {
+      if (input.refresh !== undefined) {
+        const stats = lstatSync(path);
+        const uid = process.getuid?.();
+        if (!stats.isFile() || uid === undefined || stats.uid !== uid || (stats.mode & 0o022) !== 0) {
+          return installRefused('the installed unit is not a private regular file owned by this account', path, 'refused', false);
+        }
+      }
       const text = readFileSync(path, 'utf8');
       prior = { text, mode: statSync(path).mode & 0o777, words: input.wordsOf(text) ?? [] };
     } catch (error) {
@@ -754,6 +768,9 @@ export function installUnit(input: UnitInstall): ServiceInstallResult {
         kept: false,
       };
     }
+  }
+  if (input.refresh !== undefined && prior === null) {
+    return installRefused('no installed unit can be refreshed', path, 'refused', false);
   }
   // A refresh puts the earlier unit text back unchanged, so the program that text names must
   // still be on disk before anything is written: a unit whose program is gone cannot be put
@@ -780,7 +797,7 @@ export function installUnit(input: UnitInstall): ServiceInstallResult {
   }
   // A definition written by a version that persisted the install's authorization is
   // rewritten without it; the command says so, so the removal is never silent.
-  const droppedAuthorization = prior !== null && input.namesAuthorization(prior.text);
+  const droppedAuthorization = input.refresh === undefined && prior !== null && input.namesAuthorization(prior.text);
   // The whole program is copied before the unit is written: the unit names the copy, so a
   // program that cannot be read or kept whole is refused before anything changes.
   const set = runtime.set(program);
@@ -794,6 +811,23 @@ export function installUnit(input: UnitInstall): ServiceInstallResult {
     );
   }
   const sha = runtime.hash(listed.files);
+  const entry = join(runtime.root(home), sha, set.entry);
+  let words = serviceRunWords({ ...program, entry });
+  let text: string;
+  if (input.refresh !== undefined && prior !== null) {
+    const oldEntry = prior.words[1];
+    const replaced = oldEntry === undefined || runtime.named(home, [oldEntry]) === null
+      ? null
+      : input.refresh.replaceEntry(prior, entry);
+    if (replaced === null) {
+      return installRefused('the retained program entry could not be replaced without changing the unit settings', path, 'refused', true);
+    }
+    words = [...prior.words];
+    words[1] = entry;
+    text = replaced;
+  } else {
+    text = input.text(words);
+  }
   const made = runtime.materialize(home, listed.files, sha);
   if (!made.ok) {
     return installRefused(
@@ -807,17 +841,19 @@ export function installUnit(input: UnitInstall): ServiceInstallResult {
   // Whether the rename put the new definition at `path`, replacing any earlier one: a failure
   // after that point leaves no earlier unit for the command to point the owner at.
   let placed = false;
-  const words = serviceRunWords({ ...program, entry: join(made.path, set.entry) });
-  const text = input.text(words);
+  const mode = input.refresh === undefined ? 0o600 : prior!.mode;
   try {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     temporary = `${path}.${String(process.pid)}.tmp`;
-    writeFileSync(temporary, text, { mode: 0o600 });
-    chmodSync(temporary, 0o600);
+    writeFileSync(temporary, text, { mode });
+    chmodSync(temporary, mode);
+    if (input.refresh !== undefined && readFileSync(path, 'utf8') !== prior!.text) {
+      throw new Error('the installed unit changed while its runtime copy was prepared');
+    }
     renameSync(temporary, path);
     temporary = null;
     placed = true;
-    chmodSync(path, 0o600);
+    if (input.refresh === undefined) chmodSync(path, 0o600);
   } catch (error) {
     if (temporary !== null) {
       try {
@@ -850,6 +886,7 @@ export function installUnit(input: UnitInstall): ServiceInstallResult {
     // restores the earlier unit text and needs that program, and a hook command names a copy
     // a seat still runs. A folder from an older install that none of them names is removed.
     // Hook files this install cannot read whole keep every copy and say why.
+    if (input.refresh !== undefined) return { ok: true, unitPath: path, program: words, undo };
     const hooked = runtime.hooked(program.roots);
     runtime.clean(
       home,
@@ -869,6 +906,16 @@ export function installUnit(input: UnitInstall): ServiceInstallResult {
   };
   const first = input.firstOffer();
   if (first.status === 0) return succeeded();
+  if (input.refresh?.reloadAfterRefusal !== undefined && prior !== null) {
+    try {
+      writeFileSync(path, prior.text);
+      const restored = input.refresh.reloadAfterRefusal();
+      const detail = `${loadDetail(first)}; the earlier unit was put back${restored.status === 0 ? '' : `, but the manager did not reload it: ${loadDetail(restored)}`}`;
+      return installRefused('the service manager did not confirm the daemon restart', detail, 'refused', true);
+    } catch (error) {
+      return installRefused('the restart was refused and the earlier unit could not be put back', String(error), 'lost', false);
+    }
+  }
   commands.stop();
   const loaded = commands.load();
   if (loaded.status === 0) return succeeded();
