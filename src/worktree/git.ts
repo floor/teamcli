@@ -76,14 +76,14 @@ export function publishedBranch(root: string, branch: string): string | null {
   return null;
 }
 
-export function git(cwd: string, args: string[]): Run {
+export function git(cwd: string, args: string[], env = process.env): Run {
   hostedCommit('node:child_process.spawnSync');
   const result = spawnSync('git', args, {
     cwd,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
     timeout: syncChildTimeout(30_000),
-    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    env: { ...env, GIT_TERMINAL_PROMPT: '0' },
   });
   const stderr = (result.stderr ?? '') !== '' ? (result.stderr ?? '') : (result.error?.message ?? '');
   return { code: result.error ? 1 : (result.status ?? 1), stdout: result.stdout ?? '', stderr };
