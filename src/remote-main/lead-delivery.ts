@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { announceArrival, stageSendRecord, walkReplyDelivery, type SendHost } from '../commands/send.ts';
-import { readTeamConfig } from '../file/team-config.ts';
+import { readTeamConfigForMail } from '../file/team-config.ts';
 import type { Io } from '../io.ts';
 import { createExclusive } from '../queue/durable.ts';
 import { seatDropDir } from '../queue/mail-tree.ts';
@@ -30,7 +30,7 @@ export async function deliverLeadMessage(input: {
     if (team === undefined || lead?.length !== 1 || lead[0]?.seat !== p.to.seat) {
       return { ok: false, why: 'the signed target is not a registered lead of this entity here' };
     }
-    const loaded = readTeamConfig(team.root, { home: host.home });
+    const loaded = readTeamConfigForMail(team.root, { home: host.home });
     const seat = loaded.ok && loaded.root === team.root && loaded.team.session === team.session
       && loaded.team.entity === p.entity && loaded.team.project === p.to.team && loaded.team.orchestrator === p.to.seat
       ? loaded.team.seats.find((row) => row.name === p.to.seat && !row.stopped) : undefined;

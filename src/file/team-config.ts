@@ -112,6 +112,11 @@ export function readTeamConfig(cwd: string, options: ReadTeamConfigOptions = {})
   return traceChildStep('root team configuration', () => readTeamConfigMeasured(cwd, options));
 }
 
+/** Mail addresses existing seats. A worktree landing is never used to place a sender or recipient. */
+export function readTeamConfigForMail(cwd: string, options: ReadTeamConfigOptions = {}): LoadResult {
+  return readTeamConfig(cwd, { ...options, skipWorktreeLanding: true });
+}
+
 function readTeamConfigMeasured(cwd: string, options: ReadTeamConfigOptions = {}): LoadResult {
   const { source: _source, env, ...fileOptions } = options;
   // A named file is read and only that file: the way tests and snapshots hand a team in.

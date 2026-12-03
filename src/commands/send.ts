@@ -38,7 +38,7 @@ import { charterTargetOf, ownerSeatRuleAdmits, ownerSeatRuleCovers, ownerSeatSte
 import type { OwnerSeatKeyStore } from '../client/owner-seat.ts';
 import { resolveSeatOverrides, seatOverridesOf, seatSettingsOf, type SeatOverrides } from '../config/apply.ts';
 import { NOT_A_REPO } from '../file/load.ts';
-import { readTeamConfig } from '../file/team-config.ts';
+import { readTeamConfigForMail } from '../file/team-config.ts';
 import { clearUnrecognisedScreen, leadOfRoot, noteUnrecognisedScreen } from '../send/unrecognised-screen.ts';
 import type { Seat, TeamFile } from '../file/types.ts';
 import { agentList, agentStatus, beginHerdrSnapshot, endHerdrSnapshot, evictHerdrAgentList, evictHerdrPaneProcessInfo, paneForegroundCwd, paneProcesses, paneRead, type PaneProcesses } from '../herdr.ts';
@@ -977,7 +977,7 @@ type Aim = {
   teamId?: string;
 };
 
-type TeamLoad = ReturnType<typeof readTeamConfig>;
+type TeamLoad = ReturnType<typeof readTeamConfigForMail>;
 type LoadedTeam = Extract<TeamLoad, { ok: true }>;
 
 /** Both halves of `team send` share these before a message exists: the team file, the caller's
@@ -1030,7 +1030,7 @@ function prologue(io: Io, host: SendHost, seatName: string, first?: ResolvedTarg
   // The pane places the sender before the folder does. A seat whose shell sits in another
   // team's bound root is still that seat; an unnamed pane leaves the folder to decide.
   const placed = placedCallerTeam(host.home, io);
-  const loaded = readTeamConfig(placed === null ? io.cwd : placed.root, { home: host.home });
+  const loaded = readTeamConfigForMail(placed === null ? io.cwd : placed.root, { home: host.home });
   if (!loaded.ok) {
     if (noTeamFolder(loaded.errors)) {
       const parsed = parseSpec(seatName);
@@ -1111,7 +1111,7 @@ function homeless(io: Io, host: SendHost, seatName: string, first?: ResolvedTarg
     if (resolved.kind === 'configuration') return { ended: 'configuration', message: resolved.error };
     return { ended: 'refused', dir: null, who: 'owner', reason: resolved.error };
   }
-  const loaded = readTeamConfig(resolved.team.root, { home: host.home });
+  const loaded = readTeamConfigForMail(resolved.team.root, { home: host.home });
   if (!loaded.ok) {
     const message = loaded.errors.map((problem) => (problem.line ? `line ${problem.line}: ${problem.message}` : problem.message)).join('; ');
     const why = `${seatName}: the team "${resolved.team.project}" has a registry record, but its team file cannot be read (${resolved.team.root})`;
@@ -1647,9 +1647,9 @@ const HANDOFF_REPLAY_MS = 10_000;
  *  the shell is in. `default` is the sessionless key `judgeCallerIn` already uses. A folder
  *  that is not a team leaves the session unset, and the gate keeps the placement it has today. */
 function sendTeamSession(io: Io, home: string): string | undefined {
-  let loaded: ReturnType<typeof readTeamConfig>;
+  let loaded: ReturnType<typeof readTeamConfigForMail>;
   try {
-    loaded = readTeamConfig(io.cwd, { home });
+    loaded = readTeamConfigForMail(io.cwd, { home });
   } catch {
     return undefined;
   }
@@ -1752,7 +1752,7 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
           let session = seated.session !== undefined && seated.session !== '' ? seated.session : null;
           if (session === null) {
             try {
-              const loaded = readTeamConfig(io.cwd, { home: host.home });
+              const loaded = readTeamConfigForMail(io.cwd, { home: host.home });
               if (loaded.ok && loaded.team.session !== '') session = loaded.team.session;
             } catch {
               session = null;
@@ -1959,7 +1959,7 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   // walked, nothing is typed and nothing is written down. The dry run reports the real run's
   // refusal, and the check stands above every other delivery refusal, since none of them can
   // make a stopped seat take a message.
-  const receiving = to.cross ? readTeamConfig(to.root, { home: host.home }) : loaded;
+  const receiving = to.cross ? readTeamConfigForMail(to.root, { home: host.home }) : loaded;
   const declared = receiving.ok ? receiving.team.seats.find((seat) => seat.name === to.seat) : undefined;
   const like = declared === undefined && receiving.ok
     ? seatStateOf(to.dir, to.session, to.seat)?.temporary?.like : undefined;
@@ -3696,7 +3696,7 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
         const exact = host.watch === undefined || bound === undefined ? null : exactWatchTarget(host, to, bound, dir);
         if (exact !== null) return { ok: false, why: exact };
         try {
-          const loaded = readTeamConfig(to.root, { home: host.home });
+          const loaded = readTeamConfigForMail(to.root, { home: host.home });
           if (!loaded.ok) return { ok: false, why: `${to.seat}: its declaration cannot be read now` };
           // The declaration as it stands now must still let this seat, on this CLI, take keys.
           const declaredNow = loaded.team.seats.find((one) => one.name === to.seat);
@@ -4214,7 +4214,7 @@ async function postArrivalNow(
   project: string,
 ): Promise<SenderPostOutcome> {
   try {
-    const loaded = readTeamConfig(payload.root, { home });
+    const loaded = readTeamConfigForMail(payload.root, { home });
     if (!loaded.ok) return { kind: 'none', why: 'no-route' };
     const seat = loaded.team.seats.find((one) => one.name === payload.to);
     if (seat === undefined || seat.webhook === undefined) return { kind: 'none', why: 'no-route' };
@@ -4602,7 +4602,7 @@ function recordRun(args: Args, io: Io, host: SendHost, json: boolean): number {
   // A stopped seat takes no record either: the same file read and the same refusal as a real
   // send, before a dry run or a history line exists. `--record` reaches here before the
   // delivery path's own check.
-  const receiving = to.cross ? readTeamConfig(to.root, { home: host.home }) : loaded;
+  const receiving = to.cross ? readTeamConfigForMail(to.root, { home: host.home }) : loaded;
   const declared = receiving.ok ? receiving.team.seats.find((seat) => seat.name === to.seat) : undefined;
   if (declared?.stopped === true) return stoppedSeat(io, dir, who, to.seat, host, report);
   const msgId = randomUUID();
@@ -4673,7 +4673,7 @@ async function confirmRun(args: Args, io: Io, host: SendHost, json: boolean): Pr
   if (args.rest.length > 0) return usage(io, '--confirm takes the id the handoff printed and no message', report);
   if (!PENDING_ID.test(id)) return usage(io, `--confirm takes the id a native handoff printed (got "${id}")`, report);
 
-  const loaded = readTeamConfig(io.cwd, { home: host.home });
+  const loaded = readTeamConfigForMail(io.cwd, { home: host.home });
   if (!loaded.ok) {
     const message = loaded.errors.map((problem) => (problem.line ? `line ${problem.line}: ${problem.message}` : problem.message)).join('; ');
     return configuration(io, message || 'the team file cannot be read', report);
@@ -4741,7 +4741,7 @@ async function confirmRun(args: Args, io: Io, host: SendHost, json: boolean): Pr
   // queued whatever the bus is doing now: the send's own webhook leg posts it, and the bus
   // carries the same arrival after the send returns.
   if (outcome === 'sent (unconfirmed)') {
-    const receiving = readTeamConfig(record.root, { home: host.home });
+    const receiving = readTeamConfigForMail(record.root, { home: host.home });
     const receivingSeat = receiving.ok ? receiving.team.seats.find((seat) => seat.name === record.to) : undefined;
     const unconfirmedWords = deliveryWordsOf({
       dir: join(record.root, '.agents'),
@@ -5071,7 +5071,7 @@ function findThreadReply(
 /** The receiving team's lead seat, whose clearance settles a stamped record; null when unread. */
 function leadAt(root: string, home: string): string | null {
   try {
-    const loaded = readTeamConfig(root, { home });
+    const loaded = readTeamConfigForMail(root, { home });
     return loaded.ok && loaded.team.orchestrator !== '' ? loaded.team.orchestrator : null;
   } catch {
     return null;
@@ -5986,7 +5986,7 @@ export async function walkBriefDelivery(input: {
   }
   let file: TeamFile | undefined;
   try {
-    const loaded = readTeamConfig(input.root, { home: input.host.home });
+    const loaded = readTeamConfigForMail(input.root, { home: input.host.home });
     if (loaded.ok) file = loaded.team;
   } catch {
     // A file that cannot even be read declares nothing, as one that does not validate does.
@@ -6132,7 +6132,7 @@ async function deliverClientRecord(
   // pane is read on a guess.
   let team: TeamFile | null = null;
   try {
-    const loaded = readTeamConfig(root, { home: host.home });
+    const loaded = readTeamConfigForMail(root, { home: host.home });
     if (loaded.ok) team = loaded.team;
   } catch {
     team = null;
@@ -6372,7 +6372,7 @@ export async function walkReplyDelivery(input: {
   let file: TeamFile | null = input.file;
   if (file === null) {
     try {
-      const loaded = readTeamConfig(input.root, { home: input.host.home });
+      const loaded = readTeamConfigForMail(input.root, { home: input.host.home });
       if (loaded.ok) file = loaded.team;
     } catch {
       file = null;
@@ -6877,7 +6877,7 @@ type SeatRow = { name: string; nickname: string | null; cli: string; role: strin
 /** `--list`: the file's seats and its entity's other teams' seats, nothing sent and no caller
  *  check. Exit 0, always. */
 function listSeats(io: Io, host: SendHost, report: Report): number {
-  const loaded = readTeamConfig(io.cwd, { home: host.home });
+  const loaded = readTeamConfigForMail(io.cwd, { home: host.home });
   if (!loaded.ok) {
     const message = loaded.errors.map((problem) => (problem.line ? `line ${problem.line}: ${problem.message}` : problem.message)).join('; ');
     return configuration(io, message || 'the team file cannot be read', report);
@@ -7543,7 +7543,7 @@ function socketPathFor(host: SendHost, to: Aim, pane: string): SocketAddress | n
  *  be read proves no adapter — the conservative reading, never a guess. */
 function declaredWebhookAt(to: Aim, home: string | undefined): Seat['webhook'] | undefined {
   try {
-    const loaded = readTeamConfig(to.root, home === undefined ? {} : { home });
+    const loaded = readTeamConfigForMail(to.root, home === undefined ? {} : { home });
     if (!loaded.ok) return undefined;
     return loaded.team.seats.find((seat) => seat.name === to.seat)?.webhook;
   } catch {
@@ -7554,7 +7554,7 @@ function declaredWebhookAt(to: Aim, home: string | undefined): Seat['webhook'] |
 /** Whether the receiving seat's team file declares `compact_delivery: true`. */
 function declaredCompactDeliveryAt(to: Aim, home: string | undefined): boolean {
   try {
-    const loaded = readTeamConfig(to.root, home === undefined ? {} : { home });
+    const loaded = readTeamConfigForMail(to.root, home === undefined ? {} : { home });
     if (!loaded.ok) return false;
     return loaded.team.seats.find((seat) => seat.name === to.seat)?.compactDelivery === true;
   } catch {
@@ -8284,7 +8284,7 @@ function admitRecordsOf(
     // the record `admitSend` asks for. The caller's team is overlaid above already.
     const receivingId = target.agent.reach.team;
     if (receivingId !== teamId) {
-      const receiving = readTeamConfig(target.team.root, { home });
+      const receiving = readTeamConfigForMail(target.team.root, { home });
       if (receiving.ok) overlayTeam(home, records, receiving.team, receivingId);
     }
   }

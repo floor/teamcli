@@ -50,7 +50,7 @@ import { resolveBundleSendTarget } from '../client/bundles.ts';
 import { activeClientGrant, activeClientUpGrant, clientAdmission, readClientThreadGrant, resolveEntityCoordinator, withClientGrantLock } from '../client/records.ts';
 import { callerOf, callerVerdict, describeCaller, detachedRefusal, judgeCallerIn, logTag, standingOf, walkCaller, type Caller } from '../caller.ts';
 import { projectIdOfTeam } from '../dev_mode.ts';
-import { readTeamConfig } from '../file/team-config.ts';
+import { readTeamConfigForMail } from '../file/team-config.ts';
 import type { TeamFile } from '../file/types.ts';
 import type { Command, Io } from '../io.ts';
 import { acquireSeatLock, holderText } from '../launch/seat-lock.ts';
@@ -535,7 +535,7 @@ export async function runReply(argv: string[], io: Io, host: ReplyHost): Promise
   const detached = detachedRefusal(walked, { who: 'the owner or a seat of this team', where: 'a terminal outside herdr or its own pane' });
   if (detached !== undefined) return refused(io, json, detached);
 
-  const loaded = readTeamConfig(io.cwd, { home: host.home });
+  const loaded = readTeamConfigForMail(io.cwd, { home: host.home });
   if (!loaded.ok) {
     const message = loaded.errors.map((problem) => (problem.line ? `line ${problem.line}: ${problem.message}` : problem.message)).join('; ');
     return configuration(io, json, message || 'the team file cannot be read');
@@ -1041,7 +1041,7 @@ export async function runReply(argv: string[], io: Io, host: ReplyHost): Promise
       // session answers to its own file, which the reply reads before it writes. A seat removed
       // from the file its reader reads is not reached by a reply either.
       if (!samePath(senderTeam.root, root) || senderTeam.session !== session) {
-        const loaded = readTeamConfig(senderTeam.root, { home: host.home });
+        const loaded = readTeamConfigForMail(senderTeam.root, { home: host.home });
         if (!loaded.ok) {
           return refused(io, json, `record ${id} was sent from the seat ${targetSeat} of another team, and its team file cannot be read (${loaded.errors[0]?.message ?? 'no detail'}); nothing was written`);
         }

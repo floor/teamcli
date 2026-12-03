@@ -33,7 +33,7 @@ import {
   type SeatStanding,
 } from '../caller.ts';
 import { withoutFileOffer } from '../file/load.ts';
-import { readTeamConfig } from '../file/team-config.ts';
+import { readTeamConfigForMail } from '../file/team-config.ts';
 import { isGeneralBriefRecord } from '../launch/general-brief.ts';
 import type { Command, Io } from '../io.ts';
 import { contextLine, hasJsonFlag, refuse, writeJson } from '../output/index.ts';
@@ -176,7 +176,7 @@ export async function runAck(argv: string[], io: Io, host: AckHost): Promise<num
   const detached = detachedRefusal(walked, { who: 'the owner or a seat of this team', where: 'a terminal outside herdr or its own pane' });
   if (detached !== undefined) return refused(io, json, detached);
 
-  const loaded = readTeamConfig(io.cwd, { home: host.home });
+  const loaded = readTeamConfigForMail(io.cwd, { home: host.home });
   if (!loaded.ok) {
     // `team ack` takes no `--file`, so the shared no-repository sentence must not offer one.
     const message = loaded.errors.map((problem) => (problem.line ? `line ${problem.line}: ${problem.message}` : problem.message)).join('; ');
@@ -366,7 +366,7 @@ async function runScopedAck(argv: string[], io: Io, host: AckHost, json: boolean
   if (olderThanMs === null) return usage(io, json, `"${window}" is not a duration; write 90m, 12h or 7d`);
   const dry = args.flags.has('dry-run');
 
-  const loaded = readTeamConfig(io.cwd, { home: host.home });
+  const loaded = readTeamConfigForMail(io.cwd, { home: host.home });
   if (!loaded.ok) {
     // `team ack` takes no `--file`, so the shared no-repository sentence must not offer one.
     const message = loaded.errors.map((problem) => (problem.line ? `line ${problem.line}: ${problem.message}` : problem.message)).join('; ');

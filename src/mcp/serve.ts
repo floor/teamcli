@@ -25,7 +25,7 @@ import { raiseRefusalEvent } from '../bus/refusals.ts';
 import { callerAncestors, callerOf, callerVerdict, describeCaller, type SeatAtPane } from '../caller.ts';
 import { holdGitRoots } from '../file/load.ts';
 import { enterRunMemo, leaveRunMemo } from '../run-memo.ts';
-import { readTeamConfig } from '../file/team-config.ts';
+import { readTeamConfigForMail } from '../file/team-config.ts';
 import type { LoadResult, TeamFile } from '../file/types.ts';
 import type { Io } from '../io.ts';
 import { isBriefEpoch } from '../launch/brief-id.ts';
@@ -1875,7 +1875,7 @@ export async function runMcpServe(
   // registry's record for this seat: the folder the server starts in is a lobby for most seats,
   // and reading a team file from it would be reading the checkout's folder, not the seat's team.
   let registeredAt: string | null = null;
-  const readTeamFresh = (): LoadResult => readTeamConfig(registeredAt ?? io.cwd, {
+  const readTeamFresh = (): LoadResult => readTeamConfigForMail(registeredAt ?? io.cwd, {
     ...(options.file === undefined ? {} : { file: options.file }),
     home: host.home,
   });
@@ -2262,7 +2262,7 @@ export function keptTeamFiles(home: string): (root: string) => TeamFile | null {
   return (root) => {
     let read = readers.get(root);
     if (read === undefined) {
-      read = keptTeamRead(() => readTeamConfig(root, { home }), home);
+      read = keptTeamRead(() => readTeamConfigForMail(root, { home }), home);
       readers.set(root, read);
     }
     const loaded = read();
