@@ -11,6 +11,7 @@ import { raiseRefusalEvent } from '../bus/refusals.ts';
 import { loadAndResolvePolicyChain } from '../policy/sources.ts';
 import { ACTIONS_COMMANDS_DEFAULT, type ActionsCommand } from '../policy/types.ts';
 import { lineRunsGh, refusedByGuard } from './command-guard.ts';
+import { plainLine } from './plain.ts';
 
 /** The one decision this hook can make about a tool call. */
 export type GuardDecision =
@@ -33,18 +34,28 @@ export function guardDecision(input: unknown, actions?: readonly ActionsCommand[
   return match === null ? { decision: 'allow' } : { decision: 'deny', rule: match.rule, reason: match.guidance };
 }
 
-/** The Actions allowlist in force for this hook: the resolved policy, the Floor default when
- *  nothing sets it, and nothing when the policy cannot be read. No seat is named. */
-export function actionsAllowlist(home: string, teamRoot: string): readonly ActionsCommand[] {
+type ActionsPolicy = { ok: true; actions: readonly ActionsCommand[] } | { ok: false; why: string };
+
+/** Keep a failed policy read distinct from a resolved policy with an empty allowlist. */
+function resolveActionsPolicy(context: RefusalContext | null): ActionsPolicy {
+  if (context === null) return { ok: false, why: 'the hook context is missing or invalid' };
   try {
-    const chain = loadAndResolvePolicyChain({ home, teamRoot });
-    if (!chain.ok) return [];
+    const chain = loadAndResolvePolicyChain({ home: context.home, teamRoot: context.root });
+    if (!chain.ok) return { ok: false, why: chain.refusals[0]?.message ?? 'the policy chain failed validation' };
     const value = chain.policies['actions-commands']?.value;
-    if (!Array.isArray(value)) return ACTIONS_COMMANDS_DEFAULT;
-    return value as readonly ActionsCommand[];
+    return { ok: true, actions: Array.isArray(value) ? value as readonly ActionsCommand[] : ACTIONS_COMMANDS_DEFAULT };
   } catch {
-    return [];
+    return { ok: false, why: 'the policy reader failed' };
   }
+}
+
+function decideActions(input: unknown, policy: ActionsPolicy): GuardDecision {
+  if (policy.ok) return guardDecision(input, policy.actions);
+  const decision = guardDecision(input, []);
+  if (decision.decision === 'deny' && decision.rule === 'github-actions' && guardDecision(input).decision === 'allow') {
+    return { ...decision, reason: `refused in team seats: policy could not be resolved: ${plainLine(policy.why)}` };
+  }
+  return decision;
 }
 
 function bashCommand(input: unknown): string | null {
@@ -121,7 +132,7 @@ function main(argv: readonly string[]): void {
   const context = gh ? guardContext(argv) : null;
   const decision = !gh
     ? guardDecision(input)
-    : guardDecision(input, context === null ? [] : actionsAllowlist(context.home, context.root));
+    : decideActions(input, resolveActionsPolicy(context));
   if (decision.decision !== 'deny') return;
   process.stdout.write(guardDenyOutput(decision.reason));
   const refusal = context ?? guardContext(argv);
