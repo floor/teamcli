@@ -10,9 +10,10 @@
 // socket. Everything here is a reading: nothing throws, and a pane that cannot be read answers
 // null rather than guessing.
 
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
+import { isSeatTempPath, seatTempOf } from '../launch/seat-temp.ts';
 import { paneProcesses, type PaneProcesses } from '../herdr.ts';
 import { getAgent, recordAgentAddress } from '../registry/agents.ts';
 
@@ -44,6 +45,20 @@ export function defaultSocketsDirs(): string[] {
   const first = defaultSocketsDir();
   const alt = defaultSocketsDirAlt();
   return sameFolder(first, alt) ? [first] : [first, alt];
+}
+
+/** Discover a launched seat's socket in its own scratch folder as well as the legacy locations. */
+export function seatSocketDirs(home: string, root: string, session: string, seat: string, legacy: string | readonly string[] = defaultSocketsDirs()): string[] {
+  // A sender running inside a seat has its own private directory as its default
+  // socket root. That directory must not participate in another seat's discovery.
+  const dirs = dirsOf(legacy).filter((dir) => basename(dir) !== 'cc-socks' || !isSeatTempPath(home, dirname(dir)));
+  const folder = join(seatTempOf(home, root, session, seat).path, 'cc-socks');
+  try {
+    if (lstatSync(folder).isDirectory() && realpathSync(folder) === folder) dirs.unshift(folder);
+  } catch {
+    // Older seats have no per-seat socket directory. Keep their usual discovery.
+  }
+  return dirs;
 }
 
 // The folders a caller gave: its one folder, or its list.

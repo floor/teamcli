@@ -1167,6 +1167,7 @@ export function tempFolderFindings(sources: DoctorSources, caller: Caller | null
   const inPane = caller !== null && (caller.kind === 'seat' || caller.kind === 'pane');
   const row: TempFolderRow | null = tempFolderRow({
     daemon: sources.daemonTempDir(sources.home),
+    home: sources.home,
     ...(inPane ? { measured: sources.ownTempDir?.() ?? tmpdir() } : {}),
   });
   return row === null ? [] : [row];

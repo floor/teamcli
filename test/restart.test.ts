@@ -3990,7 +3990,8 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     expect(ran).toBeDefined();
     // The resume and every profile option sit inside the quoted script, where the CLI reads
     // them; the settings file is the last word before the closing quote.
-    expect(ran?.startsWith('AGENT_UNATTENDED=1 zsh -lc "claude --model claude-opus-5-5 --resume ses_keep --dangerously-skip-permissions --name worker --append-system-prompt ')).toBe(true);
+    expect(ran).toStartWith('TMPDIR=');
+    expect(ran).toContain(' AGENT_UNATTENDED=1 zsh -lc "claude --model claude-opus-5-5 --resume ses_keep --dangerously-skip-permissions --name worker --append-system-prompt ');
     expect(ran?.endsWith(`--settings ${settings}"`)).toBe(true);
     expect(io.out).toContain(
       `worker: context: relaunch runs "${resumed}" in its own pane once the CLI exits (a new workspace if the pane does not return to its shell) and resumes the recorded conversation ses_keep\n`,
@@ -4105,9 +4106,10 @@ describe('team restart resumes the seat\'s own recorded session', () => {
       const ran = run.did.runs.find((line) => line.includes('--resume ses_keep'));
       expect(ran).toBeDefined();
       const settings = join(fixture.root, '.agents/hooks/acme/worker.json');
-      expect(ran?.startsWith(
-        `AGENT_UNATTENDED=1 ${launch.slice(0, -1)} --resume ses_keep --dangerously-skip-permissions --name worker --append-system-prompt `,
-      )).toBe(true);
+      expect(ran).toStartWith('TMPDIR=');
+      expect(ran).toContain(
+        ` AGENT_UNATTENDED=1 ${launch.slice(0, -1)} --resume ses_keep --dangerously-skip-permissions --name worker --append-system-prompt `,
+      );
       expect(ran?.endsWith(`--settings ${settings}"`)).toBe(true);
       expect(io.out).toContain('resumes the recorded conversation ses_keep');
     }

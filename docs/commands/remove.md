@@ -16,7 +16,9 @@ exactly that entry removed as the seat's record goes, and nothing else in the st
 removal that cannot be made is said and the removal still proceeds. A removed seat's agent
 record stays in the machine's agent registry, retired rather than deleted: the record and its
 signed settings remain readable, and `team agents prune` lists it as already retired. `--keep`
-stops the record instead.
+stops the record instead. Removal clears the seat's TeamCLI temporary directory once its
+process is stopped. A preview, `--keep`, or a removal that leaves a process running preserves
+the directory.
 
 ## Synopsis
 

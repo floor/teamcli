@@ -121,7 +121,7 @@ import { byName, ofTeam, projectIdOf, ProjectsError, readProjects } from '../reg
 import { nicknameTakenNotes } from '../registry/names.ts';
 import { getTeam, readTeams, teamIdOf, TeamsError } from '../registry/teams.ts';
 import { readRecord, recordHolds, receiptFile, receiptHolds, verifyRecord } from '../send/record.ts';
-import { defaultSocketsDirs } from '../send/address.ts';
+import { defaultSocketsDirs, seatSocketDirs } from '../send/address.ts';
 import { deliveryChainOf } from '../send/delivery.ts';
 import { launchWords, socketEligible } from '../send/inbound.ts';
 import { SOCKET_SEND } from '../send/uds.ts';
@@ -155,6 +155,7 @@ import { processCommOf, processFoldersOf, processStartOf, processTable } from '.
 import { EVENT_LOG_TOTAL_BYTES } from '../bus/kinds.ts';
 import { retainedLogBytes } from '../bus/log.ts';
 import { busLogSizeNotes, busProblemNotes } from '../bus/notes.ts';
+import { tempFolderDifferences } from './temp-folders.ts';
 import { pingpongLegDifferences } from './pingpong-legs.ts';
 import { containmentLines, containmentRows } from './containment.ts';
 import { closeOrphans, orphanReading, type OrphanCloseSources, type OrphanProcessSources, type OrphanReading } from './orphans.ts';
@@ -773,6 +774,7 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
     ...registryDifferences(team, root, sources.home),
     // A team file left beside a registry team that says something else: never silent.
     ...leftoverDifferences(current.leftover),
+    ...tempFolderDifferences(root, live.agents, new Set(team.seats.map((seat) => seat.name))),
     ...deliveryOrderDifferences(team, root, sources.home),
     ...leadWakeOrderDifferences(team, root, sources.home, sources.now()),
     ...socketSkipped.differences,
@@ -3025,7 +3027,7 @@ function socketSkippedDeliveries(
       dir,
       root,
       session,
-      sockets,
+      sockets: seatSocketDirs(home, root, session, seat.name, sockets),
     });
     // The team file accepts the frame, but the launch's effective settings do not: the running
     // CLI holds every frame, which is why no socket in the class can serve the seat. Named here,

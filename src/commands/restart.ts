@@ -128,7 +128,7 @@ import { pinnedSeatSession, recordedSeatContinuity, recordedSeatRecord, recorded
 import { latestCheckpoint } from '../checkpoint/checkpoint.ts';
 import { ensureSeatLine, registerEnd, registerLaunch } from '../registry/sync.ts';
 import { beginSession } from '../sessions/registry.ts';
-import { defaultSocketsDirs, liveSocketOf } from '../send/address.ts';
+import { seatSocketDirs, liveSocketOf } from '../send/address.ts';
 import { livePlacement } from '../send/placement.ts';
 import { bannerModel, modelDiffers, seatModel, wrapperSeat } from '../status/statusline.ts';
 import { quotaSeat, accountQuotaHold, accountQuotaWords } from '../quota/account-hold.ts';
@@ -2217,7 +2217,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
         if (!('error' in placed) && placed.pane === afterwards.pane) {
           evictHerdrPaneProcessInfo(placed.pane, aim(session));
           const processes = sources.upLaunch.processInfo?.(session, placed.pane) ?? null;
-          const address = liveSocketOf(agent.reach.address, processes, sources.sockets ?? defaultSocketsDirs());
+          const address = liveSocketOf(agent.reach.address, processes, seatSocketDirs(home, root, session, name, sources.sockets));
           if (processes !== null && address !== null) {
             try {
               if (!recordProvenAgentAddress(home, agent, address)) {
@@ -3034,7 +3034,7 @@ function hostOf(input: {
     ...(launch.codexEndpoint === undefined
       ? {}
       : {
-          managedCodexEndpoint: (endpoint: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; pane?: string }) => launch.codexEndpoint!.managed(endpoint),
+          managedCodexEndpoint: (endpoint: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; pane?: string; tempDir?: string }) => launch.codexEndpoint!.managed(endpoint),
           stopManagedCodexEndpoint: (endpoint: { dir: string; session: string; seat: string }) => launch.codexEndpoint!.stop(endpoint),
           ...(launch.codexEndpoint!.preflight === undefined ? {} : { codexEndpointProblem: (endpoint: { dir: string; session: string; seat: string }) => launch.codexEndpoint!.preflight!(endpoint) }),
         }),

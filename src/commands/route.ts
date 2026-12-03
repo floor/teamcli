@@ -28,6 +28,7 @@ import { teamIdOf } from '../registry/teams.ts';
 import { contextLine, displayPath, hasJsonFlag, renderDryRunPlan, writeJson, writeJsonError, type PlanStep } from '../output/index.ts';
 import { livePlacement } from '../send/placement.ts';
 import { resolveTarget } from '../send/resolve.ts';
+import { seatSocketDirs } from '../send/address.ts';
 import { appendRoute, readRouteAddress, ROUTES_FILE, type RouteAddress, type RouteRecord } from '../send/routes.ts';
 import { declaredInboundOf, heldSocketPath, inboundStaleReason, readHeldSocket, socketHeldReason, socketIneligibleReason } from '../send/inbound.ts';
 import { readState } from '../state.ts';
@@ -128,7 +129,7 @@ export async function runRoute(argv: string[], io: Io, host: SendHost): Promise<
   const processes = host.processInfo(recipient.reach.session, pane);
   const cross = resolved.team.root !== root;
   const receivingDir = cross ? join(resolved.team.root, '.agents') : dir;
-  const readAddress = readRouteAddress(recipient.reach.address, processes, socketFolders(host));
+  const readAddress = readRouteAddress(recipient.reach.address, processes, seatSocketDirs(host.home, resolved.team.root, recipient.reach.session, recipient.reach.seat, socketFolders(host)));
   // The declaration a send reads before it dials: a socket older than the settings file that
   // declares `accept` belongs to a session launched without the setting, and the send walk passes
   // it over. The answer says the same, in the sender's own words — an address this CLI calls

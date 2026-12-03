@@ -27,6 +27,8 @@ receipt stops the unread reminder for that message; acknowledge only what you ha
 **While you work:**
 - One task at a time.
 - Stay inside what your rights allow: your folder, your branch, your files.
+- Create scratch files only under `$TMPDIR`. Use `mktemp -d "$TMPDIR/name.XXXXXX"` or, on macOS,
+  `mktemp -d -t name`. Never give `mktemp` a relative template.
 - Don't wait on a timer you set yourself. If you're waiting, tell your lead.
 - Show evidence, not claims: the command and its last line.
 - Keep messages short, because the team shares budgets.

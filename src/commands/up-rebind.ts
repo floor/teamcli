@@ -15,7 +15,7 @@ import { readProcessParent } from '../process-parent-adapter.ts';
 import { processStartOf } from '../watch/pane.ts';
 import { readWithPs } from '../caller.ts';
 import { teamIdOf } from '../registry/teams.ts';
-import { liveSocketOf, defaultSocketsDirs } from '../send/address.ts';
+import { liveSocketOf, seatSocketDirs } from '../send/address.ts';
 import { declaredInboundOf, inboundStaleReason } from '../send/inbound.ts';
 import { livePlacement } from '../send/placement.ts';
 import { readState } from '../state.ts';
@@ -105,7 +105,7 @@ export function proveSeatRebind(input: {
   if (reboot === null && unnamed && !byBirth) {
     return fail('the pane the host restored carries no name, and its process is not shown to be the seat across a machine restart');
   }
-  const address = liveSocketOf(agent.reach.address, measured, sources.sockets ?? defaultSocketsDirs());
+  const address = liveSocketOf(agent.reach.address, measured, seatSocketDirs(sources.home, root, session, seat.name, sources.sockets));
   const inbound = declaredInboundOf({ dir, root, session, seat: seat.name, launch: agent.launch });
   const socketOk = address !== null && inboundStaleReason(inbound, address) === null;
   // A restored pane may not have its channel back yet: the rebind ties the pane and clears the

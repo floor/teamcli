@@ -155,7 +155,7 @@ import { seatSessionName, senderNameModeFor } from '../send/names.ts';
 import { nativePushBindingFor } from '../send/push.ts';
 import { livePlacement } from '../send/placement.ts';
 import { declaredInboundOf, inboundStaleReason } from '../send/inbound.ts';
-import { defaultSocketsDirs, liveSocketOf } from '../send/address.ts';
+import { seatSocketDirs, liveSocketOf } from '../send/address.ts';
 import { approvalStanding, type Ceilings, type Standing } from '../store/store.ts';
 import { forgetLaunchedPane, noteLaunchedPane } from '../file/launched-file.ts';
 import { liveStopIo, stopSeatProcess, type StopIo } from '../launch/stop-signal.ts';
@@ -286,7 +286,7 @@ export type Launch = {
    *  launch surface; a fake launch that omits it plans no endpoint, so no scene reaches a real
    *  process. */
   codexEndpoint?: {
-    managed(input: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; pane?: string }): Promise<ManagedEndpointRead>;
+    managed(input: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; pane?: string; tempDir?: string }): Promise<ManagedEndpointRead>;
     stop(input: { dir: string; session: string; seat: string; expectedUrl?: string }): EndpointStopRead;
     /** What would stop the managed endpoint from starting, read before an in-place exit. */
     preflight?(input: { dir: string; session: string; seat: string }): string | null;
@@ -4723,7 +4723,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       // The recorded generation, proved with the births the record holds: reused pids in a new
       // generation are the restart rebind's to prove, never an address or conversation refresh.
       if (held?.pane !== placed.pane || !sameGeneration(held.launched, held.pane_shell_start, measured, launch.processStartOf ?? processStartOfPane)) continue;
-      const address = liveSocketOf(agent.reach.address, measured, sources.sockets ?? defaultSocketsDirs());
+      const address = liveSocketOf(agent.reach.address, measured, seatSocketDirs(sources.home, root, session, seat.name, sources.sockets));
       const inbound = declaredInboundOf({ dir, root, session, seat: seat.name, launch: agent.launch });
       if (address === null || inboundStaleReason(inbound, address) !== null) continue;
       // A compaction or session switch can rotate the conversation while this same launched
@@ -5123,7 +5123,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       ...(launch.codexEndpoint === undefined
         ? {}
         : {
-            managedCodexEndpoint: (input: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; pane?: string }) => launch.codexEndpoint!.managed(input),
+            managedCodexEndpoint: (input: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; pane?: string; tempDir?: string }) => launch.codexEndpoint!.managed(input),
             stopManagedCodexEndpoint: (input: { dir: string; session: string; seat: string }) => launch.codexEndpoint!.stop(input),
             ...(launch.codexEndpoint!.preflight === undefined ? {} : { codexEndpointProblem: (input: { dir: string; session: string; seat: string }) => launch.codexEndpoint!.preflight!(input) }),
           }),

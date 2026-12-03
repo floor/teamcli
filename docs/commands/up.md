@@ -56,6 +56,10 @@ into — and its sidebar is rewritten from the file either way. A seat the file 
 is a human's own pane: the plan skips it — nothing is launched into it or typed into it; left as
 it is — and it does not count as short of ready.
 
+A new seat process gets its own `TMPDIR` under the account's TeamCLI state, outside the
+checkout. This applies to the managed Codex server as well as the terminal process. Use
+`mktemp -d "$TMPDIR/name.XXXXXX"` for scratch that belongs to the seat.
+
 At `team up`, every unnamed seat of an entity's team gets a name, whether or not this run starts
 it — a stopped or already running seat too — before the launch, while the entity's `names.auto`
 is on (the default): the first free name of its `names.pool`, written into the team's
