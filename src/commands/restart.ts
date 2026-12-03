@@ -1262,6 +1262,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
 
   const liveRules = standing.kind !== 'verified' || owner;
   const planSeat = buildUpSeat(standing, team, next, start, root, home, liveRules, input.rulesOrigin ?? 'file');
+  if (input.command === 'restart' && next.cli === 'codex') planSeat.explicitResumeCwd = true;
   // Rules that name a folder this machine cannot fill refuse the restart here, before the seat
   // is stopped or its record touched: the running seat keeps running on the rules it has.
   if (planSeat.rulesProblem !== undefined) {

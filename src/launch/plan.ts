@@ -20,7 +20,7 @@ import { resolvedCommand } from './resolve-flag.ts';
 import type { LaunchedIdentity } from './identity.ts';
 import type { FinalRecord } from './progress.ts';
 import { cliWatcher, setsSettings, type CliWatcher } from './cli-hook.ts';
-import { shellScriptWordOf } from './cli-scope.ts';
+import { placedOnLaunchLine, shellScriptWordOf } from './cli-scope.ts';
 import { GENERAL_BRIEF } from './general-brief-text.ts';
 import { grokSandboxOf, grokStartFolderProblem, type GrokSandbox } from './grok-sandbox.ts';
 import { discover } from '../launchers/resolve.ts';
@@ -664,6 +664,8 @@ export interface UpSeat {
    * seat's own process drifted); `registry.sessionId`, where present, stays the first choice.
    */
   resume?: string;
+  /** Restart gives Codex the planned working directory when resuming a conversation. */
+  explicitResumeCwd?: true;
   /**
    * A proven conversation this seat's launch line cannot carry: it names another resume id, or
    * resumes without naming one, or the CLI has no measured resume form and a live CLI is still
@@ -1977,7 +1979,22 @@ export function upPlan(input: UpInput): Step[] {
       && input.keepFirstTurn !== true && namedResumeTarget(profile.cli, baseLine) === null
       ? standingRulesText(profile, `${seat.rules}\n\n${GENERAL_BRIEF}`)
       : null;
-    const launchLine = (prompt: string | undefined, warn: (text: string) => void) => launchCommandOrRefusal(profile, baseLine, seat.rules, input.cliHooks?.[seat.name], {
+    let launchBase = baseLine;
+    if (wouldLaunch && seat.explicitResumeCwd === true) {
+      const words = cliWordList('codex', baseLine) ?? [];
+      const delimiter = words.indexOf('--');
+      const options = delimiter === -1 ? words : words.slice(0, delimiter);
+      if (options.includes('resume') && !options.some((word) => /^(?:--cd(?:=|$)|-C)/.test(word))) {
+        const placed = placedOnLaunchLine(baseLine, `--cd ${shellQuote(cwd)}`, 'codex');
+        if (placed === null) {
+          const why = 'its launch line cannot safely pass a working directory to Codex resume';
+          steps.push({ kind: 'skip', text: `${seat.name}: would refuse: ${why}`, do: { do: 'refuse', seat: seat.name, why } });
+          continue;
+        }
+        launchBase = placed;
+      }
+    }
+    const launchLine = (line: string, prompt: string | undefined, warn: (text: string) => void) => launchCommandOrRefusal(profile, line, seat.rules, input.cliHooks?.[seat.name], {
       seat: seat.name,
       session,
       ...selfRunner(),
@@ -1990,9 +2007,10 @@ export function upPlan(input: UpInput): Step[] {
     }, prompt, warn, cwd, plannedSandbox?.profile, wouldLaunch);
     // A launch line whose shape this version cannot prove keeps 0.5.10's placement of the options
     // after it; the seat says so on the launch step rather than losing the words.
-    const launcher = launchLine(standingRules === null ? rulesLine : undefined, (text) => { launchWarnings.push(text); });
+    const launchPrompt = standingRules === null ? rulesLine : undefined;
+    const launcher = launchLine(launchBase, launchPrompt, (text) => { launchWarnings.push(text); });
     // The same line with the rules as its first turn, for a launch whose thread cannot be started.
-    const standingFallback = standingRules === null ? undefined : launchLine(rulesLine, () => {}).command;
+    const standingFallback = standingRules === null ? undefined : launchLine(launchBase, rulesLine, () => {}).command;
     const standingPrompt = standingRules !== null && seat.rulesFile?.mailWaits === true ? MAIL_FIRST_TURN : undefined;
     // A line the profile's words cannot be placed on is refused before any workspace is created
     // or closed: its options would be read as prompt text, or its rules line lost.
@@ -2126,7 +2144,9 @@ export function upPlan(input: UpInput): Step[] {
       && namedResumeTarget(profile.cli, seat.launch) === null;
     // A resolved launch records the command it built; one handed the token records its resolved
     // recipe from before the token and the generated settings were added (`tokenlessRecipe`).
-    const recordLine = addedResume ? pinned : (fromResolver ? (claudeToken ? tokenlessRecipe : command) : pinned);
+    // The restart's directory is chosen again on the next launch, so it never enters the recipe.
+    const recordLine = addedResume || !fromResolver ? pinned : claudeToken ? tokenlessRecipe
+      : launchBase === baseLine ? command : launchLine(baseLine, launchPrompt, () => {}).command;
     // A seat handed the token starts on Anthropic's own endpoint with no other provider switch or
     // Anthropic credential its pane's shell exported: those words stand in front of the whole
     // line, after the record is taken, so the record keeps the recipe it always kept.
