@@ -178,6 +178,28 @@ async function seatEditActor(io: Io, team: TeamFile, root: string, home: string,
   return main === null ? null : { caller: main, rule: `entity-main-orchestrator-seat-${field}` };
 }
 
+export function seatEffortPolicyProblem(
+  policy: ReturnType<typeof loadAndResolvePolicyChain>, seat: Seat, level: string, owner: boolean,
+): string | null {
+  if (effortRank(level) < 0) return 'the value must be a known effort level';
+  if (!policy.ok) return `the effort policy cannot be verified (${policy.refusals[0]?.message ?? 'unreadable policy'})`;
+  const cap = seatEffortCap(policy.policies['seat-effort-max']?.value, seat.role);
+  if (effortRank(level) > effortRank(cap)) return `${level} exceeds the owner’s seat-effort-max of ${cap} for ${seat.role}`;
+  if (!owner && effortRank(level) > effortRank('high')) return `${level} needs the owner`;
+  return null;
+}
+
+export function planSeatEffort(
+  seat: Seat, root: string, home: string, level: string, catalogue: ReturnType<typeof modelCatalogueFor>,
+): ReturnType<typeof effortLaunch> {
+  const launch = effortLaunch(seat, root, home, level);
+  if (typeof launch === 'string') return launch;
+  const id = launch.modelId ?? launch.setting?.match(/^(?:--model|-m)[ =](\S+)$/)?.[1];
+  const listed = id !== undefined && (seat.cli === 'cursor' || seat.cli === 'antigravity') ? catalogue(seat) : null;
+  return id !== undefined && listed !== null && !listed.includes(id)
+    ? `${id} is not in the ${seat.vendor} model catalogue` : launch;
+}
+
 export async function writeSeatSettings(input: EffortInput | ModelInput, io: Io, json: boolean, target: { root: string; file: string; home: string; text: string; source: 'file' | 'registry'; binding?: TeamRecord }, sources: ConfigSources, sync: (seats: Seat[]) => void): Promise<number> {
   const { root, file, home, text } = target;
   const env = sources.env ?? process.env;
@@ -194,13 +216,7 @@ export async function writeSeatSettings(input: EffortInput | ModelInput, io: Io,
   if (gate.kind === 'block' && !isOwner(actor.caller)) return refused(gate.message);
   const chain = () => loadAndResolvePolicyChain({ home, team, teamRoot: root, projectId: target.binding?.projectId ?? null }, { now: sources.now?.() ?? new Date(), upToLevel: 'team' });
   const isOwnerActor = isOwner(actor.caller);
-  const effortProblem = (policy: ReturnType<typeof chain>, seat: Seat, level: string): string | null => {
-    if (!policy.ok) return `the effort policy cannot be verified (${policy.refusals[0]?.message ?? 'unreadable policy'})`;
-    const cap = seatEffortCap(policy.policies['seat-effort-max']?.value, seat.role);
-    if (effortRank(level) > effortRank(cap)) return `${level} exceeds the owner’s seat-effort-max of ${cap} for ${seat.role}`;
-    if (!isOwnerActor && effortRank(level) > effortRank('high')) return `${level} needs the owner`;
-    return null;
-  };
+  const effortProblem = (policy: ReturnType<typeof chain>, seat: Seat, level: string) => seatEffortPolicyProblem(policy, seat, level, isOwnerActor);
   const modelProblem = (policy: ReturnType<typeof chain>, seat: Seat, model: ModelChange): string | null => {
     const decision = checkSeatModelPolicy(model.model, model.id, seat, policy);
     if (!decision.ok) return decision.refusal.why;
@@ -243,15 +259,12 @@ export async function writeSeatSettings(input: EffortInput | ModelInput, io: Io,
         efforts.push({ ...edit, refused: seat === undefined ? 'not a declared CLI seat of this team' : 'the value must be a known effort level' });
         continue;
       }
-      const launch = effortProblem(policy, seat, level) ?? effortLaunch(seat, root, home, level);
+      const launch = effortProblem(policy, seat, level) ?? planSeatEffort(seat, root, home, level, catalogue);
       if (typeof launch === 'string') {
         efforts.push({ ...edit, refused: launch });
         continue;
       }
-      const id = launch.modelId ?? launch.setting?.match(/^(?:--model|-m)[ =](\S+)$/)?.[1];
-      const listed = id !== undefined && (seat.cli === 'cursor' || seat.cli === 'antigravity') ? catalogue(seat) : null;
-      const problem = id !== undefined && listed !== null && !listed.includes(id)
-        ? `${id} is not in the ${seat.vendor} model catalogue` : draft(seat, [['effort', level], ['launch', launch.line]]);
+      const problem = draft(seat, [['effort', level], ['launch', launch.line]]);
       if (problem !== null) {
         efforts.push({ ...edit, refused: problem });
         continue;

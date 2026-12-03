@@ -46,8 +46,10 @@ import { parseYaml, toValue, YamlError, type YamlValue } from '../yaml.ts';
 import { editedRecordText, getAt, parsePath, parseValue, reservedKeyIn, shownValue, withValue, type RecordPath } from './team-record.ts';
 import type { ConfigSources } from '../commands/config.ts';
 import { hostedCommit } from '../host/request-scope.ts';
-import { effortInput, launchEffortWord, writeSeatSettings } from './seat-effort.ts';
+import { effortInput, launchEffortWord, planSeatEffort, seatEffortPolicyProblem, writeSeatSettings } from './seat-effort.ts';
 import { modelInput } from './seat-model.ts';
+import { modelCatalogueFor, readModelCatalogue } from './model-catalogue.ts';
+import { loadAndResolvePolicyChain } from '../policy/sources.ts';
 import { checkBootstrapRecord, teamBootstrapOf } from './team-bootstrap.ts';
 
 function realRoot(cwd: string): string {
@@ -404,16 +406,41 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
       namesAfter = validateTeamFile(next, { home, root });
     }
   }
+  let newEffortCheck: (() => string | null) | undefined;
   if (namesAfter.ok) {
     const namesBefore = validateTeamFile(text, { home, root });
-    if (bootstrap === null && !isOwner(callerOf(rawIo)) && !seatApproved && namesBefore.ok && namesAfter.team.seats.some((seat) => {
-      const before = namesBefore.team.seats.find((row) => row.name === seat.name);
-      if (seat.effort !== undefined && before?.effort !== seat.effort) return true;
-      if (seat.launch === before?.launch) return false;
-      const level = launchEffortWord(seat);
-      return level !== null && (before === undefined || launchEffortWord(before) !== level);
-    })) {
-      return usageRefused(io, json, 'set effort with named seats.<seat>.effort settings', usage);
+    if (bootstrap === null && !isOwner(callerOf(rawIo)) && !seatApproved && namesBefore.ok) {
+      const prior = new Map(namesBefore.team.seats.map((seat) => [seat.name, seat]));
+      const fresh = verb === 'set' && path[0] === 'seats' && path.length === 2 && typeof path[1] === 'string' && !prior.has(path[1])
+        ? namesAfter.team.seats.find((seat) => seat.name === path[1] && seat.effort !== undefined) : undefined;
+      const outside = namesAfter.team.seats.some((seat) => {
+        if (seat === fresh) return false;
+        const before = prior.get(seat.name);
+        if (seat.effort !== undefined && before?.effort !== seat.effort) return true;
+        if (seat.launch === before?.launch) return false;
+        const level = launchEffortWord(seat);
+        return level !== null && (before === undefined || launchEffortWord(before) !== level);
+      });
+      if (outside) return usageRefused(io, json, 'set effort with named seats.<seat>.effort settings', usage);
+      if (fresh?.effort !== undefined) {
+        const level = fresh.effort;
+        newEffortCheck = () => seatEffortPolicyProblem(loadAndResolvePolicyChain(
+          { home, team: namesBefore.team, teamRoot: root, projectId: binding.kind === 'bound' ? binding.team.projectId : null },
+          { now: sources.now?.() ?? new Date(), upToLevel: 'team' },
+        ), fresh, level, false);
+        const plan = newEffortCheck() ?? planSeatEffort(fresh, root, home, level, modelCatalogueFor(sources.modelCatalogue ?? readModelCatalogue));
+        if (typeof plan === 'string') return usageRefused(io, json, `${fresh.name}: ${plan}`, usage);
+        if (plan.line !== fresh.launch) {
+          const key = ['seats', fresh.name, 'launch'];
+          const change = withValue(toValue(parseYaml(next)), key, plan.line);
+          if (!change.ok) return usageRefused(io, json, `${fresh.name}: ${change.why}`, usage);
+          const edited = editedRecordText(next, key, plan.line, change.root);
+          next = edited.text;
+          commentsKept = commentsKept && edited.kept;
+          namesAfter = validateTeamFile(next, { home, root });
+          if (!namesAfter.ok) return usageRefused(io, json, `${fresh.name}: its effort-adjusted declaration does not validate`, usage);
+        }
+      }
     }
     const names = nicknameChangeGate({
       home,
@@ -442,7 +469,7 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
   // naming lock (src/registry/names.ts:withNamingLock): a name another checkout took between the
   // check above and this write is refused, never published twice.
   const bootstrapLock = bootstrap === null ? null : acquireRunLock(join(root, '.agents'), bootstrap.team.session);
-  type LockedWrite = ReturnType<typeof writeTeamText> | { conflict: true } | { taken: string } | { bootstrapRefused: string };
+  type LockedWrite = ReturnType<typeof writeTeamText> | { conflict: true } | { taken: string } | { policyRefused: string };
   const write = (): LockedWrite => withNamingLock(home, () => {
     if (bootstrap !== null && teamBootstrapOf({ home, root, team: bootstrap.team }, rawIo) === null) {
       return { conflict: true as const };
@@ -458,13 +485,15 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
       const checked = checkBootstrapRecord({
         home, root, team: namesAfter.team, text: next, enrollment: bootstrap.enrollment, now: sources.now?.() ?? new Date(),
       }, { checkSeats: path[0] === 'seats' });
-      if (!checked.ok) return { bootstrapRefused: checked.why };
+      if (!checked.ok) return { policyRefused: checked.why };
     }
     if (namesAfter.ok) {
       const again = validateTeamFile(text, { home, root });
       const names = nicknameChangeGate({ home, teamId: teamIdOf(root), root, before: again.ok ? again.team : null, after: namesAfter.team });
       if (!names.ok) return { taken: names.message };
     }
+    const newEffortProblem = newEffortCheck?.();
+    if (newEffortProblem) return { policyRefused: newEffortProblem };
     const wrote = writeTeamText(file, next, {
       home, env, command: `config ${verb}`, ...(now !== undefined ? { now } : {}),
       audit: { caller: callerOf(rawIo), rule: auditRule, ...(auditClient === undefined ? {} : { client: auditClient }) },
@@ -498,8 +527,8 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
     // exit: config.name-taken
     return 1;
   }
-  if ('bootstrapRefused' in locked) {
-    return usageRefused(io, json, locked.bootstrapRefused, usage);
+  if ('policyRefused' in locked) {
+    return usageRefused(io, json, locked.policyRefused, usage);
   }
   const wrote = locked;
   if (!wrote.ok) {

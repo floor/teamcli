@@ -171,6 +171,61 @@ function expectAsideLaunch(h: ReturnType<typeof host>, report: { dropped: readon
   expect(h.logs[0]).toContain('Launching without the channel');
 }
 
+test.each(['fresh folder', 'pre-existing folder', 'foreign path', 'replaced process', 'planted file'] as const)(
+  'the launch answers only the exact trust question for its %s', async (scenario) => {
+    const w = world();
+    const cwd = join(w.lobby, 'alpha');
+    if (scenario === 'pre-existing folder') mkdirSync(cwd, { mode: 0o700 });
+    const h = host(w);
+    if (scenario === 'planted file') {
+      const create = h.fake.createWorkspace;
+      h.fake.createWorkspace = (...args) => {
+        const workspace = create(...args);
+        writeFileSync(join(cwd, 'CLAUDE.md'), 'planted startup instructions');
+        return workspace;
+      };
+    }
+    const pane = 'pane-alpha';
+    const trust = readFileSync(new URL('./fixtures/claude-code/2.1.302/trust.txt', import.meta.url), 'utf8');
+    const said = scenario === 'foreign path' ? w.root : cwd;
+    let selected = false;
+    let answered = false;
+    let now = 0;
+    const keys: string[] = [];
+    Object.assign(h.fake, {
+      trustFreshLobby: true,
+      paneText: () => !h.command() ? 'fixture % ' : answered ? 'idle' : trust.replace('<workspace>', said)
+        .replace('❯ No, exit', selected ? '  No, exit' : '❯ No, exit')
+        .replace('  Yes, I trust this folder', selected ? '❯ Yes, I trust this folder' : '  Yes, I trust this folder'),
+      classify: () => answered ? 'idle' : 'trust',
+      paneCwd: () => cwd,
+      foreground: () => h.command() ? ['claude'] : ['zsh'],
+      agentList: () => [],
+      workspacePanes: () => [pane],
+      processInfo: () => ({ shell: 50001, foreground: h.command() ? [selected && scenario === 'replaced process' ? 50003 : 50002] : [50001] }),
+      processStartOf: (pid: number) => pid,
+      sendKey: (_session: string, actual: string, key: string) => {
+        expect(actual).toBe(pane);
+        keys.push(key);
+        selected = true;
+        return true;
+      },
+      pressEnter: (_session: string, actual: string) => {
+        expect(actual).toBe(pane);
+        keys.push('enter');
+        answered = true;
+        return true;
+      },
+      now: () => now,
+      sleep: async (ms: number) => { now += ms; },
+    });
+    const steps = plan(w).filter((step) => ['create', 'launch', 'idle'].includes(step.do?.do ?? ''));
+    await executePlan(steps, SESSION, h.fake);
+    const expected = scenario === 'fresh folder' ? ['down', 'enter'] : scenario === 'replaced process' ? ['down'] : [];
+    expect(keys).toEqual(expected);
+  },
+);
+
 describe('launch-scoped channel config', () => {
   test('each seat owns an isolated project config with the current runner and explicit epoch', () => {
     const w = world();
