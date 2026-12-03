@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { runDaemon, type DaemonCommandSources } from '../src/commands/daemon.ts';
 import { daemonHealth, type DaemonHealth } from '../src/daemon/health.ts';
 import { startMachineDaemon, type HostedWatchExtras } from '../src/daemon/host.ts';
+import { eventLogSettingsFor } from '../src/bus/log-settings.ts';
 import { busListening, startBus, type StartBusInput, type StartBusResult } from '../src/bus/server.ts';
 import type { BrokerWorkSource } from '../src/idle_work.ts';
 import { daemonLockPath, daemonLogPath, daemonSocketPath, daemonStatePath, machineConfigDir } from '../src/daemon/paths.ts';
@@ -18,8 +19,12 @@ import { daemonSocketPath as sendSocketPath, startSendDaemon } from '../src/send
 import { darwinServiceManager } from '../src/daemon/service-darwin.ts';
 import type { ServiceManager, ServiceProgram, ServiceRunResult } from '../src/daemon/service.ts';
 import { DAEMON_PROTOCOL_VERSION, type DaemonHealthSnapshot } from '../src/daemon/protocol.ts';
+import { resolveLobby } from '../src/lobby/gate.ts';
 import { noteTeam } from '../src/registry/teams.ts';
 import { testIo, thisProcessJobRecord, thisProcessUnitRecord } from './helpers.ts';
+import { intoRegistry, underRegistry } from './helpers/registry-team.ts';
+import { writeTeamText } from '../src/file/team-text.ts';
+import { readTeamConfig } from '../src/file/team-config.ts';
 
 const TEAM = `format: 1
 project: acme
@@ -169,6 +174,36 @@ describe('one machine daemon hosts the existing send and bus endpoints in one pr
     expect(existsSync(daemonSocketPath(home))).toBe(false);
     const after = await daemonHealth(home);
     expect(after.state).toBe('not-running');
+  });
+
+  test('a bad stored workspace landing still serves the mail endpoints without restoring seats', async () => {
+    const { root, home } = scratch();
+    const file = join(root, '.agents', 'team.yaml');
+    intoRegistry(root, home);
+    const lobby = resolveLobby(home);
+    mkdirSync(lobby, { recursive: true });
+    const bad = TEAM.replace('workspace:', `trust:\n  - ${lobby}\n  - ${root}\nworkspace:`)
+      .replace('  mode: shared', '  mode: shared\n  path: .agents/worktrees/{task}');
+    expect(writeTeamText(file, bad, { home, source: 'registry' }).ok).toBe(true);
+    await underRegistry(async () => {
+      expect(readTeamConfig(root, { home })).toMatchObject({ ok: false });
+      const restore: string[] = [];
+      const started = await startMachineDaemon({
+        home, roots: [root], startedBy: 'service-manager', version: 'test', heartbeatMs: 25,
+        restoreSweep: async (target) => { restore.push(target); throw new Error('an invalid team must not restore'); },
+      });
+      if (started.kind !== 'serving') throw new Error('the machine daemon did not start');
+      try {
+        expect(started.daemon.roots[0]).toMatchObject({ team: 'acme', send: 'serving', bus: 'serving', why: null });
+        expect(existsSync(sendSocketPath('acme', root, home))).toBe(true);
+        expect(await busListening(root)).toBe(true);
+        expect(eventLogSettingsFor(root, home).unknown).toBeUndefined();
+        unlinkSync(join(root, '.agents', 'bus.sock'));
+        await waitFor(async () => readFileSync(daemonLogPath(home), 'utf8').includes('bus restarted')
+          && await busListening(root));
+        expect(restore).toEqual([]);
+      } finally { await started.daemon.close(); }
+    });
   });
 
   test('a crash’s leftover lock and socket are reclaimed by the next start', async () => {
