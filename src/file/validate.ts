@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { findSecrets } from './secrets.ts';
 import { fillRootWords, type FillOptions } from './root-word.ts';
 import { Check } from './check.ts';
+import { isMigratedTrust } from './paths.ts';
 import { SECTIONS } from './sections/index.ts';
 import type { Ctx } from './sections/section.ts';
 import { valueOf } from './sections/section.ts';
@@ -89,7 +90,18 @@ function readTeam(root: YamlNode, check: Check, home?: string, fs?: FsReader, ro
   // values and belongs to neither.
   const seats = valueOf<DraftSeat[]>(ctx, 'seats');
   const mode = valueOf<TeamFile['workspace']>(ctx, 'workspace').mode;
-  for (const seat of seats) seat.mode ??= mode;
+  const useDefaultReviewerLobby = !top.has('seat_folder') && isMigratedTrust(valueOf<string[]>(ctx, 'trust'));
+  for (const seat of seats) {
+    seat.mode ??= mode;
+    // The automatic per-seat worktree folder lies inside the checkout. A shared Claude
+    // reviewer with an inbox uses the normal private lobby folder when no folder was declared.
+    if (useDefaultReviewerLobby && seat.mode === 'shared' && seat.role === 'reviewer'
+      && seat.cli === 'claude-code' && seat.launcher === 'claude-code' && seat.cwdDefaulted
+      && !seat.human && !seat.channelOff) {
+      seat.cwd = '.';
+      delete seat.cwdDefaulted;
+    }
+  }
   const policies = valueOf<TeamFile['policies'] | null>(ctx, 'policies');
   const bus = valueOf<TeamFile['bus'] | null>(ctx, 'bus');
 
