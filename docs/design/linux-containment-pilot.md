@@ -9,8 +9,11 @@ command reports an unverified host wall separately from the program's permission
 a seat on that basis.
 
 One outer bubblewrap instance starts a private PID and mount namespace, a private home and temporary
-directories, and a scrubbed environment. Network access is disabled in this probe. The host checks
-the private launcher pipe against procfs, then releases the program through a host-owned marker.
+directories, and a scrubbed environment. The first milestone contains files. Seats share the host
+network for this milestone. The resolver configuration and CA certificates are read-only, and
+`team check` reports `network: host, not contained`. Network allowlisting is a later milestone.
+The host checks the private launcher pipe against procfs, then releases the program through a
+host-owned marker.
 Closing a pipe by itself would release bubblewrap's `--block-fd`. The child checks the marker so
 withdrawal and pipe failure cannot turn into permission to start.
 
@@ -34,7 +37,8 @@ without credential files, sign-ins, or browser profiles.
 | Probe | Result |
 | --- | --- |
 | Shell, child, and mount visibility | Declared reads and writes worked. A read-only root stayed read-only. The planted file, its Unix socket, an escaping symlink and the host process entry stayed outside. The supplied agent and session bus variables were absent. The host Git helper and `gh` were masked. A planted checkout control refused the scratch plan. |
-| CLI executable start | Claude Code 2.1.333, Codex 0.167.0, Grok 1.0.92, Cursor 2026.11.22-e9042b2 and Antigravity 1.5.22 printed their versions inside a verified wall. Vibe and Muse were not on the server service path. All five binaries wrote to a scratch PTY. Antigravity showed a sign-in prompt. Gemini CLI was not measured. No vendor model turn or resume completed. |
+| CLI executable start | Claude Code 2.1.333, Codex 0.167.0, Grok 1.0.92, Cursor 2026.11.22-e9042b2 and Antigravity 1.5.22 printed their versions inside a verified wall. Vibe and Muse were not on the server service path. All five binaries wrote to a scratch PTY. Antigravity showed a sign-in prompt. Gemini CLI and vendor resume were unmeasured. |
+| Model turn | Claude Code 2.1.333 on `deepseek-flash` returned `CONTAINMENT PASSED 7597` after wall verification in both print mode and a scratch terminal session. The terminal run was verified from the assistant entry in its private scratch transcript. DNS worked with the host network, and host procfs, the credential store and other inherited credentials stayed outside. |
 | Git, Bun and locks | Git created a private branch and linked worktree without host hooks. Bun 1.4.4 executed code. The hold script acquired and released locks under the private home. The host scheduler's lock crossing and shared Git handover are pending. |
 | Playwright | Chromium and Firefox rendered a local page. WebKit 26.6 rendered a local page with the Mesa EGL vendor manifest staged read-only. The GPU device stayed outside the wall. |
 | TeamCLI and overlays | Ordinary inbox and send refused the fresh scratch caller. With the seat mail socket, `team drops --read` and `team send <seat> <text>` exchanged signed scratch mail through the ordinary send and drop handlers using a host-selected fixture placement. The unwalled process of the same UID was refused before and after wall publication. The listener was gone at retirement. |
@@ -50,6 +54,12 @@ only the managed Mesa JSON manifest via `__EGL_VENDOR_LIBRARY_FILENAMES` let the
 its bundled `libEGL_mesa.so.0` and render with `EGL_PLATFORM=surfaceless` and
 `LIBGL_ALWAYS_SOFTWARE=1`. The trace still showed `/dev/dri` absent. An initial direct TeamCLI send was missing the packaged relay module. After staging it, the ordinary send reached its caller gate and refused. The short smoke commands took 2–9 ms to finish preflight and release the verified wall. Interactive startup and memory costs remain unmeasured.
 
+The model turn used the installed shipped Claude Code launcher and the entity's normal account
+wrapper. Hetzner had no local provider declaration, so the scratch planner used the existing
+entity declaration's routing metadata. The host launcher resolved the provider authentication
+through its usual route, and the scratch adapter restricted inherited environment names to that
+provider launch. The scratch launch kept model tools disabled.
+
 ## Before live rollout
 
 - The scratch launcher is separate from the live start and restore paths. Production needs
@@ -60,6 +70,5 @@ its bundled `libEGL_mesa.so.0` and render with `EGL_PLATFORM=surfaceless` and
   derive placement from the live launch binding and preserve durable inbox handover if the
   socket disconnects. Host terminal sockets and ancestry stay outside. The Git result above
   covers a detached local worktree. Promotion and the shared store need separate measurements.
-- The network namespace exposed only private loopback. Live interactive model turns and resume
-  need an authorized test route and test account. The production hold lock and live broker
-  admission also need measurement before moving a live seat. The rollout remains report-only.
+- Measure the production hold lock and live broker admission before moving a live seat. The
+  rollout remains report-only.

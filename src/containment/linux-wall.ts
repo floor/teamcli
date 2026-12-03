@@ -119,12 +119,13 @@ export function previewWall(input: WallInput, inspect = preparedWallTree): WallP
     if (reason !== null) return unavailable(reason);
   }
   const args = [
-    '--unshare-all', '--unshare-user', '--disable-userns', '--assert-userns-disabled', '--cap-drop', 'ALL',
+    '--unshare-all', '--share-net', '--unshare-user', '--disable-userns', '--assert-userns-disabled', '--cap-drop', 'ALL',
     '--die-with-parent', '--new-session', '--clearenv',
     '--ro-bind', '/usr/bin', '/usr/bin', '--ro-bind', '/usr/lib', '/usr/lib', '--ro-bind', '/usr/share', '/usr/share',
     '--ro-bind-try', '/usr/lib64', '/usr/lib64', '--ro-bind', '/lib', '/lib', '--ro-bind', '/lib64', '/lib64',
     '--symlink', '/usr/bin', '/bin', '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/dev/shm',
     '--ro-bind-try', '/etc/ssl/certs', '/etc/ssl/certs',
+    '--ro-bind-try', '/etc/resolv.conf', '/etc/resolv.conf',
     '--tmpfs', '/tmp', '--tmpfs', '/run', '--tmpfs', '/seat-home',
     '--setenv', 'HOME', '/seat-home', '--setenv', 'TMPDIR', '/tmp',
     '--setenv', 'XDG_RUNTIME_DIR', '/run', '--setenv', 'PATH', '/runtime/bin:/usr/bin',

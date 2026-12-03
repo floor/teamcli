@@ -63,6 +63,7 @@
           "basis",
           "record_notice",
           "host_wall",
+          "network",
           "execution_mode",
           "mode_source",
           "declared_folders",
@@ -98,6 +99,10 @@
           "host_wall": {
             "type": "string",
             "const": "unverified"
+          },
+          "network": {
+            "type": "string",
+            "const": "host"
           },
           "execution_mode": {
             "type": "string",

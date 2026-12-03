@@ -21,6 +21,7 @@ export type ContainmentRow = Omit<LaunchContainment, 'script'> & {
   start_cwd: string | null;
   basis: 'launch_record' | 'preview';
   host_wall: 'unverified';
+  network: 'host';
   record_notice: typeof UNSEALED | null;
   launch_script: ScriptComparison | null;
 };
@@ -83,6 +84,7 @@ export function containmentRows(input: {
       start_cwd: cwd ?? null,
       basis: evidence === undefined ? 'preview' : 'launch_record',
       host_wall: 'unverified',
+      network: 'host',
       record_notice: evidence === undefined ? null : UNSEALED,
       execution_mode: reading.execution_mode,
       mode_source: reading.mode_source,
@@ -108,6 +110,6 @@ export function containmentLines(rows: readonly ContainmentRow[]): string[] {
     const change = script?.state === 'no_baseline' ? 'no baseline' : script?.state;
     const scriptText = script === null ? '' : `, script ${quoted(script.path)} (SHA-256 ${script.sha256 ?? 'unreadable'}, ${change})`;
     const basis = row.record_notice ?? 'preview';
-    return `${row.seat}: containment ${basis}, start ${start}, folders ${folders}, mode ${mode}, host wall unverified${scriptText}`;
+    return `${row.seat}: containment ${basis}, start ${start}, folders ${folders}, mode ${mode}, host wall unverified, network: ${row.network}, not contained${scriptText}`;
   });
 }

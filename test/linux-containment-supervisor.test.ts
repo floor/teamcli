@@ -21,6 +21,9 @@ describe('Linux wall preview', () => {
     for (const word of ['--unshare-all', '--disable-userns', '--clearenv', '--proc', '--info-fd']) {
       expect(plan.args).toContain(word);
     }
+    expect(plan.args.indexOf('--share-net')).toBeGreaterThan(plan.args.indexOf('--unshare-all'));
+    const resolver = plan.args.indexOf('/etc/resolv.conf');
+    expect(plan.args.slice(resolver - 1, resolver + 2)).toEqual(['--ro-bind-try', '/etc/resolv.conf', '/etc/resolv.conf']);
     expect(plan.args.slice(-3)).toEqual(['--', '/runtime/example', 'literal $()']);
     expect(plan.args.join(' ')).not.toContain('SSH_AUTH_SOCK');
   });
