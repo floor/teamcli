@@ -6,7 +6,7 @@ import { compare, describe, fingerprints } from './approve/fingerprint.ts';
 import { anotherPaneRefusal, callerOf, callerVerdict, describeCaller, noPaneRefusal, standingOf, type Caller } from './caller.ts';
 import { ORDINARY_SECTIONS } from './delegate.ts';
 import { devModeFileApproval, type DevModeRun } from './dev_mode.ts';
-import { declaredRoots } from './entities.ts';
+import { declaredRoots, entityProjectsRoot, noDeclaredProjectScopes } from './entities.ts';
 import { readTeamConfig } from './file/team-config.ts';
 import type { GrantScope, LoadResult } from './file/types.ts';
 import type { Io } from './io.ts';
@@ -347,6 +347,19 @@ function pathUnderGranted(grantedRaw: string, root: string, cwd: string, home: s
     }
   }
   return true;
+}
+
+/** Bound a team move or fresh creation to its entity, or to the same registered checkout
+ * parent on a host that has no root declarations. This proves paths, never a caller. */
+export function teamDevPathAllowed(home: string, entity: string | null, root: string, cwd: string, prior: string): boolean {
+  const projects = entityProjectsRoot(home, entity);
+  if (!projects.ok) return false;
+  const roots = entity === null ? [] : [...(declaredRoots(home).get(entity) ?? [])];
+  if (projects.root !== null) roots.push(projects.root);
+  if (roots.length > 0) return roots.some((scope) => pathUnderGranted(scope, root, cwd, home));
+  const parent = dirname(prior);
+  return prior !== root && dirname(root) === parent && noDeclaredProjectScopes(home)
+    && pathUnderGranted(parent, root, cwd, home);
 }
 
 /**

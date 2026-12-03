@@ -9,6 +9,7 @@ import { afterAll, expect, test } from 'bun:test';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Caller } from '../src/caller.ts';
+import { ownerSeatPinFile } from '../src/client/owner-pin-path.ts';
 import { generalDoor } from '../src/client/general-door.ts';
 import { type GrantOp, issueOwnerGeneralGrant } from '../src/client/general-grant.ts';
 import { newClientKeyPair, writeClientKeyFiles } from '../src/client/records.ts';
@@ -299,4 +300,32 @@ test('the owner\'s dev-mode lift admits a placed lead to restart', async () => {
   expect(io.err).toContain('dev mode continues');
   expect(io.out).toContain('team daemon: restarted');
   expect(existsSync(join(fixture.root, '.agents', 'team.state.json'))).toBe(true);
+});
+
+test('a pinned machine admits its placed lead to restart the retained daemon in local-fast', async () => {
+  const fixture = fixtureScene();
+  fixture.seedPrevious();
+  const before = readFileSync(fixture.unitPath, 'utf8');
+  seedMachine(fixture);
+  writeFileSync(ownerSeatPinFile(fixture.home), 'pinned');
+  recordSeat(fixture, 'clerk', 'pane1');
+  const lead: Caller = { kind: 'seat', name: 'clerk', pane: 'pane1', session: 'sample' };
+  const dry = sceneIo(fixture, lead);
+  expect(await runDaemon(['restart', '--dry-run'], dry, sourcesOf(fixture)), dry.err).toBe(0);
+  expect(dry.out).toContain('would restart the installed machine daemon');
+  expect(existsSync(join(fixture.root, '.agents', 'team.log'))).toBe(false);
+
+  const refused = sceneIo(fixture, { ...lead, pane: 'another-pane' });
+  expect(await runDaemon(['restart', '--dry-run'], refused, sourcesOf(fixture))).toBe(1);
+  expect(await runDaemon(['install', '--dry-run'], sceneIo(fixture, lead), sourcesOf(fixture))).toBe(1);
+  expect(await runDaemon(['restart'], sceneIo(fixture, lead), sourcesOf(fixture))).toBe(0);
+  expect(readFileSync(fixture.unitPath, 'utf8')).toBe(before);
+  expect(fixture.events.filter((event) => event.kind === 'load').at(-1)?.identity).toBe('previous');
+
+  for (const mode of ['pr-per-change', 'off'] as const) {
+    expect(writeDevelopmentMode({ home: fixture.home, mode, now: NOW, caller: 'test' }).ok).toBe(true);
+    const disabled = sceneIo(fixture, lead);
+    disabled.env.TEAMCLI_DEV_MODE = '1';
+    expect(await runDaemon(['restart', '--dry-run'], disabled, sourcesOf(fixture))).toBe(1);
+  }
 });

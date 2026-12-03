@@ -77,6 +77,7 @@ import {
   type DevelopmentMode,
   type DevelopmentModeRead,
 } from './development_mode.ts';
+import { getAgent } from './registry/agents.ts';
 import { byName, ofTeam, projectIdOf } from './registry/projects.ts';
 import { readTeams, teamIdOf } from './registry/teams.ts';
 
@@ -109,6 +110,12 @@ function chainFor(context: DevModeContext & { home: string }): ReturnType<typeof
     },
     { ...(context.now ? { now: context.now } : {}), upToLevel: 'team' },
   );
+}
+
+/** The explicit machine switch, without falling back to policy or the environment. */
+export function machineLocalFast(home: string): DevModeRun | null {
+  const state = machineRun(readDevelopmentMode(home), null, false);
+  return state?.by === 'machine' ? state : null;
 }
 
 /** An expired `dev-mode` declaration: what the gate fell back to `off` from, and where. */
@@ -413,6 +420,38 @@ export function ownerSubjectProof(
   return roleAtTarget(caller, options) ?? roleElsewhere(io, options);
 }
 
+/** The placed lead or policy-admitted operator of one registered team in this entity. */
+export function placedEntityDevRole(
+  io: Pick<Io, 'env' | 'stdinIsTTY' | 'caller' | 'callerSources'>,
+  home: string,
+  scope: (root: string, entity: string | null) => boolean,
+  now: Date,
+): (DevModeOwnerProof & { entity: string | null }) | null {
+  try {
+    let found: (DevModeOwnerProof & { entity: string | null }) | null = null;
+    for (const record of Object.values(readTeams(home))) {
+      if (record.lifecycle !== 'running' || !scope(record.root, record.entity)) continue;
+      const caller = callerOf(io, record.session);
+      if (caller.kind !== 'seat' || caller.session !== record.session) continue;
+      const entry = record.roster.find((seat) => seat.seat === caller.name);
+      const agent = entry === undefined ? null : getAgent(home, entry.agent);
+      if (agent?.lifecycle !== 'running' || agent.reach.team !== record.id || agent.reach.seat !== caller.name
+        || agent.reach.session !== caller.session || agent.reach.pane !== caller.pane) continue;
+      const loaded = readTeamConfig(record.root, { home });
+      if (!loaded.ok || loaded.root !== record.root || loaded.team.session !== record.session
+        || loaded.team.entity !== record.entity) continue;
+      const proof = roleAtTarget(caller, { team: loaded.team, dir: dirname(loaded.path) });
+      if (proof === null || (proof.role === 'operator'
+        && !leadGatesAdmitOperator(io, { home, team: loaded.team, root: loaded.root, now }))) continue;
+      if (found !== null) return null;
+      found = { ...proof, entity: record.entity };
+    }
+    return found;
+  } catch {
+    return null;
+  }
+}
+
 /** The result of asking whether dev mode admits this caller to an owner-only gate. */
 export type DevModeOwnerLift = {
   lifted: boolean;
@@ -449,6 +488,18 @@ export const OWNER_RESERVED_GATES: readonly { command: string; gate: string }[] 
 export function ownerReservedGate(command: string, gate: string | undefined): boolean {
   if (gate === undefined) return false;
   return OWNER_RESERVED_GATES.some((row) => row.command === command && row.gate === gate);
+}
+
+function ownerGateDevMode(
+  io: Pick<Io, 'env'>,
+  context: DevModeContext,
+  command: string,
+  gate: string | undefined,
+): DevModeRun {
+  const state = devModeStateAt(io, context);
+  if ((command === 'config' && gate === 'record')
+    || (command === 'daemon' && gate === 'restart' && state.by === 'machine')) return state;
+  return withoutPinnedMachine(state, context.home);
 }
 
 /**
@@ -495,16 +546,15 @@ export function devModeOwnerLift(
   // A team's own record (its rules, seats, labels and launch lines) belongs to the team, on every
   // machine (owner, 2026-11-27: "there is no reason I should sign a card"). So the `record` gate of
   // `team config` keeps dev mode on a machine pinned from another one, for the placed lead the
-  // proof below still requires; `trust` stays reserved above, and every other gate keeps the
-  // pinned machine's answer.
-  const ownRecord = options.command === 'config' && options.gate === 'record';
+  // proof below still requires. A daemon restart on a pinned machine requires the verified
+  // machine switch and may only restart the retained unit. `trust` stays reserved above.
   const stateContext = {
     ...(options.home !== undefined ? { home: options.home } : {}),
     team: options.team,
     root: options.root,
     ...(options.now !== undefined ? { now: options.now } : {}),
   };
-  const state = ownRecord ? devModeStateAt(io, stateContext) : devModeState(io, stateContext);
+  const state = ownerGateDevMode(io, stateContext, options.command, options.gate);
   if (!state.on) return NO_LIFT(caller);
   const proof = ownerSubjectProof(io, options);
   if (proof === null) return NO_LIFT(caller);
@@ -557,11 +607,11 @@ export function devModeOwnerLiftAtCwd(
       if (options.home === undefined) return null;
       const root = findRoot(io.cwd);
       if (root === null) return null;
-      const early = devModeState(io, {
+      const early = ownerGateDevMode(io, {
         home: options.home,
         root,
         ...(options.now !== undefined ? { now: options.now } : {}),
-      });
+      }, options.command, options.gate);
       if (!early.on) return null;
     }
   }

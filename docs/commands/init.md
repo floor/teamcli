@@ -7,6 +7,12 @@ lists the team's runtime files in `.git/info/exclude`, so git never sees them. T
 from a terminal outside herdr; a seat whose own registry record an active create-grant names may
 run it as well. A team that already exists is never overwritten.
 
+On a machine with a remote owner pin and a verified `local-fast` switch, a placed lead of a
+running team can create a fresh skeleton under a declared root of the same entity. Its placed
+operator can do so under `lead-gates: lead+operator`. A server with no root declarations limits
+creation to a sibling of the caller’s registered checkout. Restore and combined creation and launch
+use their existing admission paths.
+
 On the legacy `file` source (`team-config.source: file`, deprecated and kept for tests and
 snapshots), it writes `.agents/team.yaml` instead, and the examples below show that source.
 

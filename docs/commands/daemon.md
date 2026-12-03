@@ -172,6 +172,11 @@ refused with `no user service unit is installed, so there is no daemon to restar
 stopped or started; the repair names `team daemon install`. `--dry-run` prints the plan and the
 steps and stops or starts nothing.
 
+On a machine with a remote owner pin, a verified `local-fast` switch admits a lead from the
+team's recorded pane. The placed operator can use the same path under `lead-gates: lead+operator`.
+This admission restarts the retained unit. Refreshing its runtime or changing the unit requires
+the existing install authority.
+
 `uninstall` removes the unit. A machine that never carried one is not an error:
 `team daemon: not installed; nothing to remove`, exit 0; a removed unit prints
 `team daemon: uninstalled; the system's service manager no longer starts it`.

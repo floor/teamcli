@@ -4,6 +4,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameS
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { approvalDifferences, approvalOf } from '../src/approve/approval.ts';
+import { ownerSeatPinFile } from '../src/client/owner-pin-path.ts';
+import { runInit } from '../src/commands/init.ts';
+import { writeDevelopmentMode } from '../src/development_mode.ts';
 import type { Caller } from '../src/caller.ts';
 import { runFeed } from '../src/commands/feed.ts';
 import { listUnacked, plantMessage, runMessages } from '../src/commands/messages.ts';
@@ -153,6 +156,81 @@ function createTeamInHome(
 
   return { base, home, root: realRoot, file, dir: realDir };
 }
+
+function pinnedLocalFast(base: string, home: string, declared = true): void {
+  expect(writeDevelopmentMode({ home, mode: 'local-fast', now: NOW, caller: 'test' }).ok).toBe(true);
+  writeFileSync(ownerSeatPinFile(home), 'pinned');
+  writeFileSync(join(home, '.config', 'team', 'entities.yaml'), `floor: ${declared ? `\n  roots: [${base}]\n` : '{}\n'}`);
+}
+
+test('a pinned machine admits a placed lead to initialize a sibling when the server declares no roots', async () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'team-init-pinned-')));
+  dirs.push(base);
+  const home = join(base, 'home');
+  const workspace = join(base, 'workspace');
+  createTeamInHome(workspace, home, 'origin', makeTeamYaml({ project: 'origin', entity: 'floor', session: 'origin' }));
+  pinnedLocalFast(workspace, home, false);
+  const target = join(workspace, 'new-team');
+  mkdirSync(target);
+  execFileSync('git', ['init', '-q', target], { env: gitEnv() });
+  const caller: Caller = { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'origin' };
+  const otherParent = join(base, 'other');
+  mkdirSync(otherParent);
+  execFileSync('git', ['init', '-q', otherParent], { env: gitEnv() });
+  expect(await runInit([], testIo(otherParent, caller), home, undefined, { loggedIn: () => true, now: () => NOW })).toBe(1);
+  const misplaced = testIo(target, { ...caller, pane: 'other' });
+  expect(await runInit([], misplaced, home, undefined, { loggedIn: () => true, now: () => NOW })).toBe(1);
+  const io = testIo(target, caller);
+  expect(await runInit([], io, home, undefined, { loggedIn: () => true, now: () => NOW }), io.err).toBe(0);
+  expect(io.err).toContain('dev mode continues');
+  expect(getTeam(home, teamIdOf(target))?.entity).toBe('floor');
+});
+
+test('a pinned machine lets its placed lead rekey a moved root without changing its session or grants', async () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'team-rekey-pinned-')));
+  dirs.push(base);
+  const home = join(base, 'home');
+  const workspace = join(base, 'workspace');
+  const fx = createTeamInHome(workspace, home, 'before', makeTeamYaml({ project: 'movable', entity: 'floor', session: 'movable' }));
+  pinnedLocalFast(workspace, home, false);
+  await underRegistry(async () => {
+    intoRegistry(fx.root, home);
+    const oldId = teamIdOf(fx.root);
+    const target = join(workspace, 'after');
+    renameSync(fx.root, target);
+    const caller: Caller = { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'movable' };
+    const args = ['--team', 'movable', '--from', 'movable', '--rekey'];
+    expect(await runRename([...args, '--dry-run'], testIo(target, { ...caller, pane: 'other' }), { home, now: () => NOW })).toBe(1);
+    const audit = join(target, '.agents', 'team.log');
+    const before = existsSync(audit) ? readFileSync(audit, 'utf8') : null;
+    expect(await runRename([...args, '--dry-run'], testIo(target, caller), { home, now: () => NOW })).toBe(0);
+    expect(existsSync(audit) ? readFileSync(audit, 'utf8') : null).toBe(before);
+    const io = testIo(target, caller);
+    expect(await runRename(args, io, { home, now: () => NOW }), io.err).toBe(0);
+    expect(getTeam(home, oldId)).toBeNull();
+    expect(getTeam(home, teamIdOf(target))).toMatchObject({ root: target, session: 'movable' });
+    expect(approvalStanding(target, home).kind).toBe('verified');
+    expect(storedTeam(target, home)?.root).toBe(target);
+  });
+});
+
+test('a pinned lead rekey cannot reissue an existing root-scoped grant', async () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'team-rekey-grant-')));
+  dirs.push(base);
+  const home = join(base, 'home');
+  const workspace = join(base, 'workspace');
+  const fx = createTeamInHome(workspace, home, 'before', makeTeamYaml({ project: 'movable', entity: 'floor', session: 'movable' }));
+  pinnedLocalFast(workspace, home);
+  const oldId = teamIdOf(fx.root);
+  expect(writeGrant(home, { name: 'merge', kind: 'team', grantee: oldId, capabilities: ['merge'], roots: [fx.root] }, { now: NOW }).ok).toBe(true);
+  const target = join(workspace, 'after');
+  renameSync(fx.root, target);
+  const io = testIo(target, { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'movable' });
+  expect(await runRename(['--team', 'movable', '--rekey', '--dry-run'], io, { home, now: () => NOW })).toBe(1);
+  expect(io.err).toContain('this move affects existing authority');
+  expect(getTeam(home, oldId)?.root).toBe(fx.root);
+  expect(getTeam(home, teamIdOf(target))).toBeNull();
+});
 
 describe('team rename --team', () => {
   test('1. two teams of one name: renames team & project membership, keeps teamId key, and resolves @team-b and @project-x unambiguously', async () => {
