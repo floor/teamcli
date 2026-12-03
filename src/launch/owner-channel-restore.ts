@@ -135,7 +135,7 @@ export function ownerChannelRestoreDue(home: string, dir: string, session: strin
 
 /** The same child that runs idle restart requests carries out a signed owner-pane relaunch. */
 export async function runOwnerChannelRestore(
-  scope: Scope, restart: (argv: string[], io: Io, request: SelfRequest) => Promise<number>, up: typeof runUp,
+  scope: Scope, restart: (argv: string[], io: Io, request: SelfRequest) => Promise<number>, up?: typeof runUp,
 ): Promise<string[]> {
   const { root, dir, team, sources, launchFile } = scope;
   const { home } = sources;
@@ -194,11 +194,11 @@ export async function runOwnerChannelRestore(
       seat: target.seat, pane: target.pane, conversation: target.conversation, launched: target.launched,
       restoreChannel: true, ownerRestore: claim,
     })
-    : await up([target.seat, '--json', ...fileArgs], io, sources, {
+    : await up?.([target.seat, '--json', ...fileArgs], io, sources, {
       caller: { kind: 'owner' }, restore: true, restoreMissingOnly: true, nonInteractive: true,
       expectedSession: team.session, ownerHandoff: { seat: target.seat, generation: target.handoff, claim },
       onHandoffRestored: (seat) => recordManagedRestoreReach(dir, team.session, seat, now()),
-    });
+    }) ?? 1;
   // An approved shell handoff whose prerequisite changed is tried again under the same signed
   // answer while it remains valid. The shell's own binding is rechecked on every attempt.
   if (target.handoff !== undefined && !spent) return [];
