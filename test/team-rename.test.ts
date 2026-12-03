@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { approvalDifferences, approvalOf } from '../src/approve/approval.ts';
 import { ownerSeatPinFile } from '../src/client/owner-pin-path.ts';
-import { runInit } from '../src/commands/init.ts';
+import { runInit, skeleton } from '../src/commands/init.ts';
+import { runForget } from '../src/commands/forget.ts';
 import { runConfig } from '../src/commands/config.ts';
 import { runUp, type UpSources } from '../src/commands/up.ts';
 import { writeDevelopmentMode } from '../src/development_mode.ts';
@@ -16,12 +17,15 @@ import { listUnacked, plantMessage, runMessages } from '../src/commands/messages
 import { runRename } from '../src/commands/rename.ts';
 import { runSend, type SendHost } from '../src/commands/send.ts';
 import { loadTeamFile } from '../src/file/load.ts';
+import { writeTeamText } from '../src/file/team-text.ts';
 import { writeGrant } from '../src/permissions/grants.ts';
 import { resolveCaller } from '../src/permissions/who.ts';
 import { findAgent, getAgent } from '../src/registry/agents.ts';
 import * as projects from '../src/registry/projects.ts';
 import { registerLaunch } from '../src/registry/sync.ts';
 import { getTeam, noteTeam, readTeams, teamIdOf, upsertTeam } from '../src/registry/teams.ts';
+import { archiveUnusedTeamConfig, readStoredTeamConfig } from '../src/registry/team-config-store.ts';
+import { activate } from '../src/queue/floor.ts';
 import { admitSend, sendGrantFor } from '../src/send/admit.ts';
 import { readSendGrants, writeSendGrant } from '../src/send/grants.ts';
 import { appendHistory } from '../src/send/history.ts';
@@ -208,6 +212,75 @@ test.each(['local-fast', 'pinned local-fast', 'entity policy'] as const)('init r
 
 test.each(['file', 'registry'] as const)('only the initializing lead configures a new %s team before its own lead is placed',
   (source) => source === 'registry' ? underRegistry(exerciseBootstrap) : exerciseBootstrap());
+
+test.each(['normal', 'interrupted'] as const)('unused-skeleton retirement permits a fresh bootstrap after a %s retirement', async (kind) => underRegistry(async () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'team-retire-skeleton-')));
+  dirs.push(base);
+  const home = join(base, 'home');
+  const workspace = join(base, 'workspace');
+  const origin = createTeamInHome(workspace, home, 'origin', makeTeamYaml({ project: 'origin', entity: 'floor', session: 'origin' }));
+  pinnedLocalFast(workspace, home, false);
+  const root = join(workspace, 'marketing');
+  execFileSync('git', ['init', '-q', root], { env: gitEnv() });
+  const id = teamIdOf(root);
+  const text = skeleton('marketing', null, '0.5.24', root, 'claude-code', 'floor')
+    .replace('~/.config/team/lobbies/floor', '~/.config/team/lobby');
+  const seed = { project: 'marketing', entity: 'floor', session: 'floor-marketing', lobby: null };
+  expect(writeTeamText(join(root, '.agents', 'team.yaml'), text, { home, command: 'init', create: true, now: () => NOW }).ok).toBe(true);
+  expect(noteTeam(home, root, seed, 'defined', 'test')).toBeNull();
+  expect(activate(root, { home, build: null, actors: () => [], newRoot: true, now: () => NOW }).kind).toBe('activated');
+  const lead: Caller = { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'origin' };
+  const sources = { home, now: () => NOW, sessionState: (): 'absent' | 'running' | null => 'absent' };
+  const initSources = { loggedIn: () => true, now: () => NOW };
+  expect(await runForget([id], testIo(root, owner), sources)).toBe(0);
+  const stale = testIo(root, lead);
+  expect(await runInit([], stale, home, undefined, initSources)).toBe(1);
+  expect(stale.err).toContain('the registry already holds this team');
+  expect(noteTeam(home, root, seed, 'defined', 'test')).toBeNull();
+
+  const retire = async (caller: Caller = lead, overrides: Partial<typeof sources> = {}) => {
+    const io = testIo(root, caller);
+    const code = await runForget([id, '--unused-skeleton'], io, { ...sources, ...overrides });
+    return { code, err: io.err };
+  };
+  expect(writeDevelopmentMode({ home, mode: 'off', now: NOW, caller: 'test' }).ok).toBe(true);
+  expect((await retire()).err).toContain('requires the machine switch local-fast');
+  expect(writeDevelopmentMode({ home, mode: 'local-fast', now: NOW, caller: 'test' }).ok).toBe(true);
+  expect((await retire({ ...lead, pane: 'wrong-pane' })).err).toContain('only a placed lead');
+  expect((await retire(lead, { sessionState: () => 'running' })).err).toContain('does not confirm');
+  upsertTeam(home, id, { roster: [{ seat: 'orchestrator', role: 'orchestrator', agent: 'agt_000000000001' }] });
+  expect((await retire()).err).toContain('empty roster');
+  upsertTeam(home, id, { roster: [] });
+  const occurred = join(root, '.agents', 'team.state.json');
+  writeFileSync(occurred, '{"format":1,"sessions":{}}\n');
+  expect((await retire()).err).toContain('state');
+  renameSync(occurred, join(base, 'prior-state'));
+  expect(writeGrant(home, { name: 'skeleton-test-grant', kind: 'team', grantee: id, capabilities: ['read'], roots: [root] }, { now: NOW }).ok).toBe(true);
+  expect((await retire()).err).toContain('a grant names this team');
+  renameSync(join(home, '.config', 'team', 'grants', 'skeleton-test-grant.json'), join(base, 'prior-grant'));
+  const malformedGrant = join(home, '.config', 'team', 'grants', 'malformed.json');
+  writeFileSync(malformedGrant, 'fixture-private-value');
+  const unreadable = await retire();
+  expect(unreadable.err).toContain('grant record');
+  expect(unreadable.err).not.toContain('fixture-private-value');
+  renameSync(malformedGrant, join(base, 'prior-malformed-grant'));
+  expect(readStoredTeamConfig(home, id)).not.toBeNull();
+  expect(getTeam(home, id)).not.toBeNull();
+
+  if (kind === 'interrupted') {
+    archiveUnusedTeamConfig(home, readStoredTeamConfig(home, id)!);
+    expect(await runForget([id], testIo(root, owner), sources)).toBe(0);
+    expect(getTeam(home, id)).toBeNull();
+    expect(readStoredTeamConfig(home, id)).not.toBeNull();
+  }
+  const io = testIo(root, lead);
+  expect(await runForget([id, '--unused-skeleton'], io, sources), io.err).toBe(0);
+  expect(getTeam(home, id)).toBeNull();
+  expect(readStoredTeamConfig(home, id)).toBeNull();
+  const init = testIo(root, lead);
+  expect(await runInit([], init, home, undefined, initSources), init.err).toBe(0);
+  expect(getTeam(home, id)?.bootstrap?.agent).toBe(findAgent(home, { team: teamIdOf(origin.root), seat: 'lead' })?.id);
+}));
 
 async function exerciseBootstrap() {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'team-bootstrap-')));

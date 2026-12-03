@@ -11,9 +11,10 @@
 // never sees half a record.
 
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { mkdirSync, unlinkSync } from '../host/guarded-fs.ts';
-import { dirname, join } from 'node:path';
+import { lstatSync, readFileSync, readdirSync } from 'node:fs';
+import { linkSync, mkdirSync, unlinkSync } from '../host/guarded-fs.ts';
+import { basename, dirname, join } from 'node:path';
+import { fsyncFolder } from '../queue/durable.ts';
 import { writeAtomic } from '../state.ts';
 
 export const TEAM_CONFIG_RECORD_FORMAT = 1;
@@ -68,6 +69,61 @@ export function sha256(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
+function retiredFolder(home: string): string {
+  return join(teamConfigDir(home), 'retired');
+}
+
+function retiredPath(home: string, record: StoredTeamConfig): string {
+  return join(retiredFolder(home), `${record.id}-${sha256(`${record.created_at ?? ''}\n${record.text_sha256}`)}.json`);
+}
+
+/** Whether this exact live definition was archived by an interrupted retirement. */
+export function isStagedRetirement(home: string, record: StoredTeamConfig): boolean {
+  const live = lstatSync(teamConfigRecordPath(home, record.id));
+  try {
+    const archived = lstatSync(retiredPath(home, record));
+    return live.isFile() && archived.isFile() && live.dev === archived.dev && live.ino === archived.ino;
+  } catch (error) {
+    if (isAbsent(error)) return false;
+    throw error;
+  }
+}
+
+/** Keeps the exact definition before its registry row is retired. A retry can prove the
+ *  archive is the same inode if the previous run ended between the two removals. */
+export function archiveUnusedTeamConfig(home: string, record: StoredTeamConfig): void {
+  const live = teamConfigRecordPath(home, record.id);
+  if (!lstatSync(live).isFile()) throw new TeamConfigStoreError('the stored definition is not a regular file');
+  const folder = retiredFolder(home);
+  mkdirSync(folder, { mode: 0o700, recursive: true });
+  if (!lstatSync(folder).isDirectory()) throw new TeamConfigStoreError('the retired definitions folder is not a real directory');
+  if (!isStagedRetirement(home, record)) linkSync(live, retiredPath(home, record));
+  fsyncFolder(folder);
+  fsyncFolder(teamConfigDir(home));
+}
+
+export function removeArchivedTeamConfig(home: string, record: StoredTeamConfig): void {
+  if (!isStagedRetirement(home, record)) throw new TeamConfigStoreError('the stored definition changed during retirement');
+  unlinkSync(teamConfigRecordPath(home, record.id));
+  fsyncFolder(teamConfigDir(home));
+}
+
+/** An earlier retirement explains a queue floor left by an unused skeleton. */
+export function hasRetiredTeamConfig(home: string, id: string, root: string): boolean {
+  if (!/^[0-9a-f]{12}$/.test(id)) return false;
+  try {
+    return readdirSync(retiredFolder(home), { withFileTypes: true })
+      .some((entry) => {
+        if (!entry.isFile() || !entry.name.startsWith(`${id}-`)) return false;
+        const record = readDefinitionAt(join(retiredFolder(home), entry.name), id);
+        return record?.root === root && record.created_by === 'init' && record.edited_by === 'init'
+          && entry.name === basename(retiredPath(home, record));
+      });
+  } catch {
+    return false;
+  }
+}
+
 /** True only for the error that says the record is not there. Every other read failure — an
  *  unreadable folder, a record that cannot be opened — is not absence: the registry may hold the
  *  team and this read could not see it, so callers must refuse rather than read a file beside it. */
@@ -79,7 +135,10 @@ function isAbsent(error: unknown): boolean {
  *  not exist). A record that cannot be read or parsed, or whose text does not match its digest,
  *  throws `TeamConfigStoreError` naming the file. */
 export function readStoredTeamConfig(home: string, id: string): StoredTeamConfig | null {
-  const path = teamConfigRecordPath(home, id);
+  return readDefinitionAt(teamConfigRecordPath(home, id), id);
+}
+
+function readDefinitionAt(path: string, id: string): StoredTeamConfig | null {
   let text: string;
   try {
     text = readFileSync(path, 'utf8');

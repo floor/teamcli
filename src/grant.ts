@@ -46,13 +46,17 @@ export function grantsDir(home: string = homedir()): string {
  * each file a plain one — a symbolic link anywhere is skipped rather than followed — and the
  * file must parse to a mapping. What each reader makes of the record's own fields is its own.
  */
-export function readGrantRecords(home: string = homedir()): { stem: string; record: Record<string, unknown> }[] {
+export function readGrantRecords(home: string = homedir(), options: { strict?: boolean } = {}): { stem: string; record: Record<string, unknown> }[] {
   const homeResolved = resolve(home);
   for (const dir of [homeResolved, join(homeResolved, '.config'), join(homeResolved, '.config', 'team'), grantsDir(homeResolved)]) {
     try {
       const stat = lstatSync(dir);
-      if (stat.isSymbolicLink() || !stat.isDirectory()) return [];
-    } catch {
+      if (stat.isSymbolicLink() || !stat.isDirectory()) {
+        if (options.strict) throw new Error('the grant store is not in real directories');
+        return [];
+      }
+    } catch (error) {
+      if (options.strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       return [];
     }
   }
@@ -60,7 +64,8 @@ export function readGrantRecords(home: string = homedir()): { stem: string; reco
   let entries: string[];
   try {
     entries = readdirSync(folder).sort();
-  } catch {
+  } catch (error) {
+    if (options.strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     return [];
   }
   const out: { stem: string; record: Record<string, unknown> }[] = [];
@@ -69,13 +74,20 @@ export function readGrantRecords(home: string = homedir()): { stem: string; reco
     const full = join(folder, entry);
     try {
       const stat = lstatSync(full);
-      if (stat.isSymbolicLink() || !stat.isFile()) continue;
+      if (stat.isSymbolicLink() || !stat.isFile()) {
+        if (options.strict) throw new Error('a grant record is not a regular file');
+        continue;
+      }
       // A record replaced under this reader can parse as a torn prefix on the first read: the
       // retry reads the settled file once more, so a transient failure never drops a grant.
       const parsed = readParsed(full, (text) => (entry.endsWith('.json') ? JSON.parse(text) : toValue(parseYaml(text))));
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        if (options.strict) throw new Error('a grant record is not a map');
+        continue;
+      }
       out.push({ stem: entry.replace(/\.(?:yaml|yml|json)$/, ''), record: parsed as Record<string, unknown> });
     } catch {
+      if (options.strict) throw new Error(`the grant record ${full} could not be read as a regular map`);
       continue;
     }
   }

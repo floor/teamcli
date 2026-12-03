@@ -1819,7 +1819,7 @@ Hidden: no
 
 Usage:
 
-    team forget <id...> [--json]
+    team forget <id...> [--unused-skeleton] [--json]
     team forget <id...> --request [--reason <text>] [--json]
     team forget <id...> --approval <request-id> [--json]
 
@@ -1840,6 +1840,7 @@ A run with no terminal is refused: only the owner runs this, from a terminal out
 | `--key` | yes | no | no |
 | `--reason` | yes | no | no |
 | `--request` | no | no | no |
+| `--unused-skeleton` | no | no | no |
 | `-h` | no | no | yes |
 
 ### Positionals

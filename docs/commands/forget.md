@@ -10,6 +10,7 @@ and one Touch ID.
 ## Synopsis
 
     team forget <id...> [--json]
+    team forget <team-id> --unused-skeleton [--json]
     team forget <id...> --request [--reason <text>] [--json]
     team forget <id...> --approval <request-id> [--json]
 
@@ -31,11 +32,22 @@ A run with no terminal and no such answer is refused:
 
 Owners who relied on a wildcard general grant for `forget` now need a grant naming `forget` explicitly or a per-use `--request`/`--approval`.
 
+### Retire an unused skeleton
+
+From the skeleton's checkout, a placed lead in the same entity and root scope may run
+`team forget <team-id> --unused-skeleton` while the machine is in `local-fast`. The
+command requires an untouched registry-backed `team init` definition, an empty roster,
+no evidence of an earlier launch, an absent terminal session, and no grants for the team
+or checkout. It archives the definition under `~/.config/team/team-config/retired/` and
+removes the active definition and registry row. The checkout and its queue floor stay in
+place. Run `team init` again from the placed lead's pane to record the bootstrap initiator.
+
 ## Output and exit codes
 
 | Outcome | What is printed | Exit |
 | --- | --- | --- |
 | the records are removed | one line per team: `team forget: forgot <id> (<project>); panes were not stopped and the team file was not deleted` | 0 |
+| an unused skeleton is retired | `team forget: retired unused skeleton <id> (<project>); run team init from the placed lead's pane` | 0 |
 | a request is recorded | the owner-seat request line | 0 |
 | no record matches | `team forget: no team record for "<id>"` | 1 |
 | the forget is refused | `team forget: <reason>` — the caller is not the owner, or the word names more than one team | 1 |
