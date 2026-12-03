@@ -10,7 +10,7 @@ export function retiredModelId(cli: string, id: string): { label: string; replac
     if (match !== null) {
       return {
         label: model.label,
-        replacement: model.replacement === null ? null : `${model.replacement}-${match[1]?.toLowerCase() ?? 'medium'}`,
+        replacement: model.replacement === null || match[1] === undefined ? null : `${model.replacement}-${match[1].toLowerCase()}`,
       };
     }
   }

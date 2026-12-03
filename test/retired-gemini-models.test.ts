@@ -20,6 +20,16 @@ test('a retired Antigravity model with no safe replacement is refused before lau
   expect(launch.refusal).toContain('Gemini 3.8 Flash is retired');
 });
 
+test.each([
+  'agy --model gemini-4-argon',
+  'agy --model gemini-4-argon --effort high',
+  'zsh /tmp/as-account.sh agy --model=gemini-4-argon-medium --effort high',
+])('a retired model with an unproved effort is refused before launch (%s)', (recipe) => {
+  const launch = launchCommandOrRefusal(agy, recipe, '');
+  expect(launch.command).toBe('');
+  expect(launch.refusal).toContain('retired');
+});
+
 test('Hydrogen medium can replace a wrapped Argon ID under the existing lead cost rule', () => {
   const seat = {
     name: 'tester',

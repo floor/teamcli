@@ -551,7 +551,7 @@ export function launchCommandOrRefusal(
     };
   }
   if (launching && profile.cli === 'antigravity') {
-    const site = explicitSeatModel(profile.cli, launch, true);
+    const site = explicitSeatModel(profile.cli, launch);
     if (site !== null) {
       const retired = retiredModelId(profile.cli, site.id);
       if (retired !== null) {
@@ -1454,7 +1454,7 @@ function wrappedCliProgramAt(binary: string, words: readonly ShellWord[]): numbe
 }
 
 /** A model flag we can rewrite in place, including the prefix of a literal wrapper. */
-export function explicitSeatModel(cli: string, command: string, keepExplicitEffort = false): { id: string; wrapper: string | null; withId: (id: string) => string | null } | null {
+export function explicitSeatModel(cli: string, command: string): { id: string; wrapper: string | null; withId: (id: string) => string | null } | null {
   const profile = profileFor(cli);
   if (profile === null) return null;
   const { binary } = profile;
@@ -1466,7 +1466,7 @@ export function explicitSeatModel(cli: string, command: string, keepExplicitEffo
   const flags = [profile.modelFlag('', '').option, '-m', '--model'];
   if (options.some((word) => word.expands) || options.filter((word) => flags.some((flag) =>
     word.text === flag || word.text.startsWith(`${flag}=`))).length !== 1) return null;
-  if (!keepExplicitEffort && ['antigravity', 'cursor'].includes(cli) && options.some((word) => /^--(?:reasoning-)?effort(?:$|=)/.test(word.text))) return null;
+  if (['antigravity', 'cursor'].includes(cli) && options.some((word) => /^--(?:reasoning-)?effort(?:$|=)/.test(word.text))) return null;
   const literalId = (id: string): boolean => /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(id);
   const site = flagValueSite(options, flags, literalId);
   if (site === null) return null;
