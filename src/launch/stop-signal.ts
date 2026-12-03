@@ -22,6 +22,9 @@
 // The stop is SIGTERM, then a wait for the pane to be back at its shell within the profile's exit
 // time, then at most one SIGKILL to that same verified pid. A CLI keeps its conversation on disk as
 // it goes, so a resume after a signal reads the same conversation as one after a typed exit.
+import { readlinkSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { relative, resolve } from 'node:path';
 import { agentList, evictHerdrAgentList, evictHerdrPaneProcessInfo, paneForegroundCwd, paneProcesses, paneRead, workspacePanes, type PaneProcesses } from '../herdr.ts';
 import { processNameMatches } from '../clis.ts';
 import { readWithPs } from '../caller.ts';
@@ -45,6 +48,8 @@ export type StopIo = {
   /** A process's parent and command name, or null. Names only: arguments are never read. */
   readProcess(pid: number): { ppid: number; name: string } | null;
   grokProcesses?: GrokProcessReads;
+  /** The bundled Cursor executable in the kernel's process metadata, with no argv read. */
+  cursorRuntime?(pid: number): string | null;
   /** Whether the terminal host names this seat on this pane, for a seat with no launch record. */
   namedHere(): boolean;
   /** Sends the signal. False when it could not be sent (the process is gone, or refused). */
@@ -59,7 +64,7 @@ export type StopIo = {
   now(): number;
 };
 
-type SignalTarget = { pid: number; start: number | null; shell: number; grok?: GrokIdentity };
+type SignalTarget = { pid: number; start: number | null; shell: number; grok?: GrokIdentity; cursor?: { runtime: string; shellStart: number } };
 
 export type StopTarget =
   | ({ kind: 'target' } & SignalTarget)
@@ -83,7 +88,8 @@ export function stopTarget(record: StopRecord | undefined, processNames: readonl
     if (!same) return refused('the pane is no longer the reading its proof was made on');
     // The caller's proof (a conversation, or the restore's structure) stands for the seat here:
     // a pane the terminal host restored is often still unnamed until the relaunch renames it.
-    return treeTarget(pane, processNames, io, false);
+    return (record?.launched !== undefined && processNames.includes('cursor-agent') ? cursorTreeTarget(pane, io) : null)
+      ?? treeTarget(pane, processNames, io, false);
   }
   const launched = record?.launched;
   const recordedShell = record?.pane_shell ?? launched?.shell;
@@ -121,6 +127,9 @@ export function stopTarget(record: StopRecord | undefined, processNames: readonl
     if (anchor !== undefined && recorded.includes(anchor) && io.readProcess(anchor)?.ppid === pane.shell) {
       return { kind: 'target', pid: anchor, start: born(anchor) ?? io.startOf(anchor), shell: pane.shell };
     }
+    const cursor = record?.pane_shell_start !== undefined && starts?.length === launched.cli.length
+      && processNames.includes('cursor-agent') ? cursorTreeTarget(pane, io) : null;
+    if (cursor !== null && recorded.includes(cursor.pid)) return cursor;
     const cli = recorded.filter(named);
     if (cli.length !== 1) return refused(cli.length === 0 ? 'no recorded process runs under the CLI\'s process names' : 'more than one recorded process runs under the CLI\'s process names');
     const pid = cli[0]!;
@@ -145,6 +154,30 @@ function treeTarget(pane: PaneProcesses, processNames: readonly string[], io: St
   return { kind: 'target', pid, start: io.startOf(pid), shell: pane.shell };
 }
 
+/** Cursor's Linux launcher execs its bundled Node under the shell. Node may report its
+ * thread name instead of the CLI name. This is used only after the caller proved the pane
+ * or a launch record proved this exact process generation. A bare name never admits it. */
+function cursorTreeTarget(pane: PaneProcesses, io: StopIo): Extract<StopTarget, { kind: 'target' }> | null {
+  const front = pane.foreground.filter((pid) => pid !== pane.shell);
+  const pid = front[0];
+  if (front.length !== 1 || pid === undefined || pid <= 1 || pid === process.pid || io.readProcess(pid)?.ppid !== pane.shell) return null;
+  const runtime = io.cursorRuntime?.(pid);
+  const shellStart = io.startOf(pane.shell);
+  const start = io.startOf(pid);
+  if (!runtime || shellStart === null || start === null || start < shellStart) return null;
+  return { kind: 'target', pid, start, shell: pane.shell, cursor: { runtime, shellStart } };
+}
+
+function linuxCursorRuntime(pid: number): string | null {
+  try {
+    const exe = readlinkSync(`/proc/${pid}/exe`);
+    const bundled = relative(resolve(homedir(), '.local/share/cursor-agent/versions'), exe);
+    return /^\d{4}\.\d{2}\.\d{2}-[a-z0-9]+\/node$/.test(bundled) ? exe : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The same pid, still the same process: in front of the same shell of the pane, at the same birth. */
 function stillTarget(target: SignalTarget, io: StopIo): boolean {
   const pane = io.processes();
@@ -152,6 +185,11 @@ function stillTarget(target: SignalTarget, io: StopIo): boolean {
     return io.grokProcesses !== undefined && proveGrokProcess(pane, target.grok, io.grokProcesses, target.grok) !== null;
   }
   if (pane === null || pane.shell !== target.shell || !pane.foreground.includes(target.pid)) return false;
+  if (target.cursor !== undefined) {
+    const fresh = cursorTreeTarget(pane, io);
+    return fresh !== null && fresh.pid === target.pid && fresh.start === target.start
+      && fresh.cursor?.runtime === target.cursor.runtime && fresh.cursor.shellStart === target.cursor.shellStart;
+  }
   return target.start === null || io.startOf(target.pid) === target.start;
 }
 
@@ -215,6 +253,7 @@ export function liveStopIo(session: string, pane: string, seat: string): StopIo 
     },
     startOf: processStartOf,
     ...(linuxGrokProcesses === undefined ? {} : { grokProcesses: linuxGrokProcesses }),
+    ...(process.platform === 'linux' ? { cursorRuntime: linuxCursorRuntime } : {}),
     readProcess: readWithPs,
     namedHere: () => {
       evictHerdrAgentList(aim);

@@ -39,12 +39,19 @@ An unnamed agent over the seat's own launch is the seat: the restart stops it th
 launch is proven by one reading, taken again right before each effect: the recorded shell and the
 recorded CLI itself in front, each at its recorded birth, and no other CLI beside it. Where it is not
 proven the restart refuses, launches nothing beside it and names the manual way (name the pane in the
-terminal host, or close it by hand). `--abandon` never closes a pane the host lists under no name,
-proven or not: it names `team up --rebind <seat>` where the proof holds, else the manual way.
+terminal host, or close it by hand). For the same launch, `--abandon` still asks for `team up --rebind <seat>` where that proof
+holds, or the manual way.
+
+After a host restore, `--abandon` can also close an idle pane whose process no longer matches
+the launch record and whose agent entry is unnamed or missing. The recorded workspace must
+hold only that pane, no other seat may claim it, and the declared CLI must be alone in front
+of the restored shell in the seat's recorded start folder, at its own empty composer. Those
+readings are checked again at the close. This retires the workspace without typing or sending
+a process signal, then starts the seat in a new workspace.
 
 A CLI that exits into a folder other than the seat's start folder has its workspace closed, and so
-has one whose shell could not be read for the relaunch. Every signal and every close asks the one
-stop guard `team down` and `team remove` ask ([down](down.md)), on readings of its own: the pane's
+has one whose shell could not be read for the relaunch. A restart without `--abandon` asks the
+same stop guard as `team down` and `team remove` ([down](down.md)), on readings of its own: the pane's
 name, workspace, conversation, status and box for a signal; for a close, one pane alone in the
 workspace at its own shell's proven empty prompt. Where the close is refused the workspace stays
 open and is named, and the seat's record is kept. `--abandon` then starts the seat again, and closes
@@ -115,7 +122,7 @@ conversation, or launch invalidates the answer.
 
 | Flag | Value | Effect |
 | --- | --- | --- |
-| `--abandon` | — | close the workspace of a stuck seat without typing into its pane, and replace a `replaced` pane herdr still names as the seat; a seat caller cannot abandon a `working` seat or a lead seat |
+| `--abandon` | — | close the workspace of a stuck seat without typing into its pane, and replace a `replaced` pane herdr names as the seat or whose restored placement is proven; a seat caller cannot abandon a `working` seat or a lead seat |
 | `--fresh` | — | start a new conversation instead of resuming the recorded one; a launch line that itself names a conversation is refused, and a seat mid-turn is left as it is |
 | `--resume` | `<cli-session-id>` | pin which recorded conversation of the seat to resume instead of the latest; refused for a foreign or unbound id, or beside `--fresh` or `--abandon` |
 | `--dry-run` | — | check the seat and print the stop and launch plan without touching the session |

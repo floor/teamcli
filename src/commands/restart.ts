@@ -136,7 +136,7 @@ import { parseSpec } from '../send/resolve.ts';
 import { launchLimit, readMachine, readingsText, type Machine, type SwapSample } from '../watch/machine.ts';
 import { watchLabel } from '../watch/pane.ts';
 import { endedOnError, readSeatCause } from '../status/state-reading.ts';
-import { readScreen } from '../watch/screen.ts';
+import { classifyComposer, readScreen } from '../watch/screen.ts';
 import { placedStartFolders, seatStart } from '../worktree/place.ts';
 import { blocksLaunch, doctorFindings, realSources as doctorSources, type DoctorSources } from './doctor.ts';
 import { freshAgents as agentsNow, realSources as downSources, stateOfPane } from './down.ts';
@@ -1201,7 +1201,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
 
   // Inspect the target seat's current pane before any preflight or stop.
   let continuitySession = input.command === 'restart' ? (input.continuity ?? input.resume) : undefined;
-  const inspected = inspectSeat(session, name, declared, recordedSeat, agents, abandon, owner, sources, input.broken === true, input.command === 'restart', continuitySession, readState(dir).sessions[session]?.seats ?? {});
+  const inspected = inspectSeat(root, session, name, declared, recordedSeat, agents, abandon, owner, sources, input.broken === true, input.command === 'restart', continuitySession, readState(dir).sessions[session]?.seats ?? {});
   if (inspected.kind === 'replaced') return { kind: 'replaced', takeable: inspected.takeable };
   if (inspected.kind === 'abandon-working') return { kind: 'abandon-working' };
   // A seat whose conversation changed in place (a `/clear`) has a way back that loses nothing: the
@@ -1494,7 +1494,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
         logLine(dir, 'restart', callerText, said, sources.now());
       }
     }
-    const rechecked = inspectSeat(session, name, declared, freshRecorded, freshAgents, abandon, owner, sources, input.broken === true, input.command === 'restart', continuitySession, readState(dir).sessions[session]?.seats ?? {});
+    const rechecked = inspectSeat(root, session, name, declared, freshRecorded, freshAgents, abandon, owner, sources, input.broken === true, input.command === 'restart', continuitySession, readState(dir).sessions[session]?.seats ?? {});
     if (rechecked.kind === 'replaced') return { kind: 'replaced', takeable: rechecked.takeable };
     if (rechecked.kind === 'abandon-working') return { kind: 'abandon-working' };
     if (rechecked.kind === 'busy') return input.selfRequest !== undefined ? deferredOf(busyText(rechecked), input.selfRequest) : { kind: 'busy', message: busyText(rechecked) };
@@ -1652,7 +1652,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
         if (handoverPath === undefined && checkpoint !== null) handoverAsked = checkpoint.path;
         const fresh = sources.agents(session);
         if (fresh === null) return { kind: 'herdr' };
-        const seen = inspectSeat(session, name, declared, readState(dir).sessions[session]?.seats[name], fresh, abandon, owner, sources, input.broken === true, input.command === 'restart', continuitySession, readState(dir).sessions[session]?.seats ?? {});
+        const seen = inspectSeat(root, session, name, declared, readState(dir).sessions[session]?.seats[name], fresh, abandon, owner, sources, input.broken === true, input.command === 'restart', continuitySession, readState(dir).sessions[session]?.seats ?? {});
         if (seen.kind === 'replaced') return { kind: 'replaced', takeable: seen.takeable };
         if (seen.kind === 'abandon-working') return { kind: 'abandon-working' };
         if (seen.kind === 'busy') return input.selfRequest !== undefined ? deferredOf(busyText(seen), input.selfRequest) : { kind: 'busy', message: busyText(seen) };
@@ -1692,7 +1692,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
           || last.agent_session !== input.selfRequest.conversation) {
           return { kind: 'not-ready', message: `${name}: its launch or conversation changed before the stop; left as it is` };
         }
-        const seen = inspectSeat(session, name, declared, last, newest, abandon, owner, sources, input.broken === true, input.command === 'restart', continuitySession, records);
+        const seen = inspectSeat(root, session, name, declared, last, newest, abandon, owner, sources, input.broken === true, input.command === 'restart', continuitySession, records);
         const problem = selfStrictProblem(name, input.selfRequest, seen);
         if (problem !== null) return problem;
         if (seen.kind === 'ok') stopObs = seen;
@@ -1713,7 +1713,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       // An unnamed pane is the seat's only by its own launch in front: read again right before every
       // effect.
       const provenNow = (): boolean => {
-        if (stopObs.agent === undefined || stopObs.agent.name !== null || stopObs.proven !== undefined) return true;
+        if (stopObs.restoredPane !== undefined || stopObs.agent === undefined || stopObs.agent.name !== null || stopObs.proven !== undefined) return true;
         const listed = agentsNow(sources, session);
         return listed !== null && freshRecorded !== undefined
           && ownLaunchOf(sources, session, name, declared.cli, freshRecorded, listed, readState(dir).sessions[session]?.seats ?? {}) !== undefined;
@@ -1741,11 +1741,30 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
         if (input.selfRequest?.ownerRestore !== undefined && !input.selfRequest.ownerRestore()) {
           return { kind: 'not-ready', message: `${name}: the owner's relaunch answer could not be claimed for this pane. Nothing was stopped` };
         }
+        const retired = stopObs.restoredPane;
+        const launch = sources.launch;
+        const guardedSources: RestartSources = retired === undefined || launch === undefined ? sources : {
+          ...sources,
+          launch: { ...launch, closeWorkspace(at, workspace) {
+            const agents = agentsNow(sources, session);
+            if (at !== session || workspace !== retired.workspace || agents === null) return false;
+            const records = readState(dir).sessions[session]?.seats ?? {};
+            const current = records[name];
+            if (current?.id !== freshRecorded?.id || current?.presence_binding !== freshRecorded?.presence_binding
+              || current?.pane_shell_start !== freshRecorded?.pane_shell_start
+              || current?.start_cwd !== freshRecorded?.start_cwd) return false;
+            const fresh = restoredPaneForAbandon(root, session, declared, current, agents, sources, records);
+            return fresh !== undefined && fresh.pane === retired.pane && fresh.workspace === retired.workspace
+              && fresh.shell === retired.shell && fresh.shellBirth === retired.shellBirth
+              && fresh.cli === retired.cli && fresh.cliBirth === retired.cliBirth
+              && launch.closeWorkspace(at, workspace);
+          } },
+        };
         stopped = await stopRunning({
           io: noteIo,
           dir,
           session,
-          sources,
+          sources: guardedSources,
           logCommand: input.command,
           caller: who,
           seat: {
@@ -1773,7 +1792,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
           conversation: boundConversation() ?? null,
           ...(binding?.kind === 'proven' ? { binding } : {}),
           // Its launch's own process proved it: the host's missing name is no other seat's.
-          ...(stopObs.agent.name === null && stopObs.proven === undefined ? { unnamed: provenNow } : {}),
+          ...(retired === undefined && stopObs.agent.name === null && stopObs.proven === undefined ? { unnamed: provenNow } : {}),
           ...(closeRecord() === undefined ? {} : { closeRecord: closeRecord() }),
           // The one-row draft copied above, exactly, stands for an empty box: the copy is pasted back.
           ...(draftText === undefined || draftCopy === undefined ? {} : { savedDraft: draftText }),
@@ -2031,7 +2050,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       ...(deadShell === undefined ? {} : { beforeLaunchLine: (_seat, pane) => {
         const latest = readState(dir).sessions[session]?.seats ?? {};
         const agents = agentsNow(sources, session);
-        const shell = agents === null ? undefined : repairableLaunchShell(session, name, latest[name], agents, sources, latest);
+        const shell = agents === null ? undefined : repairableLaunchShell(session, name, latest[name], agents, sources, latest, declared.cli === 'grok');
         if (shell?.pane !== deadShell.pane || pane !== deadShell.pane || shell.shell !== deadShell.shell || shell.born !== deadShell.born) {
           return 'its recorded shell or another pane changed before the launch line';
         }
@@ -2291,12 +2310,16 @@ async function adoptGrokLaunch(input: PerformInput): Promise<PerformResult | und
   const linux = launch.grokProcesses;
   const start = recordedStartFolder(recorded);
   if (linux === undefined || start === undefined || !recorded || recorded.stage === 'ready'
-    || recorded.waiting !== undefined || recorded.launch_attempt !== undefined
+    || recorded.waiting !== undefined
     || (recorded.cli !== undefined && recorded.cli !== 'grok')) return undefined;
-  const { pane, workspace, pane_shell: shell, pane_shell_start: born } = recorded;
+  const { pane, workspace, pane_shell: shell, pane_shell_start: born, launch_attempt: attempt } = recorded;
+  // A provisional launch may have survived its writer. Only a candidate for this file
+  // with no displaced pane can be published here. The run lock protects the final write.
+  if (attempt !== undefined && (attempt.file !== path || attempt.prior !== undefined)) return undefined;
   const saved = recorded.launched?.grok;
+  const legacy = saved === undefined ? recorded.launched : undefined;
   if (pane === undefined || workspace === undefined || shell === undefined || born === undefined
-    || (recorded.launched !== undefined && saved === undefined)) return undefined;
+    || (legacy !== undefined && legacy.shell !== shell)) return undefined;
   const cwd = linux.realpath(resolve(root, start));
   if (cwd === null) return undefined;
   const sandbox = grokSandboxProfileName(team.project, name);
@@ -2314,7 +2337,8 @@ async function adoptGrokLaunch(input: PerformInput): Promise<PerformResult | und
       && current.pane_shell_start === born && current.start_cwd === recorded.start_cwd
       && current.cli === recorded.cli && current.launch_line === recorded.launch_line
       && current.presence_binding === recorded.presence_binding && current.agent_session === recorded.agent_session
-      && current.launch_attempt === undefined && current.waiting === undefined
+      && current.launch_attempt?.token === attempt?.token && current.launch_attempt?.file === attempt?.file
+      && current.launch_attempt?.prior === undefined && current.waiting === undefined
       && JSON.stringify(current.launched) === JSON.stringify(recorded.launched)
       && !Object.entries(seats).some(([other, seat]) => other !== name && (seat.pane === pane || seat.workspace === workspace));
   };
@@ -2345,6 +2369,14 @@ async function adoptGrokLaunch(input: PerformInput): Promise<PerformResult | und
       || !grokLaunchFrame(frame, { ...submission, session: conversation }, saved === undefined)) return null;
     const front = processes(pane);
     const grok = proveGrokProcess(front, submission, linux, exact);
+    if (grok !== null && legacy !== undefined) {
+      // The old record must name a member of the proven sandbox launch and agree with
+      // any recorded births. The screen's sandbox label cannot by itself replace a record.
+      const member = legacy.cli.indexOf(grok.group) >= 0 ? grok.group : grok.pid;
+      const at = legacy.cli.indexOf(member);
+      if (at < 0 || (legacy.cli_start !== undefined && (legacy.cli_start.length !== legacy.cli.length
+        || startOf(member) !== legacy.cli_start[at]))) return null;
+    }
     const identity = grok === null ? null : launchedIdentity(front, startOf);
     return grok === null || identity === null ? null : { frame, launched: { ...identity, grok } };
   };
@@ -2404,6 +2436,7 @@ async function adoptGrokLaunch(input: PerformInput): Promise<PerformResult | und
       const ready: SeatState = { ...prior, id: prior.id ?? mintSeatId(), stage: 'ready', cli: 'grok',
         launched: confirmed.launched, last_active: sources.now().toISOString(),
         ...(conversation === undefined ? {} : { agent_session: conversation }) };
+      delete ready.launch_attempt;
       current.seats[name] = ready;
       current.launched_file = path;
       return ready;
@@ -2424,9 +2457,10 @@ async function adoptGrokLaunch(input: PerformInput): Promise<PerformResult | und
 
 function repairableLaunchShell(
   session: string, name: string, recorded: SeatState | undefined, agents: readonly HerdrAgent[],
-  sources: RestartSources, records: Readonly<Record<string, SeatState>>,
+  sources: RestartSources, records: Readonly<Record<string, SeatState>>, grok: boolean,
 ): DeadLaunchShell | undefined {
-  if (recorded?.stage !== 'launched' || recorded.launched !== undefined || recorded.waiting !== undefined) return undefined;
+  if (recorded?.stage !== 'launched' || recorded.waiting !== undefined
+    || (recorded.launched !== undefined && (!grok || recorded.launched.shell !== recorded.pane_shell))) return undefined;
   const { pane, workspace, pane_shell: shell, pane_shell_start: born } = recorded;
   const launch = sources.upLaunch;
   if (pane === undefined || workspace === undefined || shell === undefined || born === undefined) return undefined;
@@ -2447,8 +2481,70 @@ function repairableLaunchShell(
   return { pane, workspace, shell, born, cwd };
 }
 
+type RestoredPane = {
+  pane: string;
+  workspace: string;
+  shell: number;
+  shellBirth: number;
+  cli: number;
+  cliBirth: number;
+  cwd: string;
+};
+
+/** A restored pane can lack an agent entry. Prove its recorded placement independently of
+ * herdr's agent detection. The live process is unsigned and must never receive keys or signals. */
+function restoredPaneForAbandon(
+  root: string, session: string, declared: Seat, recorded: SeatState | undefined, agents: readonly HerdrAgent[],
+  sources: RestartSources, records: Readonly<Record<string, SeatState>>,
+): RestoredPane | undefined {
+  if (recorded?.stage !== 'ready' || !recorded.launched || recorded.waiting !== undefined
+    || recorded.launch_attempt !== undefined || recorded.pane_shell_start === undefined) return undefined;
+  const { pane, workspace } = recorded;
+  const cwd = recordedStartFolder(recorded);
+  if (!pane || !workspace || cwd === undefined) return undefined;
+
+  const entries = agents.filter((agent) => agent.pane === pane);
+  if (entries.length > 1 || entries.some((agent) => agent.name !== null || agent.workspace !== workspace
+    || (agent.status !== 'idle' && agent.status !== 'done'))) return undefined;
+  if (agents.some((agent) => agent.name === declared.name || (agent.workspace === workspace && agent.pane !== pane))
+    || Object.entries(records).some(([name, seat]) => name !== declared.name && (seat.pane === pane || seat.workspace === workspace))) return undefined;
+
+  const launch = sources.upLaunch;
+  const alone = () => {
+    const panes = launch.workspacePanes?.(session, workspace);
+    return panes?.length === 1 && panes[0] === pane;
+  };
+  if (!alone()) return undefined;
+  const startOf = launch.processStartOf ?? processStartOf;
+  const process = launch.processInfo?.(session, pane, true);
+  if (!process || seatProcessVerdict(recorded.launched, process) !== 'replaced') return undefined;
+  const shellBirth = startOf(process.shell);
+  const front = process.foreground.filter((pid) => pid !== process.shell);
+  const cli = front[0];
+  if (shellBirth === null || shellBirth === recorded.pane_shell_start || cli === undefined || front.length !== 1) return undefined;
+  const cliBirth = startOf(cli);
+  const names = profileFor(declared.cli)?.processNames ?? [];
+  const child = () => {
+    const info = (launch.readProcess ?? readWithPs)(cli);
+    return info?.ppid === process.shell && reportedAgentIsCli(info.name, declared.cli, names);
+  };
+  if (cliBirth === null || cliBirth < shellBirth || !child()
+    || entries.some((agent) => agent.agent !== null && !reportedAgentIsCli(agent.agent, declared.cli, names))) return undefined;
+  const liveCwd = sources.foregroundCwd?.(session, pane);
+  if (!liveCwd || !isAbsolute(liveCwd) || !sameFolderOnDisk(root, cwd, liveCwd)) return undefined;
+  const raw = sources.screenText(session, pane, declared.cli);
+  const opts = { cwd: liveCwd, home: sources.home };
+  if (!raw || readScreen(declared.cli, raw, opts).kind !== 'idle'
+    || classifyComposer(declared.cli, raw.split('\n'), opts).kind !== 'idle') return undefined;
+  const still = launch.processInfo?.(session, pane, true);
+  const stillFront = still?.foreground.filter((pid) => pid !== process.shell);
+  if (still?.shell !== process.shell || stillFront?.length !== 1 || stillFront[0] !== cli
+    || !child() || startOf(process.shell) !== shellBirth || startOf(cli) !== cliBirth || !alone()) return undefined;
+  return { pane, workspace, shell: process.shell, shellBirth, cli, cliBirth, cwd: liveCwd };
+}
+
 type InspectedSeat =
-  /** `takeable`: herdr names this seat on the recorded pane, so `--abandon` would replace it. */
+  /** `takeable`: the recorded pane is the seat's, so `--abandon` would replace it. */
   | { kind: 'replaced'; takeable: boolean }
   | { kind: 'abandon-working' }
   /** `otherConversation`: its pane runs another conversation than its records name. */
@@ -2473,6 +2569,7 @@ type InspectedSeat =
       /** The pane reading this inspection proved is the seat's, when its pids are not the record's. */
       proven?: PaneProcesses;
       deadShell?: DeadLaunchShell;
+      restoredPane?: RestoredPane;
     };
 
 /** The host's unnamed entry on the seat's recorded pane, its own launch proven in front, read now. */
@@ -2496,6 +2593,7 @@ function ownLaunchOf(
 }
 
 function inspectSeat(
+  root: string,
   session: string,
   name: string,
   declared: Seat,
@@ -2511,9 +2609,12 @@ function inspectSeat(
   continuitySession?: string,
   records: Readonly<Record<string, SeatState>> = {},
 ): InspectedSeat {
-  if (draftCapture && !abandon && recorded?.stage === 'launched' && recorded.launched === undefined
-    && recorded.waiting === undefined && recorded.pane !== undefined && recorded.pane_shell !== undefined && recorded.pane_shell_start !== undefined) {
-    const deadShell = repairableLaunchShell(session, name, recorded, agents, sources, records);
+  if (draftCapture && !abandon && recorded?.stage === 'launched'
+    && recorded.waiting === undefined && recorded.pane !== undefined && recorded.pane_shell !== undefined && recorded.pane_shell_start !== undefined
+    && (recorded.launched === undefined || (declared.cli === 'grok'
+      && cliExitedInRecordedShell(recorded, sources.upLaunch.processInfo?.(session, recorded.pane, true),
+        sources.upLaunch.processStartOf ?? processStartOf)))) {
+    const deadShell = repairableLaunchShell(session, name, recorded, agents, sources, records, declared.cli === 'grok');
     if (deadShell === undefined) return { kind: 'busy', message: `${name}: its recorded launch shell or a competing pane could not be proven safe; left as it is` };
     return { kind: 'ok', agent: undefined, where: 'free', exitInBox: false, atExitQuestion: false, brokenScreen: false, deadShell };
   }
@@ -2532,10 +2633,16 @@ function inspectSeat(
     recordedSession: draftCapture ? continuitySession : recorded?.agent_session,
     liveSession: listedOnRecorded?.session,
   });
-  // A pane whose process is not the recorded one is taken only by an explicit `--abandon`, and
-  // only while herdr still names this seat on the recorded pane: the pane is the seat's own, and
-  // the caller has said what to do with whatever now runs in front of the launch line. Every
-  // other doubt — no name on that pane, or no flag — is left as it is.
+  // Taking an unsigned restored process requires explicit abandon and proof of its workspace.
+  const restoredPane = draftCapture && verdict === 'replaced' && listedOnRecorded === undefined
+    ? restoredPaneForAbandon(root, session, declared, recorded, agents, sources, records) : undefined;
+  if (abandon && restoredPane !== undefined) {
+    return {
+      kind: 'ok', where: 'unknown', exitInBox: false, atExitQuestion: false, brokenScreen: false, taken: true,
+      agent: { name: null, agent: declared.cli, pane: restoredPane.pane, workspace: restoredPane.workspace, status: 'idle', cwd: restoredPane.cwd },
+      restoredPane,
+    };
+  }
   const takeable = abandon && listedOnRecorded !== undefined;
   const doubted = ((verdict === 'replaced' && continuity !== 'restored')
     || (continuity === 'doubt' && recorded?.workspace && recorded.pane && recorded.launched))
@@ -2563,7 +2670,7 @@ function inspectSeat(
     if (proof.kind === 'session' && proof.rebound === undefined && !elsewhere) restored = agents.find((item) => item.pane === recorded.pane);
   }
   if (doubted && restored === undefined) {
-    return { kind: 'replaced', takeable: listedOnRecorded !== undefined };
+    return { kind: 'replaced', takeable: listedOnRecorded !== undefined || restoredPane !== undefined };
   }
   // A pane this inspection proved is the seat's although its pids are not the record's (the
   // registry-bound conversation, or the restore proof): the stop signals the CLI on that very
