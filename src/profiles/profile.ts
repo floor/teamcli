@@ -31,6 +31,7 @@ import { MESSAGE_HINT_MAX } from '../settings/message-display.ts';
 import { trustAnswers, type TrustRecord } from './trust-answer.ts';
 import { shellWords, type ShellWord } from '../launch/shell-words.ts';
 import { questionAnswers, type QuestionAnswerRecord } from './question-answer.ts';
+import { retiredModelId } from './model-retirements.ts';
 
 /** How a CLI's input box is emptied and restored, as the one run that measured it saw.
  *  Declared only on the profiles a run covered; a CLI without this block has its unsent text
@@ -548,6 +549,22 @@ export function launchCommandOrRefusal(
       command: '',
       refusal: 'its launch line computes a word where it runs the CLI, or cannot be read where it names, or may name, the CLI\'s delimiter; words added after it would be read as prompt text, not options',
     };
+  }
+  if (launching && profile.cli === 'antigravity') {
+    const site = explicitSeatModel(profile.cli, launch, true);
+    if (site !== null) {
+      const retired = retiredModelId(profile.cli, site.id);
+      if (retired !== null) {
+        const updated = retired.replacement === null ? null : site.withId(retired.replacement);
+        if (updated === null) return { command: '', refusal: `${retired.label} is retired; set a current model before launching` };
+        launch = updated;
+        warn?.(`${retired.label} is retired; launching Gemini 4 Neon (${retired.replacement})`);
+      }
+    } else {
+      const words = cliWordList(profile.cli, launch);
+      const retired = words?.some((word) => retiredModelId(profile.cli, word.replace(/^--model=/, '')) !== null);
+      if (retired) return { command: '', refusal: 'its launch names a retired Antigravity model that cannot be safely rewritten; set a current model before launching' };
+    }
   }
   // Every "does the line already set this" below reads the CLI's own decoded words, so a flag
   // inside a trailing quoted script counts exactly as one written on a plain line, and a quoted
@@ -1437,7 +1454,7 @@ function wrappedCliProgramAt(binary: string, words: readonly ShellWord[]): numbe
 }
 
 /** A model flag we can rewrite in place, including the prefix of a literal wrapper. */
-export function explicitSeatModel(cli: string, command: string): { id: string; wrapper: string | null; withId: (id: string) => string | null } | null {
+export function explicitSeatModel(cli: string, command: string, keepExplicitEffort = false): { id: string; wrapper: string | null; withId: (id: string) => string | null } | null {
   const profile = profileFor(cli);
   if (profile === null) return null;
   const { binary } = profile;
@@ -1449,7 +1466,7 @@ export function explicitSeatModel(cli: string, command: string): { id: string; w
   const flags = [profile.modelFlag('', '').option, '-m', '--model'];
   if (options.some((word) => word.expands) || options.filter((word) => flags.some((flag) =>
     word.text === flag || word.text.startsWith(`${flag}=`))).length !== 1) return null;
-  if (['antigravity', 'cursor'].includes(cli) && options.some((word) => /^--(?:reasoning-)?effort(?:$|=)/.test(word.text))) return null;
+  if (!keepExplicitEffort && ['antigravity', 'cursor'].includes(cli) && options.some((word) => /^--(?:reasoning-)?effort(?:$|=)/.test(word.text))) return null;
   const literalId = (id: string): boolean => /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(id);
   const site = flagValueSite(options, flags, literalId);
   if (site === null) return null;

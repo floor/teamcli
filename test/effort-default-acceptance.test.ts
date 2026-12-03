@@ -135,8 +135,22 @@ describe('the effort a profile names as its default', () => {
     expect(run.out).toContain('no differences');
     expect(run.code).toBe(0);
     const checked = check(read);
+    expect(checked.out).toContain('effort-seat: declares Gemini 4 Argon, which Antigravity retired');
     expect(checked.out).not.toContain('difference: effort-seat: running ');
     expect(checked.out).not.toContain('difference: effort-seat: effort ');
+  });
+
+  test('agy reads back Neon and Hydrogen at the requested effort', async () => {
+    for (const family of ['Neon', 'Hydrogen']) {
+      writeTeam({ cli: 'antigravity', vendor: 'google', model: `Gemini ${family}`, version: '4', effort: 'medium' });
+      const read = live('antigravity', AGY_IDLE.replaceAll(/Gemini\s+4\s+Argon/gi, `Gemini 4 ${family}`));
+      const run = await status(read);
+      expect(run.out).toContain(`Gemini ${family} 4`);
+      expect(run.out).toContain('no differences');
+      expect(run.code).toBe(0);
+      writeTeam({ cli: 'antigravity', vendor: 'google', model: `Gemini ${family}`, version: '4', effort: 'high' });
+      expect((await status(read)).out).toContain('effort-seat: effort medium, file says high');
+    }
   });
 
   test('the file says high, the screen says medium: the effort-only line, the model never repeated', async () => {

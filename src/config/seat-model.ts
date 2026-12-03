@@ -1,6 +1,7 @@
 import type { Seat } from '../file/types.ts';
 import { labOfModel } from '../policy/model-rule.ts';
 import { explicitSeatModel, profileFor } from '../profiles/profile.ts';
+import { retiredModelId } from '../profiles/model-retirements.ts';
 import type { ModelCatalogue } from './model-catalogue.ts';
 
 const ASSIGNMENT = /^seats\.([A-Za-z0-9][A-Za-z0-9._-]*)\.(model|version)=(.*)$/;
@@ -38,7 +39,9 @@ function displayMatches(input: string, model: string, version: string): boolean 
 /** Argon and Neon are the same class for this migration. Other changes need a known comparison. */
 function googleClass(model: string, version: string): number | undefined {
   if (model === 'Gemini Flash') return 0;
-  if (version === '4' && (model === 'Gemini Argon' || model === 'Gemini Neon')) return 1;
+  if (version === '4' && model === 'Gemini Hydrogen') return 1;
+  if (version === '4' && (model === 'Gemini Argon' || model === 'Gemini Neon')) return 2;
+  if (version === '4' && model === 'Gemini Carbon') return 3;
   return undefined;
 }
 
@@ -63,7 +66,7 @@ export function planSeatModel(seat: Seat, edit: ModelEdit, read: ModelCatalogue,
   const display = requested?.[1] ?? edit.model;
   const level = requested?.[2]?.toLowerCase();
   const matches = [...new Set(ids)].flatMap((id) => {
-    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(id)) return [];
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(id) || retiredModelId(seat.cli, id) !== null) return [];
     const model = identify(id);
     if (model === null || (vendor === undefined && labOfModel(model.model) !== seat.vendor) || model.version !== edit.version) return [];
     if (display !== id && !displayMatches(display, model.model, model.version)) return [];
