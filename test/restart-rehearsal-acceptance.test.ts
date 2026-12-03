@@ -586,7 +586,7 @@ describe('a machine restart, rehearsed: every Claude seat ends with a working pu
     expect(noticesFor(w, 'approve its relaunch on the owner page')).toHaveLength(1);
     expect(noticesFor(w, 'approve its relaunch on the owner page')[0]!.lead).toBe('boss');
     // (b) The working seat and the one holding unsent text are left exactly as they were.
-    expect(first.retry).toBe('load');
+    expect(first.retry).toBe('prerequisite');
     expect(first.detail).toContain('busy is not idle at an empty prompt; relaunched on a later pass');
     expect(first.detail).toContain('drafty is not idle at an empty prompt; relaunched on a later pass');
     for (const name of ['boss', 'busy', 'drafty'] as const) {

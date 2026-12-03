@@ -54,7 +54,7 @@ export type RestoreSweepResult =
    *  daemon log names the refusal rather than only its exit. */
   | { kind: 'refused'; exit: number; detail?: string; retry?: 'load' }
   /** The sweep ran. `failed` is `runUp`'s exit: nonzero when the run refused a seat. */
-  | { kind: 'ran'; summary: RestoreSweepSummary; failed: boolean; retry?: 'load'; detail?: string; handoffHold?: string };
+  | { kind: 'ran'; summary: RestoreSweepSummary; failed: boolean; retry?: 'load' | 'prerequisite'; detail?: string; handoffHold?: string };
 /** What a self-restart pass (`runSelfRestartsForRoute`) did, one line each; never a restore. */
 export type SelfRestartPassResult = { kind: 'self-restart'; lines: string[] };
 
@@ -256,7 +256,7 @@ export async function runRestoreSweepForRoute(input: RestoreSweepInput): Promise
   }
   // The pass's restored Claude seats come back through their launch lines, after the run lock is
   // released (the restart takes it itself), and each restored seat's reach is checked. A seat
-  // still working, the load, or a proof still awaited keeps the route on the load guard's retry.
+  // still working, a machine guard, or an awaited proof keeps the route on the retry schedule.
   // A test world (injected sources) relaunches nothing unless it hands its stand-ins in.
   const deps = input.sources === undefined ? realRelaunchDeps(sources.home, loaded.root, dir, session, team.orchestrator) : input.relaunchDeps;
   if (deps === undefined || input.isClosing?.() === true) return ran;
@@ -266,12 +266,11 @@ export async function runRestoreSweepForRoute(input: RestoreSweepInput): Promise
     ...(relaunchFile === undefined ? {} : { launchFile: relaunchFile }),
   });
   if (pass.lines.length > 0) ran.summary.line = `${ran.summary.line}; ${pass.lines.join('; ')}`;
+  if (pass.managedPending !== undefined) {
+    ran.handoffHold = [ran.handoffHold, pass.managedPending].filter(Boolean).join('; ');
+  }
   if (pass.pending !== null && ran.retry === undefined) {
-    if (pass.managedPending === true) {
-      ran.handoffHold = [ran.handoffHold, pass.pending].filter(Boolean).join('; ');
-      return ran;
-    }
-    return { ...ran, retry: 'load', detail: `restore relaunch pending: ${pass.pending}` };
+    return { ...ran, retry: 'prerequisite', detail: `restore relaunch pending: ${pass.pending}` };
   }
   return ran;
 }

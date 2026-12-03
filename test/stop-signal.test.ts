@@ -109,6 +109,21 @@ describe('a pid not verified as the seat\'s CLI is never signalled', () => {
 });
 
 describe('a seat the terminal host restored with new pids', () => {
+  test.each(['bundled runtime', 'other executable', 'another shell child', 'no launch record', 'changed parent'] as const)(
+    'a restored Cursor MainThread needs a bound bundled process tree (%s)', async (evidence) => {
+      const cursor = { 202: { ppid: 101, name: 'MainThread', start: 60 }, 203: { ppid: 101, name: 'other', start: 61 } };
+      const at = pane({ shell: 101, procs: cursor, front: evidence === 'another shell child' ? [202, 203] : [202] });
+      const io = { ...at.io, cursorRuntime: (pid: number) => pid === 202 && evidence !== 'other executable' ? '/sample/cursor-agent/versions/2026.11.22-e9042b2/node' : null };
+      const outcome = await stopSeatProcess(evidence === 'no launch record' ? undefined : RECORD, ['cursor-agent'], 30, io, io.processes(), () => {
+        if (evidence === 'changed parent') cursor[202].ppid = 302;
+        return null;
+      });
+      const allowed = evidence === 'bundled runtime';
+      expect(outcome.ok).toBe(allowed);
+      expect(at.signals).toEqual(allowed ? ['202:SIGTERM'] : []);
+    },
+  );
+
   test('the caller\'s proven reading stands for it: its one CLI child is ended', async () => {
     const restored = { 202: { ppid: 101, name: 'codex', start: 60 } };
     const at = pane({ shell: 101, procs: restored, front: [202], named: false });

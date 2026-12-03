@@ -467,7 +467,7 @@ describe('a managed restart of a seat whose pane still runs the recorded convers
     expect(run.did.runs).toHaveLength(1);
     const command = run.did.runs[0] ?? '';
     expect(command.match(/(?:^|\s)resume(?=\s|$)/g)).toHaveLength(1);
-    expect(command.startsWith(`AGENT_UNATTENDED=1 codex -m gpt-6.1-sol -c model_reasoning_effort=high resume ${RECORDED} --no-alt-screen -c `)).toBe(true);
+    expect(command).toContain(`resume ${RECORDED} --cd ${join(fixture.home, ".config", "team", "lobby")} --no-alt-screen`);
     expect(command.endsWith(`--remote ${ENDPOINT_URL}`)).toBe(true);
     // The permission words live on the endpoint now: the attached line carries neither them nor
     // their flags. The seat's other config and its inbox server stay on the line.

@@ -155,6 +155,27 @@ test('a refusal that is not a timeout is not given the extra pass', async () => 
 const repaired: RestoreSweepResult = { kind: 'ran', failed: false, summary: restoreSummaryOf([{ seat: 'worker', outcome: 'repaired' }]) };
 const timedOutPass: RestoreSweepResult = { kind: 'ran', failed: true, summary: restoreSummaryOf([{ seat: 'worker', outcome: 'refused', reason: 'timeout' }]) };
 
+test('a late attach names session lock contention and updates the pending reason on the next pass', async () => {
+  const { root, home } = fixture();
+  let outcome: RestoreSweepResult = { kind: 'not-running', state: 'stopped' };
+  const started = await startMachineDaemon({ home, roots: [root], version: 'test', startedBy: 'test', heartbeatMs: 10_000,
+    restoreAttachPollMs: 5, restoreSweep: async () => outcome,
+  });
+  expect(started.kind).toBe('serving'); if (started.kind !== 'serving') return;
+  const pending = () => started.daemon.roots.find((one) => one.root === root)?.restore;
+  try {
+    await waitFor(() => pending()?.reason === 'stopped');
+    outcome = { kind: 'lock-held', holder: 9 };
+    await waitFor(() => pending()?.reason !== 'stopped');
+    expect(pending()).toMatchObject({ reason: 'prerequisite', detail: expect.stringContaining('another session-mutating run') });
+    outcome = { kind: 'refused', exit: 1, retry: 'load', detail: 'the load is 3.4 per core, above 3' };
+    await waitFor(() => pending()?.reason === 'load');
+    expect(pending()?.detail).toContain('3.4 per core');
+    outcome = repaired;
+    await waitFor(() => pending() === undefined);
+  } finally { await started.daemon.close(); }
+});
+
 test('a late attach whose pass times out a seat gets exactly one more pass, then stops', async () => {
   const { root, home } = fixture(); const scopes: Array<string | undefined> = [];
   let attached = false;
@@ -223,5 +244,27 @@ test('a late attach after the root changed its session restores neither session 
     expect(log()).toContain(`the team's session is now "acme-renamed", not the watched "acme"`);
     expect(log()).not.toContain('seat repaired');
     expect(started.daemon.roots.find((one) => one.root === root)?.restore).toBeUndefined();
+  } finally { await started.daemon.close(); }
+});
+
+test('late attach retries an ordinary prerequisite before showing the independent managed handoff', async () => {
+  const { root, home } = fixture();
+  const handoffHold = 'worker waits for its channel proof';
+  let outcome: RestoreSweepResult = { kind: 'not-running', state: 'stopped' };
+  const started = await startMachineDaemon({
+    home, roots: [root], version: 'test', startedBy: 'test', heartbeatMs: 10_000,
+    restoreAttachPollMs: 5, restoreSweep: async () => outcome,
+  });
+  expect(started.kind).toBe('serving');
+  if (started.kind !== 'serving') return;
+  const pending = () => started.daemon.roots.find((one) => one.root === root)?.restore;
+  try {
+    await waitFor(() => pending()?.reason === 'stopped');
+    outcome = { ...repaired, retry: 'prerequisite', detail: 'another pane is still working', handoffHold };
+    await waitFor(() => pending()?.reason === 'prerequisite');
+    expect(pending()?.detail).toBe('another pane is still working');
+    outcome = { ...repaired, handoffHold };
+    await waitFor(() => pending()?.reason === 'handoff');
+    expect(pending()?.detail).toBe(handoffHold);
   } finally { await started.daemon.close(); }
 });

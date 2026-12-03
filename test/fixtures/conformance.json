@@ -2206,6 +2206,13 @@
       "provenance": "capture"
     },
     {
+      "file": "muse/1.4.25/restored-idle.txt",
+      "cli": "muse",
+      "classify": "idle",
+      "composer": "idle",
+      "provenance": "capture"
+    },
+    {
       "file": "claude-code/2.1.302/exit.txt",
       "cli": "claude-code",
       "classify": "unknown",
@@ -2637,6 +2644,13 @@
       "cli": "grok",
       "classify": "idle",
       "composer": "idle",
+      "provenance": "capture"
+    },
+    {
+      "file": "grok/2.0.9/sign-in-method.txt",
+      "cli": "grok",
+      "classify": "login",
+      "composer": "unknown",
       "provenance": "capture"
     },
     {

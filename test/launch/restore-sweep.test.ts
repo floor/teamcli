@@ -398,6 +398,26 @@ describe('the daemon restore sweep for one route', () => {
     expect(made.creates).toEqual([]);
   });
 
+  test('a restored Claude seat still working at normal load defers for its relaunch, not load', async () => {
+    writeFileSync(teamFile, teamText().replace('~/.config/team/lobby', join(home, '.config', 'team', 'lobby'))
+      .replace('launch: claude', 'launch: claude\n    cwd: .agents'));
+    recordSeat(); await approve();
+    updateState(stateDir, (state) => {
+      Object.assign(state.sessions.sweep!.seats.worker!, { agent_session: 'saved-conversation', channel_launch: false });
+    });
+    const made = world();
+    const running = made.launch.agents('sweep')!;
+    const result = await runRestoreSweepForRoute({
+      home, root, teamFile,
+      sources: sources(made, { machine: () => ({ ...AMPLE, loadPerCore: 1.39 }),
+        agents: () => running.map((one) => ({ ...one, status: 'working' })) }),
+      relaunchDeps: { restart: async () => { throw new Error('must wait for idle'); },
+        unproven: () => 'no listener', probe: () => {}, notify: () => true },
+    });
+    expect(result).toMatchObject({ kind: 'ran', retry: 'prerequisite', detail: expect.stringContaining('not idle at an empty prompt') });
+    expect(made.runs).toEqual([]);
+  });
+
   test('a login refusal beside high load is not changed into a wait', async () => {
     recordSeat(); await approve();
     const made = world(); const checks = doctor(); checks.loggedIn = () => false;

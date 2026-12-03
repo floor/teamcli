@@ -34,6 +34,7 @@ import { setRoster, teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { placedCallerTeam, teamBinding } from '../src/registry/binding.ts';
 import { registerLaunch } from '../src/registry/sync.ts';
 import { approvalOf } from '../src/approve/approval.ts';
+import { cliWordList } from '../src/profiles/profile.ts';
 import { unverifiedRecordSentence } from '../src/approve/unverified-record.ts';
 import { recordedGeneration } from '../src/store/keys.ts';
 import { approvalStanding, storePath, writeApproval } from '../src/store/store.ts';
@@ -687,7 +688,7 @@ describe('the fixture temp folder', () => {
 });
 
 describe('team restart <seat>', () => {
-  test.each(['launch shell', 'recorded process', 'dry run', 'rename retry', 'live name holder', 'shell draft', 'wrong sandbox', 'no sandbox', 'other worktree', 'changed process'] as const)(
+  test.each(['launch shell', 'recorded process', 'legacy launch record', 'legacy foreign group', 'provisional launch', 'provisional other pane', 'dry run', 'rename retry', 'live name holder', 'shell draft', 'wrong sandbox', 'no sandbox', 'other worktree', 'changed process'] as const)(
     'recovers an unnamed Linux Grok launch from a stale name (%s)', async (evidence) => {
       const fixture = makeFixture(GROK_TEAM_YAML);
       const cwd = join(fixture.base, 'worker-tree');
@@ -695,13 +696,19 @@ describe('team restart <seat>', () => {
       const sandbox = 'team-seat-acme-worker';
       const grok = { shell: 400, shellBirth: 100, after: 110, cwd, sandbox, group: 410, groupBirth: 111, pid: 411, birth: 112 };
       const saved = evidence === 'recorded process' || evidence === 'changed process';
+      const legacy = evidence === 'legacy launch record' || evidence === 'legacy foreign group';
       updateState(fixture.dir, (state) => {
         const session = (state.sessions.acme ??= emptySession());
         session.seats.lead = { stage: 'ready', pane: 'pane-lead', workspace: 'ws-lead' };
         session.worktrees.worker = { path: cwd, branch: 'fix/worker', setup: 'ok' };
         session.seats.worker = { stage: 'launched', pane: 'pane-recorded', workspace: 'ws-recorded',
           pane_shell: 400, pane_shell_start: 7, start_cwd: cwd,
-          ...(saved ? { launched: { shell: 400, cli: [410], grok } } : {}) };
+          ...(evidence === 'provisional launch' || evidence === 'provisional other pane' ? {
+            launch_attempt: { token: 'interrupted', file: fixture.file,
+              ...(evidence === 'provisional other pane' ? { prior: { pane: 'pane-foreign', file: fixture.file } } : {}) },
+          } : {}),
+          ...(saved ? { launched: { shell: 400, cli: [410], grok } } : legacy
+            ? { launched: { shell: 400, cli: [evidence === 'legacy foreign group' ? 409 : 410], cli_start: [7] } } : {}) };
       });
       const before = readState(fixture.dir).sessions.acme?.seats.worker;
       const { sources, did } = makeHarness(fixture, { doctorVersion: '1.0.52' });
@@ -757,7 +764,7 @@ describe('team restart <seat>', () => {
       }
       const io = makeIo();
       const dry = evidence === 'dry run';
-      const adopt = evidence === 'launch shell' || evidence === 'recorded process' || evidence === 'rename retry';
+      const adopt = evidence === 'launch shell' || evidence === 'recorded process' || evidence === 'legacy launch record' || evidence === 'provisional launch' || evidence === 'rename retry';
       expect(await runRestart(dry ? ['worker', '--dry-run'] : ['worker'], io, sources), io.err).toBe(adopt || dry ? 0 : 1);
       expect(effects).toEqual(adopt ? ['clear pane-old', 'name pane-recorded', ...(evidence === 'rename retry' ? ['name pane-recorded'] : [])] : []);
       if (dry) expect(io.out).toContain('adopt the live Grok launch');
@@ -766,6 +773,7 @@ describe('team restart <seat>', () => {
       const after = readState(fixture.dir).sessions.acme?.seats.worker;
       if (adopt) {
         expect(io.out).toContain('adopted the live Grok launch');
+        expect(after?.launch_attempt).toBeUndefined();
         expect(after).toMatchObject({ pane: 'pane-recorded', stage: 'ready', launched: { grok: { pid: 411, group: 410 } } });
       } else {
         expect(after).toEqual(before);
@@ -773,8 +781,9 @@ describe('team restart <seat>', () => {
     },
   );
 
-  test.each(['empty', 'draft'] as const)('a wrapped Grok restart preserves its launch through the name handoff (%s)', async (oldPrompt) => {
+  test.each(['empty', 'draft', 'empty with old launch record'] as const)('a wrapped Grok restart preserves its launch through the name handoff (%s)', async (oldPrompt) => {
     const fixture = makeFixture(GROK_TEAM_YAML);
+    const empty = oldPrompt !== 'draft';
     const cwd = join(fixture.base, 'worker-tree');
     mkdirSync(cwd);
     updateState(fixture.dir, (state) => {
@@ -782,7 +791,8 @@ describe('team restart <seat>', () => {
       session.seats.lead = { stage: 'ready', pane: 'pane-lead', workspace: 'ws-lead' };
       session.worktrees.worker = { path: cwd, branch: 'fix/worker', setup: 'ok' };
       session.seats.worker = { stage: 'launched', pane: 'pane-recorded', workspace: 'ws-recorded',
-        pane_shell: 400, pane_shell_start: 7, start_cwd: cwd };
+        pane_shell: 400, pane_shell_start: 7, start_cwd: cwd,
+        ...(oldPrompt === 'empty with old launch record' ? { launched: { shell: 400, cli: [409], cli_start: [7] } } : {}) };
     });
     const { sources, did } = makeHarness(fixture, { doctorVersion: '1.0.52' });
     let started = false;
@@ -834,16 +844,16 @@ describe('team restart <seat>', () => {
       return { ok: true };
     };
     const io = testIo(fixture.root, { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'acme' });
-    expect(await runRestart(['worker'], io, sources), io.err).toBe(oldPrompt === 'empty' ? 0 : 1);
-    expect(cleared).toEqual(oldPrompt === 'empty' ? ['pane-old'] : []);
+    expect(await runRestart(['worker'], io, sources), io.err).toBe(empty ? 0 : 1);
+    expect(cleared).toEqual(empty ? ['pane-old'] : []);
     expect(did.runs).toHaveLength(1);
     expect({ typed: did.typed, signals: did.signals, closed: did.closed, created: did.created })
       .toEqual({ typed: [], signals: [], closed: [], created: 0 });
     const held = readState(fixture.dir).sessions.acme?.seats.worker;
-    expect(held).toMatchObject({ pane: 'pane-recorded', stage: oldPrompt === 'empty' ? 'ready' : 'launched',
+    expect(held).toMatchObject({ pane: 'pane-recorded', stage: empty ? 'ready' : 'launched',
       launched: { grok: { pid: 411, group: 410 } } });
     expect(held?.launch_attempt).toBeUndefined();
-    if (oldPrompt === 'empty') expect(io.out).toContain('retired its dead launch record and started Grok fresh');
+    if (empty) expect(io.out).toContain('retired its dead launch record and started Grok fresh');
     if (oldPrompt === 'draft') {
       expect(io.err).toContain('agent_name_taken: agent name worker is already used');
       expect(io.err).not.toContain('did not reach a ready prompt');
@@ -4103,6 +4113,41 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     expect(argv[10]).toMatch(/worker\.json$/);
   });
 
+  test.each(['plain', 'quoted script', 'shipped launcher', 'directory already set'] as const)('a Codex restart makes its resume directory explicit (%s)', async (form) => {
+    const recipe = 'codex -m gpt-6.1-sol';
+    const launch = form === 'quoted script' ? `zsh -c '${recipe}'`
+      : form === 'directory already set' ? `${recipe} -C./explicit` : recipe;
+    const launcher = form === 'shipped launcher' ? '    launcher: codex\n' : '';
+    const yaml = CODEX_TEAM_YAML.replace('  mode: shared\n', '  mode: shared\n  protected: []\n')
+      .replace('    launch: codex -m gpt-6.1-sol', `${launcher}    cwd: "new work"\n    launch: ${JSON.stringify(launch)}`);
+    const { fixture, run } = seeded({ registry: 'ses_codex', declaredCli: 'codex', workerSession: 'ses_codex', launched: true, yaml, launch });
+    const cwd = join(fixture.root, 'new work');
+    mkdirSync(cwd);
+    const old = join(fixture.root, 'old work');
+    mkdirSync(old);
+    updateState(fixture.dir, (state) => { state.sessions.acme!.seats.worker!.start_cwd = old; });
+    run.sources.upLaunch.processInfo = () => ({ shell: 101, foreground: [201] });
+    run.sources.screenText = (_session, pane) => pane === 'pane-old' ? CODEX_OLD_IDLE : CODEX_NEW_IDLE;
+
+    const preview = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker', '--dry-run'], preview, run.sources), preview.err).toBe(0);
+    expect(preview.out).toContain(form === 'directory already set' ? '-C./explicit' : '--cd');
+    expect(run.did.runs).toEqual([]);
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker'], io, run.sources), io.err).toBe(0);
+    const words = cliWordList('codex', run.did.runs.at(-1)!)!;
+    const resume = words.indexOf('resume');
+    expect(words[resume + 1]).toBe('ses_codex');
+    const options = words.filter((word) => word === '--cd' || word.startsWith('--cd=') || word.startsWith('-C'));
+    expect(options).toEqual(form === 'directory already set' ? ['-C./explicit'] : ['--cd']);
+    if (form !== 'directory already set') {
+      expect(words[words.indexOf('--cd') + 1]).toBe(cwd);
+      const saved = readState(fixture.dir).sessions.acme!.seats.worker!;
+      expect(saved.launch_line).toBeDefined();
+      expect(saved.launch_line).not.toContain('--cd');
+    }
+  });
+
   test('a restored Codex wrapper keeps resume <id> after the flags the seat already names', async () => {
     const launch = 'zsh /home/owner/as-floor.sh codex -m gpt-6.1-sol -c model_reasoning_effort=high';
     const { fixture, run } = seeded({
@@ -4165,6 +4210,8 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     expect(command).not.toMatch(/(?:^|\s)(?:-a|-s)(?=\s|$)/);
     expect(command).toContain('--no-alt-screen');
     expect(command).toContain(' --remote unix:///tmp/worker.sock');
+    const words = cliWordList('codex', command)!;
+    expect(words[words.indexOf('--cd') + 1]).toBe(join(fixture.home, '.config', 'team', 'lobby'));
     expect(readState(fixture.dir).sessions.acme?.seats.worker?.agent_session).toBe('ses_codex');
     expect(findAgent(fixture.home, { team: teamIdOf(fixture.root), seat: 'worker' })?.reach.agent_session).toBe('ses_codex');
     expect(io.err).not.toContain('starts a fresh Codex thread');
@@ -5421,6 +5468,60 @@ describe('independent checks: a restart stops its seat without typing', () => {
       expect(run.did.created).toBe(0);
     }
   });
+
+  test.each(['proved', 'named', 'vibe not listed', 'shared', 'claimed', 'foreign folder', 'draft', 'changed process', 'without abandon'] as const)(
+    '--abandon retires a restored workspace with fresh seat placement proof (%s)', async (evidence) => {
+      const vibe = evidence === 'vibe not listed';
+      const yaml = vibe ? TEAM_YAML.replace(
+        /(name: worker\n    label: worker\n)    cli: claude-code\n    vendor: anthropic\n    model: Claude Opus\n    version: "5.5"\n    launch: claude --model claude-opus-5-5/,
+        '$1    cli: vibe\n    vendor: mistral\n    model: Mistral Large\n    version: "4"\n    launch: vibe',
+      ) : TEAM_YAML;
+      const fixture = makeFixture(yaml);
+      const cwd = join(fixture.root, 'worker-tree');
+      mkdirSync(cwd);
+      updateState(fixture.dir, (state) => {
+        const { seats } = (state.sessions.acme ??= emptySession());
+        seats.worker = { stage: 'ready', pane: 'pane-old', workspace: 'ws-old',
+          launched: { shell: 300, cli: [301], cli_start: [2] },
+          pane_shell: 300, pane_shell_start: 1, start_cwd: cwd };
+        if (evidence === 'claimed') seats.observer = { stage: 'ready', workspace: 'ws-old' };
+      });
+      const vibeFrame = readFileSync(new URL('./fixtures/vibe/3.1.4/idle.txt', import.meta.url), 'utf8');
+      const { sources, did } = makeHarness(fixture, vibe
+        ? { foregroundArgv0: 'vibe-rs', workerText: vibeFrame, newPaneScreen: vibeFrame }
+        : evidence === 'draft' ? { workerScreen: 'unsent', workerDraft: 'unsent draft' } : {});
+      for (const host of [sources, sources.upLaunch]) {
+        const agents = host.agents.bind(host);
+        host.agents = (session: string) => (agents(session) ?? []).flatMap((one) => one.pane !== 'pane-old' ? [one]
+          : evidence === 'named' ? [{ ...one, name: null, cwd }] : []);
+      }
+      let closing = false;
+      sources.upLaunch.workspacePanes = (_session, ws) => ws === 'ws-old'
+        ? ['pane-old', ...(evidence === 'shared' ? ['other-pane'] : [])] : ['pane-new'];
+      sources.upLaunch.processInfo = (_session, pane) => pane === 'pane-old'
+        ? { shell: 400, foreground: [closing ? 402 : 401] } : { shell: 700, foreground: [701] };
+      sources.upLaunch.processStartOf = (pid) => pid;
+      sources.upLaunch.readProcess = (pid) => pid === 400 ? { ppid: 1, name: 'zsh' } : { ppid: 400, name: vibe ? 'vibe-rs' : 'claude' };
+      sources.foregroundCwd = () => evidence === 'foreign folder' ? fixture.home : cwd;
+      const machine = sources.machine;
+      let machineReads = 0;
+      if (evidence === 'changed process') sources.machine = (root) => {
+        if (++machineReads === 2) closing = true;
+        return machine?.(root) ?? ROOMY;
+      };
+      const allowed = evidence === 'proved' || evidence === 'named' || vibe;
+      const io = testIo(fixture.root, { kind: 'owner' });
+      expect(await runRestart(evidence === 'without abandon' ? ['worker', '--json'] : ['worker', '--abandon'], io, sources), io.err).toBe(allowed ? 0 : 1);
+      if (evidence === 'without abandon') {
+        const doc = JSON.parse(io.out) as { error: { repair: string | null } };
+        expect(doc.error.repair).toBe('team restart worker --abandon');
+      }
+      expect(did.closed).toEqual(allowed ? ['ws-old'] : []);
+      expect(did.created).toBe(allowed ? 1 : 0);
+      expect(did.signals).toEqual([]);
+      expect(did.typed).toEqual([]);
+    },
+  );
 
   test('--abandon starts such a seat again, and closes its workspace only while its pane is still listed as the seat', async () => {
     for (const listed of [true, false]) {

@@ -404,3 +404,20 @@ test('a seat whose pane lost its host name is reported unnamed, not gone', () =>
   const other = pass({ team, watch: team.watch, state, live, machine, now: 0, memory: newMemory(), queueDepths: { lead: 0, first: 0, second: 0 }, queueBacklog: null });
   expect(other.reports.filter((report) => report.key === 'missing:second').map((report) => report.text)).toEqual(['second was running and is gone (its pane closed, or its CLI ended)']);
 });
+
+test('the watch distinguishes a pre-boot missing seat from a missing seat launched this boot', () => {
+  live.agents = live.agents.filter((agent) => agent.name === 'lead');
+  const state = emptySession();
+  state.seats.first = { stage: 'ready', pane: 'first:pane', pane_shell_start: 10_000 };
+  state.seats.second = {
+    stage: 'ready', pane: 'second:pane', pane_shell_start: 10_000, launched: { shell: 10, cli: [11], cli_start: [30_000] },
+  };
+  const result = pass({
+    team, watch: team.watch, state, live, machine, now: 40_000, machineBootAt: 20_000, memory: newMemory(),
+  });
+  const missing = result.reports.filter((report) => report.key.startsWith('missing:')).map((report) => report.text);
+  expect(missing).toEqual([
+    'first has not returned since the machine restarted',
+    'second was running and is gone (its pane closed, or its CLI ended)',
+  ]);
+});

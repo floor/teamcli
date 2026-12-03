@@ -60,7 +60,8 @@ export type RelaunchPass = {
   lines: string[];
   /** Why the route should be passed again (a seat working, the load, a proof still awaited). */
   pending: string | null;
-  managedPending?: true;
+  /** Managed channel proof belongs to the handoff poll, alongside any bounded retry. */
+  managedPending?: string;
 };
 
 const marksPath = (dir: string, session: string): string => join(dir, 'restore-reach', `${session}.json`);
@@ -169,7 +170,7 @@ export async function relaunchRestoredSeats(input: {
   const now = (): Date => sources.now?.() ?? new Date();
   const lines: string[] = [];
   const waits: string[] = [];
-  let managedPending = false;
+  const managedWaits: string[] = [];
   const marks = readMarks(dir, session);
   let changed = false;
   const mark = (seat: string, next: Mark | undefined): void => {
@@ -277,8 +278,7 @@ export async function relaunchRestoredSeats(input: {
     if (own.relaunched && why === 'unproven since launch'
       && accountQuotaHold(sources.home, quotaSeat(root, session, seat), now().getTime()) === undefined) deps.probe(seat.name);
     if (now().getTime() - Date.parse(own.at) <= CHANNEL_OVERDUE_MS) {
-      if (own.relaunched) waits.push(`${seat.name} waits for its channel proof`);
-      if (own.managed) managedPending = true;
+      if (own.relaunched) (own.managed ? managedWaits : waits).push(`${seat.name} waits for its channel proof`);
       continue;
     }
     const line = `${seat.name}: unreachable after restore: ${why}`;
@@ -286,8 +286,7 @@ export async function relaunchRestoredSeats(input: {
     if (team.orchestrator === '' || deps.notify({ lead: team.orchestrator, body: line, id: markNoticeId(root, session, seat.name, own.at) })) {
       mark(seat.name, { ...own, reported: true });
     } else {
-      waits.push(`${seat.name}: its notice to the lead was not written; written on a later pass`);
-      if (own.managed) managedPending = true;
+      (own.managed ? managedWaits : waits).push(`${seat.name}: its notice to the lead was not written; written on a later pass`);
     }
   }
   // After a real boot every Claude seat gets one probe through its own channel: a seat restored
@@ -302,5 +301,6 @@ export async function relaunchRestoredSeats(input: {
   if (changed) {
     try { writeMarks(dir, session, marks); } catch { lines.push('the restore reach marks could not be written'); }
   }
-  return { lines, pending: waits.length === 0 ? null : waits.join('; '), ...(managedPending ? { managedPending: true } : {}) };
+  return { lines, pending: waits.length === 0 ? null : waits.join('; '),
+    ...(managedWaits.length === 0 ? {} : { managedPending: managedWaits.join('; ') }) };
 }

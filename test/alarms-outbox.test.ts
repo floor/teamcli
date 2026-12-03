@@ -191,6 +191,7 @@ describe('the pull', () => {
     if (!read.ok || read.record === null) throw new Error('no record');
     expect(read.record.payload.body).toBe("crew: every seat idle (from hetzner, alarm evt-team-idle-lead-e1; signed by the server's machine key, pin not yet owner-signed)");
     expect(read.record.payload.to).toBe('chief');
+    expect(read.record.payload.rule).toBe("the runtime's imported alarm");
     const second = pullOne(sourcesOf(here.home, remoteTo(srv.home, calls)), 'hetzner', 'floor@hetzner');
     expect(second).toMatchObject({ imported: 0, already: 0, acked: 0, pin: 'matched', error: null });
     expect(mailbox(here.root, 'chief')).toHaveLength(1);

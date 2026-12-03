@@ -31,6 +31,9 @@ import { registerAgent } from '../src/registry/agents.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { readEvents } from '../src/bus/log.ts';
 import { reconcilePass } from '../src/bus/reconcile.ts';
+import { ownerRouteNotices, writeRuntimeMailboxRecord } from '../src/bus/owner.ts';
+import { IMPORTED_ALARM_RULE, RUNTIME_FROM } from '../src/send/endpoint-notice.ts';
+import { SEAT_STATUS_RULE } from '../src/send/main-pane-fallback.ts';
 import type { HerdrAgent } from '../src/herdr.ts';
 import { appendHistory, readHistory, statusOfOutcome } from '../src/send/history.ts';
 import { storePath } from '../src/store/store.ts';
@@ -275,6 +278,7 @@ function seedMessage(
   ts: Date,
   from = 'owner',
   fromId: string | null = null,
+  rule = 'the owner',
 ): string {
   const dropDir = join(at.dir, 'send-drops', session, seat);
   const record = signRecord({
@@ -288,7 +292,7 @@ function seedMessage(
     body,
     from,
     from_id: fromId,
-    rule: 'the owner',
+    rule,
     thread: id,
   }, at.home);
   dropMessage(dropDir, id, `${JSON.stringify(record, null, 2)}\n`);
@@ -4348,4 +4352,62 @@ describe('a seat whose usage wall is past its own reset', () => {
     expect(typed).toEqual([]);
     expect(readLimitWake(dropDir)).toBeNull();
   });
+});
+
+test('after five minutes an unread daemon alarm with no live route appears on the owner page once', () => {
+  const made = world();
+  const team = teamOf(teamText(made.root, lobbyDir(made.home)));
+  upsertTeam(made.home, teamIdOf(made.root), {
+    project: 'acme', session: 'acme', root: made.root, lobby: 'acme-lobby', roster: [],
+  });
+  const alarm = 'the builder has not returned since the machine restarted';
+  seedMessage(made, 'acme', 'lead', UNREAD_A, alarm, NOW, 'daemon', null, SEAT_STATUS_RULE);
+  seedMessage(made, 'acme', 'lead', UNREAD_B, 'ordinary mail', NOW);
+  const due = NOW.getTime() + 5 * MIN;
+  const report = (now: number, routeMissing: boolean): void => {
+    reportUnreadDrops({
+      ...sceneOf(made, team, pane(claudeBox('')), [], { now: new Date(now) }),
+      eventLegs: () => routeMissing
+        ? { channel: false, socket: false, noLiveRoute: 'no listener' }
+        : { channel: true, socket: false },
+    }, { unreadAfter: N });
+  };
+  report(due - 1, true);
+  report(due, false);
+  expect(ownerRouteNotices(made.home)).toEqual([]);
+  report(due, true);
+  report(due + 10_000, true);
+  const notices = ownerRouteNotices(made.home);
+  expect(notices).toHaveLength(1);
+  expect(notices[0]?.text).toContain(alarm);
+  expect(notices[0]?.text).toContain('5 minutes');
+  expect(notices[0]?.at).toBe(new Date(due).toISOString());
+});
+
+test('the owner page receives imported and legacy climb alarms but suppresses a receipt after the listing', () => {
+  const made = world();
+  const team = teamOf(teamText(made.root, lobbyDir(made.home)));
+  upsertTeam(made.home, teamIdOf(made.root), {
+    project: 'acme', session: 'acme', root: made.root, lobby: 'acme-lobby', roster: [],
+  });
+  const scene = sceneOf(made, team, pane(claudeBox('')), [], { now: new Date(NOW.getTime() + 5 * MIN) });
+  const imported = 'alarm from the other machine';
+  const fallback = 'alarm left in the legacy mailbox';
+  const settled = 'alarm read after the listing';
+  seedMessage(made, 'acme', 'lead', UNREAD_A, imported, NOW, RUNTIME_FROM, null, IMPORTED_ALARM_RULE);
+  seedMessage(made, 'acme', 'lead', UNREAD_B, settled, NOW, 'daemon', null, SEAT_STATUS_RULE);
+  expect(writeRuntimeMailboxRecord({
+    home: made.home, root: made.root, session: 'acme', to: 'lead', id: 'evt-prompt-lead-helper-episode',
+    text: fallback, at: NOW.toISOString(),
+  }).ok).toBe(true);
+  const mail = new MailPass({ dir: made.dir, root: made.root, session: 'acme', home: made.home, lead: 'lead' });
+  expect(mail.unread('lead').map(({ id }) => id)).toContain(UNREAD_B);
+  readInbox(made, UNREAD_B, 'lead', 'acme');
+  reportUnreadDrops({
+    ...scene, mail, eventLegs: () => ({ channel: false, socket: false, noLiveRoute: 'no listener' }),
+  }, { unreadAfter: N });
+  const text = ownerRouteNotices(made.home).map((notice) => notice.text).join('\n');
+  expect(text).toContain(imported);
+  expect(text).toContain(fallback);
+  expect(text).not.toContain(settled);
 });

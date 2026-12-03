@@ -67,8 +67,10 @@ import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, 
 import { mkdirSync, openSync, renameSync, unlinkSync, writeFileSync } from '../host/guarded-fs.ts';
 import { dirname, join } from 'node:path';
 import { appendEvent } from '../bus/log.ts';
+import type { PermittedEventLegs } from '../commands/send.ts';
+import { legacyReceiptMatches, receiptFile } from '../commands/messages.ts';
 import { nudgeBus } from '../bus/server.ts';
-import { LIVE_ROUTE_NOTICE_PREFIX, OWNER_MAILBOX, writeRuntimeMailboxRecord } from '../bus/owner.ts';
+import { LIVE_ROUTE_NOTICE_PREFIX, OWNER_ALARM_PREFIX, OWNER_MAILBOX, OWNER_RECORD_FROM, writeRuntimeMailboxRecord } from '../bus/owner.ts';
 import { postArrivalWebhook } from '../bus/webhook.ts';
 import { strayWebhookOf } from '../send/webhook.ts';
 import type { Seat, SeatWebhook } from '../file/types.ts';
@@ -80,14 +82,15 @@ import { herdrUnreliable, profileFor } from '../profiles/profile.ts';
 import { AGENT_ID_PATTERN, getAgent } from '../registry/agents.ts';
 import { getTeam, teamIdOf } from '../registry/teams.ts';
 import { isBareShellPane } from '../send/daemon.ts';
-import { RUNTIME_RULE as LEAD_REPORT_RULE, writeRuntimeNotice } from '../send/endpoint-notice.ts';
+import { IMPORTED_ALARM_RULE, RUNTIME_FROM, RUNTIME_RULE as LEAD_REPORT_RULE, writeRuntimeNotice } from '../send/endpoint-notice.ts';
 import { captureDraft, deliverTrigger, draftNote, TRIGGER_TAKEN_NOTE, type DeliverHost } from '../send/deliver.ts';
 import { appendHistory, readHistory, type HistoryEntry } from '../send/history.ts';
 import { lastResortStep } from '../send/steps.ts';
 import { dropMessage, readTriggerLine, socketWakeHint } from '../send/native.ts';
 import { logLine } from '../log.ts';
 import { clearLeftoverWake, deliverLeadTypedWake, isOwnWakeLine, pointerLine, type TypedWakeHost } from '../send/typed-wake.ts';
-import { isMainOrchestrator, LAST_RESORT_NOTE, lastResortRefusal, MAIN_PANE_CAP_REFUSAL, MAIN_PANE_CAP_WORDS, noteCapHeld, pushTriedAtOf, SEAT_STATUS_RULE, spendLastResort } from '../send/main-pane-fallback.ts';
+import { isMainOrchestrator, LAST_RESORT_NOTE, lastResortRefusal, MAIN_PANE_CAP_REFUSAL, MAIN_PANE_CAP_WORDS, noteCapHeld, pushTriedAtOf, SEAT_BLOCKED_RULE, SEAT_STATUS_RULE, spendLastResort, STUCK_CHILD_RULE } from '../send/main-pane-fallback.ts';
+import { EVENT_THRESHOLDS } from '../policy/events.ts';
 import { DEFAULT_WATCH_WAKE_TRIES } from '../profiles/profile.ts';
 import {
   markWake as mark,
@@ -2530,7 +2533,7 @@ function reportBlockedScreenToLead(
       // still a stall the lead is owed the reason for, not only the generic report's word.
       const age = nowMs - Date.parse(message.ts);
       const payload = payloadOf(dropDir, message.id, home);
-      if (payload === null || payload.rule === LEAD_REPORT_RULE) continue;
+      if (payload === null || isRuntimeReport(payload)) continue;
       eligible.push({ message, payload, age });
     }
     if (eligible.length === 0) return;
@@ -3150,7 +3153,7 @@ function notifyNoRoute(scene: RetryScene, seat: string, dropDir: string, id: str
   // same fresh check the regular report makes, under the same claim binding, comes first.
   if (isRead(dropDir, id, context, key, claimBindingIn(scene.root, scene.session, seat, id))) return;
   const payload = payloadOf(dropDir, id, home);
-  if (payload === null || payload.rule === LEAD_REPORT_RULE) return;
+  if (payload === null || isRuntimeReport(payload)) return;
   const { targets } = reportTargets(scene, payload, home);
   const senders = targets.filter((target) => lead === null || target.root !== lead.root || target.session !== lead.session || target.to !== lead.to);
   if (senders.length === 0) return;
@@ -3180,7 +3183,7 @@ function pendingRouteMail<T extends { id: string }>(
   const context = { to: seat, root: scene.root, session: scene.session, lead: scene.team.orchestrator };
   return unread.find(({ id }) => {
     const payload = mail.recordAt(recordFile(dropDir, id), id);
-    return payload !== null && payload.rule !== LEAD_REPORT_RULE
+    return payload !== null && !isRuntimeReport(payload)
       && !isReadOrCleared(dropDir, id, context, key, claimBindingIn(scene.root, scene.session, seat, id));
   });
 }
@@ -3217,6 +3220,38 @@ function reportMissingRoute(
   }
 }
 
+function isRuntimeReport(payload: RecordPayload): boolean {
+  return payload.rule === LEAD_REPORT_RULE || payload.rule === IMPORTED_ALARM_RULE;
+}
+
+const DAEMON_ALARM_RULES = new Set([SEAT_STATUS_RULE, SEAT_BLOCKED_RULE, STUCK_CHILD_RULE]);
+const OWNER_ALARM_WAIT_SECONDS = EVENT_THRESHOLDS.prompt_escalation_seconds;
+const LEGACY_ALARM_ID = /^evt-(?:prompt-(?:lead|climb|remind)|cant-work)-/;
+const OWNER_ALARM_BODY_LIMIT = 1000; // Keep a bounded excerpt within the owner page's signed record read limit.
+
+function escalateUnreadAlarm(
+  scene: RetryScene, mail: MailPass, dropDir: string, id: string, context: StatusContext,
+  home: string, key: KeyObject,
+): void {
+  const payload = mail.recordAt(recordFile(dropDir, id), id);
+  if (payload === null || payload.to !== context.to || payload.session !== scene.session || payload.root !== scene.root) return;
+  const isAlarm = (payload.from === 'daemon' && DAEMON_ALARM_RULES.has(payload.rule))
+    || (payload.from === RUNTIME_FROM && payload.rule === IMPORTED_ALARM_RULE);
+  if (!isAlarm || !(scene.now.getTime() - Date.parse(payload.at) >= OWNER_ALARM_WAIT_SECONDS * 1000)) return;
+  if (isReadOrCleared(dropDir, id, context, key, claimBindingIn(scene.root, scene.session, context.to, id))) return;
+  writeOwnerAlarm(scene, home, context.to, id, payload.body);
+}
+
+function writeOwnerAlarm(scene: RetryScene, home: string, seat: string, id: string, text: string): void {
+  const digest = createHash('sha256').update(`unreached-alarm\0${scene.root}\0${scene.session}\0${seat}\0${id}`).digest('hex');
+  const body = text.length <= OWNER_ALARM_BODY_LIMIT ? text : `${text.slice(0, OWNER_ALARM_BODY_LIMIT)}…`;
+  writeRuntimeMailboxRecord({
+    home, root: scene.root, session: scene.session, to: OWNER_MAILBOX, id: OWNER_ALARM_PREFIX + digest.slice(0, 32),
+    at: scene.now.toISOString(), once: true,
+    text: `${scene.team.project}: alarm to ${seat} is still unread after ${OWNER_ALARM_WAIT_SECONDS / 60} minutes and has no live route (id ${id}).\n\n${body}`,
+  });
+}
+
 export function reportUnreadDrops(scene: RetryScene, window: UnreadWindow, reading?: StuckReading, missingRoutes?: MissingRouteReports): void {
   const home = scene.home;
   if (home === undefined) return;
@@ -3232,6 +3267,9 @@ export function reportUnreadDrops(scene: RetryScene, window: UnreadWindow, readi
     ? null
     : { root: scene.root, session: scene.session, to: leadName, label: leadName };
   const due: DueReport[] = [];
+  const routeReadings = new Map<string, PermittedEventLegs | undefined>();
+  const noLiveRoute = (legs: PermittedEventLegs | undefined): boolean =>
+    legs?.why === undefined && legs?.noLiveRoute !== undefined;
   // The one live turn that keeps the lead quiet: a proven working presence younger than
   // `watch.stuck_after` may read the message before any report is owed. Read as the stuck report
   // reads it, from the same per-pass map.
@@ -3275,6 +3313,7 @@ export function reportUnreadDrops(scene: RetryScene, window: UnreadWindow, readi
     // Twice this seat's own window: the wake at N and the report at 2N read one value.
     const threshold = windowForSeat(window, seat) * 1000 * 2;
     const legs = scene.eventLegs?.(seat.name);
+    routeReadings.set(seat.name, legs);
     if (missingRoutes !== undefined && legs !== undefined && legs.why === undefined && !seat.stopped && !seat.parked) {
       if (legs.noLiveRoute === undefined) {
         missingRoutes.episodes.delete(seat.name);
@@ -3300,6 +3339,9 @@ export function reportUnreadDrops(scene: RetryScene, window: UnreadWindow, readi
     }
     for (const message of unread) {
       const age = nowMs - Date.parse(message.ts);
+      if (age >= OWNER_ALARM_WAIT_SECONDS * 1000 && !seat.stopped && !seat.parked && noLiveRoute(legs)) {
+        escalateUnreadAlarm(scene, mail, dropDir, message.id, context, home, key.key);
+      }
       if (!(age >= threshold)) continue;
       if (existsSync(reportedPath(dropDir, message.id))) continue;
       // The pass listed this folder before the seat could read it: a receipt that landed since
@@ -3316,7 +3358,7 @@ export function reportUnreadDrops(scene: RetryScene, window: UnreadWindow, readi
       if (payload === null) continue;
       // A report the pass wrote is not a message to report about: served as an ordinary drop, it
       // waits for the lead's next read like any other message, and never seeds a report of itself.
-      if (payload.rule === LEAD_REPORT_RULE) continue;
+      if (isRuntimeReport(payload)) continue;
       const { targets, unresolved } = reportTargets(scene, payload, home);
       if (targets.length === 0) continue;
       const senders = lead === null
@@ -3364,6 +3406,20 @@ export function reportUnreadDrops(scene: RetryScene, window: UnreadWindow, readi
         toLead: leadSpeaks,
         to: [...senders.map((target) => target.label), ...(lead === null || !leadSpeaks ? [] : [lead.label])],
       });
+    }
+  }
+  // Some runtime climbs fall back directly to a signed legacy mailbox record. Reuse the
+  // pass's verified listing, then check its receipt again before raising it to the owner.
+  if (scene.eventLegs !== undefined) {
+    for (const alarm of mail.unacked()) {
+      if (alarm.from !== OWNER_RECORD_FROM || !LEGACY_ALARM_ID.test(alarm.id)
+        || !(nowMs - Date.parse(alarm.at) >= OWNER_ALARM_WAIT_SECONDS * 1000)) continue;
+      const seat = scene.team.seats.find((candidate) => candidate.name === alarm.to);
+      if (seat === undefined || seat.human || seat.stopped || seat.parked) continue;
+      if (!routeReadings.has(seat.name)) routeReadings.set(seat.name, scene.eventLegs(seat.name));
+      if (!noLiveRoute(routeReadings.get(seat.name))) continue;
+      if (legacyReceiptMatches(receiptFile(scene.root, seat.name, alarm.id), seat.name, alarm.id, scene.root, scene.session, key.key)) continue;
+      writeOwnerAlarm(scene, home, seat.name, alarm.id, alarm.body);
     }
   }
   if (due.length === 0) return;

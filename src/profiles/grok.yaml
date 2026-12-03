@@ -172,6 +172,12 @@ status_model:
 # falls back to the launch line's model, labelled, never the bare unread marker.
 unread_model: launch
 screen:
+  # Grok Build 2.0.9 restores to this chooser when it needs a sign-in method.
+  login:
+    - all:
+        - '^\s*Choose a sign-in method\s*$'
+        - '^\s*(?:▶\s+)?Sign in with Grok(?:\s+last used)?\s*$'
+        - '^\s*Select ↑/↓ \| Continue Enter \| Quit Ctrl\+q\s*$'
   unknown:
     - any: ['Resume this session with:']
   # The folder trust dialog, from the 1.0.77 capture (`grok/1.0.77/trust.txt`): a fresh start

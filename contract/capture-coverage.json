@@ -517,7 +517,7 @@
         "undocumented": 0
       },
       "login": {
-        "real": 0,
+        "real": 1,
         "constructed": 0,
         "undocumented": 0
       }
@@ -606,7 +606,7 @@
     },
     "muse": {
       "idle": {
-        "real": 10,
+        "real": 11,
         "constructed": 8,
         "undocumented": 0
       },
@@ -3521,6 +3521,88 @@
             "constructed": 0,
             "undocumented": 0
           }
+        },
+        "2.0.9": {
+          "idle": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "working": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "unsent": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "scroll back": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "permission": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "question": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "exit question": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "trust": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "vendor notice": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "provider error": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "rate limit": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "plan approval": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "confirmation": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "unknown": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "feedback survey": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "login": {
+            "real": 1,
+            "constructed": 0,
+            "undocumented": 0
+          }
         }
       }
     },
@@ -3865,6 +3947,88 @@
             "constructed": 0,
             "undocumented": 0
           }
+        },
+        "1.4.25": {
+          "idle": {
+            "real": 1,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "working": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "unsent": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "scroll back": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "permission": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "question": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "exit question": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "trust": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "vendor notice": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "provider error": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "rate limit": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "plan approval": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "confirmation": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "unknown": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "feedback survey": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "login": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          }
         }
       }
     },
@@ -4013,6 +4177,7 @@
       "unknown": "reason not stated"
     },
     "muse": {
+      "idle": "under the baseline filename",
       "working": "reason not stated",
       "unsent": "reason not stated",
       "permission": "reason not stated",
@@ -6053,6 +6218,12 @@
       "provenance": "capture"
     },
     {
+      "file": "grok/2.0.9/sign-in-method.txt",
+      "cli": "grok",
+      "kind": "login",
+      "provenance": "capture"
+    },
+    {
       "file": "grok/help-improve-idle.txt",
       "cli": "grok",
       "kind": "idle",
@@ -6212,6 +6383,12 @@
       "file": "muse/1.4.14/unsent.txt",
       "cli": "muse",
       "kind": "unsent",
+      "provenance": "capture"
+    },
+    {
+      "file": "muse/1.4.25/restored-idle.txt",
+      "cli": "muse",
+      "kind": "idle",
       "provenance": "capture"
     },
     {

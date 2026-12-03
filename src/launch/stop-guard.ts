@@ -196,7 +196,9 @@ export async function endSeatCli(
 ): Promise<StopOutcome> {
   if (stop === undefined) return { ok: false, why: 'this run cannot read or signal a CLI process' };
   if (paneHoldsOnlyShell(stop.processes())) return { ok: true, how: 'gone' };
-  const asked = { ...seat, proven: seat.proven === true || (proven !== undefined && proven !== null) };
+  const restored = proven !== undefined && proven !== null;
+  const asked = { ...seat, proven: seat.proven === true || restored,
+    ...(restored && seat.cli === 'cursor' ? { byConversation: true } : {}) };
   return stopSeatProcess(record, profileFor(seat.cli)?.processNames ?? [], seconds, stop, proven, (signal) => signalProblem(signal, asked, reads));
 }
 

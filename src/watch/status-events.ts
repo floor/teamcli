@@ -51,7 +51,7 @@ import { heldWakeRefusal } from '../quota/limit-reset.ts';
 import { quotaSeat, accountQuotaHold, quotaRefusalOf } from '../quota/account-hold.ts';
 import { readTeams, teamIdOf } from '../registry/teams.ts';
 import { isReadOrCleared, readRecord, RECEIPT_STATUSES, sameFolder, verifyRecord, type StatusContext } from '../send/record.ts';
-import { readState } from '../state.ts';
+import { readState, type PauseRecord } from '../state.ts';
 import { messageKeyState } from '../store/keys.ts';
 import { minutes } from './check.ts';
 import { notify as defaultNotify } from './notify.ts';
@@ -459,6 +459,8 @@ export type SeatStatusEngineInput = {
   nativeHeld?: () => ReadonlySet<string>;
   /** The seats a proven native presence says are mid-turn: the team-idle check counts them at work. */
   nativeWorking?: () => ReadonlySet<string>;
+  /** The watch's current pause reading, shared with dispatch. */
+  seatPauses?: () => Readonly<Record<string, PauseRecord>> | null;
   /** Optional assigned-work predicate overriding or supplementing disk checks. */
   hasAssignedWork?: (seatName: string, atMs: number) => boolean;
   /** Optional set/list of seats with assigned work in unit tests without disk state. */
@@ -826,7 +828,7 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
   let teamIdleEpisode: { since: number; told: boolean } | null = null;
 
   /**
-   * The team-idle notice, once per episode: every seat that is not stopped, parked or a person's,
+   * The team-idle notice, once per episode: every automated seat that is neither stopped, parked nor paused,
    * the lead included, idle at its prompt (never held by the native gate) for `watch.team_idle`,
    * while some seat has work open. The entity's main orchestrator is told what is open; the
    * entity's own main team has nobody above its lead and sends nothing. A seat that works again,
@@ -837,14 +839,18 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
     // Only seats this engine has observed are judged: a seat the watch never reads (not running,
     // or stopped since this engine's copy of the file was taken) is not working, and must not keep
     // the whole team from ever reading idle.
-    const members = team.seats.filter((seat) => seat.human !== true && seat.stopped !== true && seat.parked !== true && states.has(seat.name));
+    const dir = input.root === undefined ? undefined : join(input.root, '.agents');
+    const pauses = input.seatPauses === undefined
+      ? (dir === undefined ? undefined : readState(dir).seat_pauses)
+      : input.seatPauses();
+    const members = team.seats.filter((seat) => seat.human !== true && seat.stopped !== true && seat.parked !== true
+      && pauses?.[seat.name] === undefined && states.has(seat.name));
     // A seat is at work when its status says so, or when a proven native presence says a turn is
     // running. A seat the native gate merely will not type into (an unqualified projection) is
     // judged by its status: that gate is about typing, not about work.
     const working = input.nativeWorking?.() ?? new Set<string>();
     let since = 0;
     const quota = new Set<string>();
-    const dir = input.root === undefined ? undefined : join(input.root, '.agents');
     for (const seat of members) {
       const scope = input.root === undefined ? undefined : quotaSeat(input.root, session, seat);
       const refusal = dir === undefined ? undefined : quotaRefusalOf(input.home, scope, heldWakeRefusal(dir, session, seat.name));

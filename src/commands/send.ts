@@ -112,7 +112,7 @@ import { bindPane, deliverTrigger, draftNote, showsTranscriptToken, TRIGGER_TAKE
 import { clearEndpointBlocked, endpointBlockedLine, writeEndpointBlockedNotice, writeRuntimeNotice } from '../send/endpoint-notice.ts';
 import { dropMessage, readTriggerLine, TRIGGER_MAX, type NativePane } from '../send/native.ts';
 import { deliverTypedWake, herdrTypedWakeHost, pointerLine, type TypedWakeHost, type TypedWakeOptions } from '../send/typed-wake.ts';
-import { isMainOrchestrator, SEAT_STATUS_RULE, typedPaneRefusal } from '../send/main-pane-fallback.ts';
+import { isMainOrchestrator, SEAT_BLOCKED_RULE, SEAT_STATUS_RULE, STUCK_CHILD_RULE, typedPaneRefusal } from '../send/main-pane-fallback.ts';
 import { claimBindingIn, inboxLive, INBOX_POLL_MS, receiptHeld, type InboxLiveness } from '../mcp/inbox.ts';
 import { channelLaunchEnabled, channelNotified, recordChannelHeld, reserveChannelFallback, CHANNEL_HELD_RECEIPT, CHANNEL_LOOK_MS, CHANNEL_PUSH_GRACE_MS, CHANNEL_UNCONFIRMED_REASON } from '../mcp/channel.ts';
 import { beginFallbackWalk, type FallbackWalk, type WalkAttempt } from '../send/fallback-walk.ts';
@@ -8040,8 +8040,8 @@ function daemonAdmissionOf(
     return {
       ok: true,
       rule: daemon.principal.notice === 'stuck-child'
-        ? "the daemon's stuck-child notice"
-        : daemon.principal.notice === 'seat-blocked' ? "the daemon's blocked-episode notice"
+        ? STUCK_CHILD_RULE
+        : daemon.principal.notice === 'seat-blocked' ? SEAT_BLOCKED_RULE
           : daemon.principal.notice === 'seat-status' ? SEAT_STATUS_RULE : "the daemon's drops-archive notice",
       sender: 'daemon',
     };
