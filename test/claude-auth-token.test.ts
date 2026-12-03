@@ -186,6 +186,35 @@ describe('the line rule', () => {
 });
 
 describe('the launch plan', () => {
+  test.each(['missing', 'without a wire model', 'configured'] as const)('a shipped Claude seat requires a usable DeepSeek route when its account is %s', (scenario) => {
+    const w = world('login');
+    if (scenario !== 'missing') {
+      const file = launchAccountsPath(w.home, 'acme');
+      mkdirSync(dirname(file), { recursive: true });
+      const model = scenario === 'configured' ? '    default_model: deepseek-flash\n' : '';
+      writeFileSync(file, 'accounts:\n  deepseek:\n    provider: deepseek\n    endpoint: https://api.deepseek.com/anthropic\n    keychain: synthetic-entry\n' + model, { mode: 0o600 });
+    }
+    const steps = upPlan({
+      root: w.root, home: w.home, team: { ...w.team, entity: 'acme' }, session: 'morning',
+      sessionRunning: true, watchAlive: true, watchLabel: 'Watch', secretStore: fakeStore([]),
+      seats: [{ ...seat('provider', 'claude-code', 'claude'), launcher: 'claude-code', vendor: 'deepseek', model: 'DeepSeek Flash' }],
+    });
+    if (scenario === 'configured') {
+      const launch = steps.find((step) => step.do?.do === 'launch')?.do;
+      if (launch?.do !== 'launch') throw new Error('the configured provider did not launch');
+      expect(launch.command).toContain('ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic');
+      expect(launch.command).toContain('ANTHROPIC_MODEL=deepseek-flash');
+      expect(launch.command).toContain('ANTHROPIC_AUTH_TOKEN="$(fake-store-lookup DEEPSEEK_API_KEY)"');
+      expect(launch.command).not.toContain(FAKE_VALUE);
+      return;
+    }
+    expect(steps.some((step) => step.do?.do === 'launch' || step.do?.do === 'create')).toBe(false);
+    expect(steps.find((step) => step.do?.do === 'refuse')?.do).toMatchObject({
+      seat: 'provider', why: expect.stringContaining(scenario === 'missing'
+        ? 'provider launch account "deepseek" is missing' : 'provider launch account "deepseek" has no usable wire model'),
+    });
+  });
+
   test('only the Anthropic Claude seat gets the lookup; no value is read, recorded or printed', () => {
     const w = world('store');
     expect(claudeAuthInForce({ home: w.home, root: w.root, team: w.team })).toBe('store');

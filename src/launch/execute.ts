@@ -1305,7 +1305,7 @@ export async function executePlan(
   // The seats whose development-channels dialog this run's wait has already answered: a second
   // showing in the same launch is never answered, and the wait stops at it as at any dialog.
   const freshFolders = new Map<string, FreshChannelFolder>();
-  const trustSelection = new Map<string, string>();
+  const trustSelection = new Map<string, { proof: string; until: number; retried: boolean }>();
   const trustAnswered = new Set<string>();
   const channelDialogAnswered = new Set<string>();
   const finishReady = (seat: string) => {
@@ -1403,7 +1403,7 @@ export async function executePlan(
     if (!host.trustFreshLobby || folder === undefined || workspace === undefined || shell?.born == null
       || trustAnswered.has(seat) || !launchedThisRun.has(seat) || reusedPanes.has(seat)
       || host.sendKey === undefined || host.pressEnter === undefined) return false;
-    const agents = host.agentList?.(session) ?? null;
+    const agents = host.agentList?.(session, true) ?? null;
     const panes = host.workspacePanes?.(session, workspace);
     if (agents === null || agents.some((agent) => agent.pane === pane && agent.name !== null && agent.name !== seat)
       || panes?.length !== 1 || panes[0] !== pane || host.paneCwd?.(session, pane) !== folder.path
@@ -1414,11 +1414,21 @@ export async function executePlan(
     const proof = JSON.stringify(current.cli.map((pid, at) => [pid, current.cli_start![at]]).sort((a, b) => a[0]! - b[0]!));
     const choice = freshFolderTrustChoice(host.paneText?.(session, pane) ?? null, folder.path, host.home);
     const selected = trustSelection.get(seat);
-    if (selected === undefined && choice === 'exit') {
-      trustSelection.set(seat, proof);
-      return host.sendKey(session, pane, 'down');
+    if (selected !== undefined && selected.proof !== proof) return false;
+    if (choice === 'exit') {
+      const now = host.now();
+      if (selected !== undefined) {
+        if (now < selected.until) return true;
+        if (selected.retried) return false;
+      }
+      // A pane may still show the old selection after herdr accepts the key, or the CLI may
+      // ignore the first key during startup. Wait for a redraw, then retry only this exact box
+      // on the same process, once. Enter still needs a fresh read of the marked Yes row.
+      if (!host.sendKey(session, pane, 'down')) return false;
+      trustSelection.set(seat, { proof, until: now + 2 * IDLE_POLL_MS, retried: selected !== undefined });
+      return true;
     }
-    if (selected !== proof || choice !== 'trust') return false;
+    if (selected === undefined || choice !== 'trust') return false;
     trustAnswered.add(seat);
     if (!host.pressEnter(session, pane)) return false;
     host.log(seat, 'confirmed Claude Code’s trust dialog for its new TeamCLI lobby folder');
@@ -2547,7 +2557,8 @@ export async function executePlan(
             outcome = 'idle';
             break;
           }
-          if (kind === 'trust' && op.cli === 'claude-code' && advanceFolderTrust(op.seat, here.pane, processNames)) {
+          if (op.cli === 'claude-code' && (kind === 'trust' || trustSelection.has(op.seat))
+            && advanceFolderTrust(op.seat, here.pane, processNames)) {
             await sharedSleep(pollMs);
             continue;
           }

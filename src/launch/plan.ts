@@ -24,8 +24,8 @@ import { placedOnLaunchLine, shellScriptWordOf } from './cli-scope.ts';
 import { GENERAL_BRIEF } from './general-brief-text.ts';
 import { grokSandboxOf, grokStartFolderProblem, type GrokSandbox } from './grok-sandbox.ts';
 import { discover } from '../launchers/resolve.ts';
-import { accountKeyCommand, shippedEnv, shippedLauncher } from '../launchers/shipped.ts';
-import { launchAccountFor, type LaunchAccount } from '../launchers/accounts.ts';
+import { accountKeyCommand, claudeProviderEnv, shippedEnv, shippedLauncher } from '../launchers/shipped.ts';
+import { defaultLaunchAccountName, launchAccountFor, type LaunchAccount } from '../launchers/accounts.ts';
 import { systemSecretStore, type SecretStore } from '../secrets/store.ts';
 import { fillSecretWords, hasSecretWord } from './secret-words.ts';
 import { anthropicClaudeSeat, claudeAuthInForce, managedClaudeSettings, routedSettingsFile, withClaudeToken } from '../settings/claude-auth-policy.ts';
@@ -1747,6 +1747,7 @@ export function upPlan(input: UpInput): Step[] {
     let shippedLaunch = false;
     let gitIdentity: GitIdentityLaunch | undefined;
     let cliPermissions = false;
+    const vendor = seat.vendor ?? input.team?.seats.find((one) => one.name === seat.name)?.vendor;
     let baseLine = recordedLine;
     if (seat.launcher !== undefined) {
       const ctx: ResolveContext = {
@@ -1766,7 +1767,7 @@ export function upPlan(input: UpInput): Step[] {
         ...(seat.effort === undefined ? {} : { effort: seat.effort }),
         ...(seat.version === undefined ? {} : { version: seat.version }),
         ...(seat.model === undefined ? {} : { model: seat.model }),
-        ...(seat.vendor === undefined ? {} : { vendor: seat.vendor }),
+        ...(vendor === undefined ? {} : { vendor }),
         ...(seat.permissionMode === undefined ? {} : { permissionMode: seat.permissionMode }),
         // The file its first message tells it to read, which a CLI that refuses paths outside
         // its folder is let read on its own (Vibe's `outside_workdir = deny`).
@@ -1776,9 +1777,20 @@ export function upPlan(input: UpInput): Step[] {
       // the machine's secret store's own lookup of the account's entry; a store that has none on
       // this machine refuses the seat here, before any workspace is created, rather than starting
       // it against the provider with an empty key.
-      if (seat.launcher === 'claude-code' && input.home !== undefined && seat.vendor !== undefined && seat.vendor !== 'anthropic') {
-        const account = launchAccountFor(input.home, input.team?.entity, seat.account, seat.vendor);
+      if (seat.launcher === 'claude-code' && input.home !== undefined && vendor !== undefined && vendor !== 'anthropic') {
+        const account = launchAccountFor(input.home, input.team?.entity, seat.account, vendor);
+        const defaultAccount = defaultLaunchAccountName(vendor);
+        if (account === null && defaultAccount !== undefined) {
+          const why = `its provider launch account ${JSON.stringify(seat.account ?? defaultAccount)} is missing or invalid for entity ${JSON.stringify(input.team?.entity ?? '(none)')}`;
+          steps.push({ kind: 'skip', text: `${seat.name}: would refuse: ${why}`, do: { do: 'refuse', seat: seat.name, why } });
+          continue;
+        }
         if (account !== null) {
+          if (claudeProviderEnv(account, seat.model) === undefined) {
+            const why = `its provider launch account ${JSON.stringify(account.name)} has no usable wire model`;
+            steps.push({ kind: 'skip', text: `${seat.name}: would refuse: ${why}`, do: { do: 'refuse', seat: seat.name, why } });
+            continue;
+          }
           const entity = input.team?.entity;
           const store = input.secretStore !== undefined
             ? input.secretStore
@@ -1911,7 +1923,6 @@ export function upPlan(input: UpInput): Step[] {
     // The route is enforced, not inferred: the seat's own settings file must hold the direct route
     // to Anthropic (written by the hook install for the seats `claudeTokenSeats` names), and the
     // launch clears the routing and credential variables in front of the CLI (below).
-    const vendor = seat.vendor ?? input.team?.seats.find((one) => one.name === seat.name)?.vendor;
     let claudeToken = false;
     // The resolved recipe before the token and the profile's own words (its rules, its generated
     // --settings file): what a seat handed the token records, so any reuse of the record passes
