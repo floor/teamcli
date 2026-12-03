@@ -22,7 +22,7 @@ import { busSocket, startBus, type BusHandle, type StartBusInput, type StartBusR
 import { freshBusWatch, nextBackoffMs, reviveBus, type BusWatch } from '../bus/supervise.ts';
 import { projectIdOfTeam } from '../dev_mode.ts';
 import { holdGitRoots, launchTeamFile } from '../file/load.ts';
-import { readTeamConfig } from '../file/team-config.ts';
+import { readTeamConfig, readTeamConfigForMail } from '../file/team-config.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
 import { getTeam, noteStoppedTeamRunning, readTeams, teamIdOf } from '../registry/teams.ts';
 import { currentRunMemo } from '../run-memo.ts';
@@ -57,7 +57,7 @@ import { FALLBACK_STORE_PASS_LIMIT, FALLBACK_STORE_PASS_MS, storeBacklogLimits, 
 import { createHeartbeatPolicy } from './heartbeat.ts';
 import { daemonLockPath, daemonLogPath, daemonSocketPath, daemonStatePath } from './paths.ts';
 import { createHostServer } from '../../packages/relay/host/server.js';
-import { canonicalRoot, duplicateRoute, resolveScope, routeOf, type HostedRoute } from './routes.ts';
+import { canonicalRoot, resolveScope, routeOf, type HostedRoute } from './routes.ts';
 import type { NextAnswer, NextClaim, NextHandlerInput } from './next.ts';
 import { createFaultInbox } from './fault.ts';
 import { createHostedBeat, createHostedWatch, type HostedEffects, type HostedWatch } from './watch.ts';
@@ -1292,6 +1292,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   // therefore mean 2N+1 endpoints in one process until the machine endpoint serves route
   // delivery and a shared per-seat queue behind the relay package boundary.
   const hosting = new Set<string>();
+  const endpointRoots = new Set<string>();
   // Reserve a registry run before the first awaited state write. A later checkout row (or
   // simultaneous notice) must not start beside the lobby route this process already admitted.
   const registryRuns = new Map<string, string>();
@@ -1299,7 +1300,8 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
     const key = resolve(rootArg);
     if (hosting.has(key)) return;
     hosting.add(key);
-    const loaded = readTeamConfig(rootArg, { home });
+    const full = readTeamConfig(rootArg, { home });
+    const loaded = full.ok ? full : readTeamConfigForMail(rootArg, { home });
     const loadedRoot = loaded.ok ? canonicalRoot(loaded.root) : null;
     if (loaded.ok && input.rootsFromRegistry === true && loadedRoot !== null) {
       let lobby = lobbyOf(home, loaded.root, loaded.team);
@@ -1358,7 +1360,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       return writeState();
     };
     if (!loaded.ok) {
-      status.why = loaded.errors[0]?.message ?? 'the team file cannot be read';
+      status.why = (full.ok ? loaded.errors : full.errors)[0]?.message ?? 'the team file cannot be read';
       status.send = 'failed';
       status.bus = 'failed';
       await register();
@@ -1376,7 +1378,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       logLine(`root ${rootArg}: ${status.why}`);
       return;
     }
-    if (duplicateRoute(routes, canonical) !== null) {
+    if (endpointRoots.has(canonical)) {
       status.root = canonical;
       status.why = 'this checkout is already hosted by this daemon';
       status.send = 'failed';
@@ -1388,8 +1390,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
     status.root = canonical;
     status.team = loaded.team.project;
     watch.busRoot = canonical;
-    sweepRoots.push({ root: loaded.root, team: loaded.team });
-    teams.set(canonical, loaded.team);
+    endpointRoots.add(canonical);
     // Registered before any endpoint is started: status can name the root, and a heartbeat
     // keeps its record fresh, while a large store or a slow start below is still in progress.
     // The write is awaited so the record names the root before its endpoints do.
@@ -1400,9 +1401,15 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       loaded.team.session,
       loaded.team.seats.map((seat) => seat.name),
     );
-    routes.push(route);
-    routeTeams.set(canonical, { root: loaded.root, file: launchTeamFile(loaded), handle: loaded.path });
-    if (input.presenceHosting === true) {
+    if (full.ok) {
+      sweepRoots.push({ root: full.root, team: full.team });
+      teams.set(canonical, full.team);
+      routes.push(route);
+      routeTeams.set(canonical, { root: full.root, file: launchTeamFile(full), handle: full.path });
+    } else {
+      logLine(`root ${canonical}: hosting send and bus only: ${full.errors[0]?.message ?? 'the launch configuration cannot be read'}`);
+    }
+    if (full.ok && input.presenceHosting === true) {
       // One ingester per canonical route, created only after the duplicate check above accepted
       // the route: the daemon's single-instance lock is what makes this process the only writer.
       // A root with no readable team file or a second spelling of a hosted checkout got no route,
@@ -2395,7 +2402,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
     if (root === null || closed) return;
     const at = now().getTime();
     if (at < watch.busState.nextAt || watch.busState.starting) return;
-    const loaded = readTeamConfig(root, { home });
+    const loaded = readTeamConfigForMail(root, { home });
     if (!loaded.ok) {
       watch.busState.failures += 1;
       watch.busState.nextAt = at + nextBackoffMs(watch.busState.failures);

@@ -39,7 +39,7 @@ import {
 } from '../config/sources.ts';
 import { entitiesPath } from '../entities.ts';
 import { TEAM_FILE } from '../file/load.ts';
-import { readTeamConfig, TEAM_CONFIG_SOURCE_ENV } from '../file/team-config.ts';
+import { readTeamConfigForMail, TEAM_CONFIG_SOURCE_ENV } from '../file/team-config.ts';
 import { grantsDir } from '../grant.ts';
 import { agentsDir } from '../registry/agents.ts';
 import { projectsFile } from '../registry/projects.ts';
@@ -650,7 +650,7 @@ export function* reconcileSteps(options: ReconcileOptions): Generator<void, Reco
     // A team file that cannot be read (or throws while being read) proves no lead: the empty
     // answer settles the owner's clearances only, never a seat-named one on trust.
     try {
-      const teamRead = readTeamConfig(root, { home });
+      const teamRead = readTeamConfigForMail(root, { home });
       lead = teamRead.ok ? teamRead.team.orchestrator : '';
     } catch {
       lead = '';

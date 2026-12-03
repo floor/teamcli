@@ -33,9 +33,10 @@ export type RemoteMainRun = (target: string, args: readonly string[], stdin: str
   | { ok: true; code: number; stdout: string; stderr: string }
   | { ok: false; why: string; sent: false | 'unknown' };
 
-/** The remote side runs the installed `team` from the user's own bin folders, as the alarm pull does. */
+/** Prefer the maintained Node package when both install methods exist. Bun's bin still
+ * supplies the interpreter and the fallback TeamCLI on Bun-only machines. */
 export function remoteMainCommandLine(args: readonly string[]): string {
-  return `PATH="$HOME/.bun/bin:$HOME/.local/bin:$PATH" team remote-main ${args.map(shellWord).join(' ')}`;
+  return `PATH="$HOME/.local/node/bin:$HOME/.bun/bin:$HOME/.local/bin:$PATH" team remote-main ${args.map(shellWord).join(' ')}`;
 }
 
 /** The exact ssh argv for one call: batch mode (never a prompt), a bounded connect, one command. */

@@ -34,7 +34,7 @@ import { leadKeyFingerprint } from '../src/remote-main/lead.ts';
 import { leadInboxId } from '../src/remote-main/lead-origin.ts';
 import { pulledMessageId, pullMainOutbox, REMOTE_PULL_RULE } from '../src/remote-main/pull.ts';
 import { remoteMainPath, verifyRemoteMain } from '../src/remote-main/record.ts';
-import { remoteMainSshArgv, remoteSendArgs, type RemoteMainRun } from '../src/remote-main/route.ts';
+import { remoteMainCommandLine, remoteMainSshArgv, remoteSendArgs, type RemoteMainRun } from '../src/remote-main/route.ts';
 import { REMOTE_MAIN_FROM } from '../src/send/admit.ts';
 import { readRecord } from '../src/send/record.ts';
 import { emptySession, updateState } from '../src/state.ts';
@@ -42,7 +42,9 @@ import { fake } from './send-native-fixtures.ts';
 import { seatOwner, type FakeStore } from './helpers/owner-seat.ts';
 import { testIo, type TestIo } from './helpers.ts';
 import { defaultMachineName } from '../src/client/owner-pin.ts';
-import { intoRegistry } from './helpers/registry-team.ts';
+import { intoRegistry, underRegistry } from './helpers/registry-team.ts';
+import { writeTeamText } from '../src/file/team-text.ts';
+import { readTeamConfig } from '../src/file/team-config.ts';
 
 const NOW = new Date('2026-11-27T10:00:00.000Z');
 const MAC = defaultMachineName();
@@ -265,7 +267,50 @@ describe('admission of the main orchestrator of another machine', () => {
   });
 });
 
+test('SSH import by team id keeps a signed message when the stored workspace landing is invalid', async () => {
+  const s = server();
+  await allow(s);
+  const file = join(s.root, '.agents', 'team.yaml');
+  const bad = readFileSync(file, 'utf8').replace('  mode: shared', '  mode: shared\n  path: .agents/worktrees/{task}');
+  intoRegistry(s.root, s.home);
+  expect(writeTeamText(file, bad, { home: s.home, source: 'registry' }).ok).toBe(true);
+  await underRegistry(async () => {
+    expect(readTeamConfig(s.root, { home: s.home })).toMatchObject({
+      ok: false, errors: expect.arrayContaining([expect.objectContaining({ message: expect.stringContaining('puts worktrees inside') })]),
+    });
+    const main = { entity: 'acme', seat: 'chief', team: 'acme', machine: MAC };
+    const io = sshIo(s.home);
+    io.stdin = () => 'workspace recovery from the Mac';
+    io.env.TEAMCLI_SEND_HOST = '0';
+    const host = fake({ root: s.root, dir: join(s.root, '.agents'), sockets: join(s.home, 'sockets'), home: s.home, cleanup: () => {} });
+    const args = remoteSendArgs(main, `lead@${teamIdOf(s.root)}`, { json: false });
+    await runRemoteMain(args, io, { home: s.home, now: () => NOW, ownerSeatStore: s.store, sendHost: host });
+    expect(io.err, io.out).toContain("kept in lead's inbox");
+    const drop = seatDropDir(s.root, 'web', 'lead');
+    const ids = readdirSync(drop).filter((name) => /^[0-9a-f-]{36}$/.test(name));
+    expect(ids).toHaveLength(1);
+    expect(readRecord(join(drop, ids[0]!), ids[0]!)).toMatchObject({
+      ok: true, record: { payload: { from: REMOTE_MAIN_FROM, body: expect.stringContaining('workspace recovery from the Mac') } },
+    });
+  });
+});
+
 describe('the Mac side', () => {
+  test('the SSH command prefers the maintained Node installation and keeps Bun as a fallback', () => {
+    const home = base();
+    const node = join(home, '.local', 'node', 'bin');
+    const bun = join(home, '.bun', 'bin');
+    for (const [folder, build] of [[node, 'current'], [bun, 'stale']] as const) {
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(join(folder, 'team'), `#!/bin/sh\nprintf '%s\\n' '${build}' "$@"\n`, { mode: 0o700 });
+    }
+    const command = remoteMainCommandLine(['send', 'lead@web']);
+    const run = () => execFileSync('/bin/sh', ['-c', command], { env: { HOME: home, PATH: '/usr/bin:/bin' }, encoding: 'utf8' });
+    expect(run()).toBe('current\nremote-main\nsend\nlead@web\n');
+    rmSync(join(node, 'team'));
+    expect(run()).toBe('stale\nremote-main\nsend\nlead@web\n');
+  });
+
   test('a send to a team of the other machine is one ssh call with the exact argv; nothing else is run', async () => {
     const m = mac();
     const calls: { target: string; args: readonly string[]; stdin: string }[] = [];
@@ -283,7 +328,7 @@ describe('the Mac side', () => {
     expect(remoteSendArgs({ entity: 'acme', seat: 'chief', team: 'acme', machine: MAC }, 'helper@web', { subject: 'the release', json: false })).toEqual(expected);
     expect(remoteMainSshArgv('acme@server', expected)).toEqual([
       '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', 'acme@server',
-      `PATH="$HOME/.bun/bin:$HOME/.local/bin:$PATH" team remote-main send helper@web --entity acme --as chief@acme --from-machine ${MAC} --stdin --subject 'the release'`,
+      `PATH="$HOME/.local/node/bin:$HOME/.bun/bin:$HOME/.local/bin:$PATH" team remote-main send helper@web --entity acme --as chief@acme --from-machine ${MAC} --stdin --subject 'the release'`,
     ]);
     expect(io.out).toContain('helper: delivered (drop)');
     expect(io.err).toContain('through machine server over ssh');

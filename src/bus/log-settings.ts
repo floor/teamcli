@@ -15,7 +15,7 @@ import { projectIdOfTeam } from '../dev_mode.ts';
 import { entitiesPath } from '../entities.ts';
 import { isNoRepository } from '../file/load.ts';
 import { grantsDir } from '../grant.ts';
-import { readTeamConfig } from '../file/team-config.ts';
+import { readTeamConfigForMail } from '../file/team-config.ts';
 import type { Problem, TeamFile } from '../file/types.ts';
 import { EVENT_SEGMENT_BYTES, loadAndResolvePolicyChain } from '../policy/index.ts';
 import { projectsFile } from '../registry/projects.ts';
@@ -183,7 +183,7 @@ function resolveEventLogSettings(
 ): EventLogSettings {
   let loaded;
   try {
-    loaded = readTeamConfig(root, { home });
+    loaded = readTeamConfigForMail(root, { home });
   } catch (error) {
     return {
       segmentBytes: EVENT_SEGMENT_BYTES,
