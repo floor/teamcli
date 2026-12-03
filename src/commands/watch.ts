@@ -26,7 +26,7 @@ import type { Seat, TeamFile } from '../file/types.ts';
 import { sameFolder } from '../send/record.ts';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { chmodSync, mkdirSync, unlinkSync, writeFileSync } from '../host/guarded-fs.ts';
-import { homedir } from 'node:os';
+import { homedir, uptime } from 'node:os';
 import { join } from 'node:path';
 import { agentList, agentStatus, evictHerdrAgentList, evictHerdrPaneProcessInfo, foregroundArgv0, PANE_WINDOW, paneForeground, paneProcessInfoAsync, paneProcesses, paneProcessesOf, paneRead, paneReadAsync, reportDisplayAgent, SIDEBAR_TTL_CAP_MS, workspaceRename, type PaneProcesses } from '../herdr.ts';
 import { sidebarPolicy } from '../settings/sidebar-policy.ts';
@@ -179,6 +179,7 @@ export {
 export type WatchSources = {
   live(session: string, team: TeamFile): Live | null;
   machine(root: string): Machine;
+  machineBootAt?(): number | undefined;
   // The approval store's one snapshot per pass: the drift line, the watch and
   // budget values in force and the checks all derive from it, so no later read
   // in the same pass can disagree with the first.
@@ -470,6 +471,11 @@ export const realWatchSources: WatchSources = {
   // identity and the foreground names, and its panes rotate from the cursor a cut left.
   liveAsync: (session, team, options) => liveAsync(session, team, options),
   machine: readMachine,
+  machineBootAt: () => {
+    const seconds = uptime();
+    // Node reports uptime in whole seconds on some hosts. Use the earlier bound.
+    return seconds > 0 ? Date.now() - (seconds + 1) * 1000 : undefined;
+  },
   machineAsync: (root, options) => readMachineAsync(root, options),
   standing: standingSource(homedir()),
   readChecks: (standing, team, now) => runChecksOf(standing, team, now),
@@ -1640,7 +1646,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           machineAccounts,
           signing,
           continuityIds,
-          team, state, machine, now, memory,
+          team, state, machine, now, memory, machineBootAt: sources.machineBootAt?.(),
           live: { ...live, limits: (seat) => limitContextOf(dir, session, seat, now) },
           queueDepths,
           queueBacklog,

@@ -35,7 +35,9 @@ export const BOOT_WINDOW_MS = 120_000;
 /** How many passes try one undelivered notice before it is logged and dropped. */
 export const NOTICE_TRIES = 3;
 
-export type StuckCause = 'unsent' | 'dialog' | 'login' | 'limit' | 'api-error' | 'exited';
+export type StuckCause = 'unsent' | 'dialog' | 'login' | 'limit' | 'api-error' | 'exited' | 'machine-restart';
+
+const CLI_ABSENT: ReadonlySet<StuckCause> = new Set(['exited', 'machine-restart']);
 
 export type SeatReading =
   | { kind: 'off' }
@@ -53,14 +55,16 @@ export function seatReadingOf(
   recordedPaneRunsCli?: (seat: string) => boolean,
 ): SeatReading {
   if (seat.stopped || seat.parked) return { kind: 'off' };
-  const exited: SeatReading = { kind: 'stuck', cause: 'exited', text: 'its CLI has exited' };
+  const absent: SeatReading = seat.machineRestarted === true
+    ? { kind: 'stuck', cause: 'machine-restart', text: 'has not returned since the machine restarted' }
+    : { kind: 'stuck', cause: 'exited', text: 'its CLI has exited' };
   if (!seat.running) {
     if (!seat.herdr || (seat.recorded !== 'ready' && seat.recorded !== 'named')) return { kind: 'other' };
     // Herdr can list a seat's CLI on its recorded pane without the seat's name (after a restore):
     // the pass found no agent by name, but a CLI is there, so nothing has exited.
-    return recordedPaneRunsCli?.(seat.name) === true ? { kind: 'other' } : exited;
+    return recordedPaneRunsCli?.(seat.name) === true ? { kind: 'other' } : absent;
   }
-  if (seat.identity === 'gone') return exited;
+  if (seat.identity === 'gone') return absent;
   const screen = seat.screen;
   switch (screen.kind) {
     case 'permission':
@@ -205,7 +209,7 @@ function stepPhase(entry: SeatEntry | undefined, reading: SeatReading, now: numb
       }
       const same = entry?.stuck?.cause === reading.cause ? entry.stuck : undefined;
       // A seat that came back from an exit starts afresh: its restart is not a finished turn.
-      const turnFrom = reading.cause === 'exited' ? undefined : entry?.turnFrom;
+      const turnFrom = CLI_ABSENT.has(reading.cause) ? undefined : entry?.turnFrom;
       return {
         phase: 'stuck',
         ...(turnFrom === undefined ? {} : { turnFrom }),
@@ -365,7 +369,7 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
       const current = readings.get(name);
       if (current?.kind !== 'stuck' || current.cause !== 'unsent') return false;
     }
-    const confirm = one.stuck.cause === 'exited' ? EXITED_CONFIRM_MS : STUCK_CONFIRM_MS;
+    const confirm = CLI_ABSENT.has(one.stuck.cause) ? EXITED_CONFIRM_MS : STUCK_CONFIRM_MS;
     if (input.now - one.stuck.since >= confirm) return true;
     dueAt(one.stuck.since + confirm);
     return false;
@@ -422,7 +426,7 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
       const due: Due = {
         seat: name,
         key: `stuck:${name}:${stuck.cause}:${String(stuck.since)}`,
-        line: `${name} is stuck since ${clock(stuck.since)}: ${stuck.text}.${restart === '' ? '' : ` ${restart}`}`,
+        line: stuck.cause === 'machine-restart' ? `${name} ${stuck.text}.` : `${name} is stuck since ${clock(stuck.since)}: ${stuck.text}.${restart === '' ? '' : ` ${restart}`}`,
         mark: (entry) => { if (entry.stuck !== undefined) entry.stuck.told = true; },
       };
       // A lead is never told about itself: its own trouble goes to the main orchestrator.
@@ -436,7 +440,7 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
 
   const leadReading = readings.get(input.lead);
   const leadDown = input.lead === '' || leadReading === undefined || leadReading.kind === 'off'
-    || (leadReading.kind === 'stuck' && leadReading.cause === 'exited');
+    || (leadReading.kind === 'stuck' && CLI_ABSENT.has(leadReading.cause));
   const here: NoticeTarget = { root: input.root, session: input.session, seat: input.lead };
   const settle = (group: readonly Due[], ok: boolean, why: string): void => {
     for (const due of group) {

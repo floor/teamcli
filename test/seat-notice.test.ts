@@ -755,3 +755,14 @@ describe('one quota wall is one notice', () => {
     expect(w.sent).toEqual([]);
   });
 });
+
+test('a seat missing since machine restart is reported without a CLI exit or a restart instruction', async () => {
+  const w = world();
+  const missing = seat('a', { running: false, machineRestarted: true });
+  await w.at(T0, [seat('lead'), missing]);
+  await w.at(T0 + EXITED_CONFIRM_MS, [seat('lead'), missing]);
+  expect(w.sent).toHaveLength(1);
+  expect(w.sent[0]!.body).toContain('a has not returned since the machine restarted');
+  expect(w.sent[0]!.body).not.toContain('its CLI has exited');
+  expect(w.sent[0]!.body).not.toContain('team restart a');
+});
