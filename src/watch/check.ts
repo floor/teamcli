@@ -22,7 +22,13 @@ import type { QueueDepths } from '../queues.ts';
 
 // A report says what is. The model and launcher reports also name the restart; a report never
 // starts a seat. `to` is who can act on it.
-export type Report = { key: string; text: string; to: 'operator' | 'owner' | 'orchestrator' };
+export type Report = {
+  key: string;
+  text: string;
+  to: 'operator' | 'owner' | 'orchestrator';
+  /** A limit-screen notice's reset instant, or null when the screen names no usable reset. */
+  tokenResetAt?: number | null;
+};
 
 // The one exclusive reading of a seat's screen and herdr status: a seat at a permission prompt is
 // never also merely idle. `permission` covers a permission or trust screen; `question` a question
