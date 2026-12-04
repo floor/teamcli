@@ -289,10 +289,12 @@ describe('team wait ci', () => {
     let n = 0;
     const s = sources(home, {
       github: (_via, _cwd, args) => {
-        if (args[0] !== 'pr' || args[1] !== 'checks') return { code: 1, stdout: '', stderr: 'unexpected' };
+        if (args[0] !== 'pr' || args[1] !== 'view' || args.at(-1) !== 'headRefOid,statusCheckRollup') return { code: 1, stdout: '', stderr: 'unexpected' };
         n += 1;
-        const bucket = n < 2 ? 'pending' : 'pass';
-        return { code: n < 2 ? 8 : 0, stdout: JSON.stringify([{ name: 'test', bucket }]), stderr: '' };
+        return { code: 0, stdout: JSON.stringify({
+          headRefOid: 'a'.repeat(40),
+          statusCheckRollup: [{ name: 'test', status: n < 2 ? 'IN_PROGRESS' : 'COMPLETED', conclusion: n < 2 ? null : 'SUCCESS' }],
+        }), stderr: '' };
       },
       sleep: async () => {},
     });

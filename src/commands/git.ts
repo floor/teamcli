@@ -86,6 +86,19 @@ function entityOf(home: string, cwd: string): string | null {
   return withIdentity.length === 1 ? withIdentity[0]! : null;
 }
 
+/** A cache scope for reads that team gh performs under the same entity credential selection.
+ *  None when identity selection fails. This reads the declaration, never the secret. */
+export function githubReadScope(home: string, cwd: string): string | null {
+  try {
+    const entity = entityOf(home, cwd);
+    if (entity === null) return null;
+    const identity = identityFor(home, entity);
+    return 'why' in identity ? null : JSON.stringify([entity, identity.account, identity.keychain, identity.secret]);
+  } catch {
+    return null;
+  }
+}
+
 /** Why a git command is refused, or null. */
 export function gitRefusal(verb: string, args: readonly string[], branch: string | null): string | null {
   if (!['push', 'fetch', 'pull'].includes(verb)) return `team git runs push, fetch and pull only; plain git does the rest`;

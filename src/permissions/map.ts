@@ -83,7 +83,11 @@ function buildGates(): Record<string, Gate> {
     },
     'wait:ci': {
       kind: 'owner-or-own-team',
-      why: 'the only verb: a seat of this team records one CI wait and starts its watcher; the owner and any other caller are refused by the command itself',
+      why: 'a seat of this team records one CI wait and starts its watcher; the owner and any other caller are refused by the command itself',
+    },
+    'wait:ci-lane': {
+      kind: 'team-read',
+      why: 'checks the configured hosted lane for an exact pull request head and reads the nightly stop; it does not merge or write to GitHub',
     },
     git: {
       kind: 'owner-or-own-team',

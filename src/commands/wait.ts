@@ -30,9 +30,13 @@ import {
   type CiWait,
   type ProcessProbe,
 } from '../ci/wait-record.ts';
-import { parseChecks, realSpawnWatcher, watchCi } from '../ci/wait.ts';
+import { type GitHubRun } from '../ci/github-read.ts';
+import { COMMIT_SHA, readPrChecks } from '../ci/pr-checks.ts';
+import { realSpawnWatcher, watchCi } from '../ci/wait.ts';
+export type { GitHubRun } from '../ci/github-read.ts';
 
 export const USAGE = `Usage: team wait ci <pr> [--repo <owner/name>]
+       team wait ci-lane <pr> <full-head-sha>
 
 Tells this seat once when CI ends on one pull request, pass or fail, without a
 turn spent waiting. A detached watcher reads the PR's checks once a minute
@@ -43,12 +47,15 @@ shows the seat as waiting on CI. A second wait on the same PR reuses the first.
 GitHub is read through team gh where the entity's identity applies, otherwise
 through this seat's own gh login; with neither, the wait is refused at once.
 
+The material ci-lane command checks a proposed local merge. It reads the exact
+head's gate log and approvals and refuses while the nightly on next is red.
+On the daemon that hosts material, ci-lane.json in the machine config folder
+enables the lane. Set root to the absolute material checkout and rules to the
+absolute fast-lane-rules.json from Floor docs, beside fast-lane-measure.ts.
+
 Exits 0 when the wait runs or an earlier one is reused, 1 when it is refused,
 2 when the invocation can't be read.
 `;
-
-/** One GitHub command's answer. */
-export type GitHubRun = (via: 'team-gh' | 'gh', cwd: string, args: readonly string[]) => { code: number; stdout: string; stderr: string };
 
 export type WaitSources = {
   home: string;
@@ -108,27 +115,28 @@ function inCheckout(folder: string): boolean {
 }
 
 /** The PR as GitHub names it, read through the first route that has a working login. */
-function resolvePr(github: GitHubRun, cwd: string, pr: number, repo: string | undefined): { ok: true; via: 'team-gh' | 'gh'; repo: string; pr: number; url: string } | { ok: false; why: string } {
-  const view = ['pr', 'view', String(pr), '--json', 'number,url', ...(repo === undefined ? [] : ['--repo', repo])];
+async function resolvePr(github: GitHubRun, cwd: string, pr: number, repo: string | undefined): Promise<{ ok: true; via: 'team-gh' | 'gh'; repo: string; pr: number; url: string; head?: string } | { ok: false; why: string }> {
+  const view = ['pr', 'view', String(pr), '--json', 'number,url,headRefOid', ...(repo === undefined ? [] : ['--repo', repo])];
   let via: 'team-gh' | 'gh' = 'team-gh';
-  let read = github('team-gh', cwd, view);
+  let read = await github('team-gh', cwd, view);
   if (read.code !== 0 && NO_IDENTITY.test(read.stderr)) {
     via = 'gh';
-    const auth = github('gh', cwd, ['auth', 'status']);
+    const auth = await github('gh', cwd, ['auth', 'status']);
     if (auth.code !== 0) {
       return { ok: false, why: 'this seat has no working GitHub login: no entity GitHub identity applies to this folder and gh auth status fails; nothing is waited on' };
     }
-    read = github('gh', cwd, view);
+    read = await github('gh', cwd, view);
   }
   if (read.code !== 0) {
     return { ok: false, why: `the pull request could not be read (${firstLine(read.stderr) || `exit ${String(read.code)}`}); nothing is waited on` };
   }
   try {
-    const parsed = JSON.parse(read.stdout) as { number?: unknown; url?: unknown };
+    const parsed = JSON.parse(read.stdout) as { number?: unknown; url?: unknown; headRefOid?: unknown };
     const url = typeof parsed.url === 'string' ? parsed.url : '';
     const found = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)$/.exec(url);
     if (found === null || typeof parsed.number !== 'number') return { ok: false, why: 'GitHub named no pull request; nothing is waited on' };
-    return { ok: true, via, repo: found[1]!, pr: parsed.number, url };
+    const head = typeof parsed.headRefOid === 'string' && COMMIT_SHA.test(parsed.headRefOid) ? parsed.headRefOid : undefined;
+    return { ok: true, via, repo: found[1]!, pr: parsed.number, url, ...(head === undefined ? {} : { head }) };
   } catch {
     return { ok: false, why: 'GitHub answered with something that is not a pull request; nothing is waited on' };
   }
@@ -138,10 +146,16 @@ function resolvePr(github: GitHubRun, cwd: string, pr: number, repo: string | un
 async function runWatcher(id: string, io: Io, sources: WaitSources): Promise<number> {
   const wait = readCiWait(sources.home, id);
   if (wait === null) return refuse(io, `no wait ${id} is recorded`);
+  let head = wait.head;
   const result = await watchCi({
     read: async () => {
-      const got = sources.github(wait.via, wait.cwd, ['pr', 'checks', String(wait.pr), '--repo', wait.repo, '--json', 'name,bucket']);
-      return parseChecks(got.code, got.stdout, got.stderr);
+      const snapshot = await readPrChecks({
+        home: sources.home, via: wait.via, cwd: wait.cwd, github: sources.github,
+        now: () => sources.now().getTime(), repo: wait.repo, pr: wait.pr,
+        ...(head === undefined ? {} : { expectedHead: head }),
+      });
+      if (snapshot.ok) head = snapshot.head;
+      return snapshot;
     },
     sleep: sources.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
     now: () => sources.now().getTime(),
@@ -158,7 +172,22 @@ export async function runWait(argv: string[], io: Io, sources: WaitSources = rea
   const args = readArgs(argv, ['repo', 'run'], []);
   if (args.error) return usage(io, args.error);
   const subcommand = args.rest[0];
-  if (subcommand !== 'ci') return usage(io, 'name what to wait on: ci');
+  if (subcommand === 'ci-lane') {
+    const [, number, head] = args.rest;
+    if (args.rest.length !== 3 || number === undefined || head === undefined || !/^[1-9][0-9]{0,8}$/.test(number) || !COMMIT_SHA.test(head)
+      || args.values.repo !== undefined || args.values.run !== undefined) return usage(io, 'use team wait ci-lane <pr> <full-head-sha>');
+    const { ciLaneMergeGate } = await import('../ci/lane-runtime.ts');
+    let why: string | null;
+    try {
+      why = await ciLaneMergeGate({ home: sources.home, cwd: io.cwd, via: 'team-gh', github: sources.github,
+        now: () => sources.now().getTime(), pr: Number(number), head: head.toLowerCase() });
+    } catch { why = 'the CI lane could not be read'; }
+    if (why !== null) return refuse(io, why);
+    io.stdout(`team wait ci-lane: #${number} at ${head} passes the lane gate\n`);
+    // exit: wait.lane-green
+    return 0;
+  }
+  if (subcommand !== 'ci') return usage(io, 'name what to wait on: ci or ci-lane');
   const runId = args.values.run;
   if (runId !== undefined) return runWatcher(runId, io, sources);
   if (args.rest.length !== 2) return usage(io, 'name one pull request: team wait ci <pr>');
@@ -187,7 +216,7 @@ export async function runWait(argv: string[], io: Io, sources: WaitSources = rea
   // GitHub is read from the folder the seat runs in when that is a checkout (its remote names the
   // repository), and from the team's own root otherwise, such as the lobby.
   const cwd = inCheckout(io.cwd) ? io.cwd : root;
-  const pr = resolvePr(sources.github, cwd, Number(prText), repo);
+  const pr = await resolvePr(sources.github, cwd, Number(prText), repo);
   if (!pr.ok) return refuse(io, pr.why);
   const label = `#${String(pr.pr)} (${pr.repo})`;
   const nowMs = sources.now().getTime();
@@ -211,6 +240,7 @@ export async function runWait(argv: string[], io: Io, sources: WaitSources = rea
   const wait: CiWait = {
     v: 1, id, root, session: team.session, seat: caller.name, project: team.project, cwd,
     via: pr.via, repo: pr.repo, pr: pr.pr, url: pr.url, started: new Date(nowMs).toISOString(),
+    ...(pr.head === undefined ? {} : { head: pr.head }),
   };
   writeCiWait(sources.home, wait);
   const watcher = sources.spawnWatcher(wait);

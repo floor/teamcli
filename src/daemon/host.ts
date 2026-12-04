@@ -2795,7 +2795,11 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
         const [{ sendDaemonDirect }, { realHost }] = await Promise.all([import('../reminder/direct-send.ts'), import('../commands/send.ts')]);
         send = (context, request) => sendDaemonDirect(context, request, { ...realHost, home });
       }
-      await ciWaitTick({ home, now: now(), hosted: input.reminderHosted ?? routes.map((route) => route.root), send, log: (line) => logLine(line) });
+      const hosted = input.reminderHosted ?? routes.map((route) => route.root);
+      const log = (line: string) => logLine(line);
+      await ciWaitTick({ home, now: now(), hosted, send, log });
+      const { ciLaneBeat } = await import('../ci/lane-runtime.ts');
+      await ciLaneBeat({ home, now: now(), hosted, send, log });
     })()
       .catch((error: unknown) => {
         logLine(`ci waits: the beat failed — ${messageOf(error)}`);
