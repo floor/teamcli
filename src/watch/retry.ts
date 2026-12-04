@@ -115,6 +115,8 @@ export type RetryScene = {
   /** How one fallback async screen read is bounded in this pass (or the options directly).
    *  Absent in direct test scenes, the read uses the documented per-read timeout. */
   readOptions?: ChildOptions | (() => ChildOptions | null);
+  /** The hosted read budget deferred a fresh proof. This is not a failed owner check. */
+  proofReadDeferred?(): boolean;
   /** The watch's own pane: never typed into. */
   ownPane: string | null;
   sources: RetrySources;

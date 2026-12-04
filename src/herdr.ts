@@ -118,18 +118,39 @@ function run(args: string[], session?: string): unknown {
 const SYNC_READ_LIMIT_MS = 10_000;
 let syncReadLimitMs = SYNC_READ_LIMIT_MS;
 
-const syncReadBudget = new AsyncLocalStorage<() => number | null>();
+const syncReadBudget = new AsyncLocalStorage<{ remaining: () => number | null; charge?: (ms: number, timedOut: boolean) => void }>();
 
 /** Bounds fresh terminal reads in one hosted watch's recovery work, including reads made by
  *  nested delivery and key proofs. Concurrent roots keep their own budgets. */
-export function withHerdrReadBudget<T>(remaining: () => number | null, operation: () => T): T {
-  return syncReadBudget.run(remaining, operation);
+export function withHerdrReadBudget<T>(remaining: () => number | null, operation: () => T, charge?: (ms: number, timedOut: boolean) => void): T {
+  return syncReadBudget.run({ remaining, charge }, operation);
+}
+
+/** A recovery proof can span the CLI's normal redraw waits. Charge only time inside
+ * synchronous terminal reads so an Enter still gets a fresh proof after its wait. */
+export function herdrRecoveryReadBudget(budgetMs: number, timeoutMs: number, signal?: AbortSignal) {
+  let remaining = budgetMs;
+  let deferred = false;
+  return {
+    take(): number | null {
+      if (signal?.aborted || remaining < 1) {
+        deferred = true;
+        return null;
+      }
+      return Math.min(remaining, timeoutMs);
+    },
+    charge(ms: number, timedOut = false): void {
+      remaining -= ms;
+      if (timedOut || remaining < 1) deferred = true;
+    },
+    cut: () => deferred || signal?.aborted === true,
+  };
 }
 
 function syncReadTimeout(limit: number): number {
   const available = syncReadBudget.getStore();
   if (available === undefined) return limit;
-  const left = available();
+  const left = available.remaining();
   if (left === null || left < 1) throw new HerdrDirectTimeout();
   return Math.min(limit, Math.floor(left));
 }
@@ -148,11 +169,31 @@ export function fallbackBudgetMs(limitMs: number, elapsedMs: number): number | n
 }
 
 function runMeasured(args: string[], session?: string): unknown {
+  const read = directRequestOf(args) !== null;
+  return read ? measureSyncRead(() => runWithinLimit(args, session, true)) : runWithinLimit(args, session, false);
+}
+
+function measureSyncRead<T>(operation: () => T): T {
+  const charge = syncReadBudget.getStore()?.charge;
+  if (charge === undefined) return operation();
+  const started = performance.now();
+  let timedOut = false;
+  try {
+    return operation();
+  } catch (error) {
+    timedOut = error instanceof HerdrDirectTimeout || (error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT';
+    throw error;
+  } finally {
+    charge(performance.now() - started, timedOut);
+  }
+}
+
+function runWithinLimit(args: string[], session: string | undefined, read: boolean): unknown {
+  const limit = read ? syncReadTimeout(syncReadLimitMs) : syncReadLimitMs;
   if (customRun) return customRun(args, session);
   // The read-only calls go over the host's socket when the CLI's own socket is certain; the
   // answer is the same `result` the CLI prints. Any other case starts the CLI, as before. The
   // two share one limit: a fallback after a socket attempt waits only for what is left of it.
-  const limit = directRequestOf(args) === null ? syncReadLimitMs : syncReadTimeout(syncReadLimitMs);
   const started = Date.now();
   const direct = traceBeatWork('terminal-host read (socket)', () => herdrDirect(args, session, limit));
   if (direct !== undefined) return direct.result;
@@ -1849,7 +1890,7 @@ export type PaneExec = (args: string[]) => string;
 // The styled read goes over the host's socket when the CLI's own socket is certain
 // (src/herdr-direct.ts): the same text, without a process start per read. An error answer throws
 // as the CLI's exit does; any other miss starts the CLI.
-const shellPaneExec: PaneExec = (args) => {
+const shellPaneExec: PaneExec = (args) => measureSyncRead(() => {
   const session = args[0] === '--session' ? args[1] : undefined;
   const limit = syncReadTimeout(SYNC_READ_LIMIT_MS);
   const started = Date.now();
@@ -1859,7 +1900,7 @@ const shellPaneExec: PaneExec = (args) => {
   const remaining = fallbackBudgetMs(limit, Date.now() - started);
   if (remaining === null) throw new HerdrDirectTimeout();
   return traceBeatWork('terminal-host pane read (sync)', () => execFileSync('herdr', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: remaining }));
-};
+});
 let paneExec: PaneExec = shellPaneExec;
 
 /** Swaps the process call paneRead makes; null restores the real one. */

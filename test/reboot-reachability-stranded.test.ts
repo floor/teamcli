@@ -283,9 +283,10 @@ function restartedOwner(): TypedPaneSources {
   };
 }
 
-async function pass(at: Fixture, nowMs: number, owner: TypedPaneSources, lines: string[], said: string[]): Promise<void> {
+async function pass(at: Fixture, nowMs: number, owner: TypedPaneSources, lines: string[], said: string[], proofDeferred?: () => boolean): Promise<void> {
   const scene = buildScene(at, new Date(nowMs), lines);
   scene.sources.keyOwner = owner;
+  if (proofDeferred !== undefined) scene.proofReadDeferred = proofDeferred;
   scene.say = (text) => { said.push(text); };
   await wakeUnreadDrops(scene, { unreadAfter: 600 });
 }
@@ -399,6 +400,23 @@ describe('a stranded Claude seat rolls its active root back to dark', () => {
     expect(rollback).toBeDefined();
     expect(rollback).toContain(SEAT);
     expect(rollback).toContain('the shell is not the recorded shell');
+    expect(lines).toEqual([]);
+    clearStranded(at.root);
+  });
+
+  test('a read budget cut does not strand a seat or roll its active root dark', async () => {
+    const at = setupRoot();
+    clearStranded(at.root);
+    writeStamped(at, MSG_ID);
+    const lines: string[] = [];
+    const said: string[] = [];
+    const t0 = Date.now() + 1_000;
+    const owner = { ...restartedOwner(), agents: () => null };
+    for (const elapsed of [0, 60_000, 150_000, 240_000, STRANDED_ROLLBACK_MS + 1_000]) {
+      await pass(at, t0 + elapsed, owner, lines, said, () => true);
+    }
+    expect(floorState(at.root, at.home).kind).toBe('active');
+    expect(said.some(line => line.includes('rolled back to dark'))).toBe(false);
     expect(lines).toEqual([]);
     clearStranded(at.root);
   });

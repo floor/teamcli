@@ -18,6 +18,11 @@ import { registerOwnerSeat, type OwnerSeatKeyStore } from '../src/client/owner-s
 import { runOwnerSpend, verdictLine } from '../src/client/owner-spend.ts';
 import { revokePinnedGrant } from '../src/client/pinned-grant.ts';
 import { newClientKeyPair, readClientPrivateKey, writeClientKeyFiles } from '../src/client/records.ts';
+import { readArgs } from '../src/args.ts';
+import { runPlacedSeatGrant } from '../src/commands/grant-placed-seat.ts';
+import { placedSeatGrantAdmits, placedSeatGrantFolder } from '../src/permissions/placed-seat-grant-runtime.ts';
+import type { PlacedSeatIdentity } from '../src/permissions/placed-seat-grant.ts';
+import { readTeamConfigForMail } from '../src/file/team-config.ts';
 import { runClient } from '../src/commands/client.ts';
 import { writePolicySet } from '../src/policy/sources.ts';
 import { keyOf, keyState, signDomain, type Json } from '../src/store/keys.ts';
@@ -373,4 +378,77 @@ describe('a general grant signed by the pinned signer', () => {
     writeFileSync(path, whole);
     expect(door(g).kind).toBe('admitted');
   });
+});
+
+test('pinned placed-seat grant spends one signed request and enforces fresh placement and revocation', () => {
+  const mac = signerMachine();
+  const m = sharedMachine(mac.exported);
+  const home = m.homes.floor!;
+  const root = repo(home);
+  writeFileSync(join(home, '.config', 'team', 'entities.yaml'), `floor:\n  roots:\n    - ${root}\n`);
+  mkdirSync(join(root, '.agents'));
+  writeFileSync(join(root, '.agents', 'team.yaml'), `format: 1
+project: acme
+entity: floor
+session: acme
+operator: lead
+workspace:
+  mode: shared
+seats:
+  - { role: orchestrator, name: lead, cli: claude-code, vendor: anthropic, model: Claude Opus, version: "5.5", launch: claude, leads: true }
+`);
+
+  let subject: PlacedSeatIdentity = { entity: 'floor', team: '2a5dd97c3b0a', agent: 'agt_0123456789ab',
+    session: 'acme', pane: 'p1', seat: 'lead', process: { pid: 321, started: 100 } };
+  const saved = subject;
+  const store = fakeStore();
+  const line = ['--placed-seat', 'lead@acme', '--entity', 'floor', '--ops', 'init,up,add,remove'];
+  const run = (...tail: string[]) => {
+    const io = testIo(home, { kind: 'unplaced', reason: 'outside herdr', pinned: true });
+    const argv = [...line, ...tail];
+    const args = readArgs(argv, ['placed-seat', 'entity', 'ops', 'approval'], ['request', 'dry-run']);
+    return { exit: runPlacedSeatGrant(argv, args, io, { home, subject: () => subject }), io };
+  };
+  const request = run('--request');
+  expect(request.exit, request.io.err).toBe(0);
+  const id = /request (oa_[0-9a-f]{24})/.exec(request.io.out)?.[1] ?? '';
+  const file = ownerRequestFile(home, id, store, new Date());
+  if (!file.ok) throw new Error(file.why);
+  setOwnerStateRootsForTests(SUITE_OWNER_STATE_ROOTS);
+  const signed = signCarriedRequest(mac.home, file.file, mac.store, new Date(), (record) => {
+    const card = ownerActionCard(record.params);
+    expect(card.change).toContain('init, up, add, remove');
+    expect(card.change).toContain(root);
+    const answered = approveOwnerAction(mac.home, record.request_id, 'oui', mac.store, new Date());
+    return answered.ok ? { ok: true } : answered;
+  }, localOwnerSeatFingerprint(mac.home, new Date()));
+  if (!signed.ok || signed.kind !== 'answered') throw new Error(signed.ok ? 'waiting' : signed.why);
+  m.use('floor');
+  const accepted = acceptCarriedAnswer(home, signed.file, store, new Date());
+  if (!accepted.ok) throw new Error(accepted.why);
+  subject = { ...saved, pane: 'p9' };
+  expect(run('--approval', id).exit).toBe(1);
+  subject = saved;
+  const applied = run('--approval', id);
+  expect(applied.exit, applied.io.err).toBe(0);
+  expect(run('--approval', id).exit).toBe(0);
+  const grantId = `sg_${id.slice(3)}`;
+  const grantPath = join(placedSeatGrantFolder(home), `${grantId}.json`);
+  expect(readFileSync(grantPath, 'utf8')).toContain(id);
+
+  const loaded = readTeamConfigForMail(root, { home });
+  expect(loaded.ok, loaded.ok ? '' : JSON.stringify(loaded.errors)).toBe(true);
+  const io = testIo(root, AGENT);
+  const admits = () => placedSeatGrantAdmits({ home, io, entity: 'floor', root, cwd: root, op: 'up' }, () => subject);
+  expect(admits()).toBe(true);
+  subject = { ...saved, agent: 'agt_0123456789ac' };
+  expect(admits()).toBe(false);
+  subject = saved;
+
+  expect(revokePinnedGrant(home, grantId, new Date(), UID + 1).ok).toBe(false);
+  expect(revokePinnedGrant(home, grantId, new Date(), UID).ok).toBe(true);
+  // A stale rules file or a copied grant proof cannot overrule the protected revocation.
+  writeFileSync(join(root, 'stale-rules.txt'), 'Your placed-seat grant covers team up for entity floor.\n');
+  expect(admits()).toBe(false);
+  expect(run('--approval', id).exit).toBe(1);
 });

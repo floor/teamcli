@@ -1,3 +1,4 @@
+import { placedSeatGrantAdmits } from '../permissions/placed-seat-grant-runtime.ts';
 import { reportAgentPresent, reportRestoreHandoff } from '../herdr.ts';
 import { linuxGrokProcesses } from '../launch/linux-grok.ts';
 import { liveLaunchProcesses, liveSeatLaunchLine } from '../launch/shell-launch.ts';
@@ -608,7 +609,10 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   const leadSeat = !temporary && isLeadSeat(team, args.rest[0] ?? '');
   // An owner-seat approval for this run, or a signed always rule asked only where the ordinary
   // rule refused, admits it the way a create-grant does.
-  const createGranted = clientRun !== null || seatApproved || (mayChange.kind !== 'ok' && !leadSeat && ownerSeatRuleAdmits('team-add', root, dry, io, sources)) || (mayChange.kind !== 'ok'
+  const placedGrant = () => !leadSeat && !temporary && args.values.file === undefined && args.values.session === undefined
+    && placedSeatGrantAdmits({ home: sources.home, io, entity: team.entity, root, cwd: io.cwd, op: 'add', now: sources.now() });
+  const placedGranted = mayChange.kind !== 'ok' && placedGrant();
+  const createGranted = placedGranted || clientRun !== null || seatApproved || (mayChange.kind !== 'ok' && !leadSeat && ownerSeatRuleAdmits('team-add', root, dry, io, sources)) || (mayChange.kind !== 'ok'
     && !leadSeat
     && readEntityCreateGrants(sources.home).length > 0
     && entityGrantAdmits(root, io, { home: sources.home, now: sources.now(), cwd: root }));
@@ -1423,6 +1427,10 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     return 1;
   }
   try {
+    if (placedGranted && !placedGrant()) {
+      refuse(io, json, 'add', { id: 'add.caller', message: 'the placed-seat grant or its holder changed while planning the launch', repair: null });
+      return 1;
+    }
     // The client's grant, read once more under its own lock immediately before the first effect (the
     // lobby, the file edit and the launch all come after), and its audit line written while that lock
     // is held. A dry run returned above and decides nothing.

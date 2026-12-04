@@ -885,6 +885,10 @@ export const GRANT_OUTPUT_SCHEMA: CommandSchemaSpec = buildActionSchemaSpec({
   required: ['project', 'session', 'target'],
   properties: {
     target: { type: 'string', minLength: 1 },
+    grant_id: { type: 'string', pattern: '^sg_[0-9a-f]{24}$' },
+    subject: { type: 'object' },
+    ops: { type: 'array', items: { enum: ['init', 'up', 'add', 'remove'] } },
+    expires: { type: ['string', 'null'] },
     approved_by: { type: 'string', minLength: 1 },
     rule_id: { type: 'string', minLength: 1 },
     request: { type: 'object' },

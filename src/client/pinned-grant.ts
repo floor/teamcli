@@ -13,8 +13,9 @@ import { join } from 'node:path';
 import type { GeneralGrant } from './general-grant.ts';
 import { ownerStateOf, systemOwnerUid, type OwnerStatePlace } from './owner-pin-path.ts';
 import { readOwnerPinIn, verifyPinnedOwnerAnswer } from './owner-pin-verify.ts';
-import { carriedAnswerTimeProblem, carriedBindingProblem, carriedRequestTimeProblem, OWNER_ACTION_ID_PATTERN, OWNER_CLOCK_SKEW_MS, ownerActionRecordOf, type OwnerActionRecord } from './owner-request-record.ts';
+import { carriedAnswerTimeProblem, carriedBindingProblem, carriedRequestTimeProblem, OWNER_ACTION_ID_PATTERN, OWNER_CLOCK_SKEW_MS, ownerActionRecordOf, type OwnerAction, type OwnerActionRecord } from './owner-request-record.ts';
 import type { SignedOwnerAnswer } from './owner-signature.ts';
+import { PLACED_SEAT_GRANT_ID } from '../permissions/placed-seat-grant.ts';
 import { parsePinnedGrantWords, type PinnedGrantTerms } from './pinned-grant-words.ts';
 
 /** The team name such a request binds: a general grant is the account's, not one team's. */
@@ -66,13 +67,13 @@ const sameList = (a: readonly string[], b: readonly string[]): boolean => {
  * its id, action, account, signer and parameter hash, at a time inside its signed window. An
  * entry an interrupted write left empty or partial records nothing.
  */
-function spendRecorded(place: SharedPlace, record: OwnerActionRecord, signer: string, answeredAt: string, now: Date): boolean {
+function spendRecorded(place: SharedPlace, record: OwnerActionRecord, signer: string, answeredAt: string, now: Date, action: OwnerAction = ACTION): boolean {
   try {
-    const path = join(place.ledger, `${record.request_id}.${ACTION}`);
+    const path = join(place.ledger, `${record.request_id}.${action}`);
     const stat = lstatSync(path);
     if (!stat.isFile() || stat.uid !== place.shared.helper.uid || (stat.mode & 0o022) !== 0 || stat.size > 4096) return false;
     const entry = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
-    if (entry.request_id !== record.request_id || entry.action !== ACTION || entry.account !== place.shared.account || entry.signer !== signer || entry.params_sha256 !== record.params_sha256) return false;
+    if (entry.request_id !== record.request_id || entry.action !== action || entry.account !== place.shared.account || entry.signer !== signer || entry.params_sha256 !== record.params_sha256) return false;
     const spent = typeof entry.at === 'string' && entry.at.length <= 40 ? Date.parse(entry.at) : NaN;
     const window = record.params.window!;
     return Number.isFinite(spent)
@@ -133,7 +134,7 @@ export function pinnedRevocationProblem(home: string, id: string): string | null
   }
   try {
     lstatSync(join(folder, id));
-    return `general grant ${id} was revoked by the owner`;
+    return `${PLACED_SEAT_GRANT_ID.test(id) ? "placed-seat" : "general"} grant ${id} was revoked by the owner`;
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'ENOENT' ? null : 'the revocation folder cannot be read';
   }
@@ -141,7 +142,7 @@ export function pinnedRevocationProblem(home: string, id: string): string | null
 
 /** The revocation itself, run as the administrator. A revoked root ends every grant under it. */
 export function revokePinnedGrant(home: string, id: string, now: Date, uid: number = process.getuid?.() ?? -1): { ok: true; already: boolean } | { ok: false; why: string } {
-  if (!GRANT_ID.test(id)) return { ok: false, why: `"${id}" is not a general grant id` };
+  if (!GRANT_ID.test(id) && !PLACED_SEAT_GRANT_ID.test(id)) return { ok: false, why: `"${id}" is not a general or placed-seat grant id` };
   if (uid !== systemOwnerUid()) return { ok: false, why: "only the administrator revokes a general grant here: run it with sudo from the owner's own account" };
   const at = sharedPlace(home);
   if (!at.ok) return at;
@@ -154,4 +155,31 @@ export function revokePinnedGrant(home: string, id: string, now: Date, uid: numb
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') return { ok: true, already: true };
     return { ok: false, why: `the revocation could not be written in ${folder}` };
   }
+}
+
+/** Recovers the exact owner-signed action from its carried proof and the protected spend ledger.
+ * Unlike a request that has not been spent, this proof may be read after its request window. */
+export function verifiedPinnedGrantRequest(
+  home: string, proof: unknown, action: OwnerAction, now: Date,
+): OwnerActionRecord | null {
+  const at = sharedPlace(home);
+  if (!at.ok) return null;
+  const pin = readOwnerPinIn(ownerStateOf(home));
+  if (pin.kind !== 'pinned') return null;
+  const carried = proof as Partial<OwnerAnswerProof> | null;
+  const raw = carried?.record;
+  if (typeof raw?.request_id !== 'string' || !OWNER_ACTION_ID_PATTERN.test(raw.request_id) || !carried?.answer) return null;
+  const record = ownerActionRecordOf(raw, raw.request_id);
+  if (typeof record === 'string') return null;
+  const { params } = record;
+  if (params.actions.length !== 1 || params.actions[0] !== action || params.machine?.id !== pin.machine.id
+    || params.account !== at.place.shared.account || carriedBindingProblem(record) !== null
+    || carriedRequestTimeProblem(record, now) !== null) return null;
+  const answer = verifyPinnedOwnerAnswer(pin, carried.answer);
+  if (!answer.ok || answer.answer.kind !== 'owner-action' || answer.answer.choice !== 'once'
+    || answer.answer.request_id !== record.request_id || answer.answer.params_sha256 !== record.params_sha256
+    || (params.requesters ?? [params.requested_by]).includes(answer.signer.name)
+    || carriedAnswerTimeProblem(record, answer.answer.at, now) !== null
+    || !spendRecorded(at.place, record, answer.signer.name, answer.answer.at, now, action)) return null;
+  return record;
 }

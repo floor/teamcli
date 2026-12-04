@@ -6,9 +6,24 @@ import { dirname, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { directRequestOf, directSocketOf, herdrDirect, herdrDirectBound, sessionAnswersNow } from '../src/herdr-direct.ts';
 import { homedir } from 'node:os';
-import { fallbackBudgetMs, paneProcessInfo, paneRead, setHerdrSyncReadLimitForTests } from '../src/herdr.ts';
+import { fallbackBudgetMs, herdrRecoveryReadBudget, paneProcessInfo, paneRead, setHerdrSyncReadLimitForTests } from '../src/herdr.ts';
 import { discardFixtures } from './fixture-cleanup.ts';
 import { fixtureBase } from './helpers.ts';
+
+test('recovery reserves fresh proof reads after a redraw wait but stops at its read limit', async () => {
+  const signal = new AbortController();
+  const budget = herdrRecoveryReadBudget(100, 40, signal.signal);
+  expect(budget.take()).toBe(40);
+  budget.charge(61);
+  await new Promise(resolve => setTimeout(resolve, 110));
+  expect(budget.take()).toBe(39);
+  expect(budget.cut()).toBe(false);
+  budget.charge(39);
+  expect(budget.take()).toBeNull();
+  expect(budget.cut()).toBe(true);
+  signal.abort();
+  expect(herdrRecoveryReadBudget(100, 40, signal.signal).take()).toBeNull();
+});
 
 describe('the calls answered over the socket', () => {
   test('the five read calls map to their API methods', () => {

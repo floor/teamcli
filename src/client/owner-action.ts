@@ -59,7 +59,7 @@ export type { OwnerAction, OwnerActionParams, OwnerActionRecord };
  * kept for one, and a rule that names one admits nothing; only a signed answer to the request
  * itself runs it, on every machine.
  */
-export const EXACT_ANSWER_ACTIONS: ReadonlySet<OwnerAction> = new Set<OwnerAction>(['team-entity-config', 'team-daemon', 'team-remote-main', 'team-send-grant', 'team-client-grant', 'team-register-reattach', 'team-owner-relaunch']);
+export const EXACT_ANSWER_ACTIONS: ReadonlySet<OwnerAction> = new Set<OwnerAction>(['team-entity-config', 'team-daemon', 'team-remote-main', 'team-send-grant', 'team-client-grant', 'team-register-reattach', 'team-owner-relaunch', 'team-placed-seat-grant']);
 
 function exactOnly(actions: readonly OwnerAction[]): boolean {
   return actions.some((action) => EXACT_ANSWER_ACTIONS.has(action));
@@ -142,6 +142,7 @@ const ACTION_WORDS: Record<OwnerAction, string> = {
   'team-forget': 'forget a team record',
   'team-config': "change the team's record",
   'team-general-grant': 'issue a general grant',
+  'team-placed-seat-grant': 'grant lifecycle operations to a placed seat',
   'development-mode': "set the machine's development mode",
   'team-entity-config': "change an entity's record",
   'team-daemon': 'change the machine daemon',

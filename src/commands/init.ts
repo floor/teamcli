@@ -1,3 +1,4 @@
+import { placedSeatGrantAdmits } from '../permissions/placed-seat-grant-runtime.ts';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { mkdirSync } from '../host/guarded-fs.ts';
@@ -472,12 +473,17 @@ export async function runInit(
   // A restore reads a copy of a file rather than composing one, so neither it nor a restore from
   // an archive is the create a grant may stand behind.
   const charterAdmitted = charter.kind === 'admit';
-  const createGranted = seatApproved || charterAdmitted || (
-    !isOwner(caller) &&
-    !args.flags.has('restore') &&
-    fromArchive === undefined &&
-    readEntityCreateGrants(home).length > 0 &&
-    (() => {
+  const placedGrant = () => {
+    const candidateRoot = rootOf();
+    return candidateRoot !== null && placedSeatGrantAdmits({
+      home: actionHome, io, entity: declaredEntity(actionHome, candidateRoot), root: candidateRoot, cwd: io.cwd,
+      op: 'init', now: sources.now?.(),
+    });
+  };
+  const ordinaryCreate = !isOwner(caller) && !args.flags.has('restore') && fromArchive === undefined;
+  const placedGranted = ordinaryCreate && !seatApproved && !charterAdmitted && placedGrant();
+  const createGranted = seatApproved || charterAdmitted || placedGranted || (
+    ordinaryCreate && readEntityCreateGrants(home).length > 0 && (() => {
       const candidateRoot = rootOf();
       return candidateRoot !== null && entityGrantAdmits(candidateRoot, io, { home, now: sources.now?.(), cwd: io.cwd });
     })());
@@ -688,6 +694,10 @@ export async function runInit(
   // Read before this run writes anything under .agents.
   const newTeam = !args.flags.has('restore') && fromArchive === undefined && holdsNoEarlierTeam(root);
   const freshBootstrap = newTeam || (placed !== null && hasRetiredTeamConfig(actionHome, teamIdOf(root), root) && holdsNoEarlierTeam(root, true));
+  if (placedGranted && !placedGrant()) {
+    refuse(io, json, 'init', { id: 'init.approval-refused', message: 'the placed-seat grant or its holder changed while planning the team', repair: null });
+    return 1;
+  }
   mkdirSync(dirname(path), { recursive: true });
   const added = exclude(root);
   if (target.kind === 'registry') {

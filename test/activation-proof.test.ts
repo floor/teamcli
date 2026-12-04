@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runQueues } from '../src/commands/queues.ts';
 import { listenerKeyOf, offerAcks } from '../src/comms/offer.ts';
+import { ownerMachinePinned, ownerSeatPinFile } from '../src/client/owner-pin-path.ts';
 import { writeDaemonState } from '../src/daemon/state.ts';
 import { listenerPath, readListener, writeListener, type InboxListener } from '../src/mcp/inbox.ts';
 import { runMcpServe } from '../src/mcp/serve.ts';
@@ -166,6 +167,43 @@ function probeIdOf(out: string): string {
 }
 
 describe('a protected seat with a live channel, before activation', () => {
+  test('a placed development-mode lead can prove and activate its own pinned root', async () => {
+    const { at, feed, running } = await served();
+    try {
+      writeFileSync(ownerSeatPinFile(at.home), '{}', { mode: 0o600 });
+      expect(ownerMachinePinned(at.home)).toBe(true);
+      async function fromSeat(argv: string[], name = 'lead', pane = `pane-${name}`, dev = true) {
+        const io = testIo(at.root, { kind: 'seat', name, pane, session: SESSION });
+        if (dev) io.env.TEAMCLI_DEV_MODE = '1';
+        const code = await runQueues(argv, io, { home: at.home, paneOwner: paneOwner() });
+        return { code, out: io.out, err: io.err };
+      }
+      for (const verb of ['prove', 'activate']) {
+        expect((await fromSeat([verb], 'worker')).err).toContain('only the owner');
+        expect((await fromSeat([verb], 'lead', 'other-pane')).err).toContain('only the owner');
+        expect((await fromSeat([verb], 'lead', 'pane-lead', false)).err).toContain('only the owner');
+      }
+      expect((await fromSeat(['deactivate'])).code).toBe(1);
+      expect((await fromSeat(['reader', 'on'])).code).toBe(1);
+      expect((await fromSeat(['activate'])).err).toContain('no proven channel');
+      const proved = await fromSeat(['prove']);
+      expect(proved.code, proved.err).toBe(0);
+      const id = probeIdOf(proved.out);
+      await until(() => notices(feed.replies).some((one) => one.params.meta.id === id));
+      const pushed = notices(feed.replies).find((one) => one.params.meta.id === id)!;
+      const ack = await tool(feed, 'placed-ack', 'ack', { id, offer: pushed.params.meta.offer });
+      expect(ack.isError).toBeUndefined();
+      const activated = await fromSeat(['activate']);
+      expect(activated.code, activated.err).toBe(0);
+      expect(activated.err).toContain('dev mode continues');
+      expect(floorState(at.root, at.home).kind).toBe('active');
+    } finally {
+      feed.end();
+      await running;
+      at.cleanup();
+    }
+  });
+
   test('refused with no acks; a probe is pushed with an offer, acked with it, and activation then passes', async () => {
     const { at, feed, running, key } = await served();
     try {
