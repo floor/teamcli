@@ -15,7 +15,7 @@ import * as projects from './projects.ts';
 import { withRegistryLock, withTeamProjectsLocks } from './locks.ts';
 import { checkIssueTracker, type IssueTracker } from './issue-tracker.ts';
 import { writeAtomic } from '../state.ts';
-import { currentRunMemo } from '../run-memo.ts';
+import { createRunMemo, currentRunMemo, withRunMemo } from '../run-memo.ts';
 import { parseYaml, toValue, YamlError, type YamlValue } from '../yaml.ts';
 
 export type { IssueTracker } from './issue-tracker.ts';
@@ -505,6 +505,20 @@ export function forgetTeam(home: string, id: string): TeamRecord | null {
     delete teams[id];
     write(home, teams);
     return { ...prior, id };
+  });
+}
+
+/** Remove a preflighted batch only while all the registry rows still match the proof. */
+export function forgetUnchangedTeams(home: string, expected: readonly (TeamRecord & { id: string })[]): boolean {
+  return withTeamProjectsLocks(home, () => {
+    const teams = withRunMemo(createRunMemo(), () => readTeams(home));
+    if (expected.some((row) => JSON.stringify(teams[row.id]) !== JSON.stringify(row))) return false;
+    for (const row of expected) {
+      projectLeave(home, row, null);
+      delete teams[row.id];
+    }
+    write(home, teams);
+    return true;
   });
 }
 

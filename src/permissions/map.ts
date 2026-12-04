@@ -652,7 +652,7 @@ function buildGates(): Record<string, Gate> {
     },
     forget: {
       kind: 'owner-only',
-      why: 'removing a team registry record is the owner\'s, from a terminal outside herdr or by an owner-seat answer for that forget; it does not stop panes or delete the team file',
+      why: 'the owner removes team registry records from a terminal outside herdr or by an owner-seat answer; development mode also admits a placed lead for its team and the placed main orchestrator for a team under it or an inactive team of the same entity after a successful inactivity check',
       terminal: { who: 'the owner', where: 'a terminal outside herdr' },
     },
     agents: {
