@@ -73,6 +73,7 @@ import { lastFinishedTurn, probedTurn } from '../watch/seat-notice-wake.ts';
 import { labelSweep } from '../watch/label-tick.ts';
 import { newMemory, NUDGE_TEXT, ownUnsent, pass, ringText, type MailboxWaiting, type Memory } from '../watch/pass.ts';
 import { MailPass } from '../watch/mail-pass.ts';
+import { finishReadSteps, sliceReadSteps } from '../file/read-steps.ts';
 import { modelRuleOfPass } from '../watch/rule-pass.ts';
 import { promoteInboxDrops, retryHeldDrops } from '../watch/retry.ts';
 import { expirePendingNative } from '../watch/native.ts';
@@ -98,8 +99,8 @@ import { removeWorktree } from './worktree.ts';
 import { stateOf } from './down.ts';
 import type { DownSeat } from '../launch/plan.ts';
 import { herdrUnreliable, profileFor } from '../profiles/index.ts';
-import { wakeAttemptOf } from '../watch/wake-attempt.ts';
-import { readHistory, type HistoryEntry } from '../send/history.ts';
+import { wakeAttemptSteps } from '../watch/wake-attempt.ts';
+import { readHistory, readHistorySteps, type HistoryEntry } from '../send/history.ts';
 import { strayWebhookOf } from '../send/webhook.ts';
 import { classifyWith, overridesInForceOf, quotaWith, type OverrideForce } from '../profiles/overrides.ts';
 import { ofTeam } from '../registry/projects.ts';
@@ -1725,15 +1726,27 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         const mail = !foreign && sources.home !== undefined
           ? new MailPass({ dir, root, session, home: sources.home, lead: team.orchestrator })
           : undefined;
-        const mailbox = !foreign && sources.home
-          ? (sources.readMailbox ?? mailboxWaiting)(root, dir, team, live, sources.home, new Date(now), mail)
-          : [];
-        const queued = new Set<string>();
-        if (mail !== undefined) {
-          for (const seat of team.seats) {
-            if (mail.unread(seat.name).length > 0) queued.add(seat.name);
+        const scanMail = function* (): Generator<void, { mailbox: MailboxWaiting[]; queued: Set<string> }, void> {
+          const mailbox = mail === undefined ? [] : sources.readMailbox !== undefined
+            ? sources.readMailbox(root, dir, team, live, mail.input.home, new Date(now), mail)
+            : yield* mailboxWaiting(team, live, new Date(now), mail);
+          const queued = new Set<string>();
+          if (mail !== undefined) {
+            for (const seat of team.seats) {
+              if ((yield* mail.unreadSteps(seat.name)).length > 0) queued.add(seat.name);
+            }
           }
-        }
+          return { mailbox, queued };
+        };
+        const scanned = hosted === undefined
+          ? finishReadSteps(scanMail())
+          : await traceChildStep('watch mailbox scan', () => sliceReadSteps(
+            scanMail(),
+            hosted.beat === undefined ? () => new Promise<void>((resolve) => setImmediate(resolve)) : yieldBeat,
+            stopped,
+          ));
+        if (scanned === null || stopped()) break;
+        const { mailbox, queued } = scanned;
         const unsentNotes = new Map<string, number | null>();
         let passSeats: readonly SeatObservation[] = [];
         const run = (stored: readonly Seen[]) => pass({
@@ -2518,16 +2531,14 @@ function spendOf(outcomes: readonly CheckOutcome[]): SpendReading[] {
 // prompt may have appeared since. An empty idle prompt is typed into; a box still holding the
 // line this same process typed itself and never sent is sent instead of typed into; anything
 // else — another person's or agent's text, or the same text found after a restart — stays.
-function mailboxWaiting(root: string, dir: string, team: TeamFile, live: Live, home: string, now: Date, mail?: MailPass): MailboxWaiting[] {
+function* mailboxWaiting(team: TeamFile, live: Live, now: Date, scan: MailPass): Generator<void, MailboxWaiting[], void> {
+  const { root, home } = scan.input;
   // The ring's line names the seat's own drop read, so a record is ringable only while that read
   // would serve it. `listUnread` is the reader's own list — a message in the seat's drop folder
   // with no verifying read receipt — so the ring and `team drops --read` can never disagree. A
   // record in the older mailbox store (`.agents/messages/<seat>`) waits for `team messages`, a
   // reader the ring never names; ringing it typed a command that served nothing and re-fired
   // every pass. Such a record still raises the owner's waiting note when its box is not free.
-  // The pass's reading is used when one is handed in, so the unacked list and each seat's unread
-  // list are taken once for the whole pass; absent, this call takes its own.
-  const scan = mail ?? new MailPass({ dir, root, session: team.session, home, lead: team.orchestrator });
   const servedByDrops = new Map<string, Set<string>>();
   // Each seat's current brief claim, read once per call.
   const claimIds = new Map<string, string | null>();
@@ -2535,26 +2546,27 @@ function mailboxWaiting(root: string, dir: string, team: TeamFile, live: Live, h
     if (!claimIds.has(seat)) claimIds.set(seat, currentClaimIn(root, team.session, seat)?.id ?? null);
     return claimIds.get(seat) ?? null;
   };
-  const waitingIds = (seat: string): Set<string> => {
+  function* waitingIds(seat: string): Generator<void, Set<string>, void> {
     let ids = servedByDrops.get(seat);
     if (ids === undefined) {
-      ids = new Set(scan.unread(seat).map((one) => one.id));
+      ids = new Set((yield* scan.unreadSteps(seat)).map((one) => one.id));
       servedByDrops.set(seat, ids);
     }
     return ids;
-  };
+  }
   // The words every ring this call types shares: the registry naming and the receiving team's
   // template are read on the first record, never once per record.
   let words: WakeWords | undefined;
   const wordsNow = (): WakeWords => (words ??= wakeWordsFor(home, { root, session: team.session, team }, now));
   // The send history, grouped by message id, read once per call and only when a record asks.
   let history: Map<string, HistoryEntry[]> | undefined;
-  const historyFor = (id: string): HistoryEntry[] => {
+  function* historyFor(id: string): Generator<void, HistoryEntry[], void> {
     if (history === undefined) {
       history = new Map();
-      const read = readHistory(team.project, root, home);
+      const read = yield* readHistorySteps(team.project, root, home);
       if (read.ok) {
         for (const entry of read.entries) {
+          yield;
           const list = history.get(entry.id);
           if (list === undefined) history.set(entry.id, [entry]);
           else list.push(entry);
@@ -2562,10 +2574,13 @@ function mailboxWaiting(root: string, dir: string, team: TeamFile, live: Live, h
       }
     }
     return history.get(id) ?? [];
-  };
+  }
   // The owner's inbox is delivered by the Runtime, not a seat's message: a record there never
   // counts as mail waiting in a pane.
-  return scan.unacked().filter((record) => record.to !== 'owner').map((record) => {
+  const mailbox: MailboxWaiting[] = [];
+  for (const record of yield* scan.unackedSteps()) {
+    yield;
+    if (record.to === 'owner') continue;
     const named = live.agents.filter((agent) => agent.name === record.to);
     const agent = named.length === 1 ? named[0] : undefined;
     const seat = team.seats.find((item) => item.name === record.to);
@@ -2574,7 +2589,11 @@ function mailboxWaiting(root: string, dir: string, team: TeamFile, live: Live, h
     const sender = wakeTrigger(record, home, { root, session: team.session, team }, now, wordsNow());
     const text = (sender === null ? null : readTriggerLine(record.to, team.session, sender, seat?.cli ?? ''))
       ?? ringText(record.to, team.session);
-    return {
+    const served = (yield* waitingIds(record.to)).has(record.id);
+    const brief = claimIdOf(record.to) === record.id;
+    const dropDir = scan.dropDir(record.to);
+    const wake = served && !brief ? yield* wakeAttemptSteps(dropDir, record.id, historyFor) : undefined;
+    mailbox.push({
       id: record.id,
       to: record.to,
       at: Date.parse(record.at),
@@ -2582,18 +2601,19 @@ function mailboxWaiting(root: string, dir: string, team: TeamFile, live: Live, h
       status: agent?.status ?? null,
       cli: seat?.cli ?? '',
       screen: agent ? live.screens[agent.pane] : undefined,
-      served: waitingIds(record.to).has(record.id),
+      served,
       // The seat's current launch brief, by the claim its state holds (never by the sender's
       // word): it waits on the seat's own turn-start read, not on a wake.
-      brief: claimIdOf(record.to) === record.id,
-      inDrops: existsSync(join(scan.dropDir(record.to), record.id)),
+      brief,
+      inDrops: existsSync(join(dropDir, record.id)),
       text,
       // Every trace a wake leaves is read: the `.wake` marker, the retry ledger, and the send's
       // own history lines, so a failed retry or a refused send-side wake is never "no wake".
-      wake: wakeAttemptOf(scan.dropDir(record.to), record.id, () => historyFor(record.id)),
+      ...(wake === undefined ? {} : { wake }),
       route: routeWords(seat),
-    };
-  });
+    });
+  }
+  return mailbox;
 }
 
 /** The route a seat's wake takes, in the words the queued line uses. */

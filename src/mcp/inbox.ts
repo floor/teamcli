@@ -1,3 +1,4 @@
+import { finishReadSteps } from '../file/read-steps.ts';
 import { copyFor, isFirstRead, takeCopyNumber, wrapCopy } from '../queue/handover.ts';
 import { hostedCommit } from '../host/request-scope.ts';
 import type { KeyObject } from 'node:crypto';
@@ -551,6 +552,20 @@ export function listUnread(
    *  rang for them rang forever. */
   options: { legacy?: 'include'; /** `skip`: no queue annotation (a read-only caller takes no lock). */ queue?: 'skip' } = {},
 ): InboxMessage[] {
+  return finishReadSteps(listUnreadSteps(dropDir, context, home, records, listed, options));
+}
+
+export function* listUnreadSteps(
+  dropDir: string,
+  context: StatusContext,
+  home: string,
+  records?: RecordReader,
+  listed?: (names: readonly string[]) => void,
+  /** `include` lists plain-text drops an earlier build wrote, marked `legacy`. By default they
+   *  are left out: no reader can serve one, so they are not mail waiting, and a counter that
+   *  rang for them rang forever. */
+  options: { legacy?: 'include'; /** `skip`: no queue annotation (a read-only caller takes no lock). */ queue?: 'skip' } = {},
+): Generator<void, InboxMessage[], void> {
   let names: string[];
   try {
     names = readdirSync(dropDir);
@@ -576,6 +591,7 @@ export function listUnread(
   for (const { folder, names: folderNames } of folders) {
     const nameSet = new Set(folderNames);
     for (const name of folderNames) {
+      yield;
       if (!messageNameOk(name)) continue;
       if (superseded.has(name)) continue;
       // The launch gave the seat this brief in its standing instructions: nothing waits.

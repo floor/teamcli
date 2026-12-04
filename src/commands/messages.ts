@@ -1,3 +1,4 @@
+import { finishReadSteps } from '../file/read-steps.ts';
 import { copyFor } from '../queue/handover.ts';
 import { isStampedPayload } from '../send/record.ts';
 // `team messages`: verify a record that is already waiting, publish the read receipt that proves
@@ -237,16 +238,22 @@ export function legacyReceiptMatches(path: string, seat: string, id: string, roo
 }
 
 function legacyCandidates(root: string): Candidate[] {
+  return finishReadSteps(legacyCandidatesSteps(root));
+}
+
+function* legacyCandidatesSteps(root: string): Generator<void, Candidate[], void> {
   const dir = join(root, '.agents', 'messages');
   if (!isDir(dir)) return [];
   const out: Candidate[] = [];
   // Seat directories in the seats' own order, not the filesystem's string order: builder-9
   // before builder-10 before builder-100. Message ids inside a seat keep their code-unit sort.
   for (const seat of readdirSync(dir).sort(compareSeatNames)) {
+    yield;
     if (!NAME.test(seat)) continue;
     const seatDir = join(dir, seat);
     if (!isDir(seatDir)) continue;
     for (const name of readdirSync(seatDir).sort()) {
+      yield;
       if (!name.endsWith('.json') || name.endsWith('.read.json')) continue;
       const id = name.slice(0, -'.json'.length);
       if (!NAME.test(id)) continue;
@@ -267,16 +274,22 @@ const WORK_PREFIX = 'work-';
  *  report marker, a receipt publisher's `.new` temp, a work nudge — is not a candidate. The names
  *  alone are returned here; whether a regular file at one is JSON is read by each caller. */
 function recordNames(root: string, session: string): Candidate[] {
+  return finishReadSteps(recordNamesSteps(root, session));
+}
+
+function* recordNamesSteps(root: string, session: string): Generator<void, Candidate[], void> {
   const out: Candidate[] = [];
   // E7b revision 3: both trees (src/queue/mail-tree.ts), legacy first.
   for (const tree of ['legacy', 'stamped'] as const) {
     const dir = sessionMailDir(root, session, tree);
     if (!isDir(dir)) continue;
     for (const seat of readdirSync(dir).sort(compareSeatNames)) {
+      yield;
       if (!NAME.test(seat)) continue;
       const seatDir = join(dir, seat);
       if (!isDir(seatDir)) continue;
       for (const name of readdirSync(seatDir).sort()) {
+        yield;
         if (!NAME.test(name) || isRecordSidecarName(name) || name.startsWith(WORK_PREFIX)) continue;
         const path = join(seatDir, name);
         if (!isFile(path)) continue;
@@ -353,6 +366,17 @@ export function listUnackedMessages(
   lead?: string,
   measure?: (source: 'drops' | 'messages', ms: number, count: number) => void,
 ): UnackedMessage[] {
+  return finishReadSteps(listUnackedMessageSteps(root, session, home, records, lead, measure));
+}
+
+export function* listUnackedMessageSteps(
+  root: string,
+  session: string,
+  home: string,
+  records?: RecordReader,
+  lead?: string,
+  measure?: (source: 'drops' | 'messages', ms: number, count: number) => void,
+): Generator<void, UnackedMessage[], void> {
   const state = messageKeyState(home);
   if (state.kind !== 'key') return [];
   const readRecordAt: RecordReader = records ?? ((path, id) => verifiedRecordAt(path, id, state.key));
@@ -364,13 +388,10 @@ export function listUnackedMessages(
     realRoot = root;
   }
   const out: UnackedMessage[] = [];
-  let began = performance.now();
-  const drops = recordNames(root, session);
-  measure?.('drops', performance.now() - began, 0);
-  began = performance.now();
-  const messages = legacyCandidates(root);
-  measure?.('messages', performance.now() - began, 0);
+  const drops = yield* recordNamesSteps(root, session);
+  const messages = yield* legacyCandidatesSteps(root);
   for (const candidate of [...drops, ...messages]) {
+    yield;
     const started = performance.now();
     try {
     if (candidate.store === 'legacy') {

@@ -1,3 +1,4 @@
+import { finishReadSteps } from '../file/read-steps.ts';
 import { traceChildStep, measureChildStore } from '../diagnostics/child-steps.ts';
 import { FALLBACK_STEP_CHUNK_ENTRIES } from '../send/fallback-events.ts';
 // One watch pass's mail reads, taken once.
@@ -13,11 +14,11 @@ import { FALLBACK_STEP_CHUNK_ENTRIES } from '../send/fallback-events.ts';
 // Only the pass's own reading is kept. A record is write-once, so its verified payload stands for
 // the pass. The wake's typing leg still reads names and receipts afresh under the seat's lock,
 // before anything is typed; what it reuses is this pass's record reads, so only a record that
-// landed after the scan is opened there. Nothing here delays or narrows that look.
+// landed after the scan is opened there. Nothing here narrows that look.
 import { join } from 'node:path';
 import type { KeyObject } from 'node:crypto';
-import { listUnackedMessages, type UnackedMessage } from '../commands/messages.ts';
-import { listUnread, type InboxMessage } from '../mcp/inbox.ts';
+import { listUnackedMessageSteps, type UnackedMessage } from '../commands/messages.ts';
+import { listUnreadSteps, type InboxMessage } from '../mcp/inbox.ts';
 import { isStampedPayload, recordFile, recordStampAt, verifiedRecordAt, type RecordPayload, type RecordReader } from '../send/record.ts';
 import { messageKeyState } from '../store/keys.ts';
 import { seatMailDirIn } from '../queue/mail-tree.ts';
@@ -76,9 +77,14 @@ export class MailPass {
 
   /** Every message still waiting in `seat`'s own folder, listed once for the pass. */
   unread(seat: string): InboxMessage[] {
+    return traceChildStep('snapshot drops unread', () => finishReadSteps(this.unreadSteps(seat)));
+  }
+
+  *unreadSteps(seat: string): Generator<void, InboxMessage[], void> {
     const held = this.unreadBySeat.get(seat);
     if (held !== undefined) return held;
-    const listed = traceChildStep('snapshot drops unread', () => listUnread(
+    let names: readonly string[] | undefined;
+    const listed = yield* listUnreadSteps(
       this.dropDir(seat),
       {
         to: seat,
@@ -88,10 +94,13 @@ export class MailPass {
       },
       this.input.home,
       this.recordAt,
-      (names) => {
-        this.listedBySeat.set(seat, names);
+      (listedNames) => {
+        names = listedNames;
       },
-    ));
+      // The watch uses signed times and checks queue position separately at delivery.
+      { queue: 'skip' },
+    );
+    if (names !== undefined) this.listedBySeat.set(seat, names);
     this.unreadBySeat.set(seat, listed);
     return listed;
   }
@@ -114,9 +123,13 @@ export class MailPass {
   /** Every record in the session's drops with no verifying read receipt, listed once for the
    *  pass. */
   unacked(): UnackedMessage[] {
+    return traceChildStep('snapshot unacked', () => finishReadSteps(this.unackedSteps()));
+  }
+
+  *unackedSteps(): Generator<void, UnackedMessage[], void> {
     if (this.unackedOnce === null) {
       let count = 0;
-      this.unackedOnce = traceChildStep('snapshot unacked', () => listUnackedMessages(
+      this.unackedOnce = yield* listUnackedMessageSteps(
         this.input.root, this.input.session, this.input.home, this.recordAt, this.input.lead,
         (source, ms, items) => {
           this.input.measure?.(source, ms, items);
@@ -124,7 +137,7 @@ export class MailPass {
           // Reuse the fallback driver's existing chunk-entry cadence for diagnostic output.
           measureChildStore(`snapshot ${source}`, ms, items, items === 0 || count % FALLBACK_STEP_CHUNK_ENTRIES === 0);
         },
-      ));
+      );
     }
     return this.unackedOnce;
   }

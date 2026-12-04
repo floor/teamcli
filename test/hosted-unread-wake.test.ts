@@ -8,7 +8,7 @@
 // without ever having tried to wake it at N. The pane here is the interrupted Codex frame, read
 // as a scripted screen; no live session is touched.
 import { hostedNoticeWork } from '../src/watch/notice-work.ts';
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -20,6 +20,7 @@ import { hostedWatchRun, hostedWatchSources } from '../src/daemon/watch-run.ts';
 import type { HerdrAgent } from '../src/herdr.ts';
 import { dropMessage } from '../src/send/native.ts';
 import { signRecord } from '../src/send/record.ts';
+import * as signedRecords from '../src/send/record.ts';
 import { deliverTypedWake, type TypedWakeResult } from '../src/send/typed-wake.ts';
 import type { Live } from '../src/status/compare.ts';
 import { markTaken, readTaken } from '../src/send/taken.ts';
@@ -140,6 +141,42 @@ async function waitUntil(check: () => boolean, ms = 3000): Promise<void> {
 }
 
 describe('the unread pass of a daemon-hosted watch', () => {
+  test('a large hosted mailbox lets a sibling turn run before the last record is read', async () => {
+    const made = scratch();
+    world = made;
+    const ids = new Set(Array.from({ length: 80 }, (_, i) => `aaaabbbb-0000-4000-8000-${i.toString(16).padStart(12, '0')}`));
+    for (const id of ids) seedMessage(made, id, new Date(NOW));
+    const read = signedRecords.verifiedRecordAt;
+    const seen = new Set<string>();
+    let siblingTurn: number | null = null;
+    const tracked = spyOn(signedRecords, 'verifiedRecordAt').mockImplementation((path, id, key) => {
+      if (ids.has(id) && !seen.has(id)) {
+        seen.add(id);
+        if (seen.size === 1) setImmediate(() => { siblingTurn = seen.size; });
+      }
+      return read(path, id, key);
+    });
+    const sources: WatchSources = {
+      live, machine: () => fine, standing: () => ({ kind: 'none' }), readChecks: () => [],
+      screen: () => idleScreen, status: () => 'idle', foreground: () => ['codex'], processes: () => null,
+      typeText: () => false, pressEnter: () => false, sendKey: () => false, sleep: async () => {},
+      notify: () => {}, now: () => new Date(NOW), wait: async () => false, alive: () => true,
+      pid: 4244, home: made.home,
+    };
+    const route = routeOf(made.root, 'acme-web', 'crew', ['crew-lead', 'crew-op', 'worker-1']);
+    const host = createHostedWatch({ route, now: sources.now, effects: 'open', onBeat: () => {},
+      run: hostedWatchRun({ route, log: () => {}, base: sources, pid: 4244 }) });
+    try {
+      await waitUntil(() => host.state().cycles === 1);
+      expect(seen.size).toBe(ids.size);
+      expect(siblingTurn).not.toBeNull();
+      expect(siblingTurn!).toBeLessThan(ids.size);
+    } finally {
+      tracked.mockRestore();
+      await host.stop('the test is done');
+    }
+  });
+
   test('an unread message gets one wake through the kept typed seam, and the 2N report once', async () => {
     const made = scratch();
     world = made;
