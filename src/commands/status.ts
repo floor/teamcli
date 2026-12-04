@@ -43,7 +43,7 @@ import { entityGrantAdmits, readEntityCreateGrants } from '../grant.ts';
 import { readWithPs } from '../caller.ts';
 import { ownLaunchInFront } from '../launch/reboot-rebind.ts';
 import { processStartOf } from '../watch/pane.ts';
-import { agentList, agentListAsync, foregroundArgv0, PANE_WINDOW, paneProcessesOf, paneProcessInfo, paneProcessInfoAsync, paneRead, paneReadAsync, sessionRunning, sessionRunningAsync, workspaceList, workspaceListAsync, type HerdrAgent, type HerdrReadOptions, type HerdrWorkspace, type PaneProcesses } from '../herdr.ts';
+import { agentList, agentListAsync, foregroundArgv0, PANE_WINDOW, paneProcessesOf, paneProcessInfo, paneProcessInfoAsync, paneRead, paneReadAsync, sessionRunning, sessionRunningAsync, sessionSnapshotAsync, workspaceList, workspaceListAsync, type HerdrAgent, type HerdrReadOptions, type HerdrSessionSnapshot, type HerdrWorkspace, type PaneProcesses } from '../herdr.ts';
 import { cleanedIo, type Command, type Io } from '../io.ts';
 import { wakePauseOf } from '../watch/wake-pause.ts';
 import { isMainOrchestrator } from '../send/main-pane-fallback.ts';
@@ -267,6 +267,7 @@ export type AsyncLiveOptions = HerdrReadOptions & {
 /** The terminal-host reads one awaited whole-session read is made of. The production set is
  *  the real commands; a test injects its own and reads the options each call was given. */
 export type AsyncSessionReads = {
+  snapshot?(session: string, options: HerdrReadOptions): Promise<HerdrSessionSnapshot | null>;
   running(session: string, options: HerdrReadOptions): Promise<boolean | null>;
   agents(session: string, options: HerdrReadOptions): Promise<HerdrAgent[] | null>;
   workspaces(session: string, options: HerdrReadOptions): Promise<HerdrWorkspace[] | null>;
@@ -277,6 +278,7 @@ export type AsyncSessionReads = {
 };
 
 export const realAsyncSessionReads: AsyncSessionReads = {
+  snapshot: sessionSnapshotAsync,
   running: (session, options) => sessionRunningAsync(session, options),
   agents: (session, options) => agentListAsync(session, options),
   workspaces: (session, options) => workspaceListAsync(session, options),
@@ -321,16 +323,29 @@ export async function liveAsync(
   const completedRead = (): void => {
     if (options.signal?.aborted !== true) options.onRead?.();
   };
-  const running = await reads.running(session, call());
-  completedRead();
-  if (running === null) return { live: null, next: 0, cut: false };
-  if (!running) return { live: { running: false, agents: [], workspaces: [], screens: {} }, next: 0, cut: false };
-  const agents = await reads.agents(session, call());
-  completedRead();
-  if (agents === null) return { live: null, next: 0, cut: false };
-  const workspaces = await reads.workspaces(session, call());
-  completedRead();
-  if (workspaces === null) return { live: null, next: 0, cut: false };
+  let snapshot: HerdrSessionSnapshot | null = null;
+  if (reads.snapshot !== undefined) {
+    snapshot = await reads.snapshot(session, call());
+    completedRead();
+    if (snapshot === null && (options.signal?.aborted === true || clock() >= options.until)) {
+      return { live: null, next: options.cursor ?? 0, cut: true };
+    }
+  }
+  if (snapshot === null) {
+    const running = await reads.running(session, call());
+    completedRead();
+    if (running === null) return { live: null, next: 0, cut: false };
+    if (!running) return { live: { running: false, agents: [], workspaces: [], screens: {} }, next: 0, cut: false };
+    const agents = await reads.agents(session, call());
+    completedRead();
+    if (agents === null) return { live: null, next: 0, cut: false };
+    const workspaces = await reads.workspaces(session, call());
+    completedRead();
+    if (workspaces === null) return { live: null, next: 0, cut: false };
+    snapshot = { agents, workspaces };
+  }
+  const { agents, workspaces } = snapshot;
+  const humanPanes = new Set(agents.filter((agent) => team.seats.some((seat) => seat.name === agent.name && seat.human === true)).map((agent) => agent.pane));
   const screens: Record<string, string> = {};
   const processes: Record<string, PaneProcesses | null> = {};
   const foreground: Record<string, string[] | null> = {};
@@ -345,8 +360,9 @@ export async function liveAsync(
     const at = (start + step) % agents.length;
     const agent = agents[at];
     if (agent === undefined) continue;
-    const declared = team.seats.find((seat) => seat.name === agent.name);
-    if (declared?.human !== true) {
+    next = (at + 1) % agents.length;
+    if (Object.hasOwn(processes, agent.pane)) continue;
+    if (!humanPanes.has(agent.pane)) {
       const screen = await reads.screen(agent.pane, session, call());
       completedRead();
       if (screen !== null) screens[agent.pane] = screen;
@@ -355,7 +371,6 @@ export async function liveAsync(
     completedRead();
     processes[agent.pane] = paneProcessesOf(info);
     foreground[agent.pane] = foregroundArgv0(info);
-    next = (at + 1) % agents.length;
   }
   return {
     live: { running: true, agents, workspaces, screens, processes, foreground, ownLaunch },

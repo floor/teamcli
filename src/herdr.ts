@@ -421,6 +421,21 @@ export async function workspaceListAsync(session: string | undefined, options: H
   }
 }
 
+export type HerdrSessionSnapshot = { agents: HerdrAgent[]; workspaces: HerdrWorkspace[] };
+
+/** Read the agent and workspace inventories from one session snapshot. Older hosts still
+ *  use the separate inventory calls. A malformed inventory is unread, never empty. */
+export async function sessionSnapshotAsync(session: string, options: HerdrReadOptions): Promise<HerdrSessionSnapshot | null> {
+  try {
+    const response = await runAsync(['api', 'snapshot'], session, options) as { snapshot?: unknown } | null;
+    const agents = agentsOf(response?.snapshot);
+    const workspaces = workspacesOf(response?.snapshot);
+    return agents === null || workspaces === null ? null : { agents, workspaces };
+  } catch {
+    return null;
+  }
+}
+
 export type WorkspacePaneDisplay = {
   pane: string;
   workspace: string;

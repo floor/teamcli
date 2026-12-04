@@ -12,6 +12,7 @@ import { startArrivalWake } from '../watch/arrival-wake.ts';
 import { startSeatNoticeWake } from '../watch/seat-notice-wake.ts';
 import { join } from 'node:path';
 import { agentListAsync } from '../herdr.ts';
+import { withChildRoot } from '../diagnostics/child-steps.ts';
 
 export type HostedWatchRunInput = {
   route: HostedRoute;
@@ -109,7 +110,7 @@ export function hostedWatchRun(input: HostedWatchRunInput): (loop: HostedLoop) =
     stdoutIsTTY: false,
     stderrIsTTY: false,
   };
-  return async (loop) => {
+  return (loop) => withChildRoot(input.route.root, async () => {
     const sources = hostedWatchSources(
       input.route,
       loop,
@@ -148,5 +149,5 @@ export function hostedWatchRun(input: HostedWatchRunInput): (loop: HostedLoop) =
       closeWake?.();
       closeNoticeWake?.();
     }
-  };
+  });
 }

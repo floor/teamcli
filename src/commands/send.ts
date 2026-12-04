@@ -764,6 +764,15 @@ function unlistedSeatPane(host: SendHost, dir: string, session: string, seat: st
   return seatStateOf(dir, session, seat)?.pane;
 }
 
+/** One watch cycle's observation, used only to classify whether a seat can take work.
+ *  Delivery and key ownership obtain their own current evidence. */
+type WorkBlockObservation = {
+  at: number;
+  agents: NonNullable<ReturnType<SendHost['agents']>>;
+  processes: Readonly<Record<string, PaneProcesses | null>>;
+  screens: Readonly<Record<string, string>>;
+};
+
 /** A seat that cannot take work, read once before any route. Wake-not-taken is not decided
  *  here: that reason exists only after a typed wake. No pane is not "no CLI". `seen` is the
  *  pane text this send already read; when it is passed, this check does not read the pane again. */
@@ -776,9 +785,10 @@ function workBlock(
   vendor: string | undefined,
   seen?: { raw: string | null; at?: number },
   scope?: ReturnType<typeof quotaSeat>,
+  observation?: WorkBlockObservation,
 ): { reason: CantWorkReason; line: string; detail?: string } | null {
   // When this check reads the pane itself, the reading's time is taken before the read.
-  const readAt = seen?.at ?? host.now().getTime();
+  const readAt = seen?.at ?? observation?.at ?? host.now().getTime();
   const account = accountQuotaHold(host.home, scope, readAt);
   if (account !== undefined) {
     const detail = accountQuotaWords(account);
@@ -790,15 +800,21 @@ function workBlock(
     return { reason: held.quota ? 'out of tokens' : 'model failing', line: `${seat}: ${detail}`, detail };
   }
   const stored = host.tokens ? host.tokens(session, seat, dir) : tokenMark(dir, seat);
-  const canRead = typeof host.agents === 'function' && typeof host.processInfo === 'function';
+  const reader: SendHost = observation === undefined ? host : {
+    ...host,
+    agents: () => observation.agents,
+    processInfo: (_session, pane) => observation.processes[pane] ?? null,
+  };
+  const canRead = typeof reader.agents === 'function' && typeof reader.processInfo === 'function';
   if (!canRead && stored === undefined) return null;
-  const found = canRead ? findAgent(host, session, seat) : { ok: false as const };
+  const found = canRead ? findAgent(reader, session, seat) : { ok: false as const };
   const pane = found.ok ? found.pane : undefined;
-  const processPane = pane ?? (canRead ? unlistedSeatPane(host, dir, session, seat) : undefined);
-  const processes = processPane === undefined ? null : host.processInfo(session, processPane);
-  const raw = seen !== undefined
-    ? seen.raw
-    : pane === undefined ? null : host.native.paneText?.(session, pane) ?? null;
+  const processPane = pane ?? (canRead ? unlistedSeatPane(reader, dir, session, seat) : undefined);
+  const processes = processPane === undefined ? null : reader.processInfo(session, processPane);
+  const raw = seen !== undefined ? seen.raw
+    : pane === undefined ? null
+      : observation !== undefined ? observation.screens[pane] ?? null
+        : host.native.paneText?.(session, pane) ?? null;
   const screen = raw ?? { kind: 'idle' as const };
   if (typeof raw === 'string') {
     const classified = readScreen(cli, raw);
@@ -6315,6 +6331,7 @@ export async function walkReplyDelivery(input: {
   /** The re-send scheduler's continuation (E7b): the legs up to and including this one are not
    *  walked again; the walk goes on from the leg after it (a typed request refused before any key). */
   startAfter?: WalkLeg;
+  workObservation?: WorkBlockObservation;
 }): Promise<ReplyWalkResult> {
   const seatName = input.seat;
   const from = input.payload.from;
@@ -6459,7 +6476,7 @@ export async function walkReplyDelivery(input: {
     ...(input.recipient === undefined ? {} : { teamId: input.recipient.teamId }),
   };
   if (!human) {
-    const blocked = workBlock(input.host, input.dir, input.session, seatName, cli, declared.vendor, undefined, quotaSeat(input.root, input.session, declared));
+    const blocked = workBlock(input.host, input.dir, input.session, seatName, cli, declared.vendor, undefined, quotaSeat(input.root, input.session, declared), input.workObservation);
     if (blocked !== null) {
       failures.push(blocked.line);
       return ended({ via: 'drop', walked: false, unconfirmed: false, summary: blocked.line });
@@ -7450,6 +7467,7 @@ export async function resendStampedRecord(input: {
   typedRequest?: () => boolean;
   /** The walk goes on from the leg after this one (a typed request refused before any key). */
   startAfter?: 'typed';
+  workObservation?: WorkBlockObservation;
 }): Promise<string | null> {
   const { dir, root, project, session, seat, cli, dropDir, id, team } = input;
   const payload = verifiedPayloadOf(dropDir, id, input.host.home);
@@ -7480,6 +7498,7 @@ export async function resendStampedRecord(input: {
     address: null,
     who: 'watch',
     resend: true,
+    ...(input.workObservation === undefined ? {} : { workObservation: input.workObservation }),
     typedRequest: input.typedRequest ?? (() => false),
     ...(input.startAfter === undefined ? {} : { startAfter: input.startAfter }),
   });
