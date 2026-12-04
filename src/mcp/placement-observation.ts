@@ -1,12 +1,12 @@
 import { processCallerSources, type CallerSources } from '../caller.ts';
-import { agentListAsync, foregroundArgv0, paneProcessInfoAsync, paneProcessesOf, type HerdrAgent, type PaneProcesses } from '../herdr.ts';
+import { agentListAsync, foregroundArgv0, paneProcessInfoAsync, paneProcessesOf, paneRootPidOf, type HerdrAgent, type PaneProcesses } from '../herdr.ts';
 import type { Io } from '../io.ts';
 import { processStartOf } from '../launch/codex-endpoint.ts';
 
 const TTL_MS = 2_000;
 const READ_TIMEOUT_MS = 1_500;
 
-type Observation = { pane: string; agents: HerdrAgent[]; processes: PaneProcesses; foreground: string[] | null; birth: number; observedAt: number };
+type Observation = { pane: string; agents: HerdrAgent[]; shell: number; processes: PaneProcesses | null; foreground: string[] | null; birth: number; observedAt: number };
 
 type Reads = {
   agents: typeof agentListAsync;
@@ -43,12 +43,12 @@ export function placementObservation(
     const at = new Date();
     const started = reads.now();
     flight = Promise.all([reads.agents(session, options), reads.paneInfo(pane, session, options)]).then(([agents, info]) => {
-      const processes = paneProcessesOf(info);
-      const birth = processes === null ? null : reads.birth(processes.shell);
+      const shell = paneRootPidOf(info);
+      const birth = shell === null ? null : reads.birth(shell);
       const ended = reads.now();
-      observed = controller.signal.aborted || agents === null || processes === null || birth === null
+      observed = controller.signal.aborted || agents === null || shell === null || birth === null
         || pane !== paneOf() || ended - started >= TTL_MS
-        ? null : { pane, agents, processes, foreground: foregroundArgv0(info), birth, observedAt: started };
+        ? null : { pane, agents, shell, processes: paneProcessesOf(info), foreground: foregroundArgv0(info), birth, observedAt: started };
     }).catch(() => {
       observed = null;
     }).finally(() => {
@@ -63,7 +63,7 @@ export function placementObservation(
   const get = (): CallerSources | null => {
     const value = current();
     if (value === null) return null;
-    if (reads.birth(value.processes.shell) !== value.birth) {
+    if (reads.birth(value.shell) !== value.birth) {
       observed = null;
       return null;
     }
@@ -71,7 +71,7 @@ export function placementObservation(
     return {
       ...processCallerSources(io, session),
       agents: () => value.agents,
-      paneRootPid: (pane) => pane === value.pane ? value.processes.shell : null,
+      paneRootPid: (pane) => pane === value.pane ? value.shell : null,
       paneProcesses: (pane) => pane === value.pane ? value.processes : null,
       foreground: (pane) => pane === value.pane ? value.foreground : null,
       repairName: false,
