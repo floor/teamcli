@@ -5210,6 +5210,7 @@ Hidden: no
 Usage:
 
     team wait ci <pr> [--repo <owner/name>]
+    team wait ci-lane <pr> <full-head-sha>
 
 ### Who may run it
 
@@ -5239,7 +5240,7 @@ Usage:
 
 #### Who may run it
 
-`owner-or-own-team` — the only verb: a seat of this team records one CI wait and starts its watcher; the owner and any other caller are refused by the command itself
+`owner-or-own-team` — a seat of this team records one CI wait and starts its watcher; the owner and any other caller are refused by the command itself
 
 #### Flags
 
@@ -5256,6 +5257,34 @@ Usage:
 | Name | Optional | Repeatable |
 | --- | --- | --- |
 | `pr` | no | no |
+
+### `ci-lane`
+
+Hidden: no
+
+Usage:
+
+    team wait ci-lane <pr> <full-head-sha>
+
+#### Who may run it
+
+`team-read` — checks the configured hosted lane for an exact pull request head and reads the nightly stop; it does not merge or write to GitHub
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--general` | yes | no | no |
+| `--help` | no | no | no |
+| `--key` | yes | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+| Name | Optional | Repeatable |
+| --- | --- | --- |
+| `pr` | no | no |
+| `full-head-sha` | no | no |
 
 ## `waits`
 

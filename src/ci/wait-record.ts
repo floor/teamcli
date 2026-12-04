@@ -59,6 +59,7 @@ export type CiWait = {
   via: 'team-gh' | 'gh';
   repo: string;
   pr: number;
+  head?: string;
   url: string;
   started: string;
   /** The detached watcher, once it started: its pid and its process start, when readable. */
