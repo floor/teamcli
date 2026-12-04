@@ -330,6 +330,7 @@ Usage:
 
     team approvals list [--json]
     team approvals details <id> [--json]
+    team approvals withdraw <id> [--json]
     team approvals revoke <id...> [--json]
     team approvals revoke <id...> --request [--reason <text>] [--json]
     team approvals revoke <id...> --approval <request-id> [--json]
@@ -529,6 +530,34 @@ Usage:
 #### Positionals
 
 None.
+
+### `withdraw`
+
+Hidden: no
+
+Usage:
+
+    team approvals withdraw <id> [--json]
+
+#### Who may run it
+
+`seat-only` — the command proves the caller is the recorded request's own team lead on its recorded pane, and only withdraws that lead's unanswered card
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--general` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--key` | yes | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+| Name | Optional | Repeatable |
+| --- | --- | --- |
+| `id` | no | no |
 
 ## `archive`
 

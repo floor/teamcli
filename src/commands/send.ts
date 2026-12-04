@@ -1183,6 +1183,15 @@ function bodyFrom(source: string, io: Io): string {
   return io.stdin !== undefined ? io.stdin() : readFileSync(0, 'utf8');
 }
 
+function sendBodyUsageProblem(seat: string | undefined, words: readonly string[], file?: string, brief?: string): string | null {
+  if (!seat) return 'a seat and a message are required';
+  if (brief !== undefined && file !== undefined) return 'a brief and --file cannot both be given';
+  if (brief !== undefined && words.length > 0) return 'a message and --brief cannot both be given';
+  if (file !== undefined && words.length > 0) return 'a message and --file cannot both be given';
+  if (file === undefined && brief === undefined && words.length === 0) return 'a message or --file is required';
+  return null;
+}
+
 /** A line that begins like a terminal's output: a check mark, or a number in brackets. */
 const OUTPUT_LINE = /^\s*(?:[✓✔]|\[\d+\])/;
 
@@ -1705,6 +1714,22 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   if (args.values.key !== undefined || args.values['request-id'] !== undefined) {
     return usage(io, '--key and --request-id are only meaningful with --client', report);
   }
+  const words = args.rest.slice(1);
+  const file = args.values.file;
+  const brief = args.values.brief;
+  if (args.flags.has('request')) {
+    const problem = sendBodyUsageProblem(seatName, words, file, brief);
+    if (problem !== null) return usage(io, problem, report);
+    hostedFallbackPoint('the sender is asking the owner');
+    const source = brief ?? file;
+    let body: string;
+    try {
+      body = source === undefined ? words.join(' ') : bodyFrom(source, io);
+    } catch {
+      return configuration(io, `the message file cannot be read: ${source}`, report);
+    }
+    if (body.trim() === '') return usage(io, 'the message is empty', report);
+  }
   if (seatName !== undefined && internalCallerOf(host) === null) {
     handBackRemoteSend(host.home, seatName, () => host.now());
   }
@@ -1808,24 +1833,9 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   // then reads a fixed millisecond count.
   const startedAt = host.now().getTime();
 
-  const words = args.rest.slice(1);
-  const file = args.values.file;
-  const brief = args.values.brief;
-  if (!seatName) {
-    return usage(io, 'a seat and a message are required', report);
-  }
-  if (brief !== undefined && file !== undefined) {
-    return usage(io, 'a brief and --file cannot both be given', report);
-  }
-  if (brief !== undefined && words.length > 0) {
-    return usage(io, 'a message and --brief cannot both be given', report);
-  }
-  if (file !== undefined && words.length > 0) {
-    return usage(io, 'a message and --file cannot both be given', report);
-  }
-  if (file === undefined && brief === undefined && words.length === 0) {
-    return usage(io, 'a message or --file is required', report);
-  }
+  if (!seatName) return usage(io, 'a seat and a message are required', report);
+  const bodyProblem = sendBodyUsageProblem(seatName, words, file, brief);
+  if (bodyProblem !== null) return usage(io, bodyProblem, report);
   const wait = args.flags.has('wait');
   let timeoutS = DEFAULT_WAIT_S;
   if (args.values.timeout !== undefined) {

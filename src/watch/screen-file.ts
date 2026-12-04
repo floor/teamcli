@@ -271,14 +271,18 @@ function stageOf(node: YamlNode, name: (typeof STAGES)[number]): Stage {
   // here rather than read as a stage a version could not be checked against.
   if (name === 'vendor_notice') {
     const entries = mapping(node, 'a "vendor_notice" stage');
-    only(entries, ['ignore_case', 'rules', 'tested']);
+    only(entries, ['ignore_case', 'rules', 'tested', 'reason']);
     const flag = optional(entries, 'ignore_case');
     const ignoreCase = flag ? boolOf(flag.value, 'ignore_case') : false;
     const rules = required(entries, 'rules', node.line);
     if (rules.value.kind !== 'seq') fail(rules.line, '"rules" must be a list');
+    const reasonEntry = optional(entries, 'reason');
+    const reason = reasonEntry === undefined ? null : stringOf(reasonEntry.value);
+    if (reasonEntry && (reason === null || reason.trim() === '')) fail(reasonEntry.line, '"reason" must be a non-empty string');
     return {
       rules: rules.value.items.map((item) => ruleOf(item, ignoreCase)),
       tested: testedOf(required(entries, 'tested', node.line)),
+      ...(reason === null ? {} : { reason }),
     };
   }
   if (node.kind === 'seq') return { rules: node.items.map((item) => ruleOf(item, false, true, name === 'rate_limit')) };

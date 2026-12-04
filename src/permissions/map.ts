@@ -581,6 +581,10 @@ function buildGates(): Record<string, Gate> {
       kind: 'any-caller',
       why: 'the details read one recorded request and its audit entries and write nothing; they print what the card deliberately leaves out',
     },
+    'approvals:withdraw': {
+      kind: 'seat-only',
+      why: 'the command proves the caller is the recorded request\'s own team lead on its recorded pane, and only withdraws that lead\'s unanswered card',
+    },
     'approvals:revoke': {
       kind: 'owner-only',
       why: 'removing an always rule is the owner\'s, from a terminal outside herdr or by an owner-seat answer for that revoke',

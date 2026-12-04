@@ -172,6 +172,19 @@ status_model:
 # falls back to the launch line's model, labelled, never the bare unread marker.
 unread_model: launch
 screen:
+  # 1.0.92 measured banner. Its position beside the live composer distinguishes it from quoted
+  # output. Block a wake even if a line was already sitting in the composer when it appeared.
+  vendor_notice:
+    tested:
+      from: '1.0.92'
+      to: '1.0.92'
+    reason: Grok coding data
+    rules:
+      - at_composer: true
+        all:
+          - '^\s*Help improve Grok\s+\[Opt out\]\s+\[Opt in\]\s*$'
+          - '^\s*Off by default\. Opt-in to allow SpaceXSI to retain coding data, e\.g\., prompts, traces, & metrics, for training and debugging purposes\. Change anytime via settings\.\s*$'
+          - '^\s*Read Terms and Privacy Policy\.\s*$'
   # Grok Build 2.0.9 restores to this chooser when it needs a sign-in method.
   login:
     - all:

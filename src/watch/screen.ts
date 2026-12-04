@@ -51,7 +51,7 @@ export type Screen =
                                      // "stop tasks and exit" one: a stop answers it with the
                                      // profile's `exit_confirm`, when the profile names that key
                                      // and this screen; an operator's to act on otherwise
-  | { kind: 'vendor notice' }        // the CLI's own notice, an update screen for one: carried
+  | { kind: 'vendor notice'; reason?: string } // the CLI's own notice, an update screen for one: carried
                                      // only by a captured, versioned record, and never answered
   | { kind: 'provider error'; reason?: 'model' | 'repeated-api-error'; status?: string; wakeRefusal?: true } // the
                                      // CLI's provider failed mid-response and the prompt is back:
@@ -81,6 +81,12 @@ export function screenWord(screen: Screen): 'idle' | 'working' | 'blocked' | 'un
   if (screen.kind === 'working') return 'working';
   if (screen.kind === 'unknown') return 'unknown';
   return 'blocked';
+}
+
+export const GROK_PRIVACY_REPAIR = 'answer Opt out via /privacy and verify the ● Opt out row (OD-20261204-04)';
+
+export function isGrokPrivacyNotice(screen: Screen): boolean {
+  return screen.kind === 'vendor notice' && screen.reason === 'Grok coding data';
 }
 
 function load(name: string): ScreenData {

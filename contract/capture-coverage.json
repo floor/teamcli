@@ -442,7 +442,7 @@
     },
     "grok": {
       "idle": {
-        "real": 8,
+        "real": 7,
         "constructed": 1,
         "undocumented": 0
       },
@@ -482,7 +482,7 @@
         "undocumented": 0
       },
       "vendor notice": {
-        "real": 0,
+        "real": 1,
         "constructed": 0,
         "undocumented": 0
       },
@@ -6411,7 +6411,7 @@
     {
       "file": "grok/help-improve-idle.txt",
       "cli": "grok",
-      "kind": "idle",
+      "kind": "vendor notice",
       "provenance": "capture"
     },
     {

@@ -12,24 +12,27 @@
 
 import { lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { readArgs } from '../args.ts';
 import { canonicalScope } from '../client/emission.ts';
 import { answerCard, cardWhole, ownerActionCard, ownerActionDetails, promptCarriesChange, teamCreateDetails } from '../client/approval-card.ts';
 import { answerChoiceOf } from '../client/emission.ts';
 import type { OwnerActionRecord } from '../client/owner-request-record.ts';
-import { approveOwnerAction, listOwnerActionRules, OWNER_ACTION_ID_PATTERN, readOwnerActionRecord, revokeOwnerActionRule } from '../client/owner-action.ts';
+import { approveOwnerAction, canonicalRoot, listOwnerActionRules, OWNER_ACTION_ID_PATTERN, readOwnerActionRecord, revokeOwnerActionRule, withdrawOwnerAction } from '../client/owner-action.ts';
 import { ownerAdmitsRecord, ownerSeatStep } from '../client/owner-action-step.ts';
 import { acceptCarriedAnswer, ownerRequestFile, readCarriedFile, readOwnerRequestFile, signCarriedRequest, writeCarriedFile } from '../client/owner-carry.ts';
 import { fingerprintText, localOwnerSeatFingerprint } from '../client/owner-pin.ts';
 import { readOwnerSeat, systemOwnerSeatKeyStore, type OwnerSeatKeyStore } from '../client/owner-seat.ts';
 import { actionApprovalsFolder, actionAuditFolder, listTeamCreateRules, readTeamCreateRecord, revokeTeamCreateRule, TEAM_CREATE_ID_PATTERN } from '../client/team-create.ts';
-import { describeCaller, detachedRefusal } from '../caller.ts';
+import { callerLabel, describeCaller, detachedRefusal } from '../caller.ts';
+import { ownerSubjectProof } from '../dev_mode.ts';
+import { readTeamConfig } from '../file/team-config.ts';
 import { hasJsonFlag } from '../output/index.ts';
 import type { Command, Io } from '../io.ts';
 
 export const USAGE = `Usage: team approvals list [--json]
        team approvals details <id> [--json]
+       team approvals withdraw <id> [--json]
        team approvals revoke <id...> [--json]
        team approvals revoke <id...> --request [--reason <text>] [--json]
        team approvals revoke <id...> --approval <request-id> [--json]
@@ -46,6 +49,9 @@ id as one request (--reason <text> is the short reason the card shows) and --app
 page. One card and one Touch ID cover the whole list. A signed always rule for
 team-revoke-approval covering the folder of every rule named admits the revoke with no request. A bad id revokes
 nothing.
+
+Withdraw retires an unanswered owner-action card on the machine that recorded it. Only the
+placed lead who requested the card may withdraw it. A card shared by several askers stays pending.
 
 On a machine whose owner seat is pinned from another machine, owner requests travel as files.
 Export writes one waiting request of this machine to a file. Sign, on the machine that holds
@@ -69,19 +75,28 @@ export async function runApprovals(argv: string[], io: Io, sources: ApprovalsSou
   const json = hasJsonFlag(argv);
   const verb = args.rest[0];
   const carried = verb === 'export' || verb === 'sign' || verb === 'answer';
-  const verbs = verb === 'list' || verb === 'revoke' || verb === 'details' || carried;
+  const oneId = verb === 'details' || verb === 'withdraw' || verb === 'export';
+  const verbs = verb === 'list' || verb === 'revoke' || oneId || carried;
   const misplaced = verbs ? misplacedOption(verb, args) : undefined;
-  if (args.error || !verbs || misplaced !== undefined || (verb === 'list' && args.rest.length !== 1) || (verb === 'details' && args.rest.length !== 2) || (verb === 'revoke' && args.rest.length < 2)
-    || (verb === 'export' && args.rest.length !== 2) || ((verb === 'sign' || verb === 'answer') && args.rest.length !== 1)) {
-    const why = args.error ?? misplaced ?? (verb === undefined ? 'a verb is required: list, details, revoke, export, sign or answer'
-      : verb === 'revoke' || verb === 'export' ? (args.rest.length < 2 ? 'an id is required' : `unexpected "${args.rest[args.rest.length - 1]}"`)
-        : verb === 'details' && args.rest.length < 2 ? 'an id is required' : `unexpected "${args.rest[args.rest.length - 1]}"`);
+  if (args.error || !verbs || misplaced !== undefined || (verb === 'list' && args.rest.length !== 1) || (oneId && args.rest.length !== 2)
+    || (verb === 'revoke' && args.rest.length < 2) || ((verb === 'sign' || verb === 'answer') && args.rest.length !== 1)) {
+    const why = args.error ?? misplaced ?? (verb === undefined ? 'a verb is required: list, details, withdraw, revoke, export, sign or answer'
+      : (oneId || verb === 'revoke') && args.rest.length < 2 ? 'an id is required' : `unexpected "${args.rest[args.rest.length - 1]}"`);
     io.stderr(`team approvals: ${why}\n${USAGE}`);
     // exit: approvals.invocation
     return 2;
   }
   const home = sources.home ?? homedir();
   const now = sources.now?.() ?? new Date();
+  if (verb === 'withdraw') {
+    const id = args.rest[1]!;
+    const result = withdrawOwnerAction(home, id, (record) => isRequestingLead(io, home, record), now);
+    if (!result.ok) return refused(io, json, result.why);
+    if (json) io.stdout(`${JSON.stringify({ format: 1, withdrawn: id })}\n`);
+    else io.stdout(`team approvals: withdrew request ${id}\n`);
+    // exit: approvals.withdrawn
+    return 0;
+  }
   const store = sources.ownerSeatStore ?? systemOwnerSeatKeyStore();
   if (verb === 'export') return exportRequest(io, json, home, now, store, args.rest[1]!, args.values.out!);
   if (verb === 'sign') return signRequest(io, json, home, now, store, args.values);
@@ -192,6 +207,10 @@ const CARRY_ONLY = ['from', 'out', 'answer', 'signer', 'assertion'];
 
 function misplacedOption(verb: string, args: ReturnType<typeof readArgs>): string | undefined {
   const given = Object.keys(args.values);
+  if (verb === 'withdraw') {
+    const stray = given[0] ?? (args.flags.has('request') ? 'request' : undefined);
+    return stray === undefined ? undefined : `--${stray} does not belong to withdraw`;
+  }
   if (verb === 'export' || verb === 'sign' || verb === 'answer') {
     const spec = CARRY_OPTIONS[verb];
     const stray = [...given.filter((name) => !spec.takes.includes(name)), ...(args.flags.has('request') ? ['request'] : [])][0];
@@ -203,6 +222,17 @@ function misplacedOption(verb: string, args: ReturnType<typeof readArgs>): strin
   const stray = given.find((name) => CARRY_ONLY.includes(name));
   if (stray !== undefined) return `--${stray} belongs to export, sign or answer`;
   return undefined;
+}
+
+function isRequestingLead(io: Io, home: string, record: OwnerActionRecord): boolean {
+  try {
+    const loaded = readTeamConfig(record.params.root, { home });
+    if (!loaded.ok || canonicalRoot(loaded.root) !== record.params.root || loaded.team.project !== record.params.team) return false;
+    const proof = ownerSubjectProof(io, { team: loaded.team, root: loaded.root, dir: dirname(loaded.path) });
+    return proof?.role === 'lead' && callerLabel(proof.caller) === record.params.requested_by;
+  } catch {
+    return false;
+  }
 }
 
 function assertionOf(path: string | undefined, cwd: string): { authenticator_data: string; client_data_json: string; signature: string } | undefined | 'unreadable' {

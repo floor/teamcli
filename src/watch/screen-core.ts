@@ -455,6 +455,7 @@ function limitAbovePromptIsHistory(
 
 function asScreen(kind: Screen['kind'], lines: string[], region?: Set<number>, reason?: string): Screen {
   if (kind === 'rate limit') return { kind, reset: resetOf(lines, region), ...(reason === undefined ? {} : { reason }) };
+  if (kind === 'vendor notice' && reason !== undefined) return { kind, reason };
   return { kind };
 }
 
@@ -818,8 +819,8 @@ export function composeLines(data: ScreenData, lines: string[], clockOrOptions?:
     // the same as a dialog, so nothing types from the composer alone. A rate-limit line above
     // the current prompt is history when every window on the status row shows quota left,
     // and the composer then reads as the prompt it is. Any window with none left leaves it.
-    if (data.provider_error) {
-      for (const rule of data.provider_error.rules) {
+    for (const stage of [data.vendor_notice, data.provider_error]) {
+      for (const rule of stage?.rules ?? []) {
         const hit = ruleMatches(data, plain, rule, tick, live, edge);
         if (hit === 'stop' || hit) return { kind: 'unknown' };
       }
