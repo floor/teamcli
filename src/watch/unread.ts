@@ -1398,6 +1398,7 @@ async function probeHeldSeat(
  * was not spends nothing and is tried again while its messages are inside the window.
  */
 export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions): Promise<void> {
+  if (!scene.live.running) return;
   const home = scene.home;
   if (home === undefined) return;
   // Housekeeping first: a watch that types nothing at all (`--no-nudge`, a team hold) presses no
@@ -2806,6 +2807,7 @@ function cliProvenWorking(scene: RetryScene, seat: RetryScene['team']['seats'][n
  * the episode say nothing, and the episode ends when the seat reads one of those messages.
  */
 export function reportStuckSeats(scene: RetryScene, window: UnreadWindow, reading: StuckReading, missingRoutes?: MissingRouteReports): void {
+  if (!scene.live.running) return;
   const home = scene.home;
   if (home === undefined) return;
   const key = messageKeyState(home);
@@ -3265,6 +3267,12 @@ function writeOwnerAlarm(scene: RetryScene, home: string, seat: string, id: stri
 }
 
 export function reportUnreadDrops(scene: RetryScene, window: UnreadWindow, reading?: StuckReading, missingRoutes?: MissingRouteReports): void {
+  // The host may keep a watch installed for a stopped session. Its inbox
+  // stays intact, but a stop is no route-loss episode and owes no new mail.
+  if (!scene.live.running) {
+    missingRoutes?.episodes.clear();
+    return;
+  }
   const home = scene.home;
   if (home === undefined) return;
   const key = messageKeyState(home);

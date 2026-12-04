@@ -5,12 +5,13 @@
 // signs a `team-forget` answer for that id. A key that names more than one team is refused, so
 // a project name shared by two teams never deletes both.
 
+import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { readArgs } from '../args.ts';
 import { ownerSeatRuleAdmits, ownerSeatRuleCovers, ownerSeatStep } from '../client/owner-action-step.ts';
 import type { OwnerSeatKeyStore } from '../client/owner-seat.ts';
-import { callerOf, describeCaller, detachedRefusal, isOwner } from '../caller.ts';
+import { callerOf, describeCaller, detachedRefusal, isOwner, type Caller } from '../caller.ts';
 import { hasJsonFlag } from '../output/index.ts';
 import type { Command, Io } from '../io.ts';
 import { findTeams, forgetTeam, forgetUnchangedTeams, getTeam, isTeamId, readTeams, type TeamRecord } from '../registry/teams.ts';
@@ -123,18 +124,17 @@ export async function runForget(argv: string[], io: Io, sources: ForgetSources =
       seatApproved = true;
     } else {
       if (!isOwner(caller)) {
-        const main = resolved.ok ? staleOrchestrator(io, home, now, resolved.teams) : null;
-        if (main === null || !resolved.ok) {
-          const detached = detachedRefusal(caller, { who: 'the owner', where: 'a terminal outside herdr' });
-          return refused(io, json, detached ?? refusal);
-        }
+        const detached = detachedRefusal(caller, { who: 'the owner', where: 'a terminal outside herdr' });
+        if (detached !== undefined || !resolved.ok) return refused(io, json, detached ?? refusal);
+        const main = staleOrchestrator(io, home, now, resolved.teams);
+        if (!main.ok) return refused(io, json, `stale-team forget refused: ${main.why}; nothing was forgotten`);
         const entries: ProvenTeam[] = [];
         for (const team of resolved.teams) {
           const proof = prove(team);
           if (!proof.ok) return refused(io, json, `${team.project}: ${proof.why}; nothing was forgotten`);
           entries.push({ team, proof });
         }
-        stale = { entries, caller: describeCaller(main) };
+        stale = { entries, caller: describeCaller(main.caller) };
       }
       seatApproved = true;
     }
@@ -206,23 +206,54 @@ function devModeForget(io: Io, home: string, roots: readonly string[], now: Date
 type NamedTeam = TeamRecord & { id: string };
 type ProvenTeam = { team: NamedTeam; proof: Extract<StaleTeamProof, { ok: true }> };
 
-function staleOrchestrator(io: Io, home: string, now: Date, teams: readonly NamedTeam[]) {
-  // The main team is the same entity's team whose project is the entity itself.
-  const entity = teams[0]?.entity;
-  if (!entity || teams.some((team) => team.entity !== entity || team.project === entity)) return null;
+type StaleAdmission = { ok: true; caller: Caller } | { ok: false; why: string };
+
+function staleOrchestrator(io: Io, home: string, now: Date, teams: readonly NamedTeam[]): StaleAdmission {
+  const fail = (why: string): StaleAdmission => ({ ok: false, why });
+  let mains: TeamRecord[];
   try {
-    const mains = Object.values(readTeams(home)).filter((team) => team.entity === entity && team.project === entity);
-    if (mains.length !== 1) return null;
-    const main = mains[0]!;
-    const placed = placedDevLead(io, home, (root, owner) => root === main.root && owner === entity);
-    if (placed === null) return null;
-    const loaded = readTeamConfig(main.root, { home });
-    if (!loaded.ok) return null;
-    const mode = machineLocalFast(home) ?? devModeState(io, { home, root: main.root, team: loaded.team, now });
-    return mode.on ? placed.caller : null;
+    mains = Object.values(readTeams(home)).filter((team) => team.entity !== null && team.project === team.entity);
   } catch {
-    return null;
+    return fail('the team registry could not be read');
   }
+  const matches = mains.filter((team) => {
+    const caller = callerOf(io, team.session);
+    return caller.kind === 'seat' && caller.session === team.session;
+  });
+  const main = matches[0];
+  if (main === undefined) return fail('the caller is not placed in an entity main session');
+  if (matches.length !== 1 || mains.filter((team) => team.entity === main.entity).length !== 1) {
+    return fail('the entity main team could not be resolved uniquely');
+  }
+  let loaded: ReturnType<typeof readTeamConfig>;
+  try { loaded = readTeamConfig(main.root, { home }); }
+  catch { return fail('the entity main team configuration could not be read'); }
+  if (!loaded.ok) return fail('the entity main team configuration could not be read');
+  const placed = placedDevLead(io, home, (root, entity) => root === main.root && entity === main.entity);
+  if (placed === null) return fail('could not prove the main lead on its recorded pane');
+  const mode = machineLocalFast(home) ?? devModeState(io, { home, root: main.root, team: loaded.team, now });
+  if (!mode.on) return fail('development mode is off for the entity main team');
+  for (const team of teams) {
+    if (team.root === main.root || (team.project === team.entity && team.entity !== null)) {
+      return fail(`${team.project}: an entity main team is outside this retirement scope`);
+    }
+    if (team.entity !== null) {
+      if (team.entity !== main.entity) return fail(`${team.project}: its declared entity differs from the main team’s entity`);
+      continue;
+    }
+    // Old entries predate entity registration. The canonical checkout must be
+    // a strict descendant of the proven main team's checkout.
+    let inside = false;
+    try {
+      const root = realpathSync(main.root);
+      const target = realpathSync(team.root);
+      const path = relative(root, target);
+      inside = root === main.root && target === team.root
+        && path !== '' && path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path);
+    } catch { /* An unreadable checkout proves no containment. */ }
+    if (!inside) return fail(`${team.project}: an entity-less team must be inside the main team’s checkout`);
+  }
+  return { ok: true, caller: placed.caller };
 }
 
 function forgetStale(
@@ -257,9 +288,8 @@ function forgetStale(
       }
       fresh.push({ team, proof: checked });
     }
-    if (withRunMemo(createRunMemo(), () => staleOrchestrator(io, home, now, fresh.map(({ team }) => team))) === null) {
-      return refused(io, json, 'the main orchestrator placement or dev mode changed; nothing was forgotten');
-    }
+    const admission = withRunMemo(createRunMemo(), () => staleOrchestrator(io, home, now, fresh.map(({ team }) => team)));
+    if (!admission.ok) return refused(io, json, `stale-team forget refused on recheck: ${admission.why}; nothing was forgotten`);
     const forgot: { id: string; project: string }[] = [];
     if (!forgetUnchangedTeams(home, fresh.map(({ team }) => team))) {
       return refused(io, json, 'a registry record changed after the proof; nothing was forgotten');
