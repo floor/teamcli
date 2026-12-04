@@ -25,17 +25,16 @@ function world() {
   const home = join(base, 'home');
   mkdirSync(join(home, '.config', 'team'), { recursive: true });
   writeFileSync(join(home, '.config', 'team', 'settings.yaml'), 'team-config.source: file\n');
-  function recorded(project: string, at: string, entity = 'acme', unborn = false) {
-    const root = join(base, project);
+  function recorded(project: string, at: string, entity: string | null = 'acme', unborn = false, parent = base) {
+    const root = join(parent, project);
     const dir = join(root, '.agents');
     mkdirSync(dir, { recursive: true });
     const text = `format: 1
 project: ${project}
-entity: ${entity}
-coordinator: lead
+${entity === null ? '' : `entity: ${entity}\n`}coordinator: lead
 operator: lead
 trust:
-  - ~/.config/team/lobbies/${entity}
+  - ${entity === null ? '~/.config/team/lobby' : `~/.config/team/lobbies/${entity}`}
   - ${root}
 workspace:
   mode: shared
@@ -213,4 +212,27 @@ test('an unpublished commit in a linked worktree blocks the proof', async () => 
   expect(await runForget([old.project, '--dry-run'], attempt, sources)).toBe(1);
   expect(attempt.err).toContain('has unpushed commits');
   expect(getTeam(home, old.id)).not.toBeNull();
+});
+
+test('legacy teams without an entity inherit the placed main team only within its checkout', async () => {
+  const { home, main, recorded, sources, io } = world();
+  const inside = recorded('legacy-soak', '2026-11-05T00:00:00Z', null, true, main.root);
+  const outside = recorded('elsewhere-soak', '2026-11-05T00:00:00Z', null, true, `${main.root}-sibling`);
+  const preview = io();
+  expect(await runForget([inside.project, '--dry-run'], preview, sources), preview.err).toBe(0);
+  expect(preview.out).toContain(inside.project);
+  expect(getTeam(home, inside.id)?.entity).toBeNull();
+
+  const denied = io();
+  expect(await runForget([inside.project, outside.project], denied, sources)).toBe(1);
+  expect(denied.err).toContain('elsewhere-soak: an entity-less team must be inside the main team’s checkout');
+  expect(getTeam(home, inside.id)).not.toBeNull();
+
+  const wrongPane = io({ ...PLACED, pane: 'w9:p1' });
+  expect(await runForget([inside.project, '--dry-run'], wrongPane, sources)).toBe(1);
+  expect(wrongPane.err).toContain('could not prove the main lead on its recorded pane');
+
+  const forget = io();
+  expect(await runForget([inside.project], forget, sources), forget.err).toBe(0);
+  expect(getTeam(home, inside.id)).toBeNull();
 });

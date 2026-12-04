@@ -35,7 +35,9 @@ Owners who relied on a wildcard general grant for `forget` now need a grant nami
 ### Preview an inactive team
 
 In development mode, the placed main orchestrator can forget an inactive team of the same
-entity, including a team in a separate checkout. The command checks all recorded terminal
+entity, including a team in a separate checkout. A legacy registration without an entity
+also qualifies when its canonical checkout is strictly inside the entity main team’s checkout.
+The command checks all recorded terminal
 sessions, the seat registry, unread mail, outstanding work claims, Git worktrees and the latest
 activity. Each target must be clear of work and inactive for at least 14 days.
 

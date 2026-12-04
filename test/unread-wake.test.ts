@@ -2792,6 +2792,33 @@ describe('team watch wakes an unread seat', () => {
   });
 });
 
+test('a stopped session keeps the original mail without generating unread route-loss notices', async () => {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'team-stopped-unread-')));
+  base = directory;
+  execFileSync('git', ['init', '-q'], { cwd: directory });
+  const dir = join(directory, '.agents');
+  mkdirSync(dir);
+  const file = join(dir, 'team.yaml');
+  writeFileSync(file, raw);
+  const clock = Date.parse('2026-10-03T14:00:00Z');
+  const drop = seedMessage({ root: directory, dir, home: directory }, 'acme-web', 'deepseek-acme',
+    UNREAD_B, 'from the owner\n\noriginal unread mail', new Date(clock - 21 * MIN));
+  const notices: string[] = [];
+  const io = testIo(directory, { kind: 'owner' });
+  const sources = withHostedLoop({
+    ...watchSources(directory, pane(claudeBox('')), [], clock),
+    live: () => ({ running: false, agents: [], workspaces: [], screens: {} }),
+    notifyRouteLoss: (line) => notices.push(line),
+  });
+  expect(await runWatch(['--file', file, '--no-nudge'], io, sources)).toBe(0);
+  expect(notices).toEqual([]);
+  expect(io.out).not.toContain('reported to owner');
+  expect(existsSync(join(drop, UNREAD_B))).toBe(true);
+  for (const folder of [seatMailDirIn(dir, 'acme-web', 'claude-coordinator-acme'), join(dir, 'messages', 'owner')]) {
+    expect(existsSync(folder) ? readdirSync(folder) : []).toEqual([]);
+  }
+});
+
 describe('an acknowledged message is not woken or reported', () => {
   test('team ack stops both passes for that id and leaves the other message still ringing', async () => {
     const made = world();
