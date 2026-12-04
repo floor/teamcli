@@ -1,0 +1,216 @@
+import { afterEach, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { readTeamConfig } from '../../src/file/team-config.ts';
+import { placedDevLead } from '../../src/dev_mode.ts';
+import { runForget } from '../../src/commands/forget.ts';
+import { registerAgent } from '../../src/registry/agents.ts';
+import { seatDropDir } from '../../src/queue/mail-tree.ts';
+import { RECORD_KIND, signRecord, writeRecord } from '../../src/send/record.ts';
+import { getTeam, teamIdOf, upsertTeam } from '../../src/registry/teams.ts';
+import { gitEnv, testIo } from '../helpers.ts';
+
+const NOW = new Date('2026-12-03T23:52:26Z');
+const PLACED = { kind: 'seat', name: 'lead', session: 'acme', pane: 'w1:p1' } as const;
+const fixtures: string[] = [];
+afterEach(() => {
+  for (const base of fixtures.splice(0)) rmSync(base, { force: true, recursive: true });
+});
+
+function world() {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'forget-stale-')));
+  fixtures.push(base);
+  const home = join(base, 'home');
+  mkdirSync(join(home, '.config', 'team'), { recursive: true });
+  writeFileSync(join(home, '.config', 'team', 'settings.yaml'), 'team-config.source: file\n');
+  function recorded(project: string, at: string, entity = 'acme', unborn = false) {
+    const root = join(base, project);
+    const dir = join(root, '.agents');
+    mkdirSync(dir, { recursive: true });
+    const text = `format: 1
+project: ${project}
+entity: ${entity}
+coordinator: lead
+operator: lead
+trust:
+  - ~/.config/team/lobbies/${entity}
+  - ${root}
+workspace:
+  mode: shared
+seats:
+  - name: lead
+    role: coordinator
+    cli: claude-code
+    vendor: anthropic
+    model: Claude Opus
+    version: "5.5"
+    launch: claude
+`;
+    writeFileSync(join(dir, 'team.yaml'), text);
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: root, env: gitEnv(), stdio: 'ignore' });
+    git('init', '-q', '-b', 'main');
+    git('add', '.agents/team.yaml');
+    if (!unborn) {
+      git('commit', '-qm', 'team fixture');
+      git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    } else {
+      git('rm', '--cached', '.agents/team.yaml');
+      writeFileSync(join(root, '.git', 'info', 'exclude'), '.agents/team.yaml\n');
+      writeFileSync(join(dir, 'bus.pid'), '123\n');
+    }
+    const id = teamIdOf(root);
+    upsertTeam(home, id, { root, project, entity, session: project, lifecycle: 'stopped', at });
+    return { root, dir, id, project, git };
+  }
+  const main = recorded('acme', NOW.toISOString());
+  const lead = registerAgent(home, {
+    name: 'lead', signing: { model: 'Claude Opus', version: '5.5', role: 'coordinator' },
+    lab: 'anthropic', cli: 'claude-code', launcher: null, launch: 'claude', mcp: [], skills: [],
+    reach: { team: main.id, seat: 'lead', session: 'acme', pane: 'w1:p1', address: null },
+    lifecycle: 'running', by: 'team up',
+  });
+  upsertTeam(home, main.id, {
+    lifecycle: 'running', roster: [{ seat: 'lead', agent: lead.id, role: 'coordinator', leads: true }],
+  });
+  writeFileSync(join(main.dir, 'team.state.json'), JSON.stringify({
+    format: 1, sessions: { acme: { seats: { lead: { stage: 'ready', pane: 'w1:p1' } }, worktrees: {} } },
+  }));
+  const soak = recorded('delivery-soak', '2026-11-05T00:00:00Z', 'acme', true);
+  const old = recorded('test-056', '2026-10-30T00:00:00Z');
+  const sources = { home, now: () => NOW, sessionState: (session: string) => session === 'acme' ? 'running' as const : 'stopped' as const };
+  function io(caller: Parameters<typeof testIo>[1] = PLACED) {
+    const line = testIo(main.root, caller);
+    line.env = { TEAMCLI_DEV_MODE: '1' };
+    return line;
+  }
+  const loaded = readTeamConfig(main.root, { home });
+  expect(loaded.ok, loaded.ok ? '' : JSON.stringify(loaded.errors)).toBe(true);
+  expect(placedDevLead(io(), home, (root) => root === main.root)).not.toBeNull();
+  return { home, main, soak, old, recorded, sources, io };
+}
+
+test('the main orchestrator previews and forgets two inactive same-entity teams', async () => {
+  const { home, soak, old, sources, io } = world();
+  const keys = [soak.project, old.project];
+  const preview = io();
+  expect(await runForget([...keys, '--dry-run'], preview, sources), preview.err).toBe(0);
+  for (const team of [soak, old]) {
+    expect(preview.out).toContain(team.project);
+    expect(getTeam(home, team.id)).not.toBeNull();
+    expect(existsSync(join(team.dir, 'team.log'))).toBe(false);
+  }
+  expect(preview.out).toContain('no unread mail');
+  expect(preview.out).toContain('no outstanding claims');
+  expect(preview.out).toContain('no unpublished work');
+  const real = io();
+  expect(await runForget(keys, real, sources), real.err).toBe(0);
+  expect(real.err).toContain('dev mode');
+  for (const team of [soak, old]) {
+    expect(getTeam(home, team.id)).toBeNull();
+    expect(existsSync(join(team.dir, 'team.yaml'))).toBe(true);
+    expect(readFileSync(join(team.dir, 'team.log'), 'utf8')).toContain('no unread mail');
+  }
+});
+
+test('one target with a live session keeps both records', async () => {
+  const { home, soak, old, sources, io } = world();
+  const attempt = io();
+  expect(await runForget([soak.project, old.project], attempt, {
+    ...sources, sessionState: (name) => name === old.project ? 'running' : sources.sessionState(name),
+  })).toBe(1);
+  expect(attempt.err).toContain('session test-056 is running');
+  expect(getTeam(home, soak.id)).not.toBeNull();
+  expect(getTeam(home, old.id)).not.toBeNull();
+});
+
+test('an unpublished worktree change does not get the stale-team dev-mode lift', async () => {
+  const { home, soak, sources, io } = world();
+  mkdirSync(join(soak.root, 'scratch'));
+  writeFileSync(join(soak.root, 'scratch', 'unpublished'), 'keep my work');
+  const attempt = io();
+  expect(await runForget([soak.project, '--dry-run'], attempt, sources)).toBe(1);
+  expect(attempt.err).toContain('uncommitted files');
+  expect(getTeam(home, soak.id)).not.toBeNull();
+});
+
+test('test-056 keeps waiting mail even when its running registry entry is stale', async () => {
+  const { home, old, sources, io } = world();
+  const id = '29087534-28df-4c46-88ee-d5a549d5a077';
+  registerAgent(home, {
+    name: 'lead', signing: { model: 'Claude Opus', version: '5.5', role: 'coordinator' },
+    lab: 'anthropic', cli: 'claude-code', launcher: null, launch: 'claude', mcp: [], skills: [],
+    reach: { team: old.id, seat: 'lead', session: old.project, pane: 'w1:p1', address: null },
+    lifecycle: 'running', by: 'team up',
+  });
+  const dir = join(seatDropDir(old.root, old.project, 'lead'), 'archive', '2026-10', 'unread');
+  mkdirSync(dir, { recursive: true });
+  const mail = signRecord({
+    kind: RECORD_KIND, id, to: 'lead', to_id: null, root: old.root, session: old.project,
+    at: '2026-10-30T00:00:00Z', body: 'fixture message', from: 'owner', from_id: null,
+    rule: 'the owner', thread: id,
+  }, home);
+  expect(writeRecord(dir, mail).ok).toBe(true);
+  const attempt = io();
+  expect(await runForget([old.project, '--dry-run'], attempt, sources)).toBe(1);
+  expect(attempt.err).toContain('unread mail for lead');
+  expect(getTeam(home, old.id)).not.toBeNull();
+});
+
+test('same entity, main placement and dev mode must all be proven', async () => {
+  const { home, soak, recorded, sources, io } = world();
+  const foreign = recorded('foreign', '2026-10-30T00:00:00Z', 'elsewhere');
+  for (const [name, attempt] of [
+    [foreign.project, io()],
+    [soak.project, io({ ...PLACED, pane: 'w2:p1' })],
+    [soak.project, io({ kind: 'unplaced', reason: 'outside a seat' })],
+  ] as const) {
+    expect(await runForget([name, '--dry-run'], attempt, sources)).toBe(1);
+    expect(attempt.out).toBe('');
+  }
+  const off = io();
+  off.env = {};
+  expect(await runForget([soak.project], off, sources)).toBe(1);
+  expect(getTeam(home, soak.id)).not.toBeNull();
+});
+
+test('a fresh event or an old open claim keeps the target', async () => {
+  const { home, old, sources, io } = world();
+  const events = join(old.dir, 'events.jsonl');
+  for (const [event, why] of [
+    [{ kind: 'work.claimed', ts: '2026-10-30T00:00:00Z', seat: 'lead' }, 'outstanding work claim'],
+    [{ kind: 'seat.working', ts: NOW.toISOString(), seat: 'lead' }, 'less than 14 days ago'],
+  ] as const) {
+    writeFileSync(events, JSON.stringify(event) + '\n');
+    const attempt = io();
+    expect(await runForget([old.project, '--dry-run'], attempt, sources)).toBe(1);
+    expect(attempt.err).toContain(why);
+    expect(getTeam(home, old.id)).not.toBeNull();
+  }
+});
+
+test('a changed terminal state after preview leaves the whole batch registered', async () => {
+  const { home, soak, old, sources, io } = world();
+  let oldReads = 0;
+  const attempt = io();
+  expect(await runForget([soak.project, old.project], attempt, {
+    ...sources, sessionState: (name) => name === old.project && ++oldReads > 1 ? 'running' : sources.sessionState(name),
+  })).toBe(1);
+  expect(attempt.err).toContain('session test-056 is running');
+  expect(getTeam(home, soak.id)).not.toBeNull();
+  expect(getTeam(home, old.id)).not.toBeNull();
+});
+
+test('an unpublished commit in a linked worktree blocks the proof', async () => {
+  const { home, old, sources, io } = world();
+  const linked = join(dirname(old.root), 'seat-worktree');
+  old.git('worktree', 'add', '--detach', linked, 'HEAD');
+  writeFileSync(join(linked, 'private.txt'), 'unpublished fixture');
+  execFileSync('git', ['add', 'private.txt'], { cwd: linked, env: gitEnv(), stdio: 'ignore' });
+  execFileSync('git', ['commit', '-qm', 'unpublished fixture'], { cwd: linked, env: gitEnv(), stdio: 'ignore' });
+  const attempt = io();
+  expect(await runForget([old.project, '--dry-run'], attempt, sources)).toBe(1);
+  expect(attempt.err).toContain('has unpushed commits');
+  expect(getTeam(home, old.id)).not.toBeNull();
+});

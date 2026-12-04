@@ -1819,13 +1819,13 @@ Hidden: no
 
 Usage:
 
-    team forget <id...> [--unused-skeleton] [--json]
+    team forget <id...> [--dry-run | --unused-skeleton] [--json]
     team forget <id...> --request [--reason <text>] [--json]
     team forget <id...> --approval <request-id> [--json]
 
 ### Who may run it
 
-`owner-only` — removing a team registry record is the owner's, from a terminal outside herdr or by an owner-seat answer for that forget; it does not stop panes or delete the team file
+`owner-only` — the owner removes team registry records from a terminal outside herdr or by an owner-seat answer; development mode also admits a placed lead for its team and the placed main orchestrator for a team under it or an inactive team of the same entity after a successful inactivity check
 
 A run with no terminal is refused: only the owner runs this, from a terminal outside herdr
 
@@ -1834,6 +1834,7 @@ A run with no terminal is refused: only the owner runs this, from a terminal out
 | Flag | Takes a value | Repeatable | Hidden |
 | --- | --- | --- | --- |
 | `--approval` | yes | no | no |
+| `--dry-run` | no | no | no |
 | `--general` | yes | no | no |
 | `--help` | no | no | no |
 | `--json` | no | no | no |

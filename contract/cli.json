@@ -3708,6 +3708,12 @@
         },
         {
           "hidden": false,
+          "name": "--dry-run",
+          "repeatable": false,
+          "takesValue": false
+        },
+        {
+          "hidden": false,
           "name": "--general",
           "repeatable": false,
           "takesValue": true
@@ -3766,7 +3772,7 @@
       ],
       "subcommands": [],
       "usage": [
-        "team forget <id...> [--unused-skeleton] [--json]",
+        "team forget <id...> [--dry-run | --unused-skeleton] [--json]",
         "team forget <id...> --request [--reason <text>] [--json]",
         "team forget <id...> --approval <request-id> [--json]"
       ],
@@ -3776,7 +3782,7 @@
           "where": "a terminal outside herdr",
           "who": "the owner"
         },
-        "why": "removing a team registry record is the owner's, from a terminal outside herdr or by an owner-seat answer for that forget; it does not stop panes or delete the team file"
+        "why": "the owner removes team registry records from a terminal outside herdr or by an owner-seat answer; development mode also admits a placed lead for its team and the placed main orchestrator for a team under it or an inactive team of the same entity after a successful inactivity check"
       }
     },
     {

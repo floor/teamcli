@@ -1,4 +1,4 @@
-// `team forget`: removes one team registry record.
+// `team forget`: removes one or more team registry records.
 //
 // The record is the machine's note that the team exists. Forgetting it does not stop panes,
 // close workspaces, or delete the team file. The owner at a terminal runs it, or the owner seat
@@ -6,20 +6,25 @@
 // a project name shared by two teams never deletes both.
 
 import { homedir } from 'node:os';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { readArgs } from '../args.ts';
 import { ownerSeatRuleAdmits, ownerSeatRuleCovers, ownerSeatStep } from '../client/owner-action-step.ts';
 import type { OwnerSeatKeyStore } from '../client/owner-seat.ts';
 import { callerOf, describeCaller, detachedRefusal, isOwner } from '../caller.ts';
 import { hasJsonFlag } from '../output/index.ts';
 import type { Command, Io } from '../io.ts';
-import { findTeams, forgetTeam, isTeamId } from '../registry/teams.ts';
+import { findTeams, forgetTeam, forgetUnchangedTeams, getTeam, isTeamId, readTeams, type TeamRecord } from '../registry/teams.ts';
 import { retireUnusedSkeleton } from '../registry/retire-skeleton.ts';
-import type { SessionState } from '../herdr.ts';
-import { devModeOwnerLift } from '../dev_mode.ts';
+import { folderProblemAt } from '../held.ts';
+import { sessionState, type SessionState } from '../herdr.ts';
+import { acquireRunLock, runLockText } from '../launch/run-lock.ts';
+import { devModeOwnerLift, devModeState, machineLocalFast, placedDevLead } from '../dev_mode.ts';
 import { readTeamConfig } from '../file/team-config.ts';
+import { createRunMemo, withRunMemo } from '../run-memo.ts';
+import { logLine } from '../log.ts';
+import { proveStaleTeam, type StaleTeamProof } from '../registry/stale-team.ts';
 
-export const USAGE = `Usage: team forget <id...> [--unused-skeleton] [--json]
+export const USAGE = `Usage: team forget <id...> [--dry-run | --unused-skeleton] [--json]
        team forget <id...> --request [--reason <text>] [--json]
        team forget <id...> --approval <request-id> [--json]
 
@@ -39,7 +44,10 @@ charter covers the teams; --approval <request-id> runs it once the owner has ans
 One card and one Touch ID cover the whole list. A signed always rule for team-forget admits the
 run only when it covers every team being forgotten. With dev mode on, a team's placed lead forgets
 its own team and the main orchestrator a team under it, with a warning; their --request records no
-card and says to run the line without it.
+card and says to run the line without it. The placed entity main orchestrator may also forget an
+inactive team of the same entity after checking that its sessions are stopped, it has no live seat,
+unread mail, outstanding work or unpublished changes, and its last activity was at least 14 days ago.
+--dry-run prints this proof or what prevents it, without removing records or recording an approval.
 
 Exits 0 when the records are removed or a request is recorded, 1 when it is refused or a record
 is not there, 2 when the invocation can't be read.
@@ -51,12 +59,17 @@ export const forget: Command = (argv, io) => runForget(argv, io);
 export default forget;
 
 export async function runForget(argv: string[], io: Io, sources: ForgetSources = {}): Promise<number> {
-  const args = readArgs(argv, ['approval', 'reason'], ['json', 'request', 'unused-skeleton']);
+  const args = readArgs(argv, ['approval', 'reason'], ['json', 'request', 'unused-skeleton', 'dry-run']);
   const json = hasJsonFlag(argv);
   if (args.error || args.rest.length === 0) {
     io.stderr(`team forget: ${args.error ?? 'a team id is required'}\n${USAGE}`);
     // exit: forget.invocation
     return 2;
+  }
+  const dry = args.flags.has('dry-run');
+  if (dry && (args.flags.has('unused-skeleton') || args.flags.has('request')
+    || args.values.approval !== undefined || args.values.reason !== undefined)) {
+    return refused(io, json, '--dry-run takes team names or ids and no approval or skeleton options');
   }
   const keys = args.rest;
   const home = sources.home ?? homedir();
@@ -86,7 +99,7 @@ export async function runForget(argv: string[], io: Io, sources: ForgetSources =
   const hiddenMiss = !args.flags.has('request') && !resolved.ok && resolved.missing === true && !isOwner(caller);
   if (!resolved.ok && !hiddenMiss) return resolved.missing ? missing(io, json, resolved.key) : refused(io, json, `${resolved.why}; nothing was forgotten`);
   const targets = resolved.ok ? resolved.teams.map((team) => team.root) : [];
-  const seat = ownerSeatStep('forget', 'team-forget', argv, { request: args.flags.has('request'), approval: args.values.approval, dry: args.values.approval !== undefined, json, reason: args.values.reason, devGate: 'forget' }, io, seatSources, targets);
+  const seat = ownerSeatStep('forget', 'team-forget', argv, { request: args.flags.has('request'), approval: args.values.approval, dry: dry || args.values.approval !== undefined, json, reason: args.values.reason, devGate: 'forget' }, io, seatSources, targets);
   if (seat.kind === 'requested') {
     // exit: forget.approval-requested
     return 0;
@@ -94,22 +107,35 @@ export async function runForget(argv: string[], io: Io, sources: ForgetSources =
   if (seat.kind === 'refused') seatRefused = true;
   else if (seat.kind === 'admitted') seatApproved = true;
   else if (!isOwner(caller)) {
-    seatApproved = ownerSeatRuleCovers(io.cwd, targets) && ownerSeatRuleAdmits('team-forget', io.cwd, false, io, seatSources);
+    seatApproved = ownerSeatRuleCovers(io.cwd, targets) && ownerSeatRuleAdmits('team-forget', io.cwd, dry, io, seatSources);
   }
   let devAudits: (() => void)[] = [];
+  let stale: { entries: ProvenTeam[]; caller: string } | null = null;
+  const prove = (team: TeamRecord) => proveStaleTeam({ team, home, now, sessionState: sources.sessionState ?? sessionState });
   if (!seatRefused && !seatApproved && args.values.approval === undefined) {
     const refusal = `only the owner forgets a team record, from a terminal outside herdr; this call is ${describeCaller(caller)}`;
     // Dev mode admits a team's placed lead for its own team, and the entity's main orchestrator
     // for any team of its entity, as it does for `remove`: every team in the list must admit.
     const lifted = isOwner(caller) || !resolved.ok ? null : devModeForget(io, home, resolved.teams.map((team) => team.root), now, refusal);
     if (lifted !== null) {
-      if (!json) io.stderr(`team forget: ${lifted.warning}\n`);
+      if (!json && !dry) io.stderr(`team forget: ${lifted.warning}\n`);
       devAudits = lifted.audits;
       seatApproved = true;
     } else {
-      const detached = detachedRefusal(caller, { who: 'the owner', where: 'a terminal outside herdr' });
-      if (detached !== undefined) return refused(io, json, detached);
-      if (!isOwner(caller)) return refused(io, json, refusal);
+      if (!isOwner(caller)) {
+        const main = resolved.ok ? staleOrchestrator(io, home, now, resolved.teams) : null;
+        if (main === null || !resolved.ok) {
+          const detached = detachedRefusal(caller, { who: 'the owner', where: 'a terminal outside herdr' });
+          return refused(io, json, detached ?? refusal);
+        }
+        const entries: ProvenTeam[] = [];
+        for (const team of resolved.teams) {
+          const proof = prove(team);
+          if (!proof.ok) return refused(io, json, `${team.project}: ${proof.why}; nothing was forgotten`);
+          entries.push({ team, proof });
+        }
+        stale = { entries, caller: describeCaller(main) };
+      }
       seatApproved = true;
     }
   }
@@ -122,6 +148,21 @@ export async function runForget(argv: string[], io: Io, sources: ForgetSources =
     return 1;
   }
   if (!resolved.ok) return refused(io, json, `only the owner forgets a team record, from a terminal outside herdr; this call is ${describeCaller(caller)}`);
+  if (dry) {
+    const preview = stale?.entries ?? [];
+    if (!stale) {
+      for (const team of resolved.teams) {
+        const proof = prove(team);
+        if (!proof.ok) return refused(io, json, `${team.project}: ${proof.why}; nothing was forgotten`);
+        preview.push({ team, proof });
+      }
+    }
+    const rows = preview.map(({ team, proof }) => ({ id: team.id, project: team.project, proof: proof.summary }));
+    if (json) io.stdout(`${JSON.stringify({ format: 1, planned: rows })}\n`);
+    else for (const row of rows) io.stdout(`team forget: would forget ${row.id} (${row.project}); ${row.proof}\n`);
+    return 0;
+  }
+  if (stale) return forgetStale(io, json, home, now, stale, prove);
   const forgot: { id: string; project: string }[] = [];
   for (const team of resolved.teams) {
     let removed;
@@ -162,8 +203,87 @@ function devModeForget(io: Io, home: string, roots: readonly string[], now: Date
   return warning === null ? null : { warning, audits };
 }
 
-function resolveKeys(home: string, keys: string[]): { ok: true; teams: { id: string; root: string }[] } | { ok: false; missing?: boolean; key: string; why: string } {
-  const teams: { id: string; root: string }[] = [];
+type NamedTeam = TeamRecord & { id: string };
+type ProvenTeam = { team: NamedTeam; proof: Extract<StaleTeamProof, { ok: true }> };
+
+function staleOrchestrator(io: Io, home: string, now: Date, teams: readonly NamedTeam[]) {
+  // The main team is the same entity's team whose project is the entity itself.
+  const entity = teams[0]?.entity;
+  if (!entity || teams.some((team) => team.entity !== entity || team.project === entity)) return null;
+  try {
+    const mains = Object.values(readTeams(home)).filter((team) => team.entity === entity && team.project === entity);
+    if (mains.length !== 1) return null;
+    const main = mains[0]!;
+    const placed = placedDevLead(io, home, (root, owner) => root === main.root && owner === entity);
+    if (placed === null) return null;
+    const loaded = readTeamConfig(main.root, { home });
+    if (!loaded.ok) return null;
+    const mode = machineLocalFast(home) ?? devModeState(io, { home, root: main.root, team: loaded.team, now });
+    return mode.on ? placed.caller : null;
+  } catch {
+    return null;
+  }
+}
+
+function forgetStale(
+  io: Io, json: boolean, home: string, now: Date, plan: { entries: ProvenTeam[]; caller: string },
+  prove: (team: TeamRecord) => StaleTeamProof,
+): number {
+  const locks: { release(): void }[] = [];
+  const entries = [...plan.entries].sort((a, b) => a.team.root.localeCompare(b.team.root));
+  try {
+    for (const { team, proof } of entries) {
+      const dir = join(team.root, '.agents');
+      for (const session of proof.sessions) {
+        for (const folder of [dir, join(dir, 'seat-locks'), join(dir, 'seat-locks', session)]) {
+          const problem = folderProblemAt(folder);
+          if (problem !== null) return refused(io, json, problem);
+        }
+        const lock = acquireRunLock(dir, session);
+        if ('held' in lock) return refused(io, json, runLockText(lock.held, session, dir, lock.startedAt));
+        locks.push(lock);
+      }
+    }
+    const fresh: ProvenTeam[] = [];
+    for (const { team, proof } of entries) {
+      const held = withRunMemo(createRunMemo(), () => getTeam(home, team.id));
+      if (held === null || JSON.stringify(held) !== JSON.stringify(team)) {
+        return refused(io, json, `${team.project}: the registry record changed; nothing was forgotten`);
+      }
+      const checked = prove(held);
+      if (!checked.ok) return refused(io, json, `${team.project}: ${checked.why}; nothing was forgotten`);
+      if (checked.sessions.join('\0') !== proof.sessions.join('\0')) {
+        return refused(io, json, `${team.project}: its list of sessions changed; nothing was forgotten`);
+      }
+      fresh.push({ team, proof: checked });
+    }
+    if (withRunMemo(createRunMemo(), () => staleOrchestrator(io, home, now, fresh.map(({ team }) => team))) === null) {
+      return refused(io, json, 'the main orchestrator placement or dev mode changed; nothing was forgotten');
+    }
+    const forgot: { id: string; project: string }[] = [];
+    if (!forgetUnchangedTeams(home, fresh.map(({ team }) => team))) {
+      return refused(io, json, 'a registry record changed after the proof; nothing was forgotten');
+    }
+    for (const { team, proof } of fresh) {
+      const note = `warning: dev mode admits the main orchestrator to forget ${team.project}; ${proof.summary}`;
+      logLine(join(team.root, '.agents'), 'forget', plan.caller, note, now);
+      forgot.push({ id: team.id, project: team.project });
+      if (!json) {
+        io.stderr(`team forget: ${note}\n`);
+        io.stdout(`team forget: forgot ${team.id} (${team.project}); panes were not stopped and the team file was not deleted\n`);
+      }
+    }
+    if (json) io.stdout(`${JSON.stringify({ format: 1, forgot })}\n`);
+    return 0;
+  } catch (error) {
+    return refused(io, json, `the team registry was not updated: ${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    for (const lock of locks.reverse()) lock.release();
+  }
+}
+
+function resolveKeys(home: string, keys: string[]): { ok: true; teams: NamedTeam[] } | { ok: false; missing?: boolean; key: string; why: string } {
+  const teams: NamedTeam[] = [];
   const seen = new Set<string>();
   for (const key of keys) {
     let found;
@@ -178,7 +298,7 @@ function resolveKeys(home: string, keys: string[]): { ok: true; teams: { id: str
     if (id === undefined) return { ok: false, key, why: 'the team record has no id' };
     if (seen.has(id)) return { ok: false, key, why: `"${key}" names ${id}, which is already in this forget` };
     seen.add(id);
-    teams.push({ id, root: found[0]!.root });
+    teams.push({ ...found[0]!, id });
   }
   return { ok: true, teams };
 }
