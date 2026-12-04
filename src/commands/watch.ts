@@ -72,7 +72,7 @@ import { promoteInboxDrops, retryHeldDrops } from '../watch/retry.ts';
 import { expirePendingNative } from '../watch/native.ts';
 import { confirmTakenDrops } from '../watch/taken.ts';
 import { reportStuckSeats, reportUnreadDrops, wakeUnreadDrops, type MissingRouteReports } from '../watch/unread.ts';
-import { limitContextOf, limitLaunchOf, readLimitWake } from '../quota/limit-reset.ts';
+import { limitContextOf, limitLaunchOf, limitStateOf, readLimitWake } from '../quota/limit-reset.ts';
 import { quotaSeat, accountQuotaHold, observeAccountQuotaTurn, recordAccountQuotaHold } from '../quota/account-hold.ts';
 import { wakeRefusalOf } from '../quota/wake-refusal.ts';
 import { readScreen } from '../watch/screen.ts';
@@ -1133,6 +1133,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
    *  automatic typed path read it. Empty until the first pass has read the store. */
   const noticeTimer = dueTimer();
   let nativeHeldNow: ReadonlySet<string> = new Set();
+  let quotaScreensNow: ReadonlySet<string> = new Set();
   let seatPausesNow: ReturnType<typeof readState>['seat_pauses'] = undefined;
   /** The seats whose proven presence says a turn is running, and since when. Replaced with the
    *  hold before every pass that could report a stuck seat. */
@@ -1431,6 +1432,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             publish: sources.busPublish,
             nativeHeld: () => nativeHeldNow,
             nativeWorking: () => new Set(workingSinceNow.keys()),
+            quotaScreens: () => quotaScreensNow,
             seatPauses: () => seatPausesNow ?? null,
             ...(hosted !== undefined
               ? {
@@ -1443,6 +1445,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
               : {}),
           });
           const panesBySeat: Record<string, string> = {};
+          const quotaScreens = new Set<string>();
           // The blocked seats' own reads share one allowance per pass.
           let blockedReadsLeftMs = BLOCKED_SCREEN_READS_PER_PASS_MS;
           for (const seat of team.seats) {
@@ -1482,6 +1485,13 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             if (rawScreen !== undefined && rawScreen !== '') {
               live.screens[agent.pane] = rawScreen;
             }
+            const frame = rawScreen ?? liveScreen;
+            if (frame && agent.status !== 'working') {
+              const screen = classifyWith(seat.cli, frame, overrides.profiles);
+              if (screen.kind === 'rate limit' && limitStateOf(seat.cli, frame, screen, limitContextOf(dir, session, seat.name, now)) === 'holds') {
+                quotaScreens.add(seat.name);
+              }
+            }
             if (herdrUnreliable(seat.cli)) {
               await statusEngine.pollUnreliableSeat(seat.name, rawScreen ?? liveScreen, now, agent.pane);
             } else if (
@@ -1497,6 +1507,9 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
               await statusEngine.observe(seat.name, agent.status, now, agent.pane, verifyScreen);
             }
           }
+          // The notice tick runs before the pass writes token marks. Use the same screens
+          // now so a new quota wall cannot be reported as actionable unread work.
+          quotaScreensNow = quotaScreens;
           // A stop during the seats' reads observes and escalates nothing more this pass.
           if (hosted?.signal.aborted !== true) await statusEngine.tick(now);
           if (hosted !== undefined && sources.home !== undefined) {
