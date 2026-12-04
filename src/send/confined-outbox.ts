@@ -31,7 +31,7 @@ import { readTeamConfigForMail } from '../file/team-config.ts';
 import { ACK_FLAG_OPTIONS, DROPS_FLAG_OPTIONS, DROPS_VALUED_OPTIONS, REPLY_FLAG_OPTIONS, SEND_FLAG_OPTIONS, SEND_VALUED_OPTIONS } from './command-grammar.ts';
 import type { Io } from '../io.ts';
 import { cliHookStatePath } from '../launch/cli-hook.ts';
-import { linuxGrokProcesses, proveGrokProcess, type GrokProcessReads } from '../launch/linux-grok.ts';
+import { linuxGrokProcesses, proveGrokOutboxProcess, type GrokProcessReads } from '../launch/linux-grok.ts';
 import { confinedSeatAt, type ConfinedSeat } from '../placement/confined.ts';
 import { readState, type SeatState } from '../state.ts';
 import { isRecordSidecarName, recordNameOk } from './record.ts';
@@ -256,7 +256,7 @@ function linuxGrokOutboxSeat(
     || !ancestors.some(({ pid }) => pid === grok.pid)) return null;
   // The recorded group is the expected foreground. The proof compares it to the shell's
   // current kernel foreground group and re-reads the live bubblewrap-to-CLI chain.
-  if (proveGrokProcess({ shell: grok.shell, foreground: [grok.group] }, grok, processes, grok) === null) return null;
+  if (!proveGrokOutboxProcess(grok, processes, io.cwd)) return null;
   return { seat: { name: caller.name, session, dir }, pane: caller.pane };
 }
 
