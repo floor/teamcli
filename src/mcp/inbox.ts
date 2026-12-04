@@ -550,7 +550,7 @@ export function listUnread(
   /** `include` lists plain-text drops an earlier build wrote, marked `legacy`. By default they
    *  are left out: no reader can serve one, so they are not mail waiting, and a counter that
    *  rang for them rang forever. */
-  options: { legacy?: 'include'; /** `skip`: no queue annotation (a read-only caller takes no lock). */ queue?: 'skip' } = {},
+  options: { legacy?: 'include'; /** `skip`: no queue annotation (a read-only caller takes no lock). */ queue?: 'skip'; /** Which candidates a watch is scanning this pass. */ includes?: (id: string) => boolean } = {},
 ): InboxMessage[] {
   return finishReadSteps(listUnreadSteps(dropDir, context, home, records, listed, options));
 }
@@ -564,7 +564,7 @@ export function* listUnreadSteps(
   /** `include` lists plain-text drops an earlier build wrote, marked `legacy`. By default they
    *  are left out: no reader can serve one, so they are not mail waiting, and a counter that
    *  rang for them rang forever. */
-  options: { legacy?: 'include'; /** `skip`: no queue annotation (a read-only caller takes no lock). */ queue?: 'skip' } = {},
+  options: { legacy?: 'include'; /** `skip`: no queue annotation (a read-only caller takes no lock). */ queue?: 'skip'; /** Which candidates a watch is scanning this pass. */ includes?: (id: string) => boolean } = {},
 ): Generator<void, InboxMessage[], void> {
   let names: string[];
   try {
@@ -592,7 +592,7 @@ export function* listUnreadSteps(
     const nameSet = new Set(folderNames);
     for (const name of folderNames) {
       yield;
-      if (!messageNameOk(name)) continue;
+      if (!messageNameOk(name) || options.includes?.(name) === false) continue;
       if (superseded.has(name)) continue;
       // The launch gave the seat this brief in its standing instructions: nothing waits.
       if (claim?.carried === true && name === claim.id) continue;

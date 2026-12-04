@@ -19,7 +19,8 @@ import { createHostedWatch } from '../src/daemon/watch.ts';
 import { hostedWatchRun, hostedWatchSources } from '../src/daemon/watch-run.ts';
 import type { HerdrAgent } from '../src/herdr.ts';
 import { dropMessage } from '../src/send/native.ts';
-import { signRecord } from '../src/send/record.ts';
+import { receiptFile, signReceiptPayload, signRecord } from '../src/send/record.ts';
+import * as history from '../src/send/history.ts';
 import * as signedRecords from '../src/send/record.ts';
 import { deliverTypedWake, type TypedWakeResult } from '../src/send/typed-wake.ts';
 import type { Live } from '../src/status/compare.ts';
@@ -171,6 +172,69 @@ describe('the unread pass of a daemon-hosted watch', () => {
       expect(seen.size).toBe(ids.size);
       expect(siblingTurn).not.toBeNull();
       expect(siblingTurn!).toBeLessThan(ids.size);
+    } finally {
+      tracked.mockRestore();
+      await host.stop('the test is done');
+    }
+  });
+
+  test('a recent unread message wakes and completes the first cycle ahead of an old settled backlog', async () => {
+    const made = scratch();
+    world = made;
+    const paths = new Set<string>();
+    const backlogUnread = 'bbbbaaaa-0000-4000-8000-00000000009f';
+    for (let i = 0; i < 160; i++) {
+      const id = `bbbbaaaa-0000-4000-8000-${i.toString(16).padStart(12, '0')}`;
+      const old = new Date(NOW - 24 * 60 * MIN);
+      const dir = seedMessage(made, id, old);
+      const path = receiptFile(dir, id, 'read');
+      const receipt = signReceiptPayload({
+        kind: 'receipt', status: 'read', id, to: 'worker-1', root: made.root,
+        session: 'crew', at: old.toISOString(),
+      }, made.home);
+      writeFileSync(path, id === backlogUnread ? '{}' : JSON.stringify(receipt));
+      utimesSync(path, old, old);
+      paths.add(path);
+    }
+    const dropDir = seedMessage(made, UNREAD, new Date(NOW - 75_000));
+    const read = history.readNoFollow;
+    const readReceipts = new Set<string>();
+    const tracked = spyOn(history, 'readNoFollow').mockImplementation((path, ...args) => {
+      if (paths.has(path)) readReceipts.add(path);
+      return read(path, ...args);
+    });
+    let wakeAt: number | null = null;
+    let now = NOW;
+    const sources: WatchSources = {
+      live, machine: () => fine, standing: () => ({ kind: 'none' }), readChecks: () => [],
+      screen: () => CODEX_INTERRUPTED, status: () => 'idle', foreground: () => ['codex'], processes: () => null,
+      typeText: () => false, pressEnter: () => false, sendKey: () => false, sleep: async () => {},
+      notify: () => {}, now: () => new Date(now), wait: async () => false, alive: () => true,
+      pid: 4244, home: made.home,
+      typedWake: async () => { wakeAt ??= readReceipts.size; return TYPED_DELIVERED; },
+    };
+    const route = routeOf(made.root, 'acme-web', 'crew', ['crew-lead', 'crew-op', 'worker-1']);
+    let firstCycleAt: number | null = null;
+    const host = createHostedWatch({
+      route, now: sources.now, effects: 'open', onBeat: () => {},
+      onCycle: () => { firstCycleAt ??= readReceipts.size; },
+      run: hostedWatchRun({ route, log: () => {}, base: sources, pid: 4244 }),
+    });
+    try {
+      await waitUntil(() => host.state().cycles === 1);
+      expect(existsSync(wakePath(dropDir, UNREAD))).toBe(true);
+      expect(wakeAt).not.toBeNull();
+      expect(firstCycleAt).not.toBeNull();
+      expect(wakeAt!).toBeLessThan(paths.size);
+      expect(firstCycleAt!).toBeLessThan(paths.size);
+      expect(existsSync(wakePath(dropDir, backlogUnread))).toBe(false);
+      for (let cycles = 2; cycles <= 4; cycles++) {
+        now += 10 * MIN;
+        host.tick(new Date(now));
+        await waitUntil(() => host.state().cycles === cycles);
+      }
+      expect(readReceipts.size).toBe(paths.size);
+      expect(existsSync(wakePath(dropDir, backlogUnread))).toBe(true);
     } finally {
       tracked.mockRestore();
       await host.stop('the test is done');

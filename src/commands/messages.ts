@@ -150,11 +150,13 @@ export function recordDir(root: string, session: string, seat: string): string {
 }
 
 /** One candidate file: a signed record in the transport tree, or a legacy message file. */
-type Candidate = {
+export type Candidate = {
   store: 'record' | 'legacy';
   seat: string;
   id: string;
   path: string;
+  receiptHint?: boolean;
+  mtimeMs?: number;
   /** The session directory the record was found under (records only). */
   session?: string;
   /** The mail tree the record was found in (records only; src/queue/mail-tree.ts). */
@@ -237,11 +239,25 @@ export function legacyReceiptMatches(path: string, seat: string, id: string, roo
   return verifyDomain(RECEIPT_DOMAIN, payload as Json, parsed.signature, key);
 }
 
+function mailCandidateFields(path: string, names: ReadonlySet<string> | null, id: string): Pick<Candidate, 'receiptHint' | 'mtimeMs'> | null {
+  if (names === null) return isFile(path) ? {} : null;
+  try {
+    const stat = lstatSync(path);
+    if (!stat.isFile()) return null;
+    return {
+      receiptHint: ['read', 'replied', 'ack', 'cleared'].some((status) => names.has(`${id}.${status}.json`)),
+      mtimeMs: stat.mtimeMs,
+    };
+  } catch {
+    return null;
+  }
+}
+
 function legacyCandidates(root: string): Candidate[] {
   return finishReadSteps(legacyCandidatesSteps(root));
 }
 
-function* legacyCandidatesSteps(root: string): Generator<void, Candidate[], void> {
+function* legacyCandidatesSteps(root: string, priority = false): Generator<void, Candidate[], void> {
   const dir = join(root, '.agents', 'messages');
   if (!isDir(dir)) return [];
   const out: Candidate[] = [];
@@ -252,14 +268,17 @@ function* legacyCandidatesSteps(root: string): Generator<void, Candidate[], void
     if (!NAME.test(seat)) continue;
     const seatDir = join(dir, seat);
     if (!isDir(seatDir)) continue;
-    for (const name of readdirSync(seatDir).sort()) {
+    const names = readdirSync(seatDir).sort();
+    const hints = priority ? new Set(names) : null;
+    for (const name of names) {
       yield;
       if (!name.endsWith('.json') || name.endsWith('.read.json')) continue;
       const id = name.slice(0, -'.json'.length);
       if (!NAME.test(id)) continue;
       const path = join(seatDir, name);
-      if (!isFile(path)) continue;
-      out.push({ store: 'legacy', seat, id, path });
+      const fields = mailCandidateFields(path, hints, id);
+      if (fields === null) continue;
+      out.push({ store: 'legacy', seat, id, path, ...fields });
     }
   }
   return out;
@@ -277,7 +296,7 @@ function recordNames(root: string, session: string): Candidate[] {
   return finishReadSteps(recordNamesSteps(root, session));
 }
 
-function* recordNamesSteps(root: string, session: string): Generator<void, Candidate[], void> {
+function* recordNamesSteps(root: string, session: string, priority = false): Generator<void, Candidate[], void> {
   const out: Candidate[] = [];
   // E7b revision 3: both trees (src/queue/mail-tree.ts), legacy first.
   for (const tree of ['legacy', 'stamped'] as const) {
@@ -288,12 +307,15 @@ function* recordNamesSteps(root: string, session: string): Generator<void, Candi
       if (!NAME.test(seat)) continue;
       const seatDir = join(dir, seat);
       if (!isDir(seatDir)) continue;
-      for (const name of readdirSync(seatDir).sort()) {
+      const names = readdirSync(seatDir).sort();
+      const hints = priority ? new Set(names) : null;
+      for (const name of names) {
         yield;
         if (!NAME.test(name) || isRecordSidecarName(name) || name.startsWith(WORK_PREFIX)) continue;
         const path = join(seatDir, name);
-        if (!isFile(path)) continue;
-        out.push({ store: 'record', seat, id: name, path, session, ...(tree === 'stamped' ? { tree } : {}) });
+        const fields = mailCandidateFields(path, hints, name);
+        if (fields === null) continue;
+        out.push({ store: 'record', seat, id: name, path, session, ...fields, ...(tree === 'stamped' ? { tree } : {}) });
       }
     }
   }
@@ -376,6 +398,7 @@ export function* listUnackedMessageSteps(
   records?: RecordReader,
   lead?: string,
   measure?: (source: 'drops' | 'messages', ms: number, count: number) => void,
+  order?: (candidates: readonly Candidate[]) => readonly Candidate[],
 ): Generator<void, UnackedMessage[], void> {
   const state = messageKeyState(home);
   if (state.kind !== 'key') return [];
@@ -388,9 +411,10 @@ export function* listUnackedMessageSteps(
     realRoot = root;
   }
   const out: UnackedMessage[] = [];
-  const drops = yield* recordNamesSteps(root, session);
-  const messages = yield* legacyCandidatesSteps(root);
-  for (const candidate of [...drops, ...messages]) {
+  const drops = yield* recordNamesSteps(root, session, order !== undefined);
+  const messages = yield* legacyCandidatesSteps(root, order !== undefined);
+  const candidates = [...drops, ...messages];
+  for (const candidate of order === undefined ? candidates : order(candidates)) {
     yield;
     const started = performance.now();
     try {
