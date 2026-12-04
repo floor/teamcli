@@ -622,10 +622,12 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
         const reading = `${seat.name}: ${plainLine(profile.binary)} ${plainLine(printed)} is ${verdict} than the tested ${plainLine(testedRange(profile.tested))}; its ready screen may not be recognised`;
         const continues = dev.on && verdict === 'newer' && isAgy143(profile.cli, printed);
         if (!continues) {
+          const repair = 'use a tested CLI version, or capture its ready screen and update the CLI profile with a fixture before retrying';
           refuse(io, json, 'reload', {
             id: 'reload.untested',
             message: `${reading}, so nothing closed`,
-            repair: null,
+            usage: `  repair: ${repair}\n`,
+            repair,
           });
           // exit: reload.untested
           return 1;

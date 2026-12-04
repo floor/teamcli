@@ -4,6 +4,9 @@
   workspace on 2026-12-03. Earlier conversation rows and ANSI were omitted, the directory
   was replaced with a sample, and trailing spaces were removed. The empty composer is idle.
 
+- `live-idle-ansi.txt` captures the 2026-12-04 macOS visible composer and status,
+  with ANSI preserved and the workspace path replaced. The grey Ctrl+B row is a rotating hint.
+
 ## Not produced
 
 - `trust`: not produced, the pane was read at its restored empty composer.

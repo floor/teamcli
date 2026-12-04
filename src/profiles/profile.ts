@@ -107,7 +107,7 @@ export interface Profile {
   /** The binary whose version `doctor` reads, with `--version`. */
   binary: string;
   /** The range this profile was tested with, both ends included. */
-  tested: { from: string; to: string };
+  tested: { from: string; to: string; also?: readonly string[] };
   /** Options that make the CLI run without approvals, added to the launch. */
   unattended: readonly string[];
   /** The one feature set every seat of this CLI's launch pins, as `name=value` pairs. Empty for a
@@ -287,6 +287,10 @@ export function versionVerdict(text: string, tested: Profile['tested']): Version
   const from = parseVersion(tested.from);
   const to = parseVersion(tested.to);
   if (!version || !from || !to) return 'unread';
+  if (tested.also?.some((release) => {
+    const measured = parseVersion(release);
+    return measured !== null && measured.length === version.length && order(version, measured) === 0;
+  })) return 'tested';
   if (order(version, from) < 0) return 'older';
   if (order(version, to) > 0) return 'newer';
   return 'tested';
@@ -2669,10 +2673,19 @@ function loginOf(node: YamlNode): { check: string[] | null; hint: string } {
   };
 }
 
-function testedOf(node: YamlNode): { from: string; to: string } {
+function testedOf(node: YamlNode): Profile['tested'] {
   const entries = mapping(node, 'tested');
-  only(entries, ['from', 'to']);
-  return { from: text(required(entries, 'from', node.line), 'from'), to: text(required(entries, 'to', node.line), 'to') };
+  only(entries, ['from', 'to', 'also']);
+  const also = optional(entries, 'also');
+  const releases = also === undefined ? [] : strings(also.value, 'also');
+  if (also !== undefined && releases.some((release) => !/^\d+(?:\.\d+)*$/.test(release))) {
+    fail(also.line, '"also" must name numeric releases');
+  }
+  return {
+    from: text(required(entries, 'from', node.line), 'from'),
+    to: text(required(entries, 'to', node.line), 'to'),
+    ...(releases.length === 0 ? {} : { also: releases }),
+  };
 }
 
 function seconds(node: YamlNode, key: string): number {

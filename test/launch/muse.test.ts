@@ -118,7 +118,7 @@ describe('muse launch and captured screens', () => {
   });
 
   test('the 1.4.11 ready footer names Wonder Full, and the tested range carries it and 1.4.14', () => {
-    expect(muse.tested).toEqual({ from: '1.4.9', to: '1.4.14' });
+    expect(muse.tested).toEqual({ from: '1.4.9', to: '1.4.14', also: ['1.4.25'] });
     expect(runningModel('muse', fixture1411('idle'))).toEqual({ model: 'Muse Wonder Full', version: '1.0' });
     expect(boxHoldsText('muse', 'anything', fixture1411('idle'))).toBe(false);
   });

@@ -193,11 +193,9 @@ function vibeModelAlias(model: string | undefined, version: string | undefined):
   return null;
 }
 
-/** Mistral Vibe. `--trust` covers this run's folder and writes nothing; `smart-approve` is the
- *  narrowest built-in mode that runs unattended (measured on 3.1.4: `accept-edits` stops at a
- *  dialog for any shell redirection, and `--auto-approve` retires the per-call rules, the
- *  outside-the-folder refusal included). The settings it needs are in `shippedEnv`, so the CLI's
- *  own config file and stored sign-in are left as they are. */
+/** Vibe's smart approval still stops on compound Bash calls. Unattended seats use its
+ *  auto-approval flag on both new and resumed sessions. Explicit read or default permissions
+ *  keep smart approval and the CLI's per-call rules. */
 function vibe(options: ShippedOptions): LauncherDefinition {
   const model = vibeModelAlias(options.model, options.version);
   const readOnly = readsOnly(options.role, options.access);
@@ -206,7 +204,8 @@ function vibe(options: ShippedOptions): LauncherDefinition {
     name: 'vibe',
     kind: 'custom',
     summary: `Mistral Vibe${model === null ? '' : `, ${model}`}${readOnly ? ', read-only seat' : ''}`,
-    argv: ['vibe', '--trust', '--approval-policy', 'smart-approve'],
+    argv: ['vibe', '--trust', ...(options.access === 'read' || options.permissionMode === 'default'
+      ? ['--approval-policy', 'smart-approve'] : ['--auto-approve'])],
   };
 }
 
@@ -230,10 +229,10 @@ export function vibeRulesGrant(path: string | undefined): string | null {
 
 /** The Vibe settings a seat runs with, as the CLI's own `VIBE_<KEY>` variables: they rank above
  *  a project's config file and change no file. Measured on 3.1.4 through the effective config a
- *  headless run exports. A path outside the folder is refused, not asked; the shell needs no
- *  prompt for a plain command; the web tools, subagents, update checks and telemetry are off. A
- *  read-only seat also loses the write and edit tools. Its shell stays, so `team` works, and a
- *  shell redirection can still write: its read-only limit on the shell is a rule it is given.
+ *  headless run exports. Under smart approval, a path outside the folder is refused and a plain
+ *  shell command needs no prompt. Auto-approval bypasses Vibe's per-call checks. Reader roles
+ *  still carry the write and edit denial settings. Their shell stays so `team` works, and
+ *  the read-only limit on that shell is a rule it is given.
  *  The seat's rules file lies in the project state folder, outside its own folder, and its first
  *  message tells it to read that file: the read tool alone is granted exactly that one path. */
 function vibeEnv(options: ShippedOptions): string[] {

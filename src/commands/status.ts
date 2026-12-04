@@ -715,6 +715,7 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
     health !== null && hostedWatchRunning(health, root, session),
     watchRepairOf(health),
     developmentDriftRepair,
+    new Set(Object.keys(whole.seat_pauses ?? {})),
   );
   const queues = readQueueDepths(team, root, sources.home, Object.keys(state.seats).filter((name) => state.seats[name]?.temporary));
   const backlog = queues ? readBacklogDepth(team, root, sources.home) : null;

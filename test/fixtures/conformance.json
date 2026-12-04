@@ -2750,6 +2750,27 @@
       "classify": "unknown",
       "composer": "unknown",
       "provenance": "capture"
+    },
+    {
+      "file": "cursor/2.0.9/live-idle.txt",
+      "cli": "cursor",
+      "classify": "idle",
+      "composer": "idle",
+      "provenance": "capture"
+    },
+    {
+      "file": "antigravity/1.5.23/live-idle.txt",
+      "cli": "antigravity",
+      "classify": "idle",
+      "composer": "idle",
+      "provenance": "capture"
+    },
+    {
+      "file": "muse/1.4.25/live-idle-ansi.txt",
+      "cli": "muse",
+      "classify": "idle",
+      "composer": "idle",
+      "provenance": "capture"
     }
   ],
   "yaml": [

@@ -684,6 +684,7 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
     root,
     now: sources.now(),
   });
+  const pausedSeats = new Set(Object.keys(whole.seat_pauses ?? {}));
   const comparison = compare(
     team,
     session,
@@ -701,6 +702,7 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
     sources.daemon !== undefined && hostedWatchRunning(sources.daemon, root, session),
     watchRepairOf(sources.daemon),
     quiet,
+    pausedSeats,
   );
   const containment = containmentRows({
     team, root, home: sources.home ?? homedir(), session, state, live, rows: comparison.rows,
@@ -728,7 +730,7 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
         && pretrustModeOf({ home, entity: team.entity, teamRoot: root, team, now: sources.now() }) !== 'off'
         && proveCodexFolder({ dir, root, home, team, session, name, cwd }) !== null;
     });
-  const briefs = generalBriefDifferences(team, state, root, sources.home, session);
+  const briefs = generalBriefDifferences(team, state, root, sources.home, session, pausedSeats);
   const socketSkipped = socketSkippedDeliveries(
     team,
     state,
@@ -1614,12 +1616,14 @@ function generalBriefDifferences(
   root: string,
   home: string | undefined,
   session: string,
+  pausedSeats: ReadonlySet<string>,
 ): { differences: Difference[]; stale: boolean } {
   if (Object.keys(state.seats).length === 0 && state.briefs === undefined) return { differences: [], stale: false };
   const out: Difference[] = [];
   let stale = false;
   const key = home === undefined ? null : messageKeyState(home);
   for (const seat of team.seats) {
+    if (pausedSeats.has(seat.name)) continue;
     const recorded = state.briefs?.[seat.name];
     const running = state.seats[seat.name] !== undefined;
     const human = seat.human === true;

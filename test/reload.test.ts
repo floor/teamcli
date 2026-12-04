@@ -1,5 +1,7 @@
 // A drifted model or effort is closed only at an idle prompt, then launched again. A ready
 // seat that `up` leaves alone keeps the launch record, including a lead.
+import { profileFor, versionVerdict } from '../src/profiles/profile.ts';
+import { classify } from '../src/watch/screen.ts';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { existsSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
@@ -278,6 +280,16 @@ describe('team reload', () => {
     expect(readState(dir).sessions.alpha?.seats.worker?.effort).toBe('low');
   });
 
+  test.each([
+    ['cursor', 'grok 2.0.9 (a43f92cc35ed, public 1.0.100) [unified]', 'cursor/2.0.9/live-idle.txt'],
+    ['antigravity', '1.5.23', 'antigravity/1.5.23/live-idle.txt'],
+    ['muse', 'Muse Code 1.4.25 (1.4.25-R9361.1)', 'muse/1.4.25/live-idle-ansi.txt'],
+  ])('the captured %s build reaches a ready composer and passes the reload version gate', (cli, version, file) => {
+    const screen = readFileSync(new URL(`./fixtures/${file}`, import.meta.url), 'utf8');
+    expect(classify(cli, screen.split('\n')).kind).toBe('idle');
+    expect(versionVerdict(version, profileFor(cli)!.tested)).toBe('tested');
+  });
+
   test('an installed version outside the tested range closes nothing', async () => {
     remember('worker', 'low');
     const { sources, closed, commands } = harness();
@@ -286,6 +298,7 @@ describe('team reload', () => {
     expect(code).toBe(1);
     expect(closed).toEqual([]);
     expect(commands).toEqual([]);
+    expect(io.err).toContain('capture its ready screen and update the CLI profile with a fixture');
     expect(io.err).toContain('claude 2.2.0 is newer than the tested 2.1.288 to 2.1.302; its ready screen may not be recognised, so nothing closed');
     // The record and the log are untouched: the seat is still the one the file's last run made.
     expect(readState(dir).sessions.alpha?.seats.worker?.effort).toBe('low');
