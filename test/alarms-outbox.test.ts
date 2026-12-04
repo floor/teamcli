@@ -4,16 +4,17 @@
 // and the remote machine are synthetic: the "ssh" runner calls the outbox functions in-process.
 import { afterEach, describe, expect, test } from 'bun:test';
 import { createPublicKey } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ackAlarms, alarmOutboxDir, alarmPublicKeyPem, isSignedAlarm, outboxStanding, queueAlarm, verifyAlarm, waitingAlarms } from '../src/alarms/outbox.ts';
 import { alarmNoticeId, pullOne, runAlarms, type AlarmsSources, type RemoteRun } from '../src/commands/alarms.ts';
 import { seatDropDir } from '../src/queue/mail-tree.ts';
-import { readRecord } from '../src/send/record.ts';
+import { readRecord, signRecord, signReceiptPayload, writeReceipt } from '../src/send/record.ts';
 import { startAlarmPuller } from '../src/daemon/alarm-pull.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
+import { emptySession, updateState } from '../src/state.ts';
 import { parseAlarmSourcesValue } from '../src/settings/alarm-sources.ts';
 import { climbTargetFindings } from '../src/commands/doctor.ts';
 import { runSeatNotices } from '../src/watch/seat-notice.ts';
@@ -195,6 +196,67 @@ describe('the pull', () => {
     const second = pullOne(sourcesOf(here.home, remoteTo(srv.home, calls)), 'hetzner', 'floor@hetzner');
     expect(second).toMatchObject({ imported: 0, already: 0, acked: 0, pin: 'matched', error: null });
     expect(mailbox(here.root, 'chief')).toHaveLength(1);
+  });
+
+  test.each(['missing', 'read', 'unread', 'mixed', 'unknown'])(
+    'the source rechecks %s mail before a delayed idle alarm is imported',
+    async (scene) => {
+      const srv = server();
+      const here = mac();
+      const id = 'evt-team-idle-lead-20261204T003344634Z';
+      const raised = '2026-12-04T00:33:44.634Z';
+      const fetchAt = new Date('2026-12-04T01:53:00.000Z');
+      const detail = 'lead (unread mail)' + (scene === 'mixed' ? '; lead (an open work claim)' : '');
+      const body = `crew: idle for 79 minutes with open work: ${detail}`;
+      queueAlarm(srv.home, { id, entity: 'floor', project: 'crew', seat: 'lead', text: body, at: raised });
+      const folder = seatDropDir(srv.root, 'crew', 'lead');
+      const mail = '6ab62771-6dfc-4905-839c-04870c592447';
+      const binding = { id: mail, root: srv.root, session: 'crew', to: 'lead', at: raised };
+      if (scene === 'unknown') {
+        mkdirSync(join(folder, '..'), { recursive: true });
+        writeFileSync(folder, 'not a readable directory');
+      } else if (scene === 'read' || scene === 'unread') {
+        mkdirSync(folder, { recursive: true });
+        writeFileSync(join(folder, mail), JSON.stringify(signRecord({
+          ...binding, kind: 'message', from: 'worker', from_id: null, to_id: null, body: 'work', rule: 'test', thread: mail,
+        }, srv.home, { stamp: false })));
+        if (scene === 'read') writeReceipt(folder, signReceiptPayload({
+          ...binding, kind: 'receipt', status: 'read', at: new Date(fetchAt.getTime() - 60000).toISOString(),
+        }, srv.home), srv.home);
+      }
+      const exportIo = testIo(srv.root, { kind: 'owner' });
+      const sources = { home: srv.home, now: () => fetchAt, remote: remoteTo(srv.home, []) };
+      expect(await runAlarms(['export', '--json'], exportIo, sources)).toBe(0);
+      const remote: RemoteRun = (target, args) => args[0] === 'export'
+        ? { ok: true, stdout: exportIo.out } : sources.remote(target, args);
+      const imported = scene === 'unread' || scene === 'mixed';
+      const pull = pullOne(sourcesOf(here.home, remote), 'hetzner', 'floor@hetzner');
+      expect(pull).toMatchObject({ imported: imported ? 1 : 0, refused: [] });
+      expect(mailbox(here.root, 'chief')).toHaveLength(imported ? 1 : 0);
+      expect(waitingAlarms(srv.home)).toHaveLength(scene === 'unknown' ? 1 : 0);
+      if (scene === 'mixed') {
+        const name = alarmNoticeId('hetzner', id);
+        const notice = readRecord(join(seatDropDir(here.root, 'floor', 'chief'), name), name);
+        expect(notice.ok && notice.record?.payload.body).toContain('lead (an open work claim)');
+        expect(notice.ok && notice.record?.payload.body).not.toContain('unread mail');
+      }
+    },
+  );
+
+  test('a legacy alarm with ambiguous sessions waits while a named source session can retire', async () => {
+    const srv = server();
+    const id = 'evt-team-idle-lead-legacy';
+    const alarm = { entity: 'floor', project: 'crew', seat: 'lead', text: 'crew: idle with open work: lead (unread mail)', at: NOW.toISOString() };
+    queueAlarm(srv.home, { ...alarm, id });
+    queueAlarm(srv.home, { ...alarm, id: 'evt-team-idle-lead-bound', session: 'crew' });
+    updateState(join(srv.root, '.agents'), (state) => {
+      state.sessions.crew = emptySession();
+      state.sessions.second = emptySession();
+    });
+    const io = testIo(srv.root, { kind: 'owner' });
+    expect(await runAlarms(['export', '--json'], io, { home: srv.home, now: () => NOW, remote: remoteTo(srv.home, []) })).toBe(0);
+    expect(JSON.parse(io.out).alarms).toEqual([]);
+    expect(waitingAlarms(srv.home).map((record) => record.payload.id)).toEqual([id]);
   });
 
   test('an alarm written but not acknowledged is acknowledged on the next pull, never written twice', () => {

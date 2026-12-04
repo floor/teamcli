@@ -38,6 +38,8 @@ export type AlarmPayload = {
   seat: string;
   text: string;
   at: string;
+  /** Source session, captured by the watch for team-idle alarms. */
+  session?: string;
   /** This machine's name, for the reader: never an address. */
   machine: string;
 };
@@ -67,6 +69,7 @@ export function isSignedAlarm(value: unknown): value is SignedAlarm {
   const { payload, signature } = value as { payload?: Record<string, unknown>; signature?: unknown };
   if (typeof signature !== 'string' || payload === undefined || payload === null || typeof payload !== 'object') return false;
   return payload.v === 1 && payload.kind === 'alarm' && typeof payload.id === 'string' && ID.test(payload.id)
+    && (payload.session === undefined || typeof payload.session === 'string')
     && ['entity', 'project', 'seat', 'text', 'at', 'machine'].every((field) => typeof payload[field] === 'string');
 }
 
@@ -76,7 +79,8 @@ export function isSignedAlarm(value: unknown): value is SignedAlarm {
  */
 export function queueAlarm(home: string, input: Omit<AlarmPayload, 'v' | 'kind' | 'machine'> & { machine?: string }): 'queued' | 'exists' | 'failed' {
   if (!ID.test(input.id)) return 'failed';
-  const payload: AlarmPayload = { v: 1, kind: 'alarm', id: input.id, entity: input.entity, project: input.project, seat: input.seat, text: input.text, at: input.at, machine: input.machine ?? hostname() };
+  const payload: AlarmPayload = { v: 1, kind: 'alarm', id: input.id, entity: input.entity, project: input.project, seat: input.seat, text: input.text, at: input.at, machine: input.machine ?? hostname(),
+    ...(input.session === undefined ? {} : { session: input.session }) };
   let signed: SignedAlarm;
   try {
     signed = signAlarm(home, payload);
@@ -100,7 +104,7 @@ export function waitingAlarms(home: string): SignedAlarm[] {
   for (const name of names) {
     if (!name.endsWith('.json') || name.startsWith('.')) continue;
     const id = name.slice(0, -'.json'.length);
-    if (existsSync(join(dir, `${id}.acked`))) continue;
+    if (existsSync(join(dir, `${id}.acked`)) || existsSync(join(dir, `${id}.superseded`))) continue;
     try {
       const parsed = JSON.parse(readFileSync(join(dir, name), 'utf8')) as unknown;
       if (isSignedAlarm(parsed) && parsed.payload.id === id) out.push(parsed);
@@ -120,6 +124,12 @@ export function ackAlarms(home: string, ids: readonly string[], now: Date): numb
     if (createExclusive(join(dir, `${id}.acked`), `${now.toISOString()}\n`) === 'created') marked += 1;
   }
   return marked;
+}
+
+/** The source proved the work named by this alarm no longer waits. Keep the signed record for audit. */
+export function supersedeIdleAlarm(home: string, id: string, now: Date): void {
+  if (!ID.test(id)) return;
+  createExclusive(join(alarmOutboxDir(home), `${id}.superseded`), `${now.toISOString()} no unread mail remains\n`);
 }
 
 const FETCHED = '.fetched';
