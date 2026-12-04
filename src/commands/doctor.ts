@@ -1366,7 +1366,7 @@ export async function runDoctor(argv: string[], io: Io, sources: DoctorSources):
           standing,
           undefined,
           budgetCheckFindings(team, standing, root, sources, caller ?? callerOf(io)),
-          launchLineFindings(team, root, { onPath: (binary) => sources.onPath(binary), home: sources.home, state: readState(dirname(loaded.path)).sessions[session] }),
+          launchLineFindings({ ...team, session }, root, { onPath: (binary) => sources.onPath(binary), home: sources.home, state: readState(dirname(loaded.path)).sessions[session] }),
           rulesOriginOf(loaded.source),
           health,
         ),
