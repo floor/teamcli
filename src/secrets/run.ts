@@ -2,8 +2,8 @@
 // and by how much it may print. Its standard input is closed, so no command it runs can wait on a
 // prompt; its standard error is discarded, so nothing the store says reaches a terminal, a record
 // or a log; and its standard output is the only thing kept, in memory, by the adapter that asked.
-// The secret is never an argument of this process or of any other. A test stands in for the whole
-// function and never runs it.
+// The secret is never an argument of this process or of any other. Tests inject a fake runner
+// or use a harmless child to exercise the deadline.
 import { spawn } from 'node:child_process';
 import { hostedCommit } from '../host/request-scope.ts';
 
@@ -12,7 +12,7 @@ import { hostedCommit } from '../host/request-scope.ts';
  *  form (an identity's and an account's `keychain`). */
 export const SECRET_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
-export type SecretRunResult = { ok: true; stdout: string } | { ok: false };
+export type SecretRunResult = { ok: true; stdout: string } | { ok: false; timedOut?: true };
 
 /** How one run is bounded, and the environment it runs in (absent: this process's own). */
 export type SecretRunOptions = { env?: Record<string, string>; cap: number; timeoutMs: number };
@@ -38,8 +38,8 @@ export const realSecretRun: SecretRunner = (command, args, options) =>
       ...(options.env === undefined ? {} : { env: options.env }),
     });
     const deadline = setTimeout(() => {
+      finish({ ok: false, timedOut: true });
       child.kill();
-      finish({ ok: false });
     }, options.timeoutMs);
     child.stdout.on('data', (chunk: Buffer | string) => {
       stdout += chunk;

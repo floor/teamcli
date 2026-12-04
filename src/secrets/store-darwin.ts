@@ -1,20 +1,19 @@
 // The local secret-store adapter for the system's Keychain. Every platform-specific word and
 // command of that store lives here; the neutral interface in store.ts prints none of them. The
 // lookup is the one it has always been — `find-generic-password` by service name, `-w` for the
-// password alone on standard output — and its reasons are unchanged, so `team git`, `team gh`,
-// `team release check` and `team broker` read exactly what they read before the store was
-// neutral. The service name is the only argument the system tool ever sees; the key is taken from
+// password alone on standard output — shared by `team git`, `team gh`, `team release check`
+// and `team broker`. The service name is the only argument the system tool ever sees; the key is taken from
 // its standard output, is never echoed, and is never an argument, an environment variable or
 // input to any process.
 import { spawnSync } from 'node:child_process';
 import { hostedCommit } from '../host/request-scope.ts';
-import { realSecretRun, SECRET_NAME, type SecretRunner } from './run.ts';
+import { realSecretRun, SECRET_NAME, type SecretRunner, type SecretRunResult } from './run.ts';
 import { systemProbeAllowed, type SecretLookup, type SecretName, type SecretRead, type SecretStore, type SecretStoreOptions } from './store.ts';
 
 export type KeyResult = { ok: true; key: string } | { ok: false; reason: string };
 
 /** The Keychain lookup by service name alone, so a test can stand in for it without running it. */
-export type SecurityRun = (service: string) => Promise<{ ok: true; stdout: string } | { ok: false }>;
+export type SecurityRun = (service: string) => Promise<SecretRunResult>;
 
 /** The lookup's deadline: at expiry the lookup is terminated and reads unknown. */
 export const KEYCHAIN_TIMEOUT_MS = 5000;
@@ -87,7 +86,12 @@ export function darwinSecretStore(options: SecretStoreOptions = {}): SecretStore
     async read(asked: SecretName): Promise<SecretRead> {
       const name = serviceOf(asked);
       const out = await lookup(name);
-      if (!out.ok) return { ok: false, reason: 'the lookup failed' };
+      if (!out.ok) {
+        const reason = out.timedOut
+          ? `the credential store did not answer within ${KEYCHAIN_TIMEOUT_MS / 1000} s`
+          : 'the lookup failed';
+        return { ok: false, reason };
+      }
       const key = keyOf(out.stdout);
       return key.ok ? { ok: true, value: key.key } : key;
     },
