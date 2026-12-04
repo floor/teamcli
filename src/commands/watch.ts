@@ -1112,8 +1112,13 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
   // pass yields nothing.
   const yieldBeat = async (): Promise<void> => {
     if (hosted?.beat === undefined) return;
-    hosted.beat();
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    const finish = beginBeatWork('watch yield');
+    try {
+      hosted.beat();
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    } finally {
+      finish();
+    }
   };
 
   // Whether the host has stopped this loop. A call, not an inline comparison, so the flow
@@ -1303,12 +1308,12 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             alreadyTold: (text) => ownerTold.has(text),
           });
       if (!foreign && ownerPath && sources.busSubscribe !== undefined) {
-        await syncWatchBus(root, busTracker, sources, memory, owner === undefined ? undefined : (record) => {
+        await traceChildStep('watch bus sync', () => syncWatchBus(root, busTracker, sources, memory, owner === undefined ? undefined : (record) => {
           const outcome = owner.onEvent(record.payload);
           if (outcome.error !== undefined) {
             tellOnce(told, 'owner-record', `the owner's inbox was not written: ${outcome.error}`, tell);
           }
-        });
+        }));
       }
 
       // The values in force, from the pass's own snapshot: until the owner approves an edit to
@@ -1402,11 +1407,11 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         // publication and every automatic typed path: they cannot disagree about a seat. The
         // hold is the explicit allow (`nativeAllowsTyping`): only a qualified native idle or a
         // genuinely absent or unsupported channel lets the screen path speak.
-        const presence = await prefetchPresence({
+        const presence = await traceChildStep('watch presence prefetch', () => prefetchPresence({
           stateDir: dir,
           session,
           seatNames: team.seats.map((seat) => seat.name),
-        });
+        }));
         nativeHeldNow = nativeHeldSeats({
           team,
           state,
@@ -1533,7 +1538,8 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
               }
             }
             if (herdrUnreliable(seat.cli)) {
-              await statusEngine.pollUnreliableSeat(seat.name, rawScreen ?? liveScreen, now, agent.pane);
+              const engine = statusEngine;
+              await traceChildStep('watch status observe', () => engine.pollUnreliableSeat(seat.name, rawScreen ?? liveScreen, now, agent.pane));
             } else if (
               agent.status === 'idle'
               || agent.status === 'working'
@@ -1544,7 +1550,9 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
               const verifyScreen = isScreenVerifiedStatusCli(seat.cli) || agent.status === 'blocked'
                 ? rawScreen
                 : undefined;
-              await statusEngine.observe(seat.name, agent.status, now, agent.pane, verifyScreen);
+              const engine = statusEngine;
+              const status = agent.status;
+              await traceChildStep('watch status observe', () => engine.observe(seat.name, status, now, agent.pane, verifyScreen));
             }
           }
           // The notice tick runs before the pass writes token marks. Use the same screens
@@ -1552,7 +1560,8 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           quotaScreensNow = quotaScreens;
           blockingScreensNow = blockingScreens;
           // A stop during the seats' reads observes and escalates nothing more this pass.
-          if (hosted?.signal.aborted !== true) await statusEngine.tick(now);
+          const engine = statusEngine;
+          if (hosted?.signal.aborted !== true) await traceChildStep('watch status tick', () => engine.tick(now));
           if (!quiet && paceVerified && sources.keyOwner !== undefined && sources.codexChoiceKey !== undefined) {
             for (const { seat, pane } of codexChoices) {
               if (gate.left() <= 0 || stopped()) break;
@@ -1620,7 +1629,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           if (checkCall !== null) {
             checksAt = now;
             outcomes = sources.readChecksAsync !== undefined
-              ? await sources.readChecksAsync(standing, team, now, checkCall)
+              ? await traceChildStep('watch checks', () => sources.readChecksAsync!(standing, team, now, checkCall))
               : sources.readChecks(standing, team, now);
             // A check command is awaited (or synchronous) and can run for its own timeout: the
             // beat it displaced lands as soon as it returns.
@@ -1845,7 +1854,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         // not to use.
         const idleDispatch: IdleDispatchResult = dispatchHeld
           ? { pushed: [], suppressed: [] }
-          : await dispatchIdleWork({
+          : await traceChildStep('watch idle dispatch', () => dispatchIdleWork({
             root, dir, team, state, live, now: sources.now(),
             home: sources.home,
             pause: whole.pause ?? null,
@@ -1863,7 +1872,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             // The pass's prefetched broker reading, when a caller hosts one: the dispatcher
             // counts it with the picker's own rules and never reads the tracker itself.
             ...(broker === undefined ? {} : { broker }),
-          });
+          }));
         await yieldBeat();
         for (const item of idleDispatch.pushed) {
           if (item.ok) continue;
@@ -2162,13 +2171,13 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         // own: this pass looks for the sign and, past the window, says so once. It types nothing,
         // so a watch without nudges still keeps that word for the sender.
         if (!foreign) {
-          await expirePendingNative(
+          await traceChildStep('watch native expiry', () => expirePendingNative(
             { dir, session, root, home: sources.home, team, live, processes, readOptions, ownPane, sources, now: sources.now(), say, nativeHeld: nativeHeldNow },
             { noNudge: quiet },
-          );
-          await confirmTakenDrops({
+          ));
+          await traceChildStep('watch drop confirmation', () => confirmTakenDrops({
             dir, session, root, home: sources.home, team, live, processes, readOptions, ownPane, sources, now: sources.now(), say,
-          });
+          }));
           await yieldBeat();
           // A delivery is a deposit until the seat's signed receipt follows: a message still
           // unread its seat's window after it landed gets the next leg down the cascade — the
@@ -2255,7 +2264,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
               stuckReading,
               missingRoutes,
             );
-            await wakeUnreadDrops(
+            await traceChildStep('watch unread wake', () => wakeUnreadDrops(
               {
                 dir, session, root, home: sources.home, team, live, processes, readOptions: recoveryReadOptions, ownPane, sources, now: sources.now(), say, nativeHeld: nativeHeldNow, nativeWorking: new Set(workingSinceNow.keys()),
                 ...(mail === undefined ? {} : { mail }),
@@ -2286,7 +2295,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
                 }),
               },
               { unreadAfter: inForce.unreadAfter, seatWindow: unreadWindowOf, rung, heldDropRetry, ...(quiet || !paceVerified ? { noNudge: true } : {}), ...(quiet || foreign ? { keysHeld: true } : {}) },
-            );
+            ));
             reportUnreadDrops(
               { dir, session, root, home: sources.home, team, live, processes, readOptions: recoveryReadOptions, ownPane, sources, now: sources.now(), say, eventLegs: reportEventLegs, ...(mail === undefined ? {} : { mail }) },
               { unreadAfter: inForce.unreadAfter, seatWindow: unreadWindowOf },
@@ -2295,9 +2304,9 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             );
           };
           if (proofBudget === null) {
-            await recoverUnread();
+            await traceChildStep('watch unread recovery', recoverUnread);
           } else {
-            await withHerdrReadBudget(proofBudget.take, recoverUnread, proofBudget.charge);
+            await traceChildStep('watch unread recovery', () => withHerdrReadBudget(proofBudget.take, recoverUnread, proofBudget.charge));
             if (recoveryGate?.cut || proofBudget.cut()) gate.noteCut();
           }
         }
