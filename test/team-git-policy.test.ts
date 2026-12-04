@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { ghRefusal, gitRefusal, runGitHub } from '../src/commands/git.ts';
 import type { Io } from '../src/io.ts';
 import { systemSecretStore, type SecretRunOptions, type SecretStore } from '../src/secrets/store.ts';
+import { realSecretRun } from '../src/secrets/run.ts';
 import { discardFixtures } from './fixture-cleanup.ts';
 import { testIo } from './helpers.ts';
 
@@ -182,6 +183,24 @@ describe('the token comes from the system\'s secret store, on Linux as on macOS'
     expect(failed.err).toBe('team gh: the GitHub token could not be read (the system\'s secret store could not be opened)\n');
     expect(missing.err + failed.err).not.toContain(TOKEN);
     expect(ran).toBe(0);
+  });
+
+  test('a macOS credential lookup that expires reports the deadline and never starts gh', async () => {
+    const { home, cwd } = scene();
+    const io = ioFor(cwd, home);
+    let ran = false;
+    const store = systemSecretStore({
+      platform: 'darwin',
+      runner: (_command, _args, options) => realSecretRun(
+        process.execPath, ['-e', 'setInterval(() => {}, 1_000)'], { ...options, timeoutMs: 25 },
+      ),
+    });
+    expect(await runGitHub('gh', ['api', 'user'], io, {
+      store,
+      run: async () => { ran = true; return 0; },
+    })).toBe(1);
+    expect(io.err).toBe('team gh: the GitHub token could not be read (the credential store did not answer within 5 s)\n');
+    expect(ran).toBe(false);
   });
 
   test('a platform with no store refuses after the identity, before anything is read', async () => {
