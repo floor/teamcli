@@ -65,7 +65,7 @@ import { featureDialog, featureDialogClose } from './reboot.ts';
 import type { SeatState, WaitingRecord } from '../state.ts';
 import { continuitySessionOf } from '../registry/resume.ts';
 import { processStartOf } from '../watch/pane.ts';
-import { classifyComposer, readScreen, stopReading, vendorNoticeRange, type Screen } from '../watch/screen.ts';
+import { classifyComposer, GROK_PRIVACY_REPAIR, isGrokPrivacyNotice, readScreen, stopReading, vendorNoticeRange, type Screen } from '../watch/screen.ts';
 import { codexThreadLockedScreen } from './codex-thread-release.ts';
 
 /** The conversation id a Codex line resumes (`codex … resume <id>`). */
@@ -2519,8 +2519,9 @@ export async function executePlan(
           const submitted = grokSubmissions.get(op.seat);
           const grokFrame = submitted === undefined ? null : host.paneText?.(session, here.pane) ?? null;
           const grok = grokInFront(op.seat, here.pane, grokFrame);
+          const reading = readScreen('grok', grokFrame ?? undefined);
           const seen = grok !== null
-            ? readScreen('grok', grokFrame ?? undefined).kind === 'idle'
+            ? reading.kind === 'idle' || isGrokPrivacyNotice(reading)
             : identities.get(op.seat)?.grok === undefined && reportedLiveAgent(host.foreground?.(session, here.pane) ?? null, processNames);
           if ((host.shellBack?.(session, here.pane) ?? null) === true
             || (submitted !== undefined && (grokFrame === null || !grokLaunchFrame(grokFrame, submitted)))
@@ -2627,8 +2628,9 @@ export async function executePlan(
           }
           const submitted = grokSubmissions.get(op.seat);
           const grokFrame = op.cli === 'grok' ? host.paneText?.(session, here.pane) ?? null : null;
-          const kind = submitted !== undefined && grokFrame !== null
-            ? launchKind(readScreen('grok', grokFrame).kind)
+          const grokReading = grokFrame === null ? null : readScreen('grok', grokFrame);
+          const kind = submitted !== undefined && grokReading !== null
+            ? launchKind(grokReading.kind)
             : host.classify(session, here.pane, op.cli);
           last = kind;
           if (kind === 'working' && op.readyWhileWorking !== undefined && inboxListenerUp(op.readyWhileWorking, session, op.seat, launchStarts.get(op.seat) ?? 0)) {
@@ -2841,9 +2843,13 @@ export async function executePlan(
           } else herdrIdleBefore = false;
           // Vibe takes the rules prompt on its launch line and can start working before it
           // ever draws an idle box. Either frame still needs the live CLI in the foreground.
-          if ((kind === 'idle' || (vibeFirstTurn && kind === 'working')) && back !== true && grokFrameMatches
+          // This banner stands above Grok's prompt. Bind the proven process normally so the
+          // watch can report it, but let the lead act. All input paths still see a vendor notice.
+          const privacyNotice = kind === 'vendor notice' && grokReading !== null && isGrokPrivacyNotice(grokReading);
+          if ((kind === 'idle' || privacyNotice || (vibeFirstTurn && kind === 'working')) && back !== true && grokFrameMatches
             && (grok !== null || (identities.get(op.seat)?.grok === undefined
               && reportedLiveAgent(host.foreground?.(session, here.pane) ?? null, processNames)))) {
+            if (privacyNotice) hold(op.seat, `${op.seat}: shows Help improve Grok: ${GROK_PRIVACY_REPAIR}\n`);
             outcome = 'idle';
             break;
           }
@@ -3106,7 +3112,9 @@ export async function executePlan(
         const wrappedGrok = (): boolean => {
           if (identities.get(op.seat)?.grok === undefined) return false;
           const frame = host.paneText?.(session, here.pane) ?? null;
-          return frame !== null && readScreen('grok', frame).kind === 'idle' && grokInFront(op.seat, here.pane, frame) !== null;
+          if (frame === null) return false;
+          const read = readScreen('grok', frame);
+          return (read.kind === 'idle' || isGrokPrivacyNotice(read)) && grokInFront(op.seat, here.pane, frame) !== null;
         };
         const runsCli = (): boolean =>
           reportedLiveAgent(host.foreground?.(session, here.pane) ?? null, processNames) || wrappedGrok();

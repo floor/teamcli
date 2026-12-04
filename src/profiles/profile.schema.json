@@ -568,6 +568,7 @@
       "required": ["rules", "tested"],
       "description": "A vendor's own notice — an update screen, for one. Never answered, and never a reading without a record: the `tested` range is the version the capture was taken on, and the loader requires it. The list form is refused.",
       "properties": {
+        "reason": { "type": "string", "minLength": 1, "pattern": "\\S" },
         "ignore_case": {
           "type": "boolean",
           "description": "Ignore ASCII case only: each letter matches its other case; no other character folds. The flag reaches every rule of the stage, the exceptions written beside a match included."

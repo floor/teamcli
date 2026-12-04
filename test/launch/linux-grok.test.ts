@@ -14,7 +14,8 @@ import { fixtureBase } from '../helpers.ts';
 
 const WITH_NOTICE = readFileSync(new URL('../fixtures/grok/help-improve-idle.txt', import.meta.url), 'utf8');
 const WITHOUT_NOTICE = readFileSync(new URL('../fixtures/grok/linux-idle.txt', import.meta.url), 'utf8');
-const IDLE = WITH_NOTICE.replace('team-seat-example-conformance-worker-000', 'team-seat-example-worker');
+const IDLE = WITHOUT_NOTICE.replace('team-seat-example-conformance-worker-000', 'team-seat-example-worker');
+const PRIVACY_NOTICE = WITH_NOTICE.replace('team-seat-example-conformance-worker-000', 'team-seat-example-worker');
 const DRAFT = IDLE.replace('│ ❯ ', '│ ❯ my draft');
 const TRUST = readFileSync(new URL('../fixtures/grok/1.0.77/trust.txt', import.meta.url), 'utf8');
 const SHELL = '~/worktree\n❯ ';
@@ -43,11 +44,15 @@ function world(cwd = '/worktree') {
   return { nodes, io, front, opened, begin };
 }
 
-test('the banner above a boxed prompt leaves it idle and does not override drafts or trust', () => {
+test('the measured privacy banner blocks input even with a draft, and leaves trust distinct', () => {
   expect(WITH_NOTICE.split('\n')[0]).toContain('sandbox:team-seat-');
   expect(WITHOUT_NOTICE.split('\n')[0]).toContain('sandbox:team-seat-');
-  expect(readScreen('grok', WITH_NOTICE).kind).toBe('idle');
+  const styled = WITH_NOTICE.replace('[Opt out]', '\x1b[38;2;120;120;120m[Opt out]\x1b[0m')
+    .replace('[Opt in]', '\x1b[38;2;225;225;225m[Opt in]\x1b[0m');
+  expect(readScreen('grok', styled)).toEqual({ kind: 'vendor notice', reason: 'Grok coding data' });
   expect(readScreen('grok', WITHOUT_NOTICE).kind).toBe('idle');
+  expect(readScreen('grok', WITH_NOTICE.replace('Read Terms and Privacy Policy.', 'A later transcript row.')).kind).toBe('idle');
+  expect(readScreen('grok', WITH_NOTICE.replace('│ ❯ ', '│ ❯ draft')).kind).toBe('vendor notice');
   expect(readScreen('grok', DRAFT).kind).toBe('unsent');
   expect(readScreen('grok', `Help improve Grok\n${TRUST}`).kind).toBe('trust');
 });
@@ -127,7 +132,7 @@ test('live seat sender refuses a composer and rechecks the shell after reading t
   expect(sends).toEqual(['launch']);
 });
 
-for (const mode of ['Linux ready', 'model mismatch', 'different sandbox', 'live composer', 'unanchored pane', 'recorded shell', 'fresh shell not yet readable', 'stale name', 'live name', 'changed shell', 'shell draft'] as const) {
+for (const mode of ['Linux ready', 'privacy notice', 'model mismatch', 'different sandbox', 'live composer', 'unanchored pane', 'recorded shell', 'fresh shell not yet readable', 'stale name', 'live name', 'changed shell', 'shell draft'] as const) {
   test(`launch executor records its own Grok through both readiness gates, ${mode}`, async () => {
     const base = fixtureBase('linux-grok-launch-');
     const home = join(base, 'home');
@@ -154,6 +159,7 @@ for (const mode of ['Linux ready', 'model mismatch', 'different sandbox', 'live 
       if (pane === 'old') return mode === 'shell draft' ? `${SHELL}draft` : SHELL;
       if (mode === 'live composer') return IDLE;
       if (!launched) return SHELL;
+      if (mode === 'privacy notice') return PRIVACY_NOTICE;
       return mode === 'different sandbox' ? IDLE.replace(SANDBOX, 'team-seat-other-worker') : IDLE;
     };
     const existing = mode === 'unanchored pane' || mode === 'recorded shell';
@@ -225,10 +231,14 @@ for (const mode of ['Linux ready', 'model mismatch', 'different sandbox', 'live 
         return;
       }
       expect(launched).toBe(mode !== 'live composer' && mode !== 'unanchored pane');
-      if (mode === 'Linux ready' || mode === 'model mismatch' || mode === 'recorded shell' || mode === 'fresh shell not yet readable') {
+      if (mode === 'Linux ready' || mode === 'privacy notice' || mode === 'model mismatch' || mode === 'recorded shell' || mode === 'fresh shell not yet readable') {
         expect(proofs.map((proof) => proof.pid)).toContain(42);
       } else expect(proofs).toHaveLength(0);
       if (mode === 'Linux ready' || mode === 'recorded shell' || mode === 'fresh shell not yet readable') expect(said.join('')).toContain('worker: ready');
+      if (mode === 'privacy notice') {
+        expect(report.dropped).toEqual([]);
+        expect(said.join('')).toContain('answer Opt out via /privacy and verify the ● Opt out row');
+      }
       if (mode === 'unanchored pane') expect(said.join('')).toContain('is not proven to belong to this seat');
       if (mode === 'model mismatch') expect(said.join('')).toContain('Grok Fast');
       if (mode === 'different sandbox') expect(said.join('')).toContain('the screen last read idle');

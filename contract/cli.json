@@ -955,11 +955,63 @@
             "gate": "any-caller",
             "why": "an agent may start it, but the answer is written only once the owner signs it (on the owner's device, or with a passkey); the request it answers runs only on the machine it names"
           }
+        },
+        {
+          "flags": [
+            {
+              "hidden": false,
+              "name": "--general",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--json",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--key",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "withdraw",
+          "positionals": [
+            {
+              "name": "id",
+              "optional": false,
+              "repeatable": false
+            }
+          ],
+          "subcommands": [],
+          "usage": [
+            "team approvals withdraw <id> [--json]"
+          ],
+          "who": {
+            "gate": "seat-only",
+            "why": "the command proves the caller is the recorded request's own team lead on its recorded pane, and only withdraws that lead's unanswered card"
+          }
         }
       ],
       "usage": [
         "team approvals list [--json]",
         "team approvals details <id> [--json]",
+        "team approvals withdraw <id> [--json]",
         "team approvals revoke <id...> [--json]",
         "team approvals revoke <id...> --request [--reason <text>] [--json]",
         "team approvals revoke <id...> --approval <request-id> [--json]",

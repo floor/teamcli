@@ -6,8 +6,8 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { approveOwnerAction } from '../../src/client/owner-action.ts';
-import { ownerSeatMessages } from '../../src/client/owner-seat.ts';
+import { approveOwnerAction, prepareOwnerActionAnswer, recordOwnerActionAnswer } from '../../src/client/owner-action.ts';
+import { ownerSeatMessages, signOwnerAnswer } from '../../src/client/owner-seat.ts';
 import { presentOwnerRequest, writeOwnerPageLink } from '../../src/client/owner-page-link.ts';
 import { actionApprovalsFolder, actionRequestsFolder } from '../../src/client/team-create.ts';
 import { freshBusWatch, nextBackoffMs, reviveBus } from '../../src/bus/supervise.ts';
@@ -303,6 +303,61 @@ describe('config set through the owner seat', () => {
 });
 
 describe('approvals and forget', () => {
+  test('send refuses blank owner requests before creating a card', async () => {
+    const p = place();
+    const host = sendHost(p.root, p.home, p.store);
+    writeFileSync(join(p.root, 'empty.txt'), ' \n');
+    for (const body of [[], [''], ['  '], ['--file', 'empty.txt'], ['--brief', '-']]) {
+      const ask = ioOf(p.root, detached);
+      ask.stdin = () => '\n';
+      expect(await runSend(['worker', ...body, '--request', '--json'], ask, host)).not.toBe(0);
+      expect(ask.out).toContain('message');
+    }
+    expect(existsSync(actionRequestsFolder(p.home))).toBe(false);
+    expect(ownerSeatMessages(p.home)).toEqual([]);
+  });
+
+  test('only the placed requesting lead can withdraw an unanswered owner action', async () => {
+    const p = place();
+    const sources = { home: p.home, now: () => NOW, ownerSeatStore: p.store };
+    const lead: Caller = { kind: 'seat', name: 'lead', session: 'acme', pane: 'w1:p1' };
+    updateState(join(p.root, '.agents'), (state) => {
+      const session = (state.sessions.acme ??= emptySession());
+      session.seats.lead = { pane: 'w1:p1', stage: 'ready' };
+      session.seats.worker = { pane: 'w2:p1', stage: 'ready' };
+    });
+    const host = sendHost(p.root, p.home, p.store);
+    const request = async () => {
+      const ask = ioOf(p.root, lead);
+      expect(await runSend(['worker', 'hello', '--request'], ask, host), ask.err).toBe(0);
+      const id = requestId(ask.out);
+      expect(id).not.toBe('');
+      return id;
+    };
+    const id = await request();
+    const withdraw = (id: string, caller: Caller) => runApprovals(['withdraw', id, '--json'], ioOf(p.root, caller), sources);
+    expect(await withdraw(id, { ...lead, name: 'worker', pane: 'w2:p1' })).toBe(1);
+    expect(await withdraw(id, { ...lead, pane: 'w3:p1' })).toBe(1);
+    expect(await withdraw(id, { ...lead, session: 'other' })).toBe(1);
+    expect(existsSync(join(actionRequestsFolder(p.home), `${id}.json`))).toBe(true);
+    // The owner page already opened and signed a challenge when the lead withdrew.
+    const prepared = prepareOwnerActionAnswer(p.home, id, 'always', p.store, NOW);
+    if (!prepared.ok) throw new Error(prepared.why);
+    const signed = signOwnerAnswer(p.home, prepared.prepared.answer, undefined, p.store, 'test');
+    if (!signed.ok) throw new Error(signed.why);
+    expect(await withdraw(id, lead)).toBe(0);
+    expect(ownerSeatMessages(p.home).find((card) => card.request_id === id)?.text).toContain('withdrawn');
+    expect(recordOwnerActionAnswer(p.home, prepared.prepared, signed.signed, p.store, NOW)).toMatchObject({
+      ok: false, why: expect.stringContaining('withdrawn'),
+    });
+    expect(existsSync(join(actionApprovalsFolder(p.home), `${id}.json`))).toBe(false);
+    expect(approveOwnerAction(p.home, id, 'always', p.store, NOW)).toMatchObject({ ok: false, why: expect.stringContaining('withdrawn') });
+    expect(await withdraw(id, lead)).toBe(1);
+    const answered = await request();
+    expect(approveOwnerAction(p.home, answered, 'oui', p.store, NOW)).toMatchObject({ ok: true });
+    expect(await withdraw(answered, lead)).toBe(1);
+  });
+
   test('list and revoke an always rule, including from a seat with an owner-seat answer', async () => {
     const p = place();
     const host = sendHost(p.root, p.home, p.store);

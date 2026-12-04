@@ -450,6 +450,7 @@ function inputsOf(record: OwnerActionRecord): OwnerActionRequestInput[] {
 
 export function readOwnerActionRecord(home: string, id: string): OwnerActionRecord | string {
   if (!OWNER_ACTION_ID_PATTERN.test(id)) return `"${id}" is not an owner-seat request id`;
+  if (withdrawnOwnerAction(home, id)) return `request ${id} was withdrawn`;
   try {
     const path = join(actionRequestsFolder(home), `${id}.json`);
     if (!lstatSync(path).isFile()) return `request ${id} is not a plain file`;
@@ -457,6 +458,56 @@ export function readOwnerActionRecord(home: string, id: string): OwnerActionReco
   } catch {
     return `no owner-seat request ${id} can be read`;
   }
+}
+
+function withdrawnPath(home: string, id: string): string {
+  return join(actionRequestsFolder(home), `${id}.withdrawn.json`);
+}
+
+function withdrawnOwnerAction(home: string, id: string): boolean {
+  try { lstatSync(withdrawnPath(home, id)); return true; }
+  catch (error) { return (error as NodeJS.ErrnoException).code !== 'ENOENT'; }
+}
+
+type OwnerActionRefusal = { ok: false; why: string };
+
+function withOwnerActionLock<T>(home: string, work: () => T): T | OwnerActionRefusal {
+  const lock = ownerActionLockPath(home);
+  if (!holdLock(lock)) return { ok: false, why: 'the owner request is busy; try again' };
+  try { return work(); }
+  finally {
+    try { rmSync(lock, { recursive: true, force: true }); } catch { /* released */ }
+  }
+}
+
+/** Retire the intact card under the same lock used to record an answer or join a new request. */
+export function withdrawOwnerAction(home: string, id: string, owns: (record: OwnerActionRecord) => boolean, now: Date): { ok: true } | OwnerActionRefusal {
+  const found = readOwnerActionRecord(home, id);
+  if (typeof found === 'string') return { ok: false, why: found };
+  return withOwnerActionLock<{ ok: true } | OwnerActionRefusal>(home, () => {
+    const record = readOwnerActionRecord(home, id);
+    if (typeof record === 'string') return { ok: false, why: record };
+    const machine = requestMachineProblem(home, record.params.machine, id, record.params.account);
+    if (machine !== null) return { ok: false, why: machine };
+    if (record.params.requesters !== undefined || !owns(record)) {
+      return { ok: false, why: 'only the placed lead who requested this card can withdraw it' };
+    }
+    try {
+      lstatSync(join(actionRequestsFolder(home), `${id}.seat-answer.json`));
+      return { ok: false, why: `request ${id} was already answered` };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return { ok: false, why: 'the answer state could not be read' };
+    }
+    try {
+      renameSync(join(actionRequestsFolder(home), `${id}.json`), withdrawnPath(home, id));
+    } catch {
+      return { ok: false, why: 'the request could not be withdrawn' };
+    }
+    replaceOwnerSeatMessage(home, { request_id: id, params_sha256: record.params_sha256,
+      text: `Request ${id} was withdrawn by its lead.`, summary: null, at: now.toISOString(), kind: 'owner-action-withdrawn' });
+    audit(home, `${id}-withdrawn`, { request_id: id, requested_by: record.params.requested_by, at: now.toISOString() });
+    return { ok: true };
+  });
 }
 
 /**
@@ -558,8 +609,15 @@ export function prepareOwnerActionAnswer(home: string, id: string, word: string,
 /** Writes one signed answer for a prepared request, and its `always` rule where one is kept. */
 export function recordOwnerActionAnswer(home: string, prepared: PreparedOwnerAnswer, signed: SignedOwnerAnswer, store: OwnerSeatKeyStore, now: Date): { ok: true; choice: 'once' | 'always' | 'deny'; ruleId?: string } | { ok: false; why: string } {
   hostedCommit('recordOwnerActionAnswer');
+  return withOwnerActionLock(home, () => writeOwnerActionAnswer(home, prepared, signed, store, now));
+}
+
+function writeOwnerActionAnswer(home: string, prepared: PreparedOwnerAnswer, signed: SignedOwnerAnswer, store: OwnerSeatKeyStore, now: Date): { ok: true; choice: 'once' | 'always' | 'deny'; ruleId?: string } | OwnerActionRefusal {
   const { record, choice } = prepared;
   const id = record.request_id;
+  const current = readOwnerActionRecord(home, id);
+  if (typeof current === 'string') return { ok: false, why: current };
+  if (current.params_sha256 !== record.params_sha256) return { ok: false, why: `request ${id} changed before its answer was recorded` };
   if (askedBy(record.params).includes(signed.signer)) return { ok: false, why: `signer "${signed.signer}" asked for request ${id}; no principal approves its own request` };
   const text = `${JSON.stringify(signed, null, 2)}\n`;
   const path = join(actionRequestsFolder(home), `${id}.seat-answer.json`);
@@ -656,12 +714,18 @@ export function heldOwnerActionAnswer(home: string, record: OwnerActionRecord, s
  */
 export function recordForeignOwnerAction(home: string, record: OwnerActionRecord, now: Date = new Date()): { ok: true; fresh: boolean; text: string } | { ok: false; why: string } {
   hostedCommit('recordForeignOwnerAction');
-  if (record.params.machine === undefined) return { ok: false, why: `request ${record.request_id} names no machine; only a request carried from another machine is recorded here` };
+  const machine = record.params.machine;
+  if (machine === undefined) return { ok: false, why: `request ${record.request_id} names no machine; only a request carried from another machine is recorded here` };
   const bundled = exactBundleProblem(record.params.actions, record.request_id);
   if (bundled !== null) return { ok: false, why: bundled };
   mkdirSync(actionRequestsFolder(home), { recursive: true, mode: 0o700 });
+  return withOwnerActionLock(home, () => writeForeignOwnerAction(home, record, machine.name, now));
+}
+
+function writeForeignOwnerAction(home: string, record: OwnerActionRecord, machineName: string, now: Date): { ok: true; fresh: boolean; text: string } | OwnerActionRefusal {
+  if (withdrawnOwnerAction(home, record.request_id)) return { ok: false, why: `request ${record.request_id} was withdrawn` };
   const path = join(actionRequestsFolder(home), `${record.request_id}.json`);
-  const text = `Request ${record.request_id} from machine ${record.params.machine.name}${record.params.account !== undefined ? ` (account ${record.params.account})` : ''}: ${ownerActionSummary(record.params)} Authorized? oui, always, or non.`;
+  const text = `Request ${record.request_id} from machine ${machineName}${record.params.account !== undefined ? ` (account ${record.params.account})` : ''}: ${ownerActionSummary(record.params)} Authorized? oui, always, or non.`;
   // The other machine's coalescing epoch stays there: a request made here never joins a card
   // that came from another machine. The epoch is not part of the hash.
   const kept: OwnerActionRecord = { request_id: record.request_id, params: record.params, params_sha256: record.params_sha256, created: record.created, expires_at: record.expires_at };
@@ -687,7 +751,14 @@ export function recordForeignOwnerAction(home: string, record: OwnerActionRecord
  */
 export function recordCarriedOwnerAnswer(home: string, record: OwnerActionRecord, signed: SignedOwnerAnswer, store: OwnerSeatKeyStore, now: Date): { ok: true; answer: OwnerSeatAnswer; signer: string } | { ok: false; why: string } {
   hostedCommit('recordCarriedOwnerAnswer');
+  return withOwnerActionLock(home, () => writeCarriedOwnerAnswer(home, record, signed, store, now));
+}
+
+function writeCarriedOwnerAnswer(home: string, record: OwnerActionRecord, signed: SignedOwnerAnswer, store: OwnerSeatKeyStore, now: Date): { ok: true; answer: OwnerSeatAnswer; signer: string } | OwnerActionRefusal {
   const id = record.request_id;
+  const current = readOwnerActionRecord(home, id);
+  if (typeof current === 'string') return { ok: false, why: current };
+  if (current.params_sha256 !== record.params_sha256) return { ok: false, why: `request ${id} changed before its answer was recorded` };
   const checked = carriedOwnerAnswerCheck(home, record, signed, store, now);
   if (!checked.ok) return checked;
   const bound = checked;

@@ -2656,8 +2656,8 @@
     {
       "file": "grok/help-improve-idle.txt",
       "cli": "grok",
-      "classify": "idle",
-      "composer": "idle",
+      "classify": "vendor notice",
+      "composer": "unknown",
       "provenance": "capture"
     },
     {

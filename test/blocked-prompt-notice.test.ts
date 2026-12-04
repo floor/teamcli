@@ -28,6 +28,7 @@ import { withHostedLoop } from './helpers/hosted-watch.ts';
 import { owner, world } from './send-native-fixtures.ts';
 
 const GROK_PERMISSION = readFileSync(join(import.meta.dir, 'fixtures', 'grok', '1.0.77', 'permission.txt'), 'utf8');
+const GROK_PRIVACY = readFileSync(join(import.meta.dir, 'fixtures', 'grok', 'help-improve-idle.txt'), 'utf8');
 const MIN = 60_000;
 
 const cleanups: (() => void)[] = [];
@@ -225,7 +226,10 @@ test('the lead\'s own prompt climbs at once and is never reminded', async () => 
   expect(climbs.filter((climb) => climb.id.startsWith('evt-prompt-remind-'))).toHaveLength(0);
 });
 
-test('a hosted watch tells the lead a grok seat waits at its command approval, with the screen, once', async () => {
+test.each([
+  { prompt: 'command approval', screen: GROK_PERMISSION, status: 'blocked', notice: 'gravel waits at a permission prompt', excerpt: 'Yes, proceed' },
+  { prompt: 'privacy banner', screen: GROK_PRIVACY, status: 'idle', notice: 'answer Opt out via /privacy and verify the ● Opt out row', excerpt: 'Help improve Grok' },
+])('a hosted watch tells the lead about its Grok $prompt once, with the screen and no input', async ({ screen, status, notice, excerpt }) => {
   const when = new Date('2026-11-14T18:18:00.000Z');
   const made = world(null, [{ name: 'gravel', role: 'implementer', cli: 'grok', launch: 'grok' }]);
   cleanups.push(made.cleanup);
@@ -241,9 +245,9 @@ test('a hosted watch tells the lead a grok seat waits at its command approval, w
   });
   const live: Live = {
     running: true,
-    agents: [{ name: 'gravel', agent: 'grok', pane: 'pane-gravel', workspace: 'gravel', status: 'blocked', cwd: made.root }],
+    agents: [{ name: 'gravel', agent: 'grok', pane: 'pane-gravel', workspace: 'gravel', status, cwd: made.root }],
     workspaces: [],
-    screens: { 'pane-gravel': GROK_PERMISSION },
+    screens: { 'pane-gravel': screen },
     processes: { 'pane-gravel': { shell: 31, foreground: [32] } },
     foreground: { 'pane-gravel': ['grok'] },
   };
@@ -263,6 +267,7 @@ test('a hosted watch tells the lead a grok seat waits at its command approval, w
   });
   mkdirSync(dirname(daemonLockPath(made.home)), { recursive: true });
   writeFileSync(daemonLockPath(made.home), `${String(process.pid)}\n`);
+  const keys: string[] = [];
   const run = async (): Promise<number> => {
     const io = owner(made.root);
     return runWatch([], io, withHostedLoop({
@@ -273,8 +278,8 @@ test('a hosted watch tells the lead a grok seat waits at its command approval, w
       screen: () => null,
       status: () => null,
       foreground: () => null,
-      typeText: () => false,
-      pressEnter: () => false,
+      typeText: () => { keys.push('text'); return false; },
+      pressEnter: () => { keys.push('enter'); return false; },
       sleep: async () => {},
       notify: () => {},
       now: () => when,
@@ -294,9 +299,10 @@ test('a hosted watch tells the lead a grok seat waits at its command approval, w
     : [];
   expect(notices).toHaveLength(1);
   const body = readFileSync(join(leadDrops, notices[0] as string), 'utf8');
-  expect(body).toContain('gravel waits at a permission prompt');
+  expect(body).toContain(notice);
   expect(body).toContain('On its screen:');
-  expect(body).toContain('Yes, proceed');
+  expect(body).toContain(excerpt);
+  expect(keys).toEqual([]);
 });
 
 test('a taken climb is held on disk until it is sent, so a restarted daemon still sends it', () => {

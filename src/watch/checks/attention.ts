@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { plainLine } from '../../launch/plain.ts';
 import { reported, type CheckContext, type SeatCheck } from '../check.ts';
+import { GROK_PRIVACY_REPAIR, isGrokPrivacyNotice } from '../screen.ts';
 
 // One occurrence of a dialog is the question it shows: the digest of that text names it, so the
 // same dialog reported once stays quiet, and a seat asked something new is reported again. A
@@ -45,6 +46,10 @@ export const attention: SeatCheck = {
     if (seat.attention === 'plan approval') return held('plan approval', seat.name, seat.dialogText, ctx);
     if (seat.attention === 'confirmation') return held('confirmation', seat.name, seat.dialogText, ctx);
     if (seat.attention === 'vendor notice') {
+      if (isGrokPrivacyNotice(seat.screen)) {
+        return reported(ctx.once(`vendor notice:${seat.name}:grok-privacy`,
+          `${seat.name} shows Help improve Grok: ${GROK_PRIVACY_REPAIR}`, 'orchestrator'));
+      }
       return reported(ctx.once(`vendor notice:${seat.name}`, `${seat.name} shows a vendor notice: its owner's to act on`, 'owner'));
     }
     if (seat.attention === 'blocked') {
