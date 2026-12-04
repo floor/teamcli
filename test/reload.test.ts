@@ -218,6 +218,33 @@ afterEach(() => {
 });
 
 describe('team reload', () => {
+  test('Iris: an idle Cursor/Grok Build session survives reload when status reports signed out with exit zero', async () => {
+    mkdirSync(join(base, 'iris-tree'));
+    approve(teamYaml(['reload']).replace('project: acme', 'project: acme\nentity: floor').replace(
+      /(?<=    name: worker\n    label: worker\n)    cli: claude-code\n    vendor: anthropic\n    model: Claude Opus\n    version: "5.5"\n    launch: claude --model claude-opus-5-5/,
+      '    cli: cursor\n    vendor: xai\n    model: Grok\n    version: "4.7"\n    launch: zsh ~/.config/team/floor/tools/as-account.sh cursor-agent',
+    ).replace(/(launch: zsh [^\n]+\n    effort: high\n    mode: shared\n    cwd:) \./, '$1 ../iris-tree')
+      .replace('trust:\n', `trust:\n  - ${join(home, '.config', 'team', 'lobbies', 'floor')}\n  - ${join(base, 'iris-tree')}\n`));
+
+    remember('worker', 'low', '4.7', 'Grok');
+    const idle = readFileSync(new URL('./fixtures/cursor/2.0.9/live-idle.txt', import.meta.url), 'utf8');
+    const { sources, closed, commands } = harness({ text: idle });
+    const calls: string[][] = [];
+    sources.version = () => 'grok 2.0.9';
+    sources.authCommand = (binary, args) => {
+      calls.push([binary, ...args]);
+      return { status: 0, stdout: 'Not logged in\n', stderr: '' };
+    };
+    const before = readState(dir).sessions.alpha?.seats.worker;
+    const io = testIo(root, OWNER);
+    expect(await runReload(['worker', '--json'], io, sources)).toBe(1);
+    expect(io.out).toContain('signed out: the relaunch would stop at sign-in; owner signs in first');
+    expect(calls).toEqual([['cursor-agent', 'status']]);
+    expect(closed).toEqual([]);
+    expect(commands).toEqual([]);
+    expect(readState(dir).sessions.alpha?.seats.worker).toEqual(before);
+  });
+
   test('an effort-only edit at an idle prompt closes once and stores the new effort', async () => {
     remember('worker', 'low');
     const { sources, closed } = harness();

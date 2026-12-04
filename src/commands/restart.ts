@@ -110,6 +110,7 @@ import { loadTeamLaunchers } from '../launch/resolve-flag.ts';
 import { isShippedLauncher, launcherFieldsOf } from '../launchers/shipped.ts';
 import { progressWriter, type Progress } from '../launch/progress.ts';
 import { withFirstTurn } from '../launch/first-turn.ts';
+import { readLaunchAuth, relaunchLoginProblem, type LaunchAuthCommand } from '../launch/relaunch-login.ts';
 import { rulesFileHash, rulesFileHolds, rulesFilePath, seatDeliveryOf, typeablePath, writeRulesFile } from '../launch/rules-file.ts';
 import { inheritedRulesProblem, rulesOf, rulesOriginOf, type RulesOrigin, withRulesProblem } from '../launch/rules.ts';
 import { acquireRunLockWithin, runLockText } from '../launch/run-lock.ts';
@@ -177,6 +178,7 @@ export type RestartSources = RemoveSources & {
   workspaces(session: string): { id: string; label?: string }[] | null;
   upLaunch: Launch;
   doctor: DoctorSources;
+  authCommand?: LaunchAuthCommand;
   machine?: (root: string) => Machine;
   standing?: (root: string) => Standing;
   seatBudget?: typeof seatBudget;
@@ -251,6 +253,7 @@ export const realSources: RestartSources = {
   renameAgent: (session, pane, name) => agentRename(pane, name, aim(session)),
   upLaunch: realUpLaunch,
   doctor: doctorSources,
+  authCommand: readLaunchAuth,
   machine: readMachine,
   codexThreads: (endpoint) => readLoadedCodexThreads({ endpoint }),
 };
@@ -1547,6 +1550,10 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
         logLine(dir, 'restart', callerText, said, sources.now());
       }
     }
+    if (input.command === 'restart' && inspected.agent !== undefined) {
+      const login = relaunchLoginProblem({ seat: next, team, root, home }, sources.authCommand);
+      if (login !== null) return { kind: 'not-ready', message: `${name}: ${login}; nothing stopped` };
+    }
     const rechecked = inspect(freshRecorded, freshAgents, readState(dir).sessions[session]?.seats ?? {});
     if (rechecked.kind === 'replaced') return { kind: 'replaced', takeable: rechecked.takeable };
     if (rechecked.kind === 'abandon-working') return { kind: 'abandon-working' };
@@ -2561,7 +2568,7 @@ function restoredPaneForAbandon(
   root: string, session: string, declared: Seat, recorded: SeatState | undefined, agents: readonly HerdrAgent[],
   sources: RestartSources, records: Readonly<Record<string, SeatState>>, vibeRules?: string,
 ): RestoredPane | undefined {
-  if (recorded?.stage !== 'ready' || !recorded.launched || recorded.waiting !== undefined
+  if (!recorded?.launched || recorded.waiting !== undefined
     || recorded.launch_attempt !== undefined || recorded.pane_shell_start === undefined) return undefined;
   const { pane, workspace } = recorded;
   const cwd = recordedStartFolder(recorded);
@@ -2569,6 +2576,9 @@ function restoredPaneForAbandon(
 
   const entries = agents.filter((agent) => agent.pane === pane);
   const unlistedVibe = declared.cli === 'vibe' && entries.length === 0;
+  // A Vibe permission prompt can keep its own launch from ever reaching ready. Only the
+  // unlisted Vibe path has the additional rules-argument proof to retire such a pane.
+  if (recorded.stage !== 'ready' && !(recorded.stage === 'launched' && unlistedVibe)) return undefined;
   if (unlistedVibe && vibeRules === undefined) return undefined;
   if (entries.length > 1 || entries.some((agent) => agent.name !== null || agent.workspace !== workspace
     || (agent.status !== 'idle' && agent.status !== 'done'))) return undefined;
