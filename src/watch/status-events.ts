@@ -745,11 +745,12 @@ export function climbUnreadLead(input: {
   deliver?: (climb: StatusClimb) => boolean;
   /** The record id's prefix: the unread alarm's by default. */
   idPrefix?: string;
+  session?: string;
 }): 'told' | 'queued' | 'nobody' {
   const target = readEntityOrchestrator(input.home, teamIdOf(input.root));
   const id = `${input.idPrefix ?? 'evt-prompt-lead'}-${input.seat}-${input.episode}`;
   const text = `${input.project}: ${input.why}`;
-  if (target === null) return queueRemoteAlarm({ home: input.home, root: input.root, project: input.project, seat: input.seat, id, text, at: input.at }) ? 'queued' : 'nobody';
+  if (target === null) return queueRemoteAlarm({ home: input.home, root: input.root, project: input.project, seat: input.seat, id, text, at: input.at, ...(input.session === undefined ? {} : { session: input.session }) }) ? 'queued' : 'nobody';
   if (target.seat === input.seat) return 'nobody';
   if (input.deliver?.({ seat: input.seat, id, text, at: input.at, target: { seat: target.seat, root: target.root, session: target.session } }) === true) return 'told';
   writeRuntimeMailboxRecord({
@@ -769,11 +770,11 @@ export function climbUnreadLead(input: {
  * outbox (src/alarms/outbox.ts), signed, once per id, for the machine that hosts the entity's
  * orchestrator to pull. False when the team names no entity or the alarm cannot be kept.
  */
-export function queueRemoteAlarm(input: { home: string; root: string; project: string; seat: string; id: string; text: string; at: string }): boolean {
+export function queueRemoteAlarm(input: { home: string; root: string; project: string; seat: string; id: string; text: string; at: string; session?: string }): boolean {
   let entity: string | null = null;
   try { entity = readTeams(input.home)[teamIdOf(input.root)]?.entity ?? null; } catch { return false; }
   if (entity === null) return false;
-  return queueAlarm(input.home, { id: input.id, entity, project: input.project, seat: input.seat, text: input.text, at: input.at }) !== 'failed';
+  return queueAlarm(input.home, { id: input.id, entity, project: input.project, seat: input.seat, text: input.text, at: input.at, ...(input.session === undefined ? {} : { session: input.session }) }) !== 'failed';
 }
 
 /**
@@ -903,7 +904,7 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
     const outcome = climbUnreadLead({
       home: input.home, root: input.root, project: team.project, seat: team.orchestrator,
       episode: new Date(since).toISOString().replace(/[^0-9A-Za-z]/g, ''), why, at: new Date(atMs).toISOString(),
-      idPrefix: 'evt-team-idle',
+      idPrefix: 'evt-team-idle', session,
       ...(input.deliverClimb === undefined ? {} : { deliver: input.deliverClimb }),
     });
     teamIdleEpisode.told = true;

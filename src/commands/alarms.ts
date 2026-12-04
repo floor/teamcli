@@ -16,7 +16,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readArgs } from '../args.ts';
 import { callerOf, describeCaller } from '../caller.ts';
-import { ackAlarms, ALARM_PIN_STANDING, alarmPublicKeyPem, isSignedAlarm, noteFetched, verifyAlarm, waitingAlarms, type SignedAlarm } from '../alarms/outbox.ts';
+import { ackAlarms, ALARM_PIN_STANDING, alarmPublicKeyPem, isSignedAlarm, noteFetched, verifyAlarm, type SignedAlarm } from '../alarms/outbox.ts';
+import { alarmsForExport } from '../alarms/export.ts';
 import { entityOrchestratorOf } from '../bus/seats.ts';
 import { writeRuntimeNotice } from '../send/endpoint-notice.ts';
 import { machineConfigDir } from '../daemon/paths.ts';
@@ -97,9 +98,11 @@ export async function runAlarms(argv: string[], io: Io, sources: AlarmsSources):
   }
   if (verb === 'export') {
     if (words.length > 0) return invocation(out, `unexpected "${plainLine(words[0]!)}"`, json);
-    const waiting = waitingAlarms(sources.home);
-    noteFetched(sources.home, sources.now());
-    const doc = { format: 1, machine: hostname(), public_key: alarmPublicKeyPem(sources.home), standing: ALARM_PIN_STANDING, alarms: waiting };
+    const now = sources.now();
+    const publicKey = alarmPublicKeyPem(sources.home);
+    const waiting = alarmsForExport(sources.home, now, createPublicKey(publicKey));
+    noteFetched(sources.home, now);
+    const doc = { format: 1, machine: hostname(), public_key: publicKey, standing: ALARM_PIN_STANDING, alarms: waiting };
     if (json) writeJson(out, 'team.alarms.export', doc);
     else out.stdout(waiting.length === 0 ? 'no alarms wait\n' : `${waiting.map((one) => `${one.payload.id}: ${one.payload.text}`).join('\n')}\n`);
     // exit: alarms.export
