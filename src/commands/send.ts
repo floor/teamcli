@@ -6511,6 +6511,8 @@ export async function walkReplyDelivery(input: {
       // short grace means nothing was delivered on this leg, so the walk moves on.
       await ensureStaged();
       const staged = await stageChannelRecord(input.dir, input.session, seatName, dropDir, input.payload, from, input.host, report, null, input.project, stagedRecordOf());
+      // Wake the inbox listener once the signed reply and pending marker are visible.
+      if (staged === null && input.resend !== true) await announceArrival(input.payload);
       const grace = input.host.channelGraceMs ?? CHANNEL_PUSH_GRACE_MS;
       let miss = staged ?? ((await awaitChannelPush(dropDir, msgId, grace, input.host)) ? null : `no push receipt within ${String(grace)} ms`);
       if (miss !== null && staged === null) {
