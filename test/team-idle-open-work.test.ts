@@ -204,13 +204,19 @@ test('the unread-work probe stops examining candidates after the first verified 
   expect(examined).toBe(1);
 });
 
-for (const state of ['clean', 'dirty', 'unpushed', 'local-only', 'published', 'claimed', 'mail'] as const) {
+for (const state of ['clean', 'dirty', 'drafts', 'tracked draft', 'drafts and mail', 'drafts lookalike',
+  'unpushed', 'local-only', 'published', 'claimed', 'mail'] as const) {
   test(`team-idle worktree: ${state}`, async () => {
     const at = world();
     const git = (cwd: string, ...args: string[]) => execFileSync('git', [
       '-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args,
     ], { cwd, env: gitEnv(), stdio: 'pipe' });
     git(at.root, 'init', '-q', '-b', 'main');
+    if (state === 'tracked draft') {
+      mkdirSync(join(at.root, '.drafts'));
+      writeFileSync(join(at.root, '.drafts', 'tracked.md'), 'published copy');
+      git(at.root, 'add', '.drafts/tracked.md');
+    }
     git(at.root, 'commit', '-q', '--allow-empty', '-m', 'base');
     if (state !== 'local-only') git(at.root, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
     const checkout = join(at.root, '..', 'tree');
@@ -220,6 +226,15 @@ for (const state of ['clean', 'dirty', 'unpushed', 'local-only', 'published', 'c
       session.worktrees.tree = { path: '../tree', branch: 'task/tree', seat: 'worker-1', setup: 'ok' };
     });
     if (state === 'dirty') writeFileSync(join(checkout, 'draft'), 'changes');
+    if (state === 'drafts' || state === 'drafts and mail' || state === 'tracked draft') {
+      mkdirSync(join(checkout, '.drafts'), { recursive: true });
+      writeFileSync(join(checkout, '.drafts', 'waiting for review.md'), 'unfinished draft for the owner');
+      if (state === 'tracked draft') writeFileSync(join(checkout, '.drafts', 'tracked.md'), 'a tracked change');
+    }
+    if (state === 'drafts lookalike') {
+      mkdirSync(join(checkout, '.drafts-backup'));
+      writeFileSync(join(checkout, '.drafts-backup', 'work.md'), 'real work');
+    }
     if (state === 'unpushed' || state === 'local-only' || state === 'published') {
       git(checkout, 'commit', '-q', '--allow-empty', '-m', 'work on the branch');
       if (state === 'published') git(checkout, 'update-ref', 'refs/remotes/origin/task/tree', 'HEAD');
@@ -227,7 +242,7 @@ for (const state of ['clean', 'dirty', 'unpushed', 'local-only', 'published', 'c
     if (state === 'claimed') {
       writeFileSync(join(at.root, '.agents', 'events.jsonl'), `${JSON.stringify({ kind: 'work.claimed', seat: 'worker-1' })}\n`);
     }
-    if (state === 'mail') writeSignedMail(at, mailFolder(at.root));
+    if (state === 'mail' || state === 'drafts and mail') writeSignedMail(at, mailFolder(at.root));
 
     const climbs: StatusClimb[] = [];
     const engine = engineOf(at, { now: T0 }, () => false, climbs);
@@ -235,7 +250,9 @@ for (const state of ['clean', 'dirty', 'unpushed', 'local-only', 'published', 'c
     await engine.observe('worker-1', 'idle', T0, 'p1', '');
     await engine.tick(T0 + 10 * MIN);
     const reason = {
-      clean: '', dirty: 'uncommitted files', unpushed: 'unpushed commits', 'local-only': 'unpushed commits',
+      clean: '', dirty: 'uncommitted files', drafts: '', 'tracked draft': 'uncommitted files',
+      'drafts and mail': 'unread mail', 'drafts lookalike': 'uncommitted files',
+      unpushed: 'unpushed commits', 'local-only': 'unpushed commits',
       published: '', claimed: 'an open work claim', mail: 'unread mail',
     }[state];
     expect(idleNotices(climbs).map((climb) => climb.text)).toEqual(reason === '' ? []

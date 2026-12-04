@@ -96,8 +96,9 @@ export function firstLine(text: string): string {
 }
 
 /** Inspect the worktree without refreshing its index on disk or running a configured fsmonitor. */
-export function worktreeStatus(path: string): Run {
-  return git(path, ['--no-optional-locks', '-c', 'core.fsmonitor=false', 'status', '--porcelain', '--untracked-files=normal']);
+export function worktreeStatus(path: string, options?: { nulTerminated?: boolean }): Run {
+  return git(path, ['--no-optional-locks', '-c', 'core.fsmonitor=false', 'status', '--porcelain', '--untracked-files=normal',
+    ...(options?.nulTerminated ? ['-z'] : [])]);
 }
 
 /** Git's own registration and branch for a folder. A detached worktree has no branch. */
