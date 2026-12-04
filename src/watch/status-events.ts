@@ -50,6 +50,7 @@ import { EVENT_THRESHOLDS } from '../policy/events.ts';
 import { herdrUnreliable } from '../profiles/index.ts';
 import { heldWakeRefusal } from '../quota/limit-reset.ts';
 import { quotaSeat, accountQuotaHold, quotaRefusalOf } from '../quota/account-hold.ts';
+import { tokenMark } from '../quota/out-of-tokens.ts';
 import { readTeams, teamIdOf } from '../registry/teams.ts';
 import { isReadOrCleared, readRecord, RECEIPT_STATUSES, sameFolder, verifyRecord, type StatusContext } from '../send/record.ts';
 import { readState, type PauseRecord } from '../state.ts';
@@ -848,7 +849,8 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
   /**
    * The team-idle notice, once per episode: every automated seat that is neither stopped, parked nor paused,
    * the lead included, idle at its prompt (never held by the native gate) for `watch.team_idle`,
-   * while some seat has work open. The entity's main orchestrator is told what is open; the
+   * while an available seat has work open. Quota-blocked seats cannot act on their work.
+   * The entity's main orchestrator is told what is open; the
    * entity's own main team has nobody above its lead and sends nothing. A seat that works again,
    * or one the engine has not observed, ends or prevents the episode. Open work found later in the
    * same episode is told then; once told, the episode says nothing more.
@@ -873,9 +875,11 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
       const scope = input.root === undefined ? undefined : quotaSeat(input.root, session, seat);
       const refusal = dir === undefined ? undefined : quotaRefusalOf(input.home, scope, heldWakeRefusal(dir, session, seat.name));
       const hold = accountQuotaHold(input.home, scope, atMs) ?? (refusal?.quota === true ? refusal : undefined);
-      if (hold !== undefined) {
+      if (hold !== undefined || (dir !== undefined && tokenMark(dir, seat.name) !== undefined)) {
         quota.add(seat.name);
-        since = Math.max(since, hold.since);
+        // A token mark is refreshed by every watch pass. Its time is not the start
+        // of the other seats' quiet stretch.
+        if (hold !== undefined) since = Math.max(since, hold.since);
         continue;
       }
       const state = states.get(seat.name)!;
@@ -895,8 +899,9 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
     if (input.home === undefined || input.root === undefined || team.orchestrator === '') return;
     const open: string[] = [];
     for (const seat of members) {
+      if (quota.has(seat.name)) continue;
       const what = openWorkOfSeat(seat.name, atMs);
-      if (what !== null) open.push(`${seat.name} (${what}${quota.has(seat.name) ? ', out of quota' : ''})`);
+      if (what !== null) open.push(`${seat.name} (${what})`);
     }
     if (open.length === 0) return;
     const word = quota.size === 0 ? 'idle' : 'idle or out of quota';
