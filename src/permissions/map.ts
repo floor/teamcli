@@ -336,9 +336,13 @@ function buildGates(): Record<string, Gate> {
       kind: 'any-caller',
       why: 'with --dry-run it prints the steps and changes nothing; a real run changes the machine only as the system\'s administrator, which on a shared Linux machine is the owner\'s own account alone, and asks for no team file, seat or terminal',
     },
+    'owner-seat:install-placed-grants': {
+      kind: 'any-caller',
+      why: 'the dry run prints the system paths; only the administrator can install the verified public pin used by local placed-seat grants',
+    },
     'owner-seat:revoke-grant': {
       kind: 'any-caller',
-      why: 'it only ends a general grant, and refuses unless it runs as the system\'s administrator, which on a shared Linux machine is the owner\'s own account alone',
+      why: 'it ends a placed-seat or general grant only as the system\'s administrator',
     },
     'owner-seat:pin': {
       kind: 'owner-only',

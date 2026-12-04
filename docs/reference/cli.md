@@ -2664,6 +2664,7 @@ Usage:
     team owner-seat export --out <file> [--signer <name>] [--json]
     team owner-seat pin --from <file> [--name <machine>] [--json]
     team owner-seat install --account <a,b> [--dry-run] [--json]
+    team owner-seat install-placed-grants --account <name> --from <export> --fingerprint <sha256> [--dry-run] [--json]
     team owner-seat revoke-grant <grant-id> [--json]
 
 ### Who may run it
@@ -2730,6 +2731,36 @@ Usage:
 | --- | --- | --- | --- |
 | `--account` | yes | no | no |
 | `--dry-run` | no | no | no |
+| `--general` | yes | no | no |
+| `--help` | no | no | no |
+| `--json` | no | no | no |
+| `--key` | yes | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+None.
+
+### `install-placed-grants`
+
+Hidden: no
+
+Usage:
+
+    team owner-seat install-placed-grants --account <name> --from <export> --fingerprint <sha256> [--dry-run] [--json]
+
+#### Who may run it
+
+`any-caller` — the dry run prints the system paths; only the administrator can install the verified public pin used by local placed-seat grants
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--account` | yes | no | no |
+| `--dry-run` | no | no | no |
+| `--fingerprint` | yes | no | no |
+| `--from` | yes | no | no |
 | `--general` | yes | no | no |
 | `--help` | no | no | no |
 | `--json` | no | no | no |
@@ -2808,7 +2839,7 @@ Usage:
 
 #### Who may run it
 
-`any-caller` — it only ends a general grant, and refuses unless it runs as the system's administrator, which on a shared Linux machine is the owner's own account alone
+`any-caller` — it ends a placed-seat or general grant only as the system's administrator
 
 #### Flags
 

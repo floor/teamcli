@@ -20,6 +20,7 @@ export type PlacedGrantTerms = {
   roots: readonly string[];
   ops: readonly PlacedSeatGrantOp[];
   expires: string | null;
+  local?: { machine: string; account: string };
 };
 
 export function parseSeatGrantOps(input: string): PlacedSeatGrantOp[] | null {
@@ -39,9 +40,10 @@ export function grantTermsLive(grant: PlacedGrantTerms, now: Date): boolean {
 }
 
 /** One canonical spelling shared by the card, spend, and later permission checks. */
-export function placedGrantWords({ subject, roots, ops, expires }: PlacedGrantTerms): string[] {
+export function placedGrantWords({ subject, roots, ops, expires, local }: PlacedGrantTerms): string[] {
   return ['placed-seat', subject.entity, subject.team, subject.agent, subject.session, subject.pane, subject.seat,
-    String(subject.process.pid), String(subject.process.started), ops.join(','), expires ?? 'never', JSON.stringify(roots)];
+    String(subject.process.pid), String(subject.process.started), ops.join(','), expires ?? 'never', JSON.stringify(roots),
+    ...(local === undefined ? [] : ['mac', local.machine, local.account])];
 }
 
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/;
@@ -52,13 +54,16 @@ export function isGrantExpiry(value: string): boolean {
 }
 
 export function parsePlacedGrantWords(words: readonly string[]): PlacedGrantTerms | null {
-  const [form, entity, team, agent, session, pane, seat, pid, started, rawOps, expires, rawRoots] = words;
-  if (words.length !== 12 || form !== 'placed-seat' || !entity || !/^[a-z0-9][a-z0-9-]*$/.test(entity)
+  const [form, entity, team, agent, session, pane, seat, pid, started, rawOps, expires, rawRoots, platform, machine, account] = words;
+  if ((words.length !== 12 && words.length !== 15) || form !== 'placed-seat' || !entity || !/^[a-z0-9][a-z0-9-]*$/.test(entity)
     || !team || !/^[0-9a-f]{12}$/.test(team) || !agent || !/^agt_[0-9a-f]{12}$/.test(agent)
     || !session || !pane || !seat || [session, pane, seat].some(word => /[\x00-\x1f\x7f]/.test(word))
     || !pid || !started || !/^[1-9][0-9]*$/.test(pid) || !/^[1-9][0-9]*$/.test(started)
     || !Number.isSafeInteger(Number(pid)) || !Number.isSafeInteger(Number(started))
     || !rawOps || !expires || (expires !== 'never' && !isGrantExpiry(expires))) return null;
+  const local = words.length === 15 && platform === 'mac' && machine && /^[0-9a-f]{32}$/.test(machine)
+    && account && /^[a-z_][a-z0-9_-]{0,31}$/.test(account) ? { machine, account } : undefined;
+  if (words.length === 15 && local === undefined) return null;
   const ops = parseSeatGrantOps(rawOps);
   if (ops === null || ops.join(',') !== rawOps || rawRoots === undefined) return null;
   let roots: unknown;
@@ -70,5 +75,6 @@ export function parsePlacedGrantWords(words: readonly string[]): PlacedGrantTerm
     subject: { entity, team, agent, session, pane, seat, process: { pid: Number(pid), started: Number(started) } },
     roots, ops,
     expires: expires === 'never' ? null : expires,
+    ...(local === undefined ? {} : { local }),
   };
 }

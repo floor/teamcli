@@ -19,12 +19,15 @@
 import { verify as cryptoVerify } from 'node:crypto';
 import { renameSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
+import { resolve } from 'node:path';
 import { readArgs } from '../args.ts';
 import { callerOf, describeCaller, isOwner } from '../caller.ts';
 import { readCarriedFile, writeCarriedFile } from '../client/owner-carry.ts';
 import { exportOwnerSeat, fingerprintText, pinOwnerSeat, readOwnerPin } from '../client/owner-pin.ts';
 import { installOwnerState, realInstallSystem, type InstallSystem } from '../client/owner-state-install.ts';
 import { ownerPinCommand } from '../client/owner-pin-path.ts';
+import { ownerStateRoots } from '../client/owner-state-roots.ts';
+import { installMacPlacedGrantPin, readMacPlacedGrantExport, revokeMacPlacedGrant } from '../client/mac-placed-grant.ts';
 import { PLACED_SEAT_GRANT_ID } from '../permissions/placed-seat-grant.ts';
 import { revokePinnedGrant } from '../client/pinned-grant.ts';
 import { ownerSeatFile, ownerSeatPublicKey, readOwnerSeat, registerOwnerSeat, systemOwnerSeatKeyStore, type OwnerSeatKeyStore } from '../client/owner-seat.ts';
@@ -42,6 +45,7 @@ export const USAGE = `Usage: team owner-seat [--json]
        team owner-seat export --out <file> [--signer <name>] [--json]
        team owner-seat pin --from <file> [--name <machine>] [--json]
        team owner-seat install --account <a,b> [--dry-run] [--json]
+       team owner-seat install-placed-grants --account <name> --from <export> --fingerprint <sha256> [--dry-run] [--json]
        team owner-seat revoke-grant <grant-id> [--json]
 
 export writes the seat's public signer records (no private key) for a machine that holds no owner
@@ -54,6 +58,10 @@ install, on a Linux machine whose accounts share one owner, sets up the owner st
 account reads and none can change: run it once with sudo from the owner's own account, naming
 the entity accounts; --dry-run prints every step and changes nothing. The pin there is then
 made with sudo too. revoke-grant, with sudo there, ends a general grant and every grant under it.
+
+install-placed-grants on the Mac pins the owner's exported public signers for one local account.
+Run the dry run first, then apply with sudo. The fingerprint is the full SHA-256 printed by export.
+The signing key stays on the Mac. The administrator revokes a placed grant with revoke-grant.
 
 Exits 0 when done, 1 when refused, 2 when the invocation is invalid.
 `;
@@ -78,13 +86,29 @@ type Outcome = 'done' | 'refused' | 'invocation';
 
 async function ownerSeatOutcome(argv: string[], rawIo: Io, options: OwnerSeatOptions): Promise<Outcome> {
   const io = cleanedIo(rawIo);
-  const args = readArgs(argv, ['team', 'signer', 'entity', 'days', 'reason', 'port', 'owner-signers', 'grant-emission', 'policy-entity', 'out', 'from', 'name', 'account'], ['json', 'dry-run']);
+  const args = readArgs(argv, ['team', 'signer', 'entity', 'days', 'reason', 'port', 'owner-signers', 'grant-emission', 'policy-entity', 'out', 'from', 'name', 'account', 'fingerprint'], ['json', 'dry-run']);
   const home = options.home ?? homedir();
   const store = options.store ?? systemOwnerSeatKeyStore();
   const now = options.now ?? (() => new Date());
   const sub = args.rest[0];
   const refuse = (why: string, outcome: 'refused' | 'invocation' = 'refused'): Outcome => { io.stderr(`team owner-seat: ${why}\n`); return outcome; };
   if (args.error !== undefined) return refuse(`${args.error}\n${USAGE}`, 'invocation');
+  if (sub === 'install-placed-grants') {
+    const { account, from, fingerprint } = args.values;
+    if (args.rest.length !== 1 || !account || !from || !fingerprint || Object.keys(args.values).length !== 3) {
+      return refuse(`install-placed-grants needs --account, --from and --fingerprint\n${USAGE}`, 'invocation');
+    }
+    const carried = readMacPlacedGrantExport(resolve(io.cwd, from));
+    if (carried === null) return refuse('the public owner export could not be read');
+    const dry = args.flags.has('dry-run');
+    const result = installMacPlacedGrantPin({ account, fingerprint, export: carried, dry, now: now() });
+    if (!result.ok) return refuse(result.why);
+    if (args.flags.has('json')) io.stdout(`${JSON.stringify({ format: 1, status: result.already ? 'already-installed' : dry ? 'dry-run' : 'installed', account, fingerprint, paths: result.paths })}\n`);
+    else if (result.already) io.stdout(`the protected public pin for ${account} already matches; nothing changed\n`);
+    else io.stdout(`${dry ? 'Would install' : 'Installed'} the public signer pin for ${account} (${fingerprint}) and its revocation directory:\n${result.paths.map(path => `  ${path}`).join('\n')}\n${dry ? 'Nothing changed. Apply with sudo when ready.\n' : ''}`);
+    return 'done';
+  }
+  if (args.values.fingerprint !== undefined) return refuse('--fingerprint belongs to install-placed-grants', 'invocation');
   const carryOptions = ['out', 'from', 'name'].filter((name) => args.values[name] !== undefined);
   if (sub !== 'export' && sub !== 'pin' && carryOptions.length > 0) return refuse(`--${carryOptions[0]} belongs to export or pin\n${USAGE}`, 'invocation');
   if (sub !== 'install' && (args.values.account !== undefined || args.flags.has('dry-run'))) return refuse(`--${args.values.account !== undefined ? 'account' : 'dry-run'} belongs to install\n${USAGE}`, 'invocation');
@@ -109,7 +133,8 @@ async function ownerSeatOutcome(argv: string[], rawIo: Io, options: OwnerSeatOpt
   if (sub === 'revoke-grant') {
     const id = args.rest[1];
     if (id === undefined || args.rest.length !== 2) return refuse(`revoke-grant names one grant id\n${USAGE}`, 'invocation');
-    const revoked = revokePinnedGrant(home, id, now());
+    const revoked = PLACED_SEAT_GRANT_ID.test(id) && ownerStateRoots().shared == null
+      ? revokeMacPlacedGrant(id, now()) : revokePinnedGrant(home, id, now());
     if (!revoked.ok) return refuse(revoked.why);
     if (args.flags.has('json')) io.stdout(`${JSON.stringify({ format: 1, status: 'revoked', grant_id: id, already: revoked.already })}\n`);
     else io.stdout(`${PLACED_SEAT_GRANT_ID.test(id) ? "placed-seat" : "general"} grant ${id} ${revoked.already ? 'was already revoked' : 'revoked'}; every later use is refused\n`);

@@ -4,6 +4,8 @@ import type { Args } from '../args.ts';
 import { ownerRequestDoor } from '../client/owner-action-step.ts';
 import { readOwnerActionRecord, OWNER_ACTION_ID_PATTERN } from '../client/owner-action.ts';
 import { pinnedGrantProblem, type OwnerAnswerProof } from '../client/pinned-grant.ts';
+import { localPlacedGrantBinding } from '../client/mac-placed-grant.ts';
+import { ownerStateRoots } from '../client/owner-state-roots.ts';
 import { actionRequestsFolder } from '../client/team-create.ts';
 import { placedGrantRoots } from '../grant.ts';
 import type { Io } from '../io.ts';
@@ -50,13 +52,16 @@ export function runPlacedSeatGrant(argv: string[], args: Args, io: Io, options: 
   if (approval !== undefined && !OWNER_ACTION_ID_PATTERN.test(approval)) {
     return fail('grant.invocation', 'give an owner-seat approval id', 2);
   }
-  const hostProblem = (options.canSpend ?? pinnedGrantProblem)(home);
+  const shared = ownerStateRoots().shared != null;
+  const local = shared ? null : localPlacedGrantBinding(home);
+  const hostProblem = options.canSpend !== undefined ? options.canSpend(home) : shared ? pinnedGrantProblem(home)
+    : local === null ? 'the administrator-owned Mac placed-seat pin is missing or belongs to another account' : null;
   if (hostProblem !== null) return fail('grant.refused', hostProblem, 1);
   const subject = (options.subject ?? placedGrantSubject)(home, entity, address);
   if (subject === null) return fail('grant.refused', 'the seat could not be proven live and placed in this entity on this machine', 1);
   const roots = (options.roots ?? placedGrantRoots)(home, entity);
   if (roots.length === 0) return fail('grant.refused', 'this entity declares no verified project roots on this machine', 1);
-  const words = placedGrantWords({ subject, roots, ops, expires });
+  const words = placedGrantWords({ subject, roots, ops, expires, ...(local === null ? {} : { local }) });
   if (dry && approval === undefined) {
     const summary = `would authorize ${plainLine(address)} (${subject.agent}, ${plainLine(subject.session)}/${plainLine(subject.pane)}) on this machine for ${entity}: ${ops.join(', ')}; ${expires ?? 'no expiry'}; roots ${roots.map(plainLine).join(', ')}`;
     if (json) writeJson(io, 'team.grant', {
@@ -79,7 +84,11 @@ export function runPlacedSeatGrant(argv: string[], args: Args, io: Io, options: 
   }
   const alreadySpent = id !== null && proof !== null ? verifyPlacedGrant(home, id, proof, now()) : null;
   // A retry can recover a spent owner decision if interrupted before the grant file became durable.
-  if (alreadySpent === null || placedGrantWords(alreadySpent).some((word, i) => word !== words[i])) {
+  const same = alreadySpent !== null && JSON.stringify(placedGrantWords(alreadySpent)) === JSON.stringify(words);
+  // A Mac grant's protected signer already approved these exact terms. Unlike a server
+  // helper ledger, an account's local used marker cannot extend its publishing window.
+  const mayRecover = same && (shared || (proof !== null && Date.parse(proof.record.expires_at ?? '') > now().getTime()));
+  if (!mayRecover) {
     const step = ownerRequestDoor('grant', PLACED_SEAT_GRANT_ACTION, argv,
       { request, approval, dry, json, ...(args.values.reason === undefined ? {} : { reason: args.values.reason }) },
       io, { home, now }, { root: resolve(home), team: entity, head: null, words,
@@ -89,7 +98,7 @@ export function runPlacedSeatGrant(argv: string[], args: Args, io: Io, options: 
   }
   if (dry) return 0;
   if (id === null || proof === null || verifyPlacedGrant(home, id, proof, now()) === null) {
-    return fail('grant.refused', 'the owner’s approval was not verified in the protected spend ledger', 1);
+    return fail('grant.refused', 'the owner’s approval could not be verified against this machine’s grant authority', 1);
   }
   const path = join(placedSeatGrantFolder(home), `${id}.json`);
   const result = createExclusive(path, `${JSON.stringify(proof)}\n`);

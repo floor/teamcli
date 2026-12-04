@@ -2,6 +2,8 @@ import { lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { callerOf } from '../caller.ts';
 import { pinnedRevocationProblem, verifiedPinnedGrantRequest, type OwnerAnswerProof } from '../client/pinned-grant.ts';
+import { localPlacedGrantBinding, verifyMacPlacedGrantRequest } from '../client/mac-placed-grant.ts';
+import { ownerStateRoots } from '../client/owner-state-roots.ts';
 import { readTeamConfigForMail } from '../file/team-config.ts';
 import { declaredGrantPathAllowed } from '../grant.ts';
 import { agentList, paneProcesses } from '../herdr.ts';
@@ -66,11 +68,17 @@ export function placedGrantSubject(home: string, entity: string, address: string
 export function verifyPlacedGrant(
   home: string, id: string, proof: OwnerAnswerProof, now: Date,
 ): PlacedGrantTerms | null {
-  if (!PLACED_SEAT_GRANT_ID.test(id) || pinnedRevocationProblem(home, id) !== null) return null;
-  const record = verifiedPinnedGrantRequest(home, proof, PLACED_SEAT_GRANT_ACTION, now);
+  if (!PLACED_SEAT_GRANT_ID.test(id)) return null;
+  const shared = ownerStateRoots().shared != null;
+  if (shared && pinnedRevocationProblem(home, id) !== null) return null;
+  const record = shared ? verifiedPinnedGrantRequest(home, proof, PLACED_SEAT_GRANT_ACTION, now)
+    : verifyMacPlacedGrantRequest(home, id, proof, now);
   if (record === null || id !== `sg_${record.request_id.slice(3)}` || record.params.root !== resolve(home)) return null;
   const terms = parsePlacedGrantWords(record.params.words?.[PLACED_SEAT_GRANT_ACTION] ?? []);
-  return terms !== null && record.params.team === terms.subject.entity && grantTermsLive(terms, now) ? terms : null;
+  if (terms === null || record.params.team !== terms.subject.entity || !grantTermsLive(terms, now)) return null;
+  if (shared) return terms.local === undefined ? terms : null;
+  const local = localPlacedGrantBinding(home);
+  return local !== null && terms.local?.machine === local.machine && terms.local.account === local.account ? terms : null;
 }
 
 function readPlacedGrants(home: string, now: Date): PlacedGrantTerms[] {
