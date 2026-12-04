@@ -170,6 +170,17 @@ function panesDir(w: World): string {
 }
 
 describe('a running seat', () => {
+  test('repairs a lost state id from the live seat’s matching registry handle', async () => {
+    const w = world();
+    expect((await register(w, ['lead'])).code).toBe(0);
+    const id = readState(w.dir).sessions.acme?.seats.lead?.id;
+    expect(id).toMatch(SEAT_ID_PATTERN);
+    updateState(w.dir, (state) => { delete state.sessions.acme!.seats.lead!.id; });
+    expect((await register(w, ['lead'])).code).toBe(0);
+    expect(readState(w.dir).sessions.acme?.seats.lead?.id).toBe(id);
+    expect(findAgent(w.home, { team: teamIdOf(w.root), seat: 'lead' })?.seat_handle).toBe(id);
+  });
+
   test('is registered where it stands, on the pane herdr names, and only that pane is read', async () => {
     const w = world();
     const r = await register(w, ['lead']);

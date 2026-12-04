@@ -233,6 +233,16 @@ describe('team reload', () => {
     expect(logText().match(/reload \[owner\] worker: effort/g)).toHaveLength(1);
   });
 
+  test('a reload preserves the existing state and registry seat handle', async () => {
+    remember('worker', 'low');
+    const id = 'seat_0123456789ab';
+    updateState(dir, (state) => { state.sessions.alpha!.seats.worker!.id = id; });
+    const { sources } = harness();
+    expect(await runReload(['worker'], testIo(root, OWNER), sources)).toBe(0);
+    expect(readState(dir).sessions.alpha?.seats.worker?.id).toBe(id);
+    expect(findAgent(home, { team: teamIdOf(root), seat: 'worker' })?.seat_handle).toBe(id);
+  });
+
   test('an effort reload uses the shipped recipe and its declared permission mode', async () => {
     const raw = seat('worker', 'implementer', 'high');
     const declared = raw.replace('launch: claude --model claude-opus-5-5', 'launch: claude\n    launcher: claude-code\n    permission_mode: default');

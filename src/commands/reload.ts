@@ -923,8 +923,16 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
       },
       drop(next) {
         updateState(dir, (file) => {
-          const seats = file.sessions[session]?.seats;
-          if (seats) delete seats[next];
+          const current = file.sessions[session];
+          if (!current) return;
+          const prior = current.seats[next];
+          if (next === seat.name && prior?.id !== undefined) {
+            (current.retained_seats ??= {})[next] = {
+              id: prior.id,
+              ...(prior.last_active === undefined ? {} : { last_active: prior.last_active }),
+            };
+          }
+          delete current.seats[next];
         });
         // The registry: a reload whose seat was dropped leaves its agent stopped.
         if (next === seat.name && sources.home) {
@@ -938,6 +946,12 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
           const prior = current.seats[next] ?? { stage: patch.stage };
           const { waiting: written, effort, createdWorkspace: _created, ...rest } = patch;
           const stored: SeatState = { ...prior, ...rest };
+          if (next === seat.name) {
+            const retained = current.retained_seats?.[next];
+            const id = stored.id ?? retained?.id ?? recorded.id;
+            if (id !== undefined) stored.id = id;
+            if (retained !== undefined) delete current.retained_seats![next];
+          }
           // The record keeps the file's own launch line (with the profile's pinned features the
           // launch appends), never the executed one: the state hooks' `--settings` rides on the
           // command the pane runs, not on what the seat declared.
