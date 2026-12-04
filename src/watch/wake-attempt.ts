@@ -4,6 +4,7 @@
 // refused writes no marker). Three states stay apart: no attempt at all; an attempt refused
 // before any key reached the pane; and a wake actually submitted — a line typed, an adapter
 // posted — that the seat has still not taken.
+import { finishReadSteps } from '../file/read-steps.ts';
 import { readFileSync } from 'node:fs';
 import type { HistoryEntry } from '../send/history.ts';
 import { wakeMarkAt, wakePath } from '../send/wake-marker.ts';
@@ -43,11 +44,17 @@ function historyAttempt(lines: readonly HistoryEntry[]): WakeAttempt {
 export function wakeAttemptOf(
   dropDir: string, id: string, history: () => readonly HistoryEntry[] = () => [],
 ): WakeAttempt {
+  return finishReadSteps(wakeAttemptSteps(dropDir, id, function* () { return history(); }));
+}
+
+export function* wakeAttemptSteps(
+  dropDir: string, id: string, history: (id: string) => Generator<void, readonly HistoryEntry[], void>,
+): Generator<void, WakeAttempt, void> {
   const mark = wakeMarkAt(wakePath(dropDir, id));
   if (mark !== null) return mark.state === 'blocked' ? 'refused' : 'submitted';
   const typed = ledgerTyped(dropDir, id);
   if (typed === true) return 'submitted';
-  const fromHistory = historyAttempt(history());
+  const fromHistory = historyAttempt(yield* history(id));
   if (fromHistory === 'submitted') return 'submitted';
   if (typed === false || fromHistory === 'refused') return 'refused';
   return 'none';
