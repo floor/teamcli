@@ -1,3 +1,4 @@
+import { placedSeatGrantAdmits } from '../permissions/placed-seat-grant-runtime.ts';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { readArgs } from '../args.ts';
@@ -307,6 +308,10 @@ function proveSeats(out: Io, root: string, home: string, session: string, lead: 
 function allowed(io: Io, out: Io, sources: QueuesSources, verb: string, loaded: Extract<ReturnType<typeof readTeamConfig>, { ok: true }>): boolean {
   const caller = callerOf(io, loaded.team.session);
   if (isOwner(caller)) return true;
+  if ((verb === 'prove' || verb === 'activate') && placedSeatGrantAdmits({
+    home: sources.home, io, entity: loaded.team.entity, root: loaded.root, cwd: io.cwd,
+    op: verb === 'prove' ? 'queues-prove' : 'queues-activate', now: sources.now?.(),
+  })) return true;
   const message = `only the owner or a lead in development mode activates the queues or turns the reader switch; this call is ${describeCaller(caller)}`;
   const lift = devModeOwnerLift(io, {
     command: 'queues', gate: verb, refusal: message, home: sources.home,

@@ -1,3 +1,4 @@
+import { placedSeatGrantAdmits } from '../permissions/placed-seat-grant-runtime.ts';
 import { grokLaunchFrame, linuxGrokProcesses, proveGrokProcess } from '../launch/linux-grok.ts';
 import { proveCodexFolder } from '../launch/codex-folder.ts';
 import { freshFolderTrustChoice } from '../launch/fresh-folder-trust.ts';
@@ -580,7 +581,12 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
   // team would, and the guard below decides the rest.
   const mayChange = verdictOf(caller, standingOf(dir, session, caller));
   const mainOrchestrator = entityMainOrchestrator(io, { home, root, entity: team.entity });
-  if (addressed !== null && mainOrchestrator === null && mayChange.kind !== 'ok') {
+  const reprovePlacedRestart = (): boolean =>
+    session === team.session && args.values.file === undefined && args.values.session === undefined
+    && !abandon && !fresh && pinnedResume === undefined && !isMainOrchestrator(team, name)
+    && placedSeatGrantAdmits({ home, io, entity: team.entity, root, cwd: io.cwd, op: 'restart', now: sources.now() });
+  const placedRestart = mayChange.kind !== 'ok' && mainOrchestrator === null && clientRun === null && reprovePlacedRestart();
+  if (addressed !== null && !placedRestart && mainOrchestrator === null && mayChange.kind !== 'ok') {
     const why = `${plainLine(spec)}: only that team's owner or \`leads\`, or the entity's main orchestrator, restarts a seat by address; this call is ${plainLine(describeCaller(shown))}`;
     return callerRefused(out, json, why, undefined, 'owner-or-leads', unblockingRestartRun(argv));
   }
@@ -624,7 +630,7 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
     if (json) notes.push(line);
     else out.stdout(`! ${plainText(line)}\n`);
   }
-  const mayRun = clientRun !== null || mainOrchestrator !== null ? null : mayChange.kind === 'no-pane' ? noPaneRefusal(mayChange.name)
+  const mayRun = clientRun !== null || mainOrchestrator !== null || placedRestart ? null : mayChange.kind === 'no-pane' ? noPaneRefusal(mayChange.name)
     : mayChange.kind === 'another-pane' ? anotherPaneRefusal(mayChange.name, mayChange.recordedPane)
       : mayChange.kind === 'refused' ? `only the owner or \`leads\` restarts a seat; this call is ${plainLine(describeCaller(shown))}${devModeExpiryNote(dev)}`
         : null;
@@ -955,7 +961,8 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
     command: 'restart',
     endReason: 'restart',
     dry,
-    allowGrokAdoption: !fresh && !abandon && pinnedResume === undefined && selfRequest === undefined && !declared.stopped,
+    allowGrokAdoption: !placedRestart && !fresh && !abandon && pinnedResume === undefined && selfRequest === undefined && !declared.stopped,
+    ...(placedRestart ? { reprovePlacedRestart } : {}),
     allowCodexFolderTrust: declared.cli === 'codex' && !abandon && selfRequest === undefined && clientRun === null
       && mayChange.kind === 'ok' && caller.kind === 'seat' && isLeadSeat(team, caller.name)
       && recordsCallerAt(dir, session, caller)
@@ -1115,6 +1122,8 @@ export type PerformInput = {
   endReason: 'restart' | 'swap';
   /** The dry run: preflight, then the plan, and nothing stopped or launched. */
   dry: boolean;
+  /** Re-check a placed grant under the session lock before stopping or launching anything. */
+  reprovePlacedRestart?: () => boolean;
   /** An ordinary restart can finish naming a launch that already reached its prompt. */
   allowGrokAdoption?: boolean;
   /** The ordinary gate proved the initiating lead at its own pane. */
@@ -1504,6 +1513,9 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
   let signOffLifted = false;
   let launchReachedReady = false;
   try {
+    if (input.reprovePlacedRestart !== undefined && !input.reprovePlacedRestart()) {
+      return { kind: 'not-ready', message: 'the placed-seat grant no longer admits this restart; left as it is' };
+    }
     const freshAgents = sources.agents(session);
     if (freshAgents === null) return { kind: 'herdr' };
     const freshSession = readState(dir).sessions[session] ?? emptySession();
