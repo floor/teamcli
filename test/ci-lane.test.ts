@@ -1,13 +1,15 @@
 import { expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { auditNext, nextMergeProblem } from '../src/ci/lane-audit.ts';
-import { ciLaneMergeGate, publishLaneMeasurement } from '../src/ci/lane-runtime.ts';
+import { ciLaneBeat, ciLaneMergeGate, publishLaneMeasurement } from '../src/ci/lane-runtime.ts';
+import { CI_WAIT_INTERVAL_MS } from '../src/ci/wait-record.ts';
 import { machineConfigDir } from '../src/daemon/paths.ts';
 import { laneTick, newLaneState, parseLaneRules, type LaneSources } from '../src/ci/lane.ts';
 import type { NextVerdict } from '../src/ci/next-verdict.ts';
+import { emptySession, updateState } from '../src/state.ts';
 
 const HEAD = 'a'.repeat(40);
 const MERGE = 'c'.repeat(40);
@@ -226,5 +228,83 @@ test('measurement calls the existing script with the merge SHA and posts its pen
     expect(await publish()).toBe('written');
     expect(await publish()).toBe('written');
     expect(posts).toEqual([`<!-- teamcli-fast-lane:${MERGE} -->\nFast lane · --merge ${MERGE} · full run on next: pending`]);
+  } finally { rmSync(root, { force: true, recursive: true }); }
+});
+
+test('the daemon lane beat opts in only a hosted v2 team and keeps its review request across beats', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'ci-lane-beat-')));
+  try {
+    const home = join(root, 'home');
+    const configDir = machineConfigDir(home);
+    const agentsDir = join(root, '.agents');
+    mkdirSync(configDir, { recursive: true });
+    mkdirSync(agentsDir);
+    const example = readFileSync(new URL('./fixtures/example.yaml', import.meta.url), 'utf8');
+    writeFileSync(join(agentsDir, 'team.yaml'), example
+      .replaceAll('acme-web', 'material')
+      .replaceAll('claude-coordinator-acme', 'orchestrator')
+      .replaceAll('deepseek-acme', 'review-b'));
+    updateState(agentsDir, (state) => {
+      const session = (state.sessions.material ??= emptySession());
+      session.seats['review-b'] = { stage: 'ready', pane: 'w7:p1' };
+    });
+    const rulesPath = join(root, 'fast-lane-rules.json');
+    writeFileSync(join(root, 'fast-lane-measure.ts'), "throw new Error('an open PR should never run the measure');\n");
+    const w = world();
+    const served: string[][] = [];
+    const lookedUp: (string | undefined)[] = [];
+    const deliveries: { context: unknown; request: unknown }[] = [];
+    const sources: NonNullable<Parameters<typeof ciLaneBeat>[1]> = {
+      github: (via, cwd, args) => {
+        expect(via).toBe('team-gh');
+        expect(cwd).toBe(root);
+        served.push([...args]);
+        return w.github.github(via, cwd, args);
+      },
+      agents: async (session) => {
+        lookedUp.push(session);
+        return [{ name: 'review-b', agent: 'claude', pane: 'w7:p1', workspace: 'w7', status: 'idle', cwd: root }];
+      },
+    };
+    const input: Parameters<typeof ciLaneBeat>[0] = {
+      home, hosted: [root], now: new Date(AT), log: () => {},
+      send: async (context, request) => {
+        deliveries.push({ context, request });
+        return { ok: true, staged: true, code: 0, id: request.id ?? null, text: '' };
+      },
+    };
+
+    await ciLaneBeat(input, sources);
+    writeFileSync(join(configDir, 'ci-lane.json'), JSON.stringify({ root, rules: rulesPath }));
+    writeFileSync(rulesPath, JSON.stringify({ ...JSON.parse(rulesText), version: 1 }));
+    await ciLaneBeat(input, sources);
+    writeFileSync(rulesPath, rulesText);
+    await ciLaneBeat({ ...input, hosted: [] }, sources);
+    expect(served).toEqual([]);
+    expect(lookedUp).toEqual([]);
+    expect(deliveries).toEqual([]);
+
+    const key = createHash('sha256').update(JSON.stringify([root, REPO])).digest('hex');
+    const statePath = join(configDir, `ci-lane-${key}.json`);
+    writeFileSync(statePath, '');
+    await ciLaneBeat(input, sources);
+    expect(lookedUp).toEqual([]);
+    expect(readFileSync(statePath, 'utf8')).toBe('');
+    unlinkSync(statePath);
+
+    await ciLaneBeat(input, sources);
+    expect(lookedUp).toEqual(['material']);
+    expect(deliveries).toEqual([{
+      context: { reminder: 'ci-lane', due: expect.any(String), recipients: [{ root, session: 'material', seat: 'review-b' }] },
+      request: { root, seat: 'review-b', body: `Review ${REPO} #12 at ${HEAD}.`, id: expect.any(String) },
+    }]);
+    expect(served.some((args) => args.includes('open'))).toBe(true);
+    const reads = served.length;
+
+    await ciLaneBeat({ ...input, now: new Date(AT + CI_WAIT_INTERVAL_MS - 1) }, sources);
+    expect(served).toHaveLength(reads);
+    await ciLaneBeat({ ...input, now: new Date(AT + CI_WAIT_INTERVAL_MS) }, sources);
+    expect(lookedUp).toEqual(['material', 'material']);
+    expect(deliveries).toHaveLength(1);
   } finally { rmSync(root, { force: true, recursive: true }); }
 });
