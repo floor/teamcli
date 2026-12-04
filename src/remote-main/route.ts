@@ -103,6 +103,15 @@ export function readRemoteTeams(home: string, node: string, entity: string): str
   }
 }
 
+export const LEAD_ROUTE_NOT_CONFIGURED = 'cross-machine lead route not configured';
+
+/** The last advertised team names on the entity's configured peers. This is diagnostic
+ * evidence only. Admission still requires a host signature and the receiver's registry. */
+export function knownRemoteTeams(home: string, entity: string, now: Date): Set<string> {
+  const sources = resolveAlarmSources(home, entity, now);
+  return new Set(sources.ok ? sources.nodes.flatMap(({ node }) => readRemoteTeams(home, node, entity) ?? []) : []);
+}
+
 /** The entity main orchestrator this call stands as, placed, or null. */
 export type PlacedMain = { entity: string; seat: string; team: string; machine: string };
 

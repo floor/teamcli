@@ -559,7 +559,7 @@ export type SendHost = {
    *  the remote main orchestrator). Absent: the real ssh (src/remote-main/route.ts). */
   remoteRun?: RemoteMainRun;
   /** Requests a durable send from the host-owned lead signer. It never gives a seat a key. */
-  leadSigner?: LeadSignerClient;
+  leadSigner?: LeadSignerClient | null;
   /** Optional process runner override for the `headless-resume` leg (`gemini` / `cursor-agent`). */
   headlessResumeSpawn?: HeadlessResumeSpawn;
   /** The Codex native route a reply's (and a re-send's) walk takes. Absent (the real host), the
