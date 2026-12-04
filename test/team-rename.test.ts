@@ -214,6 +214,84 @@ test.each(['local-fast', 'pinned local-fast', 'entity policy'] as const)('init r
 test.each(['file', 'registry'] as const)('only the initializing lead configures a new %s team before its own lead is placed',
   (source) => source === 'registry' ? underRegistry(exerciseBootstrap) : exerciseBootstrap());
 
+function fakeFirstLeadStart(root: string, lead: string) {
+  const idle = readFileSync(new URL('./fixtures/codex/0.161.0/idle.txt', import.meta.url), 'utf8')
+    .replace('gpt-5.6-terra', 'gpt-6.2-sol').replace('GPT-5.6-Terra', 'GPT-6.2-Sol');
+  const pane = 'new-lead-pane';
+  let running = false;
+  let created = false;
+  let named = false;
+  const lines: string[] = [];
+  const launch: NonNullable<UpSources['launch']> = {
+    sessionState: () => running ? 'running' : 'absent',
+    sessionUp: () => running,
+    startServer: () => (running = true),
+    createWorkspace: () => { created = true; return { pane, workspace: 'new-lead' }; },
+    paneRun: (_session, _pane, command) => { lines.push(command); return true; },
+    renameAgent: () => (named = true),
+    closeWorkspace: () => true,
+    agentPanes: () => created ? [pane] : [],
+    agents: () => named ? [{ pane, workspace: 'new-lead', agent: 'codex', name: lead, status: 'idle', cwd: root }] : [],
+    paneText: () => lines.length ? idle : 'fixture % ',
+    foreground: () => lines.length ? ['codex'] : ['zsh'],
+    processInfo: () => ({ shell: 50001, foreground: lines.length ? [50002] : [50001] }),
+    processStartOf: () => null,
+    typeText: () => true,
+    sleep: async () => {},
+    now: () => NOW,
+  };
+  return { launch, pane, lines, sessionRunning: () => running };
+}
+
+test('a same-entity lead can perform the first launch of an unregistered proposed file', async () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'team-first-peer-up-')));
+  dirs.push(base);
+  const home = join(base, 'home');
+  const workspace = join(base, 'workspace');
+  createTeamInHome(workspace, home, 'conformance', makeTeamYaml({ project: 'conformance', entity: 'floor' }));
+  createTeamInHome(workspace, home, 'different', makeTeamYaml({ project: 'different', entity: 'other' }), 100);
+  pinnedLocalFast(workspace, home);
+  const root = join(workspace, 'coding-01');
+  execFileSync('git', ['init', '-q', root], { env: gitEnv() });
+  const dir = join(root, '.agents');
+  mkdirSync(dir);
+  const text = [
+    'format: 1', 'project: coding-01', 'entity: floor', 'visibility: private', 'session: coding-01',
+    'lobby: ~/.config/team/lobby', 'operator: swap-lead', 'workspace: { mode: shared }', 'trust: []',
+    'identity: {}', 'limits: { seats: 2 }', 'rules: ["Run the tests."]', 'seats:',
+    '  - { role: orchestrator, name: swap-lead, leads: true, cli: codex, vendor: openai, model: GPT Sol, version: "6.2", launcher: codex, launch: codex, effort: medium, permission_mode: default }',
+  ].join('\n') + '\n';
+  const file = join(dir, 'team.yaml');
+  writeFileSync(file, text);
+  const upSources: UpSources = { home, now: () => NOW, sessionRunning: () => false, agents: () => [] };
+  const lead: Caller = { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'conformance' };
+  const preview = testIo(root, lead);
+  preview.env.TEAMCLI_DEV_MODE = '1';
+  expect(await runUp(['--dry-run'], preview, upSources), preview.out + preview.err).toBe(0);
+  expect(preview.out).toContain('swap-lead');
+  expect(getTeam(home, teamIdOf(root))).toBeNull();
+  expect(readFileSync(file, 'utf8')).toBe(text);
+
+  const other = testIo(root, { ...lead, session: 'different' });
+  expect(await runUp(['--dry-run'], other, upSources)).toBe(1);
+  const unsafe = testIo(root, lead);
+  writeFileSync(file, text.replace('workspace: { mode: shared }', 'workspace: { mode: shared, setup: ["echo unsafe"] }'));
+  expect(await runUp(['--dry-run'], unsafe, upSources)).toBe(1);
+  expect(unsafe.err).toContain('requires shared workspace mode with no setup');
+  writeFileSync(file, text);
+  const occupied = testIo(root, lead);
+  expect(await runUp(['--dry-run'], occupied, { ...upSources, sessionRunning: () => true })).toBe(1);
+  expect(occupied.err).toContain('unused terminal-host session');
+  expect(getTeam(home, teamIdOf(root))).toBeNull();
+
+  const { launch, pane, lines, sessionRunning } = fakeFirstLeadStart(root, 'swap-lead');
+  const start = testIo(root, lead);
+  expect(await runUp([], start, { ...upSources, launch, sessionRunning }), start.out + start.err).toBe(0);
+  expect(lines).toHaveLength(1);
+  expect(readState(dir).sessions['coding-01']?.seats['swap-lead']).toMatchObject({ stage: 'ready', pane });
+  expect(getTeam(home, teamIdOf(root))?.lifecycle).toBe('running');
+});
+
 test.each(['normal', 'interrupted'] as const)('unused-skeleton retirement permits a fresh bootstrap after a %s retirement', async (kind) => underRegistry(async () => {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'team-retire-skeleton-')));
   dirs.push(base);
@@ -525,6 +603,36 @@ async function exerciseBootstrap() {
   expect(plan.out).toContain('orchestrator');
   expect(plan.out).toContain('skip builder: not named in this run');
   expect(plan.out).not.toContain('<pane of builder>');
+  // The target has no herdr session yet. The call is a Bash tool under another lead's
+  // live shell, so only that source session can supply the placement proof.
+  const peer = testIo(root);
+  peer.env = { HERDR_PANE_ID: 'pane-lead', HERDR_SOCKET_PATH: join(home, '.config/herdr/sessions/another/herdr.sock'), TEAMCLI_DEV_MODE: '1' };
+  const namesTried = new Set<string | undefined>();
+  peer.callerSources = (session) => ({
+    env: peer.env, stdinIsTTY: false, ownerSignsElsewhere: () => true,
+    ancestors: () => [{ pid: 91, name: 'bash' }, { pid: 93, name: 'claude' }, { pid: 94, name: 'zsh' }, { pid: 95, name: 'herdr' }],
+    agents: () => {
+      namesTried.add(session);
+      return session === 'another'
+        ? [{ name: 'lead', pane: 'pane-lead', workspace: 'ws-lead', agent: 'claude', status: 'working', cwd: null }]
+        : null;
+    },
+    paneRootPid: () => 94,
+  });
+  expect(await runUp(['--dry-run'], peer, upSources), peer.out + peer.err).toBe(0);
+  expect(namesTried).toContain('another');
+  expect(peer.out).toContain('skip builder: not named in this run');
+  peer.out = peer.err = '';
+  const deniedByLoad = { ...upSources, machine: () => ({ loadPerCore: 500, memoryFree: 50, diskFree: 1e12, swapTotal: 0, swapFree: 0, swapUsed: 0 }) };
+  expect(await runUp(['--dry-run'], peer, deniedByLoad)).toBe(1);
+  expect(peer.out + peer.err).toContain('load');
+  for (const caller of [
+    { ...initiator, session: 'another', pane: 'moved-pane' },
+    { ...initiator, session: 'another', name: 'operator-1', pane: 'pane-op' },
+  ] satisfies Caller[]) {
+    const unrelated = testIo(root, caller);
+    expect(await runUp(['--dry-run'], unrelated, upSources)).toBe(1);
+  }
   const wrongSeat = testIo(root, initiator);
   expect(await runUp(['builder', '--dry-run'], wrongSeat, upSources)).toBe(1);
   expect(wrongSeat.err).toContain('bootstrap starts only orchestrator');
@@ -535,33 +643,9 @@ async function exerciseBootstrap() {
   expect(loaded.ok).toBe(true);
   if (!loaded.ok) return;
   const team = loaded.team;
-  const idle = readFileSync(new URL('./fixtures/codex/0.161.0/idle.txt', import.meta.url), 'utf8')
-    .replace('gpt-5.6-terra', 'gpt-6.2-sol').replace('GPT-5.6-Terra', 'GPT-6.2-Sol');
-  const pane = 'new-lead-pane';
-  let running = false;
-  let created = false;
-  let named = false;
-  const lines: string[] = [];
-  const launch: NonNullable<UpSources['launch']> = {
-    sessionState: () => running ? 'running' : 'absent',
-    sessionUp: () => running,
-    startServer: () => (running = true),
-    createWorkspace: () => { created = true; return { pane, workspace: 'new-lead' }; },
-    paneRun: (_session, _pane, command) => { lines.push(command); return true; },
-    renameAgent: () => (named = true),
-    closeWorkspace: () => true,
-    agentPanes: () => created ? [pane] : [],
-    agents: () => named ? [{ pane, workspace: 'new-lead', agent: 'codex', name: team.orchestrator, status: 'idle', cwd: root }] : [],
-    paneText: () => lines.length ? idle : 'fixture % ',
-    foreground: () => lines.length ? ['codex'] : ['zsh'],
-    processInfo: () => ({ shell: 50001, foreground: lines.length ? [50002] : [50001] }),
-    processStartOf: () => null,
-    typeText: () => true,
-    sleep: async () => {},
-    now: () => NOW,
-  };
-  const start = testIo(root, initiator);
-  expect(await runUp([], start, { ...upSources, sessionRunning: () => running, launch }), start.out + start.err).toBe(0);
+  const { launch, pane, lines, sessionRunning } = fakeFirstLeadStart(root, team.orchestrator);
+  const start = testIo(root, { ...initiator, session: 'another' });
+  expect(await runUp([], start, { ...upSources, sessionRunning, launch }), start.out + start.err).toBe(0);
   expect(lines).toHaveLength(1);
   expect(readState(join(root, '.agents')).sessions[team.session]?.seats[team.orchestrator]).toMatchObject({ stage: 'ready', pane });
   expect((await edit(initiator, 'rules', '["expired"]')).code).toBe(1);
