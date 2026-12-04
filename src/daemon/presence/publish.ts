@@ -264,6 +264,7 @@ export function createPresencePublisher(input: PresencePublisherInput): Presence
           } else {
             const appended = appendEvent(input.project, input.root, input.home, eventInputOf(seat, session, line), {
               deduplicate: true,
+              lockWaitMs: 0,
             });
             if (!appended.ok) {
               failure = appended.reason;

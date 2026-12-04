@@ -193,6 +193,8 @@ export async function serveChoresChild(input: ServeChoresChildInput): Promise<nu
   /** One presence pass in flight per root; a nudge that lands while one runs is dropped, exactly
    *  as the daemon skips a route whose previous pass is still running. */
   const presenceRuns = new Map<string, Promise<void>>();
+  const presencePublications = new Map<string, Promise<void>>();
+  const lastPresencePublicationNote = new Map<string, string>();
   /** Where the next round-robin turn starts. */
   let cursor = 0;
   let afterStop: (() => void) | null = null;
@@ -391,6 +393,25 @@ export async function serveChoresChild(input: ServeChoresChildInput): Promise<nu
       const ms = Math.max(0, now().getTime() - startedAt);
       if (!stopping) {
         write({ type: 'presence-result', id: message.id, root: message.root, at: message.at, proofs, notes, ms });
+        // The bus replay is independent of the wake proof. Its own in-flight slot guards the
+        // publisher cursor while later presence nudges can still get fresh proof answers.
+        const publish = presence.publish;
+        if (publish !== undefined && !presencePublications.has(route.root)) {
+          const publication = (async (): Promise<void> => {
+            if (!await slices.yield()) return;
+            let published: string[];
+            try {
+              published = await publish(route, { at, slices });
+            } catch (error) {
+              published = [`the publish step failed: ${error instanceof Error ? error.message : String(error)}`];
+            }
+            const note = published.join(' / ');
+            if (stopping || note === '' || lastPresencePublicationNote.get(route.root) === note) return;
+            lastPresencePublicationNote.set(route.root, note);
+            write({ type: 'note', text: `presence ${route.root}: ${note}` });
+          })().finally(() => { presencePublications.delete(route.root); });
+          presencePublications.set(route.root, publication);
+        }
       }
     })();
     presenceRuns.set(message.root, work);
@@ -613,7 +634,7 @@ export async function serveChoresChild(input: ServeChoresChildInput): Promise<nu
   const stoppingWatch = watch === null
     ? Promise.resolve()
     : watch.stop('the daemon asked this child to stop');
-  const inFlight = [...running.values(), ...presenceRuns.values()];
+  const inFlight = [...running.values(), ...presenceRuns.values(), ...presencePublications.values()];
   if (inFlight.length > 0) await Promise.allSettled(inFlight);
   await stoppingWatch;
   write({ type: 'stopped', why: 'the daemon asked this child to stop' });

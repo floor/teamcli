@@ -2219,11 +2219,12 @@ describe('the chores child loop', () => {
     });
     expect(yields).toBe(1);
     expect(halfway.proofs).toEqual([{ seat: 'crew-lead', miss: 'the runtime source has staged no event yet' }]);
-    expect(halfway.notes[halfway.notes.length - 1]).toBe(
-      'the presence pass stopped at a slice boundary before the publish step',
-    );
+    expect(await pass.publish!(route, {
+      at: new Date(NOW),
+      slices: { sliceMs: 250, stopping: () => stopping, yield: async () => { throw new Error('a stopped publisher never yields'); } },
+    })).toEqual([]);
 
-    // An open pass crosses both boundaries and publishes; the same reading is the same miss.
+    // The proof pass crosses its own boundary and returns the same miss. Publishing has its own turn.
     yields = 0;
     const open = await pass.run(route, {
       at: new Date(NOW),
@@ -2237,10 +2238,59 @@ describe('the chores child loop', () => {
         },
       },
     });
-    expect(yields).toBe(2);
+    expect(yields).toBe(1);
     expect(open.proofs).toEqual([{ seat: 'crew-lead', miss: 'the runtime source has staged no event yet' }]);
     expect(open.notes.some((note) => note.startsWith('the presence pass stopped'))).toBe(false);
   });
+
+  test('presence replies continue while the previous bus publication is held', async () => {
+    const made = world();
+    const lines: ChoresChildMessage[] = [];
+    const stdin = new PassThrough();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let publications = 0;
+    const served = serveChoresChild({
+      config: {
+        version: 1, home: made.home, beatMs: 50, sliceMs: 250, since: AT,
+        routes: [{ root: made.root, team: 'acme', session: 'acme-dev' }],
+      },
+      stdin,
+      stdout: { write(line: string) { lines.push(JSON.parse(line)); return true; } } as unknown as NodeJS.WritableStream,
+      pass: async () => [],
+      presence: {
+        async run() {
+          return {
+            proofs: [{ seat: 'crew-lead', id: '2026-11-02T03:00:00.000Z-aaaaaaaa', binding: 'prs_0123456789ab' }],
+            notes: [],
+          };
+        },
+        async publish() {
+          publications += 1;
+          await held;
+          return ['publication finished'];
+        },
+      },
+    });
+    const nudge = (id: string) => stdin.write(JSON.stringify({
+      type: 'presence', id, root: made.root, at: AT, readings: [],
+    }) + '\n');
+    try {
+      await waitUntil(() => lines.some((one) => one.type === 'ready'));
+      nudge('first');
+      await waitUntil(() => publications === 1);
+      expect(lines.some((one) => one.type === 'presence-result' && one.id === 'first')).toBe(true);
+      nudge('second');
+      await waitUntil(() => lines.some((one) => one.type === 'presence-result' && one.id === 'second'));
+      expect(publications).toBe(1);
+      release();
+      await waitUntil(() => lines.some((one) => one.type === 'note' && one.text.includes('publication finished')));
+    } finally {
+      release();
+      stdin.write(JSON.stringify({ type: 'stop', why: 'the test is done' }) + '\n');
+      await served;
+    }
+  }, 10_000);
 
   test('the frames carry the chore, its own duration and the cache its process filled', async () => {
     const made = world();
