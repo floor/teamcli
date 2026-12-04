@@ -528,8 +528,8 @@ export type SendHost = {
    *  host leaves it at `CHANNEL_PUSH_GRACE_MS`; a test sets 0 to see the ending without waiting,
    *  with the marker it also writes already in place. */
   channelGraceMs?: number;
-  /** Optional absolute deadline for a daemon notice's live routes. A durable drop can still be filed. */
-  noticeDeadlineAt?: number;
+  /** Deadline for a watch notice. Only its bounded channel route and durable store are used. */
+  noticeTimeLeft?: () => number;
   /** How long `--wait` polls for a reply record on the thread, in milliseconds. Left out on the
    *  real host so `--timeout <s>` (default 120s) sets the window; a test sets a small number or 0
    *  to exercise the thread wait without sleeping. */
@@ -1624,7 +1624,7 @@ export async function runSend(argv: string[], rawIo: Io, rawHost: SendHost): Pro
     // A seat its sandbox confines cannot write the recipient's drop or lock: its outbox carries
     // the send to the team's watch, which runs this same command as that seat. The placement is
     // the snapshot's own, so the send's gate reads the same one.
-    const relayed = await relayIfConfined('send', argv, io);
+    const relayed = host.daemon === undefined ? await relayIfConfined('send', argv, io) : null;
     if (relayed !== null) return relayed;
     return await runSendWithSnapshot(argv, io, host);
   } finally {
@@ -2277,9 +2277,11 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   // caller built.
   const DIRECT_WAKE_LEGS: readonly WalkLeg[] = ['socket', 'headless-resume'];
   const directWalk = host.direct !== undefined || host.watch !== undefined;
-  const declaredWalk: readonly WalkLeg[] = directWalk
-    ? chosen.filter((leg) => DIRECT_WAKE_LEGS.includes(leg) || (leg === 'typed' && walkingTyped))
-    : chosen;
+  const boundedNotice = host.noticeTimeLeft !== undefined;
+  const declaredWalk = chosen.filter((leg) => {
+    if (boundedNotice) return leg === 'channel' || leg === 'drop';
+    return !directWalk || DIRECT_WAKE_LEGS.includes(leg) || (leg === 'typed' && walkingTyped);
+  });
   // The walk is the cascade exactly as resolved: a live MCP inbox server standing beside the
   // seat no longer splices a leg into it. MCP push is not a wake (ADR D1); the inbox is the
   // store's reader, and the record is already stored there for it to read.
@@ -2568,14 +2570,17 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
       // a failed send, and it is logged here where the send's own log folder is in hand.
       if (episode) {
         const fields = { store: { project: to.project, root: to.root, home: host.home }, id: msgId, session: to.session, from: who, to: to.seat, thread: record.thread };
-        if (!stagedTraced && stagedWalk?.ok === true && stagedWalk.path !== null) stagedStep({ ...fields, from: record.from, rule: record.rule, ts: record.at });
+        const traceLockWait = boundedNotice ? 0 : undefined;
+        if (!stagedTraced && stagedWalk?.ok === true && stagedWalk.path !== null) {
+          stagedStep({ ...fields, from: record.from, rule: record.rule, ts: record.at }, traceLockWait);
+        }
         stagedTraced = true;
         const step = legStep({ ...fields, ts: attempt.at.toISOString() }, {
           route: attempt.route,
           outcome: attempt.outcome,
           ms: attempt.ms,
           ...(attempt.reason === undefined ? {} : { reason: attempt.reason }),
-        });
+        }, traceLockWait);
         if (!step.ok) logLine(dir, 'send', who, `${to.seat}: the leg step ${attempt.route} was not written (${step.reason})`, host.now());
       }
       // A direct-only caller hears the walk's ending here: the attempt that took the send, or
@@ -2620,7 +2625,10 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
         reason: "the sender's own walk wakes the seat; the serving channel runs another install",
       });
     }
-    stagedWalk = await stageSendRecord(dropDir, record, host.home, host.now, to.project);
+    // A busy receiver queue can recover the canonical drop later. A notice cannot wait for
+    // its optional index entry, even when it reached the store with time still on the clock.
+    const queueLockWait = boundedNotice ? 0 : undefined;
+    stagedWalk = await stageSendRecord(dropDir, record, host.home, host.now, to.project, undefined, queueLockWait);
     if (!stagedWalk.ok) {
       installNote(null);
       return;
@@ -2682,7 +2690,7 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   const announceStaged = async (): Promise<void> => {
     if (store === 'none' || announced || stagedWalk === null || !stagedWalk.ok || stagedWalk.existing === true) return;
     announced = true;
-    await announceArrival(record);
+    await announceArrival(record, noticeTimeLeft(host));
   };
   const ensureEpisode = async (): Promise<void> => {
     await ensureStaged();
@@ -2741,6 +2749,7 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   const keepBlocked = async (): Promise<void> => {
     // messaging.store none keeps no copy. The refusal says so and writes nothing.
     if (store === 'none') return;
+    if (boundedNotice) await ensureStaged();
     const stored = await storeDropRecord(
       to.dir,
       who,
@@ -2757,6 +2766,7 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
       note,
       'the record is stored; the seat cannot take it',
       to.project,
+      boundedNotice ? stagedWrittenOf() : undefined,
     );
     if (!stored.ok) return;
     stored.release();
@@ -2793,7 +2803,7 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
       note(walkAttempt(leg, 'refused', false, host.now(), startedAt, { reason: daemonIdentity.why }));
       return refuse(io, dir, who, `${to.seat}: the daemon's identity no longer stands (${daemonIdentity.why}); nothing further was sent`, host, report);
     }
-    if (leg !== 'drop' && host.noticeDeadlineAt !== undefined && host.now().getTime() >= host.noticeDeadlineAt) {
+    if (leg !== 'drop' && noticeTimeLeft(host) <= 0) {
       const why = 'the notice delivery deadline passed';
       failures.push(`${leg}: ${why}`);
       markLeg(leg, 'skipped', why);
@@ -4253,6 +4263,7 @@ export async function stageSendRecord(
   now: () => Date,
   project: string,
   alreadySigned?: SignedRecord,
+  lockWaitMs?: number,
 ): Promise<RecordWritten> {
   let signed: SignedRecord;
   if (alreadySigned !== undefined) {
@@ -4285,7 +4296,7 @@ export async function stageSendRecord(
       const result = await relayStage({ dir: recordDir, name: payload.id }, { id: payload.id, record }, { now });
       return { ok: result.outcome !== 'refused', value: result };
     },
-    { home, log: queueLog(dropDir, now) },
+    { home, log: queueLog(dropDir, now), ...(lockWaitMs === undefined ? {} : { lockWaitMs }) },
   );
   if (staged.outcome === 'refused') return { ok: false, reason: staged.reason };
   if (staged.receipt.existing) {
@@ -4371,13 +4382,15 @@ export const ARRIVAL_NUDGE_MS = 250;
  * so a missing or unsigned record delivers nothing. Best effort: no bus, a refusal or a slow
  * answer leaves the send exactly as it was, and the reader's own poll still finds the record.
  */
-export async function announceArrival(payload: RecordPayload): Promise<void> {
+export async function announceArrival(payload: RecordPayload, remainingMs = ARRIVAL_NUDGE_MS): Promise<void> {
+  const deadlineMs = Math.floor(Math.min(ARRIVAL_NUDGE_MS, remainingMs));
+  if (deadlineMs <= 0) return;
   try {
     // Only the line has to reach the bus; its answer is never read here (`nudgeBusNoWait`).
     await nudgeBusNoWait(
       payload.root,
       { session: payload.session, seat: payload.to, record_id: payload.id },
-      { deadlineMs: ARRIVAL_NUDGE_MS },
+      { deadlineMs },
     );
   } catch {
     // The announcement is an optimisation; the record is already where its reader looks.
@@ -5822,17 +5835,22 @@ async function stageChannelRecord(
   return null;
 }
 
+function noticeTimeLeft(host: SendHost): number {
+  return host.noticeTimeLeft?.() ?? Infinity;
+}
+
 /** Polls for the server's push marker until the grace deadline. The poll cap also
  *  bounds a caller with a frozen clock. Only the server's own push counts as delivery. */
 async function awaitChannelPush(dropDir: string, id: string, graceMs: number, host: SendHost): Promise<boolean> {
   const grace = Math.max(0, graceMs);
-  const deadline = Math.min(host.now().getTime() + grace, host.noticeDeadlineAt ?? Infinity);
+  const graceDeadline = host.now().getTime() + grace;
+  const monotonicDeadline = performance.now() + Math.min(grace, noticeTimeLeft(host));
   const polls = Math.max(1, Math.ceil(grace / CHANNEL_LOOK_MS));
   for (let at = 0; at < polls; at += 1) {
     if (channelNotified(dropDir, id)) return true;
-    const remaining = deadline - host.now().getTime();
-    if (remaining <= 0 || at + 1 >= polls) break;
-    await host.native.wait(Math.min(CHANNEL_LOOK_MS, remaining));
+    const remaining = Math.min(graceDeadline - host.now().getTime(), monotonicDeadline - performance.now(), noticeTimeLeft(host));
+    if (remaining < 1 || at + 1 >= polls) break;
+    await host.native.wait(Math.min(CHANNEL_LOOK_MS, Math.floor(remaining)));
   }
   return channelNotified(dropDir, id);
 }
