@@ -255,9 +255,10 @@ test('a same-entity lead can perform the first launch of an unregistered propose
   execFileSync('git', ['init', '-q', root], { env: gitEnv() });
   const dir = join(root, '.agents');
   mkdirSync(dir);
+  const stagedWorkspace = ['workspace:', '  mode: shared', '  base: next', '  protected:', '    - /home/floor/repos/material'].join('\n');
   const text = [
     'format: 1', 'project: coding-01', 'entity: floor', 'visibility: private', 'session: coding-01',
-    'lobby: ~/.config/team/lobby', 'operator: swap-lead', 'workspace: { mode: shared }', 'trust: []',
+    'lobby: ~/.config/team/lobby', 'operator: swap-lead', stagedWorkspace, 'trust: []',
     'identity: {}', 'limits: { seats: 2 }', 'rules: ["Run the tests."]', 'seats:',
     '  - { role: orchestrator, name: swap-lead, leads: true, cli: codex, vendor: openai, model: GPT Sol, version: "6.2", launcher: codex, launch: codex, effort: medium, permission_mode: default }',
   ].join('\n') + '\n';
@@ -275,7 +276,7 @@ test('a same-entity lead can perform the first launch of an unregistered propose
   const other = testIo(root, { ...lead, session: 'different' });
   expect(await runUp(['--dry-run'], other, upSources)).toBe(1);
   const unsafe = testIo(root, lead);
-  writeFileSync(file, text.replace('workspace: { mode: shared }', 'workspace: { mode: shared, setup: ["echo unsafe"] }'));
+  writeFileSync(file, text.replace(stagedWorkspace, `${stagedWorkspace}\n  setup: ["echo unsafe"]`));
   expect(await runUp(['--dry-run'], unsafe, upSources)).toBe(1);
   expect(unsafe.err).toContain('requires shared workspace mode with no setup');
   writeFileSync(file, text);

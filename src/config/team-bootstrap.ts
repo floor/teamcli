@@ -112,7 +112,7 @@ export function freshTeamBootstrapLaunchOf(
       lobby !== resolveLobby(home) && lobby !== resolveLobby(home, { entity: team.entity })
     )) return { why: 'a first launch must use the team name as its session and an existing lobby policy' };
     if (team.workspace.mode !== 'shared' || (
-      raw.workspace !== undefined && (!isMap(raw.workspace) || Object.keys(raw.workspace).some((key) => key !== 'mode'))
+      raw.workspace !== undefined && (!isMap(raw.workspace) || Object.keys(raw.workspace).some((key) => !['mode', 'base', 'protected'].includes(key)))
     )) return { why: 'a first launch by a peer lead requires shared workspace mode with no setup' };
     const declaredTrust = (folder: string): string => folder.startsWith('~/') ? resolve(home, folder.slice(2)) : resolve(root, folder);
     if (team.trust.length > 2 || team.trust.some((folder) => ![root, lobby].includes(declaredTrust(folder)))) {
