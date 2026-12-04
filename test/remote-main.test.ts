@@ -16,6 +16,7 @@ import { answerCard, cardPrompt, ownerActionCard } from '../src/client/approval-
 import { readOwnerActionRecord } from '../src/client/owner-action.ts';
 import { alarmPublicKeyPem } from '../src/alarms/outbox.ts';
 import { runAlarms } from '../src/commands/alarms.ts';
+import { runTeamCheck } from '../src/check/team.ts';
 import { plantRecord, recordDir } from '../src/commands/messages.ts';
 import { runRemoteMain, runRemoteMainNow } from '../src/commands/remote-main.ts';
 import { runReply } from '../src/commands/reply.ts';
@@ -34,7 +35,7 @@ import { leadKeyFingerprint } from '../src/remote-main/lead.ts';
 import { leadInboxId } from '../src/remote-main/lead-origin.ts';
 import { pulledMessageId, pullMainOutbox, REMOTE_PULL_RULE } from '../src/remote-main/pull.ts';
 import { remoteMainPath, verifyRemoteMain } from '../src/remote-main/record.ts';
-import { remoteMainCommandLine, remoteMainSshArgv, remoteSendArgs, type RemoteMainRun } from '../src/remote-main/route.ts';
+import { remoteMainCommandLine, remoteMainSshArgv, remoteSendArgs, writeRemoteTeams, type RemoteMainRun } from '../src/remote-main/route.ts';
 import { REMOTE_MAIN_FROM } from '../src/send/admit.ts';
 import { readRecord } from '../src/send/record.ts';
 import { emptySession, updateState } from '../src/state.ts';
@@ -125,6 +126,54 @@ async function allow(s: Server, seat = 'chief@acme', extra: string[] = []): Prom
   expect(await runRemoteMain([...words, '--approval', id], ran, { home: s.home, now: () => NOW, ownerSeatStore: s.store }), ran.err).toBe(0);
   return id;
 }
+
+describe('a known cross-machine team with no host lead signer', () => {
+  function pair() {
+    const m = mac();
+    const root = team(join(m.root, '..'), m.home, 'material', ['priam', 'helper']);
+    writeRemoteTeams(m.home, 'server', 'acme', ['material-conformance'], NOW.toISOString());
+    return { ...m, root };
+  }
+
+  test('send names the missing route only for a placed lead and a known remote team', async () => {
+    const { root, home } = pair();
+    const missing = 'cross-machine lead route not configured';
+    const host = fake({ root, dir: join(root, '.agents'), sockets: join(home, 'sockets'), home, cleanup: () => {} }, {
+      leadSigner: null,
+      remoteRun() { throw new Error('an unconfigured lead route must not use legacy SSH'); },
+    });
+    const lead = testIo(root, { kind: 'seat', name: 'priam', pane: 'pane-priam', session: 'material' });
+    expect(await runSend(['orchestrator@material-conformance', 'PR coordination'], lead, host)).toBe(1);
+    expect(lead.err).toContain(missing);
+
+    const unknown = testIo(root, { kind: 'seat', name: 'priam', pane: 'pane-priam', session: 'material' });
+    expect(await runSend(['orchestrator@material-typo', 'PR coordination'], unknown, host)).toBe(1);
+    expect(unknown.err).toContain('no team registry record matches');
+    const helper = testIo(root, { kind: 'seat', name: 'helper', pane: 'pane-helper', session: 'material' });
+    expect(await runSend(['orchestrator@material-conformance', 'PR coordination'], helper, host)).toBe(1);
+    expect(helper.err).not.toContain(missing);
+    expect(waitingLeadMessages(home, { entity: 'acme', pin: 'a'.repeat(64), fromMachine: MAC, localMachine: 'server' })).toEqual([]);
+  });
+
+  test('check reports the parked route as a note for the team lead', () => {
+    const { root, home } = pair();
+    const check = (configured: boolean) => {
+      const io = testIo(root, { kind: 'owner' });
+      runTeamCheck({ file: '.agents/team.yaml', json: true }, io, {
+        home, live: () => ({ running: false, agents: [], workspaces: [], screens: {} }),
+        branch: () => 'main', now: () => NOW,
+        standing: () => ({ kind: 'none' }), leadSignerAvailable: () => configured,
+      });
+      const doc = JSON.parse(io.out);
+      expect(doc.error, io.out).toBeUndefined();
+      return doc;
+    };
+    expect(check(false).notes).toContain('cross-machine lead route not configured');
+    expect(check(true).notes).not.toContain('cross-machine lead route not configured');
+    team(join(root, '..'), home, 'material-conformance', ['orchestrator']);
+    expect(check(false).notes).not.toContain('cross-machine lead route not configured');
+  });
+});
 
 describe('the owner-signed remote main orchestrator record', () => {
   test('a seat account cannot use the signer key command to create its own lead key', async () => {

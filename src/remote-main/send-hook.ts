@@ -21,7 +21,7 @@ import { queueMainMessage } from './outbox.ts';
 import type { LeadSignerClient } from './lead-signer.ts';
 import { localLeadSigner } from './lead-client.ts';
 import { verifyRemoteMain } from './record.ts';
-import { realRemoteMainRun, remoteRouteOf, remoteSendArgs, reportRemote, type RemoteMainRun } from './route.ts';
+import { knownRemoteTeams, LEAD_ROUTE_NOT_CONFIGURED, realRemoteMainRun, remoteRouteOf, remoteSendArgs, reportRemote, type RemoteMainRun } from './route.ts';
 
 export type CrossMachineSend = {
   io: Io;
@@ -35,7 +35,7 @@ export type CrossMachineSend = {
   unsupported: string | null;
   ownerSeatStore?: OwnerSeatKeyStore;
   remoteRun?: RemoteMainRun;
-  leadSigner?: LeadSignerClient;
+  leadSigner?: LeadSignerClient | null;
 };
 
 function outsideLocalRegistry(home: string, spec: string, now: Date): Extract<ParsedSpec, { kind: 'at' }> | null {
@@ -73,13 +73,18 @@ export async function crossMachineSend(input: CrossMachineSend): Promise<number 
   }
   const legacy = toMainOutbox(input, parsed.target, parsed.scope);
   if (legacy !== null) return legacy;
-  const signer = input.leadSigner ?? localLeadSigner(home);
-  if (signer === undefined) return null;
+  const signer = input.leadSigner === undefined ? localLeadSigner(home) : input.leadSigner;
   const placed = placedCallerTeam(home, io);
   if (placed === null || placed.entity === null) return null;
   const caller = callerOf(io, placed.session);
   const leads = placed.roster.filter((entry) => entry.leads === true);
-  if (caller.kind !== 'seat' || leads.length !== 1 || caller.name !== leads[0]?.seat) {
+  const isLead = caller.kind === 'seat' && leads.length === 1 && caller.name === leads[0]?.seat;
+  if (signer == null) {
+    return isLead && knownRemoteTeams(home, placed.entity, now).has(parsed.scope)
+      ? refused(io, input.json, `${spec}: ${LEAD_ROUTE_NOT_CONFIGURED}; nothing was sent`)
+      : null;
+  }
+  if (!isLead) {
     return refused(io, input.json, `${spec}: only a placed team lead can send across machines`);
   }
   if (input.unsupported !== null) return refused(io, input.json, input.unsupported);

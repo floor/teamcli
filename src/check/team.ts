@@ -121,6 +121,8 @@ import { continuityIdsOf, continuitySessionOf, recordedSeatContinuity } from '..
 import { byName, ofTeam, projectIdOf, ProjectsError, readProjects } from '../registry/projects.ts';
 import { nicknameTakenNotes } from '../registry/names.ts';
 import { getTeam, readTeams, teamIdOf, TeamsError } from '../registry/teams.ts';
+import { localLeadSigner } from '../remote-main/lead-client.ts';
+import { knownRemoteTeams, LEAD_ROUTE_NOT_CONFIGURED } from '../remote-main/route.ts';
 import { readRecord, recordHolds, receiptFile, receiptHolds, verifyRecord } from '../send/record.ts';
 import { defaultSocketsDirs, seatSocketDirs } from '../send/address.ts';
 import { deliveryChainOf } from '../send/delivery.ts';
@@ -198,6 +200,7 @@ export type CheckSources = {
   /** The home whose store holds the approval record and the override file. Absent in a test
    *  that does not set one, exactly as `StatusSources.home`. */
   home?: string;
+  leadSignerAvailable?(home: string): boolean;
   /** The approved pane's read gate's own reads; the real ones when absent. */
   gate?: DelegateSources;
   /** The two sidebar writes `team register` makes: the workspace label and the display line.
@@ -336,6 +339,7 @@ export const realCheckSources: CheckSources = {
   standing: realSources.standing,
   now: realSources.now,
   home: realSources.home,
+  leadSignerAvailable: (home) => localLeadSigner(home) !== undefined,
   // The same snapshot and pending reader `status` uses, wired once: the commands cannot disagree.
   idleWork: realSources.idleWork,
   pendingGreen: realSources.pendingGreen,
@@ -923,6 +927,7 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
     ...nicknameDriftNotes(team),
     ...nicknameTakenNotes(team, root, sources.home),
     ...leadRoleNotes(team),
+    ...leadRouteNotes(team, sources),
     // The default session moved to <entity>-<project>: the line the approval's own comparison
     // names, so the owner sees the old and the new session before the next launch.
     ...sessionDefaultMoveNotes(standing, team, sources.home),
@@ -1088,6 +1093,24 @@ function staleState(team: TeamFile, session: string, whole: State): Stale {
     sessions.push(name);
   }
   return { seats, sessions };
+}
+
+function leadRouteNotes(team: TeamFile, sources: CheckSources): string[] {
+  const { home, leadSignerAvailable } = sources;
+  if (home === undefined || leadSignerAvailable === undefined || team.entity === null
+    || team.project === team.entity || team.orchestrator === '') return [];
+  const remote = knownRemoteTeams(home, team.entity, sources.now());
+  if (remote.size === 0 || leadSignerAvailable(home)) return [];
+  try {
+    for (const local of Object.values(readTeams(home))) {
+      remote.delete(local.project);
+      remote.delete(local.session);
+      if (local.id !== undefined) remote.delete(local.id);
+    }
+  } catch {
+    return [];
+  }
+  return remote.size === 0 ? [] : [LEAD_ROUTE_NOT_CONFIGURED];
 }
 
 /** One difference per leftover, the owner's to drop: the check names them and `--repair` is the
