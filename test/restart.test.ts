@@ -5554,12 +5554,14 @@ describe('independent checks: a restart stops its seat without typing', () => {
     }
   });
 
-  test.each(['proved', 'named', 'vibe not listed', 'vibe permission', 'vibe launched permission', 'vibe launched foreign rules', 'claude launched', 'vibe foreign rules', 'vibe foreign folder', 'shared', 'claimed', 'foreign folder', 'draft', 'changed process', 'without abandon'] as const)(
+  test.each(['proved', 'named', 'vibe not listed', 'vibe permission', 'vibe launched permission', 'vibe launched first turn', 'vibe launched stale working', 'vibe launched foreign rules', 'claude launched', 'vibe foreign rules', 'vibe foreign folder', 'shared', 'claimed', 'foreign folder', 'draft', 'changed process', 'without abandon'] as const)(
     '--abandon retires a restored workspace with fresh seat placement proof (%s)', async (evidence) => {
       const vibe = evidence.startsWith('vibe ');
       const normalVibe = vibe && evidence !== 'vibe not listed';
       const unfinished = evidence.includes('launched');
       const foreignRules = evidence.endsWith('foreign rules');
+      const working = evidence === 'vibe launched first turn' || evidence === 'vibe launched stale working';
+      const shellBack = evidence === 'vibe launched stale working';
       const yaml = vibe ? TEAM_YAML.replace(
         /(name: worker\n    label: worker\n)    cli: claude-code\n    vendor: anthropic\n    model: Claude Opus\n    version: "5.5"\n    launch: claude --model claude-opus-5-5/,
         '$1    cli: vibe\n    vendor: mistral\n    model: Mistral Large\n    version: "4"\n    launch: vibe\n    launcher: vibe\n    cwd: ../home/.config/team/lobby/worker',
@@ -5576,8 +5578,11 @@ describe('independent checks: a restart stops its seat without typing', () => {
       });
       const vibeFrame = readFileSync(new URL('./fixtures/vibe/3.1.4/idle.txt', import.meta.url), 'utf8');
       const permission = readFileSync(new URL('./fixtures/vibe/3.1.4/permission.txt', import.meta.url), 'utf8');
+      const replacement = working
+        ? readFileSync(new URL('./fixtures/vibe/3.1.4/working.txt', import.meta.url), 'utf8')
+        : vibeFrame;
       const { sources, did } = makeHarness(fixture, vibe
-        ? { foregroundArgv0: 'vibe-rs', workerText: normalVibe ? permission : vibeFrame, newPaneScreen: vibeFrame }
+        ? { foregroundArgv0: 'vibe-rs', workerText: normalVibe ? permission : vibeFrame, newPaneScreen: replacement }
         : evidence === 'draft' ? { workerScreen: 'unsent', workerDraft: 'unsent draft' } : {});
       for (const host of [sources, sources.upLaunch]) {
         const agents = host.agents.bind(host);
@@ -5585,6 +5590,7 @@ describe('independent checks: a restart stops its seat without typing', () => {
           : evidence === 'named' ? [{ ...one, name: null, cwd }] : []);
       }
       let closing = false;
+      if (shellBack) sources.upLaunch.shellBack = (_session, pane) => pane === 'pane-new';
       sources.upLaunch.workspacePanes = (_session, ws) => ws === 'ws-old'
         ? ['pane-old', ...(evidence === 'shared' ? ['other-pane'] : [])] : ['pane-new'];
       sources.upLaunch.processInfo = (_session, pane) => pane === 'pane-old'
@@ -5609,7 +5615,17 @@ describe('independent checks: a restart stops its seat without typing', () => {
         expect(did.created).toBe(0);
       }
       const io = testIo(fixture.root, { kind: 'owner' });
-      expect(await runRestart(evidence === 'without abandon' || normalVibe ? ['worker', '--json'] : ['worker', '--abandon'], io, sources), io.err || io.out).toBe(allowed ? 0 : 1);
+      expect(await runRestart(evidence === 'without abandon' || normalVibe ? ['worker', '--json'] : ['worker', '--abandon'], io, sources), io.err || io.out).toBe(allowed && !shellBack ? 0 : 1);
+      if (working) {
+        const seat = readState(fixture.dir).sessions.acme?.seats.worker;
+        if (shellBack) {
+          expect(seat?.stage).not.toBe('ready');
+        } else {
+          expect(seat).toMatchObject({ stage: 'ready', pane: 'pane-new', launched: { shell: 700, cli: [701] } });
+          const agent = findAgent(fixture.home, { team: teamIdOf(fixture.root), seat: 'worker' });
+          expect(agent).toMatchObject({ lifecycle: 'running', reach: { pane: 'pane-new' } });
+        }
+      }
       if (evidence === 'without abandon') {
         const doc = JSON.parse(io.out) as { error: { repair: string | null } };
         expect(doc.error.repair).toBe('team restart worker --abandon');
