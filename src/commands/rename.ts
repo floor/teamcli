@@ -31,7 +31,7 @@ import { readTeamConfig } from '../file/team-config.ts';
 import { nicknameProblem } from '../file/sections/seats.ts';
 import type { TeamFile } from '../file/types.ts';
 import { validateTeamFile } from '../file/validate.ts';
-import { entityGrantAdmits, readEntityCreateGrants, teamDevPathAllowed } from '../grant.ts';
+import { entityGrantAdmits, readEntityCreateGrants, readGrantRecords, teamDevPathAllowed } from '../grant.ts';
 import { agentRename } from '../herdr.ts';
 import type { Command, Io } from '../io.ts';
 import { deliverBriefForAttribution, walkBriefDeliveries } from '../launch/general-brief.ts';
@@ -1005,14 +1005,27 @@ async function executeTeamRename(
     && priorRecord.entity === team.entity
     && teamDevPathAllowed(home, team.entity, root, io.cwd, priorRecord.root);
   const machineMode = rootMove ? machineLocalFast(home) : null;
-  const judged = machineMode === null
-    ? judgeCallerIn(io, dir, team, verdictOf)
-    : { ...judgeCallerOf(io, oldSession), session: oldSession };
+  const judged = rootMove
+    ? { ...judgeCallerOf(io, oldSession), session: oldSession }
+    : judgeCallerIn(io, dir, team, verdictOf);
   const { caller, shown, session } = judged;
   const at = standingOf(dir, session, caller);
-  const moveMode = machineMode !== null && priorRecord !== null && provesMovedSeat(home, priorRecord, caller)
-    && leadsOwnTeamAdmits({ caller, team, teamFile: team, at, home, root: priorRecord.root, command: 'rename', now }) !== null
-    ? machineMode : null;
+  const sourceRecord = rootMove ? priorRecord : allTeams[currentId];
+  const leadScope = sourceRecord !== null && sourceRecord !== undefined && sourceRecord.entity === team.entity
+    && sourceRecord.project === team.project && sourceRecord.session === oldSession && provesMovedSeat(home, sourceRecord, caller)
+    ? leadsOwnTeamAdmits({ caller, team, teamFile: team, at, home, root: sourceRecord.root, command: 'rename', now })
+    : null;
+  const moveMode = machineMode !== null && leadScope !== null ? machineMode : null;
+  const oldRoot = priorRecord !== null && rekey ? priorRecord.root : root;
+  const standingAt = sources.standing ?? ((at: string) => approvalStanding(at, home));
+  const standing = standingAt(oldRoot);
+  // An ordinary team identity move carries an unsigned record and never signs anything. Moving
+  // a main team or changing the owning project/session can affect authority even without a key.
+  const unsignedLead = leadScope?.role === 'lead' && team.entity !== null
+    && oldProject === team.project && oldProject.toLowerCase() !== team.entity && newTeamName.toLowerCase() !== team.entity
+    && (priorRecord === null || rootMove) && args.values.file === undefined
+    && inProjectOpt === undefined && sessionOpt === undefined
+    && standing.kind === 'none' && (oldRoot === root || standingAt(root).kind === 'none');
   const dev = moveMode ?? resolveDevMode('rename', io, { home, team, root, now });
   let devWarning: string | null = null;
   const verdict = machineMode === null ? verdictOf(caller, at)
@@ -1029,7 +1042,7 @@ async function executeTeamRename(
 
   // Team changes require the ordinary role gate and development mode. A root-only move
   // additionally proves the caller against the old registry binding.
-  if (caller.kind !== 'owner') {
+  if (caller.kind !== 'owner' && !unsignedLead) {
     if (verdict.kind === 'refused') {
       const said = `only the owner or \`leads\` (in development mode) renames a team; this call is ${describeCaller(shown)}${devModeExpiryNote(dev)}`;
       io.stderr(`team rename: ${said}\n`);
@@ -1058,7 +1071,7 @@ async function executeTeamRename(
       );
       return 'refused';
     }
-    if (caller.kind !== 'owner' && moveMode === null) {
+    if (caller.kind !== 'owner' && moveMode === null && !unsignedLead) {
       io.stderr(
         `team rename: refused: only the owner may --rekey a moved team root (re-issuing grants for ${priorId} -> ${currentId}); this call is ${describeCaller(shown)}\n`,
       );
@@ -1095,7 +1108,6 @@ async function executeTeamRename(
   // Both modes must reach these refusals before any mutation, including audit writes. A team
   // rename carries an existing signed approval; it must never bootstrap a missing signing key
   // or silently leave the approval, state, or another team's lobby behind.
-  const oldRoot = priorRecord !== null && rekey ? priorRecord.root : root;
   const oldId = priorRecord?.id && rekey ? priorRecord.id : currentId;
   const oldStore = storePath(oldProject, oldRoot, home);
   const newStore = storePath(newTeamName, root, home);
@@ -1107,22 +1119,38 @@ async function executeTeamRename(
     io.stderr(`team rename: refused: state folder ${oldStore} is missing or unreadable as a directory; restore it before renaming the team\n`);
     return 'refused';
   }
-  const signingKey = keyState(home);
-  if (signingKey.kind !== 'key') {
-    const reason = signingKey.kind === 'unreadable' ? signingKey.why : 'it is missing';
-    io.stderr(`team rename: refused: the owner signing key must be available to preserve approval and re-sign grants (${reason}); restore it before renaming the team\n`);
-    return 'refused';
-  }
-  const standing = (sources.standing ?? ((at) => approvalStanding(at, home)))(oldRoot);
-  if (standing.kind !== 'verified') {
-    const reason = standing.kind === 'refused' ? `: ${standing.why}` : ` (${standing.kind})`;
-    io.stderr(`team rename: refused: approval must be verified before renaming the team${reason}\n`);
-    return 'refused';
+  if (unsignedLead) {
+    let emptyGrants = false;
+    try {
+      emptyGrants = readGrantRecords(home, { strict: true }).length === 0;
+    } catch { /* Unreadable authority cannot be treated as absent. */ }
+    if (!emptyGrants || team.grant !== null || team.delegates !== null || team.policies !== undefined
+      || compare(fingerprints(team), fingerprints(validated.team)).length > 0) {
+      io.stderr('team rename: refused: the unsigned move cannot prove that authority stays unchanged\n');
+      return 'refused';
+    }
+    if ((oldStore !== newStore && !missingRoot(newStore))
+      || (oldId !== currentId && readStoredTeamConfig(home, currentId) !== null)) {
+      io.stderr('team rename: refused: the destination already has a team configuration or state store\n');
+      return 'refused';
+    }
+  } else {
+    const signingKey = keyState(home);
+    if (signingKey.kind !== 'key') {
+      const reason = signingKey.kind === 'unreadable' ? signingKey.why : 'it is missing';
+      io.stderr(`team rename: refused: the owner signing key must be available to preserve approval and re-sign grants (${reason}); restore it before renaming the team\n`);
+      return 'refused';
+    }
+    if (standing.kind !== 'verified') {
+      const reason = standing.kind === 'refused' ? `: ${standing.why}` : ` (${standing.kind})`;
+      io.stderr(`team rename: refused: approval must be verified before renaming the team${reason}\n`);
+      return 'refused';
+    }
   }
 
   // Moving the team's record must not reissue grants or carry newly resolved owner fields
   // into a signature. The owner route keeps its existing authority-bearing migration.
-  if (!isOwner(caller) && moveMode !== null) {
+  if (!isOwner(caller) && moveMode !== null && standing.kind === 'verified') {
     if (readStoredTeamConfig(home, currentId) !== null || !missingRoot(newStore)) {
       io.stderr('team rename: refused: the destination already has a team configuration or state store\n');
       return 'refused';
@@ -1297,7 +1325,7 @@ async function executeTeamRename(
     }
   }
 
-  const sendGrants = reissueTeamSendGrants(home, oldProject, newTeamName, oldSession, newSession, {
+  const sendGrants = unsignedLead ? { reissued: [], reissueLines: [] } : reissueTeamSendGrants(home, oldProject, newTeamName, oldSession, newSession, {
     now,
     reSign: caller.kind === 'owner',
   });
