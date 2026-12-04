@@ -1,3 +1,4 @@
+import { placedSeatGrantAdmits } from '../permissions/placed-seat-grant-runtime.ts';
 import { existsSync, realpathSync } from 'node:fs';
 import { anthropicClaudeSeat, claudeTokenSeats } from '../settings/claude-auth-policy.ts';
 import { homedir } from 'node:os';
@@ -3153,7 +3154,13 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     detached === undefined && clientUp === null && !ordinaryAdmitted && !ownerToken && verdict === null && grantedSeat === null &&
     ownerSeatRuleCovers(io.cwd, [root]) && ownerSeatRuleAdmits('team-up', io.cwd, dry, io, sources));
 
-  const createGranted = entityGrantAdmits(root, io, { home: sources.home, now: sources.now?.(), cwd: io.cwd });
+  const reprovePlacedGrant = () => placedSeatGrantAdmits({
+    home: sources.home, io, entity: team.entity, root, cwd: io.cwd, op: 'up', now: sources.now?.(),
+  });
+  const placedGrant = clientUp === null && Object.keys(args.values).length === 0
+    && [...args.flags].every(flag => flag === 'dry-run' || flag === 'json' || flag === 'serial')
+    && reprovePlacedGrant();
+  const createGranted = placedGrant || entityGrantAdmits(root, io, { home: sources.home, now: sources.now?.(), cwd: io.cwd });
   // The map's admission, the trusted owner token, the granted seat, a passed delegation, a pane
   // the live file names for `up`, or the seat whose own registry record an active entity
   // create-grant names. A grant is a second door, read only where the map refused. Under
@@ -4606,6 +4613,11 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       if (skeletonLock !== null && 'release' in skeletonLock) skeletonLock.release();
       return bootstrapRefusal('the stored skeleton was retired or changed while planning the launch');
     }
+  }
+  if (placedGrant && !ordinaryAdmitted && !reprovePlacedGrant()) {
+    runLock?.release();
+    if (skeletonLock !== null && 'release' in skeletonLock) skeletonLock.release();
+    return bootstrapRefusal('the placed-seat grant or its holder changed while planning the launch');
   }
   if (bootstrap !== null) {
     let unchanged = false;

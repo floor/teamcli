@@ -2161,13 +2161,22 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
         // under the seat lock this pass holds.
         let refusal: string | undefined;
         let ownership: string | undefined;
+        let proofDeferred = false;
         let typed = await scene.sources.typedWake?.(pane, typedLine, seat.cli, scene.session, {
           beforeEachKey: () => {
             // The newest proof decides: a refusal the wake asked again and that passed now is not
             // the wake's reason, and does not strand the pointer.
             refusal = undefined;
             ownership = undefined;
-            if (!ownsWakePane(adapterPointer, why => { refusal = why; ownership = why; })) return false;
+            proofDeferred = false;
+            if (!ownsWakePane(adapterPointer, why => { refusal = why; ownership = why; })) {
+              if (scene.proofReadDeferred?.() === true) {
+                proofDeferred = true;
+                refusal = 'the fresh pane proof is deferred to the next watch pass';
+                ownership = undefined;
+              }
+              return false;
+            }
             if (adapterPointer && !floorActive(scene.root, home)) { refusal = 'the queue floor is no longer active'; return false; }
             if (adapterPointer && !pointerPermittedNow()) { refusal = 'the typed pointer is no longer permitted'; return false; }
             return true;
@@ -2218,6 +2227,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
           for (const id of reserved) {
             if (typed.typed && linesNow().get(id)?.via === 'socket') continue;
             release(wakePath(dropDir, id));
+            if (proofDeferred && !typed.typed) continue;
             const before = wakeTryOf(dropDir, id);
             const tries = (before?.tries ?? 0) + 1;
             recordWakeTry(dropDir, id, {

@@ -1,8 +1,8 @@
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { readArgs } from '../args.ts';
 import { callerOf, describeCaller, isOwner } from '../caller.ts';
-import { devModeOwnerLiftAtCwd } from '../dev_mode.ts';
+import { devModeOwnerLift } from '../dev_mode.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import type { Command, Io } from '../io.ts';
 import { cleanedIo } from '../io.ts';
@@ -115,7 +115,7 @@ export async function runQueues(argv: string[], io: Io, sources: QueuesSources):
     // exit: queues.status
     return 0;
   }
-  if (!allowed(io, out, sources, verb)) {
+  if (!allowed(io, out, sources, verb, loaded)) {
     // exit: queues.not-owner
     return 1;
   }
@@ -304,12 +304,16 @@ function proveSeats(out: Io, root: string, home: string, session: string, lead: 
 
 /** activate and reader change what every seat of the root does: the owner's, or a lead's in
  *  development mode (the daemon command's rule). */
-function allowed(io: Io, out: Io, sources: QueuesSources, verb: string): boolean {
-  const caller = callerOf(io);
+function allowed(io: Io, out: Io, sources: QueuesSources, verb: string, loaded: Extract<ReturnType<typeof readTeamConfig>, { ok: true }>): boolean {
+  const caller = callerOf(io, loaded.team.session);
   if (isOwner(caller)) return true;
   const message = `only the owner or a lead in development mode activates the queues or turns the reader switch; this call is ${describeCaller(caller)}`;
-  const lift = devModeOwnerLiftAtCwd(io, { command: 'queues', gate: verb, refusal: message, home: sources.home, ...(sources.now ? { now: sources.now() } : {}) });
-  if (lift !== null && lift.lifted) {
+  const lift = devModeOwnerLift(io, {
+    command: 'queues', gate: verb, refusal: message, home: sources.home,
+    root: loaded.root, team: loaded.team, dir: dirname(loaded.path),
+    ...(sources.now ? { now: sources.now() } : {}),
+  });
+  if (lift.lifted) {
     out.stderr(`${lift.warning}\n`);
     return true;
   }

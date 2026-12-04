@@ -496,8 +496,13 @@ function ownerGateDevMode(
 ): DevModeRun {
   const state = devModeStateAt(io, context);
   if ((command === 'config' && gate === 'record')
-    || (command === 'daemon' && gate === 'restart' && state.by === 'machine')) return state;
+    || (command === 'daemon' && gate === 'restart' && state.by === 'machine')
+    || queueRecoveryGate(command, gate)) return state;
   return withoutPinnedMachine(state, context.home);
+}
+
+function queueRecoveryGate(command: string, gate: string | undefined): boolean {
+  return command === 'queues' && (gate === 'prove' || gate === 'activate');
 }
 
 /**
@@ -554,7 +559,11 @@ export function devModeOwnerLift(
   };
   const state = ownerGateDevMode(io, stateContext, options.command, options.gate);
   if (!state.on) return NO_LIFT(caller);
-  const proof = ownerSubjectProof(io, options);
+  // On a pinned host only this root's own placed lead may restore its existing delivery.
+  // Cross-team admission and the other queue switches keep their existing owner boundary.
+  const proof = queueRecoveryGate(options.command, options.gate) && ownerMachinePinned(options.home)
+    ? roleAtTarget(caller, options)
+    : ownerSubjectProof(io, options);
   if (proof === null) return NO_LIFT(caller);
   // The operator's admission is the policy's to give, gate by gate: a site that did not ask,
   // a chain that cannot be read, and the `lead` default all fail closed, and no other route

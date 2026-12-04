@@ -30,7 +30,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { chmodSync, mkdirSync, unlinkSync, writeFileSync } from '../host/guarded-fs.ts';
 import { homedir, uptime } from 'node:os';
 import { join } from 'node:path';
-import { agentList, agentStatus, evictHerdrAgentList, evictHerdrPaneProcessInfo, foregroundArgv0, PANE_WINDOW, paneForeground, paneProcessInfoAsync, paneProcesses, paneProcessesOf, paneRead, paneReadAsync, reportDisplayAgent, sendKeyAsync, SIDEBAR_TTL_CAP_MS, withHerdrReadBudget, workspaceRename, type PaneProcesses } from '../herdr.ts';
+import { agentList, agentStatus, evictHerdrAgentList, evictHerdrPaneProcessInfo, foregroundArgv0, herdrRecoveryReadBudget, PANE_WINDOW, paneForeground, paneProcessInfoAsync, paneProcesses, paneProcessesOf, paneRead, paneReadAsync, reportDisplayAgent, sendKeyAsync, SIDEBAR_TTL_CAP_MS, withHerdrReadBudget, workspaceRename, type PaneProcesses } from '../herdr.ts';
 import { sidebarPolicy } from '../settings/sidebar-policy.ts';
 import type { Command, Io } from '../io.ts';
 import { isShellName } from '../launch/cli-scope.ts';
@@ -2240,6 +2240,8 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           const recoveryGate = hosted === undefined ? null
             : readGate(() => sources.now().getTime(), limits, hosted.signal);
           const recoveryReadOptions = recoveryGate === null ? readOptions : () => recoveryGate.take();
+          const proofBudget = hosted === undefined ? null
+            : herdrRecoveryReadBudget(limits.budgetMs, limits.timeoutMs, hosted.signal);
           const workObservation = hosted === undefined ? undefined : {
             at: observedAt,
             agents: live.agents.map((agent) => ({ name: agent.name ?? '', pane: agent.pane })),
@@ -2273,6 +2275,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
                 },
                 eventLegs,
                 ...(hosted === undefined ? {} : { yieldTurn: yieldBeat, stopping: stopped }),
+                ...(proofBudget === null ? {} : { proofReadDeferred: proofBudget.cut }),
                 // A hosted watch sends the unread-lead climb as the daemon's notice, like a prompt's.
                 ...(hosted === undefined ? {} : {
                   deliverClimb: (climb: StatusClimb): boolean => {
@@ -2291,11 +2294,11 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
               missingRoutes,
             );
           };
-          if (recoveryGate === null) {
+          if (proofBudget === null) {
             await recoverUnread();
           } else {
-            await withHerdrReadBudget(() => recoveryGate.take()?.timeoutMs ?? null, recoverUnread);
-            if (recoveryGate.cut) gate.noteCut();
+            await withHerdrReadBudget(proofBudget.take, recoverUnread, proofBudget.charge);
+            if (recoveryGate?.cut || proofBudget.cut()) gate.noteCut();
           }
         }
         if (!foreign && sources.home !== undefined && current.ok && current.notice === undefined) {

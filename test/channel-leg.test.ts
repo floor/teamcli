@@ -18,6 +18,10 @@ import { NO_PANE_MESSAGING } from '../src/send/no-pane-messaging.ts';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { createServer } from 'node:net';
+import { busSocket } from '../src/bus/server.ts';
+import { plantRecord } from '../src/commands/messages.ts';
+import { runReply } from '../src/commands/reply.ts';
 import { redeliverChannelOnSocket, runSend } from '../src/commands/send.ts';
 import { loadTeamFile } from '../src/file/load.ts';
 import { cliHookSettingsPath } from '../src/launch/cli-hook.ts';
@@ -272,6 +276,46 @@ function entries(made: World): Record<string, unknown>[] {
 }
 
 describe('the channel leg', () => {
+  test('a fresh reply nudges the idle Claude lead channel before the first receipt wait expires', async () => {
+    const made = channelWorld();
+    const dir = listening(made);
+    plantRecord(made.home, made.root, SESSION, 'owner', ACK_LATE_ID, 'question', {
+      from: 'lead', at: NOW.toISOString(),
+    });
+    const arrivals: unknown[] = [];
+    const server = createServer(socket => {
+      socket.setEncoding('utf8');
+      let received = '';
+      socket.on('data', chunk => {
+        received += chunk;
+        if (!received.endsWith('\n')) return;
+        const request = JSON.parse(received);
+        arrivals.push(request);
+        if (request.record_id === SEND_ID && existsSync(join(dir, SEND_ID))) {
+          recordChannelPush(dir, pushMarker(made, SEND_ID));
+          markChannelNotified(dir, SEND_ID);
+        }
+      });
+    });
+    await new Promise<void>(resolve => server.listen(busSocket(made.root), resolve));
+    try {
+      const typed: Watched = { typed: [], enters: [] };
+      const host = senderHost(made, typed, false, { channelGraceMs: 200 });
+      host.native.wait = async () => { await new Promise(resolve => setTimeout(resolve, 2)); };
+      const io = owner(made.root);
+      const code = await runReply([ACK_LATE_ID, 'the answer'], io, {
+        home: made.home, now: () => NOW, newId: () => SEND_ID, send: host,
+      });
+      expect(code, io.err).toBe(0);
+      expect(io.out).toContain('lead: notified, not yet read (channel');
+      expect(arrivals).toEqual([{ op: 'nudge', session: SESSION, seat: 'lead', record_id: SEND_ID }]);
+      expect(typed).toEqual({ typed: [], enters: [] });
+      expect(lastEntry(made)).toMatchObject({ via: 'channel', in_reply_to: ACK_LATE_ID });
+    } finally {
+      server.close();
+    }
+  });
+
   test('the push marker ends the walk sent (channel), with the record and marker left for the receipt', async () => {
     const made = channelWorld();
     const dir = listening(made);
