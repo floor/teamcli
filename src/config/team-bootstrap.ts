@@ -166,8 +166,7 @@ function entityLaunch(seat: Seat, entity: string | null): boolean {
   const provider = PROVIDER_LABS[seat.vendor];
   if (seat.cli !== 'claude-code' || provider === undefined) return false;
   const script = `${prefix}claude-${provider}.sh`;
-  return command === script || command.startsWith(`${script} `)
-    || command === `zsh ${script}` || command.startsWith(`zsh ${script} `);
+  return command === script || command.startsWith(`${script} `);
 }
 
 function worktreePaths(root: string, candidates: Set<string>): Set<string> {
