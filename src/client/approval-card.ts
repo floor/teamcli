@@ -1,3 +1,4 @@
+import { parsePlacedGrantWords, PLACED_SEAT_GRANT_ACTION } from '../permissions/placed-seat-grant.ts';
 // The owner's card for one request, shown where she answers it: the Touch ID prompt at signing
 // (its dialog title is the key helper's name, so the card says what it is) and the owner page.
 // A card is at most three lines — a title in plain words, the question in one sentence, and at
@@ -231,6 +232,13 @@ function configChange(action: ConfigAction, words: readonly string[], home?: str
 export function ownerActionChange(action: string, words: readonly string[] | undefined, home?: string): Pick<ApprovalCard, 'changeShort' | 'deviceChange'> & { change: string } | null {
   if (words === undefined || words.length === 0) return null;
   if (isConfigAction(action)) return configChange(action, words, home);
+  if (action === PLACED_SEAT_GRANT_ACTION) {
+    const terms = parsePlacedGrantWords(words);
+    if (terms === null) return { change: 'unreadable placed-seat grant; it admits nothing' };
+    const { subject, roots, ops, expires } = terms;
+    const change = `Allow ${quoted(subject.seat + '@' + subject.session)} (agent ${subject.agent}, pane ${quoted(subject.pane)}) to run ${ops.join(', ')} for entity ${quoted(subject.entity)} on this machine and account; roots ${roots.map(quoted).join(', ')}; ${expires ?? 'no expiry'}.`;
+    return { change, changeShort: `${subject.agent}: ${ops.join(', ')} for ${subject.entity}, this host; ${expires ?? 'no expiry'}; digest ${shortDigest(JSON.stringify(words))}` };
+  }
   if (action === 'team-general-grant' && namesPinnedGrant(words)) {
     const terms = parsePinnedGrantWords(words);
     if (typeof terms === 'string') return { change: `a general grant that cannot be read (${terms}); it admits nothing`, changeShort: 'an unreadable general grant; it admits nothing' };
@@ -434,6 +442,7 @@ function askedMode(verb: readonly string[] | undefined): string | undefined {
 
 /** The title line: a plain verb and its object, or the name of a switch whose title is not a phrase. */
 function titleOf(action: string, what: string, words: readonly string[] | undefined): string {
+  if (action === PLACED_SEAT_GRANT_ACTION) return 'Grant lifecycle operations to a placed seat';
   if (action === 'team-daemon' && words?.[0] === 'install') return msg('card.title.daemon.install');
   if (action === 'development-mode') {
     const mode = askedMode(words);
@@ -506,6 +515,7 @@ function machineOf(params: Pick<OwnerActionParams, 'machine' | 'account'>, accou
 /** The thing one action changes, in plain words. An entity's record and the machine daemon name
  *  the key or the verb their bound words carry; a word this build does not know names the kind. */
 function whatOf(action: string, words: readonly string[] | undefined): string {
+  if (action === PLACED_SEAT_GRANT_ACTION) return 'grant lifecycle operations to a placed seat';
   if (action === 'team-daemon') {
     const verb = words?.[0];
     return verb === 'install' || verb === 'restart' || verb === 'uninstall' || verb === 'fault-watch'

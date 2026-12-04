@@ -11,6 +11,7 @@ for the shared grants folder rather than the current team, and is described belo
 
     team grant <seat> --scope <act,...> [--dry-run] [--json]
     team grant <seat|@team> --capabilities <cap,...> [--scope <path,...>] [--expires <date>] [--name <stem>] [--dry-run] [--json]
+    team grant --placed-seat <seat@team> --entity <entity> --ops <init,up,add,remove> [--expires <ISO>] [--dry-run] [--request] [--approval <id>] [--json]
     team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] [--dry-run] [--json]
     team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] --request [--reason <text>] [--json]
     team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] --approval <request-id> [--dry-run] [--json]
@@ -61,6 +62,24 @@ the same name under another extension stays in the folder, admits nothing, and i
 unsigned. It is owner-only, like every grant form, and a general grant that carries `grant` admits
 it with no prompt. A dry run refuses exactly what a write
 refuses and prints the record it would write.
+
+### Lifecycle grant for a placed seat
+
+On a host with a pinned owner and the owner helper, preview the exact grant from the account
+where the seat is placed.
+
+    team grant --placed-seat lead@acme --entity floor --ops init,up,add,remove --dry-run
+
+The preview names the seat's registry agent, pane, permitted operations, declared project roots
+and expiry. Omit `--expires` for no date limit. Use the same line with `--request` to file the owner
+card. After the owner signs it, use `--approval <id>` to spend that answer and publish the grant.
+The account's own approval key cannot issue one.
+
+`init` initializes a new team. `up` starts the team or named seats through the normal launch guards.
+`add` and `remove` cover ordinary seats. The grant remains bound to one machine, account, entity and
+launch identity. Moving the seat, replacing its agent or restarting its process requires a fresh
+grant. An administrator can end it immediately with `sudo team owner-seat revoke-grant <grant-id>`.
+The grant has no trust-editing or grant-management authority.
 
 ### A send grant the owner approves on the owner seat
 

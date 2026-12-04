@@ -1,3 +1,5 @@
+import { placedGrantOpsForRules } from '../permissions/placed-seat-grant-runtime.ts';
+import type { PlacedSeatGrantOp } from '../permissions/placed-seat-grant.ts';
 import { SCRATCH_RULE } from './seat-temp.ts';
 import { homedir } from 'node:os';
 import { isAbsolute, resolve } from 'node:path';
@@ -46,6 +48,7 @@ export interface RulesInput {
   /** Entity name and entity-wide rules (`<entity>.rules` in `entities.yaml`), when present. */
   entity?: string | null;
   entityRules?: readonly string[];
+  placedGrantOps?: readonly PlacedSeatGrantOp[];
   /** Home project ID/name and project-wide rules (`projects.<id>.rules` in `projects.yaml`), when present. */
   project?: string | null;
   projectRules?: readonly string[];
@@ -109,6 +112,9 @@ function ruleSections(input: RulesInput): {
       ? []
       : [`At the end of every turn, run \`team drops --read --seat ${input.seatName ?? '<seat>'}\` and act on what it prints.`]),
     TRUST_RULE[input.origin ?? 'file'],
+    ...(input.entity && input.placedGrantOps && input.placedGrantOps.length > 0
+      ? [`Your placed-seat grant covers ${input.placedGrantOps.map(op => 'team ' + op).join(', ')} for entity ${input.entity}. TeamCLI checks it again on every call.`]
+      : []),
     'In a protected checkout, never switch the branch, reset or commit.',
     SCRATCH_RULE,
   ];
@@ -217,6 +223,7 @@ function rulesInputOf(
   root: string,
   work: WorkSettings | null,
   origin: RulesOrigin,
+  home: string,
 ): { input: RulesInput; delivery: RulesDelivery } {
   const { commits, pullRequests } = team.identity.signature;
   const profile = profileFor(seat.cli);
@@ -226,6 +233,7 @@ function rulesInputOf(
   const input: RulesInput = {
     orchestrator: team.orchestrator,
     entity: work?.entityName ?? team.entity,
+    placedGrantOps: team.entity === null ? [] : placedGrantOpsForRules(home, root, team.entity, seat.name),
     entityRules: work?.entityRules ?? [],
     project: work?.projectName ?? team.inProject ?? null,
     projectRules: work?.projectRules ?? [],
@@ -268,7 +276,7 @@ export function rulesOf(
   home: string = homedir(),
 ): string {
   const resolvedWork = work === undefined ? workSettingsFor(team, root, home) : work;
-  const { input, delivery } = rulesInputOf(team, seat, root, resolvedWork, origin);
+  const { input, delivery } = rulesInputOf(team, seat, root, resolvedWork, origin, home);
   return withSeatBrief(rulesText(input, delivery), seat, root);
 }
 
@@ -318,7 +326,7 @@ export function composedRulesOf(
   home: string = homedir(),
 ): ComposedRuleEntry[] {
   const resolvedWork = work === undefined ? workSettingsFor(team, root, home) : work;
-  const { input } = rulesInputOf(team, seat, root, resolvedWork, origin);
+  const { input } = rulesInputOf(team, seat, root, resolvedWork, origin, home);
   const s = ruleSections(input);
   const out: ComposedRuleEntry[] = [];
   for (const rule of s.own) out.push({ origin: 'system', source: 'team', rule });
@@ -347,7 +355,7 @@ export function formatComposedRules(
   home: string = homedir(),
 ): string {
   const resolvedWork = work === undefined ? workSettingsFor(team, root, home) : work;
-  const { input } = rulesInputOf(team, seat, root, resolvedWork, 'file');
+  const { input } = rulesInputOf(team, seat, root, resolvedWork, 'file', home);
   const s = ruleSections(input);
   const lines: string[] = [];
   if (s.entityRules.length > 0) {

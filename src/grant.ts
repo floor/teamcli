@@ -361,13 +361,32 @@ function pathUnderGranted(grantedRaw: string, root: string, cwd: string, home: s
   return true;
 }
 
+function entityGrantRoots(home: string, entity: string | null): string[] | null {
+  const projects = entityProjectsRoot(home, entity);
+  if (!projects.ok) return null;
+  const roots = entity === null ? [] : [...(declaredRoots(home).get(entity) ?? [])];
+  if (projects.root !== null) roots.push(projects.root);
+  return roots;
+}
+
+/** The read-only snapshot of declared roots an owner may sign for an entity. */
+export function placedGrantRoots(home: string, entity: string): string[] {
+  return [...new Set((entityGrantRoots(home, entity) ?? [])
+    .map(scope => scope.startsWith('~/') ? resolve(home, scope.slice(2)) : scope)
+    .filter(scope => scope.startsWith('/') && pathUnderGranted(scope, scope, scope, home)))].sort();
+}
+
+/** A signed entity grant has no fallback to a sibling folder or a root added after it was signed. */
+export function declaredGrantPathAllowed(home: string, entity: string, root: string, cwd: string, signed: readonly string[]): boolean {
+  return placedGrantRoots(home, entity).some(scope => pathUnderGranted(scope, root, cwd, home))
+    && signed.some(scope => pathUnderGranted(scope, root, cwd, home));
+}
+
 /** Bound a team move or fresh creation to its entity, or to the same registered checkout
  * parent on a host that has no root declarations. This proves paths, never a caller. */
 export function teamDevPathAllowed(home: string, entity: string | null, root: string, cwd: string, prior: string): boolean {
-  const projects = entityProjectsRoot(home, entity);
-  if (!projects.ok) return false;
-  const roots = entity === null ? [] : [...(declaredRoots(home).get(entity) ?? [])];
-  if (projects.root !== null) roots.push(projects.root);
+  const roots = entityGrantRoots(home, entity);
+  if (roots === null) return false;
   if (roots.length > 0) return roots.some((scope) => pathUnderGranted(scope, root, cwd, home));
   const parent = dirname(prior);
   return prior !== root && dirname(root) === parent && noDeclaredProjectScopes(home)

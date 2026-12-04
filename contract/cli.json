@@ -4151,9 +4151,21 @@
         },
         {
           "hidden": false,
+          "name": "--ops",
+          "repeatable": false,
+          "takesValue": true
+        },
+        {
+          "hidden": false,
           "name": "--owner-seat-inbox",
           "repeatable": false,
           "takesValue": false
+        },
+        {
+          "hidden": false,
+          "name": "--placed-seat",
+          "repeatable": false,
+          "takesValue": true
         },
         {
           "hidden": false,
@@ -4275,6 +4287,7 @@
       "usage": [
         "team grant <seat> --scope <act,...> [--dry-run] [--json]",
         "team grant <seat|@team> --capabilities <cap,...> [--scope <path,...>] [--expires <date>] [--name <stem>] [--dry-run] [--json]",
+        "team grant --placed-seat <seat@team> --entity <entity> --ops <init,up,add,remove> [--expires <ISO>] [--dry-run] [--request] [--approval <id>] [--json]",
         "team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] [--dry-run] [--json]",
         "team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] --request [--reason <text>] [--json]",
         "team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] --approval <request-id> [--dry-run] [--json]",

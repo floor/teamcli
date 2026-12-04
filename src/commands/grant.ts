@@ -5,10 +5,12 @@ import { runAddOwnerSignerMode, runAddOwnerSeatMode, runOwnerSeatApproveMode, ru
 import { cleanedIo, type Command, type Io } from '../io.ts';
 import { plainText } from '../launch/plain.ts';
 import { hasJsonFlag, writeJsonError } from '../output/index.ts';
+import { runPlacedSeatGrant } from './grant-placed-seat.ts';
 import { runSendGrant, runStandingGrant } from '../permissions/manage.ts';
 
 export const USAGE = `Usage: team grant <seat> --scope <act,...> [--dry-run] [--json]
        team grant <seat|@team> --capabilities <cap,...> [--scope <path,...>] [--expires <date>] [--name <stem>] [--dry-run] [--json]
+       team grant --placed-seat <seat@team> --entity <entity> --ops <init,up,add,remove> [--expires <ISO>] [--dry-run] [--request] [--approval <id>] [--json]
        team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] [--dry-run] [--json]
        team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] --request [--reason <text>] [--json]
        team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] --approval <request-id> [--dry-run] [--json]
@@ -53,7 +55,7 @@ export default grant;
 export async function runGrant(argv: string[], rawIo: Io, options: AuthorityEditOptions & GrantApprovalOptions = {}): Promise<number> {
   const io = cleanedIo(rawIo);
   const json = hasJsonFlag(argv);
-  const args = readArgs(argv, ['scope', 'capabilities', 'expires', 'name', 'from', 'to', 'client', 'entity', 'public-key', 'seat', 'team', 'via', 'key', 'grant-entity', 'grant-project', 'grant-team', 'execute', 'code', 'approve', 'deny', 'revoke-approval', 'answer', 'approve-as-owner-seat', 'signer', 'type', 'signer-public-key', 'credential-id', 'rp-id', 'assertion', 'at', 'bundle', 'approval', 'reason'], ['dry-run', 'inbox', 'json', 'allow-grant', 'client-request', 'request', 'approvals', 'add-owner-seat', 'owner-seat-inbox', 'add-owner-signer', 'up', 'down', 'send', 'events']);
+  const args = readArgs(argv, ['placed-seat', 'ops', 'scope', 'capabilities', 'expires', 'name', 'from', 'to', 'client', 'entity', 'public-key', 'seat', 'team', 'via', 'key', 'grant-entity', 'grant-project', 'grant-team', 'execute', 'code', 'approve', 'deny', 'revoke-approval', 'answer', 'approve-as-owner-seat', 'signer', 'type', 'signer-public-key', 'credential-id', 'rp-id', 'assertion', 'at', 'bundle', 'approval', 'reason'], ['dry-run', 'inbox', 'json', 'allow-grant', 'client-request', 'request', 'approvals', 'add-owner-seat', 'owner-seat-inbox', 'add-owner-signer', 'up', 'down', 'send', 'events']);
   const dryRun = args.flags.has('dry-run');
   let result: 'ok' | 'refused' | 'invalid';
   const approval: GrantApprovalOptions = {
@@ -62,6 +64,11 @@ export async function runGrant(argv: string[], rawIo: Io, options: AuthorityEdit
     ...(options.ownerSeatStore !== undefined ? { ownerSeatStore: options.ownerSeatStore } : {}),
   };
   const home = options.home ?? homedir();
+  if (args.values['placed-seat'] !== undefined) {
+    const at = options.now;
+    return runPlacedSeatGrant(argv, args, io, { home, ...(at === undefined ? {} : { now: () => at }) });
+  }
+  if (args.values.ops !== undefined) return invocationFailure(rawIo, io, json, '--ops belongs to the --placed-seat form');
   const alone = args.error === undefined && args.rest.length === 0 && args.values.client === undefined;
   if (args.error === undefined && args.values.client === undefined && !args.flags.has('send') && (args.values.approval !== undefined || args.values.reason !== undefined)) {
     return invocationFailure(rawIo, io, json, `--${args.values.approval !== undefined ? 'approval' : 'reason'} belongs to the owner-seat form of --send or a plain --client grant: use --request [--reason <text>], then --approval <request-id>`);

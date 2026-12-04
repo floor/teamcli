@@ -1964,6 +1964,7 @@ Usage:
 
     team grant <seat> --scope <act,...> [--dry-run] [--json]
     team grant <seat|@team> --capabilities <cap,...> [--scope <path,...>] [--expires <date>] [--name <stem>] [--dry-run] [--json]
+    team grant --placed-seat <seat@team> --entity <entity> --ops <init,up,add,remove> [--expires <ISO>] [--dry-run] [--request] [--approval <id>] [--json]
     team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] [--dry-run] [--json]
     team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] --request [--reason <text>] [--json]
     team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] --approval <request-id> [--dry-run] [--json]
@@ -2031,7 +2032,9 @@ Usage:
 | `--json` | no | no | no |
 | `--key` | yes | no | no |
 | `--name` | yes | no | no |
+| `--ops` | yes | no | no |
 | `--owner-seat-inbox` | no | no | no |
+| `--placed-seat` | yes | no | no |
 | `--public-key` | yes | no | no |
 | `--reason` | yes | no | no |
 | `--request` | no | no | no |

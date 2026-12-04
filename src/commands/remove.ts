@@ -1,3 +1,4 @@
+import { placedSeatGrantAdmits } from '../permissions/placed-seat-grant-runtime.ts';
 import { paneHoldsOnlyShell } from '../launch/identity.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -422,7 +423,11 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
   // only when a record exists, so a caller with none reads no clock for it, exactly as `down`
   // asks it. `--keep` is not granted: that run re-signs the approval, so only a lead's `--keep`
   // — a swap, which never edits the file — is the ordinary rule's own.
-  const createGranted = clientRun !== null || charterAdmitted || (verdict.kind !== 'ok'
+  const placedGrant = () => !lead && !args.flags.has('keep') && !args.flags.has('abandon')
+    && args.values.file === undefined && args.values.session === undefined
+    && placedSeatGrantAdmits({ home: sources.home ?? homedir(), io, entity: team.entity, root, cwd: io.cwd, op: 'remove', now: sources.now() });
+  const placedGranted = verdict.kind === 'refused' && placedGrant();
+  const createGranted = placedGranted || clientRun !== null || charterAdmitted || (verdict.kind !== 'ok'
     && !(args.flags.has('keep') && !swap)
     && readEntityCreateGrants(sources.home).length > 0
     && entityGrantAdmits(root, io, { home: sources.home, now: sources.now(), cwd: root }));
@@ -898,6 +903,10 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
     return 1;
   }
   try {
+    if (placedGranted && !placedGrant()) {
+      refuse(io, json, 'remove', { id: 'remove.caller', message: 'the placed-seat grant or its holder changed while planning the removal', repair: null });
+      return 1;
+    }
     // The client's grant, read once more under its own lock immediately before the first effect (the
     // endpoint stop, the pane's exit, the file edit and the state drops all come after), and its audit
     // line written while that lock is held.

@@ -25,6 +25,7 @@ import { readCarriedFile, writeCarriedFile } from '../client/owner-carry.ts';
 import { exportOwnerSeat, fingerprintText, pinOwnerSeat, readOwnerPin } from '../client/owner-pin.ts';
 import { installOwnerState, realInstallSystem, type InstallSystem } from '../client/owner-state-install.ts';
 import { ownerPinCommand } from '../client/owner-pin-path.ts';
+import { PLACED_SEAT_GRANT_ID } from '../permissions/placed-seat-grant.ts';
 import { revokePinnedGrant } from '../client/pinned-grant.ts';
 import { ownerSeatFile, ownerSeatPublicKey, readOwnerSeat, registerOwnerSeat, systemOwnerSeatKeyStore, type OwnerSeatKeyStore } from '../client/owner-seat.ts';
 import { cleanedIo, type Command, type Io } from '../io.ts';
@@ -111,7 +112,7 @@ async function ownerSeatOutcome(argv: string[], rawIo: Io, options: OwnerSeatOpt
     const revoked = revokePinnedGrant(home, id, now());
     if (!revoked.ok) return refuse(revoked.why);
     if (args.flags.has('json')) io.stdout(`${JSON.stringify({ format: 1, status: 'revoked', grant_id: id, already: revoked.already })}\n`);
-    else io.stdout(`general grant ${id} ${revoked.already ? 'was already revoked' : 'revoked'}; every later use is refused\n`);
+    else io.stdout(`${PLACED_SEAT_GRANT_ID.test(id) ? "placed-seat" : "general"} grant ${id} ${revoked.already ? 'was already revoked' : 'revoked'}; every later use is refused\n`);
     return 'done';
   }
 
