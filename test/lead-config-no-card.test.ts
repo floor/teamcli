@@ -208,6 +208,36 @@ function audits(home: string): string[] {
 // --- the lead of its own team ----------------------------------------------------------------
 
 describe('a team record changed without a card', () => {
+  test('the own lead needs no dev warning when only the recorded session answers', async () => {
+    const at = world();
+    const seen: (string | undefined)[] = [];
+    const callerIo = (who: typeof LEAD | typeof WORKER) => {
+      const io = testIo(at.root);
+      io.callerSources = (session) => ({
+        ancestors: () => [{ pid: 40, ppid: 41, name: 'claude' }, { pid: 41, ppid: 1, name: 'herdr' }],
+        env: {},
+        stdinIsTTY: false,
+        agents: () => {
+          seen.push(session);
+          return session === who.session
+            ? [{ pane: who.pane, name: who.name, workspace: 'fixture', agent: 'claude', status: 'working', cwd: null }]
+            : null;
+        },
+        paneRootPid: () => 40,
+      });
+      return io;
+    };
+    const worker = callerIo(WORKER);
+    expect(await runConfig(['set', 'rules', '["worker edit"]'], worker, { home: at.home, now: () => NOW })).toBe(1);
+    expect(worker.err).toContain(CONFIG_LINE);
+    const lead = callerIo(LEAD);
+    expect(await runConfig(['set', 'rules', '["lead edit"]'], lead, { home: at.home, now: () => NOW })).toBe(0);
+    expect(lead.err).toBe('');
+    expect(logOf(at)).not.toContain('dev mode continues');
+    expect(seen).toContain(undefined);
+    expect(seen).toContain(LEAD.session);
+  });
+
   test('the placed lead changes its own team\'s seat as its own team\'s power: no dev-mode warning, no card', async () => {
     const at = world();
     const ran = await config(at, LEAD, 'seats.worker.model', 'Claude Sonnet');
