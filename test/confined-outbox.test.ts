@@ -67,40 +67,43 @@ async function sendThroughOutbox(root: string, dir: string, sources: RelaySource
 }
 
 describe('the confined seat outbox', () => {
-  test('a placed Linux Grok child relays replies through its own outbox even with readable ancestry', async () => {
+  test.each([true, false])('a placed Linux Grok child relays replies (CLI cwd readable: %s)', async (cwdReadable) => {
     const made = world(['drop'], [{ name: 'builder-2', role: 'implementer', cli: 'grok', launch: 'grok' }]);
     try {
       const pane = 'w9:p1';
-      const nodes = [
-        { pid: 40, ppid: 30, group: 40, session: 40, foreground: 41, birth: 2000, name: 'zsh' },
-        { pid: 41, ppid: 40, group: 41, session: 40, foreground: 41, birth: 2022, name: 'bwrap' },
-        { pid: 42, ppid: 41, group: 41, session: 40, foreground: 41, birth: 2027, name: 'grok-1.0.92-lin' },
-      ];
+      // builder-2's measured ancestry and foreground group on Linux. Inside the namespace,
+      // stat returned these identities, but readlink on the Grok process's cwd gave EACCES.
+      const shell = { pid: 1786951, ppid: 158261, group: 1786951, session: 1786951, foreground: 662764, birth: 32292909, name: 'zsh' };
+      const wrapper = { pid: 662764, ppid: shell.pid, group: 662764, session: shell.pid, foreground: 662764, birth: 59189606, name: 'bwrap' };
+      const cli = { pid: 662793, ppid: wrapper.pid, group: wrapper.pid, session: shell.pid, foreground: wrapper.pid, birth: 59189612, name: 'grok-1.0.92-lin' };
+      const nodes = [shell, wrapper, cli];
+      let cliCwd = cwdReadable ? made.root : null;
+      let commandCwd = made.root;
       const grokProcesses: GrokProcessReads = {
         ticks: () => 2040,
         process: (pid) => nodes.find((one) => one.pid === pid) ?? null,
         children: (pid) => nodes.filter((one) => one.ppid === pid).map((one) => one.pid),
-        cwd: () => made.root,
-        realpath: (path) => path,
+        cwd: () => cliCwd,
+        realpath: () => commandCwd,
       };
       updateState(made.dir, (state) => {
         const session = (state.sessions.acme ??= emptySession());
         session.seats['builder-2'] = {
           stage: 'ready', pane, cli: 'grok',
-          launched: { shell: 40, cli: [41, 42], grok: {
-            shell: 40, shellBirth: 2000, after: 2021, cwd: made.root, sandbox: 'team-seat-acme-builder-2',
-            group: 41, groupBirth: 2022, pid: 42, birth: 2027,
+          launched: { shell: shell.pid, cli: [wrapper.pid, cli.pid], grok: {
+            shell: shell.pid, shellBirth: shell.birth, after: 59189586, cwd: made.root, sandbox: 'team-seat-acme-builder-2',
+            group: wrapper.pid, groupBirth: wrapper.birth, pid: cli.pid, birth: cli.birth,
           } },
         };
       });
       const io = testIo(made.root);
       io.env.HERDR_PANE_ID = pane;
       let chain = [...nodes].reverse().map(({ pid, name }) => ({ pid, name }));
-      chain.push({ pid: 30, name: 'herdr' });
+      chain.push({ pid: shell.ppid, name: 'herdr' });
       io.callerSources = () => ({
         ancestors: () => chain,
         agents: () => [{ name: 'builder-2', pane, agent: 'grok', workspace: 'w9', status: 'working', cwd: made.root }],
-        paneRootPid: () => 40,
+        paneRootPid: () => shell.pid,
         env: io.env,
         stdinIsTTY: false,
       });
@@ -124,7 +127,7 @@ describe('the confined seat outbox', () => {
       const outbox = outboxFolder(made.dir, 'acme', 'builder-2', 2)!;
       armHostedGuard(() => null);
       try {
-        await expect(runAsHostedRequest({ peerPid: 51, startPid: 42, currentParent: () => 42 },
+        await expect(runAsHostedRequest({ peerPid: 2836279, startPid: cli.pid, currentParent: () => cli.pid },
           () => relayIfConfined('reply', argv, io, options))).rejects.toBeInstanceOf(HostedFallback);
       } finally {
         expect(disarmHostedGuard().first).toBeNull();
@@ -140,10 +143,19 @@ describe('the confined seat outbox', () => {
       });
       expect(await relayIfConfined('drops', ['--json'], io, options)).toBeNull();
 
-      nodes[2]!.birth++;
+      const savedCwd = cliCwd;
+      cliCwd = `${made.root}-other`;
       expect(await relayIfConfined('reply', argv, io, options)).toBeNull();
-      nodes[2]!.birth--;
-      chain = chain.filter(({ pid }) => pid !== 42);
+      cliCwd = savedCwd;
+      if (!cwdReadable) {
+        commandCwd = `${made.root}-other`;
+        expect(await relayIfConfined('reply', argv, io, options)).toBeNull();
+        commandCwd = made.root;
+      }
+      cli.birth++;
+      expect(await relayIfConfined('reply', argv, io, options)).toBeNull();
+      cli.birth--;
+      chain = chain.filter(({ pid }) => pid !== cli.pid);
       expect(await relayIfConfined('reply', argv, io, options)).toBeNull();
       expect(readdirSync(outbox).filter((file) => file.endsWith('.request.json'))).toEqual([]);
     } finally {
