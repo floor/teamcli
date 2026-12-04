@@ -25,7 +25,7 @@ describe('the temp folder a process answers', () => {
     expect(tempDirOf({ TMPDIR: '/' })).toBe('/');
   });
 
-  test('a pane `team up` starts names no temp folder, so a seat answers the default', () => {
+  test('the terminal host keeps its default even when seat commands set TMPDIR', () => {
     for (const name of TEMP_VARIABLES) expect(SERVER_ENVIRONMENT as readonly string[]).not.toContain(name);
     expect(paneTempDir()).toBe('/tmp');
   });
@@ -63,12 +63,21 @@ describe('the row', () => {
     expect(row?.level).toBe('warn');
     expect(row?.text).toBe(
       "the daemon's temp folder (/home/owner/tmp) is not the seats' (/tmp, the folder a pane started by `team up` gets): " +
-      "the daemon looks for a Claude Code seat's session socket in /home/owner/tmp/cc-socks only, so a send it carries " +
+      "the daemon looks for a Claude Code legacy seat's session socket in /home/owner/tmp/cc-socks, so a send it carries " +
       "reaches such a seat by a later leg; give the daemon and the terminal host's server the same temp folder",
     );
     const measured = tempFolderRow({ daemon: { kind: 'recorded', dir: '/tmp' }, measured: '/run/user/1000', same });
     expect(measured?.level).toBe('warn');
     expect(measured?.text).toContain("not the seats' (/run/user/1000, read in this pane)");
+  });
+
+  test('the private team scratch folder is expected and needs no repair', () => {
+    const home = '/home/owner';
+    const measured = join(home, '.config/team/seat-tmp/0123456789abcdef0123');
+    expect(tempFolderRow({ daemon: { kind: 'recorded', dir: '/tmp' }, home, measured, same })).toEqual({
+      level: 'ok',
+      text: `this seat keeps temporary files in its own folder (${measured})`,
+    });
   });
 
   test('the row names no system facility', () => {

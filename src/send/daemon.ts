@@ -21,6 +21,7 @@ import { chmodSync, fchmodSync, linkSync, mkdirSync, openSync, unlinkSync, write
 import { dialing, socketRuntime } from '../runtime/bun-socket.ts';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { seatSocketDirs, socketOfProcesses } from './address.ts';
 import { relayStage } from './relay-stage.ts';
 import { createHostServer } from '../../packages/relay/host/server.js';
 import { seatNickname } from '../file/sections/seats.ts';
@@ -1152,15 +1153,6 @@ async function findSeatAgent(
   return findSeatAgentOf(() => agents, session, seatName);
 }
 
-function socketOf(host: DaemonHost, processes: PaneProcesses): string | null {
-  const pids = [...processes.foreground, processes.shell].filter((pid, index, all) => all.indexOf(pid) === index);
-  for (const pid of pids) {
-    const path = join(host.socketsDir, `${String(pid)}.sock`);
-    if (existsSync(path)) return path;
-  }
-  return null;
-}
-
 /** The bare-shell guard lives in `src/daemon/seat-live.ts`, shared with the wake child. It is
  *  re-exported here because every existing caller imports it from the send daemon. */
 export { isBareShellPane };
@@ -1935,9 +1927,10 @@ async function executeSocketSend(
     });
     return { v: 1, ok: false, id: msgId, seat: seatName, outcome: 'unreachable', detail: "the pane's processes could not be read" };
   }
-  const socketPath = socketOf(host, processes);
+  const sockets = seatSocketDirs(host.home, root, team.session, seatName, host.socketsDir);
+  const socketPath = socketOfProcesses(processes, sockets);
   if (socketPath === null) {
-    const detail = `no cross-session socket was found for its pane's processes (looked in ${host.socketsDir})`;
+    const detail = `no cross-session socket was found for its pane's processes (looked in ${sockets.join(', ')})`;
     appendHistory(team.project, root, host.home, {
       ts: host.now().toISOString(),
       from,
@@ -1989,7 +1982,7 @@ async function executeSocketSend(
   }
 
   try {
-    const opened = await openReplyListener(host.socketsDir, process.pid);
+    const opened = await openReplyListener(dirname(socketPath), process.pid);
     if (!opened.ok) {
       return { v: 1, ok: false, id: msgId, seat: seatName, outcome: 'refused', detail: `${seatName}: ${opened.reason}` };
     }

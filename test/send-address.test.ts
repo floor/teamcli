@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { setHerdrRun } from '../src/herdr.ts';
+import { prepareSeatTemp, seatTempOf } from '../src/launch/seat-temp.ts';
 import { getAgent, registerAgent, type AgentInit } from '../src/registry/agents.ts';
 import {
   defaultSocketsDir,
@@ -11,6 +12,7 @@ import {
   liveSocketOf,
   paneSocket,
   refreshAgentAddress,
+  seatSocketDirs,
   socketOfProcesses,
   socketPid,
 } from '../src/send/address.ts';
@@ -97,6 +99,25 @@ describe('socketOfProcesses', () => {
     expect(socketOfProcesses(undefined, socks)).toBeNull();
     expect(socketOfProcesses({ shell: 100, foreground: [200] }, socks)).toBeNull();
   });
+});
+
+test('socket discovery includes only the addressed seat’s scratch directory', () => {
+  const root = join(home, 'checkout');
+  mkdirSync(root);
+  const target = prepareSeatTemp(seatTempOf(home, root, 'acme', 'builder-1'));
+  const other = prepareSeatTemp(seatTempOf(home, root, 'acme', 'builder-2'));
+  const targetSockets = join(target, 'cc-socks');
+  const otherSockets = join(other, 'cc-socks');
+  mkdirSync(otherSockets);
+  const processes = { shell: 100, foreground: [200] };
+  sock(200, otherSockets);
+  symlinkSync(otherSockets, targetSockets);
+  expect(socketOfProcesses(processes, seatSocketDirs(home, root, 'acme', 'builder-1', [otherSockets, socks]))).toBeNull();
+
+  rmSync(targetSockets);
+  mkdirSync(targetSockets);
+  const live = sock(200, targetSockets);
+  expect(socketOfProcesses(processes, seatSocketDirs(home, root, 'acme', 'builder-1', socks))).toBe(live);
 });
 
 describe('the two folders discovery walks', () => {

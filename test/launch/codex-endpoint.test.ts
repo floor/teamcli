@@ -350,7 +350,7 @@ describe('ensuring the endpoint', () => {
       const spawned: { config?: string[]; env?: Record<string, string> }[] = [];
       const asked: string[] = [];
       const answer = await ensureCodexEndpoint({
-        dir, session: SESSION, seat: SEAT, pane: 'pane1', config: ['-c', 'sandbox_mode="danger-full-access"'],
+        dir, session: SESSION, seat: SEAT, pane: 'pane1', tempDir: '/state/seat-tmp/worker', config: ['-c', 'sandbox_mode="danger-full-access"'],
         deps: {
           spawn: (input) => { spawned.push({ config: input.config, env: input.env }); listening = true; return { pid: 9031 }; },
           herdrEnv: (session, pane) => { asked.push(`${session} ${pane}`); return { HERDR_ENV: '1', HERDR_SOCKET_PATH: '/h/herdr.sock', HERDR_PANE_ID: pane }; },
@@ -364,7 +364,7 @@ describe('ensuring the endpoint', () => {
       expect(asked).toEqual([`${SESSION} pane1`]);
       expect(spawned).toEqual([{
         config: ['-c', 'sandbox_mode="danger-full-access"'],
-        env: { HERDR_ENV: '1', HERDR_SOCKET_PATH: '/h/herdr.sock', HERDR_PANE_ID: 'pane1' },
+        env: { HERDR_ENV: '1', HERDR_SOCKET_PATH: '/h/herdr.sock', HERDR_PANE_ID: 'pane1', TMPDIR: '/state/seat-tmp/worker' },
       }]);
     } finally {
       rmSync(dir, { recursive: true, force: true });

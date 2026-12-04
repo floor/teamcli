@@ -359,6 +359,12 @@ A lead seat whose process a launcher started draws a note instead — `started b
 cannot tell its process from the one it launched` — and no repair: a lead's seat is never restarted
 or closed alone.
 
+## Temporary folders in the checkout
+
+The check flags untracked top-level directories whose names end in the six-character suffix
+usually made by `mktemp`. If a known seat's working directory is in one, the report names that
+seat. The check leaves the directories in place.
+
 ## A leftover team file
 
 When the team is in the registry and a `.agents/team.yaml` is still in the project, the run

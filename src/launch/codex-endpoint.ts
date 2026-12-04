@@ -816,6 +816,7 @@ export async function ensureCodexEndpoint(
     cwd?: string;
     /** `-c key=value` words from the seat's line (`codexEndpointConfig`). */
     config?: string[];
+    tempDir?: string;
     /** The herdr pane the seat runs in, for the hook environment. */
     pane?: string;
     deps?: CodexEndpointDeps;
@@ -930,7 +931,8 @@ export async function ensureCodexEndpoint(
   // below cannot tell a socket this launch made from one that was already there, so what stood
   // here beforehand decides whether the socket that answers is this call's to take or to leave.
   const before = entryIdentity(socketPath.path);
-  const started = spawn({ url: socketPath.url, ...(input.cwd === undefined ? {} : { cwd: input.cwd }), config, ...(hookEnv === null ? {} : { env: hookEnv }) });
+  const env = input.tempDir === undefined ? hookEnv : { ...hookEnv, TMPDIR: input.tempDir };
+  const started = spawn({ url: socketPath.url, ...(input.cwd === undefined ? {} : { cwd: input.cwd }), config, ...(env === null ? {} : { env }) });
   if (started === null) {
     return { kind: 'unmanaged', why: 'the Codex app-server did not start' };
   }
@@ -1049,7 +1051,7 @@ export async function ensureCodexEndpoint(
  * with the line saying why.
  */
 export async function launchCodexEndpoint(
-  input: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; pane?: string; deps?: CodexEndpointDeps },
+  input: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; pane?: string; tempDir?: string; deps?: CodexEndpointDeps },
 ): Promise<ManagedEndpointRead> {
   if (isPresenceSeatName(input.seat)) {
     try {

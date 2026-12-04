@@ -13,7 +13,7 @@ import { isLeadSeat, relaunchRepair, unidentifiedRepair } from '../file/sections
 import { observedEffort } from '../labels/observe.ts';
 import { usesLauncher } from '../launch/line.ts';
 import type { Agent } from '../registry/agents.ts';
-import { defaultSocketsDirs, socketAddressOf, type SocketAddress } from '../send/address.ts';
+import { defaultSocketsDirs, seatSocketDirs, socketAddressOf, type SocketAddress } from '../send/address.ts';
 import {
   declaredInboundOf, heldSocketPath, inboundIsLive, readHeldSocket, socketHeldReason, socketIneligibleReason,
   type InboundDeclaration,
@@ -1059,7 +1059,7 @@ export function compare(
         dir: route.dir,
         root: route.root,
         session,
-        sockets,
+        sockets: seatSocketDirs(home, route.root, session, row.name, sockets),
       }).reach;
     }
   }

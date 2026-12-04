@@ -79,7 +79,7 @@ import { findTeams, getTeam, readTeams, teamIdOf, type TeamRecord } from '../reg
 import { crossTeamsFor } from '../send/cross-teams.ts';
 import { realSources as realProjectSources, type ProjectSources } from './projects.ts';
 import { livePlacement } from '../send/placement.ts';
-import { socketAddressOf, type SocketAddress } from '../send/address.ts';
+import { seatSocketDirs, socketAddressOf, type SocketAddress } from '../send/address.ts';
 import { admitSend, REMOTE_MAIN_FROM, REMOTE_MAIN_RULE, RULE_SUMMARY, sendGrantFor, senderHeader, teamOf, unverifiedGrantFor, type AdmitContext, type AdmitProjects, type AdmitTeam, type AdmitTeams, type DeclaredSender, type RemoteMainSender, type ReplyContext, type SendSide } from '../send/admit.ts';
 import type { RemoteMainRun } from '../remote-main/route.ts';
 import type { LeadSignerClient } from '../remote-main/lead-signer.ts';
@@ -7535,7 +7535,7 @@ function socketPathFor(host: SendHost, to: Aim, pane: string): SocketAddress | n
   if ('error' in placed || placed.pane !== pane) return null;
   const processes = host.processInfo(to.session, pane);
   if (processes === null) return null;
-  return socketAddressOf(to.address, processes, sockets);
+  return socketAddressOf(to.address, processes, seatSocketDirs(host.home, to.root, to.session, to.seat, sockets));
 }
 
 /** The receiving seat's webhook row, read from its team file: an `Aim` carries the address, not

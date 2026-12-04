@@ -4,6 +4,9 @@
 // search of the quoted command; and a wrapper's own process is not a CLI for readiness.
 // Each scene fails on the release before the fix, where the behaviour differed.
 import { describe, expect, test } from 'bun:test';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { executePlan, type Host } from '../../src/launch/execute.ts';
 import { upPlan, type Step } from '../../src/launch/plan.ts';
 import { recordText } from '../../src/launch/progress.ts';
@@ -36,6 +39,37 @@ function baseHost(over: Partial<Host> = {}): Host {
     ...over,
   };
 }
+
+test('a managed seat gets a private TMPDIR before either process is started', async () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'seat-temp-')));
+  try {
+    const home = join(base, 'home');
+    const root = join(base, 'repo');
+    mkdirSync(home);
+    mkdirSync(root);
+    const runs: string[] = [];
+    let endpointTemp: string | undefined;
+    const steps = upPlan({
+      root, home, session: 'scratch', sessionRunning: true, watchAlive: true, watchLabel: 'Watch', stateDir: join(root, '.agents'),
+      seats: [{ name: 'coder', cli: 'codex', launch: 'codex', cwd: root, label: 'coder',
+        stopped: false, rules: 'Rules.', repairLine: 'repair', codexDaemon: 'on' }],
+    });
+    const step = steps.find((one) => one.do?.do === 'launch');
+    const planned = step?.kind === 'run' ? step.argv.at(-1) : undefined;
+    expect(planned).toContain('TMPDIR=');
+    expect(existsSync(join(home, '.config', 'team', 'seat-tmp'))).toBe(false);
+    await executePlan(steps, 'scratch', baseHost({
+      managedCodexEndpoint: async (input) => {
+        endpointTemp = (input as { tempDir?: string }).tempDir;
+        return { kind: 'up', url: 'unix:///tmp/synthetic.sock', started: true };
+      },
+      paneRun: (_s, _p, command) => { runs.push(command); return true; },
+    }));
+    expect(endpointTemp).toStartWith(join(home, '.config', 'team', 'seat-tmp') + '/');
+    expect(statSync(endpointTemp!).mode & 0o777).toBe(0o700);
+    expect(runs.filter((line) => line.includes('codex'))[0]).toContain(`TMPDIR=${shellQuote(endpointTemp!)}`);
+  } finally { rmSync(base, { recursive: true, force: true }); }
+});
 
 describe('must-fix 4: a refused rules write starts neither endpoint nor command', () => {
   function launcher(write: boolean, carried: boolean) {

@@ -1,17 +1,9 @@
-// Where the machine daemon and the seats keep their temporary files, compared for `team doctor`.
-//
-// A Claude Code seat listens on `<its temp folder>/cc-socks/<pid>.sock`, and the send endpoint the
-// daemon hosts looks for that socket under the daemon's own temp folder alone (src/send/daemon.ts,
-// `socketsDir`). The two folders come from two different starts: the daemon from the system's
-// service manager, the seats from the terminal host's server, which `team up` starts with a clean
-// environment that names no temp folder (`SERVER_ENVIRONMENT` in src/launch/plan.ts). When they
-// differ, a send the daemon carries never finds a seat's socket and reaches it by a later leg.
-//
-// The daemon writes its folder into its state record at its start. A seat's folder is measured
-// when doctor itself runs in one of the terminal host's panes, whose environment the seats share;
-// otherwise it is the folder a process answers when its environment names none.
+// Compare the daemon's temporary folder with a legacy seat's for `team doctor`.
+// Current launches give each seat a separate TeamCLI scratch folder. Socket discovery
+// checks that seat's own folder in addition to the legacy locations.
 import { realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { isSeatTempPath } from './launch/seat-temp.ts';
 
 /** The folder the session sockets sit in, under a temp folder. */
 export const SOCKETS_FOLDER = 'cc-socks';
@@ -30,7 +22,7 @@ export function tempDirOf(env: Readonly<Record<string, string | undefined>>): st
   return '/tmp';
 }
 
-/** The folder a pane `team up` starts gets: its server's environment names no temp folder. */
+/** The fallback for a pane launched without a per-seat temporary folder. */
 export function paneTempDir(): string {
   return tempDirOf({});
 }
@@ -63,6 +55,7 @@ export type TempFolderRow = { level: 'ok' | 'warn' | 'note'; text: string };
 export function tempFolderRow(input: {
   daemon: DaemonTempDir;
   measured?: string;
+  home?: string;
   same?: (a: string, b: string) => boolean;
 }): TempFolderRow | null {
   if (input.daemon.kind === 'none') return null;
@@ -74,6 +67,10 @@ export function tempFolderRow(input: {
   }
   const daemon = input.daemon.dir;
   const seats = input.measured ?? paneTempDir();
+  if (input.measured !== undefined && input.home !== undefined
+    && isSeatTempPath(input.home, seats)) {
+    return { level: 'ok', text: `this seat keeps temporary files in its own folder (${seats})` };
+  }
   const where = input.measured === undefined ? 'the folder a pane started by `team up` gets' : 'read in this pane';
   if ((input.same ?? sameTempFolder)(daemon, seats)) {
     return { level: 'ok', text: `the daemon and the seats keep their temporary files in one folder (${seats})` };
@@ -82,7 +79,7 @@ export function tempFolderRow(input: {
     level: 'warn',
     text:
       `the daemon's temp folder (${daemon}) is not the seats' (${seats}, ${where}): the daemon looks for a Claude Code ` +
-      `seat's session socket in ${join(daemon, SOCKETS_FOLDER)} only, so a send it carries reaches such a seat by a later ` +
+      `legacy seat's session socket in ${join(daemon, SOCKETS_FOLDER)}, so a send it carries reaches such a seat by a later ` +
       'leg; give the daemon and the terminal host\'s server the same temp folder',
   };
 }

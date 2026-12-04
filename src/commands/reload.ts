@@ -80,7 +80,7 @@ import { approvalStanding, type Standing } from '../store/store.ts';
 import { modelDiffers, seatModel, type Running } from '../status/statusline.ts';
 import { ensureSeatLine, registerEnd, registerLaunch } from '../registry/sync.ts';
 import { beginSession } from '../sessions/registry.ts';
-import { refreshAgentAddress } from '../send/address.ts';
+import { refreshAgentAddress, seatSocketDirs } from '../send/address.ts';
 import { watchLabel } from '../watch/pane.ts';
 import { readScreen, stopReading } from '../watch/screen.ts';
 import { realSources as doctorSources } from './doctor.ts';
@@ -812,7 +812,7 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
       ...(launch.codexEndpoint === undefined
         ? {}
         : {
-            managedCodexEndpoint: (endpoint: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; pane?: string }) => launch.codexEndpoint!.managed(endpoint),
+            managedCodexEndpoint: (endpoint: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; pane?: string; tempDir?: string }) => launch.codexEndpoint!.managed(endpoint),
             stopManagedCodexEndpoint: (endpoint: { dir: string; session: string; seat: string }) => launch.codexEndpoint!.stop(endpoint),
             ...(launch.codexEndpoint!.preflight === undefined ? {} : { codexEndpointProblem: (endpoint: { dir: string; session: string; seat: string }) => launch.codexEndpoint!.preflight!(endpoint) }),
           }),
@@ -963,7 +963,7 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
           if ('note' in made) logLine(dir, 'reload', who, made.note, now());
           else {
             // The address: the live session socket this relaunch answers at, recorded on the agent.
-            const refreshed = refreshAgentAddress(sources.home, made.id, patch.pane, session);
+            const refreshed = refreshAgentAddress(sources.home, made.id, patch.pane, session, seatSocketDirs(sources.home, root, session, seat.name));
             if (refreshed.note) logLine(dir, 'reload', who, refreshed.note, now());
           }
         }

@@ -29,6 +29,7 @@ import type { StopOutcome } from './stop-signal.ts';
 import { paneInOwnWorktree, restoreProof, type RestoreWorktree } from './restore-proof.ts';
 import type { CliWatcher } from './cli-hook.ts';
 import { appendOnLaunchLine } from './cli-scope.ts';
+import { prepareSeatTemp, withSeatTemp } from './seat-temp.ts';
 import { withGitIdentity, type GitIdentityLaunch } from './git-identity.ts';
 import { inboxLive } from '../mcp/inbox.ts';
 import { recordCarriedBrief } from './carried-brief.ts';
@@ -123,7 +124,7 @@ export type Host = {
    * when this answers `up`. Absent on a host that starts no endpoint: the seat then launches on
    * its own line and its presence stays unproven.
    */
-  managedCodexEndpoint?(input: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; pane?: string }): Promise<ManagedEndpointRead>;
+  managedCodexEndpoint?(input: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; pane?: string; tempDir?: string }): Promise<ManagedEndpointRead>;
   /** Starts a fresh seat's thread with its standing instructions on its endpoint. The shipped one
    *  speaks the app-server protocol over the socket (`startStandingThread`). */
   standingThread?(input: StandingThreadInput): Promise<StandingThread>;
@@ -1155,12 +1156,14 @@ export async function executePlan(
   const launchedCommands = new Map<string, string>();
   const gitIdentities = new Map<string, GitIdentityLaunch>();
   const typedCommands = new Map<string, string>();
+  const seatTemps = new Map<string, string>();
   const submittedLine = (seat: string, command: string): string | null => {
     const binding = gitIdentities.get(seat);
-    if (binding === undefined) return command;
-    const line = withGitIdentity(command, binding);
-    if (line !== null) typedCommands.set(seat, line);
-    return line;
+    const tempDir = seatTemps.get(seat);
+    const line = tempDir === undefined ? command : withSeatTemp(command, tempDir);
+    const submitted = binding === undefined ? line : withGitIdentity(line, binding);
+    if (submitted !== null && (binding !== undefined || tempDir !== undefined)) typedCommands.set(seat, submitted);
+    return submitted;
   };
   // The seats whose launch this run ran in their own recorded pane (item 7's relaunch). The
   // idle wait that follows reads the line it typed for submission, gives a line still sitting
@@ -2176,6 +2179,16 @@ export async function executePlan(
           }
           if (!guardStart(op)) break;
         }
+        let tempDir: string | undefined;
+        if (op.seatTemp !== undefined) {
+          try {
+            tempDir = prepareSeatTemp(op.seatTemp);
+            seatTemps.set(op.seat, tempDir);
+          } catch (error) {
+            leftOut(op.seat, `its temporary folder was not prepared: ${error instanceof Error ? error.message : String(error)}; nothing was launched`);
+            break;
+          }
+        }
         let command = channelAside.has(op.seat) ? withoutChannel(op.command) : op.command;
         let startedEndpoint = false;
         let attachedEndpoint = false;
@@ -2195,7 +2208,9 @@ export async function executePlan(
         // be written refuses the seat. Nothing is launched without it. The record names the
         // cause and the repair.
         if (op.grokSandbox !== undefined) {
-          const settled = settleGrokSandbox(op.grokSandbox);
+          const settled = settleGrokSandbox(tempDir === undefined ? op.grokSandbox : {
+            ...op.grokSandbox, readWrite: [...op.grokSandbox.readWrite, tempDir],
+          });
           if (!settled.ok) {
             leftOut(op.seat, settled.why);
             break;
@@ -2221,7 +2236,7 @@ export async function executePlan(
           const config = codexEndpointStartConfig(op.command, op.desktopControl !== false);
           const read = host.managedCodexEndpoint === undefined
             ? { kind: 'unmanaged' as const, why: 'this launch starts no managed Codex endpoint' }
-            : await host.managedCodexEndpoint({ dir: op.codexEndpoint.dir, session, seat: op.seat, config, ...(here ? { pane: here.pane } : {}), ...(op.cwd === undefined ? {} : { cwd: op.cwd }) });
+            : await host.managedCodexEndpoint({ dir: op.codexEndpoint.dir, session, seat: op.seat, config, ...(tempDir === undefined ? {} : { tempDir }), ...(here ? { pane: here.pane } : {}), ...(op.cwd === undefined ? {} : { cwd: op.cwd }) });
           if (read.kind === 'up') {
             const model = codexLineModel(command);
             const threadId = namedResumeTarget('codex', command);

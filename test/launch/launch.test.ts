@@ -95,6 +95,7 @@ describe('the rules of a seat', () => {
       'At the end of every turn, run `team drops --read --seat implementer-acme` and act on what it prints.',
       'Never run `team grant`, `team delegate` or `team revoke`, and never edit `trust:` in the team file.',
       'In a protected checkout, never switch the branch, reset or commit.',
+      'Create scratch files only under `$TMPDIR`. Use `mktemp -d "$TMPDIR/name.XXXXXX"`. Never give `mktemp` a relative template.',
       'Run the tests your change touches, not the whole suite.',
       'Your signature in a commit message, as a trailer, in a last paragraph of its own that holds trailers only: Agent: Claude Opus 5.5 · implementer',
       'Your signature in a pull request body, as its last line: **Agent:** Claude Opus 5.5 · implementer',
@@ -138,13 +139,13 @@ describe('the rules of a seat', () => {
       signature: { ...rulesInput.signature, commitPosition: 'last-line' },
       workspace: { mode: 'shared', protected: [] },
     });
-    expect(rules).toHaveLength(8);
-    expect(rules[6]).toStartWith('Your signature in a commit message, as its last line: ');
+    expect(rules).toHaveLength(9);
+    expect(rules[7]).toStartWith('Your signature in a commit message, as its last line: ');
   });
 
   test('are one text, a rule per line', () => {
     const text = rulesText(rulesInput, 'message');
-    expect(text.split('\n')).toHaveLength(12);
+    expect(text.split('\n')).toHaveLength(13);
     expect(text).toStartWith('Rules for this session, from the team file:\n- End every commit');
   });
 

@@ -1,3 +1,4 @@
+import { SCRATCH_RULE } from './seat-temp.ts';
 import { homedir } from 'node:os';
 import { isAbsolute, resolve } from 'node:path';
 import { readFileSync } from 'node:fs';
@@ -109,6 +110,7 @@ function ruleSections(input: RulesInput): {
       : [`At the end of every turn, run \`team drops --read --seat ${input.seatName ?? '<seat>'}\` and act on what it prints.`]),
     TRUST_RULE[input.origin ?? 'file'],
     'In a protected checkout, never switch the branch, reset or commit.',
+    SCRATCH_RULE,
   ];
   const signing = [
     `Your signature in a commit message, ${COMMIT_PLACE[signature.commitPosition]}: ${signature.commit}`,

@@ -1,5 +1,5 @@
 import { paneHoldsOnlyShell } from '../launch/identity.ts';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { auditClientRefusal, authorizeClientRun, clientFormProblem, clientRosterText, verifyClientForm, type ClientRun } from '../client/client-form.ts';
@@ -37,6 +37,7 @@ import { registerEnd } from '../registry/sync.ts';
 import { captureDraft } from '../send/deliver.ts';
 import { boxHoldsOwnExit, closeProblem, endSeatCli, restingStatus, type PaneBinding } from '../launch/stop-guard.ts';
 import { freshAgents, paneStillRunning, realSources as downSources, stateOf, stateOfPane, type DownSources } from './down.ts';
+import { removeSeatTemp, seatTempOf } from '../launch/seat-temp.ts';
 import { removeRulesFile } from '../launch/rules-file.ts';
 import { resetCliHookState } from '../launch/cli-hook.ts';
 import { acquireRunLock, runLockText } from '../launch/run-lock.ts';
@@ -1069,6 +1070,22 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
       );
       if (ended) logLine(dir, 'remove', whoText, ended.note, sources.now());
     }
+    let tempNote: string | null = null;
+    if (!args.flags.has('keep') && !human) {
+      const temp = seatTempOf(home, root, session, name);
+      try {
+        if (existsSync(temp.path)) {
+          const pane = !agent && live && recorded?.pane !== undefined ? sources.processes?.(session, recorded.pane) : undefined;
+          const possiblyRunning = leave || (!agent && live && recorded?.pane !== undefined
+            && (pane == null || !paneHoldsOnlyShell(pane)));
+          if (possiblyRunning) tempNote = `kept its temporary folder at ${temp.path} because the seat's process was not confirmed stopped`;
+          else await removeSeatTemp(temp);
+        }
+      } catch (error) {
+        tempNote = `its temporary folder could not be removed: ${error instanceof Error ? error.message : String(error)}`;
+      }
+      if (tempNote !== null) logLine(dir, 'remove', whoText, `${name}: ${tempNote}`, sources.now());
+    }
     const who = whoText;
     const what = temporary ? `removed temporary ${name}` : swap ? `stopped ${name} for a swap` : args.flags.has('keep') ? `stopped ${name}` : `removed ${name}`;
     logLine(dir, 'remove', who, what, sources.now());
@@ -1080,7 +1097,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
       : left
         ? `${what} (${human ? "the pane is a human's; nothing is typed into it; left running" : `its pane ${left.pane} was left running; nothing was typed`}; ${left.renamed ? `it now reads as ${left.free}` : "it still carries the seat's name"})`
         : what;
-    const closing = [closing0, roster, retireNote].filter((part) => part !== null).join('; ');
+    const closing = [closing0, roster, retireNote, tempNote].filter((part) => part !== null).join('; ');
     if (json) {
       // The status says what the run did; the closing line is the summary.
       writeJson(io, 'team.remove', {

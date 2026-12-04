@@ -25,6 +25,7 @@ import { grokSandboxDenies } from '../../src/launch/grok-sandbox-deny.ts';
 import { acquireSeatLock, seatLockPath } from '../../src/launch/seat-lock.ts';
 
 import { upPlan, type Step } from '../../src/launch/plan.ts';
+import { seatTempOf, type SeatTemp } from '../../src/launch/seat-temp.ts';
 import { writePrivateAtomic } from '../../src/launch/private-file.ts';
 import { gitEnv } from '../helpers.ts';
 
@@ -576,7 +577,7 @@ describe('the plan and the launch', () => {
     expect(existsSync(join(grokHome, 'sandbox.toml'))).toBe(false);
   });
 
-  function execute(sandbox: GrokSandbox, root = sandbox.readWrite[0]!): { runs: string[]; said: string[]; done: Promise<unknown>; existsAtRun: boolean[] } {
+  function execute(sandbox: GrokSandbox, root = sandbox.readWrite[0]!, seatTemp?: SeatTemp): { runs: string[]; said: string[]; done: Promise<unknown>; existsAtRun: boolean[] } {
     const runs: string[] = [];
     const said: string[] = [];
     const existsAtRun: boolean[] = [];
@@ -612,7 +613,7 @@ describe('the plan and the launch', () => {
         do: {
           do: 'launch', seat: 'grok-seat', label: 'grok-seat', cli: 'grok', cwd: root,
           command: `AGENT_UNATTENDED=1 grok ${FLAGS} --sandbox ${sandbox.profile} --rules Rules.`,
-          pane: 'pane-grok', grokSandbox: sandbox,
+          pane: 'pane-grok', grokSandbox: sandbox, ...(seatTemp === undefined ? {} : { seatTemp }),
         },
       },
       { kind: 'skip', text: 'grok-seat: ready', do: { do: 'ready', seat: 'grok-seat', rules: 'option' } },
@@ -665,6 +666,20 @@ describe('the plan and the launch', () => {
     expect(scene.runs).toEqual([]);
     expect(scene.said.join('')).toContain('own worktree');
     expect(readFileSync(sandbox.file, 'utf8')).toBe(before);
+  });
+
+  test('the sandbox grants only the seat’s own temporary folder', async () => {
+    const { home, root, start, sandbox } = world();
+    const temp = seatTempOf(home, root, 'acme', 'grok-seat');
+    const other = seatTempOf(home, root, 'acme', 'other');
+    const scene = execute(sandbox, start, temp);
+    await scene.done;
+    expect(scene.runs[0]).toContain(`TMPDIR=${temp.path}`);
+    const written = Bun.TOML.parse(readFileSync(sandbox.file, 'utf8')) as { profiles: Record<string, { read_write: string[] }> };
+    const grants = written.profiles[sandbox.profile]!.read_write;
+    expect(grants).toContain(temp.path);
+    expect(grants).not.toContain(dirname(temp.path));
+    expect(grants).not.toContain(other.path);
   });
 
   test('the profile is on disk before the pane\'s command runs', async () => {

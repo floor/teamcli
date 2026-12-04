@@ -10,6 +10,7 @@ import { loadTeamFile } from '../../src/file/load.ts';
 import { validateTeamFile } from '../../src/file/validate.ts';
 import { approvalStanding, storePath, writeApproval } from '../../src/store/store.ts';
 import { rulesFileHash, rulesFilePathOf, writeRulesFile } from '../../src/launch/rules-file.ts';
+import { prepareSeatTemp, seatTempOf } from '../../src/launch/seat-temp.ts';
 import { seatLockPath } from '../../src/launch/seat-lock.ts';
 import { writePolicySet } from '../../src/policy/index.ts';
 import type { DownLaunch } from '../../src/commands/down.ts';
@@ -149,6 +150,24 @@ afterEach(() => {
 });
 
 describe('team remove', () => {
+  test('removing a stopped seat cleans its scratch and leaves other seats alone', async () => {
+    const account = realpathSync(mkdtempSync(join(tmpdir(), 'remove-seat-temp-home-')));
+    try {
+      const made = world();
+      const workerTemp = prepareSeatTemp(seatTempOf(account, dir, 'acme', 'worker'));
+      const leadTemp = prepareSeatTemp(seatTempOf(account, dir, 'acme', 'lead'));
+      writeFileSync(join(workerTemp, 'scratch'), 'temporary');
+      const sources = { ...made.sources, home: account, sessionRunning: () => false, standing: () => approvalStanding(dir, home) };
+      const preview = testIo(dir, owner);
+      expect(await runRemove(['worker', '--dry-run'], preview, sources)).toBe(0);
+      expect(existsSync(join(workerTemp, 'scratch'))).toBe(true);
+      const io = testIo(dir, owner);
+      expect(await runRemove(['worker'], io, sources)).toBe(0);
+      expect(existsSync(workerTemp)).toBe(false);
+      expect(existsSync(leadTemp)).toBe(true);
+    } finally { rmSync(account, { recursive: true, force: true }); }
+  });
+
   test('dry run forecasts removal without signaling, writing state or changing the roster', async () => {
     const made = world();
     made.agents.push({ name: 'worker', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'idle', cwd: null });

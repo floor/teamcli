@@ -581,7 +581,8 @@ describe('a managed restart of a seat whose pane still runs the recorded convers
     const command = run.did.runs[0] ?? '';
     expect(command.match(/(?:^|\s)resume(?=\s|$)/g)).toBeNull();
     // A fresh line keeps its own permission words, once each, and attaches as it is.
-    expect(command.startsWith('AGENT_UNATTENDED=1 codex -m gpt-6.1-sol -a never -s danger-full-access -c model_reasoning_effort=high --no-alt-screen -c ')).toBe(true);
+    expect(command).toStartWith('TMPDIR=');
+    expect(command).toContain(' AGENT_UNATTENDED=1 codex -m gpt-6.1-sol -a never -s danger-full-access -c model_reasoning_effort=high --no-alt-screen -c ');
     expect(command.endsWith(`--remote ${ENDPOINT_URL}`)).toBe(true);
     expect(command.match(/(?:^|\s)-a(?=\s|$)/g)).toHaveLength(1);
     expect(command.match(/(?:^|\s)-s(?=\s|$)/g)).toHaveLength(1);

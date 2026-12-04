@@ -253,7 +253,7 @@ test('flag off gives today\'s argv for claude, codex, grok and agy', async () =>
     agy: '--prompt-interactive',
   };
   for (const seat of SEATS) {
-    const command = commands.find((line) => line.startsWith(`AGENT_UNATTENDED=1 ${seat.launch} `));
+    const command = commands.find((line) => line.startsWith('TMPDIR=') && line.includes(` AGENT_UNATTENDED=1 ${seat.launch} `));
     expect(command, seat.name).toBeDefined();
     expect(command).toContain(today[seat.launch]);
     expect(command).not.toContain(seat.binary);
@@ -279,15 +279,16 @@ test('flag on starts claude, codex and agy with the resolver argv plus their pro
   for (const seat of STARTS) {
     const resolved = resolvedCommand(root, home, seat, STARTS, '--from-resolver');
     const prefix = `AGENT_UNATTENDED=1 ${resolved}`;
-    const command = commands.find((line) => line === prefix || line.startsWith(`${prefix} `));
+    const submitted = commands.find((line) => line.startsWith('TMPDIR=') && line.includes(` ${prefix}`));
+    const command = submitted?.slice(submitted.indexOf(' AGENT_UNATTENDED=1 ') + 1);
     expect(command, `${seat.name}\n${io.out}${io.err}`).toBeDefined();
     for (const word of PROFILE_WORDS[seat.launch]) expect(command).toContain(word);
     const line = recorded[seat.name]?.launch_line;
     expect(line, seat.name).toBeDefined();
     expect(line === prefix || line?.startsWith(`${prefix} `)).toBe(true);
     for (const word of PROFILE_WORDS[seat.launch]) expect(line).toContain(word);
-    // The record keeps the line the plan built. The pane runs that line, plus a session id
-    // when the CLI takes one, and check compares the stored line rather than the short launch.
+    // The record keeps the line the plan built. The pane adds its scratch environment and any
+    // CLI session id. Check compares the stored line rather than the short launch.
     expect(command === line || command?.startsWith(`${line} `)).toBe(true);
     expect(line).not.toBe(seat.launch);
   }

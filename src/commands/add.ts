@@ -81,7 +81,7 @@ import { cliWordList, explicitSeatModel, resolveEffortOverride, resolveModelOver
 import { reachProjectionNote, writeReachProjection } from '../reach/projection.ts';
 import { ensureSeatLine, registerEnd, registerLaunch } from '../registry/sync.ts';
 import { beginSession } from '../sessions/registry.ts';
-import { refreshAgentAddress } from '../send/address.ts';
+import { refreshAgentAddress, seatSocketDirs } from '../send/address.ts';
 import { seatSessionName, senderNameModeFor } from '../send/names.ts';
 import { teamIdOf } from '../registry/teams.ts';
 import { emptySession, mintSeatId, readState, carriedStartFolderProblem, keptStartFolder, recordedStartFolder, retireCarriedStartFolder, updateState, withLock, worktreeOf, type SeatState, type SessionState } from '../state.ts';
@@ -2076,7 +2076,7 @@ function hostOf(input: {
     ...(launch.codexEndpoint === undefined
       ? {}
       : {
-          managedCodexEndpoint: (endpoint: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; pane?: string }) => launch.codexEndpoint!.managed(endpoint),
+          managedCodexEndpoint: (endpoint: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; pane?: string; tempDir?: string }) => launch.codexEndpoint!.managed(endpoint),
           stopManagedCodexEndpoint: (endpoint: { dir: string; session: string; seat: string }) => launch.codexEndpoint!.stop(endpoint),
           ...(launch.codexEndpoint!.preflight === undefined ? {} : { codexEndpointProblem: (endpoint: { dir: string; session: string; seat: string }) => launch.codexEndpoint!.preflight!(endpoint) }),
         }),
@@ -2266,7 +2266,7 @@ function hostOf(input: {
           if ('note' in made) logLine(dir, 'add', input.caller, made.note, input.now());
           else {
             // The address: the live session socket this launch answers at, recorded on the agent.
-            const refreshed = refreshAgentAddress(input.home, made.id, patch.pane, session);
+            const refreshed = refreshAgentAddress(input.home, made.id, patch.pane, session, seatSocketDirs(input.home, input.root, session, name));
             if (refreshed.note) logLine(dir, 'add', input.caller, refreshed.note, input.now());
           }
         }
