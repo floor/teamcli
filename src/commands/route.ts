@@ -25,6 +25,7 @@ import { readTeamConfig } from '../file/team-config.ts';
 import type { Command, Io } from '../io.ts';
 import { logLine } from '../log.ts';
 import { teamIdOf } from '../registry/teams.ts';
+import { MAIN_OUTBOX_RULE, mainOutboxRoute, outsideLocalRegistry } from '../remote-main/send-hook.ts';
 import { contextLine, displayPath, hasJsonFlag, renderDryRunPlan, writeJson, writeJsonError, type PlanStep } from '../output/index.ts';
 import { livePlacement } from '../send/placement.ts';
 import { resolveTarget } from '../send/resolve.ts';
@@ -47,13 +48,21 @@ default deny: only an admitted pair is answered, and the rule that admitted it i
 the registry holds no record for is refused: a route hands out a recorded address, and
 \`team up\` or \`team register\` writes the record.
 
+A placed team lead can also resolve the entity's owner-authorized remote main orchestrator
+with \`team route orchestrator@<entity>\`. The answer names the remote seat, team and machine
+and identifies the signed outbox and alarm pull. It supplies no local socket, and confirms
+the route's configuration rather than the receiving machine's reachability.
+
 The route is one record before it is one answer: a line is appended to the receiving project's
 routes.jsonl (beside its messages.jsonl) naming the pair, the rule and the address, and a
 record that cannot be written is a refusal — an address this CLI handed out is accountable.
+For an outbox route the record is kept in the sending project's routes.jsonl.
 --dry-run answers the same, prints its one plan step and writes nothing. The answer opens
 on the team's context line and closes on the resolved address. --json prints one document
 instead of the lines: {seat, agent, recipient_session, cli, pane, address, socket_state,
-native, rule, action_summary}. An existing socket send cannot use is marked ineligible
+native, rule, action_summary}. An outbox answer also has recipient_team, machine and transport
+("main-outbox"), in place of remote agent, recipient_session, cli and pane details.
+An existing socket send cannot use is marked ineligible
 with the same inbound or held-socket reason as send; native names CLI capability alone.
 
 This process never opens, dials or writes to another session's socket: the address is read
@@ -107,7 +116,17 @@ export async function runRoute(argv: string[], io: Io, host: SendHost): Promise<
   // resolved to a declared seat — this command hands out addresses, and a declared seat has
   // none to hand out.
   const resolved = resolveTarget(host.home, spec, io, (session) => host.agents(session));
-  if ('error' in resolved) return refused(io, dir, who, resolved.error, host, report);
+  if ('error' in resolved) {
+    const now = host.now();
+    const parsed = outsideLocalRegistry(host.home, spec, now);
+    const remote = parsed === null ? null : mainOutboxRoute({
+      io, home: host.home, now, spec,
+      ...(host.ownerSeatStore === undefined ? {} : { ownerSeatStore: host.ownerSeatStore }),
+    }, parsed);
+    if (remote === null) return refused(io, dir, who, resolved.error, host, report);
+    if ('refused' in remote) return refused(io, dir, who, remote.refused, host, report);
+    return outboxRoute(io, host, report, remote, args.flags.has('dry-run'));
+  }
 
   const standing = standingOf(dir, judged.session, caller);
   const admission = admissionOf(caller, team, resolved, spec, host.home, fileTeamId, () => host.now(), standing, undefined, undefined, undefined, host);
@@ -191,6 +210,45 @@ export async function runRoute(argv: string[], io: Io, host: SendHost): Promise<
 
 /** The team context every answer opens on: the caller's own file. */
 type TeamContext = { project: string; session: string };
+
+function outboxRoute(
+  io: Io,
+  host: SendHost,
+  report: Report,
+  { claim, from }: Exclude<ReturnType<typeof mainOutboxRoute>, null | { refused: string }>,
+  dryRun: boolean,
+): number {
+  const { project, root, session } = from;
+  const dir = join(root, '.agents');
+  const summary = `${claim.seat}@${claim.team} on machine ${claim.fromMachine}: signed main orchestrator outbox (delivered by alarm pull)`;
+  const plan: PlanStep[] = dryRun ? [{
+    step: 'record', seat: claim.seat, prefix: '+',
+    detail: `append the route to ${join(storePath(project, root, host.home), ROUTES_FILE)}`,
+  }] : [];
+  if (!dryRun) {
+    const written = appendRoute(project, root, host.home, {
+      ts: host.now().toISOString(), from: from.seat, from_id: from.agent,
+      to: claim.seat, team: claim.team, machine: claim.fromMachine, transport: 'main-outbox', rule: MAIN_OUTBOX_RULE,
+    });
+    if (!written.ok) return unrecorded(io, dir, from.seat, written.reason, host, report);
+    logLine(dir, 'route', from.seat, `looked up ${summary}`, host.now());
+  }
+  if (report.json) {
+    writeJson(io, 'team.route', {
+      format: 1, dry_run: dryRun, status: dryRun ? 'dry-run' : 'routed',
+      action_summary: summary, project, session,
+      seat: claim.seat, recipient_team: claim.team, machine: claim.fromMachine, transport: 'main-outbox',
+      address: null, socket_state: 'none', native: false, rule: MAIN_OUTBOX_RULE,
+      ...(dryRun ? { plan } : {}),
+    });
+  } else {
+    io.stdout(`${contextLine(project, session)}\n${summary}\nadmitted by: ${MAIN_OUTBOX_RULE}\n`);
+    if (dryRun) io.stdout(renderDryRunPlan(null, plan).map((line) => `${displayPath(line, host.home)}\n`).join(''));
+  }
+  // exit: route.routed
+  // exit: route.dry-run
+  return 0;
+}
 
 /** Who was routed where: the recipient as the registry named it and herdr placed it. */
 type Routed = { name: string; seat: string; id: string; session: string; cli: string; pane: string };

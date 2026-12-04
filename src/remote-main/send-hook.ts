@@ -14,13 +14,13 @@ import { hostedFallbackPoint, hostedRequest } from '../host/request-scope.ts';
 import { systemOwnerSeatKeyStore, type OwnerSeatKeyStore } from '../client/owner-seat.ts';
 import type { Io } from '../io.ts';
 import { refuse } from '../output/index.ts';
-import { placedCallerTeam } from '../registry/binding.ts';
+import { placedCallerTeam, teamBinding } from '../registry/binding.ts';
 import { findTeams, findTeamsByPreviousName } from '../registry/teams.ts';
 import { parseSpec, type ParsedSpec } from '../send/resolve.ts';
 import { queueMainMessage } from './outbox.ts';
 import type { LeadSignerClient } from './lead-signer.ts';
 import { localLeadSigner } from './lead-client.ts';
-import { verifyRemoteMain } from './record.ts';
+import { verifyRemoteMain, type RemoteMainClaim } from './record.ts';
 import { knownRemoteTeams, LEAD_ROUTE_NOT_CONFIGURED, realRemoteMainRun, remoteRouteOf, remoteSendArgs, reportRemote, type RemoteMainRun } from './route.ts';
 
 export type CrossMachineSend = {
@@ -38,7 +38,7 @@ export type CrossMachineSend = {
   leadSigner?: LeadSignerClient | null;
 };
 
-function outsideLocalRegistry(home: string, spec: string, now: Date): Extract<ParsedSpec, { kind: 'at' }> | null {
+export function outsideLocalRegistry(home: string, spec: string, now: Date): Extract<ParsedSpec, { kind: 'at' }> | null {
   const parsed = parseSpec(spec);
   if ('error' in parsed || parsed.kind !== 'at') return null;
   try {
@@ -71,8 +71,13 @@ export async function crossMachineSend(input: CrossMachineSend): Promise<number 
     const ran = (input.remoteRun ?? realRemoteMainRun)(route.target, remoteSendArgs(route.main, spec, { ...(input.subject === undefined ? {} : { subject: input.subject }), json: input.json }), body);
     return reportRemote(io, 'send', route.node, ran);
   }
-  const legacy = toMainOutbox(input, parsed.target, parsed.scope);
-  if (legacy !== null) return legacy;
+  const mainOutbox = mainOutboxRoute(input, parsed);
+  if (mainOutbox !== null) {
+    // The caller's process supplies the placement; the send host has no standing of its own.
+    hostedFallbackPoint('a send to the main orchestrator of another machine is kept in its outbox by the caller\'s own process');
+    if ('refused' in mainOutbox) return refused(io, input.json, `${mainOutbox.refused}; nothing was sent`);
+    return toMainOutbox(input, mainOutbox);
+  }
   const signer = input.leadSigner === undefined ? localLeadSigner(home) : input.leadSigner;
   const placed = placedCallerTeam(home, io);
   if (placed === null || placed.entity === null) return null;
@@ -101,26 +106,50 @@ export async function crossMachineSend(input: CrossMachineSend): Promise<number 
   return 0;
 }
 
-/** A team lead of this machine writing to the entity's main orchestrator of another machine. */
-function toMainOutbox(input: CrossMachineSend, target: string, scope: string): number | null {
-  const { io, home, now, spec } = input;
+export const MAIN_OUTBOX_RULE = 'a placed team lead sending to the owner-authorized remote main orchestrator';
+
+type MainOutboxRoute = {
+  claim: RemoteMainClaim;
+  from: { seat: string; agent: string; project: string; root: string; session: string };
+};
+
+/** Resolve the signed outbox route for a qualified address the local registry did not answer.
+ *  A checkout identifies the entity for a refusal only. Sending requires a placed lead. */
+export function mainOutboxRoute(
+  { io, home, now, spec, ownerSeatStore }: Pick<CrossMachineSend, 'io' | 'home' | 'now' | 'spec' | 'ownerSeatStore'>,
+  { target, scope }: Extract<ParsedSpec, { kind: 'at' }>,
+): MainOutboxRoute | { refused: string } | null {
+  const alias = target === 'lead' || target === 'orchestrator';
   const placed = placedCallerTeam(home, io);
-  if (placed === null || placed.entity === null) return null;
-  const record = verifyRemoteMain(home, placed.entity, input.ownerSeatStore ?? systemOwnerSeatKeyStore(), now);
-  if (!record.ok) return null;
+  if (placed === null) {
+    if (!alias) return null;
+    const binding = teamBinding(home, io.cwd);
+    return binding.kind === 'bound' && binding.team.entity === scope
+      ? { refused: `${spec}: only a placed team lead can send to the remote main orchestrator` }
+      : null;
+  }
+  if (placed.entity === null) return null;
+  const entityAlias = alias && scope === placed.entity;
+  const record = verifyRemoteMain(home, placed.entity, ownerSeatStore ?? systemOwnerSeatKeyStore(), now);
+  if (!record.ok) return entityAlias ? { refused: `${spec}: ${record.why}` } : null;
   const claim = record.claim;
   const names = (target === claim.seat && scope === claim.team)
-    || ((target === 'lead' || target === 'orchestrator') && (scope === claim.team || scope === claim.entity));
+    || (alias && (scope === claim.team || scope === claim.entity));
   if (!names) return null;
-  hostedFallbackPoint('a send to the main orchestrator of another machine is kept in its outbox by the caller\'s own process');
-  if (input.unsupported !== null) return refused(io, input.json, `${spec} is the main orchestrator on machine ${claim.fromMachine}: ${input.unsupported}; nothing was sent`);
   const caller = callerOf(io, placed.session);
-  const lead = placed.roster.find((entry) => entry.leads === true)?.seat;
-  if (caller.kind !== 'seat' || lead === undefined || caller.name !== lead) {
-    return refused(io, input.json, `${spec} is the entity's main orchestrator on machine ${claim.fromMachine}: a team's lead writes to it, and any seat answers it with team reply; this call is ${describeCaller(caller)}; nothing was sent`);
+  const leads = placed.roster.filter((entry) => entry.leads === true);
+  const lead = leads.length === 1 ? leads[0] : undefined;
+  if (caller.kind !== 'seat' || lead === undefined || caller.name !== lead.seat) {
+    return { refused: `${spec} is the entity's main orchestrator on machine ${claim.fromMachine}: a team's lead writes to it, and any seat answers it with team reply; this call is ${describeCaller(caller)}` };
   }
+  return { claim, from: { seat: caller.name, agent: lead.agent, project: placed.project, root: placed.root, session: placed.session } };
+}
+
+function toMainOutbox(input: CrossMachineSend, { claim, from }: MainOutboxRoute): number {
+  const { io, home, now, spec } = input;
+  if (input.unsupported !== null) return refused(io, input.json, `${spec} is the main orchestrator on machine ${claim.fromMachine}: ${input.unsupported}; nothing was sent`);
   const queued = queueMainMessage(home, {
-    entity: claim.entity, seat: caller.name, project: placed.project, body: input.words.join(' '), at: now.toISOString(),
+    entity: claim.entity, seat: from.seat, project: from.project, body: input.words.join(' '), at: now.toISOString(),
     ...(input.subject === undefined || input.subject === '' ? {} : { subject: input.subject }),
   });
   if (!queued.ok) return refused(io, input.json, `${queued.why}; nothing was sent`);
