@@ -31,6 +31,7 @@ receipt stops the unread reminder for that message; acknowledge only what you ha
 - Don't wait on a timer you set yourself. If you're waiting, tell your lead.
 - Show evidence, not claims: the command and its last line.
 - Keep messages short, because the team shares budgets.
+- Every issue you create (GitHub, Linear or any tracker) ends with your signature line: `Agent: <model> · <role>` (e.g. `Agent: GPT Sol 6.2 · builder`). Model and role only, never a seat nickname, pane, machine or tracker id.
 - Run scripts with their interpreter (`bash x.sh`). Never `chmod`, `sudo`, `rm -rf` or `pkill -f`. If a command is refused, do it the allowed way; never wait for approval.
 
 **Answer every message with `team send`, never your CLI's cross-session SendMessage.** You reach
