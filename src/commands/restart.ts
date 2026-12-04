@@ -111,7 +111,7 @@ import { isShippedLauncher, launcherFieldsOf } from '../launchers/shipped.ts';
 import { progressWriter, type Progress } from '../launch/progress.ts';
 import { withFirstTurn } from '../launch/first-turn.ts';
 import { readLaunchAuth, relaunchLoginProblem, type LaunchAuthCommand } from '../launch/relaunch-login.ts';
-import { rulesFileHash, rulesFileHolds, seatDeliveryOf, typeablePath, writeRulesFile } from '../launch/rules-file.ts';
+import { rulesFileHash, rulesFileHolds, rulesFilePath, seatDeliveryOf, typeablePath, writeRulesFile } from '../launch/rules-file.ts';
 import { inheritedRulesProblem, rulesOf, rulesOriginOf, type RulesOrigin, withRulesProblem } from '../launch/rules.ts';
 import { acquireRunLockWithin, runLockText } from '../launch/run-lock.ts';
 import { logLine } from '../log.ts';
@@ -1252,10 +1252,11 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
 
   // Inspect the target seat's current pane before any preflight or stop.
   let continuitySession = input.command === 'restart' ? (input.continuity ?? input.resume) : undefined;
+  const vibeRules = declared.cli === 'vibe' ? rulesFilePath(team.project, root, home, name) ?? undefined : undefined;
   const inspect = (held: SeatState | undefined, listed: readonly HerdrAgent[],
     records: Readonly<Record<string, SeatState>>) =>
     inspectSeat(root, session, name, declared, held, listed, abandon, owner, sources, input.broken === true,
-      input.command === 'restart', continuitySession, records, codexTrustRetry);
+      input.command === 'restart', continuitySession, records, codexTrustRetry, vibeRules);
   const inspected = inspect(recordedSeat, agents, readState(dir).sessions[session]?.seats ?? {});
   if (inspected.kind === 'replaced') return { kind: 'replaced', takeable: inspected.takeable };
   if (inspected.kind === 'abandon-working') return { kind: 'abandon-working' };
@@ -1768,9 +1769,10 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       // A pane herdr still lists is stopped; one it no longer lists is not typed into, and the
       // old record is cleared below either way.
       let stopped = true;
-      // Only the explicit flag closes without asking. A settings dialog is closed by the guard's own
-      // proof of it; every other reading is a stop by signal.
-      const closesWithoutAsking = abandon && stopObs.where !== 'free';
+      // Explicit abandon and a proved unlisted Vibe pane close without input. A settings dialog
+      // has its own guard; other running seats stop by signal.
+      const closesProvenVibe = stopObs.restoredPane?.closeOnly === true;
+      const closesWithoutAsking = closesProvenVibe || (abandon && stopObs.where !== 'free');
       const closesDialog = (stopObs.settingsDialog === true || stopObs.folderDialog !== undefined) && !abandon;
       // An unnamed pane is the seat's only by its own launch in front: read again right before every
       // effect.
@@ -1783,7 +1785,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       if (!provenNow()) {
         return { kind: 'busy', message: `${name}: its launch is no longer proven in front of ${stopObs.agent?.pane ?? 'its pane'}; left as it is, nothing launched beside it (look at the pane, or close it by hand)${keptAt(draftCopy)}` };
       }
-      if (stopObs.agent && !abandon) {
+      if (stopObs.agent && !abandon && !closesProvenVibe) {
         const stopIo = sources.launch?.stopIo?.(session, stopObs.agent.pane, name);
         binding = bindPane({
           name, pane: stopObs.agent.pane, workspace: stopObs.agent.workspace, stop: stopIo,
@@ -1815,10 +1817,10 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
             if (current?.id !== freshRecorded?.id || current?.presence_binding !== freshRecorded?.presence_binding
               || current?.pane_shell_start !== freshRecorded?.pane_shell_start
               || current?.start_cwd !== freshRecorded?.start_cwd) return false;
-            const fresh = restoredPaneForAbandon(root, session, declared, current, agents, sources, records);
+            const fresh = restoredPaneForAbandon(root, session, declared, current, agents, sources, records, retired.closeOnly ? vibeRules : undefined);
             return fresh !== undefined && fresh.pane === retired.pane && fresh.workspace === retired.workspace
               && fresh.shell === retired.shell && fresh.shellBirth === retired.shellBirth
-              && fresh.cli === retired.cli && fresh.cliBirth === retired.cliBirth
+              && fresh.cli === retired.cli && fresh.cliBirth === retired.cliBirth && fresh.closeOnly === retired.closeOnly
               && launch.closeWorkspace(at, workspace);
           } },
         };
@@ -1845,9 +1847,9 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
             ...(stopObs.proven === undefined || binding?.kind === 'proven' ? {} : { proven: stopObs.proven }),
           },
           keep: false,
-          // `abandon` says "close without asking" here: the caller's explicit flag, never a reading.
+          // The stop plan uses abandon for the guarded close-without-input path.
           abandon: closesWithoutAsking,
-          closeUnasked: abandon,
+          closeUnasked: abandon || closesProvenVibe,
           // A clean exit leaves the pane at its shell and the relaunch below runs there, so the
           // workspace keeps its place in the sidebar instead of moving to the end.
           keepPane: !closesDialog,
@@ -2557,13 +2559,14 @@ type RestoredPane = {
   cli: number;
   cliBirth: number;
   cwd: string;
+  closeOnly?: true;
 };
 
 /** A restored pane can lack an agent entry. Prove its recorded placement independently of
  * herdr's agent detection. The live process is unsigned and must never receive keys or signals. */
 function restoredPaneForAbandon(
   root: string, session: string, declared: Seat, recorded: SeatState | undefined, agents: readonly HerdrAgent[],
-  sources: RestartSources, records: Readonly<Record<string, SeatState>>,
+  sources: RestartSources, records: Readonly<Record<string, SeatState>>, vibeRules?: string,
 ): RestoredPane | undefined {
   if (recorded?.stage !== 'ready' || !recorded.launched || recorded.waiting !== undefined
     || recorded.launch_attempt !== undefined || recorded.pane_shell_start === undefined) return undefined;
@@ -2572,6 +2575,8 @@ function restoredPaneForAbandon(
   if (!pane || !workspace || cwd === undefined) return undefined;
 
   const entries = agents.filter((agent) => agent.pane === pane);
+  const unlistedVibe = declared.cli === 'vibe' && entries.length === 0;
+  if (unlistedVibe && vibeRules === undefined) return undefined;
   if (entries.length > 1 || entries.some((agent) => agent.name !== null || agent.workspace !== workspace
     || (agent.status !== 'idle' && agent.status !== 'done'))) return undefined;
   if (agents.some((agent) => agent.name === declared.name || (agent.workspace === workspace && agent.pane !== pane))
@@ -2589,26 +2594,35 @@ function restoredPaneForAbandon(
   const shellBirth = startOf(process.shell);
   const front = process.foreground.filter((pid) => pid !== process.shell);
   const cli = front[0];
-  if (shellBirth === null || shellBirth === recorded.pane_shell_start || cli === undefined || front.length !== 1) return undefined;
+  if (shellBirth === null || (!unlistedVibe && shellBirth === recorded.pane_shell_start) || cli === undefined || front.length !== 1) return undefined;
   const cliBirth = startOf(cli);
   const names = profileFor(declared.cli)?.processNames ?? [];
   const child = () => {
     const info = (launch.readProcess ?? readWithPs)(cli);
-    return info?.ppid === process.shell && reportedAgentIsCli(info.name, declared.cli, names);
+    if (info?.ppid !== process.shell || !reportedAgentIsCli(info.name, declared.cli, names)) return false;
+    if (!unlistedVibe) return true;
+    // Inspect only the proved Vibe child's arguments, without recording or printing them.
+    const command = sources.commandOf?.(cli);
+    return command !== null && command !== undefined && command.split(/\s+/).includes(vibeRules!);
   };
-  if (cliBirth === null || cliBirth < shellBirth || !child()
+  if (cliBirth === null || cliBirth < shellBirth
+    || (unlistedVibe && recorded.launched.cli_start?.some((birth) => cliBirth < birth)) || !child()
     || entries.some((agent) => agent.agent !== null && !reportedAgentIsCli(agent.agent, declared.cli, names))) return undefined;
   const liveCwd = sources.foregroundCwd?.(session, pane);
   if (!liveCwd || !isAbsolute(liveCwd) || !sameFolderOnDisk(root, cwd, liveCwd)) return undefined;
   const raw = sources.screenText(session, pane, declared.cli);
   const opts = { cwd: liveCwd, home: sources.home };
-  if (!raw || readScreen(declared.cli, raw, opts).kind !== 'idle'
-    || classifyComposer(declared.cli, raw.split('\n'), opts).kind !== 'idle') return undefined;
+  if (!raw) return undefined;
+  const screen = readScreen(declared.cli, raw, opts);
+  if (!(unlistedVibe && screen.kind === 'permission')
+    && (screen.kind !== 'idle' || classifyComposer(declared.cli, raw.split('\n'), opts).kind !== 'idle')) return undefined;
   const still = launch.processInfo?.(session, pane, true);
   const stillFront = still?.foreground.filter((pid) => pid !== process.shell);
+  const stillCwd = sources.foregroundCwd?.(session, pane);
   if (still?.shell !== process.shell || stillFront?.length !== 1 || stillFront[0] !== cli
-    || !child() || startOf(process.shell) !== shellBirth || startOf(cli) !== cliBirth || !alone()) return undefined;
-  return { pane, workspace, shell: process.shell, shellBirth, cli, cliBirth, cwd: liveCwd };
+    || !child() || startOf(process.shell) !== shellBirth || startOf(cli) !== cliBirth || !alone()
+    || !stillCwd || !isAbsolute(stillCwd) || !sameFolderOnDisk(root, cwd, stillCwd)) return undefined;
+  return { pane, workspace, shell: process.shell, shellBirth, cli, cliBirth, cwd: liveCwd, ...(unlistedVibe ? { closeOnly: true as const } : {}) };
 }
 
 type InspectedSeat =
@@ -2678,6 +2692,7 @@ function inspectSeat(
   continuitySession?: string,
   records: Readonly<Record<string, SeatState>> = {},
   codexTrustRetry?: (cwd: string, frame: string) => boolean,
+  vibeRules?: string,
 ): InspectedSeat {
   if (draftCapture && !abandon && recorded?.stage === 'launched'
     && recorded.waiting === undefined && recorded.pane !== undefined && recorded.pane_shell !== undefined && recorded.pane_shell_start !== undefined
@@ -2703,10 +2718,11 @@ function inspectSeat(
     recordedSession: draftCapture ? continuitySession : recorded?.agent_session,
     liveSession: listedOnRecorded?.session,
   });
-  // Taking an unsigned restored process requires explicit abandon and proof of its workspace.
+  // A restored process requires independent workspace proof and explicit abandon, except when
+  // the unlisted Vibe child also proves ownership with its seat-specific rules argument.
   const restoredPane = draftCapture && verdict === 'replaced' && listedOnRecorded === undefined
-    ? restoredPaneForAbandon(root, session, declared, recorded, agents, sources, records) : undefined;
-  if (abandon && restoredPane !== undefined) {
+    ? restoredPaneForAbandon(root, session, declared, recorded, agents, sources, records, vibeRules) : undefined;
+  if (restoredPane !== undefined && (abandon || restoredPane.closeOnly)) {
     return {
       kind: 'ok', where: 'unknown', exitInBox: false, atExitQuestion: false, brokenScreen: false, taken: true,
       agent: { name: null, agent: declared.cli, pane: restoredPane.pane, workspace: restoredPane.workspace, status: 'idle', cwd: restoredPane.cwd },
