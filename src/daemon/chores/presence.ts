@@ -39,6 +39,7 @@ export type ChoresPresencePass = {
     route: ChoresChildRoute,
     input: { at: Date; readings: ChoresPresenceReading[]; slices: ChoresSlices },
   ): Promise<ChoresPresenceOutcome>;
+  publish?(route: ChoresChildRoute, input: { at: Date; slices: ChoresSlices }): Promise<string[]>;
 };
 
 type RootWork = {
@@ -149,10 +150,13 @@ export function createPresencePass(config: ChoresChildConfig): ChoresPresencePas
         }
       }
 
-      if (input.slices.stopping()) {
-        return { proofs, notes: [...notes, 'the presence pass stopped at a slice boundary before the publish step'] };
-      }
-      await input.slices.yield();
+      return { proofs, notes };
+    },
+
+    async publish(route, input): Promise<string[]> {
+      const built = workFor(route);
+      if (built === null || input.slices.stopping()) return [];
+      const notes: string[] = [];
       try {
         const published = await built.publisher(input.at, { slices: input.slices });
         if (published.failed !== null) notes.push(`the publish step failed: ${published.failed}`);
@@ -165,7 +169,7 @@ export function createPresencePass(config: ChoresChildConfig): ChoresPresencePas
         notes.push(`the publish step failed: ${messageOf(error)}`);
       }
 
-      return { proofs, notes };
+      return notes;
     },
   };
 }
