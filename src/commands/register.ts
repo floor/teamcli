@@ -47,13 +47,13 @@ import { hasJsonFlag, refuse, writeJson } from '../output/index.ts';
 import { gateVerdict, rosterOf } from '../permissions/who.ts';
 import { profileFor } from '../profiles/index.ts';
 import { shellQuote, type Profile } from '../profiles/profile.ts';
-import { readAgents } from '../registry/agents.ts';
+import { getAgent, readAgents } from '../registry/agents.ts';
 import { recordedSeatRecord, recordedSeatSession } from '../registry/resume.ts';
 import { registerLaunch } from '../registry/sync.ts';
-import { teamIdOf } from '../registry/teams.ts';
+import { getTeam, teamIdOf } from '../registry/teams.ts';
 import { refreshAgentAddress } from '../send/address.ts';
 import { nativePushBindingFor } from '../send/push.ts';
-import { emptySession, mintSeatId, readState, seatOfFile, updateState, type SeatState, type SessionState as StateSession } from '../state.ts';
+import { emptySession, isSeatId, mintSeatId, readState, seatOfFile, updateState, type SeatState, type SessionState as StateSession } from '../state.ts';
 import { approvalStanding, type Standing } from '../store/store.ts';
 import { readScreen, type Screen } from '../watch/screen.ts';
 
@@ -867,7 +867,16 @@ export async function runRegister(argv: string[], io: Io, sources: RegisterSourc
     // The id the record would carry is this seat's, and only this seat's: the session's read
     // door already gives one seat per id, so the holder left to refuse is a live agent record of
     // this team carrying it under another seat's name. It is never written onto this seat.
-    const carriedId = held.id ?? recorded.retained_seats?.[name]?.id;
+    let carriedId = held.id ?? recorded.retained_seats?.[name]?.id;
+    if (carriedId === undefined && continuity === 'same') {
+      const teamId = teamIdOf(root);
+      const roster = getTeam(sources.home, teamId)?.roster.find((entry) => entry.seat === name);
+      const agent = roster === undefined ? null : getAgent(sources.home, roster.agent);
+      if (agent?.lifecycle === 'running' && agent.reach.team === teamId && agent.reach.seat === name
+        && agent.reach.session === session && agent.reach.pane === pane && isSeatId(agent.seat_handle)) {
+        carriedId = agent.seat_handle;
+      }
+    }
     const holder = carriedId === undefined ? null : handleHolder(sources.home, root, name, carriedId);
     if (carriedId !== undefined && holder !== null) {
       return handleHeldRefused(io, json, name, carriedId, holder);
