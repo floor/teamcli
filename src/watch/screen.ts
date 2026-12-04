@@ -83,7 +83,7 @@ export function screenWord(screen: Screen): 'idle' | 'working' | 'blocked' | 'un
   return 'blocked';
 }
 
-export const GROK_PRIVACY_REPAIR = 'answer Opt out via /privacy and verify the ● Opt out row (OD-20261204-04)';
+export const GROK_PRIVACY_REPAIR = 'answer Opt out via /privacy and verify the ● Opt out row';
 
 export function isGrokPrivacyNotice(screen: Screen): boolean {
   return screen.kind === 'vendor notice' && screen.reason === 'Grok coding data';
