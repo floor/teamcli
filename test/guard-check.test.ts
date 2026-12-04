@@ -221,7 +221,6 @@ seats:
     const out = `${io.out}${io.err}`;
     // The check prints the home as `~`.
     expect(out).toContain(`lead: its command guard runs a retained daemon runtime copy (${copy.replace(home, '~')}), not the installed build`);
-    expect(out).toContain(`lead: its team inbox names a file that is gone (${inbox.replace(home, '~')})`);
-    expect(out).toContain('relaunch this seat: team restart lead');
+    expect(out).toContain(`lead: its team inbox names a file that is gone (${inbox.replace(home, '~')})\n  repair: regenerate the inbox configuration with the stable runner: team restart lead --when-idle\n  who: the team's lead`);
   });
 });

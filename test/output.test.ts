@@ -171,7 +171,7 @@ describe('src/output/ — note collapsing, differences, severity, deprecation, a
   });
 
   test('renderDifference, whoOfDifference, and renderSummary map to the closed 4-value vocabulary', () => {
-    expect(DIFFERENCE_WHO_VALUES).toEqual(['the owner', "the team's lead", 'a grant holder', 'any seat']);
+    expect(DIFFERENCE_WHO_VALUES).toEqual(['the owner', "the team's lead", 'a grant holder', 'any seat', 'nobody']);
     expect(whoFromCommand('up')).toBe("the team's lead");
     expect(whoFromCommand('add')).toBe('the owner');
     expect(whoFromCommand('tempo')).toBe('the owner');

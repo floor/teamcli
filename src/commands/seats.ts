@@ -1,3 +1,4 @@
+import { isLeadSeat } from '../file/sections/lead.ts';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { watchInForceOf } from '../approve/approval.ts';
@@ -433,6 +434,7 @@ export function blindDifferences(
   held = false,
   /** Where the traces are read from; absent is the old carried-forward `last_active` alone. */
   traceSources?: SeatTraceSources,
+  stalePreview = false,
 ): Difference[] {
   const teamId = traceSources === undefined ? undefined : teamIdOf(traceSources.root);
   return seatRegistryRows(team, state, live, comparison, now, true, held, traceSources)
@@ -443,8 +445,10 @@ export function blindDifferences(
         : stateLimitsOf(team, traceSources.home, teamId, row.name);
       return {
         what: `${row.name}: unknown for over ${sayThreshold(limits.blind_after_seconds)} — blind, and it counts as not working`,
-        repair: 'the owner looks at the pane',
-        owner: true,
+        repair: stalePreview && !isLeadSeat(team, row.name)
+          ? `inspect the pane; if the CLI has exited, preview with team remove ${row.name} --abandon --dry-run`
+          : 'inspect the pane and identify what is running',
+        who: "the team's lead",
       };
     });
 }

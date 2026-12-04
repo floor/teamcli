@@ -414,6 +414,7 @@ export function sidebarLayoutDifferences(input: {
   now: Date;
   sidebar: CheckSidebarSources | undefined;
   repairState?: SidebarRepairState;
+  leadCanReload?: boolean;
 }): { differences: Difference[]; tomlBlock: string | null } {
   const { home, root, team, session, now, sidebar, repairState = EMPTY_SIDEBAR_REPAIR } = input;
   if (home === undefined || !isSidebarCheckActive(home, root, team, now, sidebar)) {
@@ -451,7 +452,7 @@ export function sidebarLayoutDifferences(input: {
     differences.push({
       what: item.what,
       repair: 'team check --repair',
-      owner: true,
+      ...(input.leadCanReload ? { who: "the team's lead" as const } : { owner: true as const }),
     });
   }
 

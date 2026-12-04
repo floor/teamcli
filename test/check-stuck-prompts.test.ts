@@ -131,7 +131,7 @@ test('a quota screen is named with the reset time it shows', () => {
   recordSeat('deepseek-acme', 'w3:p1', 'w3', 'claude-code');
   const { out, code } = check();
   expect(out).toContain('difference: deepseek-acme: stuck at a quota prompt (last active 4m ago): resets at 11:00\n');
-  expect(out).toContain('  repair: the owner waits for the reset; team never types into that screen\n');
+  expect(out).toContain('  repair: wait for the reset; team never types into that screen\n  who: nobody\n');
   expect(code).toBe(1);
 });
 
@@ -155,7 +155,7 @@ test('a quota screen is named with the clock it shows, as the screen words it', 
   recordSeat('codex-acme', 'w2:p1', 'w2', 'codex');
   const { out, code } = check();
   expect(out).toContain('difference: codex-acme: stuck at a quota prompt (last active 4m ago): resets at 3:05 PM\n');
-  expect(out).toContain('  repair: the owner waits for the reset; team never types into that screen\n');
+  expect(out).toContain('  repair: wait for the reset; team never types into that screen\n  who: nobody\n');
   expect(code).toBe(1);
 });
 
