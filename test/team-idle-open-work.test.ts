@@ -245,6 +245,25 @@ for (const state of ['clean', 'dirty', 'unpushed', 'local-only', 'published', 'c
   });
 }
 
+test('a live rate-limit choice is a blocked seat and its unread mail is not actionable', async () => {
+  const at = world();
+  writeSignedMail(at, mailFolder(at.root));
+  const climbs: StatusClimb[] = [];
+  const engine = createSeatStatusEngine({
+    team: team(), root: at.root, home: at.home, source: source(),
+    blockingScreens: () => new Map([['worker-1', 'rate-limit choice']]),
+    deliverClimb: (climb) => { climbs.push(climb); return true; },
+  });
+  await engine.observe('lead', 'idle', T0, 'p0', '');
+  await engine.observe('worker-1', 'idle', T0, 'p1', '');
+  await engine.tick(T0);
+  await engine.tick(T0 + 10 * MIN);
+  await engine.tick(T0 + 20 * MIN);
+  expect(idleNotices(climbs)).toHaveLength(1);
+  expect(idleNotices(climbs)[0]?.text).toContain('worker-1 waits at a rate-limit choice');
+  expect(idleNotices(climbs)[0]?.text).not.toContain('worker-1 (unread mail)');
+});
+
 test.each(['token mark', 'account hold'] as const)('a quota-blocked operator’s unread mail does not count as idle open work (%s)', async (held) => {
   const at = world();
   const file = team();

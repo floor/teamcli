@@ -28,12 +28,14 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { chmodSync, mkdirSync, unlinkSync, writeFileSync } from '../host/guarded-fs.ts';
 import { homedir, uptime } from 'node:os';
 import { join } from 'node:path';
-import { agentList, agentStatus, evictHerdrAgentList, evictHerdrPaneProcessInfo, foregroundArgv0, PANE_WINDOW, paneForeground, paneProcessInfoAsync, paneProcesses, paneProcessesOf, paneRead, paneReadAsync, reportDisplayAgent, SIDEBAR_TTL_CAP_MS, workspaceRename, type PaneProcesses } from '../herdr.ts';
+import { agentList, agentStatus, evictHerdrAgentList, evictHerdrPaneProcessInfo, foregroundArgv0, PANE_WINDOW, paneForeground, paneProcessInfoAsync, paneProcesses, paneProcessesOf, paneRead, paneReadAsync, reportDisplayAgent, sendKeyAsync, SIDEBAR_TTL_CAP_MS, workspaceRename, type PaneProcesses } from '../herdr.ts';
 import { sidebarPolicy } from '../settings/sidebar-policy.ts';
 import type { Command, Io } from '../io.ts';
 import { isShellName } from '../launch/cli-scope.ts';
-import { paneHoldsOnlyShell, type TypedPaneSources } from '../launch/identity.ts';
+import { paneHoldsOnlyShell, typedPaneProof, type TypedPaneSources } from '../launch/identity.ts';
 import { linuxGrokProcesses } from '../launch/linux-grok.ts';
+import { acquireSeatLock } from '../launch/seat-lock.ts';
+import { CODEX_MODEL_SWITCH, keepCodexModel } from '../watch/codex-limit-choice.ts';
 import { readProcessParent } from '../process-parent-adapter.ts';
 import { logLine } from '../log.ts';
 import { readBacklogDepth, readQueueDepths } from '../queues.ts';
@@ -75,7 +77,7 @@ import { reportStuckSeats, reportUnreadDrops, wakeUnreadDrops, type MissingRoute
 import { limitContextOf, limitLaunchOf, limitStateOf, readLimitWake } from '../quota/limit-reset.ts';
 import { quotaSeat, accountQuotaHold, observeAccountQuotaTurn, recordAccountQuotaHold } from '../quota/account-hold.ts';
 import { wakeRefusalOf } from '../quota/wake-refusal.ts';
-import { readScreen } from '../watch/screen.ts';
+import { readScreen, type Screen } from '../watch/screen.ts';
 import { dispatchIdleWork, type IdleDispatchResult, type WorkPush } from '../watch/dispatch.ts';
 import type { BrokerWorkSnapshot, BrokerWorkSource } from '../idle_work.ts';
 import { nativeHeldSeats, presenceUnproven, presenceIdleSince, presenceWorkingSince, type PresenceUnproven } from '../watch/idle-work.ts';
@@ -208,6 +210,8 @@ export type WatchSources = {
   processes?(pane: string, session: string): PaneProcesses | null;
   /** The shared typed path's fresh owner readings (src/watch/retry.ts `RetrySources.keyOwner`). */
   keyOwner?: TypedPaneSources;
+  /** The only keys for the measured Codex keep-model chooser. */
+  codexChoiceKey?(pane: string, key: 'down' | 'enter', session: string, options: ChildOptions): Promise<boolean>;
   typeText(pane: string, text: string, session: string): boolean;
   pressEnter(pane: string, session: string): boolean;
   /** One key, spelled as herdr spells it: a delivery that meets unsent text clears the box with
@@ -418,6 +422,17 @@ function readWait(interval: number, cut: boolean, cutPasses: number): number {
   return Math.min(CUT_RETRY_SECONDS * (2 ** shift), interval);
 }
 
+function idleBlockOf(screen: Screen): string | null {
+  switch (screen.kind) {
+    case 'rate limit': return screen.reason === CODEX_MODEL_SWITCH ? 'rate-limit choice' : null;
+    case 'login': return 'sign-in prompt';
+    case 'permission': case 'trust': case 'question': case 'exit question': case 'plan approval':
+    case 'confirmation': case 'vendor notice': case 'feedback survey':
+      return `${screen.kind} prompt`;
+    default: return null;
+  }
+}
+
 /** One extra screen read inside the pass, bounded by what is left of its budget. */
 async function screenRead(sources: WatchSources, gate: ReadGate, pane: string, session: string): Promise<string | null> {
   const call = gate.take();
@@ -507,6 +522,7 @@ export const realWatchSources: WatchSources = {
   typeText: refuseTyping,
   pressEnter: refuseTyping,
   sendKey: refuseTyping,
+  codexChoiceKey: (pane, key, session, options) => sendKeyAsync(pane, key, session, options),
   typedWake: (pane, line, cli, session, options) => deliverTypedWake(herdrTypedWakeHost(session), pane, line, cli, options ?? {}),
   clearWakeLine: (pane, cli, session, lines, options) => clearLeftoverWake(herdrTypedWakeHost(session), pane, cli, lines, options),
   sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
@@ -1134,6 +1150,8 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
   const noticeTimer = dueTimer();
   let nativeHeldNow: ReadonlySet<string> = new Set();
   let quotaScreensNow: ReadonlySet<string> = new Set();
+  let blockingScreensNow: ReadonlyMap<string, string> = new Map();
+  const answeredCodexChoices = new Set<string>();
   let seatPausesNow: ReturnType<typeof readState>['seat_pauses'] = undefined;
   /** The seats whose proven presence says a turn is running, and since when. Replaced with the
    *  hold before every pass that could report a stuck seat. */
@@ -1433,6 +1451,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             nativeHeld: () => nativeHeldNow,
             nativeWorking: () => new Set(workingSinceNow.keys()),
             quotaScreens: () => quotaScreensNow,
+            blockingScreens: () => blockingScreensNow,
             seatPauses: () => seatPausesNow ?? null,
             ...(hosted !== undefined
               ? {
@@ -1446,6 +1465,8 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           });
           const panesBySeat: Record<string, string> = {};
           const quotaScreens = new Set<string>();
+          const blockingScreens = new Map<string, string>();
+          const codexChoices: { seat: string; pane: string }[] = [];
           // The blocked seats' own reads share one allowance per pass.
           let blockedReadsLeftMs = BLOCKED_SCREEN_READS_PER_PASS_MS;
           for (const seat of team.seats) {
@@ -1488,8 +1509,18 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             const frame = rawScreen ?? liveScreen;
             if (frame && agent.status !== 'working') {
               const screen = classifyWith(seat.cli, frame, overrides.profiles);
-              if (screen.kind === 'rate limit' && limitStateOf(seat.cli, frame, screen, limitContextOf(dir, session, seat.name, now)) === 'holds') {
-                quotaScreens.add(seat.name);
+              const prompt = idleBlockOf(screen);
+              if (prompt !== null) blockingScreens.set(seat.name, prompt);
+              if (seat.cli === 'codex' && screen.kind === 'rate limit' && screen.reason === CODEX_MODEL_SWITCH) {
+                if (!seat.parked && seatPausesNow?.[seat.name] === undefined
+                  && agent.pane !== ownPane && !workingSinceNow.has(seat.name) && !answeredCodexChoices.has(agent.pane)) {
+                  codexChoices.push({ seat: seat.name, pane: agent.pane });
+                }
+              } else {
+                if (screen.kind !== 'unknown') answeredCodexChoices.delete(agent.pane);
+                if (screen.kind === 'rate limit' && limitStateOf(seat.cli, frame, screen, limitContextOf(dir, session, seat.name, now)) === 'holds') {
+                  quotaScreens.add(seat.name);
+                }
               }
             }
             if (herdrUnreliable(seat.cli)) {
@@ -1510,8 +1541,41 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           // The notice tick runs before the pass writes token marks. Use the same screens
           // now so a new quota wall cannot be reported as actionable unread work.
           quotaScreensNow = quotaScreens;
+          blockingScreensNow = blockingScreens;
           // A stop during the seats' reads observes and escalates nothing more this pass.
           if (hosted?.signal.aborted !== true) await statusEngine.tick(now);
+          if (!quiet && paceVerified && sources.keyOwner !== undefined && sources.codexChoiceKey !== undefined) {
+            for (const { seat, pane } of codexChoices) {
+              if (gate.left() <= 0 || stopped()) break;
+              const lock = acquireSeatLock(dir, session, seat);
+              if (!('release' in lock)) continue;
+              try {
+                const answered = await keepCodexModel({
+                  read: () => screenRead(sources, gate, pane, session),
+                  owns() {
+                    if (stopped()) return false;
+                    let file: ReturnType<typeof readState>;
+                    try { file = readState(dir); } catch { return false; }
+                    if (file.seat_pauses?.[seat] !== undefined || liveHold(file, sources.now()) !== null) return false;
+                    const held = file.sessions[session]?.seats[seat];
+                    return held?.stage === 'ready' && held.launched?.cli_start !== undefined
+                      && typedPaneProof(held, seat, pane, session, sources.keyOwner!).ok;
+                  },
+                  key: async (key) => {
+                    const options = gate.take();
+                    return options !== null && sources.codexChoiceKey!(pane, key, session, options);
+                  },
+                  settle: () => sources.sleep(100),
+                });
+                if (answered) {
+                  answeredCodexChoices.add(pane);
+                  say(`${seat}: kept its current Codex model at the rate-limit choice`, false);
+                }
+              } finally {
+                lock.release();
+              }
+            }
+          }
           if (hosted !== undefined && sources.home !== undefined) {
             loadHeldClimbs(dir, hostedClimbs);
             if (hostedClimbs.length > 0) await sendHostedClimbs(sources.home, root, team, session, hostedClimbs, dir, sources.now);

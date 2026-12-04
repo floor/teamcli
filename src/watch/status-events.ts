@@ -463,6 +463,8 @@ export type SeatStatusEngineInput = {
   nativeWorking?: () => ReadonlySet<string>;
   /** Active quota screens read this pass, before the watch writes token marks. */
   quotaScreens?: () => ReadonlySet<string>;
+  /** Blocking prompts read in the current pass, including choices that herdr calls idle. */
+  blockingScreens?: () => ReadonlyMap<string, string>;
   /** The watch's current pause reading, shared with dispatch. */
   seatPauses?: () => Readonly<Record<string, PauseRecord>> | null;
   /** Optional assigned-work predicate overriding or supplementing disk checks. */
@@ -872,9 +874,21 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
     // judged by its status: that gate is about typing, not about work.
     const working = input.nativeWorking?.() ?? new Set<string>();
     const shownQuota = input.quotaScreens?.();
+    const shownBlocks = input.blockingScreens?.();
+    const blocked = new Map<string, string>();
     let since = 0;
     const quota = new Set<string>();
     for (const seat of members) {
+      const state = states.get(seat.name)!;
+      const quiet = quietSince.get(seat.name);
+      const prompt = state.status === 'blocked' ? state.promptSpell : undefined;
+      const block = shownBlocks?.get(seat.name)
+        ?? (prompt !== undefined && prompt.prompt !== 'unknown' && prompt.prompt !== 'rate limit' ? `${prompt.prompt} prompt` : undefined);
+      if (block !== undefined && !working.has(seat.name)) {
+        blocked.set(seat.name, block);
+        since = Math.max(since, prompt?.since ?? quiet ?? atMs);
+        continue;
+      }
       const scope = input.root === undefined ? undefined : quotaSeat(input.root, session, seat);
       const refusal = dir === undefined ? undefined : quotaRefusalOf(input.home, scope, heldWakeRefusal(dir, session, seat.name));
       const hold = accountQuotaHold(input.home, scope, atMs) ?? (refusal?.quota === true ? refusal : undefined);
@@ -885,8 +899,6 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
         if (hold !== undefined) since = Math.max(since, hold.since);
         continue;
       }
-      const state = states.get(seat.name)!;
-      const quiet = quietSince.get(seat.name);
       if ((state.status !== 'idle' && state.status !== 'done') || quiet === undefined || working.has(seat.name)) {
         teamIdleEpisode = null;
         return;
@@ -901,14 +913,20 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
     if (teamIdleEpisode.told || atMs - since < team.watch.teamIdle * 1000) return;
     if (input.home === undefined || input.root === undefined || team.orchestrator === '') return;
     const open: string[] = [];
+    let blockedWork = false;
     for (const seat of members) {
       if (quota.has(seat.name)) continue;
       const what = openWorkOfSeat(seat.name, atMs);
-      if (what !== null) open.push(`${seat.name} (${what})`);
+      if (what === null) continue;
+      if (blocked.has(seat.name)) blockedWork = true;
+      else open.push(`${seat.name} (${what})`);
     }
-    if (open.length === 0) return;
-    const word = quota.size === 0 ? 'idle' : 'idle or out of quota';
-    const why = `every seat, the lead included, has been ${word} for ${minutes(atMs - since)} minutes with open work: ${open.join('; ')}`;
+    if (open.length === 0 && !blockedWork) return;
+    const stateWords = ['idle', ...(blocked.size === 0 ? [] : ['blocked']), ...(quota.size === 0 ? [] : ['out of quota'])];
+    const waits = [...blocked].map(([seat, what]) => `${seat} waits at a ${what}`).join(', ');
+    const why = `every seat, the lead included, has been ${stateWords.join(' or ')} for ${minutes(atMs - since)} minutes`
+      + (waits === '' ? '' : `; ${waits}${open.length === 0 ? '' : '; seats'}`)
+      + (open.length === 0 ? '' : ` with open work: ${open.join('; ')}`);
     const outcome = climbUnreadLead({
       home: input.home, root: input.root, project: team.project, seat: team.orchestrator,
       episode: new Date(since).toISOString().replace(/[^0-9A-Za-z]/g, ''), why, at: new Date(atMs).toISOString(),
