@@ -1,3 +1,4 @@
+import { modelCatalogueFor, readModelCatalogue, type ModelCatalogue } from '../config/model-catalogue.ts';
 // Bare `team check`: one answer to "is anything wrong with this team that someone should act on",
 // for the callers who may see it — the owner, a seat of the team, and a pane the team's approved
 // file names (design note §3, §4). It needs no git, it reads, and it changes nothing. The owner's
@@ -189,6 +190,7 @@ export type TeamCheckArgs = {
 // stand in for it: the same reads `status` makes, except that the live read is narrowed to the
 // panes this project's state records for this team's seats (§3.3a).
 export type CheckSources = {
+  modelCatalogue?: ModelCatalogue;
   live(session: string, team: TeamFile, state: SessionState): Live | null;
   branch(path: string): string | null;
   standing(root: string): Standing;
@@ -279,6 +281,7 @@ function heldIn(session: string): ReadonlySet<number> | null {
  * names the seat there. The rest is the same code, not a copy of it.
  */
 export const realCheckSources: CheckSources = {
+  modelCatalogue: readModelCatalogue,
   launchPlace: realLaunchPlace(),
   live(session, team, state) {
     const running = sessionRunning(session);
@@ -603,6 +606,14 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
   }
   const state = whole.sessions[session] ?? emptySession();
   const paneDisplays = readSeatPaneDisplays(session, team, state, live, sources.sidebar);
+  const quiet = devModeActive(io, {
+    ...(sources.home !== undefined ? { home: sources.home } : {}),
+    entity: team.entity,
+    team,
+    root,
+    now: sources.now(),
+  });
+  const pausedSeats = new Set(Object.keys(whole.seat_pauses ?? {}));
   const sidebarChecked = sidebarLayoutDifferences({
     home: sources.home,
     root,
@@ -611,6 +622,7 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
     now: sources.now(),
     sidebar: sources.sidebar,
     repairState: sidebarRepair,
+    leadCanReload: quiet,
   });
   // Live agent CLIs no pane holds any more, read from the state's own launches and from the
   // working folders inside this root. A scene that wires no process source reads no process
@@ -677,19 +689,12 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
     seats: team.seats,
     states: state.seats,
   });
-  const quiet = devModeActive(io, {
-    ...(sources.home !== undefined ? { home: sources.home } : {}),
-    entity: team.entity,
-    team,
-    root,
-    now: sources.now(),
-  });
-  const pausedSeats = new Set(Object.keys(whole.seat_pauses ?? {}));
+  const modelCatalogue = sources.modelCatalogue === undefined ? undefined : modelCatalogueFor(sources.modelCatalogue);
   const comparison = compare(
     team,
     session,
     state,
-    { ...live, limits: (seat) => limitContextOf(dir, session, seat, sources.now().getTime()) },
+    { ...live, ...(modelCatalogue === undefined ? {} : { modelCatalogue }), limits: (seat) => limitContextOf(dir, session, seat, sources.now().getTime()) },
     sources.now(),
     inForce,
     undefined,
@@ -819,7 +824,7 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
     ...(orphans?.differences ?? []),
     // A blind seat — unknown past the blind threshold — counts as not working, and is
     // a must-fix here exactly as it is in `team status`.
-    ...blindDifferences(team, state, live, comparison, sources.now(), liveHold(whole, sources.now()) !== null, { project: team.project, root, home: sources.home, stateDir: dir, session }),
+    ...blindDifferences(team, state, live, comparison, sources.now(), liveHold(whole, sources.now()) !== null, { project: team.project, root, home: sources.home, stateDir: dir, session }, quiet),
     // A daemon endpoint that failed is a difference here too, with its checkout, reason and age;
     // the note above names the daemon's reading, this row is what the check counts.
     ...(sources.daemon !== undefined ? daemonDifferences(sources.daemon, sources.now()) : []),
@@ -1853,10 +1858,10 @@ const STUCK_WORDS: Record<StuckKind, string> = {
   unknown: 'an unrecognised prompt',
 };
 
-const STUCK_REPAIRS: Record<StuckKind, Pick<Difference, 'repair' | 'owner'>> = {
+const STUCK_REPAIRS: Record<StuckKind, Pick<Difference, 'repair' | 'owner' | 'who'>> = {
   permission: { repair: 'its lead answers it in the pane' },
   trust: { repair: 'the owner answers it in the pane', owner: true },
-  quota: { repair: 'the owner waits for the reset; team never types into that screen', owner: true },
+  quota: { repair: 'wait for the reset; team never types into that screen', who: 'nobody' },
   confirm: { repair: 'the owner answers it in the pane, or team down --abandon closes it', owner: true },
   unknown: { repair: 'the owner looks at the pane', owner: true },
 };
@@ -2124,7 +2129,8 @@ function inboxProgramDifferences(team: TeamFile, state: SessionState, live: Live
     });
     for (const path of files) found.push({
       what: `${seat.name}: its team inbox names a file that is gone (${plainLine(path)})`,
-      repair: `relaunch this seat: team restart ${seat.name}`,
+      repair: `regenerate the inbox configuration with the stable runner: team restart ${seat.name} --when-idle`,
+      who: "the team's lead",
     });
   }
   return found;

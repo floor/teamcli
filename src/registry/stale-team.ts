@@ -76,10 +76,10 @@ function isSystemNotice(payload: RecordPayload): boolean {
     || (payload.from === 'daemon' && DAEMON_NOTICE_RULES.has(payload.rule));
 }
 
-function mailProblem(home: string, root: string, activity: (time: unknown) => void, system: SystemMail): string | null {
+function mailProblem(home: string, root: string, activity: (time: unknown) => void, system: SystemMail, onlySeat?: string): string | null {
   let key: ReturnType<typeof messageKeyState> | undefined;
   const folders = (base: string, session: string) => entries(base)
-    .filter((entry) => !entry.name.startsWith('.'))
+    .filter((entry) => !entry.name.startsWith('.') && (onlySeat === undefined || entry.name === onlySeat))
     .flatMap((entry) => {
       if (!entry.isDirectory()) throw new Error(`${base}/${entry.name} is not a seat folder`);
       const dir = join(base, entry.name);
@@ -117,7 +117,7 @@ function mailProblem(home: string, root: string, activity: (time: unknown) => vo
   return null;
 }
 
-function eventActivity(paths: readonly string[], activity: (time: unknown) => void, systemIds: ReadonlySet<string>): string | null {
+function eventActivity(paths: readonly string[], activity: (time: unknown) => void, systemIds: ReadonlySet<string>, onlySeat?: string): string | null {
   const claims = new Map<string, number>();
   for (const path of paths) {
     for (const line of text(path).split('\n')) {
@@ -136,6 +136,7 @@ function eventActivity(paths: readonly string[], activity: (time: unknown) => vo
       if (payload.kind === 'work.claimed' || payload.kind === 'work.done' || payload.kind === 'work.released') {
         const seat = payload.seat ?? payload.from ?? payload.subject;
         if (typeof seat !== 'string') throw new Error(`a work claim in ${path} names no seat`);
+        if (onlySeat !== undefined && seat !== onlySeat) continue;
         const key = `${typeof payload.session === 'string' ? payload.session : ''}\0${seat}`;
         const count = claims.get(key) ?? 0;
         claims.set(key, payload.kind === 'work.claimed' ? count + 1 : Math.max(0, count - 1));
@@ -174,10 +175,10 @@ function untrackedWork(path: string): boolean | null {
   return false;
 }
 
-function worktreeProblem(root: string, recorded: ReadonlySet<string>, base: string | null): string | null {
+function worktreeProblem(root: string, recorded: ReadonlySet<string>, base: string | null, listRepository = true): string | null {
   const paths = new Set(recorded);
   const unborn = new Set<string>();
-  if (present(join(root, '.git')) !== null) {
+  if (listRepository && present(join(root, '.git')) !== null) {
     const listed = git(root, ['worktree', 'list', '--porcelain', '-z']);
     if (listed.code !== 0) return 'Git could not list the worktrees';
     let current: string | null = null;
@@ -189,8 +190,7 @@ function worktreeProblem(root: string, recorded: ReadonlySet<string>, base: stri
     }
   }
   if (paths.size === 0) return null;
-  const remotes = git(root, ['for-each-ref', '--count=1', '--format=%(refname)', 'refs/remotes']);
-  if (remotes.code !== 0) return 'Git could not read the worktrees’ published history';
+  const repositoryRemotes = listRepository ? git(root, ['for-each-ref', '--count=1', '--format=%(refname)', 'refs/remotes']) : undefined;
   for (const path of paths) {
     if (!present(path)?.isDirectory()) return `worktree ${path} could not be inspected`;
     const status = git(path, ['--no-optional-locks', '-c', 'core.fsmonitor=false', 'status', '--porcelain', '--untracked-files=no']);
@@ -198,14 +198,70 @@ function worktreeProblem(root: string, recorded: ReadonlySet<string>, base: stri
     if (status.code !== 0 || untracked === null) return `worktree ${path} could not be inspected`;
     if (status.stdout.trim() !== '' || untracked) return `worktree ${path} has uncommitted files`;
     if (unborn.has(path)) continue;
+    const remotes = repositoryRemotes ?? git(path, ['for-each-ref', '--count=1', '--format=%(refname)', 'refs/remotes']);
+    if (remotes.code !== 0) return 'Git could not read the worktrees’ published history';
     if (remotes.stdout.trim() === '' && (base === null || path === root)) {
       return `worktree ${path} has no published history to compare`;
     }
-    const pending = unpublishedCommits(root, path, ['HEAD'], base, true);
+    const pending = unpublishedCommits(listRepository ? root : path, path, ['HEAD'], base, true);
     if (!pending.ok) return `worktree ${path} could not be compared to its published history`;
     if (pending.commits.length > 0) return `worktree ${path} has unpushed commits`;
   }
   return null;
+}
+
+/** Read only the chosen seat's work. The caller proves terminal and process state separately. */
+export function proveStaleSeatWork(input: {
+  home: string; root: string; dir: string; project: string; session: string; seat: string; cwd?: string;
+}): { ok: true; summary: string } | { ok: false; why: string } {
+  const { home, root, dir, project, session, seat, cwd } = input;
+  const fail = (why: string) => ({ ok: false as const, why });
+  try {
+    const state = readStateShared(dir);
+    const system: SystemMail = { verified: new Set(), unread: new Set() };
+    const mail = mailProblem(home, root, () => {}, system, seat);
+    if (mail !== null) return fail(mail);
+    for (const pending of new Set([nativePendingDir(root), pendingDir(project, root, home)])) {
+      for (const entry of entries(pending)) {
+        if (!entry.name.endsWith('.json')) continue;
+        const id = entry.name.slice(0, -5);
+        if (!entry.isFile() || !messageNameOk(id)) return fail('a pending delivery could not be verified');
+        const read = readPending(project, root, home, id);
+        if (!read.ok) return fail('a pending delivery could not be verified');
+        if (read.record?.to === seat) return fail('an unsettled message delivery remains for the seat');
+      }
+    }
+    const worktrees = new Set<string>();
+    for (const [name, current] of Object.entries(state.sessions)) {
+      const record = current.seats[seat];
+      if (name !== session && record !== undefined) return fail('the seat is also recorded in another session');
+      const claim = current.idle_claims?.[seat];
+      if (record?.temporary?.task || (claim && ('unreadable' in claim || claim.state === 'pending' || claim.state === 'inflight'))) {
+        return fail('the seat has an outstanding work claim');
+      }
+      for (const [key, worktree] of Object.entries(current.worktrees)) {
+        if (worktree.seat === seat || (worktree.seat === undefined && key === seat)) worktrees.add(resolve(root, worktree.path));
+      }
+      for (const folder of [cwd, record?.start_cwd]) {
+        if (folder === undefined) continue;
+        const path = resolve(root, folder);
+        if (path === root) continue;
+        const top = git(path, ['rev-parse', '--show-toplevel']);
+        if (top.code === 0 && top.stdout.trim() !== root) worktrees.add(top.stdout.trim());
+        else if (present(join(path, '.git')) !== null) return fail(`worktree ${path} could not be inspected`);
+      }
+    }
+    for (const path of new Set([join(dir, 'events.jsonl'), eventLogPath(project, root, home)])) {
+      const problem = eventActivity(eventSegments(path), () => {}, system.verified, seat);
+      if (problem !== null) return fail(problem);
+    }
+    const work = worktreeProblem(root, worktrees, null, false);
+    if (work !== null) return fail(work);
+    const notices = system.unread.size === 0 ? '' : `, ignored unread system notices: ${[...system.unread].sort().join(', ')}`;
+    return { ok: true, summary: `no live CLI, no unread human or seat mail, no outstanding claims, no unpublished work${notices}` };
+  } catch (error) {
+    return fail(`stale seat evidence could not be read: ${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 export function proveStaleTeam(input: {

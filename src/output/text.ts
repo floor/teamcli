@@ -46,6 +46,7 @@ export const DIFFERENCE_WHO_VALUES = [
   "the team's lead",
   'a grant holder',
   'any seat',
+  'nobody',
 ] as const;
 
 export type DifferenceWho = (typeof DIFFERENCE_WHO_VALUES)[number];

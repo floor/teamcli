@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runTeamCheck, type CheckSidebarSources } from '../src/check/team.ts';
+import { sidebarLayoutDifferences } from '../src/check/sidebar.ts';
 import { displayAgent, workspaceLabel } from '../src/file/sections/seats.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import {
@@ -304,6 +305,22 @@ describe('sidebar check and --repair (Test 9)', () => {
     expect(after).toContain('row_gap = 2');
     expect(after).toContain('theme = "x"');
     expect(after).not.toContain('row_gap = 1');
+  });
+
+  test('dev mode names the lead for session reload without relabeling host config', () => {
+    const { root, home } = setupWorld({ writeValidConfig: false, recordCurrentReload: false });
+    const parsed = validateTeamFile(TEAM_YAML);
+    if (!parsed.ok) throw new Error('test team did not validate');
+    const session = parsed.team.session;
+    const input = {
+      home, root, team: parsed.team, session, now: NOW,
+      sidebar: { sessions: () => [{ name: session, running: true }] },
+    };
+    const reported = (leadCanReload: boolean) => sidebarLayoutDifferences({ ...input, leadCanReload }).differences;
+    const reload = (leadCanReload: boolean) => reported(leadCanReload).find((row) => row.what.includes('no TeamCLI reload recorded'));
+    expect(reload(false)).toMatchObject({ owner: true });
+    expect(reload(true)).toMatchObject({ repair: 'team check --repair', who: "the team's lead" });
+    expect(reported(true).find((row) => row.what.includes("terminal host's config"))).toMatchObject({ owner: true });
   });
 
   test('per running session: names missing or older reload records (including hand-reloaded), skips current, stopped, and another entity\'s sessions', () => {

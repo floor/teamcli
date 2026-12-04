@@ -36,3 +36,22 @@ export function modelCatalogueFor(read: ModelCatalogue): ModelCatalogue {
     return byAccount.get(key) ?? null;
   };
 }
+
+
+/** An exhaustive listing can prove that a model has no effort-specific IDs. Unread
+ *  listings and models missing from a listing do not prove that the control vanished. */
+export function catalogueHasNoEffort(
+  seat: Seat, model: { model: string; version: string }, catalogue: ModelCatalogue,
+): boolean {
+  if (seat.cli !== 'cursor' && seat.cli !== 'antigravity') return false;
+  const profile = profileFor(seat.cli);
+  if (profile === null) return false;
+  const option = profile.modelFlag('', '').option;
+  const models = catalogue(seat);
+  if (models === null) return false;
+  const matching = models.filter((id) => {
+    const listed = profile.modelOf(`${option} ${id}`);
+    return listed?.model === model.model && listed.version === model.version;
+  });
+  return matching.length > 0 && matching.every((id) => !/-(?:none|minimal|low|medium|high|xhigh|max)(?=(?:-fast)?$)/.test(id));
+}

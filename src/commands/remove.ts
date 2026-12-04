@@ -6,19 +6,20 @@ import { auditClientRefusal, authorizeClientRun, clientFormProblem, clientRoster
 import { KEY_ISOLATION_LINE } from '../client/records.ts';
 import { recordSeatDigestOf, notInForce } from '../approve/approval.ts';
 import { readArgs } from '../args.ts';
-import { anotherPaneRefusal, callerLabel, describeCaller, detachedRefusal, fileOwnerRefusal, isOwner, judgeCallerIn, judgeCallerOf, noPaneRefusal, sessionOwnerRefusal, standingOf, walkCaller, type Caller, type SeatStanding } from '../caller.ts';
+import { anotherPaneRefusal, callerLabel, callerVerdict, describeCaller, detachedRefusal, fileOwnerRefusal, isOwner, judgeCallerIn, judgeCallerOf, noPaneRefusal, sessionOwnerRefusal, standingOf, walkCaller, type Caller, type SeatStanding } from '../caller.ts';
 import { charterGate, passCharterOwner } from '../charter/check.ts';
 import { charterTargetOf } from '../client/owner-action-step.ts';
 import type { OwnerSeatKeyStore } from '../client/owner-seat.ts';
 import { gateVerdict } from '../permissions/who.ts';
 import { delegateGate, logDelegated } from '../delegate.ts';
-import { devModeCallerGate, devModeExpiryNote, devModeFileApproval, devModeOwnerLift, logDevMode, logDevModeState, resolveDevMode } from '../dev_mode.ts';
+import { devModeCallerGate, devModeExpiryNote, devModeFileApproval, devModeOwnerLift, devModeOwnerRoleOf, logDevMode, logDevModeState, resolveDevMode } from '../dev_mode.ts';
 import { isLeadSeat } from '../file/sections/lead.ts';
 import { abandonGateOf, leadsOwnTeamAdmits } from '../leads-authority.ts';
 import { plainLine } from '../launch/plain.ts';
 import { entityGrantAdmits, grantGate, logGranted, readEntityCreateGrants } from '../grant.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import { addressedTeam } from '../registry/binding.ts';
+import { proveStaleSeatWork } from '../registry/stale-team.ts';
 import { launchedTeamFile } from '../file/launched-file.ts';
 import { markStopped, takeOut } from '../file/lines.ts';
 import type { Problem, Seat } from '../file/types.ts';
@@ -80,7 +81,7 @@ export const realSources: RemoveSources = {
   foregroundCwd: (session, pane) => paneForegroundCwd(pane, aim(session)),
 };
 
-export const USAGE = 'Usage: team remove <name> [--dry-run] [--keep] [--abandon] [--session <name>] [--file <path>] [--json]\n       team remove <name> --client <grant-file> --key <client-key> --team <team> [--dry-run] [--json]\n\nThe --client form is for a client with no terminal that the owner signed a manager bundle grant carrying remove for one team (team grant --client <id> --entity <entity> --public-key <file> --team <team> --bundle manager --request): it removes a seat of that one team, as signed, and nothing else. It never prompts, is never the owner, and takes no --keep, --abandon, --file or --session. It never removes a human\'s pane, the orchestrator or the operator.\n\nExits 0 when the seat is removed (or stopped for a swap) or the dry-run plan is printed, 1 when removal is refused or fails, 2 when the invocation or team file can\'t be read.\n';
+export const USAGE = 'Usage: team remove <name> [--dry-run] [--keep] [--abandon] [--session <name>] [--file <path>] [--json]\n       team remove <name> --client <grant-file> --key <client-key> --team <team> [--dry-run] [--json]\n\nThe --client form is for a client with no terminal that the owner signed a manager bundle grant carrying remove for one team (team grant --client <id> --entity <entity> --public-key <file> --team <team> --bundle manager --request): it removes a seat of that one team, as signed, and nothing else. It never prompts, is never the owner, and takes no --keep, --abandon, --file or --session. It never removes a human\'s pane, the orchestrator or the operator.\n\nIn development mode a placed team lead may use --abandon for a stale ordinary seat after proving it has no live CLI, unread human or seat mail, outstanding claims or unpublished work. This removes its record without closing a pane or signalling a process. Use --dry-run to display the proof.\n\nExits 0 when the seat is removed (or stopped for a swap) or the dry-run plan is printed, 1 when removal is refused or fails, 2 when the invocation or team file can\'t be read.\n';
 
 /** The gate's refusal as this command prints it: the verdict's own sentence behind the prefix,
  *  and the verdict's own contract row under `--json`. Both delegate branches print it — the
@@ -485,10 +486,15 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
     return 1;
   }
   const abandon = args.flags.has('abandon');
-  // Abandon is the owner's. The leads door refuses it, so a placed lead reaches the refusal
-  // below. The owner does not enter this check.
+  // Only a placed team lead may attempt the scoped dev-mode proof. This path never
+  // stops a process or closes a pane. The existing owner's abandon remains separate.
+  const staleLead = abandon && !ownerRun && !lead && !args.flags.has('keep') && dev.on
+    && delegatePane === null && clientRun === null && io.general === undefined
+    && caller.kind === 'seat' && !caller.confined && devModeOwnerRoleOf(caller.name, team) === 'lead'
+    && callerVerdict(caller, caller.name, standingOf(dir, session, caller)).kind === 'ok'
+    && !team.seats.some((seat) => seat.name === name && seat.human);
   const abandonLogs = !(name === team.operator && name !== team.orchestrator);
-  if (abandon && !ownerRun && (name === team.orchestrator || leadsOwnTeamAdmits({
+  if (abandon && !ownerRun && !staleLead && (name === team.orchestrator || leadsOwnTeamAdmits({
     caller,
     team,
     at: standingOf(dir, session, caller),
@@ -691,7 +697,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
     // exit: remove.ambiguous
     return 1;
   }
-  const agent = listed[0];
+  const agent = staleLead ? undefined : listed[0];
   const cli = copySeat?.cli ?? '';
   // A human's pane is never typed into: no exit line, no key, and no close. The removal takes
   // the seat out of the file and leaves the pane running, saying why in `down`'s words.
@@ -807,7 +813,56 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
     return true;
   };
 
+  const staleProof = () => {
+    const fail = (why: string) => ({ ok: false as const, why });
+    if (caller.kind !== 'seat' || callerVerdict(caller, caller.name, standingOf(dir, session, caller)).kind !== 'ok') {
+      return fail('the lead is no longer placed');
+    }
+    const current = readState(dir).sessions[session]?.seats[name];
+    const running = sources.sessionRunning(session);
+    const currentAgents = running === true ? sources.agents(session) : [];
+    if (running === null || currentAgents === null) return fail('terminal session could not be read');
+    const named = currentAgents.filter((item) => item.name === name);
+    if (named.some((item) => item.pane !== current?.pane) || named.length > 1) return fail('a live agent is listed on an unproven pane');
+    if (current?.codex_endpoint !== undefined) return fail('a managed endpoint is still recorded');
+    if (current?.launched?.cli.some((pid, index) => {
+      if (!sources.alive(pid)) return false;
+      const birth = sources.startOf?.(pid);
+      const recordedBirth = current.launched?.cli_start?.[index];
+      return birth == null || recordedBirth === undefined || birth === recordedBirth;
+    }) || (current?.launched?.grok !== undefined && sources.alive(current.launched.grok.pid))) {
+      return fail('a recorded live process remains');
+    }
+    if (running && current?.pane !== undefined) {
+      const reading = sources.processes?.(session, current.pane);
+      if (reading == null) {
+        const panes = current.workspace === undefined ? null : sources.workspacePanes?.(session, current.workspace);
+        if (!panes || panes.includes(current.pane) || named.length !== 0) return fail('the recorded pane could not be proven empty');
+      } else if (!paneHoldsOnlyShell(reading)) {
+        return fail('a live process remains in the recorded pane');
+      }
+    }
+    return proveStaleSeatWork({ home, root, dir, project: team.project, session, seat: name,
+      ...(declared === undefined ? {} : { cwd: declared.cwd }) });
+  };
+  const requireStaleProof = (): boolean => {
+    const proof = staleProof();
+    if (!proof.ok) {
+      refuse(io, json, 'remove', { id: 'remove.stale-proof', message: `${name}: stale seat proof refused: ${proof.why}`, repair: null });
+      return false;
+    }
+    const line = `warning: ${name}: dev mode admits stale seat abandon (${proof.summary})`;
+    if (json) collect(line);
+    else noteIo.stderr(`${line}\n`);
+    if (!dry) logDevMode(dir, 'remove', whoText, line, sources.now());
+    return true;
+  };
+
   if (dry) {
+    if (staleLead && !requireStaleProof()) {
+      // exit: remove.stale-proof
+      return 1;
+    }
     if (refusesUnnamedProcess()) {
       // exit: remove.still-running
       return 1;
@@ -853,6 +908,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
         return clientRefused(plainLine(stood));
       }
     }
+    if (staleLead && !requireStaleProof()) return 1;
     if (refusesUnnamedProcess()) return 1;
     // A seat herdr no longer lists has no CLI left to stop, but the endpoint its launch started
     // may still be alive. It is stopped before the file and state are written; a stop that
@@ -922,7 +978,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
     // workspace is about to go: the sweep closes that workspace now, from a fresh reading of
     // it, while the record still names the pane. A human's declaration leaves both alone, and
     // a stopped seat's own close already closed what it made.
-    if (live && !agent && !human && recorded?.workspace !== undefined) {
+    if (!staleLead && live && !agent && !human && recorded?.workspace !== undefined) {
       await sweepVacated({
         io: noteIo,
         dir,
@@ -951,7 +1007,8 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
               : charterAdmitted ? 'charter'
                 : delegatePane !== null ? 'delegate:remove'
                   : createGranted ? 'standing-create-grant'
-                    : verdict.kind !== 'ok' ? 'dev-mode:caller' : 'owner-or-leads',
+                    : staleLead ? 'dev-mode:stale-seat-abandon'
+                      : verdict.kind !== 'ok' ? 'dev-mode:caller' : 'owner-or-leads',
             ...(clientRun !== null ? { client: clientRun.grant.clientId } : io.general !== undefined ? { client: io.general.clientId } : {}),
           },
         };

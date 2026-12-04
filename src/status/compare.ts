@@ -1,3 +1,4 @@
+import { catalogueHasNoEffort, type ModelCatalogue } from '../config/model-catalogue.ts';
 import { WATCH_MISSING_REPAIR } from '../daemon/watch_display.ts';
 import { homedir } from 'node:os';
 import { declaredModel } from '../file/model.ts';
@@ -42,6 +43,7 @@ import { launchModelWhenUnread, modelDiffers, recordSignedModel, runningModel, s
 // `foreground` is the same pane reading's argv0 names, where they could be read: one
 // `pane process-info` answers both maps, so a pass asks once for a pane.
 export type Live = {
+  modelCatalogue?: ModelCatalogue;
   running: boolean;
   agents: HerdrAgent[];
   workspaces: HerdrWorkspace[];
@@ -1336,8 +1338,18 @@ function modelOf(
   // When the file declares no effort, a seen word is not a drift. When only the effort drifts,
   // the line names the effort alone so it never echoes the model in another word order.
   const seen = observedEffort(seat.cli, screen);
+  const { model: runningModel, version: runningVersion } = running;
   const modelDrifts = modelDiffers(running, seat);
-  const effortDrifts = seen !== undefined && seat.effort !== undefined && seen !== seat.effort;
+  const noEffort = seat.effort !== undefined && (seen === undefined || seen === 'none') && !modelDrifts
+    && live.modelCatalogue !== undefined && catalogueHasNoEffort(seat, running, live.modelCatalogue);
+  if (noEffort) {
+    differences.push({
+      what: `${seat.name}: ${seat.vendor} lists no effort setting for ${runningModel} ${runningVersion}; the record still sets ${seat.effort}`,
+      repair: `team config unset seats.${seat.name}.effort`,
+      ...(developmentDriftRepair ? { who: "the team's lead" } : { owner: true }),
+    });
+  }
+  const effortDrifts = !noEffort && seen !== undefined && seat.effort !== undefined && seen !== seat.effort;
   if (!modelDrifts && !effortDrifts) return seat.display;
   const declared = declaredModel(seat);
   const observed = `${running.model} ${running.version}${seen ? ` ${seen}` : ''}`;

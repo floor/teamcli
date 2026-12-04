@@ -253,6 +253,7 @@ test('a style sequence around the reset time is removed from the quota line in t
   const doc = JSON.parse(json.out) as { differences: Array<Record<string, unknown>> };
   const row = doc.differences.find((candidate) => String(candidate.what).includes('stuck at a quota prompt'));
   expect(row?.what).toBe('deepseek-acme: stuck at a quota prompt (last active 4m ago): resets at 11:00');
+  expect(row?.who).toBe('nobody');
 });
 
 // Two held seats on one pass: each line names its own seat once, and neither keeps the watch's
