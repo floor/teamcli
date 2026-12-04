@@ -25,7 +25,7 @@ import { readTeamText, writeTeamText } from '../file/team-text.ts';
 import { validateTeamFile } from '../file/validate.ts';
 import { autoNamedText, claimNames, namesAutoOf, unnamedSeat, withNamingLock } from '../registry/names.ts';
 import { leftoverNote, readTeamConfig } from '../file/team-config.ts';
-import { bootstrapRecordProblem, teamBootstrapOf } from '../config/team-bootstrap.ts';
+import { bootstrapRecordProblem, freshTeamBootstrapLaunchOf, teamBootstrapLaunchOf } from '../config/team-bootstrap.ts';
 import { importForUp } from '../file/team-import.ts';
 import { derivedTrust, migrationText } from '../file/migrate.ts';
 import { insideTrust, isLegacyTrust, isMigratedTrust } from '../file/paths.ts';
@@ -3022,11 +3022,11 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     rule = verdictOf(judged.caller, standingOf(gateDir, judged.session, judged.caller));
   }
   const ordinaryAdmitted = mayLaunchSeats(walked) || rule?.kind === 'ok';
-  const caller = internal?.caller ?? judged?.caller ?? callerOf(io);
+  let caller = internal?.caller ?? judged?.caller ?? callerOf(io);
   // The pane this run's command stands in, with the session it belongs to (pane ids are per
   // session): its placement, else the terminal host's own hints. No repair exits or closes it.
   // A pane whose session cannot be told is `session: null`, and held as possibly this one.
-  const restoreCaller = callerPaneIdentity(caller, io.env);
+  let restoreCaller = callerPaneIdentity(caller, io.env);
   // The two fallbacks are used only where the map refused. A gate refusal replaces the ordinary
   // caller refusal; a passed one makes the run the gate's, and its audit line is written where
   // the run has effects — never beside the map's own admission.
@@ -3168,22 +3168,32 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     createGranted ||
     clientUp !== null;
 
-  const bootstrapManaged = !named && internal === undefined && getTeam(sources.home, teamIdOf(root))?.bootstrap !== undefined;
-  const bootstrap = bootstrapManaged
-    ? teamBootstrapOf({ home: sources.home, root, team }, io) : null;
+  const bootstrapRecord = !named && internal === undefined ? getTeam(sources.home, teamIdOf(root)) : null;
+  const bootstrapManaged = bootstrapRecord?.bootstrap !== undefined;
   const bootstrapRefusal = (message: string): number => {
     refuse(io, json, 'up', { id: 'up.placement', message: plainText(message), repair: null });
     return 1;
   };
-  if (bootstrapManaged) {
-    if (bootstrap === null) return bootstrapRefusal(placementRefusal(caller));
+  const bootstrapInput = { home: sources.home, root, team, text: loaded.text, now: sources.now?.() ?? new Date() };
+  const firstFile = !named && internal === undefined && bootstrapRecord === null && loaded.source === 'team-file';
+  const bootstrapCheck = bootstrapManaged
+    ? teamBootstrapLaunchOf(bootstrapInput, io)
+    : firstFile ? freshTeamBootstrapLaunchOf(bootstrapInput, io) : null;
+  if (bootstrapCheck !== null && 'why' in bootstrapCheck) return bootstrapRefusal(bootstrapCheck.why);
+  const bootstrapLaunch = bootstrapCheck;
+  const bootstrap = bootstrapLaunch?.enrollment ?? null;
+  if (bootstrapManaged || bootstrapLaunch !== null) {
+    if (bootstrapLaunch === null || bootstrap === null) return bootstrapRefusal(placementRefusal(caller));
+    caller = bootstrapLaunch.lead.caller;
+    restoreCaller = callerPaneIdentity(caller, io.env);
     if (Object.keys(args.values).length > 0 || [...args.flags].some((flag) => flag !== 'dry-run' && flag !== 'json')
       || [...scopedSeats].some((name) => name !== team.orchestrator)) {
       return bootstrapRefusal(`bootstrap starts only ${team.orchestrator} in its declared session`);
     }
-    const why = bootstrapRecordProblem({
-      home: sources.home, root, team, text: loaded.text, enrollment: bootstrap, now: sources.now?.() ?? new Date(),
-    }, { checkSeats: true });
+    if (bootstrapLaunch.fresh === true && state !== 'absent') {
+      return bootstrapRefusal('the proposed team needs an unused terminal-host session');
+    }
+    const why = bootstrapRecordProblem({ ...bootstrapInput, enrollment: bootstrap }, { checkSeats: true });
     if (why !== null) return bootstrapRefusal(why);
     scopedSeats.add(team.orchestrator);
     scoped = true;
@@ -4600,11 +4610,15 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
   if (bootstrap !== null) {
     let unchanged = false;
     try {
-      unchanged = readTeamText(join(root, TEAM_FILE), { home: sources.home }) === loaded.text
-        && teamBootstrapOf({ home: sources.home, root, team }, io)?.agent === bootstrap.agent
-        && bootstrapRecordProblem({
-          home: sources.home, root, team, text: loaded.text, enrollment: bootstrap, now: sources.now?.() ?? new Date(),
-        }, { checkSeats: true }) === null;
+      const gate = { ...bootstrapInput, now: sources.now?.() ?? new Date() };
+      const fresh = bootstrapLaunch?.fresh === true
+        ? freshTeamBootstrapLaunchOf(gate, io)
+        : teamBootstrapLaunchOf(gate, io);
+      unchanged = fresh !== null && !('why' in fresh) && fresh.lead.agent === bootstrapLaunch?.lead.agent
+        && fresh.enrollment.agent === bootstrap.agent && fresh.enrollment.protectedHash === bootstrap.protectedHash
+        && (fresh.fresh !== true || resolveState(sources, session) === 'absent')
+        && readTeamText(join(root, TEAM_FILE), { home: sources.home }) === loaded.text
+        && bootstrapRecordProblem({ ...gate, enrollment: fresh.enrollment }, { checkSeats: true }) === null;
     } catch { /* an unreadable record is not a launch authority */ }
     if (!unchanged) {
       runLock?.release();
