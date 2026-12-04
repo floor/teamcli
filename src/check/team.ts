@@ -139,7 +139,7 @@ import {
 import { deliveryOrder, resolveOrderSetting } from '../settings/resolve.ts';
 import { emptySession, liveHold, pidAlive, readState, recordedStartFolder, seatOfFile, updateState, type SeatState, type SessionState, type State } from '../state.ts';
 import { limitContextOf } from '../quota/limit-reset.ts';
-import { compare, orderAndAnnotateDifferences, paneShowsSeat, seatRecordsOf, socketLegOf, type Difference, type Live } from '../status/compare.ts';
+import { compare, leadDriftRepair, orderAndAnnotateDifferences, paneShowsSeat, seatRecordsOf, socketLegOf, type Difference, type Live } from '../status/compare.ts';
 import { observeLabel } from '../labels/observe.ts';
 import { toolTrace } from '../labels/traces.ts';
 import { heldAt } from '../launch/rules-file.ts';
@@ -677,6 +677,13 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
     seats: team.seats,
     states: state.seats,
   });
+  const quiet = devModeActive(io, {
+    ...(sources.home !== undefined ? { home: sources.home } : {}),
+    entity: team.entity,
+    team,
+    root,
+    now: sources.now(),
+  });
   const comparison = compare(
     team,
     session,
@@ -693,6 +700,7 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
     undefined,
     sources.daemon !== undefined && hostedWatchRunning(sources.daemon, root, session),
     watchRepairOf(sources.daemon),
+    quiet,
   );
   const containment = containmentRows({
     team, root, home: sources.home ?? homedir(), session, state, live, rows: comparison.rows,
@@ -703,13 +711,6 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
   // than named seat by seat — `team seats` keeps the mark, and `team status --all --json` keeps
   // the field. Outside dev mode every row stands. The effective policy, not the variable, decides
   // once a value governs.
-  const quiet = devModeActive(io, {
-    ...(sources.home !== undefined ? { home: sources.home } : {}),
-    entity: team.entity,
-    team,
-    root,
-    now: sources.now(),
-  });
   const record = approvalAndOverrideRows(
     standing.kind === 'legacy' || standing.kind === 'refused' ? notInForce(standing) : null,
     overrides,
@@ -756,7 +757,7 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
     // A seat the check names itself in its own stuck-prompt line is not named again in
     // `compare()`'s plain words: one line per held seat, the richer one.
     ...comparison.differences.filter((difference) => difference.promptSeat === undefined || !attention.named.has(difference.promptSeat)),
-    ...signingDifferences(team, state, live, root, sources.home),
+    ...signingDifferences(team, state, live, root, sources.home, quiet),
     ...briefs.differences,
     ...unreadDifferences(team, state, live, root, dir, sources.home, session, sources.sockets ?? defaultSocketsDirs(), declaredUnreadAfter(inForce, watchPace), sources.now()),
     ...provenance.differences,
@@ -1546,7 +1547,7 @@ function nicknameDriftNotes(team: TeamFile): string[] {
  * the reader cannot name a model from — unread, or another maker's through Claude Code — is never
  * wrong.
  */
-function signingDifferences(team: TeamFile, state: SessionState, live: Live, root: string, home: string | undefined): Difference[] {
+function signingDifferences(team: TeamFile, state: SessionState, live: Live, root: string, home: string | undefined, developmentDriftRepair: boolean): Difference[] {
   if (home === undefined) return [];
   const out: Difference[] = [];
   const teamId = teamIdOf(root);
@@ -1581,8 +1582,10 @@ function signingDifferences(team: TeamFile, state: SessionState, live: Live, roo
       : `team remove ${seat.name} --keep, then team add ${seat.name}`;
     out.push({
       what: `${seat.name}: signs as ${signs}, runs ${running.model} ${running.version}`,
-      repair: `update the team file's model, then team register ${seat.name}, or relaunch on the recorded model (${command})`,
-      needs: 'approve',
+      ...(developmentDriftRepair ? leadDriftRepair(seat.name, true, false) : {
+        repair: `update the team file's model, then team register ${seat.name}, or relaunch on the recorded model (${command})`,
+        needs: 'approve' as const,
+      }),
     });
   }
   return out;

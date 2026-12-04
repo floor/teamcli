@@ -5,9 +5,11 @@
 // signs a `team-forget` answer for that id. A key that names more than one team is refused, so
 // a project name shared by two teams never deletes both.
 
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { notifyDaemonRootRemoved } from '../daemon/health.ts';
+import { daemonSocketPath } from '../daemon/paths.ts';
 import { readArgs } from '../args.ts';
 import { ownerSeatRuleAdmits, ownerSeatRuleCovers, ownerSeatStep } from '../client/owner-action-step.ts';
 import type { OwnerSeatKeyStore } from '../client/owner-seat.ts';
@@ -84,6 +86,7 @@ export async function runForget(argv: string[], io: Io, sources: ForgetSources =
     if (!retired.ok) return refused(io, json, retired.why);
     if (json) io.stdout(`${JSON.stringify({ format: 1, forgot: [{ id, project: retired.project }] })}\n`);
     else io.stdout(`team forget: retired unused skeleton ${id} (${retired.project}); run team init from the placed lead's pane\n`);
+    await notifyForgottenRoot(home, retired.root, io);
     return 0;
   }
   const now = sources.now?.() ?? new Date();
@@ -172,6 +175,7 @@ export async function runForget(argv: string[], io: Io, sources: ForgetSources =
       return refused(io, json, `the team registry was not updated: ${error instanceof Error ? error.message : String(error)}`);
     }
     if (removed === null) return missing(io, json, team.id);
+    await notifyForgottenRoot(home, removed.root, io);
     forgot.push({ id: team.id, project: removed.project });
     const line = `forgot ${team.id} (${removed.project}); panes were not stopped and the team file was not deleted`;
     if (!json) io.stdout(`team forget: ${line}\n`);
@@ -256,10 +260,10 @@ function staleOrchestrator(io: Io, home: string, now: Date, teams: readonly Name
   return { ok: true, caller: placed.caller };
 }
 
-function forgetStale(
+async function forgetStale(
   io: Io, json: boolean, home: string, now: Date, plan: { entries: ProvenTeam[]; caller: string },
   prove: (team: TeamRecord) => StaleTeamProof,
-): number {
+): Promise<number> {
   const locks: { release(): void }[] = [];
   const entries = [...plan.entries].sort((a, b) => a.team.root.localeCompare(b.team.root));
   try {
@@ -297,6 +301,7 @@ function forgetStale(
     for (const { team, proof } of fresh) {
       const note = `warning: dev mode admits the main orchestrator to forget ${team.project}; ${proof.summary}`;
       logLine(join(team.root, '.agents'), 'forget', plan.caller, note, now);
+      await notifyForgottenRoot(home, team.root, io);
       forgot.push({ id: team.id, project: team.project });
       if (!json) {
         io.stderr(`team forget: ${note}\n`);
@@ -310,6 +315,15 @@ function forgetStale(
   } finally {
     for (const lock of locks.reverse()) lock.release();
   }
+}
+
+async function notifyForgottenRoot(home: string, root: string, io: Io): Promise<void> {
+  if (root === '' || !existsSync(daemonSocketPath(home))) return;
+  try {
+    const reply = await notifyDaemonRootRemoved(home, root);
+    if (reply.kind === 'answered') return;
+  } catch { /* The registry commit already succeeded. */ }
+  io.stderr('team forget: the registration was removed, but the daemon did not confirm route retirement\n');
 }
 
 function resolveKeys(home: string, keys: string[]): { ok: true; teams: NamedTeam[] } | { ok: false; missing?: boolean; key: string; why: string } {

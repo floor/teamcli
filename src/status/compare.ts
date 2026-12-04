@@ -493,6 +493,7 @@ export function compare(
   /** The repair a missing or stale watch names, from the caller's daemon reading
    *  (`watchRepairOf`); absent, the generic one. */
   watchRepair: string = WATCH_MISSING_REPAIR,
+  developmentDriftRepair = false,
 ): Comparison {
   const rows: Row[] = [];
   const differences: Difference[] = [];
@@ -634,7 +635,7 @@ export function compare(
       const shell = noIdentity && paneHoldsShell(live.processes?.[agent.pane] ?? null);
       // A shell has no model to compare. Reading it would add an "unread" note beside the
       // repair that already says the pane runs no CLI.
-      const model = shell ? seat.display : modelOf(seat, agent, live, differences, notes, team, unidentified, registered);
+      const model = shell ? seat.display : modelOf(seat, agent, live, differences, notes, team, unidentified, registered, developmentDriftRepair);
       if (seat.cli === 'codex' && agent.status !== 'working' && featureDialog(live.screens[agent.pane] ?? null)) {
         rows.push({ name: seat.name, ...idField, state: 'blocked: dialog (Codex settings)', reason: 'dialog', legacy: { state: 'Codex settings dialog' }, model, pane: agent.pane,
           ...(recorded?.start_cwd ? { start_cwd: recorded.start_cwd } : {}) });
@@ -1300,6 +1301,7 @@ function modelOf(
   /** The seat's record has no process identity and is ready: the repair is abandon, then up. */
   unidentified: boolean,
   record: { cli?: string; launch?: string } | undefined,
+  developmentDriftRepair: boolean,
 ): string {
   const screen = live.screens[agent.pane];
   // A registered seat carries its record's signing as its model and version here, so the
@@ -1341,8 +1343,9 @@ function modelOf(
   const detail = modelDrifts
     ? `running ${observed}, ${record !== undefined ? 'registry' : 'file'} says ${file}`
     : `effort ${seen}, file says ${seat.effort}`;
-  differences.push(unidentified
-    ? {
+  differences.push(developmentDriftRepair
+    ? { what: `${seat.name}: ${detail}`, ...leadDriftRepair(seat.name, modelDrifts, effortDrifts) }
+    : unidentified ? {
         what: `${seat.name}: ${detail}; its process was never recorded`,
         repair: unidentifiedRepair(team, seat.name),
         needs: 'approve',
@@ -1356,6 +1359,14 @@ function modelOf(
   // The column is the running model's when that is what drifted; an effort alone does not
   // change it, the model on the pane is still the file's.
   return modelDrifts ? `${running.model} ${running.version} (file: ${seat.display})` : seat.display;
+}
+
+/** Development-mode advice leaves the correction and launch checks to their commands. */
+export function leadDriftRepair(name: string, model: boolean, effort: boolean): Pick<Difference, 'repair' | 'who'> {
+  const commands = [];
+  if (model) commands.push(`team config set seats.${name}.model (and version if needed), then team register ${name}`);
+  if (effort) commands.push(`team config set seats.${name}.effort`);
+  return { repair: `team restart ${name} --when-idle, or accept the observed setting with ${commands.join(' and ')}`, who: "the team's lead" };
 }
 
 /** The model-mismatch repair. A lead cannot be removed, so it gets the same whole-team

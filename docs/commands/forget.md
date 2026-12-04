@@ -2,7 +2,8 @@
 
 Removes one or more teams from this machine's registry, in one command. The record is the
 machine's note that the team exists. Forgetting it does not stop panes, close workspaces, or
-delete the team file. Each team's place in any project record is dropped with it. A word that
+delete the team file. A daemon hosting the team through the registry stops the forgotten
+root’s watch, send and bus routes. Each team's place in any project record is dropped with it. A word that
 names more than one team is refused, and so is a repeated team, so a shared project name never
 deletes two teams. A bad word removes nothing. Every id in one command is one request, one card,
 and one Touch ID.

@@ -21,7 +21,7 @@ import { archiveUnusedTeamConfig, isStagedRetirement, readStoredTeamConfig, remo
 import { logLine } from '../log.ts';
 import { forgetTeam, readTeams, teamIdOf, type TeamRecord } from './teams.ts';
 
-type Retirement = { ok: true; project: string } | { ok: false; why: string };
+type Retirement = { ok: true; project: string; root: string } | { ok: false; why: string };
 const refuse = (why: string): Retirement => ({ ok: false, why });
 
 function isPresent(path: string): boolean {
@@ -143,7 +143,7 @@ export function retireUnusedSkeleton(
         if (held !== undefined) forgetTeam(home, id);
         removeArchivedTeamConfig(home, definition);
         logLine(dir, 'forget', lead.agent, 'retired an unused skeleton in local-fast');
-        return { ok: true, project: team.project };
+        return { ok: true, project: team.project, root };
       });
     } finally {
       lock.release();
