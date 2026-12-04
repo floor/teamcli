@@ -1,7 +1,7 @@
 // Synthetic identities, signed thread records and in-memory channel clients only.
 // The reply pair is cross-team and has no direct-send authority: allow/deny therefore measures
 // the verified reply context, not an unrelated same-team or lead permission.
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,6 +16,7 @@ import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { MAIN_ORCHESTRATOR_REPLY_RULE, REPLY_RULE, senderHeader } from '../src/send/admit.ts';
 import { existingRecordIdsIn, readerLine } from '../src/send/frame.ts';
 import { namingFor } from '../src/send/names.ts';
+import * as records from '../src/send/record.ts';
 import { signClose, signRecord, writeClose, type RecordPayload } from '../src/send/record.ts';
 import { testIo } from './helpers.ts';
 
@@ -224,6 +225,31 @@ describe('channel recipient and foreign-holder binding', () => {
 });
 
 describe('channel reply principal and thread authority', () => {
+  test('same-entity leads reply without opening either mail tree to recheck the thread', () => {
+    const w = world(true);
+    message(w, w.sender, 'lead', { to: 'lead', to_id: w.sender.lead.id });
+    const read = spyOn(records, 'readSealedRecord');
+    try {
+      expect(direct(w, { in_reply_to: OPEN })).toEqual({ ok: true, rule: 'an orchestrator to another orchestrator' });
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  test('a reply needing thread authority authenticates matching candidates only', () => {
+    const w = world();
+    message(w, w.sender, 'worker');
+    message(w, w.sender, 'worker', { id: LATER, thread: OTHER });
+    const verify = spyOn(records, 'recordAuthOfSealed');
+    try {
+      expect(admit(w)).toEqual({ ok: true, rule: REPLY_RULE });
+      expect(verify.mock.calls.map(([record]) => record.payload.id)).toEqual([OPEN, OPEN]);
+    } finally {
+      verify.mockRestore();
+    }
+  });
+
   test('a valid cross-team reply resolves the answered record in the replying principal inbox', () => {
     const w = world();
     message(w, w.sender, 'worker');
