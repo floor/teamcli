@@ -10,11 +10,13 @@ import { linuxGrokProcesses } from '../launch/linux-grok.ts';
 import { isGeneralBriefRecord } from '../launch/general-brief.ts';
 import { messageNameOk } from '../mcp/inbox.ts';
 import { nativePendingDir, sessionMailRoots } from '../queue/mail-tree.ts';
+import { IMPORTED_ALARM_RULE, RUNTIME_FROM, RUNTIME_RULE } from '../send/endpoint-notice.ts';
+import { SEAT_BLOCKED_RULE, SEAT_STATUS_RULE, STUCK_CHILD_RULE } from '../send/main-pane-fallback.ts';
 import { DROP_ARCHIVE_UNREAD, DROP_MONTH_ARCHIVE } from '../send/drop-folder.ts';
 import { pendingDir, readPending } from '../send/pending.ts';
 import { READ_CLAIMS } from '../send/read-claim.ts';
 import { readHistory } from '../send/history.ts';
-import { isReadOrCleared, readRecord, verifyRecord } from '../send/record.ts';
+import { isReadOrCleared, readRecord, verifyRecord, type RecordPayload } from '../send/record.ts';
 import { sessionNameRefusal } from '../session-names.ts';
 import { readStateShared } from '../state.ts';
 import { messageKeyState } from '../store/keys.ts';
@@ -59,7 +61,22 @@ function mailFolders(dir: string): string[] {
     })];
 }
 
-function mailProblem(home: string, root: string, activity: (time: unknown) => void): string | null {
+const DAEMON_NOTICE_RULES = new Set([
+  SEAT_STATUS_RULE, SEAT_BLOCKED_RULE, STUCK_CHILD_RULE,
+  "the daemon's drops-archive notice", "the daemon's reminder authority",
+]);
+
+type SystemMail = { verified: Set<string>; unread: Set<string> };
+
+/** Call only after verifying the signature and the record's inbox binding. These
+ * pairs are written by the notice producers, never inferred from body text. */
+function isSystemNotice(payload: RecordPayload): boolean {
+  if (payload.from_id !== null) return false;
+  return (payload.from === RUNTIME_FROM && (payload.rule === RUNTIME_RULE || payload.rule === IMPORTED_ALARM_RULE))
+    || (payload.from === 'daemon' && DAEMON_NOTICE_RULES.has(payload.rule));
+}
+
+function mailProblem(home: string, root: string, activity: (time: unknown) => void, system: SystemMail): string | null {
   let key: ReturnType<typeof messageKeyState> | undefined;
   const folders = (base: string, session: string) => entries(base)
     .filter((entry) => !entry.name.startsWith('.'))
@@ -87,16 +104,20 @@ function mailProblem(home: string, root: string, activity: (time: unknown) => vo
       const read = readRecord(join(dir, entry.name), entry.name);
       if (!read.ok || read.record === null || !verifyRecord(read.record, key.key)) return `could not verify mail for ${seat}`;
       const payload = read.record.payload;
-      activity(payload.at);
       const context = { to: seat, root, session: session || payload.session };
       if (payload.to !== seat || payload.session !== context.session || payload.root !== root) return `could not verify mail for ${seat}`;
-      if (!isGeneralBriefRecord(payload) && !isReadOrCleared(dir, entry.name, context, key.key)) return `unread mail for ${seat}`;
+      const systemNotice = isSystemNotice(payload);
+      if (systemNotice) system.verified.add(payload.id);
+      else activity(payload.at);
+      if (isGeneralBriefRecord(payload) || isReadOrCleared(dir, entry.name, context, key.key)) continue;
+      if (!systemNotice) return `unread mail for ${seat}`;
+      system.unread.add(payload.id);
     }
   }
   return null;
 }
 
-function eventActivity(paths: readonly string[], activity: (time: unknown) => void): string | null {
+function eventActivity(paths: readonly string[], activity: (time: unknown) => void, systemIds: ReadonlySet<string>): string | null {
   const claims = new Map<string, number>();
   for (const path of paths) {
     for (const line of text(path).split('\n')) {
@@ -106,8 +127,10 @@ function eventActivity(paths: readonly string[], activity: (time: unknown) => vo
       catch { throw new Error(`an event in ${path} could not be read`); }
       const payload = event?.payload ?? event;
       if (typeof payload?.kind !== 'string') throw new Error(`an event in ${path} could not be read`);
+      const systemMessage = typeof payload.record_id === 'string' && systemIds.has(payload.record_id);
       if (payload.kind.startsWith('work.') || payload.kind === 'seat.working' || payload.kind === 'seat.done'
-        || payload.kind === 'message.staged' || payload.kind === 'message.read' || payload.kind === 'message.replied') {
+        || payload.kind === 'message.read' || payload.kind === 'message.replied'
+        || (payload.kind === 'message.staged' && !systemMessage)) {
         activity(payload.at ?? payload.ts ?? event.at ?? event.ts);
       }
       if (payload.kind === 'work.claimed' || payload.kind === 'work.done' || payload.kind === 'work.released') {
@@ -251,7 +274,8 @@ export function proveStaleTeam(input: {
       }
       for (const worktree of Object.values(session.worktrees)) worktrees.add(resolve(root, worktree.path));
     }
-    const mail = mailProblem(home, root, activity);
+    const system: SystemMail = { verified: new Set(), unread: new Set() };
+    const mail = mailProblem(home, root, activity, system);
     if (mail !== null) return fail(mail);
     for (const pending of [nativePendingDir(root), pendingDir(team.project, root, home)]) {
       for (const entry of entries(pending)) {
@@ -264,9 +288,11 @@ export function proveStaleTeam(input: {
     }
     const history = readHistory(team.project, root, home);
     if (!history.ok) return fail('the team mail history could not be read');
-    for (const entry of history.entries) activity(entry.ts);
+    for (const entry of history.entries) {
+      if (!system.verified.has(entry.id) || entry.outcome === 'delivered (read)' || entry.outcome === 'answered') activity(entry.ts);
+    }
     for (const path of [join(dir, 'events.jsonl'), eventLogPath(team.project, root, home)]) {
-      const problem = eventActivity(eventSegments(path), activity);
+      const problem = eventActivity(eventSegments(path), activity, system.verified);
       if (problem !== null) return fail(problem);
     }
     const loaded = readTeamConfig(root, { home });
@@ -274,7 +300,9 @@ export function proveStaleTeam(input: {
     if (work !== null) return fail(work);
     const days = Math.floor((now.getTime() - latest) / DAY_MS);
     if (!Number.isFinite(days) || days < STALE_DAYS) return fail(`last activity was less than ${STALE_DAYS} days ago`);
-    return { ok: true, sessions, summary: `no running sessions (${sessionReadings.join(', ')}), no live seat, no unread mail, no outstanding claims, no unpublished work, last activity ${new Date(latest).toISOString()} (${days} days ago)` };
+    const notices = system.unread.size === 0 ? '' : `, ignored unread system notices: ${[...system.unread].sort().join(', ')}`;
+    const mailProof = system.unread.size === 0 ? 'no unread mail' : 'no unread human or seat mail';
+    return { ok: true, sessions, summary: `no running sessions (${sessionReadings.join(', ')}), no live seat, ${mailProof}, no outstanding claims, no unpublished work, last activity ${new Date(latest).toISOString()} (${days} days ago)${notices}` };
   } catch (error) {
     return fail(`stale-team proof could not be read: ${error instanceof Error ? error.message : String(error)}`);
   }

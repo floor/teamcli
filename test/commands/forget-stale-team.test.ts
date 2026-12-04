@@ -8,6 +8,7 @@ import { placedDevLead } from '../../src/dev_mode.ts';
 import { runForget } from '../../src/commands/forget.ts';
 import { registerAgent } from '../../src/registry/agents.ts';
 import { seatDropDir } from '../../src/queue/mail-tree.ts';
+import { appendHistory } from '../../src/send/history.ts';
 import { RECORD_KIND, signRecord, writeRecord } from '../../src/send/record.ts';
 import { getTeam, teamIdOf, upsertTeam } from '../../src/registry/teams.ts';
 import { gitEnv, testIo } from '../helpers.ts';
@@ -235,4 +236,62 @@ test('legacy teams without an entity inherit the placed main team only within it
   const forget = io();
   expect(await runForget([inside.project], forget, sources), forget.err).toBe(0);
   expect(getTeam(home, inside.id)).toBeNull();
+});
+
+test('test-056 reports system notice IDs without turning them into work or new activity', async () => {
+  const { home, old, sources, io } = world();
+  const dir = seatDropDir(old.root, old.project, 'lead');
+  mkdirSync(dir, { recursive: true });
+  const notices = [
+    { id: 'a0000000-0000-5000-a000-000000000001', from: 'runtime', rule: "the team's unread-message report" },
+    { id: 'a0000000-0000-4000-a000-000000000002', from: 'daemon', rule: "the daemon's drops-archive notice" },
+    { id: 'a0000000-0000-4000-a000-000000000003', from: 'daemon', rule: "the daemon's seat-status notice" },
+  ];
+  const deposit = (notice: (typeof notices)[number], fromId: string | null = null) => {
+    const signed = signRecord({
+      ...notice, kind: RECORD_KIND, to: 'lead', to_id: null, root: old.root, session: old.project,
+      at: NOW.toISOString(), body: 'redacted fixture notice', from_id: fromId, thread: notice.id,
+    }, home);
+    expect(writeRecord(dir, signed).ok).toBe(true);
+  };
+  for (const notice of notices) deposit(notice);
+  writeFileSync(join(old.dir, 'events.jsonl'), JSON.stringify({
+    kind: 'message.staged', ts: NOW.toISOString(), record_id: notices[1]!.id,
+  }) + '\n');
+  expect(appendHistory(old.project, old.root, home, {
+    ts: NOW.toISOString(), from: 'daemon', to: 'lead', body: 'redacted fixture notice',
+    id: notices[1]!.id, outcome: 'delivered',
+  }).ok).toBe(true);
+
+  const preview = io();
+  expect(await runForget([old.project, '--dry-run'], preview, sources), preview.err).toBe(0);
+  expect(preview.out).toContain('ignored unread system notices');
+  for (const { id } of notices) {
+    expect(preview.out).toContain(id);
+    expect(existsSync(join(dir, id))).toBe(true);
+  }
+  expect(existsSync(join(old.dir, 'team.log'))).toBe(false);
+
+  const seatId = 'a0000000-0000-4000-a000-000000000004';
+  deposit({ ...notices[0]!, id: seatId }, 'agt_123456789abc');
+  const denied = io();
+  expect(await runForget([old.project], denied, sources)).toBe(1);
+  expect(denied.err).toContain('unread mail for lead');
+  expect(getTeam(home, old.id)).not.toBeNull();
+  rmSync(join(dir, seatId));
+
+  const humanId = 'a0000000-0000-4000-a000-000000000005';
+  deposit({ id: humanId, from: 'owner', rule: "the team's unread-message report" });
+  const deniedHuman = io();
+  expect(await runForget([old.project], deniedHuman, sources)).toBe(1);
+  expect(deniedHuman.err).toContain('unread mail for lead');
+  rmSync(join(dir, humanId));
+
+  const forget = io();
+  expect(await runForget([old.project], forget, sources), forget.err).toBe(0);
+  const audit = readFileSync(join(old.dir, 'team.log'), 'utf8');
+  for (const { id } of notices) {
+    expect(audit).toContain(id);
+    expect(existsSync(join(dir, id))).toBe(true);
+  }
 });

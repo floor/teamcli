@@ -42,7 +42,9 @@ sessions, the seat registry, unread mail, outstanding work claims, Git worktrees
 activity. Each target must be clear of work and inactive for at least 14 days.
 
 `team forget old-test another-test --dry-run` prints the proof for each target, or reports why
-a target cannot be forgotten. It changes no records or approvals. The live command checks the
+a target cannot be forgotten. It changes no records or approvals. Verified system notices
+are excluded from unread work and activity. The preview and audit list the IDs of unread
+system notices, and the notices stay in the mailbox. The live command checks the
 proof again and logs it with a development-mode warning. A team remembered in an owner-approved
 record can still be forgotten through the existing owner path.
 
