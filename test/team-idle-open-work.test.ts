@@ -14,6 +14,8 @@ import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { climbTargetFindings } from '../src/commands/doctor.ts';
 import { GENERAL_BRIEF_SHA256, generalBriefRecord } from '../src/launch/general-brief.ts';
 import { probeUnreadWork } from '../src/mcp/inbox.ts';
+import { quotaSeat, recordAccountQuotaHold } from '../src/quota/account-hold.ts';
+import { recordTokenMark } from '../src/quota/token-fallback.ts';
 import { signRecord } from '../src/send/record.ts';
 import { emptySession, updateState } from '../src/state.ts';
 import { createSeatStatusEngine, seatOpenWorkOnDisk, type StatusClimb, type StatusSource } from '../src/watch/status-events.ts';
@@ -105,10 +107,10 @@ const idleNotices = (climbs: StatusClimb[]): StatusClimb[] => climbs.filter((one
 const MAIL_ID = '6ab62771-6dfc-4905-839c-04870c592447';
 const mailFolder = (root: string, tree = 'send-drops'): string => join(root, '.agents', tree, 'crew', 'worker-1');
 
-function writeSignedMail(at: { root: string; home: string }, folder: string, id = MAIL_ID): void {
+function writeSignedMail(at: { root: string; home: string }, folder: string, id = MAIL_ID, to = 'worker-1'): void {
   mkdirSync(folder, { recursive: true });
   const record = signRecord({
-    kind: 'message', id, root: at.root, session: 'crew', to: 'worker-1', to_id: null,
+    kind: 'message', id, root: at.root, session: 'crew', to, to_id: null,
     at: new Date(T0).toISOString(), body: 'There is work to do.', from: 'lead', from_id: null,
     rule: 'test', thread: id,
   }, at.home, { stamp: false });
@@ -242,6 +244,37 @@ for (const state of ['clean', 'dirty', 'unpushed', 'local-only', 'published', 'c
     if (state === 'clean') expect(seatOpenWorkOnDisk(at.root, 'crew', 'worker-1', T0)).toBe('an assigned worktree');
   });
 }
+
+test.each(['token mark', 'account hold'] as const)('a quota-blocked operator’s unread mail does not count as idle open work (%s)', async (held) => {
+  const at = world();
+  const file = team();
+  const operator = file.seats.find((seat) => seat.name === 'worker-1')!;
+  operator.name = 'operator';
+  file.operator = operator.name;
+  const dir = join(at.root, '.agents');
+  const mail = join(dir, 'send-drops', 'crew', operator.name);
+  writeSignedMail(at, mail, MAIL_ID, operator.name);
+  if (held === 'account hold') recordAccountQuotaHold(at.home, quotaSeat(at.root, 'crew', operator), null, T0);
+  let leadHasWork = false;
+  const climbs: StatusClimb[] = [];
+  const engine = engineOf(at, { now: T0 }, (seat) => seat === 'lead' && leadHasWork, climbs, file);
+  await engine.observe('lead', 'idle', T0, 'p0', '');
+  await engine.observe(operator.name, 'idle', T0, 'p1', '');
+  const tick = async (after: number) => {
+    const now = T0 + after * MIN;
+    if (held === 'token mark') recordTokenMark(dir, operator.name, { vendor: operator.vendor, held: 'task', at: now });
+    await engine.tick(now);
+  };
+  for (const after of [10, 20, 30]) await tick(after);
+  expect(idleNotices(climbs)).toEqual([]);
+  expect(probeUnreadWork(mail, { root: at.root, session: 'crew', to: operator.name }, at.home, () => false).kind).toBe('unread');
+
+  leadHasWork = true;
+  await tick(31);
+  expect(idleNotices(climbs).map((notice) => notice.text)).toEqual([
+    'crew: every seat, the lead included, has been idle or out of quota for 31 minutes with open work: lead (assigned work)',
+  ]);
+});
 
 test('every seat idle past team_idle with open work: the entity\'s orchestrator is told once, with what is open', async () => {
   const at = world();
