@@ -12,7 +12,7 @@ import { hostedCommit } from '../host/request-scope.ts';
  *  form (an identity's and an account's `keychain`). */
 export const SECRET_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
-export type SecretRunResult = { ok: true; stdout: string } | { ok: false; timedOut?: true };
+export type SecretRunResult = { ok: true; stdout: string } | { ok: false; timeoutMs?: number };
 
 /** How one run is bounded, and the environment it runs in (absent: this process's own). */
 export type SecretRunOptions = { env?: Record<string, string>; cap: number; timeoutMs: number };
@@ -38,7 +38,7 @@ export const realSecretRun: SecretRunner = (command, args, options) =>
       ...(options.env === undefined ? {} : { env: options.env }),
     });
     const deadline = setTimeout(() => {
-      finish({ ok: false, timedOut: true });
+      finish({ ok: false, timeoutMs: options.timeoutMs });
       child.kill();
     }, options.timeoutMs);
     child.stdout.on('data', (chunk: Buffer | string) => {
