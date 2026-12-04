@@ -1,7 +1,7 @@
 // The temporary authority recorded by a local-fast init, tied to the initiating agent.
 import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
-import { machineLocalFast, placedDevLead } from '../dev_mode.ts';
+import { machineLocalFast, placedDevLead, resolveDevMode } from '../dev_mode.ts';
 import { canonicalRecord } from '../file/canonical-record.ts';
 import { canonicalLanding } from '../file/landing.ts';
 import { absoluteTrustProblem } from '../file/paths.ts';
@@ -9,6 +9,7 @@ import { readTeamConfig } from '../file/team-config.ts';
 import type { Seat, TeamFile } from '../file/types.ts';
 import { isSameOrInside, teamDevPathAllowed } from '../grant.ts';
 import type { Io } from '../io.ts';
+import { resolveLobby } from '../lobby/gate.ts';
 import { launchAccountFor } from '../launchers/accounts.ts';
 import { isShippedLauncher, supportsShippedPermission } from '../launchers/shipped.ts';
 import { labOfModel } from '../policy/model-rule.ts';
@@ -40,7 +41,17 @@ function protectedHash(root: string, raw: Record<string, YamlValue>): string {
 
 type BootstrapInput = { home: string; root: string; team: TeamFile };
 
-export function teamBootstrapOf({ home, root, team }: BootstrapInput, io: Io): TeamBootstrap | null {
+type BootstrapAdmission = {
+  enrollment: TeamBootstrap;
+  lead: NonNullable<ReturnType<typeof placedDevLead>>;
+  fresh?: true;
+};
+
+function bootstrapAdmission(
+  { home, root, team }: BootstrapInput,
+  io: Io,
+  operation: 'edit' | 'start',
+): BootstrapAdmission | null {
   try {
     const held = getTeam(home, teamIdOf(root));
     if (!held?.bootstrap || held.bootstrap.complete || held.root !== root || held.entity !== team.entity
@@ -48,9 +59,68 @@ export function teamBootstrapOf({ home, root, team }: BootstrapInput, io: Io): T
       || machineLocalFast(home)?.on !== true) return null;
     const standing = readState(join(root, '.agents')).sessions[team.session]?.seats[team.orchestrator];
     if (standing?.stage === 'ready' && standing.pane !== undefined) return null;
-    const placed = placedDevLead(io, home, (prior, entity) => entity === team.entity
+    const lead = placedDevLead(io, home, (prior, entity) => entity === team.entity
       && teamDevPathAllowed(home, entity, root, io.cwd, prior));
-    return placed?.agent === held.bootstrap.agent ? held.bootstrap : null;
+    if (lead === null) return null;
+    // Editing the enrollment still belongs to the initiating lead. A different placed lead
+    // may start only a defined team of its own entity, with the original protected record.
+    if (lead.agent !== held.bootstrap.agent && (
+      operation !== 'start' || team.entity === null || held.lifecycle !== 'defined'
+    )) return null;
+    return { enrollment: held.bootstrap, lead };
+  } catch {
+    return null;
+  }
+}
+
+export function teamBootstrapOf(input: BootstrapInput, io: Io): TeamBootstrap | null {
+  return bootstrapAdmission(input, io, 'edit')?.enrollment ?? null;
+}
+
+export function teamBootstrapLaunchOf(input: BootstrapInput, io: Io): BootstrapAdmission | null {
+  return bootstrapAdmission(input, io, 'start');
+}
+
+const FRESH_KEYS = new Set([
+  'format', 'project', 'entity', 'session', 'lobby', 'coordinator', 'orchestrator',
+  'operator', 'workspace', 'seats', 'rules', 'trust', 'identity', 'visibility', 'limits',
+]);
+
+/** The first launch of a staged team file. The source lead is proven in its own session;
+ *  the proposed record has no authority to name new grants, hooks, setup or trust. */
+export function freshTeamBootstrapLaunchOf(
+  { home, root, team, text, now }: BootstrapInput & { text: string; now: Date },
+  io: Io,
+): BootstrapAdmission | { why: string } | null {
+  try {
+    if (team.entity === null) return null;
+    const records = Object.values(readTeams(home));
+    if (records.some((record) => record.root === root || record.session === team.session || team.session in record.lobbies)) return null;
+    if (Object.keys(readState(join(root, '.agents')).sessions).length > 0) return null;
+    const dev = resolveDevMode('up', io, { home, root, team, now });
+    const mode = dev.pinnedMachine ? machineLocalFast(home) : dev;
+    if (mode?.on !== true) return null;
+    const lead = placedDevLead(io, home, (prior, entity) => entity === team.entity
+      && teamDevPathAllowed(home, entity, root, io.cwd, prior));
+    if (lead === null) return null;
+    const raw = toValue(parseYaml(text));
+    if (!isMap(raw) || Object.keys(raw).some((key) => !FRESH_KEYS.has(key))) {
+      return { why: 'a first launch by a peer lead requires a team file without additional owner settings' };
+    }
+    const lobby = resolveLobby(home, team);
+    if (team.session !== team.project || (
+      lobby !== resolveLobby(home) && lobby !== resolveLobby(home, { entity: team.entity })
+    )) return { why: 'a first launch must use the team name as its session and an existing lobby policy' };
+    if (team.workspace.mode !== 'shared' || (
+      raw.workspace !== undefined && (!isMap(raw.workspace) || Object.keys(raw.workspace).some((key) => key !== 'mode'))
+    )) return { why: 'a first launch by a peer lead requires shared workspace mode with no setup' };
+    const declaredTrust = (folder: string): string => folder.startsWith('~/') ? resolve(home, folder.slice(2)) : resolve(root, folder);
+    if (team.trust.length > 2 || team.trust.some((folder) => ![root, lobby].includes(declaredTrust(folder)))) {
+      return { why: 'a first launch trusts only the team checkout and its lobby' };
+    }
+    const originalTrust = Array.isArray(raw.trust) ? raw.trust : [];
+    const enrollment = { agent: lead.agent, protectedHash: protectedHash(root, { ...raw, trust: originalTrust }) };
+    return { enrollment, lead, fresh: true };
   } catch {
     return null;
   }
@@ -81,7 +151,7 @@ function liveLaunches(home: string, root: string, entity: string | null): Seat[]
 function sameLaunch(seat: Seat, other: Seat): boolean {
   return other.launcher === undefined && seat.launch === other.launch && seat.cli === other.cli
     && seat.vendor === other.vendor && seat.model === other.model && seat.version === other.version
-    && seat.effort === other.effort && seat.account === other.account;
+    && seat.account === other.account;
 }
 
 function entityLaunch(seat: Seat, entity: string | null): boolean {
@@ -96,7 +166,8 @@ function entityLaunch(seat: Seat, entity: string | null): boolean {
   const provider = PROVIDER_LABS[seat.vendor];
   if (seat.cli !== 'claude-code' || provider === undefined) return false;
   const script = `${prefix}claude-${provider}.sh`;
-  return command === script || command.startsWith(`${script} `);
+  return command === script || command.startsWith(`${script} `)
+    || command === `zsh ${script}` || command.startsWith(`zsh ${script} `);
 }
 
 function worktreePaths(root: string, candidates: Set<string>): Set<string> {
@@ -130,7 +201,9 @@ export function checkBootstrapRecord(
   const raw = toValue(parseYaml(text));
   // Init writes exactly the lobby and checkout, in that order. Keep the existing hash over
   // those entries and everything else protected, including for already-enrolled skeletons.
-  const originalTrust = isMap(raw) && Array.isArray(raw.trust) ? raw.trust.slice(0, 2) : null;
+  const originalTrust = isMap(raw)
+    ? Array.isArray(raw.trust) ? raw.trust.slice(0, 2) : raw.trust === undefined ? [] : null
+    : null;
   if (!isMap(raw) || originalTrust === null || protectedHash(root, { ...raw, trust: originalTrust }) !== enrollment.protectedHash) {
     return no('the change reaches outside the bootstrap seats and rules or the owner changed this record');
   }
@@ -162,8 +235,13 @@ export function checkBootstrapRecord(
     if (seat.mode !== undefined && seat.mode !== 'shared') return no(`${seat.name}: bootstrap requires the shared seat mode`);
     if (seat.launcher === undefined) {
       live ??= liveLaunches(home, root, team.entity);
-      if (!entityLaunch(seat, team.entity) || !live.some((other) => sameLaunch(seat, other))) {
+      const matches = entityLaunch(seat, team.entity) ? live.filter((other) => sameLaunch(seat, other)) : [];
+      if (matches.length === 0) {
         return no(`${seat.name}: its launch must match a live team record of this entity on this machine`);
+      }
+      if (!matches.some((other) => other.effort === seat.effort)) {
+        const requested = matches[0]?.effort;
+        return no(`${seat.name}: its effort must match the live launch${requested === undefined ? ' (which declares no effort)' : ` (${requested})`}`);
       }
       if (seat.inbound !== undefined && (seat.name !== team.orchestrator || seat.inbound !== 'accept')) {
         return no(`${seat.name}: bootstrap cannot add seat capabilities`);
@@ -204,7 +282,7 @@ export function checkBootstrapRecord(
     }
   }
   const trust = [...originalTrust, ...[...candidates].sort()];
-  if (canonicalRecord(raw.trust) === canonicalRecord(trust)) return { ok: true, text };
+  if (canonicalRecord(raw.trust ?? []) === canonicalRecord(trust)) return { ok: true, text };
   if (previousTeam === undefined) return no('bootstrap trust must match the verified seat worktrees');
   return { ok: true, text: editedRecordText(text, ['trust'], trust, { ...raw, trust }).text };
 }
