@@ -111,7 +111,7 @@ describe('refusals', () => {
   test('no subcommand', async () => {
     const result = await run([]);
     expect(result.code).toBe(2);
-    expect(result.err).toBe(`team config: a subcommand is required (keys, get, set, unset, edit)\n${USAGE}`);
+    expect(result.err).toBe(`team config: a subcommand is required (keys, get, set, unset, edit, export)\n${USAGE}`);
   });
 
   test('an unknown subcommand', async () => {

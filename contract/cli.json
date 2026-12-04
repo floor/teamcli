@@ -2081,6 +2081,51 @@
           "flags": [
             {
               "hidden": false,
+              "name": "--apply",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--general",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--key",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "export",
+          "positionals": [],
+          "subcommands": [],
+          "usage": [
+            "team config export [--apply]"
+          ],
+          "who": {
+            "gate": "owner-or-leads",
+            "why": "the owner or a placed lead copies the authoritative record to its own checkout without editing the registry"
+          }
+        },
+        {
+          "flags": [
+            {
+              "hidden": false,
               "name": "--general",
               "repeatable": false,
               "takesValue": true
@@ -2379,6 +2424,7 @@
       "usage": [
         "team config keys [<level>] [--json]",
         "team config get <path> [--json]",
+        "team config export [--apply]",
         "team config set <path> <value>",
         "team config set <effort-path> <level> [--dry-run] [--when-idle | --live] [--json]",
         "team config set <assignment> [<more-assignments>] [--dry-run] [--when-idle | --live] [--json]",

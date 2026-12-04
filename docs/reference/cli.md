@@ -1023,6 +1023,7 @@ Usage:
 
     team config keys [<level>] [--json]
     team config get <path> [--json]
+    team config export [--apply]
     team config set <path> <value>
     team config set <effort-path> <level> [--dry-run] [--when-idle | --live] [--json]
     team config set <assignment> [<more-assignments>] [--dry-run] [--when-idle | --live] [--json]
@@ -1069,6 +1070,32 @@ Usage:
 
 | Flag | Takes a value | Repeatable | Hidden |
 | --- | --- | --- | --- |
+| `--general` | yes | no | no |
+| `--help` | no | no | no |
+| `--key` | yes | no | no |
+| `-h` | no | no | yes |
+
+#### Positionals
+
+None.
+
+### `export`
+
+Hidden: no
+
+Usage:
+
+    team config export [--apply]
+
+#### Who may run it
+
+`owner-or-leads` — the owner or a placed lead copies the authoritative record to its own checkout without editing the registry
+
+#### Flags
+
+| Flag | Takes a value | Repeatable | Hidden |
+| --- | --- | --- | --- |
+| `--apply` | no | no | no |
 | `--general` | yes | no | no |
 | `--help` | no | no | no |
 | `--key` | yes | no | no |
