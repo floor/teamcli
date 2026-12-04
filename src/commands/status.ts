@@ -681,6 +681,13 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
         firstPassRunning: health.roots.some((entry) => entry.firstPass?.running === true),
         recordedPidAlive: (sources.alive ?? pidAlive)(recordedWatch.pid),
       };
+  const developmentDriftRepair = devModeActive(io, {
+      ...(sources.home !== undefined ? { home: sources.home } : {}),
+      entity: team.entity ?? null,
+      team,
+      root,
+      now,
+    });
   const comparison = compare(
     team, session, state, { ...live, limits: (name) => {
       const context = limitContextOf(dir, session, name, now.getTime());
@@ -707,6 +714,7 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
     queuedDropsOf(dir, root, session, home, team),
     health !== null && hostedWatchRunning(health, root, session),
     watchRepairOf(health),
+    developmentDriftRepair,
   );
   const queues = readQueueDepths(team, root, sources.home, Object.keys(state.seats).filter((name) => state.seats[name]?.temporary));
   const backlog = queues ? readBacklogDepth(team, root, sources.home) : null;
@@ -840,13 +848,7 @@ export async function runStatus(argv: string[], io: Io, sources: StatusSources):
   const record = approvalAndOverrideRows(
     standing.kind === 'legacy' || standing.kind === 'refused' ? notInForce(standing) : null,
     overrides,
-    devModeActive(io, {
-      ...(sources.home !== undefined ? { home: sources.home } : {}),
-      entity: team.entity ?? null,
-      team,
-      root,
-      now,
-    }),
+    developmentDriftRepair,
   );
   comparison.notes.push(...record.notes);
   // A Codex seat whose last launch fell back to an unmanaged line says so here, with the reason:

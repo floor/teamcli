@@ -141,7 +141,6 @@ import { buildIdentity, type BuildIdentity } from '../version.ts';
 import { modelDiffers, positiveModelObservation, signedSeatModel, signedSeatModelObservation, type SeatModelObservation } from '../status/statusline.ts';
 import { clearPreflightReports, reportHeldSend } from '../send/held-reports.ts';
 import { NO_STAMPED_FOLDER, mailTreeIn, recordFolderFor, seatMailDirIn, sessionMailDir } from '../queue/mail-tree.ts';
-import { liveRecordPath } from '../send/drop-folder.ts';
 
 export const USAGE = `Usage: team send <seat> <message> [--subject <text>] [--wait] [--timeout <s>] [--json] [--dry-run]
        team send <seat> --file <path> [--subject <text>] [--wait] [--timeout <s>] [--json] [--dry-run]
@@ -461,8 +460,6 @@ export type RemoteMainSendPrincipal = {
 };
 
 export type SendHost = {
-  /** Internal ordinary drift notice: stable timestamp/id, and no recursive lead notification. */
-  modelDriftNotice?: { at: string; admitted?(): void };
   /** The live agents of a session; null when herdr can't be reached. `cli` is the agent herdr
    *  reads on the pane (`claude`, `codex`, …), the process name a CLI profile names — null or
    *  absent when herdr reported none. */
@@ -1941,7 +1938,6 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   }
   const ownSeat = selfAddressed(acting, seatName, to, root);
   if (ownSeat !== null) return refuse(io, dir, who, ownSeat, host, report);
-  host.modelDriftNotice?.admitted?.();
   // Whether this sender can make the native leg itself: a seat whose registry record or team file
   // declares Claude Code carries the cross-session SendMessage the leg is made with. The owner's
   // terminal, and every other CLI, do not, and their native leg stays a skip.
@@ -2313,7 +2309,7 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   // E7b: the delivery era is decided once, here, and this exact payload is what is signed, staged,
   // carried by every leg and retried. A send that keeps no record (`messaging.store: none`) has no
   // stored copy to retry or acknowledge, so it stays on legacy delivery (unstamped).
-  const unstamped = recordOf(msgId, to, body, from, admission, host.modelDriftNotice?.at ?? host.now().toISOString(), subject === '' ? undefined : subject);
+  const unstamped = recordOf(msgId, to, body, from, admission, host.now().toISOString(), subject === '' ? undefined : subject);
   const record = store === 'none' ? unstamped : withSignedIdentity(stampedPayload(unstamped, host.home), host.home);
   if (!human && isStampedPayload(record) && claudeAdapterRoot(to.cli, to.root, host.home, declared?.webhook !== undefined)) {
     report.resendQueue = { root: to.root, dropDir, id: msgId };
@@ -2412,12 +2408,12 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   // daemon principal is composed the same way. It is composed once here, before the walk, so no
   // route can transport without it and no caller has to remember to pass one.
   const directGuard = composedGuard(host);
-  if (repairedRecipient !== undefined && repairedObservation !== undefined && host.modelDriftNotice === undefined) {
+  if (repairedRecipient !== undefined && repairedObservation !== undefined) {
     const refusal = guardRefusal(directGuard);
     if (refusal !== null) return refuse(io, dir, who, refusal.why, host, report);
     clearModelDrift({ dir: to.dir, root: to.root, home: host.home, session: to.session, seat: to.seat, recipient: repairedRecipient, observation: repairedObservation, fence: driftFence });
   }
-  if (recipientDrift !== undefined && host.modelDriftNotice === undefined) {
+  if (recipientDrift !== undefined) {
     const refusal = guardRefusal(directGuard);
     if (refusal !== null) return refuse(io, dir, who, refusal.why, host, report);
     const lead = receiving.ok ? receiving.team.orchestrator || receiving.team.operator : '';
@@ -2426,38 +2422,13 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
       dir: to.dir, root: to.root, session: to.session, seat: to.seat,
       drift: recipientDrift, lead, leadId, now: host.now(),
       send: async (notice) => {
-        let output = '';
-        let noticeAdmitted = false;
-        const quiet: Io = { ...io, stdout: (text) => { output += text; }, stderr: (text) => { output += text; } };
-        const noticeHost: SendHost = { ...host, modelDriftNotice: { at: notice.at, admitted: () => { noticeAdmitted = true; } }, sendId: () => notice.id,
-          ...(host.direct === undefined ? {} : { direct: { ...host.direct, ended: () => {} } }),
-        };
-        // By the team's id, never its project's name: a project with two teams makes the name
-        // ambiguous and the notice was refused (2026-11-13, material and md3io-marketing).
-        const spec = to.cross ? `${lead}@${teamIdOf(to.root)}` : lead;
-        const code = await runSend([spec, notice.body, '--json'], quiet, noticeHost);
-        let recorded = code === 0;
-        let detail = recorded ? 'lead notice accepted by the ordinary send' : 'lead notice refused or not delivered';
-        try {
-          const result = JSON.parse(output) as { status?: string; error?: { id?: string; message?: string } };
-          detail = recorded ? `lead notice: ${result.status ?? 'accepted by the ordinary send'}`
-            : `lead notice not delivered: ${result.error?.message ?? detail}`;
-          // Only a post-admission ending may inspect its own notice copy. Admission refusals
-          // never reach this read, and there is no fallback writer or transport here.
-          if (!recorded && ['send.held', 'send.not-delivered', 'send.not-submitted', 'send.unreachable'].includes(result.error?.id ?? '')) {
-            const copy = readRecord(liveRecordPath(seatMailDirIn(to.dir, to.session, lead), notice.id), notice.id);
-            const key = messageKeyState(host.home);
-            if (key.kind === 'key' && copy.ok && copy.record !== null && verifyRecord(copy.record, key.key)) {
-              const payload = copy.record.payload;
-              if (payload.to === lead && payload.to_id === leadId && payload.session === to.session && samePath(payload.root, to.root)
-                && payload.from === from && payload.from_id === senderIdOf(admission) && payload.body.endsWith(notice.body)) {
-                recorded = true;
-                detail = 'lead notice kept by the ordinary send; awaiting delivery';
-              }
-            }
-          }
-        } catch { /* An unreadable result or copy never proves that a notice was delivered. */ }
-        return { ok: recorded, detail, retry: !noticeAdmitted };
+        const outcome = writeRuntimeNotice({
+          home: host.home, root: to.root, session: to.session, lead, leadId,
+          id: notice.id, body: notice.body, at: notice.at,
+        });
+        return outcome.ok
+          ? { ok: true, detail: 'lead notice kept in its inbox' }
+          : { ok: false, detail: `lead notice not delivered: ${outcome.reason}`, retry: true };
       },
     });
     report.recipientDrift = `${modelDriftText(recipientDrift)}; ${notice}`;

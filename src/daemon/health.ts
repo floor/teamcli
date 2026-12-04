@@ -348,7 +348,12 @@ export function probeDaemonHealth(
   return requestHealth(socketPath, options.timeoutMs ?? 500, options.id ?? randomUUID());
 }
 
-function requestHealth(socketPath: string, timeoutMs: number, id: string): Promise<HealthAnswer> {
+/** Notify the running machine daemon after the registry commit. It rechecks membership. */
+export function notifyDaemonRootRemoved(home: string, root: string): Promise<HealthAnswer> {
+  return requestHealth(daemonSocketPath(home), 2_500, randomUUID(), root);
+}
+
+function requestHealth(socketPath: string, timeoutMs: number, id: string, removedRoot?: string): Promise<HealthAnswer> {
   return new Promise((resolve) => {
     let buffer = '';
     let settled = false;
@@ -400,7 +405,9 @@ function requestHealth(socketPath: string, timeoutMs: number, id: string): Promi
     };
     const Bun = socketRuntime();
     const { conn: socket, options, refused } = dialing(socketPath, {
-      open: (conn) => conn.write(`${JSON.stringify({ v: DAEMON_PROTOCOL_VERSION, id, op: 'health' })}\n`),
+      open: (conn) => conn.write(`${JSON.stringify(removedRoot === undefined
+        ? { v: DAEMON_PROTOCOL_VERSION, id, op: 'health' }
+        : { v: 2, id, op: 'root.removed', scope: { root: removedRoot } })}\n`),
       text: read,
       close: () => finish({ kind: 'unanswered', reason: 'closed' }),
     });

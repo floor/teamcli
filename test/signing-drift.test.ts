@@ -102,8 +102,9 @@ function record(seat: string, signing: AgentSigning, pane: string, over: { team?
   });
 }
 
-function check(live: Live = built()) {
+function check(live: Live = built(), development = false) {
   const io = testIo(root, { kind: 'owner' });
+  if (development) io.env.TEAMCLI_DEV_MODE = '1';
   const code = runTeamCheck({ file: '.agents/team.yaml' }, io, {
     live: () => live,
     branch: () => 'main',
@@ -270,4 +271,13 @@ describe('the signing drift', () => {
     const { out } = check(live);
     expect(out).toContain('difference: deepseek-acme: signs as DeepSeek V4.1 Flash, runs Claude Opus 5.5');
   });
+});
+
+test('development mode tells the lead how to repair model and effort drift in place', () => {
+  record('codex-acme', { model: 'GPT Sol', version: '6', role: 'implementer' }, 'w2:p1');
+  const { out } = check({ ...built(), screens: { ...built().screens, 'w2:p1': codexScreen('idle') } }, true);
+  expect(out).toContain("who: the team's lead");
+  expect(out).toContain('team restart codex-acme --when-idle');
+  expect(out).toContain('team config set seats.codex-acme.model=<model> seats.codex-acme.version=<version>');
+  expect(out).not.toContain('team remove codex-acme --keep');
 });

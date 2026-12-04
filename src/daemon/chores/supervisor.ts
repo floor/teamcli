@@ -133,6 +133,8 @@ export type ChoresFleet = {
    * child running.
    */
   restartRoot(root: string, why: string): boolean;
+  /** Retire the root and reload any shared child with just its surviving routes. */
+  retireRoot(root: string): Promise<void>;
   /**
    * What this fleet can say about a restartable child: its uncapped missed-heartbeat count and
    * whether it carries the watch. Null when the root has no dedicated child.
@@ -1245,6 +1247,21 @@ export function createChoresFleet(input: ChoresFleetInput): ChoresFleet {
         stop: (): Promise<void> => Promise.resolve(),
         done: Promise.resolve(),
       };
+    },
+    async retireRoot(root: string): Promise<void> {
+      const group = groups.find((candidate) => candidate.routes.some((entry) => entry.route.root === root));
+      if (group === undefined) return;
+      group.routes = group.routes.filter((entry) => entry.route.root !== root);
+      group.watchState.delete(root);
+      group.watchStartupProgress.delete(root);
+      settlePresence(group, 'the daemon is retiring a root from this child');
+      const child = group.child;
+      if (group.routes.length === 0) group.stopping = true;
+      if (child === null) return;
+      group.replaceNow = group.routes.length > 0;
+      group.killing = true;
+      child.kill('a registry root was retired', input.killGraceMs ?? DEFAULT_KILL_GRACE_MS, { evenIfWorking: true });
+      await child.exited;
     },
     restartRoot(root: string, why: string): boolean {
       const group = groups.find((candidate) =>

@@ -760,7 +760,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   const roots: MachineRootStatus[] = [];
   /** Each hosted bus whose first pass is still worth reading on a state write: the row carries
    *  how far the scan has got, so a bus that serves while its first pass runs says so. */
-  const passRefreshers: (() => void)[] = [];
+  const passRefreshers = new Map<MachineRootStatus, () => void>();
   const routes: HostedRoute[] = [];
   /** The validated team file per accepted route, by canonical root: the chores policy chain and
    *  the child's own config are read from what the daemon accepted, never from a re-read that
@@ -781,6 +781,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   // Filled once the roots loop has resolved every route; a status entry gains its `watch`
   // record on each state write, and only entries that actually got a host ever have one.
   const hostedWatches: { status: MachineRootStatus; watch: HostedWatch }[] = [];
+  const detachingRoots = new Set<string>();
   /** Restarts of a stuck watch or a late chores child, per root, so three in an hour is the cap. */
   const stuckBook = createStuckBook();
   /** The presence work per accepted route, and this process's one in-flight run per route. */
@@ -797,6 +798,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       slots: Map<string, RebindSlot>;
     } | null;
     route: HostedRoute;
+    detaching?: true;
     /** The team file's folder; the seat's current binding is read from its state record. */
     stateDir: string;
     ingester: PresenceIngester;
@@ -874,7 +876,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   // interval's own beat does that when it next runs.
   const hostedBeat = createHostedBeat({
     intervalMs: () => heartbeatMs,
-    watches: () => hostedWatches.map((one) => one.watch),
+    watches: () => hostedWatches.filter((one) => !detachingRoots.has(one.status.root)).map((one) => one.watch),
     log: (text) => logLine(text),
     now,
   });
@@ -904,7 +906,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   const rootsSnapshot = (at: Date): DaemonRootHealthSnapshot[] => {
     const checkedAt = at.toISOString();
     return routes.map((route) => {
-      const presence = presenceWork.find((one) => one.route.root === route.root);
+      const presence = presenceWork.find((one) => !one.detaching && one.route.root === route.root);
       if (presence === undefined) return { root: route.root };
       if (!seatsReady) {
         // The route is known and its presence work exists, but the per-seat answer is still being
@@ -1039,7 +1041,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   const writeState = (afterClose = false): Promise<void> => traceBeatWork('state snapshot (sync)', () => {
     if (closed && !afterClose) return Promise.resolve();
     for (const one of hostedWatches) one.status.watch = one.watch.state();
-    for (const refresh of passRefreshers) refresh();
+    for (const refresh of passRefreshers.values()) refresh();
     // Each route's chores record is this beat's reading, never a stored word: the supervisor
     // reports what its child last said, and a route the fleet does not know keeps no field.
     if (choresFleet !== null) {
@@ -1172,6 +1174,9 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   // keeps the protocol: the same line parser and refusal bytes, the same health answer and
   // in-flight tracking, and the same socket file, permission and stale-path ownership below.
   let adoptNotifiedRoot: ((root: string) => Promise<void>) | null = null;
+  let retireNotifiedRoot: ((root: string) => Promise<void>) | null = null;
+  const startingRoots = new Map<string, Promise<void>>();
+  const retiringRoots = new Map<string, Promise<void>>();
   const pendingRootAdds: string[] = [];
   hostedCommit('relay.createHostServer');
   const host = createHostServer({
@@ -1221,6 +1226,23 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
           if (adoptNotifiedRoot === null) pendingRootAdds.push(named);
           else await adoptNotifiedRoot(named);
           return formatDaemonResponse(answerDaemonRequest({ ...request, op: 'health' }, health({ roots: true })));
+        }
+        if (request.op === 'root.removed' && request.v === 2) {
+          const root = request.scope?.root;
+          if (!root || !root.startsWith('/')) return formatDaemonResponse({
+            v: 2, id: request.id, ok: false,
+            error: { code: 'daemon.bad-frame', message: 'root.removed needs an absolute checkout path' },
+          });
+          try {
+            if (retireNotifiedRoot === null) throw new Error('the daemon is still setting up its routes');
+            await retireNotifiedRoot(root);
+            return formatDaemonResponse(answerDaemonRequest({ ...request, op: 'health' }, health({ roots: true })));
+          } catch (error) {
+            return formatDaemonResponse({
+              v: 2, id: request.id, ok: false,
+              error: { code: 'daemon.internal', message: messageOf(error) },
+            });
+          }
         }
         // Only the health answer returns roots. Every other op, including send, skips the
         // per-seat state read.
@@ -1296,7 +1318,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   // Reserve a registry run before the first awaited state write. A later checkout row (or
   // simultaneous notice) must not start beside the lobby route this process already admitted.
   const registryRuns = new Map<string, string>();
-  const hostCheckout = async (rootArg: string): Promise<void> => {
+  const startCheckout = async (rootArg: string): Promise<void> => {
     const key = resolve(rootArg);
     if (hosting.has(key)) return;
     hosting.add(key);
@@ -1569,7 +1591,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
     // The route's presence work holds the same per-seat verdict the hosted watch consults: the
     // send server's last mile only types when this answer is true. Without presence hosting no
     // work entry exists, so the send start keeps its pre-opt-in input exactly.
-    const presence = presenceWork.find((one) => one.route.root === canonical);
+    const presence = presenceWork.find((one) => !one.detaching && one.route.root === canonical);
     // The same start is kept for a later restart: a send endpoint that stops answering is
     // started again from here, with the same team, host and live presence answers, on the
     // heartbeat's own schedule.
@@ -1672,7 +1694,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       // caught up yet. A settle instant, once written, is not overwritten by a later pass. The
       // handle is read through the watch: a revive replaces it, and a failure clears it so an
       // endpoint that is gone never keeps the last bus's pass on its row.
-      passRefreshers.push(() => {
+      passRefreshers.set(status, () => {
         const current = watch.busHandle;
         if (current !== null) status.firstPass = current.firstPass();
       });
@@ -1688,6 +1710,15 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
     }
     await register();
     logLine(`root ${rootArg}: send ${status.send}, bus ${status.bus}`);
+  };
+  const hostCheckout = (root: string): Promise<void> => {
+    const key = canonicalRoot(root) ?? resolve(root);
+    if (retiringRoots.has(key) || detachingRoots.has(key)) return Promise.resolve();
+    const existing = startingRoots.get(key);
+    if (existing !== undefined) return existing;
+    const run = startCheckout(root).finally(() => startingRoots.delete(key));
+    startingRoots.set(key, run);
+    return run;
   };
   adoptNotifiedRoot = async (named: string): Promise<void> => {
     let running: readonly string[] = [];
@@ -1890,7 +1921,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       // The route's channel health comes from this daemon's own fixed liveness, never from the
       // store's last word: with presence hosting off there is no pass, so the answer is absent
       // and the dispatcher holds a native projection rather than believing it.
-      const presence = presenceWork.find((one) => one.route.root === route.root);
+      const presence = presenceWork.find((one) => !one.detaching && one.route.root === route.root);
       // The route's broker reading is a daemon capability: only a daemon that hosts the broker
       // resolves one, and only through the injected builder. Otherwise this daemon opens no
       // socket and a tracker team's idle reading stays explicitly unknown.
@@ -2381,7 +2412,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
     presenceTimer = setInterval(() => {
       if (closed) return;
       for (const one of presenceWork) {
-        if (presenceRuns.has(one.route.root)) continue;
+        if (one.detaching || presenceRuns.has(one.route.root)) continue;
         presenceRuns.set(one.route.root, runPresence(one));
       }
     }, input.presenceEveryMs ?? PRESENCE_EVERY_MS);
@@ -2397,6 +2428,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
    *  guarded, its late answer writes neither the record nor the log. A beat that finds one
    *  running joins it. */
   let refreshRun: Promise<void> | null = null;
+  const endpointRefreshes = new Map<EndpointWatch, Promise<void>>();
   const reviveHostedBus = async (watch: EndpointWatch): Promise<void> => {
     const root = watch.busRoot;
     if (root === null || closed) return;
@@ -2556,82 +2588,89 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       // recorded rather than allowed to settle the run early: a close joins this run before it
       // releases ownership, and a Promise.all rejection would let the other roots' revives
       // outlive that close and bind a listener behind the release.
+      const snapshot = watched.filter((one) => !detachingRoots.has(one.status.root));
       const settled = await Promise.allSettled(
-        watched.map(async (watch) => {
-          const { status } = watch;
-          if (watch.sendStarted && watch.sendStart !== null) {
-            if (status.send === 'failed') {
-              // The record already names the failure and its instant; the restart is the next
-              // step, under the same capped backoff a bus revive uses.
-              await restartHostedSend(watch);
-            } else if (status.send === 'serving' || status.send === 'already-running') {
-              // Elapsed time on the monotonic clock: the injected wall clock may stand still.
-              const probeBegan = performance.now();
-              const how = watch.sendSocket === null ? 'answered' : await probeDaemonSocketReading(watch.sendSocket, SEND_PROBE_TIMEOUT_MS);
-              const answered = how === 'answered';
-              const probeEnded = performance.now();
-              if (answered) watch.sendAnsweredAt = probeEnded;
-              // The endpoint shares this event loop: a probe whose own timeout fired well past its
-              // bound was held by the loop (a synchronous read elsewhere), not refused by the
-              // endpoint. Such a miss is not counted; a restart would only close the connections
-              // the endpoint holds (2026-11-15: every root's endpoint restarted every few
-              // minutes, and senders lost their typed handoffs).
-              const probe = sendProbeReading(answered, probeEnded - probeBegan, probeEnded - watch.sendAnsweredAt, how === 'timeout');
-              if (probe === 'miss') {
-                watch.sendMisses += 1;
-                if (watch.sendMisses >= SEND_PROBE_MISSES) {
-                  watch.sendMisses = 0;
-                  status.sendWhy ??=
-                    status.send === 'serving'
-                      ? 'the hosted send endpoint stopped answering'
-                      : 'the send server that was already running stopped answering';
-                  status.send = 'failed';
-                  status.sendFailedAt = now().toISOString();
-                  logLine(`root ${status.root}: send endpoint stopped answering (${String(SEND_PROBE_MISSES)} probes in a row)`);
-                  await restartHostedSend(watch);
-                }
-              } else if (probe === 'answered') {
-                watch.sendMisses = 0;
-              }
-            }
-          }
-          if (watch.busStarted && watch.busRoot !== null) {
-            const socket = busSocket(watch.busRoot);
-            const up = await probeBusSocket(socket);
-            if (up) {
-              watch.busState.failures = 0;
-              watch.busState.nextAt = 0;
-              // A live socket is a serving bus whatever the last row said: another process may
-              // have started one after this daemon's own start failed (a start still holding
-              // its lock answers a live socket too). The row follows the socket, and its reason
-              // is cleared with it — the revive path never runs while the socket answers.
-              watch.busSocket = socket;
-              status.bus = 'serving';
-              status.busFailedAt = null;
-              status.busWhy = null;
-            } else {
-              if (status.bus === 'serving') {
-                status.busWhy = status.busWhy ?? 'the hosted bus endpoint stopped answering';
-                status.bus = 'failed';
-                status.busFailedAt = now().toISOString();
-                // The bus whose pass this row carried is gone: a later revive sets its own handle,
-                // and until then the row must not keep reading a pass nobody is running.
-                watch.busHandle = null;
-                delete status.firstPass;
-                logLine(`root ${status.root}: bus endpoint stopped answering`);
-              }
-              await reviveHostedBus(watch);
-            }
-          }
+        snapshot.map((watch) => {
+          const run = refreshRoot(watch).finally(() => endpointRefreshes.delete(watch));
+          endpointRefreshes.set(watch, run);
+          return run;
         }),
       );
       for (const [index, one] of settled.entries()) {
         if (one.status !== 'rejected') continue;
-        const root = watched[index]?.status.root ?? 'an unknown root';
+        const root = snapshot[index]?.status.root ?? 'an unknown root';
         logLine(`root ${root}: the endpoint refresh failed: ${messageOf(one.reason)}`);
       }
     } finally {
       void writeState();
+    }
+  };
+
+  const refreshRoot = async (watch: EndpointWatch): Promise<void> => {
+    const { status } = watch;
+    if (watch.sendStarted && watch.sendStart !== null) {
+      if (status.send === 'failed') {
+        // The record already names the failure and its instant; the restart is the next
+        // step, under the same capped backoff a bus revive uses.
+        await restartHostedSend(watch);
+      } else if (status.send === 'serving' || status.send === 'already-running') {
+        // Elapsed time on the monotonic clock: the injected wall clock may stand still.
+        const probeBegan = performance.now();
+        const how = watch.sendSocket === null ? 'answered' : await probeDaemonSocketReading(watch.sendSocket, SEND_PROBE_TIMEOUT_MS);
+        const answered = how === 'answered';
+        const probeEnded = performance.now();
+        if (answered) watch.sendAnsweredAt = probeEnded;
+        // The endpoint shares this event loop: a probe whose own timeout fired well past its
+        // bound was held by the loop (a synchronous read elsewhere), not refused by the
+        // endpoint. Such a miss is not counted; a restart would only close the connections
+        // the endpoint holds (2026-11-15: every root's endpoint restarted every few
+        // minutes, and senders lost their typed handoffs).
+        const probe = sendProbeReading(answered, probeEnded - probeBegan, probeEnded - watch.sendAnsweredAt, how === 'timeout');
+        if (probe === 'miss') {
+          watch.sendMisses += 1;
+          if (watch.sendMisses >= SEND_PROBE_MISSES) {
+            watch.sendMisses = 0;
+            status.sendWhy ??=
+              status.send === 'serving'
+                ? 'the hosted send endpoint stopped answering'
+                : 'the send server that was already running stopped answering';
+            status.send = 'failed';
+            status.sendFailedAt = now().toISOString();
+            logLine(`root ${status.root}: send endpoint stopped answering (${String(SEND_PROBE_MISSES)} probes in a row)`);
+            await restartHostedSend(watch);
+          }
+        } else if (probe === 'answered') {
+          watch.sendMisses = 0;
+        }
+      }
+    }
+    if (watch.busStarted && watch.busRoot !== null) {
+      const socket = busSocket(watch.busRoot);
+      const up = await probeBusSocket(socket);
+      if (up) {
+        watch.busState.failures = 0;
+        watch.busState.nextAt = 0;
+        // A live socket is a serving bus whatever the last row said: another process may
+        // have started one after this daemon's own start failed (a start still holding
+        // its lock answers a live socket too). The row follows the socket, and its reason
+        // is cleared with it — the revive path never runs while the socket answers.
+        watch.busSocket = socket;
+        status.bus = 'serving';
+        status.busFailedAt = null;
+        status.busWhy = null;
+      } else {
+        if (status.bus === 'serving') {
+          status.busWhy = status.busWhy ?? 'the hosted bus endpoint stopped answering';
+          status.bus = 'failed';
+          status.busFailedAt = now().toISOString();
+          // The bus whose pass this row carried is gone: a later revive sets its own handle,
+          // and until then the row must not keep reading a pass nobody is running.
+          watch.busHandle = null;
+          delete status.firstPass;
+          logLine(`root ${status.root}: bus endpoint stopped answering`);
+        }
+        await reviveHostedBus(watch);
+      }
     }
   };
   const refreshHostedEndpoints = (): Promise<void> => {
@@ -2648,7 +2687,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   // consumed before the beat's ticks, and only the route it names exactly can be faulted. The
   // request must name this daemon's resolved home, pid and start instant; a pending fault is
   // answered `not reached` at close, never left to a later incarnation.
-  const faultTargets: readonly HostedWatch[] = hostedWatches.map((one) => one.watch);
+
   const faultInbox = createFaultInbox({
     home,
     pid,
@@ -2773,6 +2812,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   const restartStuckChildren = (at: Date): void => {
     if (closed) return;
     for (const hosted of hostedWatches) {
+      if (detachingRoots.has(hosted.status.root)) continue;
       const root = hosted.watch.route.root;
       const team = teams.get(root);
       if (team === undefined) continue;
@@ -2910,8 +2950,18 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
         logLine(`registry roots: ${messageOf(error)}`);
       }
     }
+    if (input.rootsFromRegistry === true && retireNotifiedRoot !== null && !closed) {
+      try {
+        const registered = registeredPaths();
+        for (const row of roots) {
+          if (detachingRoots.has(row.root) || !registered.has(row.root)) void retireNotifiedRoot(row.root).catch((error: unknown) => logLine(messageOf(error)));
+        }
+      } catch (error) {
+        logLine(`registry roots: ${messageOf(error)}`);
+      }
+    }
     try {
-      traceBeatWork('fault inbox (sync)', () => faultInbox.consume(faultTargets));
+      traceBeatWork('fault inbox (sync)', () => faultInbox.consume(hostedWatches.filter((one) => !detachingRoots.has(one.status.root)).map((one) => one.watch)));
     } catch (error) {
       logLine(`fault request: ${(error as Error).message}`);
     }
@@ -3029,9 +3079,10 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   })));
 
   const closeIngester = (index: number): Promise<unknown> => {
-    const slot = presenceCloses[index];
     const one = presenceWork[index];
-    if (slot === undefined || one === undefined || slot.closed) return Promise.resolve();
+    if (one === undefined) return Promise.resolve();
+    const slot = presenceCloses[index] ??= { attempt: null, closed: false };
+    if (slot.closed) return Promise.resolve();
     if (slot.attempt === null) {
       let attempt: Promise<unknown>;
       try {
@@ -3060,7 +3111,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
    *  actually finished; a rejection retains ownership and is retried by a later close. */
   const closeSource = (workIndex: number, sourceIndex: number): Promise<unknown> => {
     const source = presenceWork[workIndex]?.sources[sourceIndex];
-    const slots = presenceSourceCloses[workIndex];
+    const slots = presenceSourceCloses[workIndex] ??= [];
     // A source a rebind added after start has no slot yet; it gets one here.
     if (slots !== undefined && source !== undefined && slots[sourceIndex] === undefined) {
       slots[sourceIndex] = { attempt: null, closed: false, why: null };
@@ -3104,6 +3155,92 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
     const one = presenceWork[workIndex];
     if (one === undefined) return Promise.resolve();
     return Promise.all(one.sources.map((_source, sourceIndex) => closeSource(workIndex, sourceIndex)));
+  };
+
+  // The notice only requests reconciliation. The disk registry decides whether
+  // a root may be stopped; a still-registered alias protects the hosted route.
+  const registeredPaths = (): Set<string> => new Set(Object.values(readTeams(home)).flatMap((record) =>
+    [record.root, record.lobby].filter(Boolean).map((path) => canonicalRoot(path) ?? resolve(path))));
+  const removeItem = <T>(items: T[], item: T): void => {
+    const index = items.indexOf(item);
+    if (index >= 0) items.splice(index, 1);
+  };
+  retireNotifiedRoot = (named): Promise<void> => {
+    if (input.rootsFromRegistry !== true) return Promise.resolve();
+    const root = canonicalRoot(named) ?? resolve(named);
+    const existing = retiringRoots.get(root);
+    if (existing !== undefined) return existing;
+    if (registeredPaths().has(root) && !detachingRoots.has(root)) return Promise.reject(new Error('the root still has a team registration'));
+    const run = (async (): Promise<void> => {
+      await startingRoots.get(root);
+      if (registeredPaths().has(root) && !detachingRoots.has(root)) return;
+      const matches = watched.filter((one) => one.status.root === root);
+      if (matches.length === 0) return;
+      detachingRoots.add(root);
+      for (const route of routes.filter((one) => one.root === root)) removeItem(routes, route);
+      for (const sweep of sweepRoots.filter((one) => one.root === root)) removeItem(sweepRoots, sweep);
+      routeTeams.delete(root);
+      teams.delete(root);
+      const watches = hostedWatches.filter((one) => one.status.root === root);
+      const presenceIndex = presenceWork.findLastIndex((one) => one.route.root === root);
+      const presence = presenceWork[presenceIndex];
+      if (presence !== undefined) {
+        presence.detaching = true;
+        presence.native.close();
+      }
+      const stop = Promise.allSettled([
+        ...watches.map(async (one) => {
+          await one.watch.stop('the team was forgotten');
+          removeItem(hostedWatches, one);
+        }),
+        choresFleet?.retireRoot(root),
+        presence === undefined ? undefined : closeSources(presenceIndex),
+      ]);
+      // A refresh already in flight can still install a replacement handle.
+      await Promise.allSettled(matches.map((one) => endpointRefreshes.get(one)));
+      const endpoints = Promise.allSettled(matches.flatMap((one) => {
+        const send = one.sendHandle;
+        const bus = one.busHandle;
+        return [
+          send === null ? undefined : Promise.resolve().then(() => send.close()).then(() => {
+            removeItem(sendHandles, send);
+            one.sendHandle = null;
+          }),
+          bus === null ? undefined : Promise.resolve().then(() => bus.close()).then(() => {
+            removeItem(busHandles, bus);
+            one.busHandle = null;
+          }),
+        ];
+      }));
+      const closedParts = (await Promise.all([stop, endpoints])).flat();
+      const failed = closedParts.find((part) => part.status === 'rejected');
+      if (failed?.status === 'rejected') throw failed.reason;
+      if (presence !== undefined) {
+        await Promise.allSettled([presenceRuns.get(root), ...presence.sourceRuns, ...presence.retired]);
+        const sourceSlots = presenceSourceCloses[presenceIndex] ?? [];
+        if (!sourceSlots.every((slot) => slot.closed)) throw new Error('the runtime sources did not quiesce');
+        await closeIngester(presenceIndex);
+        if (presenceCloses[presenceIndex]?.closed !== true) throw new Error('the presence ingester did not quiesce');
+      }
+      for (const one of matches) {
+        removeItem(watched, one);
+        removeItem(roots, one.status);
+        passRefreshers.delete(one.status);
+      }
+      endpointRoots.delete(root);
+      hosting.delete(root);
+      hosting.delete(resolve(named));
+      for (const [runKey, path] of registryRuns) if (path === root) registryRuns.delete(runKey);
+      await writeState();
+      detachingRoots.delete(root);
+      logLine(`root ${root}: retired after its team was forgotten`);
+    })().catch((error: unknown) => {
+      for (const row of roots) if (row.root === root) row.why = `route retirement pending: ${messageOf(error)}`;
+      void writeState();
+      throw error;
+    }).finally(() => retiringRoots.delete(root));
+    retiringRoots.set(root, run);
+    return run;
   };
 
   const closeOnce = async (): Promise<void> => {
@@ -3208,6 +3345,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
     // only after the tracked run settles.
     await Promise.allSettled([
       ...presenceRuns.values(),
+      ...retiringRoots.values(),
       ...(restoreSweepRun === null ? [] : [restoreSweepRun]),
       ...(selfRestartRun === null ? [] : [selfRestartRun]),
       ...(handoffRun === null ? [] : [handoffRun]),
@@ -3684,6 +3822,6 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
 
   return {
     kind: 'serving',
-    daemon: { socketPath, roots, routes: [...routes], health, close },
+    daemon: { socketPath, roots, get routes() { return [...routes]; }, health, close },
   };
 }

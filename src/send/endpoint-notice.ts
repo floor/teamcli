@@ -28,6 +28,7 @@ export const IMPORTED_ALARM_RULE = "the runtime's imported alarm";
 /** The shared signed lead-notice path. A stable id makes a retry find the first notice. */
 export function writeRuntimeNotice(input: {
   home: string; root: string; session: string; lead: string; id: string; body: string; at: string;
+  leadId?: string | null;
   prepareOnly?: boolean;
   importedAlarm?: true;
   /** The record this notice answers (E7b: a not-delivered notice names its message exactly). */
@@ -36,7 +37,7 @@ export function writeRuntimeNotice(input: {
   hostedCommit('writeRuntimeNotice');
   try {
     const payload: RecordPayload = {
-      kind: 'message', id: input.id, to: input.lead, to_id: null,
+      kind: 'message', id: input.id, to: input.lead, to_id: input.leadId ?? null,
       root: realpathSync(input.root), session: input.session, at: input.at,
       body: input.body, from: RUNTIME_FROM, from_id: null, thread: input.id,
       rule: input.importedAlarm === true ? IMPORTED_ALARM_RULE : RUNTIME_RULE,
@@ -51,7 +52,9 @@ export function writeRuntimeNotice(input: {
       const key = messageKeyState(input.home);
       const found = existing.record.payload;
       if (key.kind !== 'key' || !verifyRecord(existing.record, key.key) || found.to !== input.lead
-        || found.session !== input.session || !sameFolder(found.root, payload.root)) {
+        || found.session !== input.session || !sameFolder(found.root, payload.root)
+        || (input.leadId !== undefined && (found.from !== RUNTIME_FROM || found.from_id !== null
+          || found.rule !== payload.rule || found.to_id !== input.leadId || found.body !== payload.body))) {
         return { ok: false, reason: 'the existing lead notice does not verify for this recipient' };
       }
       return { ok: true, payload: found, existing: true };
