@@ -208,6 +208,7 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
   // binds these words. Nothing is written on a request, and an approval for other words refuses.
   let seatApproved = false;
   let auditRule = 'owner-only';
+  let auditCaller: Caller | undefined;
   let auditClient = rawIo.general?.clientId;
   if (rawIo.general !== undefined) auditRule = `general-grant:${rawIo.general.grantId}`;
   // A request is checked whole before its card is recorded: a path the record cannot take, or a
@@ -303,7 +304,7 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
     // owner door. This allowance is the team's own power, not dev mode's: it takes no warning
     // and leaves no audit line, and it reaches no further than the one key it names.
     const bootstrapPrivate = bootstrapManaged && ['grant', 'grants', 'delegates', 'trust', 'policies'].includes(path[0] ?? '');
-    const ownTeam = isOwner(caller) || bootstrapPrivate ? null : leadEditsOwnRecord(caller, verb, path, rawIo, root, home, sources, bootstrapManaged);
+    const ownTeam = isOwner(caller) || bootstrapPrivate ? null : leadEditsOwnRecord(verb, path, rawIo, root, home, sources, bootstrapManaged);
     if (ownTeam === null && bootstrapManaged && (verb === 'set' || verb === 'unset') && (path[0] === 'rules' || path[0] === 'seats')) {
       const current = validateTeamFile(text, { home, root });
       if (current.ok) {
@@ -336,7 +337,8 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
       }
     }
     if (ownTeam !== null) {
-      auditRule = `leads-own-team:${ownTeam}`;
+      auditRule = `leads-own-team:${ownTeam.role}`;
+      auditCaller = ownTeam.caller;
     } else if (bootstrap !== null) {
       auditRule = `dev-team-bootstrap:${bootstrap.enrollment.agent}`;
     } else if (workspaceRepair === undefined && !isOwner(caller)
@@ -540,7 +542,7 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
     if (newEffortProblem) return { policyRefused: newEffortProblem };
     const wrote = writeTeamText(file, next, {
       home, env, command: `config ${verb}`, ...(now !== undefined ? { now } : {}),
-      audit: { caller: callerOf(rawIo), rule: auditRule, ...(auditClient === undefined ? {} : { client: auditClient }) },
+      audit: { caller: auditCaller ?? callerOf(rawIo), rule: auditRule, ...(auditClient === undefined ? {} : { client: auditClient }) },
     });
     // A nickname this write brings is claimed before the lock is released (claimNames).
     if (wrote.ok && namesAfter.ok) {
@@ -724,10 +726,9 @@ function syncSeatNames(
  * dev mode, on every machine (owner, 2026-11-27: "a lead should be able to edit its own team even
  * when dev mode is off"). `trust` and the `orchestrator` key stay the owner's, as does every
  * other team's record: the proof is this record's own seat on the pane its state records.
- * `owner-asks` restores the owner door. Returns the admitted role, or null.
+ * `owner-asks` restores the owner door. Return the caller proved in the team session for audit.
  */
 function leadEditsOwnRecord(
-  caller: Caller,
   verb: string | undefined,
   path: RecordPath,
   io: Pick<Io, 'env' | 'stdinIsTTY' | 'caller' | 'callerSources'>,
@@ -735,8 +736,8 @@ function leadEditsOwnRecord(
   home: string,
   sources: ConfigSources,
   leadOnly = false,
-): 'lead' | 'operator' | null {
-  if ((verb !== 'set' && verb !== 'unset') || caller.kind !== 'seat') return null;
+): { role: 'lead' | 'operator'; caller: Caller } | null {
+  if (verb !== 'set' && verb !== 'unset') return null;
   if (path.length === 0 || path[0] === 'trust' || path[0] === 'orchestrator' || path[0] === 'coordinator') return null;
   const loaded = readTeamConfig(root, { home, ...(sources.env === undefined ? {} : { env: sources.env }) });
   if (!loaded.ok) return null;
@@ -753,7 +754,7 @@ function leadEditsOwnRecord(
     command: 'config',
     now: sources.now?.() ?? new Date(),
   });
-  return admitted?.role ?? null;
+  return admitted === null ? null : { role: admitted.role, caller: judged.caller };
 }
 
 function liftsStopped(
