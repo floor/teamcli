@@ -13,6 +13,7 @@
 // recorded, so it has no verified seat to pass and must not invent one: the event's sender is the
 // tag fixed in the marker at its first fact, and `noteTransport` — the transport path — still
 // requires a full context with the verified caller.
+import { beginBeatWork } from '../diagnostics/beat-work.ts';
 import { projectIdOfTeam } from '../dev_mode.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import type { TeamFile } from '../file/types.ts';
@@ -216,6 +217,15 @@ export async function sweepFallbackEscalationsSliced(
   return { at: at.toISOString(), roots };
 }
 
+function* measuredSweep<T>(name: string, steps: Generator<void, T>): Generator<void, T> {
+  const end = beginBeatWork(name);
+  try {
+    return yield* steps;
+  } finally {
+    end();
+  }
+}
+
 /** One root's pass as its work items: validation, the deferred-note drain, then each escalation
  *  marker, each retirement candidate and each lock folder. A caller drives it to completion for
  *  the one-shot sweep, or a slice at a time for the child. A null return means the caller closed a
@@ -249,8 +259,8 @@ function* sweepRootSteps(
     // Notes first: a fact a send deferred is recorded before this pass judges the episode, so an
     // exhaustion it carries schedules its escalation in the same tick rather than the next. The
     // drain is bounded and takes every lock with `waitMs: 0`, so it defers rather than waits.
-    const notes = yield* drainDeferredNotesSteps(ctx, { at, lockWaitMs: 0 });
-    const report = yield* escalationSteps(ctx, { at, lockWaitMs: 0 });
+    const notes = yield* measuredSweep('fallback deferred-note drain', drainDeferredNotesSteps(ctx, { at, lockWaitMs: 0 }));
+    const report = yield* measuredSweep('fallback escalation scan', escalationSteps(ctx, { at, lockWaitMs: 0 }));
     // Escalation first: a pending intent is flushed before retirement may archive its episode,
     // and an intent written during the pass keeps the marker out of the retired set.
     let retirement: RetirementReport | null = null;
