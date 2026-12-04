@@ -316,6 +316,7 @@ describe('the channel leg', () => {
       expect(arrivals).toEqual([{ op: 'nudge', session: SESSION, seat: 'lead', record_id: SEND_ID }]);
       expect(typed).toEqual({ typed: [], enters: [] });
       expect(lastEntry(made)).toMatchObject({ via: 'channel', in_reply_to: ACK_LATE_ID });
+      expect(readFileSync(join(made.dir, 'team.log'), 'utf8')).toContain(`nudge ${SEND_ID} started_at=${NOW.toISOString()} result=sent`);
     } finally {
       server.close();
     }

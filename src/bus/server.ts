@@ -1220,10 +1220,17 @@ async function dispatchBusRequest(
   }
 
   if (request.op === 'nudge') {
+    const received = new Date();
+    const started = performance.now();
+    const logNudge = (result: string) => {
+      logLine(input.stateDir ?? join(input.root, '.agents'), 'bus nudge', request.seat,
+        `received ${request.record_id} result=${result} elapsed_ms=${Math.round(performance.now() - started)}`, received);
+    };
     const event = verifiedArrival(request, { root: input.root, session: input.team.session }, home);
     if (event === null) {
       // Nothing verified, so nothing is appended and no adapter is posted. The send's own record
       // may still be landing; its reader's poll and the next pass both find it if it does.
+      logNudge('unverified');
       answerOnce(socket, { ok: true, kind: 'nudged', event: null, duplicate: false });
       return;
     }
@@ -1235,12 +1242,14 @@ async function dispatchBusRequest(
       deduplicate: true,
     });
     if (!appended.ok) {
+      logNudge(appended.busy === true ? 'busy' : 'write-refused');
       answerOnce(socket, { ok: false, at: 'write', message: appended.reason });
       return;
     }
     if (!appended.duplicate) {
       fanOut(appended.record);
     }
+    logNudge(appended.duplicate ? 'duplicate' : 'published');
     answerOnce(socket, { ok: true, kind: 'nudged', event: appended.record, duplicate: appended.duplicate });
     return;
   }

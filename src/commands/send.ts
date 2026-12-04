@@ -28,7 +28,7 @@ import { relayDeliver } from '../send/relay-stage.ts';
 import { relayStage } from '../send/relay-stage.ts';
 import { readArgs, type Args } from '../args.ts';
 import { raiseRefusalEvent } from '../bus/refusals.ts';
-import { nudgeBusNoWait } from '../bus/server.ts';
+import { nudgeBusNoWait, type BusNudgeSent } from '../bus/server.ts';
 import { postArrivalWebhook, type SenderPostOutcome } from '../bus/webhook.ts';
 import { runClientSend, type ClientSendDelivery, type ResolvedClientTarget } from '../client/send.ts';
 import { KEY_ISOLATION_LINE } from '../client/records.ts';
@@ -4382,18 +4382,22 @@ export const ARRIVAL_NUDGE_MS = 250;
  * so a missing or unsigned record delivers nothing. Best effort: no bus, a refusal or a slow
  * answer leaves the send exactly as it was, and the reader's own poll still finds the record.
  */
-export async function announceArrival(payload: RecordPayload, remainingMs = ARRIVAL_NUDGE_MS): Promise<void> {
+export async function announceArrival(
+  payload: RecordPayload, remainingMs = ARRIVAL_NUDGE_MS,
+): Promise<BusNudgeSent['kind'] | 'skipped' | 'error'> {
   const deadlineMs = Math.floor(Math.min(ARRIVAL_NUDGE_MS, remainingMs));
-  if (deadlineMs <= 0) return;
+  if (deadlineMs <= 0) return 'skipped';
   try {
     // Only the line has to reach the bus; its answer is never read here (`nudgeBusNoWait`).
-    await nudgeBusNoWait(
+    const result = await nudgeBusNoWait(
       payload.root,
       { session: payload.session, seat: payload.to, record_id: payload.id },
       { deadlineMs },
     );
+    return result.kind;
   } catch {
     // The announcement is an optimisation; the record is already where its reader looks.
+    return 'error';
   }
 }
 
@@ -6530,7 +6534,12 @@ export async function walkReplyDelivery(input: {
       await ensureStaged();
       const staged = await stageChannelRecord(input.dir, input.session, seatName, dropDir, input.payload, from, input.host, report, null, input.project, stagedRecordOf());
       // Wake the inbox listener once the signed reply and pending marker are visible.
-      if (staged === null && input.resend !== true) await announceArrival(input.payload);
+      if (staged === null && input.resend !== true) {
+        const began = input.host.now();
+        const result = await announceArrival(input.payload);
+        logLine(input.dir, 'reply channel', seatName,
+          `nudge ${msgId} started_at=${began.toISOString()} result=${result}`, input.host.now());
+      }
       const grace = input.host.channelGraceMs ?? CHANNEL_PUSH_GRACE_MS;
       let miss = staged ?? ((await awaitChannelPush(dropDir, msgId, grace, input.host)) ? null : `no push receipt within ${String(grace)} ms`);
       if (miss !== null && staged === null) {

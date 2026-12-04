@@ -12,7 +12,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { busSocket, publishToBus, startBus, type BusHandle } from '../src/bus/server.ts';
+import { busSocket, nudgeBus, publishToBus, startBus, type BusHandle } from '../src/bus/server.ts';
 import { readEvents, type EventAppendInput } from '../src/bus/log.ts';
 import { createReconcileState, reconcilePass } from '../src/bus/reconcile.ts';
 import { runSend, type SendHost } from '../src/commands/send.ts';
@@ -327,6 +327,19 @@ test('a seat.working publish is appended and never posted to the adapter', async
   expect(logIds(at)).toContain('watch:working:iris-1');
   await new Promise((resolve) => setTimeout(resolve, 100));
   expect(held.posts).toHaveLength(0);
+});
+
+test('a nudge logs receipt time and publication outcome without the message body', async () => {
+  const at = place();
+  await bus(at);
+  signedDrop(at, 'helper', 'trace-reply', { body: 'private fixture body' });
+  const claim = { session: SESSION, seat: 'helper', record_id: 'trace-reply' };
+  expect(await nudgeBus(at.root, claim)).toMatchObject({ kind: 'nudged', duplicate: false });
+  expect(await nudgeBus(at.root, claim)).toMatchObject({ kind: 'nudged', duplicate: true });
+  const log = readFileSync(join(at.dir, 'team.log'), 'utf8');
+  expect(log).toMatch(/\d{4}-\d{2}-\d{2}T[^ ]+Z bus nudge \[helper\] received trace-reply result=published elapsed_ms=\d+/);
+  expect(log).toContain('received trace-reply result=duplicate');
+  expect(log).not.toContain('private fixture body');
 });
 
 test('a silent bus socket never fails the send, and the real bus adds no second post', async () => {
