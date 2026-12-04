@@ -23,6 +23,7 @@ import { createInterface } from 'node:readline';
 import { followBus, followBusRetrying, type BusFollow } from '../bus/follow.ts';
 import { raiseRefusalEvent } from '../bus/refusals.ts';
 import { callerAncestors, callerOf, callerVerdict, describeCaller, type SeatAtPane } from '../caller.ts';
+import { placementObservation } from './placement-observation.ts';
 import { holdGitRoots } from '../file/load.ts';
 import { enterRunMemo, leaveRunMemo } from '../run-memo.ts';
 import { readTeamConfigForMail } from '../file/team-config.ts';
@@ -168,6 +169,8 @@ function installChanged(running: BuildIdentity, onDisk: InstallIdentity): boolea
   return running.version !== onDisk.version || (running.head ?? null) !== onDisk.head;
 }
 
+const PLACEMENT_REFRESHING = 'the terminal host placement is being refreshed; try again';
+
 type Serving = {
   project: string;
   seat: string;
@@ -188,6 +191,8 @@ type Serving = {
   /** Why this server no longer serves this seat, or null while it does. Every tool call and every
    *  channel push asks before it exposes a record or writes a receipt: a stopped, replaced or
    *  relaunched seat's left-over process is inert, not a second reader. */
+  /** Refreshes the terminal observation asynchronously when it has expired. */
+  placement?: Pick<ReturnType<typeof placementObservation>, 'available' | 'prepare'>;
   alive?: () => string | null;
   channelMark?: (dropDir: string, id: string) => boolean;
   /** This server's listener incarnation (`<pid>@<marker ts>`), when it serves the channel: the
@@ -469,6 +474,18 @@ function watchChannel(
   const scope = quotaSeat(serving.root, serving.session, serving.team.seats.find((seat) => seat.name === serving.seat));
   const wakeHeld = () => quotaRefusalOf(serving.home, scope, heldWakeRefusal(serving.stateDir, serving.session, serving.seat));
   const accountHeld = () => accountQuotaHold(serving.home, scope, Date.now());
+  const placementWait = new Set<string>();
+  const waitForPlacement = (id: string, probe: (() => boolean) | undefined): 'retry' => {
+    seen.delete(id);
+    if (probe === undefined && serving.placement !== undefined && !placementWait.has(id)) {
+      placementWait.add(id);
+      void serving.placement.prepare().then(() => {
+        placementWait.delete(id);
+        if (!halted() && serving.placement?.available()) noteFile(id);
+      }).catch(() => undefined);
+    }
+    return 'retry';
+  };
   const pushOne = (id: string, probe?: () => boolean): 'done' | 'retry' | 'rejected' | 'held' => {
     if (probe === undefined && (accountHeld() !== undefined || wakeHeld() !== undefined)) return 'held';
     if (seen.has(id)) return 'done';
@@ -502,6 +519,7 @@ function watchChannel(
         serving.home,
         claimBindingIn(serving.root, serving.session, serving.seat, id),
       )) return 'done';
+      if (serving.placement !== undefined && !serving.placement.available()) return waitForPlacement(id, probe);
       const push = timePhase('record admission', () => channelPushOf(serving, id), id);
       if (push === null) {
         // Not this seat's signed record. Remember the name and mtime once; a later write changes
@@ -524,6 +542,7 @@ function watchChannel(
         // The seat can stop while the record is open. One re-check here, before the marker and
         // the notification. The record was already read above; this does not open it again.
         const staleNow = timePhase('placement proof', () => serving.alive?.(), id);
+        if (staleNow === PLACEMENT_REFRESHING) return 'placement' as const;
         if (staleNow !== undefined && staleNow !== null) return 'skip' as const;
         // The launch flag is read now, not at startup: a seat whose record says its process runs
         // without the channel flag cannot take this line, so no notified marker is written for it.
@@ -570,6 +589,7 @@ function watchChannel(
       if (committed === 'skip' && heldExposure !== null && (heldExposure as { kind: string }).kind === 'expose') {
         (heldExposure as Extract<ReturnType<typeof exposeBody>, { kind: 'expose' }>).settle('no', () => false);
       }
+      if (committed === 'placement') return waitForPlacement(id, probe);
       if (committed === 'busy') {
         seen.delete(id);
         scheduleRetry(id);
@@ -646,6 +666,7 @@ function watchChannel(
    *  nothing, and every later pass parses only names that were not in that memory. */
   const tick = (): void => timePhase('inbox inventory', () => {
     if (halted()) return;
+    void serving.placement?.prepare();
     // E7b revision 3: the seat's two folders are one inbox (a record lives in one of them).
     const entries: { folder: string; name: string }[] = [];
     for (const folder of seatListingDirs(serving.dropDir)) {
@@ -946,6 +967,8 @@ function watchChannel(
     resending = true;
     const base = { dropDir: serving.dropDir, context: { to: serving.seat, root: serving.root, session: serving.session, ...leadOf(serving) }, key: keyNow.key, agentsDir: join(serving.root, '.agents') };
     void (async () => {
+      await serving.placement?.prepare();
+      if (halted()) return;
       const route = await ownsSeat();
       if (route === null || route.owned === false) return;
       const refusal = wakeHeld();
@@ -1206,7 +1229,9 @@ function inboxTail(serving: Serving, readId: string): string {
 }
 
 /** One line in, at most one line out. Notifications and blank lines write nothing. */
-export function handleLine(line: string, serving: Serving): string | null {
+export function handleLine(line: string, serving: Serving): string | null;
+export function handleLine(line: string, serving: Serving, prepare: (() => Promise<void>) | undefined): string | null | Promise<string>;
+export function handleLine(line: string, serving: Serving, prepare?: () => Promise<void>): string | null | Promise<string> {
   const text = line.trim();
   if (text === '') return null;
   let message: unknown;
@@ -1249,7 +1274,8 @@ export function handleLine(line: string, serving: Serving): string | null {
     case 'tools/list':
       return answer(id, { tools: toolList(serving) });
     case 'tools/call':
-      return answer(id, callTool(record.params, serving));
+      return prepare === undefined ? answer(id, callTool(record.params, serving))
+        : prepare().then(() => answer(id, callTool(record.params, serving)));
     case 'server/discover':
       // Not an MCP method. The spec answer for an unknown method is -32601 with
       // the sentence "Method not found".
@@ -2082,10 +2108,10 @@ export async function runMcpServe(
   // this server. Nothing on the command line turns it on separately, and a marker without it is
   // an ordinary inbox the send walks past.
   // A channel the handshake did not declare is never started: the client was told of none.
-  const currentRecovery = (current: TeamFile) => {
+  const currentRecovery = (current: TeamFile, placementIo = io) => {
     const declared = current.seats.find((row) => row.name === seat.name);
     return recoveredChannel !== undefined && declared !== undefined && current.session === team.session
-      && JSON.stringify(recoverableChannel(io, host, current, declared, loaded.root, stateDir)) === JSON.stringify(recoveredChannel);
+      && JSON.stringify(recoverableChannel(placementIo, host, current, declared, loaded.root, stateDir)) === JSON.stringify(recoveredChannel);
   };
   let channel = pendingChannel && seatTakesChannel(team, seat, loaded.root, host.home, stateDir);
   if (recoveredChannel !== undefined) {
@@ -2163,8 +2189,17 @@ export async function runMcpServe(
     }
   };
   const brief: BriefRead = { claim: claimOf, ...(boundEpoch === undefined ? {} : { epoch: boundEpoch }) };
+  const placement = io.caller === undefined && io.callerSources === undefined
+    ? placementObservation(io, team.session, () => recordedPaneOf(stateDir, team.session, seat.name), (elapsed, ready, at) => {
+        if (elapsed >= 250) logLine(stateDir, 'mcp channel', seat.name,
+          `slow placement refresh elapsed_ms=${elapsed} result=${ready ? 'ready' : 'unavailable'}`, at);
+      })
+    : undefined;
   const proveAlive = (): string | null => {
-    const now = placementOf(io, stateDir, team.session, seat.name);
+    const sources = placement?.get();
+    if (sources === null) return PLACEMENT_REFRESHING;
+    const placementIo = sources === undefined ? io : { ...io, callerSources: () => sources };
+    const now = placementOf(placementIo, stateDir, team.session, seat.name);
     if (!now.ok) {
       if (recoveredChannel !== undefined) removeListener(dropDir, process.pid);
       return now.why;
@@ -2174,7 +2209,7 @@ export async function runMcpServe(
     // launch's first claim, once that launch is proven to be its own; any other claim stays a
     // refusal, and a binding once taken is kept for the life of the process.
     if (boundEpoch === undefined && generationNow.kind === 'claim' && !replacement
-      && ownsCurrentLaunch(io, stateDir, team.session, seat.name) === true) {
+      && ownsCurrentLaunch(placementIo, stateDir, team.session, seat.name) === true) {
       boundEpoch = generationNow.epoch;
       brief.epoch = generationNow.epoch;
       writeListener(dropDir, { ...listener, epoch: generationNow.epoch });
@@ -2190,7 +2225,7 @@ export async function runMcpServe(
     if (!file.ok) {
       return `the team file cannot be read now, so this server cannot prove its seat is still declared: ${file.errors[0]?.message ?? 'the team file could not be read'}`;
     }
-    if (recoveredChannel !== undefined && (file.root !== loaded.root || dirname(file.path) !== stateDir || !currentRecovery(file.team))) {
+    if (recoveredChannel !== undefined && (file.root !== loaded.root || dirname(file.path) !== stateDir || !currentRecovery(file.team, placementIo))) {
       removeListener(dropDir, process.pid);
       return 'the recovered channel no longer proves its live conversation';
     }
@@ -2222,6 +2257,7 @@ export async function runMcpServe(
     // file this process can witness shows a pane's terminal placement), and so is the declaration:
     // the team as it is read now, the registry record of a registry-backed team included, so a
     // seat it has stopped, dropped or moved to another session is no longer one this server serves.
+    ...(placement === undefined ? {} : { placement }),
     alive: proveAlive,
   };
   // Every push re-reads the team and re-proves the seat, and each read asks git for the root. The
@@ -2240,6 +2276,7 @@ export async function runMcpServe(
   // and wait out the idle pass.
   if (!writeListener(dropDir, listener)) {
     stopChannel?.();
+    placement?.stop();
     releaseGitRoots();
     return refuse('the inbox listener marker could not be written');
   }
@@ -2249,7 +2286,7 @@ export async function runMcpServe(
     for (;;) {
       const result = await next;
       if (result.done === true) break;
-      const reply = handleLine(result.value, serving);
+      const reply = await handleLine(result.value, serving, placement?.prepare);
       if (reply !== null) streams.write(reply);
       // The call just answered ran this build's code; the next one runs the installed build's.
       if (notice()) break;
@@ -2257,6 +2294,7 @@ export async function runMcpServe(
     }
   } finally {
     stopChannel?.();
+    placement?.stop();
     releaseGitRoots();
     try {
       lines.return?.()?.catch(() => {

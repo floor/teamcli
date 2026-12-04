@@ -98,6 +98,8 @@ export type CallerSources = {
   /** The registry home. When it is set, an unnamed pane whose record holds it and whose
    *  process is that seat's CLI is placed as the seat, and the host name is re-applied. */
   home?: string;
+  /** A read-only placement may prove an unnamed pane without asking Herdr to rename it. */
+  repairName?: false;
   /** The instant a process started, in epoch milliseconds; null when it is gone or its start
    *  line is unreadable. */
   processStartOf?(pid: number): number | null;
@@ -220,7 +222,7 @@ export function placeCaller(sources: CallerSources, session?: string): Caller {
           // The warm send host never repairs a placement: the line goes back to the client, whose
           // in-process run puts the name back exactly as it always has (rfc-bus-send-server §2.5).
           hostedFallbackPoint('the seat pane lost its herdr name; the in-process run repairs it');
-          reapplyHerdrName({ session, pane: agent.pane, name: proved.name, root: proved.root });
+          if (sources.repairName !== false) reapplyHerdrName({ session, pane: agent.pane, name: proved.name, root: proved.root });
           return { kind: 'seat', name: proved.name, pane: agent.pane, session };
         }
         if (proved.kind === 'refused') {
@@ -965,12 +967,11 @@ export function callerOf(
   return placed;
 }
 
-export function currentCaller(
+export function processCallerSources(
   io: { env: Record<string, string | undefined>; stdinIsTTY: boolean; cwd?: string },
   session?: string,
-  extra?: Partial<CallerSources>,
-): Caller {
-  const sources: CallerSources = {
+): CallerSources {
+  return {
     ancestors: () => readAncestors(),
     agents: () => agentList(session),
     paneRootPid: (pane) => paneRootPid(pane, session),
@@ -985,6 +986,14 @@ export function currentCaller(
     confinedSeat: (pane, asked) => confinedSeatAt(io.cwd ?? process.cwd(), pane, asked),
     sandboxed: runsInSeatbelt,
   };
+}
+
+export function currentCaller(
+  io: { env: Record<string, string | undefined>; stdinIsTTY: boolean; cwd?: string },
+  session?: string,
+  extra?: Partial<CallerSources>,
+): Caller {
+  const sources = processCallerSources(io, session);
   if (extra !== undefined) return placeCaller({ ...sources, ...extra }, session);
   const snapId = activeHerdrSnapshotId();
   if (snapId !== cachedCallerSnapshotId) {

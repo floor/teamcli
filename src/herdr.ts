@@ -290,8 +290,11 @@ export async function agentListAsync(session: string | undefined, options: Herdr
 // The pid of a pane's root process, or null. Always by `--pane`: herdr 0.7.1's `--current`
 // answered for another pane than the caller's.
 export function paneRootPid(pane: string, session?: string): number | null {
-  const result = paneProcessInfo(pane, session) as { process_info?: { shell_pid?: unknown } } | null;
-  const pid = result?.process_info?.shell_pid;
+  return paneRootPidOf(paneProcessInfo(pane, session));
+}
+
+export function paneRootPidOf(result: unknown): number | null {
+  const pid = (result as { process_info?: { shell_pid?: unknown } } | null)?.process_info?.shell_pid;
   return typeof pid === 'number' ? pid : null;
 }
 

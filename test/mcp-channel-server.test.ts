@@ -749,6 +749,37 @@ await runMcpServe({
     }
   }, 60_000);
 
+  test('a slow placement refresh does not block the MCP event loop', async () => {
+    const at = place();
+    const child = runner(at, 30_000);
+    const id = 'eeeeeeee-0000-4000-8000-000000000106';
+    const herdr = join(at.home, 'bin', 'herdr');
+    const started = join(at.root, 'slow-placement-started');
+    try {
+      await until(() => existsSync(child.ready) || child.child.exitCode !== null, 2_000);
+      expect(child.child.exitCode).toBeNull();
+      // Wait out the startup observation and then slow only the next fixture agent-list reads.
+      await new Promise<void>((done) => setTimeout(done, 2_100));
+      const script = readFileSync(herdr, 'utf8');
+      writeFileSync(herdr, script.replace('#!/bin/sh', `#!/bin/sh
+case "$*" in
+  *agent*) : > "${started}"; sleep 1 ;;
+esac`));
+      signed(at, id, 'from a worker — admitted by: the owner\n\nwhile Herdr is slow');
+      await until(() => existsSync(started), 2_000);
+      expect(existsSync(started)).toBe(true);
+      child.child.stdin?.write('{"jsonrpc":"2.0","id":"placement-ping","method":"ping"}\n');
+      await until(() => child.out().includes('"id":"placement-ping"'), 500);
+      expect(child.out()).toContain('"id":"placement-ping"');
+      expect(child.out()).not.toContain(id);
+      await until(() => child.out().includes(id), 2_000);
+      expect(child.out()).toContain(id);
+    } finally {
+      await stop(child.child);
+      at.cleanup();
+    }
+  }, 15_000);
+
   test('a foreign lock is left unseen at the give-up and delivered on the next pass once it is gone', async () => {
     const at = place();
     const id = 'eeeeeeee-0000-4000-8000-000000000105';
