@@ -32,7 +32,7 @@
   "cells": {
     "antigravity": {
       "idle": {
-        "real": 10,
+        "real": 11,
         "constructed": 0,
         "undocumented": 0
       },
@@ -278,7 +278,7 @@
     },
     "cursor": {
       "idle": {
-        "real": 16,
+        "real": 17,
         "constructed": 1,
         "undocumented": 0
       },
@@ -606,7 +606,7 @@
     },
     "muse": {
       "idle": {
-        "real": 11,
+        "real": 12,
         "constructed": 8,
         "undocumented": 0
       },
@@ -773,7 +773,10 @@
     "antigravity": {
       "tested": {
         "from": "1.2.16",
-        "to": "1.4.2"
+        "to": "1.4.2",
+        "also": [
+          "1.5.23"
+        ]
       },
       "byVersion": {
         "1.2.16": {
@@ -1282,6 +1285,88 @@
           "unsent": {
             "real": 1,
             "constructed": 2,
+            "undocumented": 0
+          },
+          "scroll back": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "permission": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "question": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "exit question": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "trust": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "vendor notice": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "provider error": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "rate limit": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "plan approval": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "confirmation": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "unknown": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "feedback survey": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "login": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          }
+        },
+        "1.5.23": {
+          "idle": {
+            "real": 1,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "working": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "unsent": {
+            "real": 0,
+            "constructed": 0,
             "undocumented": 0
           },
           "scroll back": {
@@ -2437,7 +2522,10 @@
     "cursor": {
       "tested": {
         "from": "2026.10.01",
-        "to": "2026.10.22"
+        "to": "2026.10.22",
+        "also": [
+          "2.0.9"
+        ]
       },
       "byVersion": {
         "2026.10.01": {
@@ -2854,6 +2942,88 @@
           "idle": {
             "real": 0,
             "constructed": 1,
+            "undocumented": 0
+          },
+          "working": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "unsent": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "scroll back": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "permission": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "question": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "exit question": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "trust": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "vendor notice": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "provider error": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "rate limit": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "plan approval": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "confirmation": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "unknown": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "feedback survey": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          },
+          "login": {
+            "real": 0,
+            "constructed": 0,
+            "undocumented": 0
+          }
+        },
+        "2.0.9": {
+          "idle": {
+            "real": 1,
+            "constructed": 0,
             "undocumented": 0
           },
           "working": {
@@ -3699,7 +3869,10 @@
     "muse": {
       "tested": {
         "from": "1.4.9",
-        "to": "1.4.14"
+        "to": "1.4.14",
+        "also": [
+          "1.4.25"
+        ]
       },
       "byVersion": {
         "1.4.9": {
@@ -3950,7 +4123,7 @@
         },
         "1.4.25": {
           "idle": {
-            "real": 1,
+            "real": 2,
             "constructed": 0,
             "undocumented": 0
           },
@@ -4512,6 +4685,12 @@
       "cli": "antigravity",
       "kind": "unsent",
       "provenance": "constructed"
+    },
+    {
+      "file": "antigravity/1.5.23/live-idle.txt",
+      "cli": "antigravity",
+      "kind": "idle",
+      "provenance": "capture"
     },
     {
       "file": "antigravity/background-tasks-idle.txt",
@@ -5351,6 +5530,12 @@
       "file": "codex/0.167.0/working.txt",
       "cli": "codex",
       "kind": "working",
+      "provenance": "capture"
+    },
+    {
+      "file": "cursor/2.0.9/live-idle.txt",
+      "cli": "cursor",
+      "kind": "idle",
       "provenance": "capture"
     },
     {
@@ -6383,6 +6568,12 @@
       "file": "muse/1.4.14/unsent.txt",
       "cli": "muse",
       "kind": "unsent",
+      "provenance": "capture"
+    },
+    {
+      "file": "muse/1.4.25/live-idle-ansi.txt",
+      "cli": "muse",
+      "kind": "idle",
       "provenance": "capture"
     },
     {

@@ -494,6 +494,7 @@ export function compare(
    *  (`watchRepairOf`); absent, the generic one. */
   watchRepair: string = WATCH_MISSING_REPAIR,
   developmentDriftRepair = false,
+  pausedSeats: ReadonlySet<string> = new Set(),
 ): Comparison {
   const rows: Row[] = [];
   const differences: Difference[] = [];
@@ -525,6 +526,7 @@ export function compare(
       : priorSeat;
     const seatId = recorded?.id ?? state.retained_seats?.[seat.name]?.id;
     const idField = seatId ? { id: seatId } : {};
+    const paused = pausedSeats.has(seat.name);
     if (agent && binding) {
       const processes = live.processes?.[agent.pane] ?? null;
       const verdict = seatProcessVerdict(recorded?.launched, processes);
@@ -532,7 +534,7 @@ export function compare(
       if (verdict === 'gone') {
         const found = notLaunched(seat, agent.pane);
         rows.push({ ...found.row, ...idField });
-        differences.push(found.difference);
+        if (!paused) differences.push(found.difference);
         continue;
       }
       // The registry's binding speaks for the seat where a record exists; the state's own copy
@@ -688,7 +690,7 @@ export function compare(
       if (shell) {
         const found = unidentifiedShell(seat, agent.pane, team);
         rows.push({ ...found.row, ...idField, ...(recorded?.start_cwd ? { start_cwd: recorded.start_cwd } : {}) });
-        differences.push(found.difference);
+        if (!paused) differences.push(found.difference);
         continue;
       }
       const screenText = live.screens[agent.pane];
@@ -803,7 +805,7 @@ export function compare(
       claimed.add(held);
       const { row, difference } = notLaunched(seat, held);
       rows.push({ ...row, ...idField });
-      differences.push(difference);
+      if (!paused) differences.push(difference);
       continue;
     }
     if (held && verdict === 'replaced') {
@@ -821,7 +823,7 @@ export function compare(
       claimed.add(held);
       const found = unidentifiedShell(seat, held, team);
       rows.push({ ...found.row, ...idField, ...(recorded.start_cwd ? { start_cwd: recorded.start_cwd } : {}) });
-      differences.push(found.difference);
+      if (!paused) differences.push(found.difference);
       continue;
     }
     // A waiting record is read only of a pane that may still hold the seat: one that lost the
@@ -868,7 +870,7 @@ export function compare(
       pane: '-',
       ...(recorded?.start_cwd ? { start_cwd: recorded?.start_cwd } : {}),
     });
-    if (heldForQuota !== undefined) continue;
+    if (heldForQuota !== undefined || paused) continue;
     // A record that says the seat was launched, with the session itself up and no pane of it in
     // the host's list, is the restored session that came back without this seat: `up` relaunches
     // it, never a per-seat restart that would put a new pane somewhere else. With nothing running

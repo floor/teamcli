@@ -22,6 +22,7 @@ process_names:
 tested:
   from: '1.4.9'
   to: '1.4.14'
+  also: ['1.4.25'] # Read-only ready capture in test/fixtures/muse/1.4.25/.
 # From a run: `muse --help` lists `--yolo` as disabling approval and the macOS sandbox and trusting
 # the workspace. Without it the sandbox treats `.agents/` as protected metadata, and a write to
 # `.agents/team.log` stops at an approval prompt (permission.txt, `touch .agents/test.txt`).

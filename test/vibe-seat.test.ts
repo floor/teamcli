@@ -88,15 +88,13 @@ describe('the shipped launcher', () => {
   const made: string[] = [];
   afterEach(() => discardFixtures(made.splice(0)));
 
-  test('it ships, in smart-approve, and never in an auto-approve mode', () => {
+  test('unattended seats avoid compound-command prompts and explicit restrictions keep their policy', () => {
     expect(isShippedLauncher('vibe')).toBe(true);
-    const argv = shippedLauncher('vibe', { role: 'builder', model: 'Mistral Large', version: '4' })?.argv ?? [];
-    expect(argv).toEqual(['vibe', '--trust', '--approval-policy', 'smart-approve']);
-    for (const role of ['builder', 'reviewer']) {
-      const words = shippedLauncher('vibe', { role })?.argv ?? [];
-      expect(words).not.toContain('--auto-approve');
-      expect(words).not.toContain('--yolo');
-    }
+    const argv = shippedLauncher('vibe', { role: 'builder', model: 'Mistral Large', version: '4' })?.argv;
+    expect(argv).toEqual(['vibe', '--trust', '--auto-approve']);
+    expect(shippedLauncher('vibe', { role: 'tester' })?.argv).toContain('--auto-approve');
+    expect(shippedLauncher('vibe', { role: 'reviewer', access: 'read' })?.argv).toContain('smart-approve');
+    expect(shippedLauncher('vibe', { role: 'builder', permissionMode: 'default' })?.argv).toContain('smart-approve');
   });
 
   test('a builder is refused outside its folder, with the web, subagents and telemetry off', () => {
@@ -196,7 +194,7 @@ seats:
     const plan = formatPlan(upPlan({ root: '/work/acme', session: 'acme', sessionRunning: true, seats: [seat], watchAlive: true, watchLabel: 'Watch · acme', home, team: checked.team }));
     const line = plan.split('\n').find((row) => row.includes('vibe --trust')) ?? '';
     expect(line).toContain('VIBE_OUTSIDE_WORKDIR=deny');
-    expect(line).toContain('vibe --trust --approval-policy smart-approve');
+    expect(line).toContain('vibe --trust --auto-approve');
     expect(line).toContain('GH_TOKEN= GITHUB_TOKEN=');
     expect(line).toContain('GIT_CONFIG_KEY_1=core.sshCommand');
     expect(line).not.toContain('MISTRAL_API_KEY');

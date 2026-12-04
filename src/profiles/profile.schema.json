@@ -16,7 +16,8 @@
       "required": ["from", "to"],
       "properties": {
         "from": { "type": "string", "minLength": 1 },
-        "to": { "type": "string", "minLength": 1 }
+        "to": { "type": "string", "minLength": 1 },
+        "also": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[0-9]+(\\.[0-9]+)*$" } }
       }
     },
     "unattended": { "type": "array", "items": { "type": "string", "minLength": 1 } },
