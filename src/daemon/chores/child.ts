@@ -1,4 +1,4 @@
-import { createChildSteps, traceChildStep } from '../../diagnostics/child-steps.ts';
+import { createChildSteps, traceChildStep, withChildRoot } from '../../diagnostics/child-steps.ts';
 // The chores child's own loop: one process per group of roots, started by the machine daemon
 // through a one-use token.
 //
@@ -335,7 +335,7 @@ export async function serveChoresChild(input: ServeChoresChildInput): Promise<nu
     if (!stopping) {
       write({ type: 'pass', passes: [{ root: route.root, at, notes, chore: PASS_CHORE, ms }] });
       if (firstPasses.delete(route.root)) {
-        diagnostics.complete();
+        diagnostics.complete(route.root);
         write({ type: 'note', text: `first chores pass completed: ${route.root}` });
         finishDiagnostics();
       }
@@ -417,7 +417,7 @@ export async function serveChoresChild(input: ServeChoresChildInput): Promise<nu
           const at = pending.get(route.root) ?? now().toISOString();
           pending.delete(route.root);
           cursor = (config.routes.indexOf(route) + 1) % config.routes.length;
-          const work = runOne(route, at);
+          const work = withChildRoot(route.root, () => runOne(route, at));
           running.set(route.root, work);
           void work.then(() => {
             running.delete(route.root);
@@ -483,7 +483,7 @@ export async function serveChoresChild(input: ServeChoresChildInput): Promise<nu
       cycle: (root, at) => {
         write({ type: 'watch-cycle', root, at: at.toISOString() });
         if (firstCycles.delete(root)) {
-          diagnostics.complete();
+          diagnostics.complete(root);
           write({ type: 'note', text: `first-cycle completed: ${root}` });
           finishDiagnostics();
         }
@@ -568,7 +568,7 @@ export async function serveChoresChild(input: ServeChoresChildInput): Promise<nu
           for (const route of config.routes) runHealth(route);
         }
       } else if (message.type === 'presence') {
-        runPresence(message);
+        withChildRoot(message.root, () => runPresence(message));
       } else if (message.type === 'watch-beat') {
         watch?.beat(message.root, new Date(message.at), message.presence);
       } else if (message.type === 'watch-fault') {

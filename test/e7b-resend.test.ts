@@ -328,6 +328,34 @@ describe('the schedule: two automatic reoffers from the delivery history', () =>
     expect(resendDue(folder, ID, Date.now() + backoffMs(3) + 1, null, true)).toBe(false);
   });
 
+  test('the hosted retry reuses its pane observation for the preflight', async () => {
+    const at = made(['native']);
+    activateRoot(at);
+    const dropDir = stamped(at, 'native', ID);
+    const team = teamOf(at);
+    const queue = nativeQueue();
+    const agents = [{ name: 'native', pane: 'pane-native', cli: 'codex' }];
+    let processReads = 0;
+    const host = fake(at, {
+      agents: () => agents,
+      processInfo: () => {
+        processReads += 1;
+        return { shell: 111, foreground: [222] };
+      },
+      nativeRoute: queue.route,
+    });
+    const via = await send.resendStampedRecord({
+      host, dir: at.dir, root: at.root, project: team.project, session: SESSION,
+      seat: 'native', cli: 'codex', dropDir, id: ID, team,
+      workObservation: {
+        at: Date.now(), agents, processes: { 'pane-native': { shell: 111, foreground: [222] } }, screens: {},
+      },
+    });
+    expect(via).toBe('native');
+    expect(processReads).toBe(0);
+    expect(queue.copies).toHaveLength(1);
+  });
+
   test('a dark root has no stamped folder: nothing is a candidate and nothing is offered', async () => {
     const at = made(['native']);
     const dropDir = seatMailDirIn(at.dir, SESSION, 'native');

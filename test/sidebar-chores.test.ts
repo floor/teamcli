@@ -1,5 +1,5 @@
 import { execText, DEFAULT_CHILD_TIMEOUT_MS } from '../src/child.ts';
-import { createChildSteps, childStepsAt, traceChildStep } from '../src/diagnostics/child-steps.ts';
+import { createChildSteps, childStepsAt, traceChildStep, withChildRoot } from '../src/diagnostics/child-steps.ts';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -713,6 +713,31 @@ describe('first-cycle step diagnostics', () => {
       expect(traceChildStep('readings async', () => promise)).toBe(promise);
       await expect(promise).rejects.toBe(failure);
       expect(childStepsAt(notes.at(-1)!, NOW)).toContain('"rejected":1');
+    } finally { work.stop(); }
+  });
+
+  test('concurrent terminal reads are reported under the root that started each one', async () => {
+    let clock = NOW;
+    const notes: string[] = [];
+    const work = createChildSteps((text) => notes.push(text), () => clock);
+    let release!: () => void;
+    try {
+      const first = withChildRoot('/floor', () => traceChildStep('terminal-host pane process-info', () =>
+        new Promise<void>((resolve) => { release = resolve; })));
+      clock += 50;
+      await withChildRoot('/material', () => traceChildStep('terminal-host pane process-info', async () => {
+        clock += 15;
+      }));
+      work.complete('/material');
+      const material = childStepsAt(notes.at(-1)!, clock);
+      expect(material).toContain('terminal-host pane process-info [/material]=15.0ms/1calls');
+      expect(material).not.toContain('/floor');
+      release();
+      await first;
+      work.complete('/floor');
+      const floor = childStepsAt(notes.at(-1)!, clock);
+      expect(floor).toContain('terminal-host pane process-info [/floor]=65.0ms/1calls');
+      expect(floor).not.toContain('/material');
     } finally { work.stop(); }
   });
 

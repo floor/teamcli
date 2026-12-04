@@ -1334,6 +1334,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
       const driftFences = !foreign && sources.home !== undefined && current.ok && current.notice === undefined
         ? captureModelDriftFences({ dir, root, home: sources.home, session, team })
         : new Map();
+      const observedAt = sources.now().getTime();
       const liveCall = gate.take();
       let live: Live | null = null;
       let liveSkipped = false;
@@ -2226,6 +2227,12 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           const recoveryGate = hosted === undefined ? null
             : readGate(() => sources.now().getTime(), limits, hosted.signal);
           const recoveryReadOptions = recoveryGate === null ? readOptions : () => recoveryGate.take();
+          const workObservation = hosted === undefined ? undefined : {
+            at: observedAt,
+            agents: live.agents.map((agent) => ({ name: agent.name ?? '', pane: agent.pane })),
+            processes,
+            screens: live.screens,
+          };
           const recoverUnread = async (): Promise<void> => {
             reportStuckSeats(
               { dir, session, root, home: sources.home, team, live, ownPane, sources, now: sources.now(), say, eventLegs: reportEventLegs, ...(mail === undefined ? {} : { mail }) },
@@ -2244,7 +2251,12 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
                 resendStamped: (seat: Seat, dropDir: string, id: string, typedRequest: () => boolean, startAfter?: 'typed') => {
                   const { typedWake: _unbound, ...rest } = realHost;
                   const host: SendHost = { ...rest, home: sources.home ?? realHost.home, now: sources.now };
-                  return resendStampedRecord({ host, dir, root, project: team.project, session, seat: seat.name, cli: seat.cli, dropDir, id, team, typedRequest, ...(startAfter === undefined ? {} : { startAfter }) });
+                  return resendStampedRecord({
+                    host, dir, root, project: team.project, session, seat: seat.name, cli: seat.cli,
+                    dropDir, id, team, typedRequest,
+                    ...(workObservation === undefined ? {} : { workObservation }),
+                    ...(startAfter === undefined ? {} : { startAfter }),
+                  });
                 },
                 eventLegs,
                 ...(hosted === undefined ? {} : { yieldTurn: yieldBeat, stopping: stopped }),
