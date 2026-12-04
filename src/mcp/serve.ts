@@ -429,6 +429,19 @@ function watchChannel(
     }
     return false;
   };
+  const timePhase = <T>(phase: string, work: () => T, id?: string): T => {
+    const at = new Date();
+    const started = performance.now();
+    try {
+      return work();
+    } finally {
+      const elapsed = Math.round(performance.now() - started);
+      if (elapsed >= 250) {
+        logLine(serving.stateDir, 'mcp channel', serving.seat,
+          `slow ${phase} elapsed_ms=${elapsed}${id === undefined ? '' : ` id=${id}`}`, at);
+      }
+    }
+  };
   /** A busy lock is tried again on a timer, five times, then logged once. The id is not marked
    *  seen. The timer is the retry: the main thread does not wait. */
   const scheduleRetry = (id: string): void => {
@@ -489,7 +502,7 @@ function watchChannel(
         serving.home,
         claimBindingIn(serving.root, serving.session, serving.seat, id),
       )) return 'done';
-      const push = channelPushOf(serving, id);
+      const push = timePhase('record admission', () => channelPushOf(serving, id), id);
       if (push === null) {
         // Not this seat's signed record. Remember the name and mtime once; a later write changes
         // the mtime and is read again. A busy lock is the case that must not be remembered.
@@ -510,7 +523,7 @@ function watchChannel(
         }
         // The seat can stop while the record is open. One re-check here, before the marker and
         // the notification. The record was already read above; this does not open it again.
-        const staleNow = serving.alive?.();
+        const staleNow = timePhase('placement proof', () => serving.alive?.(), id);
         if (staleNow !== undefined && staleNow !== null) return 'skip' as const;
         // The launch flag is read now, not at startup: a seat whose record says its process runs
         // without the channel flag cannot take this line, so no notified marker is written for it.
@@ -631,7 +644,7 @@ function watchChannel(
   };
   /** The whole inbox, by name: the startup prime remembers what is already there and pushes
    *  nothing, and every later pass parses only names that were not in that memory. */
-  const tick = (): void => {
+  const tick = (): void => timePhase('inbox inventory', () => {
     if (halted()) return;
     // E7b revision 3: the seat's two folders are one inbox (a record lives in one of them).
     const entries: { folder: string; name: string }[] = [];
@@ -686,7 +699,7 @@ function watchChannel(
       waiting.set(item.name, item.mtime);
     }
     scheduleDrain();
-  };
+  });
   /** One named file from the folder watch. It is parsed only when it is new or its mtime
    *  changed. A rejected name and mtime is not read again. The rest of the inbox is not listed. */
   const noteFile = (name: string): void => {
@@ -944,7 +957,7 @@ function watchChannel(
       if (account === undefined && refusal !== undefined && probe === null) return;
       const probing = account !== undefined || probe !== null;
       const seat = route.owned === 'given-up' && !probing ? { ...base, admit: reofferHere } : base;
-      if (resendCandidates(seat, Date.now()).length === 0) return;
+      if (timePhase('retry inventory', () => resendCandidates(seat, Date.now())).length === 0) return;
       await resendPass(seat, Date.now(), async (name) => {
         const folder = seatFolderOf(serving.dropDir, name);
         if (probing) {
@@ -986,16 +999,17 @@ function watchChannel(
   // its poll returns to events when the bus comes back, without a server restart.
   subscription = followBusRetrying(serving.root, { seat: serving.seat, kinds: ['message.arrived'], skipBacklog: true }, {
     onUp: () => {
+      logLine(serving.stateDir, 'mcp channel', serving.seat, 'bus subscription up');
       every(options.safetyMs ?? CHANNEL_SAFETY_MS);
       // Whatever arrived while the bus was away is read once now, not on the next safety pass.
       tick();
     },
     onEvent: (event) => {
-      if (halted()) return;
+      const received = new Date();
+      if (timePhase('install check', halted)) return;
       const payload = event.payload;
       if (payload.kind !== 'message.arrived' || payload.to !== serving.seat || payload.session !== serving.session) return;
       if (!MESSAGE_ID.test(payload.record_id)) return;
-      const received = new Date();
       const started = performance.now();
       let outcome: ReturnType<typeof pushOne> | 'error' = 'error';
       try {
@@ -1011,7 +1025,10 @@ function watchChannel(
           `bus received ${payload.record_id} seq=${payload.seq} record_at=${payload.ts} attempt_ms=${elapsed} result=${outcome} marker=${marker}`, received);
       }
     },
-    onDown: () => every(options.fallbackMs ?? CHANNEL_IDLE_MS),
+    onDown: () => {
+      logLine(serving.stateDir, 'mcp channel', serving.seat, 'bus subscription down');
+      every(options.fallbackMs ?? CHANNEL_IDLE_MS);
+    },
   }, {
     ...(options.follow === undefined ? {} : { follow: options.follow }),
     ...(options.retryMinMs === undefined ? {} : { minMs: options.retryMinMs }),

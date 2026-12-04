@@ -631,6 +631,9 @@ type LiveSubscriber = {
   heldOverflowAt: number | null;
 };
 
+type ArrivalFanOut = { direct: number; buffered: number; catchingUp: number; overflow: number };
+type FanOut = (record: SignedEventRecord, arrival?: ArrivalFanOut) => void;
+
 type SubscriberClaim = { kind: 'seat'; seat: string } | { kind: 'refused'; message: string };
 
 /** The seat a subscribe request claims. A registry id resolves to the seat that agent holds in
@@ -889,26 +892,35 @@ async function startBusWalk(input: StartBusInput, path: string): Promise<StartBu
       reloadProblem = null;
     };
 
-    const fanOut = (record: SignedEventRecord): void => {
+    const fanOut: FanOut = (record, arrival) => {
       deliver(record);
       for (const sub of subscribers) {
         if (!matchesSubscriber(record, sub.seat, sub.kinds, routingTeam, input.additiveRouting, resolveSeat)) continue;
+        const route = arrival !== undefined && record.payload.kind === 'message.arrived'
+          && sub.seat === record.payload.to && sub.kinds?.size === 1 && sub.kinds.has('message.arrived')
+          ? arrival : undefined;
         if (sub.holding !== null) {
           // The subscriber's catch-up read is still running. Hold the record for the answer
           // instead of writing it first: the answer carries everything up to its cursor, and the
           // held records past that cursor follow it in order. Overflow is remembered, not
           // answered here, because the read's own answer is what the subscriber is waiting for.
-          if (sub.heldOverflowAt !== null) continue;
-          if (sub.holding.length >= sub.bufferLimit) {
-            sub.heldOverflowAt = record.payload.seq;
+          if (sub.heldOverflowAt !== null) {
+            if (route !== undefined) route.overflow++;
             continue;
           }
+          if (sub.holding.length >= sub.bufferLimit) {
+            sub.heldOverflowAt = record.payload.seq;
+            if (route !== undefined) route.overflow++;
+            continue;
+          }
+          if (route !== undefined) route.catchingUp++;
           sub.holding.push({ seq: record.payload.seq, line: encodeBusLine({ ok: true, kind: 'event', event: record }) });
           continue;
         }
         if (sub.queue.length >= sub.bufferLimit) {
           // Bounded per-subscriber buffer overflow: send `gap` so the subscriber resyncs from
           // durable records rather than dropping an event silently (Amendment 01 §4.2).
+          if (route !== undefined) route.overflow++;
           subscribers.delete(sub);
           try {
             sub.socket.end(
@@ -926,6 +938,11 @@ async function startBusWalk(input: StartBusInput, path: string): Promise<StartBu
         }
         sub.queue.push(encodeBusLine({ ok: true, kind: 'event', event: record }));
         flushSubscriber(sub, subscribers);
+        if (route !== undefined) {
+          if (sub.socket.destroyed) route.overflow++;
+          else if (sub.flushing) route.buffered++;
+          else route.direct++;
+        }
       }
     };
 
@@ -1121,7 +1138,7 @@ function serveBusConnection(
   now: () => Date,
   bufferLimit: number,
   subscribers: Set<LiveSubscriber>,
-  fanOut: (record: SignedEventRecord) => void,
+  fanOut: FanOut,
   resolveSeat: SeatRecipientResolver,
   routingTeam: TeamRoutingRoles,
 ): ConnEvents {
@@ -1165,7 +1182,7 @@ async function dispatchBusRequest(
   now: () => Date,
   bufferLimit: number,
   subscribers: Set<LiveSubscriber>,
-  fanOut: (record: SignedEventRecord) => void,
+  fanOut: FanOut,
   resolveSeat: SeatRecipientResolver,
   routingTeam: TeamRoutingRoles,
 ): Promise<void> {
@@ -1222,9 +1239,11 @@ async function dispatchBusRequest(
   if (request.op === 'nudge') {
     const received = new Date();
     const started = performance.now();
-    const logNudge = (result: string) => {
+    const logNudge = (result: string, route?: ArrivalFanOut) => {
+      const delivery = route === undefined ? ''
+        : ` channel_direct=${route.direct} channel_buffered=${route.buffered} channel_catchup=${route.catchingUp} channel_overflow=${route.overflow}`;
       logLine(input.stateDir ?? join(input.root, '.agents'), 'bus nudge', request.seat,
-        `received ${request.record_id} result=${result} elapsed_ms=${Math.round(performance.now() - started)}`, received);
+        `received ${request.record_id} result=${result} elapsed_ms=${Math.round(performance.now() - started)}${delivery}`, received);
     };
     const event = verifiedArrival(request, { root: input.root, session: input.team.session }, home);
     if (event === null) {
@@ -1246,10 +1265,12 @@ async function dispatchBusRequest(
       answerOnce(socket, { ok: false, at: 'write', message: appended.reason });
       return;
     }
-    if (!appended.duplicate) {
-      fanOut(appended.record);
+    if (appended.duplicate) logNudge('duplicate');
+    else {
+      const route: ArrivalFanOut = { direct: 0, buffered: 0, catchingUp: 0, overflow: 0 };
+      fanOut(appended.record, route);
+      logNudge('published', route);
     }
-    logNudge(appended.duplicate ? 'duplicate' : 'published');
     answerOnce(socket, { ok: true, kind: 'nudged', event: appended.record, duplicate: appended.duplicate });
     return;
   }
