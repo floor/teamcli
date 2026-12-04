@@ -5,13 +5,14 @@
 // shells against a fake store tool that prints a fixed fixture.
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readShellWords } from '../src/launch/shell-words.ts';
 import { darwinSecretStore, keychainLookupCommand } from '../src/secrets/store-darwin.ts';
 import { envNameOf, linuxSecretStore } from '../src/secrets/store-linux.ts';
 import { systemSecretStore, type SecretRunOptions, type SecretRunResult, type SecretStoreOptions } from '../src/secrets/store.ts';
+import { realSecretRun } from '../src/secrets/run.ts';
 import { discardFixtures } from './fixture-cleanup.ts';
 
 const made: string[] = [];
@@ -47,6 +48,26 @@ function linux(runner: SecretStoreOptions['runner'], over: Partial<SecretStoreOp
     isExecutable: (path) => tools.has(path),
   });
 }
+
+test('the secret runner reaps a child that ignores SIGTERM before returning a timeout', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'team-secret-timeout-'));
+  made.push(dir);
+  const started = join(dir, 'pid');
+  const term = join(dir, 'term');
+  const dummy = `
+    const { writeFileSync } = require('node:fs');
+    process.on('SIGTERM', () => writeFileSync(${JSON.stringify(term)}, 'received'));
+    writeFileSync(${JSON.stringify(started)}, String(process.pid));
+    setTimeout(() => process.exit(0), 3000);
+  `;
+  const timeoutMs = 600;
+  expect(await realSecretRun(process.execPath, ['-e', dummy], { cap: 64, timeoutMs }))
+    .toEqual({ ok: false, timeoutMs });
+  const pid = Number(readFileSync(started, 'utf8'));
+  expect(pid).toBeGreaterThan(1);
+  expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
+  expect(readFileSync(term, 'utf8')).toBe('received');
+});
 
 describe('the Keychain adapter reads what it always read', () => {
   test('the lookup is find-generic-password by service name, the key from stdout, one line feed removed', async () => {

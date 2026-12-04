@@ -20,34 +20,48 @@ export type SecretRunOptions = { env?: Record<string, string>; cap: number; time
 /** The system call itself, so a test can stand in for it without ever running it. */
 export type SecretRunner = (command: string, args: string[], options: SecretRunOptions) => Promise<SecretRunResult>;
 
-/** The production runner. At the deadline, or once the output passes the cap, the child is
- *  terminated and the run reads as failed; a non-zero exit is a failure too. */
+const TERMINATION_GRACE_MS = 250;
+
+/** A failed lookup stops the owned child and waits for close before returning. */
 export const realSecretRun: SecretRunner = (command, args, options) =>
   new Promise((resolve) => {
     let stdout = '';
-    let done = false;
-    const finish = (result: SecretRunResult) => {
-      if (done) return;
-      done = true;
-      clearTimeout(deadline);
-      resolve(result);
-    };
+    let failure: Extract<SecretRunResult, { ok: false }> | undefined;
+    let exited = false;
+    let escalation: ReturnType<typeof setTimeout> | undefined;
     hostedCommit('node:child_process.spawn');
     const child = spawn(command, args, {
       stdio: ['ignore', 'pipe', 'ignore'],
       ...(options.env === undefined ? {} : { env: options.env }),
     });
+    const terminate = (result: NonNullable<typeof failure>): void => {
+      if (failure !== undefined) return;
+      failure = result;
+      clearTimeout(deadline);
+      stdout = '';
+      child.stdout.destroy();
+      if (exited) return;
+      child.kill('SIGTERM');
+      escalation = setTimeout(() => {
+        if (!exited) child.kill('SIGKILL');
+      }, TERMINATION_GRACE_MS);
+    };
     const deadline = setTimeout(() => {
-      finish({ ok: false, timeoutMs: options.timeoutMs });
-      child.kill();
+      terminate({ ok: false, timeoutMs: options.timeoutMs });
     }, options.timeoutMs);
     child.stdout.on('data', (chunk: Buffer | string) => {
+      if (failure !== undefined) return;
       stdout += chunk;
-      if (stdout.length > options.cap) {
-        child.kill();
-        finish({ ok: false });
-      }
+      if (stdout.length > options.cap) terminate({ ok: false });
     });
-    child.on('error', () => finish({ ok: false }));
-    child.on('close', (code) => finish(code === 0 ? { ok: true, stdout } : { ok: false }));
+    child.once('error', () => { failure ??= { ok: false }; });
+    child.once('exit', () => {
+      exited = true;
+      clearTimeout(escalation);
+    });
+    child.once('close', (code) => {
+      clearTimeout(deadline);
+      clearTimeout(escalation);
+      resolve(failure ?? (code === 0 ? { ok: true, stdout } : { ok: false }));
+    });
   });
