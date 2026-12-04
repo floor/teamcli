@@ -516,6 +516,10 @@ function buildGates(): Record<string, Gate> {
       kind: 'owner-only',
       why: 'the team\'s record, and an entity\'s record in the owner\'s entities file, are the owner\'s: editing either is the owner\'s act, as editing the team file was, from a terminal outside herdr, or the owner\'s signed answer to that exact edit (`--request`, `--approval`)',
     },
+    'config:export': {
+      kind: 'owner-or-leads',
+      why: 'the owner or a placed lead copies the authoritative record to its own checkout without editing the registry',
+    },
     'config:edit': {
       kind: 'owner-only',
       why: 'the team\'s record is the owner\'s: editing it is the owner\'s act, as editing the team file was, from a terminal outside herdr',

@@ -25,6 +25,7 @@ import { hasJsonFlag, renderTable, ttyStyle, writeJson, writeJsonError } from '.
 
 export const USAGE = `Usage: team config keys [<level>] [--json]
        team config get <path> [--json]
+       team config export [--apply]
        team config set <path> <value>
        team config set <effort-path> <level> [--dry-run] [--when-idle | --live] [--json]
        team config set <assignment> [<more-assignments>] [--dry-run] [--when-idle | --live] [--json]
@@ -41,6 +42,9 @@ export const USAGE = `Usage: team config keys [<level>] [--json]
 keys prints the settings registry: each key's levels, allowed values, release default,
 governing policy and how a change applies. <level> is entity, project, team or seat;
 without one, every key is listed.
+
+export previews copying the authoritative registry record to .agents/team.yaml.
+With --apply, the owner or a placed team lead writes the copy without editing the registry.
 
 get, set, unset and edit read and edit this team's record. <path> is dotted keys; under a list, a segment names the item by its name or
 index: watch.unread_after, seats.lead.model, seats.0.cli. <value> is read as YAML (a
@@ -132,9 +136,19 @@ export async function runConfig(argv: string[], rawIo: Io, sources: ConfigSource
   const args = readArgs(
     argv,
     ['approval', 'general', 'key', 'reason', 'from'],
-    ['json', 'request', 'dry-run', 'when-idle', 'live'],
+    ['json', 'request', 'dry-run', 'when-idle', 'live', 'apply'],
   );
   const verb = args.rest[0];
+  if (verb === 'export' || args.flags.has('apply')) {
+    if (verb !== 'export' || args.error !== undefined || args.rest.length !== 1
+      || Object.keys(args.values).length > 0 || [...args.flags].some((flag) => flag !== 'apply')) {
+      if (json) writeJsonError(io, 'config.invocation', 'use team config export [--apply]', null);
+      else io.stderr('team config: use team config export [--apply]\n');
+      return 2;
+    }
+    const { runConfigExport } = await import('../config/export.ts');
+    return runConfigExport(io, args.flags.has('apply'), sources.home, sources.env);
+  }
   if (verb === 'get' || verb === 'set' || verb === 'unset' || verb === 'edit') {
     // A path whose last segment is `names.unique`, `reminders`, or `<entity|project>.rules` is an
     // entity or project record in the owner's registry files, not this team's
@@ -160,7 +174,7 @@ export async function runConfig(argv: string[], rawIo: Io, sources: ConfigSource
   let why: string | null = args.error ?? null;
   if (why === null) {
     if (verb !== 'keys') {
-      why = verb === undefined ? 'a subcommand is required (keys, get, set, unset, edit)' : `unknown subcommand "${verb}"`;
+      why = verb === undefined ? 'a subcommand is required (keys, get, set, unset, edit, export)' : `unknown subcommand "${verb}"`;
     } else if (args.rest.length > 2) {
       why = `unexpected "${args.rest[2]}"`;
     } else if (levelWord !== undefined) {
