@@ -528,6 +528,8 @@ export type SendHost = {
    *  host leaves it at `CHANNEL_PUSH_GRACE_MS`; a test sets 0 to see the ending without waiting,
    *  with the marker it also writes already in place. */
   channelGraceMs?: number;
+  /** Optional absolute deadline for a daemon notice's live routes. A durable drop can still be filed. */
+  noticeDeadlineAt?: number;
   /** How long `--wait` polls for a reply record on the thread, in milliseconds. Left out on the
    *  real host so `--timeout <s>` (default 120s) sets the window; a test sets a small number or 0
    *  to exercise the thread wait without sleeping. */
@@ -2790,6 +2792,13 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
       markLeg(leg, 'refused', daemonIdentity.why);
       note(walkAttempt(leg, 'refused', false, host.now(), startedAt, { reason: daemonIdentity.why }));
       return refuse(io, dir, who, `${to.seat}: the daemon's identity no longer stands (${daemonIdentity.why}); nothing further was sent`, host, report);
+    }
+    if (leg !== 'drop' && host.noticeDeadlineAt !== undefined && host.now().getTime() >= host.noticeDeadlineAt) {
+      const why = 'the notice delivery deadline passed';
+      failures.push(`${leg}: ${why}`);
+      markLeg(leg, 'skipped', why);
+      note(walkAttempt(leg, 'unreachable', liveRoutesAfter(walk, at, to.cli), host.now(), startedAt, { reason: why }));
+      continue;
     }
     if (leg === 'channel') {
       // The seat's own inbox server pushes the record into its CLI. The record is written to
@@ -5813,15 +5822,17 @@ async function stageChannelRecord(
   return null;
 }
 
-/** Polls for the server's push marker: one short look per tick, at most the grace window's worth.
- *  The wait is a fixed number of ticks so a clock that does not advance can never hold a send.
- *  Only the server's own push ends the wait: a held marker the sender left for another leg is at
- *  the same name and is not a delivery. */
+/** Polls for the server's push marker until the grace deadline. The poll cap also
+ *  bounds a caller with a frozen clock. Only the server's own push counts as delivery. */
 async function awaitChannelPush(dropDir: string, id: string, graceMs: number, host: SendHost): Promise<boolean> {
-  const polls = Math.max(1, Math.ceil(Math.max(0, graceMs) / CHANNEL_LOOK_MS));
+  const grace = Math.max(0, graceMs);
+  const deadline = Math.min(host.now().getTime() + grace, host.noticeDeadlineAt ?? Infinity);
+  const polls = Math.max(1, Math.ceil(grace / CHANNEL_LOOK_MS));
   for (let at = 0; at < polls; at += 1) {
     if (channelNotified(dropDir, id)) return true;
-    if (at + 1 < polls) await host.native.wait(CHANNEL_LOOK_MS);
+    const remaining = deadline - host.now().getTime();
+    if (remaining <= 0 || at + 1 >= polls) break;
+    await host.native.wait(Math.min(CHANNEL_LOOK_MS, remaining));
   }
   return channelNotified(dropDir, id);
 }

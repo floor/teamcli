@@ -316,6 +316,36 @@ describe('the channel leg', () => {
     });
   });
 
+  test('an overrun on the first timer spends the channel grace without repeating the poll', async () => {
+    const made = channelWorld();
+    const dir = listening(made);
+    let elapsed = 0;
+    let waits = 0;
+    const host = senderHost(made, { typed: [], enters: [] }, false, {
+      channelGraceMs: 2000, now: () => new Date(NOW.getTime() + elapsed),
+    });
+    host.native.wait = async () => {
+      waits += 1;
+      elapsed += 2010;
+    };
+    // A legacy drop is stored but its exit reports no live wake.
+    expect(await runSend(['lead', TRIGGER], owner(made.root), host)).toBe(1);
+    expect(waits).toBe(1);
+    expect(lastEntry(made)).toMatchObject({ via: 'drop', ms: 2010 });
+    expect(recordBody(join(dir, SEND_ID))).toBe(BODY);
+  });
+
+  test('an expired notice budget skips live routes and preserves the durable drop', async () => {
+    const made = channelWorld();
+    const dir = listening(made);
+    const host = senderHost(made, { typed: [], enters: [] }, false, { noticeDeadlineAt: NOW.getTime() });
+    host.native.wait = async () => { throw new Error('an expired notice must not wait'); };
+    expect(await runSend(['lead', TRIGGER], owner(made.root), host)).toBe(1);
+    expect(recordBody(join(dir, SEND_ID))).toBe(BODY);
+    expect(lastEntry(made)).toMatchObject({ via: 'drop' });
+    expect(lastEntry(made).failed).toContain('channel: the notice delivery deadline passed');
+  });
+
   test('the sender looks for the push marker every CHANNEL_LOOK_MS, not on the server\'s names tick', async () => {
     const made = channelWorld();
     const dir = listening(made);
