@@ -586,8 +586,12 @@ function openWorkOnDisk(
       if (alarm === undefined) return 'an assigned worktree';
       const checkout = resolve(root, wt.path);
       if (checkout === root || listedWorktree(root, checkout) === null) continue;
-      const status = worktreeStatus(checkout);
-      if (status.code === 0 && status.stdout.trim() !== '') return 'uncommitted files';
+      const status = worktreeStatus(checkout, { nulTerminated: true });
+      // The team uses a root .drafts/ for untracked drafts awaiting review. Staged and
+      // tracked changes there still count. NUL separation keeps file names literal.
+      if (status.code === 0 && status.stdout.split('\0').some((entry) => entry !== '' && !entry.startsWith('?? .drafts/'))) {
+        return 'uncommitted files';
+      }
       // A shared workspace may have no configured base. A checkout with no remote-tracking
       // branch can still be compared to the team's primary checkout when it has a commit.
       const base = alarm.base ?? (git(root, ['rev-parse', '--verify', 'HEAD']).stdout.trim() || null);
