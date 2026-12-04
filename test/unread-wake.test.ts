@@ -19,14 +19,15 @@ import { listUnacked } from '../src/commands/messages.ts';
 import { listDrops } from '../src/commands/drops.ts';
 import { runAck } from '../src/commands/ack.ts';
 import { runWatch, type WatchSources } from '../src/commands/watch.ts';
+import { recordInstalledProgram } from '../src/daemon/runtime-entry.ts';
 import { permittedEventLegs } from '../src/commands/send.ts';
 import { withHostedLoop } from './helpers/hosted-watch.ts';
 import { CLIENT_RULE } from '../src/client/send.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import { generalBriefRecord } from '../src/launch/general-brief.ts';
 import { acquireSeatLock } from '../src/launch/seat-lock.ts';
-import { lobbyDir } from '../src/lobby/gate.ts';
-import { listUnread, MESSAGE_ID, readMessage, receiptPath } from '../src/mcp/inbox.ts';
+import { lobbyDir, resolveLobby } from '../src/lobby/gate.ts';
+import { listUnread, MESSAGE_ID, readMessage, receiptPath, writeListener } from '../src/mcp/inbox.ts';
 import { registerAgent } from '../src/registry/agents.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { readEvents } from '../src/bus/log.ts';
@@ -2816,6 +2817,51 @@ test('a stopped session keeps the original mail without generating unread route-
   expect(existsSync(join(drop, UNREAD_B))).toBe(true);
   for (const folder of [seatMailDirIn(dir, 'acme-web', 'claude-coordinator-acme'), join(dir, 'messages', 'owner')]) {
     expect(existsSync(folder) ? readdirSync(folder) : []).toEqual([]);
+  }
+});
+
+test.each(['current', 'old', 'wrong digest', 'wrong session'] as const)('unread route reports during an install (%s listener)', async (listener) => {
+  const made = world();
+  const { dir, root, home } = made;
+  const file = join(dir, 'team.yaml');
+  const lobby = resolveLobby(home, { entity: 'acme' });
+  mkdirSync(lobby, { recursive: true });
+  writeFileSync(file, teamText(root, lobby)
+    .replace('project: acme\n', 'project: acme\nentity: acme\n')
+    .replace('launch: claude', 'launch: claude --dangerously-load-development-channels server:team-inbox'));
+  const now = new Date('2026-12-04T12:20:00.000Z');
+  const drop = seedMessage(made, 'acme', 'lead', UNREAD_A, 'from the owner\n\nwaiting for a read', new Date(now.getTime() - 21 * MIN));
+  const installedRoot = join(home, 'installed');
+  const entry = join(installedRoot, 'dist', 'cli.js');
+  mkdirSync(dirname(entry), { recursive: true });
+  const program = '// the newly installed program\n';
+  writeFileSync(entry, program);
+  const installed = 'b'.repeat(40);
+  writeFileSync(join(installedRoot, 'package.json'), JSON.stringify({ name: 'team', version: '0.5.24', gitHead: installed }));
+  expect(recordInstalledProgram(home, { root: installedRoot, entry })).toBe(true);
+  writeListener(drop, {
+    v: 1, seat: 'lead', root, session: listener === 'wrong session' ? 'another' : 'acme',
+    cli: 'claude-code', pid: process.pid, ts: now.toISOString(), channel: true, version: '0.5.24',
+    head: listener === 'old' ? 'a'.repeat(40) : installed,
+    build: createHash('sha256').update(listener === 'wrong digest' ? 'another executable' : program).digest('hex').slice(0, 16),
+  });
+  const notices: string[] = [];
+  const typed: string[] = [];
+  const sources = withHostedLoop({
+    ...watchSources(home, pane(claudeBox('')), typed, now.getTime()),
+    live: () => liveWith('lead', 'first:pane'),
+    notifyRouteLoss: (text) => notices.push(text),
+  });
+  const io = testIo(root, { kind: 'owner' });
+  expect(await runWatch(['--file', file, '--no-nudge'], io, sources), io.err).toBe(0);
+  expect(typed).toEqual([]);
+  expect(existsSync(join(drop, UNREAD_A))).toBe(true);
+  if (listener === 'current') expect(notices).toEqual([]);
+  else {
+    expect(notices).toHaveLength(1);
+    if (listener === 'old') expect(notices[0]).toContain(`this build is ${installed.slice(0, 12)}`);
+    if (listener === 'wrong digest') expect(notices[0]).toContain('different build');
+    if (listener === 'wrong session') expect(notices[0]).toContain('no live inbox listener');
   }
 });
 
