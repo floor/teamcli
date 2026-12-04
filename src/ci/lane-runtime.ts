@@ -47,7 +47,7 @@ function configOf(path: string): LaneConfig | null {
 
 function stateOf(path: string, now: number): LaneState | null {
   const raw = readNoFollow(path);
-  if (raw === null) {
+  if (raw === null || raw === '') {
     try { lstatSync(path); return null; }
     catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT' ? newLaneState(now) : null; }
   }
@@ -118,7 +118,7 @@ export async function publishLaneMeasurement(script: string, input: CiGitHub, re
  *  never name a file to execute, a recipient beyond this team, or a command to run. */
 export async function ciLaneBeat(input: {
   home: string; now: Date; hosted: readonly string[]; send: CiSend; log: (line: string) => void;
-}): Promise<void> {
+}, sources = { github, agents: agentListAsync }): Promise<void> {
   const dir = machineConfigDir(input.home);
   const config = configOf(join(dir, 'ci-lane.json'));
   if (config === null) return;
@@ -154,7 +154,7 @@ export async function ciLaneBeat(input: {
     const session = team.session;
     const stored = readState(dirname(loaded.path));
     const sessionState = stored.sessions[session];
-    const agents = await agentListAsync(session);
+    const agents = await sources.agents(session);
     const available = new Set(rules.reviewers.filter(({ address }) => {
       const seat = destination(address);
       if (seat === undefined || stored.pause !== undefined || stored.seat_pauses?.[seat] !== undefined) return false;
@@ -162,7 +162,7 @@ export async function ciLaneBeat(input: {
       return recorded?.stage === 'ready' && agents?.some((agent) => agent.name === seat && agent.pane === recorded.pane
         && ['working', 'idle', 'done'].includes(agent.status));
     }).map(({ address }) => address));
-    const query: CiGitHub = { github, cwd: root, via: 'team-gh', home: input.home, now: Date.now };
+    const query: CiGitHub = { github: sources.github, cwd: root, via: 'team-gh', home: input.home, now: Date.now };
     const operator = `${team.operator}@${team.project}`;
     await laneTick(rules, state, {
       github: query, available, save,
