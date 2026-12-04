@@ -355,6 +355,8 @@ export type SelfRequest = {
   seat: string; pane: string; launched: string; conversation: string;
   /** Automatic channel repair after a terminal-host restore. */
   restoreChannel?: true;
+  /** The daemon verified this seat's signed --self request for its own launch. */
+  ownRestore?: true;
   /** Verifies and claims the signed answer for an owner-pane restore at the stop boundary. */
   ownerRestore?: () => boolean;
   /** Persists the request's `stopping` mark; called once, right before the first pane effect.
@@ -923,7 +925,7 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
   if (selfRequest !== undefined && selfRequest.seat !== name) {
     return notReadyRefused(out, json, `${name}: a self-restart request for ${plainLine(selfRequest.seat)} restarts no other seat; left as it is`);
   }
-  const callerText = clientText ?? (selfRequest?.restoreChannel
+  const callerText = clientText ?? (selfRequest?.restoreChannel && !selfRequest.ownRestore
     ? 'daemon for terminal-host channel restore'
     : selfRequest === undefined ? describeCaller(caller) : `daemon for ${name}'s own request`);
   const performed = await performRestart({
@@ -2094,6 +2096,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       records,
       bindings,
       allowCodexFolderTrust: input.allowCodexFolderTrust === true,
+      ...(input.selfRequest?.ownRestore === true && isMainOrchestrator(team, name) ? { leaveChannelDialog: true } : {}),
       ...(deadShell === undefined ? {} : { deadShell: deadShell.pane }),
       doctor: sources.doctor,
       workspaces: (s) => sources.workspaces(s)?.map((one) => ({ id: one.id, label: one.label ?? '' })) ?? null,
@@ -3031,6 +3034,7 @@ function hostOf(input: {
   records: Progress;
   bindings: ReturnType<typeof provisionalBindings>;
   allowCodexFolderTrust?: boolean;
+  leaveChannelDialog?: true;
   deadShell?: string;
   doctor: DoctorSources;
   /** The session's workspaces with their titles, read fresh: an orphan's close re-proves its title. */
@@ -3156,6 +3160,7 @@ function hostOf(input: {
     ...(launch.paneCwd === undefined ? {} : { paneCwd: launch.paneCwd }),
     classify: (_name, pane, cli) => launchKind(readScreen(cli, launch.paneText(session, pane) ?? undefined).kind),
     // The one dialog a launch answers itself (src/launch/channel-dialog.ts).
+    ...(input.leaveChannelDialog === true ? { channelDialog: 'leave' as const } : {}),
     channelDialogKey: (_name, pane) => launch.pressEnter?.(session, pane) ?? false,
     ...(launch.pressEnter === undefined ? {} : { pressEnter: launch.pressEnter }),
     paneText: (_name, pane) => launch.paneText(session, pane),
@@ -3605,6 +3610,7 @@ function queueSelfRestart(out: Io, json: boolean, input: {
   writeSelfRestartRequest({
     home: input.home, dir: input.dir, session, seat: name, conversation: held.agent_session,
     pane: held.pane, launched: held.launched, now: input.now,
+    ...(isLeadSeat(input.team, name) && held.channel_launch === false && claudeChannelSeat(declared) ? { channelRestore: true } : {}),
   });
   logLine(input.dir, 'restart', describeCaller(caller), `self-restart queued for ${name} with its conversation ${held.agent_session}`, input.now);
   out.stdout(`${name}: restart queued; the daemon relaunches it with its conversation ${held.agent_session} once its turn ends and its input line is empty\n`);
@@ -3784,6 +3790,7 @@ function selfStrictProblem(name: string, request: SelfRequest, seen: InspectedSe
 function restorableChannelTarget(team: TeamFile, seat: Seat, records: Readonly<Record<string, SeatState>>, request: SelfRequest): boolean {
   const held = records[seat.name];
   if (!claudeChannelSeat(seat) || seat.parked || held?.stage !== 'ready' || held.channel_launch !== false) return false;
+  if (request.ownRestore === true) return isLeadSeat(team, seat.name);
   if (request.ownerRestore !== undefined) return isMainOrchestrator(team, seat.name);
   if (!isMainOrchestrator(team, team.orchestrator)) return true;
   const ownerPane = records[team.orchestrator]?.pane;

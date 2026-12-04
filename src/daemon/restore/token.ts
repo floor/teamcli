@@ -36,6 +36,7 @@ export type RestoreChildRequest = {
   /** The session the daemon hosts this route under. The pass refuses when the team it loads
    *  names another session, so a late pass never acts in a session the daemon did not watch. */
   session?: string;
+  restoreGeneration?: string;
   /** `self-restart`: the child runs the route's queued self-restarts (`launch/self-restart.ts`)
    *  instead of the restore pass. */
   pass?: 'self-restart';
@@ -71,6 +72,9 @@ export function restoreRequestProblem(raw: unknown): string | null {
   if (request.session !== undefined && (typeof request.session !== 'string' || request.session === '')) {
     return 'the token names a malformed session';
   }
+  if (request.restoreGeneration !== undefined && (typeof request.restoreGeneration !== 'string' || !/^\d+:\d+:-?\d+$/.test(request.restoreGeneration) || request.session === undefined || request.pass !== undefined)) {
+    return 'the token names a malformed terminal-host restore';
+  }
   if (request.pass !== undefined && request.pass !== 'self-restart') return 'the token names an unknown pass';
   return null;
 }
@@ -105,6 +109,7 @@ export function writeRestoreDoor(input: RestoreDoorMint, options: WriteTokenOpti
     root: input.root,
     ...(input.teamFile === undefined ? {} : { teamFile: input.teamFile }),
     ...(input.session === undefined ? {} : { session: input.session }),
+    ...(input.restoreGeneration === undefined ? {} : { restoreGeneration: input.restoreGeneration }),
     ...(input.pass === undefined ? {} : { pass: input.pass }),
     exp: new Date(now.getTime() + RESTORE_DOOR_MS).toISOString(),
     daemonPid: input.daemonPid ?? process.pid,
@@ -158,6 +163,7 @@ function cleanRequestOf(claims: RestoreChildRequest): RestoreChildRequest {
     root: claims.root,
     ...(claims.teamFile === undefined ? {} : { teamFile: claims.teamFile }),
     ...(claims.session === undefined ? {} : { session: claims.session }),
+    ...(claims.restoreGeneration !== undefined ? { restoreGeneration: claims.restoreGeneration } : {}),
     ...(claims.pass === undefined ? {} : { pass: claims.pass }),
   };
 }

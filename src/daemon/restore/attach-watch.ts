@@ -12,6 +12,8 @@
 // only when its own session reads running. A stopped session is watched for the daemon's life:
 // the poll is one cheap read. A held attempt is retried on that poll, inside a shared wait budget.
 // The pending row names the current hold and says when retries end.
+import { lstatSync } from 'node:fs';
+import type { HerdrSession } from '../../herdr.ts';
 import type { HostedRoute } from '../routes.ts';
 import type { DaemonRootRestore } from '../state.ts';
 
@@ -146,4 +148,28 @@ export async function sessionsRunningMap(
   const sessions = await list();
   if (sessions === null) return null;
   return new Map(sessions.map((session) => [session.name, session.running]));
+}
+
+/** A session socket is recreated with the host. A failed or partial list proves no change. */
+export function restoreSocketGenerations(sessions: readonly HerdrSession[]): Map<string, string> {
+  const reading = new Map<string, string>();
+  for (const session of sessions) {
+    if (!session.running || session.socketPath == null) continue;
+    try {
+      const socket = lstatSync(session.socketPath, { bigint: true });
+      if (socket.isSocket()) reading.set(session.name, `${socket.dev}:${socket.ino}:${socket.birthtimeNs}`);
+    } catch { /* a socket that is still starting will be read on the next pass */ }
+  }
+  return reading;
+}
+
+/** Preserve the last proven socket over host gaps. An initial reading is a baseline. */
+export function changedRestoreSockets(prior: Map<string, string>, current: ReadonlyMap<string, string>): string[] {
+  const restored: string[] = [];
+  for (const [session, socket] of current) {
+    const before = prior.get(session);
+    if (before !== undefined && before !== socket) restored.push(session);
+    prior.set(session, socket);
+  }
+  return restored;
 }

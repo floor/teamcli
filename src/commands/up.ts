@@ -132,6 +132,7 @@ import { lobbyOf } from '../lobby/recorded.ts';
 import { logLine } from '../log.ts';
 import { hasJsonFlag, planStepsOf, refuse, writeJson, type PlanStep } from '../output/index.ts';
 import { codexDaemonForSeat } from '../policy/codex-daemon.ts';
+import { waitingChannelRestore } from '../launch/restore-relaunch.ts';
 import { recordedPaneRead, type RecordedPane } from '../launch/restore-pane.ts';
 import { conversationOnDisk, namedResumeTarget, resumeCarry, shellQuote, statusOnLine } from '../profiles/profile.ts';
 import { profileFor, shippedStartupReads } from '../profiles/index.ts';
@@ -3466,6 +3467,8 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     const kept = restoreKept.get(name);
     if (kept !== undefined) return kept;
     if (internal?.restoreMissingOnly !== true) return undefined;
+    const held = recorded?.seats[name];
+    if (isLeadSeat(team, name) && held !== undefined && waitingChannelRestore(dir, session, name, held)) return undefined;
     const reading = recordedPaneRead(restoreOriginals.get(name), {
       workspaces: () => sources.workspaces?.(session) ?? null,
       panes: (workspace) => sources.launch?.workspacePanes?.(session, workspace) ?? null,

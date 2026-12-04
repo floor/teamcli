@@ -170,6 +170,7 @@ describe('the wait after a launch', () => {
     const permission = ['Do you want to proceed?', ' ❯ 1. Yes', '   2. No', '', 'Esc to cancel · Tab to amend'].join('\n');
     expect((await run({ screen: permission })).keys).toEqual([]);
     const left = await run({ answer: 'leave' });
+    expect(left.closed).toEqual([]);
     expect(left.keys).toEqual([]);
     expect(left.report.dropped).toContain('lead');
   });

@@ -34,7 +34,8 @@ import type { HerdrAgent, HerdrWorkspace, PaneProcesses } from '../src/herdr.ts'
 import type { Io } from '../src/io.ts';
 import { runRestoreSweepForRoute, type RestoreSweepResult } from '../src/launch/restore-sweep.ts';
 import { ownerChannelRestoreDue, runOwnerChannelRestore } from '../src/launch/owner-channel-restore.ts';
-import type { RestoreRelaunchDeps } from '../src/launch/restore-relaunch.ts';
+import { recordManagedRestoreReach, type RestoreRelaunchDeps } from '../src/launch/restore-relaunch.ts';
+import { runSelfRestarts, writeSelfRestartRequest } from '../src/launch/self-restart.ts';
 import { inboxLive, writeListener, type InboxListener } from '../src/mcp/inbox.ts';
 import { pendingProbe, placeChannelProbe } from '../src/queue/channel-probe.ts';
 import { activate, type FloorActor } from '../src/queue/floor.ts';
@@ -125,7 +126,7 @@ afterEach(() => {
 });
 
 /** One pane of the fake terminal host. */
-type Pane = { pane: string; workspace: string; name: string | null; status: string; screen: string; shell: number; cli: number; session: string | null; box?: string };
+type Pane = { pane: string; workspace: string; name: string | null; status: string; screen: string; shell: number; cli: number; session: string | null; box?: string; label?: string };
 
 type World = {
   clock: number;
@@ -144,6 +145,7 @@ type World = {
   births: Map<number, number>;
   parents: Map<number, number>;
   processReads: Set<number>;
+  ownerChannelDialog?: true;
 };
 
 const conv = (name: string): string => `conv-${name}`;
@@ -251,10 +253,9 @@ function launchOf(w: World): Launch {
     sessionUp: () => true,
     createWorkspace(_session, _cwd, label) {
       const n = ++w.next;
-      const made: Pane = { pane: `p-new-${String(n)}`, workspace: `ws-new-${String(n)}`, name: null, status: 'idle', screen: '', shell: P + 900 + n, cli: 0, session: null };
+      const made: Pane = { pane: `p-new-${String(n)}`, workspace: `ws-new-${String(n)}`, name: null, label, status: 'idle', screen: '', shell: P + 900 + n, cli: 0, session: null };
       w.births.set(made.shell, w.clock);
       w.panes.set(made.pane, made);
-      void label;
       return { pane: made.pane, workspace: made.workspace };
     },
     paneRun(_session, pane, command) {
@@ -264,7 +265,15 @@ function launchOf(w: World): Launch {
         one.cli = one.shell + 1000;
         w.births.set(one.cli, w.clock);
         w.parents.set(one.cli, one.shell);
-        one.screen = CLAUDE_IDLE;
+        one.screen = w.ownerChannelDialog && command.includes('--name boss ') ? [
+          'WARNING: Loading development channels',
+          '--dangerously-load-development-channels is for local channel development only. Do not use',
+          'this option to run channels you have downloaded off the internet.',
+          'Channels: server:team-inbox',
+          '❯ 1. I am using this for local development',
+          '  2. Exit',
+          'Enter to confirm · Esc to cancel',
+        ].join('\n') : CLAUDE_IDLE;
         const resumed = /--resume\s+(\S+)/.exec(command);
         one.session = resumed?.[1] ?? null;
       }
@@ -319,7 +328,7 @@ function upSources(w: World): UpSources {
     sessionRunning: () => true,
     sessionState: () => 'running',
     agents: () => launch.agents(SESSION),
-    workspaces: (): HerdrWorkspace[] => [...w.panes.values()].map((one) => ({ id: one.workspace, label: one.name ?? '' })),
+    workspaces: (): HerdrWorkspace[] => [...w.panes.values()].map((one) => ({ id: one.workspace, label: one.label ?? one.name ?? '' })),
     launch,
     doctor: doctorSources(w),
   };
@@ -479,6 +488,54 @@ const restartsOf = (w: World): string[] => w.restarts.map((one) => one.argv[0]!)
 const noticesFor = (w: World, text: string) => w.notices.filter((one) => one.body.includes(text));
 
 describe('a machine restart, rehearsed: every Claude seat ends with a working push or an honest fallback', () => {
+  test.each(['no dialog', 'owner answers'] as const)('a restored main lead resumes from its signed idle self request (%s)', async (mode) => {
+    const w = makeWorld();
+    messageKeyOf(home);
+    expect(activate(root, { home, build: 'b', actors: () => [daemon] }).kind).toBe('activated');
+    recordBeforeRestart(w);
+    listenersUp();
+    await approve(w);
+    await sweep(w);
+    const loaded = loadTeamFile(root, { home });
+    if (!loaded.ok) throw new Error('test team failed to load');
+    const boss = held('boss')!;
+    expect(boss.channel_launch).toBe(false);
+    writeSelfRestartRequest({
+      home, dir, session: SESSION, seat: 'boss', conversation: boss.agent_session!, pane: boss.pane!,
+      launched: boss.launched, now: new Date(w.clock), channelRestore: true,
+    });
+    const pass = () => runSelfRestarts({
+      home, root, dir, team: loaded.team, sources: upSources(w), caller: { kind: 'owner' },
+      launchFile: teamFile, deps: {
+        restart: relaunchDeps(w).restart, notify: () => true,
+        channelRelaunched: (session, seat, awaitingOwner) =>
+          recordManagedRestoreReach(dir, session, seat, new Date(w.clock), awaitingOwner),
+      },
+    });
+    fromPane(w, 'boss').status = 'working';
+    expect(await pass()).toEqual([]);
+    expect(restartsOf(w)).not.toContain('boss');
+    fromPane(w, 'boss').status = 'idle';
+    if (mode === 'owner answers') w.ownerChannelDialog = true;
+    const outcome = await pass();
+    expect(w.ran.find((run) => run.command.includes('--name boss '))?.command).toContain(`${FLAG} --resume conv-boss `);
+    expect(held('boss')?.channel_launch).toBe(true);
+    expect(restartsOf(w).filter((seat) => seat === 'boss')).toHaveLength(1);
+    if (mode === 'owner answers') {
+      expect(outcome).toEqual(["boss: relaunched its recorded conversation and waits for the owner's answer in its pane"]);
+      expect(held('boss')?.waiting?.state).toBe('waiting-owner');
+      const pane = w.panes.get(held('boss')!.pane!)!;
+      expect(pane.screen).toContain('WARNING: Loading development channels');
+      pane.screen = CLAUDE_IDLE;
+      const report = await sweep(w);
+      expect(held('boss')?.waiting, JSON.stringify(report)).toBeUndefined();
+      expect(held('boss')?.stage).toBe('ready');
+      expect(w.probes).toContain('boss');
+    } else {
+      expect(outcome).toEqual(['boss: restarted itself with its conversation conv-boss']);
+    }
+  }, 15_000);
+
   test.each(['resume', 'different process', 'expired'] as const)('the protected pane offers the owner a one-time relaunch on the owner page (%s)', async (mode) => {
     const w = makeWorld();
     const store = fakeOwnerStore();

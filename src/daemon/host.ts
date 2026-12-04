@@ -38,7 +38,7 @@ import { hasSelfRestartRequests, SELF_RESTART_LOOK_MS } from '../launch/self-res
 import { ownerChannelRestoreDue } from '../launch/owner-channel-restore.ts';
 import { managedHandoffDue } from '../launch/managed-restore.ts';
 import { managedRestoreReachDue } from '../launch/restore-relaunch.ts';
-import { createRestoreAttachWatch, sessionsRunningMap, type RestoreHold, type RestorePending } from './restore/attach-watch.ts';
+import { changedRestoreSockets, createRestoreAttachWatch, restoreSocketGenerations, sessionsRunningMap, type RestoreHold, type RestorePending } from './restore/attach-watch.ts';
 import { restoreLifecycleProblem } from '../launch/restore-lifecycle.ts';
 import { spawnWakeChild } from './wake/spawn.ts';
 import { pidAlive, readState, type State } from '../state.ts';
@@ -320,7 +320,7 @@ export type StartMachineDaemonInput = {
    * A route with no recorded seats, or whose session is not running,
    * is skipped, and the sweep never cold-starts a team.
    */
-  restoreSweep?: boolean | ((root: string, teamFile: string | undefined, scope?: { session: string }) => Promise<RestoreSweepResult>);
+  restoreSweep?: boolean | ((root: string, teamFile: string | undefined, scope?: { session: string; restoreGeneration?: string }) => Promise<RestoreSweepResult>);
   /**
    * The queued self-restarts (`team restart <own-seat> --self`, `../launch/self-restart.ts`): on
    * each beat, a route whose state folder holds a request gets one pass in a restore child, one
@@ -830,10 +830,10 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   const restoreAbort = new AbortController();
   const restoreRunner = typeof input.restoreSweep === 'function'
     ? input.restoreSweep
-    : (root: string, teamFile: string | undefined, scope?: { session: string }) =>
+    : (root: string, teamFile: string | undefined, scope?: { session: string; restoreGeneration?: string }) =>
         runRestoreSweepInChild({
           home, root, ...(teamFile === undefined ? {} : { teamFile }),
-          ...(scope === undefined ? {} : { session: scope.session }), signal: restoreAbort.signal,
+          ...scope, signal: restoreAbort.signal,
         });
   // The hosted send server may take a delivery while this start is still wiring the presence
   // answers. Until the verdict helper below exists the per-seat answer is false, which holds
@@ -2868,6 +2868,8 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   let selfRestartLookedAt = 0;
   const HANDOFF_POLL_MS = 15_000;
   let handoffsLookedAt = 0;
+  const restoreSockets = new Map<string, string>();
+  const hostRestoreDue = new Map<string, number>();
   let handoffRun: Promise<void> | null = null;
   const noteHandoff = (root: string, result: RestoreSweepResult): void => {
     if (result.kind !== 'ran' || result.retry !== undefined) return;
@@ -2885,19 +2887,31 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
     const lookAt = now().getTime();
     if (lookAt - handoffsLookedAt < HANDOFF_POLL_MS) return;
     handoffsLookedAt = lookAt;
-    const due = routes.filter((route) => {
-      const entry = routeTeams.get(route.root);
-      if (entry === undefined) return false;
-      const dir = dirname(entry.handle);
-      return managedHandoffDue(route.root, dir, route.session) || managedRestoreReachDue(dir, route.session);
-    });
-    if (due.length === 0) return;
     const run = (async (): Promise<void> => {
-      for (const route of due) {
+      if (typeof input.restoreSweep !== 'function' && routes.length > 0) {
+        const sessions = await sessionListAsync({ signal: restoreAbort.signal, timeoutMs: 2_000 });
+        const hosted = new Set(routes.map((route) => route.session));
+        for (const session of restoreSockets.keys()) {
+          if (!hosted.has(session)) { restoreSockets.delete(session); hostRestoreDue.delete(session); }
+        }
+        if (sessions !== null) {
+          const current = restoreSocketGenerations(sessions.filter((one) => hosted.has(one.name)));
+          for (const session of changedRestoreSockets(restoreSockets, current)) hostRestoreDue.set(session, lookAt);
+        }
+      }
+      for (const route of routes) {
         const entry = routeTeams.get(route.root);
         if (closed || entry === undefined) continue;
+        const dir = dirname(entry.handle);
+        const first = hostRestoreDue.get(route.session);
+        const restored = first !== undefined && lookAt - first < RESTORE_RETRY_BUDGET_MS;
+        if (first !== undefined && !restored) hostRestoreDue.delete(route.session);
+        if (!restored && !managedHandoffDue(route.root, dir, route.session) && !managedRestoreReachDue(dir, route.session)) continue;
         try {
-          const result = await restoreRunner(route.root, entry.file, { session: route.session });
+          const result = await restoreRunner(route.root, entry.file, {
+            session: route.session, ...(restored ? { restoreGeneration: restoreSockets.get(route.session)! } : {}),
+          });
+          if (restored && result.kind === 'ran' && result.retry === undefined) hostRestoreDue.delete(route.session);
           noteHandoff(route.root, result);
           if (result.kind === 'ran' && result.handoffHold === undefined) logLine(`restore ${route.root}: ${result.summary.line}`);
         } catch (error) {
