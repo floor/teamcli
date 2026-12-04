@@ -1,4 +1,4 @@
-// A seat its sandbox confines (src/placement/confined.ts) can read and acknowledge its own mail,
+// A seat its sandbox confines can read and acknowledge its own mail,
 // but a send or a reply writes outside its own folders: the recipient's drop folder and seat
 // lock. Its sandbox refuses those writes, and widening the sandbox would give the seat other
 // seats' mail. So the confined seat's `team send` and `team reply` write the request into an
@@ -22,13 +22,18 @@ import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, read
 import { readNoFollow } from './history.ts';
 import { readOwn, writeAll } from '../queue/append.ts';
 import { mkdirSync, openSync, renameSync, unlinkSync, writeFileSync } from '../host/guarded-fs.ts';
+import { hostedFallbackPoint } from '../host/request-scope.ts';
 import { dirname, join } from 'node:path';
+import { homedir } from 'node:os';
 import { readArgs } from '../args.ts';
-import { callerAncestors, callerOf } from '../caller.ts';
+import { callerAncestors, callerOf, judgeCallerIn, type Process } from '../caller.ts';
+import { readTeamConfigForMail } from '../file/team-config.ts';
 import { ACK_FLAG_OPTIONS, DROPS_FLAG_OPTIONS, DROPS_VALUED_OPTIONS, REPLY_FLAG_OPTIONS, SEND_FLAG_OPTIONS, SEND_VALUED_OPTIONS } from './command-grammar.ts';
 import type { Io } from '../io.ts';
 import { cliHookStatePath } from '../launch/cli-hook.ts';
-import { confinedSeatAt } from '../placement/confined.ts';
+import { linuxGrokProcesses, proveGrokProcess, type GrokProcessReads } from '../launch/linux-grok.ts';
+import { confinedSeatAt, type ConfinedSeat } from '../placement/confined.ts';
+import { readState, type SeatState } from '../state.ts';
 import { isRecordSidecarName, recordNameOk } from './record.ts';
 import { claimsOwnedBy, relayClaimOwner, removeOwnedClaim } from './read-claim.ts';
 import { seatMailDirIn } from '../queue/mail-tree.ts';
@@ -186,16 +191,22 @@ function relayBindingCheck(
 /** A command's first step: a caller its sandbox confines hands the command to its outbox and
  *  answers with the relayed result; null for every other caller, which runs the command itself.
  *  A caller a test or a relay hands in (`io.caller`) is never relayed. */
-export async function relayIfConfined(command: OutboxCommand, argv: string[], io: Io): Promise<number | null> {
+export async function relayIfConfined(
+  command: OutboxCommand, argv: string[], io: Io,
+  { home = homedir(), grokProcesses = linuxGrokProcesses }: { home?: string; grokProcesses?: GrokProcessReads } = {},
+): Promise<number | null> {
   if (io.caller !== undefined) return null;
-  // Only a caller whose parent walk cannot be read can be confined: every other caller keeps the
-  // placement its command makes, read once, by the command itself.
   const ancestors = callerAncestors(io);
-  if (ancestors !== null && ancestors.length > 0) return null;
-  const caller = callerOf(io);
-  if (caller.kind !== 'seat' || caller.confined !== true) return null;
-  const seat = confinedSeatAt(io.cwd, caller.pane, caller.session);
-  if (seat === null) return null;
+  // Linux Grok can already read and receipt its own inbox. Only send and reply need the
+  // relay's write outside the seat's grant.
+  const outsideInbox = command === 'send' || command === 'reply';
+  if (ancestors?.length && !outsideInbox) return null;
+  const placement = ancestors?.length
+    ? linuxGrokOutboxSeat(io, home, ancestors, grokProcesses)
+    : seatbeltOutboxSeat(io);
+  if (placement === null) return null;
+  hostedFallbackPoint('a confined seat submits its outbox request in its own process');
+  const { seat, pane } = placement;
   const refused = relayRefusal(command, argv);
   if (refused !== null) {
     io.stderr(`team ${command}: ${refused}; nothing was sent\n`);
@@ -208,10 +219,45 @@ export async function relayIfConfined(command: OutboxCommand, argv: string[], io
     dir: seat.dir,
     seat: seat.name,
     session: seat.session,
-    pane: caller.pane,
+    pane,
     stdout: io.stdout,
     stderr: io.stderr,
   });
+}
+
+function seatbeltOutboxSeat(io: Io): { seat: ConfinedSeat; pane: string } | null {
+  const caller = callerOf(io);
+  if (caller.kind !== 'seat' || caller.confined !== true) return null;
+  const seat = confinedSeatAt(io.cwd, caller.pane, caller.session);
+  return seat === null ? null : { seat, pane: caller.pane };
+}
+
+/** Bubblewrap leaves the parent's process chain readable. Require ordinary seat placement
+ *  and show this command descends from the exact recorded live Grok launch, including its
+ *  foreground group and births. A shell in the same pane is outside that launch. */
+function linuxGrokOutboxSeat(
+  io: Io, home: string, ancestors: readonly Process[], processes: GrokProcessReads | undefined,
+): { seat: ConfinedSeat; pane: string } | null {
+  if (processes === undefined || !ancestors.some(({ name }) => name === 'bwrap')) return null;
+  const loaded = readTeamConfigForMail(io.cwd, { home });
+  if (!loaded.ok) return null;
+  const dir = dirname(loaded.path);
+  const { caller, session } = judgeCallerIn(io, dir, loaded.team);
+  if (caller.kind !== 'seat' || caller.session !== session
+    || !loaded.team.seats.some((seat) => seat.name === caller.name && seat.cli === 'grok' && !seat.human && !seat.stopped)) return null;
+  let recorded: SeatState | undefined;
+  try {
+    recorded = readState(dir).sessions[session]?.seats[caller.name];
+  } catch {
+    return null;
+  }
+  const grok = recorded?.launched?.grok;
+  if (recorded?.stage !== 'ready' || recorded.pane !== caller.pane || grok === undefined
+    || !ancestors.some(({ pid }) => pid === grok.pid)) return null;
+  // The recorded group is the expected foreground. The proof compares it to the shell's
+  // current kernel foreground group and re-reads the live bubblewrap-to-CLI chain.
+  if (proveGrokProcess({ shell: grok.shell, foreground: [grok.group] }, grok, processes, grok) === null) return null;
+  return { seat: { name: caller.name, session, dir }, pane: caller.pane };
 }
 
 /** The confined seat's side: writes the request, waits for its result, prints it. */

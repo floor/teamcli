@@ -4,10 +4,17 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, test } from 'bun:test';
-import { consumeResult, outboxFolder, relayOutboxes, relayRefusal, relayThroughOutbox, type OutboxCommand, type RelayCaller, type RelaySources } from '../src/send/confined-outbox.ts';
+import { plantRecord, recordDir } from '../src/commands/messages.ts';
+import { runReply } from '../src/commands/reply.ts';
+import { armHostedGuard, disarmHostedGuard, HostedFallback, runAsHostedRequest } from '../src/host/request-scope.ts';
+import { consumeResult, outboxFolder, relayIfConfined, relayOutboxes, relayRefusal, relayThroughOutbox, type OutboxCommand, type RelayCaller, type RelaySources } from '../src/send/confined-outbox.ts';
+import type { GrokProcessReads } from '../src/launch/linux-grok.ts';
+import { emptySession, updateState } from '../src/state.ts';
 import { REPLY_FLAG_OPTIONS, SEND_FLAG_OPTIONS, SEND_VALUED_OPTIONS } from '../src/send/command-grammar.ts';
+import { readRecord } from '../src/send/record.ts';
 import { discardFixtures } from './fixture-cleanup.ts';
-import { fixtureBase } from './helpers.ts';
+import { fixtureBase, testIo } from './helpers.ts';
+import { world } from './send-native-fixtures.ts';
 
 let scratchParent: string | undefined;
 const made: string[] = [];
@@ -60,6 +67,90 @@ async function sendThroughOutbox(root: string, dir: string, sources: RelaySource
 }
 
 describe('the confined seat outbox', () => {
+  test('a placed Linux Grok child relays replies through its own outbox even with readable ancestry', async () => {
+    const made = world(['drop'], [{ name: 'builder-2', role: 'implementer', cli: 'grok', launch: 'grok' }]);
+    try {
+      const pane = 'w9:p1';
+      const nodes = [
+        { pid: 40, ppid: 30, group: 40, session: 40, foreground: 41, birth: 2000, name: 'zsh' },
+        { pid: 41, ppid: 40, group: 41, session: 40, foreground: 41, birth: 2022, name: 'bwrap' },
+        { pid: 42, ppid: 41, group: 41, session: 40, foreground: 41, birth: 2027, name: 'grok-1.0.92-lin' },
+      ];
+      const grokProcesses: GrokProcessReads = {
+        ticks: () => 2040,
+        process: (pid) => nodes.find((one) => one.pid === pid) ?? null,
+        children: (pid) => nodes.filter((one) => one.ppid === pid).map((one) => one.pid),
+        cwd: () => made.root,
+        realpath: (path) => path,
+      };
+      updateState(made.dir, (state) => {
+        const session = (state.sessions.acme ??= emptySession());
+        session.seats['builder-2'] = {
+          stage: 'ready', pane, cli: 'grok',
+          launched: { shell: 40, cli: [41, 42], grok: {
+            shell: 40, shellBirth: 2000, after: 2021, cwd: made.root, sandbox: 'team-seat-acme-builder-2',
+            group: 41, groupBirth: 2022, pid: 42, birth: 2027,
+          } },
+        };
+      });
+      const io = testIo(made.root);
+      io.env.HERDR_PANE_ID = pane;
+      let chain = [...nodes].reverse().map(({ pid, name }) => ({ pid, name }));
+      chain.push({ pid: 30, name: 'herdr' });
+      io.callerSources = () => ({
+        ancestors: () => chain,
+        agents: () => [{ name: 'builder-2', pane, agent: 'grok', workspace: 'w9', status: 'working', cwd: made.root }],
+        paneRootPid: () => 40,
+        env: io.env,
+        stdinIsTTY: false,
+      });
+      const receivedId = 'bca056d4-55e0-4267-9acf-132678f3546f';
+      const replyId = '55fe75eb-9a97-4cc9-bd8a-0b147f2d924a';
+      plantRecord(made.home, made.root, 'acme', 'builder-2', receivedId, 'please check', { from: 'lead' });
+      const leadDrop = join(recordDir(made.root, 'acme', 'lead'), replyId);
+      const { sources } = relay({
+        recordedPane: (seat) => seat === 'builder-2' ? pane : undefined,
+        agents: () => [{ name: 'builder-2', pane }],
+        run: async (command, argv, cwd, caller) => {
+          expect(command).toBe('reply');
+          expect(caller).toEqual({ kind: 'seat', name: 'builder-2', pane, session: 'acme' });
+          const hostedIo = testIo(cwd, caller);
+          const code = await runReply(argv, hostedIo, { home: made.home, now: () => new Date(), newId: () => replyId });
+          return { code, out: hostedIo.out, err: hostedIo.err };
+        },
+      });
+      const argv = ['bca056d4', 'checked'];
+      const options = { home: made.home, grokProcesses };
+      const outbox = outboxFolder(made.dir, 'acme', 'builder-2', 2)!;
+      armHostedGuard(() => null);
+      try {
+        await expect(runAsHostedRequest({ peerPid: 51, startPid: 42, currentParent: () => 42 },
+          () => relayIfConfined('reply', argv, io, options))).rejects.toBeInstanceOf(HostedFallback);
+      } finally {
+        expect(disarmHostedGuard().first).toBeNull();
+      }
+      expect(existsSync(outbox)).toBe(false);
+
+      const result = relayIfConfined('reply', argv, io, options);
+      expect(existsSync(leadDrop)).toBe(false);
+      expect(await relayOutboxes(made.dir, 'acme', ['builder-2'], sources)).toBe(1);
+      expect(await result).toBe(0);
+      expect(readRecord(leadDrop, replyId)).toMatchObject({
+        ok: true, record: { payload: { from: 'builder-2', to: 'lead', in_reply_to: receivedId, body: expect.stringContaining('checked') } },
+      });
+      expect(await relayIfConfined('drops', ['--json'], io, options)).toBeNull();
+
+      nodes[2]!.birth++;
+      expect(await relayIfConfined('reply', argv, io, options)).toBeNull();
+      nodes[2]!.birth--;
+      chain = chain.filter(({ pid }) => pid !== 42);
+      expect(await relayIfConfined('reply', argv, io, options)).toBeNull();
+      expect(readdirSync(outbox).filter((file) => file.endsWith('.request.json'))).toEqual([]);
+    } finally {
+      made.cleanup();
+    }
+  });
+
   test('a send is run by the watch as the seat, and the seat prints what it said', async () => {
     const { root, dir } = team();
     const { sources, ran } = relay();
