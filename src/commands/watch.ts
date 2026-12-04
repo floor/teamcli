@@ -5,6 +5,8 @@ import { SOCKET_OFF_ON_ACTIVE, socketSuppressed } from '../queue/floor.ts';
 import { realHost as realAckHost, runAck } from './ack.ts';
 import { runDrops } from './drops.ts';
 import { messageFile } from './messages.ts';
+import { CHANNEL_PUSH_GRACE_MS } from '../mcp/channel.ts';
+import { hostedNoticeWork } from '../watch/notice-work.ts';
 import { traceChildStep } from '../diagnostics/child-steps.ts';
 import { captureModelDriftFences, clearRepairedModelDrifts } from '../send/model-drift.ts';
 import { beginBeatWork } from '../diagnostics/beat-work.ts';
@@ -1150,6 +1152,9 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
   /** The current pass's native hold, replaced before the status engine, the pass and every
    *  automatic typed path read it. Empty until the first pass has read the store. */
   const noticeTimer = dueTimer();
+  const noticeWork = hosted === undefined ? undefined : hostedNoticeWork((error) =>
+    logLine(dir, 'watch', 'watch', `the hosted notices did not run: ${(error as Error).message}`, sources.now()));
+  hosted?.signal.addEventListener('abort', () => noticeWork?.stop(), { once: true });
   let nativeHeldNow: ReadonlySet<string> = new Set();
   let quotaScreensNow: ReadonlySet<string> = new Set();
   let blockingScreensNow: ReadonlyMap<string, string> = new Map();
@@ -1198,6 +1203,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
       // A hosted pass starts only while the host still wants one.
       if (hosted?.signal.aborted) break;
       finishWatchPass = beginBeatWork(`watch pass (wall):${first.root}`);
+      let afterCycle: (() => void) | undefined;
       // A daemon that hosts this route asks the live pane watch to hand over before it takes the
       // session. The request is read once per pass, before any effect: it must name this
       // checkout and session, come from a live process and carry a fresh beat on that daemon's
@@ -1578,10 +1584,6 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
                 lock.release();
               }
             }
-          }
-          if (hosted !== undefined && sources.home !== undefined) {
-            loadHeldClimbs(dir, hostedClimbs);
-            if (hostedClimbs.length > 0) await sendHostedClimbs(sources.home, root, team, session, hostedClimbs, dir, sources.now);
           }
           // A seat its sandbox confines sends and replies through its outbox: the daemon's
           // watch runs those commands for it, as that seat (src/send/confined-outbox.ts).
@@ -1992,21 +1994,32 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         // `unavailable` without making the pass wait. A hosted watch does not publish that bus
         // and does not write the lead's mailbox itself. One blocked episode for a seat the
         // dispatcher does not own goes out as the daemon's own notice, to the lead alone.
-        if (!foreign && hosted !== undefined && sources.home !== undefined) {
-          await sendHostedBlockedEpisodes(
-            sources.home, root, team, session, result.reports, reportTs, suppressed, memory, dir, sources.now,
-            (seat) => screenExcerpt(live, seat),
-          );
-          if (!quiet) {
-            const dueAt = await sendSeatNotices(sources.home, root, dir, team, session, passSeats, new Set(workingSinceNow.keys()), idleSinceNow, memory, sources.now, (seat) => state.seats[seat]?.launched?.cli_start?.[0] ?? null,
-              (seat) => {
-                // The seat's recorded pane, where herdr lists a CLI that carries no other seat's name.
-                const pane = state.seats[seat]?.pane;
-                return pane !== undefined && live.agents.some((agent) => agent.pane === pane && agent.agent !== ''
-                  && (agent.name === null || agent.name === undefined || agent.name === '' || agent.name === seat));
-              });
-            noticeTimer.schedule(dueAt, sources.now().getTime(), () => hosted.nudge?.());
-          }
+        if (!foreign && hosted !== undefined && sources.home !== undefined && noticeWork !== undefined) {
+          const home = sources.home;
+          const observedLive = live;
+          const working = new Set(workingSinceNow.keys());
+          const idleSince = idleSinceNow;
+          afterCycle = () => noticeWork.enqueue(result.reports, async (reports, active) => {
+            loadHeldClimbs(dir, hostedClimbs);
+            if (hostedClimbs.length > 0) {
+              await sendHostedClimbs(home, root, team, session, hostedClimbs, dir, sources.now, active);
+            }
+            if (!active()) return;
+            await sendHostedBlockedEpisodes(
+              home, root, team, session, reports, reportTs, suppressed, memory, dir, sources.now,
+              (seat) => screenExcerpt(observedLive, seat), active,
+            );
+            if (!quiet && active()) {
+              const dueAt = await sendSeatNotices(home, root, dir, team, session, passSeats, working, idleSince, memory, sources.now,
+                (seat) => state.seats[seat]?.launched?.cli_start?.[0] ?? null,
+                (seat) => {
+                  const pane = state.seats[seat]?.pane;
+                  return pane !== undefined && observedLive.agents.some((agent) => agent.pane === pane && agent.agent !== ''
+                    && (agent.name === null || agent.name === undefined || agent.name === '' || agent.name === seat));
+                }, active);
+              if (active()) noticeTimer.schedule(dueAt, sources.now().getTime(), () => hosted.nudge?.());
+            }
+          });
         }
         if (!foreign && sources.busPublish !== undefined && hosted === undefined) {
           await publishWatchReportsToBus(root, session, result.reports, reportTs, sources.busPublish);
@@ -2394,6 +2407,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         told.delete('read-cut');
       }
       finishWatchPass();
+      afterCycle?.();
       const waitSeconds = readWait(inForce.interval, gate.cut, cutPasses);
       // The label sweep, inside the wait: a running seat's own status line reaches line 2 in
       // about five seconds, not a whole interval. It repeats the pass's own rule on the panes
@@ -2424,6 +2438,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
       if (!(await sources.wait(waitSeconds, sweep))) break;
     }
   } finally {
+    noticeWork?.stop();
     noticeTimer.stop();
     stopRelay();
     finishWatchPass();
@@ -3137,6 +3152,19 @@ function seatNoticeDelay(home: string, root: string, team: TeamFile, seat: strin
   return SEAT_NOTICE_DEFAULT_SECONDS * 1000;
 }
 
+/** One deadline for a watch notice's fresh terminal reads and live delivery attempts.
+ *  The send still keeps its durable record when the live walk runs out of time. */
+function sendWatchNotice(
+  context: Parameters<typeof sendDaemonDirect>[0],
+  request: Parameters<typeof sendDaemonDirect>[1],
+  home: string,
+  now: () => Date,
+): ReturnType<typeof sendDaemonDirect> {
+  const end = now().getTime() + CHANNEL_PUSH_GRACE_MS;
+  return withHerdrReadBudget(() => end - now().getTime(), () =>
+    sendDaemonDirect(context, request, { ...realHost, home, now, noticeDeadlineAt: end }));
+}
+
 /** One pass of the lead's seat notices, sent as the daemon's own notice on the normal path. */
 async function sendSeatNotices(
   home: string,
@@ -3150,7 +3178,8 @@ async function sendSeatNotices(
   memory: Memory,
   now: () => Date,
   launchOf: (seat: string) => number | null,
-  recordedPaneRunsCli?: (seat: string) => boolean,
+  recordedPaneRunsCli: ((seat: string) => boolean) | undefined,
+  active: () => boolean,
 ): Promise<number | null> {
   const blocked = memory.slots['blocked-notice'] as Record<string, PendingBlockedNotice> | undefined;
   const prompted = memory.slots['prompt-notice'] as Record<string, PendingPromptNotice> | undefined;
@@ -3175,10 +3204,11 @@ async function sendSeatNotices(
         return held?.sent === true ? true : held?.kept === true ? 'kept' : false;
       },
       send: async (target, body, id) => {
-        const sent = await sendDaemonDirect(
+        if (!active()) return { ok: false, text: 'the watch stopped' };
+        const sent = await sendWatchNotice(
           { reminder: 'seat-notice', due: now().toISOString(), recipients: [target], notice: 'seat-status' },
           { root: target.root, seat: target.seat, body, id },
-          { ...realHost, home, now: () => now() },
+          home, now,
         );
         return { ok: sent.ok, text: sent.text };
       },
@@ -3201,7 +3231,8 @@ async function sendHostedBlockedEpisodes(
   memory: Memory,
   dir: string,
   now: () => Date,
-  excerpt: (seat: string) => string | null = () => null,
+  excerpt: (seat: string) => string | null,
+  active: () => boolean,
 ): Promise<void> {
   const lead = team.orchestrator;
   if (lead === '') return;
@@ -3209,11 +3240,12 @@ async function sendHostedBlockedEpisodes(
   const pending = (memory.slots['blocked-notice'] ??= {}) as Record<string, PendingBlockedNotice>;
   const prompts = (memory.slots['prompt-notice'] ??= {}) as Record<string, PendingPromptNotice>;
   for (const seat of Object.keys(pending)) {
+    if (!active()) return;
     if (episodes?.[seat] === undefined) delete pending[seat];
   }
   const sendNotice = async (body: string, id: string): Promise<{ ok: boolean; text: string }> => {
     try {
-      const sent = await sendDaemonDirect(
+      const sent = await sendWatchNotice(
         {
           reminder: 'seat-blocked',
           due: ts,
@@ -3221,7 +3253,7 @@ async function sendHostedBlockedEpisodes(
           notice: 'seat-blocked',
         },
         { root, seat: lead, body, id },
-        { ...realHost, home, now: () => now() },
+        home, now,
       );
       return { ok: sent.ok, text: sent.text };
     } catch (error) {
@@ -3252,7 +3284,7 @@ async function sendHostedBlockedEpisodes(
       return;
     }
     try {
-      const sent = await sendDaemonDirect(
+      const sent = await sendWatchNotice(
         {
           reminder: 'seat-blocked',
           due: ts,
@@ -3260,7 +3292,7 @@ async function sendHostedBlockedEpisodes(
           notice: 'seat-blocked',
         },
         { root, seat: lead, body, id },
-        { ...realHost, home, now: () => now() },
+        home, now,
       );
       if (sent.ok) pending[seat] = { body, id, sent: true };
       else {
@@ -3274,6 +3306,7 @@ async function sendHostedBlockedEpisodes(
   };
   const seen = new Set<string>();
   for (const event of foldedWatchEvents(reports, session, ts)) {
+    if (!active()) return;
     if (event.seat === undefined || event.seat === '') continue;
     if (event.kind === 'seat.at-prompt' || (event.kind === 'seat.blocked' && blockedEpisodeKey(event) === event.record_id)) {
       if (suppressed.has(event.seat)) continue;
@@ -3306,6 +3339,7 @@ async function sendHostedBlockedEpisodes(
     await deliver(event.seat, body, `blocked-episode-${event.seat}-${identity}`);
   }
   for (const seat of Object.keys(pending)) {
+    if (!active()) return;
     if (seen.has(seat) || suppressed.has(seat)) continue;
     const held = pending[seat];
     if (held === undefined || held.sent || held.kept === true) continue;
@@ -3315,6 +3349,7 @@ async function sendHostedBlockedEpisodes(
   // A prompt notice that did not go out is tried again on the next passes, a few times at most:
   // its report is said once per spell, so no later pass would carry it again.
   for (const seat of Object.keys(prompts)) {
+    if (!active()) return;
     const held = prompts[seat];
     if (held === undefined || held.sent || suppressed.has(seat)) continue;
     if (held.tries >= PROMPT_NOTICE_TRIES) continue;
@@ -3550,12 +3585,17 @@ async function sendHostedClimbs(
   queue: { climb: StatusClimb; tries: number }[],
   dir: string,
   now: () => Date,
+  active: () => boolean,
 ): Promise<void> {
   const kept: { climb: StatusClimb; tries: number }[] = [];
   for (const held of supersededClimbs(queue.splice(0), now(), (climb, why) => {
     releaseHeldClimb(dir, climb.id);
     logLine(dir, 'watch', 'watch', `${climb.seat}: the prompt climb ${climb.id} was not sent: ${why}`, now());
   })) {
+    if (!active()) {
+      kept.push(held);
+      continue;
+    }
     // The climb's own target: this team's lead, or the entity's orchestrator in its own checkout.
     const target = held.climb.target;
     // A fallback record a stopped run already left settles the climb: no second copy anywhere.
@@ -3566,7 +3606,7 @@ async function sendHostedClimbs(
     let ok = false;
     let text = '';
     try {
-      const sent = await sendDaemonDirect(
+      const sent = await sendWatchNotice(
         {
           reminder: 'seat-blocked',
           due: held.climb.at ?? now().toISOString(),
@@ -3574,7 +3614,7 @@ async function sendHostedClimbs(
           notice: 'seat-blocked',
         },
         { root: target.root, seat: target.seat, body: held.climb.text, id: held.climb.id },
-        { ...realHost, home, now: () => now() },
+        home, now,
       );
       // A record staged under the notice's id is in the seat's inbox already: a failed
       // transport after it is not a reason to leave a second copy anywhere.

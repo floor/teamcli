@@ -7,6 +7,7 @@
 // seam rather than being left out of the pass, or a daemon-hosted root reports a seat at 2N
 // without ever having tried to wake it at N. The pane here is the interrupted Codex frame, read
 // as a scripted screen; no live session is touched.
+import { hostedNoticeWork } from '../src/watch/notice-work.ts';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
@@ -842,4 +843,39 @@ describe('the unread pass of a daemon-hosted watch', () => {
       await host.stop('the test is done');
     }
   });
+});
+
+
+test('a later watch cycle records completion while a notice delivery is still waiting', async () => {
+  const calls: string[][] = [];
+  const failures: unknown[] = [];
+  const queue = hostedNoticeWork((error) => failures.push(error));
+  let release!: () => void;
+  const slow = new Promise<void>((resolve) => { release = resolve; });
+  const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
+  const report = (key: string) => ({ key, text: key, to: 'lead' });
+  let cycles = 0;
+  const cycle = (rows: ReturnType<typeof report>[], wait: Promise<void>) => {
+    queue.enqueue(rows, async (batch) => {
+      calls.push(batch.map((row) => row.key));
+      await wait;
+    });
+    cycles += 1;
+  };
+  try {
+    cycle([report('quota')], slow);
+    expect(calls).toEqual([]);
+    await turn();
+    expect(calls).toEqual([['quota']]);
+    cycle([report('dialog')], Promise.resolve());
+    cycle([report('dialog'), report('unblocked')], Promise.resolve());
+    await turn();
+    expect(cycles).toBe(3);
+    expect(calls).toEqual([['quota']]);
+    release();
+    await turn();
+    await turn();
+    expect(calls).toEqual([['quota'], ['dialog', 'unblocked']]);
+    expect(failures).toEqual([]);
+  } finally { queue.stop(); release(); }
 });
