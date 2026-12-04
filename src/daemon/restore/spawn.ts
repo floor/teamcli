@@ -49,6 +49,7 @@ export type SpawnRestoreInput = {
   teamFile?: string;
   /** The session the daemon hosts the route under; the pass refuses another. */
   session?: string;
+  restoreGeneration?: string;
   /** `self-restart`: the child runs the route's queued self-restarts instead of the restore pass. */
   pass?: 'self-restart';
   /** The daemon's closing signal: the pass is ended between seat steps and reported as ended. */
@@ -109,7 +110,7 @@ export async function runRestoreSweepInChild(input: Omit<SpawnRestoreInput, 'pas
 }
 
 /** Runs one route's queued self-restarts in a restore child; the lines it said. */
-export async function runSelfRestartsInChild(input: Omit<SpawnRestoreInput, 'pass' | 'session'>): Promise<string[]> {
+export async function runSelfRestartsInChild(input: Omit<SpawnRestoreInput, 'pass' | 'session' | 'restoreGeneration'>): Promise<string[]> {
   const result = await runChild({ ...input, pass: 'self-restart' });
   if (result.kind !== 'self-restart') throw new Error('the restore child reported a restore for a self-restart pass');
   return result.lines;
@@ -132,6 +133,7 @@ async function runChild(input: SpawnRestoreInput): Promise<ChildResult> {
       root: input.root,
       ...(input.teamFile === undefined ? {} : { teamFile: input.teamFile }),
       ...(input.session === undefined ? {} : { session: input.session }),
+      ...(input.restoreGeneration !== undefined ? { restoreGeneration: input.restoreGeneration } : {}),
       ...(input.pass === undefined ? {} : { pass: input.pass }),
       daemonPid: process.pid,
     });

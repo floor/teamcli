@@ -27,7 +27,7 @@ describe('probes', () => {
       root: at.root, dir: at.dir, session: SESSION, team: teamOf([{ name: SEAT }, { name: 'lead' }]),
       sources: { home: at.home, now: () => new Date(), agents: () => [], sessionRunning: () => true } as unknown as UpSources,
       caller: { kind: 'owner' },
-      deps: { restart: async () => 0, unproven: () => unprovenWord, probe: (seat) => probes.push(seat), notify: () => true, afterBoot: async () => afterBoot },
+      deps: { restart: async () => 0, unproven: () => unprovenWord, probe: (seat) => { probes.push(seat); }, notify: () => true, afterBoot: async () => afterBoot },
     });
     return probes;
   }
@@ -61,6 +61,14 @@ describe('probes', () => {
     const at = place();
     expect(claimRestoreProbe(dropOf(at), at.key, Date.now())).toBe(true);
     expect(claimRestoreProbe(dropOf(at), at.key, Date.now())).toBe(false);
+  });
+
+  test('a later terminal-host generation probes a surviving listener once again', () => {
+    const at = place();
+    expect(claimRestoreProbe(dropOf(at), at.key, Date.now(), '1:2:3')).toBe(true);
+    expect(claimRestoreProbe(dropOf(at), at.key, Date.now(), '1:2:3')).toBe(false);
+    expect(claimRestoreProbe(dropOf(at), at.key, Date.now(), '1:2:4')).toBe(true);
+    expect(claimRestoreProbe(dropOf(at), at.key, Date.now(), '1:2:4')).toBe(false);
   });
 
   test('normal running places no probe, whatever the watch reads', async () => {

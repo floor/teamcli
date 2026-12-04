@@ -2640,6 +2640,17 @@ export async function executePlan(
             await sharedSleep(pollMs);
             continue;
           }
+          // A self-relaunched owner pane leaves this exact screen for the owner. Keep its
+          // waiting record so the next restore can finish it once the owner has answered.
+          if (host.channelDialog === 'leave' && op.cli === 'claude-code'
+            && channelLaunchEnabled(launchedCommands.get(op.seat) ?? '')
+            && channelDialogFor(host.paneText?.(session, here.pane) ?? null, teamInboxChannel())) {
+            const identity = launchedIdentity(host.processInfo?.(session, here.pane, true), bornOf) ?? dialogIdentity(op.seat, here.pane);
+            host.recordWaiting?.(op.seat, { state: 'waiting-owner', classification: 'question' }, here.pane, here.workspace, identity);
+            dropped.add(op.seat);
+            final(op.seat, { kind: 'left out', reason: "development-channels dialog waits for the owner" });
+            break;
+          }
           // Claude Code's development-channels question, on a line this run launched with the
           // team's inbox channel: the one dialog a launch answers (src/launch/channel-dialog.ts).
           if (kind !== 'idle' && kind !== 'working' && await answerChannelDialog(op.seat, op.cli, here.pane, processNames)) {

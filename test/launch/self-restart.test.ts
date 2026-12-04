@@ -9,7 +9,7 @@ import type { UpSources } from '../../src/commands/up.ts';
 import type { TeamFile } from '../../src/file/types.ts';
 import type { HerdrAgent } from '../../src/herdr.ts';
 import {
-  hasSelfRestartRequests, runSelfRestarts, SELF_RESTART_BOUND_MS, selfRestartPath, writeSelfRestartRequest, type SelfRestartDeps,
+  hasSelfRestartRequests, queueChannelSelfRestart, runSelfRestarts, SELF_RESTART_BOUND_MS, selfRestartPath, writeSelfRestartRequest, type SelfRestartDeps,
 } from '../../src/launch/self-restart.ts';
 import type { Machine } from '../../src/watch/machine.ts';
 import { CLAUDE_IDLE } from '../helpers.ts';
@@ -77,6 +77,37 @@ const queued = (): boolean => existsSync(selfRestartPath(dir, SESSION, 'lead'));
 const listing = (folder: string): string[] => (existsSync(folder) ? readdirSync(folder).sort() : []);
 
 describe('the daemon runs a queued self-restart', () => {
+  test('announces a restored lead once before idle, then passes its signed self-restore to restart', async () => {
+    const file = join(dir, 'team.state.json');
+    const state = JSON.parse(readFileSync(file, 'utf8'));
+    state.sessions[SESSION].seats.lead.channel_launch = false;
+    writeFileSync(file, JSON.stringify(state));
+    const input = {
+      home: base, dir, session: SESSION, seat: 'lead', now: T0,
+      prove: () => ({ pane: 'w0:p1', conversation: 'conv-lead', cli: 801, cliBorn: 100 }),
+    };
+    expect(queueChannelSelfRestart(input)).toBe(true);
+    const w = world();
+    const notices: string[] = [];
+    const run = () => runSelfRestarts({
+      home: base, root: base, dir, team: TEAM, sources: sourcesOf(w), caller: { kind: 'owner' },
+      deps: { ...depsOf(w), notifyChannelLoss: (request) => { notices.push(request.seat); return true; } },
+    });
+    await run();
+    expect(notices).toEqual(['lead']);
+    expect(w.restarts).toEqual([]);
+    w.status = 'idle';
+    w.screen = UNSENT;
+    await run();
+    expect(w.restarts).toEqual([]);
+    w.screen = CLAUDE_IDLE;
+    await run();
+    expect(notices).toEqual(['lead']);
+    expect(w.requests).toMatchObject([{ conversation: 'conv-lead', restoreChannel: true, ownRestore: true }]);
+    expect(queueChannelSelfRestart(input)).toBe(true);
+    expect(queued()).toBe(false);
+  });
+
   test('waits while the seat works, holds unsent text, or shows a dialog, then restarts once with its conversation', async () => {
     queue();
     expect(hasSelfRestartRequests(dir)).toBe(true);

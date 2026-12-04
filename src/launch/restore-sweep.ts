@@ -12,13 +12,15 @@ import { readTeamConfig } from '../file/team-config.ts';
 import type { SessionState } from '../herdr.ts';
 import type { Io } from '../io.ts';
 import type { Caller } from '../caller.ts';
+import type { TeamFile } from '../file/types.ts';
+import { acquireSeatLock } from './seat-lock.ts';
 import { readState } from '../state.ts';
 import { realSources, runUp, type UpSources } from '../commands/up.ts';
 import { restoreSummaryOf, type Report, type RestoreSweepSummary } from './execute.ts';
 import { acquireRunLock } from './run-lock.ts';
 import { restoreLifecycleProblem } from './restore-lifecycle.ts';
 import { channelRepairLine, restoreLeadChannels, type RestoreChannelDeps } from './restore-channel.ts';
-import { mainOrchestratorSeat, noteBootSeen, relaunchRestoredSeats, type RestoreRelaunchDeps } from './restore-relaunch.ts';
+import { leadChannelLoss, mainOrchestratorSeat, noteBootSeen, recordManagedRestoreReach, relaunchRestoredSeats, type RestoreRelaunchDeps } from './restore-relaunch.ts';
 import { runSelfRestarts } from './self-restart.ts';
 import { offerOwnerChannelRestore, runOwnerChannelRestore } from './owner-channel-restore.ts';
 import { realSources as restartRealSources, runRestart } from '../commands/restart.ts';
@@ -32,6 +34,7 @@ import { messageKeyState } from '../store/keys.ts';
 import { inboxLive } from '../mcp/inbox.ts';
 import { listenerKeyOf } from '../comms/offer.ts';
 import { writeRuntimeNotice } from '../send/endpoint-notice.ts';
+import { LIVE_ROUTE_NOTICE_PREFIX, OWNER_MAILBOX, writeRuntimeMailboxRecord } from '../bus/owner.ts';
 import { managedRestoreReading } from './managed-restore.ts';
 
 /** The ownership the sweep judged the route as, as the owner of the machine's daemon. The
@@ -70,6 +73,8 @@ export type RestoreSweepInput = {
   /** The session the daemon hosts this route under. When the loaded team names another, the
    *  pass refuses before any read of either session: the route changed since the daemon looked. */
   expectedSession?: string;
+  /** The daemon observed a new terminal-host socket for this session. */
+  restoreGeneration?: string;
   /** The daemon's closing flag: stops the pass between seat steps. */
   isClosing?: () => boolean;
   /** A test's world in place of the real launch and read sources. A test that injects one owns
@@ -258,10 +263,11 @@ export async function runRestoreSweepForRoute(input: RestoreSweepInput): Promise
   // released (the restart takes it itself), and each restored seat's reach is checked. A seat
   // still working, a machine guard, or an awaited proof keeps the route on the retry schedule.
   // A test world (injected sources) relaunches nothing unless it hands its stand-ins in.
-  const deps = input.sources === undefined ? realRelaunchDeps(sources.home, loaded.root, dir, session, team.orchestrator) : input.relaunchDeps;
+  const deps = input.sources === undefined ? realRelaunchDeps(sources.home, loaded.root, dir, session, team) : input.relaunchDeps;
   if (deps === undefined || input.isClosing?.() === true) return ran;
   const pass = await relaunchRestoredSeats({
     root: loaded.root, dir, session, team, sources, caller: OWNER, deps,
+    ...(input.restoreGeneration === undefined ? {} : { restoreGeneration: input.restoreGeneration }),
     managed: { waiting: new Set(handoffHolds.keys()), restored: managedRestored },
     ...(relaunchFile === undefined ? {} : { launchFile: relaunchFile }),
   });
@@ -300,6 +306,11 @@ export async function runSelfRestartsForRoute(input: { home: string; root: strin
     deps: {
       // The seat's own request rides into the restart, which enforces it under its run lock.
       restart,
+      channelRelaunched: (session, seat, awaitingOwner) =>
+        recordManagedRestoreReach(scope.dir, session, seat, sources.now?.() ?? new Date(), awaitingOwner),
+      notifyChannelLoss: ({ session, seat, launched, requested_at }) =>
+        publishLeadChannelLoss(input.home, scope.root, scope.dir, session, team,
+          leadChannelLoss(scope.root, session, team.project, seat, launched, requested_at)),
       // The notice goes to the lead in the request's own session.
       notify: (one) => writeRuntimeNotice({ home: input.home, root: loaded.root, session: one.session, lead: one.lead, id: one.id, body: one.body, at: new Date().toISOString() }).ok,
     },
@@ -310,7 +321,8 @@ export async function runSelfRestartsForRoute(input: { home: string; root: strin
 
 /** The relaunch's real world: the restart command, the channel proof, the probe and the lead
  *  notice, each through its existing writer. */
-function realRelaunchDeps(home: string, root: string, dir: string, session: string, lead: string): RestoreRelaunchDeps {
+function realRelaunchDeps(home: string, root: string, dir: string, session: string, team: TeamFile): RestoreRelaunchDeps {
+  const lead = team.orchestrator;
   const restartSources = { ...restartRealSources, home };
   return {
     restart: (argv, io, request) => runRestart(argv, io, restartSources, { selfRequest: request }),
@@ -322,19 +334,38 @@ function realRelaunchDeps(home: string, root: string, dir: string, session: stri
         context: { to: seat, root, session, ...(lead === '' ? {} : { lead }) }, key: key.key, nowMs: Date.now(),
       });
     },
-    probe: (seat) => {
+    probe: (seat, restoreGeneration) => {
       const key = messageKeyState(home);
-      if (key.kind !== 'key') return;
+      if (key.kind !== 'key') return false;
       const live = inboxLive(seatDropDir(root, session, seat), root, session, seat);
-      if (!live.live || live.listener.channel !== true) return;
+      if (!live.live || live.listener.channel !== true) return false;
       const listenerKey = listenerKeyOf(live.listener);
       const dropDir = seatDropDir(root, session, seat);
-      if (pendingProbe({ root, session, seat, key: key.key, listenerKey, nowMs: Date.now(), ...(lead === '' ? {} : { lead }) }) !== null) return;
-      // One restore probe per listener: each ack costs an idle seat a turn.
-      if (!claimRestoreProbe(dropDir, listenerKey, Date.now())) return;
-      placeChannelProbe({ home, root, session, seat, listenerKey, now: new Date() });
+      if (pendingProbe({ root, session, seat, key: key.key, listenerKey, nowMs: Date.now(), ...(lead === '' ? {} : { lead }) }) !== null) return true;
+      // A restore can test a surviving lead even if it kept the same listener.
+      if (!claimRestoreProbe(dropDir, listenerKey, Date.now(), restoreGeneration)) return true;
+      return placeChannelProbe({ home, root, session, seat, listenerKey, now: new Date() }).ok;
     },
     afterBoot: async () => floorState(root, home).kind === 'active' && noteBootSeen(dir, await bootId(), Date.now()),
     notify: (one) => writeRuntimeNotice({ home, root, session, lead: one.lead, id: one.id, body: one.body, at: new Date().toISOString() }).ok,
+    notifyLeadLoss: (loss) => publishLeadChannelLoss(home, root, dir, session, team, loss),
   };
+}
+
+function publishLeadChannelLoss(
+  home: string, root: string, dir: string, session: string, team: TeamFile, loss: ReturnType<typeof leadChannelLoss>,
+): boolean {
+  const { seat, id, body, at } = loss;
+  const lock = acquireSeatLock(dir, session, seat);
+  if (!('release' in lock)) return false;
+  try {
+    const owner = writeRuntimeMailboxRecord({
+      home, root, session, to: OWNER_MAILBOX, id: LIVE_ROUTE_NOTICE_PREFIX + id, text: body, at, once: true,
+    });
+    const recipients = team.seats.filter((row) => row.name !== seat && !row.stopped && !row.human && !row.parked
+      && (row.name === team.operator || row.role === 'operator'));
+    const written = recipients.map((operator) =>
+      writeRuntimeNotice({ home, root, session, lead: operator.name, id, body, at }).ok);
+    return owner.ok && written.every(Boolean);
+  } finally { lock.release(); }
 }

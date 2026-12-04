@@ -10,7 +10,7 @@ import type { UpSources } from '../../src/commands/up.ts';
 import { blocksLaunch } from '../../src/commands/doctor.ts';
 import type { TeamFile } from '../../src/file/types.ts';
 import type { HerdrAgent } from '../../src/herdr.ts';
-import { relaunchRestoredSeats, unreachableAfterRestore, type RestoreRelaunchDeps } from '../../src/launch/restore-relaunch.ts';
+import { managedRestoreReachDue, recordManagedRestoreReach, relaunchRestoredSeats, unreachableAfterRestore, type RestoreRelaunchDeps } from '../../src/launch/restore-relaunch.ts';
 import { CHANNEL_OVERDUE_MS, type ChannelUnproven } from '../../src/queue/resend.ts';
 import { recordAccountQuotaHold } from '../../src/quota/account-hold.ts';
 import type { Machine } from '../../src/watch/machine.ts';
@@ -99,6 +99,54 @@ const pass = (w: World, file: TeamFile) => relaunchRestoredSeats({
 });
 
 describe('a restored Claude seat comes back through its launch line', () => {
+  test('a restored lead reports once while working and waits for its own restart request', async () => {
+    const seats = [{ name: 'lead' }];
+    restoredState(seats);
+    const w = world();
+    w.status['w0:p1'] = 'working';
+    const notices: string[] = [];
+    const file = team(seats, 'proj');
+    const run = () => relaunchRestoredSeats({
+      root: base, dir, session: SESSION, team: file, sources: sourcesOf(w),
+      caller: { kind: 'owner' }, deps: { ...depsOf(w), notifyLeadLoss: (one) => { notices.push(one.body); return true; } },
+    });
+    await run();
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toContain('team restart lead --self');
+    expect(w.restarts).toEqual([]);
+    w.status['w0:p1'] = 'idle';
+    await run();
+    expect(notices).toHaveLength(1);
+    expect(w.restarts).toEqual([]);
+  });
+
+  test('a concurrent self-restart mark survives the restore pass publishing a loss notice', async () => {
+    const seats = [{ name: 'lead' }, { name: 'peer', channel: true }];
+    restoredState(seats);
+    const w = world();
+    await relaunchRestoredSeats({
+      root: base, dir, session: SESSION, team: team(seats), sources: sourcesOf(w),
+      caller: { kind: 'owner' }, deps: {
+        ...depsOf(w),
+        notifyLeadLoss: () => { recordManagedRestoreReach(dir, SESSION, 'peer', T0); return true; },
+      },
+    });
+    expect(managedRestoreReachDue(dir, SESSION)).toBe(true);
+  });
+
+  test('a terminal host restore probes a lead even when an older proof exists', async () => {
+    const seats = [{ name: 'lead', channel: true }, { name: 'worker', channel: true }];
+    restoredState(seats);
+    const w = world();
+    w.unproven = { lead: null, worker: null };
+    await relaunchRestoredSeats({
+      root: base, dir, session: SESSION, team: team(seats), sources: sourcesOf(w),
+      caller: { kind: 'owner' }, deps: depsOf(w), restoreGeneration: '1:2:3',
+    });
+    expect(w.probes).toEqual(['lead']);
+    expect(w.restarts).toEqual([]);
+  });
+
   test('restore neither restarts nor probes any seat of a held account', async () => {
     const kimi = ['wall', 'peer', 'closed'].map((name) => ({ name, account: 'moonshot', launch: FLAGGED.replace(/^claude /, 'claude-kimi.sh ') }));
     const other = { name: 'other' };

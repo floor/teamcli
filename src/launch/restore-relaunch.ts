@@ -23,10 +23,11 @@ import { join } from 'node:path';
 import type { Caller } from '../caller.ts';
 import type { SelfRequest } from '../commands/restart.ts';
 import type { Seat, TeamFile } from '../file/types.ts';
+import { isLeadSeat } from '../file/sections/lead.ts';
 import { readStateFile, writeStateFile } from '../file-write.ts';
 import { mkdirSync } from '../host/guarded-fs.ts';
 import type { Io } from '../io.ts';
-import { readState, updateState } from '../state.ts';
+import { readState, updateState, withLock, type SeatState } from '../state.ts';
 import { seatProcessVerdict } from './identity.ts';
 import { readScreen } from '../watch/screen.ts';
 import { launchLimit } from '../watch/machine.ts';
@@ -38,7 +39,7 @@ import type { UpSources } from '../commands/up.ts';
 import { offerOwnerChannelRestore } from './owner-channel-restore.ts';
 
 /** One seat's restore mark: the launch identity it describes, since when, and what was done. */
-type Mark = { launched: string; at: string; relaunched: boolean; reported?: true; managed?: true };
+type Mark = { launched: string; at: string; relaunched: boolean; reported?: true; managed?: true; lossTold?: true; awaitingOwner?: true };
 type Marks = Record<string, Mark>;
 
 export type RestoreRelaunchDeps = {
@@ -47,9 +48,11 @@ export type RestoreRelaunchDeps = {
   /** Why the seat's channel is not proven, or null when it is. */
   unproven: (seat: string) => ChannelUnproven | 'no message key' | null;
   /** Places one channel proof probe for the seat, unless one is already waiting. */
-  probe: (seat: string) => void;
+  probe: (seat: string, restoreGeneration?: string) => boolean | void;
   /** Writes one signed notice to the lead; a second write with the same id finds the first. */
   notify: (input: { lead: string; body: string; id: string }) => boolean;
+  /** Sends a lead loss to the operators and owner relay before its own restart runs. */
+  notifyLeadLoss?: (input: { seat: string; body: string; id: string; at: string }) => boolean;
   /** Whether this pass follows a real boot of the machine (`noteBootSeen`). A daemon restart in
    *  the same boot is not one, so it costs no seat a turn. */
   afterBoot?: () => Promise<boolean>;
@@ -76,12 +79,29 @@ function readMarks(dir: string, session: string): Marks {
   }
 }
 
-function writeMarks(dir: string, session: string, marks: Marks): void {
-  mkdirSync(join(dir, 'restore-reach'), { recursive: true });
-  writeStateFile(marksPath(dir, session), `${JSON.stringify(marks, null, 2)}\n`);
+function updateMarks(dir: string, session: string, edit: (marks: Marks) => void): void {
+  const folder = join(dir, 'restore-reach');
+  mkdirSync(folder, { recursive: true });
+  withLock(folder, () => {
+    const marks = readMarks(dir, session);
+    edit(marks);
+    writeStateFile(marksPath(dir, session), `${JSON.stringify(marks, null, 2)}\n`);
+  });
 }
 
 const identity = (launched: unknown): string => JSON.stringify(launched ?? null);
+
+/** Finishing a waiting launch can discard its optional CLI anchor. The shell, CLI
+ * processes and their births must still match the launch the owner saw. */
+function matchesMark(mark: Mark, launched: SeatState['launched']): boolean {
+  if (mark.launched === identity(launched)) return true;
+  if (mark.awaitingOwner !== true || launched === undefined || launched.cli_start === undefined) return false;
+  try {
+    const before = JSON.parse(mark.launched) as NonNullable<SeatState['launched']>;
+    return before.shell === launched.shell && identity(before.cli) === identity(launched.cli)
+      && identity(before.cli_start) === identity(launched.cli_start);
+  } catch { return false; }
+}
 
 export function managedRestoreReachDue(dir: string, session: string): boolean {
   const pending = Object.entries(readMarks(dir, session)).filter(([, mark]) => mark?.managed === true && mark.reported !== true);
@@ -90,23 +110,40 @@ export function managedRestoreReachDue(dir: string, session: string): boolean {
     const seats = readState(dir).sessions[session]?.seats;
     return pending.some(([name, mark]) => {
       const row = seats?.[name];
-      return row?.stage === 'ready' && row.channel_launch === true && mark.launched === identity(row.launched);
+      return (row?.stage === 'ready' || row?.waiting?.state === 'waiting-owner')
+        && row.channel_launch === true && matchesMark(mark, row.launched);
     });
   } catch { return false; }
 }
 
-export function recordManagedRestoreReach(dir: string, session: string, name: string, now: Date): void {
+export function recordManagedRestoreReach(dir: string, session: string, name: string, now: Date, awaitingOwner = false): void {
   const seat = readState(dir).sessions[session]?.seats[name];
-  if (seat?.stage !== 'ready' || seat.launched === undefined || seat.channel_launch !== true) return;
-  const marks = readMarks(dir, session);
-  marks[name] = { launched: identity(seat.launched), at: now.toISOString(), relaunched: true, managed: true };
-  writeMarks(dir, session, marks);
+  if ((seat?.stage !== 'ready' && !(awaitingOwner && seat?.waiting?.state === 'waiting-owner'))
+    || seat?.launched === undefined || seat.channel_launch !== true) return;
+  updateMarks(dir, session, (marks) => {
+    marks[name] = { launched: identity(seat.launched), at: now.toISOString(), relaunched: true, managed: true,
+      ...(awaitingOwner ? { awaitingOwner: true } : {}) };
+  });
+}
+
+/** Resume the existing waiting step for an owner answer on a self-relaunched channel. */
+export function waitingChannelRestore(dir: string, session: string, name: string, row: SeatState): boolean {
+  if (row.waiting?.state !== 'waiting-owner' || row.channel_launch !== true) return false;
+  const mark = readMarks(dir, session)[name];
+  return mark?.managed === true && matchesMark(mark, row.launched);
 }
 
 /** A UUID-shaped id, stable for this seat's mark: a retry finds the first notice. */
 function markNoticeId(root: string, session: string, seat: string, at: string): string {
   const hex = createHash('sha256').update(`unreachable-after-restore\0${root}\0${session}\0${seat}\0${at}`).digest('hex');
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+export function leadChannelLoss(root: string, session: string, project: string, seat: string, launched: string, at: string) {
+  return {
+    seat, at, id: markNoticeId(root, session, `${seat}:lead-loss`, launched),
+    body: `${project}: ${seat} resumed without its launch line, so its channel push is off and mail stays in its inbox. Its own session-start check queues \`team restart ${seat} --self\`; the daemon resumes its recorded conversation at an empty idle prompt. Leave any dialog in the owner's pane for the owner.`,
+  };
 }
 
 /** The entity's main orchestrator, which runs in the owner's own pane (send.ts permittedEventLegs). */
@@ -147,9 +184,9 @@ export function unreachableAfterRestore(dir: string, session: string, seat: stri
   if (unproven === null) return null;
   const mark = readMarks(dir, session)[seat];
   if (mark === undefined) return null;
-  let held: unknown;
+  let held: SeatState['launched'];
   try { held = readState(dir).sessions[session]?.seats[seat]?.launched; } catch { return null; }
-  if (mark.launched !== identity(held)) return null;
+  if (!matchesMark(mark, held)) return null;
   if (now.getTime() - Date.parse(mark.at) <= CHANNEL_OVERDUE_MS) return null;
   return `${seat}: unreachable after restore: ${unproven}`;
 }
@@ -164,7 +201,7 @@ export function idleNow(sources: UpSources, session: string, pane: string, cli: 
 
 export async function relaunchRestoredSeats(input: {
   root: string; dir: string; session: string; team: TeamFile; sources: UpSources; caller: Caller;
-  launchFile?: string; deps: RestoreRelaunchDeps; managed?: { waiting: ReadonlySet<string>; restored: ReadonlySet<string> };
+  launchFile?: string; deps: RestoreRelaunchDeps; restoreGeneration?: string; managed?: { waiting: ReadonlySet<string>; restored: ReadonlySet<string> };
 }): Promise<RelaunchPass> {
   const { root, dir, session, team, sources, deps } = input;
   const now = (): Date => sources.now?.() ?? new Date();
@@ -172,12 +209,8 @@ export async function relaunchRestoredSeats(input: {
   const waits: string[] = [];
   const managedWaits: string[] = [];
   const marks = readMarks(dir, session);
-  let changed = false;
-  const mark = (seat: string, next: Mark | undefined): void => {
-    if (next === undefined) delete marks[seat];
-    else marks[seat] = next;
-    changed = true;
-  };
+  const changes = new Map<string, Mark | undefined>();
+  const mark = (seat: string, next: Mark | undefined): void => { changes.set(seat, next); };
   let loadHeld: string | null = null;
   const seats = team.seats.filter((seat): seat is Seat => seat.cli === 'claude-code' && !seat.stopped && !seat.human && !seat.parked);
   // Only restore a seat that takes the channel under the launch planner's current rules.
@@ -185,12 +218,12 @@ export async function relaunchRestoredSeats(input: {
     && channelLaunchFallback(team, seat, root, sources.home) === undefined;
   for (const seat of seats) {
     if (input.managed?.waiting.has(seat.name)) continue;
-    if (accountQuotaHold(sources.home, quotaSeat(root, session, seat), now().getTime()) !== undefined) continue;
+    const quota = accountQuotaHold(sources.home, quotaSeat(root, session, seat), now().getTime()) !== undefined;
     // Re-read right before each decision: the restart before it changed the state.
     const held = readState(dir).sessions[session]?.seats[seat.name];
     if (held?.pane === undefined || held.launched === undefined || !held.agent_session) continue;
     let own = marks[seat.name];
-    if (own !== undefined && own.launched !== identity(held.launched)) {
+    if (own !== undefined && !matchesMark(own, held.launched)) {
       // A mark for an earlier launch: the seat was launched since, so it says nothing now.
       mark(seat.name, undefined);
       own = undefined;
@@ -212,6 +245,23 @@ export async function relaunchRestoredSeats(input: {
       mark(seat.name, own);
     }
     const restored = held.channel_launch === false && carriesChannel(seat);
+    if (restored && isLeadSeat(team, seat.name) && deps.notifyLeadLoss !== undefined) {
+      if (own === undefined) {
+        own = { launched: identity(held.launched), at: now().toISOString(), relaunched: false };
+        mark(seat.name, own);
+      }
+      if (own.lossTold !== true) {
+        const loss = leadChannelLoss(root, session, team.project, seat.name, own.launched, own.at);
+        if (deps.notifyLeadLoss(loss)) {
+          mark(seat.name, { ...own, lossTold: true });
+          lines.push(loss.body);
+        } else waits.push(`${seat.name}: its channel loss notice could not be written; tried again later`);
+      }
+      // A live lead queues its own restart. A managed bare-shell handoff has no lead process
+      // and stays on the separately approved handoff path.
+      continue;
+    }
+    if (quota) continue;
     if (restored && own?.relaunched !== true) {
       if (own === undefined) {
         own = { launched: identity(held.launched), at: now().toISOString(), relaunched: false };
@@ -268,8 +318,14 @@ export async function relaunchRestoredSeats(input: {
         }
       }
     }
+    if (input.restoreGeneration !== undefined && isLeadSeat(team, seat.name) && carriesChannel(seat) && !restored
+      && deps.probe(seat.name, input.restoreGeneration) === false) waits.push(`${seat.name} waits for a listener to probe after terminal-host restore`);
     if (own === undefined || own.reported === true) continue;
     // The reach check: a proven channel ends the mark; otherwise the bound decides.
+    if (held.waiting?.state === 'waiting-owner' && own.managed === true) {
+      managedWaits.push(`${seat.name} waits for the owner's answer before channel proof`);
+      continue;
+    }
     const why = deps.unproven(seat.name);
     if (why === null) {
       mark(seat.name, undefined);
@@ -298,8 +354,17 @@ export async function relaunchRestoredSeats(input: {
       if (why === 'unproven since launch' || why === 'channel withdrawn') deps.probe(seat.name);
     }
   }
-  if (changed) {
-    try { writeMarks(dir, session, marks); } catch { lines.push('the restore reach marks could not be written'); }
+  if (changes.size > 0) {
+    try {
+      updateMarks(dir, session, (current) => {
+        for (const [seat, next] of changes) {
+          // A self-restart or handoff may have published a newer mark during the pane reads.
+          if (JSON.stringify(current[seat]) !== JSON.stringify(marks[seat])) continue;
+          if (next === undefined) delete current[seat];
+          else current[seat] = next;
+        }
+      });
+    } catch { lines.push('the restore reach marks could not be written'); }
   }
   return { lines, pending: waits.length === 0 ? null : waits.join('; '),
     ...(managedWaits.length === 0 ? {} : { managedPending: managedWaits.join('; ') }) };

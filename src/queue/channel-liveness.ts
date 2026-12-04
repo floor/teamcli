@@ -31,7 +31,7 @@ const EVIDENCE_WINDOW = 12;
 const LIVENESS = '.channel-liveness';
 
 type Withdrawal = { at: number; id: string; told?: true };
-type Liveness = { v: 1; suspect?: number; withdrawn?: Withdrawal; probed?: number };
+type Liveness = { v: 1; suspect?: number; withdrawn?: Withdrawal; probed?: number; probeGeneration?: string };
 
 function livenessPath(dropDir: string, listenerKey: string): string | null {
   const acks = offerAckFolder(dropDir, listenerKey);
@@ -43,10 +43,11 @@ function readLiveness(path: string | null): Liveness {
   const text = readRegularNoFollow(path);
   if (text === null) return { v: 1 };
   try {
-    const parsed = JSON.parse(text) as { suspect?: unknown; withdrawn?: { at?: unknown; id?: unknown; told?: unknown }; probed?: unknown };
+    const parsed = JSON.parse(text) as { suspect?: unknown; withdrawn?: { at?: unknown; id?: unknown; told?: unknown }; probed?: unknown; probeGeneration?: unknown };
     const out: Liveness = { v: 1 };
     if (typeof parsed.suspect === 'number' && Number.isFinite(parsed.suspect)) out.suspect = parsed.suspect;
     if (typeof parsed.probed === 'number' && Number.isFinite(parsed.probed)) out.probed = parsed.probed;
+    if (typeof parsed.probeGeneration === 'string') out.probeGeneration = parsed.probeGeneration;
     const held = parsed.withdrawn;
     if (held !== undefined && typeof held.at === 'number' && Number.isFinite(held.at) && typeof held.id === 'string') {
       out.withdrawn = { at: held.at, id: held.id, ...(held.told === true ? { told: true as const } : {}) };
@@ -180,9 +181,9 @@ export function noteChannelLossTold(dropDir: string, listenerKey: string): void 
 }
 
 /** Takes this listener's one restore probe: true once, false after. */
-export function claimRestoreProbe(dropDir: string, listenerKey: string, nowMs: number): boolean {
+export function claimRestoreProbe(dropDir: string, listenerKey: string, nowMs: number, restoreGeneration?: string): boolean {
   const path = livenessPath(dropDir, listenerKey);
   const state = readLiveness(path);
-  if (state.probed !== undefined) return false;
-  return writeLiveness(path, { ...state, probed: nowMs });
+  if (restoreGeneration === undefined ? state.probed !== undefined : state.probeGeneration === restoreGeneration) return false;
+  return writeLiveness(path, { ...state, probed: nowMs, ...(restoreGeneration === undefined ? {} : { probeGeneration: restoreGeneration }) });
 }

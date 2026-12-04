@@ -1,10 +1,18 @@
 // The restore attach watch on its own, and the restore phrases the daemon line prints. Synthetic
 // routes and clocks only: no terminal host, daemon or launch.
 import { expect, test } from 'bun:test';
-import { createRestoreAttachWatch, sessionsRunningMap, type RestoreAttachAttempt, type RestorePending } from '../src/daemon/restore/attach-watch.ts';
+import { changedRestoreSockets, createRestoreAttachWatch, sessionsRunningMap, type RestoreAttachAttempt, type RestorePending } from '../src/daemon/restore/attach-watch.ts';
 import { restorePhrases } from '../src/daemon/health_display.ts';
 import type { HostedRoute } from '../src/daemon/routes.ts';
 import type { DaemonRootState } from '../src/daemon/state.ts';
+
+test('a recreated terminal-host socket is a restore, and a read gap keeps the previous identity', () => {
+  const prior = new Map<string, string>();
+  expect(changedRestoreSockets(prior, new Map([['floor', '1:2:3']]))).toEqual([]);
+  expect(changedRestoreSockets(prior, new Map())).toEqual([]);
+  expect(changedRestoreSockets(prior, new Map([['floor', '1:2:4'], ['other', '1:6:7']]))).toEqual(['floor']);
+  expect(changedRestoreSockets(prior, new Map([['floor', '1:2:4'], ['other', '1:6:7']]))).toEqual([]);
+});
 
 const route = (name: string): HostedRoute => ({ root: `/work/${name}`, team: name, session: name, seats: ['lead'] });
 

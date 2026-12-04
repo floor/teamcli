@@ -287,6 +287,9 @@ describe('the push', () => {
     let running: Promise<number> | undefined;
     try {
       const stateFile = join(at.root, '.agents', 'team.state.json');
+      mkdirSync(join(at.root, '.claude'));
+      writeFileSync(join(at.root, '.mcp.json'), JSON.stringify({ mcpServers: { 'team-inbox': { command: 'team', args: ['mcp', 'serve', '--seat', 'lead'] } } }));
+      writeFileSync(join(at.root, '.claude', 'settings.local.json'), JSON.stringify({ enabledMcpjsonServers: ['team-inbox'] }));
       const epoch = 'run_0123456789ab';
       const conversation = '3fb3ac5a-1ed3-464b-8299-975f060019d0';
       const shell = 701;
@@ -343,6 +346,15 @@ describe('the push', () => {
         await until(() => feed.replies.length > 0);
         expect(existsSync(listenerPath(at.dropDir))).toBe(false);
         expect(JSON.parse(readFileSync(stateFile, 'utf8')).sessions[SESSION].seats.lead.channel_launch).toBe(false);
+      }
+      feed.end();
+      await running;
+      const request = join(at.root, '.agents', 'self-restart', SESSION, 'lead.json');
+      expect(existsSync(request)).toBe(mode === 'without flag');
+      if (mode === 'without flag') {
+        expect(JSON.parse(readFileSync(request, 'utf8'))).toMatchObject({
+          seat: 'lead', pane: 'pane-lead', conversation, channel_restore: true,
+        });
       }
     } finally {
       feed.end();

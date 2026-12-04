@@ -21,6 +21,7 @@ import { readStateFile, writeStateFile } from '../file-write.ts';
 import { linkSync, mkdirSync, renameSync, unlinkSync } from '../host/guarded-fs.ts';
 import type { Io } from '../io.ts';
 import { readState } from '../state.ts';
+import { acquireSeatLock } from './seat-lock.ts';
 import { messageKeyOf, messageKeyState, signDomain, verifyDomain } from '../store/keys.ts';
 import { launchLimit } from '../watch/machine.ts';
 import type { UpSources } from '../commands/up.ts';
@@ -45,6 +46,7 @@ export type SelfRestartRequest = {
   pane: string;
   launched: string;
   requested_at: string;
+  channel_restore?: true;
   signature: string;
 };
 
@@ -57,16 +59,53 @@ const identity = (launched: unknown): string => JSON.stringify(launched ?? null)
 
 /** Writes the signed request for the seat's current launch; a second request replaces the first. */
 export function writeSelfRestartRequest(input: {
-  home: string; dir: string; session: string; seat: string; conversation: string; pane: string; launched: unknown; now: Date;
+  home: string; dir: string; session: string; seat: string; conversation: string; pane: string; launched: unknown; now: Date; channelRestore?: true;
 }): SelfRestartRequest {
   const body: Signed = {
     format: 1, seat: input.seat, session: input.session, conversation: input.conversation,
     pane: input.pane, launched: identity(input.launched), requested_at: input.now.toISOString(),
+    ...(input.channelRestore === true ? { channel_restore: true } : {}),
   };
   const request: SelfRestartRequest = { ...body, signature: signDomain(DOMAIN, body, messageKeyOf(input.home)) };
   mkdirSync(folderOf(input.dir, input.session), { recursive: true });
   writeStateFile(selfRestartPath(input.dir, input.session, input.seat), `${JSON.stringify(request, null, 2)}\n`);
   return request;
+}
+
+/**
+ * The on-start equivalent of the placed lead's --self request. The inbox child proves its
+ * own restored CLI and conversation before this records anything. A reconnect of the same
+ * process must not retry a request once the daemon has picked it up.
+ */
+export function queueChannelSelfRestart(input: {
+  home: string; dir: string; session: string; seat: string; now: Date;
+  prove: () => { pane: string; conversation: string; cli: number; cliBorn: number } | null;
+}): boolean {
+  const { dir, session, seat } = input;
+  const lock = acquireSeatLock(dir, session, seat);
+  if (!('release' in lock)) return false;
+  try {
+    const state = readState(dir);
+    if (state.seat_pauses?.[seat] !== undefined) return false;
+    const row = state.sessions[session]?.seats[seat];
+    if (row?.stage !== 'ready' || row.channel_launch !== false || row.launched === undefined) return false;
+    const proof = input.prove();
+    if (proof === null || row.pane !== proof.pane || row.agent_session !== proof.conversation) return false;
+    const path = selfRestartPath(dir, session, seat);
+    mkdirSync(folderOf(dir, session), { recursive: true });
+    const mark = `${path}.channel-restore`;
+    const binding = JSON.stringify([row.pane, row.agent_session, proof.cli, proof.cliBorn]);
+    if (readStateFile(mark) === binding) return true;
+    // Keep an explicit --self request if one is already queued for this launch.
+    const queued = readRequest(input.home, path).request;
+    if (queued?.pane !== row.pane || queued.conversation !== row.agent_session || queued.launched !== identity(row.launched)) {
+      writeSelfRestartRequest({ ...input, ...proof, launched: row.launched, channelRestore: true });
+    }
+    writeStateFile(mark, binding);
+    return true;
+  } catch {
+    return false;
+  } finally { lock.release(); }
 }
 
 /** The request at `path` and the exact text it was read from, when it parses and its signature
@@ -80,7 +119,8 @@ function readRequest(home: string, path: string): { text: string | null; request
     const { signature, ...body } = parsed;
     if (body.format !== 1 || typeof signature !== 'string' || typeof body.seat !== 'string' || typeof body.session !== 'string'
       || typeof body.conversation !== 'string' || typeof body.pane !== 'string' || typeof body.launched !== 'string'
-      || typeof body.requested_at !== 'string' || Number.isNaN(Date.parse(body.requested_at))) return { text, request: null };
+      || typeof body.requested_at !== 'string' || Number.isNaN(Date.parse(body.requested_at))
+      || (body.channel_restore !== undefined && body.channel_restore !== true)) return { text, request: null };
     const key = messageKeyState(home);
     if (key.kind !== 'key' || !verifyDomain(DOMAIN, body, signature, key.key)) return { text, request: null };
     return { text, request: parsed };
@@ -157,6 +197,8 @@ export type SelfRestartDeps = {
   /** Writes one signed notice to the lead in the request's session; a second write with the
    *  same id finds the first. */
   notify: (input: { session: string; lead: string; body: string; id: string }) => boolean;
+  channelRelaunched?: (session: string, seat: string, awaitingOwner: boolean) => void;
+  notifyChannelLoss?: (request: SelfRestartRequest) => boolean;
 };
 
 /** The refusal id and message of a `--json` restart's output, or null when it printed none. */
@@ -223,7 +265,8 @@ export async function runSelfRestarts(input: {
       }
       const { seat, conversation } = request;
       const held = readState(dir).sessions[session]?.seats[seat];
-      const stale = held?.pane !== request.pane || identity(held.launched) !== request.launched || held.agent_session !== conversation;
+      const stale = held?.pane !== request.pane || identity(held.launched) !== request.launched || held.agent_session !== conversation
+        || (request.channel_restore === true && held.channel_launch !== false);
       const expired = now().getTime() - Date.parse(request.requested_at) > bound;
       const declared = team.seats.find((one) => one.name === seat);
       if (stale || expired || declared === undefined) {
@@ -234,6 +277,15 @@ export async function runSelfRestarts(input: {
         else report(request, `${seat}: self-restart dropped: the seat is no longer declared`);
         taken.done();
         continue;
+      }
+      if (request.channel_restore === true && deps.notifyChannelLoss !== undefined) {
+        const notifiedPath = `${path}.channel-notified`;
+        try {
+          if (readStateFile(notifiedPath) !== request.launched) {
+            if (!deps.notifyChannelLoss(request)) continue;
+            writeStateFile(notifiedPath, request.launched);
+          }
+        } catch { continue; }
       }
       const machine = sources.machine?.(root);
       const load = machine === undefined ? null : launchLimit(machine, team.machine, [], now().getTime());
@@ -251,10 +303,21 @@ export async function runSelfRestarts(input: {
         stdout: (one) => out.push(one), stderr: (one) => out.push(one),
       };
       const argv = [seat, '--resume', conversation, '--session', session, '--json', ...(input.launchFile === undefined ? [] : ['--file', input.launchFile])];
-      const exit = await deps.restart(argv, io, { seat, pane: request.pane, launched: request.launched, conversation, stopping: taken.stopping });
-      if (exit === 0) {
+      const exit = await deps.restart(argv, io, {
+        seat, pane: request.pane, launched: request.launched, conversation, stopping: taken.stopping,
+        ...(request.channel_restore === true ? { restoreChannel: true, ownRestore: true } : {}),
+      });
+      const after = request.channel_restore === true ? readState(dir).sessions[session]?.seats[seat] : undefined;
+      const awaitingOwner = after?.waiting?.state === 'waiting-owner';
+      const resumedChannel = after?.channel_launch === true && identity(after.launched) !== request.launched;
+      if (resumedChannel && (exit === 0 || awaitingOwner)) {
+        deps.channelRelaunched?.(session, seat, awaitingOwner);
+      }
+      if (exit === 0 || (resumedChannel && awaitingOwner)) {
         taken.done();
-        lines.push(`${seat}: restarted itself with its conversation ${conversation}`);
+        lines.push(awaitingOwner
+          ? `${seat}: relaunched its recorded conversation and waits for the owner's answer in its pane`
+          : `${seat}: restarted itself with its conversation ${conversation}`);
         continue;
       }
       const refused = refusalOf(out.join(''));

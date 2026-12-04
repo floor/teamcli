@@ -27,9 +27,11 @@ import { holdGitRoots } from '../file/load.ts';
 import { enterRunMemo, leaveRunMemo } from '../run-memo.ts';
 import { readTeamConfigForMail } from '../file/team-config.ts';
 import type { LoadResult, TeamFile } from '../file/types.ts';
+import { isLeadSeat } from '../file/sections/lead.ts';
 import type { Io } from '../io.ts';
 import { isBriefEpoch } from '../launch/brief-id.ts';
 import { currentBriefClaim, isGeneralBriefRecord } from '../launch/general-brief.ts';
+import { queueChannelSelfRestart } from '../launch/self-restart.ts';
 import { registeredRootOf, teamIdOf, teamsFile } from '../registry/teams.ts';
 import { recordedSeatSession } from '../registry/resume.ts';
 import { kernelProcessArguments } from '../process-kernel.ts';
@@ -1755,7 +1757,7 @@ type ChannelRecovery = {
 
 /** Reprove an epochless child's own running conversation. The pane name or a recorded PID
  *  alone is insufficient. None of the proof comes from the child's environment or tool args. */
-function recoverableChannel(io: Io, host: ServeHost, team: TeamFile, seat: TeamFile['seats'][number], root: string, dir: string): ChannelRecovery | null {
+function liveChannelProof(io: Io, host: ServeHost, team: TeamFile, seat: TeamFile['seats'][number], root: string, dir: string): (ChannelRecovery & { enabled: boolean }) | null {
   if (!claudeChannelSeat(seat) || (!channelLaunchEnabled(seat.launch) && channelLaunchFallback(team, seat, root, host.home) !== undefined)) return null;
   try {
     const session = readState(dir).sessions[team.session];
@@ -1788,9 +1790,10 @@ function recoverableChannel(io: Io, host: ServeHost, team: TeamFile, seat: TeamF
     if (recordedBirth !== undefined && recordedBirth !== cliBorn) return null;
     if (recordedPid < 0 && (row.launched?.cli_start ?? []).some((previous) => previous >= cliBorn)) return null;
     const argv = (host.cliArguments ?? liveCliArguments)(parent.pid);
-    if (argv === null || !channelArgumentsEnabled(argv.slice(1)) || startOf?.(parent.pid) !== cliBorn) return null;
+    if (argv === null || startOf?.(parent.pid) !== cliBorn) return null;
     return { seatId: row.id, pane: row.pane, shell: row.pane_shell, shellBorn: row.pane_shell_start,
-      cli: parent.pid, cliBorn, conversation: recorded.recorded.sessionId, epoch: claim.epoch };
+      cli: parent.pid, cliBorn, conversation: recorded.recorded.sessionId, epoch: claim.epoch,
+      enabled: channelArgumentsEnabled(argv.slice(1)) };
   } catch {
     return null;
   }
@@ -1800,6 +1803,11 @@ function recoverableChannel(io: Io, host: ServeHost, team: TeamFile, seat: TeamF
  *  A claim with no launch epoch is served: the seat still gets its inbox. A server that bound
  *  no epoch serves only while the seat has no current claim: the claim a relaunch writes makes
  *  every earlier server stop serving that seat's inbox. */
+function recoverableChannel(io: Io, host: ServeHost, team: TeamFile, seat: TeamFile['seats'][number], root: string, dir: string): ChannelRecovery | null {
+  const proof = liveChannelProof(io, host, team, seat, root, dir);
+  return proof?.enabled === true ? proof : null;
+}
+
 function staleLaunch(generation: Generation, epoch: string | undefined, name: string): string | null {
   if (generation.kind === 'unreadable') {
     return `the team state cannot be read, so this server cannot prove the launch it belongs to: ${generation.message}`;
@@ -1875,6 +1883,7 @@ export async function runMcpServe(
   // registry's record for this seat: the folder the server starts in is a lobby for most seats,
   // and reading a team file from it would be reading the checkout's folder, not the seat's team.
   let registeredAt: string | null = null;
+  let requestedChannelRestore = false;
   const readTeamFresh = (): LoadResult => readTeamConfigForMail(registeredAt ?? io.cwd, {
     ...(options.file === undefined ? {} : { file: options.file }),
     home: host.home,
@@ -1930,6 +1939,16 @@ export async function runMcpServe(
     const stateDir = dirname(loaded.path);
     const placed = placementReading(io, stateDir, team.session, seat.name, profileFor(seat.cli)?.processNames ?? [], host.supervisorPid);
     if (!placed.ok) return placed;
+    if (!requestedChannelRestore && !replacement && isLeadSeat(team, seat.name)
+      && claudeChannelSeat(seat) && channelLaunchFallback(team, seat, loaded.root, host.home) === undefined) {
+      requestedChannelRestore = queueChannelSelfRestart({
+        home: host.home, dir: stateDir, session: team.session, seat: seat.name, now: new Date(deps.now?.() ?? Date.now()),
+        prove: () => {
+          const proof = liveChannelProof(io, host, team, seat, loaded.root, stateDir);
+          return proof?.enabled === false && (options.epoch === undefined || options.epoch === proof.epoch) ? proof : null;
+        },
+      });
+    }
     const generation = generationOf(stateDir, team.session, seat.name);
     if (generation.kind === 'unreadable') {
       return { ok: false, wait: true, why: `the team state cannot be read, so this server cannot prove the launch it belongs to: ${generation.message}` };
