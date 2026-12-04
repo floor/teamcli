@@ -149,6 +149,13 @@ describe('the embedded general brief', () => {
     expect(GENERAL_BRIEF.endsWith('**Next you\'ll receive** your role brief (your job in this kind of project), then your start brief\n(your first task).\n')).toBe(true);
   });
 
+  test('the delivered work rules require a final tracker issue signature', () => {
+    const workRules = generalBriefBody().split('**While you work:**')[1]?.split('\n\n')[0];
+    expect(workRules).toContain('Every issue you create (GitHub, Linear or any tracker) ends with your signature line:');
+    expect(workRules).toContain('Agent: <model> · <role>');
+    expect(workRules).toContain('Model and role only, never a seat nickname, pane, machine or tracker id.');
+  });
+
   test('every team command it names exists in the CLI table, and the five it relies on are named', () => {
     const named = new Set<string>();
     for (const match of GENERAL_BRIEF.matchAll(/`team ([a-z][a-z-]*)/g)) named.add(match[1]!);
