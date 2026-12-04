@@ -25,6 +25,7 @@ import { withHostedLoop } from './helpers/hosted-watch.ts';
 import { CLIENT_RULE } from '../src/client/send.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import { generalBriefRecord } from '../src/launch/general-brief.ts';
+import type { GrokProcessReads } from '../src/launch/linux-grok.ts';
 import { acquireSeatLock } from '../src/launch/seat-lock.ts';
 import { lobbyDir, resolveLobby } from '../src/lobby/gate.ts';
 import { listUnread, MESSAGE_ID, readMessage, receiptPath, writeListener } from '../src/mcp/inbox.ts';
@@ -40,7 +41,7 @@ import { appendHistory, readHistory, statusOfOutcome } from '../src/send/history
 import { storePath } from '../src/store/store.ts';
 import { dropMessage, readTriggerLine } from '../src/send/native.ts';
 import { markPending, pendingDropPath } from '../src/send/pending.ts';
-import { readRecord, signReceiptPayload, signRecord, verifyRecord, writeReceipt } from '../src/send/record.ts';
+import { readRecord, signReceiptPayload, signRecord, verifyRecord, withDeliveryStamp, writeReceipt, writeRecord } from '../src/send/record.ts';
 import { messageKeyOf } from '../src/store/keys.ts';
 import { takenDropPath } from '../src/send/taken.ts';
 import { emptySession, updateState, type SessionState } from '../src/state.ts';
@@ -62,6 +63,7 @@ import { clearLeftoverWake } from '../src/send/typed-wake.ts';
 import { realWatchSources } from '../src/commands/watch.ts';
 import { hostedWatchSources } from '../src/daemon/watch-run.ts';
 import { floorState, queuesFolder } from '../src/queue/floor.ts';
+import { TYPED_REQUESTED } from '../src/queue/resend.ts';
 import { writePolicySet } from '../src/policy/sources.ts';
 import { getPolicySpec } from '../src/policy/types.ts';
 import type { TypedWakeResult } from '../src/send/typed-wake.ts';
@@ -130,14 +132,16 @@ const CODEX_INTERRUPTED = readFileSync(new URL('./fixtures/codex/0.161.0/interru
 /** The same team with the helper seat on a CLI whose profile declares the typed wake (Muse,
  *  Cursor, or Codex): the watch's retry is on for it by default. `extra` adds seat-file keys
  *  after the launch line, as a team file writes them. */
-function typedTeamText(root: string, lobby: string, cli: 'muse' | 'cursor' | 'codex' | 'antigravity', extra = ''): string {
+function typedTeamText(root: string, lobby: string, cli: 'muse' | 'cursor' | 'codex' | 'antigravity' | 'grok', extra = ''): string {
   const seat = cli === 'muse'
     ? { vendor: 'meta', model: 'Muse Wonder Full', launch: 'muse' }
     : cli === 'cursor'
       ? { vendor: 'cursor', model: 'Cursor', launch: 'cursor-agent' }
       : cli === 'antigravity'
         ? { vendor: 'google', model: 'Gemini 4 Argon', launch: 'agy' }
-        : { vendor: 'test', model: 'Test', launch: 'codex' };
+        : cli === 'grok'
+          ? { vendor: 'xai', model: 'Grok 4.7', launch: 'grok' }
+          : { vendor: 'test', model: 'Test', launch: 'codex' };
   // A worker scene is not the operator: its wake stays on the typed-wake seam.
   return teamText(root, lobby).replace('operator: helper\n', 'operator: lead\n').replace(
     `  - role: implementer
@@ -1260,6 +1264,88 @@ describe('wakeUnreadDrops', () => {
 
 describe("the watch's typed wake retry", () => {
   const CURSOR_IDLE = readFileSync(new URL('./fixtures/cursor/2026.10.22/idle.txt', import.meta.url), 'utf8');
+
+  test('Linux Grok retries after compaction even while the host still says working', async () => {
+    const made = world();
+    const config = typedTeamText(made.root, lobbyDir(made.home), 'grok');
+    writeFileSync(join(made.dir, 'team.yaml'), config);
+    const team = teamOf(config);
+    const at = new Date(NOW.getTime() - 3 * MIN);
+    const dropDir = seatMailDirIn(made.dir, 'acme', 'helper');
+    mkdirSync(dropDir, { recursive: true, mode: 0o700 });
+    const record = signRecord(withDeliveryStamp({
+      kind: 'message', id: UNREAD_A, to: 'helper', to_id: null, root: made.root,
+      session: 'acme', at: at.toISOString(), body: 'A message during compaction',
+      from: 'owner', from_id: null, rule: 'the owner', thread: UNREAD_A,
+    }), made.home);
+    const stored = writeRecord(dropDir, record);
+    if (!stored.ok) throw new Error(stored.reason);
+    utimesSync(stored.path, at, at);
+
+    const idle = readFileSync(new URL('./fixtures/grok/linux-idle.txt', import.meta.url), 'utf8');
+    const sandbox = 'team-seat-example-conformance-worker-000';
+    const grok = {
+      cwd: made.root, sandbox, shell: 40, shellBirth: 2000, after: 2021,
+      group: 41, groupBirth: 2022, pid: 42, birth: 2027,
+    };
+    updateState(made.dir, (state) => {
+      (state.sessions.acme ??= emptySession()).seats.helper = {
+        stage: 'ready', pane: 'helper-pane', launched: { shell: 40, cli: [42], grok },
+      };
+    });
+    const nodes = [
+      { pid: 40, ppid: 2, group: 40, session: 40, foreground: 41, birth: 2000, name: 'zsh' },
+      { pid: 41, ppid: 40, group: 41, session: 40, foreground: 41, birth: 2022, name: 'bwrap' },
+      { pid: 42, ppid: 41, group: 41, session: 40, foreground: 41, birth: 2027, name: 'grok-1.0.92-lin' },
+    ];
+    const processes: GrokProcessReads = {
+      ticks: () => 2040, process: (pid) => nodes.find((one) => one.pid === pid) ?? null,
+      children: (pid) => nodes.filter((one) => one.ppid === pid).map((one) => one.pid),
+      cwd: () => made.root, realpath: (path) => path,
+    };
+    const rows = idle.split('\n');
+    const composer = rows.findLastIndex((row) => row.includes('╭'));
+    rows[composer - 12] = '  ⠸ Context 81% full. Compacting…  [stop]';
+    rows[composer - 11] = '  Context compacted: 206.6k → 21.7k tokens (80.5s)';
+    const afterCompaction = rows.join('\n');
+    expect(readScreen('grok', afterCompaction).kind).toBe('working');
+    expect(readScreen('grok', afterCompaction, { working: 'cluster' }).kind).toBe('idle');
+    const active = idle.replace('Ctrl+.:shortcuts', 'Ctrl+c:cancel');
+    const one = pane(active, 'working');
+    let wakes = 0;
+    const sources = {
+      ...typedSources(one, async (_pane, _line, _cli, _session, options) => {
+        expect(options?.grokPaneKeys).toBe(true);
+        expect(options?.beforeEachKey?.()).toBe(true);
+        wakes++;
+        return { ...TYPED_DELIVERED, lineWritten: true };
+      }),
+      keyOwner: {
+        agents: () => [{ name: 'helper', pane: 'helper-pane' }],
+        processes: () => ({ shell: 40, foreground: [41] }),
+        processStart: () => 1,
+        grok: { processes, screen: () => one.screen },
+      },
+    };
+    const pass = (elapsed: number) => wakeUnreadDrops({
+      ...sceneOf(made, team, one, [], { sources, live: liveWith('helper', 'helper-pane', one.status), now: new Date(NOW.getTime() + elapsed) }),
+      resendStamped: async (_seat, _folder, _id, request, after) => after === undefined && request() ? TYPED_REQUESTED : null,
+    }, { unreadAfter: 60 });
+    await pass(0);
+    expect(wakes).toBe(0);
+    one.screen = afterCompaction;
+    one.status = 'blocked';
+    await pass(5_000);
+    expect(wakes).toBe(0);
+    one.status = 'working';
+    one.screen = afterCompaction.replace('│ ❯ ', '│ ❯ draft');
+    await pass(10_000);
+    expect(wakes).toBe(0);
+    one.screen = afterCompaction;
+    await pass(15_000);
+    expect(wakes).toBe(1);
+    expect(existsSync(wakePath(dropDir, UNREAD_A))).toBe(true);
+  });
 
   function typedWorld(cli: 'muse' | 'cursor', extra = '') {
     const made = world();

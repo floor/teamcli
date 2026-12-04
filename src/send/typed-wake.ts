@@ -752,7 +752,10 @@ async function walkTypedWake(
     firstScreen = await host.read(pane);
     first = seenOf(cli, firstScreen);
   }
-  if ((options.emptyBoxOnly === true || options.past !== undefined || options.grokPaneKeys === true) && first !== 'idle') {
+  // A Linux Grok send may wait out a working read without taking a key. Other non-idle
+  // frames still refuse, and the wait must end at an empty box that survives the second read.
+  const grokMayWait = options.grokPaneKeys === true && first === 'working';
+  if ((options.emptyBoxOnly === true || options.past !== undefined || (options.grokPaneKeys === true && !grokMayWait)) && first !== 'idle') {
     return { delivered: false, typed: false, tries: 0, reason: `the first read showed ${first}, not an empty idle prompt; nothing was typed` };
   }
   // The line may already be in the box — a wake child killed after typing, a wake asked twice,

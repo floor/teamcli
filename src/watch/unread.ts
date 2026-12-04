@@ -1795,7 +1795,9 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     // is not idle or done must never keep it from being said: a seat behind an unrecognised
     // prompt whose host word was `unknown` was never reported, and its messages were lost in
     // silence. A recognised screen still meets the status rule below.
-    const reading = readScreen(seat.cli, screen);
+    // Use the typed wake's view of the composer for a recorded Linux Grok launch. A
+    // compaction spinner can survive in the transcript beyond the live composer cluster.
+    const reading = readScreen(seat.cli, screen, linuxGrok ? { working: 'cluster' } : undefined);
     const kind = reading.kind;
     // A wall or a provider error holds the wake (the gate below types into an idle box only); the
     // hold is logged once while it lasts, and an idle or unsent box ends it.
@@ -1836,7 +1838,9 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     // the return key and reads the box again); a word of working or blocked still refuses it,
     // and every other screen keeps the plain status rule.
     const scrolledWake = retry !== null && (kind === 'scroll back' || kind === 'feedback survey') && status !== 'working' && status !== 'blocked';
-    const grokIdle = linuxGrok && kind === 'idle' && (status === null || status === 'unknown');
+    // herdr can carry the previous working status over the idle composer too. The wake
+    // still requires two fresh idle reads and re-proves the recorded launch before each key.
+    const grokIdle = linuxGrok && kind === 'idle' && (status === null || status === 'unknown' || status === 'working');
     if ((retry === null || !herdrUnreliable(seat.cli)) && status !== 'idle' && status !== 'done' && !grokIdle && !scrolledWake && !pastBusyWord) continue;
     // A pane scrolled back over its transcript, or at a post-turn feedback survey the profile
     // skips once, is handled by the typed retry alone: that wake sends the profile's single key

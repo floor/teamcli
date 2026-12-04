@@ -113,6 +113,21 @@ describe('the frames the Grok wake reads back', () => {
 });
 
 describe('the Grok typed wake: the profile’s own screens gate the keys', () => {
+  test('a Linux wake waits for the composer after a working read', async () => {
+    const pane = wakeFake((read, enters, typed) => {
+      if (enters > 0) return WORKING;
+      if (typed.length > 0) return holding(typed[0]!);
+      return read < 2 ? WORKING : IDLE;
+    });
+    const out = await deliverTypedWake(pane.host, 'pane-1', LINE, 'grok', {
+      ...FAST, workingBoundMs: 5, grokPaneKeys: true, beforeEachKey: () => true,
+    });
+    expect(out.delivered).toBe(true);
+    expect(pane.typed).toEqual([LINE]);
+    expect(pane.enters).toBe(1);
+    expect(pane.prompts).toEqual([]);
+  });
+
   test('two idle reads, one line, one Enter on the captured frames: the spinner row is the delivery', async () => {
     const pane = wakeFake((read, enters, typed) => (enters > 0 ? WORKING : read < 2 ? IDLE : holding(typed[typed.length - 1] ?? '')));
     const out = await deliverTypedWake(pane.host, 'pane-1', LINE, 'grok', FAST);
