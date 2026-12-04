@@ -64,8 +64,17 @@ export function admitChannelDelivery(input: {
   } catch {
     return { ok: false, why: 'the project registry cannot be read' };
   }
-  const reply = replyContext(input);
-  const context: AdmitContext = { projects, crossTeams: {}, ...(reply === undefined ? {} : { reply }) };
+  // The earlier admission rules already decide ordinary team and lead replies. Prove an
+  // open thread only if the policy reaches a rule that needs it, once for this record.
+  let reply: ReplyContext | undefined | null = null;
+  const context: AdmitContext = {
+    projects,
+    crossTeams: {},
+    get reply() {
+      if (reply === null) reply = replyContext(input);
+      return reply;
+    },
+  };
 
   if (input.payload.from === OWNER_MAILBOX && input.payload.from_id === null) {
     return judge('owner', target, records, context, input.home);
@@ -385,6 +394,9 @@ function threadStillOpen(root: string, session: string, thread: string, key: Key
         if (!recordNameOk(name) || name === incomingId) continue;
         const looked = readSealedRecord(join(dir, seat, name));
         if (!looked.ok || looked.sealed === null) continue;
+        // An unverified field can exclude an unrelated envelope. Every match is still
+        // authenticated and checked below before it can count or close the thread.
+        if (looked.sealed.payload.thread !== thread) continue;
         const auth = recordAuthOfSealed(looked.sealed, key);
         if (auth.kind !== 'ok') continue;
         const payload = auth.value.payload;
