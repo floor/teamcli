@@ -2,9 +2,8 @@
 // command of that store lives here; the neutral interface in store.ts prints none of them. The
 // lookup is the one it has always been — `find-generic-password` by service name, `-w` for the
 // password alone on standard output — shared by `team git`, `team gh`, `team release check`
-// and `team broker`. The service name is the only argument the system tool ever sees; the key is taken from
-// its standard output, is never echoed, and is never an argument, an environment variable or
-// input to any process.
+// and `team broker`. GitHub reads also match the local account from the entity wrapper. The key
+// comes from standard output and never becomes part of the lookup arguments or its diagnostic.
 import { spawnSync } from 'node:child_process';
 import { hostedCommit } from '../host/request-scope.ts';
 import { realSecretRun, SECRET_NAME, type SecretRunner, type SecretRunResult } from './run.ts';
@@ -16,23 +15,25 @@ export type KeyResult = { ok: true; key: string } | { ok: false; reason: string 
 export type SecurityRun = (service: string) => Promise<SecretRunResult>;
 
 /** The lookup's deadline: at expiry the lookup is terminated and reads unknown. */
-export const KEYCHAIN_TIMEOUT_MS = 5000;
+export const KEYCHAIN_TIMEOUT_MS = 5_000;
+const KEYCHAIN_RETRY_TIMEOUT_MS = 15_000;
 
 /** A bound on what the lookup may print before it is cut off: a key is a short ASCII string. */
 const STDOUT_CAP = 4096;
 
 /** The system tool and its words, as one argv. */
 const SECURITY = '/usr/bin/security';
-function lookupArgs(service: string): string[] {
-  return ['find-generic-password', '-s', service, '-w'];
+const KEYCHAIN_ACCOUNT = /^[A-Za-z0-9_][A-Za-z0-9._@-]*$/;
+function findArgs(service: string, account?: string): string[] {
+  return ['find-generic-password', '-s', service, ...(account === undefined ? [] : ['-a', account])];
 }
 
-/** The production wiring of the one lookup, with its deadline. Never run by a test. */
-export const realSecurityRun: SecurityRun = (service) => securityRunWith(realSecretRun)(service);
-
-function securityRunWith(run: SecretRunner): SecurityRun {
-  return (service) => run(SECURITY, lookupArgs(service), { cap: STDOUT_CAP, timeoutMs: KEYCHAIN_TIMEOUT_MS });
+function securityRead(run: SecretRunner, service: string, account?: string, timeoutMs = KEYCHAIN_TIMEOUT_MS): Promise<SecretRunResult> {
+  return run(SECURITY, [...findArgs(service, account), '-w'], { cap: STDOUT_CAP, timeoutMs });
 }
+
+/** The production wiring of the service-only lookup, with its deadline. */
+export const realSecurityRun: SecurityRun = (service) => securityRead(realSecretRun, service);
 
 /**
  * The key as the contract reads it: exactly one trailing line feed removed, then one or more
@@ -51,15 +52,16 @@ export function keyOf(stdout: string): KeyResult {
 
 /** The lookup a launch line runs for one item: the same words `read` runs, as the pane's shell
  *  reads them. The name is a plain word (`SECRET_NAME`), so nothing in it needs quoting. */
-export function keychainLookupCommand(service: string): string {
-  return `${SECURITY} ${lookupArgs(service).join(' ')}`;
+export function keychainLookupCommand(service: string, account?: string): string {
+  return `${SECURITY} ${findArgs(service, account).join(' ')} -w`;
 }
 
-/** The name this store keeps an entry under: the owner's own Keychain entry. An entry's generic
- *  name and its prefix belong to the stores that keep one file per entity; the Keychain reads its
- *  own entry exactly as it always has, whatever it holds. */
-function serviceOf(name: SecretName): string {
-  return typeof name === 'string' ? name : name.keychain;
+/** A Keychain selector. The generic name and value prefix belong to the other stores. */
+function entryOf(name: SecretName): { service: string; account?: string } | null {
+  if (typeof name === 'string') return { service: name };
+  const account = name.keychainAccount;
+  if (account === undefined) return { service: name.keychain };
+  return KEYCHAIN_ACCOUNT.test(account) ? { service: name.keychain, account } : null;
 }
 
 /** The system tool's exit status when it holds no item by that name. */
@@ -74,31 +76,36 @@ function realProbe(command: string, args: string[]): number | null {
 }
 
 export function darwinSecretStore(options: SecretStoreOptions = {}): SecretStore {
-  const lookup = securityRunWith(options.runner ?? realSecretRun);
+  const run = options.runner ?? realSecretRun;
   const probe = options.probe ?? (systemProbeAllowed(options.env ?? process.env) ? realProbe : null);
   return {
     holds(asked: SecretName): boolean | null {
-      const name = serviceOf(asked);
-      if (!SECRET_NAME.test(name) || probe === null) return null;
-      const status = probe(SECURITY, ['find-generic-password', '-s', name]);
+      const entry = entryOf(asked);
+      if (entry === null || !SECRET_NAME.test(entry.service) || probe === null) return null;
+      const status = probe(SECURITY, findArgs(entry.service, entry.account));
       return status === 0 ? true : status === NOT_FOUND ? false : null;
     },
     async read(asked: SecretName): Promise<SecretRead> {
-      const name = serviceOf(asked);
-      const out = await lookup(name);
+      const entry = entryOf(asked);
+      if (entry === null) return { ok: false, reason: 'the local Keychain account could not be determined' };
+      let out = await securityRead(run, entry.service, entry.account);
+      if (entry.account !== undefined && !out.ok && out.timeoutMs !== undefined) {
+        out = await securityRead(run, entry.service, entry.account, KEYCHAIN_RETRY_TIMEOUT_MS);
+      }
       if (!out.ok) {
-        const reason = out.timedOut
-          ? `the credential store did not answer within ${KEYCHAIN_TIMEOUT_MS / 1000} s`
-          : 'the lookup failed';
+        const reason = out.timeoutMs === undefined
+          ? 'the lookup failed'
+          : `the credential store did not answer within ${out.timeoutMs / 1000} s`;
         return { ok: false, reason };
       }
       const key = keyOf(out.stdout);
       return key.ok ? { ok: true, value: key.key } : key;
     },
     lookupCommand(asked: SecretName): SecretLookup {
-      const name = serviceOf(asked);
-      if (!SECRET_NAME.test(name)) return { ok: false, reason: 'the entry name is not a plain word' };
-      return { ok: true, command: keychainLookupCommand(name) };
+      const entry = entryOf(asked);
+      if (entry === null) return { ok: false, reason: 'the local Keychain account could not be determined' };
+      if (!SECRET_NAME.test(entry.service)) return { ok: false, reason: 'the entry name is not a plain word' };
+      return { ok: true, command: keychainLookupCommand(entry.service, entry.account) };
     },
   };
 }
