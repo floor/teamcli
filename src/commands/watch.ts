@@ -3155,17 +3155,18 @@ function seatNoticeDelay(home: string, root: string, team: TeamFile, seat: strin
   return SEAT_NOTICE_DEFAULT_SECONDS * 1000;
 }
 
-/** One deadline for a watch notice's fresh terminal reads and live delivery attempts.
- *  The send still keeps its durable record when the live walk runs out of time. */
+/** The notice worker shares one delivery allowance across fresh terminal reads, bus nudge
+ *  and channel receipt. The durable copy never waits for the receiver's queue lock. */
 function sendWatchNotice(
   context: Parameters<typeof sendDaemonDirect>[0],
   request: Parameters<typeof sendDaemonDirect>[1],
   home: string,
   now: () => Date,
 ): ReturnType<typeof sendDaemonDirect> {
-  const end = now().getTime() + CHANNEL_PUSH_GRACE_MS;
-  return withHerdrReadBudget(() => end - now().getTime(), () =>
-    sendDaemonDirect(context, request, { ...realHost, home, now, noticeDeadlineAt: end }));
+  const deadline = performance.now() + CHANNEL_PUSH_GRACE_MS;
+  const noticeTimeLeft = () => deadline - performance.now();
+  return withHerdrReadBudget(noticeTimeLeft, () =>
+    sendDaemonDirect(context, request, { ...realHost, home, now, noticeTimeLeft }));
 }
 
 /** One pass of the lead's seat notices, sent as the daemon's own notice on the normal path. */

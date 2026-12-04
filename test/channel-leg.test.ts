@@ -49,6 +49,11 @@ import { isRead, signRecord, verifyReceipt, type SignedReceipt } from '../src/se
 import { messageKeyState } from '../src/store/keys.ts';
 import type { Live } from '../src/status/compare.ts';
 import { promoteInboxDrops, retryHeldDrops, type RetryScene, type RetrySources } from '../src/watch/retry.ts';
+import { acquireLockAt } from '../src/launch/seat-lock.ts';
+import { queueBaseOf } from '../src/queue/append.ts';
+import { deferredStepsFolder } from '../src/send/steps.ts';
+import { LOCK_FILE } from '../src/state.ts';
+import { storePath } from '../src/store/store.ts';
 import { teamIdOf } from '../src/registry/teams.ts';
 import { claudeBox, recordBody } from './helpers.ts';
 import { NOW, dropDir, fake, owner, world, type World } from './send-native-fixtures.ts';
@@ -382,12 +387,58 @@ describe('the channel leg', () => {
   test('an expired notice budget skips live routes and preserves the durable drop', async () => {
     const made = channelWorld();
     const dir = listening(made);
-    const host = senderHost(made, { typed: [], enters: [] }, false, { noticeDeadlineAt: NOW.getTime() });
+    const host = senderHost(made, { typed: [], enters: [] }, false, { noticeTimeLeft: () => 0 });
     host.native.wait = async () => { throw new Error('an expired notice must not wait'); };
     expect(await runSend(['lead', TRIGGER], owner(made.root), host)).toBe(1);
     expect(recordBody(join(dir, SEND_ID))).toBe(BODY);
     expect(lastEntry(made)).toMatchObject({ via: 'drop' });
     expect(lastEntry(made).failed).toContain('channel: the notice delivery deadline passed');
+  });
+
+  test('a deadline-bound notice stores a drop without waiting for its busy queue', async () => {
+    const made = channelWorld();
+    const dir = listening(made);
+    const queue = queueBaseOf(dir)!;
+    const lock = acquireLockAt(join(queue, 'lock'), queue);
+    if (!('release' in lock)) throw new Error('test could not hold the queue');
+    const host = senderHost(made, { typed: [], enters: [] }, false, { noticeTimeLeft: () => 0 });
+    try {
+      const started = performance.now();
+      expect(await runSend(['lead', TRIGGER], owner(made.root), host)).toBe(1);
+      expect(performance.now() - started).toBeLessThan(4000);
+      expect(recordBody(join(dir, SEND_ID))).toBe(BODY);
+      expect(lastEntry(made).via).toBe('drop');
+    } finally {
+      lock.release();
+    }
+  }, 10000);
+
+  test('a deadline-bound notice defers trace steps when the event log is held', async () => {
+    const made = channelWorld();
+    const dir = listening(made);
+    const store = { project: 'acme', root: made.root, home: made.home };
+    const lock = join(storePath(store.project, store.root, store.home), 'locks', 'events');
+    mkdirSync(lock, { recursive: true });
+    writeFileSync(join(lock, LOCK_FILE), `${String(process.pid)}\n`);
+    const host = senderHost(made, { typed: [], enters: [] }, false, { noticeTimeLeft: () => 0 });
+    const started = performance.now();
+    expect(await runSend(['lead', TRIGGER], owner(made.root), host)).toBe(1);
+    expect(performance.now() - started).toBeLessThan(4000);
+    expect(recordBody(join(dir, SEND_ID))).toBe(BODY);
+    expect(readdirSync(deferredStepsFolder(store)).length).toBeGreaterThan(0);
+  }, 10000);
+
+  test('a deadline-bound channel notice does not spend the remaining time on another live route', async () => {
+    const made = channelWorld();
+    declareSeat(made, 'lead', 'accept');
+    const dir = listening(made);
+    const host = senderHost(made, { typed: [], enters: [] }, false, {
+      channelGraceMs: 0, noticeTimeLeft: () => 2000,
+    });
+    expect(await runSend(['lead', TRIGGER], owner(made.root), host)).toBe(1);
+    expect(host.frames).toEqual([]);
+    expect(recordBody(join(dir, SEND_ID))).toBe(BODY);
+    expect(lastEntry(made).via).toBe('drop');
   });
 
   test('the sender looks for the push marker every CHANNEL_LOOK_MS, not on the server\'s names tick', async () => {

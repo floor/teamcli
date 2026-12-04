@@ -18,6 +18,7 @@ import { emptySession, updateState } from '../src/state.ts';
 import type { Live } from '../src/status/compare.ts';
 import { forgetIdleEpisodes } from '../src/watch/dispatch.ts';
 import { unreadMachine } from '../src/watch/machine.ts';
+import { readPending } from '../src/send/pending.ts';
 import {
   createSeatStatusEngine,
   PROMPT_REMINDER_MS,
@@ -268,6 +269,7 @@ test.each([
   mkdirSync(dirname(daemonLockPath(made.home)), { recursive: true });
   writeFileSync(daemonLockPath(made.home), `${String(process.pid)}\n`);
   const keys: string[] = [];
+  const leadDrops = join(made.dir, 'send-drops', 'acme', 'lead');
   const run = async (): Promise<number> => {
     const io = owner(made.root);
     return runWatch([], io, withHostedLoop({
@@ -283,7 +285,16 @@ test.each([
       sleep: async () => {},
       notify: () => {},
       now: () => when,
-      wait: async () => false,
+      async wait() {
+        // The cycle completes before a notice delivers. Keep this synthetic host alive until
+        // the worker finishes the drop, then end it before checking the record.
+        const deadline = performance.now() + 3000;
+        while (!readPending(leadDrops).some((entry) => entry.id.startsWith('blocked-episode-gravel-'))) {
+          if (performance.now() >= deadline) throw new Error('the hosted notice did not reach the lead');
+          await Bun.sleep(10);
+        }
+        return false;
+      },
       alive: () => false,
       pid: 1,
       home: made.home,
@@ -293,7 +304,6 @@ test.each([
   };
   expect(await run()).toBe(0);
   forgetIdleEpisodes();
-  const leadDrops = join(made.dir, 'send-drops', 'acme', 'lead');
   const notices = existsSync(leadDrops)
     ? readdirSync(leadDrops).filter((name) => name.startsWith('blocked-episode-gravel-') && !name.includes('.'))
     : [];
