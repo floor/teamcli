@@ -906,6 +906,7 @@ async function resendStampedDrops(scene: RetryScene, seat: Seat, key: KeyObject,
   // A zero-key refusal withdraws the offer so it does not spend the reoffer budget. Respect
   // the typed retry's separate backoff before reserving another offer for that message.
   const admit = (_folder: string, id: string, at: number): boolean => {
+    if (scene.mail?.includes(seat.name, id) === false) return false;
     const next = Date.parse(wakeTryOf(dropDir, id)?.next_at ?? '');
     return !Number.isFinite(next) || at >= next;
   };
@@ -922,7 +923,10 @@ async function resendStampedDrops(scene: RetryScene, seat: Seat, key: KeyObject,
     // overdue is still owed a pointer until it settles, whatever proves the channel since.
     let only: ReadonlySet<string> | undefined;
     if (!unproven()) {
-      const overdue = overdueChannelRecords({ dropDir, context, key, nowMs, givenUp: true });
+      const overdue = overdueChannelRecords({
+        dropDir, context, key, nowMs, givenUp: true,
+        includes: (id) => scene.mail?.includes(seat.name, id) !== false,
+      });
       if (overdue === 'unreadable' || overdue.size === 0) return requested;
       only = new Set(overdue.keys());
     }
@@ -1084,7 +1088,7 @@ export async function clearOwnLeftovers(scene: RetryScene, home: string): Promis
     const adapterSeat = claudeAdapterRoot(seat.cli, scene.root, home, seat.webhook !== undefined);
     // An own wake line is left to the wake below when mail may wait: it takes the line out and
     // types nothing over it this pass. The exit text never waits.
-    const mailWaits = scene.mail === undefined || scene.mail.unread(seat.name).length > 0;
+    const mailWaits = scene.mail === undefined || scene.mail.partial(seat.name) || scene.mail.unread(seat.name).length > 0;
     await clearLeftoverExit(scene, seat, dropDir, adapterSeat, mailWaits, home, screen, agent.pane);
   }
 }
@@ -1205,7 +1209,7 @@ async function offerLastResortPointer(
   if (!('release' in lock)) return;
   try {
     if (isBareShellPane(scene.dir, scene.session, seat.name, passPaneProcesses(scene, pane))) return;
-    const waiting = listUnread(dropDir, context, home);
+    const waiting = scene.mail?.freshUnread(dropDir, context) ?? listUnread(dropDir, context, home);
     if (!waiting.some((one) => one.id === oldest.id)) return;
     const fresh = scene.sources.screen(pane, scene.session);
     if (refusalOf(oldest.id, fresh) !== null) return;
@@ -1362,7 +1366,7 @@ async function probeHeldSeat(
   try {
     if (isBareShellPane(scene.dir, scene.session, seat.name, passPaneProcesses(scene, pane))) return;
     const dropDir = seatMailDirIn(scene.dir, scene.session, seat.name);
-    const waiting = listUnread(dropDir, { to: seat.name, root: scene.root, session: scene.session, lead: scene.team.orchestrator }, home, mail.recordAt);
+    const waiting = mail.freshUnread(dropDir, { to: seat.name, root: scene.root, session: scene.session, lead: scene.team.orchestrator });
     if (waiting.length === 0) return;
     const line = pointerLine(waiting.length, seat.name, typedWakeMaxFor(seat.cli));
     if (line === null) return;
@@ -1607,7 +1611,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     // it would wait a whole sweep. The look lists the folder's names and opens only the records
     // this pass has not read yet (the pass's reader answers the others), and it runs for every
     // seat: an empty list, or a list the webhook empties, is no reason not to see a late message.
-    const fresh = listUnread(dropDir, context, home, mail.recordAt);
+    const fresh = mail.freshUnread(dropDir, context);
     // A lead is woken from unread mail whatever its delivery order is, including drop only.
     const leadSeat = isLeadSeat(scene, seat.name);
     // A lead's clocks for messages settled since are removed, so no pass tends them again.
@@ -1733,7 +1737,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
       // more, after the posts, before the seat is left to a later pass; only an unseen id is
       // opened, and one the cascade would take by webhook waits for that leg as before.
       if (typedDue.length === 0) {
-        const after = listUnread(dropDir, context, home, mail.recordAt);
+        const after = mail.freshUnread(dropDir, context);
         const late = after.filter((one) => !scanned.has(one.id)
           && !stampedRecord(dropDir, one.id, mail)
           && dueForWake(dropDir, one, nowMs, windowOf(one.id), retry === null ? null : retry.tries, pendingOwned)
@@ -1893,7 +1897,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
       // above: a message that landed even after the look at the wake step is new under the lock
       // and is woken by this pass instead of waiting for the next one. The pass's reader already
       // holds every record it read, so only the new names are opened.
-      const freshNow = listUnread(dropDir, context, home, mail.recordAt);
+      const freshNow = mail.freshUnread(dropDir, context);
       const unreadNow = new Set(freshNow.map((one) => one.id));
       const arrivedNow = pointerOnly ? [] : freshNow.filter((one) => !scanned.has(one.id)
         && !stampedRecord(dropDir, one.id, mail)
@@ -2848,7 +2852,7 @@ export function reportStuckSeats(scene: RetryScene, window: UnreadWindow, readin
     const dropDir = seatMailDirIn(scene.dir, scene.session, seat.name);
     const unread = mail.unread(seat.name);
     if (unread.length === 0) {
-      closeStuckEpisode(mail, dropDir);
+      if (!mail.partial(seat.name)) closeStuckEpisode(mail, dropDir);
       continue;
     }
     const unreadIds = new Set(unread.map((one) => one.id));
@@ -2856,7 +2860,10 @@ export function reportStuckSeats(scene: RetryScene, window: UnreadWindow, readin
     const covered = stuckCoverOf(episode, unreadIds) !== null;
     // A read is the one thing that ends an episode: the named set no longer all stands, so the
     // marker is given back even when this pass finds nothing new to say.
-    if (!covered && episode !== null) closeStuckEpisode(mail, dropDir);
+    if (!covered && episode !== null) {
+      if (mail.partial(seat.name)) continue;
+      closeStuckEpisode(mail, dropDir);
+    }
     if (covered) continue;
     // The reason the watch cannot reach the seat. A proven working word younger than the bound is
     // the one live turn that excuses it; every other state is named, with what the watch saw.
@@ -3339,7 +3346,7 @@ export function reportUnreadDrops(scene: RetryScene, window: UnreadWindow, readi
     // The seat's class is read only for a seat something waits at, as the wake pass reads it.
     const unread = mail.unread(seat.name);
     if (unread.length === 0) {
-      missingRoutes?.episodes.delete(seat.name);
+      if (!mail.partial(seat.name)) missingRoutes?.episodes.delete(seat.name);
       continue;
     }
     // Two audiences, two rules. The senders are told as always, whatever the seat's state: the

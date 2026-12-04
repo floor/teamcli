@@ -110,13 +110,13 @@ export function channelUnproven(input: { dropDir: string; root: string; session:
  * gate applies the cap. Maps id to that start; `unreadable` for a stamped folder that cannot be
  * listed.
  */
-export function overdueChannelRecords(input: { dropDir: string; context: StatusContext; key: KeyObject; nowMs: number; givenUp?: boolean }): Map<string, number> | 'unreadable' {
+export function overdueChannelRecords(input: { dropDir: string; context: StatusContext; key: KeyObject; nowMs: number; givenUp?: boolean; includes?: (id: string) => boolean }): Map<string, number> | 'unreadable' {
   const out = new Map<string, number>();
   const listing = stampedListing(input.dropDir);
   if (listing === 'unreadable') return 'unreadable';
   if (listing === null) return out;
   for (const name of listing.names) {
-    if (name.startsWith('.') || isRecordSidecarName(name) || !RECORD_NAME.test(name)) continue;
+    if (name.startsWith('.') || isRecordSidecarName(name) || !RECORD_NAME.test(name) || input.includes?.(name) === false) continue;
     let arrived: number;
     try {
       const stat = lstatSync(join(listing.folder, name));

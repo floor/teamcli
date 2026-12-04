@@ -72,7 +72,7 @@ import { applyBlockingNotices, blockingSeatOf, walledSeat } from '../watch/block
 import { lastFinishedTurn, probedTurn } from '../watch/seat-notice-wake.ts';
 import { labelSweep } from '../watch/label-tick.ts';
 import { newMemory, NUDGE_TEXT, ownUnsent, pass, ringText, type MailboxWaiting, type Memory } from '../watch/pass.ts';
-import { MailPass } from '../watch/mail-pass.ts';
+import { MailPass, MailStartupOrder } from '../watch/mail-pass.ts';
 import { finishReadSteps, sliceReadSteps } from '../file/read-steps.ts';
 import { modelRuleOfPass } from '../watch/rule-pass.ts';
 import { promoteInboxDrops, retryHeldDrops } from '../watch/retry.ts';
@@ -1127,6 +1127,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
   const stopped = (): boolean => hosted !== undefined && hosted.signal.aborted;
 
   const memory = newMemory();
+  const startupMail = hosted === undefined || sources.readMailbox !== undefined ? undefined : new MailStartupOrder();
   const told = new Set<string>();
   // The owner-addressed texts this process has already told: an event raised from one of them
   // must not be a second notice for the same words.
@@ -1724,7 +1725,8 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           project: projectLiveness(sources.home, root),
         };
         const mail = !foreign && sources.home !== undefined
-          ? new MailPass({ dir, root, session, home: sources.home, lead: team.orchestrator })
+          ? new MailPass({ dir, root, session, home: sources.home, lead: team.orchestrator },
+            startupMail?.active === true ? { order: startupMail, now } : undefined)
           : undefined;
         const scanMail = function* (): Generator<void, { mailbox: MailboxWaiting[]; queued: Set<string> }, void> {
           const mailbox = mail === undefined ? [] : sources.readMailbox !== undefined
@@ -1747,6 +1749,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           ));
         if (scanned === null || stopped()) break;
         const { mailbox, queued } = scanned;
+        mail?.finishStartupPass();
         const unsentNotes = new Map<string, number | null>();
         let passSeats: readonly SeatObservation[] = [];
         const run = (stored: readonly Seen[]) => pass({
@@ -2441,7 +2444,8 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
       // A hosted watch has no sidebar and no pane line: the label sweep would only write
       // refusals to the daemon's log, so its wait carries no sweep.
       if (hosted !== undefined) {
-        if (!(await sources.wait(waitSeconds))) break;
+        const nextWatch = startupMail?.pending === true && !gate.cut ? Math.min(waitSeconds, 5) : waitSeconds;
+        if (!(await sources.wait(nextWatch))) break;
         continue;
       }
       const sweep = () => {
