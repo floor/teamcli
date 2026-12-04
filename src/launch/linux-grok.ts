@@ -1,4 +1,5 @@
 import { readFileSync, readlinkSync, realpathSync } from 'node:fs';
+import { isAbsolute, relative } from 'node:path';
 import type { PaneProcesses } from '../herdr.ts';
 import { parentOfProcStat, type ProcessParent } from '../process-parent-adapter.ts';
 import { execProcessToolSync } from '../process-tools-adapter.ts';
@@ -84,6 +85,31 @@ function grokName(name: string): boolean {
 /** Bind the live foreground group to the pinned pane shell, then prove its Grok descendant.
  *  At stop time walk back from the recorded PID instead of accepting another Grok from the group. */
 export function proveGrokProcess(pane: PaneProcesses | null, launch: GrokSubmission, io: GrokProcessReads, recorded?: GrokIdentity): GrokIdentity | null {
+  return proveGrokAt(pane, launch, io, (pid) => io.cwd(pid) === launch.cwd, recorded);
+}
+
+/** A command already placed in this Grok's ancestry may not be able to read its parent's
+ *  cwd through procfs from inside bubblewrap. For the seat-owned outbox, corroborate an
+ *  unreadable parent cwd with the command's canonical cwd inside the recorded seat directory.
+ *  An actual parent cwd mismatch still vetoes the proof. The wake and stop paths use the
+ *  direct cwd proof above. */
+export function proveGrokOutboxProcess(recorded: GrokIdentity, io: GrokProcessReads, cwd: string): boolean {
+  const cwdMatches = (pid: number): boolean => {
+    const parentCwd = io.cwd(pid);
+    if (parentCwd !== null) return parentCwd === recorded.cwd;
+    const commandCwd = io.realpath(cwd);
+    if (commandCwd === null) return false;
+    const inside = relative(recorded.cwd, commandCwd);
+    return inside !== '..' && !inside.startsWith('../') && !isAbsolute(inside);
+  };
+  const pane = { shell: recorded.shell, foreground: [recorded.group] };
+  return proveGrokAt(pane, recorded, io, cwdMatches, recorded) !== null;
+}
+
+function proveGrokAt(
+  pane: PaneProcesses | null, launch: GrokSubmission, io: GrokProcessReads,
+  cwdMatches: (pid: number) => boolean, recorded?: GrokIdentity,
+): GrokIdentity | null {
   if (pane === null || pane.shell !== launch.shell || pane.foreground.includes(pane.shell)) return null;
   const shell = io.process(launch.shell);
   if (shell === null || shell.birth !== launch.shellBirth || shell.session !== shell.pid || shell.foreground <= 1) return null;
@@ -96,7 +122,7 @@ export function proveGrokProcess(pane: PaneProcesses | null, launch: GrokSubmiss
   const candidate = (pid: number): GrokIdentity | null => {
     if (!Number.isSafeInteger(pid) || pid <= 1) return null;
     const cli = io.process(pid);
-    if (cli === null || !grokName(cli.name) || cli.birth <= launch.after || !inGroup(cli) || io.cwd(pid) !== launch.cwd
+    if (cli === null || !grokName(cli.name) || cli.birth <= launch.after || !inGroup(cli) || !cwdMatches(pid)
       || (recorded !== undefined && cli.birth !== recorded.birth)) return null;
     const path = [cli];
     let wrapped = false;
@@ -109,7 +135,7 @@ export function proveGrokProcess(pane: PaneProcesses | null, launch: GrokSubmiss
       node = parent;
     }
     if (!wrapped || !sameProcess(group, node) || path.some((one) => !sameProcess(one, io.process(one.pid)))
-      || !sameProcess(shell, io.process(shell.pid)) || io.cwd(pid) !== launch.cwd) return null;
+      || !sameProcess(shell, io.process(shell.pid)) || !cwdMatches(pid)) return null;
     return { ...launch, group: group.pid, groupBirth: group.birth, pid, birth: cli.birth };
   };
   if (recorded !== undefined) return candidate(recorded.pid);
