@@ -2568,7 +2568,7 @@ function restoredPaneForAbandon(
   root: string, session: string, declared: Seat, recorded: SeatState | undefined, agents: readonly HerdrAgent[],
   sources: RestartSources, records: Readonly<Record<string, SeatState>>, vibeRules?: string,
 ): RestoredPane | undefined {
-  if (recorded?.stage !== 'ready' || !recorded.launched || recorded.waiting !== undefined
+  if (!recorded?.launched || recorded.waiting !== undefined
     || recorded.launch_attempt !== undefined || recorded.pane_shell_start === undefined) return undefined;
   const { pane, workspace } = recorded;
   const cwd = recordedStartFolder(recorded);
@@ -2576,6 +2576,9 @@ function restoredPaneForAbandon(
 
   const entries = agents.filter((agent) => agent.pane === pane);
   const unlistedVibe = declared.cli === 'vibe' && entries.length === 0;
+  // A Vibe permission prompt can keep its own launch from ever reaching ready. Only the
+  // unlisted Vibe path has the additional rules-argument proof to retire such a pane.
+  if (recorded.stage !== 'ready' && !(recorded.stage === 'launched' && unlistedVibe)) return undefined;
   if (unlistedVibe && vibeRules === undefined) return undefined;
   if (entries.length > 1 || entries.some((agent) => agent.name !== null || agent.workspace !== workspace
     || (agent.status !== 'idle' && agent.status !== 'done'))) return undefined;

@@ -5554,10 +5554,12 @@ describe('independent checks: a restart stops its seat without typing', () => {
     }
   });
 
-  test.each(['proved', 'named', 'vibe not listed', 'vibe permission', 'vibe foreign rules', 'vibe foreign folder', 'shared', 'claimed', 'foreign folder', 'draft', 'changed process', 'without abandon'] as const)(
+  test.each(['proved', 'named', 'vibe not listed', 'vibe permission', 'vibe launched permission', 'vibe launched foreign rules', 'claude launched', 'vibe foreign rules', 'vibe foreign folder', 'shared', 'claimed', 'foreign folder', 'draft', 'changed process', 'without abandon'] as const)(
     '--abandon retires a restored workspace with fresh seat placement proof (%s)', async (evidence) => {
       const vibe = evidence.startsWith('vibe ');
       const normalVibe = vibe && evidence !== 'vibe not listed';
+      const unfinished = evidence.includes('launched');
+      const foreignRules = evidence.endsWith('foreign rules');
       const yaml = vibe ? TEAM_YAML.replace(
         /(name: worker\n    label: worker\n)    cli: claude-code\n    vendor: anthropic\n    model: Claude Opus\n    version: "5.5"\n    launch: claude --model claude-opus-5-5/,
         '$1    cli: vibe\n    vendor: mistral\n    model: Mistral Large\n    version: "4"\n    launch: vibe\n    launcher: vibe\n    cwd: ../home/.config/team/lobby/worker',
@@ -5567,7 +5569,7 @@ describe('independent checks: a restart stops its seat without typing', () => {
       mkdirSync(cwd, { recursive: true, mode: 0o700 });
       updateState(fixture.dir, (state) => {
         const { seats } = (state.sessions.acme ??= emptySession());
-        seats.worker = { stage: 'ready', pane: 'pane-old', workspace: 'ws-old',
+        seats.worker = { stage: unfinished ? 'launched' : 'ready', pane: 'pane-old', workspace: 'ws-old',
           launched: { shell: 300, cli: [301], cli_start: [2] },
           pane_shell: 300, pane_shell_start: 1, start_cwd: cwd };
         if (evidence === 'claimed') seats.observer = { stage: 'ready', workspace: 'ws-old' };
@@ -5591,7 +5593,7 @@ describe('independent checks: a restart stops its seat without typing', () => {
       sources.upLaunch.readProcess = (pid) => pid === 400 ? { ppid: 1, name: 'zsh' } : { ppid: 400, name: vibe ? 'vibe-rs' : 'claude' };
       sources.foregroundCwd = () => evidence.endsWith('foreign folder') ? fixture.home : cwd;
       if (vibe) sources.commandOf = (pid) => pid !== 401 ? null :
-        `vibe-rs Read rules at ${rulesFilePath('acme', fixture.root, fixture.home, evidence === 'vibe foreign rules' ? 'observer' : 'worker')}`;
+        `vibe-rs Read rules at ${rulesFilePath('acme', fixture.root, fixture.home, foreignRules ? 'observer' : 'worker')}`;
 
       const machine = sources.machine;
       let machineReads = 0;
@@ -5599,7 +5601,13 @@ describe('independent checks: a restart stops its seat without typing', () => {
         if (++machineReads === 2) closing = true;
         return machine?.(root) ?? ROOMY;
       };
-      const allowed = evidence === 'proved' || evidence === 'named' || (vibe && !evidence.startsWith('vibe foreign '));
+      const allowed = evidence === 'proved' || evidence === 'named' || (vibe && !foreignRules && !evidence.endsWith('foreign folder'));
+      if (evidence === 'vibe launched permission') {
+        const dry = testIo(fixture.root, { kind: 'owner' });
+        expect(await runRestart(['worker', '--dry-run'], dry, sources), dry.err).toBe(0);
+        expect(did.closed).toEqual([]);
+        expect(did.created).toBe(0);
+      }
       const io = testIo(fixture.root, { kind: 'owner' });
       expect(await runRestart(evidence === 'without abandon' || normalVibe ? ['worker', '--json'] : ['worker', '--abandon'], io, sources), io.err || io.out).toBe(allowed ? 0 : 1);
       if (evidence === 'without abandon') {
