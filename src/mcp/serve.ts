@@ -1229,7 +1229,9 @@ function inboxTail(serving: Serving, readId: string): string {
 }
 
 /** One line in, at most one line out. Notifications and blank lines write nothing. */
-export function handleLine(line: string, serving: Serving): string | null {
+export function handleLine(line: string, serving: Serving): string | null;
+export function handleLine(line: string, serving: Serving, prepare: (() => Promise<void>) | undefined): string | null | Promise<string>;
+export function handleLine(line: string, serving: Serving, prepare?: () => Promise<void>): string | null | Promise<string> {
   const text = line.trim();
   if (text === '') return null;
   let message: unknown;
@@ -1272,7 +1274,8 @@ export function handleLine(line: string, serving: Serving): string | null {
     case 'tools/list':
       return answer(id, { tools: toolList(serving) });
     case 'tools/call':
-      return answer(id, callTool(record.params, serving));
+      return prepare === undefined ? answer(id, callTool(record.params, serving))
+        : prepare().then(() => answer(id, callTool(record.params, serving)));
     case 'server/discover':
       // Not an MCP method. The spec answer for an unknown method is -32601 with
       // the sentence "Method not found".
@@ -2283,8 +2286,7 @@ export async function runMcpServe(
     for (;;) {
       const result = await next;
       if (result.done === true) break;
-      await placement?.prepare();
-      const reply = handleLine(result.value, serving);
+      const reply = await handleLine(result.value, serving, placement?.prepare);
       if (reply !== null) streams.write(reply);
       // The call just answered ran this build's code; the next one runs the installed build's.
       if (notice()) break;
