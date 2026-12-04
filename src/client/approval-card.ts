@@ -235,8 +235,9 @@ export function ownerActionChange(action: string, words: readonly string[] | und
   if (action === PLACED_SEAT_GRANT_ACTION) {
     const terms = parsePlacedGrantWords(words);
     if (terms === null) return { change: 'unreadable placed-seat grant; it admits nothing' };
-    const { subject, roots, ops, expires } = terms;
-    const change = `Allow ${quoted(subject.seat + '@' + subject.session)} (agent ${subject.agent}, pane ${quoted(subject.pane)}) to run ${ops.join(', ')} for entity ${quoted(subject.entity)} on this machine and account; roots ${roots.map(quoted).join(', ')}; ${expires ?? 'no expiry'}.`;
+    const { subject, roots, ops, expires, local } = terms;
+    const where = local === undefined ? 'on this machine and account' : `on this Mac for account ${quoted(local.account)}`;
+    const change = `Allow ${quoted(subject.seat + '@' + subject.session)} (agent ${subject.agent}, pane ${quoted(subject.pane)}) to run ${ops.join(', ')} for entity ${quoted(subject.entity)} ${where}; roots ${roots.map(quoted).join(', ')}; ${expires ?? 'no expiry'}.`;
     return { change, changeShort: `${subject.agent}: ${ops.join(', ')} for ${subject.entity}, this host; ${expires ?? 'no expiry'}; digest ${shortDigest(JSON.stringify(words))}` };
   }
   if (action === 'team-general-grant' && namesPinnedGrant(words)) {

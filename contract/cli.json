@@ -5646,6 +5646,75 @@
           "flags": [
             {
               "hidden": false,
+              "name": "--account",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--dry-run",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--fingerprint",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--from",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--general",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": false,
+              "name": "--help",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--json",
+              "repeatable": false,
+              "takesValue": false
+            },
+            {
+              "hidden": false,
+              "name": "--key",
+              "repeatable": false,
+              "takesValue": true
+            },
+            {
+              "hidden": true,
+              "name": "-h",
+              "repeatable": false,
+              "takesValue": false
+            }
+          ],
+          "hidden": false,
+          "name": "install-placed-grants",
+          "positionals": [],
+          "subcommands": [],
+          "usage": [
+            "team owner-seat install-placed-grants --account <name> --from <export> --fingerprint <sha256> [--dry-run] [--json]"
+          ],
+          "who": {
+            "gate": "any-caller",
+            "why": "the dry run prints the system paths; only the administrator can install the verified public pin used by local placed-seat grants"
+          }
+        },
+        {
+          "flags": [
+            {
+              "hidden": false,
               "name": "--from",
               "repeatable": false,
               "takesValue": true
@@ -5810,7 +5879,7 @@
           ],
           "who": {
             "gate": "any-caller",
-            "why": "it only ends a general grant, and refuses unless it runs as the system's administrator, which on a shared Linux machine is the owner's own account alone"
+            "why": "it ends a placed-seat or general grant only as the system's administrator"
           }
         },
         {
@@ -5988,6 +6057,7 @@
         "team owner-seat export --out <file> [--signer <name>] [--json]",
         "team owner-seat pin --from <file> [--name <machine>] [--json]",
         "team owner-seat install --account <a,b> [--dry-run] [--json]",
+        "team owner-seat install-placed-grants --account <name> --from <export> --fingerprint <sha256> [--dry-run] [--json]",
         "team owner-seat revoke-grant <grant-id> [--json]"
       ],
       "who": {

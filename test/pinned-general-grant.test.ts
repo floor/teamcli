@@ -4,7 +4,7 @@
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { createPrivateKey, generateKeyPairSync, sign as cryptoSign, type KeyObject } from 'node:crypto';
-import { chmodSync, cpSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Caller } from '../src/caller.ts';
 import { ownerActionCard } from '../src/client/approval-card.ts';
@@ -17,10 +17,13 @@ import { exportOwnerSeat, localOwnerSeatFingerprint, pinOwnerSeat, type SignedOw
 import { registerOwnerSeat, type OwnerSeatKeyStore } from '../src/client/owner-seat.ts';
 import { runOwnerSpend, verdictLine } from '../src/client/owner-spend.ts';
 import { revokePinnedGrant } from '../src/client/pinned-grant.ts';
+import { accountName } from '../src/client/owner-state-roots.ts';
+import { localPlacedGrantBinding, macPlacedGrantState, revokeMacPlacedGrant } from '../src/client/mac-placed-grant.ts';
 import { newClientKeyPair, readClientPrivateKey, writeClientKeyFiles } from '../src/client/records.ts';
 import { readArgs } from '../src/args.ts';
 import { runPlacedSeatGrant } from '../src/commands/grant-placed-seat.ts';
-import { placedSeatGrantAdmits, placedSeatGrantFolder } from '../src/permissions/placed-seat-grant-runtime.ts';
+import { runOwnerSeat } from '../src/commands/owner-seat.ts';
+import { placedSeatGrantAdmits, placedSeatGrantFolder, verifyPlacedGrant } from '../src/permissions/placed-seat-grant-runtime.ts';
 import type { PlacedSeatIdentity } from '../src/permissions/placed-seat-grant.ts';
 import { readTeamConfigForMail } from '../src/file/team-config.ts';
 import { runClient } from '../src/commands/client.ts';
@@ -82,6 +85,60 @@ function signerMachine() {
   if (!exported.ok) throw new Error(exported.why);
   return { home, store, exported: exported.signed };
 }
+
+test('one Mac administrator install pins only public grant authority and keeps revocation protected', async () => {
+  const mac = signerMachine();
+  const root = fresh('mac-admin');
+  const system = join(root, 'teamcli');
+  const exportPath = join(root, 'export.json');
+  writeFileSync(exportPath, JSON.stringify(mac.exported));
+  const account = accountName()!;
+  setOwnerStateRootsForTests({ system, systemOwner: UID, account: () => ({ home: mac.home }) });
+  const fingerprint = localOwnerSeatFingerprint(mac.home, NOW);
+  if (fingerprint === null) throw new Error('the fake owner has no public fingerprint');
+  const line = ['install-placed-grants', '--account', account, '--from', exportPath, '--fingerprint', fingerprint];
+  const owner = testIo(root, { kind: 'owner' });
+  expect(await runOwnerSeat([...line, '--dry-run'], owner, { home: mac.home, store: mac.store })).toBe(0);
+  expect(owner.out).toContain(join(system, 'placed-seat-grants', 'public-pin.json'));
+  expect(existsSync(system)).toBe(false);
+  symlinkSync(exportPath, join(root, 'linked-export'));
+  expect(await runOwnerSeat([...line.map(word => word === exportPath ? join(root, 'linked-export') : word), '--dry-run'], owner, { home: mac.home, store: mac.store })).toBe(1);
+  expect(await runOwnerSeat(line, owner, { home: mac.home, store: mac.store })).toBe(0);
+  const protectedState = macPlacedGrantState()!;
+  expect(protectedState.pin.fingerprint).toBe(fingerprint);
+  expect(localPlacedGrantBinding(mac.home)?.machine).toBe(protectedState.pin.machine.id);
+  expect(localPlacedGrantBinding(root)).toBeNull();
+  expect(await runOwnerSeat(line, owner, { home: mac.home, store: mac.store })).toBe(0);
+  expect(macPlacedGrantState()!.pin.machine.id).toBe(protectedState.pin.machine.id);
+  expect(await runOwnerSeat(line.map(word => word === account ? 'different' : word), owner, { home: mac.home, store: mac.store })).toBe(1);
+
+  const subject: PlacedSeatIdentity = { entity: 'floor', team: '2a5dd97c3b0a', agent: 'agt_0123456789ab',
+    session: 'acme', pane: 'p1', seat: 'lead', process: { pid: 17, started: 100 } };
+  const options = { home: mac.home, subject: () => subject, roots: () => [root], now: () => NOW };
+  const grant = ['--placed-seat', 'lead@acme', '--entity', 'floor', '--ops', 'init,up,add,remove'];
+  function run(words: string[]) {
+    const io = testIo(root, AGENT);
+    const code = runPlacedSeatGrant(words, readArgs(words, ['placed-seat', 'entity', 'ops', 'approval'], ['request']), io, options);
+    return { code, out: io.out, err: io.err };
+  }
+  const requested = run([...grant, '--request']);
+  expect(requested.code, requested.err).toBe(0);
+  const id = /oa_[0-9a-f]{24}/.exec(requested.out)![0];
+  expect(approveOwnerAction(mac.home, id, 'once', mac.store, NOW).ok).toBe(true);
+  const issued = run([...grant, '--approval', id]);
+  expect(issued.code, issued.err).toBe(0);
+  const grantId = /sg_[0-9a-f]{24}/.exec(issued.out)![0];
+  const path = join(placedSeatGrantFolder(mac.home), `${grantId}.json`);
+  const proof = JSON.parse(readFileSync(path, 'utf8'));
+  expect(verifyPlacedGrant(mac.home, grantId, proof, NOW)?.ops).toEqual(['init', 'up', 'add', 'remove']);
+  const altered = structuredClone(proof);
+  altered.answer.signature = '00';
+  expect(verifyPlacedGrant(mac.home, grantId, altered, NOW)).toBeNull();
+  expect(revokeMacPlacedGrant(grantId, NOW, UID + 1).ok).toBe(false);
+  expect(revokeMacPlacedGrant(grantId, NOW, UID)).toEqual({ ok: true, already: false });
+  expect(verifyPlacedGrant(mac.home, grantId, proof, NOW)).toBeNull();
+  expect(run([...grant, '--approval', id]).code).toBe(1);
+});
 type Mac = ReturnType<typeof signerMachine>;
 
 function sharedMachine(signed: SignedOwnerSeatExport, name = 'server') {

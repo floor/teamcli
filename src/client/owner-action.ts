@@ -259,7 +259,8 @@ function recordFrom(inputs: readonly OwnerActionRequestInput[], now: Date, home:
   const account = prior?.params.account ?? accountBindingOf(home) ?? undefined;
   // The window is signed with the rest: a merged card keeps the window of the card it joined.
   const created = prior?.created ?? now.toISOString();
-  const expiresAt = actions.includes('team-owner-relaunch') ? new Date(now.getTime() + OWNER_ACTION_TTL_MS).toISOString()
+  const expiresAt = actions.some(action => action === 'team-owner-relaunch' || action === 'team-placed-seat-grant')
+    ? new Date(now.getTime() + OWNER_ACTION_TTL_MS).toISOString()
     : prior?.expires_at === undefined ? requestExpiry(home, now) : prior.expires_at;
   const params: OwnerActionParams = {
     kind: 'owner-action',
