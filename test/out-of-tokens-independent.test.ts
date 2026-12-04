@@ -235,6 +235,8 @@ test('the mark is cleared once the screen leaves the out-of-tokens state', () =>
     screen: { kind: 'idle' },
     agentsDir: made.dir,
   });
+  expect(outOfTokens.run({ ...left, screen: { kind: 'unknown' } }, ctx)).toEqual([]);
+  expect(tokenUnavailable(made.dir, 'pebble')).toBe(TOKEN_SKIP);
   expect(outOfTokens.run(left, ctx)).toEqual([]);
   expect(tokenUnavailable(made.dir, 'pebble')).toBeNull();
 });

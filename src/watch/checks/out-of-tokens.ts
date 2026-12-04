@@ -16,6 +16,8 @@ export const outOfTokens: SeatCheck = {
   run(seat, ctx) {
     const screen = seat.screen;
     const dir = seat.agentsDir;
+    // A cut or unreadable pane read cannot clear a quota wall observed on an earlier pass.
+    if (seat.running && !seat.working && screen.kind === 'unknown') return [];
     if (!seat.running || seat.working || screen.kind !== 'rate limit' || screen.reason !== 'out of tokens') {
       if (dir !== undefined) recordTokenMark(dir, seat.name, null);
       return [];

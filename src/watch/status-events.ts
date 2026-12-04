@@ -461,6 +461,8 @@ export type SeatStatusEngineInput = {
   nativeHeld?: () => ReadonlySet<string>;
   /** The seats a proven native presence says are mid-turn: the team-idle check counts them at work. */
   nativeWorking?: () => ReadonlySet<string>;
+  /** Active quota screens read this pass, before the watch writes token marks. */
+  quotaScreens?: () => ReadonlySet<string>;
   /** The watch's current pause reading, shared with dispatch. */
   seatPauses?: () => Readonly<Record<string, PauseRecord>> | null;
   /** Optional assigned-work predicate overriding or supplementing disk checks. */
@@ -869,13 +871,14 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
     // running. A seat the native gate merely will not type into (an unqualified projection) is
     // judged by its status: that gate is about typing, not about work.
     const working = input.nativeWorking?.() ?? new Set<string>();
+    const shownQuota = input.quotaScreens?.();
     let since = 0;
     const quota = new Set<string>();
     for (const seat of members) {
       const scope = input.root === undefined ? undefined : quotaSeat(input.root, session, seat);
       const refusal = dir === undefined ? undefined : quotaRefusalOf(input.home, scope, heldWakeRefusal(dir, session, seat.name));
       const hold = accountQuotaHold(input.home, scope, atMs) ?? (refusal?.quota === true ? refusal : undefined);
-      if (hold !== undefined || (dir !== undefined && tokenMark(dir, seat.name) !== undefined)) {
+      if (hold !== undefined || shownQuota?.has(seat.name) || (dir !== undefined && tokenMark(dir, seat.name) !== undefined)) {
         quota.add(seat.name);
         // A token mark is refreshed by every watch pass. Its time is not the start
         // of the other seats' quiet stretch.

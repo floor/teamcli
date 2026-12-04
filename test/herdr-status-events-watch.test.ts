@@ -8,6 +8,9 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { verifiedOf } from '../src/approve/approval.ts';
+import { waitingAlarms } from '../src/alarms/outbox.ts';
+import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
+import { signRecord } from '../src/send/record.ts';
 import { readEvents, verifySignedEvent } from '../src/bus/log.ts';
 import { runWatch, type WatchSources } from '../src/commands/watch.ts';
 import { withHostedLoop } from './helpers/hosted-watch.ts';
@@ -161,6 +164,41 @@ function readLog(fixture: Fixture) {
 }
 
 describe('the watch pass raises seat status events', () => {
+  test('a fresh quota frame prevents a due idle alarm before a token mark exists', async () => {
+    const fixture = makeFixture();
+    const session = fixture.team.session;
+    upsertTeam(fixture.home, teamIdOf(fixture.root), {
+      project: fixture.team.project, entity: 'floor', root: fixture.root, session, lifecycle: 'running',
+      roster: [{ seat: 'crew-lead', agent: 'agt_crewlead0000', role: 'coordinator', leads: true }],
+    });
+    let clock = Date.parse('2026-10-19T05:00:00Z');
+    const mailbox = join(fixture.root, '.agents', 'send-drops', session, 'worker-1');
+    const id = '0bdee753-30e2-4c7f-bdc8-3d3cd54a233f';
+    mkdirSync(mailbox, { recursive: true });
+    writeFileSync(join(mailbox, id), JSON.stringify(signRecord({
+      kind: 'message', id, root: fixture.root, session, to: 'worker-1', to_id: null,
+      from: 'crew-lead', from_id: null, at: new Date(clock).toISOString(),
+      body: 'A task waits.', rule: 'test', thread: id,
+    }, fixture.home, { stamp: false })));
+    const idle = scene({ 'crew-lead': 'idle', 'worker-1': 'idle' });
+    const quota = scene({ 'crew-lead': 'idle', 'worker-1': 'idle' });
+    quota.screens['w2:p1'] = 'Usage limit reached';
+    const sources = watchSources(fixture, [idle, quota], {
+      waitStatus: async () => ({ outcome: 'timeout', at: 0 }),
+    }, [], []);
+    const wait = sources.wait!;
+    sources.now = () => new Date(clock);
+    sources.wait = async (seconds, signal) => {
+      clock += (fixture.team.watch.teamIdle + 1) * 1000;
+      return wait(seconds, signal);
+    };
+
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runWatch(['--file', fixture.file], io, sources), io.err).toBe(0);
+    const alarms = waitingAlarms(fixture.home).filter((alarm) => alarm.payload.id.startsWith('evt-team-idle-'));
+    expect(alarms.some((alarm) => alarm.payload.text.includes('worker-1 (unread mail)'))).toBe(false);
+  });
+
   test('blocked then working raise seat.at-prompt and seat.unblocked, signed, and only for that seat', async () => {
     const fixture = makeFixture();
     const typed: string[] = [];
