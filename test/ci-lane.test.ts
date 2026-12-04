@@ -43,6 +43,8 @@ function world() {
   let head = HEAD;
   let merged = false;
   let gate = '';
+  let secondGate: string | undefined;
+  let unsignedCommit = false;
   let signs: { body: string; authorAssociation: string }[] = [];
   let path = 'src/components/a.ts';
   let author = 'GPT Sol';
@@ -66,7 +68,8 @@ function world() {
           ? [{ number: 12, headRefOid: head, baseRefName: 'next', isDraft: false }]
           : merged ? [{ number: 12, mergedAt: new Date(AT + 1).toISOString(), baseRefName: 'main', mergeCommit: { oid: MERGE } }] : [];
         else data = { headRefOid: head, baseRefName: 'next', state: 'OPEN', isDraft: false, body: `Untrusted PR text\nAgent: ${author} · builder`, changedFiles: 1, files: [{ path }],
-          commits: [{ messageBody: `Agent: ${author} · builder` }], comments: [...signs, { body: gate, authorAssociation: 'MEMBER' }] };
+          commits: [{ messageBody: `Agent: ${author} · builder` }, ...(unsignedCommit ? [{ messageBody: '' }] : [])],
+          comments: [...signs, ...[gate, secondGate].flatMap((body) => body === undefined ? [] : [{ body, authorAssociation: 'MEMBER' }])] };
         return { code: 0, stdout: JSON.stringify(data), stderr: '' };
       },
     },
@@ -89,6 +92,9 @@ function world() {
     },
     core: () => { path = 'src/core/nested/a.ts'; }, unknownAuthor: () => { author = 'unknown model'; },
     diverge: () => { gateAnc = false; },
+    duplicateGate: () => { secondGate = gate; },
+    failBefore: () => { gate = gate.replace('| static | bun run ts:check | pass |', '| browser | check (before) | fail |'); },
+    unsigned: () => { unsignedCommit = true; },
   };
 }
 
@@ -208,6 +214,18 @@ test('the merge gate loads the opted-in roots and stops on a recorded red after 
     w.setBranch({ kind: 'green', status: { ...status, id: 100, at: AT } });
     expect(await ciLaneMergeGate(input)).toBeNull();
     expect(await ciLaneMergeGate({ ...input, head: MERGE })).toContain('exact PR head');
+    w.setBranch({ kind: 'green', status: { ...status, head: 'd'.repeat(40), id: 101, at: AT } });
+    expect(await ciLaneMergeGate(input)).toBeNull();
+    w.diverge();
+    expect(await ciLaneMergeGate(input)).toContain('is not an ancestor of current next');
+    w.setBranch({ kind: 'green', status: { ...status, id: 102, at: AT } });
+    w.failBefore();
+    expect(await ciLaneMergeGate(input)).toBe('gate log command row 1 is marked fail');
+    w.greenGate();
+    w.duplicateGate();
+    w.unsigned();
+    expect(await ciLaneMergeGate(input)).toBe('2 eligible gate logs for the exact head (expected one). a PR or commit signature has no recognized author lab');
+
   } finally { rmSync(root, { force: true, recursive: true }); }
 });
 

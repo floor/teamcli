@@ -124,25 +124,41 @@ async function details(input: CiGitHub, value: unknown, head: string, rules: Lan
   const lane: keyof LaneRules['lanes'] = core ? 'core' : 'fast';
   const gate = comments.map((body) => body.split(/\r?\n/)).filter((lines) => lines[0] === rules.gateLog.marker
     && rules.gateLog.header.test(lines[1] ?? '') && rules.gateLog.head.exec(lines[2] ?? '')?.[1] === head);
-  const gateBase = gate.length === 1 ? greenGateBase(gate[0]!, lane, rules, authors) : undefined;
-  return { authors, lane, verdictLabs, gateBase };
+  const evidence = gate.length === 1 ? gateEvidence(gate[0]!, lane, rules, authors) : {
+    gateProblem: gate.length === 0 ? 'no eligible gate log for the exact head'
+      : `${gate.length} eligible gate logs for the exact head (expected one)`,
+  };
+  return { authors, lane, verdictLabs, ...evidence };
 }
 
-function greenGateBase(lines: string[], lane: string, rules: LaneRules, authors: ReadonlySet<string | undefined>): string | undefined {
+type GateEvidence = { gateBase: string; gateProblem?: never } | { gateBase?: never; gateProblem: string };
+
+function gateEvidence(lines: string[], lane: string, rules: LaneRules, authors: ReadonlySet<string | undefined>): GateEvidence {
   const format = rules.gateLog;
   const next = format.next.exec(lines[3] ?? '')?.[1];
-  if (next === undefined || !COMMIT_SHA.test(next) || format.lane.exec(lines[4] ?? '')?.[1] !== lane) return undefined;
+  if (next === undefined || !COMMIT_SHA.test(next)) return { gateProblem: 'the gate log needs a full Next SHA' };
+  const declaredLane = format.lane.exec(lines[4] ?? '')?.[1];
+  if (declaredLane !== lane) return { gateProblem: `the gate log declares ${declaredLane ?? 'no lane'} but the PR requires ${lane}` };
   const table = lines.filter((line) => line.startsWith('|'));
   const rows = table.slice(2).map((line) => format.row.exec(line));
+  if (table[0] !== '| Gate | Command | Result | Seconds |' || !/^\|[ |:-]+\|$/.test(table[1] ?? '') || rows.length === 0) {
+    return { gateProblem: 'the gate log needs a command results table' };
+  }
+  const bad = rows.findIndex((row) => row === null || (row[3] !== 'pass' && !row[3]?.startsWith('n/a')));
+  if (bad !== -1) return { gateProblem: `gate log command row ${bad + 1} ${rows[bad] === null ? 'is malformed' : 'is marked fail'}` };
   const result = lines.filter((line) => line.startsWith('Result:'));
+  if (result.length !== 1 || format.result.exec(result[0]!)?.[1] !== 'pass') {
+    return { gateProblem: 'the gate log needs exactly one passing Result' };
+  }
+  if (![format.engines, format.size, format.total].every((field) => lines.filter((line) => field.test(line)).length === 1)) {
+    return { gateProblem: 'the gate log needs one Engines, Size and Total line each' };
+  }
   const last = lines.findLast((line) => line.trim() !== '') ?? '';
   const lab = labOf(last, rules);
-  if (table[0] !== '| Gate | Command | Result | Seconds |' || !/^\|[ |:-]+\|$/.test(table[1] ?? '')
-    || rows.length === 0 || !rows.every((row) => row !== null && (row[3] === 'pass' || row[3]?.startsWith('n/a')))
-    || result.length !== 1 || format.result.exec(result[0]!)?.[1] !== 'pass'
-    || ![format.engines, format.size, format.total].every((field) => lines.filter((line) => field.test(line)).length === 1)
-    || !format.signature.test(last) || lab === undefined || !authors.has(lab)) return undefined;
-  return next;
+  if (!format.signature.test(last) || lab === undefined || !authors.has(lab)) {
+    return { gateProblem: 'the gate log needs a signature from an author lab' };
+  }
+  return { gateBase: next };
 }
 
 export async function readLanePull(input: CiGitHub, rules: LaneRules, number: number, head: string) {
@@ -151,14 +167,28 @@ export async function readLanePull(input: CiGitHub, rules: LaneRules, number: nu
   try { return await details(input, JSON.parse(read.stdout), head, rules); } catch { return null; }
 }
 
-export async function lanePullReady(input: CiGitHub, rules: LaneRules, info: Awaited<ReturnType<typeof readLanePull>>, tip: string): Promise<boolean> {
-  if (info === null || info.authors.has(undefined) || info.gateBase === undefined
-    || info.verdictLabs.size < rules.lanes[info.lane].reviewers) return false;
-  if (info.gateBase === tip) return true;
+export async function lanePullProblems(input: CiGitHub, rules: LaneRules, info: Awaited<ReturnType<typeof readLanePull>>, tip: string): Promise<string[]> {
+  if (info === null) return ['could not verify an open, non-draft PR at the exact PR head on a configured base'];
+  const problems: string[] = [];
+  if (info.gateBase === undefined) problems.push(info.gateProblem);
+  if (info.authors.has(undefined)) problems.push('a PR or commit signature has no recognized author lab');
+  const required = rules.lanes[info.lane].reviewers;
+  if (info.verdictLabs.size < required) {
+    problems.push(`the ${info.lane} lane has ${info.verdictLabs.size} of ${required} required cross-lab approvals at the exact head`);
+  }
+  if (problems.length > 0 || info.gateBase === undefined || info.gateBase === tip) return problems;
   const diff = await json(input, ['api', `repos/${rules.repository}/compare/${info.gateBase}...${tip}?per_page=1`]) as {
     status?: string; merge_base_commit?: { sha: string };
   } | null;
-  return diff?.status === 'ahead' && diff.merge_base_commit?.sha === info.gateBase;
+  if (diff?.status === undefined || diff.merge_base_commit?.sha === undefined) {
+    return [`could not verify that the gate log's Next ${info.gateBase} is an ancestor of current next ${tip}`];
+  }
+  return diff.status === 'ahead' && diff.merge_base_commit.sha === info.gateBase ? []
+    : [`the gate log's Next ${info.gateBase} is not an ancestor of current next ${tip}`];
+}
+
+export async function lanePullReady(input: CiGitHub, rules: LaneRules, info: Awaited<ReturnType<typeof readLanePull>>, tip: string): Promise<boolean> {
+  return (await lanePullProblems(input, rules, info, tip)).length === 0;
 }
 
 function noticeId(key: string): string {

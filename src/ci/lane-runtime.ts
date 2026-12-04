@@ -11,7 +11,7 @@ import { acquireLockAt } from '../launch/seat-lock.ts';
 import { readNoFollow } from '../send/history.ts';
 import { readState, writeAtomic } from '../state.ts';
 import type { CiGitHub, GitHubRun } from './github-read.ts';
-import { lanePullReady, laneTick, newLaneState, parseLaneRules, readLanePull, type LaneState } from './lane.ts';
+import { lanePullProblems, laneTick, newLaneState, parseLaneRules, readLanePull, type LaneState } from './lane.ts';
 import { nextHead, readNextVerdict, retainNextStop } from './next-verdict.ts';
 import { CI_WAIT_INTERVAL_MS } from './wait-record.ts';
 import type { CiSend } from './wait.ts';
@@ -79,8 +79,8 @@ export async function ciLaneMergeGate(input: CiGitHub & { pr: number; head: stri
   const tip = nextHead(branch);
   if (tip === undefined) return 'the current next status could not be read';
   const evidence = await readLanePull(query, rules, input.pr, input.head);
-  if (!await lanePullReady(query, rules, evidence, tip)) return 'the exact PR head lacks a green gate log on next and sufficient cross-lab approvals';
-  return null;
+  const problems = await lanePullProblems(query, rules, evidence, tip);
+  return problems.length === 0 ? null : problems.join('. ');
 }
 
 export async function publishLaneMeasurement(script: string, input: CiGitHub, repo: string, number: number, sha: string): Promise<'pending' | 'skip' | 'written'> {
