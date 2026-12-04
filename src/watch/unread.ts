@@ -1054,6 +1054,8 @@ export async function clearOwnLeftovers(scene: RetryScene, home: string): Promis
     return records?.[name];
   };
   for (const seat of scene.team.seats) {
+    if (scene.yieldTurn !== undefined) await scene.yieldTurn();
+    if (scene.stopping?.() === true) return;
     if (seat.human === true || seat.stopped === true || isMainOrchestrator(scene.team, seat.name)
       || accountQuotaHold(home, quotaSeat(scene.root, scene.session, seat), scene.now.getTime()) !== undefined) continue;
     const agents = scene.live.agents.filter((agent) => agent.name === seat.name);
@@ -1480,6 +1482,8 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
   };
   for (const seat of scene.team.seats) {
     await settleNow();
+    if (scene.yieldTurn !== undefined) await scene.yieldTurn();
+    if (scene.stopping?.() === true) return;
     // A person's drop is read by a person, and nothing is typed into a human's pane.
     if (seat.human === true) continue;
     // A stopped seat keeps its unread messages until its next start; a stale pane sighting does
