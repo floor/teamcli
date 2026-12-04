@@ -33,6 +33,7 @@ import { appendHistory } from '../src/send/history.ts';
 import { resolveTarget } from '../src/send/resolve.ts';
 import { beginSession, latestSessionOf, readStoreSessions } from '../src/sessions/registry.ts';
 import { emptySession, readState, updateState } from '../src/state.ts';import { approvalStanding, storePath, writeApproval } from '../src/store/store.ts';
+import { keyState } from '../src/store/keys.ts';
 import { gitEnv, testIo } from './helpers.ts';
 import { intoRegistry, realRegistryTouched, storedTeam, underRegistry } from './helpers/registry-team.ts';
 
@@ -111,6 +112,7 @@ function createTeamInHome(
   folderName: string,
   yamlText: string,
   handleOffset = 0,
+  signed = true,
 ): TeamFixture {
   const root = join(base, folderName);
   const dir = join(root, '.agents');
@@ -127,15 +129,19 @@ function createTeamInHome(
 
   const loaded = loadTeamFile(realRoot, { home });
   if (!loaded.ok) throw new Error(`fixture team file invalid: ${loaded.errors.map((e) => e.message).join('; ')}`);
-  writeApproval(
-    storePath(loaded.team.project, realRoot, home),
-    {
-      approval: approvalOf(loaded.team, realRoot, NOW),
-      file: yamlText,
-    },
-    [],
-    home,
-  );
+  if (signed) {
+    writeApproval(
+      storePath(loaded.team.project, realRoot, home),
+      {
+        approval: approvalOf(loaded.team, realRoot, NOW),
+        file: yamlText,
+      },
+      [],
+      home,
+    );
+  } else {
+    mkdirSync(storePath(loaded.team.project, realRoot, home), { recursive: true });
+  }
 
   const session = loaded.team.session;
   const handle = (n: number) => `seat_${String(n + handleOffset).padStart(12, '0')}`;
@@ -682,6 +688,48 @@ test('a pinned machine lets its placed lead rekey a moved root without changing 
     expect(getTeam(home, teamIdOf(target))).toMatchObject({ root: target, session: 'movable' });
     expect(approvalStanding(target, home).kind).toBe('verified');
     expect(storedTeam(target, home)?.root).toBe(target);
+  });
+});
+
+test.each(['rename', 'rekey'] as const)('a pinned lead may %s a team with no signed authority or owner key', async (operation) => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'team-keyless-rename-')));
+  dirs.push(base);
+  const home = join(base, 'home');
+  const workspace = join(base, 'workspace');
+  const fx = createTeamInHome(workspace, home, 'before',
+    makeTeamYaml({ project: 'movable', entity: 'floor', session: 'movable' }), 0, false);
+  writeFileSync(ownerSeatPinFile(home), 'pinned');
+  writeFileSync(join(home, '.config', 'team', 'entities.yaml'), `floor:\n  roots: [${workspace}]\n`);
+  await underRegistry(async () => {
+    intoRegistry(fx.root, home);
+    const oldId = teamIdOf(fx.root);
+    const target = operation === 'rekey' ? join(workspace, 'after') : fx.root;
+    if (operation === 'rekey') renameSync(fx.root, target);
+    const caller: Caller = { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'movable' };
+    const args = operation === 'rekey' ? ['--team', 'movable', '--rekey'] : ['--team', 'renamed'];
+    const settings = { home, now: () => NOW };
+    expect(await runRename([...args, '--dry-run'], testIo(target, { ...caller, pane: 'wrong-pane' }), settings)).toBe(1);
+    const grantFolder = join(home, '.config', 'team', 'grants');
+    mkdirSync(grantFolder, { recursive: true });
+    const grantPath = join(grantFolder, 'existing.json');
+    writeFileSync(grantPath, '{"grant":"cannot verify without an owner key"}');
+    const blocked = testIo(target, caller);
+    expect(await runRename(args, blocked, settings)).toBe(1);
+    expect(blocked.err).toContain('cannot prove that authority stays unchanged');
+    expect(getTeam(home, oldId)?.project).toBe('movable');
+    renameSync(grantPath, join(grantFolder, '.fixture'));
+    const preview = testIo(target, caller);
+    expect(await runRename([...args, '--dry-run'], preview, settings), preview.err).toBe(0);
+    expect(getTeam(home, oldId)?.project).toBe('movable');
+    const io = testIo(target, caller);
+    expect(await runRename(args, io, settings), io.err).toBe(0);
+    const currentId = teamIdOf(target);
+    expect(getTeam(home, currentId)).toMatchObject({
+      root: target, session: 'movable', project: operation === 'rekey' ? 'movable' : 'renamed',
+    });
+    if (operation === 'rekey') expect(getTeam(home, oldId)).toBeNull();
+    expect(approvalStanding(target, home).kind).toBe('none');
+    expect(keyState(home).kind).toBe('missing');
   });
 });
 
