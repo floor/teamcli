@@ -278,6 +278,6 @@ test('development mode tells the lead how to repair model and effort drift in pl
   const { out } = check({ ...built(), screens: { ...built().screens, 'w2:p1': codexScreen('idle') } }, true);
   expect(out).toContain("who: the team's lead");
   expect(out).toContain('team restart codex-acme --when-idle');
-  expect(out).toContain('team config set seats.codex-acme.model');
+  expect(out).toContain('team config set seats.codex-acme.model=<model> seats.codex-acme.version=<version>');
   expect(out).not.toContain('team remove codex-acme --keep');
 });

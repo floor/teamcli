@@ -1364,9 +1364,12 @@ function modelOf(
 /** Development-mode advice leaves the correction and launch checks to their commands. */
 export function leadDriftRepair(name: string, model: boolean, effort: boolean): Pick<Difference, 'repair' | 'who'> {
   const commands = [];
-  if (model) commands.push(`team config set seats.${name}.model (and version if needed), then team register ${name}`);
-  if (effort) commands.push(`team config set seats.${name}.effort`);
-  return { repair: `team restart ${name} --when-idle, or accept the observed setting with ${commands.join(' and ')}`, who: "the team's lead" };
+  if (model) commands.push(`seats.${name}.model=<model> seats.${name}.version=<version>`);
+  if (effort) commands.push(`seats.${name}.effort=<effort>`);
+  return {
+    repair: `team restart ${name} --when-idle, or preview accepting the observed setting with team config set ${commands.join(' ')} --dry-run`,
+    who: "the team's lead",
+  };
 }
 
 /** The model-mismatch repair. A lead cannot be removed, so it gets the same whole-team
