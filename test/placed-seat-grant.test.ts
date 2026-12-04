@@ -6,7 +6,7 @@ import { readArgs } from '../src/args.ts';
 import { runPlacedSeatGrant } from '../src/commands/grant-placed-seat.ts';
 import { testIo } from './helpers.ts';
 import {
-  grantTermsLive, matchesPlacedSeat, parsePlacedGrantWords, parseSeatGrantOps, placedGrantWords,
+  grantTermsLive, matchesPlacedSeat, parsePlacedGrantWords, parseSeatGrantOps, placedGrantWords, requestedSeatGrantOps,
   type PlacedSeatIdentity,
 } from '../src/permissions/placed-seat-grant.ts';
 
@@ -31,6 +31,14 @@ test('the signed words contain only specific ordinary lifecycle operations and a
   expect(parseSeatGrantOps('init,up,grant')).toBeNull();
   expect(parseSeatGrantOps('grant,delegate,revoke')).toBeNull();
   expect(parseSeatGrantOps('up,up')).toBeNull();
+  expect(parseSeatGrantOps('all')).toBeNull();
+  expect(requestedSeatGrantOps('queues')).toEqual(['queues-prove', 'queues-activate']);
+  expect(requestedSeatGrantOps('queues,queues-activate')).toBeNull();
+  expect(parsePlacedGrantWords(words.map((word, i) => i === 9 ? 'all' : word))).toBeNull();
+  expect(parseSeatGrantOps('restart,queues-prove,queues-activate')).toEqual(['restart', 'queues-prove', 'queues-activate']);
+  for (const forbidden of ['grant', 'delegate', 'revoke', 'client', 'trust', 'policy', 'approvals', 'owner-seat']) {
+    expect(parseSeatGrantOps(`restart,${forbidden}`)).toBeNull();
+  }
   expect(grantTermsLive({ ...grant, expires: now.toISOString() }, now)).toBe(false);
   expect(grantTermsLive(grant, now)).toBe(true);
 });
@@ -39,11 +47,11 @@ test('grant preview prints the live identity without writing any files', () => {
   const home = mkdtempSync(join(tmpdir(), 'team-placed-seat-grant-'));
   try {
     const io = testIo(home, { kind: 'owner' });
-    const argv = ['--placed-seat', 'lead@material-conformance', '--entity', 'floor', '--ops', 'init,up,add,remove', '--dry-run'];
+    const argv = ['--placed-seat', 'lead@material-conformance', '--entity', 'floor', '--ops', 'all', '--dry-run'];
     const args = readArgs(argv, ['placed-seat', 'entity', 'ops'], ['dry-run']);
     expect(runPlacedSeatGrant(argv, args, io, { home, canSpend: () => null, subject: () => lead, roots: () => ['/home/floor/repos'], now: () => now })).toBe(0);
     expect(io.out).toContain(lead.agent);
-    expect(io.out).toContain('init, up, add, remove');
+    expect(io.out).toContain('init, up, add, remove, restart, queues-prove, queues-activate');
     expect(io.out).toContain('no expiry');
     expect(existsSync(join(home, '.config'))).toBe(false);
     expect(readdirSync(home)).toEqual([]);

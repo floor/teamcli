@@ -496,8 +496,12 @@ seats:
   const loaded = readTeamConfigForMail(root, { home });
   expect(loaded.ok, loaded.ok ? '' : JSON.stringify(loaded.errors)).toBe(true);
   const io = testIo(root, AGENT);
-  const admits = () => placedSeatGrantAdmits({ home, io, entity: 'floor', root, cwd: root, op: 'up' }, () => subject);
+  const admits = (op: 'up' | 'restart' | 'queues-prove' | 'queues-activate' = 'up') =>
+    placedSeatGrantAdmits({ home, io, entity: 'floor', root, cwd: root, op }, () => subject);
   expect(admits()).toBe(true);
+  expect(admits('restart')).toBe(false);
+  expect(admits('queues-prove')).toBe(false);
+  expect(admits('queues-activate')).toBe(false);
   subject = { ...saved, agent: 'agt_0123456789ac' };
   expect(admits()).toBe(false);
   subject = saved;

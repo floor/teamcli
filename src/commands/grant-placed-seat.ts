@@ -12,7 +12,7 @@ import type { Io } from '../io.ts';
 import { plainLine } from '../launch/plain.ts';
 import { refuse, writeJson } from '../output/index.ts';
 import {
-  isGrantExpiry, parseSeatGrantOps, placedGrantWords, PLACED_SEAT_GRANT_ACTION,
+  isGrantExpiry, requestedSeatGrantOps, placedGrantWords, PLACED_SEAT_GRANT_ACTION, PLACED_SEAT_GRANT_OPS,
 } from '../permissions/placed-seat-grant.ts';
 import { placedGrantSubject, placedSeatGrantFolder, verifyPlacedGrant } from '../permissions/placed-seat-grant-runtime.ts';
 import { createExclusive } from '../queue/durable.ts';
@@ -40,14 +40,14 @@ export function runPlacedSeatGrant(argv: string[], args: Args, io: Io, options: 
     || Object.keys(args.values).some(key => !supported.has(key))
     || [...args.flags].some(flag => flag !== 'dry-run' && flag !== 'json' && flag !== 'request')
     || (request && (dry || approval !== undefined)) || (args.values.reason !== undefined && !request)) {
-    return fail('grant.invocation', args.error ?? 'use --placed-seat <seat@team> --entity <entity> --ops <init,up,add,remove> [--expires <ISO>] with --dry-run, --request or --approval <id>', 2);
+    return fail('grant.invocation', args.error ?? 'use --placed-seat <seat@team> --entity <entity> --ops <list|all> [--expires <ISO>] with --dry-run, --request or --approval <id>', 2);
   }
   const address = args.values['placed-seat'];
   const entity = args.values.entity;
-  const ops = parseSeatGrantOps(args.values.ops ?? '');
+  const ops = requestedSeatGrantOps(args.values.ops ?? '');
   const expires = args.values.expires ?? null;
   if (!address || !entity || ops === null || (expires !== null && (!isGrantExpiry(expires) || Date.parse(expires) <= now().getTime()))) {
-    return fail('grant.invocation', 'give a placed seat address, its entity, distinct lifecycle ops and a future UTC expiry if needed', 2);
+    return fail('grant.invocation', `give a placed seat address, its entity, all or distinct ops (${PLACED_SEAT_GRANT_OPS.join(", ")}), and a future UTC expiry if needed`, 2);
   }
   if (approval !== undefined && !OWNER_ACTION_ID_PATTERN.test(approval)) {
     return fail('grant.invocation', 'give an owner-seat approval id', 2);

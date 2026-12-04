@@ -1,5 +1,7 @@
 /** The lifecycle operations an owner can grant to a placed seat. */
-export const PLACED_SEAT_GRANT_OPS = ['init', 'up', 'add', 'remove'] as const;
+export const PLACED_SEAT_GRANT_OPS = [
+  'init', 'up', 'add', 'remove', 'restart', 'queues-prove', 'queues-activate',
+] as const;
 export type PlacedSeatGrantOp = typeof PLACED_SEAT_GRANT_OPS[number];
 
 export const PLACED_SEAT_GRANT_ACTION = 'team-placed-seat-grant';
@@ -27,6 +29,12 @@ export function parseSeatGrantOps(input: string): PlacedSeatGrantOp[] | null {
   const ops = input.split(',');
   if (new Set(ops).size !== ops.length || ops.some(op => !PLACED_SEAT_GRANT_OPS.some(known => op === known))) return null;
   return PLACED_SEAT_GRANT_OPS.filter(op => ops.includes(op));
+}
+
+/** Request shorthand is expanded before signing. Persisted grants only accept explicit ops. */
+export function requestedSeatGrantOps(input: string): PlacedSeatGrantOp[] | null {
+  if (input === 'all') return [...PLACED_SEAT_GRANT_OPS];
+  return parseSeatGrantOps(input.split(',').flatMap(op => op === 'queues' ? ['queues-prove', 'queues-activate'] : [op]).join(','));
 }
 
 export function matchesPlacedSeat(signed: PlacedSeatIdentity, live: PlacedSeatIdentity): boolean {
