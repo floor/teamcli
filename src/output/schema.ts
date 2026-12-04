@@ -2413,6 +2413,9 @@ export const ROUTE_OUTPUT_SCHEMA: CommandSchemaSpec = buildActionSchemaSpec({
     socket_state: { type: 'string', enum: ['live', 'stale', 'pane', 'none', 'unread', 'ineligible'] },
     native: { type: 'boolean' },
     rule: { type: 'string', minLength: 1 },
+    recipient_team: { type: 'string', minLength: 1 },
+    machine: { type: 'string', minLength: 1 },
+    transport: { type: 'string', const: 'main-outbox' },
   },
 });
 

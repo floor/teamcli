@@ -68,6 +68,11 @@ export type RouteRecord = {
   rule: string;
 };
 
+type OutboxRouteRecord = Pick<RouteRecord, 'ts' | 'from' | 'from_id' | 'to' | 'team' | 'rule'> & {
+  machine: string;
+  transport: 'main-outbox';
+};
+
 /** `<home>/.config/team/<project>-<hash>/routes.jsonl`: inside the project's state folder,
  *  beside `messages.jsonl`, never in a lobby and never in the repository checkout. */
 export function routesPath(project: string, root: string, home: string): string {
@@ -76,7 +81,7 @@ export function routesPath(project: string, root: string, home: string): string 
 
 /** Appends one route record to the project's own stream. The result is the caller's to judge:
  *  `team route` refuses when it is not `ok`, so the answer only ever follows a written record. */
-export function appendRoute(project: string, root: string, home: string, record: RouteRecord): HistoryWrite {
+export function appendRoute(project: string, root: string, home: string, record: RouteRecord | OutboxRouteRecord): HistoryWrite {
   hostedCommit('appendRoute');
   return appendStoreLine(project, root, home, ROUTES_FILE, { ...record });
 }

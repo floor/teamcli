@@ -20,6 +20,7 @@ import { runTeamCheck } from '../src/check/team.ts';
 import { plantRecord, recordDir } from '../src/commands/messages.ts';
 import { runRemoteMain, runRemoteMainNow } from '../src/commands/remote-main.ts';
 import { runReply } from '../src/commands/reply.ts';
+import { runRoute } from '../src/commands/route.ts';
 import { runSend } from '../src/commands/send.ts';
 import { armHostedGuard, disarmHostedGuard, HostedFallback, runAsHostedRequest } from '../src/host/request-scope.ts';
 import { resolveLobby } from '../src/lobby/gate.ts';
@@ -38,6 +39,7 @@ import { remoteMainPath, verifyRemoteMain } from '../src/remote-main/record.ts';
 import { remoteMainCommandLine, remoteMainSshArgv, remoteSendArgs, writeRemoteTeams, type RemoteMainRun } from '../src/remote-main/route.ts';
 import { REMOTE_MAIN_FROM } from '../src/send/admit.ts';
 import { readRecord } from '../src/send/record.ts';
+import { routesPath } from '../src/send/routes.ts';
 import { emptySession, updateState } from '../src/state.ts';
 import { fake } from './send-native-fixtures.ts';
 import { seatOwner, type FakeStore } from './helpers/owner-seat.ts';
@@ -397,6 +399,69 @@ describe('the Mac side', () => {
 });
 
 describe('the answer comes back', () => {
+  test('a server lead resolves, sends and delivers to its entity orchestrator through the signed outbox', async () => {
+    const s = server();
+    const m = mac();
+    const lead: Caller = { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'web' };
+    const host = fake({ root: s.root, dir: join(s.root, '.agents'), sockets: join(s.home, 's'), home: s.home, cleanup: () => {} }, {
+      ownerSeatStore: s.store,
+      remoteRun() { throw new Error('the server sender needs no SSH call'); },
+      agents() { throw new Error('the recipient has no local pane'); },
+    });
+    const address = 'orchestrator@acme';
+    const route = () => testIo(s.root, lead);
+    const missing = route();
+    expect(await runRoute([address], missing, host)).toBe(1);
+    expect(missing.err).toContain('no remote main orchestrator is allowed');
+    const missingSend = route();
+    expect(await runSend([address, 'review overdue'], missingSend, host)).toBe(1);
+    expect(missingSend.err).toContain('no remote main orchestrator is allowed');
+    expect(waitingMainMessages(s.home, 'acme')).toEqual([]);
+
+    await allow(s);
+    const helper = testIo(s.root, { kind: 'seat', name: 'helper', pane: 'pane-helper', session: 'web' });
+    expect(await runRoute([address], helper, host)).toBe(1);
+    expect(helper.err).toContain("a team's lead writes to it");
+    const unplaced = testIo(s.root, { ...lead, pane: 'other-pane' });
+    expect(await runRoute([address], unplaced, host)).toBe(1);
+    expect(unplaced.err).toContain('only a placed team lead');
+
+    const audit = routesPath('web', s.root, s.home);
+    const preview = route();
+    expect(await runRoute([address, '--dry-run', '--json'], preview, host), preview.err).toBe(0);
+    expect(JSON.parse(preview.out)).toMatchObject({
+      schema: { name: 'team.route', version: 1 }, dry_run: true,
+      seat: 'chief', recipient_team: 'acme', machine: MAC, transport: 'main-outbox',
+      address: null, native: false,
+    });
+    expect(existsSync(audit)).toBe(false);
+    const live = route();
+    expect(await runRoute([address], live, host), live.err).toBe(0);
+    expect(live.out).toContain(`chief@acme on machine ${MAC}`);
+    expect(JSON.parse(readFileSync(audit, 'utf8'))).toMatchObject({ to: 'chief', team: 'acme', machine: MAC, transport: 'main-outbox' });
+    expect(waitingMainMessages(s.home, 'acme')).toEqual([]);
+
+    const sent = route();
+    expect(await runSend([address, 'review overdue'], sent, host), sent.err).toBe(0);
+    expect(sent.out).toContain('queued');
+    const waiting = waitingMainMessages(s.home, 'acme');
+    expect(waiting).toHaveLength(1);
+    const run: RemoteMainRun = (_target, args) => {
+      const io = sshIo(s.home);
+      return { ok: true, code: runRemoteMainSync([...args], io, s), stdout: io.out, stderr: io.err };
+    };
+    const pulled = pullMainOutbox({
+      home: m.home, node: 'server', target: 'acme@server', entity: 'acme', run,
+      pin: { read: () => alarmPublicKeyPem(s.home), make: () => false },
+    });
+    expect(pulled).toMatchObject({ imported: 1, acked: 1, error: null });
+    const id = pulledMessageId('server', waiting[0]!.payload.id);
+    expect(readRecord(join(seatDropDir(m.root, 'acme', 'chief'), id), id)).toMatchObject({
+      ok: true, record: { payload: { from: 'lead@web (server)', to: 'chief', body: expect.stringContaining('review overdue') } },
+    });
+    expect(waitingMainMessages(s.home, 'acme')).toEqual([]);
+  });
+
   test('a placed server lead can queue for a named Mac team lead while the Mac is down', async () => {
     const s = server();
     const m = mac();
