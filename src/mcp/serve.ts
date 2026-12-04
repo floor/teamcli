@@ -32,6 +32,7 @@ import type { Io } from '../io.ts';
 import { isBriefEpoch } from '../launch/brief-id.ts';
 import { currentBriefClaim, isGeneralBriefRecord } from '../launch/general-brief.ts';
 import { queueChannelSelfRestart } from '../launch/self-restart.ts';
+import { logLine } from '../log.ts';
 import { registeredRootOf, teamIdOf, teamsFile } from '../registry/teams.ts';
 import { recordedSeatSession } from '../registry/resume.ts';
 import { kernelProcessArguments } from '../process-kernel.ts';
@@ -994,7 +995,21 @@ function watchChannel(
       const payload = event.payload;
       if (payload.kind !== 'message.arrived' || payload.to !== serving.seat || payload.session !== serving.session) return;
       if (!MESSAGE_ID.test(payload.record_id)) return;
-      pushOne(payload.record_id);
+      const received = new Date();
+      const started = performance.now();
+      let outcome: ReturnType<typeof pushOne> | 'error' = 'error';
+      try {
+        outcome = pushOne(payload.record_id);
+      } finally {
+        const elapsed = Math.round(performance.now() - started);
+        const folder = seatFolderOf(serving.dropDir, payload.record_id);
+        const marker = channelNotified(folder, payload.record_id) ? 'notified'
+          : channelAborted(folder, payload.record_id) || channelPushHeld(folder, payload.record_id) ? 'held' : 'absent';
+        // The bus event keeps the signed record's timestamp. The log prefix is this listener's
+        // receipt time, separated from the attempt's elapsed time and its final marker.
+        logLine(serving.stateDir, 'mcp channel', serving.seat,
+          `bus received ${payload.record_id} seq=${payload.seq} record_at=${payload.ts} attempt_ms=${elapsed} result=${outcome} marker=${marker}`, received);
+      }
     },
     onDown: () => every(options.fallbackMs ?? CHANNEL_IDLE_MS),
   }, {
