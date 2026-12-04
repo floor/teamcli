@@ -262,6 +262,22 @@ esac
     }
   });
 
+  test('hosted recovery shares a single read budget across process and pane reads', async () => {
+    const { withHerdrReadBudget } = await import('../src/herdr.ts');
+    const started = Date.now();
+    const available = () => {
+      const remaining = 120 - (Date.now() - started);
+      return remaining > 0 ? remaining : null;
+    };
+    await withHerdrReadBudget(available, async () => {
+      expect(paneProcessInfo('garbage-late', 'fixture')).toBeNull();
+      await Promise.resolve();
+      expect(paneRead('w1:p1', 40, 'fixture')).toBeNull();
+    });
+    expect(Date.now() - started).toBeLessThan(260);
+    expect(paneRead('w1:p1', 40, 'fixture')).toBe('line one\n\u001b[2mhint\u001b[0m');
+  });
+
   test('a host that never answers is a timeout, not a second try', () => {
     const started = Date.now();
     let code: unknown;

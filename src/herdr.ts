@@ -1,7 +1,8 @@
 import { hostedCommit } from './host/request-scope.ts';
 import { traceChildStep } from './diagnostics/child-steps.ts';
-import { directSocketOf, herdrDirect, sessionAnswersNow } from './herdr-direct.ts';
+import { directRequestOf, directSocketOf, herdrDirect, HerdrDirectTimeout, sessionAnswersNow } from './herdr-direct.ts';
 import { traceBeatWork } from './diagnostics/beat-work.ts';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { accessSync, closeSync, constants, fsyncSync, lstatSync, readFileSync, statSync } from 'node:fs';
@@ -117,6 +118,23 @@ function run(args: string[], session?: string): unknown {
 const SYNC_READ_LIMIT_MS = 10_000;
 let syncReadLimitMs = SYNC_READ_LIMIT_MS;
 
+const syncReadBudget = new AsyncLocalStorage<() => number | null>();
+
+/** Bounds fresh terminal reads in one hosted watch's recovery work, including reads made by
+ *  nested delivery and key proofs. Concurrent roots keep their own budgets. */
+export function withHerdrReadBudget<T>(remaining: () => number | null, operation: () => T): T {
+  return syncReadBudget.run(remaining, operation);
+}
+
+function syncReadTimeout(limit: number): number {
+  const available = syncReadBudget.getStore();
+  if (available === undefined) return limit;
+  const left = available();
+  if (left === null || left < 1) throw new HerdrDirectTimeout();
+  return Math.min(limit, Math.floor(left));
+}
+
+
 /** Tests only: the synchronous read limit (undefined restores 10 s). */
 export function setHerdrSyncReadLimitForTests(ms: number | undefined): void {
   syncReadLimitMs = ms ?? SYNC_READ_LIMIT_MS;
@@ -134,7 +152,7 @@ function runMeasured(args: string[], session?: string): unknown {
   // The read-only calls go over the host's socket when the CLI's own socket is certain; the
   // answer is the same `result` the CLI prints. Any other case starts the CLI, as before. The
   // two share one limit: a fallback after a socket attempt waits only for what is left of it.
-  const limit = syncReadLimitMs;
+  const limit = directRequestOf(args) === null ? syncReadLimitMs : syncReadTimeout(syncReadLimitMs);
   const started = Date.now();
   const direct = traceBeatWork('terminal-host read (socket)', () => herdrDirect(args, session, limit));
   if (direct !== undefined) return direct.result;
@@ -1818,10 +1836,14 @@ export type PaneExec = (args: string[]) => string;
 // as the CLI's exit does; any other miss starts the CLI.
 const shellPaneExec: PaneExec = (args) => {
   const session = args[0] === '--session' ? args[1] : undefined;
-  const direct = herdrDirect(session === undefined ? args : args.slice(2), session);
+  const limit = syncReadTimeout(SYNC_READ_LIMIT_MS);
+  const started = Date.now();
+  const direct = herdrDirect(session === undefined ? args : args.slice(2), session, limit);
   const text = (direct?.result as { read?: { text?: unknown } } | undefined)?.read?.text;
   if (typeof text === 'string') return text;
-  return traceBeatWork('terminal-host pane read (sync)', () => execFileSync('herdr', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 }));
+  const remaining = fallbackBudgetMs(limit, Date.now() - started);
+  if (remaining === null) throw new HerdrDirectTimeout();
+  return traceBeatWork('terminal-host pane read (sync)', () => execFileSync('herdr', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: remaining }));
 };
 let paneExec: PaneExec = shellPaneExec;
 

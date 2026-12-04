@@ -28,7 +28,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { chmodSync, mkdirSync, unlinkSync, writeFileSync } from '../host/guarded-fs.ts';
 import { homedir, uptime } from 'node:os';
 import { join } from 'node:path';
-import { agentList, agentStatus, evictHerdrAgentList, evictHerdrPaneProcessInfo, foregroundArgv0, PANE_WINDOW, paneForeground, paneProcessInfoAsync, paneProcesses, paneProcessesOf, paneRead, paneReadAsync, reportDisplayAgent, sendKeyAsync, SIDEBAR_TTL_CAP_MS, workspaceRename, type PaneProcesses } from '../herdr.ts';
+import { agentList, agentStatus, evictHerdrAgentList, evictHerdrPaneProcessInfo, foregroundArgv0, PANE_WINDOW, paneForeground, paneProcessInfoAsync, paneProcesses, paneProcessesOf, paneRead, paneReadAsync, reportDisplayAgent, sendKeyAsync, SIDEBAR_TTL_CAP_MS, withHerdrReadBudget, workspaceRename, type PaneProcesses } from '../herdr.ts';
 import { sidebarPolicy } from '../settings/sidebar-policy.ts';
 import type { Command, Io } from '../io.ts';
 import { isShellName } from '../launch/cli-scope.ts';
@@ -2220,43 +2220,58 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             return installedBuild ?? runningBuild();
           };
           const reportEventLegs = (seat: string) => eventLegs(seat, reportBuild);
-          reportStuckSeats(
-            { dir, session, root, home: sources.home, team, live, ownPane, sources, now: sources.now(), say, eventLegs: reportEventLegs, ...(mail === undefined ? {} : { mail }) },
-            { unreadAfter: inForce.unreadAfter, seatWindow: unreadWindowOf },
-            stuckReading,
-            missingRoutes,
-          );
-          await wakeUnreadDrops(
-            {
-              dir, session, root, home: sources.home, team, live, processes, readOptions, ownPane, sources, now: sources.now(), say, nativeHeld: nativeHeldNow, nativeWorking: new Set(workingSinceNow.keys()),
-              ...(mail === undefined ? {} : { mail }),
-              socketRedeliver,
-              // E7b (R3.4): the re-send scheduler's adapter, the seat's own resolved walk. It binds
-              // no pane writer: at its typed leg it asks for the pass's own guarded typed wake
-              // (src/watch/unread.ts), which types the pointer only.
-              resendStamped: (seat: Seat, dropDir: string, id: string, typedRequest: () => boolean, startAfter?: 'typed') => {
-                const { typedWake: _unbound, ...rest } = realHost;
-                const host: SendHost = { ...rest, home: sources.home ?? realHost.home, now: sources.now };
-                return resendStampedRecord({ host, dir, root, project: team.project, session, seat: seat.name, cli: seat.cli, dropDir, id, team, typedRequest, ...(startAfter === undefined ? {} : { startAfter }) });
-              },
-              eventLegs,
-              // A hosted watch sends the unread-lead climb as the daemon's notice, like a prompt's.
-              ...(hosted === undefined ? {} : {
-                deliverClimb: (climb: StatusClimb): boolean => {
-                  if (!hostedClimbTakes(climb, root, session, team)) return false;
-                  holdClimb(dir, hostedClimbs, climb);
-                  return true;
+          // Recovery does more terminal reads than the scan, including fresh proofs inside
+          // the delivery walk. Reserve their own bounded phase so a cut scan cannot starve
+          // every retry, and slow proofs cannot take the presence child's whole turn.
+          const recoveryGate = hosted === undefined ? null
+            : readGate(() => sources.now().getTime(), limits, hosted.signal);
+          const recoveryReadOptions = recoveryGate === null ? readOptions : () => recoveryGate.take();
+          const recoverUnread = async (): Promise<void> => {
+            reportStuckSeats(
+              { dir, session, root, home: sources.home, team, live, ownPane, sources, now: sources.now(), say, eventLegs: reportEventLegs, ...(mail === undefined ? {} : { mail }) },
+              { unreadAfter: inForce.unreadAfter, seatWindow: unreadWindowOf },
+              stuckReading,
+              missingRoutes,
+            );
+            await wakeUnreadDrops(
+              {
+                dir, session, root, home: sources.home, team, live, processes, readOptions: recoveryReadOptions, ownPane, sources, now: sources.now(), say, nativeHeld: nativeHeldNow, nativeWorking: new Set(workingSinceNow.keys()),
+                ...(mail === undefined ? {} : { mail }),
+                socketRedeliver,
+                // E7b (R3.4): the re-send scheduler's adapter, the seat's own resolved walk. It binds
+                // no pane writer: at its typed leg it asks for the pass's own guarded typed wake
+                // (src/watch/unread.ts), which types the pointer only.
+                resendStamped: (seat: Seat, dropDir: string, id: string, typedRequest: () => boolean, startAfter?: 'typed') => {
+                  const { typedWake: _unbound, ...rest } = realHost;
+                  const host: SendHost = { ...rest, home: sources.home ?? realHost.home, now: sources.now };
+                  return resendStampedRecord({ host, dir, root, project: team.project, session, seat: seat.name, cli: seat.cli, dropDir, id, team, typedRequest, ...(startAfter === undefined ? {} : { startAfter }) });
                 },
-              }),
-            },
-            { unreadAfter: inForce.unreadAfter, seatWindow: unreadWindowOf, rung, heldDropRetry, ...(quiet || !paceVerified ? { noNudge: true } : {}), ...(quiet || foreign ? { keysHeld: true } : {}) },
-          );
-          reportUnreadDrops(
-            { dir, session, root, home: sources.home, team, live, processes, readOptions, ownPane, sources, now: sources.now(), say, eventLegs: reportEventLegs, ...(mail === undefined ? {} : { mail }) },
-            { unreadAfter: inForce.unreadAfter, seatWindow: unreadWindowOf },
-            stuckReading,
-            missingRoutes,
-          );
+                eventLegs,
+                ...(hosted === undefined ? {} : { yieldTurn: yieldBeat, stopping: stopped }),
+                // A hosted watch sends the unread-lead climb as the daemon's notice, like a prompt's.
+                ...(hosted === undefined ? {} : {
+                  deliverClimb: (climb: StatusClimb): boolean => {
+                    if (!hostedClimbTakes(climb, root, session, team)) return false;
+                    holdClimb(dir, hostedClimbs, climb);
+                    return true;
+                  },
+                }),
+              },
+              { unreadAfter: inForce.unreadAfter, seatWindow: unreadWindowOf, rung, heldDropRetry, ...(quiet || !paceVerified ? { noNudge: true } : {}), ...(quiet || foreign ? { keysHeld: true } : {}) },
+            );
+            reportUnreadDrops(
+              { dir, session, root, home: sources.home, team, live, processes, readOptions: recoveryReadOptions, ownPane, sources, now: sources.now(), say, eventLegs: reportEventLegs, ...(mail === undefined ? {} : { mail }) },
+              { unreadAfter: inForce.unreadAfter, seatWindow: unreadWindowOf },
+              stuckReading,
+              missingRoutes,
+            );
+          };
+          if (recoveryGate === null) {
+            await recoverUnread();
+          } else {
+            await withHerdrReadBudget(() => recoveryGate.take()?.timeoutMs ?? null, recoverUnread);
+            if (recoveryGate.cut) gate.noteCut();
+          }
         }
         if (!foreign && sources.home !== undefined && current.ok && current.notice === undefined) {
           clearRepairedModelDrifts({ dir, root, home: sources.home, session, team, live, fences: driftFences });

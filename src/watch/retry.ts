@@ -100,6 +100,9 @@ export type RetryScene = {
   /** A hosted watch's climb sink: a climb it takes goes out as the daemon's notice to the
    *  target's real inbox (src/commands/watch.ts `sendHostedClimbs`). Absent: the runtime record. */
   deliverClimb?: (climb: StatusClimb) => boolean;
+  /** The hosted watch lets other roots and presence IPC run between seats. */
+  yieldTurn?(): Promise<void>;
+  stopping?(): boolean;
   dir: string;
   session: string;
   root: string;
