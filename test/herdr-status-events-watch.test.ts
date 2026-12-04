@@ -21,6 +21,7 @@ import type { HerdrAgent } from '../src/herdr.ts';
 import type { Live } from '../src/status/compare.ts';
 import { createSeatStatusEngine, type StatusSource, type StatusTarget } from '../src/watch/status-events.ts';
 import { testIo } from './helpers.ts';
+import { codexChoiceFrame } from './helpers/codex-limit-choice.ts';
 
 const TEAM = `format: 1
 entity: floor
@@ -79,14 +80,14 @@ const PANES: Record<string, string> = {
 
 const fine = { loadPerCore: 1, memoryFree: 50, diskFree: 200e9, swapTotal: 9e9, swapFree: 8e9, swapUsed: 1e9 };
 
-type Fixture = { base: string; root: string; home: string; file: string; team: TeamFile };
+type Fixture = { base: string; root: string; home: string; file: string; team: TeamFile; text: string };
 
 const made: string[] = [];
 afterEach(() => {
   for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function makeFixture(): Fixture {
+function makeFixture(text = TEAM): Fixture {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'team-status-events-watch-')));
   made.push(base);
   const root = join(base, 'acme');
@@ -95,10 +96,10 @@ function makeFixture(): Fixture {
   mkdirSync(home, { recursive: true });
   execSync('git init -q -b main', { cwd: root, stdio: 'ignore' });
   const file = join(root, '.agents', 'team.yaml');
-  writeFileSync(file, TEAM);
-  const parsed = validateTeamFile(TEAM);
+  writeFileSync(file, text);
+  const parsed = validateTeamFile(text);
   if (!parsed.ok) throw new Error(JSON.stringify(parsed.errors));
-  return { base, root, home, file, team: parsed.team };
+  return { base, root, home, file, team: parsed.team, text };
 }
 
 /** One live scene: the named seats at the given herdr statuses, in their fixed panes. */
@@ -127,7 +128,7 @@ function watchSources(fixture: Fixture, scenes: Live[], statusSource: StatusSour
   return withHostedLoop({
     live: () => scenes[Math.min(index, scenes.length - 1)]!,
     machine: () => fine,
-    standing: (root) => verifiedOf(fixture.team, TEAM, root),
+    standing: (root) => verifiedOf(fixture.team, fixture.text, root),
     readChecks: () => [],
     screen: () => '',
     status: () => 'idle',
@@ -164,6 +165,52 @@ function readLog(fixture: Fixture) {
 }
 
 describe('the watch pass raises seat status events', () => {
+  test('the hosted watch keeps a proven Codex seat on its current model', async () => {
+    const from = TEAM.indexOf('  - name: worker-1');
+    const to = TEAM.indexOf('  - name: worker-2');
+    const fixture = makeFixture(TEAM.slice(0, from) + `  - name: worker-1
+    role: builder
+    cli: codex
+    vendor: openai
+    model: GPT Sol
+    version: "6.2"
+    launch: codex
+` + TEAM.slice(to));
+    const session = fixture.team.session;
+    const pane = 'w2:p1';
+    const live = scene({ 'crew-lead': 'idle', 'worker-1': 'blocked' });
+    live.agents[1]!.agent = 'codex';
+    live.screens[pane] = codexChoiceFrame(1);
+    updateState(join(fixture.root, '.agents'), (state) => {
+      const current = (state.sessions[session] ??= emptySession());
+      current.seats['worker-1'] = {
+        pane, stage: 'ready', pane_shell: 100, pane_shell_start: 10,
+        launched: { shell: 100, cli: [101], cli_start: [11] },
+      };
+    });
+    const keys: string[] = [];
+    const typed: string[] = [];
+    const sources = watchSources(fixture, [live], {
+      waitStatus: async () => ({ outcome: 'timeout', at: 0 }),
+    }, typed, []);
+    sources.screen = () => live.screens[pane]!;
+    sources.keyOwner = {
+      agents: () => [{ name: 'worker-1', pane }],
+      processes: () => ({ shell: 100, foreground: [101] }),
+      processStart: (pid) => pid === 100 ? 10 : pid === 101 ? 11 : null,
+    };
+    sources.codexChoiceKey = async (target, key) => {
+      expect(target).toBe(pane);
+      keys.push(key);
+      if (key === 'down') live.screens[pane] = codexChoiceFrame(2);
+      return true;
+    };
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runWatch(['--file', fixture.file], io, sources), io.err).toBe(0);
+    expect(keys).toEqual(['down', 'enter']);
+    expect(typed).toEqual([]);
+  });
+
   test('a fresh quota frame prevents a due idle alarm before a token mark exists', async () => {
     const fixture = makeFixture();
     const session = fixture.team.session;
