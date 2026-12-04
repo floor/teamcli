@@ -12,6 +12,7 @@ export function programBuildId(entry: string): string | null {
 }
 
 type Manifest = {
+  name?: string;
   version: string;
   description: string;
   license: string;
@@ -94,17 +95,33 @@ function programEntry(real: string): string {
 
 export function buildIdentity(argv: readonly string[] = process.argv): BuildIdentity {
   const entry = typeof argv[1] === 'string' ? argv[1] : '';
-  let build: string | null = null;
-  let builtAt = 0;
+  let identity: Pick<BuildIdentity, 'build' | 'builtAt'> = { build: null, builtAt: 0 };
   try {
     const real = programEntry(realpathSync(entry));
-    // node:crypto is loaded only here, when a build digest is asked for: the thin send client
-    // imports this module for `version()` alone and never pays for it.
-    const { createHash } = process.getBuiltinModule('node:crypto');
-    build = createHash('sha256').update(readFileSync(real)).digest('hex').slice(0, 16);
-    builtAt = statSync(real).mtimeMs;
+    identity = entryIdentity(real);
   } catch {
     // An entry that cannot be read records the version alone; the marker says so by absence.
   }
-  return { version: version(), build, builtAt, head: packagedHead() };
+  return { version: version(), ...identity, head: packagedHead() };
+}
+
+/** Read the package named by the installed-program record, away from our own retained runtime. */
+export function packedBuildIdentity(root: string, entry: string): BuildIdentity | null {
+  try {
+    const installedRoot = realpathSync(root);
+    const executable = realpathSync(entry);
+    if (executable !== join(installedRoot, 'dist', 'cli.js')) return null;
+    const data = JSON.parse(readFileSync(join(installedRoot, 'package.json'), 'utf8')) as Partial<Manifest>;
+    if (data.name !== 'team' || typeof data.version !== 'string' || data.version === ''
+      || typeof data.gitHead !== 'string' || !/^[0-9a-f]{40}$/.test(data.gitHead)) return null;
+    return { version: data.version, head: data.gitHead, ...entryIdentity(executable) };
+  } catch {
+    return null;
+  }
+}
+
+function entryIdentity(entry: string): Pick<BuildIdentity, 'build' | 'builtAt'> {
+  // The thin send client imports version() alone and never loads crypto to read it.
+  const { createHash } = process.getBuiltinModule('node:crypto');
+  return { build: createHash('sha256').update(readFileSync(entry)).digest('hex').slice(0, 16), builtAt: statSync(entry).mtimeMs };
 }

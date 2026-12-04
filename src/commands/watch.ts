@@ -52,6 +52,8 @@ import { watchPushWork } from '../watch/direct-send.ts';
 import { watchCommand } from './up.ts';
 import { processStartOf } from '../launch/codex-endpoint.ts';
 import { permittedEventLegs, realHost, redeliverChannelOnSocket, resendStampedRecord, runSend, type SendHost } from './send.ts';
+import { namesRuntimeCopy, readInstalledProgram } from '../daemon/runtime-entry.ts';
+import { packedBuildIdentity, type BuildIdentity } from '../version.ts';
 import { createRunMemo, withRunMemo } from '../run-memo.ts';
 import type { PendingDrop } from '../send/pending.ts';
 import { realHost as realReplyHost, runReply } from './reply.ts';
@@ -2199,12 +2201,27 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           };
           // Share registry reads for this pass while probing live route evidence on each look.
           const routeMemo = createRunMemo();
-          const eventLegs = (seat: string) => withRunMemo(routeMemo, () => permittedEventLegs({
-            dir, root, home: sources.home ?? realHost.home, session, seat, team, now: sources.now,
-            ...(realHost.build === undefined ? {} : { build: realHost.build }),
+          const routeHome = sources.home ?? realHost.home;
+          const eventLegs = (seat: string, build = realHost.build) => withRunMemo(routeMemo, () => permittedEventLegs({
+            dir, root, home: routeHome, session, seat, team, now: sources.now,
+            ...(build === undefined ? {} : { build }),
           }));
+          // The watch can outlive an install that its inbox listeners have already picked up.
+          // Reading a route for an alarm uses the installed package, with no change to the
+          // running-build check on a retry that may actually deliver a record.
+          let installedBuild: BuildIdentity | null | undefined;
+          const runningBuild = realHost.build;
+          const reportBuild = runningBuild === undefined ? undefined : () => {
+            if (installedBuild === undefined) {
+              const program = readInstalledProgram(routeHome);
+              installedBuild = program === null || namesRuntimeCopy(program.entry)
+                ? null : packedBuildIdentity(program.root, program.entry);
+            }
+            return installedBuild ?? runningBuild();
+          };
+          const reportEventLegs = (seat: string) => eventLegs(seat, reportBuild);
           reportStuckSeats(
-            { dir, session, root, home: sources.home, team, live, ownPane, sources, now: sources.now(), say, eventLegs, ...(mail === undefined ? {} : { mail }) },
+            { dir, session, root, home: sources.home, team, live, ownPane, sources, now: sources.now(), say, eventLegs: reportEventLegs, ...(mail === undefined ? {} : { mail }) },
             { unreadAfter: inForce.unreadAfter, seatWindow: unreadWindowOf },
             stuckReading,
             missingRoutes,
@@ -2235,7 +2252,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             { unreadAfter: inForce.unreadAfter, seatWindow: unreadWindowOf, rung, heldDropRetry, ...(quiet || !paceVerified ? { noNudge: true } : {}), ...(quiet || foreign ? { keysHeld: true } : {}) },
           );
           reportUnreadDrops(
-            { dir, session, root, home: sources.home, team, live, processes, readOptions, ownPane, sources, now: sources.now(), say, eventLegs, ...(mail === undefined ? {} : { mail }) },
+            { dir, session, root, home: sources.home, team, live, processes, readOptions, ownPane, sources, now: sources.now(), say, eventLegs: reportEventLegs, ...(mail === undefined ? {} : { mail }) },
             { unreadAfter: inForce.unreadAfter, seatWindow: unreadWindowOf },
             stuckReading,
             missingRoutes,
