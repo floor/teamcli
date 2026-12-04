@@ -66,6 +66,7 @@ import { seatDesktopControl } from '../launch/desktop-control.ts';
 import { recordText } from '../launch/progress.ts';
 import { acquireRunLock, runLockText } from '../launch/run-lock.ts';
 import { withFirstTurn } from '../launch/first-turn.ts';
+import { readLaunchAuth, relaunchLoginProblem, type LaunchAuthCommand } from '../launch/relaunch-login.ts';
 import { rulesFileHash, rulesFileHolds, seatDeliveryOf, typeablePath, writeRulesFile } from '../launch/rules-file.ts';
 import { inheritedRulesProblem, rulesOf, rulesOriginOf, withRulesProblem } from '../launch/rules.ts';
 import { unreadAdvice, unreadIdle } from '../launch/unread.ts';
@@ -112,6 +113,7 @@ export type ReloadSources = {
    *  it refuses up front, and a version that cannot be read refuses nothing. Absent: the close
    *  is made exactly as it was before this guard. */
   version?: (binary: string) => string | null;
+  authCommand?: LaunchAuthCommand;
 };
 
 function aim(session: string): string | undefined {
@@ -177,6 +179,7 @@ const realSources: ReloadSources = {
   home: homedir(),
   now: () => new Date(),
   version: (binary) => doctorSources.version(binary),
+  authCommand: readLaunchAuth,
 };
 
 export const reload: Command = (argv, io) => runReload(argv, io, realSources);
@@ -696,6 +699,11 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
     if ('problem' in start) {
       refuse(io, json, 'reload', { id: 'reload.start', message: start.problem, repair: null });
       return 1; // exit: reload.start
+    }
+    const login = relaunchLoginProblem({ seat, team, root, home: home ?? homedir() }, sources.authCommand);
+    if (login !== null) {
+      refuse(io, json, 'reload', { id: 'reload.signed-out', message: `${seat.name}: ${login}; nothing closed`, repair: null });
+      return 1; // exit: reload.signed-out
     }
     const startFolders = placedStartFolders(team.seats, placement);
     const planned = {

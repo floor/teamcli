@@ -110,6 +110,7 @@ import { loadTeamLaunchers } from '../launch/resolve-flag.ts';
 import { isShippedLauncher, launcherFieldsOf } from '../launchers/shipped.ts';
 import { progressWriter, type Progress } from '../launch/progress.ts';
 import { withFirstTurn } from '../launch/first-turn.ts';
+import { readLaunchAuth, relaunchLoginProblem, type LaunchAuthCommand } from '../launch/relaunch-login.ts';
 import { rulesFileHash, rulesFileHolds, seatDeliveryOf, typeablePath, writeRulesFile } from '../launch/rules-file.ts';
 import { inheritedRulesProblem, rulesOf, rulesOriginOf, type RulesOrigin, withRulesProblem } from '../launch/rules.ts';
 import { acquireRunLockWithin, runLockText } from '../launch/run-lock.ts';
@@ -177,6 +178,7 @@ export type RestartSources = RemoveSources & {
   workspaces(session: string): { id: string; label?: string }[] | null;
   upLaunch: Launch;
   doctor: DoctorSources;
+  authCommand?: LaunchAuthCommand;
   machine?: (root: string) => Machine;
   standing?: (root: string) => Standing;
   seatBudget?: typeof seatBudget;
@@ -251,6 +253,7 @@ export const realSources: RestartSources = {
   renameAgent: (session, pane, name) => agentRename(pane, name, aim(session)),
   upLaunch: realUpLaunch,
   doctor: doctorSources,
+  authCommand: readLaunchAuth,
   machine: readMachine,
   codexThreads: (endpoint) => readLoadedCodexThreads({ endpoint }),
 };
@@ -1545,6 +1548,10 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
         else out.stderr(`team restart: ${plainText(said)}\n`);
         logLine(dir, 'restart', callerText, said, sources.now());
       }
+    }
+    if (input.command === 'restart' && inspected.agent !== undefined) {
+      const login = relaunchLoginProblem({ seat: next, team, root, home }, sources.authCommand);
+      if (login !== null) return { kind: 'not-ready', message: `${name}: ${login}; nothing stopped` };
     }
     const rechecked = inspect(freshRecorded, freshAgents, readState(dir).sessions[session]?.seats ?? {});
     if (rechecked.kind === 'replaced') return { kind: 'replaced', takeable: rechecked.takeable };

@@ -3751,6 +3751,29 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     expect(run.did.runs).toEqual([]);
   });
 
+  test('a live Grok survives restart when the replacement model probe reports signed out', async () => {
+    const { fixture, run } = seeded({
+      registry: GROK_SESSION, cli: 'grok', model: 'Grok', version: '4.7', yaml: GROK_TEAM_YAML,
+      launch: 'grok', workerSession: GROK_SESSION, launched: true, foregroundArgv0: 'grok', newPaneScreen: GROK_IDLE,
+    });
+    run.sources.upLaunch.processInfo = () => ({ shell: 101, foreground: [201] });
+    run.sources.doctor = { ...run.sources.doctor, version: () => '1.0.52' };
+    run.sources.screenText = () => GROK_IDLE;
+    const calls: string[][] = [];
+    run.sources.authCommand = (binary, args) => {
+      calls.push([binary, ...args]);
+      return { status: 0, stdout: 'Error: Not authenticated. Please run grok login.\n', stderr: '' };
+    };
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runRestart(['worker', '--json'], io, run.sources)).toBe(1);
+    expect(io.out).toContain('signed out: the relaunch would stop at sign-in; owner signs in first');
+    expect(calls).toEqual([['grok', 'models']]);
+    expect(run.did.closed).toEqual([]);
+    expect(run.did.signals).toEqual([]);
+    expect(run.did.typed).toEqual([]);
+    expect(run.did.runs).toEqual([]);
+  });
+
   test('a restored Grok seat is proven by the registry binding and resumes that conversation through its launcher', async () => {
     // The state predates the id. The registry record is the proof, and the relaunch appends
     // the measured `-r <id>` before the profile's unattended flag.
@@ -3768,6 +3791,7 @@ describe('team restart resumes the seat\'s own recorded session', () => {
     });
     run.sources.upLaunch.processInfo = () => ({ shell: 101, foreground: [201] });
     run.sources.doctor = { ...run.sources.doctor, version: () => '1.0.52' };
+    run.sources.authCommand = () => ({ status: 1, stdout: '', stderr: 'Provider request timed out' });
     run.sources.screenText = (_session, pane) =>
       pane === 'pane-old' ? GROK_IDLE : GROK_IDLE;
     const io = testIo(fixture.root, { kind: 'owner' });
