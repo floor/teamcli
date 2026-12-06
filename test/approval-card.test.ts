@@ -17,6 +17,7 @@ import {
 } from '../src/client/approval-card.ts';
 import { actionArgsHash, OWNER_ACTIONS, ownerActionSummary, type OwnerAction, type OwnerActionParams } from '../src/client/owner-action.ts';
 import { GRANT_PROMPT_MAX } from '../src/client/grant-prompt.ts';
+import { allowWords } from '../src/remote-main/record.ts';
 import { teamCreateHash, type TeamCreateParams } from '../src/client/team-create.ts';
 
 const HEAD = 'a'.repeat(40);
@@ -400,8 +401,8 @@ test('the lead-key remote main prompt fits with the longest machine name, which 
   // A machine name runs to 63 characters, and a default one is the host's own name: the prompt
   // must fit on any host, so the short form spells the start of a long name and marks the cut.
   const promptFor = (from: string) => {
-    const words = ['allow', '--entity', 'acme', '--seat', 'chief@acme', '--from-machine', from,
-      '--lead-key', 'a'.repeat(64), '--local-lead-key', 'b'.repeat(64)];
+    const words = allowWords({ entity: 'acme', seat: 'chief', team: 'acme', fromMachine: from,
+      leadKeys: { from: 'a'.repeat(64), local: 'b'.repeat(64) } });
     const card = ownerActionCard(ownerParams('team-remote-main', {
       team: 'floor', account: 'floor', machine: { id: 'm_1', name: 'hetzner' },
       args: { 'team-remote-main': actionArgsHash('team-remote-main', words) }, words: { 'team-remote-main': words },
