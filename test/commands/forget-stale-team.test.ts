@@ -14,6 +14,8 @@ import { getTeam, teamIdOf, upsertTeam } from '../../src/registry/teams.ts';
 import { gitEnv, testIo } from '../helpers.ts';
 
 const NOW = new Date('2026-12-03T23:52:26Z');
+// gitEnv() drops the host's identity variables, so the fixture names its own committer.
+const IDENTITY = ['-c', 'user.name=Test', '-c', 'user.email=test@example.com'];
 const PLACED = { kind: 'seat', name: 'lead', session: 'acme', pane: 'w1:p1' } as const;
 const fixtures: string[] = [];
 afterEach(() => {
@@ -49,7 +51,7 @@ seats:
     launch: claude
 `;
     writeFileSync(join(dir, 'team.yaml'), text);
-    const git = (...args: string[]) => execFileSync('git', args, { cwd: root, env: gitEnv(), stdio: 'ignore' });
+    const git = (...args: string[]) => execFileSync('git', [...IDENTITY, ...args], { cwd: root, env: gitEnv(), stdio: 'ignore' });
     git('init', '-q', '-b', 'main');
     git('add', '.agents/team.yaml');
     if (!unborn) {
@@ -208,7 +210,7 @@ test('an unpublished commit in a linked worktree blocks the proof', async () => 
   old.git('worktree', 'add', '--detach', linked, 'HEAD');
   writeFileSync(join(linked, 'private.txt'), 'unpublished fixture');
   execFileSync('git', ['add', 'private.txt'], { cwd: linked, env: gitEnv(), stdio: 'ignore' });
-  execFileSync('git', ['commit', '-qm', 'unpublished fixture'], { cwd: linked, env: gitEnv(), stdio: 'ignore' });
+  execFileSync('git', [...IDENTITY, 'commit', '-qm', 'unpublished fixture'], { cwd: linked, env: gitEnv(), stdio: 'ignore' });
   const attempt = io();
   expect(await runForget([old.project, '--dry-run'], attempt, sources)).toBe(1);
   expect(attempt.err).toContain('has unpushed commits');

@@ -89,7 +89,9 @@ function credentialHelperMasks(): string[] {
   return [...hidden].sort();
 }
 
-export function previewWall(input: WallInput, inspect = preparedWallTree): WallPlan {
+/** `inspect` and `helperMasks` read the host; tests pass their own so a plan does not depend on
+ * which credential helpers the machine running them has installed. */
+export function previewWall(input: WallInput, inspect = preparedWallTree, helperMasks = credentialHelperMasks): WallPlan {
   const unavailable = (reason: string): WallPlan => ({ kind: 'unavailable', reason });
   if (!input.folders) return unavailable('none declared');
   const { read, write } = input.folders;
@@ -134,7 +136,7 @@ export function previewWall(input: WallInput, inspect = preparedWallTree): WallP
     '--setenv', 'GIT_CONFIG_KEY_0', 'core.hooksPath', '--setenv', 'GIT_CONFIG_VALUE_0', '/dev/null',
   ];
   try {
-    for (const path of credentialHelperMasks()) args.push('--ro-bind', '/dev/null', path);
+    for (const path of helperMasks()) args.push('--ro-bind', '/dev/null', path);
   } catch {
     return unavailable('an installed host credential helper could not be masked');
   }

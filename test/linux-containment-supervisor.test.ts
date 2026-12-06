@@ -13,11 +13,17 @@ const good = {
 };
 
 const empty = (_path: string) => null;
+// The host's credential helpers are injected, so the plan does not depend on which helpers the
+// machine running the suite has installed.
+const helper = '/usr/lib/git-core/git-credential-store';
+const oneHelper = () => [helper];
 
 describe('Linux wall preview', () => {
   test('plans a private outer wall from explicit roots without touching the seat', () => {
-    const plan = previewWall(good, empty) as { kind: string; args: string[] };
+    const plan = previewWall(good, empty, oneHelper) as { kind: string; args: string[] };
     expect(plan.kind).toBe('planned');
+    const mask = plan.args.indexOf(helper);
+    expect(plan.args.slice(mask - 2, mask + 1)).toEqual(['--ro-bind', '/dev/null', helper]);
     for (const word of ['--unshare-all', '--disable-userns', '--clearenv', '--proc', '--info-fd']) {
       expect(plan.args).toContain(word);
     }
@@ -38,6 +44,10 @@ describe('Linux wall preview', () => {
     }
     expect(previewWall(good, () => 'a checkout control is visible')).toMatchObject({
       kind: 'unavailable', reason: 'a checkout control is visible',
+    });
+    const unmaskable = () => { throw new Error('an installed host credential helper cannot be masked'); };
+    expect(previewWall(good, empty, unmaskable)).toMatchObject({
+      kind: 'unavailable', reason: 'an installed host credential helper could not be masked',
     });
   });
 });
