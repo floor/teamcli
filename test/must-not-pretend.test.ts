@@ -167,8 +167,9 @@ describe('team check omits the footer on every run; team doctor and team --about
     expect(ran.err).toBe('');
     expect(ran.out).toBe(
       `team beacon, session "beacon"\n${KEY_ISOLATION_LINE}\n` +
-      'claude-keeper: containment preview, start unknown, folders none declared, mode bypass from profile\n' +
-      'claude-beacon: containment preview, start unknown, folders none declared, mode bypass from profile\n' +
+      // The host wall and network words of aadeb4d6e and ed0ea738d: the preview never claims a wall.
+      'claude-keeper: containment preview, start unknown, folders none declared, mode bypass from profile, host wall unverified, network: host, not contained\n' +
+      'claude-beacon: containment preview, start unknown, folders none declared, mode bypass from profile, host wall unverified, network: host, not contained\n' +
       'no differences\n',
     );
     expect(ran.out).not.toContain(NOT_KNOWN);
