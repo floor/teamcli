@@ -142,7 +142,7 @@ const ACTION_WORDS: Record<OwnerAction, string> = {
   'team-forget': 'forget a team record',
   'team-config': "change the team's record",
   'team-general-grant': 'issue a general grant',
-  'team-placed-seat-grant': 'grant lifecycle operations to a placed seat',
+  'team-placed-seat-grant': 'issue a placed-seat grant',
   'development-mode': "set the machine's development mode",
   'team-entity-config': "change an entity's record",
   'team-daemon': 'change the machine daemon',

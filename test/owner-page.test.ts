@@ -294,6 +294,7 @@ describe('owner page', () => {
       'team-forget': 'Forget a team record',
       'team-config': "Change the team's record",
       'team-general-grant': 'Issue a general grant',
+      'team-placed-seat-grant': 'Issue a placed-seat grant',
       'development-mode': 'Set the development mode',
       'team-entity-config': "Change an entity's record",
       'team-daemon': 'Change the machine daemon',
@@ -313,7 +314,7 @@ describe('owner page', () => {
       expect(card.title).toBe(titles[action] ?? '');
       expect(card.description).not.toMatch(/oui|non|Always allow/);
       // These approvals have an exact change and offer no standing rule.
-      expect(card.onceOnly).toBe(action === 'team-migrate' || action === 'team-entity-config' || action === 'team-daemon' || action === 'team-remote-main' || action === 'team-send-grant' || action === 'team-client-grant' || action === 'team-register-reattach' || action === 'team-owner-relaunch');
+      expect(card.onceOnly).toBe(action === 'team-migrate' || action === 'team-entity-config' || action === 'team-daemon' || action === 'team-remote-main' || action === 'team-send-grant' || action === 'team-client-grant' || action === 'team-register-reattach' || action === 'team-owner-relaunch' || action === 'team-placed-seat-grant');
     }
     const migration = ownerPageRequest({
       request_id: `oa_${'cd'.repeat(12)}`,
