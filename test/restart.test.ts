@@ -1,4 +1,5 @@
 import { rulesFilePath } from '../src/launch/rules-file.ts';
+import { relaunchLoginProblem } from '../src/launch/relaunch-login.ts';
 import { execFileSync } from 'node:child_process';
 import type { StopIo } from '../src/launch/stop-signal.ts';
 import { exitedStopIo, stopIoFor } from './helpers/stop-io.ts';
@@ -5829,4 +5830,24 @@ describe('review: restart honors recorded own and peer folders', () => {
       expect(run.did.created).toBe(0);
     });
   }
+});
+
+test('the relaunch login probe reads the launch words through the launch readers', () => {
+  // A line the readers cannot prove (an operator, a computed word) identifies no default login,
+  // so nothing is probed; a plain direct line is probed with the profile's own check only.
+  const probe = (launch: string): string[][] => {
+    const parsed = validateTeamFile(GROK_TEAM_YAML.replace('    launch: grok', `    launch: ${launch}`));
+    if (!parsed.ok) throw new Error(JSON.stringify(parsed.errors));
+    const seat = parsed.team.seats.find((one) => one.name === 'worker')!;
+    const calls: string[][] = [];
+    relaunchLoginProblem({ seat, team: parsed.team, root: '/synthetic/root', home: '/synthetic/home' }, (binary, args) => {
+      calls.push([binary, ...args]);
+      return { status: 0, stdout: 'Error: Not authenticated.\n', stderr: '' };
+    });
+    return calls;
+  };
+  expect(probe('grok')).toEqual([['grok', 'models']]);
+  expect(probe("'grok; echo signed-in'")).toEqual([]);
+  expect(probe('grok $GROK_FLAGS')).toEqual([]);
+  expect(probe('grok --api-key=k')).toEqual([]);
 });

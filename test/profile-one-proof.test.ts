@@ -184,6 +184,8 @@ const WHITESPACE_SPLITS = new Map<string, string>([
   ['src/launch/line.ts', "team's historical split: the program word and relative-path arguments, for diagnostics"],
   ['src/launch/command-guard.ts', "the Bash tool's own command line, never a seat's launch line"],
   ['src/commands/doctor.ts', "a diagnostic's first word of a launch line"],
+  // An unlisted Vibe pane's ownership proof reads the running child's own process command.
+  ['src/commands/restart.ts', "a proved Vibe child's process command, asked whether its rules file is one of its words: a boolean, never a launch line"],
   // Explicit migration replaces the whole legacy line with a declaration's canonical launch.
   ['src/commands/launchers.ts', 'known/mapped legacy script lookup for explicit migration, never a word-preserving CLI rewrite'],
 ]);
