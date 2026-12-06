@@ -104,7 +104,10 @@ jobs:
 
       - run: bun install --frozen-lockfile
 
+      # tsc over this tree passes 2 GB, and the macOS runner's default Node heap stops there.
       - run: bun run ci
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
 
       # Packed once, here, with the pinned Node and its npm; this exact file is
       # what publish uploads and npm gets. The filename and SHA256 come from the
@@ -167,7 +170,10 @@ jobs:
 
       - run: bun install --frozen-lockfile
 
+      # tsc over this tree passes 2 GB, and the macOS runner's default Node heap stops there.
       - run: bun run ci
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
 
       # Packed once, here, with the pinned Node and its npm; this exact file is
       # what publish uploads and npm gets. The filename and SHA256 come from the
