@@ -157,10 +157,16 @@ const READ_ONLY_SMOKE_CASES: ReadOnlySmokeCase[] = [
  *  leaving it to the runner's test timeout, which kills every child still in flight (exit 143). */
 const COLD_ENTRY_DEADLINE_MS = 10_000;
 
-/** The batch below launches two cold entries per command through 16 lanes. A 2-vCPU hosted
- *  runner needs more than one 5s test deadline for that many spawns; the per-child deadline
- *  above, not this budget, is what catches a hang. */
-const COLD_ENTRY_BATCH_DEADLINE_MS = 30_000;
+/** The batch below launches two cold entries per command through this many lanes. */
+const COLD_ENTRY_LANES = 16;
+
+/** The batch's budget is a backstop, never the judge: the per-child deadline above is what
+ *  catches a hang, by name. Each lane runs at most ceil(entries / lanes) children one after
+ *  another, each stopped at its own deadline, so the batch can outlast this only if a child
+ *  outlives its kill. A fixed figure below that bound cut a healthy batch on a slow host (a
+ *  hosted macOS runner needed about 38s for every entry) and killed every child in flight. */
+const COLD_ENTRY_BATCH_DEADLINE_MS =
+  Math.ceil((allCommandNames.length * 2) / COLD_ENTRY_LANES) * (COLD_ENTRY_DEADLINE_MS + 1_000);
 
 async function runCli(
   args: string[],
@@ -222,7 +228,7 @@ describe('CLI cold-entry smoke test across every command', () => {
       { name, args: [name, '--json', '--help'] },
     ]);
 
-    const results = await mapConcurrent(cases, 16, async ({ name, args }) => ({
+    const results = await mapConcurrent(cases, COLD_ENTRY_LANES, async ({ name, args }) => ({
       name,
       args,
       ...(await runCli(args)),

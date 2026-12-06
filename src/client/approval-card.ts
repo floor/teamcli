@@ -92,6 +92,16 @@ export function plainClientGrantChange(input: { client: string; entity: string; 
   };
 }
 
+/** The most of a machine name a short form spells. A name runs to 63 characters, and a default
+ *  one is the host's, so a longer name is cut and marked here: the prompt then stays inside
+ *  PROMPT_MAX on any host, and the full card still names the machine whole. */
+export const SHORT_MACHINE_MAX = 24;
+
+/** `name` whole when it fits SHORT_MACHINE_MAX, else its start and `...`. */
+export function shortMachine(name: string): string {
+  return name.length <= SHORT_MACHINE_MAX ? name : `${name.slice(0, SHORT_MACHINE_MAX - 3)}...`;
+}
+
 /** The first twelve hex digits of the SHA-256 of `text`: the digest a short form names. */
 export function shortDigest(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex').slice(0, 12);
@@ -261,7 +271,7 @@ export function ownerActionChange(action: string, words: readonly string[] | und
     if (peerKey !== undefined && localKey !== undefined) {
       return {
         change: `${change}. Also let placed leads of this entity message each other over SSH. Peer lead key SHA-256 ${peerKey}. Local lead key SHA-256 ${localKey}.`,
-        changeShort: `${seat} on ${from} and placed leads of ${entity} over SSH, peer key ${peerKey.slice(0, 12)}, local key ${localKey.slice(0, 12)}`,
+        changeShort: `${seat} on ${shortMachine(from)} and placed leads of ${entity} over SSH, peer key ${peerKey.slice(0, 12)}, local key ${localKey.slice(0, 12)}`,
       };
     }
     return { change, changeShort: `${seat} on ${from}, over ssh, digest ${shortDigest(JSON.stringify({ entity, seat, from }))}` };

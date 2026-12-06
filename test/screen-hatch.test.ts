@@ -15,7 +15,16 @@ import { validateTeamFile } from '../src/file/validate.ts';
 
 const fixtureDir = fileURLToPath(new URL('./fixtures/hatch', import.meta.url));
 
-const COMPILE_TIMEOUT_MS = 30_000;
+/** One full `tsc -p tsconfig.build.json`, which type-checks and emits all of src (about 1,070
+ *  files) so the built watch/screen-file.js runs as shipped: about 9s on a developer machine and
+ *  23s on a hosted macOS runner, where a 30s budget failed on a slower day. The compile gets
+ *  about four times the slowest seen. */
+const COMPILE_TIMEOUT_MS = 90_000;
+
+/** The hook runs that compile, copies the profiles and imports the built module, so it gets the
+ *  compile's budget and room after it: a slow compile then fails on its own named error, never
+ *  as an unnamed hook. */
+const BUILD_HOOK_TIMEOUT_MS = COMPILE_TIMEOUT_MS + 10_000;
 
 let tempBuildDir: string | null = null;
 let builtScreenFileModule: any = null;
@@ -72,7 +81,7 @@ async function getBuiltScreenFile(): Promise<any> {
 describe('ScreenProfile escape hatch', () => {
   beforeAll(async () => {
     await compileScreenFile();
-  }, COMPILE_TIMEOUT_MS);
+  }, BUILD_HOOK_TIMEOUT_MS);
 
   afterAll(() => {
     if (tempBuildDir) {

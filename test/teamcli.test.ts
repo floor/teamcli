@@ -202,10 +202,10 @@ test('an agent detached from its herdr pane is still unplaced, and the reason na
 });
 
 // A team dependency whose cli records every signal it receives, so a test can count
-// what the shim passed on.
+// what the shim passed on. It says `ready` only once its handlers are installed: a signal sent
+// on `ready` before them would meet the default action and end the cli unrecorded.
 const FAKE_CLI = [
   '#!/usr/bin/env node',
-  "process.stdout.write('ready\\n');",
   "for (const name of ['SIGINT', 'SIGQUIT', 'SIGHUP']) {",
   "  process.on(name, () => process.stdout.write('signal:' + name + '\\n'));",
   '}',
@@ -213,6 +213,7 @@ const FAKE_CLI = [
   "  process.stdout.write('signal:SIGTERM\\n');",
   '  process.exit(0);',
   '});',
+  "process.stdout.write('ready\\n');",
   'setInterval(() => {}, 1000);',
   '',
 ].join('\n');

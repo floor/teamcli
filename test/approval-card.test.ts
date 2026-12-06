@@ -17,6 +17,7 @@ import {
 } from '../src/client/approval-card.ts';
 import { actionArgsHash, OWNER_ACTIONS, ownerActionSummary, type OwnerAction, type OwnerActionParams } from '../src/client/owner-action.ts';
 import { GRANT_PROMPT_MAX } from '../src/client/grant-prompt.ts';
+import { allowWords } from '../src/remote-main/record.ts';
 import { teamCreateHash, type TeamCreateParams } from '../src/client/team-create.ts';
 
 const HEAD = 'a'.repeat(40);
@@ -394,6 +395,30 @@ test('the short daemon signing prompt names every effective flag and keeps the d
   const prompt = cardPrompt(answered);
   expect(prompt).toMatch(/^Install machine daemon — floor@hetzner — install, hosting the teams registered for this account \(1 now\), with presence, watch, send-server, digest [0-9a-f]{12}, shown in full on screen$/);
   expect(prompt.length).toBeLessThanOrEqual(GRANT_PROMPT_MAX);
+});
+
+test('the lead-key remote main prompt fits with the longest machine name, which the full card keeps whole', () => {
+  // A machine name runs to 63 characters, and a default one is the host's own name: the prompt
+  // must fit on any host, so the short form spells the start of a long name and marks the cut.
+  const promptFor = (from: string) => {
+    const words = allowWords({ entity: 'acme', seat: 'chief', team: 'acme', fromMachine: from,
+      leadKeys: { from: 'a'.repeat(64), local: 'b'.repeat(64) } });
+    const card = ownerActionCard(ownerParams('team-remote-main', {
+      team: 'floor', account: 'floor', machine: { id: 'm_1', name: 'hetzner' },
+      args: { 'team-remote-main': actionArgsHash('team-remote-main', words) }, words: { 'team-remote-main': words },
+    }));
+    return { card, prompt: cardPrompt(answerCard(card, 'once')) };
+  };
+  const longest = `m${'0123456789'.repeat(6)}ab`;
+  expect(longest).toHaveLength(63);
+  const long = promptFor(longest);
+  expect(long.prompt.length, long.prompt).toBeLessThanOrEqual(PROMPT_MAX);
+  expect(long.prompt).toContain(`chief@acme on ${longest.slice(0, 21)}... and placed leads of acme over SSH`);
+  expect(long.prompt).toContain('peer key aaaaaaaaaaaa, local key bbbbbbbbbbbb');
+  expect(long.card.change).toContain(`"${longest}"`);
+  const short = promptFor('mac-mini');
+  expect(short.prompt).toContain('chief@acme on mac-mini and placed leads of acme over SSH');
+  expect(short.prompt.length).toBeLessThanOrEqual(PROMPT_MAX);
 });
 
 describe('exact config approval prompts', () => {
