@@ -388,7 +388,7 @@ seats:
     // counts all three. The seat's warning reads the stored fields — the name repeats the
     // project "acme", and the written `web-tab`, kept on the seat, repeats the session "web" —
     // while the workspace title, derived from the display, repeats neither.
-    expect(io.out).toContain('warn  the file, line 3: session "web" is not the default "acme" for this entity and project: kept as written; a drifted name is how a stale session gets reused\n');
+    expect(io.out).toContain('warn  the file, line 3: session "web" is not the default "acme" for this team: kept as written; a drifted name is how a stale session gets reused\n');
     expect(io.out).toContain('warn  the file, line 4: `coordinator:` is now `leads: true` on the lead\'s seat, and is still read\n');
     expect(io.out).toContain('warn  acme-lead: its name repeats "acme" and its label repeats "web"; the session already carries it\n');
     expect(io.out).not.toContain('reviewer:');

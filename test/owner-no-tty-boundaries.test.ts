@@ -506,7 +506,7 @@ describe('every owner-gated command refuses the run with no terminal, through th
     const code = await runApprove([], io, sources);
     expect(code).toBe(1);
     expect(io.err).toBe(
-      'team approve: warning, line 3: session "acme-web" is not the default "acme" for this entity and project: kept as written; a drifted name is how a stale session gets reused\n'
+      'team approve: warning, line 3: session "acme-web" is not the default "acme" for this team: kept as written; a drifted name is how a stale session gets reused\n'
       + `team approve: ${DETACHED_REFUSAL}\n`,
     );
     expect(readApproval(store)).toEqual(before);

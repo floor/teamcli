@@ -89,17 +89,19 @@ describe('the default session of a team in a project', () => {
     ].join('\n');
   }
 
-  test('a team that is its project\'s namesake collapses to <entity>-<project>', () => {
+  // The default session is the team name (626d1a79e). The historical `<entity>-<project>` forms
+  // are only recognized for a registered team at cutover.
+  test('a team that is its project\'s namesake defaults to its team name', () => {
     const result = loaded(fileInProject('teamcli', 'TeamCLI', 'floor'));
     if (!result.ok) throw new Error(JSON.stringify(result.errors));
-    expect(result.team.session).toBe('floor-teamcli');
+    expect(result.team.session).toBe('teamcli');
     expect(result.warnings).toEqual([]);
   });
 
-  test('a team that is not the namesake derives <entity>-<project>-<team>', () => {
+  test('a team that is not the namesake also defaults to its team name', () => {
     const result = loaded(fileInProject('web', 'TeamCLI', 'floor'));
     if (!result.ok) throw new Error(JSON.stringify(result.errors));
-    expect(result.team.session).toBe('floor-teamcli-web');
+    expect(result.team.session).toBe('web');
   });
 
   test('two teams in one project never share a default session', () => {
@@ -108,30 +110,30 @@ describe('the default session of a team in a project', () => {
     const own = loaded(fileInProject('teamcli', 'TeamCLI', 'floor'));
     if (!web.ok || !api.ok || !own.ok) throw new Error('a file was refused');
     expect(new Set([web.team.session, api.team.session, own.team.session])).toEqual(
-      new Set(['floor-teamcli-web', 'floor-teamcli-api', 'floor-teamcli']),
+      new Set(['web', 'api', 'teamcli']),
     );
   });
 
-  test('a team with no in_project keeps <entity>-<team>, and a team with no entity keeps its own name', () => {
+  test('a team with no in_project defaults to its team name, with an entity or without one', () => {
     const withEntity = loaded(fileInProject('docs', null, 'floor'));
     const bare = loaded(fileInProject('docs', null, null));
     if (!withEntity.ok || !bare.ok) throw new Error('a file was refused');
-    expect(withEntity.team.session).toBe('floor-docs');
+    expect(withEntity.team.session).toBe('docs');
     expect(bare.team.session).toBe('docs');
   });
 
-  test('with no entity the project id leads: <project> or <project>-<team>', () => {
+  test('with no entity the team name is the default too, never the project id', () => {
     const namesake = loaded(fileInProject('teamcli', 'TeamCLI', null));
     const other = loaded(fileInProject('web', 'TeamCLI', null));
     if (!namesake.ok || !other.ok) throw new Error('a file was refused');
     expect(namesake.team.session).toBe('teamcli');
-    expect(other.team.session).toBe('teamcli-web');
+    expect(other.team.session).toBe('web');
   });
 
   test('an explicit session still wins, and draws no warning when it matches the default', () => {
-    const matching = loaded(fileInProject('teamcli', 'TeamCLI', 'floor', 'floor-teamcli'));
+    const matching = loaded(fileInProject('teamcli', 'TeamCLI', 'floor', 'teamcli'));
     if (!matching.ok) throw new Error(JSON.stringify(matching.errors));
-    expect(matching.team.session).toBe('floor-teamcli');
+    expect(matching.team.session).toBe('teamcli');
     expect(matching.warnings).toEqual([]);
     const own = loaded(fileInProject('teamcli', 'TeamCLI', 'floor', 'mine'));
     if (!own.ok) throw new Error(JSON.stringify(own.errors));
@@ -145,7 +147,7 @@ describe('the default session of a team in a project', () => {
     expect(result.warnings).toEqual([
       {
         line: 5,
-        message: 'session "stale-name" is not the default "entity-a-project-x-web" for this entity and project: kept as written; a drifted name is how a stale session gets reused',
+        message: 'session "stale-name" is not the default "web" for this team: kept as written; a drifted name is how a stale session gets reused',
       },
     ]);
   });

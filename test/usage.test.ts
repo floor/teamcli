@@ -436,7 +436,7 @@ describe('team usage', () => {
       {
         line: 3,
         message:
-          'session "acme-web" is not the default "acme" for this entity and project: kept as written; a drifted name is how a stale session gets reused',
+          'session "acme-web" is not the default "acme" for this team: kept as written; a drifted name is how a stale session gets reused',
       },
     ]);
   });

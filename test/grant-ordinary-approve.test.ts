@@ -15,10 +15,10 @@ import { approvalStanding, readApproval, storePath, writeApproval } from '../src
 import { testIo } from './helpers.ts';
 
 const T = new Date('2026-10-14T12:00:00.000Z');
-// The fixture keeps session `alpha` while the default for this entity and project is `acme`.
+// The fixture keeps session `alpha` while the default for this team is `acme`.
 // Approve names that and still seals; the warning is part of the run's stderr.
 const SESSION_DRIFT =
-  'team approve: warning, line 3: session "alpha" is not the default "acme" for this entity and project: kept as written; a drifted name is how a stale session gets reused\n';
+  'team approve: warning, line 3: session "alpha" is not the default "acme" for this team: kept as written; a drifted name is how a stale session gets reused\n';
 const made: string[] = [];
 afterEach(() => {
   for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true });

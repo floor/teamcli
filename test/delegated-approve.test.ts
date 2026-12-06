@@ -343,10 +343,10 @@ describe('the lead mark: a seat field in the text, the orchestrator section in t
 // The end-to-end runs: a real signed store in a scratch home, the real gate, the real key —
 // only herdr and the state are stood in for, because no scratch test has a live team session.
 const T = new Date('2026-10-07T12:00:00.000Z');
-// The fixture keeps session `acme-web` while the default for this entity and project is `acme`.
+// The fixture keeps session `acme-web` while the default for this team is `acme`.
 // Approve names that and still seals; the warning is part of the run's stderr.
 const SESSION_DRIFT =
-  'team approve: warning, line 3: session "acme-web" is not the default "acme" for this entity and project: kept as written; a drifted name is how a stale session gets reused\n';
+  'team approve: warning, line 3: session "acme-web" is not the default "acme" for this team: kept as written; a drifted name is how a stale session gets reused\n';
 const TEXT = `format: 1
 project: acme
 session: acme-web
