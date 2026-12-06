@@ -19,6 +19,7 @@ import { runOwnerSpend, verdictLine } from '../src/client/owner-spend.ts';
 import { revokePinnedGrant } from '../src/client/pinned-grant.ts';
 import { accountName } from '../src/client/owner-state-roots.ts';
 import { localPlacedGrantBinding, macPlacedGrantState, protectedFolder, revokeMacPlacedGrant } from '../src/client/mac-placed-grant.ts';
+import { systemFolderOps, type FolderOps } from '../src/own-folder.ts';
 import { newClientKeyPair, readClientPrivateKey, writeClientKeyFiles } from '../src/client/records.ts';
 import { readArgs } from '../src/args.ts';
 import { runPlacedSeatGrant } from '../src/commands/grant-placed-seat.ts';
@@ -519,6 +520,7 @@ seats:
 // The administrator folders that hold the placed-seat pin: a real folder of their owner that
 // neither its group nor any other account can write. No group is trusted, on Linux or macOS, and a
 // group-writable one is refused as it is: the install makes them 0755 and sets that mode again.
+// On macOS a folder that carries an access list, or whose list cannot be read, is refused too.
 describe('a pinned grant folder', () => {
   function folder(mode: number) {
     const path = join(fresh('admin-folder'), 'teamcli');
@@ -533,6 +535,17 @@ describe('a pinned grant folder', () => {
       expect(protectedFolder(path, UID)).toBe(true);
       expect(protectedFolder(path, UID + 1)).toBe(false);
     }
+  });
+
+  test('on macOS a folder with an access list, or whose list cannot be read, is refused; on Linux the mode decides', () => {
+    const path = folder(0o755);
+    const on = (platform: NodeJS.Platform, carries: boolean | null): FolderOps => ({ ...systemFolderOps, platform, accessList: () => carries });
+    expect(protectedFolder(path, UID, on('darwin', false))).toBe(true);
+    expect(protectedFolder(path, UID, on('darwin', true))).toBe(false);
+    expect(protectedFolder(path, UID, on('darwin', null))).toBe(false);
+    expect(protectedFolder(path, UID, on('linux', null))).toBe(true);
+    // The mode is read first: a group-writable folder is refused whatever its list.
+    expect(protectedFolder(folder(0o775), UID, on('darwin', false))).toBe(false);
   });
 
   test('a group-writable or world-writable folder is refused and left as it is', () => {

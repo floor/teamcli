@@ -62,11 +62,15 @@ checkout. This applies to the managed Codex server as well as the terminal proce
 The folder lives under `~/.config/team/seat-tmp/`. Every folder on the way must be yours, and
 neither its group nor every account may write it; the scratch folders are 0700. No group is
 trusted, on Linux or macOS. TeamCLI makes its own folders under `~/.config/team` at an explicit
-mode, whatever the umask. One of its own folders it finds writable by its group, as a umask of
-002 left it before, it tightens itself, and the run prints one line naming the folder and both
-modes. It never changes `~/.config`, which other programs share, another account's folder or a
+mode, whatever the umask, each with its own `mkdir`; a folder another process made first keeps
+its mode. On Linux, one of its own folders it finds writable by its group, as a umask of 002 left
+it before, it tightens itself, and the run prints one line naming the folder and both modes:
+there the group bits are the mask of any access list, so clearing them caps every entry
+(acl(5)). On macOS an access list does not follow the mode, so TeamCLI changes nothing there, and
+a folder on the way that carries an access list, or whose list `ls -lde` cannot read, is refused
+too. It never changes `~/.config`, which other programs share, another account's folder or a
 folder every account can write: the seat is left out, and its record names the folder, its mode
-and the `chmod` that fixes it.
+and the `chmod` that fixes it (`chmod -N` for an access list).
 
 At `team up`, every unnamed seat of an entity's team gets a name, whether or not this run starts
 it — a stopped or already running seat too — before the launch, while the entity's `names.auto`

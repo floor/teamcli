@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { lstatSync, realpathSync, type Stats } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
-import { chmodSync, mkdirSync, rm } from '../host/guarded-fs.ts';
-import { octalMode, OWN_FOLDER_MODE, tightenOwnFolder } from '../own-folder.ts';
+import { rm } from '../host/guarded-fs.ts';
+import { accessListProblem, makeOneFolder, octalMode, OWN_FOLDER_MODE, systemFolderOps, tightenOwnFolder, type FolderOps } from '../own-folder.ts';
 import { shellQuote } from '../profiles/profile.ts';
 import { readShellWords } from './shell-words.ts';
 
@@ -71,7 +71,7 @@ function folderProblem(path: string, st: Stats, uid: number | undefined, place: 
   return null;
 }
 
-function inspect(temp: SeatTemp, create: boolean, tell: (line: string) => void): boolean {
+function inspect(temp: SeatTemp, create: boolean, tell: (line: string) => void, ops: FolderOps): boolean {
   const parts = relative(temp.home, temp.path).split(sep);
   const [config, team, store, key] = parts;
   if (parts.length !== 4 || config !== '.config' || team !== 'team' || store !== 'seat-tmp' || !/^[a-f0-9]{20}$/.test(key ?? '')) {
@@ -84,31 +84,32 @@ function inspect(temp: SeatTemp, create: boolean, tell: (line: string) => void):
     outsideGit(temp.home);
   }
 
-  const uid = process.getuid?.();
+  const uid = ops.uid();
   let path = temp.home;
+  // Each folder is checked before anything is made or changed in the folder below it.
   for (const [index, part] of parts.entries()) {
     path = join(path, part);
-    let st = lstatSync(path, { throwIfNoEntry: false });
+    let st = ops.lstat(path);
     if (st === undefined && create) {
-      let made = false;
-      try { mkdirSync(path, { mode: OWN_FOLDER_MODE }); made = true; }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-      // The mode again after the mkdir, so the umask cannot leave it otherwise.
-      if (made) chmodSync(path, OWN_FOLDER_MODE);
-      st = lstatSync(path);
+      // Its own mkdir: a folder another process made first is not this launch's, and keeps its mode.
+      makeOneFolder(path, OWN_FOLDER_MODE, ops);
+      st = ops.lstat(path);
+      if (st === undefined) throw new Error(`the seat temporary directory path changed: ${path}`);
     }
     if (st === undefined) return false;
     const place: Place = index === 0 ? 'shared' : index === 1 ? 'root' : 'scratch';
-    // TeamCLI's own folder left writable by its group (a umask of 002 before TeamCLI set its
-    // modes) is tightened and said; `~/.config` belongs to every program and is only checked.
+    // On Linux, TeamCLI's own folder left writable by its group (a umask of 002 before TeamCLI
+    // set its modes) is tightened and said; `~/.config` belongs to every program and is only
+    // checked, and on macOS nothing is changed.
     if (place !== 'shared') {
-      const tightened = tightenOwnFolder(path, st, place === 'root' ? 0o020 : 0o077);
+      const tightened = tightenOwnFolder(path, place === 'root' ? 0o020 : 0o077, ops);
       if (tightened !== null) {
         tell(tightened);
-        st = lstatSync(path);
+        st = ops.lstat(path);
+        if (st === undefined) throw new Error(`the seat temporary directory path changed: ${path}`);
       }
     }
-    const problem = folderProblem(path, st, uid, place);
+    const problem = folderProblem(path, st, uid, place) ?? accessListProblem(path, shellQuote(path), ops);
     if (problem !== null) throw new Error(`the seat temporary directory path is not private and owned: ${problem}`);
     if (create && lstatSync(join(path, '.git'), { throwIfNoEntry: false }) !== undefined) {
       throw new Error('the seat temporary folder would be inside a Git checkout');
@@ -123,15 +124,15 @@ function inspect(temp: SeatTemp, create: boolean, tell: (line: string) => void):
 }
 
 /** Make a seat's narrowly scoped folder without following aliases below the account home. A
- *  line for each of TeamCLI's own folders it tightened on the way goes to `tell`. */
-export function prepareSeatTemp(temp: SeatTemp, tell: (line: string) => void = () => {}): string {
-  inspect(temp, true, tell);
+ *  line for each of TeamCLI's own folders it tightened on the way (Linux only) goes to `tell`. */
+export function prepareSeatTemp(temp: SeatTemp, tell: (line: string) => void = () => {}, ops: FolderOps = systemFolderOps): string {
+  inspect(temp, true, tell, ops);
   return temp.path;
 }
 
 /** Remove only the validated seat folder. Entries that are symbolic links are unlinked, not followed. */
-export async function removeSeatTemp(temp: SeatTemp, tell: (line: string) => void = () => {}): Promise<void> {
-  if (!inspect(temp, false, tell)) return;
+export async function removeSeatTemp(temp: SeatTemp, tell: (line: string) => void = () => {}, ops: FolderOps = systemFolderOps): Promise<void> {
+  if (!inspect(temp, false, tell, ops)) return;
   await new Promise<void>((resolve, reject) => {
     rm(temp.path, { recursive: true, force: true }, (error) => error === null ? resolve() : reject(error));
   });

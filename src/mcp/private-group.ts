@@ -108,6 +108,29 @@ function hasExtendedAcl(path: string): boolean {
   return !/^d[-rwxsStT]{9}\.?$/.test(mode);
 }
 
+/** What macOS `ls -lde` says of one folder's access list: true when it carries one, false when it
+ *  carries none, null when the text is not that of one folder. A `+` after the mode marks an access
+ *  list, but an `@` (extended attributes) takes that place, so the entries `-e` prints below the
+ *  line (` 0: group:everyone deny delete`) are read as well. */
+export function accessListFromLs(text: string): boolean | null {
+  const [first = '', ...rest] = text.split('\n');
+  const mode = first.split(/\s/, 1)[0] ?? '';
+  if (!/^d[-rwxsStT]{9}[@+]?$/.test(mode)) return null;
+  return mode.endsWith('+') || rest.some((line) => /^\s*\d+: /.test(line));
+}
+
+/** macOS: whether the folder at `path` carries an access list, from the system's `ls -lde`; null
+ *  when that cannot be read. */
+export function macAccessList(path: string): boolean | null {
+  const ls = systemTool(['/bin/ls']);
+  if (ls === null) return null;
+  try {
+    return accessListFromLs(readTool(ls, ['-lde', '--', path]));
+  } catch {
+    return null;
+  }
+}
+
 export const systemAccountRecords: AccountRecords = {
   user() {
     const info = userInfo();

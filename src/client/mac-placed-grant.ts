@@ -3,6 +3,7 @@ import { closeSync, constants, fstatSync, fsyncSync, lstatSync, readFileSync, re
 import { dirname, join, resolve } from 'node:path';
 import { chmodSync, fchmodSync, linkSync, mkdirSync, openSync, unlinkSync, writeFileSync } from '../host/guarded-fs.ts';
 import { createExclusive, fsyncFolder } from '../queue/durable.ts';
+import { systemFolderOps, type FolderOps } from '../own-folder.ts';
 import { PLACED_SEAT_GRANT_ACTION, PLACED_SEAT_GRANT_ID } from '../permissions/placed-seat-grant.ts';
 import { ACCOUNT_NAME_PATTERN, accountName, ownerStateRoots } from './owner-state-roots.ts';
 import { MACHINE_FORMAT, plainObject, verifyOwnerSeatExport, verifyPinnedOwnerAnswer, type OwnerPin } from './owner-pin-verify.ts';
@@ -48,10 +49,13 @@ function systemPlace() {
 /** An administrator folder: a real folder of `uid` that neither its group nor any other account
  *  can write. No group is trusted here: neither platform's account records can prove who holds
  *  one. The install makes these folders 0755 and sets that mode after the mkdir, so a group-
- *  writable one was changed by someone else; it is refused, never tightened. */
-export function protectedFolder(path: string, uid: number): boolean {
+ *  writable one was changed by someone else; it is refused, never tightened. On macOS an access
+ *  list can grant a write the mode does not show, so a folder that carries one, or whose list
+ *  cannot be read, is refused too. */
+export function protectedFolder(path: string, uid: number, ops: FolderOps = systemFolderOps): boolean {
   const stat = lstatSync(path);
-  return stat.uid === uid && stat.isDirectory() && (stat.mode & 0o022) === 0;
+  if (stat.uid !== uid || !stat.isDirectory() || (stat.mode & 0o022) !== 0) return false;
+  return ops.platform !== 'darwin' || ops.accessList(path) === false;
 }
 
 function readPin(path: string, uid: number): { account: string; pin: OwnerPin } | null {

@@ -6,6 +6,7 @@ import { executePlan, type Host } from '../../src/launch/execute.ts';
 import { upPlan } from '../../src/launch/plan.ts';
 import { recordText } from '../../src/launch/progress.ts';
 import { prepareSeatTemp, removeSeatTemp, seatTempOf, withSeatTemp } from '../../src/launch/seat-temp.ts';
+import { systemFolderOps, type FolderOps } from '../../src/own-folder.ts';
 
 test('temp folders are scoped by checkout, session and seat; cleanup does not follow links', async () => {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'seat-temp-cleanup-')));
@@ -39,11 +40,12 @@ test('the per-seat temp environment replaces a leading launch override', () => {
     .toBe("X=1 TMPDIR='/an account/tmp' cli --flag");
 });
 
-// TeamCLI makes its own folders at an explicit mode whatever the umask. One of its own folders
-// found writable by its group (a umask of 002 before it set its modes) is tightened and said.
-// `~/.config`, which other programs share, a folder of another account and a folder every account
-// can write are never changed: the seat is left out, and the record says which folder, its mode
-// and what to change. No group is trusted, on Linux or macOS.
+// TeamCLI makes its own folders at an explicit mode whatever the umask. On Linux one of its own
+// folders found writable by its group (a umask of 002 before it set its modes) is tightened and
+// said; on macOS nothing is, and a folder with an access list is refused. `~/.config`, which other
+// programs share, a folder of another account and a folder every account can write are never
+// changed: the seat is left out, and the record says which folder, its mode and what to change.
+// No group is trusted, on Linux or macOS. The platform is given to each scene, not read.
 describe('the account folders above a seat scratch folder', () => {
   function scene(config = 0o700, team = 0o700) {
     const base = realpathSync(mkdtempSync(join(tmpdir(), 'seat-temp-group-')));
@@ -62,6 +64,8 @@ describe('the account folders above a seat scratch folder', () => {
     };
   }
   const modeOf = (path: string): number => lstatSync(path).mode & 0o777;
+  const linux: FolderOps = { ...systemFolderOps, platform: 'linux' };
+  const darwin = (accessList: (path: string) => boolean | null = () => false): FolderOps => ({ ...systemFolderOps, platform: 'darwin', accessList });
   function underUmask<T>(mask: number, run: () => T): T {
     const before = process.umask(mask);
     try { return run(); } finally { process.umask(before); }
@@ -88,20 +92,54 @@ describe('the account folders above a seat scratch folder', () => {
     });
   }
 
-  test('its own group-writable folders are tightened, each with one line', async () => {
+  test('on Linux its own group-writable folders are tightened, each with one line', async () => {
     const s = scene(0o700, 0o775);
     try {
       mkdirSync(join(s.team, 'seat-tmp'), { mode: 0o700 });
       chmodSync(join(s.team, 'seat-tmp'), 0o770);
       const said: string[] = [];
-      expect(prepareSeatTemp(s.temp, (line) => { said.push(line); })).toBe(s.temp.path);
+      expect(prepareSeatTemp(s.temp, (line) => { said.push(line); }, linux)).toBe(s.temp.path);
       expect(said).toEqual([
         `${s.team} was writable by its group (mode 0775); TeamCLI set it to 0755, as it makes its own folders`,
         `${join(s.team, 'seat-tmp')} was writable by its group (mode 0770); TeamCLI set it to 0700, as it makes its own folders`,
       ]);
       expect([modeOf(s.team), modeOf(join(s.team, 'seat-tmp')), modeOf(s.temp.path)]).toEqual([0o755, 0o700, 0o700]);
-      await removeSeatTemp(s.temp);
+      await removeSeatTemp(s.temp, undefined, linux);
       expect(existsSync(s.temp.path)).toBe(false);
+    } finally { s.done(); }
+  });
+
+  test('on macOS its own group-writable folder is refused as it was, never tightened', () => {
+    const s = scene(0o700, 0o775);
+    try {
+      const said: string[] = [];
+      expect(() => prepareSeatTemp(s.temp, (line) => { said.push(line); }, darwin())).toThrow(
+        `the seat temporary directory path is not private and owned: ${s.team} has mode 0775, so its group can write in it; remove the group write: chmod g-w ${s.team}`);
+      expect(said).toEqual([]);
+      expect(modeOf(s.team)).toBe(0o775);
+      expect(existsSync(join(s.team, 'seat-tmp'))).toBe(false);
+    } finally { s.done(); }
+  });
+
+  test('on macOS a folder on the way with an access list, or whose list cannot be read, is refused', async () => {
+    for (const [carries, words] of [[true, `carries an access list, which can let other accounts write in it whatever its mode; remove it: chmod -N`], [null, 'whether it carries an access list cannot be read, so it is not trusted; check it with ls -lde']] as const) {
+      const s = scene();
+      try {
+        const asked: string[] = [];
+        const ops = darwin((path) => { asked.push(path); return path === s.team ? carries : false; });
+        expect(() => prepareSeatTemp(s.temp, () => {}, ops)).toThrow(`${s.team}${carries === true ? ' ' : ': '}${words} ${s.team}`);
+        expect(asked).toEqual([s.config, s.team]);
+        expect(existsSync(join(s.team, 'seat-tmp'))).toBe(false);
+      } finally { s.done(); }
+    }
+    const s = scene();
+    try {
+      const asked: string[] = [];
+      expect(prepareSeatTemp(s.temp, () => {}, darwin((path) => { asked.push(path); return false; }))).toBe(s.temp.path);
+      expect(asked).toEqual([s.config, s.team, join(s.team, 'seat-tmp'), s.temp.path]);
+      // Removal reads the same evidence: none readable, nothing removed.
+      await expect(removeSeatTemp(s.temp, undefined, darwin(() => null))).rejects.toThrow('whether it carries an access list cannot be read');
+      expect(existsSync(s.temp.path)).toBe(true);
     } finally { s.done(); }
   });
 
@@ -176,15 +214,21 @@ describe('the account folders above a seat scratch folder', () => {
     }
   });
 
-  test('a tightened folder is said once on the launch\'s output and in its log', async () => {
+  test('on Linux a tightened folder is said once on the launch\'s output and in its log', async () => {
     const s = scene(0o700, 0o775);
+    const platform = systemFolderOps.platform;
     try {
+      // The launch reads the system's folder calls; only their platform is set here.
+      Object.assign(systemFolderOps, { platform: 'linux' });
       const { said, logged, records } = await launch(s);
       const line = `${s.team} was writable by its group (mode 0775); TeamCLI set it to 0755, as it makes its own folders`;
       expect(said.filter((one) => one.includes('was writable by its group'))).toEqual([`coder: ${line}\n`]);
       expect(logged.filter((one) => one.includes('was writable by its group'))).toEqual([`coder: ${line}`]);
       expect(records.some((one) => one.includes('its temporary folder was not prepared'))).toBe(false);
       expect(modeOf(s.team)).toBe(0o755);
-    } finally { s.done(); }
+    } finally {
+      Object.assign(systemFolderOps, { platform });
+      s.done();
+    }
   });
 });
