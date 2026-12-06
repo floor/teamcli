@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readTeamConfig } from '../../src/file/team-config.ts';
 import { codexEndpointConfig, codexEndpointStartConfig, remoteCodexCommand, upPlan, type UpInput, type UpSeat } from '../../src/launch/plan.ts';
+import { cliWordList } from '../../src/profiles/profile.ts';
 
 const REPAIR = '`team remove coder --keep` then `team add coder`';
 const STATE_DIR = '/tmp/acme/.agents';
@@ -282,20 +283,65 @@ describe('the TUI-only rate-limit nudge switch', () => {
   });
 
   // A quoted key is the key TOML decodes, whatever escape spells it: `\U` (which JSON has no
-  // form of), `\u`, or a literal string. The sibling field rides beside it to both places.
+  // form of), `\u`, or a literal string. The sibling field rides beside it to both places. The
+  // shell argument that carries it is single-quoted, double-quoted or unquoted: the TUI and the
+  // server read it through the same shell-word reader, so inside double quotes a backslash goes
+  // only before `$`, a backtick, `"`, a backslash or a newline, and a TOML `\U` or `\u` reaches
+  // the TOML reader as written. The third column is the argument the CLI receives.
+  const TABLE_U = 'notice={"hide_rate_limit_model_nud\\U00000067e"=false, hide_full_access_warning=true}';
+  const TABLE_LOWER_U = 'notice={"hide_rate_limit_model_nud\\u0067e"=false, hide_full_access_warning=true}';
+  const TABLE_SIBLING = 'notice={hide_full_access_warning=true}';
+  const DOTTED_SIBLING = 'notice.hide_full_access_warning=true';
   test.each([
-    ["codex -c 'notice={\"hide_rate_limit_model_nud\\U00000067e\"=false, hide_full_access_warning=true}'", 'notice={hide_full_access_warning=true}'],
-    ["codex -c 'notice={\"hide_rate_limit_model_nud\\u0067e\"=false, hide_full_access_warning=true}'", 'notice={hide_full_access_warning=true}'],
-    ["codex -c \"notice={'hide_rate_limit_model_nudge'=false, hide_full_access_warning=true}\"", 'notice={hide_full_access_warning=true}'],
-    ["codex -c 'notice.\"hide_rate_limit_model_nud\\U00000067e\"=false' -c notice.hide_full_access_warning=true", 'notice.hide_full_access_warning=true'],
-    ["codex -c \"'notice'.'hide_rate_limit_model_nudge'=false\" -c notice.hide_full_access_warning=true", 'notice.hide_full_access_warning=true'],
-  ])('an escaped or literal quoted key keeps the line\'s own value, and the server gets only the sibling: %s', (line, sibling) => {
+    // Single-quoted: the shell hands every character over as written.
+    ["codex -c 'notice={\"hide_rate_limit_model_nud\\U00000067e\"=false, hide_full_access_warning=true}'", TABLE_SIBLING, TABLE_U],
+    ["codex -c 'notice={\"hide_rate_limit_model_nud\\u0067e\"=false, hide_full_access_warning=true}'", TABLE_SIBLING, TABLE_LOWER_U],
+    ["codex -c 'notice.\"hide_rate_limit_model_nud\\U00000067e\"=false' -c notice.hide_full_access_warning=true", DOTTED_SIBLING, 'notice."hide_rate_limit_model_nud\\U00000067e"=false'],
+    // Double-quoted: `\"` is a quote, and the backslash of `\U`, `\u` stays; `\\U` is the same `\U`.
+    ["codex -c \"notice={'hide_rate_limit_model_nudge'=false, hide_full_access_warning=true}\"", TABLE_SIBLING, "notice={'hide_rate_limit_model_nudge'=false, hide_full_access_warning=true}"],
+    ["codex -c \"'notice'.'hide_rate_limit_model_nudge'=false\" -c notice.hide_full_access_warning=true", DOTTED_SIBLING, "'notice'.'hide_rate_limit_model_nudge'=false"],
+    ['codex -c "notice={\\"hide_rate_limit_model_nud\\U00000067e\\"=false, hide_full_access_warning=true}"', TABLE_SIBLING, TABLE_U],
+    ['codex -c "notice={\\"hide_rate_limit_model_nud\\u0067e\\"=false, hide_full_access_warning=true}"', TABLE_SIBLING, TABLE_LOWER_U],
+    ['codex -c "notice={\\"hide_rate_limit_model_nud\\\\U00000067e\\"=false, hide_full_access_warning=true}"', TABLE_SIBLING, TABLE_U],
+    ['codex -c "notice.\\"hide_rate_limit_model_nud\\U00000067e\\"=false" -c notice.hide_full_access_warning=true', DOTTED_SIBLING, 'notice."hide_rate_limit_model_nud\\U00000067e"=false'],
+    // Unquoted: every backslash takes the next character, so the TOML backslash is written `\\`;
+    // the comma is escaped too, so no shell reads the braces as a brace expansion.
+    ['codex -c notice={\\"hide_rate_limit_model_nud\\\\U00000067e\\"=false\\,\\ hide_full_access_warning=true}', TABLE_SIBLING, TABLE_U],
+    ['codex -c notice.\\"hide_rate_limit_model_nud\\\\u0067e\\"=false -c notice.hide_full_access_warning=true', DOTTED_SIBLING, 'notice."hide_rate_limit_model_nud\\u0067e"=false'],
+  ])('an escaped or literal quoted key keeps the line\'s own value, and the server gets only the sibling: %s', (line, sibling, received) => {
     const command = commandOf(line);
+    // The TUI keeps the user's own value, byte for byte, and adds no default of its own.
+    expect(command).toContain(line);
+    const tui = cliWordList('codex', command) ?? [];
+    const program = tui.indexOf('codex');
+    expect(program).toBeGreaterThanOrEqual(0);
+    expect(tui.slice(program + 1, program + 3)).toEqual(['-c', received]);
     expect(command).not.toContain(NUDGE);
-    const server = serverWords(command);
-    expect(server).toContain(sibling);
-    expect(server.some((word) => word.includes('hide_rate_limit_model_nud'))).toBe(false);
+    // A resumed TUI that attaches keeps the argument as the line spells it; only the permission
+    // word, which is the server's, leaves its line.
+    const resumed = line.replace(/^codex /, 'codex resume ');
+    expect(remoteCodexCommand(`${resumed} -s read-only`)).toBe(resumed);
+    // The server gets the sibling alone, byte for byte, and no word of the key.
     expect(codexEndpointConfig(line)).toEqual(['-c', sibling]);
+    const server = serverWords(command);
+    expect(server.filter((word) => word.startsWith('notice'))).toEqual([sibling]);
+    expect(server.some((word) => word.includes('hide_rate_limit_model_nud'))).toBe(false);
+  });
+
+  test('a TOML escape in a double-quoted or unquoted override value reaches the server as the CLI receives it', () => {
+    // The TOML text is `developer_instructions="line\nnexté"`: a shell keeps the backslash of
+    // `\n` and `\u` inside double quotes, and an unquoted line spells each one `\\`.
+    const value = 'developer_instructions="line\\nnext\\u00e9"';
+    const lines: [string, string[]][] = [
+      ['codex -c \'developer_instructions="line\\nnext\\u00e9"\'', ['-c', value]],
+      ['codex -c "developer_instructions=\\"line\\nnext\\u00e9\\""', ['-c', value]],
+      ['codex -c developer_instructions=\\"line\\\\nnext\\\\u00e9\\"', ['-c', value]],
+      ['codex --config="developer_instructions=\\"line\\nnext\\u00e9\\""', [`--config=${value}`]],
+    ];
+    for (const [line, received] of lines) {
+      expect(cliWordList('codex', line)?.slice(1)).toEqual(received);
+      expect(codexEndpointConfig(line)).toEqual(['-c', value]);
+    }
   });
 
   test('every spelling of an ordinary config pair reaches the server, and the attached TUI keeps it', () => {

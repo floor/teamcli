@@ -21,6 +21,7 @@ import type { LaunchedIdentity } from './identity.ts';
 import type { FinalRecord } from './progress.ts';
 import { cliWatcher, setsSettings, type CliWatcher } from './cli-hook.ts';
 import { placedOnLaunchLine, shellScriptWordOf } from './cli-scope.ts';
+import { readShellWords } from './shell-words.ts';
 import { GENERAL_BRIEF } from './general-brief-text.ts';
 import { grokSandboxOf, grokStartFolderProblem, type GrokSandbox } from './grok-sandbox.ts';
 import { discover } from '../launchers/resolve.ts';
@@ -931,16 +932,18 @@ function watcherNote(watcher: CliWatcher): string {
 }
 
 /** Every step of `team up`, in order. Nothing here runs anything. */
-/** One shell word without its quoting: `'a'\''b'` and `"a\"b"` read as the shell reads them. */
-function unquoteWord(word: string): string {
-  let out = '';
-  for (const part of word.match(/'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^'"\\]+/g) ?? []) {
-    if (part.startsWith("'")) out += part.slice(1, -1);
-    else if (part.startsWith('"')) out += part.slice(1, -1).replace(/\\(.)/g, '$1');
-    else if (part.startsWith('\\')) out += part.slice(1);
-    else out += part;
-  }
-  return out;
+/** A Codex line's words, read by the one shell-word reader the TUI's own words come from too
+ *  (`readShellWords`, under `cliWordList`): single quotes are literal, and inside double quotes
+ *  a backslash goes only before `$`, a backtick, `"`, a backslash or a newline, so a TOML `\u`
+ *  or `\U` in a `-c` value reaches the TOML reader as the CLI receives it. A stretch the reader
+ *  cannot read ends the words: the ones before it stand, and nothing after it is guessed. Each
+ *  word comes with its text as the CLI receives it and its source as the line spells it. */
+function codexLineWords(line: string): { words: { text: string; source: string }[]; unread: string } {
+  const read = readShellWords(line);
+  return {
+    words: read.words.map((word) => ({ text: word.text, source: line.slice(word.start, word.end) })),
+    unread: 'unreadable' in read ? line.slice(read.at) : '',
+  };
 }
 
 function unwrapCodexCommand(command: string): string {
@@ -968,9 +971,7 @@ export function codexCommandHasFlag(command: string, flag: string): boolean {
     return false;
   }
   const unwrapped = unwrapCodexCommand(command);
-  const rawWords: string[] = unwrapped.match(/(?:[^\s'"\\]+|\\.|'[^']*'|"(?:[^"\\]|\\.)*")+/g) ?? [];
-  for (const raw of rawWords) {
-    const word = unquoteWord(raw);
+  for (const { text: word } of codexLineWords(unwrapped).words) {
     if (word === '--') break;
     if (word === flag || word.startsWith(`${flag}=`)) return true;
   }
@@ -978,20 +979,19 @@ export function codexCommandHasFlag(command: string, flag: string): boolean {
 }
 
 export function codexCommandRemoteUrl(command: string): string | null {
-  const unwrapped = unwrapCodexCommand(command);
-  const words: string[] = unwrapped.match(/(?:[^\s'"\\]+|\\.|'[^']*'|"(?:[^"\\]|\\.)*")+/g) ?? [];
+  const words = codexLineWords(unwrapCodexCommand(command)).words.map((word) => word.text);
   let found: string | null = null;
   for (let i = 0; i < words.length; i++) {
-    const word = unquoteWord(words[i]!);
+    const word = words[i]!;
     if (word === '--') break;
     if (word === '--remote') {
       const next = words[i + 1];
       if (next !== undefined) {
-        found = unquoteWord(next);
+        found = next;
         i++;
       }
     } else if (word.startsWith('--remote=')) {
-      found = unquoteWord(word.slice('--remote='.length));
+      found = word.slice('--remote='.length);
     }
   }
   return found;
@@ -1013,8 +1013,9 @@ export function codexCommandRemoteUrl(command: string): string | null {
  * `-c features.<name>=…` pair it stands for.
  */
 export function codexEndpointConfig(command: string): string[] {
-  const unwrapped = unwrapCodexCommand(command);
-  const words: string[] = unwrapped.match(/(?:[^\s'"\\]+|\\.|'[^']*'|"(?:[^"\\]|\\.)*")+/g) ?? [];
+  // The words as the CLI receives them (`codexLineWords`): every decision below reads the text
+  // the TUI's own reader reads, so a `-c` value reaches `codexServerConfig` byte for byte.
+  const words = codexLineWords(unwrapCodexCommand(command)).words.map((word) => word.text);
   const config: string[] = [];
   const toml = (value: string): string => JSON.stringify(value);
   // A joined value is part of its flag's own word: `--flag=value`, and a short option's
@@ -1022,13 +1023,13 @@ export function codexEndpointConfig(command: string): string[] {
   // with "invalid value 'bogus' for '--ask-for-approval <APPROVAL_POLICY>'" and `codex
   // -aon-request -sworkspace-write completion bash` exits 0, so the attached forms name the
   // same options as the spaced ones.
-  const joined = (raw: string): { flag: string; value: string } | null => {
-    const long = /^(--[a-z-]+)=(.*)$/.exec(raw);
-    if (long !== null) return { flag: long[1]!, value: unquoteWord(long[2]!) };
-    const short = /^-([as])=(.*)$/.exec(raw);
-    if (short !== null) return { flag: `-${short[1]!}`, value: unquoteWord(short[2]!) };
-    const attached = /^-([as])(.+)$/.exec(raw);
-    if (attached !== null) return { flag: `-${attached[1]!}`, value: unquoteWord(attached[2]!) };
+  const joined = (word: string): { flag: string; value: string } | null => {
+    const long = /^(--[a-z-]+)=(.*)$/.exec(word);
+    if (long !== null) return { flag: long[1]!, value: long[2]! };
+    const short = /^-([as])=(.*)$/.exec(word);
+    if (short !== null) return { flag: `-${short[1]!}`, value: short[2]! };
+    const attached = /^-([as])(.+)$/.exec(word);
+    if (attached !== null) return { flag: `-${attached[1]!}`, value: attached[2]! };
     return null;
   };
   // A bare `--` ends option parsing, as it does for the CLI: every later word is positional (the
@@ -1039,8 +1040,8 @@ export function codexEndpointConfig(command: string): string[] {
     const word = words[i]!;
     if (word === '--') { positional = true; continue; }
     if (positional) continue;
-    const next = i + 1 < words.length ? unquoteWord(words[i + 1]!) : undefined;
-    const option = codexConfigArg(unquoteWord(word), next);
+    const next = words[i + 1];
+    const option = codexConfigArg(word, next);
     if (option !== null) {
       // A TUI-only key (`CODEX_TUI_CONFIG`) stays on the TUI's line: never a server word.
       const value = codexServerConfig(option.value);
@@ -1114,15 +1115,19 @@ export function remoteCodexCommand(command: string): string {
       return `${trimmed.slice(0, script.word.start)}${encoded}${trimmed.slice(script.word.end)}${command.slice(trimmed.length)}`;
     }
   }
-  // Raw shell words, quotes kept: a word is only ever matched whole and unquoted, so a quoted
-  // argument (the rules line, a `-c` value) that happens to hold `resume` is never touched.
-  const words: string[] = command.match(/(?:[^\s'"\\]+|\\.|'[^']*'|"(?:[^"\\]|\\.)*")+/g) ?? [];
+  // The line's shell words, read as `codexEndpointConfig` reads them (`codexLineWords`): each
+  // decision reads a whole word as the CLI receives it, so an argument (the rules line, a `-c`
+  // value) that merely holds `resume` is never touched, and each kept word goes back as the
+  // line spells it. A stretch the reader cannot read stays as written, after the kept words.
+  const read = codexLineWords(command);
+  const words = read.words.map((word) => word.text);
+  const sources = read.words.map((word) => word.source);
   if (!words.includes('resume')) return command;
   const kept: string[] = [];
   for (let i = 0; i < words.length; i++) {
     const word = words[i]!;
     if (word === '--') {
-      kept.push(...words.slice(i));
+      kept.push(...sources.slice(i));
       break;
     }
     if (['--full-auto', '--dangerously-bypass-approvals-and-sandbox'].includes(word)
@@ -1137,18 +1142,19 @@ export function remoteCodexCommand(command: string): string {
     }
     // A config override in any spelling the CLI reads (`codexConfigArg`). Its value is one shell
     // word even when quotes or spaces occur inside it.
-    const option = codexConfigArg(unquoteWord(word), words[i + 1] === undefined ? undefined : unquoteWord(words[i + 1]!));
+    const option = codexConfigArg(word, words[i + 1]);
     if (option !== null) {
       const key = configPair(option.value)?.key ?? '';
-      const own = option.took === 1 ? [word, words[i + 1]!] : [word];
+      const own = sources.slice(i, i + 1 + option.took);
       i += option.took;
       if (/^(approval_policy|sandbox_mode|sandbox_workspace_write)(\.|$)/.test(key)) continue;
       kept.push(...own);
       continue;
     }
-    kept.push(word);
+    kept.push(sources[i]!);
   }
-  return kept.length === words.length ? command : kept.join(' ');
+  if (kept.length === sources.length) return command;
+  return read.unread === '' ? kept.join(' ') : [...kept, read.unread].join(' ');
 }
 
 export function upPlan(input: UpInput): Step[] {
