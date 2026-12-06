@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fingerprints } from '../src/approve/fingerprint.ts';
@@ -16,13 +16,17 @@ const fixtures: string[] = [];
 afterEach(() => discardFixtures(fixtures));
 
 function fixture() {
-  const root = mkdtempSync(join(tmpdir(), 'shipped-parity-'));
-  fixtures.push(root);
-  const home = join(root, 'home');
+  const base = mkdtempSync(join(tmpdir(), 'shipped-parity-'));
+  fixtures.push(base);
+  // The account home sits beside the checkout, as on a machine: a seat's scratch folder under the
+  // home is refused inside its checkout (74ed10d1e). Explicit modes keep the scene umask-free.
+  const root = join(base, 'repo');
+  const home = join(base, 'home');
   const cwd = join(root, 'work');
   const bin = join(root, 'bin');
   const identity = join(home, '.config', 'team', 'entities', 'example');
-  for (const dir of [identity, cwd, bin]) mkdirSync(dir, { recursive: true });
+  mkdirSync(identity, { recursive: true, mode: 0o700 });
+  for (const dir of [cwd, bin]) mkdirSync(dir, { recursive: true, mode: 0o755 });
   writeFileSync(join(identity, 'identity.yaml'), [
     'github:', '  account: example', '  author_name: Example Seat', '  author_email: seat@example.test',
     '  keychain: example-github', '  secret: EXAMPLE_GITHUB',
@@ -229,6 +233,11 @@ test('the executor submits the bound command and keeps the unwrapped CLI recipe 
   };
   await executePlan(steps, 'sample', host, { concurrency: 1 });
   expect(written.startsWith('/bin/sh -c ')).toBe(true);
+  // The seat's own TMPDIR (74ed10d1e) rides inside the wrapper, on the CLI's own exec.
+  const launch = steps.find((step) => step.do?.do === 'launch')?.do;
+  const scratch = launch?.do === 'launch' ? launch.seatTemp?.path : undefined;
+  expect(scratch).toStartWith(join(realpathSync(f.home), '.config', 'team', 'seat-tmp') + '/');
+  expect(written).toContain(`; TMPDIR=${shellQuote(scratch!)} AGENT_UNATTENDED=1 exec claude `);
   expect(recorded).toContain('--resume 00000000-0000-4000-8000-000000000001');
   expect(recorded).not.toContain('GH_TOKEN');
   const child = Bun.spawnSync(['/bin/sh', '-c', written], { cwd: f.cwd, env: f.env, stderr: 'pipe' });

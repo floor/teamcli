@@ -3042,6 +3042,8 @@ describe('rules text', () => {
       'At the end of every turn, run `team drops --read --seat <seat>` and act on what it prints.',
       'Never run `team grant`, `team delegate` or `team revoke`, and never edit `trust:` in the team file.',
       'In a protected checkout, never switch the branch, reset or commit.',
+      // The scratch rule every seat carries since 74ed10d1e.
+      'Create scratch files only under `$TMPDIR`. Use `mktemp -d "$TMPDIR/name.XXXXXX"`. Never give `mktemp` a relative template.',
       'Never break CI.',
       'Your signature in a commit message, as a trailer, in a last paragraph of its own that holds trailers only: Agent: Claude Opus 5.5 · implementer',
       'Your signature in a pull request body, as its last line: **Agent:** Claude Opus 5.5 · implementer',

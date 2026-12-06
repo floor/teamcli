@@ -8,6 +8,7 @@ import { runApprove, type Waiting } from '../../src/approve/command.ts';
 import { loadConfig } from '../../src/commands/check.ts';
 import { runDoctor, type DoctorSources } from '../../src/commands/doctor.ts';
 import { rulesOf } from '../../src/launch/rules.ts';
+import { seatTempOf } from '../../src/launch/seat-temp.ts';
 import { rulesFileHash, rulesFilePath, rulesFilePathOf, writeRulesFile } from '../../src/launch/rules-file.ts';
 import { approvalStanding } from '../../src/store/store.ts';
 import { validateTeamFile } from '../../src/file/validate.ts';
@@ -712,8 +713,10 @@ describe('team up', () => {
     expect(run.out).toContain(
       `+ herdr --session acme-web workspace create --cwd ${root} --label 'claude-coordinator-acme · project coordinator' --no-focus\n`,
     );
+    // The pane line leads with the seat's own TMPDIR, outside the checkout (74ed10d1e).
+    const scratch = seatTempOf(home, root, 'acme-web', 'claude-coordinator-acme').path;
     expect(run.out).toContain(
-      "+ herdr --session acme-web pane run <pane of claude-coordinator-acme> 'AGENT_UNATTENDED=1 claude --model claude-opus-5-5 --dangerously-skip-permissions --name claude-coordinator-acme --append-system-prompt '\\''Rules for this session, from the team file:",
+      `+ herdr --session acme-web pane run <pane of claude-coordinator-acme> 'TMPDIR=${scratch} AGENT_UNATTENDED=1 claude --model claude-opus-5-5 --dangerously-skip-permissions --name claude-coordinator-acme --append-system-prompt '\\''Rules for this session, from the team file:`,
     );
     expect(run.out).toContain(
       '- Your signature in a commit message, as a trailer, in a last paragraph of its own that holds trailers only: Agent: Claude Opus 5.5 · project coordinator\n',

@@ -18,6 +18,7 @@ import { teamIdOf } from '../../src/registry/teams.ts';
 import { parseMemoryPressure, parseSwapUsage, type Machine } from '../../src/watch/machine.ts';
 import type { Key } from '../../src/launch/terminal.ts';
 import { seatLockPath } from '../../src/launch/seat-lock.ts';
+import { seatTempOf } from '../../src/launch/seat-temp.ts';
 import { RULES_ENTER_TRIES } from '../../src/launch/deliver.ts';
 import { defaultFs } from '../../src/lobby/gate.ts';
 import { readScreen, type Screen } from '../../src/watch/screen.ts';
@@ -46,6 +47,11 @@ const CLOSING_OPTION = 'These are standing rules, not a task.';
 let base: string;
 let root: string;
 let home: string;
+
+/** The seat's own scratch folder, the `TMPDIR` its launch line leads with (74ed10d1e). */
+function scratchOf(seat: string): string {
+  return seatTempOf(home, root, 'acme-web', seat).path;
+}
 
 function makeExample(basePath: string, rootPath: string, text: string = EXAMPLE): string {
   return text.replace(
@@ -998,7 +1004,8 @@ describe('team up, live', () => {
     // Twelve pauses per ended seat, three such seats — the twelve full polls the stretch takes —
     // not the 90-second deadline's worth of them.
     expect(naps).toBeLessThanOrEqual(36);
-    expect(io.err).toContain('  | ❯ AGENT_UNATTENDED=1 claude --model claude-opus-5-5 ');
+    // The echoed line leads with the seat's own TMPDIR (74ed10d1e).
+    expect(io.err).toContain(`  | ❯ TMPDIR=${scratchOf('claude-coordinator-acme')} AGENT_UNATTENDED=1 claude --model claude-opus-5-5 `);
     expect(io.err).toContain('  | zsh: command not found\n');
     expect(io.err).toContain('  run `team up` again to resume it\n');
     expect(io.out).not.toContain('timed out');
@@ -4544,7 +4551,8 @@ describe('team up, the pause', () => {
       // No pane messaging: the rules rode the launch line, so nothing is typed or entered.
       expect(calls.slice(from, from + 9)).toEqual([
         'create:cursor-acme · implementer',
-        'paneRun:AGENT_UNATTENDED=1',
+        // The launch line leads with the seat's own TMPDIR (74ed10d1e).
+        `paneRun:TMPDIR=${scratchOf('cursor-acme')}`,
         'paneText',
         'paneText',
         'paneText',
