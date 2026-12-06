@@ -310,4 +310,3 @@ function invocation(io: Io, message: string, json: boolean): number {
   // exit: alarms.invocation
   return 2;
 }
-
