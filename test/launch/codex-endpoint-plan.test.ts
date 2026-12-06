@@ -281,6 +281,23 @@ describe('the TUI-only rate-limit nudge switch', () => {
     expect(codexEndpointConfig("codex -c 'notice={hide_rate_limit_model_nudge=true}'")).toEqual(['-c', 'notice={}']);
   });
 
+  // A quoted key is the key TOML decodes, whatever escape spells it: `\U` (which JSON has no
+  // form of), `\u`, or a literal string. The sibling field rides beside it to both places.
+  test.each([
+    ["codex -c 'notice={\"hide_rate_limit_model_nud\\U00000067e\"=false, hide_full_access_warning=true}'", 'notice={hide_full_access_warning=true}'],
+    ["codex -c 'notice={\"hide_rate_limit_model_nud\\u0067e\"=false, hide_full_access_warning=true}'", 'notice={hide_full_access_warning=true}'],
+    ["codex -c \"notice={'hide_rate_limit_model_nudge'=false, hide_full_access_warning=true}\"", 'notice={hide_full_access_warning=true}'],
+    ["codex -c 'notice.\"hide_rate_limit_model_nud\\U00000067e\"=false' -c notice.hide_full_access_warning=true", 'notice.hide_full_access_warning=true'],
+    ["codex -c \"'notice'.'hide_rate_limit_model_nudge'=false\" -c notice.hide_full_access_warning=true", 'notice.hide_full_access_warning=true'],
+  ])('an escaped or literal quoted key keeps the line\'s own value, and the server gets only the sibling: %s', (line, sibling) => {
+    const command = commandOf(line);
+    expect(command).not.toContain(NUDGE);
+    const server = serverWords(command);
+    expect(server).toContain(sibling);
+    expect(server.some((word) => word.includes('hide_rate_limit_model_nud'))).toBe(false);
+    expect(codexEndpointConfig(line)).toEqual(['-c', sibling]);
+  });
+
   test('every spelling of an ordinary config pair reaches the server, and the attached TUI keeps it', () => {
     for (const line of [
       'codex -c model_reasoning_summary=detailed',

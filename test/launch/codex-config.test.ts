@@ -1,7 +1,8 @@
 // The one reader of Codex config overrides, against codex-cli's own parser
 // (codex-rs/utils/cli/src/config_override.rs): `-c`/`--config` spaced, attached or `=`-joined, a
 // value split at its first `=` and read as TOML, and a later override replacing whatever its path
-// held, a whole table included.
+// held, a whole table included. Keys are decoded by the repository's TOML reader: quoted keys with
+// every escape TOML gives, `\U` included, which JSON does not.
 import { describe, expect, test } from 'bun:test';
 import { codexConfigArg, codexConfigOverrides, codexConfigSets, codexConfigWithout } from '../../src/launch/codex-config.ts';
 
@@ -48,6 +49,30 @@ describe('whether the overrides set a key', () => {
     expect(codexConfigSets([], KEY)).toBe(false);
   });
 
+  test('a quoted key is decoded as TOML decodes it, \\U and \\u escapes and literal strings alike', () => {
+    const escaped = [
+      'notice={"hide_rate_limit_model_nud\\U00000067e"=false, hide_full_access_warning=true}',
+      'notice={"hide_rate_limit_model_nud\\u0067e"=false, hide_full_access_warning=true}',
+      "notice={'hide_rate_limit_model_nudge'=false, hide_full_access_warning=true}",
+      'notice={"x".y=1, "hide_rate_limit_model_nudg\\u0065"=true}',
+      'notice = { "hide_rate_limit_model_nudge" . "z" = 1 }',
+    ];
+    for (const override of escaped) expect(codexConfigSets([override], KEY)).toBe(true);
+    // In the -c key too: quoted, escaped and dotted parts.
+    for (const override of [
+      'notice."hide_rate_limit_model_nud\\U00000067e"=false',
+      "'notice'.'hide_rate_limit_model_nudge'=false",
+      '"notice" . "hide_rate_limit_model_nudg\\u0065"=false',
+      '"notice"={hide_rate_limit_model_nudge=false}',
+    ]) {
+      expect(codexConfigSets([override], KEY)).toBe(true);
+    }
+    // An escape TOML does not have makes no TOML table: the CLI reads that value as a string.
+    expect(codexConfigSets(['notice={"hide_rate_limit_model_nud\\x67e"=false}'], KEY)).toBe(false);
+    // A key that decodes to another name is another key.
+    expect(codexConfigSets(['notice={"hide_rate_limit_model_nud\\u0068e"=false}'], KEY)).toBe(false);
+  });
+
   test('a later parent table replaces an earlier pair; a later pair goes into an earlier table', () => {
     expect(codexConfigSets([`${KEY}=false`, 'notice={other=1}'], KEY)).toBe(false);
     expect(codexConfigSets(['notice={hide_rate_limit_model_nudge=false}', 'notice.other=1'], KEY)).toBe(true);
@@ -66,6 +91,23 @@ describe('an override without a key', () => {
     expect(codexConfigWithout('notice = { x = [1, {y = 2}], "hide_rate_limit_model_nudge" = true, z = \'q\' }', [KEY]))
       .toBe('notice={x = [1, {y = 2}], z = \'q\'}');
     expect(codexConfigWithout('notice={hide_rate_limit_model_nudge=true}', [KEY])).toBe('notice={}');
+  });
+
+  test('a quoted key with any escape is taken out, and every sibling stays as written', () => {
+    for (const field of ['"hide_rate_limit_model_nud\\U00000067e"', '"hide_rate_limit_model_nud\\u0067e"', "'hide_rate_limit_model_nudge'"]) {
+      expect(codexConfigWithout(`notice={${field}=true, hide_full_access_warning=true}`, [KEY])).toBe('notice={hide_full_access_warning=true}');
+      expect(codexConfigWithout(`notice = { "a\\u0062" = 1, ${field} = true }`, [KEY])).toBe('notice={"a\\u0062" = 1}');
+    }
+    for (const override of [
+      'notice."hide_rate_limit_model_nud\\U00000067e"=false',
+      "'notice'.'hide_rate_limit_model_nudge'=false",
+    ]) {
+      expect(codexConfigWithout(override, [KEY])).toBeNull();
+    }
+    expect(codexConfigWithout('"notice"={hide_rate_limit_model_nudge=true, b=2}', [KEY])).toBe('"notice"={b=2}');
+    // A value TOML does not read is the CLI's string, not a table, and passes as written.
+    const invalid = 'notice={"hide_rate_limit_model_nud\\x67e"=true, b=2}';
+    expect(codexConfigWithout(invalid, [KEY])).toBe(invalid);
   });
 
   test('a deeper key is taken out of nested tables and dotted keys alike', () => {
