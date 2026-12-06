@@ -16,6 +16,7 @@ import { STATE_FILE, emptySession, updateState, type SeatState } from '../src/st
 import type { Standing } from '../src/store/store.ts';
 import type { Live } from '../src/status/compare.ts';
 import { testIo } from './helpers.ts';
+import { codexChoiceFrame } from './helpers/codex-limit-choice.ts';
 
 const example = readFileSync(new URL('./fixtures/example.yaml', import.meta.url), 'utf8');
 const NOW = new Date('2026-10-03T14:10:00Z');
@@ -167,6 +168,20 @@ test('a quota screen that names no reset says so, rather than leaving the time t
   recordSeat('codex-acme', 'w2:p1', 'w2', 'codex');
   const { out, code } = check();
   expect(out).toContain('difference: codex-acme: stuck at a quota prompt (last active 4m ago): the screen names no reset time\n');
+  expect(code).toBe(1);
+});
+
+test('Codex\'s rate-limit model chooser is the lead\'s to answer, with the watch\'s answer, never a wait for a reset', () => {
+  // Waiting at the chooser leaves the seat blocked: no reset ends it. The repair names the answer
+  // the watch's notice recommends (src/watch/codex-limit-choice.ts).
+  live = { ...built(), screens: { 'w2:p1': codexChoiceFrame(1) } };
+  recordSeat('codex-acme', 'w2:p1', 'w2', 'codex');
+  const { out, code } = check();
+  expect(out).toContain('difference: codex-acme: stuck at Codex\'s "Approaching rate limits" model chooser (last active 4m ago)\n');
+  expect(out).toContain('  repair: its lead answers 2. Keep current model in the pane; team never types into that screen\n  who: the team\'s lead\n');
+  expect(out).not.toContain('stuck at a quota prompt');
+  expect(out).not.toContain('wait for the reset');
+  expect(out.split('codex-acme: stuck at').length - 1).toBe(1);
   expect(code).toBe(1);
 });
 
