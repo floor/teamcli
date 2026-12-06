@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
+import { verifiedOf } from '../src/approve/approval.ts';
 import { daemonLockPath } from '../src/daemon/paths.ts';
 import { writeDaemonState } from '../src/daemon/state.ts';
 import { holdClimb, HELD_CLIMB_STALE_MS, hostedClimbTakes, loadHeldClimbs, releaseHeldClimb, runWatch, screenExcerpt, supersededClimbs } from '../src/commands/watch.ts';
@@ -229,19 +230,29 @@ test('the lead\'s own prompt climbs at once and is never reminded', async () => 
 });
 
 test.each([
-  { cli: 'grok', prompt: 'command approval', screen: GROK_PERMISSION, status: 'blocked', notice: 'gravel waits at a permission prompt', excerpt: 'Yes, proceed' },
-  { cli: 'grok', prompt: 'privacy banner', screen: GROK_PRIVACY, status: 'idle', notice: 'answer Opt out via /privacy and verify the ● Opt out row', excerpt: 'Help improve Grok' },
+  { cli: 'grok', prompt: 'command approval', screen: GROK_PERMISSION, status: 'blocked', off: [] as string[], notice: 'gravel waits at a permission prompt', excerpt: 'Yes, proceed' },
+  { cli: 'grok', prompt: 'privacy banner', screen: GROK_PRIVACY, status: 'idle', off: [] as string[], notice: 'answer Opt out via /privacy and verify the ● Opt out row', excerpt: 'Help improve Grok' },
   // The watch never types: Codex's rate-limit model chooser is one notice to the lead, naming the
-  // answer it recommends, whatever herdr calls the seat.
-  ...['blocked', 'idle'].map((status) => ({
-    cli: 'codex', prompt: `rate-limit model chooser (${status})`, screen: codexChoiceFrame(1), status,
+  // answer it recommends, whatever herdr calls the seat, and whichever of the two limit checks a
+  // file may turn off (provider-error, out-of-tokens) its approved record turns off.
+  ...[[], ['provider-error'], ['out-of-tokens']].flatMap((off) => ['blocked', 'idle'].map((status) => ({
+    cli: 'codex', prompt: `rate-limit model chooser (${[status, ...off.map((name) => `${name} off`)].join(', ')})`, screen: codexChoiceFrame(1), status, off,
     notice: 'gravel waits at Codex\'s "Approaching rate limits" model chooser, and the watch does not answer it; recommended answer: 2. Keep current model',
     excerpt: '2. Keep current model',
-  })),
-])('a hosted watch tells the lead about its $cli $prompt once, with the screen and no input', async ({ cli, screen, status, notice, excerpt }) => {
+  }))),
+])('a hosted watch tells the lead about its $cli $prompt once, with the screen and no input', async ({ cli, screen, status, off, notice, excerpt }) => {
   const when = new Date('2026-11-14T18:18:00.000Z');
   const made = world(null, [{ name: 'gravel', role: 'implementer', cli, launch: cli }]);
   cleanups.push(made.cleanup);
+  // A check is off only under an approved record: the file names it, and the standing is verified.
+  const teamPath = join(made.dir, 'team.yaml');
+  if (off.length > 0) {
+    writeFileSync(teamPath, `${readFileSync(teamPath, 'utf8')}watch:\n  checks:\n${off.map((name) => `    ${name}: off\n`).join('')}`);
+  }
+  const written = validateTeamFile(readFileSync(teamPath, 'utf8'));
+  if (!written.ok) throw new Error(JSON.stringify(written.errors));
+  expect(written.team.watch.checks).toEqual(off);
+  const standing = off.length > 0 ? verifiedOf(written.team, teamPath, made.root, when) : ({ kind: 'none' } as const);
   updateState(made.dir, (state) => {
     const session = (state.sessions.acme ??= emptySession());
     session.seats.gravel = {
@@ -283,7 +294,7 @@ test.each([
     return runWatch([], io, withHostedLoop({
       live: () => live,
       machine: () => unreadMachine(),
-      standing: () => ({ kind: 'none' }),
+      standing: () => standing,
       readChecks: () => [],
       screen: () => null,
       status: () => null,

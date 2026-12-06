@@ -1,8 +1,15 @@
 import { stripSgr } from '../ansi.ts';
+import type { Screen } from './screen.ts';
 
 /** The reason the Codex profile's rate-limit rule gives its "Approaching rate limits" chooser
  *  (src/profiles/codex.yaml). */
 export const CODEX_MODEL_SWITCH = 'needs a choice: rate-limit model switch';
+
+/** Whether a classified screen is Codex's rate-limit model chooser: a prompt the seat's lead
+ *  answers, not a quota wall. Only the Codex profile's rule gives this reason. */
+export function isCodexModelChooser(screen: Screen): boolean {
+  return screen.kind === 'rate limit' && screen.reason === CODEX_MODEL_SWITCH;
+}
 
 const CHOICE_ROWS = [
   /^Approaching rate limits$/,

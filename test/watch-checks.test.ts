@@ -17,6 +17,7 @@ import { readApproval, storePath } from '../src/store/store.ts';
 import { ALWAYS_ON, CHECK_NAMES } from '../src/watch/check.ts';
 import type { Machine } from '../src/watch/machine.ts';
 import { newMemory, pass, SEAT_CHECKS, TEAM_CHECKS } from '../src/watch/pass.ts';
+import { readScreen, type Screen } from '../src/watch/screen.ts';
 import { testIo, withWas } from './helpers.ts';
 
 const example = readFileSync(new URL('./fixtures/example.yaml', import.meta.url), 'utf8')
@@ -435,6 +436,70 @@ Switch to gpt-6-luna for lower credit usage?
     expect(first.some((line) => line.includes('has been idle'))).toBe(false);
     const later = runSwitch(11 * 60_000);
     expect(later.some((line) => line.includes('has been idle'))).toBe(false);
+  });
+
+  // The two checks a file may turn off that read limit screens. The chooser is neither's: the
+  // always-on attention check tells the lead, whichever of them the file turns off.
+  const OFF = ['', '  checks:\n    provider-error: off\n', '  checks:\n    out-of-tokens: off\n', '  checks:\n    provider-error: off\n    out-of-tokens: off\n'];
+
+  test('turning provider-error or out-of-tokens off never silences the chooser: one notice, to the lead', () => {
+    for (const checks of OFF) {
+      for (const status of ['blocked', 'done']) {
+        const file = teamFile(checks);
+        const result = pass({
+          team: file,
+          watch: file.watch,
+          state: emptySession(),
+          live: live({ 'codex-acme': { status, screen: codexModelSwitch } }),
+          machine: fine,
+          now: 0,
+          memory: newMemory(),
+          approval: [],
+        });
+        expect(result.reports.filter((report) => report.text.includes('codex-acme')).map((report) => `${report.to}: ${report.text}`)).toEqual([
+          'orchestrator: codex-acme waits at Codex\'s "Approaching rate limits" model chooser, and the watch does not answer it; recommended answer: 2. Keep current model',
+        ]);
+      }
+    }
+  });
+
+  test('a limit screen herdr calls blocked is its own check\'s report, and the blocked line when that check is off', () => {
+    const blocked = 'deepseek-acme is blocked, and its screen is not one the watch recognises';
+    const wall = 'deepseek-acme is out of quota on deepseek: usage limit, resets at 11:00';
+    const tokens = 'deepseek-acme (deepseek) is out of tokens, holding a task';
+    // The out-of-tokens reading, as a profile that draws one returns it.
+    const OUT = 'out of tokens, as the profile reads it';
+    const read = (cli: string, text: string | undefined): Screen =>
+      text === OUT ? { kind: 'rate limit', reset: null, reason: 'out of tokens' } : readScreen(cli, text);
+    const run = (checks: string, screen: string) => {
+      const file = teamFile(checks);
+      return texts(pass({
+        team: file,
+        watch: file.watch,
+        state: emptySession(),
+        live: live({ 'deepseek-acme': { status: 'blocked', screen } }),
+        machine: fine,
+        now: 0,
+        memory: newMemory(),
+        approval: [],
+        readScreen: read,
+      }));
+    };
+    const wallOn = run('', limit);
+    expect(wallOn).toContain(wall);
+    expect(wallOn).not.toContain(blocked);
+    const wallOff = run(OFF[1]!, limit);
+    expect(wallOff).toContain(blocked);
+    expect(wallOff).not.toContain(wall);
+    // Turning the other check off changes nothing for a usage wall.
+    expect(run(OFF[2]!, limit)).toEqual(wallOn);
+    const tokensOn = run('', OUT);
+    expect(tokensOn).toContain(tokens);
+    expect(tokensOn).not.toContain(blocked);
+    const tokensOff = run(OFF[2]!, OUT);
+    expect(tokensOff).toContain(blocked);
+    expect(tokensOff).not.toContain(tokens);
+    expect(run(OFF[1]!, OUT)).toEqual(tokensOn);
   });
 });
 
