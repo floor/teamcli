@@ -2466,6 +2466,10 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
       };
       if (!(await sources.wait(waitSeconds, sweep))) break;
     }
+    // A loop that ends without a stop (its last wait asked for no further pass) delivers what its
+    // last cycle queued: the lead's blocked-episode and seat notices are not dropped with the loop.
+    // A stop drops them, as it ends every other effect at once.
+    if (hosted?.signal.aborted !== true) await noticeWork?.settled();
   } finally {
     noticeWork?.stop();
     noticeTimer.stop();

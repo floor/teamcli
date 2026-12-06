@@ -980,3 +980,37 @@ test('a later watch cycle records completion while a notice delivery is still wa
     expect(failures).toEqual([]);
   } finally { queue.stop(); release(); }
 });
+
+test('a loop that ends without a stop waits for its queued notices; a stop drops them at once', async () => {
+  const report = (key: string) => ({ key, text: key, to: 'lead' });
+  const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
+  const delivered: string[][] = [];
+  const ending = hostedNoticeWork(() => {});
+  // Nothing queued: settled at once.
+  await ending.settled();
+  // A job queued by the last cycle has not run yet when the loop ends: settling runs it.
+  ending.enqueue([report('blocked')], async (batch) => {
+    await turn();
+    delivered.push(batch.map((row) => row.key));
+  });
+  expect(delivered).toEqual([]);
+  await ending.settled();
+  expect(delivered).toEqual([['blocked']]);
+  ending.stop();
+
+  const stopping = hostedNoticeWork(() => {});
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const ran: string[] = [];
+  stopping.enqueue([report('first')], async () => { ran.push('first'); await held; });
+  await turn();
+  stopping.enqueue([report('second')], async () => { ran.push('second'); });
+  const waiting = stopping.settled();
+  stopping.stop();
+  // A stop resolves every waiter and drops the queued job, without waiting for the running one.
+  await waiting;
+  release();
+  await turn();
+  await turn();
+  expect(ran).toEqual(['first']);
+});

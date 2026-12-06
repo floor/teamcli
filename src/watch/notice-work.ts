@@ -8,11 +8,18 @@ export function hostedNoticeWork(onError: (error: unknown) => void) {
   let next: Deliver | null = null;
   let scheduled = false;
   let stopped = false;
+  const settledWaiters: (() => void)[] = [];
 
   function schedule(): void {
     if (scheduled || stopped || next === null) return;
     scheduled = true;
     setImmediate(() => void drain());
+  }
+
+  /** Resolves every `settled` caller once nothing is queued or running, or the work stopped. */
+  function settle(): void {
+    if (!stopped && (scheduled || next !== null)) return;
+    for (const resolve of settledWaiters.splice(0)) resolve();
   }
 
   async function drain(): Promise<void> {
@@ -27,6 +34,7 @@ export function hostedNoticeWork(onError: (error: unknown) => void) {
     } finally {
       scheduled = false;
       schedule();
+      settle();
     }
   }
 
@@ -37,10 +45,17 @@ export function hostedNoticeWork(onError: (error: unknown) => void) {
       next = deliver;
       schedule();
     },
+    /** Resolves when the queued and running jobs are done, or at once after a stop. A loop that
+     *  ends without a stop awaits this, so its last cycle's notices are not dropped with it. */
+    settled(): Promise<void> {
+      if (stopped || (!scheduled && next === null)) return Promise.resolve();
+      return new Promise<void>((resolve) => settledWaiters.push(resolve));
+    },
     stop(): void {
       stopped = true;
       reports.clear();
       next = null;
+      settle();
     },
   };
 }
