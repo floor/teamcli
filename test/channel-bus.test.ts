@@ -5,7 +5,7 @@
 // two inbox servers on in-memory streams; no live session, pane or CLI is touched.
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { busSocket, startBus, subscribeBusOnce, type BusHandle } from '../src/bus/server.ts';
 import { announceArrival } from '../src/commands/send.ts';
@@ -319,13 +319,23 @@ describe('the channel on the event bus', () => {
     await bus(at);
     const worker = server(at, 'worker');
     await worker.ready;
+    await subscribed(at, 'worker', worker, 'lead');
     const id = newId();
     const dir = join(at.root, '.agents', 'send-drops', SESSION, 'worker');
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     writeFileSync(channelPushPath(dir, id), `${JSON.stringify({ v: 1, kind: 'channel-held', id, at: new Date().toISOString(), reason: 'typed' })}\n`, { flag: 'wx', mode: 0o600 });
     await deliver(at, 'lead', 'worker', 'held', { id } as Partial<RecordPayload>);
     await new Promise((r) => setTimeout(r, 400));
-    expect(worker.pushed).toHaveLength(0);
+    expect(worker.pushed.some((one) => one.id === id)).toBe(false);
+    const log = readFileSync(join(at.root, '.agents', 'team.log'), 'utf8');
+    const received = log.split('\n').filter(line => line.includes(`bus received ${id}`));
+    expect(received).toHaveLength(1);
+    expect(received[0]).toMatch(/^\d{4}-\d{2}-\d{2}T[^ ]+Z mcp channel \[worker\] bus received /);
+    expect(received[0]).toContain('marker=held');
+    expect(log).toContain('mcp channel [worker] bus subscription up');
+    const nudge = log.split('\n').find(line => line.includes(`bus nudge [worker] received ${id}`));
+    expect(nudge).toContain('channel_direct=1 channel_buffered=0 channel_catchup=0 channel_overflow=0');
+    expect(received[0]).not.toContain('admitted by');
   }, 10_000);
   test('a bus that comes back: the server re-subscribes on its own and pushes from events again', async () => {
     const at = place();

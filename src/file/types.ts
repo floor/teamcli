@@ -142,6 +142,10 @@ export type Seat = {
    * only when asked to resolve a launcher; otherwise the launch line is the command.
    */
   launcher?: string;
+  /** Opts a shipped launcher into this team's entity GitHub identity, independently of `account`. */
+  gitIdentity?: 'entity';
+  /** Use the CLI's permission default or explicitly select its bypass. Omitted keeps the launcher's policy. */
+  permissionMode?: 'default' | 'bypass';
   /** Overrides what a shipped launcher's role default gives the seat: `read` holds it to reads
    *  and `team`, `write` lets it write whatever its role. Omitted: the role decides (reviewer,
    *  tester and assistant read; every other role writes). */

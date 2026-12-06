@@ -436,7 +436,7 @@ describe('team usage', () => {
       {
         line: 3,
         message:
-          'session "acme-web" is not the default "acme" for this entity and project: kept as written; a drifted name is how a stale session gets reused',
+          'session "acme-web" is not the default "acme" for this team: kept as written; a drifted name is how a stale session gets reused',
       },
     ]);
   });
@@ -2755,38 +2755,29 @@ describe('team usage', () => {
     expect(seat.out).not.toContain('boathouse');
   });
 
-  test('a reading older than its own window shows no figure: the age and source print, and the advice says how to read a fresh one', async () => {
-    // Item 3: the owner's own row carried `100%` left and `in 0m`, read a day and more ago — a
-    // window instance that passed long before the report ran, printed as if it were the current
-    // one. The age and the source are the facts and print; the percentage and the reset belong to
-    // a window that has reset, so neither face shows them, and the advice says what would.
+  test('a reading older than its own window drops the row and leaves a fresh-reading note', async () => {
     withoutReadings();
     withState();
     mkdirSync(join(home, '.config', 'team', 'usage'), { recursive: true });
     writeFileSync(machineReadingsPath(home), `${JSON.stringify([{
       account: 'anthropic', window: 'session', left: 100, used: 0,
-      observedAt: NOW.getTime() - (97 * 60 + 35) * 60_000, resetsAt: NOW.getTime() + 30_000,
+      observedAt: NOW.getTime() - (697 * 60 + 35) * 60_000, resetsAt: NOW.getTime() + 30_000,
     }])}\n`);
     const out = await usageAt(root, OWNER);
     expect(out.code).toBe(0);
-    const line = out.out.split('\n').find((text) => /^anthropic\s+session/.test(text)) ?? '';
-    expect(line).toContain('no fresh reading');
-    expect(line).toContain('read 97h35m ago');
-    expect(line).not.toContain('100%');
-    expect(line).not.toContain('in 0m');
+    expect(out.out).not.toMatch(/^anthropic\s+session/m);
+    expect(out.out).not.toContain('697h35m');
     // The advice names the window and says how a fresh reading comes.
     expect(out.out).toContain('no fresh reading on anthropic (session)');
     expect(out.out).toContain('reads one on the next run');
-    // The JSON carries the same fact: the figure is null and `expired` says why.
     const doc = JSON.parse((await usageAt(root, OWNER, '--json')).out) as {
-      labs: { lab: string; accounts: { account: string; machine: { window: string | null; left: number | null; used: number | null; resetsIn: string | null; expired: boolean } }[] }[];
+      labs: { lab: string; accounts: { account: string; machine: { window: string | null; left: number | null } }[] }[];
+      quota: { labs: { lab: string; accounts: { windows: unknown[] }[] }[] };
     };
     const row = doc.labs.find((one) => one.lab === 'anthropic')?.accounts.find((one) => one.account === 'anthropic');
-    expect(row?.machine.expired).toBe(true);
-    expect(row?.machine.window).toBe('session');
+    expect(row?.machine.window).toBeNull();
     expect(row?.machine.left).toBeNull();
-    expect(row?.machine.used).toBeNull();
-    expect(row?.machine.resetsIn).toBeNull();
+    expect(doc.quota.labs.find((one) => one.lab === 'anthropic')?.accounts[0]?.windows).toEqual([]);
   });
 
   test('the RESERVE column prints only when a row has something in it, headers and cells together', async () => {

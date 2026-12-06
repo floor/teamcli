@@ -113,7 +113,35 @@ const ALLOWED: ReadonlyArray<{ literal: RegExp; why: string }> = [
   { literal: /^team migrate\$\{keepFile \? ' --keep-file' : ''\} --approval \$\{id\}$/, why: "migrate's replay line names the owner-seat door's --approval flag" },
   { literal: /^team migrate: owner-seat request \$\{id\} recorded; \$\{where\}\\n\$\{made\.text\}\\nwaiting for the signed approval\\n$/, why: "migrate shows the owner-seat card and waits for the signature" },
   { literal: /^--dry-run checks an answered request: pass --approval <request-id>$/, why: "batch's dry run names the owner-seat door's --approval flag" },
+  // `team register`'s owner-seat form of the re-attach: its invocation and its one refusal name
+  // the door's own flags.
+  { literal: /^--request (?:files a card and runs nothing: --dry-run belongs to --approval|and --approval ask for a re-attach: name the pane with --pane)$/, why: "register's invocation refusals name the owner-seat door's --request and --approval flags" },
+  { literal: /^--request and --approval ask the owner to re-attach a seat whose record lost its pane; \$\{why\}; nothing was asked$/, why: "register refuses the owner-seat form where there is no re-attach to ask for" },
+  // An answered request run again, the carried request's export, and the owner-seat form of a send
+  // grant: each names the door's own `--approval` flag or the `approvals` command.
+  { literal: /^run the command again with --approval \$\{id\}$/, why: "approvals answer's next step names the owner-seat door's --approval flag" },
+  { literal: /^team approvals export \$\{made\.record\.request_id\} --out <file>$/, why: "init's next step on a pinned machine names the approvals command that carries its request" },
+  { literal: /^--\$\{args\.values\.approval !== undefined \? 'approval' : 'reason'\} belongs to the owner-seat form of --send or a plain --client grant: /, why: "grant's invocation refusal names the owner-seat door's flags" },
+  { literal: /^\$\{pin\.why\}; no owner-seat approval is possible on this machine$/, why: "init's refusal where the pinned owner seat cannot be read: the owner's answer to one request" },
+  { literal: /^on this machine --execute writes the skeleton the owner approved; it takes no --restore or --from-archive$/, why: "init on a pinned machine: the owner's answer to one carried request, not an approval copy" },
+  // `team remote-main allow`: the owner's signed answer to one request, and its refusal id.
+  { literal: /^only the owner's signed answer allows a main orchestrator of another machine: run this with --request, then with --approval <id> once the owner answered$/, why: "remote-main allow names the owner-seat door's flags" },
+  { literal: /^remote-main\.approval-refused$/, why: "remote-main's owner-seat refusal id, a key in the JSON envelope" },
   { literal: /^--approval runs the recorded batch and takes no --do$/, why: "batch's --approval runs the recorded list and takes no further command" },
+  // `team forget`'s dry run and its unused-skeleton retirement (a placed lead's fresh proof admits
+  // it): both refuse the owner-seat door's flags by name.
+  { literal: /^--dry-run takes team names or ids and no approval or skeleton options$/, why: "forget's dry-run invocation refusal names the owner-seat door's flags it does not take" },
+  { literal: /^--unused-skeleton takes one team id and no approval flags$/, why: "forget's skeleton retirement refuses the owner-seat door's flags: the placed lead's proof admits it" },
+  // `team grant --placed-seat`: the owner's signed answer to one request, applied once. Its lines
+  // name the door's flags, the request id the grant id derives from, the answer file beside the
+  // request, and the refusals when that answer does not verify or the record cannot be written.
+  { literal: /^use --placed-seat <seat@team> --entity <entity> --ops <list\|all> \[--expires <ISO>\] with --dry-run, --request or --approval <id>$/, why: "the placed-seat grant's invocation line names the owner-seat door's flags" },
+  { literal: /^give an owner-seat approval id$/, why: "the placed-seat grant's --approval takes an owner-seat request id" },
+  { literal: /^use --request to ask the owner or --approval to apply an answered request$/, why: "the placed-seat grant names the owner-seat door's two forms" },
+  { literal: /^sg_\$\{approval\.slice\(3\)\}$/, why: "the placed-seat grant's id, derived from the owner-seat request id: a record name" },
+  { literal: /^\$\{approval\}\.seat-answer\.json$/, why: "the owner-seat answer's file name beside its request, never shown to a caller" },
+  { literal: /^the owner’s approval could not be verified against this machine’s grant authority$/, why: "the placed-seat grant refuses an owner answer that does not verify here" },
+  { literal: /^the grant record could not be written durably; retry the same approval$/, why: "the placed-seat grant's repair: rerun the same owner-seat request id" },
   // `approvals` and `init`'s two owner doors, in role words: only the owner revokes a standing
   // rule or changes an approval mode, and this call is refused. Neither tells the caller to
   // approve anything — both refuse it, and neither is a copy of the live file. Every live line

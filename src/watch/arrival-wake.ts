@@ -11,7 +11,7 @@
 // and a seat of any other CLI keeps its own window: neither wakes the watch.
 import { lstatSync, readdirSync, watch, type FSWatcher } from 'node:fs';
 import { join, sep } from 'node:path';
-import { readTeamConfig } from '../file/team-config.ts';
+import { readTeamConfigForMail } from '../file/team-config.ts';
 import { seatDropDir, sessionMailDir } from '../queue/mail-tree.ts';
 import { channelUnproven } from '../queue/resend.ts';
 import { messageKeyState } from '../store/keys.ts';
@@ -57,7 +57,7 @@ function realWatchFolder(folder: string, onName: (name: string) => void, onError
  *  channel is not proven now. Every unknown reads as no wake: the interval pass still runs. */
 export function arrivalWakes(root: string, session: string, home: string, seat: string, nowMs: number): boolean {
   try {
-    const loaded = readTeamConfig(root, { home });
+    const loaded = readTeamConfigForMail(root, { home });
     if (!loaded.ok || loaded.team.session !== session) return false;
     const declared = loaded.team.seats.find((one) => one.name === seat);
     if (declared === undefined || declared.cli !== 'claude-code' || declared.stopped || declared.human === true || declared.webhook !== undefined) return false;

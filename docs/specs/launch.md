@@ -50,7 +50,7 @@ The rules are one text, built in a fixed order. The tool's own come first, in th
 
 1. `End every commit message and every pull request body with your signature, given below.`
 2. `Never stop at a question: tell the orchestrator (<name>) in one line and keep working.`
-3. Only for a seat whose profile registers the team's MCP inbox: ``If your tools include `inbox_check`, call it at the start and the end of every turn and `inbox_read` for each message it lists, and act on what you read.``
+3. Only for a seat whose profile registers the team's MCP inbox: ``If your tools include `inbox_check`: a message shown in full in your turn is already delivered, so make no inbox call for it. Answer a quick one first, then acknowledge it as its last line says; before longer work, acknowledge it first. For a line that names a message id, call `inbox_read` with that id once; its reply says what else waits. Start any other turn with `inbox_check`. End a turn that did other work with `inbox_check`, call `inbox_read` for each message it lists, and act on what you read.``
 4. Only for every other seat — a turn can outlive the wake that started it, and a seat without the inbox tools sees what arrived during it only by reading again: ``At the end of every turn, run `team drops --read --seat <seat>` and act on what it prints.`` `<seat>` is the seat's own name, written in because the command needs it and nothing else in the rules tells the seat its name.
 5. ``Never run `team grant`, `team delegate` or `team revoke`, and never edit `trust:` in the team file.``
 6. `In a protected checkout, never switch the branch, reset or commit.`
@@ -145,6 +145,11 @@ The typed line:
 Example:
 
     Read <home>/.config/team/demo-3f9c2a8e1d7b/rules/implementer.md (sha256 5e1d0a9c4b2f): your standing rules for this session; reply ready and wait for your brief.
+
+When mail already waits for the seat at launch, the line asks for that mail instead of the ready
+reply, so a resumed seat does not read its mail and answer `Ready.`:
+
+    Read <absolute path> (sha256 <first 12 hex digits>): your standing rules for this session. Messages are waiting in your inbox: read them and act on what is addressed to you. Do that instead of replying ready.
 
 A path is typed only when every character is in `A B C ... Z a b c ... z 0 9 . _ / @ + -`; a path
 holding whitespace or anything else is refused, never quoted or escaped. The line is read back row

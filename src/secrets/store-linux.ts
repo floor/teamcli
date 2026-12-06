@@ -151,6 +151,10 @@ export function linuxSecretStore(options: SecretStoreOptions = {}): SecretStore 
   };
 
   const store: SecretStore = {
+    needsEntity(): boolean {
+      const file = storeFile();
+      return !file.ok && file.reason === NO_ENTITY;
+    },
     holds(asked: SecretName): boolean | null {
       // The encrypted file keeps every entry's name in the clear beside its encrypted value, so
       // presence is read from the file's own lines: nothing is decrypted and no value is held. An

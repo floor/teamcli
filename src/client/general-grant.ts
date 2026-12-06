@@ -21,11 +21,19 @@ export const GENERAL_GRANT_DOMAIN = 'team-general-grant-v1';
 // own-team lead admission does not make it a delegable general-grant operation.
 // git and gh act on GitHub with the entity's own token: a client holding a general grant is not
 // the entity's seat, so neither ever runs through a grant. queues changes the root's delivery
-// floor, whose state-changing verbs are the owner's alone: no general grant runs it. ping runs
+// floor: a grant runs only the verbs in GENERAL_QUEUES_VERBS, and a listed grant can never name
+// the command, so only a wildcard grant reaches them. ping runs
 // its sends as child commands in the caller's own environment, where no grant rides along, so a
 // grant never runs it either. names writes the entity's seat nicknames, an owner-level record
 // edit: no general grant runs it.
-export const GENERAL_REFUSED_COMMANDS: ReadonlySet<string> = new Set(['start', 'launchers', 'git', 'gh', 'queues', 'ping', 'names']);
+// alarms moves alarms between machines under this user's own ssh access and machine key: no grant
+// runs it. remote-main names the entity's main orchestrator of another machine: the owner's signed
+// answer writes that record, and its verbs are admitted by ssh, never by a grant.
+export const GENERAL_REFUSED_COMMANDS: ReadonlySet<string> = new Set(['start', 'launchers', 'git', 'gh', 'queues', 'ping', 'names', 'alarms', 'remote-main']);
+/** The `team queues` verbs a wildcard general grant admits. Without them a pinned machine, where
+ *  no terminal is the owner's, could never turn the delivery floor on. Each is either read-only or
+ *  guarded by activation's own proof. The rollback (`deactivate`) and `reader` stay the owner's. */
+export const GENERAL_QUEUES_VERBS: ReadonlySet<string> = new Set(['status', 'activate', 'prove']);
 // Every command's op: the first nine since 0.5.6, then (0.5.8) every other command the dispatcher's
 // general door admits, so a listed grant may name any of them. `abandon` is `down --abandon`'s.
 // A command added later is covered by the wildcard at once, and by name once it is listed here
@@ -35,10 +43,10 @@ export const GENERAL_REFUSED_COMMANDS: ReadonlySet<string> = new Set(['start', '
 export const GENERAL_OPS = [
   'config', 'restart', 'up', 'down', 'abandon', 'send', 'messages', 'reply', 'init',
   'ack', 'add', 'agents', 'analyse', 'answer', 'approvals', 'archive', 'ask-show', 'batch', 'brief', 'broker', 'bus', 'check', 'checkpoint', 'client',
-  'commits', 'daemon', 'delegate', 'development-mode', 'doctor', 'drops', 'fallback', 'feed', 'forget', 'grant', 'hold', 'import',
+  'commits', 'daemon', 'delegate', 'development-mode', 'doctor', 'drops', 'events', 'fallback', 'feed', 'forget', 'grant', 'hold', 'import',
   'issues', 'list', 'lock', 'mcp', 'migrate', 'next', 'order', 'owner-seat', 'pause', 'peek', 'plan', 'policy', 'pr', 'proc', 'projects',
   'queue', 'raise', 'register', 'release', 'reload', 'remove', 'rename', 'resume', 'revoke', 'route', 'seat', 'seats',
-  'sessions', 'settings', 'setup', 'show', 'status', 'swap', 'tempo', 'trace', 'unlock', 'usage', 'waits', 'watch', 'workflow', 'worktree',
+  'sessions', 'settings', 'setup', 'show', 'status', 'swap', 'tempo', 'trace', 'unlock', 'usage', 'wait', 'waits', 'watch', 'workflow', 'worktree',
 ] as const;
 export type GeneralOp = (typeof GENERAL_OPS)[number];
 /** Delegable ops, now and later, except those requiring an explicit name. Signed as literal `*`. */
@@ -378,6 +386,9 @@ export const OP_RELEASE_GROUPS: readonly { tag: string; at: string; ops: readonl
   // The existing v0.5.16 tag contains these routes, even though that version was not
   // published to npm. The tag remains their first measured dispatcher.
   { tag: 'v0.5.16', at: '2026-11-07T06:08:57+01:00', ops: ['analyse', 'checkpoint', 'show'] },
+  // First shipped by 0.5.25: v0.5.24's dispatcher has neither route. Set while preparing the
+  // release, before its tag exists, so `at` is its CHANGELOG date at the T23:59:59Z boundary.
+  { tag: 'v0.5.25', at: '2026-12-06T23:59:59Z', ops: ['events', 'wait'] },
 ];
 /** The first release that shipped each op, or null while no release ships it. */
 export const OP_FIRST_SHIPPED: Readonly<Record<GeneralOp, OpRelease | null>> = (() => {

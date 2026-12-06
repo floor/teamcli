@@ -143,15 +143,15 @@ export type DaemonRootState = {
   chores?: DaemonChoresState;
   /**
    * The daemon-start restore's reading while it has not run for this route: `stopped` while the
-   * session waits for the owner to attach it (the attach watch runs the pass then), `load` while
-   * the load guard holds it, `load-bound` once its retry bound was reached. Absent once the pass
-   * ran, and in older records. Display data: a malformed one is left out.
+   * session waits for the owner to attach it, `load` or `prerequisite` while the bounded retry
+   * waits, and `handoff` while a managed pane or its live route still needs proof. The
+   * `-bound` suffix means the retry limit was reached. Absent when settled and in older records.
    */
   restore?: DaemonRootRestore;
 };
 
 export type DaemonRootRestore = {
-  reason: 'stopped' | 'load' | 'load-bound';
+  reason: 'stopped' | 'load' | 'load-bound' | 'prerequisite' | 'prerequisite-bound' | 'handoff';
   since: string;
   detail?: string;
 };
@@ -210,6 +210,8 @@ export type DaemonState = {
    *  beside the version, so a reader can tell an install that changed either one from one that
    *  changed neither. Older records carry no field and read as null. */
   gitHead?: string | null;
+  /** Digest of the packaged program the daemon started with. */
+  buildId?: string;
   heartbeatAt: string;
   /** The whole seconds the `daemon.heartbeat` word resolved to when this record was written:
    *  the beat the loop actually runs. A daemon on an injected test beat, and every older record,
@@ -315,6 +317,7 @@ function stateOf(record: Record<string, unknown>): DaemonState | null {
     startedBy: record.startedBy as string,
     version: record.version as string,
     gitHead: typeof record.gitHead === 'string' && record.gitHead !== '' ? record.gitHead : null,
+    ...(typeof record.buildId === 'string' && /^[a-f0-9]{64}$/.test(record.buildId) ? { buildId: record.buildId } : {}),
     heartbeatAt: record.heartbeatAt as string,
     heartbeatSeconds:
       typeof record.heartbeatSeconds === 'number'
@@ -405,7 +408,8 @@ function rootsOf(raw: unknown): DaemonRootState[] | null {
 function restoreOf(raw: unknown): DaemonRootRestore | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const entry = raw as Record<string, unknown>;
-  if (entry.reason !== 'stopped' && entry.reason !== 'load' && entry.reason !== 'load-bound') return null;
+  if (entry.reason !== 'stopped' && entry.reason !== 'load' && entry.reason !== 'load-bound'
+    && entry.reason !== 'prerequisite' && entry.reason !== 'prerequisite-bound' && entry.reason !== 'handoff') return null;
   if (typeof entry.since !== 'string' || entry.since === '') return null;
   if (!(entry.detail === undefined || typeof entry.detail === 'string')) return null;
   return {

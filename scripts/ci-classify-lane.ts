@@ -89,11 +89,15 @@ export const CAREFUL_RULES: readonly LaneRule[] = [
   {
     name: 'core-entrypoints-and-state',
     patterns: exactFiles([
+      // Picks the runtime the installed command runs under.
+      'bin/team',
       'src/cli.ts',
       'src/client-cli.ts',
       'src/index.ts',
       'src/state.ts',
       'src/file-write.ts',
+      // Makes TeamCLI's own state and scratch folders at their mode; on Linux tightens one found group-writable.
+      'src/own-folder.ts',
       'src/caller.ts',
       // Places a sandboxed seat by the folders its confinement lets it write.
       'src/placement/confined.ts',
@@ -132,7 +136,12 @@ export const CAREFUL_RULES: readonly LaneRule[] = [
       'src/client',
       'src/config',
       'src/conformance',
+      // The seat wall: the Linux bwrap plan, its supervisor, the scratch launch and the walled
+      // seat's mail socket, which proves a connection's generation before delivery.
+      'src/containment',
       'src/daemon',
+      // The change feed: who may read it, and what each line carries.
+      'src/events',
       'src/file',
       // The send host: its effect guard, request scope, peer check and supervisor.
       'src/host',

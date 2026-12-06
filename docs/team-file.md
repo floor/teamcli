@@ -139,15 +139,10 @@ budgets:                      # the owner's: reserve or floor per account, marks
       sources: [status_line]  # the figure comes off Codex's status line
 ```
 
-- `session` names the herdr session; `--session` overrides it. The default is
-  `<entity>-<project>` for a team that sits in a project (`in_project:`) and is its namesake,
-  `<entity>-<project>-<team>` for one that is not — two teams of one project never share a
-  default — and `<entity>-<team>` (the team's name alone with no entity) for a team that is its
-  own project. An explicit `session:` still wins, and one that differs from the default draws a
-  one-line warning, because a name that drifts from its entity and project is how a stale
-  session gets reused. A team the registry already lists keeps its recorded session over any
-  default, so no default's move renames a live team; `team check` names the move and the
-  `session:` line that keeps the old name.
+- `session` names the herdr session and defaults to the team name. `--session` overrides it.
+  An admitted cold start moves a historical default once the old session is inactive and the new
+  name is unused. A session with unread mail or a grant scoped to its old name keeps that name.
+  Explicit custom names are preserved.
 - `in_project` names this team's home project, by the project's display name (one path
   segment, 128 characters at most), while `project:` keeps meaning the team's own name;
   `project_lead: true` beside it marks the team that leads its home project — one team per project,
@@ -239,7 +234,15 @@ Every launch also pins the profile's feature set, appended last as `-c features.
 every seat presents the same settings to the one background server they share.
 It adds `-a never -s danger-full-access`
 for unattended execution, plus `--no-daemon --no-alt-screen` for the captured pane mode,
-and checks login with `codex login status`. Rules go as a first message
+and `-c notice.hide_rate_limit_model_nudge=true` on the TUI's line alone, never on its managed
+app-server's start words: a best effort to keep Codex's "Approaching rate limits" model chooser
+away, not measured against a managed app-server. A line that sets the key itself, in any `-c` or
+`--config` spelling or inside a `notice={...}` table, keeps its own value. The app-server never
+gets the key: a `notice` table loses that field and keeps its others. When the chooser still shows,
+the watch does not answer it: the seat's lead is told once, with `2. Keep current model` as the
+recommended answer, even when the file turns `provider-error` or `out-of-tokens` off. `team check`
+gives the lead the same answer as the repair.
+It checks login with `codex login status`. Rules go as a first message
 only at an empty idle prompt; delivery is recorded after Codex starts working with the input
 empty again. Nothing writes a lab's config or an `AGENTS.md`. `/exit` is sent only to a free
 seat. Update and workspace-trust screens are reported and closed without input; the owner
@@ -302,11 +305,36 @@ is not a sandbox grant when it lies there; the seat is not moved to another fold
 that is the shared project root is refused: that grant would cover `.agents` and the checkout's
 git directory, and the repair is to give the seat its own worktree or clone. The launch also
 removes a leftover `[profiles.team-seat-<project>]` table when it writes the per-seat profile.
-A profile that cannot be written refuses the seat: nothing is launched without the sandbox, and
-the repair is to fix the sandbox file and launch the seat again. If Grok cannot apply its sandbox
-for a reason outside these grants, it may still run unsandboxed; the launch does not yet refuse
-that warning on screen.
-`extends = "workspace"` is written; what that preset itself grants is unmeasured.
+A profile that cannot be written refuses the seat. If Grok reports that it could not
+apply the sandbox, TeamCLI stops that launch before sending any input.
+
+On Linux, the launch also prepares and grants `.agents/seat-locks/<session>/`. A local
+`team send` or `team reply` takes the recipient's lock by creating a temporary token
+beside the lock and linking it into place. The grant covers that session's lock files,
+including its run lock. Other sessions and the parent lock folder stay outside the grant.
+
+The profile extends Grok's `workspace` preset and adds absolute `deny` entries for
+existing SSH and GPG paths, other CLI homes, cloud and package-manager credentials,
+age and SOPS material, owner-only TeamCLI records, peers' rules and mail, and
+peers' state and hook settings under `.agents`. Credential entries include Git's XDG store
+and the XDG files used by container tools, Helm, rclone, and uv. TeamCLI
+resolves path aliases without opening credential files. It leaves absent paths
+alone and keeps owner entries, including globs, when refreshing its own entries.
+When a generated deny would also hide a required path, the launch skips the
+entry and names the alias and its target.
+On Linux Grok needs bubblewrap for read denial. In a scratch-home probe, a path
+listed in both `deny` and `read_write` refused reads, writes, and renames. A deny
+on a parent would also cover its required children.
+
+The seat keeps its own rules, inbox, receipts, and message folder. TeamCLI's
+shared registries, runtime sockets, and `~/.config/team-key/messages.json` remain
+available for configuration, routing, and signed receipts. The approval key
+`~/.config/team-key/key.json` remains readable because approval verification
+currently opens the private key. Public-key verification is a separate migration.
+Grok's shared sign-in and session files in its resolved home also remain readable
+so that login, token refresh, and resume work. Operations that directly open a
+peer's mail or a denied credential file are blocked inside the sandbox.
+
 
 The Cursor profile is tested with CLI 2026.10.01 to 2026.10.22 (`cursor-agent`). The 2026.10.22
 captures are its ready, unsent and working screens; its dialog shapes are those captured at

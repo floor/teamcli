@@ -414,6 +414,20 @@
       "provenance": "constructed"
     },
     {
+      "file": "exit-typing/codex-exit-leftover-ansi.txt",
+      "cli": "codex",
+      "classify": "unsent",
+      "composer": "unsent",
+      "provenance": "capture"
+    },
+    {
+      "file": "exit-typing/codex-idle-agents-hint-ansi.txt",
+      "cli": "codex",
+      "classify": "idle",
+      "composer": "idle",
+      "provenance": "capture"
+    },
+    {
       "file": "codex/0.157.0/blank-middle.txt",
       "cli": "codex",
       "classify": "unsent",
@@ -1492,6 +1506,13 @@
       "provenance": "capture"
     },
     {
+      "file": "grok/1.0.92/permission-macos.txt",
+      "cli": "grok",
+      "classify": "permission",
+      "composer": "unknown",
+      "provenance": "capture"
+    },
+    {
       "file": "grok/1.0.77/welcome.txt",
       "cli": "grok",
       "classify": "idle",
@@ -2185,6 +2206,13 @@
       "provenance": "capture"
     },
     {
+      "file": "muse/1.4.25/restored-idle.txt",
+      "cli": "muse",
+      "classify": "idle",
+      "composer": "idle",
+      "provenance": "capture"
+    },
+    {
       "file": "claude-code/2.1.302/exit.txt",
       "cli": "claude-code",
       "classify": "unknown",
@@ -2444,6 +2472,20 @@
       "provenance": "capture"
     },
     {
+      "file": "codex/0.167.0/idle-no-context.txt",
+      "cli": "codex",
+      "classify": "idle",
+      "composer": "idle",
+      "provenance": "capture"
+    },
+    {
+      "file": "codex/0.167.0/exit-typed-no-context.txt",
+      "cli": "codex",
+      "classify": "unsent",
+      "composer": "unsent",
+      "provenance": "capture"
+    },
+    {
       "file": "codex/0.167.0/permission.txt",
       "cli": "codex",
       "classify": "permission",
@@ -2514,6 +2556,13 @@
       "provenance": "constructed"
     },
     {
+      "file": "antigravity/background-tasks-idle.txt",
+      "cli": "antigravity",
+      "classify": "idle",
+      "composer": "idle",
+      "provenance": "capture"
+    },
+    {
       "file": "claude-code/2.1.326/idle.txt",
       "cli": "claude-code",
       "classify": "idle",
@@ -2522,6 +2571,41 @@
     },
     {
       "file": "claude-code/2.1.326/unsent-typed.txt",
+      "cli": "claude-code",
+      "classify": "unsent",
+      "composer": "unsent",
+      "provenance": "capture"
+    },
+    {
+      "file": "claude-code/2.1.330/bypass-permissions.txt",
+      "cli": "claude-code",
+      "classify": "question",
+      "composer": "unknown",
+      "provenance": "capture"
+    },
+    {
+      "file": "claude-code/2.1.331/not-logged-in.txt",
+      "cli": "claude-code",
+      "classify": "login",
+      "composer": "idle",
+      "provenance": "capture"
+    },
+    {
+      "file": "claude-code/2.1.333/mail-queued.txt",
+      "cli": "claude-code",
+      "classify": "working",
+      "composer": "unsent",
+      "provenance": "capture"
+    },
+    {
+      "file": "claude-code/2.1.333/mail-settled.txt",
+      "cli": "claude-code",
+      "classify": "idle",
+      "composer": "idle",
+      "provenance": "capture"
+    },
+    {
+      "file": "claude-code/2.1.333/mail-staged.txt",
       "cli": "claude-code",
       "classify": "unsent",
       "composer": "unsent",
@@ -2558,6 +2642,132 @@
     {
       "file": "grok/1.0.88/idle-hint-ansi.txt",
       "cli": "grok",
+      "classify": "idle",
+      "composer": "idle",
+      "provenance": "capture"
+    },
+    {
+      "file": "grok/2.0.9/sign-in-method.txt",
+      "cli": "grok",
+      "classify": "login",
+      "composer": "unknown",
+      "provenance": "capture"
+    },
+    {
+      "file": "grok/help-improve-idle.txt",
+      "cli": "grok",
+      "classify": "vendor notice",
+      "composer": "unknown",
+      "provenance": "capture"
+    },
+    {
+      "file": "grok/linux-idle.txt",
+      "cli": "grok",
+      "classify": "idle",
+      "composer": "idle",
+      "provenance": "capture"
+    },
+    {
+      "file": "vibe/3.1.4/idle.txt",
+      "cli": "vibe",
+      "classify": "idle",
+      "composer": "idle",
+      "provenance": "capture"
+    },
+    {
+      "file": "vibe/3.1.4/idle-narrow.txt",
+      "cli": "vibe",
+      "classify": "idle",
+      "composer": "idle",
+      "provenance": "capture"
+    },
+    {
+      "file": "vibe/3.1.4/resumed-idle.txt",
+      "cli": "vibe",
+      "classify": "idle",
+      "composer": "idle",
+      "provenance": "capture"
+    },
+    {
+      "file": "vibe/3.1.4/unsent.txt",
+      "cli": "vibe",
+      "classify": "unsent",
+      "composer": "unsent",
+      "provenance": "capture"
+    },
+    {
+      "file": "vibe/3.1.4/unsent-narrow.txt",
+      "cli": "vibe",
+      "classify": "unsent",
+      "composer": "unsent",
+      "provenance": "capture"
+    },
+    {
+      "file": "vibe/3.1.4/unsent-wrapped.txt",
+      "cli": "vibe",
+      "classify": "unsent",
+      "composer": "unsent",
+      "provenance": "capture"
+    },
+    {
+      "file": "vibe/3.1.4/working.txt",
+      "cli": "vibe",
+      "classify": "working",
+      "composer": "idle",
+      "provenance": "capture"
+    },
+    {
+      "file": "vibe/3.1.4/working-command.txt",
+      "cli": "vibe",
+      "classify": "working",
+      "composer": "idle",
+      "provenance": "capture"
+    },
+    {
+      "file": "vibe/3.1.4/permission.txt",
+      "cli": "vibe",
+      "classify": "permission",
+      "composer": "unknown",
+      "provenance": "capture"
+    },
+    {
+      "file": "vibe/3.1.4/question.txt",
+      "cli": "vibe",
+      "classify": "question",
+      "composer": "unknown",
+      "provenance": "capture"
+    },
+    {
+      "file": "vibe/3.1.4/trust.txt",
+      "cli": "vibe",
+      "classify": "trust",
+      "composer": "unknown",
+      "provenance": "capture"
+    },
+    {
+      "file": "vibe/3.1.4/exit.txt",
+      "cli": "vibe",
+      "classify": "unknown",
+      "composer": "unknown",
+      "provenance": "capture"
+    },
+    {
+      "file": "cursor/2.0.9/live-idle.txt",
+      "cli": "cursor",
+      "classify": "idle",
+      "composer": "idle",
+      "provenance": "capture"
+    },
+    {
+      "file": "antigravity/1.5.23/live-idle.txt",
+      "cli": "antigravity",
+      "classify": "idle",
+      "composer": "idle",
+      "provenance": "capture"
+    },
+    {
+      "file": "muse/1.4.25/live-idle-ansi.txt",
+      "cli": "muse",
       "classify": "idle",
       "composer": "idle",
       "provenance": "capture"

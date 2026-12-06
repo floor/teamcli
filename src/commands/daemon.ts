@@ -24,6 +24,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { readArgs } from '../args.ts';
 import { callerOf, describeCaller, isOwner } from '../caller.ts';
+import { ownerMachinePinned } from '../client/owner-pin-path.ts';
 import { admitGeneral } from '../client/general-grant.ts';
 import { ownerRequestDoor } from '../client/owner-action-step.ts';
 import type { OwnerSeatKeyStore } from '../client/owner-seat.ts';
@@ -44,7 +45,7 @@ import { choresPhrase, failureAge, firstPassPhrases } from '../daemon/health_dis
 import { appendDaemonLog, startMachineDaemon, type MachineRootStatus, type StartMachineDaemonResult } from '../daemon/host.ts';
 import { daemonReaperAtStart, type ReaperRecord } from '../orphan-reaper.ts';
 import { DAEMON_LABEL, daemonLabel } from '../daemon/paths.ts';
-import { recordInstalledProgram } from '../daemon/runtime-entry.ts';
+import { readInstalledProgram, recordInstalledProgram } from '../daemon/runtime-entry.ts';
 import {
   migrateRuntimeHome,
   runtimeMigrationLines,
@@ -62,6 +63,7 @@ import {
   type ServiceManager,
   type ServicePlan,
   type ServiceProgram,
+  type ServiceRestartResult,
   type ServiceRuntime,
 } from '../daemon/service.ts';
 import type { DaemonHost } from '../send/daemon.ts';
@@ -76,7 +78,7 @@ import type { ReminderSpec } from '../reminder/run.ts';
 import { readRemindersState } from '../reminder/state.ts';
 import { reminderStatus, type ReminderReading } from '../reminder/status.ts';
 import { pidAlive } from '../state.ts';
-import { version as installedVersion, gitHead as installedGitHead } from '../version.ts';
+import { version as installedVersion, gitHead as installedGitHead, programBuildId } from '../version.ts';
 
 export const USAGE = `Usage: team daemon status [--json]
        team daemon run [--root <folder>] [--started-by <source>] [--presence] [--watch] [--send-server]
@@ -461,11 +463,13 @@ function localProgram(sources: DaemonCommandSources): { execPath: string; entry:
  * run never spends. The plan the answer was checked against is the one the run executes: nothing
  * is resolved again after the gate. No charter, no rule and no lead admits the daemon this way.
  */
-type DaemonGate = { kind: 'allowed'; spend: () => boolean; plan: DaemonPlan | null } | { kind: 'requested' } | { kind: 'refused' };
+type DaemonGate = { kind: 'allowed'; spend: () => boolean; plan: DaemonPlan | null; retainedOnly?: true } | { kind: 'requested' } | { kind: 'refused' };
 
 function daemonGate(io: Io, argv: readonly string[], sources: DaemonCommandSources, parsed: Parsed): DaemonGate {
   if (!parsed.request && parsed.approval === undefined) {
-    return ownerAllows(io, sources, parsed.json, parsed.verb) ? { kind: 'allowed', spend: () => true, plan: null } : { kind: 'refused' };
+    const allowed = ownerAllows(io, sources, parsed.json, parsed.verb, parsed.dryRun);
+    if (allowed === null) return { kind: 'refused' };
+    return { kind: 'allowed', spend: () => true, plan: null, ...(allowed === 'retained' ? { retainedOnly: true } : {}) };
   }
   const home = sources.home ?? homedir();
   const plan = daemonPlan(io, parsed, home, (targetHome) => installedOptIns(managerOf(sources), targetHome));
@@ -585,41 +589,44 @@ function daemonPlan(io: Io, parsed: Parsed, home: string, installedFor?: (target
   return { targetHome, realTargetHome, roots, words };
 }
 
-function ownerAllows(io: Io, sources: DaemonCommandSources, json: boolean, verb: string | undefined): boolean {
+function ownerAllows(io: Io, sources: DaemonCommandSources, json: boolean, verb: string | undefined, dryRun: boolean): 'normal' | 'retained' | null {
+  const home = sources.home ?? homedir();
   const caller = callerOf(io);
-  if (isOwner(caller)) return true;
+  if (isOwner(caller)) return 'normal';
   if ((verb === 'install' || verb === 'restart') && io.general !== undefined) {
     const verified = admitGeneral(
-      sources.home ?? homedir(),
+      home,
       io.general.grant,
       io.general.key,
       'daemon',
       null,
       sources.now?.() ?? new Date(),
     );
-    if (verified.ok) return true;
+    if (verified.ok) return 'normal';
     // The grant the run was admitted with no longer stands: say which check failed, in the
     // grant's own words, instead of describing the caller the door already answered.
     refuse(io, json, 'daemon', { id: 'daemon.grant-refused', message: verified.why, repair: null, rule: 'general-grant' });
-    return false;
+    return null;
   }
+  const retainedRestart = verb === 'restart' && ownerMachinePinned(home);
   const message = `only the owner, a general grant naming daemon, or a lead in development mode installs, restarts or removes the machine daemon; this call is ${describeCaller(caller)}`;
   const lift = devModeOwnerLiftAtCwd(io, {
     command: 'daemon',
     gate: verb ?? 'daemon',
     refusal: message,
-    ...(sources.home !== undefined ? { home: sources.home } : {}),
+    home,
     ...(sources.now !== undefined ? { now: sources.now() } : {}),
     // The placed operator may restart the daemon, under the lead-gates policy — and
     // nothing else here: install, uninstall and fault-watch stay the owner's or the lead's.
     admitsOperator: verb === 'restart',
+    ...(dryRun && retainedRestart ? { audit: 'later' } : {}),
   });
   if (lift !== null && lift.lifted) {
     io.stderr(`${lift.warning}\n`);
-    return true;
+    return retainedRestart ? 'retained' : 'normal';
   }
   refuse(io, json, 'daemon', { id: 'daemon.not-owner', message, repair: null, rule: 'owner-only' });
-  return false;
+  return null;
 }
 
 /** Whether two executable paths name the same file. A path that cannot be resolved is a
@@ -1241,15 +1248,12 @@ async function reportInstallFailure(
   });
 }
 
-/**
- * The restart's steps, in the neutral words the dry run prints before anything runs: the daemon
- * the manager holds under the installed unit is stopped, that same unit is loaded again with the
- * same bounded, growing retry an install gives a load, and nothing on disk changes.
- */
+/** The retained-unit restart steps described by the dry run. */
 const RESTART_STEPS: readonly string[] = [
-  'the daemon the system\'s service manager holds under the installed unit is stopped',
-  'that same unit is loaded again, offered again with a bounded, growing wait while the manager refuses',
-  'nothing is written: the definition, its checkouts and its opt-ins stay the last install\'s',
+  'an upgraded installed package refreshes the retained program entry when needed',
+  'the service manager is asked to restart the installed daemon',
+  'the daemon is checked after the attempt',
+  'the installed unit, its checkouts and its opt-ins stay the last install\'s',
 ];
 
 /** What an install says when the service manager stops this user's services at logout. */
@@ -1266,10 +1270,8 @@ function copyEntryOf(words: readonly string[] | null | undefined): string | null
 
 /**
  * Whether the installed unit runs an older copy than the installed program would make now, and
- * if so the refresh: the same program an install would write, with the unit's own `--presence`
- * and `--watch` and this run's roots. `current` when the copy is the installed program's (or
- * nothing can be compared: the plain restart runs), `refreshed` when an install replaced it,
- * `failed` when that install failed (it has already said why).
+ * if so refresh it. The pinned development-mode restart can only rebind the runtime entry
+ * to a copy of the package the install recorded. Other callers use the existing install path.
  */
 function refreshStaleCopy(
   manager: ServiceManager,
@@ -1277,45 +1279,95 @@ function refreshStaleCopy(
   parsed: Parsed,
   home: string,
   sources: DaemonCommandSources,
-): 'current' | 'refreshed' | 'failed' {
+  retainedOnly: boolean,
+): 'current' | { restarted: ServiceRestartResult } | { failure: string } {
   const words = manager.unit(home)?.programArguments ?? null;
-  const running = copyEntryOf(words);
-  const program = localProgram(sources);
-  if (words === null || running === null || program === null) return 'current';
-  const named = rootsOf({ ...parsed, roots: [] }, io, home, 'install');
-  if ('problem' in named) return 'current';
-  const fullProgram: ServiceProgram = {
-    ...program,
-    roots: named.roots,
-    ...(words.includes('--presence') ? { presence: true } : {}),
-    ...(words.includes('--watch') ? { watch: true } : {}),
-    ...(words.includes('--send-server') ? { sendServer: true } : {}),
-    ...(io.env.PATH !== undefined && io.env.PATH !== '' ? { path: io.env.PATH } : {}),
-  };
+  const running = retainedOnly ? copyEntryOf(words?.slice(1, 2)) : copyEntryOf(words);
+  if (words === null || running === null) return 'current';
+  let program = localProgram(sources);
+  if (retainedOnly) {
+    // The restart uses the package the install recorded, never the seat's running CLI or PATH.
+    const installed = readInstalledProgram(home);
+    if (installed === null || words[0] === undefined) {
+      return { failure: 'the installed daemon package could not be identified for a runtime refresh' };
+    }
+    const runtime = programRuntime(installed.entry);
+    if (runtime !== undefined && runtime.root !== installed.root) {
+      return { failure: 'the installed daemon package no longer matches the recorded package root' };
+    }
+    program = { entry: installed.entry, execPath: words[0], ...(runtime === undefined ? {} : { runtime }) };
+  }
+  if (program === null) return 'current';
+  let fullProgram: ServiceProgram = { ...program, roots: [] };
+  if (!retainedOnly) {
+    const named = rootsOf({ ...parsed, roots: [] }, io, home, 'install');
+    if ('problem' in named) return 'current';
+    fullProgram = {
+      ...program,
+      roots: named.roots,
+      ...(words.includes('--presence') ? { presence: true } : {}),
+      ...(words.includes('--watch') ? { watch: true } : {}),
+      ...(words.includes('--send-server') ? { sendServer: true } : {}),
+      ...(io.env.PATH !== undefined && io.env.PATH !== '' ? { path: io.env.PATH } : {}),
+    };
+  }
   let planned: string | null;
   try {
     planned = copyEntryOf(manager.plan(home, fullProgram).program);
-  } catch {
-    return 'current';
+  } catch (error) {
+    return retainedOnly
+      ? { failure: `the installed daemon package could not be prepared for a runtime refresh: ${error instanceof Error ? error.message : String(error)}` }
+      : 'current';
   }
   if (planned === null || planned === running) return 'current';
-  const installed = manager.install(home, fullProgram);
-  if (installed.ok) return 'refreshed';
+  if (retainedOnly && manager.refreshRuntime === undefined) {
+    return { failure: 'the service manager cannot refresh just the retained runtime entry' };
+  }
+  const installed = retainedOnly ? manager.refreshRuntime!(home, fullProgram) : manager.install(home, fullProgram);
+  if (installed.ok) {
+    return { restarted: {
+      ok: true, unitPath: installed.unitPath,
+      undo: () => {
+        if (!retainedOnly) return manager.restart(home);
+        const undo = installed.undo?.();
+        if (undo === undefined) {
+          return { ok: false, reason: 'refused', why: 'the service manager did not provide a runtime rollback', detail: null };
+        }
+        return undo.outcome === 'restored'
+          ? { ok: true, unitPath: installed.unitPath, undo: () => manager.restart(home) }
+          : { ok: false, reason: 'refused', why: undo.why, detail: undo.detail };
+      },
+    } };
+  }
   appendDaemonLog(home, `restart: refreshing the runtime copy failed: ${installed.detail ?? installed.why}`, sources.now?.() ?? new Date());
-  refuse(io, parsed.json, 'daemon', {
-    id: 'daemon.restart-refresh-failed',
-    message: `the installed program changed and its runtime copy could not be refreshed: ${installed.why}`,
-    repair: RESTART_REPAIR,
-  });
-  return 'failed';
+  return { failure: `the installed program changed and its runtime copy could not be refreshed: ${installed.why}` };
+}
+
+/** A refused manager request is not evidence that the earlier daemon went away. Read the
+ * socket health once and use the manager's live PID as evidence when the socket cannot answer. */
+async function restartFailureState(
+  home: string, sources: DaemonCommandSources, manager: ServiceManager, failure: string,
+): Promise<{ message: string; repair: string | null; plain?: string }> {
+  const reading = await (sources.health ?? daemonHealth)(home, { timeoutMs: 500 }).catch(() => null);
+  if (reading?.state === 'running' && reading.probe.state === 'answered') {
+    return { message: `${failure}; a daemon is running and answers`, repair: null };
+  }
+  if (reading?.state === 'running' || managerProcessAlive(manager, home)) {
+    return { message: `${failure}; a daemon process is running but its health probe has not answered`, repair: null };
+  }
+  if (reading?.state !== 'not-running') {
+    return { message: `${failure}; the daemon state could not be confirmed`, repair: 'run \`team daemon status\` to check the daemon' };
+  }
+  const message = `${failure}; no daemon is running`;
+  return { message, repair: RESTART_REPAIR, plain: `${message}; ${RESTART_REPAIR} to start a daemon again` };
 }
 
 /**
  * `team daemon restart`: stops the daemon the service manager holds under the installed unit and
- * loads that same unit again, writing nothing. Success is reported only after the restarted
+ * loads that same unit again, refreshing an older runtime copy when needed. Success is reported only after the restarted
  * daemon answers the machine socket; one that does not is undone — stopped, and the installed
  * unit offered again — and the restart is reported as undone only after the daemon it started
- * answers. Exits 1 with the repair whenever it leaves no daemon running.
+ * answers. A failed request reports the daemon state observed after that attempt.
  */
 async function restartInstalled(
   manager: ServiceManager,
@@ -1323,6 +1375,7 @@ async function restartInstalled(
   parsed: Parsed,
   home: string,
   sources: DaemonCommandSources,
+  retainedOnly = false,
 ): Promise<number> {
   if (parsed.dryRun) {
     if (parsed.json) {
@@ -1347,33 +1400,26 @@ async function restartInstalled(
   // old copy: the new code never reaches the daemon (seen 2026-11-12: a day of builds that a
   // restart never loaded). The restart then refreshes the copy as an install does, with the
   // installed unit's own opt-ins (`--presence`, `--watch`) and roots, and reports that it did.
-  const refreshed = refreshStaleCopy(manager, io, parsed, home, sources);
-  if (refreshed === 'failed') {
+  const refreshed = refreshStaleCopy(manager, io, parsed, home, sources, retainedOnly);
+  if (refreshed !== 'current' && 'failure' in refreshed) {
+    refuse(io, parsed.json, 'daemon', {
+      id: 'daemon.restart-refresh-failed',
+      ...await restartFailureState(home, sources, manager, refreshed.failure),
+    });
     // exit: daemon.restart-refresh-failed
     return 1;
   }
-  const restarted = refreshed === 'refreshed'
-    ? { ok: true as const, unitPath: manager.unitPath(home), undo: () => manager.restart(home) }
-    : manager.restart(home);
-  if (refreshed === 'refreshed' && !parsed.json) io.stdout('team daemon: the installed program changed since the last install; its runtime copy was refreshed\n');
+  const restarted = refreshed === 'current' ? manager.restart(home) : refreshed.restarted;
+  if (refreshed !== 'current' && !parsed.json) io.stdout('team daemon: the installed program changed since the last install; its runtime copy was refreshed\n');
   if (!restarted.ok) {
     appendDaemonLog(home, `restart: ${restarted.detail ?? restarted.why}`, sources.now?.() ?? new Date());
+    const observed = await restartFailureState(home, sources, manager, restarted.why);
     if (restarted.reason === 'not-installed') {
-      refuse(io, parsed.json, 'daemon', {
-        id: 'daemon.not-installed',
-        message: restarted.why,
-        repair: RESTART_REPAIR,
-      });
+      refuse(io, parsed.json, 'daemon', { id: 'daemon.not-installed', ...observed });
       // exit: daemon.not-installed
       return 1;
     }
-    const why = `${restarted.why}; no daemon is running`;
-    refuse(io, parsed.json, 'daemon', {
-      id: 'daemon.restart-failed',
-      message: why,
-      repair: RESTART_REPAIR,
-      plain: `${why}; ${RESTART_REPAIR} to start a daemon again`,
-    });
+    refuse(io, parsed.json, 'daemon', { id: 'daemon.restart-failed', ...observed });
     // exit: daemon.restart-failed
     return 1;
   }
@@ -1394,7 +1440,7 @@ async function restartInstalled(
         restarted: true,
         starting: true,
         unit_path: restarted.unitPath,
-        ...(refreshed === 'refreshed' ? { refreshed: true } : {}),
+        ...(refreshed !== 'current' ? { refreshed: true } : {}),
       });
     } else {
       io.stdout('team daemon: restarted; the daemon is alive and still starting (it has not answered yet); `team daemon status` shows when it does\n');
@@ -1410,7 +1456,7 @@ async function restartInstalled(
         dry_run: false,
         restarted: true,
         unit_path: restarted.unitPath,
-        ...(refreshed === 'refreshed' ? { refreshed: true } : {}),
+        ...(refreshed !== 'current' ? { refreshed: true } : {}),
       });
     } else {
       io.stdout('team daemon: restarted; the system\'s service manager runs the installed unit again\n');
@@ -1420,7 +1466,7 @@ async function restartInstalled(
   }
   appendDaemonLog(home, 'restart: the restarted daemon did not answer the health probe', sources.now?.() ?? new Date());
   const undone = restarted.undo();
-  if (undone.ok && (await daemonAnswers(home, sources, { waits: COLD_START_WAIT_MS })).answered) {
+  if (undone.ok && (await daemonAnswers(home, sources, { waits: COLD_START_WAIT_MS, manager })).answered) {
     refuse(io, parsed.json, 'daemon', {
       id: 'daemon.restart-rolled-back',
       message: 'the restarted daemon did not answer the health probe; the installed unit was started again and its daemon answers',
@@ -1430,13 +1476,11 @@ async function restartInstalled(
     return 1;
   }
   const message = undone.ok
-    ? 'the restarted daemon did not answer the health probe, and the daemon started again did not answer either; no daemon is running'
-    : `the restarted daemon did not answer the health probe, and the installed daemon could not be started again: ${undone.why}; no daemon is running`;
+    ? 'the restarted daemon did not answer the health probe, and the daemon started again did not answer either'
+    : `the restarted daemon did not answer the health probe, and the installed daemon could not be started again: ${undone.why}`;
   refuse(io, parsed.json, 'daemon', {
     id: 'daemon.restart-rollback-failed',
-    message,
-    repair: RESTART_REPAIR,
-    plain: `${message}; ${RESTART_REPAIR} to start a daemon again`,
+    ...await restartFailureState(home, sources, manager, message),
   });
   // exit: daemon.restart-rollback-failed
   return 1;
@@ -1643,6 +1687,7 @@ export async function runDaemon(argv: string[], rawIo: Io, sources: DaemonComman
       reminderHosted: hosted,
       version: sources.version ?? installedVersion(),
       gitHead: sources.gitHead === undefined ? installedGitHead() : sources.gitHead,
+      buildId: programBuildId(sources.program?.entry ?? process.argv[1] ?? ''),
       onFatal: (why: string) => {
         fatalWhy = why;
         endRun?.();
@@ -1700,6 +1745,16 @@ export async function runDaemon(argv: string[], rawIo: Io, sources: DaemonComman
           log: (line) => appendDaemonLog(home, line, sources.now?.() ?? new Date()),
         })
       : null;
+    // Alarms kept on another machine for an entity orchestrator here, pulled while an
+    // entity names that machine in its alarm-sources policy. Nothing runs without one.
+    const alarmPull = await import('../daemon/alarm-pull.ts');
+    const alarmPuller = alarmPull.startAlarmPuller({
+      configured: () => alarmPull.alarmPullConfigured(home, sources.now?.() ?? new Date()),
+      pull: alarmPull.realAlarmPull(home),
+      log: (line) => appendDaemonLog(home, line, sources.now?.() ?? new Date()),
+    });
+    const { startConfiguredLeadLink } = await import('../daemon/lead-link.ts');
+    const leadLink = startConfiguredLeadLink(home, (line) => appendDaemonLog(home, line, sources.now?.() ?? new Date()));
     let disarm = (): void => {};
     if (fatalWhy === null) {
       await new Promise<void>((settle) => {
@@ -1710,6 +1765,8 @@ export async function runDaemon(argv: string[], rawIo: Io, sources: DaemonComman
       io.stderr(`team daemon: ${fatalWhy}\n`);
     }
     disarm();
+    alarmPuller.stop();
+    leadLink?.stop();
     await sendServer?.stop();
     await machine.close();
     appendDaemonLog(home, 'daemon stopped', sources.now?.() ?? new Date());
@@ -1761,7 +1818,7 @@ export async function runDaemon(argv: string[], rawIo: Io, sources: DaemonComman
   }
 
   if (parsed.verb === 'restart') {
-    return await restartInstalled(manager, io, parsed, home, sources);
+    return await restartInstalled(manager, io, parsed, home, sources, gate.retainedOnly);
   }
 
   let targetHome = answeredPlan === null ? home : answeredPlan.targetHome;

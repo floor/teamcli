@@ -1,9 +1,7 @@
-import { spawnSync } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { mkdirSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
-import { syncChildTimeout } from '../child.ts';
 import { notInForce } from '../approve/approval.ts';
 import { unverifiedRecordSentence } from '../approve/unverified-record.ts';
 import { devModeState } from '../dev_mode.ts';
@@ -24,7 +22,7 @@ import { pullSession } from '../send/session-cli.ts';
 import { emptySession, readState, withLock, writeAtomic, STATE_FILE, type State } from '../state.ts';
 import { approvalStanding, findStore, readApproval, type Standing } from '../store/store.ts';
 import { fillPattern, publicNameHit, realLanding, taskProblem } from '../worktree/place.ts';
-import { hostedCommit } from '../host/request-scope.ts';
+import { firstLine, git, listedWorktree, publishedBranch, realSetup, runSetup, startPoint, unpublishedCommits, worktreeStatus } from '../worktree/git.ts';
 
 // What the command reads from outside the process, so a test can point the approval store elsewhere.
 export type WorktreeSources = {
@@ -43,23 +41,21 @@ export const realSources: WorktreeSources = {
   now: () => new Date(),
 };
 
-type Run = { code: number; stdout: string; stderr: string };
-
 export const USAGE = `Usage: team worktree new <task> [--kind <kind>] [--seat <name>] [--session <name>] [--file <path>] [--json]
        team worktree list [--session <name>] [--file <path>] [--json]
        team worktree pull <task> --remote-session <id> [--seat <name>] [--session <name>] [--file <path>] [--json]
-       team worktree remove <task> [--branch <name>] [--session <name>] [--file <path>] [--json]
+       team worktree remove <task> [--dry-run] [--branch <name>] [--session <name>] [--file <path>] [--json]
 Ignored files in the worktree are deleted with it.
 A pull runs the seat CLI's own pull call in the worktree; it commits, pushes and creates no branch.
 
-Exits 0 when the worktree is created, listed, pulled into, or removed, 1 when the operation is refused or fails, 2 when the invocation or team file can't be read.
+Exits 0 when the worktree is created, listed, pulled into, or removed or a dry run is printed, 1 when the operation is refused or fails, 2 when the invocation or team file can't be read.
 `;
 
 export const worktree: Command = (argv, io) => runWorktree(argv, io, realSources);
 export default worktree;
 
 export async function runWorktree(argv: string[], io: Io, sources: WorktreeSources = realSources): Promise<number> {
-  const args = readArgs(argv, ['kind', 'seat', 'session', 'file', 'branch', 'remote-session'], ['json']);
+  const args = readArgs(argv, ['kind', 'seat', 'session', 'file', 'branch', 'remote-session'], ['json', 'dry-run']);
   // Read from the raw argv before the parser runs: a bad option before `--json`, or a
   // malformed `--json=<value>`, still asks for the structured refusal.
   const json = hasJsonFlag(argv);
@@ -104,6 +100,11 @@ export async function runWorktree(argv: string[], io: Io, sources: WorktreeSourc
   if ((sub === 'remove' || sub === 'list') && (args.values.kind || args.values.seat)) {
     refuse(io, json, 'worktree', { id: 'worktree.remove-flags', message: `${sub} takes no --kind or --seat`, repair: null, usage: USAGE });
     // exit: worktree.remove-flags
+    return 2;
+  }
+  const dry = args.flags.has('dry-run');
+  if (sub !== 'remove' && dry) {
+    refuse(io, json, 'worktree', { id: 'worktree.invocation', message: `${sub} takes no --dry-run`, repair: null, usage: USAGE });
     return 2;
   }
   if (sub !== 'remove' && args.values.branch !== undefined) {
@@ -261,7 +262,7 @@ export async function runWorktree(argv: string[], io: Io, sources: WorktreeSourc
   const named = task ?? '';
   if (sub === 'new') return create(io, json, sources, reading, root, dir, session, named, args.values.kind, args.values.seat, who);
   if (sub === 'pull') return pullWorktree(io, json, sources, reading, root, dir, session, named, remoteSession ?? '', args.values.seat, who);
-  return removeWorktree(io, json, sources, reading, root, dir, session, named, args.values.branch, who);
+  return removeWorktree(io, json, sources, reading, root, dir, session, named, args.values.branch, who, dry);
 }
 
 /** The row of a team-file problem: the two load failures `load.ts` writes are named, the rest
@@ -497,13 +498,13 @@ function create(
 
 /** The `team.worktree` action envelope, or the same line under the context line. */
 function action(
-  io: Io, json: boolean, team: Pick<TeamFile, 'project'>, session: string, status: 'created' | 'removed' | 'record-gone',
+  io: Io, json: boolean, team: Pick<TeamFile, 'project'>, session: string, status: 'created' | 'removed' | 'record-gone' | 'dry-run',
   actionSummary: string, name: 'new' | 'remove', task: string, branch: string, path: string,
 ): void {
   if (json) {
     writeJson(io, 'team.worktree', {
       format: 1 as const,
-      dry_run: false,
+      dry_run: status === 'dry-run',
       status,
       action_summary: actionSummary,
       project: team.project,
@@ -520,7 +521,7 @@ function action(
 
 export function removeWorktree(
   io: Io, json: boolean, sources: WorktreeSources, team: TeamFile, root: string, dir: string, session: string, task: string,
-  branch: string | undefined, who: string,
+  branch: string | undefined, who: string, dry = false,
 ): number {
   const named = taskProblem(task);
   if (named) {
@@ -529,7 +530,7 @@ export function removeWorktree(
     return 1;
   }
   let refused: { id: string; message: string } | null = null;
-  const removed = withLock(dir, () => {
+  const removal = (): false | { gone: boolean; branch: string; path: string } => {
     const state = readState(dir);
     const found = findWorktree(state, task, session);
     if (!found) {
@@ -551,12 +552,14 @@ export function removeWorktree(
     const record = found.record;
     const absolute = resolve(root, record.path);
     if (!existsSync(absolute)) {
-      git(root, ['worktree', 'prune']);
-      delete found.session.worktrees[task];
-      writeAtomic(join(dir, STATE_FILE), `${JSON.stringify(state, null, 2)}\n`);
+      if (!dry) {
+        git(root, ['worktree', 'prune']);
+        delete found.session.worktrees[task];
+        writeAtomic(join(dir, STATE_FILE), `${JSON.stringify(state, null, 2)}\n`);
+      }
       return { gone: true, branch: record.branch, path: record.path };
     }
-    const porcelain = git(absolute, ['status', '--porcelain']);
+    const porcelain = worktreeStatus(absolute);
     if (porcelain.code !== 0) {
       refused = { id: 'worktree.unreadable', message: `couldn't read the worktree: ${firstLine(porcelain.stderr)}` };
       return false;
@@ -579,7 +582,8 @@ export function removeWorktree(
     // unpublished, and the one the message names as kept. The list has no branch for a detached
     // HEAD, and none at all for a folder it does not name; the record's branch stands for it
     // then, as it always did. `--branch` asserts the name and refuses on any other.
-    const real = listedBranch(root, absolute) ?? record.branch;
+    const listed = listedWorktree(root, absolute);
+    const real = listed?.branch ?? record.branch;
     if (branch !== undefined && branch !== real) {
       refused = {
         id: 'worktree.remove-branch',
@@ -587,10 +591,19 @@ export function removeWorktree(
       };
       return false;
     }
-    const unpublished = commitsOnNoRemote(root, absolute, real, team.workspace.base);
+    const commits = unpublishedCommits(root, absolute, ['HEAD', `refs/heads/${real}`], team.workspace.base);
+    const unpublished = commits.ok ? commits.commits : [`couldn't list commits: ${commits.why}`];
     if (unpublished.length) {
       refused = { id: 'worktree.unpublished', message: `commits on no remote branch:\n${list(unpublished)}` };
       return false;
+    }
+    if (dry) {
+      if (listed === null || listed.locked) {
+        const problem = listed === null ? 'is not registered by Git here' : 'is locked in Git';
+        refused = { id: 'worktree.remove-failed', message: `the worktree ${problem}; nothing was removed` };
+        return false;
+      }
+      return { gone: false, branch: real, path: record.path };
     }
     const gone = git(root, ['worktree', 'remove', absolute]);
     if (gone.code !== 0) {
@@ -600,7 +613,8 @@ export function removeWorktree(
     delete found.session.worktrees[task];
     writeAtomic(join(dir, STATE_FILE), `${JSON.stringify(state, null, 2)}\n`);
     return { gone: false, branch: real, path: record.path };
-  });
+  };
+  const removed = dry ? removal() : withLock(dir, removal);
   if (refused || removed === false) {
     const failure = refused ?? { id: 'worktree.remove-failed', message: 'nothing was removed' };
     refuse(io, json, 'worktree', { id: failure.id, message: failure.message, repair: null });
@@ -613,6 +627,14 @@ export function removeWorktree(
     // exit: worktree.unpublished
     // exit: worktree.remove-failed
     return 1;
+  }
+  if (dry) {
+    const plan = removed.gone
+      ? `would remove the record of ${task}; its folder is already gone. Would keep branch ${removed.branch}.`
+      : `would remove ${task} at ${removed.path}; would keep branch ${removed.branch}. Ignored files would be deleted with the worktree.`;
+    action(io, json, team, session, 'dry-run', plan, 'remove', task, removed.branch, removed.path);
+    // exit: worktree.removal-dry-run
+    return 0;
   }
   if (removed.gone) {
     logLine(dir, 'worktree remove', who, `removed the record of ${task}; its folder was already gone`, sources.now());
@@ -793,127 +815,6 @@ function seatInTask(state: State, task: string): string | null {
     }
   }
   return null;
-}
-
-// The commit the new branch starts from: the base's upstream after a fetch, or the local base
-// when the base has no upstream. A failed fetch creates nothing.
-type StartPoint =
-  | { ref: string; note?: string }
-  | { error: string; id: 'worktree.base' | 'worktree.tracking' | 'worktree.fetch' };
-
-function startPoint(root: string, base: string): StartPoint {
-  const local = git(root, ['rev-parse', '--verify', '--quiet', `refs/heads/${base}`]);
-  if (local.code !== 0) {
-    return { error: `workspace.base ${JSON.stringify(base)} is not a branch here; nothing was created`, id: 'worktree.base' };
-  }
-  const upstream = git(root, ['rev-parse', '--abbrev-ref', `${base}@{upstream}`]);
-  if (upstream.code !== 0) {
-    return { ref: base, note: `base ${base} has no upstream, so the worktree starts from the local branch` };
-  }
-  const remote = upstream.stdout.trim();
-  const slash = remote.indexOf('/');
-  if (slash <= 0) {
-    return {
-      error: `base ${base} tracks ${JSON.stringify(remote)}, which isn't a remote branch; nothing was created`,
-      id: 'worktree.tracking',
-    };
-  }
-  const fetched = git(root, ['fetch', '--quiet', remote.slice(0, slash), remote.slice(slash + 1)]);
-  if (fetched.code !== 0) {
-    return {
-      error: `couldn't fetch ${remote}: ${firstLine(fetched.stderr || fetched.stdout) || 'fetch failed'}. Nothing was created.`,
-      id: 'worktree.fetch',
-    };
-  }
-  return { ref: remote };
-}
-
-// The branch a worktree is on, as git's own list answers it: the entry whose folder is this one,
-// and its ref. `null` is the list's answer that the folder's HEAD is detached, `undefined` that
-// the list does not name the folder; the caller falls back to the record's branch for both.
-function listedBranch(root: string, absolute: string): string | null | undefined {
-  const listed = git(root, ['worktree', 'list', '--porcelain']);
-  if (listed.code !== 0) return undefined;
-  const want = realPath(absolute);
-  for (const block of listed.stdout.split('\n\n')) {
-    const lines = block.split('\n').filter((line) => line !== '');
-    const head = lines[0] ?? '';
-    if (!head.startsWith('worktree ') || realPath(head.slice('worktree '.length)) !== want) continue;
-    const ref = lines.find((line) => line.startsWith('branch '));
-    if (!ref) return null;
-    const name = ref.slice('branch '.length);
-    return name.startsWith('refs/heads/') ? name.slice('refs/heads/'.length) : null;
-  }
-  return undefined;
-}
-
-function realPath(path: string): string {
-  try {
-    return realpathSync(path);
-  } catch {
-    return resolve(path);
-  }
-}
-
-// The worktree's branch and whatever HEAD it has checked out. A detached HEAD, or another
-// branch, is not that branch; removing the folder drops that reflog, so a commit that lives
-// only there is named and the folder stays. With no remote-tracking refs, unpublished means
-// not in the base.
-function commitsOnNoRemote(root: string, worktree: string, branch: string, base: string | null): string[] {
-  const remotes = git(root, ['for-each-ref', '--format=%(refname)', 'refs/remotes']);
-  const args = remotes.stdout.trim()
-    ? ['rev-list', '--oneline', 'HEAD', branch, '--not', '--remotes']
-    : ['rev-list', '--oneline', 'HEAD', branch, '--not', base ?? 'HEAD'];
-  const listed = git(worktree, args);
-  if (listed.code !== 0) return [`couldn't list commits: ${firstLine(listed.stderr)}`];
-  return listed.stdout.split('\n').filter((line) => line !== '');
-}
-
-function realSetup(cwd: string, command: string): number {
-  hostedCommit('node:child_process.spawnSync');
-  const result = spawnSync('sh', ['-c', command], {
-    cwd,
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-    timeout: syncChildTimeout(60_000),
-  });
-  return result.error ? 1 : (result.status ?? 1);
-}
-
-function runSetup(
-  cwd: string, commands: string[], setup: (cwd: string, command: string) => number,
-): { ok: true } | { ok: false; at: number } {
-  for (let i = 0; i < commands.length; i++) {
-    const command = commands[i] as string;
-    if (setup(cwd, command) !== 0) return { ok: false, at: i + 1 };
-  }
-  return { ok: true };
-}
-
-function publishedBranch(root: string, branch: string): string | null {
-  const listed = git(root, ['for-each-ref', '--format=%(refname:short)', 'refs/remotes']);
-  for (const ref of listed.stdout.split('\n')) {
-    const slash = ref.indexOf('/');
-    if (slash > 0 && ref.slice(slash + 1) === branch) return ref;
-  }
-  return null;
-}
-
-function git(cwd: string, args: string[]): Run {
-  hostedCommit('node:child_process.spawnSync');
-  const result = spawnSync('git', args, {
-    cwd,
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-    timeout: syncChildTimeout(30_000),
-    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
-  });
-  const stderr = (result.stderr ?? '') !== '' ? (result.stderr ?? '') : (result.error?.message ?? '');
-  return { code: result.error ? 1 : (result.status ?? 1), stdout: result.stdout ?? '', stderr };
-}
-
-function firstLine(text: string): string {
-  return text.trim().split('\n')[0] ?? '';
 }
 
 function list(lines: string[]): string {

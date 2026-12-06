@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { stopIoFor } from './helpers/stop-io.ts';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -194,7 +195,7 @@ describe('a shared label', () => {
 });
 
 describe('down and remove with one label on two seats', () => {
-  test('down types into each seat\'s own pane', async () => {
+  test('down stops each seat in its own pane', async () => {
     const root = mkdtempSync(join(tmpdir(), 'team-shared-down-'));
     mkdirSync(join(root, '.agents'));
     const file = join(root, '.agents', 'team.yaml');
@@ -229,7 +230,7 @@ describe('down and remove with one label on two seats', () => {
       status: () => 'idle',
       foreground: () => ['claude'],
       launch: {
-        typeText: (_session, pane, text) => { typed.push(text); panes.push(pane); boxes.set(pane, claudeBox(text)); return true; },
+        typeText: (_session, pane, text) => { typed.push(text); boxes.set(pane, claudeBox(text)); return true; },
         sendKey: () => true,
         pressEnter: (_session, pane) => { boxes.set(pane, claudeBox('')); return true; },
         agentPanes: () => [],
@@ -237,6 +238,11 @@ describe('down and remove with one label on two seats', () => {
         stopSession: () => false,
         deleteSession: () => false,
         kill: () => false,
+        // The stop types nothing: each seat's own CLI, on its own pane, is signalled.
+        stopIo: stopIoFor(join(root, '.agents'), {
+          running: (pane) => !panes.includes(pane),
+          end: (pane) => { panes.push(pane); },
+        }),
         sleep: async () => {},
         now: () => new Date(0),
       },
@@ -246,10 +252,10 @@ describe('down and remove with one label on two seats', () => {
     rmSync(root, { recursive: true, force: true });
     expect(code).toBe(0);
     expect(panes).toEqual(['w1:p1', 'w2:p1']);
-    expect(typed).toEqual(['/exit', '/exit']);
+    expect(typed).toEqual([]);
   });
 
-  test('remove types into the named seat\'s pane', async () => {
+  test('remove stops the named seat in its own pane', async () => {
     const root = mkdtempSync(join(tmpdir(), 'team-shared-remove-'));
     mkdirSync(join(root, '.agents'));
     const file = join(root, '.agents', 'team.yaml');
@@ -290,6 +296,11 @@ describe('down and remove with one label on two seats', () => {
         stopSession: () => false,
         deleteSession: () => false,
         kill: () => false,
+        // The stop types nothing: the named seat's own CLI, on its own pane, is signalled.
+        stopIo: stopIoFor(join(root, '.agents'), {
+          running: (pane) => !panes.includes(`${pane}:ended`),
+          end: (pane) => { panes.push(`${pane}:ended`); },
+        }),
         sleep: async () => {},
         now: () => new Date(0),
       },
@@ -298,7 +309,7 @@ describe('down and remove with one label on two seats', () => {
     const code = await runRemove(['implementer', '--file', file], io, sources);
     rmSync(root, { recursive: true, force: true });
     expect(code).toBe(0);
-    expect(panes).toEqual(['w2:p1:/exit']);
+    expect(panes).toEqual(['w2:p1:ended']);
   });
 });
 

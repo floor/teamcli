@@ -133,12 +133,13 @@ export type ChoresFleet = {
    * child running.
    */
   restartRoot(root: string, why: string): boolean;
+  /** Retire the root and reload any shared child with just its surviving routes. */
+  retireRoot(root: string): Promise<void>;
   /**
-   * What this fleet can say about one root being stuck: the uncapped missed-heartbeat count,
-   * and the watch phase when this child hosts that root's watch. Null when this fleet has no
-   * per-root child for the root.
+   * What this fleet can say about a restartable child: its uncapped missed-heartbeat count and
+   * whether it carries the watch. Null when the root has no dedicated child.
    */
-  stuckOf(root: string): { missed: number; watchPhase: string | null; watchStartedAt: string | null; cycles: number } | null;
+  stuckOf(root: string): { missed: number; hostsWatch: boolean } | null;
 };
 
 export type ChoresPresenceRequest = {
@@ -256,9 +257,8 @@ type Group = {
    *  daemon's record mirrors it; a root the child has not reported yet has no entry, and its
    *  reader sees the synthetic starting state instead. */
   watchState: Map<string, HostedWatchState>;
-  /** When this root's mirrored watch entered `starting`, on the daemon's clock. Cleared when
-   *  the phase leaves `starting`, so a later return is timed from the return. */
-  watchPhaseSince: Map<string, number>;
+  /** For each starting root, when this run began or last reached its own work seam. */
+  watchStartupProgress: Map<string, number>;
   /** The last chore each root's child finished, by the name that root's own frame carried. A
    *  replacement child starts with none: a cold process has run nothing for the root yet. */
   lastChore: Map<string, { name: string; at: string; ms: number | null }>;
@@ -271,7 +271,7 @@ type Group = {
   /** Fault diagnostics this child accepted but has not answered yet, keyed by canonical root.
    *  `left` is the writer's answer once the run leaves its seam; `refused` answers a child that
    *  had no run to end, and an unexpected exit answers every one still waiting. */
-  watchFaults: Map<string, { left: (recorded: string) => void; refused?: (why: string) => void }>;
+  watchFaults: Map<string, { left?: (recorded: string) => void; refused?: (why: string) => void }>;
   why: string | null;
   stopping: boolean;
 };
@@ -334,7 +334,7 @@ function createGroup(
     lastPass: new Map(),
     pendingPresence: new Map(),
     watchState: new Map(),
-    watchPhaseSince: new Map(),
+    watchStartupProgress: new Map(),
     lastChore: new Map(),
     presence: new Map(),
     markerCache: null,
@@ -375,9 +375,9 @@ function resetWatchMirror(
   for (const entry of group.routes) {
     if (entry.watch === undefined) continue;
     if (phase === 'starting') {
-      group.watchPhaseSince.set(entry.route.root, group.startedAtMs === 0 ? input.now().getTime() : group.startedAtMs);
+      group.watchStartupProgress.set(entry.route.root, group.startedAtMs === 0 ? input.now().getTime() : group.startedAtMs);
     } else {
-      group.watchPhaseSince.delete(entry.route.root);
+      group.watchStartupProgress.delete(entry.route.root);
     }
     group.watchState.set(entry.route.root, {
       routeId: routeId(entry.route),
@@ -854,12 +854,16 @@ function handleChildEvent(input: ChoresFleetInput, group: Group, child: ChoresCh
     case 'watch-state': {
       // A root this group does not serve is dropped: the mirror is the group's own record.
       if (!group.routes.some((entry) => entry.route.root === message.root)) return;
-      const previous = group.watchState.get(message.root)?.phase;
+      const previous = group.watchState.get(message.root);
       group.watchState.set(message.root, message.state);
       if (message.state.phase === 'starting') {
-        if (previous !== 'starting') group.watchPhaseSince.set(message.root, input.now().getTime());
+        if (previous?.phase !== 'starting' || previous.startedAt !== message.state.startedAt) {
+          const readAt = input.now().getTime();
+          const startedAt = Date.parse(message.state.startedAt);
+          group.watchStartupProgress.set(message.root, Number.isFinite(startedAt) ? Math.min(startedAt, readAt) : readAt);
+        }
       } else {
-        group.watchPhaseSince.delete(message.root);
+        group.watchStartupProgress.delete(message.root);
       }
       return;
     }
@@ -868,11 +872,12 @@ function handleChildEvent(input: ChoresFleetInput, group: Group, child: ChoresCh
       // Lead decision 2026-11-11 05:55Z: keep the existing startup limit as a no-progress
       // limit. Only an actual watch work seam for this group's watched root refreshes it;
       // independent timer heartbeats and diagnostic notes do not advance startup progress.
-      if (group.routes.some((entry) => entry.route.root === message.root && entry.watch !== undefined)
-        && group.watchState.get(message.root)?.phase === 'starting') {
-        group.watchPhaseSince.set(message.root, heardAt);
+      const lastProgress = group.watchStartupProgress.get(message.root);
+      const at = Date.parse(message.at);
+      if (lastProgress !== undefined && Number.isFinite(at)) {
+        group.watchStartupProgress.set(message.root, Math.max(lastProgress, Math.min(at, heardAt)));
       }
-      input.watchPulse?.(message.root, new Date(message.at));
+      input.watchPulse?.(message.root, new Date(at));
       return;
     }
     case 'watch-cycle':
@@ -883,7 +888,7 @@ function handleChildEvent(input: ChoresFleetInput, group: Group, child: ChoresCh
       const waiting = group.watchFaults.get(message.root);
       if (waiting === undefined) return;
       group.watchFaults.delete(message.root);
-      if (message.outcome === 'left') waiting.left(message.why);
+      if (message.outcome === 'left') waiting.left?.(message.why);
       else waiting.refused?.(message.why);
       return;
     }
@@ -1202,6 +1207,12 @@ export function createChoresFleet(input: ChoresFleetInput): ChoresFleet {
       return {
         route,
         state: () => group.watchState.get(root) ?? synthetic(),
+        startupProgressAt: () => {
+          if (group.killing || group.stopping || group.watchFaults.has(root)) return null;
+          const state = group.watchState.get(root);
+          if (state !== undefined && state.phase !== 'starting') return null;
+          return group.watchStartupProgress.get(root) ?? Date.parse(state?.startedAt ?? input.since);
+        },
         tick: (at: Date): void => {
           // A child that is not ready, is being replaced or is stopping gets no beat: its run's
           // authority is not renewed behind a supervisor decision.
@@ -1215,7 +1226,7 @@ export function createChoresFleet(input: ChoresFleetInput): ChoresFleet {
             presence: health === null ? null : [...health],
           });
         },
-        fault: (why: string, left: (recorded: string) => void, refused?: (why: string) => void): boolean => {
+        fault: (why: string, left?: (recorded: string) => void, refused?: (why: string) => void): boolean => {
           const child = group.child;
           if (child === null || !group.ready || group.killing || group.stopping) return false;
           // The host's own refusals, read from what the child last reported: a standby or a
@@ -1226,15 +1237,31 @@ export function createChoresFleet(input: ChoresFleetInput): ChoresFleet {
             return false;
           }
           if (group.watchFaults.has(root)) return false;
-          if (!child.send({ type: 'watch-fault', root, why })) return false;
-          group.watchFaults.set(root, refused === undefined ? { left } : { left, refused });
-          return true;
+          group.watchFaults.set(root, { left, refused });
+          if (child.send({ type: 'watch-fault', root, why })) return true;
+          group.watchFaults.delete(root);
+          return false;
         },
         // The fleet's own stop ends the child that owns this run; this handle has no run of its
         // own, so its stop is the fleet's to make and the record follows the child's exit.
         stop: (): Promise<void> => Promise.resolve(),
         done: Promise.resolve(),
       };
+    },
+    async retireRoot(root: string): Promise<void> {
+      const group = groups.find((candidate) => candidate.routes.some((entry) => entry.route.root === root));
+      if (group === undefined) return;
+      group.routes = group.routes.filter((entry) => entry.route.root !== root);
+      group.watchState.delete(root);
+      group.watchStartupProgress.delete(root);
+      settlePresence(group, 'the daemon is retiring a root from this child');
+      const child = group.child;
+      if (group.routes.length === 0) group.stopping = true;
+      if (child === null) return;
+      group.replaceNow = group.routes.length > 0;
+      group.killing = true;
+      child.kill('a registry root was retired', input.killGraceMs ?? DEFAULT_KILL_GRACE_MS, { evenIfWorking: true });
+      await child.exited;
     },
     restartRoot(root: string, why: string): boolean {
       const group = groups.find((candidate) =>
@@ -1254,7 +1281,7 @@ export function createChoresFleet(input: ChoresFleetInput): ChoresFleet {
       child.kill(why, input.killGraceMs ?? DEFAULT_KILL_GRACE_MS, { evenIfWorking: true });
       return true;
     },
-    stuckOf(root: string): { missed: number; watchPhase: string | null; watchStartedAt: string | null; cycles: number } | null {
+    stuckOf(root: string): { missed: number; hostsWatch: boolean } | null {
       const group = groups.find((candidate) =>
         candidate.mode === 'per-root' && candidate.routes.some((entry) => entry.route.root === root));
       if (group === undefined) return null;
@@ -1263,15 +1290,7 @@ export function createChoresFleet(input: ChoresFleetInput): ChoresFleet {
         ? 0
         : overdueBeats(group.lastBeatReadMs, group.startedAtMs, ms, input.beatMs);
       const hostsWatch = group.routes.some((entry) => entry.route.root === root && entry.watch !== undefined);
-      const mirror = group.watchState.get(root);
-      const watchPhase = hostsWatch ? (mirror?.phase ?? 'starting') : null;
-      const since = group.watchPhaseSince.get(root);
-      const watchStartedAt = hostsWatch
-        ? (since !== undefined
-            ? new Date(since).toISOString()
-            : (mirror?.startedAt ?? (group.startedAtMs === 0 ? input.since : new Date(group.startedAtMs).toISOString())))
-        : null;
-      return { missed, watchPhase, watchStartedAt, cycles: mirror?.cycles ?? 0 };
+      return { missed, hostsWatch };
     },
     stop(why: string): Promise<void> {
       if (stopRun !== null) return stopRun;

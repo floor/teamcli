@@ -1,6 +1,18 @@
 import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+
+/** The digest of the entire emitted program, written beside the CLI by the build. */
+export function programBuildId(entry: string): string | null {
+  try {
+    const id = readFileSync(join(dirname(realpathSync(entry)), 'build-id'), 'utf8').trim();
+    return /^[0-9a-f]{64}$/.test(id) ? id : null;
+  } catch {
+    return null;
+  }
+}
 
 type Manifest = {
+  name?: string;
   version: string;
   description: string;
   license: string;
@@ -66,19 +78,50 @@ export function installIdentity(): InstallIdentity {
  *  only for a listener marker that records no identity of its own. */
 export type BuildIdentity = { version: string; build: string | null; builtAt: number; head: string | null };
 
+/** The file that names this build. A helper the program starts from inside its own folder (the
+ *  daemon's chores child) runs another entry file of the same build, so the program's CLI beside
+ *  this module stands for it. An entry outside that folder is read as it is. */
+function programEntry(real: string): string {
+  const { fileURLToPath } = process.getBuiltinModule('node:url');
+  const { sep } = process.getBuiltinModule('node:path');
+  try {
+    const folder = realpathSync(fileURLToPath(new URL('./', import.meta.url)));
+    if (!real.startsWith(`${folder}${sep}`)) return real;
+    return realpathSync(fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? './cli.ts' : './cli.js', import.meta.url)));
+  } catch {
+    return real;
+  }
+}
+
 export function buildIdentity(argv: readonly string[] = process.argv): BuildIdentity {
   const entry = typeof argv[1] === 'string' ? argv[1] : '';
-  let build: string | null = null;
-  let builtAt = 0;
+  let identity: Pick<BuildIdentity, 'build' | 'builtAt'> = { build: null, builtAt: 0 };
   try {
-    const real = realpathSync(entry);
-    // node:crypto is loaded only here, when a build digest is asked for: the thin send client
-    // imports this module for `version()` alone and never pays for it.
-    const { createHash } = process.getBuiltinModule('node:crypto');
-    build = createHash('sha256').update(readFileSync(real)).digest('hex').slice(0, 16);
-    builtAt = statSync(real).mtimeMs;
+    const real = programEntry(realpathSync(entry));
+    identity = entryIdentity(real);
   } catch {
     // An entry that cannot be read records the version alone; the marker says so by absence.
   }
-  return { version: version(), build, builtAt, head: packagedHead() };
+  return { version: version(), ...identity, head: packagedHead() };
+}
+
+/** Read the package named by the installed-program record, away from our own retained runtime. */
+export function packedBuildIdentity(root: string, entry: string): BuildIdentity | null {
+  try {
+    const installedRoot = realpathSync(root);
+    const executable = realpathSync(entry);
+    if (executable !== join(installedRoot, 'dist', 'cli.js')) return null;
+    const data = JSON.parse(readFileSync(join(installedRoot, 'package.json'), 'utf8')) as Partial<Manifest>;
+    if (data.name !== 'team' || typeof data.version !== 'string' || data.version === ''
+      || typeof data.gitHead !== 'string' || !/^[0-9a-f]{40}$/.test(data.gitHead)) return null;
+    return { version: data.version, head: data.gitHead, ...entryIdentity(executable) };
+  } catch {
+    return null;
+  }
+}
+
+function entryIdentity(entry: string): Pick<BuildIdentity, 'build' | 'builtAt'> {
+  // The thin send client imports version() alone and never loads crypto to read it.
+  const { createHash } = process.getBuiltinModule('node:crypto');
+  return { build: createHash('sha256').update(readFileSync(entry)).digest('hex').slice(0, 16), builtAt: statSync(entry).mtimeMs };
 }

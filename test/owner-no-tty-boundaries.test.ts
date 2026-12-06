@@ -102,7 +102,7 @@ seats:
     version: "5.5"
     launch: claude --model claude-opus-5-5
 `;
-  mkdirSync(lobby, { recursive: true });
+  mkdirSync(lobby, { recursive: true, mode: 0o700 });
   chmodSync(lobby, 0o700);
   mkdirSync(join(root, '.agents'), { recursive: true });
   writeFileSync(file, TEXT);
@@ -506,7 +506,7 @@ describe('every owner-gated command refuses the run with no terminal, through th
     const code = await runApprove([], io, sources);
     expect(code).toBe(1);
     expect(io.err).toBe(
-      'team approve: warning, line 3: session "acme-web" is not the default "acme" for this entity and project: kept as written; a drifted name is how a stale session gets reused\n'
+      'team approve: warning, line 3: session "acme-web" is not the default "acme" for this team: kept as written; a drifted name is how a stale session gets reused\n'
       + `team approve: ${DETACHED_REFUSAL}\n`,
     );
     expect(readApproval(store)).toEqual(before);

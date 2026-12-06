@@ -530,3 +530,106 @@ describe('team up, two runs and the watchdog', () => {
     expect(seats['deepseek-acme-2']?.pane).toBe('w3:p1');
   });
 });
+
+describe('team up, a waiting pane herdr does not name', () => {
+  // A seat that met a dialog at launch was never named: the multiplexer lists its pane with no
+  // name, or — for a CLI it has no agent kind for — leaves the pane out of its agent list while
+  // the pane is still there. Either way the pane exists: the retry reuses it and never calls it
+  // gone, and nothing new is created beside it.
+  test.each([
+    ['listed with no name', true],
+    ['left out of the agent list', false],
+  ] as const)('a waiting seat whose pane is %s is reused, not gone and not launched beside', async (_how, listedUnnamed) => {
+    await approve();
+    seedState({
+      'claude-coordinator-acme': { stage: 'ready', pane: 'w1:p1', workspace: 'w1', launched: { shell: 400, cli: [401] } },
+      'deepseek-acme': {
+        stage: 'launched',
+        pane: 'w7:p1',
+        workspace: 'w7',
+        launched: { shell: 700, cli: [701] },
+        waiting: { state: 'waiting-owner', classification: 'question' },
+      },
+      'deepseek-acme-2': { stage: 'ready', pane: 'w3:p1', workspace: 'w3', launched: { shell: 510, cli: [511] } },
+    });
+    const made = world();
+    made.session = 'running';
+    // The owner answered the dialog between runs: the pane is back at the CLI's prompt.
+    made.seed('w7:p1', IDLE, true);
+    const listed = (): HerdrAgent[] => [
+      agent('claude-coordinator-acme', 'w1:p1'),
+      ...(listedUnnamed ? [{ name: null, agent: null, pane: 'w7:p1', workspace: 'w7', status: 'unknown', cwd: null }] : []),
+      agent('deepseek-acme-2', 'w3:p1'),
+    ];
+    made.launch.agents = listed;
+    recordRenames(made.launch);
+    made.launch.processInfo = (_session, pane) =>
+      pane === 'w1:p1' ? { shell: 400, foreground: [400, 401] } :
+      pane === 'w7:p1' ? { shell: 700, foreground: [700, 701] } :
+      pane === 'w3:p1' ? { shell: 510, foreground: [510, 511] } : null;
+    const io = testIo(root, { kind: 'owner' });
+    await runUp(FILE, io, sources({
+      sessionState: () => 'running',
+      alive: () => true,
+      workspaces: () => [
+        { id: 'w1', label: 'claude-coordinator-acme · project coordinator' },
+        { id: 'w7', label: 'deepseek-acme · implementer' },
+        { id: 'w3', label: 'deepseek-acme-2 · implementer' },
+      ],
+      agents: listed,
+    }, made));
+    const said = `${io.out}${io.err}`;
+    expect(said).not.toContain('its waiting pane is gone');
+    expect(said).not.toContain('was gone and was replaced');
+    expect(made.creates).toEqual([]);
+    expect(made.closes).toEqual([]);
+    expect(made.runs).toEqual([]);
+    const seat = stateOf().sessions['acme-web']?.seats['deepseek-acme'];
+    expect(seat?.pane).toBe('w7:p1');
+    expect(seat?.workspace).toBe('w7');
+  });
+
+  test('a waiting pane another seat\'s name holds is said as that, never as gone', async () => {
+    await approve();
+    seedState({
+      'claude-coordinator-acme': { stage: 'ready', pane: 'w1:p1', workspace: 'w1', launched: { shell: 400, cli: [401] } },
+      'deepseek-acme': {
+        stage: 'launched',
+        pane: 'w7:p1',
+        workspace: 'w7',
+        launched: { shell: 700, cli: [701] },
+        waiting: { state: 'waiting-owner', classification: 'question' },
+      },
+      'deepseek-acme-2': { stage: 'ready', pane: 'w3:p1', workspace: 'w3', launched: { shell: 510, cli: [511] } },
+    });
+    const made = world();
+    made.session = 'running';
+    made.seed('w7:p1', IDLE, true);
+    const listed = (): HerdrAgent[] => [
+      agent('claude-coordinator-acme', 'w1:p1'),
+      agent('stranger', 'w7:p1'),
+      agent('deepseek-acme-2', 'w3:p1'),
+    ];
+    made.launch.agents = listed;
+    recordRenames(made.launch);
+    made.launch.processInfo = (_session, pane) =>
+      pane === 'w1:p1' ? { shell: 400, foreground: [400, 401] } :
+      pane === 'w7:p1' ? { shell: 700, foreground: [700, 701] } :
+      pane === 'w3:p1' ? { shell: 510, foreground: [510, 511] } : null;
+    const io = testIo(root, { kind: 'owner' });
+    await runUp(FILE, io, sources({
+      sessionState: () => 'running',
+      alive: () => true,
+      workspaces: () => [
+        { id: 'w1', label: 'claude-coordinator-acme · project coordinator' },
+        { id: 'w7', label: 'deepseek-acme · implementer' },
+        { id: 'w3', label: 'deepseek-acme-2 · implementer' },
+      ],
+      agents: listed,
+    }, made));
+    expect(io.out).toContain('deepseek-acme: left out: the multiplexer names another seat in its recorded pane');
+    expect(io.out).not.toContain('its waiting pane is gone');
+    expect(made.creates).toEqual([]);
+    expect(made.closes).toEqual([]);
+  });
+});

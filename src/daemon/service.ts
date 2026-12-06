@@ -35,7 +35,8 @@
 import { darwinServiceManager } from './service-darwin.ts';
 import { linuxServiceManager } from './service-linux.ts';
 export type ServiceRunResult = { status: number | null; stdout: string; stderr: string };
-export type ServiceRunner = (command: string, args: string[]) => ServiceRunResult;
+export type ServiceRunOptions = { env?: NodeJS.ProcessEnv; timeoutMs?: number };
+export type ServiceRunner = (command: string, args: string[], options?: ServiceRunOptions) => ServiceRunResult;
 
 /**
  * The program a unit runs, as the complete set of files a retained copy must reproduce. The
@@ -197,8 +198,8 @@ export type ServiceUninstallResult =
  *
  * - `not-installed`: no unit file is installed, so there was nothing to stop or start; nothing
  *   was touched and the command says which command installs one.
- * - `refused`: the manager stopped the job it held and then refused to start the installed unit
- *   again, after the same bounded, growing retries an install gives a load; no daemon is running.
+ * - `refused`: the manager could not confirm the restart. The caller must read the resulting
+ *   daemon state, since the original process might still be running.
  *
  * A load the manager accepted is registration, not proof that a program runs, so the success
  * carries the same kind of undo an install does: the command calls it only after the restarted
@@ -258,13 +259,15 @@ export type ServiceManager = {
    * failure carries.
    */
   install(home: string, program: ServiceProgram): ServiceInstallResult;
+  /** Refreshes just the retained program entry of the existing unit. */
+  refreshRuntime?(home: string, program: ServiceProgram): ServiceInstallResult;
   uninstall(home: string): ServiceUninstallResult;
   /**
    * Stops the daemon the manager holds under the installed unit and loads that same unit again.
    * Nothing is written: the definition, its roots and its opt-ins are the last install's, so a
    * restart never changes which checkouts are hosted. A machine with no unit answers
-   * `not-installed` and is not touched; a load the manager still refuses after the bounded,
-   * growing retries answers `refused` with no daemon running.
+   * `not-installed` and is not touched. An unconfirmed restart answers `refused` without
+   * claiming a resulting daemon state.
    */
   restart(home: string): ServiceRestartResult;
   /**

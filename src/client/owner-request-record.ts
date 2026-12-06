@@ -29,7 +29,7 @@ export function validAccountBinding(raw: unknown): raw is string {
   return typeof raw === 'string' && ACCOUNT_NAME_PATTERN.test(raw);
 }
 
-export const OWNER_ACTIONS = ['team-create', 'team-import', 'team-migrate', 'team-add', 'team-up', 'team-send', 'team-down', 'team-bus', 'team-revoke-approval', 'team-forget', 'team-config', 'team-general-grant', 'development-mode', 'team-entity-config', 'team-daemon'] as const;
+export const OWNER_ACTIONS = ['team-create', 'team-import', 'team-migrate', 'team-add', 'team-up', 'team-send', 'team-down', 'team-bus', 'team-revoke-approval', 'team-forget', 'team-config', 'team-general-grant', 'team-placed-seat-grant', 'development-mode', 'team-entity-config', 'team-daemon', 'team-remote-main', 'team-send-grant', 'team-client-grant', 'team-register-reattach', 'team-owner-relaunch'] as const;
 export type OwnerAction = (typeof OWNER_ACTIONS)[number];
 export const OWNER_ACTION_TTL_MS = 15 * 60 * 1000;
 export const OWNER_ACTION_ID_PATTERN = /^oa_[0-9a-f]{24}$/;
@@ -156,6 +156,16 @@ export function carriedBindingProblem(record: OwnerActionRecord): string | null 
   if (!(life > 0 && life <= OWNER_ACTION_TTL_MS)) return `request ${id}'s answer window is longer than a request's ${OWNER_ACTION_TTL_MS / 60_000} minutes`;
   if (p.words === undefined) return `request ${id} carries no argument words; record it again with --request`;
   return null;
+}
+
+/**
+ * Whether the repository's HEAD is the one the request was approved at. A request that names no
+ * HEAD binds none, except the creation of a team carried between machines: a repository with no
+ * commit then is bound to still having none.
+ */
+export function headApproved(p: OwnerActionParams, action: OwnerAction, head: string | null): boolean {
+  if (p.head === null && !(action === 'team-create' && p.machine !== undefined)) return true;
+  return p.head === head;
 }
 
 /** How far ahead of a reader's clock a request may say it was made, or an answer that it was

@@ -26,7 +26,7 @@ import { profileFor, type DeliveryClass as ProfileDeliveryClass } from '../profi
 import { findAgent } from '../registry/agents.ts';
 import { recordedSeatSession } from '../registry/resume.ts';
 import { teamIdOf } from '../registry/teams.ts';
-import { defaultSocketsDirs, socketAddressOf } from '../send/address.ts';
+import { defaultSocketsDirs, seatSocketDirs, socketAddressOf } from '../send/address.ts';
 import { declaredInboundOf, heldSocketPath, inboundIsLive, readHeldSocket, socketEligible, socketHeldReason } from '../send/inbound.ts';
 import { webhookRouteOf } from '../send/webhook.ts';
 import type { SeatState } from '../state.ts';
@@ -339,7 +339,9 @@ export function seatDeliveryClass(input: SeatDeliveryInput): SeatDelivery {
   // evidence enough for that discovery. Only a read with neither an address nor processes
   // proves no route, and a dispatch must not spend time-bound work on a seat it cannot wake.
   const address = recordedSocketAddress(input);
-  const dialed = socketAddressOf(address, input.processes ?? null, input.sockets ?? defaultSocketsDirs());
+  const sockets = input.home === undefined ? input.sockets ?? defaultSocketsDirs()
+    : seatSocketDirs(input.home, input.root, input.session, input.seat, input.sockets);
+  const dialed = socketAddressOf(address, input.processes ?? null, sockets);
   const held = socketHeldReason(
     readHeldSocket(heldSocketPath(input.dir, input.session, input.seat)),
     inbound,

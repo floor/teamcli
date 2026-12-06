@@ -1,3 +1,6 @@
+import { placedGrantOpsForRules } from '../permissions/placed-seat-grant-runtime.ts';
+import type { PlacedSeatGrantOp } from '../permissions/placed-seat-grant.ts';
+import { SCRATCH_RULE } from './seat-temp.ts';
 import { homedir } from 'node:os';
 import { isAbsolute, resolve } from 'node:path';
 import { readFileSync } from 'node:fs';
@@ -45,6 +48,7 @@ export interface RulesInput {
   /** Entity name and entity-wide rules (`<entity>.rules` in `entities.yaml`), when present. */
   entity?: string | null;
   entityRules?: readonly string[];
+  placedGrantOps?: readonly PlacedSeatGrantOp[];
   /** Home project ID/name and project-wide rules (`projects.<id>.rules` in `projects.yaml`), when present. */
   project?: string | null;
   projectRules?: readonly string[];
@@ -97,18 +101,22 @@ function ruleSections(input: RulesInput): {
     // CLI: only a profile with a measured `mcp_inbox` route gives the seat the tools it names, so
     // only such a seat is asked to call them.
     ...(input.inbox === true
-      ? ['If your tools include `inbox_check`, call it at the start and the end of every turn and `inbox_read` for each message it lists, and act on what you read.']
+      ? ['If your tools include `inbox_check`: a message shown in full in your turn is already delivered, so make no inbox call for it. Answer a quick one first, then acknowledge it as its last line says; before longer work, acknowledge it first. For a line that names a message id, call `inbox_read` with that id once; its reply says what else waits. Start any other turn with `inbox_check`. End a turn that did other work with `inbox_check`, call `inbox_read` for each message it lists, and act on what you read.']
       : []),
     // A turn can outlive the wake that started it: a drop that lands mid-turn waits for the next
-    // turn unless the seat looks again. The inbox seat's line above already names both ends of a
-    // turn; every other seat's own read is the drops read that serves a turn, so that is the one
+    // turn unless the seat looks again. The inbox seat's line above says when it looks: one call
+    // for a message it was pointed at, and again after a turn of other work. Every other seat's own read is the drops read that serves a turn, so that is the one
     // to run again at the end — naming the seat's own name, because the command needs it and
     // nothing else in the rules tells the seat its name.
     ...(input.inbox === true
       ? []
       : [`At the end of every turn, run \`team drops --read --seat ${input.seatName ?? '<seat>'}\` and act on what it prints.`]),
     TRUST_RULE[input.origin ?? 'file'],
+    ...(input.entity && input.placedGrantOps && input.placedGrantOps.length > 0
+      ? [`Your placed-seat grant covers ${input.placedGrantOps.map(op => 'team ' + op).join(', ')} for entity ${input.entity}. TeamCLI checks it again on every call.`]
+      : []),
     'In a protected checkout, never switch the branch, reset or commit.',
+    SCRATCH_RULE,
   ];
   const signing = [
     `Your signature in a commit message, ${COMMIT_PLACE[signature.commitPosition]}: ${signature.commit}`,
@@ -215,13 +223,17 @@ function rulesInputOf(
   root: string,
   work: WorkSettings | null,
   origin: RulesOrigin,
+  home: string,
 ): { input: RulesInput; delivery: RulesDelivery } {
   const { commits, pullRequests } = team.identity.signature;
   const profile = profileFor(seat.cli);
-  const delivery: RulesDelivery = profile?.rulesMode ?? 'message';
+  // Rules held as standing instructions stay in force on every turn, so they close as an option's
+  // do: a "reply ready" there would answer the seat's first real message with "ready".
+  const delivery: RulesDelivery = profile?.rulesStandingConfig ? 'option' : profile?.rulesMode ?? 'message';
   const input: RulesInput = {
     orchestrator: team.orchestrator,
     entity: work?.entityName ?? team.entity,
+    placedGrantOps: team.entity === null ? [] : placedGrantOpsForRules(home, root, team.entity, seat.name),
     entityRules: work?.entityRules ?? [],
     project: work?.projectName ?? team.inProject ?? null,
     projectRules: work?.projectRules ?? [],
@@ -264,7 +276,7 @@ export function rulesOf(
   home: string = homedir(),
 ): string {
   const resolvedWork = work === undefined ? workSettingsFor(team, root, home) : work;
-  const { input, delivery } = rulesInputOf(team, seat, root, resolvedWork, origin);
+  const { input, delivery } = rulesInputOf(team, seat, root, resolvedWork, origin, home);
   return withSeatBrief(rulesText(input, delivery), seat, root);
 }
 
@@ -314,7 +326,7 @@ export function composedRulesOf(
   home: string = homedir(),
 ): ComposedRuleEntry[] {
   const resolvedWork = work === undefined ? workSettingsFor(team, root, home) : work;
-  const { input } = rulesInputOf(team, seat, root, resolvedWork, origin);
+  const { input } = rulesInputOf(team, seat, root, resolvedWork, origin, home);
   const s = ruleSections(input);
   const out: ComposedRuleEntry[] = [];
   for (const rule of s.own) out.push({ origin: 'system', source: 'team', rule });
@@ -343,7 +355,7 @@ export function formatComposedRules(
   home: string = homedir(),
 ): string {
   const resolvedWork = work === undefined ? workSettingsFor(team, root, home) : work;
-  const { input } = rulesInputOf(team, seat, root, resolvedWork, 'file');
+  const { input } = rulesInputOf(team, seat, root, resolvedWork, 'file', home);
   const s = ruleSections(input);
   const lines: string[] = [];
   if (s.entityRules.length > 0) {

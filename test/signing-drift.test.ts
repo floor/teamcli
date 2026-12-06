@@ -102,10 +102,12 @@ function record(seat: string, signing: AgentSigning, pane: string, over: { team?
   });
 }
 
-function check(live: Live = built()) {
+function check(live: Live = built(), development = false, modelCatalogue?: () => readonly string[] | null) {
   const io = testIo(root, { kind: 'owner' });
+  if (development) io.env.TEAMCLI_DEV_MODE = '1';
   const code = runTeamCheck({ file: '.agents/team.yaml' }, io, {
     live: () => live,
+    ...(modelCatalogue === undefined ? {} : { modelCatalogue }),
     branch: () => 'main',
     standing: (at) => approvalStanding(at, home),
     now: () => NOW,
@@ -124,6 +126,26 @@ function registryOnDisk(): Record<string, string> {
 }
 
 describe('the signing drift', () => {
+  test('only a successful catalogue with the base model and no effort variants suggests unsetting effort', () => {
+    const file = join(root, '.agents/team.yaml');
+    writeFileSync(file, example.replace(
+      /    name: codex-acme\n[\s\S]*?    parked: true/,
+      '    name: codex-acme\n    cli: cursor\n    vendor: xai\n    model: Grok\n    version: "4.7"\n    effort: medium\n    launch: cursor-agent --model grok-4.7',
+    ));
+    const live = built();
+    live.agents[1] = agent('codex-acme', 'w2', 'idle', 'cursor');
+    live.screens['w2:p1'] = readFileSync(new URL('./fixtures/cursor/2.0.9/live-idle.txt', import.meta.url), 'utf8')
+      .replace('256K High', '256K');
+    const finding = 'team config unset seats.codex-acme.effort';
+    expect(check(live, true, () => ['grok-4.7', 'grok-4.7-fast']).out).toContain(finding);
+    expect(check(live, true, () => ['grok-4.7', 'grok-4.7-high']).out).not.toContain(finding);
+    expect(check(live, true, () => null).out).not.toContain(finding);
+    live.screens['w2:p1'] = live.screens['w2:p1']!.replace('256K ·', '256K None ·');
+    const none = check(live, true, () => ['grok-4.7']).out;
+    expect(none).toContain(finding);
+    expect(none).not.toContain('effort none, file says medium');
+  });
+
   test('a record that signs what the pane runs is no finding', () => {
     record('codex-acme', { model: 'GPT Terra', version: '5.6', role: 'implementer' }, 'w2:p1');
     const live = { ...built(), screens: { ...built().screens, 'w2:p1': codexScreen('idle') } };
@@ -270,4 +292,13 @@ describe('the signing drift', () => {
     const { out } = check(live);
     expect(out).toContain('difference: deepseek-acme: signs as DeepSeek V4.1 Flash, runs Claude Opus 5.5');
   });
+});
+
+test('development mode tells the lead how to repair model and effort drift in place', () => {
+  record('codex-acme', { model: 'GPT Sol', version: '6', role: 'implementer' }, 'w2:p1');
+  const { out } = check({ ...built(), screens: { ...built().screens, 'w2:p1': codexScreen('idle') } }, true);
+  expect(out).toContain("who: the team's lead");
+  expect(out).toContain('team restart codex-acme --when-idle');
+  expect(out).toContain('team config set seats.codex-acme.model=<model> seats.codex-acme.version=<version>');
+  expect(out).not.toContain('team remove codex-acme --keep');
 });

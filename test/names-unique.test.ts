@@ -125,20 +125,22 @@ function stored(root: string, home: string): string {
   return readStoredTeamConfig(home, teamIdOf(root))?.text ?? '';
 }
 
-/** An owner's set through the owner seat: the request, the answer, the run. The gate this scene
- *  reads sits in the run — the request itself writes nothing. */
-async function ownerSet(world: World, folder: string, path: string, value: string): Promise<{ code: number; out: string; err: string }> {
-  const root = world.roots[folder]!;
-  const sources = sourcesOf(world);
-  const ask = testIo(root, { kind: 'owner' });
-  const asked = await runConfig(['set', path, value, '--request'], ask, sources);
+async function ownerSetRequest(world: World, folder: string, path: string, value: string): Promise<string> {
+  const ask = testIo(world.roots[folder]!, { kind: 'owner' });
+  const asked = await runConfig(['set', path, value, '--request'], ask, sourcesOf(world));
   if (asked !== 0) throw new Error(`the request was refused: ${ask.err}${ask.out}`);
-  const id = /owner-seat request (oa_[0-9a-f]{24})/.exec(ask.out)?.[1] ?? '';
-  if (id === '') throw new Error(`no request id in: ${ask.out}${ask.err}`);
+  const id = /owner-seat request (oa_[0-9a-f]{24})/.exec(ask.out)?.[1];
+  if (id === undefined) throw new Error(`no request id in: ${ask.out}${ask.err}`);
+  return id;
+}
+
+/** Ask, answer, and apply. The nickname gate runs on apply. */
+async function ownerSet(world: World, folder: string, path: string, value: string): Promise<{ code: number; out: string; err: string }> {
+  const id = await ownerSetRequest(world, folder, path, value);
   const answered = approveOwnerAction(world.home, id, 'oui', world.store, NOW);
   if (!answered.ok) throw new Error(`the owner seat did not answer: ${answered.why}`);
-  const ran = testIo(root, { kind: 'owner' });
-  const code = await runConfig(['set', path, value, '--approval', id], ran, sources);
+  const ran = testIo(world.roots[folder]!, { kind: 'owner' });
+  const code = await runConfig(['set', path, value, '--approval', id], ran, sourcesOf(world));
   return { code, out: ran.out, err: ran.err };
 }
 
@@ -242,10 +244,23 @@ describe('a nickname is one name across the entity', () => {
   test('a whole seat map set is held to the same rule, and nothing is written', async () => {
     const world = place({ acme: ACA, site: SITE });
     const before = stored(world.roots.site!, world.home);
-    const map = '{role: reviewer, name: reviewer, cli: claude-code, vendor: anthropic, model: Claude Opus, version: "5.5", launch: claude --model claude-opus-5-5, nickname: Cicero, label: "Cicero · reviewer"}';
+    const map = '{role: reviewer, name: reviewer, cli: claude-code, vendor: anthropic, model: Opus, version: "5.5", launch: claude, nickname: Cicero, label: Cicero}';
     const ran = await ownerSet(world, 'site', 'seats.reviewer', map);
     expect(ran.code).toBe(1);
     expect(ran.err).toContain('the nickname "Cicero" is already held by seat "worker" of team "acme"');
+    expect(stored(world.roots.site!, world.home)).toBe(before);
+  });
+
+  test('an oversized whole seat map is refused before the device signer is called', async () => {
+    const world = place({ acme: ACA, site: SITE });
+    const before = stored(world.roots.site!, world.home);
+    const map = '{role: reviewer, name: reviewer, cli: claude-code, vendor: anthropic, model: Claude Opus, version: "5.5", launch: claude --model claude-opus-5-5, nickname: Cicero, label: "Cicero · reviewer"}';
+    const id = await ownerSetRequest(world, 'site', 'seats.reviewer', map);
+    expect(approveOwnerAction(world.home, id, 'oui', world.store, NOW)).toMatchObject({
+      ok: false,
+      why: expect.stringContaining('does not fit the confirmation prompt (246 characters, limit 210)'),
+    });
+    expect(world.store.prompts).toEqual([]);
     expect(stored(world.roots.site!, world.home)).toBe(before);
   });
 });

@@ -7,12 +7,14 @@
 // real unit, key or grant, and no scene runs a service manager command.
 import { afterAll, expect, test } from 'bun:test';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { Caller } from '../src/caller.ts';
+import { ownerSeatPinFile } from '../src/client/owner-pin-path.ts';
 import { generalDoor } from '../src/client/general-door.ts';
 import { type GrantOp, issueOwnerGeneralGrant } from '../src/client/general-grant.ts';
 import { newClientKeyPair, writeClientKeyFiles } from '../src/client/records.ts';
 import { runDaemon } from '../src/commands/daemon.ts';
+import { recordInstalledProgram } from '../src/daemon/runtime-entry.ts';
 import { writeDevelopmentMode } from '../src/development_mode.ts';
 import { keyOf } from '../src/store/keys.ts';
 import { refreshFixture } from './adapters/service-refresh-fixture.ts';
@@ -231,6 +233,43 @@ test('restart on a machine with no installed unit is refused and stops nothing',
   expect(fixture.events).toEqual([]);
 });
 
+test('a manager refusal checks whether the existing daemon still answers', async () => {
+  const fixture = fixtureScene(true);
+  fixture.seedPrevious();
+  const io = sceneIo(fixture, { kind: 'owner' });
+  const result = await runDaemon(['restart', '--json'], io, {
+    ...sourcesOf(fixture),
+    service: { ...fixture.manager, restart: () => ({
+      ok: false, reason: 'refused', why: 'the service manager refused the restart', detail: 'bus unavailable',
+    }) },
+  });
+  expect(result).toBe(1);
+  expect(fixture.healthReads).toHaveLength(1);
+  expect(JSON.parse(io.out).error).toMatchObject({
+    id: 'daemon.restart-failed', message: expect.stringContaining('a daemon is running and answers'), repair: null,
+  });
+  expect(fixture.events).toEqual([]);
+});
+
+test.each([
+  { state: 'not-running', livePid: process.pid, message: 'a daemon process is running but its health probe has not answered', repair: null },
+  { state: 'unknown', livePid: null, message: 'the daemon state could not be confirmed', repair: 'run `team daemon status` to check the daemon' },
+] as const)('a refused restart reports $message', async ({ state, livePid, message, repair }) => {
+  const fixture = fixtureScene(true);
+  const io = sceneIo(fixture, { kind: 'owner' });
+  expect(await runDaemon(['restart', '--json'], io, {
+    ...sourcesOf(fixture),
+    health: async () => ({ ...await fixture.health(), state, running: state === 'unknown' ? null : false }),
+    service: { ...fixture.manager,
+      job: () => livePid === null ? null : { pid: livePid, program: null },
+      restart: () => ({ ok: false, reason: 'refused', why: 'the manager refused the request', detail: null }),
+    },
+  })).toBe(1);
+  expect(JSON.parse(io.out).error).toMatchObject({
+    id: 'daemon.restart-failed', message: expect.stringContaining(message), repair,
+  });
+});
+
 test('a restarted daemon that answers late is restarted, never stopped again', async () => {
   // A daemon hosting several checkouts on a loaded machine answers seconds after its load: the
   // restart waits the cold-start window an install gives, and the late answer is a restart.
@@ -299,4 +338,38 @@ test('the owner\'s dev-mode lift admits a placed lead to restart', async () => {
   expect(io.err).toContain('dev mode continues');
   expect(io.out).toContain('team daemon: restarted');
   expect(existsSync(join(fixture.root, '.agents', 'team.state.json'))).toBe(true);
+});
+
+test('a pinned machine admits its placed lead to restart the retained daemon in local-fast', async () => {
+  const fixture = fixtureScene();
+  const packageRoot = dirname(fixture.nextEntry);
+  writeFileSync(join(packageRoot, 'package.json'), '{}\n');
+  fixture.seedPrevious();
+  expect(recordInstalledProgram(fixture.home, { entry: fixture.nextEntry, root: packageRoot })).toBe(true);
+  const before = readFileSync(fixture.unitPath, 'utf8');
+  seedMachine(fixture);
+  writeFileSync(ownerSeatPinFile(fixture.home), 'pinned');
+  recordSeat(fixture, 'clerk', 'pane1');
+  const lead: Caller = { kind: 'seat', name: 'clerk', pane: 'pane1', session: 'sample' };
+  const dry = sceneIo(fixture, lead);
+  expect(await runDaemon(['restart', '--dry-run'], dry, sourcesOf(fixture)), dry.err).toBe(0);
+  expect(dry.out).toContain('would restart the installed machine daemon');
+  expect(existsSync(join(fixture.root, '.agents', 'team.log'))).toBe(false);
+
+  const refused = sceneIo(fixture, { ...lead, pane: 'another-pane' });
+  expect(await runDaemon(['restart', '--dry-run'], refused, sourcesOf(fixture))).toBe(1);
+  expect(await runDaemon(['install', '--dry-run'], sceneIo(fixture, lead), sourcesOf(fixture))).toBe(1);
+  expect(await runDaemon(['restart'], sceneIo(fixture, lead), sourcesOf(fixture))).toBe(0);
+  const oldEntry = before.match(/<string>([^<]*\/previous-entry\.js)<\/string>/)?.[1];
+  const entry = fixture.manager.unit(fixture.home)?.programArguments?.[1];
+  expect(entry).not.toBe(oldEntry);
+  expect(readFileSync(fixture.unitPath, 'utf8')).toBe(before.replace(oldEntry!, entry!));
+  expect(fixture.events.filter((event) => event.kind === 'load').at(-1)?.identity).toBe('next');
+
+  for (const mode of ['pr-per-change', 'off'] as const) {
+    expect(writeDevelopmentMode({ home: fixture.home, mode, now: NOW, caller: 'test' }).ok).toBe(true);
+    const disabled = sceneIo(fixture, lead);
+    disabled.env.TEAMCLI_DEV_MODE = '1';
+    expect(await runDaemon(['restart', '--dry-run'], disabled, sourcesOf(fixture))).toBe(1);
+  }
 });

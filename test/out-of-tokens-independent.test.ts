@@ -171,13 +171,15 @@ test('the lead hears one message naming the seat, the vendor, and the work it wa
     agentsDir: made.dir,
   });
   expect(heldWork(reviewer.role)).toBe('review');
-  expect(outOfTokens.run(reviewer, ctx)).toHaveLength(1);
-  expect(outOfTokens.run(reviewer, ctx)).toHaveLength(0);
-  expect(reports).toEqual([{
+  expect(outOfTokens.run(reviewer, ctx)).toEqual([{
     key: 'out-of-tokens:pebble',
     text: tokenLeadLine('pebble', 'kimi', 'review'),
     to: 'orchestrator',
+    tokenResetAt: null,
   }]);
+  expect(outOfTokens.run(reviewer, ctx)).toHaveLength(0);
+  // The key passed to once identifies the vendor and reset for this notice episode.
+  expect(reports.map((report) => report.key)).toEqual(['out-of-tokens:pebble:kimi:']);
   expect(tokenUnavailable(made.dir, 'pebble')).toBe(TOKEN_SKIP);
 });
 
@@ -233,6 +235,8 @@ test('the mark is cleared once the screen leaves the out-of-tokens state', () =>
     screen: { kind: 'idle' },
     agentsDir: made.dir,
   });
+  expect(outOfTokens.run({ ...left, screen: { kind: 'unknown' } }, ctx)).toEqual([]);
+  expect(tokenUnavailable(made.dir, 'pebble')).toBe(TOKEN_SKIP);
   expect(outOfTokens.run(left, ctx)).toEqual([]);
   expect(tokenUnavailable(made.dir, 'pebble')).toBeNull();
 });

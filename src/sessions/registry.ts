@@ -19,12 +19,13 @@
 // absent, never zero: "unknown" is a reading the command prints, not a value the registry writes.
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import type { Seat, TeamFile } from '../file/types.ts';
 import { supportsSessionResume } from '../profiles/profile.ts';
 import { appendStoreLine, listStoreDirs, readStoreLines } from '../send/history.ts';
 import { withLock, writeAtomic } from '../state.ts';
 import { storePath } from '../store/store.ts';
+import type { LaunchContainment } from '../launch/containment-preview.ts';
 
 /** The file inside `<project state folder>/` that holds the registry. */
 export const SESSIONS_FILE = 'sessions.jsonl';
@@ -95,6 +96,8 @@ export type SessionStartEvent = {
   handover?: string;
   /** The session this seat ran before, in this team and terminal-host session. */
   previous?: string;
+  /** Launch-time diagnostics written by the session start seam. */
+  containment?: LaunchContainment;
 };
 
 /** The end of one session, appended once. */
@@ -139,6 +142,18 @@ function isObject(value: unknown): value is Record<string, unknown> {
 
 function optionalString(value: unknown): string | undefined {
   return typeof value === 'string' && value !== '' ? value : undefined;
+}
+
+function containmentOf(raw: unknown): LaunchContainment | undefined {
+  if (!isObject(raw)) return undefined;
+  const { execution_mode, mode_source, declared_folders, script } = raw;
+  if (execution_mode !== 'bypass' && execution_mode !== 'restricted' && execution_mode !== 'unknown') return undefined;
+  if (mode_source !== 'line' && mode_source !== 'script' && mode_source !== 'profile' && mode_source !== 'unknown') return undefined;
+  if (!Array.isArray(declared_folders) || declared_folders.some((path) => typeof path !== 'string')) return undefined;
+  if (script === undefined) return { execution_mode, mode_source, declared_folders };
+  if (!isObject(script) || typeof script.path !== 'string' || !isAbsolute(script.path)
+    || (script.sha256 !== null && (typeof script.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(script.sha256)))) return undefined;
+  return { execution_mode, mode_source, declared_folders, script: { path: script.path, sha256: script.sha256 } };
 }
 
 function optionalCount(value: unknown): number | undefined {
@@ -229,6 +244,7 @@ export function parseSessionLine(raw: string): SessionEvent | null {
     const resumeUntil = optionalString(parsed.resume_until);
     const handover = optionalString(parsed.handover);
     const previous = optionalString(parsed.previous);
+    const containment = containmentOf(parsed.containment);
     return {
       event: 'start',
       ts,
@@ -252,6 +268,7 @@ export function parseSessionLine(raw: string): SessionEvent | null {
       ...(resumeUntil === undefined ? {} : { resume_until: resumeUntil }),
       ...(handover === undefined ? {} : { handover }),
       ...(previous === undefined ? {} : { previous }),
+      ...(containment === undefined ? {} : { containment }),
     };
   }
 
@@ -399,6 +416,7 @@ export type BeginInput = {
   pane: string;
   workspace?: string;
   cli_session?: string;
+  containment?: LaunchContainment;
   /**
    * The handover file the new conversation reads first, when the launch replaces a conversation
    * that wrote one (a swap to another CLI, or one the CLI cannot resume).
@@ -495,6 +513,7 @@ export function beginSession(input: BeginInput): { id: string } | { note: string
         ...(input.cli_session !== undefined && supportsSessionResume(seat.cli) ? { resumable: true } : {}),
         ...(input.handover === undefined ? {} : { handover: input.handover }),
         ...(previous === undefined ? {} : { previous }),
+        ...(input.containment === undefined ? {} : { containment: input.containment }),
       };
       const written = appendSessionEvent(home, team, root, event);
       if (!written.ok) return written;
@@ -564,6 +583,7 @@ export function renameTeamSessions(
   newProject: string,
   oldSession: string,
   newSession: string,
+  options: { strict?: boolean } = {},
 ): number {
   const file = join(storeDir, SESSIONS_FILE);
   if (!existsSync(file)) return 0;
@@ -596,7 +616,8 @@ export function renameTeamSessions(
       }
       return updated;
     });
-  } catch {
+  } catch (error) {
+    if (options.strict) throw error;
     return 0;
   }
 }

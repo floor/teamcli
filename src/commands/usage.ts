@@ -37,7 +37,7 @@ export type UsageSources = {
   /** The home whose approval store is read. Required, so no test can reach the owner's own. */
   home: string;
   now(): Date;
-  observe?(machine: MachineUsage, view: UsageView, now: number, sessions?: SessionLiveness): QuotaLive;
+  observe?(machine: MachineUsage, view: UsageView, now: number, sessions?: SessionLiveness): QuotaLive | Promise<QuotaLive>;
   /** Whether a team's herdr session still runs (false: gone or stopped). Absent from a test's own
    *  sources, which then count every fixture team as live; the real one asks herdr, once per
    *  session name per run below. */
@@ -168,7 +168,8 @@ export async function runUsage(argv: string[], io: Io, sources: UsageSources): P
     // exit: usage.store
     return 2;
   }
-  const report = reportOf(machine, view, now.getTime(), mineNotes, allTeams, sources.observe === undefined ? null : sources.observe(machine, view, now.getTime(), sessions));
+  const live = await sources.observe?.(machine, view, now.getTime(), sessions);
+  const report = reportOf(machine, view, now.getTime(), mineNotes, allTeams, live ?? null);
   if (json) {
     // The shared envelope: `schema: { name: 'team.usage', version: 1 }` first, then the report's
     // own keys unchanged — one document, registered under `schema/usage.schema.json`.

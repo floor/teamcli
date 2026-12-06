@@ -9,6 +9,7 @@
 // socket nor the typed wake word chose its routes; a team file's explicit opt-out and a
 // non-Claude seat are never flagged. The panes and processes here are scripted; no live session
 // is touched.
+import { withGuard } from './helpers/guard-settings.ts';
 import { afterEach, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -82,7 +83,7 @@ function generated(made: World, seat: string, word: string, fresh = true): strin
   const path = cliHookSettingsPath(made.dir, 'acme', seat);
   if (path === null) throw new Error(`the fixture declares no settings path for ${seat}`);
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, JSON.stringify({ crossSessionInbound: word }));
+  writeFileSync(path, JSON.stringify(withGuard({ crossSessionInbound: word })));
   const at = fresh ? Date.now() - 60_000 : Date.now() + 60_000;
   utimesSync(path, new Date(at), new Date(at));
   return path;

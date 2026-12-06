@@ -16,7 +16,7 @@ import { parseYaml, toValue, type YamlValue } from '../yaml.ts';
 // holds the definition `team migrate` imported once (src/registry/team-config-store.ts). When that
 // record exists, a `.agents/team.yaml` left in the project is not read as the team: when it no
 // longer says what the registry says, the result carries `leftover.matches: false`, and
-// `team check` and `team status` name it with `team import` as the repair. When the record does
+// `team check` and `team status` name it with `team config export --apply` as the repair. When the record does
 // not exist, the team file is read and the result says so once. `--file` always reads the file it
 // names (tests, snapshots, `team migrate`), whatever the setting.
 
@@ -112,6 +112,11 @@ export function readTeamConfig(cwd: string, options: ReadTeamConfigOptions = {})
   return traceChildStep('root team configuration', () => readTeamConfigMeasured(cwd, options));
 }
 
+/** Mail addresses existing seats. A worktree landing is never used to place a sender or recipient. */
+export function readTeamConfigForMail(cwd: string, options: ReadTeamConfigOptions = {}): LoadResult {
+  return readTeamConfig(cwd, { ...options, skipWorktreeLanding: true });
+}
+
 function readTeamConfigMeasured(cwd: string, options: ReadTeamConfigOptions = {}): LoadResult {
   const { source: _source, env, ...fileOptions } = options;
   // A named file is read and only that file: the way tests and snapshots hand a team in.
@@ -177,7 +182,7 @@ export function leftoverDifferences(leftover: { path: string; matches: boolean }
   if (leftover === undefined || leftover.matches) return [];
   return [{
     what: `${leftover.path} differs from this team's registry record; the registry is the source and the file is not read`,
-    repair: 'team import',
+    repair: 'team config export --apply',
   }];
 }
 

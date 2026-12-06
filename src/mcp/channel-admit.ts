@@ -9,13 +9,13 @@ import { projectIdOfTeam } from '../dev_mode.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import type { TeamFile } from '../file/types.ts';
 import { GENERAL_BRIEF_FROM, GENERAL_BRIEF_RULE } from '../launch/general-brief.ts';
-import { readdirSync, readFileSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { KeyObject } from 'node:crypto';
 import { agentFolderStamp, getAgent, isAgentId, type Agent } from '../registry/agents.ts';
 import { list as listProjects } from '../registry/projects.ts';
 import { getTeam, teamIdOf } from '../registry/teams.ts';
-import { admitSend, sendGrantFor, type AdmitContext, type AdmitProjects, type AdmitTeam, type AdmitTeams, type ReplyContext, type SendSide } from '../send/admit.ts';
+import { admitSend, REMOTE_MAIN_FROM, REMOTE_MAIN_RULE, sendGrantFor, type AdmitContext, type AdmitProjects, type AdmitTeam, type AdmitTeams, type ReplyContext, type SendSide } from '../send/admit.ts';
 import { eventThresholdsInForce } from '../policy/thresholds.ts';
 import { readSendGrantReads } from '../send/grants.ts';
 import { closeFile, readClose, readSealedRecord, recordAuthOfSealed, recordNameOk, sameFolder, verifyClose, type RecordPayload } from '../send/record.ts';
@@ -24,12 +24,16 @@ import { parseYaml, toValue } from '../yaml.ts';
 import { seatDropDir, sessionMailDir } from '../queue/mail-tree.ts';
 import { seatFolderOf } from '../send/drop-folder.ts';
 import { isChannelProbe } from '../queue/channel-probe.ts';
+import { SEAT_STATUS_RULE } from '../send/main-pane-fallback.ts';
+import { remoteMainPath } from '../remote-main/record.ts';
+import { readLeadMachineConfig } from '../remote-main/lead-config.ts';
+import { readLeadOrigin, REMOTE_LEAD_RULE } from '../remote-main/lead-origin.ts';
 
 export type ChannelAdmission = { ok: true; rule: string } | { ok: false; why: string };
 
 /** Whether this verified record may be pushed to `seat` under the team file now in force. */
 export function admitChannelDelivery(input: {
-  payload: Pick<RecordPayload, 'from' | 'from_id' | 'rule'> & Partial<Pick<RecordPayload, 'id' | 'to' | 'to_id' | 'in_reply_to' | 'thread' | 'root' | 'session'>>;
+  payload: Pick<RecordPayload, 'from' | 'from_id' | 'rule'> & Partial<Pick<RecordPayload, 'id' | 'to' | 'to_id' | 'in_reply_to' | 'thread' | 'root' | 'session' | 'body' | 'subject'>>;
   home: string;
   root: string;
   session: string;
@@ -60,8 +64,17 @@ export function admitChannelDelivery(input: {
   } catch {
     return { ok: false, why: 'the project registry cannot be read' };
   }
-  const reply = replyContext(input);
-  const context: AdmitContext = { projects, crossTeams: {}, ...(reply === undefined ? {} : { reply }) };
+  // The earlier admission rules already decide ordinary team and lead replies. Prove an
+  // open thread only if the policy reaches a rule that needs it, once for this record.
+  let reply: ReplyContext | undefined | null = null;
+  const context: AdmitContext = {
+    projects,
+    crossTeams: {},
+    get reply() {
+      if (reply === null) reply = replyContext(input);
+      return reply;
+    },
+  };
 
   if (input.payload.from === OWNER_MAILBOX && input.payload.from_id === null) {
     return judge('owner', target, records, context, input.home);
@@ -77,6 +90,54 @@ export function admitChannelDelivery(input: {
   // this seat, carrying nothing but the request to ack it. Its ack proves the channel only by the
   // offer token, as every other ack does.
   if (isChannelProbe(input.payload)) return { ok: true, rule: input.payload.rule };
+  // The daemon's seat-status notice: it names no agent, carries the daemon's own fixed rule, and
+  // goes only to the team's lead, for whom this channel is its route.
+  if (
+    input.payload.from === 'daemon'
+    && input.payload.from_id === null
+    && input.payload.rule === SEAT_STATUS_RULE
+    && input.team.orchestrator === input.seat
+  ) {
+    return { ok: true, rule: SEAT_STATUS_RULE };
+  }
+  // The entity's main orchestrator of another machine: `team remote-main send` signed
+  // this record after it verified the owner-signed remote-main record and the sshd ancestry, and
+  // admitted the target as a declared seat of a team of that entity. The push asks again what it
+  // can without the owner's key: the receiving team is of an entity, the record of that entity is
+  // still in place (a revoke moves it aside), and the seat is a declared seat (checked above).
+  if (
+    input.payload.from === REMOTE_MAIN_FROM
+    && input.payload.from_id === null
+    && input.payload.rule === REMOTE_MAIN_RULE
+  ) {
+    const entity = input.team.entity;
+    if (entity === undefined || entity === null) {
+      return { ok: false, why: `team ${input.team.project} names no entity; a remote main orchestrator reaches its own entity's teams only` };
+    }
+    if (input.seat === OWNER_MAILBOX) return { ok: false, why: 'owner: the main orchestrator of another machine addresses a seat, never the owner' };
+    let inPlace = false;
+    try {
+      inPlace = lstatSync(remoteMainPath(input.home, entity)).isFile();
+    } catch {
+      inPlace = false;
+    }
+    if (!inPlace) return { ok: false, why: `no remote main orchestrator record is in place for entity ${entity}` };
+    return { ok: true, rule: REMOTE_MAIN_RULE };
+  }
+  if (input.payload.rule === REMOTE_LEAD_RULE && input.payload.from_id === null) {
+    const uid = process.getuid?.();
+    const route = uid === undefined ? null : readLeadMachineConfig(uid);
+    const origin = route?.home === input.home && input.payload.id !== undefined
+      ? readLeadOrigin(input.home, input.payload.id, route.incoming)?.payload : undefined;
+    if (origin === undefined || origin.entity !== input.team.entity
+      || origin.to.team !== input.team.project || origin.to.seat !== input.seat || input.seat !== input.team.orchestrator
+      || input.payload.from !== `${origin.seat}@${origin.project} (${origin.machine})`
+      || input.payload.body !== origin.body || input.payload.subject !== origin.subject
+      || input.payload.thread !== origin.thread || input.payload.in_reply_to !== origin.in_reply_to) {
+      return { ok: false, why: 'the lead message does not verify for this channel' };
+    }
+    return { ok: true, rule: REMOTE_LEAD_RULE };
+  }
   if (input.payload.from_id === null) {
     return { ok: false, why: `the signed record names no agent id for ${JSON.stringify(input.payload.from)}` };
   }
@@ -333,6 +394,9 @@ function threadStillOpen(root: string, session: string, thread: string, key: Key
         if (!recordNameOk(name) || name === incomingId) continue;
         const looked = readSealedRecord(join(dir, seat, name));
         if (!looked.ok || looked.sealed === null) continue;
+        // An unverified field can exclude an unrelated envelope. Every match is still
+        // authenticated and checked below before it can count or close the thread.
+        if (looked.sealed.payload.thread !== thread) continue;
         const auth = recordAuthOfSealed(looked.sealed, key);
         if (auth.kind !== 'ok') continue;
         const payload = auth.value.payload;

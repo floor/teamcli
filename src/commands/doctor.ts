@@ -16,6 +16,9 @@ import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { budgetsInForceOf, watchInForceOf } from '../approve/approval.ts';
 import { daemonHealth, type DaemonHealth } from '../daemon/health.ts';
+import { sendHostLine, sendHostStanding, type SendHostStanding } from '../host/standing.ts';
+import { climbTargetGap } from '../watch/status-events.ts';
+import { ALARM_PIN_STANDING, outboxStanding } from '../alarms/outbox.ts';
 import { daemonStateAlive, readDaemonState } from '../daemon/state.ts';
 import { tempFolderRow, type DaemonTempDir, type TempFolderRow } from '../temp-folders.ts';
 import { daemonHostsNoWatch, hostedWatchRunning } from '../daemon/watch_display.ts';
@@ -36,7 +39,7 @@ import { declaredModel } from '../file/model.ts';
 import type { BudgetAccount, Deprecation, Seat, TeamFile } from '../file/types.ts';
 import { HERDR_TESTED, herdrVersion, paneProcesses, paneRead, sessionRunning, agentList, workspaceList, workspacePanes, type HerdrAgent, type PaneProcesses } from '../herdr.ts';
 import { cleanedIo, type Command, type Io } from '../io.ts';
-import { verifyLobby } from '../lobby/gate.ts';
+import { verifyLaunchLobby as verifyLobby } from '../lobby/launch-gate.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
 import { launchBinary, launchLineFindings } from '../launch/line.ts';
 import { DESKTOP_PIN_GAP, pinMismatch, seatPins } from '../launch/features.ts';
@@ -98,6 +101,8 @@ export type DoctorSources = {
   /** The temporary folder the running daemon recorded at its start. Absent: the temp-folder row
    *  is not reported, so a test that does not read the machine prints none. */
   daemonTempDir?(home: string): DaemonTempDir;
+  /** Whether this machine's send host runs, and why not. Absent: doctor says nothing about it. */
+  sendHost?(home: string): Promise<SendHostStanding>;
   /** The temporary folder this process answers (`os.tmpdir()`). Absent: the system's. */
   ownTempDir?(): string;
   /** The entity's secret store, asked only whether it holds an entry by name (never for a value).
@@ -213,6 +218,7 @@ export const realSources: DoctorSources = {
   },
   daemonHealth,
   daemonTempDir: readDaemonTempDir,
+  sendHost: (home) => sendHostStanding(home),
   managedClaudeSettings: () => managedClaudeSettings(),
   secretStore: (entity) => systemSecretStore({ home: homedir(), ...(entity === null || entity === '' ? {} : { entity }) }),
 };
@@ -384,8 +390,17 @@ export function claudeNoLoginFindings(team: TeamFile, root: string | undefined, 
     }];
   }
   // The launch's own determination: the same seats, the same setting, the same store asked by name.
-  const given = claudeTokenSeats({ home: sources.home, root, team, store: sources.secretStore?.(team.entity) ?? null, managed });
+  const store = sources.secretStore?.(team.entity) ?? null;
+  const given = claudeTokenSeats({ home: sources.home, root, team, store, managed });
   if (!eligible.some((seat) => given.has(seat.name))) {
+    // The store was never asked for the token: it keeps one file per entity and this team names
+    // none. Saying "log in" alone sends the reader after a login that may already be in place.
+    if (store?.needsEntity?.() === true) {
+      return [{
+        level: 'miss',
+        text: `this team names no entity, so the system's secret store (one file per entity) cannot be asked for ${CLAUDE_TOKEN_ENTRY}: set the team's entity, or log in to claude-code: \`${hint}\``,
+      }];
+    }
     return [{
       level: 'miss',
       text: `log in to claude-code: \`${hint}\`; on a machine with no browser, run \`claude setup-token\` and keep the token in the system's secret store as ${CLAUDE_TOKEN_ENTRY}`,
@@ -1118,6 +1133,31 @@ function saidLine(read: CommandRead): string | null {
   return null;
 }
 
+/** A team in an entity whose main team is not registered on this machine: its alarms reach
+ *  nobody, because the entity's orchestrator is looked up in this machine's registry only. A team
+ *  with no entity, or one that finds its orchestrator here, draws nothing. */
+export function climbTargetFindings(home: string, root: string): Finding[] {
+  const gap = climbTargetGap(home, root);
+  if (gap === null || gap === 'the team names no entity') return [];
+  if (gap.startsWith('no main team of the entity')) {
+    // Such alarms wait in this machine's alarm outbox for the machine that hosts the
+    // entity's orchestrator to pull. The row says how many wait and when they were last read.
+    const standing = outboxStanding(home);
+    const fetched = standing.lastFetched === null ? 'never fetched' : `last fetched ${standing.lastFetched}`;
+    const text = `this team's alarms wait in this machine's alarm outbox for the entity's orchestrator on another machine: ${String(standing.waiting)} waiting, ${fetched}; ${ALARM_PIN_STANDING}`;
+    return [{ level: standing.waiting > 0 || standing.lastFetched === null ? 'warn' : 'ok', text: plainLine(text) }];
+  }
+  return [{ level: 'warn', text: plainLine(`this team's alarms reach nobody: ${gap}; the unread-lead alarm, the prompt escalation, the team-idle notice and a seat notice its lead cannot take climb to the entity's main orchestrator`) }];
+}
+
+/** The send host row: `ok` while it answers, `warn` with its own last word while it does not;
+ *  nothing when the daemon does not run it. */
+export function sendHostFindings(standing: SendHostStanding | null): Finding[] {
+  if (standing === null || standing.kind === 'off') return [];
+  if (standing.kind === 'running') return [{ level: 'ok', text: 'the send server is running' }];
+  return [{ level: 'warn', text: plainLine(sendHostLine(standing)!) }];
+}
+
 /** The temp-folder row: the daemon's recorded folder against the seats'. A seat's folder is
  *  this process's own when doctor runs in one of the terminal host's panes, where the seats' own
  *  environment is; otherwise it is the folder a pane `team up` starts gets. Nothing is reported
@@ -1127,6 +1167,7 @@ export function tempFolderFindings(sources: DoctorSources, caller: Caller | null
   const inPane = caller !== null && (caller.kind === 'seat' || caller.kind === 'pane');
   const row: TempFolderRow | null = tempFolderRow({
     daemon: sources.daemonTempDir(sources.home),
+    home: sources.home,
     ...(inPane ? { measured: sources.ownTempDir?.() ?? tmpdir() } : {}),
   });
   return row === null ? [] : [row];
@@ -1303,6 +1344,7 @@ export async function runDoctor(argv: string[], io: Io, sources: DoctorSources):
   // A focused report (`--login`, `--jules`) carries only its own findings.
   const focused = loginOnly || julesOnly;
   const health = sources.daemonHealth === undefined || focused ? null : await sources.daemonHealth(sources.home);
+  const sendHost = sources.sendHost === undefined || focused ? null : await sources.sendHost(sources.home);
   // The caller is placed once: the budget checks read it, and so does the temp-folder row, which
   // measures a seat's own folder when it runs in one of the terminal host's panes.
   const caller = focused ? null : callerOf(io);
@@ -1324,7 +1366,7 @@ export async function runDoctor(argv: string[], io: Io, sources: DoctorSources):
           standing,
           undefined,
           budgetCheckFindings(team, standing, root, sources, caller ?? callerOf(io)),
-          launchLineFindings(team, root, { onPath: (binary) => sources.onPath(binary), home: sources.home, state: readState(dirname(loaded.path)).sessions[session] }),
+          launchLineFindings({ ...team, session }, root, { onPath: (binary) => sources.onPath(binary), home: sources.home, state: readState(dirname(loaded.path)).sessions[session] }),
           rulesOriginOf(loaded.source),
           health,
         ),
@@ -1341,6 +1383,10 @@ export async function runDoctor(argv: string[], io: Io, sources: DoctorSources):
         ...widenedGrantNotes(sources.home, sources.now()).map((text): Finding => ({ level: 'note', text })),
         // Whether the daemon and the seats keep their temporary files in one folder.
         ...tempFolderFindings(sources, caller),
+        // Whether this team's alarms have the entity's orchestrator to climb to on this machine.
+        ...climbTargetFindings(sources.home, root),
+        // Whether the machine's send host runs, and its own last word when it does not.
+        ...sendHostFindings(sendHost),
         // The team's hold, when one stands: the last line before the summary.
         ...holdFindings(dirname(loaded.path), sources),
       ];

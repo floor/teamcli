@@ -2,6 +2,7 @@
 // runs the registered checks in the order it owns, applies the report-once rule, and names the
 // work drops and the ring. A check never reads herdr, a screen or the file itself — only the
 // observation it is handed (RFC 0002 § 4.2).
+import { createHash } from 'node:crypto';
 import { observe, observeCheck, type Seen } from '../budgets/readings.ts';
 import type { CheckOutcome } from '../budgets/run.ts';
 import { CLIS } from '../clis.ts';
@@ -23,6 +24,8 @@ import type { Tempo } from '../file/sections/tempo.ts';
 import { pauseText, type PauseRecord, type SessionState } from '../state.ts';
 import type { Live } from '../status/compare.ts';
 import { workspaceLabel } from '../file/sections/seats.ts';
+import { limitStateOf } from '../quota/limit-reset.ts';
+import { wakeRefusalOf } from '../quota/wake-refusal.ts';
 import { recordSignedModel, runningModel, seatModel } from '../status/statusline.ts';
 import { liveDisplayAgent } from './seat-label.ts';
 import { seatCanWork, type SeatWorkRestart } from './seat-can-work.ts';
@@ -42,6 +45,8 @@ import {
 import { minutes } from './check.ts';
 import { attention } from './checks/attention.ts';
 import { outOfTokens } from './checks/out-of-tokens.ts';
+import { commandGuard } from './checks/command-guard.ts';
+import { ownBoxText } from './own-box.ts';
 import { providerError } from './checks/provider-error.ts';
 import { approval } from './checks/approval.ts';
 import { budget } from './checks/budget.ts';
@@ -60,7 +65,8 @@ import { idleQueueSummary, teamIdle } from './checks/team-idle.ts';
 import type { QueueDepths } from '../queues.ts';
 import { unsent } from './checks/unsent.ts';
 import type { Machine } from './machine.ts';
-import { questionText, readScreen, statusRow, type Screen } from './screen.ts';
+import { questionText, readBox, readFoldMark, readScreen, statusRow, type Screen } from './screen.ts';
+import { isCodexModelChooser } from './codex-limit-choice.ts';
 export {
   classifyPromptKind,
   createSeatStatusEngine,
@@ -217,7 +223,7 @@ export type SeatCantWork = {
 // order is the core's: a seat's wrong model is reported before its permission prompt, and every
 // seat before the team. Disabling a check in the `watch` section in force takes it out of the
 // run, except the six that can't be turned off.
-export const SEAT_CHECKS: SeatCheck[] = [missing, restored, modelDrift, modelRule, attention, providerError, outOfTokens, unsent, idle];
+export const SEAT_CHECKS: SeatCheck[] = [missing, restored, modelDrift, modelRule, attention, providerError, outOfTokens, unsent, commandGuard, idle];
 export const TEAM_CHECKS: TeamCheck[] = [extra, teamIdle, promptEscalation, approval, load, memoryCheck, disk, swapGrowth, budget];
 
 // The one exclusive reading of a seat's screen and herdr status. herdr can report a seat at a
@@ -225,14 +231,26 @@ export const TEAM_CHECKS: TeamCheck[] = [extra, teamIdle, promptEscalation, appr
 // the state records for a seat of this team: one reading, two readers, and no second rule.
 // `theirWord` is a profile herdr cannot report: the screen alone is the reading there, so an idle
 // table, a running turn or a limit the CLI draws itself is never "herdr's word is unknown", and
-// only a screen no profile reads is.
-export function attentionOf(screen: Screen, status: string, quiet: boolean, theirWord = false): Attention {
+// only a screen no profile reads is. `limitReported` says whether a check that runs reports a
+// limit screen in its own words; by default none does, and the screen is left to this reading.
+export function attentionOf(
+  screen: Screen,
+  status: string,
+  quiet: boolean,
+  theirWord = false,
+  limitReported: (screen: Screen) => boolean = () => false,
+): Attention {
   if (screen.kind === 'permission' || screen.kind === 'trust') return 'permission';
   if (screen.kind === 'question' || screen.kind === 'exit question') return 'question';
   if (screen.kind === 'plan approval') return 'plan approval';
   if (screen.kind === 'confirmation') return 'confirmation';
   if (screen.kind === 'vendor notice') return 'vendor notice';
   if (theirWord) return screen.kind === 'unknown' ? 'unknown' : null;
+  // A limit screen a running check reports (provider-error, out-of-tokens, or the attention
+  // check's own notice for Codex's rate-limit model chooser): herdr's "blocked" over it is not an
+  // unrecognised screen, and a second line about it would only repeat the first. A team that
+  // turned that check off still hears of the seat here.
+  if (screen.kind === 'rate limit' && limitReported(screen)) return null;
   if (status === 'blocked') return 'blocked';
   // A quiet seat on a screen no profile reads is not "nothing to report": it is the shape a
   // stalled seat leaves — herdr says idle or done, and nothing may ever free it. The report is
@@ -276,6 +294,7 @@ export type PassInput = {
   machine: Machine;
   now: number;
   memory: Memory;
+  machineBootAt?: number;
   queueDepths?: QueueDepths | null;
   /** Unclaimed items in the queue directory's backlog file, read beside the depths. */
   queueBacklog?: number | null;
@@ -346,11 +365,17 @@ export type PassInput = {
   /** The first instant a seat's box held unsent text, or null once it does not. The caller
    *  persists it; the pass itself only reports the reading. */
   onUnsent?(name: string, since: number | null): void;
+  /** Every seat's reading of this pass, for the lead's seat notices (src/watch/seat-notice.ts). */
+  onObservations?(seats: readonly SeatObservation[]): void;
   /**
    * The team's `.agents` folder. Set, the out-of-tokens check records and clears the
    * unavailable mark there. Omitted, that check only reports.
    */
   agentsDir?: string;
+  /** Running Claude Code seats whose settings file does not run the current command guard, with
+   *  the sentence for each (src/launch/guard-check.ts): read by the caller, which knows the
+   *  session and the files. Absent, nothing is reported. */
+  guardProblems?: Readonly<Record<string, string>> | null;
 };
 
 // One pass of the watch. Pure: it reads what it is handed and changes only `memory`.
@@ -361,6 +386,7 @@ export function pass({
   machine,
   now,
   memory,
+  machineBootAt,
   queueDepths,
   queueBacklog,
   approval,
@@ -387,7 +413,9 @@ export function pass({
   modelRule: rule = null,
   queued,
   onUnsent,
+  onObservations,
   agentsDir,
+  guardProblems = null,
 }: PassInput): PassResult {
   const reports: Report[] = [];
   const current = new Set<string>();
@@ -409,6 +437,24 @@ export function pass({
   const workers: { idle: boolean }[] = [];
   const observations: SeatObservation[] = [];
   const labels: PassResult['labels'] = [];
+
+  // The four § 4.2 keeps out of `watch.checks` run whatever the list says: the validation refuses
+  // them, and this holds even for a file that reached memory another way.
+  //
+  // The off list is the section in force, which the caller passes as `watch`. A file with a
+  // record in force — `approval` is a list, empty or not — runs that list, edited or not: the
+  // live file is the record. A file with no record, or one whose record was not looked at,
+  // turns nothing off.
+  const off = Array.isArray(approval) ? new Set(watch.checks) : new Set<string>();
+  const enabled = (name: string) => ALWAYS_ON.includes(name) || !off.has(name);
+  // The check that reports a limit screen in its own words, when it runs: Codex's model chooser
+  // is the always-on attention check's, an out-of-tokens screen the out-of-tokens check's, and
+  // every other limit provider-error's.
+  const limitReported = (screen: Screen): boolean => {
+    if (screen.kind !== 'rate limit') return false;
+    if (isCodexModelChooser(screen)) return enabled('attention');
+    return enabled(screen.reason === 'out of tokens' ? 'out-of-tokens' : 'provider-error');
+  };
 
   // A stopped seat is kept in the file and not started; should its owner start one by hand, herdr
   // shows it running, and the watch gives it a parked seat's treatment: attention (permission,
@@ -464,16 +510,31 @@ export function pass({
     return { ...resolved, idle_lead_seconds: Math.max(1, Math.round(resolved.idle_lead_seconds * factor)) };
   };
 
+  const drafts = (memory.slots['drafts'] ??= {}) as Record<string, { fingerprint: string; since: number }>;
   for (const { name, cli, vendor, account, parked, stopped, seat } of seats) {
     // The pass is synchronous and can be long: a due daemon beat lands between seats.
     beat?.();
     const liveness = limitsFor(seat);
     const agent = live.agents.find((candidate) => candidate.name === name);
     const lead = name === team.orchestrator || name === team.operator;
+    const held = state.seats[name];
+    const lastStart = Math.max(held?.pane_shell_start ?? 0, ...(held?.launched?.cli_start ?? []));
+    const predatesBoot = machineBootAt !== undefined && lastStart > 0 && lastStart < machineBootAt;
     if (!agent) {
       delete memory.history[name];
       delete memory.seatLabels[name];
+      delete drafts[name];
+      onUnsent?.(name, null);
+      // The host may list the seat's recorded pane with no name (a restore drops names) while the
+      // launch's own process still runs there: that seat lost its name, it is not gone.
+      const unnamed = held?.pane === undefined ? undefined
+        : live.agents.find((candidate) => candidate.pane === held.pane && (candidate.name === null || candidate.name === undefined));
+      const unnamedPane = unnamed !== undefined && seatProcessVerdict(held?.launched, (processes ?? live.processes)?.[unnamed.pane] ?? null) === 'same'
+        ? unnamed.pane
+        : undefined;
       observations.push({
+        ...(unnamedPane === undefined ? {} : { unnamedPane }),
+        ...(unnamedPane === undefined && predatesBoot ? { machineRestarted: true } : {}),
         name,
         seat,
         rule: rule !== null && rule.ok ? rule.breaches.get(name) : undefined,
@@ -523,18 +584,24 @@ export function pass({
     // status says.
     const working = agent.status === 'working' || screen.kind === 'working';
     const prompt = screen.kind === 'permission' || screen.kind === 'plan approval' || screen.kind === 'confirmation' || screen.kind === 'login' || screen.kind === 'trust' || screen.kind === 'question' || screen.kind === 'exit question' || screen.kind === 'vendor notice' || screen.kind === 'provider error' || screen.kind === 'rate limit';
-    const holding = quiet && !working && !prompt && screen.kind === 'unsent';
-    const clock = (memory.slots['unsent'] ??= {}) as Record<string, number>;
-    if (!holding) {
-      delete clock[name];
-      onUnsent?.(name, null);
+    const ownBox = screen.kind === 'unsent' ? ownBoxText(cli, name, pane) : null;
+    const holding = quiet && !working && !prompt && screen.kind === 'unsent' && ownBox === null;
+    const box = holding && !readFoldMark(cli, pane) ? readBox(cli, pane) : null;
+    if (box === null) {
+      delete drafts[name];
     } else {
-      clock[name] ??= now;
-      onUnsent?.(name, clock[name] as number);
+      // Only a fingerprint of the composer rows lives in memory. Screen chrome and
+      // scrollback are excluded, and no draft text or fingerprint is persisted.
+      const fingerprint = createHash('sha256')
+        .update(JSON.stringify([agent.pane, lastStart, box.indent, box.first, box.rows]))
+        .digest('hex');
+      if (drafts[name]?.fingerprint !== fingerprint) drafts[name] = { fingerprint, since: now };
     }
-    const blockedUnsent = holding
+    const draftSince = drafts[name]?.since;
+    onUnsent?.(name, draftSince ?? null);
+    const blockedUnsent = draftSince !== undefined
       && queued?.has(name) === true
-      && now - (clock[name] as number) >= watch.unsentAfter * 1000;
+      && now - draftSince >= watch.unsentAfter * 1000;
     if (!lead && !parked) workers.push({ idle: quiet && !working && !prompt && !blockedUnsent });
 
     // The history the idle clock counts from. A seat seen working starts it again; a seat quiet
@@ -573,6 +640,7 @@ export function pass({
       account,
       quota: quotaOf(cli, screen, pane, reportedLiveAgent(foreground?.[agent.pane] ?? null, profileFor(cli)?.processNames ?? []), patternsOf(cli)),
       identity: verdict,
+      ...(verdict === 'gone' && predatesBoot ? { machineRestarted: true } : {}),
       launcher: seat ? usesLauncher(seat) : false,
       continuity,
       running: true,
@@ -585,9 +653,16 @@ export function pass({
       blocked: blockedUnsent,
       stopped,
       ...(agentsDir === undefined ? {} : { agentsDir }),
+      ...(() => {
+        const limit = live.limits === undefined ? 'none' : limitStateOf(cli, pane, screen, { ...live.limits(name), vendor });
+        return limit === 'none' ? {} : { limit };
+      })(),
       ...(seat?.role === undefined ? {} : { role: seat.role }),
-      attention: attentionOf(screen, agent.status, quiet, theirWord),
+      attention: attentionOf(screen, agent.status, quiet, theirWord, limitReported),
       dialogText: questionText(cli, pane),
+      ...(guardProblems?.[name] === undefined ? {} : { guardProblem: guardProblems[name] }),
+      ...(ownBox === null ? {} : { ownBox: ownBox.kind }),
+      ...(draftSince === undefined ? {} : { draftSince }),
       // The observation is read off the pane, except for a wrapper: Claude Code prints its own
       // default family whatever the launcher selected, so the model that seat runs is the
       // declaration it was launched from — the registry's signing where a record names one, the
@@ -605,6 +680,8 @@ export function pass({
     });
     if (seat) labels.push(...labelOf(seat, agent.pane, agent.workspace, live.screens[agent.pane], memory, continuity === 'restored'));
   }
+
+  onObservations?.(observations);
 
   // The figures this pass saw, folded into the readings the project keeps (§ 4.3, § 4.4). Only an
   // account whose `sources` name `status_line` takes a screen reading: a check-only account never
@@ -700,15 +777,7 @@ export function pass({
     },
   };
 
-  // The four § 4.2 keeps out of `watch.checks` run whatever the list says: the validation refuses
-  // them, and this holds even for a file that reached memory another way.
-  //
-  // The off list is the section in force, which the caller passes as `watch`. A file with a
-  // record in force — `approval` is a list, empty or not — runs that list, edited or not: the
-  // live file is the record. A file with no record, or one whose record was not looked at,
-  // turns nothing off.
-  const off = Array.isArray(approval) ? new Set(watch.checks) : new Set<string>();
-  const enabled = (name: string) => ALWAYS_ON.includes(name) || !off.has(name);
+  // The checks run as `enabled` reads the section in force (above).
   for (const seat of observations) {
     beat?.();
     for (const check of SEAT_CHECKS) if (enabled(check.name)) reports.push(...check.run(seat, ctx));
@@ -847,6 +916,9 @@ function seatWorkPlans(
   const plans: SeatCantWork[] = [];
   for (const obs of observations) {
     if (!obs.agent || obs.lead) continue;
+    // The blocking ledger owns this report and holds the scheduled wake. The generic
+    // wake-not-taken check would tell the lead about the same refusal a second time.
+    if (wakeRefusalOf(obs.screen) !== null) continue;
     const key = `cant-work:${obs.name}`;
     const pane = processes?.[obs.agent.pane];
     if (pane == null || pane.foreground.length === 0) {

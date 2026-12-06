@@ -4,7 +4,7 @@
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { createPrivateKey, generateKeyPairSync, sign as cryptoSign, type KeyObject } from 'node:crypto';
-import { chmodSync, cpSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Caller } from '../src/caller.ts';
 import { ownerActionCard } from '../src/client/approval-card.ts';
@@ -17,7 +17,15 @@ import { exportOwnerSeat, localOwnerSeatFingerprint, pinOwnerSeat, type SignedOw
 import { registerOwnerSeat, type OwnerSeatKeyStore } from '../src/client/owner-seat.ts';
 import { runOwnerSpend, verdictLine } from '../src/client/owner-spend.ts';
 import { revokePinnedGrant } from '../src/client/pinned-grant.ts';
+import { accountName } from '../src/client/owner-state-roots.ts';
+import { localPlacedGrantBinding, macPlacedGrantState, protectedFolder, revokeMacPlacedGrant } from '../src/client/mac-placed-grant.ts';
 import { newClientKeyPair, readClientPrivateKey, writeClientKeyFiles } from '../src/client/records.ts';
+import { readArgs } from '../src/args.ts';
+import { runPlacedSeatGrant } from '../src/commands/grant-placed-seat.ts';
+import { runOwnerSeat } from '../src/commands/owner-seat.ts';
+import { placedSeatGrantAdmits, placedSeatGrantFolder, verifyPlacedGrant } from '../src/permissions/placed-seat-grant-runtime.ts';
+import type { PlacedSeatIdentity } from '../src/permissions/placed-seat-grant.ts';
+import { readTeamConfigForMail } from '../src/file/team-config.ts';
 import { runClient } from '../src/commands/client.ts';
 import { writePolicySet } from '../src/policy/sources.ts';
 import { keyOf, keyState, signDomain, type Json } from '../src/store/keys.ts';
@@ -34,7 +42,9 @@ const base = realpathSync(fixtureBase('.pinned-grant-'));
 let serial = 0;
 const fresh = (label: string): string => {
   const dir = join(base, `${label}-${serial++}`);
-  mkdirSync(dir, { recursive: true });
+  // An explicit mode, not the process umask: the administrator folder's parent must not be
+  // group-writable under umask 002 either.
+  mkdirSync(dir, { recursive: true, mode: 0o755 });
   return dir;
 };
 afterEach(() => {
@@ -68,7 +78,7 @@ function fakeStore(): OwnerSeatKeyStore {
 function signerMachine() {
   setOwnerStateRootsForTests(SUITE_OWNER_STATE_ROOTS);
   const home = join(fresh('mac'), 'home');
-  mkdirSync(join(home, '.config', 'team'), { recursive: true });
+  mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
   keyOf(home);
   const store = fakeStore();
   if (!registerOwnerSeat(home, { team: 'floor', signer: 'mac' }, store, NOW).ok) throw new Error('seat');
@@ -77,6 +87,60 @@ function signerMachine() {
   if (!exported.ok) throw new Error(exported.why);
   return { home, store, exported: exported.signed };
 }
+
+test('one Mac administrator install pins only public grant authority and keeps revocation protected', async () => {
+  const mac = signerMachine();
+  const root = fresh('mac-admin');
+  const system = join(root, 'teamcli');
+  const exportPath = join(root, 'export.json');
+  writeFileSync(exportPath, JSON.stringify(mac.exported));
+  const account = accountName()!;
+  setOwnerStateRootsForTests({ system, systemOwner: UID, account: () => ({ home: mac.home }) });
+  const fingerprint = localOwnerSeatFingerprint(mac.home, NOW);
+  if (fingerprint === null) throw new Error('the fake owner has no public fingerprint');
+  const line = ['install-placed-grants', '--account', account, '--from', exportPath, '--fingerprint', fingerprint];
+  const owner = testIo(root, { kind: 'owner' });
+  expect(await runOwnerSeat([...line, '--dry-run'], owner, { home: mac.home, store: mac.store })).toBe(0);
+  expect(owner.out).toContain(join(system, 'placed-seat-grants', 'public-pin.json'));
+  expect(existsSync(system)).toBe(false);
+  symlinkSync(exportPath, join(root, 'linked-export'));
+  expect(await runOwnerSeat([...line.map(word => word === exportPath ? join(root, 'linked-export') : word), '--dry-run'], owner, { home: mac.home, store: mac.store })).toBe(1);
+  expect(await runOwnerSeat(line, owner, { home: mac.home, store: mac.store })).toBe(0);
+  const protectedState = macPlacedGrantState()!;
+  expect(protectedState.pin.fingerprint).toBe(fingerprint);
+  expect(localPlacedGrantBinding(mac.home)?.machine).toBe(protectedState.pin.machine.id);
+  expect(localPlacedGrantBinding(root)).toBeNull();
+  expect(await runOwnerSeat(line, owner, { home: mac.home, store: mac.store })).toBe(0);
+  expect(macPlacedGrantState()!.pin.machine.id).toBe(protectedState.pin.machine.id);
+  expect(await runOwnerSeat(line.map(word => word === account ? 'different' : word), owner, { home: mac.home, store: mac.store })).toBe(1);
+
+  const subject: PlacedSeatIdentity = { entity: 'floor', team: '2a5dd97c3b0a', agent: 'agt_0123456789ab',
+    session: 'acme', pane: 'p1', seat: 'lead', process: { pid: 17, started: 100 } };
+  const options = { home: mac.home, subject: () => subject, roots: () => [root], now: () => NOW };
+  const grant = ['--placed-seat', 'lead@acme', '--entity', 'floor', '--ops', 'init,up,add,remove'];
+  function run(words: string[]) {
+    const io = testIo(root, AGENT);
+    const code = runPlacedSeatGrant(words, readArgs(words, ['placed-seat', 'entity', 'ops', 'approval'], ['request']), io, options);
+    return { code, out: io.out, err: io.err };
+  }
+  const requested = run([...grant, '--request']);
+  expect(requested.code, requested.err).toBe(0);
+  const id = /oa_[0-9a-f]{24}/.exec(requested.out)![0];
+  expect(approveOwnerAction(mac.home, id, 'once', mac.store, NOW).ok).toBe(true);
+  const issued = run([...grant, '--approval', id]);
+  expect(issued.code, issued.err).toBe(0);
+  const grantId = /sg_[0-9a-f]{24}/.exec(issued.out)![0];
+  const path = join(placedSeatGrantFolder(mac.home), `${grantId}.json`);
+  const proof = JSON.parse(readFileSync(path, 'utf8'));
+  expect(verifyPlacedGrant(mac.home, grantId, proof, NOW)?.ops).toEqual(['init', 'up', 'add', 'remove']);
+  const altered = structuredClone(proof);
+  altered.answer.signature = '00';
+  expect(verifyPlacedGrant(mac.home, grantId, altered, NOW)).toBeNull();
+  expect(revokeMacPlacedGrant(grantId, NOW, UID + 1).ok).toBe(false);
+  expect(revokeMacPlacedGrant(grantId, NOW, UID)).toEqual({ ok: true, already: false });
+  expect(verifyPlacedGrant(mac.home, grantId, proof, NOW)).toBeNull();
+  expect(run([...grant, '--approval', id]).code).toBe(1);
+});
 type Mac = ReturnType<typeof signerMachine>;
 
 function sharedMachine(signed: SignedOwnerSeatExport, name = 'server') {
@@ -89,7 +153,7 @@ function sharedMachine(signed: SignedOwnerSeatExport, name = 'server') {
   }
   writeFileSync(join(system, 'owner-helper.json'), `${JSON.stringify({ format: 'team-owner-helper-v1', user: 'teamcli-owner', uid: UID })}\n`, { mode: 0o644 });
   const homes: Record<string, string> = { floor: join(at, 'home', 'floor'), studio: join(at, 'home', 'studio') };
-  for (const home of Object.values(homes)) mkdirSync(join(home, '.config', 'team'), { recursive: true });
+  for (const home of Object.values(homes)) mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
   let account = 'floor';
   const roots: OwnerStateRoots = { system, account: () => 'none', systemOwner: UID, shared: { ledger, account: () => account } };
   const use = (who: string) => {
@@ -372,5 +436,110 @@ describe('a general grant signed by the pinned signer', () => {
     }
     writeFileSync(path, whole);
     expect(door(g).kind).toBe('admitted');
+  });
+});
+
+test('pinned placed-seat grant spends one signed request and enforces fresh placement and revocation', () => {
+  const mac = signerMachine();
+  const m = sharedMachine(mac.exported);
+  const home = m.homes.floor!;
+  const root = repo(home);
+  writeFileSync(join(home, '.config', 'team', 'entities.yaml'), `floor:\n  roots:\n    - ${root}\n`);
+  mkdirSync(join(root, '.agents'));
+  writeFileSync(join(root, '.agents', 'team.yaml'), `format: 1
+project: acme
+entity: floor
+session: acme
+operator: lead
+workspace:
+  mode: shared
+seats:
+  - { role: orchestrator, name: lead, cli: claude-code, vendor: anthropic, model: Claude Opus, version: "5.5", launch: claude, leads: true }
+`);
+
+  let subject: PlacedSeatIdentity = { entity: 'floor', team: '2a5dd97c3b0a', agent: 'agt_0123456789ab',
+    session: 'acme', pane: 'p1', seat: 'lead', process: { pid: 321, started: 100 } };
+  const saved = subject;
+  const store = fakeStore();
+  const line = ['--placed-seat', 'lead@acme', '--entity', 'floor', '--ops', 'init,up,add,remove'];
+  const run = (...tail: string[]) => {
+    const io = testIo(home, { kind: 'unplaced', reason: 'outside herdr', pinned: true });
+    const argv = [...line, ...tail];
+    const args = readArgs(argv, ['placed-seat', 'entity', 'ops', 'approval'], ['request', 'dry-run']);
+    return { exit: runPlacedSeatGrant(argv, args, io, { home, subject: () => subject }), io };
+  };
+  const request = run('--request');
+  expect(request.exit, request.io.err).toBe(0);
+  const id = /request (oa_[0-9a-f]{24})/.exec(request.io.out)?.[1] ?? '';
+  const file = ownerRequestFile(home, id, store, new Date());
+  if (!file.ok) throw new Error(file.why);
+  setOwnerStateRootsForTests(SUITE_OWNER_STATE_ROOTS);
+  const signed = signCarriedRequest(mac.home, file.file, mac.store, new Date(), (record) => {
+    const card = ownerActionCard(record.params);
+    expect(card.change).toContain('init, up, add, remove');
+    expect(card.change).toContain(root);
+    const answered = approveOwnerAction(mac.home, record.request_id, 'oui', mac.store, new Date());
+    return answered.ok ? { ok: true } : answered;
+  }, localOwnerSeatFingerprint(mac.home, new Date()));
+  if (!signed.ok || signed.kind !== 'answered') throw new Error(signed.ok ? 'waiting' : signed.why);
+  m.use('floor');
+  const accepted = acceptCarriedAnswer(home, signed.file, store, new Date());
+  if (!accepted.ok) throw new Error(accepted.why);
+  subject = { ...saved, pane: 'p9' };
+  expect(run('--approval', id).exit).toBe(1);
+  subject = saved;
+  const applied = run('--approval', id);
+  expect(applied.exit, applied.io.err).toBe(0);
+  expect(run('--approval', id).exit).toBe(0);
+  const grantId = `sg_${id.slice(3)}`;
+  const grantPath = join(placedSeatGrantFolder(home), `${grantId}.json`);
+  expect(readFileSync(grantPath, 'utf8')).toContain(id);
+
+  const loaded = readTeamConfigForMail(root, { home });
+  expect(loaded.ok, loaded.ok ? '' : JSON.stringify(loaded.errors)).toBe(true);
+  const io = testIo(root, AGENT);
+  const admits = (op: 'up' | 'restart' | 'queues-prove' | 'queues-activate' = 'up') =>
+    placedSeatGrantAdmits({ home, io, entity: 'floor', root, cwd: root, op }, () => subject);
+  expect(admits()).toBe(true);
+  expect(admits('restart')).toBe(false);
+  expect(admits('queues-prove')).toBe(false);
+  expect(admits('queues-activate')).toBe(false);
+  subject = { ...saved, agent: 'agt_0123456789ac' };
+  expect(admits()).toBe(false);
+  subject = saved;
+
+  expect(revokePinnedGrant(home, grantId, new Date(), UID + 1).ok).toBe(false);
+  expect(revokePinnedGrant(home, grantId, new Date(), UID).ok).toBe(true);
+  // A stale rules file or a copied grant proof cannot overrule the protected revocation.
+  writeFileSync(join(root, 'stale-rules.txt'), 'Your placed-seat grant covers team up for entity floor.\n');
+  expect(admits()).toBe(false);
+  expect(run('--approval', id).exit).toBe(1);
+});
+
+// The administrator folders that hold the placed-seat pin: a real folder of their owner that
+// neither its group nor any other account can write. No group is trusted, on Linux or macOS, and a
+// group-writable one is refused as it is: the install makes them 0755 and sets that mode again.
+describe('a pinned grant folder', () => {
+  function folder(mode: number) {
+    const path = join(fresh('admin-folder'), 'teamcli');
+    mkdirSync(path, { mode: 0o700 });
+    chmodSync(path, mode);
+    return path;
+  }
+
+  test('a folder only its owner can write is accepted, for that owner only', () => {
+    for (const mode of [0o755, 0o700, 0o750]) {
+      const path = folder(mode);
+      expect(protectedFolder(path, UID)).toBe(true);
+      expect(protectedFolder(path, UID + 1)).toBe(false);
+    }
+  });
+
+  test('a group-writable or world-writable folder is refused and left as it is', () => {
+    for (const mode of [0o775, 0o770, 0o777, 0o757]) {
+      const path = folder(mode);
+      expect(protectedFolder(path, UID)).toBe(false);
+      expect(lstatSync(path).mode & 0o777).toBe(mode);
+    }
   });
 });

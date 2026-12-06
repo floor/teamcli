@@ -39,7 +39,7 @@ import {
 } from '../config/sources.ts';
 import { entitiesPath } from '../entities.ts';
 import { TEAM_FILE } from '../file/load.ts';
-import { readTeamConfig, TEAM_CONFIG_SOURCE_ENV } from '../file/team-config.ts';
+import { readTeamConfigForMail, TEAM_CONFIG_SOURCE_ENV } from '../file/team-config.ts';
 import { grantsDir } from '../grant.ts';
 import { agentsDir } from '../registry/agents.ts';
 import { projectsFile } from '../registry/projects.ts';
@@ -311,7 +311,7 @@ function refuseRecord(
  *  (`.tmp`, and the receipt publisher's `.new`), a send holding or taking the record
  *  (`.pending`, `.taken`), a receipt the pass scans on its own below (`.delivered.json`,
  *  `.read.json`, `.replied.json`, and a legacy `.held.json`), the unread watch's two
- *  reservations (`.wake`, `.reported`), the channel's push marker (`.channel-push.json`), a
+ *  reservations and retry ledger (`.wake`, `.reported`, `.wake-try`), the channel's push marker (`.channel-push.json`), a
  *  thread's close (`.closed.json`) and a route episode's summary (`.fallback.json`). Every name
  *  here matches a record's own name shape, so a scan that reads one as a record raises an
  *  arrival for a "record" no seat was sent — the webhook inbox then refuses it as not a signed
@@ -328,6 +328,7 @@ const SIDE_SUFFIXES: readonly string[] = [
   '.replied.json',
   '.held.json',
   '.wake',
+  '.wake-try',
   '.reported',
   // The mark a send leaves beside a record it posted to the seat's webhook adapter itself: a
   // note that the wake happened, never a record some seat was sent. Its claim, while the post
@@ -650,7 +651,7 @@ export function* reconcileSteps(options: ReconcileOptions): Generator<void, Reco
     // A team file that cannot be read (or throws while being read) proves no lead: the empty
     // answer settles the owner's clearances only, never a seat-named one on trust.
     try {
-      const teamRead = readTeamConfig(root, { home });
+      const teamRead = readTeamConfigForMail(root, { home });
       lead = teamRead.ok ? teamRead.team.orchestrator : '';
     } catch {
       lead = '';

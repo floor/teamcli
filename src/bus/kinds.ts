@@ -80,6 +80,9 @@ export const EVENT_KINDS = [
   'seat.unblocked',
   'seat.unreachable',
   'seat.done',
+  // A finished turn a person has since looked at (herdr's `done` turning `idle`): a record for
+  // people, the feed and the console. It routes to nobody, whatever a routing setting adds.
+  'seat.seen',
   // Presence: one applied, current-binding transition from a seat's runtime, published by the
   // daemon's presence publisher. Not a message: it carries no sender, recipient or body, and it
   // is addressed to nobody by default. The words are the presence contract's own, never the
@@ -346,6 +349,9 @@ export function recipientsForEvent(
   resolveSeat?: SeatRecipientResolver,
 ): Set<string> {
   const out = new Set<string>();
+  // A seen turn is for people only: no lead, operator or subscriber is ever told of it, so nothing
+  // a lead does can come to depend on a person having looked at a pane.
+  if (event.kind === 'seat.seen') return out;
   const leads = leadSeatsOf(team);
 
   if (event.kind === 'message.arrived' && event.to !== undefined && event.to !== '') {

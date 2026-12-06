@@ -5,9 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { listenerPath } from '../src/mcp/inbox.ts';
-import { restartSelf, runMcpServe, SERVE_REPLACEMENT_ENV } from '../src/mcp/serve.ts';
-import { EventEmitter } from 'node:events';
-import type { ChildProcess } from 'node:child_process';
+import { runMcpServe, SERVE_REPLACEMENT_ENV } from '../src/mcp/serve.ts';
 import { signRecord } from '../src/send/record.ts';
 import { testIo } from './helpers.ts';
 
@@ -124,6 +122,34 @@ test('a current claim with no --epoch still serves inbox_check and inbox_read un
     expect(served.tools).toEqual(['inbox_check', 'inbox_read']);
     expect(served.listenerEpoch).toBe(EPOCH);
     expect(served.err).toBe('');
+  } finally {
+    at.cleanup();
+  }
+});
+
+test('the serving worker passes its bound claim epoch only after it answered the line', async () => {
+  const at = place();
+  try {
+    claim(at.root, claimAt(EPOCH, BASE));
+    const peer = client();
+    const replies: string[] = [];
+    const handedOver: string[] = [];
+    const running = runMcpServe({ seat: 'lead', session: SESSION, file: at.file, epoch: EPOCH }, ownIo(at.root), {
+      lines: peer.lines,
+      write: (line) => replies.push(line),
+    }, {
+      home: at.home,
+      build: { version: 'before', head: null, build: 'fixture', builtAt: BASE },
+      installed: () => ({ version: 'after', head: null }),
+      restart: (_installed, epoch) => {
+        expect(replies).toHaveLength(1);
+        expect(existsSync(markerOf(at.root))).toBe(false);
+        if (epoch !== undefined) handedOver.push(epoch);
+      },
+    });
+    peer.push(CHECK(1));
+    expect(await running).toBe(0);
+    expect(handedOver).toEqual([EPOCH]);
   } finally {
     at.cleanup();
   }
@@ -412,29 +438,4 @@ test('a replacement an install restart started serves only its parent\'s launch,
   } finally {
     at.cleanup();
   }
-});
-
-test('an install restart starts its replacement bound to this process\'s epoch and marked as a replacement', () => {
-  const calls: { args: readonly string[]; env: Record<string, string | undefined> }[] = [];
-  const child = new EventEmitter() as ChildProcess;
-  child.unref = () => child;
-  const argv = process.argv;
-  process.argv = [argv[0]!, argv[1]!, 'mcp', 'serve', '--seat', 'lead', '--epoch', OTHER];
-  try {
-    restartSelf({
-      epoch: EPOCH,
-      spawnChild: ((_command: string, args: readonly string[], options: { env: Record<string, string | undefined> }) => {
-        calls.push({ args, env: options.env });
-        return child;
-      }) as never,
-      exit: () => {},
-      say: () => {},
-      signals: { on: () => {}, off: () => {} } as never,
-    });
-  } finally {
-    process.argv = argv;
-  }
-  expect(calls).toHaveLength(1);
-  expect(calls[0]!.args.slice(1)).toEqual(['mcp', 'serve', '--seat', 'lead', '--epoch', EPOCH]);
-  expect(calls[0]!.env[SERVE_REPLACEMENT_ENV]).toBe('1');
 });

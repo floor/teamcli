@@ -121,6 +121,7 @@ export function flushDeferredSteps(store: StepStore, lockWaitMs = STEP_APPEND_MS
  * one longer retry inside `STEP_RETRY_BUDGET_MS`; still busy, the step is written to the store's
  * deferred folder and the result says so, and the next append that lands flushes it. A step is
  * never dropped silently: its reason names the deferral, or why even that could not be written.
+ * A zero wait makes one attempt and leaves deferred work for a later append with a budget.
  */
 export function appendStep(
   store: StepStore,
@@ -131,11 +132,11 @@ export function appendStep(
   hostedCommit('appendStep');
   try {
     let result = appendOnce(store, input, lockWaitMs, options);
-    if (!result.ok && result.busy === true && lockWaitMs < STEP_RETRY_BUDGET_MS) {
+    if (!result.ok && result.busy === true && lockWaitMs > 0 && lockWaitMs < STEP_RETRY_BUDGET_MS) {
       result = appendOnce(store, input, STEP_RETRY_BUDGET_MS - lockWaitMs, options);
     }
     if (result.ok) {
-      flushDeferredSteps(store, lockWaitMs);
+      if (lockWaitMs > 0) flushDeferredSteps(store, lockWaitMs);
       return { ok: true, duplicate: result.duplicate };
     }
     if (result.busy === true) {
@@ -175,13 +176,13 @@ function base(fields: StepFields): Omit<EventAppendInput, 'kind' | 'record_id'> 
 
 /** The record is on disk: the send's staging step (the bus's re-read of the same record raises
  *  `message.arrived` separately, after its own verification). */
-export function stagedStep(fields: StepFields): StepResult {
+export function stagedStep(fields: StepFields, lockWaitMs?: number): StepResult {
   return appendStep(fields.store, {
     ...base(fields),
     kind: 'message.staged',
     record_id: stepRecordId(fields.id, 'staged'),
     ...(fields.rule === undefined ? {} : { rule: fields.rule }),
-  });
+  }, lockWaitMs);
 }
 
 /** The send's own webhook post ended: `posted` with its cost, or `failed`/`unknown` with the
@@ -225,6 +226,22 @@ export function legStep(
     },
     lockWaitMs,
   );
+}
+
+/** The watch's one last-resort pointer into the main orchestrator's pane
+ *  (src/send/main-pane-fallback.ts): the typed leg the send's own walk refused, tried once by the
+ *  watch. Its own tail keeps it apart from the send's `leg.tried:typed` step, and the note says
+ *  why it went. */
+export function lastResortStep(fields: StepFields, attempt: { outcome: string; ms: number; reason: string }): StepResult {
+  return appendStep(fields.store, {
+    ...base(fields),
+    kind: 'leg.tried',
+    record_id: stepRecordId(fields.id, 'leg.tried', 'typed:last-resort'),
+    via: 'typed',
+    outcome: attempt.outcome,
+    ms: Math.max(0, Math.round(attempt.ms)),
+    reason: attempt.reason,
+  });
 }
 
 /** The watch woke a seat for a message it had already left behind: the try number names the step,

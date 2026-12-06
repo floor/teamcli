@@ -466,7 +466,8 @@ describe('check at a quota-out screen', () => {
   test('the Claude Code quota difference and its exit stay exactly as pinned', () => {
     const { out, code } = checkOf([{ name: 'deepseek-acme', screen: CLAUDE_LIMIT, status: 'idle' }]);
     expect(out).toContain('difference: deepseek-acme: stuck at a quota prompt (last active 4m ago): resets at 11:00\n');
-    expect(out).toContain('  repair: the owner waits for the reset; team never types into that screen\n');
+    // The check names who acts on each difference (f6f4e79f6): a quota wait is nobody's.
+    expect(out).toContain('  repair: wait for the reset; team never types into that screen\n  who: nobody\n');
     expect(code).toBe(1);
   });
 

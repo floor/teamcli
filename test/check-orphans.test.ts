@@ -181,8 +181,8 @@ describe('the orphan reading names a live CLI no pane holds', () => {
       folders: new Map([[400, ROOT]]),
     });
     expect(candidates[0]).toMatchObject({ pid: 400, closeable: false });
-    expect(differences[0]?.repair).toBe("inspect it, then stop it by hand if it is not a seat's");
-    expect(differences[0]?.who).toBe('the owner');
+    expect(differences[0]?.repair).toBe("inspect its ownership; TeamCLI cannot close it with the current evidence");
+    expect(differences[0]?.who).toBe("the team's lead");
   });
 
   test('a recorded CLI is closeable even when it started before the daemon', () => {

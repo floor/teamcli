@@ -149,6 +149,18 @@
     "rule": {
       "type": "string",
       "minLength": 1
+    },
+    "recipient_team": {
+      "type": "string",
+      "minLength": 1
+    },
+    "machine": {
+      "type": "string",
+      "minLength": 1
+    },
+    "transport": {
+      "type": "string",
+      "const": "main-outbox"
     }
   }
 }

@@ -187,7 +187,7 @@ beforeEach(() => {
   root = join(base, 'acme');
   dir = join(root, '.agents');
   home = join(base, 'home');
-  mkdirSync(join(home, '.config', 'team', 'lobby'), { recursive: true });
+  mkdirSync(join(home, '.config', 'team', 'lobby'), { recursive: true, mode: 0o700 });
   chmodSync(join(home, '.config', 'team', 'lobby'), 0o700);
   mkdirSync(dir, { recursive: true });
   git(base, 'init', '-q', '--bare', '-b', 'main', join(base, 'remote.git'));

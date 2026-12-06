@@ -31,6 +31,7 @@ const SLASH_MENU = readFileSync(join(import.meta.dir, 'fixtures', 'grok', '1.0.5
 const WELCOME = readFileSync(join(import.meta.dir, 'fixtures', 'grok', '1.0.77', 'welcome.txt'), 'utf8');
 const TRUST_1077 = readFileSync(join(import.meta.dir, 'fixtures', 'grok', '1.0.77', 'trust.txt'), 'utf8');
 const PERMISSION_1077 = readFileSync(join(import.meta.dir, 'fixtures', 'grok', '1.0.77', 'permission.txt'), 'utf8');
+const PERMISSION_1092 = readFileSync(join(import.meta.dir, 'fixtures', 'grok', '1.0.92', 'permission-macos.txt'), 'utf8');
 
 const LINE = 'Read /t/mail/abc and do that.';
 const FAST = { settleMs: 1, enterSettleMs: 1, pollMs: 1, verifyMs: 1 };
@@ -112,6 +113,21 @@ describe('the frames the Grok wake reads back', () => {
 });
 
 describe('the Grok typed wake: the profile’s own screens gate the keys', () => {
+  test('a Linux wake waits for the composer after a working read', async () => {
+    const pane = wakeFake((read, enters, typed) => {
+      if (enters > 0) return WORKING;
+      if (typed.length > 0) return holding(typed[0]!);
+      return read < 2 ? WORKING : IDLE;
+    });
+    const out = await deliverTypedWake(pane.host, 'pane-1', LINE, 'grok', {
+      ...FAST, workingBoundMs: 5, grokPaneKeys: true, beforeEachKey: () => true,
+    });
+    expect(out.delivered).toBe(true);
+    expect(pane.typed).toEqual([LINE]);
+    expect(pane.enters).toBe(1);
+    expect(pane.prompts).toEqual([]);
+  });
+
   test('two idle reads, one line, one Enter on the captured frames: the spinner row is the delivery', async () => {
     const pane = wakeFake((read, enters, typed) => (enters > 0 ? WORKING : read < 2 ? IDLE : holding(typed[typed.length - 1] ?? '')));
     const out = await deliverTypedWake(pane.host, 'pane-1', LINE, 'grok', FAST);
@@ -271,6 +287,7 @@ describe('the Grok typed wake: the profile’s own screens gate the keys', () =>
     const dialogs: ReadonlyArray<readonly [kind: Screen['kind'], frame: string]> = [
       ['question', QUESTION],
       ['question', PERMISSION],
+      ['permission', PERMISSION_1092],
     ];
     for (const [kind, frame] of dialogs) {
       expect(readScreen('grok', frame).kind).toBe(kind);
@@ -279,12 +296,14 @@ describe('the Grok typed wake: the profile’s own screens gate the keys', () =>
       const firstRead = wakeFake(() => frame);
       const outFirst = await deliverTypedWake(firstRead.host, 'pane-1', LINE, 'grok', FAST);
       expect(outFirst).toEqual({ delivered: false, typed: false, tries: 0, reason: `the first read showed ${kind}, not an empty idle prompt; nothing was typed` });
+      expect(firstRead.prompts).toEqual([]);
       expect(firstRead.typed).toEqual([]);
       expect(firstRead.enters).toBe(0);
 
       const secondRead = wakeFake((read) => (read === 0 ? IDLE : frame));
       const outSecond = await deliverTypedWake(secondRead.host, 'pane-1', LINE, 'grok', FAST);
       expect(outSecond).toEqual({ delivered: false, typed: false, tries: 0, reason: `the second read showed ${kind}, not an empty idle prompt; nothing was typed` });
+      expect(secondRead.prompts).toEqual([]);
       expect(secondRead.typed).toEqual([]);
       expect(secondRead.enters).toBe(0);
 

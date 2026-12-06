@@ -1,17 +1,20 @@
 # team down
 
-Stops the team: asks every running seat the live file names to exit, closes its workspace, and
+Stops the team: ends the CLI of every running seat the live file names, closes its workspace, and
 stops the herdr session — unless something was left in it: an agent still running at the end keeps
 the session up, and the last line says it is not stopped and counts what is left in it. A pane herdr names with something the file does not carry is closed when
 the state records that pane and that workspace for one seat, and left running when no seat record
 accounts for it: the name is not what decides. A pane with no name is closed on that same record.
 When the record also holds the process `up` launched, the pane is closed only while that process
-is still in the pane. Any other such pane is left as it is and named. A seat is only asked when it
-is free, so a working, blocked or half-typed seat is left running and named. A seat the file marks
-`human: true` is left running with no exit line typed into it, even with `--abandon`: nothing is
-typed into it; left running. A seat whose profile
+is still in the pane. Any other such pane is left as it is and named. A seat is only stopped when it
+is free, so a working, blocked or half-typed seat is left running and named. Nothing is typed: the
+seat's own CLI process, proven against its record, gets `SIGTERM`, then at most one `SIGKILL` once
+its profile's exit time has passed. The pane is read again right before the signal, and a seat that
+is no longer free then is left running. A box holding exactly the CLI's exit text is TeamCLI's own
+leftover and no obstacle. A seat the file marks `human: true` is left running with no exit line
+typed into it, even with `--abandon`: nothing is typed into it; left running. A seat whose profile
 says herdr cannot report it (`herdr_status: unreliable`) is free when the profile's own screen
-reads idle, whatever herdr's status says, and it is stopped on its own exit key at that screen.
+reads idle, whatever herdr's status says, and it is stopped by the same signal.
 A watch the state records by pid alone — one started outside a pane of the team — is stopped only
 when the live process proves it is that watch: its command line runs this install's own `team` CLI
 entry as this session's `team watch`, and its start instant is the one the watch recorded. A pid
@@ -125,7 +128,7 @@ the folder, registry id and project name are checked, the team file is not, and 
 | Outcome | What is printed | Exit |
 | --- | --- | --- |
 | the seats it could stop were stopped | `<seat>: stopped` per seat; `session <session>: stopped and cleared` | 0 |
-| a seat was left running — busy, blocked, at its own exit question, on an unreadable screen | its `  skip` line, and the last line naming it | 0 |
+| a seat was left running — busy, blocked, at its own exit question, on an unreadable screen | its `  skip` line, then `team <project>: not stopped, it stays running. Still up: <seats>.` and how to stop them. The team stays `running` | 0 |
 | there was nothing to stop | `session <session> is not running: nothing to stop` | 0 |
 | `--dry-run` | the plan; `dry run: nothing was run` | the refusal's own exit, else 0 |
 | the down grant, or the client run it admits, does not verify (`down.client-refused`) | `team down: <reason and the owner's next step>`; nothing ran | 1 |
@@ -134,7 +137,7 @@ the folder, registry id and project name are checked, the team file is not, and 
 
 `--json` prints one `team.down` document instead: `project`, `session`, the seat names the file
 declares as `seats`, the working lines as collapsed `notes`, and the closing line as
-`action_summary`; `dry_run` is `false` and `status` is `stopped`. A session that is not running is
+`action_summary`; `dry_run` is `false` and `status` is `stopped`, or `partial` with the seats still up as `still_running` when the run left any. A session that is not running is
 `status` `idle`, and every line it printed is a note. With `--dry-run` it prints the plan as
 `plan` — the warning first when there is one, then one step per plan line, `prefix` `+`, `!` or
 `skip` — with `dry_run` `true` and `status` `dry-run`. A refusal under `--json` prints the
@@ -190,10 +193,12 @@ pane is how it is verified, and this run does not signal it.
 
 ```console
 $ team down --dry-run ; echo "exit $?"
-+ herdr --session beacon pane run w1:p1 /exit
++ kill -TERM '<claude-keeper CLI pid>'
+    (nothing is typed: its verified CLI process gets SIGTERM, then at most one SIGKILL after 30 s)
   wait until claude-keeper's pane is back at its shell (30 s at most); on a time-out it is left as it is
 + herdr --session beacon workspace close w1
-+ herdr --session beacon pane run w2:p1 /exit
++ kill -TERM '<claude-beacon CLI pid>'
+    (nothing is typed: its verified CLI process gets SIGTERM, then at most one SIGKILL after 30 s)
   wait until claude-beacon's pane is back at its shell (30 s at most); on a time-out it is left as it is
 + herdr --session beacon workspace close w2
 + herdr session stop beacon

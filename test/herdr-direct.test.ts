@@ -6,9 +6,24 @@ import { dirname, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { directRequestOf, directSocketOf, herdrDirect, herdrDirectBound, sessionAnswersNow } from '../src/herdr-direct.ts';
 import { homedir } from 'node:os';
-import { fallbackBudgetMs, paneProcessInfo, paneRead, setHerdrSyncReadLimitForTests } from '../src/herdr.ts';
+import { fallbackBudgetMs, herdrRecoveryReadBudget, paneProcessInfo, paneRead, setHerdrSyncReadLimitForTests } from '../src/herdr.ts';
 import { discardFixtures } from './fixture-cleanup.ts';
 import { fixtureBase } from './helpers.ts';
+
+test('recovery reserves fresh proof reads after a redraw wait but stops at its read limit', async () => {
+  const signal = new AbortController();
+  const budget = herdrRecoveryReadBudget(100, 40, signal.signal);
+  expect(budget.take()).toBe(40);
+  budget.charge(61);
+  await new Promise(resolve => setTimeout(resolve, 110));
+  expect(budget.take()).toBe(39);
+  expect(budget.cut()).toBe(false);
+  budget.charge(39);
+  expect(budget.take()).toBeNull();
+  expect(budget.cut()).toBe(true);
+  signal.abort();
+  expect(herdrRecoveryReadBudget(100, 40, signal.signal).take()).toBeNull();
+});
 
 describe('the calls answered over the socket', () => {
   test('the five read calls map to their API methods', () => {
@@ -260,6 +275,22 @@ esac
     } finally {
       setHerdrSyncReadLimitForTests(undefined);
     }
+  });
+
+  test('hosted recovery shares a single read budget across process and pane reads', async () => {
+    const { withHerdrReadBudget } = await import('../src/herdr.ts');
+    const started = Date.now();
+    const available = () => {
+      const remaining = 120 - (Date.now() - started);
+      return remaining > 0 ? remaining : null;
+    };
+    await withHerdrReadBudget(available, async () => {
+      expect(paneProcessInfo('garbage-late', 'fixture')).toBeNull();
+      await Promise.resolve();
+      expect(paneRead('w1:p1', 40, 'fixture')).toBeNull();
+    });
+    expect(Date.now() - started).toBeLessThan(260);
+    expect(paneRead('w1:p1', 40, 'fixture')).toBe('line one\n\u001b[2mhint\u001b[0m');
   });
 
   test('a host that never answers is a timeout, not a second try', () => {

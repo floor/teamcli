@@ -171,7 +171,7 @@ describe('src/output/ — note collapsing, differences, severity, deprecation, a
   });
 
   test('renderDifference, whoOfDifference, and renderSummary map to the closed 4-value vocabulary', () => {
-    expect(DIFFERENCE_WHO_VALUES).toEqual(['the owner', "the team's lead", 'a grant holder', 'any seat']);
+    expect(DIFFERENCE_WHO_VALUES).toEqual(['the owner', "the team's lead", 'a grant holder', 'any seat', 'nobody']);
     expect(whoFromCommand('up')).toBe("the team's lead");
     expect(whoFromCommand('add')).toBe('the owner');
     expect(whoFromCommand('tempo')).toBe('the owner');
@@ -584,6 +584,17 @@ describe('src/output/ — JSON envelope, error writer, and schema validation', (
           target: 'team',
           value: null,
           resumed: { by: 'owner', at: '2026-10-04T09:00:00.000Z', stops: [{ seat: 'lead' }] },
+        }),
+        jsonEnvelope('team.resume', {
+          format: 1 as const,
+          dry_run: false,
+          status: 'quota-cleared',
+          action_summary: 'cleared quota hold for account paid',
+          project: 'beacon',
+          session: 'beacon',
+          target: 'seat',
+          value: 'worker',
+          quota: { name: 'paid', scope: 'account' },
         }),
       ],
       'team.agents': [

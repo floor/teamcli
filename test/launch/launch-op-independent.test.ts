@@ -4,6 +4,9 @@
 // search of the quoted command; and a wrapper's own process is not a CLI for readiness.
 // Each scene fails on the release before the fix, where the behaviour differed.
 import { describe, expect, test } from 'bun:test';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { executePlan, type Host } from '../../src/launch/execute.ts';
 import { upPlan, type Step } from '../../src/launch/plan.ts';
 import { recordText } from '../../src/launch/progress.ts';
@@ -36,6 +39,37 @@ function baseHost(over: Partial<Host> = {}): Host {
     ...over,
   };
 }
+
+test('a managed seat gets a private TMPDIR before either process is started', async () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'seat-temp-')));
+  try {
+    const home = join(base, 'home');
+    const root = join(base, 'repo');
+    mkdirSync(home);
+    mkdirSync(root);
+    const runs: string[] = [];
+    let endpointTemp: string | undefined;
+    const steps = upPlan({
+      root, home, session: 'scratch', sessionRunning: true, watchAlive: true, watchLabel: 'Watch', stateDir: join(root, '.agents'),
+      seats: [{ name: 'coder', cli: 'codex', launch: 'codex', cwd: root, label: 'coder',
+        stopped: false, rules: 'Rules.', repairLine: 'repair', codexDaemon: 'on' }],
+    });
+    const step = steps.find((one) => one.do?.do === 'launch');
+    const planned = step?.kind === 'run' ? step.argv.at(-1) : undefined;
+    expect(planned).toContain('TMPDIR=');
+    expect(existsSync(join(home, '.config', 'team', 'seat-tmp'))).toBe(false);
+    await executePlan(steps, 'scratch', baseHost({
+      managedCodexEndpoint: async (input) => {
+        endpointTemp = (input as { tempDir?: string }).tempDir;
+        return { kind: 'up', url: 'unix:///tmp/synthetic.sock', started: true };
+      },
+      paneRun: (_s, _p, command) => { runs.push(command); return true; },
+    }));
+    expect(endpointTemp).toStartWith(join(home, '.config', 'team', 'seat-tmp') + '/');
+    expect(statSync(endpointTemp!).mode & 0o777).toBe(0o700);
+    expect(runs.filter((line) => line.includes('codex'))[0]).toContain(`TMPDIR=${shellQuote(endpointTemp!)}`);
+  } finally { rmSync(base, { recursive: true, force: true }); }
+});
 
 describe('must-fix 4: a refused rules write starts neither endpoint nor command', () => {
   function launcher(write: boolean, carried: boolean) {
@@ -126,7 +160,7 @@ describe('must-fix 3: the relaunch types only once the CLI has left the foregrou
   const MISSING = `claude --resume ${SES}`;
   const SCREEN = `${MISSING}\nNo conversation found with session ID: ${SES}\n❯ `;
 
-  function relauncher(front: string[] | null | 'unread', back: boolean | null) {
+  function relauncher(front: string[] | null | 'unread', back: boolean | null, panes?: ReturnType<NonNullable<Host['processInfo']>>) {
     const runs: string[] = [];
     const typed: string[] = [];
     const host = baseHost({
@@ -135,6 +169,7 @@ describe('must-fix 3: the relaunch types only once the CLI has left the foregrou
       classify: () => 'unknown',
       paneText: () => SCREEN,
       shellBack: () => back,
+      processInfo: () => panes ?? null,
       ...(front === 'unread' ? {} : { foreground: () => front }),
     });
     const steps: Step[] = [
@@ -170,18 +205,17 @@ describe('must-fix 3: the relaunch types only once the CLI has left the foregrou
   });
 
   test('a bare shell in front lets it run once, and the fresh line carries no resume', async () => {
-    const { runs, typed, done } = relauncher(['zsh'], false);
+    const { runs, typed, done } = relauncher(['zsh'], false, { shell: 100, foreground: [100] });
     await done;
     expect(runs.length).toBe(2);
     expect(runs[1]).not.toContain('--resume');
     expect(typed).toEqual([]);
   });
 
-  test('an empty foreground is the CLI gone: the relaunch runs', async () => {
-    const { runs, typed, done } = relauncher([], false);
+  test('an empty foreground cannot prove the shell', async () => {
+    const { runs, typed, done } = relauncher([], false, { shell: 100, foreground: [] });
     await done;
-    expect(runs.length).toBe(2);
-    expect(runs[1]).not.toContain('--resume');
+    expect(runs.length).toBe(1);
     expect(typed).toEqual([]);
   });
 
@@ -192,11 +226,10 @@ describe('must-fix 3: the relaunch types only once the CLI has left the foregrou
     expect(typed).toEqual([]);
   });
 
-  test('the host reading the shell back is enough without a process read', async () => {
+  test('the host reading the shell back cannot stand in for its process identity', async () => {
     const { runs, done } = relauncher('unread', true);
     await done;
-    expect(runs.length).toBe(2);
-    expect(runs[1]).not.toContain('--resume');
+    expect(runs.length).toBe(1);
   });
 });
 
@@ -331,4 +364,21 @@ describe('wrapper scenes: a foreground pid is not a CLI', () => {
     await done;
     expect(out.join('')).toBe('alpha: ready');
   });
+});
+
+
+test('idle readiness records the current foreground when an earlier CLI was cached', async () => {
+  const recorded: number[][] = [];
+  const host = baseHost({
+    foreground: () => ['grok'],
+    processInfo: (_session, _pane, fresh) => ({ shell: 100, foreground: [fresh ? 201 : 200] }),
+    processStartOf: () => 123,
+    readProcess: () => ({ ppid: 100, name: 'grok' }),
+    record: (_seat, patch) => { if (patch.launched) recorded.push(patch.launched.cli); },
+  });
+  await executePlan([{
+    kind: 'wait', text: 'wait for the seat',
+    do: { do: 'idle', seat: 'worker', label: 'worker', pane: 'p1', cli: 'grok', command: 'grok', seconds: 1, repairLine: 'team up' },
+  }], 'acme', host);
+  expect(recorded).toEqual([[201]]);
 });

@@ -110,7 +110,7 @@ export async function reportModelDrift(input: Scope & {
     const folder = paths(input);
     const problem = ensureFoldersBelow(input.root, [relative(input.root, folder.dir)]);
     if (problem !== null) return `lead notice not recorded (${problem})`;
-    // The existing metadata lock is released before the ordinary notice send is awaited.
+    // The existing metadata lock is released before the runtime notice is written.
     claim = withLock(folder.dir, (): { episode: Episode; folder: typeof folder } | { current: string } => {
       let previous = readEpisode(folder.file, input.root);
       let episode: Episode;
@@ -145,7 +145,7 @@ export async function reportModelDrift(input: Scope & {
       : await input.send({ id: episode.id, at: episode.at,
         body: `${input.seat}: ${modelDriftText(input.drift)}. Model-only drift does not stop admitted message delivery; the registry was not changed.` });
   } catch {
-    result = { ok: false, detail: 'lead notice not delivered (ordinary send failed)' };
+    result = { ok: false, detail: 'lead notice not delivered (runtime notice failed)' };
   }
   result.detail = plainLine(result.detail);
   try {

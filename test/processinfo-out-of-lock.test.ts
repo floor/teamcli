@@ -6,6 +6,7 @@
 // updateState callback, so the probe meets the lock its own run holds; at the fix the read stands
 // before the write and the probe takes the lock. Fixtures only: no live pane is read or typed
 // into, no CLI home is touched, and every process is synthetic.
+import { stopIoFor } from './helpers/stop-io.ts';
 import { execFileSync } from 'node:child_process';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -138,6 +139,11 @@ function makeHarness(fixture: Fixture, probe: Probe): { sources: RestartSources;
     stopSession: () => true,
     deleteSession: () => true,
     kill: () => true,
+    // The stop types nothing: the old seat's CLI is signalled and leaves its pane.
+    stopIo: stopIoFor(fixture.dir, {
+      running: (pane) => !(pane === 'pane-old' && shelled),
+      end: (pane) => { if (pane === 'pane-old') shelled = true; },
+    }),
     sleep: async () => {},
     now: () => new Date(clock),
   };

@@ -74,6 +74,9 @@ export type BriefRecord = {
   pane_root_pid?: number;
   /** Earlier ids this claim replaced, oldest first, newest 50 kept. */
   superseded?: readonly string[];
+  /** The launch gave the seat this brief in its standing instructions, so it is not waiting mail
+   *  and no wake is owed for it. A new delivery writes a claim without this mark. */
+  carried?: true;
 };
 
 export type SeatState = {
@@ -96,6 +99,8 @@ export type SeatState = {
   pane?: string;
   /** The herdr workspace, so a later command can close it without listing agents. */
   workspace?: string;
+  /** Private ownership marker for a replacement pane still reaching readiness. */
+  launch_attempt?: { token: string; file: string; prior?: { pane: string; file: string } };
   /**
    * The folder the seat's launch line was run in, when the state records it. A resumed seat's
    * pane keeps that folder, so its launch line is checked there, never against the file's.
@@ -151,6 +156,9 @@ export type SeatState = {
    * public identity.
    */
   codex_endpoint?: CodexEndpointRecord;
+  codex_turn_relay?: import('./launch/codex-live-effort.ts').CodexTurnRelay;
+  codex_turn_attachment?: import('./launch/codex-live-effort.ts').CodexTurnAttachment;
+  codex_live_effort?: import('./launch/codex-live-effort.ts').NativeEffortRequest;
   /**
    * Why this seat's managed Codex endpoint was not started at its last launch, with that launch's
    * instant. Written by the launch beside its answer, and cleared by a launch that records one; a
@@ -264,6 +272,8 @@ export type WorktreeState = {
   own_commits?: boolean;
   seat?: string;
   setup: 'ok' | 'failed';
+  /** A worktree created by an add whose seat declaration has not yet been saved. */
+  add_copy?: { key: string; head: string; dev: number; ino: number; next: number };
 };
 
 export type SwapRecord = { by: string; at: string };
@@ -306,6 +316,13 @@ export type QueuedSwap = {
    */
   handover?: string;
   forced?: { by: string; at: string };
+  /**
+   * The launch this record asked for did not complete and the seat went back on its old
+   * declaration. The record stays, so the model rule does not queue the same swap again, and no
+   * pass runs it until `team swap now` clears this mark: a dialog only the owner can answer would
+   * otherwise stop the seat again on every pass.
+   */
+  halted?: { at: string; why: string };
 };
 
 /**
@@ -397,6 +414,8 @@ export type ProcRecord = {
 };
 
 export type SessionState = {
+  /** The old runtime name, written before a cold migration changes the registry. */
+  renamed_from?: string;
   started?: { at: string; by: string };
   seats: Record<string, SeatState>;
   /**
@@ -404,6 +423,16 @@ export type SessionState = {
    * its `id` and `last_active` when relaunched, while `seats` holds only active runtime records.
    */
   retained_seats?: Record<string, RetainedSeat>;
+  /** Private Claude folders published by a launch before it submitted a command. */
+  prepared_lobby_folders?: Record<string, string>;
+  /** TeamCLI's entries in vendor MCP stores outside the checkout. */
+  registered_inboxes?: Record<string, { command: string; args: string[] }>;
+  /** Folder fingerprints from fresh Claude launches whose unready workspace was closed. */
+  closed_lobby_folders?: Record<string, {
+    fingerprint: string; shell: number; processes: number[];
+    /** A start can be written before ready. Only the same failed attempt is allowed here. */
+    attempt?: string;
+  }>;
   /**
    * The start folder of a seat whose record a relaunch dropped while its pane may still run,
    * by seat name, exactly as the record held it (a value that is no path is kept as it is). It is
@@ -666,6 +695,7 @@ function cleanedBrief(brief: unknown): BriefRecord | null {
     for (const id of raw.superseded) if (isBriefId(id) && !ids.includes(id)) ids.push(id);
     if (ids.length > 0) claim.superseded = ids.slice(-50);
   }
+  if (raw.carried === true) claim.carried = true;
   return claim;
 }
 
@@ -699,6 +729,10 @@ function isQueuedSwap(value: unknown): value is QueuedSwap {
   if (swap.forced !== undefined) {
     if (!swap.forced || typeof swap.forced.by !== 'string' || swap.forced.by === '') return false;
     if (typeof swap.forced.at !== 'string' || Number.isNaN(Date.parse(swap.forced.at))) return false;
+  }
+  if (swap.halted !== undefined) {
+    if (!swap.halted || typeof swap.halted.why !== 'string' || swap.halted.why === '') return false;
+    if (typeof swap.halted.at !== 'string' || Number.isNaN(Date.parse(swap.halted.at))) return false;
   }
   return true;
 }

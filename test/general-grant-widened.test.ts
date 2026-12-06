@@ -35,7 +35,8 @@ const EXPIRES = new Date('2027-01-01T00:00:00Z');
 // ships one adds its row and takes the op out of this list; a route that is neither measured
 // nor named here fails the check below, so a new op cannot slip past unmeasured. The 0.5.12
 // row measures `fallback`, `order`, `trace` and `waits`; the 0.5.16 tag measures analyse,
-// checkpoint and show, so every current route has a release row.
+// checkpoint and show; the 0.5.25 release row measures `events` and `wait`, so every current
+// route has a release row.
 const UNRELEASED_OPS: readonly string[] = [];
 
 const homes: string[] = [];
@@ -267,19 +268,21 @@ test('release tags and the package release ship no unmeasured op', () => {
 test('a wildcard grant signed before a release reaches the ops that release shipped', () => {
   const w = world();
   // Signed after v0.5.5 and before v0.5.6: it reaches v0.5.6's four ops, then v0.5.10's one,
-  // v0.5.11's one, v0.5.12's four and v0.5.16's three.
+  // v0.5.11's one, v0.5.12's four, v0.5.16's three and v0.5.25's two.
   const grant = issue(w.home, w.publicKey, ['*'], '2026-10-27T12:00:00Z');
   const widened = wildcardGrantsWidened(w.home, NOW);
   expect(widened.length).toBe(1);
   expect(widened[0]?.grant.grant_id).toBe(grant.grant_id);
   expect(widened[0]?.signed).toBe('2026-10-27T12:00:00.000Z');
+  // `events` and `wait` are here because of the 0.5.25 release row.
   expect(widened[0]?.ops).toEqual([
-    'agents', 'analyse', 'approvals', 'batch', 'checkpoint', 'fallback', 'order', 'peek', 'setup', 'show', 'trace', 'waits',
+    'agents', 'analyse', 'approvals', 'batch', 'checkpoint', 'events', 'fallback', 'order', 'peek', 'setup', 'show', 'trace', 'wait', 'waits',
   ]);
   const note = widenedGrantNote(widened[0]!);
   expect(note).toContain(grant.grant_id);
   expect(note).toContain('signed 2026-10-27');
-  expect(note).toContain('agents, analyse, approvals, batch, checkpoint, fallback, order, peek, setup, show, trace, waits');
+  // The note names `events` and `wait` because of the 0.5.25 release row.
+  expect(note).toContain('agents, analyse, approvals, batch, checkpoint, events, fallback, order, peek, setup, show, trace, wait, waits');
   expect(note).toContain('re-sign the grant to stop this note');
   expect(widenedGrantNotes(w.home, NOW)).toEqual([note]);
 });
@@ -287,13 +290,14 @@ test('a wildcard grant signed before a release reaches the ops that release ship
 test('a grant signed on a release reaches nothing of it; signed after the last release, nothing', () => {
   const w = world();
   // The v0.5.6 release time exactly: the release's own ops are not "later", only v0.5.10's,
-  // v0.5.11's, v0.5.12's and v0.5.16's are.
+  // v0.5.11's, v0.5.12's, v0.5.16's and v0.5.25's are.
   const on = issue(w.home, w.publicKey, ['*'], '2026-10-30T23:56:10Z');
+  // `events` and `wait` are here because of the 0.5.25 release row.
   expect(wildcardGrantsWidened(w.home, NOW)[0]?.ops).toEqual([
-    'agents', 'analyse', 'checkpoint', 'fallback', 'order', 'peek', 'show', 'trace', 'waits',
+    'agents', 'analyse', 'checkpoint', 'events', 'fallback', 'order', 'peek', 'show', 'trace', 'wait', 'waits',
   ]);
-  // Signed at v0.5.16's own tag time, the last release this table knows: nothing is later.
-  const after = issue(w.home, w.publicKey, ['*'], '2026-11-07T05:08:57Z');
+  // Signed at the 0.5.25 release row's own time, the last release this table knows: nothing is later.
+  const after = issue(w.home, w.publicKey, ['*'], '2026-12-06T23:59:59Z');
   const ids = wildcardGrantsWidened(w.home, NOW).map((entry) => entry.grant.grant_id);
   expect(ids).toEqual([on.grant_id]);
   expect(ids).not.toContain(after.grant_id);

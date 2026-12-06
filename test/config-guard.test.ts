@@ -36,30 +36,52 @@ function why(check: ReturnType<typeof checkConfigValue>): string {
 
 describe('a key no policy governs', () => {
   test('is admitted while the chain resolves', () => {
-    expect(checkConfigValue('effort', 'high', OPEN)).toEqual({ ok: true });
     expect(checkConfigValue('nickname', 'Reviewer', OPEN)).toEqual({ ok: true });
     expect(checkConfigValue('human', true, OPEN)).toEqual({ ok: true });
   });
 
   test('is admitted even when the chain does not resolve, because no limit was expected', () => {
-    expect(checkConfigValue('effort', 'high', BROKEN)).toEqual({ ok: true });
     expect(checkConfigValue('nickname', 'Reviewer', BROKEN)).toEqual({ ok: true });
+    expect(checkConfigValue('human', true, BROKEN)).toEqual({ ok: true });
   });
 
-  test('the model is unconstrained until the model policy ships, and the answer says so', () => {
-    // `ok` alone would read as an enforced pass; the classification names the policy that will
-    // govern the key once the catalogue ships it, on a resolved chain and a broken one alike.
-    expect(checkConfigValue('model', 'claude-opus-5-5', OPEN)).toEqual({
-      ok: true,
-      status: 'unconstrained',
-      policy: 'allowed-models',
-    });
-    expect(checkConfigValue('model', 'claude-opus-5-5', BROKEN)).toEqual({
-      ok: true,
-      status: 'unconstrained',
-      policy: 'allowed-models',
-    });
+  test('model IDs are open by default and fail closed on an unreadable policy', () => {
+    expect(checkConfigValue('model', 'claude-opus-5-5', OPEN)).toEqual({ ok: true });
+    expect(why(checkConfigValue('model', 'claude-opus-5-5', BROKEN))).toContain('cannot be read or verified');
   });
+});
+
+describe('effort under its policy', () => {
+  test('admits a level within the release ceiling and refuses one above it', () => {
+    expect(checkConfigValue('effort', 'high', OPEN)).toEqual({ ok: true });
+    expect(why(checkConfigValue('effort', 'xhigh', OPEN))).toContain('loosens policy "seat-effort-max"');
+  });
+
+  test('an unresolved policy chain refuses a governed effort value', () => {
+    const check = checkConfigValue('effort', 'high', BROKEN);
+    expect(check).toMatchObject({ ok: false, refusals: [{ key: 'effort', policy: 'seat-effort-max' }] });
+    expect(why(check)).toContain('the policy chain cannot be read or verified');
+  });
+});
+
+test('a project can narrow the signed model list and cannot expand it', () => {
+  const resolved = (project: string[]) => resolvePolicyChain({
+    entity: {
+      ok: true, level: 'entity', target: 'lab', policies: [
+        { name: 'allowed-models', value: ['claude-opus-5-5', 'claude-sonnet-5-5'], level: 'entity', kind: 'enforced', setter: 'owner', date: null },
+      ],
+    },
+    project: {
+      ok: true, level: 'project', target: 'repo', policies: [
+        { name: 'allowed-models', value: project, level: 'project', kind: 'enforced', setter: 'owner', date: null },
+      ],
+    },
+  });
+  const narrow = resolved(['claude-sonnet-5-5']);
+  expect(checkConfigValue('model', 'claude-sonnet-5-5', narrow)).toEqual({ ok: true });
+  expect(why(checkConfigValue('model', 'claude-opus-5-5', narrow))).toContain('level project ("claude-sonnet-5-5")');
+  const wide = resolved(['claude-haiku-4-5', 'claude-sonnet-5-5']);
+  expect(why(checkConfigValue('model', 'claude-sonnet-5-5', wide))).toContain('loosens level entity');
 });
 
 describe('the delivery order under its policy', () => {

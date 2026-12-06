@@ -73,9 +73,9 @@ ${SEAT('orchestrator', 'orchestrator', true)}${SEAT('builder', 'builder-1')}`;
 function makeSandbox() {
   const base = realpathSync(mkdtempSync('/tmp/gp-'));
   const home = join(base, 'home');
-  mkdirSync(grantsDir(home), { recursive: true });
+  mkdirSync(grantsDir(home), { recursive: true, mode: 0o700 });
   const code = join(home, 'Code', 'beacon');
-  mkdirSync(code, { recursive: true });
+  mkdirSync(code, { recursive: true, mode: 0o755 });
   const lobby = join(home, '.config', 'team', 'lobbies', 'beacon');
   return { base, home, code, lobby };
 }
@@ -344,6 +344,7 @@ describe('grantedFolderPretrust', () => {
     const home = join(base, 'home');
     const folder = join(base, 'project');
     mkdirSync(home, { recursive: true });
+    mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
     mkdirSync(folder, { recursive: true });
     return { base, home, folder: realpathSync(folder) };
   }

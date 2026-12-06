@@ -54,6 +54,7 @@ if (read.kind === 'refused') {
       root: read.request.root,
       ...(read.request.teamFile === undefined ? {} : { teamFile: read.request.teamFile }),
       ...(read.request.session === undefined ? {} : { expectedSession: read.request.session }),
+      ...(read.request.restoreGeneration !== undefined ? { restoreGeneration: read.request.restoreGeneration } : {}),
       isClosing: () => closing,
     });
     // The pass is done and the token spent: a signal after this point is the parent ending a

@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import type { CallerSources } from '../src/caller.ts';
 import { setHerdrCapture, setHerdrRun } from '../src/herdr.ts';
 import type { Io } from '../src/io.ts';
-import { placementAtStart, placementOf, SERVE_PLACEMENT_WAIT_MS } from '../src/mcp/serve.ts';
+import { placementAtStart, placementOf, restoredLineageMiss, SERVE_PLACEMENT_WAIT_MS } from '../src/mcp/serve.ts';
 import { registerAgent } from '../src/registry/agents.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { LOG_FILE } from '../src/state.ts';
@@ -113,6 +113,18 @@ function scene(seats: Record<string, SeatRecord>, vars: Partial<Vars> = {}): { i
 }
 
 const UNNAMED = 'whose agent has no herdr name';
+
+test('a supervised worker still proves the foreground CLI above its actual parent', () => {
+  const supervisor = 7003;
+  const made = scene({ [SEAT]: created() }, { ancestors: [{ pid: supervisor, name: 'bun' }, ...DEFAULT_ANCESTORS] });
+  made.io.env = {};
+  const proof = (parent?: number) => restoredLineageMiss(made.io, made.stateDir, SESSION, SEAT, PANE, ['claude'], parent);
+  expect(proof(supervisor)).toBeNull();
+  expect(proof(supervisor + 1)).toContain('supervisor is no longer its parent');
+  expect(proof()).toContain('parent process is not the seat');
+  made.vars.foreground = [SHELL];
+  expect(proof(supervisor)).toContain('not the foreground process');
+});
 
 test('F: an unnamed pane is placed as the seat its record anchors with the live shell', () => {
   const made = scene({ [SEAT]: created() });

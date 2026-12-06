@@ -452,12 +452,11 @@ test('a resume the CLI refuses at runtime is launched again fresh in the same pa
     const ok = run(session, pane, command);
     if (/--resume/.test(command)) {
       const held = made.panes.get(pane)!;
-      held.screen = `${command}\nNo conversation found with session ID: ${SES_A}\n❯ `;
+      held.screen = `${command}\nNo conversation found with session ID: ${SES_A}\n~/worktree\n❯ `;
       held.session = null;
       held.status = 'unknown';
-      // The CLI printed the error and exited: the pane's processes name no CLI, so the shell is
-      // back and the relaunch may type.
-      held.process = { shell: 100, foreground: [] };
+      // The CLI exited. The only foreground PID is the pane's own shell.
+      held.process = { shell: 100, foreground: [100] };
     }
     return ok;
   };

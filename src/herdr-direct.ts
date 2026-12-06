@@ -16,6 +16,7 @@
 //   read with the CLI read's own 10 s limit). No binding, no socket file, a refused connect, a
 //   short write or an unreadable answer: `undefined`, and the caller starts the CLI exactly as
 //   before. An error answer throws, as the CLI's non-zero exit throws.
+import { lstatSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -229,16 +230,52 @@ export function herdrDirect(args: readonly string[], session: string | undefined
   return { result: record.result };
 }
 
-/** The connect-only probe's raw outcome: 'absent' only for a connect refused with ENOENT (no
- *  socket file) or ECONNREFUSED (a socket file nothing listens on: a server a restart killed);
- *  'listening' when the connect succeeds; 'unknown' for every other failure. */
-type Probe = (socketPath: string) => 'absent' | 'listening' | 'unknown';
+/** The probe's raw outcome: 'absent' only for no socket file, or a socket file nothing listens
+ *  on (a server a restart killed); 'listening' for a live listener; 'unknown' for anything else.
+ *  macOS reads it from a connect, Linux from the kernel's socket table (`linuxSocketProbe`). */
+export type Probe = (socketPath: string) => 'absent' | 'listening' | 'unknown';
 let probing: Probe | null | undefined;
 
 const ENOENT = 2;
 const ECONNREFUSED = 61;
 
+/** Linux's limit on a unix socket path, and the flag its socket table sets on a listener. */
+const LINUX_SUN_PATH_MAX = 108;
+const SO_ACCEPTCON = 0x10000;
+
+/**
+ * The same three answers on Linux, from the kernel's own table of unix sockets rather than a
+ * connect, so it stays synchronous with no native binding. 'absent': no socket file, or a socket
+ * file no process listens on (what a machine restart leaves). 'listening': the table holds a
+ * listener bound to this path. 'unknown': anything that proves neither, such as a path too long
+ * to bind, a file that is not a socket, or an unreadable table.
+ */
+export function linuxSocketProbe(table: () => string = () => readFileSync('/proc/net/unix', 'utf8')): Probe {
+  return (socketPath) => {
+    if (Buffer.byteLength(socketPath, 'utf8') >= LINUX_SUN_PATH_MAX) return 'unknown';
+    try {
+      if (!lstatSync(socketPath).isSocket()) return 'unknown';
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'absent' : 'unknown';
+    }
+    let rows: string[];
+    try {
+      rows = table().split('\n');
+    } catch {
+      return 'unknown';
+    }
+    if (!rows[0]?.startsWith('Num')) return 'unknown';
+    for (const row of rows.slice(1)) {
+      // Num: RefCount Protocol Flags Type St Inode Path
+      const cells = /^\s*\S+:\s+\S+\s+\S+\s+([0-9A-Fa-f]+)\s+\S+\s+\S+\s+\S+\s(.+)$/.exec(row);
+      if (cells?.[2] === socketPath && (Number.parseInt(cells[1] ?? '0', 16) & SO_ACCEPTCON) !== 0) return 'listening';
+    }
+    return 'absent';
+  };
+}
+
 function bindProbe(): Probe | null {
+  if (process.platform === 'linux') return linuxSocketProbe();
   if (process.platform !== 'darwin' || process.versions.bun === undefined) return null;
   try {
     const req = createRequire(import.meta.url);

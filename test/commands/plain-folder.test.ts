@@ -33,7 +33,7 @@ afterEach(() => {
 function fresh(): { base: string; home: string } {
   base = realpathSync(mkdtempSync(join(tmpdir(), 'team-plain-')));
   const home = join(base, 'home');
-  mkdirSync(lobbyDir(home), { recursive: true });
+  mkdirSync(lobbyDir(home), { recursive: true, mode: 0o700 });
   chmodSync(lobbyDir(home), 0o700);
   return { base, home };
 }
@@ -360,7 +360,10 @@ describe('a folder with no git repository', () => {
     expect(io.out).toContain('claude-coordinator-acme: ready\n');
     const commands = made.runs.map(({ command }) => command);
     expect(commands).toHaveLength(2);
-    expect(commands.every((command) => command.startsWith('AGENT_UNATTENDED=1 claude '))).toBe(true);
+    for (const command of commands) {
+      expect(command).toStartWith('TMPDIR=');
+      expect(command).toContain(' AGENT_UNATTENDED=1 claude ');
+    }
     const ready = readState(join(root, '.agents')).sessions[SESSION]?.seats['claude-coordinator-acme'];
     expect(ready?.last_active).toMatch(/^\d{4}-\d{2}-\d{2}T/);
     expect(made.creates.length).toBeGreaterThan(0);

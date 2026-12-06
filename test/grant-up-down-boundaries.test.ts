@@ -24,6 +24,7 @@ import { LOG_FILE, emptySession, updateState } from '../src/state.ts';
 import { generationsFolder } from '../src/store/keys.ts';
 import { storePath, writeApproval } from '../src/store/store.ts';
 import { CLAUDE_IDLE, claudeBox, gitEnv, testIo, recordRenames } from './helpers.ts';
+import { stopIoFor } from './helpers/stop-io.ts';
 
 const NOW = new Date('2026-10-14T09:00:00Z');
 const IDLE = CLAUDE_IDLE;
@@ -261,6 +262,7 @@ function downTrace(makePeople: () => HerdrAgent[]): { sources: DownSources; trac
     stopSession: () => true,
     deleteSession: () => true,
     kill: () => true,
+    stopIo: stopIoFor(() => dir, { running: (pane) => pane !== 'worker-pane' || workerLive, end: (pane) => { if (pane === 'worker-pane') workerLive = false; } }),
     sleep: async () => {},
     now: () => NOW,
   };

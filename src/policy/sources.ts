@@ -8,6 +8,7 @@
 import type { KeyObject } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { mkdirSync } from '../host/guarded-fs.ts';
+import { makeOwnFolder } from '../own-folder.ts';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { entitiesPath, lockedEntities } from '../entities.ts';
@@ -1122,7 +1123,7 @@ function writeEntityPolicyEntry(
         lines.push(...emitNestedYaml(fieldIndent, k, v ?? null));
       }
     }
-    mkdirSync(dirname(path), { recursive: true });
+    makeOwnFolder(dirname(path));
     writeAtomic(path, `${lines.join('\n')}\n`);
   });
 }

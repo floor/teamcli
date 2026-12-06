@@ -1,4 +1,4 @@
-import { createChildSteps, traceChildStep } from '../../diagnostics/child-steps.ts';
+import { createChildSteps, traceChildStep, withChildRoot } from '../../diagnostics/child-steps.ts';
 // The chores child's own loop: one process per group of roots, started by the machine daemon
 // through a one-use token.
 //
@@ -30,6 +30,7 @@ import { runWatchdogSlice, watchdogState, type WatchdogSeat, type WatchdogState 
 import type { RestartReady } from '../../seat-health/restart.ts';
 import {
   CHORES_FRAME_LIMIT,
+  CHORES_FRAME_NOTICE_MS,
   parseChoresFrame,
   readHostMessage,
   type ChoresChildConfig,
@@ -192,6 +193,8 @@ export async function serveChoresChild(input: ServeChoresChildInput): Promise<nu
   /** One presence pass in flight per root; a nudge that lands while one runs is dropped, exactly
    *  as the daemon skips a route whose previous pass is still running. */
   const presenceRuns = new Map<string, Promise<void>>();
+  const presencePublications = new Map<string, Promise<void>>();
+  const lastPresencePublicationNote = new Map<string, string>();
   /** Where the next round-robin turn starts. */
   let cursor = 0;
   let afterStop: (() => void) | null = null;
@@ -199,9 +202,19 @@ export async function serveChoresChild(input: ServeChoresChildInput): Promise<nu
     afterStop = resolve;
   });
 
+  const lastFrameNotice = new Map<ChoresChildMessage['type'], number>();
   const write = (message: ChoresChildMessage): void => {
     try {
-      stdout.write(`${JSON.stringify(message)}\n`);
+      let line = JSON.stringify(message);
+      const bytes = Buffer.byteLength(line);
+      if (bytes > CHORES_FRAME_LIMIT) {
+        const at = performance.now();
+        const last = lastFrameNotice.get(message.type);
+        if (last !== undefined && at - last < CHORES_FRAME_NOTICE_MS) return;
+        lastFrameNotice.set(message.type, at);
+        line = JSON.stringify({ type: 'note', text: `dropped oversized child ${message.type} frame (${bytes} bytes)` });
+      }
+      stdout.write(`${line}\n`);
     } catch {
       // The host is gone; the input's own end settles this child.
     }
@@ -234,6 +247,9 @@ export async function serveChoresChild(input: ServeChoresChildInput): Promise<nu
    *  whose earlier walk is still running, so a tick that lands mid-walk leaves it and the next
    *  tick notices whatever is still due. */
   let reminderBeat: (() => void) | null = null;
+  /** The machine's CI-wait delivery (src/ci/wait.ts), on the same beat and the same send as the
+   *  reminders: one notice per ended wait. One tick at a time; a beat that lands mid-tick skips. */
+  let ciBeat: (() => void) | null = null;
   if (config.machine !== undefined) {
     // The reminder modules load only for a token that carries machine work: a per-root child's
     // cold start is unchanged, and the send command's own module is not paid for by children
@@ -268,6 +284,20 @@ export async function serveChoresChild(input: ServeChoresChildInput): Promise<nu
       void reminderTick({ home: config.home, now: now(), specs, send, log: note }).catch((error: unknown) => {
         note(`reminders: the beat failed — ${error instanceof Error ? error.message : String(error)}`);
       });
+    };
+    const [{ ciWaitTick }, { ciLaneBeat }] = await Promise.all([import('../../ci/wait.ts'), import('../../ci/lane-runtime.ts')]);
+    let ciRunning = false;
+    ciBeat = (): void => {
+      if (ciRunning) return;
+      ciRunning = true;
+      void ciWaitTick({ home: config.home, now: now(), hosted, send, log: note })
+        .then(() => ciLaneBeat({ home: config.home, now: now(), hosted, send, log: note }))
+        .catch((error: unknown) => {
+          note(`ci waits: the beat failed — ${error instanceof Error ? error.message : String(error)}`);
+        })
+        .finally(() => {
+          ciRunning = false;
+        });
     };
   }
 
@@ -307,7 +337,7 @@ export async function serveChoresChild(input: ServeChoresChildInput): Promise<nu
     if (!stopping) {
       write({ type: 'pass', passes: [{ root: route.root, at, notes, chore: PASS_CHORE, ms }] });
       if (firstPasses.delete(route.root)) {
-        diagnostics.complete();
+        diagnostics.complete(route.root);
         write({ type: 'note', text: `first chores pass completed: ${route.root}` });
         finishDiagnostics();
       }
@@ -363,6 +393,25 @@ export async function serveChoresChild(input: ServeChoresChildInput): Promise<nu
       const ms = Math.max(0, now().getTime() - startedAt);
       if (!stopping) {
         write({ type: 'presence-result', id: message.id, root: message.root, at: message.at, proofs, notes, ms });
+        // The bus replay is independent of the wake proof. Its own in-flight slot guards the
+        // publisher cursor while later presence nudges can still get fresh proof answers.
+        const publish = presence.publish;
+        if (publish !== undefined && !presencePublications.has(route.root)) {
+          const publication = (async (): Promise<void> => {
+            if (!await slices.yield()) return;
+            let published: string[];
+            try {
+              published = await publish(route, { at, slices });
+            } catch (error) {
+              published = [`the publish step failed: ${error instanceof Error ? error.message : String(error)}`];
+            }
+            const note = published.join(' / ');
+            if (stopping || note === '' || lastPresencePublicationNote.get(route.root) === note) return;
+            lastPresencePublicationNote.set(route.root, note);
+            write({ type: 'note', text: `presence ${route.root}: ${note}` });
+          })().finally(() => { presencePublications.delete(route.root); });
+          presencePublications.set(route.root, publication);
+        }
       }
     })();
     presenceRuns.set(message.root, work);
@@ -389,7 +438,7 @@ export async function serveChoresChild(input: ServeChoresChildInput): Promise<nu
           const at = pending.get(route.root) ?? now().toISOString();
           pending.delete(route.root);
           cursor = (config.routes.indexOf(route) + 1) % config.routes.length;
-          const work = runOne(route, at);
+          const work = withChildRoot(route.root, () => runOne(route, at));
           running.set(route.root, work);
           void work.then(() => {
             running.delete(route.root);
@@ -455,7 +504,7 @@ export async function serveChoresChild(input: ServeChoresChildInput): Promise<nu
       cycle: (root, at) => {
         write({ type: 'watch-cycle', root, at: at.toISOString() });
         if (firstCycles.delete(root)) {
-          diagnostics.complete();
+          diagnostics.complete(root);
           write({ type: 'note', text: `first-cycle completed: ${root}` });
           finishDiagnostics();
         }
@@ -536,10 +585,11 @@ export async function serveChoresChild(input: ServeChoresChildInput): Promise<nu
         // The seat-health slice starts here and returns while a restart is still running.
         if (!stopping) {
           reminderBeat?.();
+          ciBeat?.();
           for (const route of config.routes) runHealth(route);
         }
       } else if (message.type === 'presence') {
-        runPresence(message);
+        withChildRoot(message.root, () => runPresence(message));
       } else if (message.type === 'watch-beat') {
         watch?.beat(message.root, new Date(message.at), message.presence);
       } else if (message.type === 'watch-fault') {
@@ -584,7 +634,7 @@ export async function serveChoresChild(input: ServeChoresChildInput): Promise<nu
   const stoppingWatch = watch === null
     ? Promise.resolve()
     : watch.stop('the daemon asked this child to stop');
-  const inFlight = [...running.values(), ...presenceRuns.values()];
+  const inFlight = [...running.values(), ...presenceRuns.values(), ...presencePublications.values()];
   if (inFlight.length > 0) await Promise.allSettled(inFlight);
   await stoppingWatch;
   write({ type: 'stopped', why: 'the daemon asked this child to stop' });

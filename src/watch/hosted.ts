@@ -39,6 +39,7 @@ export type HostedWatchState = {
   team: string;
   session: string;
   phase: 'starting' | 'running' | 'standby' | 'stopping' | 'stopped' | 'failed';
+  /** When this run began. A replacement on the same host gets its own start time. */
   startedAt: string;
   /** The last completed pass's own clock; null until a pass completes, never guessed. */
   lastCycleAt: string | null;

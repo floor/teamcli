@@ -49,6 +49,7 @@ function place() {
   const home = join(base, 'home');
   mkdirSync(join(root, '.agents'), { recursive: true });
   mkdirSync(home);
+  mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
   execFileSync('git', ['init', '-q'], { cwd: root, stdio: 'ignore' });
   const lobby = join(home, '.config', 'team', 'lobby');
   writeFileSync(join(root, '.agents', 'team.yaml'), TWO.replace('workspace:\n', `trust:\n  - ${lobby}\n  - ${root}\nworkspace:\n`));

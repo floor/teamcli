@@ -169,3 +169,22 @@ describe('the sidebar the file is entitled to', () => {
     rmSync(base, { recursive: true, force: true });
   });
 });
+
+test('check flags untracked temp-shaped folders at checkout top level and names a seat using one', () => {
+  const { base, root, home } = place();
+  try {
+    for (const dir of ['rehearsal-31616.pe1KQP', 'pr-check-review.LPOgUp', 'tracked-source.xYz321', 'notes/nested.aBc123', 'ordinary']) {
+      mkdirSync(join(root, dir), { recursive: true });
+    }
+    writeFileSync(join(root, 'tracked-source.xYz321', 'code.txt'), 'tracked');
+    execFileSync('git', ['add', '--', 'tracked-source.xYz321/code.txt'], { cwd: root });
+    writeFileSync(join(root, 'tracked-source.xYz321', 'notes.txt'), 'untracked beside tracked code');
+    const scene = live(TITLE, DISPLAY);
+    scene.agents[0]!.cwd = join(root, 'rehearsal-31616.pe1KQP');
+    const { out } = check(root, home, scene);
+    const rows = out.split('\n').filter((line) => line.startsWith('difference:') && line.includes('temporary folder'));
+    expect(rows).toHaveLength(2);
+    expect(rows.find((line) => line.includes('rehearsal-31616.pe1KQP'))).toContain('lead');
+    expect(rows.some((line) => line.includes('pr-check-review.LPOgUp'))).toBe(true);
+  } finally { rmSync(base, { recursive: true, force: true }); }
+});

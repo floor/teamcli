@@ -11,14 +11,20 @@ for the shared grants folder rather than the current team, and is described belo
 
     team grant <seat> --scope <act,...> [--dry-run] [--json]
     team grant <seat|@team> --capabilities <cap,...> [--scope <path,...>] [--expires <date>] [--name <stem>] [--dry-run] [--json]
+    team grant --placed-seat <seat@team> --entity <entity> --ops <init,up,add,remove> [--expires <ISO>] [--dry-run] [--request] [--approval <id>] [--json]
     team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] [--dry-run] [--json]
+    team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] --request [--reason <text>] [--json]
+    team grant --send --from <side> --to <side> --expires <ISO> [--name <stem>] --approval <request-id> [--dry-run] [--json]
     team grant --client <client-id> --entity <entity> --public-key <file> [--inbox] [--expires <ISO|never>] [--json]
+    team grant --client <client-id> --entity <entity> --public-key <file> [--inbox] --request [--reason <text>] [--json]
+    team grant --client <client-id> --entity <entity> --public-key <file> [--inbox] --approval <request-id> [--dry-run] [--json]
     team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --up [--down] [--expires <ISO|never>] [--json]
     team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --up [--down] --request [--expires <ISO|never>] [--json]
     team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --down [--expires <ISO|never>] [--json]
     team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --down --request [--expires <ISO|never>] [--json]
     team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --bundle <observer|operator|manager|developer> [--seat <seats>] [--expires <ISO|never>] [--json]
     team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --bundle <observer|operator|manager|developer> --request [--seat <seats>] [--expires <ISO|never>] [--json]
+    team grant --client <client-id> --entity <entity> --public-key <file> --team <team> --events [--request] [--expires <ISO|never>] [--json]
 
 In the first form `<seat>` must name the file's orchestrator. The grant uses the file's session.
 `--scope` is a nonempty comma-separated list of distinct words: `up`, `down`, `init`, `reload`,
@@ -41,8 +47,11 @@ grant does not expire. `--name` sets the record's file name; without it the name
 
 The `--send` form writes a send grant: the owner-signed record [`team send`](send.md) reads when
 no rule admits a pair. `--from` is the sender — an agent id, `seat@team` or `session/seat` — and
-`--to` the receiver in the same spellings, a bare seat, or the reserved `orchestrator@<entity>`,
-the lead seat of a team of the sender's own entity. `--expires` is required: an ISO-8601 UTC
+`--to` the receiver in the same spellings, a bare seat, or the lead address: `lead@<team>`, that
+team's lead, or `lead@<entity>`, any team lead of the sender's own entity — the seat holding
+`leads`, whatever its name, and never another entity's. `orchestrator@<team>` is the plain seat
+named `orchestrator`; a record written before this form (no `version`) keeps reading
+`orchestrator@<name>` as the lead. The record is written with `"version": 2`. `--expires` is required: an ISO-8601 UTC
 timestamp, `YYYY-MM-DDTHH:MM:SS[.SSS]Z`, in the future and at most 365 days ahead — any other
 spelling, and a date the calendar does not have, are refused. `--name` sets the record's file
 name; without it the name is the pair as one slug, `seat-at-team-to-seat-at-team`. The record is
@@ -54,22 +63,108 @@ unsigned. It is owner-only, like every grant form, and a general grant that carr
 it with no prompt. A dry run refuses exactly what a write
 refuses and prints the record it would write.
 
+### Lifecycle grant for a placed seat
+
+On a host with a pinned owner and the owner helper, preview the exact grant from the account
+where the seat is placed.
+
+    team grant --placed-seat lead@acme --entity floor --ops init,up,add,remove --dry-run
+
+The preview names the seat's registry agent, pane, permitted operations, declared project roots
+and expiry. Omit `--expires` for no date limit. Use the same line with `--request` to file the owner
+card. After the owner signs it, use `--approval <id>` to spend that answer and publish the grant.
+The account's own approval key cannot issue one.
+
+`init` initializes a new team. `up` starts the team or named seats through the normal launch guards.
+`add` and `remove` cover ordinary seats. The grant remains bound to one machine, account, entity and
+launch identity. Moving the seat, replacing its agent or restarting its process requires a fresh
+grant. An administrator can end it immediately with `sudo team owner-seat revoke-grant <grant-id>`.
+The grant has no trust-editing or grant-management authority.
+
+### A send grant the owner approves on the owner seat
+
+A seat that needs a send grant asks for it, and the owner approves it with Touch ID (or a passkey)
+on the owner page, with no terminal:
+
+    team grant --send --from builder@floor --to lead@floor --expires 2027-06-01T00:00:00Z \
+      --request --reason "the builder reports to the lead"
+
+`--request` validates the record exactly as the owner's own run does — the same pair spellings,
+expiry rules and name — and then records an owner-seat request (`oa_…`, the kind
+[`team config set --request`](config.md) and `team remote-main allow --request` record) and drops its card in the owner seat inbox. It writes nothing else: no grant, nothing in
+the grants folder. Any caller may file it; the card names who asked and the `--reason`. The card
+reads "Issue a send grant", with the scope "This machine · lets one sender reach one receiver" and
+the exact change it signs: the sender, the receiver, the expiry and the record's name (a default
+name, which follows from the pair, reads "under its default name"). A send grant keeps no standing
+rule, so **Always allow** is not offered and an `always` answer is refused.
+
+On the owner's Mac the request is answered with the native Touch ID prompt, no page needed:
+
+    team grant --approve-as-owner-seat oa_… oui [--signer mac]
+
+It signs with the owner seat's `mac-keystore` signer through the same answer function the owner
+page calls, so the answer file is the page's and `--approval` accepts it unchanged. The prompt's
+reason is the card: its title, its scope and its exact change, e.g. `Issue a send grant — This
+machine · lets one sender reach one receiver — let "builder@floor" send to "lead@floor"
+until "2027-06-01T00:00:00Z", under its default name`. The card is also printed whole on stderr
+first. When the change does not fit the prompt (a long chosen name), the prompt carries only its
+short form with a digest, and a run without a terminal on stderr signs nothing and points to the
+owner page; `non` is never held back for that. The same form answers every `oa_…` request
+(`team config set --request`, `team add --request`, `team remote-main allow --request`, …), with
+`always` only where the action keeps a rule; a team request (`tc_…`) is answered with
+`team init --approve-as-owner-seat`. `--at` belongs to grant requests and is refused here.
+Elsewhere the owner answers **Approve once** or **Deny** on the owner page.
+
+Once the owner approved it, the seat runs the line the request printed:
+
+    team grant --send --from builder@floor --to lead@floor --expires 2027-06-01T00:00:00Z \
+      --approval oa_…
+
+It writes exactly the record the owner's own run writes — the same name, fields and signature with
+the owner's approval key — and spends the approval once. The approval is bound to the name, the
+pair and the expiry: a run whose flags validate to any other words is refused and writes nothing,
+and so is a run before the owner answered, after a denial, after the request expired, or a second
+run with the same approval. `--dry-run` with `--approval` checks the answer without spending it
+and prints the record it would write. A charter that blocks `grant` refuses a caller that is not
+the owner in both forms. Without `--request` or `--approval` the form stays owner-only.
+
 In the third form `--public-key` reads the public side of a client key pair written by
 [`team client`](client.md) `keygen` — `client.pub`, or `client.key`, whose public half is derived.
 The grant binds the client id, the entity and the key's directory, and is signed with the owner's
-key into the shared grants folder; its id begins `cg_`. This slice admits only the one principal
-and destination of the local bot relay: `--client grok-bot`, `--entity floor`, a recipient of
-`orchestrator@floor`. `--expires` is an ISO timestamp inside the cap the owner's
+key into the shared grants folder. Its id begins `cg_`. The entity declares which clients may
+send. A plain grant reaches the entity’s orchestrator. `--expires` is an ISO timestamp inside the cap the owner's
 `client-grant-max-duration` policy sets for send grants, seven days unless the owner changed it;
 without it the grant expires after the shorter of seven days and that cap, and a grant never carries
 a past expiry. `--expires never` signs a grant with no end date, and is refused unless the policy
 says `none` for send grants (see [How long a client grant lasts](../concepts/client-grant-duration.md)).
-`--dry-run`, `--scope`, `--capabilities`, `--name` and positional arguments belong to the
-other forms and are refused here. The grant admits only the signed client request form, with no
+The direct client form refuses `--dry-run`, `--scope`, `--capabilities`, `--name` and positional
+arguments. The grant admits only the signed client request form, with no
 owner, seat or terminal authority. `--inbox` widens the vocabulary to `send` and `messages`: the
 same grant then admits the client's own read of its replies (`team messages --client`, see
 [`team messages`](messages.md)) as well as its sends. Without `--inbox` the grant is exactly the
 send-only grant earlier builds wrote, byte for byte, and a read presented under it is refused.
+
+### A plain client grant the owner approves on the owner seat
+
+    team grant --client desktop-assistant --entity floor --public-key /path/to/client.pub \
+      --inbox --request --reason 'register the desktop assistant'
+
+The request files one grant card for the owner and returns its `gr_…` id as `target` in JSON.
+The card shows the client, entity, recipient, reply access, exact UTC end, and the first 32 hex digits
+of the key’s SHA-256 fingerprint. The full card also shows the full fingerprint, key folder
+and team id. The owner can approve it once or deny it on the owner page,
+or answer with `team grant --approve-as-owner-seat <request-id> oui`. Touch ID must show the
+whole change. If it exceeds the prompt limit, the device refuses and reports the length.
+
+After the owner signs, run `team grant --execute <request-id>`. Repeating the original
+arguments with `--approval <request-id>` in place of `--request` and `--reason` also executes
+the same request. The signature binds the full public-key fingerprint, key directory, recipient, inbox choice and
+exact end date. The date is set when the card is filed, subject to the owner’s duration policy.
+Approval keeps that date and checks that the current policy still permits it. A replacement key
+or changed recipient requires a fresh request. `--dry-run` checks approval without spending it.
+The owner can defer the request on the owner page. A plain request takes no explicit expiry,
+recipient or extra operation and requires a single-use owner-seat signature. The signed
+`grant-emission` policy still governs scoped conversational requests.
 
 ## An up or down grant
 
@@ -197,6 +292,27 @@ policy's days when it writes them, and by the `client-grant-max-duration` policy
 (ninety days by default; `--expires never` only when that cap is `none`); and [`team revoke`](revoke.md) `<grant-id>` ends the
 whole bundle. The per-command grants above are unchanged: this complements them.
 
+## The events right
+
+`--events` writes an observer bundle grant that carries one op, `events`: the right to follow one
+team's lines of the change feed with [`team events`](events.md). It is read-only. It sends nothing,
+changes nothing, and the feed holds no message body and no key material.
+
+    team grant --client dashboard --entity acme --public-key ~/.config/team-client/dashboard/client.pub \
+      --team docs --events --request
+
+The right is per team, like every bundle: a client that follows several teams holds one grant for
+each, and one `team events --client` stream covers them all. It stays inside the grant's entity.
+
+`events` is in no bundle's default list, so a request for `--bundle observer` is the same as before
+and a grant already signed never gains it. A `client-bundles` policy may list it
+(`observer=status,events`). A policy that writes a bundle's list without it refuses `--events` for
+that bundle. `--events` takes no `--seat`, and rides no bundle but `observer`.
+
+A build older than this right reads a record that lists `events` as no grant at all, so issue it
+only once every machine that reads the grant runs this build. A separate `events` grant leaves the
+client's other grants as they are.
+
 ## A general grant on a pinned machine
 
 On a machine whose owner seat is pinned, a general grant signed with the account's own key is
@@ -210,7 +326,9 @@ the team's placed orchestrator standing on the pane its state records, under the
 every named owner-only gate uses ([development mode](development-mode.md)). The owner's own path
 is untouched and no other seat is admitted. An agent, seat, delegate or caller without a terminal
 is refused before the team file is read. A grant or delegate cannot authorize this command, and
-`--dry-run` has the same requirement as a write.
+`--dry-run` has the same requirement as a write. The one exception is the owner-seat form of
+`--send` ([above](#a-send-grant-the-owner-approves-on-the-owner-seat)): any caller files the
+request, and only the owner's signed answer to it lets the `--approval` run write the grant.
 
 ## What it changes
 

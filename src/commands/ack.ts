@@ -26,13 +26,14 @@ import {
   describeCaller,
   detachedRefusal,
   judgeCallerIn,
+  mayChangeTeamVerdict,
   standingOf,
   walkCaller,
   type Caller,
   type SeatStanding,
 } from '../caller.ts';
 import { withoutFileOffer } from '../file/load.ts';
-import { readTeamConfig } from '../file/team-config.ts';
+import { readTeamConfigForMail } from '../file/team-config.ts';
 import { isGeneralBriefRecord } from '../launch/general-brief.ts';
 import type { Command, Io } from '../io.ts';
 import { contextLine, hasJsonFlag, refuse, writeJson } from '../output/index.ts';
@@ -175,7 +176,7 @@ export async function runAck(argv: string[], io: Io, host: AckHost): Promise<num
   const detached = detachedRefusal(walked, { who: 'the owner or a seat of this team', where: 'a terminal outside herdr or its own pane' });
   if (detached !== undefined) return refused(io, json, detached);
 
-  const loaded = readTeamConfig(io.cwd, { home: host.home });
+  const loaded = readTeamConfigForMail(io.cwd, { home: host.home });
   if (!loaded.ok) {
     // `team ack` takes no `--file`, so the shared no-repository sentence must not offer one.
     const message = loaded.errors.map((problem) => (problem.line ? `line ${problem.line}: ${problem.message}` : problem.message)).join('; ');
@@ -183,8 +184,12 @@ export async function runAck(argv: string[], io: Io, host: AckHost): Promise<num
   }
   const { team, root } = loaded;
   const dir = dirname(loaded.path);
-  const session = team.session;
-  const judged = judgeCallerIn(io, dir, team);
+  // The receiving pane can belong to a session the launch overrode. Search that one inbox,
+  // using the same proven placement for the lookup, receipt and any grant binding.
+  const judged = judgeCallerIn(io, dir, team, (caller, at) => caller.kind === 'seat'
+    ? callerVerdict(caller, caller.name, at)
+    : mayChangeTeamVerdict(caller, team, at));
+  const { session } = judged;
   const standing = standingOf(dir, judged.session, judged.caller);
   // The caller the placement checks judge is the one placed in the session judged, exactly as
   // `team reply` reads it: a seat that acknowledged from its own pane is that seat, and a caller
@@ -361,7 +366,7 @@ async function runScopedAck(argv: string[], io: Io, host: AckHost, json: boolean
   if (olderThanMs === null) return usage(io, json, `"${window}" is not a duration; write 90m, 12h or 7d`);
   const dry = args.flags.has('dry-run');
 
-  const loaded = readTeamConfig(io.cwd, { home: host.home });
+  const loaded = readTeamConfigForMail(io.cwd, { home: host.home });
   if (!loaded.ok) {
     // `team ack` takes no `--file`, so the shared no-repository sentence must not offer one.
     const message = loaded.errors.map((problem) => (problem.line ? `line ${problem.line}: ${problem.message}` : problem.message)).join('; ');

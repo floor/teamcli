@@ -5,18 +5,62 @@ turn and context facts, asks a free seat to exit and waits for its pane to retur
 closes its workspace, and launches the seat again in a fresh workspace. A seat that is busy —
 working, blocked at a prompt, at its own exit question, or holding unsent text — is left as it is
 unless `--abandon` is given. Unsent text is the exception: an idle seat holding it is restarted,
-its text copied under the state folder before the close and pasted back into the new pane's box
+its text copied under the state folder before the stop and pasted back into the new pane's box
 as soon as the seat's prompt is ready. An unsent box is copied only when it draws one row: a box
 drawn over more than one row cannot be told from a one-line draft the composer word-wrapped, so
 it is left as it is rather than pasted back with a break the person never typed. Where the CLI
 has no measured input
 keys, or the box cannot be copied faithfully (behind a paste chip, over more than one drawn row,
 a row the reader cannot read),
-the seat is left as it is. A screen the profile does not recognise is advice, not a block: when
-herdr reports the seat idle or done, the workspace is closed without typing into it, and the run
-says the screen was not read. A seat whose profile says herdr cannot report it
+the seat is left as it is. A screen the profile does not recognise, cannot capture, or reads as
+scrolled back over its box closes nothing: the seat is left as it is until its screen can be read,
+or `--abandon` closes it. A CLI proven to have exited is restarted. A seat whose profile says herdr cannot report it
 (`herdr_status: unreliable`) is free when its own screen reads idle, and it is stopped on its
 profile's exit key there.
+
+A seat whose last turn ended in a model, provider or quota error is not at a prompt: with its input
+box empty, or showing only the CLI's own placeholder, it is stopped as an idle seat is and launched
+again. The pane, its conversation, its screen and its status are read once
+more where the close or the signal happens, for every restart without `--abandon`: a missing or
+changed reading refuses, and nothing is closed. The process a signal goes to is proven again after
+that reading, and the one SIGKILL that may follow is not sent while the screen holds text or a
+dialog, or cannot be captured. It is the reading `team status` shows as `blocked: model error` or
+`blocked: quota`. Text in that box, a running turn, a box that cannot be read, and every real
+dialog (a permission, login or trust question) are left as they are.
+
+A pane that runs another conversation than the one the seat's records name is left as it is, even
+with the launch's own process in front (a `/clear` there starts one, and the host drops the pane's
+name). The refusal names the way back: `team up --rebind <seat>` when its proof holds at that moment
+(the seat's own launch proven in front, for any CLI and an unnamed pane too), and then the
+restart resumes the conversation the pane runs; otherwise resume the recorded conversation in the
+seat's own CLI, then restart. `--abandon` closes the pane instead.
+
+An unnamed agent over the seat's own launch is the seat: the restart stops it through the guard. That
+launch is proven by one reading, taken again right before each effect: the recorded shell and the
+recorded CLI itself in front, each at its recorded birth, and no other CLI beside it. Where it is not
+proven the restart refuses, launches nothing beside it and names the manual way (name the pane in the
+terminal host, or close it by hand). For the same launch, `--abandon` still asks for `team up --rebind <seat>` where that proof
+holds, or the manual way.
+
+After a host restore, `--abandon` can also close an idle pane whose process no longer matches
+the launch record and whose agent entry is unnamed or missing. The recorded workspace must
+hold only that pane, no other seat may claim it, and the declared CLI must be alone in front
+of the restored shell in the seat's recorded start folder, at its own empty composer. Those
+readings are checked again at the close. This retires the workspace without typing or sending
+a process signal, then starts the seat in a new workspace.
+
+A CLI that exits into a folder other than the seat's start folder has its workspace closed, and so
+has one whose shell could not be read for the relaunch. A restart without `--abandon` asks the
+same stop guard as `team down` and `team remove` ([down](down.md)), on readings of its own: the pane's
+name, workspace, conversation, status and box for a signal; for a close, one pane alone in the
+workspace at its own shell's proven empty prompt. Where the close is refused the workspace stays
+open and is named, and the seat's record is kept. `--abandon` then starts the seat again, and closes
+that workspace while its pane is still listed as the seat. Where the host reports no conversation
+for the pane, the signal may pass.
+
+A launch line goes into a pane a CLI ran in only once its shell is proven: the same shell, of the
+same birth, alone, at an empty prompt, read right before the line, which is sent once. Otherwise nothing is typed, the
+seat stays stopped, and the line names the pane and `team restart <seat>`.
 
 Before anything is typed into the relaunched seat, the run delivers the general seat brief: the
 session's `briefs` records a fresh incarnation and runtime epoch, the brief's sha256 and the
@@ -33,6 +77,11 @@ A restarted seat's fresh workspace sits at the sidebar's end; the automatic orde
 runs on its own when the out-of-order tail is idle, or this command's answer carries its one
 hint line — [`team order`](order.md) says how the pass decides, and how the sidebar policy's
 manage word silences it.
+
+For a managed Codex seat with a saved effort, the app server loads the selected conversation
+with that effort before the pane attaches. Once the seat is ready, restart checks the effort
+shown on its status row. A different or unreadable value is reported as “saved, not applied”,
+with the reason in `notes` for `--json`.
 
 ## After a restore
 
@@ -51,11 +100,17 @@ record: two records carrying it prove nothing and the seat is refused as before,
 record that cannot be read keeps the load refusal. With no session to name, the caller's own
 placement narrows the candidates, and the record alone never picks a team.
 
-A seat the terminal host restored is re-tied by [`team up`](up.md#a-seat-the-terminal-host-restored),
-not restarted; [`team check`](check.md#seats-the-terminal-host-restored) names that repair for
-the panes it finds. A pane whose name the host cleared is not restart's to take: restart treats a
-restored process as the same seat only while the host still names the seat on its recorded pane,
-and `--abandon` replaces what is in that pane only under the same name.
+[`team up`](up.md#a-seat-the-terminal-host-restored) re-ties a seat the terminal host restored.
+The daemon's restore sweep can then restart a Claude seat through its launch line to recover
+channel push. It resumes the recorded conversation and rechecks the exact launch and empty idle
+prompt under the restart lock. The owner's pane, a busy seat, and a pane holding a draft are left
+alone. `team status` and [`team check`](check.md#seats-the-terminal-host-restored) name the lost
+channel even when a typed fallback can wake the seat.
+
+For the owner's restored pane, the owner page offers **Relaunch when idle**. Confirm that one
+relaunch with Touch ID or a passkey. The daemon waits for the same conversation at an empty idle
+prompt and uses the signed answer once, within its 15-minute window. A change to the pane,
+conversation, or launch invalidates the answer.
 
 ## Synopsis
 
@@ -67,7 +122,7 @@ and `--abandon` replaces what is in that pane only under the same name.
 
 | Flag | Value | Effect |
 | --- | --- | --- |
-| `--abandon` | — | close the workspace of a stuck seat without typing into its pane, and replace a `replaced` pane herdr still names as the seat; a seat caller cannot abandon a `working` seat or a lead seat |
+| `--abandon` | — | close the workspace of a stuck seat without typing into its pane, and replace a `replaced` pane herdr names as the seat or whose restored placement is proven; a seat caller cannot abandon a `working` seat or a lead seat |
 | `--fresh` | — | start a new conversation instead of resuming the recorded one; a launch line that itself names a conversation is refused, and a seat mid-turn is left as it is |
 | `--resume` | `<cli-session-id>` | pin which recorded conversation of the seat to resume instead of the latest; refused for a foreign or unbound id, or beside `--fresh` or `--abandon` |
 | `--dry-run` | — | check the seat and print the stop and launch plan without touching the session |
@@ -295,7 +350,8 @@ dropped before the launch, or the caller's `--fresh` or `--abandon`.
 
 `--fresh` asks for a new conversation: the recorded one is not resumed, the launch runs without a
 resume argument, and the id the new pane reports becomes the seat's recorded conversation, so the
-next default restart resumes it. A `leads` seat runs it as it runs any restart, and the caller is
+next default restart resumes it. A conversation its launch record pins is cleared from that record
+once the stop is accepted: a refused restart changes no record. A `leads` seat runs it as it runs any restart, and the caller is
 not asked anything first. It decides the conversation only: a working seat, a stuck pane and every
 other pane refusal stand exactly as they do for a plain restart, and `--abandon` remains the flag
 that replaces a stuck pane.

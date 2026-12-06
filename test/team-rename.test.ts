@@ -2,26 +2,38 @@ import { execFileSync } from 'node:child_process';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { approvalDifferences, approvalOf } from '../src/approve/approval.ts';
+import { ownerSeatPinFile } from '../src/client/owner-pin-path.ts';
+import { runInit, skeleton } from '../src/commands/init.ts';
+import { runForget } from '../src/commands/forget.ts';
+import { runConfig } from '../src/commands/config.ts';
+import { bootstrapRecordProblem } from '../src/config/team-bootstrap.ts';
+import { runUp, type UpSources } from '../src/commands/up.ts';
+import { writeDevelopmentMode } from '../src/development_mode.ts';
+import { writePolicySet } from '../src/policy/sources.ts';
 import type { Caller } from '../src/caller.ts';
 import { runFeed } from '../src/commands/feed.ts';
 import { listUnacked, plantMessage, runMessages } from '../src/commands/messages.ts';
 import { runRename } from '../src/commands/rename.ts';
 import { runSend, type SendHost } from '../src/commands/send.ts';
 import { loadTeamFile } from '../src/file/load.ts';
+import { writeTeamText } from '../src/file/team-text.ts';
 import { writeGrant } from '../src/permissions/grants.ts';
 import { resolveCaller } from '../src/permissions/who.ts';
 import { findAgent, getAgent } from '../src/registry/agents.ts';
 import * as projects from '../src/registry/projects.ts';
 import { registerLaunch } from '../src/registry/sync.ts';
 import { getTeam, noteTeam, readTeams, teamIdOf, upsertTeam } from '../src/registry/teams.ts';
+import { archiveUnusedTeamConfig, readStoredTeamConfig } from '../src/registry/team-config-store.ts';
+import { activate } from '../src/queue/floor.ts';
 import { admitSend, sendGrantFor } from '../src/send/admit.ts';
 import { readSendGrants, writeSendGrant } from '../src/send/grants.ts';
 import { appendHistory } from '../src/send/history.ts';
 import { resolveTarget } from '../src/send/resolve.ts';
 import { beginSession, latestSessionOf, readStoreSessions } from '../src/sessions/registry.ts';
 import { emptySession, readState, updateState } from '../src/state.ts';import { approvalStanding, storePath, writeApproval } from '../src/store/store.ts';
+import { keyState } from '../src/store/keys.ts';
 import { gitEnv, testIo } from './helpers.ts';
 import { intoRegistry, realRegistryTouched, storedTeam, underRegistry } from './helpers/registry-team.ts';
 
@@ -99,6 +111,8 @@ function createTeamInHome(
   home: string,
   folderName: string,
   yamlText: string,
+  handleOffset = 0,
+  signed = true,
 ): TeamFixture {
   const root = join(base, folderName);
   const dir = join(root, '.agents');
@@ -115,24 +129,29 @@ function createTeamInHome(
 
   const loaded = loadTeamFile(realRoot, { home });
   if (!loaded.ok) throw new Error(`fixture team file invalid: ${loaded.errors.map((e) => e.message).join('; ')}`);
-  writeApproval(
-    storePath(loaded.team.project, realRoot, home),
-    {
-      approval: approvalOf(loaded.team, realRoot, NOW),
-      file: yamlText,
-    },
-    [],
-    home,
-  );
+  if (signed) {
+    writeApproval(
+      storePath(loaded.team.project, realRoot, home),
+      {
+        approval: approvalOf(loaded.team, realRoot, NOW),
+        file: yamlText,
+      },
+      [],
+      home,
+    );
+  } else {
+    mkdirSync(storePath(loaded.team.project, realRoot, home), { recursive: true });
+  }
 
   const session = loaded.team.session;
+  const handle = (n: number) => `seat_${String(n + handleOffset).padStart(12, '0')}`;
   updateState(realDir, (current) => {
     current.sessions[session] = {
       ...emptySession(),
       seats: {
-        lead: { id: 'seat_000000000001', stage: 'ready', pane: 'pane-lead', workspace: 'ws-lead' },
-        'operator-1': { id: 'seat_000000000002', stage: 'ready', pane: 'pane-op', workspace: 'ws-op' },
-        'builder-1': { id: 'seat_000000000004', stage: 'ready', pane: 'pane-b1', workspace: 'ws-b1' },
+        lead: { id: handle(1), stage: 'ready', pane: 'pane-lead', workspace: 'ws-lead' },
+        'operator-1': { id: handle(2), stage: 'ready', pane: 'pane-op', workspace: 'ws-op' },
+        'builder-1': { id: handle(4), stage: 'ready', pane: 'pane-b1', workspace: 'ws-b1' },
       },
     };
   });
@@ -153,6 +172,587 @@ function createTeamInHome(
 
   return { base, home, root: realRoot, file, dir: realDir };
 }
+
+function pinnedLocalFast(base: string, home: string, declared = true): void {
+  expect(writeDevelopmentMode({ home, mode: 'local-fast', now: NOW, caller: 'test' }).ok).toBe(true);
+  writeFileSync(ownerSeatPinFile(home), 'pinned');
+  writeFileSync(join(home, '.config', 'team', 'entities.yaml'), `floor: ${declared ? `\n  roots: [${base}]\n` : '{}\n'}`);
+}
+
+test.each(['local-fast', 'pinned local-fast', 'entity policy'] as const)('init requires the placed lead and a permitted root under %s', async (mode) => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'team-init-pinned-')));
+  dirs.push(base);
+  const home = join(base, 'home');
+  const workspace = join(base, 'workspace');
+  createTeamInHome(workspace, home, 'origin', makeTeamYaml({ project: 'origin', entity: 'floor', session: 'origin' }));
+  if (mode === 'pinned local-fast') {
+    pinnedLocalFast(workspace, home, false);
+  } else if (mode === 'local-fast') {
+    expect(writeDevelopmentMode({ home, mode: 'local-fast', now: NOW, caller: 'owner' }).ok).toBe(true);
+  } else {
+    writeFileSync(join(home, '.config', 'team', 'entities.yaml'), `floor:\n  roots: [${workspace}]\n`);
+    expect(writePolicySet(home, { level: 'entity', target: 'floor', name: 'dev-mode', value: 'on' }, { now: NOW }).ok).toBe(true);
+  }
+  const target = join(workspace, 'new-team');
+  mkdirSync(target);
+  execFileSync('git', ['init', '-q', target], { env: gitEnv() });
+  const caller: Caller = { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'origin' };
+  const otherParent = join(base, 'other');
+  mkdirSync(otherParent);
+  execFileSync('git', ['init', '-q', otherParent], { env: gitEnv() });
+  expect(await runInit([], testIo(otherParent, caller), home, undefined, { loggedIn: () => true, now: () => NOW })).toBe(1);
+  for (const ordinary of [
+    { kind: 'seat', name: 'builder-1', pane: 'pane-b1', session: 'origin' },
+    { kind: 'seat', name: 'operator-1', pane: 'pane-op', session: 'origin' },
+    { kind: 'unplaced', reason: 'it runs in a herdr pane without an agent' },
+  ] as const) {
+    expect(await runInit([], testIo(target, ordinary), home, undefined, { loggedIn: () => true, now: () => NOW })).toBe(1);
+  }
+  expect(existsSync(join(target, '.agents'))).toBe(false);
+  const misplaced = testIo(target, { ...caller, pane: 'other' });
+  expect(await runInit([], misplaced, home, undefined, { loggedIn: () => true, now: () => NOW })).toBe(1);
+  const io = testIo(target, caller);
+  expect(await runInit([], io, home, undefined, { loggedIn: () => true, now: () => NOW }), io.err).toBe(0);
+  expect(io.err).toContain('dev mode continues');
+  expect(getTeam(home, teamIdOf(target))?.entity).toBe('floor');
+});
+
+test.each(['file', 'registry'] as const)('only the initializing lead configures a new %s team before its own lead is placed',
+  (source) => source === 'registry' ? underRegistry(exerciseBootstrap) : exerciseBootstrap());
+
+function fakeFirstLeadStart(root: string, lead: string) {
+  const idle = readFileSync(new URL('./fixtures/codex/0.161.0/idle.txt', import.meta.url), 'utf8')
+    .replace('gpt-5.6-terra', 'gpt-6.2-sol').replace('GPT-5.6-Terra', 'GPT-6.2-Sol');
+  const pane = 'new-lead-pane';
+  let running = false;
+  let created = false;
+  let named = false;
+  const lines: string[] = [];
+  const launch: NonNullable<UpSources['launch']> = {
+    sessionState: () => running ? 'running' : 'absent',
+    sessionUp: () => running,
+    startServer: () => (running = true),
+    createWorkspace: () => { created = true; return { pane, workspace: 'new-lead' }; },
+    paneRun: (_session, _pane, command) => { lines.push(command); return true; },
+    renameAgent: () => (named = true),
+    closeWorkspace: () => true,
+    agentPanes: () => created ? [pane] : [],
+    agents: () => named ? [{ pane, workspace: 'new-lead', agent: 'codex', name: lead, status: 'idle', cwd: root }] : [],
+    paneText: () => lines.length ? idle : 'fixture % ',
+    foreground: () => lines.length ? ['codex'] : ['zsh'],
+    processInfo: () => ({ shell: 50001, foreground: lines.length ? [50002] : [50001] }),
+    processStartOf: () => null,
+    typeText: () => true,
+    sleep: async () => {},
+    now: () => NOW,
+  };
+  return { launch, pane, lines, sessionRunning: () => running };
+}
+
+test('a same-entity lead can perform the first launch of an unregistered proposed file', async () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'team-first-peer-up-')));
+  dirs.push(base);
+  const home = join(base, 'home');
+  const workspace = join(base, 'workspace');
+  createTeamInHome(workspace, home, 'conformance', makeTeamYaml({ project: 'conformance', entity: 'floor' }));
+  createTeamInHome(workspace, home, 'different', makeTeamYaml({ project: 'different', entity: 'other' }), 100);
+  pinnedLocalFast(workspace, home);
+  const root = join(workspace, 'coding-01');
+  execFileSync('git', ['init', '-q', root], { env: gitEnv() });
+  const dir = join(root, '.agents');
+  mkdirSync(dir);
+  const stagedWorkspace = ['workspace:', '  mode: shared', '  base: next', '  protected:', '    - /home/floor/repos/material'].join('\n');
+  const text = [
+    'format: 1', 'project: coding-01', 'entity: floor', 'visibility: private', 'session: coding-01',
+    'lobby: ~/.config/team/lobby', 'operator: swap-lead', stagedWorkspace, 'trust: []',
+    'identity: {}', 'limits: { seats: 2 }', 'rules: ["Run the tests."]', 'seats:',
+    '  - { role: orchestrator, name: swap-lead, leads: true, cli: codex, vendor: openai, model: GPT Sol, version: "6.2", launcher: codex, launch: codex, effort: medium, permission_mode: default }',
+  ].join('\n') + '\n';
+  const file = join(dir, 'team.yaml');
+  writeFileSync(file, text);
+  const upSources: UpSources = { home, now: () => NOW, sessionRunning: () => false, agents: () => [] };
+  const lead: Caller = { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'conformance' };
+  const preview = testIo(root, lead);
+  preview.env.TEAMCLI_DEV_MODE = '1';
+  expect(await runUp(['--dry-run'], preview, upSources), preview.out + preview.err).toBe(0);
+  expect(preview.out).toContain('swap-lead');
+  expect(getTeam(home, teamIdOf(root))).toBeNull();
+  expect(readFileSync(file, 'utf8')).toBe(text);
+
+  const other = testIo(root, { ...lead, session: 'different' });
+  expect(await runUp(['--dry-run'], other, upSources)).toBe(1);
+  const unsafe = testIo(root, lead);
+  writeFileSync(file, text.replace(stagedWorkspace, `${stagedWorkspace}\n  setup: ["echo unsafe"]`));
+  expect(await runUp(['--dry-run'], unsafe, upSources)).toBe(1);
+  expect(unsafe.err).toContain('requires shared workspace mode with no setup');
+  writeFileSync(file, text);
+  const occupied = testIo(root, lead);
+  expect(await runUp(['--dry-run'], occupied, { ...upSources, sessionRunning: () => true })).toBe(1);
+  expect(occupied.err).toContain('unused terminal-host session');
+  expect(getTeam(home, teamIdOf(root))).toBeNull();
+
+  const { launch, pane, lines, sessionRunning } = fakeFirstLeadStart(root, 'swap-lead');
+  const start = testIo(root, lead);
+  expect(await runUp([], start, { ...upSources, launch, sessionRunning }), start.out + start.err).toBe(0);
+  expect(lines).toHaveLength(1);
+  expect(readState(dir).sessions['coding-01']?.seats['swap-lead']).toMatchObject({ stage: 'ready', pane });
+  expect(getTeam(home, teamIdOf(root))?.lifecycle).toBe('running');
+});
+
+test.each(['normal', 'interrupted'] as const)('unused-skeleton retirement permits a fresh bootstrap after a %s retirement', async (kind) => underRegistry(async () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'team-retire-skeleton-')));
+  dirs.push(base);
+  const home = join(base, 'home');
+  const workspace = join(base, 'workspace');
+  const origin = createTeamInHome(workspace, home, 'origin', makeTeamYaml({ project: 'origin', entity: 'floor', session: 'origin' }));
+  pinnedLocalFast(workspace, home, false);
+  const root = join(workspace, 'marketing');
+  execFileSync('git', ['init', '-q', root], { env: gitEnv() });
+  const id = teamIdOf(root);
+  const text = skeleton('marketing', null, '0.5.24', root, 'claude-code', 'floor')
+    .replace('~/.config/team/lobbies/floor', '~/.config/team/lobby');
+  const seed = { project: 'marketing', entity: 'floor', session: 'floor-marketing', lobby: null };
+  expect(writeTeamText(join(root, '.agents', 'team.yaml'), text, { home, command: 'init', create: true, now: () => NOW }).ok).toBe(true);
+  expect(noteTeam(home, root, seed, 'defined', 'test')).toBeNull();
+  expect(activate(root, { home, build: null, actors: () => [], newRoot: true, now: () => NOW }).kind).toBe('activated');
+  const lead: Caller = { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'origin' };
+  const sources = { home, now: () => NOW, sessionState: (): 'absent' | 'running' | null => 'absent' };
+  const initSources = { loggedIn: () => true, now: () => NOW };
+  expect(await runForget([id], testIo(root, owner), sources)).toBe(0);
+  const stale = testIo(root, lead);
+  expect(await runInit([], stale, home, undefined, initSources)).toBe(1);
+  expect(stale.err).toContain('the registry already holds this team');
+  expect(noteTeam(home, root, seed, 'defined', 'test')).toBeNull();
+
+  const retire = async (caller: Caller = lead, overrides: Partial<typeof sources> = {}) => {
+    const io = testIo(root, caller);
+    const code = await runForget([id, '--unused-skeleton'], io, { ...sources, ...overrides });
+    return { code, err: io.err };
+  };
+  expect(writeDevelopmentMode({ home, mode: 'off', now: NOW, caller: 'test' }).ok).toBe(true);
+  expect((await retire()).err).toContain('requires the machine switch local-fast');
+  expect(writeDevelopmentMode({ home, mode: 'local-fast', now: NOW, caller: 'test' }).ok).toBe(true);
+  expect((await retire({ ...lead, pane: 'wrong-pane' })).err).toContain('only a placed lead');
+  expect((await retire(lead, { sessionState: () => 'running' })).err).toContain('does not confirm');
+  upsertTeam(home, id, { roster: [{ seat: 'orchestrator', role: 'orchestrator', agent: 'agt_000000000001' }] });
+  expect((await retire()).err).toContain('empty roster');
+  upsertTeam(home, id, { roster: [] });
+  const occurred = join(root, '.agents', 'team.state.json');
+  writeFileSync(occurred, '{"format":1,"sessions":{}}\n');
+  expect((await retire()).err).toContain('state');
+  renameSync(occurred, join(base, 'prior-state'));
+  expect(writeGrant(home, { name: 'skeleton-test-grant', kind: 'team', grantee: id, capabilities: ['read'], roots: [root] }, { now: NOW }).ok).toBe(true);
+  expect((await retire()).err).toContain('a grant names this team');
+  renameSync(join(home, '.config', 'team', 'grants', 'skeleton-test-grant.json'), join(base, 'prior-grant'));
+  const malformedGrant = join(home, '.config', 'team', 'grants', 'malformed.json');
+  writeFileSync(malformedGrant, 'fixture-private-value');
+  const unreadable = await retire();
+  expect(unreadable.err).toContain('grant record');
+  expect(unreadable.err).not.toContain('fixture-private-value');
+  renameSync(malformedGrant, join(base, 'prior-malformed-grant'));
+  expect(readStoredTeamConfig(home, id)).not.toBeNull();
+  expect(getTeam(home, id)).not.toBeNull();
+
+  if (kind === 'interrupted') {
+    archiveUnusedTeamConfig(home, readStoredTeamConfig(home, id)!);
+    expect(await runForget([id], testIo(root, owner), sources)).toBe(0);
+    expect(getTeam(home, id)).toBeNull();
+    expect(readStoredTeamConfig(home, id)).not.toBeNull();
+  }
+  const io = testIo(root, lead);
+  expect(await runForget([id, '--unused-skeleton'], io, sources), io.err).toBe(0);
+  expect(getTeam(home, id)).toBeNull();
+  expect(readStoredTeamConfig(home, id)).toBeNull();
+  const init = testIo(root, lead);
+  expect(await runInit([], init, home, undefined, initSources), init.err).toBe(0);
+  expect(getTeam(home, id)?.bootstrap?.agent).toBe(findAgent(home, { team: teamIdOf(origin.root), seat: 'lead' })?.id);
+}));
+
+test('bootstrap reuses an exact same-entity launch and records only verified Git worktrees', () => underRegistry(async () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'team-bootstrap-worktree-')));
+  dirs.push(base);
+  const home = join(base, 'home');
+  const workspace = join(base, 'workspace');
+  const launch = 'zsh ~/.config/team/floor/tools/as-account.sh codex -m gpt-6.2-sol -c model_reasoning_effort=medium';
+  createTeamInHome(workspace, home, 'origin', makeTeamYaml({ project: 'origin', entity: 'floor', session: 'origin' }));
+  const sourceText = makeTeamYaml({ project: 'source', entity: 'floor', session: 'source' });
+  const source = createTeamInHome(workspace, home, 'source', sourceText.replace(
+    '    name: builder-1\n    label: builder-1\n    cli: claude-code\n    vendor: anthropic\n    model: Claude Opus\n    version: "5.5"\n    launch: claude --model claude-opus-5-5',
+    `    name: builder-1\n    label: builder-1\n    cli: codex\n    vendor: openai\n    model: GPT Sol\n    version: "6.2"\n    effort: medium\n    launch: ${launch}`,
+  ), 100);
+  intoRegistry(source.root, home);
+  pinnedLocalFast(workspace, home, false);
+  const root = join(workspace, 'new-team');
+  const tree = join(workspace, 'linked seat');
+  const unrelated = join(workspace, 'unrelated');
+  const git = (cwd: string, ...words: string[]) => execFileSync('git', words, { cwd, env: gitEnv() });
+  execFileSync('git', ['init', '-q', root], { env: gitEnv() });
+  git(root, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'initial', '--allow-empty');
+  git(root, 'worktree', 'add', '-q', '-b', 'seat', tree);
+  git(workspace, 'clone', '-q', root, unrelated);
+  const caller: Caller = { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'origin' };
+  const init = testIo(root, caller);
+  expect(await runInit([], init, home, undefined, { loggedIn: () => true, now: () => NOW }), init.err).toBe(0);
+  const seat = {
+    role: 'orchestrator', name: 'orchestrator', leads: true, model_from: 'launcher',
+    mode: 'shared', inbound: 'accept', delivery_order: ['typed', 'mcp-inbox'],
+    cli: 'codex', vendor: 'openai', model: 'GPT Sol', version: '6.2', effort: 'medium', launch, cwd: relative(root, tree),
+  };
+  const edit = async (rows: object[]) => {
+    const io = testIo(root, caller);
+    const code = await runConfig(['set', 'seats', JSON.stringify(rows)], io, { home, now: () => NOW });
+    return { code, err: io.err };
+  };
+  for (const [extra, expected] of [
+    [{ launch: launch.replace(' -m ', '  -m ') }, 'live team record'],
+    [{ launch: `${launch} --new-flag` }, 'live team record'],
+    [{ model: 'GPT Terra' }, 'live team record'],
+    [{ cwd: relative(root, unrelated) }, 'a Git worktree'],
+    [{ access: 'write' }, 'seat capabilities'],
+  ] as const) {
+    const refused = await edit([{ ...seat, ...extra }]);
+    expect(refused.code, refused.err).toBe(2);
+    expect(refused.err).toContain(expected);
+  }
+  upsertTeam(home, teamIdOf(source.root), { lifecycle: 'stopped' });
+  expect((await edit([seat])).err).toContain('live team record');
+  upsertTeam(home, teamIdOf(source.root), { lifecycle: 'running', entity: 'other' });
+  expect((await edit([seat])).err).toContain('live team record');
+  upsertTeam(home, teamIdOf(source.root), { entity: 'floor' });
+  const saved = await edit([seat]);
+  expect(saved.code, saved.err).toBe(0);
+  const loaded = loadTeamFile(root, { home });
+  if (!loaded.ok) throw new Error(JSON.stringify(loaded.errors));
+  expect(loaded.team.trust.slice(2)).toEqual([tree]);
+  const enrollment = getTeam(home, teamIdOf(root))?.bootstrap;
+  expect(enrollment).toBeDefined();
+  const launchCheck = () => bootstrapRecordProblem({ home, root, team: loaded.team, text: loaded.text, enrollment: enrollment!, now: NOW }, { checkSeats: true });
+  expect(launchCheck()).toBeNull();
+  const rules = testIo(root, caller);
+  expect(await runConfig(['set', 'rules', '["Run the tests."]'], rules, { home, now: () => NOW }), rules.err).toBe(0);
+  const trust = testIo(root, caller);
+  expect(await runConfig(['set', 'trust', JSON.stringify([tree, unrelated])], trust, { home, now: () => NOW })).toBe(1);
+  const setTrust = (folders: string[]) => runConfig(['set', 'trust', JSON.stringify(folders)], testIo(root, owner), { home, now: () => NOW });
+  expect(await setTrust([...loaded.team.trust, unrelated])).toBe(0);
+  expect((await edit([{ ...seat, cwd: '.' }])).err).toContain('owner changed the trust list');
+  expect(await setTrust(loaded.team.trust)).toBe(0);
+  git(root, 'worktree', 'remove', tree);
+  expect(launchCheck()).toContain('a Git worktree');
+  const changed = await edit([{ ...seat, cwd: '.' }]);
+  expect(changed.code, changed.err).toBe(0);
+  const reread = loadTeamFile(root, { home });
+  if (!reread.ok) throw new Error(JSON.stringify(reread.errors));
+  expect(reread.team.trust.slice(2)).toEqual([]);
+}));
+
+test.each(['fresh start', 'conflicting server', 'owner warning'] as const)(
+  'a placed bootstrap lead prepares the Claude project channel on %s', (scenario) => underRegistry(async () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'team-bootstrap-channel-')));
+  dirs.push(base);
+  const home = join(base, 'home');
+  const workspace = join(base, 'workspace');
+  const recipe = 'zsh ~/.config/team/floor/tools/as-account.sh claude --model opus --dangerously-skip-permissions --dangerously-load-development-channels server:team-inbox';
+  const origin = createTeamInHome(workspace, home, 'origin', makeTeamYaml({
+    project: 'origin', entity: 'floor', session: 'origin',
+  }).replace('launch: claude --model claude-opus-5-5', `launch: ${recipe}`));
+  intoRegistry(origin.root, home);
+  pinnedLocalFast(workspace, home, false);
+  const root = join(workspace, 'new-team');
+  // An explicit mode, not the umask's: the project folder holds the lead's channel, refused when
+  // its group can write it.
+  mkdirSync(root, { mode: 0o755 });
+  execFileSync('git', ['init', '-q', root], { env: gitEnv() });
+  const caller: Caller = { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'origin' };
+  const init = testIo(root, caller);
+  expect(await runInit([], init, home, undefined, { loggedIn: () => true, now: () => NOW }), init.err).toBe(0);
+  const settings = { home, now: () => NOW };
+  const seat = {
+    role: 'orchestrator', name: 'orchestrator', leads: true, cwd: '.',
+    cli: 'claude-code', vendor: 'anthropic', model: 'Claude Opus', version: '5.5', launch: recipe,
+  };
+  const edit = testIo(root, caller);
+  expect(await runConfig(['set', 'seats', JSON.stringify([seat])], edit, settings), edit.err).toBe(0);
+  const present = () => true;
+  const idle = readFileSync(new URL('./fixtures/claude-code/2.1.302/idle.txt', import.meta.url), 'utf8');
+  const dialog = scenario === 'owner warning'
+    ? readFileSync(new URL('./fixtures/claude-code/2.1.330/bypass-permissions.txt', import.meta.url), 'utf8')
+    : [
+    'WARNING: Loading development channels', 'Channels: server:team-inbox',
+    '❯ 1. I am using this for local development', '  2. Exit', '',
+    'Enter to confirm · Esc to cancel',
+  ].join('\n');
+  const pane = 'new-lead-pane';
+  const mcp = join(root, '.mcp.json');
+  const approval = join(root, '.claude', 'settings.local.json');
+  let running = false;
+  let created = false;
+  let named = false;
+  let clock = NOW.getTime();
+  let enters = 0;
+  let closed = 0;
+  const lines: string[] = [];
+  const sources: UpSources = { ...settings, sessionRunning: () => running, agents: () => [],
+    terminal: () => ({
+      isTTY: false, drain: () => {},
+      key: async () => { throw new Error('bootstrap has no owner terminal'); },
+    }),
+    doctor: { ...settings, sessionRunning: () => running, version: () => '2.1.302', onPath: present, loggedIn: present, herdrVersion: () => '0.7.1' },
+    launch: {
+      sessionState: () => running ? 'running' : 'absent',
+      sessionUp: () => running,
+      startServer: () => (running = true),
+      createWorkspace: () => { created = true; return { pane, workspace: 'new-lead' }; },
+      paneRun: (_session, _pane, command) => {
+        lines.push(command);
+        return true;
+      },
+      renameAgent: () => (named = true),
+      closeWorkspace: () => { closed += 1; return true; },
+      workspacePanes: () => created ? [pane] : [],
+      agentPanes: () => created ? [pane] : [],
+      agents: () => named ? [{ pane, workspace: 'new-lead', agent: 'claude', name: 'orchestrator', status: 'idle', cwd: root }] : [],
+      paneText: () => lines.length ? (enters === 0 ? dialog : idle) : 'fixture % ',
+      foreground: () => lines.length ? ['claude'] : ['zsh'],
+      processInfo: () => ({ shell: 50001, foreground: lines.length ? [50002] : [50001] }),
+      processStartOf: () => null,
+      pressEnter: () => { enters += 1; return true; },
+      sleep: async (ms) => { clock += ms; },
+      now: () => new Date(clock),
+    },
+  };
+  const preview = testIo(root, caller);
+  expect(await runUp(['orchestrator', '--dry-run'], preview, sources), preview.err).toBe(0);
+  expect(existsSync(mcp)).toBe(false);
+  expect(existsSync(approval)).toBe(false);
+  const unrelated = '{"mcpServers":{"team-inbox":{"command":"unrelated"}}}';
+  if (scenario === 'conflicting server') writeFileSync(mcp, unrelated);
+  const start = testIo(root, caller);
+  const code = await runUp(['orchestrator', '--json'], start, sources);
+  if (scenario === 'conflicting server') {
+    expect(code).toBe(1);
+    expect(start.out + start.err).toContain('already owned by another configuration');
+    expect(readFileSync(mcp, 'utf8')).toBe(unrelated);
+    expect(existsSync(approval)).toBe(false);
+    expect(lines).toHaveLength(0);
+    expect(enters).toBe(0);
+    return;
+  }
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toContain('--dangerously-load-development-channels server:team-inbox');
+  expect(JSON.parse(readFileSync(mcp, 'utf8')).mcpServers['team-inbox'].args).toContain('orchestrator');
+  expect(JSON.parse(readFileSync(approval, 'utf8')).enabledMcpjsonServers).toEqual(['team-inbox']);
+  if (scenario === 'owner warning') {
+    expect(code).toBe(1);
+    expect(start.out + start.err).toContain('Bypass Permissions warning');
+    expect(enters).toBe(0);
+    expect(closed).toBe(1);
+    expect(getTeam(home, teamIdOf(root))?.bootstrap?.complete).not.toBe(true);
+    return;
+  }
+  expect(code, start.out + start.err).toBe(0);
+  expect(enters).toBe(1);
+  expect(closed).toBe(0);
+  expect(getTeam(home, teamIdOf(root))?.bootstrap?.complete).toBe(true);
+}));
+
+async function exerciseBootstrap() {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'team-bootstrap-')));
+  dirs.push(base);
+  const home = join(base, 'home');
+  const workspace = join(base, 'workspace');
+  createTeamInHome(workspace, home, 'origin', makeTeamYaml({ project: 'origin', entity: 'floor', session: 'origin' }));
+  createTeamInHome(workspace, home, 'another', makeTeamYaml({ project: 'another', entity: 'floor', session: 'another' }), 100);
+  pinnedLocalFast(workspace, home, false);
+  const root = join(workspace, 'new-team');
+  execFileSync('git', ['init', '-q', root], { env: gitEnv() });
+  const initiator: Caller = { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'origin' };
+  const io = testIo(root, initiator);
+  expect(await runInit([], io, home, undefined, { loggedIn: () => true, now: () => NOW }), io.err).toBe(0);
+  const sources = { home, now: () => NOW };
+  const edit = async (caller: Caller, path: string, value: string) => {
+    const editIo = testIo(root, caller);
+    const code = await runConfig(['set', path, value], editIo, sources);
+    return { code, err: editIo.err };
+  };
+  expect((await edit({ ...initiator, session: 'another' }, 'rules', '["other lead"]')).code).toBe(1);
+  expect((await edit(initiator, 'trust', '["/"]')).code).toBe(1);
+  expect((await edit(initiator, 'delegates', '{}')).code).toBe(1);
+  expect((await edit(initiator, 'grant', '{}')).code).toBe(1);
+  expect((await edit(initiator, 'rules', '["Run the tests."]')).code).toBe(0);
+  const seats = [{
+    role: 'orchestrator', name: 'orchestrator', cli: 'codex', vendor: 'openai',
+    model: 'GPT Sol', version: '6.2', launcher: 'codex', launch: 'codex', effort: 'medium', permission_mode: 'default', leads: true,
+  }];
+  const configured = await edit(initiator, 'seats', JSON.stringify(seats));
+  expect(configured.code, configured.err).toBe(0);
+  const effort = await edit(initiator, 'seats', JSON.stringify([{ ...seats[0], effort: 'max' }]));
+  expect(effort.code).toBe(2);
+  expect(effort.err).toContain('seat-effort-max of high');
+  for (const [extra, code, expected] of [
+    [{ account: 'different-account' }, 1, 'is not in budgets.accounts'],
+    [{ cwd: '../origin' }, 2, 'start folder must be in'],
+    [{ launch: 'zsh ./outside.sh' }, 2, 'launch field must name the launcher binary alone'],
+    [{ assistant: true }, 2, 'cannot add launch scripts or seat capabilities'],
+  ] as const) {
+    const refused = await edit(initiator, 'seats', JSON.stringify([{ ...seats[0], ...extra }]));
+    expect(refused.code, refused.err).toBe(code);
+    expect(refused.err).toContain(expected);
+  }
+  expect(writePolicySet(home, { level: 'entity', target: 'floor', name: 'allowed-models', value: ['gpt-6.2-sol'] }, { now: NOW }).ok).toBe(true);
+  const model = await edit(initiator, 'seats', JSON.stringify([{ ...seats[0], model: 'GPT Terra' }]));
+  expect(model.code, model.err).toBe(2);
+  expect(model.err).toContain('allowed-models');
+
+  const builder = { ...seats[0], name: 'builder', role: 'builder', leads: false, cwd: '.' };
+  expect((await edit(initiator, 'seats', JSON.stringify([...seats, builder]))).code).toBe(0);
+  const present = () => true;
+  const upSources: UpSources = { ...sources, sessionRunning: () => false, agents: () => [],
+    doctor: { ...sources, sessionRunning: () => false, version: () => '0.167.0', onPath: present, loggedIn: present, herdrVersion: () => '0.7.1' } };
+  const plan = testIo(root, initiator);
+  expect(await runUp(['--dry-run'], plan, upSources), plan.out + plan.err).toBe(0);
+  expect(plan.out).toContain('orchestrator');
+  expect(plan.out).toContain('skip builder: not named in this run');
+  expect(plan.out).not.toContain('<pane of builder>');
+  // The target has no herdr session yet. The call is a Bash tool under another lead's
+  // live shell, so only that source session can supply the placement proof.
+  const peer = testIo(root);
+  peer.env = { HERDR_PANE_ID: 'pane-lead', HERDR_SOCKET_PATH: join(home, '.config/herdr/sessions/another/herdr.sock'), TEAMCLI_DEV_MODE: '1' };
+  const namesTried = new Set<string | undefined>();
+  peer.callerSources = (session) => ({
+    env: peer.env, stdinIsTTY: false, ownerSignsElsewhere: () => true,
+    ancestors: () => [{ pid: 91, name: 'bash' }, { pid: 93, name: 'claude' }, { pid: 94, name: 'zsh' }, { pid: 95, name: 'herdr' }],
+    agents: () => {
+      namesTried.add(session);
+      return session === 'another'
+        ? [{ name: 'lead', pane: 'pane-lead', workspace: 'ws-lead', agent: 'claude', status: 'working', cwd: null }]
+        : null;
+    },
+    paneRootPid: () => 94,
+  });
+  expect(await runUp(['--dry-run'], peer, upSources), peer.out + peer.err).toBe(0);
+  expect(namesTried).toContain('another');
+  expect(peer.out).toContain('skip builder: not named in this run');
+  peer.out = peer.err = '';
+  const deniedByLoad = { ...upSources, machine: () => ({ loadPerCore: 500, memoryFree: 50, diskFree: 1e12, swapTotal: 0, swapFree: 0, swapUsed: 0 }) };
+  expect(await runUp(['--dry-run'], peer, deniedByLoad)).toBe(1);
+  expect(peer.out + peer.err).toContain('load');
+  for (const caller of [
+    { ...initiator, session: 'another', pane: 'moved-pane' },
+    { ...initiator, session: 'another', name: 'operator-1', pane: 'pane-op' },
+  ] satisfies Caller[]) {
+    const unrelated = testIo(root, caller);
+    expect(await runUp(['--dry-run'], unrelated, upSources)).toBe(1);
+  }
+  const wrongSeat = testIo(root, initiator);
+  expect(await runUp(['builder', '--dry-run'], wrongSeat, upSources)).toBe(1);
+  expect(wrongSeat.err).toContain('bootstrap starts only orchestrator');
+  expect(writeDevelopmentMode({ home, mode: 'off', now: NOW, caller: 'test' }).ok).toBe(true);
+  expect((await edit(initiator, 'rules', '["mode off"]')).code).toBe(1);
+  expect(writeDevelopmentMode({ home, mode: 'local-fast', now: NOW, caller: 'test' }).ok).toBe(true);
+  const loaded = loadTeamFile(root, { home });
+  expect(loaded.ok).toBe(true);
+  if (!loaded.ok) return;
+  const team = loaded.team;
+  const { launch, pane, lines, sessionRunning } = fakeFirstLeadStart(root, team.orchestrator);
+  const start = testIo(root, { ...initiator, session: 'another' });
+  expect(await runUp([], start, { ...upSources, sessionRunning, launch }), start.out + start.err).toBe(0);
+  expect(lines).toHaveLength(1);
+  expect(readState(join(root, '.agents')).sessions[team.session]?.seats[team.orchestrator]).toMatchObject({ stage: 'ready', pane });
+  expect((await edit(initiator, 'rules', '["expired"]')).code).toBe(1);
+  const ownLead: Caller = { kind: 'seat', name: team.orchestrator, pane: 'new-lead-pane', session: team.session };
+  expect((await edit(ownLead, 'rules', '["The new lead takes over."]')).code).toBe(0);
+  expect(getTeam(home, teamIdOf(root))?.bootstrap?.complete).toBe(true);
+  updateState(join(root, '.agents'), (state) => { delete state.sessions[team.session]; });
+  expect((await edit(initiator, 'rules', '["the lead is down"]')).code).toBe(1);
+}
+
+test('a pinned machine lets its placed lead rekey a moved root without changing its session or grants', async () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'team-rekey-pinned-')));
+  dirs.push(base);
+  const home = join(base, 'home');
+  const workspace = join(base, 'workspace');
+  const fx = createTeamInHome(workspace, home, 'before', makeTeamYaml({ project: 'movable', entity: 'floor', session: 'movable' }));
+  pinnedLocalFast(workspace, home, false);
+  await underRegistry(async () => {
+    intoRegistry(fx.root, home);
+    const oldId = teamIdOf(fx.root);
+    const target = join(workspace, 'after');
+    renameSync(fx.root, target);
+    const caller: Caller = { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'movable' };
+    const args = ['--team', 'movable', '--from', 'movable', '--rekey'];
+    expect(await runRename([...args, '--dry-run'], testIo(target, { ...caller, pane: 'other' }), { home, now: () => NOW })).toBe(1);
+    const audit = join(target, '.agents', 'team.log');
+    const before = existsSync(audit) ? readFileSync(audit, 'utf8') : null;
+    expect(await runRename([...args, '--dry-run'], testIo(target, caller), { home, now: () => NOW })).toBe(0);
+    expect(existsSync(audit) ? readFileSync(audit, 'utf8') : null).toBe(before);
+    const io = testIo(target, caller);
+    expect(await runRename(args, io, { home, now: () => NOW }), io.err).toBe(0);
+    expect(getTeam(home, oldId)).toBeNull();
+    expect(getTeam(home, teamIdOf(target))).toMatchObject({ root: target, session: 'movable' });
+    expect(approvalStanding(target, home).kind).toBe('verified');
+    expect(storedTeam(target, home)?.root).toBe(target);
+  });
+});
+
+test.each(['rename', 'rekey'] as const)('a pinned lead may %s a team with no signed authority or owner key', async (operation) => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'team-keyless-rename-')));
+  dirs.push(base);
+  const home = join(base, 'home');
+  const workspace = join(base, 'workspace');
+  const fx = createTeamInHome(workspace, home, 'before',
+    makeTeamYaml({ project: 'movable', entity: 'floor', session: 'movable' }), 0, false);
+  writeFileSync(ownerSeatPinFile(home), 'pinned');
+  writeFileSync(join(home, '.config', 'team', 'entities.yaml'), `floor:\n  roots: [${workspace}]\n`);
+  await underRegistry(async () => {
+    intoRegistry(fx.root, home);
+    const oldId = teamIdOf(fx.root);
+    const target = operation === 'rekey' ? join(workspace, 'after') : fx.root;
+    if (operation === 'rekey') renameSync(fx.root, target);
+    const caller: Caller = { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'movable' };
+    const args = operation === 'rekey' ? ['--team', 'movable', '--rekey'] : ['--team', 'renamed'];
+    const settings = { home, now: () => NOW };
+    expect(await runRename([...args, '--dry-run'], testIo(target, { ...caller, pane: 'wrong-pane' }), settings)).toBe(1);
+    const grantFolder = join(home, '.config', 'team', 'grants');
+    mkdirSync(grantFolder, { recursive: true });
+    const grantPath = join(grantFolder, 'existing.json');
+    writeFileSync(grantPath, '{"grant":"cannot verify without an owner key"}');
+    const blocked = testIo(target, caller);
+    expect(await runRename(args, blocked, settings)).toBe(1);
+    expect(blocked.err).toContain('cannot prove that authority stays unchanged');
+    expect(getTeam(home, oldId)?.project).toBe('movable');
+    renameSync(grantPath, join(grantFolder, '.fixture'));
+    const preview = testIo(target, caller);
+    expect(await runRename([...args, '--dry-run'], preview, settings), preview.err).toBe(0);
+    expect(getTeam(home, oldId)?.project).toBe('movable');
+    const io = testIo(target, caller);
+    expect(await runRename(args, io, settings), io.err).toBe(0);
+    const currentId = teamIdOf(target);
+    expect(getTeam(home, currentId)).toMatchObject({
+      root: target, session: 'movable', project: operation === 'rekey' ? 'movable' : 'renamed',
+    });
+    if (operation === 'rekey') expect(getTeam(home, oldId)).toBeNull();
+    expect(approvalStanding(target, home).kind).toBe('none');
+    expect(keyState(home).kind).toBe('missing');
+  });
+});
+
+test('a pinned lead rekey cannot reissue an existing root-scoped grant', async () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'team-rekey-grant-')));
+  dirs.push(base);
+  const home = join(base, 'home');
+  const workspace = join(base, 'workspace');
+  const fx = createTeamInHome(workspace, home, 'before', makeTeamYaml({ project: 'movable', entity: 'floor', session: 'movable' }));
+  pinnedLocalFast(workspace, home);
+  const oldId = teamIdOf(fx.root);
+  expect(writeGrant(home, { name: 'merge', kind: 'team', grantee: oldId, capabilities: ['merge'], roots: [fx.root] }, { now: NOW }).ok).toBe(true);
+  const target = join(workspace, 'after');
+  renameSync(fx.root, target);
+  const io = testIo(target, { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'movable' });
+  expect(await runRename(['--team', 'movable', '--rekey', '--dry-run'], io, { home, now: () => NOW })).toBe(1);
+  expect(io.err).toContain('this move affects existing authority');
+  expect(getTeam(home, oldId)?.root).toBe(fx.root);
+  expect(getTeam(home, teamIdOf(target))).toBeNull();
+});
 
 describe('team rename --team', () => {
   test('1. two teams of one name: renames team & project membership, keeps teamId key, and resolves @team-b and @project-x unambiguously', async () => {

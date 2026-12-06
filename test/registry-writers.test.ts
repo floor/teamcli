@@ -19,6 +19,7 @@ import { admitSend, PROJECT_RULES } from '../src/send/admit.ts';
 import { emptySession, updateState } from '../src/state.ts';
 import { claudeBox, gitEnv, testIo, recordRenames } from './helpers.ts';
 import { intoRegistry, storedTeam, underRegistry } from './helpers/registry-team.ts';
+import { stopIoFor } from './helpers/stop-io.ts';
 
 const NOW = new Date('2026-10-16T02:00:00Z');
 const IDLE = `${'─'.repeat(40)}\n❯ \n${'─'.repeat(40)}\n  main · Opus 5.5\n`;
@@ -83,6 +84,7 @@ function makeFixture(): Fixture {
   const dir = join(root, '.agents');
   mkdirSync(dir, { recursive: true });
   mkdirSync(home, { recursive: true });
+  mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
   execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'init', '-q', '-b', 'main'], {
     cwd: root,
     env: gitEnv(),
@@ -305,8 +307,9 @@ describe('registry writers: the shared register-or-repoint rule', () => {
     const fixture = makeFixture();
     const input = registryOf(fixture);
     const worker = input.team.seats.find((seat) => seat.name === 'worker')!;
-    // A file where the registry's folder must be.
-    mkdirSync(join(fixture.home, '.config'), { recursive: true });
+    // A file where the registry's folder must be: the fixture's own folder is taken away first.
+    rmSync(join(fixture.home, '.config', 'team'), { recursive: true, force: true });
+    mkdirSync(join(fixture.home, '.config'), { recursive: true, mode: 0o700 });
     writeFileSync(join(fixture.home, '.config', 'team'), 'not a folder');
     const made = registerLaunch(input, worker, 'pane-1');
     expect('note' in made && made.note.length > 0).toBe(true);
@@ -582,6 +585,7 @@ describe('team down ends the agents it stops', () => {
       stopSession: () => true,
       deleteSession: () => true,
       kill: () => true,
+      stopIo: stopIoFor(fixture.dir, { running: (pane) => !shelled.has(pane), end: (pane) => { shelled.add(pane); } }),
       sleep: async () => {},
       now: () => NOW,
     };
@@ -740,6 +744,7 @@ function makeHarness(fixture: Fixture): { sources: RestartSources } {
     stopSession: () => true,
     deleteSession: () => true,
     kill: () => true,
+    stopIo: stopIoFor(fixture.dir, { running: (pane) => !(pane === 'pane-old' && shelled), end: (pane) => { if (pane === 'pane-old') shelled = true; } }),
     sleep: async () => {},
     now: () => NOW,
   };

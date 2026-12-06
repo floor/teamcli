@@ -9,6 +9,7 @@ import { NO_PANE_MESSAGING } from '../src/send/no-pane-messaging.ts';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { emptySession, updateState } from '../src/state.ts';
 import { runSend } from '../src/commands/send.ts';
 import { loadTeamFile } from '../src/file/load.ts';
 import { lobbyDir } from '../src/lobby/gate.ts';
@@ -27,7 +28,6 @@ import {
   writePending,
   type PendingNative,
 } from '../src/send/pending.ts';
-import { updateState } from '../src/state.ts';
 import { expirePendingNative } from '../src/watch/native.ts';
 import type { RetryScene } from '../src/watch/retry.ts';
 import { dropNames, recordBody, testIo, wrapperPane, type TestIo } from './helpers.ts';
@@ -1648,4 +1648,35 @@ describe('revision 3: a stamped native handoff completed after a rollback', () =
     // The fallback rebuilt the record with its stamp: it sits in the stamped tree, never the legacy one.
     expect(existsSync(join(seatMailDirs(made.root, 'acme', 'lead').legacy, ID))).toBe(false);
   });
+});
+
+test('an admitted lead send reports recipient drift as the runtime to the lead', async () => {
+  const made = world(['drop']);
+  cleanup = made.cleanup;
+  const team = teamIdOf(made.root);
+  const host = fake(made, {
+    agents: () => [{ name: 'lead', pane: 'w1:p1', cli: 'claude' }, { name: 'helper', pane: 'w2:p1', cli: 'claude' }],
+    native: scripted(['idle'], OPUS_SCREEN),
+  });
+  updateState(made.dir, (state) => {
+    const session = state.sessions.acme ??= emptySession();
+    session.seats.lead = { stage: 'ready', pane: 'w1:p1' };
+    session.seats.helper = { stage: 'ready', pane: 'w2:p1' };
+  });
+  registerAgent(made.home, {
+    name: 'helper', signing: { model: 'Claude Fable', version: '5.1', role: 'implementer' },
+    lab: 'test', cli: 'claude-code', launcher: null, launch: 'claude', mcp: [], skills: [],
+    reach: { team, seat: 'helper', session: 'acme', pane: 'w2:p1', address: null },
+    lifecycle: 'running', by: 'up',
+  });
+  const io = testIo(made.root, { kind: 'seat', name: 'lead', pane: 'w1:p1', session: 'acme' });
+  const code = await runSend(['helper', 'fixture message'], io, host);
+  expect(code, io.err + io.out).toBe(1);
+  expect(io.err).toContain("kept in helper's inbox");
+  const inbox = dropDir(made.dir, 'lead');
+  const notices = existsSync(inbox) ? readdirSync(inbox).filter((name) => !name.includes('.')) : [];
+  expect(notices).toHaveLength(1);
+  const notice = JSON.parse(readFileSync(join(inbox, notices[0]!), 'utf8')).payload;
+  expect(notice).toMatchObject({ to: 'lead', from: 'runtime', from_id: null });
+  expect(notice.body).toContain("awaiting the lead's confirm");
 });

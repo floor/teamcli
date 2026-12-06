@@ -7,7 +7,7 @@
 import { describe, expect, test } from 'bun:test';
 import { codexEndpointConfig, remoteCodexCommand } from '../../src/launch/plan.ts';
 import { profileFor } from '../../src/profiles/index.ts';
-import { seatPins, seatPinWords } from '../../src/launch/features.ts';
+import { CODEX_TUI_CONFIG, seatPins, seatPinWords } from '../../src/launch/features.ts';
 import { launchCommand, resumeCarry } from '../../src/profiles/profile.ts';
 
 const codex = profileFor('codex')!;
@@ -17,10 +17,12 @@ const gemini = profileFor('gemini')!;
 const launched = (profile: ReturnType<typeof profileFor>, line: string): string =>
   launchCommand(profile!, line, 'RULES.');
 
-/** The profile's computer- and browser-use pins, as every Codex launch carries them: after the
- *  options, before the CLI's own `--`. */
+/** The profile's computer- and browser-use pins, as every Codex launch and its endpoint carry
+ *  them; then the TUI-only config, which the TUI's line alone carries: after the options, before
+ *  the CLI's own `--`. */
 const PIN_CONFIG = seatPinWords(seatPins(codex, true));
-const PINS = PIN_CONFIG.map((word) => ` ${word}`).join('');
+const TUI_CONFIG = CODEX_TUI_CONFIG.flatMap((pair) => ['-c', pair]);
+const PINS = [...PIN_CONFIG, ...TUI_CONFIG].map((word) => ` ${word}`).join('');
 const pinned = (line: string): string => {
   const at = line.indexOf(' -- ');
   return at < 0 ? `${line}${PINS}` : `${line.slice(0, at)}${PINS}${line.slice(at)}`;

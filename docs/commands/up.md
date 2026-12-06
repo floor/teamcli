@@ -23,8 +23,15 @@ After a machine restart the recorded pids are gone. `--rebind` then ties the res
 when the record's launch predates this boot, the pane holds exactly the recorded conversation,
 and the declared CLI is in front. This works for any CLI (Codex, Cursor, Grok, Claude Code on
 another provider), and for a pane the host restored without its name: the pane is named back
-once the record is written. Outside a restart, only a Claude Code seat with a live socket is
-rebound, and an unnamed pane is never tied on its pids alone.
+once the record is written. Outside a restart, the seat's own launch proves the pane: the recorded
+shell and the recorded CLI itself in front, each read at its recorded birth, again at the write, and
+no other CLI beside it: any CLI, with no socket, and a pane whose name the host dropped (a `/clear` in a Claude Code seat drops it and starts
+another conversation). The pane is named back and the new conversation recorded. A seat without
+that proof is rebound only for a named Claude Code seat with a live socket.
+
+The conversation TeamCLI itself put on the recorded launch line follows the rebind, so the next
+`team restart <seat>` resumes the rebound one. A selection in the seat's declared launch line is the
+person's and stays; the rebind then says it must be cleared before a restart can resume.
 
 To re-tie a whole running team after a restart without starting anything, run:
 
@@ -48,6 +55,27 @@ lobby. A seat already running or ready is left as it is — its pane is not clos
 into — and its sidebar is rewritten from the file either way. A seat the file marks `human: true`
 is a human's own pane: the plan skips it — nothing is launched into it or typed into it; left as
 it is — and it does not count as short of ready.
+
+A new seat process gets its own `TMPDIR` under the account's TeamCLI state, outside the
+checkout. This applies to the managed Codex server as well as the terminal process. Use
+`mktemp -d "$TMPDIR/name.XXXXXX"` for scratch that belongs to the seat.
+The folder lives under `~/.config/team/seat-tmp/`. Every folder on the way must be yours, and
+neither its group nor every account may write it; the scratch folders are 0700. No group is
+trusted, on Linux or macOS. TeamCLI makes each of its own folders under `~/.config/team` with
+its own `mkdir` at the mode it needs (0700 unless one needs another) and never changes that mode
+afterwards: a umask can only take bits away, so the folder is never writable by its group, and
+one that reads back wider is refused. A folder another process made first keeps its mode. On
+Linux, one of its own folders it finds already there and writable by its group, as a umask of
+002 left it before, it tightens itself, and the run prints one line naming the folder and both
+modes: there the group bits are the mask of any access list, so clearing them caps every entry
+(acl(5)). On macOS TeamCLI tightens nothing: a group-writable folder on the way is refused, as
+before this release. It never changes `~/.config`, which other programs share, another account's
+folder or a folder every account can write: the seat is left out, and its record names the
+folder, its mode and the `chmod` that fixes it.
+
+On macOS only the mode bits are read: an access list on a folder on the way, set on it or
+inherited from the folder above, is not read, and one that lets another account write there is
+not caught. Check a folder with `ls -lde`; `chmod -N` removes its access list.
 
 At `team up`, every unnamed seat of an entity's team gets a name, whether or not this run starts
 it — a stopped or already running seat too — before the launch, while the entity's `names.auto`
@@ -315,12 +343,11 @@ Before a seat starts, `up` pre-accepts its CLI's folder-trust question for the l
 or the project root (a seat that starts there), and for nothing else, in the record that CLI already
 reads: `projects[<folder>].hasTrustDialogAccepted` in `~/.claude.json` for Claude Code,
 `[projects."<folder>"] trust_level = "trusted"` in `~/.codex/config.toml` for Codex, the
-`trusted_folders.toml` table `grok --trust` writes, and the marker `cursor-agent --trust` writes. No
-key is ever typed into a pane for it. Antigravity has no such record, so nothing is written for it:
+`trusted_folders.toml` table `grok --trust` writes, and the marker `cursor-agent --trust` writes. Antigravity has no such record, so nothing is written for it:
 its launch carries the folder as trusted for that session only (`--settings`, never saved), and
 its dialog does not wait for the owner.
 
-One dialog a launch answers itself: Claude Code's development-channels warning. A Claude seat
+The launch can answer Claude Code’s development-channels warning. A Claude seat
 whose line carries the development-channels flag for the team's own inbox
 (`--dangerously-load-development-channels server:team-inbox`) is asked at every start whether that
 channel is for local development, and Claude Code offers no supported way to approve a named
@@ -330,8 +357,14 @@ on that seat's own pane (one the terminal host lists for no other seat, with the
 front), only for a line this run launched with that flag, and only when the screen is exactly that
 dialog naming that one channel. Each answer is logged with the seat, the channel and the time, and
 said under the seat's record. A second showing in the same wait is not answered: the wait stops at
-it as at any other dialog. No other dialog is answered, on any platform. `team restart`,
-`team reload` and `team add` launch the same way.
+it as at any other dialog. `team restart`, `team reload` and `team add` handle that notice the same way.
+
+A placed lead’s `team up` can also confirm the exact Claude Code workspace question for a
+private seat folder created by that launch. It verifies the displayed path, the generated inbox
+files and the pane’s process before selecting the trust row. It rechecks those proofs and reads
+the selected row before pressing Enter. A pre-existing folder or a different question follows
+the usual dialog path. Legacy DeepSeek provider scripts that cannot prove they forward Claude
+options are reported as having no channel. The shipped Claude Code provider launcher carries it.
 
 ## A create-grant's seat
 
@@ -410,7 +443,7 @@ would not repair.
 | `--all` with a single-team flag | the invocation refusal (`up.invocation`) | 2 |
 | a caller the run does not admit | a real run: `deny`, and nothing else: no `team up:` prefix, no reason, no plan. A `--dry-run`: `! up would refuse: <the reason>`, `! to unblock: <a leads seat's own run, or the owner's>`, then the plan where the run reached one | 1 |
 | the run is refused | one `team up: <reason>` per reason, on stderr, before the first step | 1 |
-| a seat was left out, the server did not start, the watch did not start | the seats' records and the run's own lines | 1 |
+| a seat was left out, the server did not start, the watch did not start | the seats' records and the run's own lines. A dialog known by its words is named with the owner's step: Claude Code's Bypass Permissions warning names the command that shows it, and TeamCLI never answers it | 1 |
 | the up grant, or the client run it admits, does not verify (`up.client-refused`) | `team up: <reason and the owner's next step>`; nothing ran | 1 |
 | the invocation can't be read | `team up: <problem>` and the usage | 2 |
 | the team file can't be read | `team up: line <n>: <message>` (`team up: <message>` when the problem names no line) | 2 |

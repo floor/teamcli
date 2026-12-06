@@ -26,6 +26,8 @@ import type { Launch } from '../src/commands/up.ts';
 import { writeDevelopmentMode } from '../src/development_mode.ts';
 import { displayAgent, workspaceLabel } from '../src/file/sections/seats.ts';
 import type { TeamFile } from '../src/file/types.ts';
+import { readTeamText, writeTeamText } from '../src/file/team-text.ts';
+import { readTeamConfig } from '../src/file/team-config.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { readState, updateState } from '../src/state.ts';
@@ -142,6 +144,45 @@ function config(at: World, caller: typeof LEAD | typeof WORKER, key: string, val
   return runConfig(['set', key, value], io, sources).then((code) => ({ code, out: io.out, err: io.err }));
 }
 
+test.each(['set', 'unset'] as const)('a placed lead in local-fast can %s the invalid workspace path', async (verb) => {
+  const w = world();
+  const old = readFileSync(w.file, 'utf8');
+  let bad = old.replace('  base: main\n', '  base: main\n  path: .agents/worktrees/{task}\n');
+  if (verb === 'set') {
+    // The test's permitted destination is already trusted. The repair never edits trust.
+    const extraTrust = `  - ${join(w.base, 'worktrees', 'acme')}\n`;
+    bad = bad.replace('workspace:\n', extraTrust + 'workspace:\n');
+  }
+  expect(writeTeamText(w.file, bad, { home: w.home, source: 'registry', create: true }).ok).toBe(true);
+  upsertTeam(w.home, teamIdOf(w.root), { bootstrap: { agent: 'agt_000000000001', protectedHash: 'a'.repeat(64), complete: true } });
+  expect(readTeamConfig(w.root, { home: w.home, source: 'registry' }).ok).toBe(false);
+  const local = testIo(w.root, LEAD);
+  local.env = {};
+  const request = [verb, 'workspace.path', ...(verb === 'set' ? ['../worktrees/acme/{task}'] : [])];
+  const options = { home: w.home, env: { TEAM_CONFIG_SOURCE: 'registry' }, now: () => NOW };
+  const failed = testIo(w.root, LEAD);
+  expect(await runConfig(['set', 'workspace.path', '.agents/new/{task}'], failed, options)).not.toBe(0);
+  expect(readTeamText(w.file, { home: w.home, source: 'registry' })).toBe(bad);
+  expect(await runConfig(request, local, options), local.err).toBe(0);
+  const repaired = readTeamConfig(w.root, { home: w.home, source: 'registry' });
+  expect(repaired.ok && repaired.team.workspace.path).toBe(verb === 'set' ? '../worktrees/acme/{task}' : null);
+  expect(readFileSync(w.file, 'utf8')).toBe(old);
+});
+
+test('workspace recovery cannot be used by a worker, a wrong pane, or a lead with dev mode off', async () => {
+  for (const dev of [true, false]) {
+    const w = world({ dev });
+    const text = readFileSync(w.file, 'utf8').replace('  base: main\n', '  base: main\n  path: .agents/worktrees/{task}\n');
+    writeFileSync(w.file, text);
+    for (const who of [WORKER, { ...LEAD, pane: 'wrong-pane' }, ...(dev ? [] : [LEAD])]) {
+      const io = testIo(w.root, who);
+      io.env = {};
+      expect(await runConfig(['unset', 'workspace.path'], io, { home: w.home, now: () => NOW })).toBe(1);
+      expect(readFileSync(w.file, 'utf8')).toBe(text);
+    }
+  }
+});
+
 function logOf(at: World): string {
   const path = join(at.root, '.agents', 'team.log');
   return existsSync(path) ? readFileSync(path, 'utf8') : '';
@@ -167,13 +208,44 @@ function audits(home: string): string[] {
 // --- the lead of its own team ----------------------------------------------------------------
 
 describe('a team record changed without a card', () => {
-  test('the placed lead changes its own team\'s seat under local-fast: warning, audit, no card', async () => {
+  test('the own lead needs no dev warning when only the recorded session answers', async () => {
+    const at = world();
+    const seen: (string | undefined)[] = [];
+    const callerIo = (who: typeof LEAD | typeof WORKER) => {
+      const io = testIo(at.root);
+      io.callerSources = (session) => ({
+        ancestors: () => [{ pid: 40, ppid: 41, name: 'claude' }, { pid: 41, ppid: 1, name: 'herdr' }],
+        env: {},
+        stdinIsTTY: false,
+        agents: () => {
+          seen.push(session);
+          return session === who.session
+            ? [{ pane: who.pane, name: who.name, workspace: 'fixture', agent: 'claude', status: 'working', cwd: null }]
+            : null;
+        },
+        paneRootPid: () => 40,
+      });
+      return io;
+    };
+    const worker = callerIo(WORKER);
+    expect(await runConfig(['set', 'rules', '["worker edit"]'], worker, { home: at.home, now: () => NOW })).toBe(1);
+    expect(worker.err).toContain(CONFIG_LINE);
+    const lead = callerIo(LEAD);
+    expect(await runConfig(['set', 'rules', '["lead edit"]'], lead, { home: at.home, now: () => NOW })).toBe(0);
+    expect(lead.err).toBe('');
+    expect(logOf(at)).not.toContain('dev mode continues');
+    expect(seen).toContain(undefined);
+    expect(seen).toContain(LEAD.session);
+  });
+
+  test('the placed lead changes its own team\'s seat as its own team\'s power: no dev-mode warning, no card', async () => {
     const at = world();
     const ran = await config(at, LEAD, 'seats.worker.model', 'Claude Sonnet');
     expect(ran.code).toBe(0);
-    expect(ran.err).toBe(`warning: ${CONFIG_LINE} lead; dev mode continues (dev-mode on at machine level)\n`);
+    // The team's own record is the lead's (`leads.authority: own-team`, the default): dev mode
+    // is not what admits it, so it prints no dev-mode warning (owner, 2026-11-27).
+    expect(ran.err).not.toContain('dev mode continues');
     expect(readFileSync(at.file, 'utf8')).toContain('    model: Claude Sonnet\n');
-    expect(logOf(at)).toContain(`config [lead] warning: ${CONFIG_LINE} lead; dev mode continues (dev-mode on at machine level); admitted as lead\n`);
     // The lift writes an audit line, never a card: the owner is not asked for a seat change.
     expect(cards(at.home)).toEqual([]);
   });
@@ -318,7 +390,7 @@ describe('the main orchestrator and the teams around it', () => {
     const at = families();
     const ran = await configAt(at.targetRoot, at.home, MILL, 'seats.worker.model', 'Claude Sonnet');
     expect(ran.code).toBe(0);
-    expect(ran.err).toBe(`warning: ${CONFIG_LINE} mill; dev mode continues\n`);
+    expect(ran.err).not.toContain(CONFIG_LINE);
   });
 });
 

@@ -165,12 +165,17 @@ system's service manager runs the installed unit again`, and only after the rest
 answers the same health reading an install confirms, within the same bounded wait. A restarted
 daemon that does not answer is undone: the job this restart started is stopped and the installed
 unit is offered again — that same unit, nothing rewritten — and the restart is reported as undone
-only after the daemon it started answers. When the manager refuses to load the installed unit
-again, or the daemon started again does not answer either, the command says no daemon is running
-and names the command that starts one; it exits 1 either way. A machine with no installed unit is
-refused with `no user service unit is installed, so there is no daemon to restart` and nothing is
-stopped or started; the repair names `team daemon install`. `--dry-run` prints the plan and the
-steps and stops or starts nothing.
+only after the daemon it started answers. A failed restart reports whether a daemon answers,
+whether its process is alive but silent, or whether the state could be confirmed. It names
+the install command when the health reading reports absence and the manager reports no live
+process. On Linux the restart uses the account’s user bus when it is available and asks the
+manager to order the stop and start in one job. `--dry-run` prints the plan and starts or stops
+nothing.
+
+On a machine with a remote owner pin, a verified `local-fast` switch admits a lead from the
+team's recorded pane. The placed operator can use the same path under `lead-gates: lead+operator`.
+This admission restarts the retained unit. Refreshing its runtime or changing the unit requires
+the existing install authority.
 
 `uninstall` removes the unit. A machine that never carried one is not an error:
 `team daemon: not installed; nothing to remove`, exit 0; a removed unit prints
@@ -375,8 +380,8 @@ records the verb's plan, resolved once: the home the unit is for (the `--home` f
 home, as its real path) and, for an install, its hosting opt-ins and the teams registered for
 this account as they are now. The installed unit names no checkout: the daemon it starts hosts
 the teams registered for this account, read again at each start and heartbeat, so an owner-seat
-install takes no `--root`, and the owner's card says "hosting the teams registered for this
-account" with the list as it is when the request is made. `--approval <request-id>` resolves the
+install takes no `--root`, and the owner's card says "hosts its teams" with
+the list as it is when the request is made, a checkout under the home named from it. `--approval <request-id>` resolves the
 plan again and runs only when it is the plan the answer binds (a home or a registry that changed
 since admits nothing), then executes exactly that plan. A folder that does not resolve refuses
 the request. A value of `--home`, `--root`, `--route` or `--reason` that starts with `-` is

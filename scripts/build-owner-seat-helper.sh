@@ -31,7 +31,8 @@ while [ $# -gt 0 ]; do
 done
 [ "$(uname -s)" = Darwin ] || { echo "macOS only" >&2; exit 1; }
 work=$(mktemp -d /private/tmp/owner-seat-build.XXXXXX)
-bin="$work/owner-seat-keystore"
+# Installed as TeamCLI: the system Touch ID dialog is titled with the asking program's name.
+bin="$work/TeamCLI"
 swiftc -O "$here/helpers/owner-seat-keystore.swift" -o "$bin"
 mkdir -p "$dest"; chmod 700 "$dest"
 if [ -n "$identity" ]; then
@@ -39,41 +40,42 @@ if [ -n "$identity" ]; then
   ent="$work/entitlements.plist"
   sed "s/TEAMID/$team_id/g" "$here/helpers/owner-seat-keystore.entitlements" > "$ent"
   if [ -n "$profile" ]; then
-    app="$work/OwnerSeatKeystore.app"
+    app="$work/TeamCLI.app"
     mkdir -p "$app/Contents/MacOS"
-    cp "$bin" "$app/Contents/MacOS/owner-seat-keystore"
+    cp "$bin" "$app/Contents/MacOS/TeamCLI"
     cp "$profile" "$app/Contents/embedded.provisionprofile"
     cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>com.teamcli.owner-seat-keystore</string>
-<key>CFBundleExecutable</key><string>owner-seat-keystore</string>
+<key>CFBundleExecutable</key><string>TeamCLI</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleName</key><string>OwnerSeatKeystore</string>
+<key>CFBundleName</key><string>TeamCLI</string>
+<key>CFBundleDisplayName</key><string>TeamCLI</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>LSUIElement</key><true/>
 </dict></plist>
 PLIST
     codesign --force --options runtime --timestamp=none --entitlements "$ent" --sign "$identity" "$app"
-    [ -e "$dest/OwnerSeatKeystore.app" ] && /usr/bin/trash "$dest/OwnerSeatKeystore.app"
-    cp -R "$app" "$dest/OwnerSeatKeystore.app"
-    ln -sf "$dest/OwnerSeatKeystore.app/Contents/MacOS/owner-seat-keystore" "$dest/owner-seat-keystore.new"
+    [ -e "$dest/TeamCLI.app" ] && /usr/bin/trash "$dest/TeamCLI.app"
+    cp -R "$app" "$dest/TeamCLI.app"
+    ln -sf "$dest/TeamCLI.app/Contents/MacOS/TeamCLI" "$dest/TeamCLI.new"
   else
     codesign --force --options runtime --timestamp=none --entitlements "$ent" --sign "$identity" "$bin"
-    cp "$bin" "$dest/owner-seat-keystore.new"
+    cp "$bin" "$dest/TeamCLI.new"
   fi
-  if ! "$dest/owner-seat-keystore.new" selftest; then
+  if ! "$dest/TeamCLI.new" selftest; then
     echo "the entitled build did not launch (a provisioning profile is likely missing); installing the ad-hoc build" >&2
-    /usr/bin/trash "$dest/owner-seat-keystore.new"
+    /usr/bin/trash "$dest/TeamCLI.new"
     identity=""
   fi
 fi
 if [ -z "$identity" ]; then
   codesign --force --sign - "$bin"
-  cp "$bin" "$dest/owner-seat-keystore.new"
+  cp "$bin" "$dest/TeamCLI.new"
 fi
-mv -f "$dest/owner-seat-keystore.new" "$dest/owner-seat-keystore"
+mv -f "$dest/TeamCLI.new" "$dest/TeamCLI"
 /usr/bin/trash "$work"
-"$dest/owner-seat-keystore" selftest
-echo "installed: $dest/owner-seat-keystore"
+"$dest/TeamCLI" selftest
+echo "installed: $dest/TeamCLI"

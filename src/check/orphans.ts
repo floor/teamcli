@@ -275,8 +275,8 @@ export function orphanReading(input: OrphanInput): OrphanReading {
       what: `pid ${candidate.pid}: a live ${candidate.cli} process with no pane in session "${input.session}" (started ${age}; ${from})`,
       repair: candidate.closeable
         ? 'close it through the team (team check --close-orphans)'
-        : "inspect it, then stop it by hand if it is not a seat's",
-      who: candidate.closeable ? "the team's lead" : 'the owner',
+        : 'inspect its ownership; TeamCLI cannot close it with the current evidence',
+      who: "the team's lead",
     };
   });
 

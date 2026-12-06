@@ -81,6 +81,7 @@ const NOT_A_READER = new Map<string, string>([
   ['lineDelimiterRisk', 'answers whether an unread line may hide the delimiter: a boolean, never a word or span'],
   ['oneShellWord', 'asks how many shell words one vendor env fragment splits into, never reading a launch line: a boolean, never a word or span of the CLI'],
   ['leadingAssignments', "returns the assignment words before the line's program, the shell's environment for it: never a word or span of the CLI"],
+  ['plainExecLine', "accepts only a proven plain command and inserts exec before its program; leaves every CLI argument verbatim"],
 ]);
 
 // The plain proof: a line with no script word names the CLI's own words only when a word written
@@ -119,6 +120,8 @@ const READERS = [
   'cliWordList',
   'cliWordsOf',
   'launchSessionId',
+  'seatEffortLine',
+  'explicitSeatModel',
 ];
 
 const DECLS = SOURCES.flatMap((source) => declarationsIn(source));
@@ -176,9 +179,13 @@ const WHITESPACE_SPLITS = new Map<string, string>([
   ['src/profiles/profile.ts', "0.5.10's raw-line option question and the generous fallback of launchWordScopes"],
   // The reviewed launcher-home guard only vetoes path metadata; it never records or rewrites CLI words.
   ['src/launch/launcher-home.ts', 'metadata-only launcher path veto, without recording or rewriting launch words'],
+  ['src/launch/linux-grok.ts', 'Linux kernel stat fields and child PID rows, with no launch arguments'],
+  ['src/launch/containment-preview.ts', 'a script file shebang only, to recognize its interpreter; launch commands use decodedWordsOf'],
   ['src/launch/line.ts', "team's historical split: the program word and relative-path arguments, for diagnostics"],
   ['src/launch/command-guard.ts', "the Bash tool's own command line, never a seat's launch line"],
   ['src/commands/doctor.ts', "a diagnostic's first word of a launch line"],
+  // An unlisted Vibe pane's ownership proof reads the running child's own process command.
+  ['src/commands/restart.ts', "a proved Vibe child's process command, asked whether its rules file is one of its words: a boolean, never a launch line"],
   // Explicit migration replaces the whole legacy line with a declaration's canonical launch.
   ['src/commands/launchers.ts', 'known/mapped legacy script lookup for explicit migration, never a word-preserving CLI rewrite'],
 ]);

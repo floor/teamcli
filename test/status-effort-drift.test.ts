@@ -164,7 +164,7 @@ describe('effort drift', () => {
     expect(out).toContain(`  repair: ${SEAT_REPAIR('agy-acme')}\n`);
     expect(out).not.toContain('running Gemini Argon 4');
     // An effort alone does not move the model column: the model on the pane is still the file's.
-    expect(out).toMatch(/agy-acme\s+idle\s+Gemini 4 Argon\s+w5:p1/);
+    expect(out).toMatch(/agy-acme\s+ready\s+Gemini 4 Argon\s+w5:p1/);
     expect(out).not.toContain('(file:');
     expect(out).toContain('1 difference');
     expect(code).toBe(1);
@@ -207,6 +207,22 @@ describe('effort drift', () => {
     // The word is still the seat's, and the column still reads the model: only a word the pane
     // actually printed could have differed.
     expect(out).not.toContain('effort');
+  });
+
+  test('expanded status shows the declared effort separately from what the pane reports', async () => {
+    withEffort('    launch: claude --model claude-opus-5-5', 'high');
+    const unread = await status('--all');
+    expect(unread.code).toBe(0);
+    expect(unread.out).toContain('note: claude-coordinator-acme: effort declared high\n');
+    const doc = JSON.parse((await status('--json')).out);
+    expect(doc.rows.find((row: { name: string }) => row.name === 'claude-coordinator-acme')).toMatchObject({
+      effort_declared: 'high', effort_running: null,
+    });
+
+    live = { ...built(), screens: { 'w1:p1': claudeScreen('Opus 5.5', 'high') } };
+    const read = await status('--all');
+    expect(read.code).toBe(0);
+    expect(read.out).toContain('note: claude-coordinator-acme: effort declared high, running high\n');
   });
 
   test('a codex footer\'s word joins the file\'s when the model also differs', async () => {

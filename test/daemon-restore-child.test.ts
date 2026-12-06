@@ -478,15 +478,22 @@ echo '{"result":{"sessions":[]}}'
       }
       if (offDarwin) {
         // This platform has no service-manager anchor for the restore door: the daemon's own
-        // restore child refuses with the documented error before any pass starts, so the
-        // terminal host is never reached and the route's recorded state does not move. The
-        // beat — the reason the child exists — still keeps its cadence through that refusal.
-        expect(existsSync(herdrLog) ? readFileSync(herdrLog, 'utf8') : '').not.toContain('session list');
+        // restore child refuses with the documented error before any pass starts, and the
+        // route's recorded state does not move. The daemon's own handoff poll still lists the
+        // terminal host's sessions on the beat (e290c41ac: a replaced host is found by its
+        // socket), and the fake holds that call five seconds. The beat — the reason the child
+        // exists — keeps its cadence through both: the same bound as the pass below.
+        expect(existsSync(herdrLog) ? readFileSync(herdrLog, 'utf8') : '').toContain('session list');
         const logged = existsSync(daemonLogPath(home)) ? readFileSync(daemonLogPath(home), 'utf8') : '';
         expect(logged).toContain("the system's service manager records no running machine daemon");
         expect(readFileSync(join(root, '.agents', 'team.state.json'), 'utf8')).toBe(recordedBefore);
-        expect(beats.length).toBeGreaterThan(20);
         expect(tokenFiles(home)).toEqual([]);
+        let held = 0;
+        for (let index = 1; index < beats.length; index += 1) {
+          held = Math.max(held, beats[index]! - beats[index - 1]!);
+        }
+        expect(beats.length).toBeGreaterThan(20);
+        expect(held).toBeLessThan(1_250);
         return;
       }
       // The fake was reached (the pass was inside a five-second call while the beat sampled)…

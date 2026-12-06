@@ -2,8 +2,9 @@ import { existsSync, realpathSync } from 'node:fs';
 import { mkdirSync } from '../host/guarded-fs.ts';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { ownStartFolderProblem, type StartFolder, type OwnStartFolderInput } from '../worktree/place.ts';
-import { DISPLAY_AGENT_SOURCE } from '../herdr.ts';
-import { selfRunner } from '../mcp/register.ts';
+import { DISPLAY_AGENT_SOURCE, type PaneProcesses } from '../herdr.ts';
+import { MAIL_FIRST_TURN } from './rules-file.ts';
+import { seatRunner } from './seat-program.ts';
 import { channelLaunchFallback, channelStart, claudeChannelSeat, type ChannelLaunchScope } from '../mcp/launch-config.ts';
 import { channelLaunchEnabled, withoutChannel } from '../mcp/channel.ts';
 import { isLeadSeat } from '../file/sections/lead.ts';
@@ -14,26 +15,31 @@ import { sidebarRowsWord } from '../policy/types.ts';
 import type { SidebarIndicator } from '../settings/sidebar-policy.ts';
 import { profileFor } from '../profiles/index.ts';
 import type { Discovery, ResolveContext } from '../launchers/resolve.ts';
-import { cliWordList, launchCommandOrRefusal, namedResumeTarget, pinnedRecordLine, resumeCarry, shellQuote, supportsCliHook } from '../profiles/profile.ts';
+import { seatEffortLine, cliWordList, launchCommandOrRefusal, namedResumeTarget, pinnedRecordLine, resumeCarry, shellQuote, standingRulesText, supportsCliHook } from '../profiles/profile.ts';
 import { resolvedCommand } from './resolve-flag.ts';
 import type { LaunchedIdentity } from './identity.ts';
 import type { FinalRecord } from './progress.ts';
 import { cliWatcher, setsSettings, type CliWatcher } from './cli-hook.ts';
-import { shellScriptWordOf } from './cli-scope.ts';
+import { placedOnLaunchLine, shellScriptWordOf } from './cli-scope.ts';
+import { readShellWords } from './shell-words.ts';
+import { GENERAL_BRIEF } from './general-brief-text.ts';
 import { grokSandboxOf, grokStartFolderProblem, type GrokSandbox } from './grok-sandbox.ts';
 import { discover } from '../launchers/resolve.ts';
-import { accountKeyCommand, shippedEnv, shippedLauncher } from '../launchers/shipped.ts';
-import { launchAccountFor, type LaunchAccount } from '../launchers/accounts.ts';
+import { accountKeyCommand, claudeProviderEnv, shippedEnv, shippedLauncher } from '../launchers/shipped.ts';
+import { defaultLaunchAccountName, launchAccountFor, type LaunchAccount } from '../launchers/accounts.ts';
 import { systemSecretStore, type SecretStore } from '../secrets/store.ts';
 import { fillSecretWords, hasSecretWord } from './secret-words.ts';
 import { anthropicClaudeSeat, claudeAuthInForce, managedClaudeSettings, routedSettingsFile, withClaudeToken } from '../settings/claude-auth-policy.ts';
 import { CLAUDE_TOKEN_ENTRY, claudeRouteWords } from '../settings/claude-auth.ts';
 import { identityFor } from '../commands/git.ts';
+import { seatTempOf, withSeatTemp, type SeatTemp } from './seat-temp.ts';
+import { gitIdentityFor, withGitIdentity, type GitIdentityLaunch } from './git-identity.ts';
 import { grokCommandDenyLine, grokCommandDenyPolicy } from './grok-command-deny.ts';
 import { getRelativeDirOps } from '../send/drop-retention.ts';
 import type { GrokCommandDeny } from '../settings/grok-command-deny.ts';
 import { launchedCliBinary } from './line.ts';
-import { featureToggle, seatPins, withPinnedConfig } from './features.ts';
+import { codexServerConfig, featureToggle, seatPins, withPinnedConfig } from './features.ts';
+import { codexConfigArg, configPair } from './codex-config.ts';
 import { seatDesktopControl } from './desktop-control.ts';
 import { channelRestoreStep } from './reboot.ts';
 import type { WaitingRecord } from '../state.ts';
@@ -75,7 +81,7 @@ export type Op =
    *  records it. A refusal names the session and fails nothing else: the file holds the layout,
    *  and check names any session without a record. */
   | { do: 'sidebar-reload'; session: string; rows: readonly (readonly string[])[]; indicators: SidebarIndicator }
-  | { do: 'create'; seat: string; label: string; cwd: string; repairLine: string; notice?: string; lobby?: true; watcher?: CliWatcher; channel?: ChannelLaunchScope }
+  | { do: 'create'; seat: string; label: string; cwd: string; repairLine: string; notice?: string; lobby?: true; watcher?: CliWatcher; channel?: ChannelLaunchScope; codexFolder?: true; makeCodexFolder?: true }
   /** The watchdog's workspace: no seat, so no seat repair either. */
   | { do: 'create'; seat?: undefined; label: string; cwd: string; notice?: string; lobby?: undefined; bus?: true }
   /** `cli` and `cwd` let the launch register the seat's team inbox in its folder before the
@@ -111,6 +117,9 @@ export type Op =
        * pins features; absent leaves the record path exactly as it was.
        */
       recordLine?: string;
+      gitIdentity?: GitIdentityLaunch;
+      seatTemp?: SeatTemp;
+      containmentProfile?: true;
       /**
        * True when the command this step runs carries the seat's rules line: decided here, where
        * the line is given to `launchCommand`, never re-derived from the built command — the line
@@ -118,6 +127,15 @@ export type Op =
        * a hand-built op: no rules ride its launch.
        */
       rulesCarried?: boolean;
+      /** The seat's whole rules and brief, as standing instructions for the thread the launch
+       *  starts on its managed endpoint. Sent over the socket: never part of any command line. */
+      standingRules?: string;
+      /** The first prompt of a seat on standing rules, placed after its `resume <id>`. */
+      standingPrompt?: string;
+      /** The line to run when that thread cannot be started: the rules line as its first turn. */
+      standingFallback?: string;
+      /** The project root, for the signed read of the brief the thread carries. */
+      standingRoot?: string;
       /**
        * This launch starts (or reuses) the managed Codex app-server endpoint recorded on the
        * seat's current presence binding, and attaches the TUI to it with `--remote`. Set only
@@ -127,7 +145,7 @@ export type Op =
        * state folder the endpoint's record is written in, carried by the plan so the launch's
        * host methods take no folder of their own.
        */
-      codexEndpoint?: { dir: string };
+      codexEndpoint?: { dir: string; effort?: string };
       /**
        * A Grok seat's sandbox profile, written at launch before the pane's command runs. Set
        * only when this plan named the profile on the line. A file that cannot be written
@@ -198,8 +216,12 @@ export type Op =
       /** A seat recorded waiting: its idle step re-reads the screen and enters the owner's
        *  prompt (`pause.ts`) — it is never launched or closed from here (§5). */
       waiting?: { record: WaitingRecord; launched?: LaunchedIdentity };
+      /** The project root, for a seat launched to work through waiting mail. Its first turn can
+       *  run long, so it is ready once it is working and this launch's inbox server is up: a
+       *  message sent then waits its turn in the CLI's queue. */
+      readyWhileWorking?: string;
       /** A waiting seat herdr does not name exactly once: left out, nothing launched. */
-      resumeGap?: 'none' | 'many';
+      resumeGap?: 'none' | 'many' | 'held';
     }
   | {
       do: 'rename';
@@ -224,7 +246,10 @@ export type Op =
        * launch prompt. False means no launch ever carries them, so the left-out report says that
        * and never advises a restart.
        */
-      launchCanCarryRules?: boolean }
+      launchCanCarryRules?: boolean;
+      /** The project root, when the seat took its rules as standing instructions and has an inbox
+       *  server: with no first turn to show it working, ready waits for that server's listener. */
+      awaitInbox?: string }
   | { do: 'ready'; seat: string; rules: 'option' | 'message' | 'prepend'; notice?: string }
   | {
       do: 'repair';
@@ -256,6 +281,12 @@ export type Op =
    *  process beside its shell, a name the host gives another seat — leaves the workspace and
    *  says why. */
   | { do: 'close-leftover'; seat: string; pane: string; workspace: string; cli?: string }
+  /**
+   * A workspace `team` made for this seat (its title) that no seat record names any more, every
+   * pane in a place the team starts seats (src/launch/orphan-panes.ts). Closed before the seat's own steps, only
+   * when a fresh reading immediately before the close proves it again; left otherwise, with why.
+   */
+  | { do: 'close-orphan'; seat: string; workspace: string; label: string; panes: string[]; folder: string; cli?: string }
   /**
    * A workspace a seat vacated — a stopped seat's record, a record the file no longer declares,
    * or the workspace a host-moved seat left — is closed only from readings taken immediately
@@ -349,23 +380,16 @@ export type Op =
    *  workspace carries its pane and workspace here; the plan made no new workspace for it. */
   | { do: 'bus'; label: string; command: string; pane?: string; workspace?: string }
   | {
-      do: 'type';
-      seat: string;
-      pane: string;
-      text: string;
-      /** Close the workspace when this ask fails. The owner's `--abandon`. */
-      closeUnasked?: boolean;
-      workspace?: string;
-      /** What the failure line names when the seat is left: `team down --abandon closes it`. */
-      unasked?: string;
-    }
-  | {
-      /** A CLI that exits by key: the keys are pressed in order at its idle screen. */
-      do: 'keys';
+      /** Ends the seat's CLI process (src/launch/stop-signal.ts): the verified pid gets SIGTERM,
+       *  the pane is waited on for `seconds`, then that same pid gets at most one SIGKILL. Nothing
+       *  is typed into the pane. */
+      do: 'end';
       seat: string;
       pane: string;
       cli: string;
-      keys: readonly string[];
+      seconds: number;
+      /** The pane reading the caller proved (see `DownSeat.proven`). */
+      proven?: PaneProcesses;
       closeUnasked?: boolean;
       workspace?: string;
       unasked?: string;
@@ -389,6 +413,9 @@ export type Op =
       /** What the seat's line says instead of `stopped`. The bare-shell close names what it
        *  saw in the pane. */
       said?: string;
+      /** The close of a seat whose CLI has left: proven again right before it
+       *  (`Host.closeProblem`). Absent on an `--abandon` close, the explicit way past it. */
+      vacated?: { pane: string; unasked?: string; notStarted?: true };
     }
   | {
       /** `--abandon` only: answer the seat's prompt with the profile's safe keys, after saving
@@ -436,6 +463,8 @@ export interface UpSeat {
   role?: string;
   /** The seat's own `access`, over its role's default (shipped launchers). */
   access?: 'read' | 'write';
+  gitIdentity?: 'entity';
+  permissionMode?: 'default' | 'bypass';
   name: string;
   cli: string;
   launch: string;
@@ -455,6 +484,8 @@ export interface UpSeat {
   worktree?: string;
   /** The seat's cwd is the team's seat folder because the file names none (`Seat.cwdDefaulted`). */
   cwdDefaulted?: true;
+  /** A dry-run add creates its verified worktree before any launch steps run. */
+  worktreeToCreate?: true;
   /** Actual recorded start of a pane reused for an in-place launch. */
   startCwd?: string;
   label: string;
@@ -493,7 +524,16 @@ export interface UpSeat {
   desktopControl?: boolean;
   /** For a seat whose rules travel as a first message: the file its rules are written to and the
    *  one line typed in its pane. Absent when the path can't be typed safely. */
-  rulesFile?: { path: string; line: string };
+  rulesFile?: {
+    path: string;
+    line: string;
+    /** The first turn has a task in the rules line itself (a handover), so that line stays the
+     *  initial prompt and no standing instructions replace it. */
+    firstTurn?: true;
+    /** Mail waits for this seat: it still takes its rules as standing instructions, and its
+     *  initial prompt is the short inbox line, so its first turn is that mail. */
+    mailWaits?: true;
+  };
   /** Why the seat's rules can't be delivered; set instead of `rulesFile`. */
   rulesRefusal?: string;
   /** The file's model and version, compared with the screen after the idle wait. */
@@ -516,7 +556,7 @@ export interface UpSeat {
   waiting?: WaitingRecord;
   waitingLaunched?: LaunchedIdentity;
   /** Set when a waiting seat has no single herdr agent of its name: the resume is left out. */
-  resumeGap?: 'none' | 'many';
+  resumeGap?: 'none' | 'many' | 'held';
   /** The waiting seat's recorded pane, when the host no longer lists it. The seat is launched
    *  in a fresh workspace, and this id is the one line that says the old pane was replaced. */
   replacedPane?: string;
@@ -536,6 +576,10 @@ export interface UpSeat {
    * waits until the seat's own record reads ready on a pane other than `pane`.
    */
   sweep?: { workspace: string; pane?: string; replaced?: true };
+  /** Workspaces `team` made for this seat (its title) that no record names, each pane in a place
+   *  the team starts seats (src/launch/orphan-panes.ts): closed before the seat's own steps, each re-proved
+   *  immediately before its close. */
+  orphans?: readonly { workspace: string; label: string; panes: string[]; folder: string }[];
   /** The seat works in worktrees: it waits in the lobby until a brief names its worktree. */
   lobby?: boolean;
   /**
@@ -624,6 +668,8 @@ export interface UpSeat {
    * seat's own process drifted); `registry.sessionId`, where present, stays the first choice.
    */
   resume?: string;
+  /** Restart gives Codex the planned working directory when resuming a conversation. */
+  explicitResumeCwd?: true;
   /**
    * A proven conversation this seat's launch line cannot carry: it names another resume id, or
    * resumes without naming one, or the CLI has no measured resume form and a live CLI is still
@@ -680,10 +726,12 @@ export interface UpSeat {
    */
   grantKeep?: string;
   /** Automatic restore keeps a live or unmeasured original pane and its record untouched. */
-  restoreKeep?: { reason: string; uncertain: boolean };
+  restoreKeep?: { reason: string; uncertain: boolean; exited?: true; signedOut?: true };
   /** The seat's own launched process still runs on its recorded pane, short of ready: nothing is
    *  typed into it, and the seat is left out with this reason (the run does not fail on it). */
   liveHold?: string;
+  /** That hold is a CLI with no sign-in: the run reports it as a failure, not a quiet skip. */
+  signedOut?: true;
   /** `team up --retie` left this seat out: the plan would have launched, closed or relaunched
    *  it. The seat is carried as `stopped` so no step reaches it; this is the line said for it. */
   retieSkip?: string;
@@ -724,8 +772,9 @@ export function managedCodexLaunch(input: {
   stateDir: string | undefined;
   launch: string;
   command: string;
+  gitIdentity?: 'entity';
 }): boolean {
-  if (input.cli !== 'codex' || input.codexDaemon !== 'on' || input.stateDir === undefined) return false;
+  if (input.cli !== 'codex' || input.codexDaemon !== 'on' || input.stateDir === undefined || input.gitIdentity === 'entity') return false;
   if (launchedCliBinary(input.launch) !== input.binary) return false;
   const words = cliWordList(input.cli, input.command);
   const names = words === null
@@ -734,10 +783,18 @@ export function managedCodexLaunch(input: {
   return !names('--remote') && !names('--no-daemon');
 }
 
+/** The initial prompt of a seat on standing rules that has mail waiting. */
+export { MAIL_FIRST_TURN };
+
 export interface UpInput {
   /** The project root; seats start in it. */
   root: string;
   session: string;
+  /** This run gives every seat a task in its rules file (a quiet start's note), so each keeps its
+   *  first turn rather than taking the rules as standing instructions. */
+  keepFirstTurn?: boolean;
+  /** The admitted bootstrap may prepare its own lead channel in the new checkout. */
+  bootstrapLead?: string;
   /** Whether the herdr session is already running, empty. */
   sessionRunning: boolean;
   seats: readonly UpSeat[];
@@ -875,16 +932,18 @@ function watcherNote(watcher: CliWatcher): string {
 }
 
 /** Every step of `team up`, in order. Nothing here runs anything. */
-/** One shell word without its quoting: `'a'\''b'` and `"a\"b"` read as the shell reads them. */
-function unquoteWord(word: string): string {
-  let out = '';
-  for (const part of word.match(/'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^'"\\]+/g) ?? []) {
-    if (part.startsWith("'")) out += part.slice(1, -1);
-    else if (part.startsWith('"')) out += part.slice(1, -1).replace(/\\(.)/g, '$1');
-    else if (part.startsWith('\\')) out += part.slice(1);
-    else out += part;
-  }
-  return out;
+/** A Codex line's words, read by the one shell-word reader the TUI's own words come from too
+ *  (`readShellWords`, under `cliWordList`): single quotes are literal, and inside double quotes
+ *  a backslash goes only before `$`, a backtick, `"`, a backslash or a newline, so a TOML `\u`
+ *  or `\U` in a `-c` value reaches the TOML reader as the CLI receives it. A stretch the reader
+ *  cannot read ends the words: the ones before it stand, and nothing after it is guessed. Each
+ *  word comes with its text as the CLI receives it and its source as the line spells it. */
+function codexLineWords(line: string): { words: { text: string; source: string }[]; unread: string } {
+  const read = readShellWords(line);
+  return {
+    words: read.words.map((word) => ({ text: word.text, source: line.slice(word.start, word.end) })),
+    unread: 'unreadable' in read ? line.slice(read.at) : '',
+  };
 }
 
 function unwrapCodexCommand(command: string): string {
@@ -912,9 +971,7 @@ export function codexCommandHasFlag(command: string, flag: string): boolean {
     return false;
   }
   const unwrapped = unwrapCodexCommand(command);
-  const rawWords: string[] = unwrapped.match(/(?:[^\s'"\\]+|\\.|'[^']*'|"(?:[^"\\]|\\.)*")+/g) ?? [];
-  for (const raw of rawWords) {
-    const word = unquoteWord(raw);
+  for (const { text: word } of codexLineWords(unwrapped).words) {
     if (word === '--') break;
     if (word === flag || word.startsWith(`${flag}=`)) return true;
   }
@@ -922,20 +979,19 @@ export function codexCommandHasFlag(command: string, flag: string): boolean {
 }
 
 export function codexCommandRemoteUrl(command: string): string | null {
-  const unwrapped = unwrapCodexCommand(command);
-  const words: string[] = unwrapped.match(/(?:[^\s'"\\]+|\\.|'[^']*'|"(?:[^"\\]|\\.)*")+/g) ?? [];
+  const words = codexLineWords(unwrapCodexCommand(command)).words.map((word) => word.text);
   let found: string | null = null;
   for (let i = 0; i < words.length; i++) {
-    const word = unquoteWord(words[i]!);
+    const word = words[i]!;
     if (word === '--') break;
     if (word === '--remote') {
       const next = words[i + 1];
       if (next !== undefined) {
-        found = unquoteWord(next);
+        found = next;
         i++;
       }
     } else if (word.startsWith('--remote=')) {
-      found = unquoteWord(word.slice('--remote='.length));
+      found = word.slice('--remote='.length);
     }
   }
   return found;
@@ -947,16 +1003,19 @@ export function codexCommandRemoteUrl(command: string): string | null {
  * app-server's configuration, not its own: the TUI's `-c mcp_servers.…` pairs are not loaded
  * (the seat loses its team inbox server), and a resumed thread's permissions are the
  * app-server's (a danger-full-access thread read "Workspace" under a default app-server and
- * "Full Access" under one started with `-c sandbox_mode="danger-full-access"`). So every `-c`
- * pair of the line, and its `-a`/`-s` overrides as their config keys — however the line spells
- * them (spaced, `=`-joined, or attached short) — go to the endpoint. A bare `--` ends option
- * parsing as it does for the CLI: every word after the first one is positional (a prompt), so a
- * prompt word shaped like an option never becomes an endpoint permission. A line's own
- * `--enable`/`--disable <FEATURE>` goes as the `-c features.<name>=…` pair it stands for.
+ * "Full Access" under one started with `-c sandbox_mode="danger-full-access"`). So every config
+ * override of the line, in every spelling the CLI reads (`codexConfigArg`), goes to the endpoint
+ * without the TUI-only keys (`CODEX_TUI_CONFIG`: the pair itself, or its field inside a parent
+ * table, whose other fields stay). Its `-a`/`-s` overrides go as their config keys, however the
+ * line spells them (spaced, `=`-joined, or attached short). A bare `--` ends option parsing as it does for the CLI: every word after the
+ * first one is positional (a prompt), so a prompt word shaped like an option never becomes an
+ * endpoint permission. A line's own `--enable`/`--disable <FEATURE>` goes as the
+ * `-c features.<name>=…` pair it stands for.
  */
 export function codexEndpointConfig(command: string): string[] {
-  const unwrapped = unwrapCodexCommand(command);
-  const words: string[] = unwrapped.match(/(?:[^\s'"\\]+|\\.|'[^']*'|"(?:[^"\\]|\\.)*")+/g) ?? [];
+  // The words as the CLI receives them (`codexLineWords`): every decision below reads the text
+  // the TUI's own reader reads, so a `-c` value reaches `codexServerConfig` byte for byte.
+  const words = codexLineWords(unwrapCodexCommand(command)).words.map((word) => word.text);
   const config: string[] = [];
   const toml = (value: string): string => JSON.stringify(value);
   // A joined value is part of its flag's own word: `--flag=value`, and a short option's
@@ -964,13 +1023,13 @@ export function codexEndpointConfig(command: string): string[] {
   // with "invalid value 'bogus' for '--ask-for-approval <APPROVAL_POLICY>'" and `codex
   // -aon-request -sworkspace-write completion bash` exits 0, so the attached forms name the
   // same options as the spaced ones.
-  const joined = (raw: string): { flag: string; value: string } | null => {
-    const long = /^(--[a-z-]+)=(.*)$/.exec(raw);
-    if (long !== null) return { flag: long[1]!, value: unquoteWord(long[2]!) };
-    const short = /^-([as])=(.*)$/.exec(raw);
-    if (short !== null) return { flag: `-${short[1]!}`, value: unquoteWord(short[2]!) };
-    const attached = /^-([as])(.+)$/.exec(raw);
-    if (attached !== null) return { flag: `-${attached[1]!}`, value: unquoteWord(attached[2]!) };
+  const joined = (word: string): { flag: string; value: string } | null => {
+    const long = /^(--[a-z-]+)=(.*)$/.exec(word);
+    if (long !== null) return { flag: long[1]!, value: long[2]! };
+    const short = /^-([as])=(.*)$/.exec(word);
+    if (short !== null) return { flag: `-${short[1]!}`, value: short[2]! };
+    const attached = /^-([as])(.+)$/.exec(word);
+    if (attached !== null) return { flag: `-${attached[1]!}`, value: attached[2]! };
     return null;
   };
   // A bare `--` ends option parsing, as it does for the CLI: every later word is positional (the
@@ -981,14 +1040,20 @@ export function codexEndpointConfig(command: string): string[] {
     const word = words[i]!;
     if (word === '--') { positional = true; continue; }
     if (positional) continue;
-    const next = i + 1 < words.length ? unquoteWord(words[i + 1]!) : undefined;
+    const next = words[i + 1];
+    const option = codexConfigArg(word, next);
+    if (option !== null) {
+      // A TUI-only key (`CODEX_TUI_CONFIG`) stays on the TUI's line: never a server word.
+      const value = codexServerConfig(option.value);
+      if (value !== null) config.push('-c', value);
+      i += option.took;
+      continue;
+    }
     const own = joined(word);
     const flag = own === null ? word : own.flag;
     const value = own === null ? next : own.value;
     const took = own === null ? 1 : 0;
-    if ((flag === '-c' || flag === '--config') && value !== undefined) {
-      config.push('-c', value); i += took;
-    } else if ((flag === '-a' || flag === '--ask-for-approval') && value !== undefined && !value.startsWith('-')) {
+    if ((flag === '-a' || flag === '--ask-for-approval') && value !== undefined && !value.startsWith('-')) {
       config.push('-c', `approval_policy=${toml(value)}`); i += took;
     } else if ((flag === '-s' || flag === '--sandbox') && value !== undefined && !value.startsWith('-')) {
       config.push('-c', `sandbox_mode=${toml(value)}`); i += took;
@@ -1050,15 +1115,19 @@ export function remoteCodexCommand(command: string): string {
       return `${trimmed.slice(0, script.word.start)}${encoded}${trimmed.slice(script.word.end)}${command.slice(trimmed.length)}`;
     }
   }
-  // Raw shell words, quotes kept: a word is only ever matched whole and unquoted, so a quoted
-  // argument (the rules line, a `-c` value) that happens to hold `resume` is never touched.
-  const words: string[] = command.match(/(?:[^\s'"\\]+|\\.|'[^']*'|"(?:[^"\\]|\\.)*")+/g) ?? [];
+  // The line's shell words, read as `codexEndpointConfig` reads them (`codexLineWords`): each
+  // decision reads a whole word as the CLI receives it, so an argument (the rules line, a `-c`
+  // value) that merely holds `resume` is never touched, and each kept word goes back as the
+  // line spells it. A stretch the reader cannot read stays as written, after the kept words.
+  const read = codexLineWords(command);
+  const words = read.words.map((word) => word.text);
+  const sources = read.words.map((word) => word.source);
   if (!words.includes('resume')) return command;
   const kept: string[] = [];
   for (let i = 0; i < words.length; i++) {
     const word = words[i]!;
     if (word === '--') {
-      kept.push(...words.slice(i));
+      kept.push(...sources.slice(i));
       break;
     }
     if (['--full-auto', '--dangerously-bypass-approvals-and-sandbox'].includes(word)
@@ -1071,25 +1140,21 @@ export function remoteCodexCommand(command: string): string {
       if (words[i + 1] !== undefined && !words[i + 1]!.startsWith('-')) i++;
       continue;
     }
-    const config = word === '-c' || word === '--config';
-    const inline = word.startsWith('--config=');
-    const value = config ? words[i + 1] : inline ? word.slice('--config='.length) : undefined;
-    if (value !== undefined) {
-      // A config value is one shell word even when quotes or spaces occur inside it.
-      const key = unquoteWord(value).split('=', 1)[0]!.trim();
-      if (/^(approval_policy|sandbox_mode|sandbox_workspace_write)(\.|$)/.test(key)) {
-        if (config) i++;
-        continue;
-      }
-      if (config) {
-        kept.push(word, value);
-        i++;
-        continue;
-      }
+    // A config override in any spelling the CLI reads (`codexConfigArg`). Its value is one shell
+    // word even when quotes or spaces occur inside it.
+    const option = codexConfigArg(word, words[i + 1]);
+    if (option !== null) {
+      const key = configPair(option.value)?.key ?? '';
+      const own = sources.slice(i, i + 1 + option.took);
+      i += option.took;
+      if (/^(approval_policy|sandbox_mode|sandbox_workspace_write)(\.|$)/.test(key)) continue;
+      kept.push(...own);
+      continue;
     }
-    kept.push(word);
+    kept.push(sources[i]!);
   }
-  return kept.length === words.length ? command : kept.join(' ');
+  if (kept.length === sources.length) return command;
+  return read.unread === '' ? kept.join(' ') : [...kept, read.unread].join(' ');
 }
 
 export function upPlan(input: UpInput): Step[] {
@@ -1199,13 +1264,26 @@ export function upPlan(input: UpInput): Step[] {
         text: `${seat.name}: ${seat.restoreKeep.reason}`,
         do: {
           do: 'record', seat: seat.name,
-          record: seat.restoreKeep.uncertain || seat.stage !== 'ready'
+          record: seat.restoreKeep.uncertain || seat.restoreKeep.exited === true || seat.restoreKeep.signedOut === true || seat.stage !== 'ready'
             ? { kind: 'left out', reason: seat.restoreKeep.reason } : { kind: 'ready' },
           detail: `  ${seat.restoreKeep.reason}\n`,
-          held: seat.restoreKeep.uncertain,
+          held: seat.restoreKeep.uncertain || seat.restoreKeep.signedOut === true,
         },
       });
       continue;
+    }
+    // The seat's orphaned workspaces close before anything else of the seat runs: a second copy
+    // of the seat in the sidebar is never left beside the one this run launches or keeps. A
+    // workspace this seat's own plan reuses, repairs, adopts or sweeps is never among them.
+    const ownWorkspaces = new Set([seat.workspace, seat.repair?.workspace, seat.adopted?.workspace, seat.closeLeftover?.workspace, seat.sweep?.workspace, seat.restored?.workspace]);
+    for (const orphan of seat.orphans ?? []) {
+      if (ownWorkspaces.has(orphan.workspace)) continue;
+      steps.push({
+        kind: 'run',
+        argv: herdr(session, 'workspace', 'close', orphan.workspace),
+        note: `an orphaned workspace of ${seat.name} (${orphan.panes.join(', ')} in ${orphan.folder}, named by no seat record); closed only if a fresh reading proves it again`,
+        do: { do: 'close-orphan', seat: seat.name, workspace: orphan.workspace, label: orphan.label, panes: [...orphan.panes], folder: orphan.folder, cli: seat.cli },
+      });
     }
     const profile = profileFor(seat.cli);
     if (!profile) {
@@ -1320,7 +1398,7 @@ export function upPlan(input: UpInput): Step[] {
       steps.push({
         kind: 'skip',
         text: `${seat.name}: ${seat.liveHold}`,
-        do: { do: 'record', seat: seat.name, record: { kind: 'left out', reason: seat.liveHold } },
+        do: { do: 'record', seat: seat.name, record: { kind: 'left out', reason: seat.liveHold }, ...(seat.signedOut === true ? { held: true } : {}) },
       });
       continue;
     }
@@ -1431,8 +1509,10 @@ export function upPlan(input: UpInput): Step[] {
     const declaredChannelSeat = input.team?.seats.find((one) => one.name === seat.name);
     const declinesChannel = declaredChannelSeat?.channelOff === true;
     const asChannel = { ...seat, ...(declinesChannel ? { channelOff: true as const } : {}) };
+    const bootstrapProject = input.bootstrapLead === seat.name && declaredChannelSeat !== undefined
+      && claudeChannelSeat(declaredChannelSeat) && samePlace(resolve(input.root, declaredChannelSeat.cwd), input.root);
     const channelFallback = input.team === undefined ? undefined : channelLaunchFallback(
-      input.team, { ...asChannel, cwd: declaredChannelSeat?.cwd ?? seat.cwd }, input.root, input.home,
+      input.team, { ...asChannel, cwd: declaredChannelSeat?.cwd ?? seat.cwd }, input.root, input.home, bootstrapProject,
     );
     const channelPlace = channelFallback === undefined && claudeChannelSeat(asChannel) && input.home !== undefined && input.team !== undefined
       ? channelStart(asChannel, input.root, lobbyOf(input.home, input.root, input.team), isLeadSeat(input.team, seat.name))
@@ -1444,14 +1524,16 @@ export function upPlan(input: UpInput): Step[] {
     // A seat whose folder is the team's seat folder (it names no cwd) gets that folder made when
     // it is missing, whatever its CLI, as a Grok or Cursor seat's start check makes it: only inside
     // the team's folder, never its state folder. Its inbox registration and its pane start there.
+    let makeCodexFolder = false;
     if (seat.cwdDefaulted === true && channelPlace === null && !existsSync(cwd)) {
       const below = relative(input.root, cwd);
       if (below !== '' && !below.startsWith('..') && !isAbsolute(below) && below.split(sep)[0] !== '.agents') {
-        try { mkdirSync(cwd, { recursive: true }); } catch { /* the start checks below report it */ }
+        if (profile.cli === 'codex') makeCodexFolder = true;
+        else try { mkdirSync(cwd, { recursive: true }); } catch { /* the start checks below report it */ }
       }
     }
     const channel = channelFallback === undefined && claudeChannelSeat(asChannel)
-      ? { root: input.root, ...(input.home === undefined ? {} : { home: input.home }),
+      ? { root: input.root, ...(bootstrapProject ? { bootstrapProject: true as const } : {}), ...(input.home === undefined ? {} : { home: input.home }),
           ...(input.briefEpochs?.[seat.name] === undefined ? {} : { epoch: input.briefEpochs[seat.name] }) }
       : undefined;
     // A seat recorded waiting is never launched again: its recorded pane is reused, and the
@@ -1557,7 +1639,7 @@ export function upPlan(input: UpInput): Step[] {
     // never reaches here, because it carries no resume id.
     if (
       carried?.kind === 'refuse'
-      && (carried.why === 'its launch line resumes a different conversation'
+      && (seat.resumeRequired === true && seat.launcher === undefined || carried.why === 'its launch line resumes a different conversation'
         || carried.why === 'its launch line resumes without naming the recorded conversation')
     ) {
       const why = `its recorded conversation cannot be resumed: ${carried.why}; left as it is (its launch line names a conversation of its own: clear that selection from its launch line for a fresh start)`;
@@ -1603,6 +1685,7 @@ export function upPlan(input: UpInput): Step[] {
         session,
         cwd,
         ...(sandboxWorktree === undefined ? {} : { worktree: sandboxWorktree }),
+        ...(seat.rulesFile === undefined ? {} : { rulesFile: seat.rulesFile.path }),
       })
       : undefined;
     // The line's own `--sandbox` keeps the file's choice. Asked of the CLI's decoded words,
@@ -1653,8 +1736,8 @@ export function upPlan(input: UpInput): Step[] {
       }
     }
     if (ownStartFolder !== undefined && wouldLaunch) {
-      const problem = ownStartFolderProblem(ownStartFolder) ??
-        (grokSandbox === undefined ? null : grokStartFolderProblem(cwd, grokSandbox, ownStartFolder.lobby));
+      const problem = ownStartFolderProblem(ownStartFolder, seat.worktreeToCreate === true) ??
+        (grokSandbox === undefined ? null : grokStartFolderProblem(cwd, grokSandbox, ownStartFolder.lobby, seat.worktreeToCreate === true));
       if (problem !== null) {
         steps.push({ kind: 'skip', text: `${seat.name}: would refuse: ${problem}`,
           do: { do: 'refuse', seat: seat.name, why: problem } });
@@ -1676,6 +1759,9 @@ export function upPlan(input: UpInput): Step[] {
     // takes everything a plain line takes at launch — the Grok sandbox profile written for it and
     // the managed Codex endpoint — because nothing in the package's line provides them.
     let shippedLaunch = false;
+    let gitIdentity: GitIdentityLaunch | undefined;
+    let cliPermissions = false;
+    const vendor = seat.vendor ?? input.team?.seats.find((one) => one.name === seat.name)?.vendor;
     let baseLine = recordedLine;
     if (seat.launcher !== undefined) {
       const ctx: ResolveContext = {
@@ -1695,15 +1781,30 @@ export function upPlan(input: UpInput): Step[] {
         ...(seat.effort === undefined ? {} : { effort: seat.effort }),
         ...(seat.version === undefined ? {} : { version: seat.version }),
         ...(seat.model === undefined ? {} : { model: seat.model }),
-        ...(seat.vendor === undefined ? {} : { vendor: seat.vendor }),
+        ...(vendor === undefined ? {} : { vendor }),
+        ...(seat.permissionMode === undefined ? {} : { permissionMode: seat.permissionMode }),
+        // The file its first message tells it to read, which a CLI that refuses paths outside
+        // its folder is let read on its own (Vibe's `outside_workdir = deny`).
+        ...(rulesLine !== undefined && seat.rulesFile !== undefined ? { rulesFile: seat.rulesFile.path } : {}),
       };
       // A Claude Code seat on another provider takes its entity's launch account. Its key word is
       // the machine's secret store's own lookup of the account's entry; a store that has none on
       // this machine refuses the seat here, before any workspace is created, rather than starting
       // it against the provider with an empty key.
-      if (seat.launcher === 'claude-code' && input.home !== undefined && seat.vendor !== undefined && seat.vendor !== 'anthropic') {
-        const account = launchAccountFor(input.home, input.team?.entity, seat.account, seat.vendor);
+      if (seat.launcher === 'claude-code' && input.home !== undefined && vendor !== undefined && vendor !== 'anthropic') {
+        const account = launchAccountFor(input.home, input.team?.entity, seat.account, vendor);
+        const defaultAccount = defaultLaunchAccountName(vendor);
+        if (account === null && defaultAccount !== undefined) {
+          const why = `its provider launch account ${JSON.stringify(seat.account ?? defaultAccount)} is missing or invalid for entity ${JSON.stringify(input.team?.entity ?? '(none)')}`;
+          steps.push({ kind: 'skip', text: `${seat.name}: would refuse: ${why}`, do: { do: 'refuse', seat: seat.name, why } });
+          continue;
+        }
         if (account !== null) {
+          if (claudeProviderEnv(account, seat.model) === undefined) {
+            const why = `its provider launch account ${JSON.stringify(account.name)} has no usable wire model`;
+            steps.push({ kind: 'skip', text: `${seat.name}: would refuse: ${why}`, do: { do: 'refuse', seat: seat.name, why } });
+            continue;
+          }
           const entity = input.team?.entity;
           const store = input.secretStore !== undefined
             ? input.secretStore
@@ -1746,7 +1847,19 @@ export function upPlan(input: UpInput): Step[] {
       // git no credential helper, so the owner's own GitHub login is never used by a seat. GitHub
       // goes through `team git` and `team gh`, which hold the entity's token per command. Local
       // commits carry the entity's identity when it declares one.
-      if (shipped !== null && input.home !== undefined) {
+      if (seat.gitIdentity === 'entity') {
+        const entity = input.team?.entity;
+        const home = input.home;
+        const bound = shipped === null || !entity || home === undefined
+          ? { why: 'a shipped launcher and the team entity are required' }
+          : gitIdentityFor(home, entity, input.secretStore !== undefined ? input.secretStore : systemSecretStore({ home, entity }));
+        if ('why' in bound) {
+          const why = `its entity GitHub identity cannot be bound: ${bound.why}`;
+          steps.push({ kind: 'skip', text: `${seat.name}: would refuse: ${why}`, do: { do: 'refuse', seat: seat.name, why } });
+          continue;
+        }
+        gitIdentity = bound.binding;
+      } else if (shipped !== null && input.home !== undefined) {
         envWords.push(
           'GH_TOKEN=', 'GITHUB_TOKEN=', `GH_CONFIG_DIR=${join(input.home, '.config', 'team', 'gh-none')}`,
           'GIT_TERMINAL_PROMPT=0', 'GIT_CONFIG_COUNT=2', 'GIT_CONFIG_KEY_0=credential.helper', 'GIT_CONFIG_VALUE_0=',
@@ -1765,6 +1878,10 @@ export function upPlan(input: UpInput): Step[] {
       // A launch that must resume carries the conversation on the resolved line itself: the
       // resolver's resume decision is not part of its argv, and a shipped line names none.
       let resolvedLine = decided.command;
+      if (shipped === null && seat.effort !== undefined) {
+        const tuned = seatEffortLine(seat.cli, resolvedLine, seat.effort, seat.model, seat.version, seat.vendor);
+        if (tuned !== null) resolvedLine = tuned.line;
+      }
       if (seat.resumeRequired === true && seat.resolveSession !== undefined) {
         const carried = resumeCarry(seat.cli, resolvedLine, seat.resolveSession);
         if (carried.kind === 'refuse') {
@@ -1773,10 +1890,24 @@ export function upPlan(input: UpInput): Step[] {
           continue;
         }
         resolvedLine = carried.line;
+      } else if (shipped !== null && seat.freshStart === undefined) {
+        // A shipped launcher owns argv. Carry the selected resume from the old argv explicitly.
+        const selected = namedResumeTarget(seat.cli, recordedLine);
+        if (selected !== null) {
+          const onResolved = selected === '' ? { kind: 'refuse' as const, why: 'its launch line resumes without naming a conversation' }
+            : resumeCarry(seat.cli, resolvedLine, selected);
+          if (onResolved.kind === 'line') resolvedLine = onResolved.line;
+          else {
+            const why = `its launcher cannot carry the declared resume (${onResolved.why})`;
+            steps.push({ kind: 'skip', text: `${seat.name}: would refuse: ${why}`, do: { do: 'refuse', seat: seat.name, why } });
+            continue;
+          }
+        }
       }
       baseLine = envWords.length === 0 ? resolvedLine : `${envWords.join(' ')} ${resolvedLine}`;
       fromResolver = true;
       shippedLaunch = shipped !== null;
+      cliPermissions = shippedLaunch && (seat.permissionMode === 'default' || (seat.launcher === 'muse' && seat.permissionMode === undefined));
       // The resolver's line replaces the declared one, so the channel flag placed on the declared
       // line above never reaches it: a Claude Code seat on a launcher (a shipped one, on another
       // provider's endpoint included) takes the flag on the resolved line itself, under the same
@@ -1806,7 +1937,6 @@ export function upPlan(input: UpInput): Step[] {
     // The route is enforced, not inferred: the seat's own settings file must hold the direct route
     // to Anthropic (written by the hook install for the seats `claudeTokenSeats` names), and the
     // launch clears the routing and credential variables in front of the CLI (below).
-    const vendor = seat.vendor ?? input.team?.seats.find((one) => one.name === seat.name)?.vendor;
     let claudeToken = false;
     // The resolved recipe before the token and the profile's own words (its rules, its generated
     // --settings file): what a seat handed the token records, so any reuse of the record passes
@@ -1859,17 +1989,58 @@ export function upPlan(input: UpInput): Step[] {
       steps.push({ kind: 'skip', text: `${seat.name}: would refuse: ${why}`, do: { do: 'refuse', seat: seat.name, why } });
       continue;
     }
-    const launcher = launchCommandOrRefusal(profile, baseLine, seat.rules, input.cliHooks?.[seat.name], {
+    // A fresh seat of a CLI with a standing-instructions setting takes its whole rules there, so it
+    // spends no model turn on them and its first turn is its first real message. The text goes to
+    // a thread on the seat's managed endpoint, so a seat with no such endpoint keeps the
+    // first-message path. A resume keeps the rules line too: the conversation
+    // exists, and the key's effect on it was not measured. So does a launch whose first turn has
+    // a task in that line.
+    const endpointCarries = (!fromResolver || shippedLaunch) && managedCodexLaunch({
+      cli: profile.cli,
+      binary: profile.binary,
+      codexDaemon,
+      stateDir: input.stateDir,
+      launch: seat.launch,
+      command: baseLine,
+      ...(seat.gitIdentity === undefined ? {} : { gitIdentity: seat.gitIdentity }),
+    });
+    const standingRules = endpointCarries && rulesLine !== undefined && wouldLaunch && seat.rulesFile?.firstTurn !== true
+      && input.keepFirstTurn !== true && namedResumeTarget(profile.cli, baseLine) === null
+      ? standingRulesText(profile, `${seat.rules}\n\n${GENERAL_BRIEF}`)
+      : null;
+    let launchBase = baseLine;
+    if (wouldLaunch && seat.explicitResumeCwd === true) {
+      const words = cliWordList('codex', baseLine) ?? [];
+      const delimiter = words.indexOf('--');
+      const options = delimiter === -1 ? words : words.slice(0, delimiter);
+      if (options.includes('resume') && !options.some((word) => /^(?:--cd(?:=|$)|-C)/.test(word))) {
+        const placed = placedOnLaunchLine(baseLine, `--cd ${shellQuote(cwd)}`, 'codex');
+        if (placed === null) {
+          const why = 'its launch line cannot safely pass a working directory to Codex resume';
+          steps.push({ kind: 'skip', text: `${seat.name}: would refuse: ${why}`, do: { do: 'refuse', seat: seat.name, why } });
+          continue;
+        }
+        launchBase = placed;
+      }
+    }
+    const launchLine = (line: string, prompt: string | undefined, warn: (text: string) => void) => launchCommandOrRefusal(profile, line, seat.rules, input.cliHooks?.[seat.name], {
       seat: seat.name,
       session,
-      ...selfRunner(),
+      ...seatRunner(input.home),
       ...(input.teamFile === undefined ? {} : { file: input.teamFile }),
       ...(input.briefEpochs?.[seat.name] === undefined ? {} : { epoch: input.briefEpochs[seat.name] }),
-    }, seat.sessionName, { ...(codexDaemon === undefined ? {} : { codexDaemon }), desktopControl }, rulesLine, (text) => {
-      // A launch line whose shape this version cannot prove keeps 0.5.10's placement of the
-      // options after it; the seat says so on the launch step rather than losing the words.
-      launchWarnings.push(text);
-    }, cwd, plannedSandbox?.profile, wouldLaunch);
+    }, seat.sessionName, {
+      ...(profile.cli === 'codex' && gitIdentity !== undefined ? { codexDaemon: 'off' as const }
+        : codexDaemon === undefined ? {} : { codexDaemon }),
+      desktopControl, cliPermissions,
+    }, prompt, warn, cwd, plannedSandbox?.profile, wouldLaunch);
+    // A launch line whose shape this version cannot prove keeps 0.5.10's placement of the options
+    // after it; the seat says so on the launch step rather than losing the words.
+    const launchPrompt = standingRules === null ? rulesLine : undefined;
+    const launcher = launchLine(launchBase, launchPrompt, (text) => { launchWarnings.push(text); });
+    // The same line with the rules as its first turn, for a launch whose thread cannot be started.
+    const standingFallback = standingRules === null ? undefined : launchLine(launchBase, rulesLine, () => {}).command;
+    const standingPrompt = standingRules !== null && seat.rulesFile?.mailWaits === true ? MAIL_FIRST_TURN : undefined;
     // A line the profile's words cannot be placed on is refused before any workspace is created
     // or closed: its options would be read as prompt text, or its rules line lost.
     if (launcher.refusal !== undefined) {
@@ -1881,6 +2052,13 @@ export function upPlan(input: UpInput): Step[] {
       continue;
     }
     command = launcher.command;
+    const submitted = !wouldLaunch || gitIdentity === undefined ? undefined
+      : withGitIdentity(claudeToken ? `${claudeRouteWords().join(' ')} ${command}` : command, gitIdentity);
+    if (submitted === null) {
+      const why = 'its launch line cannot be bound to the entity GitHub identity';
+      steps.push({ kind: 'skip', text: `${seat.name}: would refuse: ${why}`, do: { do: 'refuse', seat: seat.name, why } });
+      continue;
+    }
     let notice: string | undefined;
     if (seat.budget?.kind === 'unknown') notice = seat.budget.text;
     else if (seat.budget?.kind === 'refuse') notice = seat.budget.why;
@@ -1916,12 +2094,11 @@ export function upPlan(input: UpInput): Step[] {
         if (ownLine) {
           steps.push({
             kind: 'run',
-            argv: profile.exit !== null
-              ? herdr(session, 'pane', 'run', repair.pane, profile.exit)
-              : herdr(session, 'pane', 'send-keys', repair.pane, ...profile.exitKeys),
+            // Nothing is typed: the proven CLI process is signalled (src/launch/stop-signal.ts).
+            argv: ['kill', '-TERM', `<${seat.name} CLI pid>`],
             note: ownLine.endpoint === true
-              ? 'its recorded Codex endpoint is not live; exited in place and launched again here with its own endpoint'
-              : 'its pane holds the bare restored CLI, not its launch line; exited in place and launched again here',
+              ? 'its recorded Codex endpoint is not live; its CLI is ended in place, nothing typed, and launched again here with its own endpoint'
+              : 'its pane holds the bare restored CLI, not its launch line; its CLI is ended in place, nothing typed, and launched again here',
             do: {
               do: 'relaunch',
               seat: seat.name,
@@ -1969,7 +2146,7 @@ export function upPlan(input: UpInput): Step[] {
           ...(said ? { note: `${said}; would launch` } : {}),
           // A seat that waits in the lobby is created in it: the host confirms that folder again
           // directly before this create (`execute.ts`), with nothing in between.
-          do: { do: 'create', seat: seat.name, label: seat.label, cwd, repairLine: seat.repairLine, ...(seat.lobby ? { lobby: true as const } : {}), ...(said ? { notice: said } : {}), watcher, ...(channel === undefined ? {} : { channel }) },
+          do: { do: 'create', seat: seat.name, label: seat.label, cwd, repairLine: seat.repairLine, ...(seat.lobby ? { lobby: true as const } : {}), ...(said ? { notice: said } : {}), watcher, ...(channel === undefined ? {} : { channel }), ...(profile.cli === 'codex' ? { codexFolder: true as const } : {}), ...(makeCodexFolder ? { makeCodexFolder: true as const } : {}) },
         });
       }
     }
@@ -1984,8 +2161,8 @@ export function upPlan(input: UpInput): Step[] {
     // message-mode CLI reads its initial prompt as its last positional word, and a line this
     // version could not place it on names no such word.
     const launchWords = cliWordList(profile.cli, command);
-    const rulesCarried = rulesLine !== undefined && profile.rulesPrompt !== null
-      && launchWords !== null && launchWords.at(-1) === rulesLine;
+    const rulesCarried = standingRules !== null || (rulesLine !== undefined && profile.rulesPrompt !== null
+      && launchWords !== null && launchWords.at(-1) === rulesLine);
     // What the seat's record keeps as its launch line when this run records it. A resolved
     // launch records the line the plan built, so check and restart compare that command.
     // Every other launch keeps the base recipe, with the profile's pins placed where the
@@ -1996,7 +2173,9 @@ export function upPlan(input: UpInput): Step[] {
       && namedResumeTarget(profile.cli, seat.launch) === null;
     // A resolved launch records the command it built; one handed the token records its resolved
     // recipe from before the token and the generated settings were added (`tokenlessRecipe`).
-    const recordLine = addedResume ? pinned : (fromResolver ? (claudeToken ? tokenlessRecipe : command) : pinned);
+    // The restart's directory is chosen again on the next launch, so it never enters the recipe.
+    const recordLine = addedResume || !fromResolver ? pinned : claudeToken ? tokenlessRecipe
+      : launchBase === baseLine ? command : launchLine(baseLine, launchPrompt, () => {}).command;
     // A seat handed the token starts on Anthropic's own endpoint with no other provider switch or
     // Anthropic credential its pane's shell exported: those words stand in front of the whole
     // line, after the record is taken, so the record keeps the recipe it always kept.
@@ -2014,6 +2193,7 @@ export function upPlan(input: UpInput): Step[] {
       stateDir: input.stateDir,
       launch: seat.launch,
       command,
+      ...(seat.gitIdentity === undefined ? {} : { gitIdentity: seat.gitIdentity }),
     });
     // A Grok seat started from a declared launcher takes the same per-seat sandbox profile as a
     // seat started from its raw line: `plannedSandbox` above is computed for both paths and rides
@@ -2032,15 +2212,23 @@ export function upPlan(input: UpInput): Step[] {
     if (wouldLaunch) {
       const said = takeNotice();
       const watched = watcherNote(watcher);
+      const codexEndpoint = (fromResolver && !shippedLaunch) || !managedCodex || input.stateDir === undefined
+        ? undefined
+        : { dir: input.stateDir, ...(seat.effort === undefined ? {} : { effort: seat.effort }) };
       // `would launch` joins a notice or a resume gap; a plain watcher note stands alone.
-      const launchNote = [said, channelFallback, resumeGap, said === undefined && channelFallback === undefined && resumeGap === undefined ? undefined : 'would launch', watched]
+      const permissions = seat.permissionMode === undefined ? undefined : `permission mode ${seat.permissionMode}`;
+      const launchNote = [said, channelFallback, resumeGap, said === undefined && channelFallback === undefined && resumeGap === undefined ? undefined : 'would launch', permissions, watched]
         .filter((part): part is string => part !== undefined)
         .join('; ');
+      const seatTemp = input.home === undefined ? undefined : seatTempOf(input.home, input.root, session, seat.name);
+      const localLine = seatTemp === undefined ? command : withSeatTemp(command, seatTemp.path);
+      const previewLine = seatTemp === undefined ? submitted ?? command
+        : gitIdentity === undefined ? localLine : withGitIdentity(localLine, gitIdentity) ?? localLine;
       steps.push({
         kind: 'run',
-        argv: herdr(session, 'pane', 'run', pane, command),
+        argv: herdr(session, 'pane', 'run', pane, previewLine),
         note: launchNote,
-        do: { do: 'launch', seat: seat.name, label: seat.label, command, pane: reuse?.pane ?? seat.pane, ...(reuse === undefined ? {} : { reuse: reuse.launched, workspace: reuse.workspace }), ...(reuse === undefined && seat.workspace !== undefined ? { workspace: seat.workspace } : {}), cli: profile.cli, cwd, ...(input.teamFile === undefined ? {} : { teamFile: input.teamFile }), ...(said ? { notice: said } : {}), ...(channelFallback === undefined ? {} : { channelNotice: channelFallback }), watcher, rulesCarried, recordLine, ...(channel === undefined ? {} : { channel }), ...(fromResolver ? { resolved: true as const } : {}), ...((fromResolver && !shippedLaunch) || !(managedCodex && input.stateDir !== undefined) ? {} : { codexEndpoint: { dir: input.stateDir } }), ...((fromResolver && !shippedLaunch) || plannedSandbox === undefined ? {} : { grokSandbox: plannedSandbox }), ...(ownStartFolder === undefined ? {} : { ownStartFolder }), ...(profile.cli === 'cursor' && commandDeny !== 'off' ? { cursorCommandDeny: commandDeny } : {}), ...(desktopControl ? {} : { desktopControl: false as const }) },
+        do: { do: 'launch', seat: seat.name, label: seat.label, command, pane: reuse?.pane ?? seat.pane, ...(reuse === undefined ? {} : { reuse: reuse.launched, workspace: reuse.workspace }), ...(reuse === undefined && seat.workspace !== undefined ? { workspace: seat.workspace } : {}), cli: profile.cli, cwd, ...(input.teamFile === undefined ? {} : { teamFile: input.teamFile }), ...(said ? { notice: said } : {}), ...(channelFallback === undefined ? {} : { channelNotice: channelFallback }), watcher, rulesCarried, ...(seatTemp === undefined ? {} : { seatTemp }), ...(gitIdentity === undefined ? {} : { gitIdentity }), ...(standingRules === null ? {} : { standingRules, standingRoot: input.root }), ...(standingPrompt === undefined ? {} : { standingPrompt }), ...(standingFallback === undefined ? {} : { standingFallback }), recordLine, ...(fromResolver && shippedLaunch ? { containmentProfile: true as const } : {}), ...(channel === undefined ? {} : { channel }), ...(fromResolver ? { resolved: true as const } : {}), ...(codexEndpoint === undefined ? {} : { codexEndpoint }), ...((fromResolver && !shippedLaunch) || plannedSandbox === undefined ? {} : { grokSandbox: plannedSandbox }), ...(ownStartFolder === undefined ? {} : { ownStartFolder }), ...(profile.cli === 'cursor' && commandDeny !== 'off' ? { cursorCommandDeny: commandDeny } : {}), ...(desktopControl ? {} : { desktopControl: false as const }) },
       });
     }
     const rules = profile.rulesMode;
@@ -2066,6 +2254,7 @@ export function upPlan(input: UpInput): Step[] {
           pane: reuse?.pane ?? seat.pane,
           workspace: reuse?.workspace ?? seat.workspace,
           repairLine: seat.repairLine,
+          ...(standingRules !== null && seat.rulesFile?.mailWaits === true && profile.mcpInbox != null ? { readyWhileWorking: input.root } : {}),
           ...(seat.model !== undefined && seat.version !== undefined
             ? { model: seat.model, version: seat.version, ...(seat.effort ? { effort: seat.effort } : {}) }
             : {}),
@@ -2127,6 +2316,7 @@ export function upPlan(input: UpInput): Step[] {
           line: file.line,
           seconds: profile.idleTimeout,
           launchCanCarryRules: profile.rulesPrompt !== null,
+          ...(standingRules !== null && profile.mcpInbox != null ? { awaitInbox: input.root } : {}),
           pane: reuse?.pane ?? seat.pane,
           ...(said ? { notice: said } : {}),
         },
@@ -2299,6 +2489,8 @@ export interface DownSeat {
   /** The seat's box holds exactly the profile's exit text — left by an earlier run that never
    *  confirmed it — and the profile carries the key that empties the box. */
   exitInBox?: boolean;
+  /** The pane shows the profile's not-started screen: nothing ran there. */
+  notStarted?: true;
   /** The pane already shows this CLI's framed exit question. This run did not ask it. */
   atExitQuestion?: boolean;
   /** Herdr has not named this pane. The state records it for this seat: close it, type nothing,
@@ -2311,6 +2503,10 @@ export interface DownSeat {
   /** The caller's `--abandon` takes a pane herdr names as this seat but whose process cannot be
    *  tied to the launch: close its workspace, type nothing — no key, no exit text, no draft. */
   unproven?: true;
+  /** The pane reading the caller proved is this seat's though its pids are not the record's (a
+   *  restart's conversation proof of a seat the terminal host restored): the stop signals the CLI
+   *  on that reading. */
+  proven?: PaneProcesses;
   /** `--abandon` only: the profile's safe keys that answer the prompt this pane shows, or the
    *  clearing key for a box holding unsent text. */
   answerKeys?: readonly string[];
@@ -2387,6 +2583,15 @@ export function downPlan(input: DownInput): Step[] {
       left++;
       continue;
     }
+    // Every close below proves the pane again, whatever the caller inferred: only the explicit
+    // `--abandon` of an admitted caller (`closeUnasked`) does not ask.
+    const vacated = input.closeUnasked ? {} : {
+      vacated: {
+        pane: seat.pane,
+        ...(input.unasked ? { unasked: input.unasked } : {}),
+        ...(seat.notStarted ? { notStarted: true as const } : {}),
+      },
+    };
     // A pane herdr names as this seat, whose process is not the launched one, and which the
     // caller's `--abandon` takes: its conversation is not this run's to answer, so nothing is
     // typed into it. The workspace close ends whatever is in front.
@@ -2400,6 +2605,7 @@ export function downPlan(input: DownInput): Step[] {
           seat: seat.name,
           workspace: seat.workspace,
           said: 'its process is not the launched one; its workspace was closed without typing',
+          ...vacated,
         },
       });
       continue;
@@ -2408,6 +2614,22 @@ export function downPlan(input: DownInput): Step[] {
       const said = seat.title
         ? `titled ${seat.title}, not its seat name; the state records its pane and workspace, so its workspace was closed`
         : 'created for this seat and never named; its workspace was closed';
+      // A CLI may run there: it is stopped as any seat's, by its record and the same guard, and the
+      // workspace closes only once it is proven left.
+      const profile = profileFor(seat.cli);
+      if (profile && !input.closeUnasked) {
+        steps.push({
+          kind: 'run',
+          argv: ['kill', '-TERM', `<${seat.name} CLI pid>`],
+          note: `nothing is typed: its verified CLI process gets SIGTERM, then at most one SIGKILL after ${profile.exitTimeout} s`,
+          do: { do: 'end', seat: seat.name, pane: seat.pane, cli: profile.cli, seconds: profile.exitTimeout, ...(input.unasked ? { unasked: input.unasked } : {}) },
+        });
+        steps.push({
+          kind: 'wait',
+          text: `until ${seat.name}'s pane is back at its shell (${profile.exitTimeout} s at most); on a time-out it is left as it is`,
+          do: { do: 'gone', seat: seat.name, pane: seat.pane, cli: profile.cli, seconds: profile.exitTimeout, ...(input.unasked ? { unasked: input.unasked } : {}) },
+        });
+      }
       steps.push({
         kind: 'run',
         argv: herdr(session, 'workspace', 'close', seat.workspace),
@@ -2419,6 +2641,7 @@ export function downPlan(input: DownInput): Step[] {
           seat: seat.name,
           workspace: seat.workspace,
           said,
+          ...vacated,
         },
       });
       continue;
@@ -2430,7 +2653,7 @@ export function downPlan(input: DownInput): Step[] {
           kind: 'run',
           argv: herdr(session, 'workspace', 'close', seat.workspace),
           note: 'abandoned: nothing was typed',
-          do: { do: 'close', seat: seat.name, workspace: seat.workspace },
+          do: { do: 'close', seat: seat.name, workspace: seat.workspace, ...vacated },
         });
         continue;
       }
@@ -2463,7 +2686,7 @@ export function downPlan(input: DownInput): Step[] {
           kind: 'run',
           argv: herdr(session, 'workspace', 'close', seat.workspace),
           note: 'its CLI had exited; closed without typing',
-          do: { do: 'close', seat: seat.name, workspace: seat.workspace, said: 'its CLI had exited; its workspace was closed' },
+          do: { do: 'close', seat: seat.name, workspace: seat.workspace, said: 'its CLI had exited; its workspace was closed', ...vacated },
         });
         continue;
       }
@@ -2476,55 +2699,38 @@ export function downPlan(input: DownInput): Step[] {
           kind: 'run',
           argv: herdr(session, 'workspace', 'close', seat.workspace),
           note: 'abandoned: nothing was typed',
-          do: { do: 'close', seat: seat.name, workspace: seat.workspace },
+          do: { do: 'close', seat: seat.name, workspace: seat.workspace, ...vacated },
         });
         continue;
-      } else if (!(seat.state === 'unsent' && seat.exitInBox && profile.exitClear !== null)) {
-        // A key-exit profile has no exit text, so no box can hold it: `exitInBox` is false
-        // for it at every read.
-        // An unsent box holding exactly the exit text, on a CLI with no key for it, is named:
-        // the owner sends it or clears it. A framed exit question already on screen is named
-        // for what it is: this run never asked it. Every other not-free seat keeps its own line.
+      } else if (!(seat.state === 'unsent' && seat.exitInBox)) {
+        // A box holding exactly this CLI's exit text is TeamCLI's own leftover, never a
+        // person's draft: the stop below ends the process with nothing typed, so it goes on.
+        // A framed exit question already on screen is named for what it is: this run never
+        // asked it. Every other not-free seat keeps its own line: a draft or a dialog is left.
         steps.push({
           kind: 'skip',
           text: seat.atExitQuestion
             ? `${seat.name}: sits at its own exit question; left running (team down --abandon closes it)`
-            : seat.state === 'unsent' && seat.exitInBox && profile.exit !== null
-              ? `${seat.name}: holds this CLI's exit text (${profile.exit}) unsent in its input box; left running (the owner sends it or clears it in its pane)`
-              : `${seat.name}: ${LEFT[seat.state]}; left running`,
+            : `${seat.name}: ${LEFT[seat.state]}; left running`,
         });
         left++;
         continue;
       }
-      // (An answered seat, above, goes on to the exit below.)
-      // The box already holds exactly this exit text and the profile carries the key: the
-      // typing step below clears it first and then asks the seat to exit exactly as on an
-      // empty box.
+      // (An answered seat, above, goes on to the stop below.)
     }
-    // The printed command is `pane run`. The live step types with `typeText` and `pressEnter`:
-    // `/exit` has to go into the idle prompt, and the screen is read again before the Enter.
-    // A seat that arrives holding its exit text gets the clearing key before the typing.
+    // The stop types nothing: the CLI process team launched is verified and signalled
+    // (src/launch/stop-signal.ts). The printed command names the signal; the pid is read and
+    // proven by the live step, never at plan time.
     const asked = {
       ...(input.closeUnasked ? { closeUnasked: true, workspace: seat.workspace } : {}),
       ...(input.unasked ? { unasked: input.unasked } : {}),
     };
-    if (profile.exit !== null) {
-      steps.push({
-        kind: 'run',
-        argv: herdr(session, 'pane', 'run', seat.pane, profile.exit),
-        ...(seat.exitInBox && profile.exitClear !== null
-          ? { note: `its box already holds this exit text; it is cleared first (${profile.exitClear})` }
-          : {}),
-        do: { do: 'type', seat: seat.name, pane: seat.pane, text: profile.exit, ...asked },
-      });
-    } else {
-      steps.push({
-        kind: 'run',
-        argv: herdr(session, 'pane', 'send-keys', seat.pane, ...profile.exitKeys),
-        note: `its CLI takes no exit text: ${profile.exitKeys.join(' then ')} at its idle screen`,
-        do: { do: 'keys', seat: seat.name, pane: seat.pane, cli: profile.cli, keys: profile.exitKeys, ...asked },
-      });
-    }
+    steps.push({
+      kind: 'run',
+      argv: ['kill', '-TERM', `<${seat.name} CLI pid>`],
+      note: `nothing is typed: its verified CLI process gets SIGTERM, then at most one SIGKILL after ${profile.exitTimeout} s`,
+      do: { do: 'end', seat: seat.name, pane: seat.pane, cli: profile.cli, seconds: profile.exitTimeout, ...(seat.proven === undefined ? {} : { proven: seat.proven }), ...asked },
+    });
     steps.push({
       kind: 'wait',
       text: `until ${seat.name}'s pane is back at its shell (${profile.exitTimeout} s at most); on a time-out it is left as it is`,
@@ -2533,7 +2739,12 @@ export function downPlan(input: DownInput): Step[] {
     steps.push({
       kind: 'run',
       argv: herdr(session, 'workspace', 'close', seat.workspace),
-      do: { do: 'close', seat: seat.name, workspace: seat.workspace },
+      do: {
+        do: 'close',
+        seat: seat.name,
+        workspace: seat.workspace,
+        ...vacated,
+      },
     });
   }
 

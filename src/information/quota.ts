@@ -12,26 +12,27 @@
 // usage report names (`Five Hour Limit`).
 import { money } from '../budgets/gate.ts';
 import { sourceText, span, WINDOW_MS } from '../budgets/table.ts';
+import type { WindowName } from '../profiles/quota.ts';
 import type { MachineCredit } from './machine-accounts.ts';
 
-export const QUOTA_WINDOWS = ['session', 'weekly'] as const;
+export const QUOTA_WINDOWS = ['session', 'weekly', 'monthly'] as const;
 export type QuotaWindow = (typeof QUOTA_WINDOWS)[number];
 
 /** The window lengths the margin is read against. A status line's own margin wins when printed.
  *  One source with the budget table's own lengths (`table.ts:WINDOW_MS`), so the two never drift. */
-export const QUOTA_WINDOW_MS: Record<QuotaWindow, number> = {
+export const QUOTA_WINDOW_MS: Record<QuotaWindow, number | null> = {
   session: WINDOW_MS.session,
   weekly: WINDOW_MS.weekly,
+  monthly: null,
 };
+
+/** Monthly billing periods have no fixed duration. Only a reported reset expires a monthly figure. */
+export function quotaExpired(window: WindowName | QuotaWindow, observedAt: number, resetsAt: number | null, now: number): boolean {
+  return window === 'monthly' ? resetsAt !== null && resetsAt <= now : now - observedAt >= WINDOW_MS[window];
+}
 
 /** A figure older than this describes a window that may have moved on, like a machine reading. */
 export const QUOTA_STALE_MS = 5 * 60 * 1000;
-
-/** The accounts a shipped CLI's own usage command answers for, though no status pattern names
- *  them: `agy --print /usage` prints the Antigravity subscription's two pools, so a figure for
- *  `google-antigravity` is one a reader on this machine really makes. A stored reading of an
- *  account outside this set and every status pattern's own is no reading of anything. */
-export const USAGE_ACCOUNTS = ['google-antigravity'] as const;
 
 /** Where a quota figure was observed: a seat's status line, a CLI's own usage command, a quota
  *  screen (a wall), or the watch's machine-wide reading store. */
@@ -40,7 +41,6 @@ export type QuotaSource = 'status line' | 'cli usage' | 'machine reading' | 'quo
 /** The two live-source problems the report collapses to one counted note each. The words are the
  *  tool's own, never a read's message. */
 export const PANE_UNREAD = 'a seat pane could not be read';
-export const USAGE_UNANSWERED = 'a CLI usage command did not answer';
 
 /** One figure as a source observed it. `window` is null for a wall, which names no window; `wall`
  *  observations carry no percentage — the account is out, and the reset word is what the screen
@@ -217,6 +217,7 @@ export function marginOf(one: { used: number | null; window: QuotaWindow | null;
   if (one.used === null || one.resetsAt === null) return null;
   if (one.resetsAt <= now) return null;
   const length = QUOTA_WINDOW_MS[one.window];
+  if (length === null) return null;
   const gone = Math.min(length, Math.max(0, length - (one.resetsAt - now)));
   return round1((gone / length) * 100 - one.used);
 }
@@ -247,32 +248,31 @@ function windowsOf(list: readonly QuotaObservation[], now: number): ReportQuotaW
   const newest = new Map<QuotaWindow, QuotaObservation>();
   for (const one of list) {
     if (one.wall || one.window === null) continue;
+    if (quotaExpired(one.window, one.observedAt, one.resetsAt, now)) continue;
     const known = newest.get(one.window);
     if (known === undefined || one.observedAt > known.observedAt) newest.set(one.window, one);
   }
   return QUOTA_WINDOWS.filter((window) => newest.has(window)).map((window) => {
     const one = newest.get(window) as QuotaObservation;
     const stale = isStale(one, now);
-    // Older than the window itself: the window has reset since, so the figure and its reset
-    // belong to a passed instance. The age and source still say what was read and when.
-    const expired = now - one.observedAt >= WINDOW_MS[window];
-    const margin = expired || stale ? null : marginOf(one, now);
+    const length = QUOTA_WINDOW_MS[window];
+    const margin = stale ? null : marginOf(one, now);
     return {
       window,
-      used: expired ? null : one.used,
-      left: expired ? null : one.left,
-      resetsAt: expired || one.resetsAt === null ? null : new Date(one.resetsAt).toISOString(),
-      resetsIn: expired ? null : one.resetsAt === null ? one.resetText : span(one.resetsAt - now),
+      used: one.used,
+      left: one.left,
+      resetsAt: one.resetsAt === null ? null : new Date(one.resetsAt).toISOString(),
+      resetsIn: one.resetsAt === null ? one.resetText : span(one.resetsAt - now),
       margin,
       // The spend runs ahead of the clock by the headroom band: at that pace the window is empty
       // before it resets, so the line says when. Only a margin names the run-out; a window whose
       // reset moment is unknown has no clock to read either hours from.
-      runsOutIn: margin === null || margin > -HEADROOM ? null : hoursToEmpty(one, QUOTA_WINDOW_MS[window], now),
+      runsOutIn: length === null || margin === null || margin > -HEADROOM ? null : hoursToEmpty(one, length, now),
       source: one.source,
       seat: one.seat,
       age: span(now - one.observedAt),
       stale,
-      expired,
+      expired: false,
       wall: false,
     };
   });
@@ -390,14 +390,17 @@ export function expiredLabel(one: { account: string; pool?: 'gemini' | 'claude-g
 
 /** One account as the advice reads it: the lab it sits under and the margin its freshest window
  *  gives (the weekly one first), so every clause speaks about the same account and pace. */
-type AccountView = { lab: string; account: ReportQuotaAccount; margin: number | null };
+type AccountView = { lab: string; account: ReportQuotaAccount; margin: number | null; figure?: ReportQuotaWindow };
 
 /** Every account the advice may speak about, with the lab it sits under. */
 function accountsOf(labs: readonly ReportQuotaLab[]): AccountView[] {
   return labs.flatMap((lab) => lab.accounts.map((account) => {
-    const weekly = account.windows.find((one) => one.window === 'weekly' && !one.stale && one.margin !== null);
-    const any = account.windows.find((one) => !one.stale && one.margin !== null);
-    return { lab: lab.lab, account, margin: (weekly ?? any)?.margin ?? null };
+    const fresh = account.windows.filter((one) => !one.stale && !one.expired);
+    const byPace = fresh.find((one) => one.window === 'weekly' && one.margin !== null)
+      ?? fresh.find((one) => one.margin !== null);
+    const figure = byPace ?? fresh.filter((one) => one.left !== null)
+      .sort((a, b) => (a.left ?? 0) - (b.left ?? 0))[0];
+    return { lab: lab.lab, account, margin: byPace?.margin ?? null, ...(figure === undefined ? {} : { figure }) };
   }));
 }
 
@@ -430,7 +433,7 @@ export function adviceOf(
   // whose row printed its own margin needs no route — the pace is the figure advice uses — and a
   // walled account's advice is the move, not an errand for a clock.
   const noReset = all.flatMap((one) => one.account.windows
-    .filter((w) => one.account.state !== 'walled' && !w.wall && !w.stale && !w.expired
+    .filter((w) => w.window !== 'monthly' && one.account.state !== 'walled' && !w.wall && !w.stale && !w.expired
       && w.used !== null && w.resetsIn === null && w.margin === null)
     .map((w) => `${named(one.account, one.lab)} (${w.window})`));
   const notes: string[] = [];
@@ -441,8 +444,10 @@ export function adviceOf(
   }
   if (all.length === 0) return 'no lab is declared on this machine: declare an account first';
   const targets = all
-    .filter((one) => one.account.state === 'ok' && one.margin !== null && one.margin >= HEADROOM)
-    .sort((a, b) => (b.margin as number) - (a.margin as number) || a.account.account.localeCompare(b.account.account));
+    .filter((one) => one.account.state === 'ok' && (one.margin ?? one.figure?.left ?? 0) >= HEADROOM)
+    .sort((a, b) => (b.margin ?? -1) - (a.margin ?? -1)
+      || (a.margin === null && b.margin === null ? (b.figure?.left ?? 0) - (a.figure?.left ?? 0) : 0)
+      || a.account.account.localeCompare(b.account.account));
   const walled = all.filter((one) => one.account.state === 'walled');
   // Near the cap on the margin alone is the case the used figure hides: name it, worst margin
   // first, so an account at 89% and falling fast is never advice-silent.
@@ -477,10 +482,9 @@ export function adviceOf(
 /** One account as the advice names it on a target or a headroom clause: its label, and the
  *  freshest window's figure with the pace in words. */
 function describeAccount(one: AccountView): string {
-  const figure = one.account.windows.find((w) => w.window === 'weekly' && !w.stale && w.margin !== null)
-    ?? one.account.windows.find((w) => !w.stale && w.margin !== null);
-  const parts = [`used ${figure?.used ?? '?'}%`];
-  if (one.margin !== null) parts.push(marginWord(one.margin));
+  const figure = one.figure;
+  const parts = one.margin === null ? [`${figure?.left ?? '?'}% left`, 'pace unknown']
+    : [`used ${figure?.used ?? '?'}%`, marginWord(one.margin)];
   return `${named(one.account, one.lab)} (${figure?.window ?? 'weekly'} ${parts.join(', ')})`;
 }
 

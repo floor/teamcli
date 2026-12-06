@@ -160,6 +160,8 @@ export type ClientUpVerification =
 /** The command that renews one grant, spelled for its own client key, team and ops. */
 function renew(grant: ClientUpGrantRecord, ops: readonly string[] = grant.ops): string {
   const base = { clientId: grant.clientId, entity: grant.entity, keyDir: grant.keyDir, project: grant.up.project };
+  // The change feed's right is asked for by name: it is in no bundle's default list.
+  if (ops.includes('events') && (grant.ops.length === 1 || !grant.ops.includes('events'))) return upRequestCommand({ ...base, events: true });
   // A bundle grant is renewed as a bundle: the one that carries every op it carried, and the new one if it is wider.
   if (grant.bundle !== undefined) {
     const developer = grant.bundle === 'developer' || ops.some((op) => bundleForOp(op) === 'developer');

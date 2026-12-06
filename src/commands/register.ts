@@ -18,6 +18,8 @@ import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname } from 'node:path';
 import { readArgs } from '../args.ts';
+import { ownerRequestDoor } from '../client/owner-action-step.ts';
+import type { OwnerSeatKeyStore } from '../client/owner-seat.ts';
 import { callerLabel, describeCaller, detachedRefusal, judgeCallerIn, mayLaunchSeats, sessionOwnerRefusal, standingOf, walkCaller, type Caller, type SeatStanding } from '../caller.ts';
 import { delegateGate, logDelegated } from '../delegate.ts';
 import { devModeCallerGate, devModeExpiryNote, devModeMark, logDevMode, logDevModeState, resolveDevMode } from '../dev_mode.ts';
@@ -25,9 +27,10 @@ import { noteLaunchedPane } from '../file/launched-file.ts';
 import { withoutFileOffer } from '../file/load.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import { displayAgent, workspaceLabel } from '../file/sections/seats.ts';
-import type { Seat } from '../file/types.ts';
+import type { Seat, TeamFile } from '../file/types.ts';
 import { entityGrantAdmits, grantGate, logGranted } from '../grant.ts';
-import { agentList, agentRename, agentStatus, paneForeground, paneProcesses, paneRead, reportDisplayAgent, sessionState, SIDEBAR_TTL_CAP_MS, workspaceRename, type HerdrAgent, type PaneProcesses, type SessionState } from '../herdr.ts';
+import { agentList, agentRename, agentStatus, paneCwd, paneForeground, paneProcesses, paneRead, reportDisplayAgent, sessionState, SIDEBAR_TTL_CAP_MS, workspaceList, workspacePanes, workspaceRename, type HerdrAgent, type PaneProcesses, type SessionState } from '../herdr.ts';
+import { declaredSeatFolders, teamPlaces, teamSeatReading } from '../launch/orphan-records.ts';
 import { sidebarPolicy } from '../settings/sidebar-policy.ts';
 import { cleanedIo, type Command, type Io } from '../io.ts';
 import { reportedLiveAgent } from '../launch/agent.ts';
@@ -44,17 +47,19 @@ import { hasJsonFlag, refuse, writeJson } from '../output/index.ts';
 import { gateVerdict, rosterOf } from '../permissions/who.ts';
 import { profileFor } from '../profiles/index.ts';
 import { shellQuote, type Profile } from '../profiles/profile.ts';
-import { readAgents } from '../registry/agents.ts';
+import { getAgent, readAgents } from '../registry/agents.ts';
 import { recordedSeatRecord, recordedSeatSession } from '../registry/resume.ts';
 import { registerLaunch } from '../registry/sync.ts';
-import { teamIdOf } from '../registry/teams.ts';
+import { getTeam, teamIdOf } from '../registry/teams.ts';
 import { refreshAgentAddress } from '../send/address.ts';
 import { nativePushBindingFor } from '../send/push.ts';
-import { emptySession, mintSeatId, readState, seatOfFile, updateState, type SeatState } from '../state.ts';
+import { emptySession, isSeatId, mintSeatId, readState, seatOfFile, updateState, type SeatState, type SessionState as StateSession } from '../state.ts';
 import { approvalStanding, type Standing } from '../store/store.ts';
 import { readScreen, type Screen } from '../watch/screen.ts';
 
 export const USAGE = `Usage: team register <seat> [--session <name>] [--pane <id>] [--dry-run] [--json]
+       team register <seat> --pane <id> --request [--reason <text>] [--json]
+       team register <seat> --pane <id> --approval <oa_id> [--dry-run] [--json]
 
 Exits 0 when the seat is registered (or already recorded, or on --dry-run), 1 when registration is refused, 2 when the invocation or team file can't be read.
 `;
@@ -96,6 +101,15 @@ export type RegisterSources = {
   /** The approval standing a waiting-for-trust seat's rules file is written under. */
   standing?: (root: string) => Standing;
   agentStatus?: (session: string, pane: string) => string | null;
+  /** The session's workspaces with their titles, the panes in one, and the folder a pane was
+   *  started in: what proves a seat whose record lost its pane is the pane `--pane` names
+   *  (src/launch/orphan-panes.ts). Left out, no such re-attach is made and the record refuses. */
+  workspaces?: (session: string) => { id: string; label: string }[] | null;
+  workspacePanes?: (session: string, workspace: string) => string[] | null;
+  paneCwd?: (session: string, pane: string) => string | null;
+  /** The owner seat's credential store the `--approval` form verifies the owner's signed answer
+   *  with. Left out, the system store. */
+  ownerSeatStore?: OwnerSeatKeyStore;
   now: () => Date;
 };
 
@@ -112,6 +126,9 @@ export const realSources: RegisterSources = {
   renameAgent: realRename,
   standing: (root) => approvalStanding(root, homedir()),
   agentStatus: (session, pane) => agentStatus(pane, session),
+  workspaces: (session) => workspaceList(session),
+  workspacePanes: (session, workspace) => workspacePanes(workspace, session),
+  paneCwd: (session, pane) => paneCwd(pane, session),
   now: () => new Date(),
 };
 
@@ -366,6 +383,51 @@ function launchOnlyRefused(out: Io, json: boolean, name: string, pane: string, d
   return 1;
 }
 
+/** The owner-seat form asks for one thing: the re-attach of a seat whose record names no live
+ *  pane. A first record, or a pane the record already holds, is not that, and nothing is asked. */
+function notReattachRefused(out: Io, json: boolean, name: string, pane: string, held: SeatState | undefined): number {
+  const why = held === undefined
+    ? `the record holds no ${plainLine(name)} to re-attach`
+    : `${plainLine(name)} is already recorded on pane ${plainLine(pane)}`;
+  refuse(out, json, 'register', {
+    id: 'register.not-reattach',
+    message: `--request and --approval ask the owner to re-attach a seat whose record lost its pane; ${why}; nothing was asked`,
+    repair: null,
+  });
+  // exit: register.not-reattach
+  return 1;
+}
+
+/**
+ * The words a re-attach request binds: the team's id and name, the session, the seat, the pane, the
+ * pane's workspace and folder, and the process identity the re-attach would record. The owner's
+ * signed answer names exactly these, and the `--approval` run reads them again from the live pane:
+ * any word that differs refuses it.
+ */
+export function reattachWords(at: {
+  teamId: string;
+  project: string;
+  session: string;
+  seat: string;
+  pane: string;
+  workspace: string | undefined;
+  folder: string;
+  shell: number;
+  cli: readonly number[];
+}): string[] {
+  return [
+    `team=${at.teamId}`,
+    `project=${at.project}`,
+    `session=${at.session}`,
+    `seat=${at.seat}`,
+    `pane=${at.pane}`,
+    `workspace=${at.workspace ?? '-'}`,
+    `folder=${at.folder}`,
+    `shell=${at.shell}`,
+    `cli=${at.cli.join(',')}`,
+  ];
+}
+
 function handleHeldRefused(out: Io, json: boolean, name: string, id: string, holder: string): number {
   refuse(out, json, 'register', {
     id: 'register.handle-held',
@@ -425,7 +487,7 @@ export async function runRegister(argv: string[], io: Io, sources: RegisterSourc
   // Under `--json` the command's own lines are notes for the document: nothing but the one
   // document reaches stdout, and stderr stays empty.
   const out = cleanedIo(wantsJson ? { ...io, stdout: collect, stderr: collect } : io);
-  const args = readArgs(argv, ['session', 'pane'], ['dry-run', 'json']);
+  const args = readArgs(argv, ['session', 'pane', 'approval', 'reason'], ['dry-run', 'json', 'request']);
   const json = wantsJson;
   if (args.error) return usage(io, json, args.error);
   if (args.rest.length !== 1) {
@@ -433,6 +495,17 @@ export async function runRegister(argv: string[], io: Io, sources: RegisterSourc
   }
   const name = args.rest[0] ?? '';
   const dry = args.flags.has('dry-run');
+  // The owner-seat form of the re-attach: `--request` files the owner's card, `--approval <id>`
+  // runs the re-attach the owner's signed answer names. Any caller may ask; the answer is the
+  // owner's, and it stands in for the owner's own run in this one case alone.
+  const requesting = args.flags.has('request');
+  const answerId = args.values.approval;
+  const asking = requesting || answerId !== undefined;
+  if (requesting && answerId !== undefined) return usage(io, json, '--request asks the owner seat and --approval runs an answered request: pass one');
+  if (args.values.reason !== undefined && !requesting) return usage(io, json, '--reason belongs to --request');
+  if (requesting && dry) return usage(io, json, '--request files a card and runs nothing: --dry-run belongs to --approval');
+  if (asking && args.values.pane === undefined) return usage(io, json, '--request and --approval ask for a re-attach: name the pane with --pane');
+  if (asking && args.values.session !== undefined) return usage(io, json, "--session is the owner's own run's, not the owner-seat form's");
   // Set to exactly `1`. Anything else, including unset, leaves every refusal where it is. Dev
   // mode folds the caller gate — and only it — into a warning and the run continues, the shape
   // `up` keeps for its own caller lines; the seat's placement in herdr, the pane's own CLI, the
@@ -482,7 +555,9 @@ export async function runRegister(argv: string[], io: Io, sources: RegisterSourc
   // carve-out `up` and `add` honour. A caller outside herdr has no registry record, so a detached
   // run is refused here, before a session or a pane is read.
   const createGranted = entityGrantAdmits(root, io, { home: sources.home, now: sources.now(), cwd: io.cwd });
-  if (detached !== undefined && !createGranted) return detachedExit(io, json, detached);
+  // The owner-seat form is asked by anyone: the owner's signed answer is its authority, so the
+  // caller gates below are not asked for it, and it reaches nothing but the re-attach.
+  if (detached !== undefined && !createGranted && !asking) return detachedExit(io, json, detached);
 
   // `--session` picks the herdr session the pane is verified in: where the record it writes will
   // point `send`, `watch` and `down`. It is the owner's, and the aim is refused before the map is
@@ -510,7 +585,7 @@ export async function runRegister(argv: string[], io: Io, sources: RegisterSourc
   // an admitted run owes neither the delegate nor the grant, and neither gate's audit line.
   const verdictOf = (who: Caller, at: SeatStanding): ReturnType<typeof gateVerdict> =>
     gateVerdict(who, team, root, sources.home, 'register', at, sources.now);
-  const judged = mayLaunchSeats(walked) || detached !== undefined ? null : judgeCallerIn(io, dir, team, verdictOf);
+  const judged = mayLaunchSeats(walked) || detached !== undefined || asking ? null : judgeCallerIn(io, dir, team, verdictOf);
   const rule = judged !== null ? verdictOf(judged.caller, standingOf(dir, judged.session, judged.caller)) : null;
   const caller = judged?.caller ?? walked;
   const ordinaryAdmitted = mayLaunchSeats(walked) || rule?.kind === 'ok';
@@ -521,7 +596,7 @@ export async function runRegister(argv: string[], io: Io, sources: RegisterSourc
   // `team send` type into the pane, so it is the owner's authority, judged by the same gates and
   // in the same order.
   const verdict =
-    ordinaryAdmitted || detached !== undefined || !team.delegates
+    ordinaryAdmitted || detached !== undefined || !team.delegates || asking
       ? null
       : (sources.delegateGate ?? delegateGate)({
           command: 'up',
@@ -551,12 +626,12 @@ export async function runRegister(argv: string[], io: Io, sources: RegisterSourc
   // and a file that omits `grant` does not ask.
   const delegateMissed = verdict === null || (verdict.kind === 'refused' && verdict.id === 'up.delegate');
   const grantSaid =
-    !ordinaryAdmitted && delegateMissed && !createGranted && team.grant !== null
+    !ordinaryAdmitted && delegateMissed && !createGranted && team.grant !== null && !asking
       ? (sources.grantGate ?? grantGate)({ act: 'up', io, home: sources.home })
       : null;
   const grantedSeat = grantSaid?.kind === 'passed' ? grantSaid.grant.seat : null;
   // The map's admission, the create-grant's own seat, a passed delegation, or the granted seat.
-  const named = ordinaryAdmitted || delegated !== null || createGranted || grantedSeat !== null;
+  const named = ordinaryAdmitted || delegated !== null || createGranted || grantedSeat !== null || asking;
   if (!named && grantSaid?.kind === 'refused') return grantRefused(io, json, grantSaid.text);
   if (!named && verdict?.kind === 'refused') return delegateRefused(io, json, verdict.text);
   if (!named) {
@@ -649,10 +724,17 @@ export async function runRegister(argv: string[], io: Io, sources: RegisterSourc
   if (holder !== undefined) return paneTakenRefused(io, json, pane, holder[0], session);
 
   // A record that names another pane — or no pane at all, a launch this command did not finish —
-  // is not overwritten from here: that is the owner's `team down`, then `team up`.
-  if (held !== undefined && held.pane !== pane) {
+  // is not overwritten from here: that is the owner's `team down`, then `team up`. One case is
+  // re-attached instead: the record names no live pane (none, or one the host lists nowhere —
+  // what a host restore can leave), and the pane `--pane` names is the seat itself by the same
+  // test `team check` reads it by: under the seat's title, in the seat's own folder, running the
+  // seat's CLI, not a bare shell, and claimed by no record (src/launch/orphan-panes.ts).
+  const reattach = held !== undefined && held.pane !== pane && paneArg !== undefined
+    && lostSeatPane(sources, team, root, session, recorded, seat, pane);
+  if (held !== undefined && held.pane !== pane && !reattach) {
     return recordedRefused(io, json, name, pane, held.pane);
   }
+  if (asking && !reattach) return notReattachRefused(io, json, name, pane, held);
 
   // What the pane is: a process in front of the pane's own shell that the seat's CLI profile
   // names — the file's `cli` is the authority, and herdr's argv0 the reading. Read on every
@@ -683,9 +765,86 @@ export async function runRegister(argv: string[], io: Io, sources: RegisterSourc
   // writes below: the already path's completion of a missing identity, and the adopt write. It is
   // the record's own evidence, not the caller gate's, so dev mode does not fold it: a folded
   // caller still records no root.
+  // The owner-seat form: every check above has passed — the pane is the seat by the test `team
+  // check` reads it by, its record names no live pane, and its CLI is in front. `--request` binds
+  // what the owner's run would record and files the card; nothing else is written. `--approval`
+  // binds the same words read again now, so a pane, a process or a folder that changed since the
+  // owner answered is refused before anything is written; a signed answer to exactly these words
+  // is the owner's own authority for this one re-attach, claimed once.
+  let ownerAnswered = false;
+  if (asking && reattach) {
+    const words = reattachWords({
+      teamId: teamIdOf(root),
+      project: team.project,
+      session,
+      seat: name,
+      pane,
+      workspace: listed?.workspace ?? workspaceOfPane(sources, session, pane),
+      folder: sources.paneCwd?.(session, pane) ?? '',
+      shell: identity.shell,
+      cli: identity.cli,
+    });
+    const step = ownerRequestDoor(
+      'register', 'team-register-reattach', argv,
+      { request: requesting, approval: answerId, dry, json, ...(args.values.reason === undefined ? {} : { reason: args.values.reason }) },
+      io,
+      { home: sources.home, now: sources.now, ...(sources.ownerSeatStore === undefined ? {} : { ownerSeatStore: sources.ownerSeatStore }) },
+      { root, team: team.project, head: null, words },
+    );
+    // exit: register.requested
+    if (step.kind === 'requested') return 0;
+    // exit: register.approval-refused
+    if (step.kind !== 'admitted') return 1;
+    ownerAnswered = true;
+  }
+
   const rootContinuity = seatProcessVerdict(held?.launched, procs);
-  if (rootContinuity !== 'same' && !mayLaunchSeats(walked)) {
+  if (rootContinuity !== 'same' && !mayLaunchSeats(walked) && !ownerAnswered) {
     return launchOnlyRefused(io, json, name, pane, dry, unblockRoot(args.values));
+  }
+
+  // The seat itself, on a pane its record lost: the record takes the pane back — its pane, its
+  // workspace, the process identity in front of it, and the conversation herdr reports there —
+  // and herdr names the pane as the seat. Nothing else is written, and the pane is not touched:
+  // no key, no line, no close, no relaunch.
+  if (reattach && held !== undefined) {
+    const workspace = listed?.workspace ?? workspaceOfPane(sources, session, pane);
+    const line = `${plainLine(name)}: ${dry ? 'would re-attach' : 're-attached'} — pane ${plainLine(pane)}; its record named ${held.pane === undefined ? 'no pane' : `pane ${plainLine(held.pane)}, which the host lists nowhere`}; ${dry ? 'the pane would be named' : 'the pane was named'} ${plainLine(name)}, nothing ${dry ? 'would be' : 'was'} launched or closed`;
+    if (!dry) {
+      const now = sources.now();
+      const renamed = listed?.name === name || (sources.renameAgent ?? realRename)(session, pane, name);
+      if (!renamed) logLine(dir, 'register', callerLabel(walked), `the pane was not named ${name}: herdr did not take the rename`, now);
+      updateState(dir, (state) => {
+        const current = (state.sessions[session] ??= emptySession());
+        const carried = current.seats[name] ?? held;
+        current.seats[name] = {
+          ...carried,
+          pane,
+          ...(workspace === undefined ? {} : { workspace }),
+          launched: identity,
+          ...(listed?.session ? { agent_session: listed.session } : {}),
+        };
+      });
+      logLine(dir, 'register', callerLabel(walked), `${name}: re-attached — pane ${pane}${workspace === undefined ? '' : ` in workspace ${workspace}`}${ownerAnswered ? `, on the owner seat's signed answer ${answerId}` : ''}`, now);
+    }
+    if (json) {
+      writeJson(io, 'team.register', {
+        format: 1,
+        dry_run: dry,
+        status: dry ? 'dry-run' : 'reattached',
+        action_summary: dry ? 'dry run: nothing was run' : line,
+        project: team.project,
+        session,
+        seat: name,
+        pane,
+        ...(dry ? { plan: [{ step: 'register', seat: name, detail: line, prefix: '+' }] } : {}),
+        notes: jsonNotes,
+      });
+    } else {
+      out.stdout(`${line}\n`);
+    }
+    // exit: register.ready
+    return 0;
   }
 
   // Already recorded on this pane, and ready: the seat is not relaunched and its screen is not
@@ -708,7 +867,16 @@ export async function runRegister(argv: string[], io: Io, sources: RegisterSourc
     // The id the record would carry is this seat's, and only this seat's: the session's read
     // door already gives one seat per id, so the holder left to refuse is a live agent record of
     // this team carrying it under another seat's name. It is never written onto this seat.
-    const carriedId = held.id ?? recorded.retained_seats?.[name]?.id;
+    let carriedId = held.id ?? recorded.retained_seats?.[name]?.id;
+    if (carriedId === undefined && continuity === 'same') {
+      const teamId = teamIdOf(root);
+      const roster = getTeam(sources.home, teamId)?.roster.find((entry) => entry.seat === name);
+      const agent = roster === undefined ? null : getAgent(sources.home, roster.agent);
+      if (agent?.lifecycle === 'running' && agent.reach.team === teamId && agent.reach.seat === name
+        && agent.reach.session === session && agent.reach.pane === pane && isSeatId(agent.seat_handle)) {
+        carriedId = agent.seat_handle;
+      }
+    }
     const holder = carriedId === undefined ? null : handleHolder(sources.home, root, name, carriedId);
     if (carriedId !== undefined && holder !== null) {
       return handleHeldRefused(io, json, name, carriedId, holder);
@@ -1121,4 +1289,44 @@ function relabel(
     sources.reportDisplayAgent ?? ((s, p, text, ttl = SIDEBAR_TTL_CAP_MS) => reportDisplayAgent(p, text, s, ttl))
   )(session, pane, display, ttlMs);
   if (!reported) out.stdout(`${plainLine(name)}: its display was not reported\n`);
+}
+
+/** Whether the seat's record names no live pane and `pane` is the seat itself by the test
+ *  `team check` reads it by (src/launch/orphan-panes.ts). A reading the host cannot give is no. */
+function lostSeatPane(
+  sources: RegisterSources,
+  team: TeamFile,
+  root: string,
+  session: string,
+  recorded: StateSession,
+  seat: Seat,
+  pane: string,
+): boolean {
+  if (sources.workspaces === undefined || sources.workspacePanes === undefined) return false;
+  const reading = teamSeatReading({
+    declared: team.seats,
+    root,
+    home: sources.home,
+    session,
+    state: recorded,
+    seats: [{ name: seat.name, folders: declaredSeatFolders({ ...team, session }, seat, root, sources.home, recorded) }],
+    places: teamPlaces({ ...team, session }, root, sources.home),
+    reads: {
+      workspaces: sources.workspaces(session),
+      agents: sources.agents(session),
+      workspacePanes: (workspace) => sources.workspacePanes?.(session, workspace) ?? null,
+      paneCwd: (one) => sources.paneCwd?.(session, one) ?? null,
+      processes: (one) => sources.processInfo(session, one),
+      foreground: (one) => sources.foreground?.(session, one) ?? null,
+    },
+  });
+  return reading.seatPanes.some((one) => one.seat === seat.name && one.pane === pane);
+}
+
+/** The workspace the host lists a pane in, read from the workspaces' own pane lists. */
+function workspaceOfPane(sources: RegisterSources, session: string, pane: string): string | undefined {
+  for (const workspace of sources.workspaces?.(session) ?? []) {
+    if (sources.workspacePanes?.(session, workspace.id)?.includes(pane) === true) return workspace.id;
+  }
+  return undefined;
 }

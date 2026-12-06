@@ -582,6 +582,7 @@ describe("the read sentences follow the seat's CLI", () => {
     '- At the end of every turn, run `team drops --read --seat codex-acme` and act on what it prints.',
     '- Never run `team grant`, `team delegate` or `team revoke`, and never edit `trust:` in the team file.',
     '- In a protected checkout, never switch the branch, reset or commit.',
+    '- Create scratch files only under `$TMPDIR`. Use `mktemp -d "$TMPDIR/name.XXXXXX"`. Never give `mktemp` a relative template.',
     '- Run the tests your change touches, not the whole suite.',
     '- Run a script with its interpreter; never chmod, chown, sudo or recursive rm.',
     '- Your signature in a commit message, as a trailer, in a last paragraph of its own that holds trailers only: Agent: GPT-6 Sol · implementer',
@@ -627,7 +628,7 @@ describe("the read sentences follow the seat's CLI", () => {
     const { team, seat } = codexSeat();
     const lines = rulesOf(team, { ...seat, cli }, '/nowhere').split('\n');
     const sentence =
-      '- If your tools include `inbox_check`, call it at the start and the end of every turn and `inbox_read` for each message it lists, and act on what you read.';
+      '- If your tools include `inbox_check`: a message shown in full in your turn is already delivered, so make no inbox call for it. Answer a quick one first, then acknowledge it as its last line says; before longer work, acknowledge it first. For a line that names a message id, call `inbox_read` with that id once; its reply says what else waits. Start any other turn with `inbox_check`. End a turn that did other work with `inbox_check`, call `inbox_read` for each message it lists, and act on what you read.';
     expect(lines.indexOf(sentence)).toBe(3);
     expect(lines.filter((line) => line.includes('inbox_check'))).toHaveLength(1);
     expect(lines[2]).toStartWith('- Never stop at a question:');

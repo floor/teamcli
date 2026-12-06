@@ -142,6 +142,14 @@ const MUTABLE: Record<string, string> = {
   // E6: the hosted watch's floor-pass throttle (one pass a minute per root, this process only),
   // and the receipt store's fixed set of terminal kinds.
   'src/queue/floor.ts: lastFloorPass': 'process',
+  // Since when this process has read a root's actor list as unreadable, on an unbroken run of its
+  // own floor checks (no hosted line makes one): keyed by the root, ended by a readable list.
+  'src/queue/floor.ts: actorsUnreadableSince': 'process',
+  'src/queue/handover.ts: previewWorkspaces': 'test',
+  'src/quota/token-fallback.ts: API_ERROR_PASSES': 'constant',
+  'src/send/main-pane-fallback.ts: PUSH_LEGS': 'constant',
+  // Keyed by one wake's own fenced host object, dropped with it.
+  'src/send/typed-wake.ts: reopeners': 'content',
   // The ids this process itself stamped.
   'src/queue/mail-tree.ts: stampedHere': 'process',
   'src/queue/receipt-store.ts: TERMINAL': 'constant',
@@ -154,6 +162,10 @@ const MUTABLE: Record<string, string> = {
   'src/caller.ts: cachedCurrentCallers': 'reset',
   'src/caller.ts: notedAncestorFailures': 'reset',
   'src/client/approval-card.ts: CHANGED': 'constant',
+  // The general grant's fixed command and op sets, read by the queues authority on the send path.
+  'src/client/general-grant.ts: GENERAL_REFUSED_COMMANDS': 'constant',
+  'src/client/general-grant.ts: GENERAL_QUEUES_VERBS': 'constant',
+  'src/client/general-grant.ts: EXPLICIT_GENERAL_OPS': 'constant',
   'src/client/grant-prompt.ts: SEAT_OPS': 'constant',
   'src/client/inbox.ts: DELIVERED_OUTCOMES': 'constant',
   'src/client/owner-action.ts: EXACT_ANSWER_ACTIONS': 'constant',
@@ -199,6 +211,8 @@ const MUTABLE: Record<string, string> = {
   'src/launch/command-guard.ts: GH_READ_WORKFLOW': 'constant',
   'src/launch/deliver.ts: DIALOGS': 'constant',
   'src/launch/line.ts: SHELLS': 'constant',
+  // Linux CLK_TCK is fixed for the process by the kernel and is independent of the request.
+  'src/launch/linux-grok.ts: ticksPerSecond': 'process',
   'src/launch/restore-proof.ts: RESTORE_DIALOGS': 'constant',
   'src/launchers/shipped.ts: READ_ONLY_ROLES': 'constant',
   'src/leads-authority.ts: LEADS_AUTHORITY_EXCLUDED': 'constant',
@@ -213,6 +227,9 @@ const MUTABLE: Record<string, string> = {
   'src/permissions/grants.ts: lockSequence': 'process',
   'src/process-kernel.ts: bound': 'process',
   'src/process-kernel.ts: override': 'test',
+  // The kernel socket-peer reader, bound once for this process (the lead signer client reaches it).
+  'src/host/peer.ts: bound': 'process',
+  'src/host/peer.ts: override': 'test',
   // The kernel reader of a process's parent, bound once for this process.
   'src/process-parent-adapter.ts: native': 'process',
   'src/profiles/trust-answer.ts: captures': 'constant',
@@ -240,6 +257,8 @@ const MUTABLE: Record<string, string> = {
   'src/send/record.ts: UNNAMED_READER': 'constant',
   'src/session-names.ts: INHERITED_SESSION_NAMES': 'constant',
   'src/state.ts: readStateCalls': 'process',
+  'src/status/state-reading.ts: DIALOG_KINDS': 'constant',
+  'src/status/state-reading.ts: HERDR_WORDS': 'constant',
   // Keyed by the state file's inode, size and times, and by its text inside the racy margin.
   'src/state.ts: sharedStates': 'content',
   'src/watch/screen-core.ts: SCREEN_KINDS': 'constant',

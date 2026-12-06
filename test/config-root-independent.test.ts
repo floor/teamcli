@@ -218,19 +218,18 @@ describe('the unchanged gates', () => {
     });
   });
 
-  test('a trust value that is not a list is refused through the door, and nothing is written', async () => {
+  test('a trust value that is not a list is refused before its card, and nothing is written', async () => {
     const at = place({ git: true });
     await underRegistry(async () => {
       const sources = configSources(at);
       const before = storedTeam(at.root, at.home)!.text;
+      // The request is checked whole first: the owner is never sent a card for a change that
+      // cannot apply.
       const ask = testIo(at.root, { kind: 'owner' });
-      expect(await runConfig(['set', 'trust.0', at.root, '--request'], ask, sources), ask.err).toBe(0);
-      const id = requestId(ask.out);
-      expect(id).not.toBe('');
-      expect(approveOwnerAction(at.home, id, 'oui', at.store, NOW)).toMatchObject({ ok: true });
-      const ran = testIo(at.root, { kind: 'owner' });
-      expect(await runConfig(['set', 'trust.0', at.root, '--approval', id], ran, sources)).toBe(1);
-      expect(ran.err).toContain('trust must be a list');
+      expect(await runConfig(['set', 'trust.0', at.root, '--request'], ask, sources)).toBe(1);
+      expect(ask.err).toContain('trust must be a list');
+      expect(ask.err).toContain('no request was recorded');
+      expect(requestId(ask.out)).toBe('');
       expect(storedTeam(at.root, at.home)!.text).toBe(before);
     });
   });

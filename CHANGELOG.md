@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.25] - 2026-12-06
+
+### Added
+
+- `team init --request` works on a machine whose owner seat is pinned from another machine. It records an owner-action request, carried with `team approvals export`, `sign` and `answer` as any other, and `team init --execute <id>` creates the team once. The answer is bound to the machine, root, team name, HEAD and window; `--then-up` is carried the same way. A machine with its own owner seat is unchanged.
+
+### Changed
+
+- `team status` STATE is one word of a closed set: `working`, `ready`, `blocked: <reason>`, `draft <age>`, `exited`, `not running` or `unknown`, with `, parked`, `, temporary` or `, paused` after it. The tables print these words only. A draft is a difference only once it outlasts `unsent_after` while a message waits.
+- `--json` rows of `team status`, `team seats`, `team seat` and `team list --seats`, and presence, carry `seat_condition` (`state`, `reason`, `reason_text`, `since`): the seat's state for a machine, in stable words. It says `ready` only of a box read empty; a seat that looks idle and was not read is `unknown` with the reason `unread`. `state_text` and `status_text` hold the table's words. `state` and `seen` of `team status`, and `status` of `team seats` and `team seat`, keep the earlier words for one build and are deprecated.
+- `team restart` closes nothing it cannot read: an unread or scrolled-back screen of a live CLI, and a pane that runs another conversation than the recorded one, wait for a readable capture or `--abandon`, and the pane is read again where the close or the signal happens, the later close of an exited seat's workspace included. A pane whose conversation changed in place is refused with its way back: `team up --rebind <seat>` where its proof holds, else the recorded conversation resumed in the CLI. The launch's own process in front of the recorded pane is the seat where the host dropped its name (a `/clear`): status reads it, restart stops it and never launches beside it, and the rebind names it, records its conversation and lets the recorded launch line follow. A refused `--fresh` changes no record. A launch line is typed into a reused pane only at a proven empty prompt of the same shell.
+- A seat is bound to its pane by its conversation first, wherever that runs in the session; then by its herdr name on the recorded pane, its own start folder, or its recorded workspace.
+- A seat's own `TMPDIR` folder, under `~/.config/team/seat-tmp/`, is refused when a folder on the way is writable by its group or by every account, on Linux and macOS alike: no group is trusted. On Linux, one of TeamCLI's own folders found writable by its group is tightened instead (the group bits are the access-list mask there, acl(5)), and the run prints one line naming the folder and both modes. On macOS nothing is tightened and only the mode bits are read: an access list on a folder on the way, set on it or inherited, is not read (known gap). `~/.config`, another account's folder and a world-writable folder are never changed: the seat is left out, and its record names the folder, its mode and the `chmod` that fixes it.
+- Codex's "Approaching rate limits" model chooser is a blocked prompt the watch never answers: the seat's lead gets one notice naming the seat, with `2. Keep current model` as the recommended answer, even when the file turns `provider-error` or `out-of-tokens` off. The owner no longer gets a quota line for it, nor a second line calling its screen unrecognised. `team check` names the chooser with the same answer as its repair, not a wait for a reset.
+- A limit screen herdr reports blocked is reported by its own check; with that check turned off, the watch's blocked line reports it again.
+- A Codex seat's TUI line carries `-c notice.hide_rate_limit_model_nudge=true`, a best effort to keep that chooser away; its managed app-server's start words never do. Its effect under a managed app-server is not measured. A line's own value for the key stands in any `-c`/`--config` spelling and inside a `notice={...}` table. The app-server's copy of such a table loses only that field.
+- Codex config overrides are read in every spelling the CLI takes (`-c k=v`, `-ck=v`, `-c=k=v`, `--config k=v`, `--config=k=v`): an attached `-c` pair now reaches the managed app-server too.
+
+### Fixed
+
+- Folders TeamCLI makes under `~/.config/team`, `~/.config` included when it is missing, are made by one `mkdir` each at the mode they need (0700 unless one needs another), and no mode is changed afterwards: the umask can only narrow it, and a folder that reads back wider is refused. A folder another process made first keeps its mode, and nothing is made through a link or in another account's folder. Under umask 002 they were left writable by the group.
+- `team restart` no longer refuses a seat whose last turn ended in a model, provider or quota error as "blocked at a prompt": with the box empty or holding the CLI's own placeholder it is closed without typing and launched again. Dialogs, a person's text, a running turn and an unreadable box still refuse.
+- `team restart` compared pane ids without their session: a lead in a pane of one session was refused the seat in the same pane id of another session as its own.
+- A usage wall no longer holds a seat after its own reset: `team status` reads `ready: limit reset, unproven`, sends are allowed, and one typed wake may run; the same refusal after that wake raises it again. A time with no zone is read late.
+- A Codex seat's managed app-server reads the line's words with the shell-word reader its TUI uses. Inside double quotes a backslash goes only before `$`, a backtick, `"`, a backslash or a newline, so a TOML `\n`, `\u` or `\U` in a double-quoted `-c` value reaches the app-server as the CLI receives it. Every backslash used to be dropped there.
+- The watch no longer reports "presence channel unhealthy" for a seat whose CLI is proven mid-turn when all it measured is that no presence step finished in the window, for up to two hours; a measured failure is still reported.
+
 ## [0.5.24] - 2026-11-23
 
 ### Added
@@ -3074,7 +3101,8 @@ The first release: set up, change and watch a project's team of AI agents from o
   footer, or a Yes/No choice below the last rule. An idle seat that only quotes "Do you want to proceed?"
   stays idle.
 
-[Unreleased]: https://github.com/floor/teamcli/compare/v0.5.24...HEAD
+[Unreleased]: https://github.com/floor/teamcli/compare/v0.5.25...HEAD
+[0.5.25]: https://github.com/floor/teamcli/releases/tag/v0.5.25
 [0.5.24]: https://github.com/floor/teamcli/releases/tag/v0.5.24
 [0.5.23]: https://github.com/floor/teamcli/releases/tag/v0.5.23
 [0.5.22]: https://github.com/floor/teamcli/releases/tag/v0.5.22

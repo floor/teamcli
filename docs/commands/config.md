@@ -5,6 +5,55 @@ Three things: the team's own record, read and edited with `get`, `set`, `unset` 
 keys of the owner's entity record, `<entity>.names.unique`, `<entity>.reminders` and
 `<entity>.root`; and the settings registry, printed with `keys`.
 
+## Set seat effort
+
+A team's placed lead can set its declared seats' effort without a card. The Floor main
+orchestrator can do the same for Floor teams. The owner can set higher levels the CLI and the
+signed `seat-effort-max` policy both allow. The default ceiling is `high`. The owner can set
+one ceiling for the whole team or name role ceilings with a value such as
+`default=high,builder=medium`. `xhigh` and higher require the owner.
+
+```sh
+team config set seats.builder.effort medium --dry-run
+team config set seats.builder.effort=medium seats.reviewer.effort=low
+team config set --from seat-efforts.yaml --when-idle
+team config set seats.builder.effort medium --live
+```
+
+The YAML file is a map from `seats.<seat>.effort` to a level. TeamCLI validates the whole batch
+before writing and records each change with the caller and the old and new levels. The saved
+level applies on the next launch or restore. If the CLI arguments name a single effort,
+TeamCLI changes that word in the same write, including when a wrapper precedes the CLI. Adding
+an effort word to a wrapper requires proof that the wrapper forwards it. TeamCLI refuses
+endpoints that take no effort and leaves CLI-wide defaults alone.
+
+A placed lead can include `effort` in a new `seats.<seat>` object. TeamCLI validates the
+ceiling and the CLI’s launch arguments before saving the object and adjusted launch together.
+For Antigravity, it can add a suffix to a recognized model ID already passed through an account
+wrapper.
+
+A dry run lists a verdict for each requested seat. It exits 1 if any seat is refused. A write
+applies the whole batch only after every seat passes validation.
+
+`--when-idle` restarts a seat with its recorded conversation only when its input box is empty
+and its pane is idle. TeamCLI lists seats left for a later start. `team status --all` shows the
+declared level and the running level when the pane reports one. JSON rows carry both as
+`effort_declared` and `effort_running` when either is known.
+
+`--live` saves the same change before asking the running seat to apply it. The profile declares
+the available method. A typed selector requires the original launch and CLI on an idle pane
+with an empty composer. Only a matching read-back reports `applied live`. A busy or human pane,
+an unsupported CLI, or an unreadable outcome reports `saved, not applied`. Use either
+`--when-idle` or `--live` on one invocation.
+
+Claude Code applies the effort through its session-only selector. If the attempt fails, the
+adapter cancels the selector only while it can prove the pane and the selector. The report
+says whether cancellation was confirmed. On a managed Linux Codex
+attachment, the next turn carries the saved effort to the app server. The first call can show
+`saved, not applied` while that turn is pending. A later call can report the verified read-back.
+Codex panes whose launch recorded no attachment to the per-turn relay need one restart. Antigravity,
+Grok, Cursor and Muse use restart for effort changes.
+
 ## The team's record: get, set, unset, edit
 
     team config get <path> [--json]
@@ -13,7 +62,10 @@ keys of the owner's entity record, `<entity>.names.unique`, `<entity>.reminders`
     team config edit
 
 `<path>` is dotted keys into the record. Under a list, a segment names the item by its `name`, or
-by its index: `project`, `watch.unread_after`, `seats.lead.model`, `seats.0.cli`. `<value>` is
+by its index: `project`, `watch.unread_after`, `seats.lead.model`, `seats.0.cli`. A `set` at the
+index one past the last item appends (`rules.<length>`); an index further on is refused. A
+`--request` is checked whole first: a path the record cannot take, or a change that would not
+validate, is refused before any card is recorded. `<value>` is
 read as YAML — a number, `true`, a one-line `[list]` or `{map}` — and otherwise as text.
 `edit` opens the record as YAML in `$VISUAL` (else `$EDITOR`, else `vi`), and writes it back when
 the editor exits 0 and the edited text validates.
@@ -177,7 +229,7 @@ order in force. The registry names the policy on each row so the two can be told
 | Key | Level | Accepts | Default | Governed by | Applies |
 | --- | --- | --- | --- | --- | --- |
 | `model` | seat | a model the seat's profile and the `allowed-models` policy accept | unset | `allowed-models` | the CLI's next start: a restart that resumes |
-| `effort` | seat | one of the CLI profile's effort levels | unset | — | the CLI's next start: a restart that resumes |
+| `effort` | seat | one of the CLI profile's effort levels | unset | `seat-effort-max` | the CLI's next start: a restart that resumes |
 | `nickname` | seat | unique in the team, never `lead` | unset | — | at once |
 | `delivery_order` | seat | delivery legs, tighten only | the team's order, else `typed, drop` | `delivery-order` | at once |
 | `human` | seat | true or false | false | — | at once |
@@ -206,13 +258,13 @@ restart.
 
 ```console
 $ team config keys ; echo "exit $?"
-  KEY              LEVELS      ALLOWED                                                          DEFAULT      GOVERNED BY     APPLIES
-  model            seat        a model the seat's profile and the allowed-models policy accept  -            allowed-models  restart that resumes
-  effort           seat        one of the CLI profile's effort levels                           -            -               restart that resumes
-  nickname         seat        unique in the team, never lead                                   -            -               at once
-  delivery_order   seat        delivery legs, tighten only                                      typed, drop  delivery-order  at once
-  human            seat        true or false                                                    false        -               at once
-  desktop_control  team, seat  true or false                                                    true         -               restart that resumes
+  KEY              LEVELS      ALLOWED                                                          DEFAULT      GOVERNED BY      APPLIES
+  model            seat        a model the seat's profile and the allowed-models policy accept  -            allowed-models   restart that resumes
+  effort           seat        one of the CLI profile's effort levels                           -            seat-effort-max  restart that resumes
+  nickname         seat        unique in the team, never lead                                   -            -                at once
+  delivery_order   seat        delivery legs, tighten only                                      typed, drop  delivery-order   at once
+  human            seat        true or false                                                    false        -                at once
+  desktop_control  team, seat  true or false                                                    true         -                restart that resumes
 exit 0
 ```
 
@@ -258,7 +310,7 @@ $ team config keys seat --json ; echo "exit $?"
       "type": "effort",
       "allowed": "one of the CLI profile's effort levels",
       "default": null,
-      "governed_by": null,
+      "governed_by": "seat-effort-max",
       "applies": "restart-resume"
     },
     {

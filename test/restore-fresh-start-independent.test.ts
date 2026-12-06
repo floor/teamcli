@@ -2,6 +2,7 @@
 // starts fresh from the recorded line: one warning, one log line, and the record keeps no resume
 // id. The same seat while its CLI is still in the pane is left there, and nothing is closed. A
 // line that names another conversation keeps the refusal. Homes and panes are synthetic.
+import { paneHoldsOnlyShell } from '../src/launch/identity.ts';
 import { afterEach, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -226,7 +227,8 @@ function hostFor(made: Scene, live: PaneProcesses): { sources: UpSources; trace:
     agentPanes: () => [spec.pane],
     agents,
     workspacePanes: () => [spec.pane],
-    paneText: () => (running && spec.cli === 'cursor' ? CURSOR_IDLE : ''),
+    // A pane the host restored at its bare shell shows an empty prompt until a line runs there.
+    paneText: () => (running && spec.cli === 'cursor' ? CURSOR_IDLE : !running && paneHoldsOnlyShell(live) ? '~/acme\n❯ ' : ''),
     foreground: () => {
       const proc = running ? started : live;
       if (!proc.foreground.some((pid) => pid !== proc.shell)) return [];

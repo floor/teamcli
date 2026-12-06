@@ -341,7 +341,7 @@ afterEach(() => {
   rmSync(base, { recursive: true, force: true });
 });
 
-test('a replacement that stops at launched moves the agent to the pane that is running', async () => {
+test('a replacement whose rename fails leaves the prior seat and agent binding', async () => {
   const id = registry();
   state({ stage: 'ready', pane: OLD_PANE, workspace: OLD_WORKSPACE, launched: OLD_LAUNCHED, agent_session: OLD_SESSION });
   // The old pane did not come back: the plan creates the fresh workspace first, runs the line
@@ -357,24 +357,24 @@ test('a replacement that stops at launched moves the agent to the pane that is r
   // on its replacement leaves the recorded workspace as it is, and says so.
   expect(made.trace.closed).toEqual([]);
   expect(io.err).toContain(`${SEAT}: its recorded workspace ${OLD_WORKSPACE} was left as it is; the seat is not ready on a replacement\n`);
-  // The launch ran on the pane the state now names; nothing this run started ran on the old pane.
+  // The line ran in the candidate pane, but the launch failed before readiness. Keep the prior
+  // binding and leave both panes open. Nothing this run started ran on the recorded pane.
   expect(made.trace.runs.some((run) => run.pane === NEW_PANE)).toBe(true);
   expect(made.trace.runs.filter((run) => run.pane === OLD_PANE)).toEqual([]);
   expect(seatState()).toMatchObject({
-    stage: 'launched',
-    pane: NEW_PANE,
-    workspace: NEW_WORKSPACE,
-    launched: NEW_LAUNCHED,
-    agent_session: NEW_SESSION,
+    stage: 'ready',
+    pane: OLD_PANE,
+    workspace: OLD_WORKSPACE,
+    launched: OLD_LAUNCHED,
+    agent_session: OLD_SESSION,
   });
 
-  // The record follows the live session; it never claims ready, and the old pane is not left
-  // current.
+  // An unready candidate does not become the agent's route or replace its conversation.
   const agent = agentNow();
   expect(agent.id).toBe(id);
-  expect(agent.reach.pane).toBe(NEW_PANE);
+  expect(agent.reach.pane).toBe(OLD_PANE);
   expect(agent.reach.session).toBe(SESSION);
-  expect(agent.reach.agent_session).toBe(NEW_SESSION);
+  expect(agent.reach.agent_session).toBe(OLD_SESSION);
   expect(agent.lifecycle).toBe('running');
   expect(agent.signing).toEqual(SIGNING);
   expect(agent.launch).toBe(DECLARED_LAUNCH);
@@ -432,7 +432,7 @@ test('a failed launch before the close leaves the recorded workspace open and th
   expect(io.out).toContain(`${SEAT}: left out: its launch command did not run (the terminal host did not take the line in pane w2:p1); left at launched\n`);
   expect(made.trace.closed).toEqual([]);
   expect(io.err).toContain(`${SEAT}: its recorded workspace ${OLD_WORKSPACE} was left as it is; the seat is not ready on a replacement\n`);
-  expect(seatState()).toMatchObject({ stage: 'launched', pane: NEW_PANE, workspace: NEW_WORKSPACE });
+  expect(seatState()).toMatchObject({ stage: 'ready', pane: OLD_PANE, workspace: OLD_WORKSPACE, launched: OLD_LAUNCHED, agent_session: OLD_SESSION });
 
   // Nothing was closed and nothing started: the route, its session and its conversation binding
   // are not rewritten from the declaration. Its id, signing and handle stay.

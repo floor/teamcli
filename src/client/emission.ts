@@ -1,7 +1,5 @@
-// Conversational grant emission: the `grant-emission` entity policy and the pending-request path
-// it admits. Under `owner-terminal` (the default, and what an absent, unsigned or tampered policy
-// reads as) nothing here runs: a client grant is the owner's, at a terminal, as before. Under
-// `conversational`, `team grant --client … --request` records the full grant parameters and their
+// Pending client grants. A plain grant needs a single-use answer signed by the owner seat. Scoped
+// requests additionally need the signed `conversational` grant-emission policy. With that policy, `team grant --client … --request` records the full grant parameters and their
 // hash as a pending request, signed by this machine's owner key, and `team grant --execute <id>`
 // writes the grant only with an owner approval bound to that hash: single use, fifteen minutes.
 //
@@ -24,12 +22,13 @@ import { loadAndResolvePolicyChain } from '../policy/sources.ts';
 import { keyState, signDomain, verifyDomain, type Json } from '../store/keys.ts';
 import { answerDeadline, readOwnerSeat, signOwnerAnswer, systemOwnerSeatKeyStore, verifyOwnerAnswer, type AnswerWindow, type OwnerSeatAnswer, type OwnerSeatKeyStore, type SignedOwnerAnswer } from './owner-seat.ts';
 import type { Fingerprints } from '../approve/fingerprint.ts';
-import { CLIENT_EXPIRY_MAX_MS, canonicalTeamOps, resolveEntityCoordinator, teamGrantLabel, planClientGrant, planClientUpGrant, planClientBundleGrant, writeClientBundleGrant, writeClientGrant, writeClientUpGrant, type ClientBundleGrantRequest, type ClientGrantRequest, type ClientGrantRecord, type ClientGrantScope, type ClientTeamOp, type ClientUpGrantRecord, type ClientUpGrantRequest } from './records.ts';
+import { CLIENT_EXPIRY_MAX_MS, canonicalTeamOps, resolveEntityCoordinator, teamGrantLabel, planClientGrant, clientPublicInput, publishClientGrant, type ClientPublicInput, type ClientGrantPlan, planClientUpGrant, planClientBundleGrant, writeClientBundleGrant, writeClientGrant, writeClientUpGrant, type ClientBundleGrantRequest, type ClientGrantRequest, type ClientGrantRecord, type ClientGrantScope, type ClientTeamOp, type ClientUpGrantRecord, type ClientUpGrantRequest } from './records.ts';
 import { upBindingProblem } from './up-grant.ts';
 import { BUNDLE_DEFAULT_DAYS, bundleSignsFile, type BundleName, type BundleOp } from './bundle-ops.ts';
 import { GRANT_DURATION_DEFAULT_DAYS, expiryPhrase, type GrantDurationKind } from './duration-policy.ts';
 import { chooseGrantExpiry, projectIdOfTeamId } from './grant-duration.ts';
 import { bundleCard, bundleSpecsInForce, projectIdOfTeam } from './bundles.ts';
+import { plainClientGrantChange, PROMPT_MAX, shortReason } from './approval-card.ts';
 import { grantPromptText } from './grant-prompt.ts';
 import { msg } from './grant-messages.ts';
 import { hostedCommit } from '../host/request-scope.ts';
@@ -90,6 +89,8 @@ export type PendingGrantParams = {
   bundle_ops?: BundleOp[];
   /** The seats `send` reaches, when the bundle carries it. */
   bundle_seats?: string[];
+  /** Plain requests bind the resolved route and original end as one single-use owner-seat answer. */
+  exact?: { key_file: string; key_dir: string; team_id: string; recipient_id: string; recipient_seat: string; reason?: string };
 };
 
 /** The binding as a pending request stores it: plain JSON, snake_case. */
@@ -168,6 +169,10 @@ function canonicalParams(p: PendingGrantParams): Json {
     ...(p.up !== undefined && p.up !== null ? { up: canonicalUp(p.up) } : {}),
     ...(p.up !== undefined && p.up !== null && p.bundle === undefined && teamOpsOf(p).join(',') !== 'up' ? { team_ops: teamOpsOf(p) } : {}),
     ...(p.bundle !== undefined ? { bundle: p.bundle, bundle_ops: [...(p.bundle_ops ?? [])], bundle_seats: [...(p.bundle_seats ?? [])] } : {}),
+    ...(p.exact === undefined ? {} : { exact: {
+      key_file: p.exact.key_file, key_dir: p.exact.key_dir, team_id: p.exact.team_id, recipient_id: p.exact.recipient_id, recipient_seat: p.exact.recipient_seat,
+      ...(p.exact.reason === undefined ? {} : { reason: p.exact.reason }),
+    } }),
   };
 }
 
@@ -377,6 +382,7 @@ export function deferUntilOf(word: string, from: Date, zone: string = Intl.DateT
 
 /** The confirmation line the owner reads for a request. */
 export function confirmationLine(requestId: string, p: PendingGrantParams, now: Date, home?: string): string {
+  if (p.exact !== undefined) return `Grant request ${requestId}: ${pendingSummary(p, now, home).text} (team grant --approve-as-owner-seat ${requestId} <oui|non>)`;
   return `Grant request ${requestId}: ${pendingSummary(p, now, home).text} Authorized? reply oui/approved, always, or non/deny (team grant --answer ${requestId} <oui|always|non>)`;
 }
 
@@ -393,6 +399,7 @@ export function answerPendingGrant(home: string, requestId: string, word: string
   if (key === null) return { ok: false, why: 'the owner signing key is absent or unreadable' };
   const record = readPending(home, requestId, key);
   if (typeof record === 'string') return { ok: false, why: record };
+  if (record.params.exact !== undefined) return { ok: false, why: `answer request ${requestId} on the owner page or with team grant --approve-as-owner-seat ${requestId} <oui|non>` };
   const deadline = answerDeadline(home, grantRequestsFolder(home), requestId, windowOf(record), store ?? systemOwnerSeatKeyStore(), now, GRANT_REQUEST_TTL_MS, record.params.entity);
   if (deadline <= now.getTime()) return { ok: false, why: `request ${requestId} expired at ${record.expires_at}` };
   if (choice === 'always' && record.params.allow_grant) return { ok: false, why: 'a master grant is never approved always; answer oui to approve it once' };
@@ -445,6 +452,7 @@ export function approveAsOwnerSeat(
   if (via.expect !== undefined && record.params_sha256 !== via.expect) return { ok: false, why: `request ${requestId} changed since it was shown; nothing was signed` };
   const deadline = answerDeadline(home, grantRequestsFolder(home), requestId, windowOf(record), store, now, GRANT_REQUEST_TTL_MS, record.params.entity);
   if (deadline <= now.getTime()) return { ok: false, why: `request ${requestId} expired at ${record.expires_at}` };
+  if (choice === 'always' && record.params.exact !== undefined) return { ok: false, why: 'a plain client grant is approved once; answer oui or non' };
   if (choice === 'always' && record.params.allow_grant) return { ok: false, why: 'a master grant is never approved always; answer oui to approve it once' };
   if (choice === 'always' && record.params.up) return { ok: false, why: UP_NEVER_ALWAYS };
   if (choice === 'always' && record.params.expires_never === true) return { ok: false, why: NO_END_NEVER_ALWAYS };
@@ -452,6 +460,9 @@ export function approveAsOwnerSeat(
   const summary = pendingSummary(record.params, now, home).text;
   const signerName = via.signer ?? (seat.signers.length === 1 ? seat.signers[0]!.name : null);
   const prompt = grantPrompt(record.params, now, home, signerName);
+  if (record.params.exact !== undefined && choice !== 'deny' && via.assertion === undefined && prompt.length > PROMPT_MAX) {
+    return { ok: false, why: `request ${requestId} needs ${prompt.length} characters (device prompt holds ${PROMPT_MAX}); answer it on the owner page; nothing was signed` };
+  }
   const signed = signOwnerAnswer(home, answer, via.signer, store, choice === 'deny' ? msg('prompt.deny', { prompt }) : prompt, via.assertion);
   if (!signed.ok) return signed;
   const path = join(grantRequestsFolder(home), `${requestId}.seat-answer.json`);
@@ -572,7 +583,7 @@ function summaryOf(p: PendingGrantParams): string {
   return `client grant for ${p.client_id} to ${where}${p.inbox ? ' with inbox' : ''}${p.allow_grant ? ' as a MASTER grant' : ''}${p.expires_never === true ? ' with NO END DATE' : ''}`;
 }
 
-/** Records one pending request under `conversational`; the approval adapter delivers its secret. */
+/** Records a bound plain grant or a scoped request under `conversational`. */
 export function createPendingGrant(
   home: string,
   params: PendingGrantParams,
@@ -580,7 +591,7 @@ export function createPendingGrant(
 ): { ok: true; record: PendingGrantRecord; path: string; notDelivered?: string } | { ok: false; why: string } {
   const now = options.now ?? new Date();
   const emission = grantEmissionOf(home, params.entity, now);
-  if (emission.mode !== 'conversational') {
+  if (params.exact === undefined && emission.mode !== 'conversational') {
     return { ok: false, why: `grant-emission for entity "${params.entity}" is owner-terminal${emission.why ? ` (${emission.why})` : ''}: the owner runs team grant from a terminal` };
   }
   const key = ownerKey(home);
@@ -588,7 +599,7 @@ export function createPendingGrant(
   // A request for a grant that could not be written (an unregistered team, an unlisted seat…) is refused now.
   const planned = planPending(home, params, now);
   if (!planned.ok) return { ok: false, why: planned.why };
-  const adapter = options.adapter ?? oneTimeCodeAdapter();
+  const adapter = params.exact === undefined ? options.adapter ?? oneTimeCodeAdapter() : ownerSeatAdapter;
   const requestId = `gr_${randomBytes(12).toString('hex')}`;
   const paramsSha256 = pendingGrantHash(params);
   const ctx: ApprovalContext = { requestId, paramsSha256, summary: summaryOf(params), seal: sealWith(key, requestId, paramsSha256) };
@@ -651,8 +662,8 @@ function readPending(home: string, requestId: string, key: KeyObject): PendingGr
  */
 export function executePendingGrant(
   home: string,
-  input: { requestId: string; code?: string; params?: PendingGrantParams; approve?: 'once' | 'always' },
-  options: { now?: Date; adapters?: GrantApprovalAdapter[]; ownerSeatStore?: OwnerSeatKeyStore } = {},
+  input: { requestId: string; code?: string; params?: PendingGrantParams; approve?: 'once' | 'always'; exact?: ClientPublicInput & { file: string; clientId: string; entity: string; inbox: boolean }; dryRun?: boolean },
+  options: { now?: Date; adapters?: GrantApprovalAdapter[]; ownerSeatStore?: OwnerSeatKeyStore; admitExact?: () => string | null } = {},
 ): { ok: true; grant: IssuedClientGrant; path: string; adapter: string; audit: string; ruleId?: string } | { ok: false; why: string } {
   const now = options.now ?? new Date();
   if (!GRANT_REQUEST_ID_PATTERN.test(input.requestId)) return { ok: false, why: `"${input.requestId}" is not a grant request id` };
@@ -663,8 +674,19 @@ export function executePendingGrant(
   if (input.params !== undefined && pendingGrantHash(input.params) !== record.params_sha256) {
     return { ok: false, why: `the grant parameters differ from the ones request ${input.requestId} recorded (hash mismatch)` };
   }
+  const exact = record.params.exact;
+  if (input.exact !== undefined) {
+    const { file, clientId, entity, inbox, publicKey, keyId, keyDir } = input.exact;
+    if (exact === undefined || file !== exact.key_file || clientId !== record.params.client_id || entity !== record.params.entity
+      || inbox !== record.params.inbox || publicKey !== record.params.public_key || keyId !== record.params.key_id || keyDir !== record.params.key_dir) {
+      return { ok: false, why: `the grant parameters differ from the ones request ${input.requestId} recorded (hash mismatch)` };
+    }
+  }
+  if (exact !== undefined && (input.code !== undefined || input.approve === 'always')) {
+    return { ok: false, why: 'a plain client grant requires a single-use answer signed by the owner seat' };
+  }
   const emission = grantEmissionOf(home, record.params.entity, now);
-  if (emission.mode !== 'conversational') return { ok: false, why: `grant-emission for entity "${record.params.entity}" is owner-terminal` };
+  if (exact === undefined && emission.mode !== 'conversational') return { ok: false, why: `grant-emission for entity "${record.params.entity}" is owner-terminal` };
   const seatStore = options.ownerSeatStore ?? systemOwnerSeatKeyStore();
   const deadline = answerDeadline(home, grantRequestsFolder(home), input.requestId, windowOf(record), seatStore, now, GRANT_REQUEST_TTL_MS, record.params.entity);
   if (deadline <= now.getTime()) return { ok: false, why: `request ${input.requestId} expired at ${record.expires_at}` };
@@ -680,6 +702,8 @@ export function executePendingGrant(
       if (seat.choice === 'deny') return { ok: false, why: `the owner seat denied request ${input.requestId}` };
       input = { ...input, approve: seat.choice };
       viaSeat = true;
+    } else if (exact !== undefined) {
+      return seat ?? { ok: false, why: `request ${input.requestId} is waiting for the owner seat's signed answer` };
     } else if (seat !== null && !existsSync(join(folder, `${record.request_id}.answer.json`))) {
       return seat;
     } else {
@@ -690,10 +714,13 @@ export function executePendingGrant(
       input = { ...input, approve: answer.choice };
     }
   }
+  const charterProblem = exact === undefined ? null : options.admitExact?.() ?? null;
+  if (charterProblem !== null) return { ok: false, why: charterProblem };
   const adapters = options.adapters ?? [oneTimeCodeAdapter(), localPresenceAdapter];
   const adapter: GrantApprovalAdapter | undefined = viaSeat ? ownerSeatAdapter : input.code === undefined ? ownerAnswerAdapter : adapters.find((candidate) => candidate.name === record.adapter);
   if (adapter === undefined || !adapter.available()) return { ok: false, why: `the ${record.adapter} approval adapter is not available; the owner answers with team grant --answer ${input.requestId} oui` };
   const always = input.approve === 'always';
+  if (always && exact !== undefined) return { ok: false, why: 'a plain client grant is approved once' };
   if (always && record.params.allow_grant) return { ok: false, why: 'a master grant is never approved always: each one needs its own approval' };
   if (always && record.params.up) return { ok: false, why: UP_NEVER_ALWAYS };
   if (always && record.params.expires_never === true) return { ok: false, why: NO_END_NEVER_ALWAYS };
@@ -701,7 +728,13 @@ export function executePendingGrant(
   // request is spent: a grant that cannot be written leaves the request and its approval intact.
   const planned = planPending(home, record.params, now);
   if (!planned.ok) return { ok: false, why: `${planned.why}; request ${input.requestId} is not spent` };
-  const used = writeExclusive(join(grantRequestsFolder(home), `${input.requestId}.used`), `${now.toISOString()}\n`);
+  const usedPath = join(grantRequestsFolder(home), `${input.requestId}.used`);
+  if (input.dryRun) {
+    if (planned.exact === undefined) return { ok: false, why: 'only a bound plain client grant may be previewed' };
+    if (existsSync(usedPath)) return { ok: false, why: `request ${input.requestId} was already used: an approval is single-use` };
+    return { ok: true, grant: planned.exact.grant, path: '', adapter: adapter.name, audit: '' };
+  }
+  const used = writeExclusive(usedPath, `${now.toISOString()}\n`);
   if (used === 'exists') return { ok: false, why: `request ${input.requestId} was already used: an approval is single-use` };
   if (used === 'failed') return { ok: false, why: `request ${input.requestId} could not be claimed` };
   const ctx: ApprovalContext = { requestId: record.request_id, paramsSha256: record.params_sha256, summary: summaryOf(record.params), seal: sealWith(key, record.request_id, record.params_sha256) };
@@ -715,7 +748,7 @@ export function executePendingGrant(
     if (!rule.ok) return rule;
     ruleId = rule.rule.rule_id;
   }
-  const written = issueFromParams(home, p, now, key);
+  const written = planned.exact === undefined ? issueFromParams(home, p, now, key) : publishClientGrant(home, planned.exact, key);
   if (!written.ok) return written;
   const audited = writeEmissionAudit(home, { request_id: record.request_id, params_sha256: record.params_sha256, grant_id: written.grant.grantId, adapter: adapter.name, choice: always ? 'always' : 'once', ...(ruleId !== undefined ? { rule_id: ruleId } : {}), ...(p.up ? { op: grantOpsOf(p).join('+'), ...(p.bundle !== undefined ? { bundle: p.bundle } : {}), up_project: p.up.project, up_root: p.up.root, up_file: fileFingerprintOf(p.up) } : {}), at: now.toISOString() }, record.request_id, key);
   if (!audited.ok) return { ok: false, why: `the grant ${written.grant.grantId} was written but its audit entry could not be; the owner revokes it with team revoke` };
@@ -732,7 +765,24 @@ function issueFromParams(home: string, p: PendingGrantParams, now: Date, key: Ke
 /** Validates one request's parameters as the grant it would write, without writing it. An up
  *  grant is also checked against the live team: the answer is for the file in front of the owner
  *  now, so a file that changed since the request refuses here and the request is not spent. */
-function planPending(home: string, p: PendingGrantParams, now: Date): { ok: true } | { ok: false; why: string } {
+function planPending(home: string, p: PendingGrantParams, now: Date): { ok: true; exact?: Extract<ClientGrantPlan, { ok: true }> } | { ok: false; why: string } {
+  if (p.exact !== undefined) {
+    if (p.expires === null || p.expires_never === true || p.team !== null || p.seat !== null || p.allow_grant || p.grant_scope !== null || p.up != null || p.bundle !== undefined) {
+      return { ok: false, why: 'a bound plain client grant carries only send and optional replies with an end date' };
+    }
+    const liveKey = clientPublicInput(p.exact.key_file, home);
+    if (!liveKey.ok) return liveKey;
+    if (liveKey.key.publicKey !== p.public_key || liveKey.key.keyId !== p.key_id || liveKey.key.keyDir !== p.key_dir) {
+      return { ok: false, why: 'the public key file changed since the request' };
+    }
+    const plan = planClientGrant(home, grantRequestOf(p), { now });
+    if (!plan.ok) return plan;
+    const grant = plan.grant;
+    if (grant.teamId !== p.exact.team_id || grant.recipientId !== p.exact.recipient_id || grant.recipientSeat !== p.exact.recipient_seat || grant.keyDir !== p.exact.key_dir) {
+      return { ok: false, why: 'the recipient or key folder changed since the request' };
+    }
+    return { ok: true, exact: plan };
+  }
   if (p.bundle !== undefined) {
     // The policy in force NOW bounds the ops and the days; the ops themselves are the ones the
     // request hashed, so a policy loosened since never adds one.
@@ -846,7 +896,7 @@ function cardExpiry(p: PendingGrantParams, now: Date, home: string | undefined, 
 
 /** The human summary a requester shows or speaks, and the three choices it offers. `home`, when
  *  given, lets the card show the default length under the owner's `client-grant-max-duration`. */
-export function pendingSummary(p: PendingGrantParams, now: Date, home?: string): { client: string; entity: string; team: string; seat: string; ops: string[]; expires: string | null; master: boolean; text: string; up?: { project: string; team_id: string; root: string; seats: string[]; file_fingerprint: string } } {
+export function pendingSummary(p: PendingGrantParams, now: Date, home?: string): { client: string; entity: string; team: string; seat: string; ops: string[]; expires: string | null; master: boolean; text: string; onceOnly?: boolean; up?: { project: string; team_id: string; root: string; seats: string[]; file_fingerprint: string } } {
   if (p.bundle !== undefined && p.up !== undefined && p.up !== null) {
     const ops = grantOpsOf(p);
     const seats = Object.keys(p.up.fingerprints.seats);
@@ -864,6 +914,11 @@ export function pendingSummary(p: PendingGrantParams, now: Date, home?: string):
     const text = `${label.charAt(0).toUpperCase()}${label.slice(1)} for ${p.client_id}: run ${runs} for team ${p.up.project} at ${p.up.root} (entity ${p.entity}; file ${fileFingerprintOf(p.up)}; seats ${seats.join(', ')}) ${expiryPhrase(expires)}.${expires === null ? ` ${NO_END_DATE_NOTICE}` : ''}`;
     return { client: p.client_id, entity: p.entity, team: p.up.project, seat: 'none', ops, expires, master: false, text, up: { project: p.up.project, team_id: p.up.team_id, root: p.up.root, seats, file_fingerprint: fileFingerprintOf(p.up) } };
   }
+  if (p.exact !== undefined && p.expires !== null) {
+    const reason = shortReason(p.exact.reason ?? '');
+    const detail = reason === '' ? '' : ` — reason ${reason}`;
+    return { client: p.client_id, entity: p.entity, team: p.entity, seat: p.exact.recipient_seat, ops: pendingOps(p), expires: p.expires, master: false, onceOnly: true, text: `${exactChange(p, p.exact, p.expires).change}${detail}` };
+  }
   const expires = cardExpiry(p, now, home, 'send');
   const team = p.team ?? p.entity;
   const seat = p.seat ?? 'orchestrator';
@@ -872,9 +927,18 @@ export function pendingSummary(p: PendingGrantParams, now: Date, home?: string):
   return { client: p.client_id, entity: p.entity, team, seat, ops, expires, master: p.allow_grant, text };
 }
 
+function exactChange(p: PendingGrantParams, binding: NonNullable<PendingGrantParams['exact']>, expires: string) {
+  return plainClientGrantChange({
+    client: p.client_id, entity: p.entity, recipient: binding.recipient_seat,
+    fingerprint: createHash('sha256').update(Buffer.from(p.public_key, 'hex')).digest('hex'),
+    inbox: p.inbox, expires, keyDir: binding.key_dir, teamId: binding.team_id,
+  });
+}
+
 /** The short prompt line for the Touch ID prompt and the owner page card (the full list stays in
  *  `pendingSummary(...).text`). */
 export function grantPrompt(p: PendingGrantParams, now: Date, home?: string, signer: string | null = null, timeZone?: string): string {
+  if (p.exact !== undefined && p.expires !== null) return `Issue a client grant — ${exactChange(p, p.exact, p.expires).deviceChange}`;
   const s = pendingSummary(p, now, home);
   const sendSeats = p.bundle !== undefined ? (p.bundle_seats ?? []) : s.up === undefined ? [s.seat] : [];
   return grantPromptText({ client: s.client, team: s.team, ops: s.ops, sendSeats, bundle: p.bundle ?? null, master: s.master, expires: s.expires, signer }, timeZone);
@@ -892,6 +956,16 @@ export function pendingGrantPrompt(home: string, requestId: string, now: Date = 
   } catch {
     return null;
   }
+}
+
+/** The full plain grant card and its hash come from the same verified request. */
+export function boundGrantCard(home: string, requestId: string, now: Date) {
+  if (!GRANT_REQUEST_ID_PATTERN.test(requestId)) return null;
+  const key = ownerKey(home);
+  if (key === null) return null;
+  const record = readPending(home, requestId, key);
+  if (typeof record === 'string' || record.params.exact === undefined) return null;
+  return { hash: record.params_sha256, summary: pendingSummary(record.params, now, home), prompt: grantPrompt(record.params, now, home) };
 }
 
 export const GRANT_CHOICES = ['once', 'always', 'deny'] as const;

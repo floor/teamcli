@@ -1,3 +1,4 @@
+import { placedSeatGrantAdmits } from '../permissions/placed-seat-grant-runtime.ts';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { mkdirSync } from '../host/guarded-fs.ts';
@@ -9,15 +10,17 @@ import { readArgs } from '../args.ts';
 import { admitGeneral } from '../client/general-grant.ts';
 import { callerLabel, callerOf, describeCaller, detachedRefusal, isOwner } from '../caller.ts';
 import { charterGate, passCharterOwner } from '../charter/check.ts';
-import { admitOwnerAction, approveOwnerAction, canonicalRoot, createOwnerActionRequest, OWNER_ACTION_ID_PATTERN } from '../client/owner-action.ts';
+import { admitOwnerAction, approveOwnerAction, canonicalRoot, createOwnerActionRequest, OWNER_ACTION_ID_PATTERN, type OwnerAction } from '../client/owner-action.ts';
 import { ownerAdmitsRecord } from '../client/owner-action-step.ts';
 import { canonicalScope } from '../client/emission.ts';
-import { devModeCallerGate, devModeExpiryNote, logDevMode, logDevModeState, resolveDevMode } from '../dev_mode.ts';
+import { devModeCallerGate, devModeExpiryNote, logDevMode, logDevModeState, machineLocalFast, placedDevLead, resolveDevMode } from '../dev_mode.ts';
+import { bootstrapProtectedHash } from '../config/team-bootstrap.ts';
 import { TEAM_FILE, findRoot } from '../file/load.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import { validateTeamFile } from '../file/validate.ts';
-import { entityGrantAdmits, isSameOrInside, readEntityCreateGrants } from '../grant.ts';
+import { entityGrantAdmits, teamDevPathAllowed, isSameOrInside, readEntityCreateGrants } from '../grant.ts';
 import type { Command, Io } from '../io.ts';
+import { lobbyTrustEntry } from '../lobby/gate.ts';
 import { logLine } from '../log.ts';
 import { profileFor } from '../profiles/index.ts';
 import { hasJsonFlag, pluralCount, refuse, writeJson } from '../output/index.ts';
@@ -25,23 +28,27 @@ import { nicknameChangeGate } from '../registry/names.ts';
 import { noteTeam, teamIdOf } from '../registry/teams.ts';
 import { createAtomic, LOCK_FILE, LOG_FILE, STATE_FILE, writeAtomic } from '../state.ts';
 import { approvalStanding, LEGACY_LINE, type Standing } from '../store/store.ts';
-import { version } from '../version.ts';
+import { buildIdentity, version } from '../version.ts';
 import { readArchive, type ArchiveManifest } from './archive.ts';
 import { realSources as doctorSources, type DoctorSources } from './doctor.ts';
+import { ownerMachinePinned } from '../client/owner-pin-path.ts';
+import { readOwnerPin } from '../client/owner-pin.ts';
 import { systemOwnerSeatKeyStore, type OwnerSeatKeyStore } from '../client/owner-seat.ts';
 import { ruleRelaxed } from '../security/profile.ts';
 import { admitTeamCreate, approveTeamCreate, createTeamCreateRequest, listApprovalModes, listTeamCreateRules, revokeTeamCreateRule, setApprovalMode } from '../client/team-create.ts';
 import { assertionFile } from '../client-cli.ts';
 import { teamTextTarget, writeTeamText } from '../file/team-text.ts';
-import { readStoredTeamConfig, teamConfigRecordPath } from '../registry/team-config-store.ts';
+import { hasRetiredTeamConfig, readStoredTeamConfig, teamConfigRecordPath } from '../registry/team-config-store.ts';
 import { hostedCommit } from '../host/request-scope.ts';
 import { LEGACY_TREE, STAMPED_TREE } from '../queue/mail-tree.ts';
+import { activate, queuesFolder } from '../queue/floor.ts';
+import { liveFloorActors } from '../queue/floor-actors.ts';
 
 // What git must never pick up: the file and the runtime files beside it — the start files of
 // the services included: the socket and its lock, the lock's takeover claim (a killed
 // claim-holder can leave it), and the private temps an atomic write keeps only while it runs —
 // the team file's own and the state's included, which a killed process can leave behind.
-export const EXCLUDED = [TEAM_FILE, `${TEAM_FILE}.*.tmp`, `.agents/${STATE_FILE}`, `.agents/${STATE_FILE}.*.tmp`, `.agents/${LOG_FILE}*`, `.agents/${LOCK_FILE}`, '.agents/seat-locks', '.agents/messages/', `.agents/${LEGACY_TREE}/`, `.agents/${STAMPED_TREE}/`, '.agents/leases/', '.agents/hooks/', '.agents/seat-state/', '.agents/broker.sock', '.agents/broker.sock.lock', '.agents/broker.sock.lock.takeover', '.agents/broker.sock.lock.*.new', '.agents/bus.sock', '.agents/bus.sock.lock', '.agents/bus.sock.lock.takeover', '.agents/bus.sock.lock.*.new', '.cursor/mcp.json', '.gemini/settings.json'];
+export const EXCLUDED = [TEAM_FILE, `${TEAM_FILE}.*.tmp`, `.agents/${STATE_FILE}`, `.agents/${STATE_FILE}.*.tmp`, `.agents/${LOG_FILE}*`, `.agents/${LOCK_FILE}`, '.agents/seat-locks', '.agents/messages/', `.agents/${LEGACY_TREE}/`, `.agents/${STAMPED_TREE}/`, '.agents/queues/', '.agents/leases/', '.agents/hooks/', '.agents/seat-state/', '.agents/broker.sock', '.agents/broker.sock.lock', '.agents/broker.sock.lock.takeover', '.agents/broker.sock.lock.*.new', '.agents/bus.sock', '.agents/bus.sock.lock', '.agents/bus.sock.lock.takeover', '.agents/bus.sock.lock.*.new', '.cursor/mcp.json', '.gemini/settings.json'];
 
 export const PRIVACY = `The team file is private to this clone: it is listed in .git/info/exclude, never in .gitignore,
 so git doesn't see it and a fresh clone doesn't carry it. A collaborator writes their own, or
@@ -135,7 +142,7 @@ function yamlWord(text: string): string {
   return bare ? text : JSON.stringify(text);
 }
 
-export function skeleton(project: string, head: string | null, teamVersion = version(), root?: string, cli = 'claude-code'): string {
+export function skeleton(project: string, head: string | null, teamVersion = version(), root?: string, cli = 'claude-code', entity?: string): string {
   const rootPath = root ?? `/path/to/${project}`;
   const picked = PICKED_SEATS[cli as (typeof PICKED_CLIS)[number]] ?? PICKED_SEATS['claude-code'];
   const launch = profileFor(cli)?.binary ?? 'claude';
@@ -143,9 +150,9 @@ export function skeleton(project: string, head: string | null, teamVersion = ver
 # The team of ${project}. Private to this clone: see .git/info/exclude.
 # The live file is what the commands read. Edit it, then run team up.
 format: 1
-project: ${yamlWord(project)}
+project: ${yamlWord(project)}${entity === undefined ? '' : `\nentity: ${yamlWord(entity)}`}
 # visibility: public          # public | private: whether forbidden_public applies
-# session: ${project}          # the herdr session; default <entity>-<project>, never "default"
+# session: ${project}          # the herdr session; default the team name, never "default"
 ${padded('operator: orchestrator', '# the seat the watch reports to')}
 
 # identity:
@@ -165,7 +172,7 @@ ${head ? `#   since: ${head}   # check reads no commit reachable from this one\n
 #   - Run the tests your change touches.
 
 trust:
-  - ~/.config/team/lobby
+  - ${entity === undefined ? '~/.config/team/lobby' : lobbyTrustEntry(undefined, { entity })}
   - ${rootPath}
 workspace:
   mode: shared                # worktree | shared
@@ -200,7 +207,30 @@ export function exclude(root: string): string[] {
   return missing;
 }
 
-export const init: Command = (argv, io) => runInit(argv, io, undefined, undefined, { ...doctorSources, registryHome: homedir() });
+/** Nothing of an earlier team stands in this root: no state record, no mail in either tree, no
+ *  floor. Only then is a new team free of the older processes and old mail activation guards. */
+function holdsNoEarlierTeam(root: string, keepFloor = false): boolean {
+  const agents = join(root, '.agents');
+  return ![STATE_FILE, 'messages', LEGACY_TREE, STAMPED_TREE].some((name) => existsSync(join(agents, name)))
+    && (keepFloor || !existsSync(queuesFolder(root)));
+}
+
+/** A new team starts on at-least-once delivery. The team file is already written, so a floor that
+ *  cannot start is a note and a later `team queues activate`, never a failed init. */
+function startNewTeamFloor(root: string, home: string, now?: () => Date): string | null {
+  const outcome = activate(root, {
+    home,
+    build: buildIdentity().build,
+    actors: () => liveFloorActors(root, home),
+    newRoot: true,
+    ...(now === undefined ? {} : { now }),
+  });
+  if (outcome.kind === 'activated' || outcome.kind === 'already') return null;
+  const why = 'why' in outcome ? `: ${outcome.why}` : '';
+  return `delivery stays dark (${outcome.kind}${why}); run team queues activate once the daemon is at this build`;
+}
+
+export const init: Command = (argv, io) => runInit(argv, io, homedir());
 export default init;
 
 export const USAGE = `Usage: team init [--restore] [--from-archive <folder>] [--json]
@@ -212,6 +242,10 @@ export const USAGE = `Usage: team init [--restore] [--from-archive <folder>] [--
        team init --revoke-approval <rule-id> [--json]
        team init --approval-mode <none|always-rule|per-action> --scope <folder> [--signer <name>] [--assertion <file>] [--json]
        team init --approval-modes [--json]
+
+On a machine whose owner seat is pinned from another machine, --request records an owner-action
+request (oa_…) that travels as files: team approvals export here, team approvals sign on the
+machine that holds the owner's signers, team approvals answer here, then --execute <request-id>.
 
 Exits 0 when the team file is written or restored, 1 when init is refused, 2 when the invocation can't be read or this folder is not a git repository.
 `;
@@ -280,20 +314,25 @@ export async function runInit(
   }
   if (actionOutcome !== 'refused' && args.flags.has('request')) {
     const root = findRoot(io.cwd);
+    const pin = readOwnerPin(actionHome);
     if (root === null) actionRefusal('not inside a git repository');
     else if (existsSync(join(root, TEAM_FILE))) actionRefusal(`${TEAM_FILE} exists already`);
+    else if (pin.kind === 'refused') actionRefusal(`${pin.why}; no owner-seat approval is possible on this machine`);
     else {
+      // On a machine whose owner seat is pinned from another machine, the creation is an
+      // owner-action request, carried between the machines as any other.
+      const actions: OwnerAction[] = args.flags.has('then-up') ? ['team-create', 'team-up'] : ['team-create'];
       // `--then-up` bundles the first `team up` into the same request: one owner-seat answer
       // creates the team and starts it (src/client/owner-action.ts).
       const ask = { requestedBy: callerLabel(callerOf(io)), ...(args.values.reason === undefined ? {} : { reason: args.values.reason }) };
-      const made = args.flags.has('then-up')
+      const made = actions.length > 1 || pin.kind === 'pinned'
         ? createOwnerActionRequest(actionHome, {
-          actions: ['team-create', 'team-up'], root, team: basename(root), head: git(root, 'rev-parse', 'HEAD'),
-          args: { 'team-create': [], 'team-up': [] }, ...ask,
+          actions, root, team: basename(root), head: git(root, 'rev-parse', 'HEAD'),
+          args: Object.fromEntries(actions.map((action) => [action, []])), ...ask,
         }, now)
         : createTeamCreateRequest(actionHome, root, git(root, 'rev-parse', 'HEAD'), now, ask);
       if (!made.ok) actionRefusal(made.why);
-      else actionDone('requested', `team init: request recorded`, { request_id: made.record.request_id, text: made.text, ...(made.inbox !== null ? { inbox: made.inbox } : {}) });
+      else actionDone('requested', `team init: request recorded`, { request_id: made.record.request_id, text: made.text, ...(made.inbox !== null ? { inbox: made.inbox } : {}), ...(pin.kind === 'pinned' ? { next: `team approvals export ${made.record.request_id} --out <file>` } : {}) });
       actionOutcome = made.ok ? 'done' : 'refused';
     }
     actionOutcome ??= 'refused';
@@ -388,6 +427,9 @@ export async function runInit(
     const id = args.values.execute;
     const admitted = root === null
       ? { ok: false as const, why: 'not inside a git repository' }
+      : (args.flags.has('restore') || fromArchive !== undefined) && ownerMachinePinned(actionHome)
+        // The carried answer covers the skeleton this command writes, not a file from elsewhere.
+        ? { ok: false as const, why: 'on this machine --execute writes the skeleton the owner approved; it takes no --restore or --from-archive' }
       : OWNER_ACTION_ID_PATTERN.test(id)
         ? admitOwnerAction(actionHome, id, { action: 'team-create', root, team: basename(root), head: git(root, 'rev-parse', 'HEAD'), words: [], claim: true }, store, now)
         : admitTeamCreate(actionHome, id, root, store, now);
@@ -431,12 +473,17 @@ export async function runInit(
   // A restore reads a copy of a file rather than composing one, so neither it nor a restore from
   // an archive is the create a grant may stand behind.
   const charterAdmitted = charter.kind === 'admit';
-  const createGranted = seatApproved || charterAdmitted || (
-    !isOwner(caller) &&
-    !args.flags.has('restore') &&
-    fromArchive === undefined &&
-    readEntityCreateGrants(home).length > 0 &&
-    (() => {
+  const placedGrant = () => {
+    const candidateRoot = rootOf();
+    return candidateRoot !== null && placedSeatGrantAdmits({
+      home: actionHome, io, entity: declaredEntity(actionHome, candidateRoot), root: candidateRoot, cwd: io.cwd,
+      op: 'init', now: sources.now?.(),
+    });
+  };
+  const ordinaryCreate = !isOwner(caller) && !args.flags.has('restore') && fromArchive === undefined;
+  const placedGranted = ordinaryCreate && !seatApproved && !charterAdmitted && placedGrant();
+  const createGranted = seatApproved || charterAdmitted || placedGranted || (
+    ordinaryCreate && readEntityCreateGrants(home).length > 0 && (() => {
       const candidateRoot = rootOf();
       return candidateRoot !== null && entityGrantAdmits(candidateRoot, io, { home, now: sources.now?.(), cwd: io.cwd });
     })());
@@ -457,19 +504,29 @@ export async function runInit(
   const root = rootOf();
   const place = root ?? io.cwd;
   const standingFile = readTeamConfig(io.cwd, { ...(home !== undefined ? { home } : {}) });
+  const entity = declaredEntity(actionHome, place);
   const dev = resolveDevMode('init', io, {
     ...(home !== undefined ? { home } : {}),
-    entity: home !== undefined ? declaredEntity(home, place) : null,
+    entity,
     team: standingFile.ok ? standingFile.team : null,
     root: place,
     now: sources.now?.() ?? new Date(),
   });
+  // Dev mode only covers a fresh skeleton within a placed lead's scope. A pinned host needs
+  // the verified machine switch. Restores and a combined launch keep their own gates.
+  const candidateMode = dev.pinnedMachine ? machineLocalFast(actionHome) : dev;
+  const placed = candidateMode?.on === true && !isOwner(caller) && root !== null && !standingFile.ok
+    && !args.flags.has('restore') && fromArchive === undefined && !args.flags.has('then-up')
+    ? placedDevLead(io, actionHome, (prior, candidate) =>
+      (entity === null || candidate === entity) && teamDevPathAllowed(actionHome, candidate, root, io.cwd, prior))
+    : null;
+  const actor = placed?.caller ?? caller;
   // The configuration lines the run owes once — the variable ignored under a governing policy,
   // an expiry, a source that could not be read — written before the gate, so a refusal keeps
   // them. A run outside any repository has no folder of its own; it is refused below and
   // writes nothing.
   const initDir = root === null ? null : dirname(join(root, TEAM_FILE));
-  if (initDir !== null) logDevModeState(initDir, 'init', describeCaller(caller), dev, sources.now?.());
+  if (initDir !== null) logDevModeState(initDir, 'init', describeCaller(actor), dev, sources.now?.());
   // The who-may-run-it gate: dev mode says the owner line once, as a warning, and the run
   // continues — exactly as `up` does. Every other refusal stays a refusal. The warning is
   // logged where the run knows the folder it writes in.
@@ -477,9 +534,9 @@ export async function runInit(
   // Collapsed notes: the warnings plain output writes to stderr ride on the document instead.
   const notes: string[] = [];
   if (!isOwner(caller) && !createGranted && !charterAdmitted) {
-    const ownerLine = `only the owner runs this, from a terminal outside herdr; this call is ${describeCaller(caller)}${devModeExpiryNote(dev)}`;
-    const folded = devModeCallerGate(dev, ownerLine)
-      ?? (ruleRelaxed(actionHome, 'gate.owner-terminal', store, { now, what: `init by ${describeCaller(caller)}` }) ? `owner terminal gate relaxed by the owner-signed security profile (rule gate.owner-terminal); this call is ${describeCaller(caller)}` : null);
+    const ownerLine = `only the owner runs this, from a terminal outside herdr; this call is ${describeCaller(actor)}${devModeExpiryNote(dev)}`;
+    const folded = (placed === null || candidateMode === null ? null : devModeCallerGate(candidateMode, ownerLine))
+      ?? (ruleRelaxed(actionHome, 'gate.owner-terminal', store, { now, what: `init by ${describeCaller(actor)}` }) ? `owner terminal gate relaxed by the owner-signed security profile (rule gate.owner-terminal); this call is ${describeCaller(actor)}` : null);
     if (folded === null) {
       refuse(io, json, 'init', {
         id: 'init.not-owner',
@@ -500,7 +557,7 @@ export async function runInit(
     return 2;
   }
   const path = join(root, TEAM_FILE);
-  if (devOwnerLine !== null) logDevMode(dirname(path), 'init', describeCaller(caller), devOwnerLine, sources.now?.());
+  if (devOwnerLine !== null) logDevMode(dirname(path), 'init', describeCaller(actor), devOwnerLine, sources.now?.());
   if (git(root, 'ls-files', '--error-unmatch', TEAM_FILE) !== null) {
     refuse(io, json, 'init', {
       id: 'init.tracked',
@@ -607,7 +664,7 @@ export async function runInit(
     what = `restored the team file from the archive ${fromArchive}, written with teamcli ${archived.manifest.teamcli}`;
     first = `Restored ${TEAM_FILE} from an archive. ${archiveProvenance(archived.manifest)}\n`;
   } else {
-    text = skeleton(basename(root), git(root, 'rev-parse', 'HEAD'), version(), root, firstLoggedInCli(sources));
+    text = skeleton(basename(root), git(root, 'rev-parse', 'HEAD'), version(), root, firstLoggedInCli(sources), placed?.entity ?? undefined);
     const check = validateTeamFile(text, { home, root });
     if (!check.ok) {
       refuse(io, json, 'init', {
@@ -634,6 +691,13 @@ export async function runInit(
       return 1;
     }
   }
+  // Read before this run writes anything under .agents.
+  const newTeam = !args.flags.has('restore') && fromArchive === undefined && holdsNoEarlierTeam(root);
+  const freshBootstrap = newTeam || (placed !== null && hasRetiredTeamConfig(actionHome, teamIdOf(root), root) && holdsNoEarlierTeam(root, true));
+  if (placedGranted && !placedGrant()) {
+    refuse(io, json, 'init', { id: 'init.approval-refused', message: 'the placed-seat grant or its holder changed while planning the team', repair: null });
+    return 1;
+  }
   mkdirSync(dirname(path), { recursive: true });
   const added = exclude(root);
   if (target.kind === 'registry') {
@@ -653,17 +717,28 @@ export async function runInit(
     first = first.replaceAll(TEAM_FILE, 'the team record').replace('Edit it, then run team up.', 'Edit it with team config, then run team up.');
   }
   const into = target.kind === 'registry' ? 'into the registry' : `as ${TEAM_FILE}`;
-  logLine(dirname(path), 'init', describeCaller(caller), `${restored ? 'restored the copy this machine stored' : what} ${into}; excluded ${pluralCount(added.length, 'path')}`);
+  logLine(dirname(path), 'init', describeCaller(actor), `${restored ? 'restored the copy this machine stored' : what} ${into}; excluded ${pluralCount(added.length, 'path')}`);
   // The registry is where the user-level state lives: the home the shipped command names, or the
   // one a test hands in. A caller that names neither leaves the machine's registry alone.
   const registryHome = sources.registryHome ?? home;
   if (registryHome !== undefined) {
     const written = readTeamConfig(root, { home: registryHome, checkOnly: true });
     if (written.ok) {
-      const unrecorded = noteTeam(registryHome, root, written.team, 'defined', describeCaller(caller));
+      const protectedHash = freshBootstrap && placed !== null && devOwnerLine !== null && machineLocalFast(actionHome)?.on === true
+        ? bootstrapProtectedHash(written.root, text) : null;
+      const unrecorded = noteTeam(registryHome, root, written.team, 'defined', describeCaller(actor),
+        protectedHash !== null && placed !== null ? { bootstrap: { agent: placed.agent, protectedHash } } : {});
       if (unrecorded) {
         if (json) notes.push(unrecorded);
         else io.stderr(`team init: ${unrecorded}\n`);
+      }
+      if (newTeam) {
+        const dark = startNewTeamFloor(written.root, registryHome, sources.now);
+        logLine(dirname(path), 'init', describeCaller(actor), dark ?? 'the new team starts on at-least-once delivery');
+        if (dark !== null) {
+          if (json) notes.push(dark);
+          else io.stderr(`team init: ${dark}\n`);
+        }
       }
     }
   }

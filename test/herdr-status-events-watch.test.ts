@@ -8,6 +8,9 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { verifiedOf } from '../src/approve/approval.ts';
+import { waitingAlarms } from '../src/alarms/outbox.ts';
+import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
+import { signRecord } from '../src/send/record.ts';
 import { readEvents, verifySignedEvent } from '../src/bus/log.ts';
 import { runWatch, type WatchSources } from '../src/commands/watch.ts';
 import { withHostedLoop } from './helpers/hosted-watch.ts';
@@ -18,6 +21,7 @@ import type { HerdrAgent } from '../src/herdr.ts';
 import type { Live } from '../src/status/compare.ts';
 import { createSeatStatusEngine, type StatusSource, type StatusTarget } from '../src/watch/status-events.ts';
 import { testIo } from './helpers.ts';
+import { codexChoiceFrame } from './helpers/codex-limit-choice.ts';
 
 const TEAM = `format: 1
 entity: floor
@@ -76,14 +80,14 @@ const PANES: Record<string, string> = {
 
 const fine = { loadPerCore: 1, memoryFree: 50, diskFree: 200e9, swapTotal: 9e9, swapFree: 8e9, swapUsed: 1e9 };
 
-type Fixture = { base: string; root: string; home: string; file: string; team: TeamFile };
+type Fixture = { base: string; root: string; home: string; file: string; team: TeamFile; text: string };
 
 const made: string[] = [];
 afterEach(() => {
   for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function makeFixture(): Fixture {
+function makeFixture(text = TEAM): Fixture {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'team-status-events-watch-')));
   made.push(base);
   const root = join(base, 'acme');
@@ -92,10 +96,10 @@ function makeFixture(): Fixture {
   mkdirSync(home, { recursive: true });
   execSync('git init -q -b main', { cwd: root, stdio: 'ignore' });
   const file = join(root, '.agents', 'team.yaml');
-  writeFileSync(file, TEAM);
-  const parsed = validateTeamFile(TEAM);
+  writeFileSync(file, text);
+  const parsed = validateTeamFile(text);
   if (!parsed.ok) throw new Error(JSON.stringify(parsed.errors));
-  return { base, root, home, file, team: parsed.team };
+  return { base, root, home, file, team: parsed.team, text };
 }
 
 /** One live scene: the named seats at the given herdr statuses, in their fixed panes. */
@@ -124,7 +128,7 @@ function watchSources(fixture: Fixture, scenes: Live[], statusSource: StatusSour
   return withHostedLoop({
     live: () => scenes[Math.min(index, scenes.length - 1)]!,
     machine: () => fine,
-    standing: (root) => verifiedOf(fixture.team, TEAM, root),
+    standing: (root) => verifiedOf(fixture.team, fixture.text, root),
     readChecks: () => [],
     screen: () => '',
     status: () => 'idle',
@@ -161,6 +165,85 @@ function readLog(fixture: Fixture) {
 }
 
 describe('the watch pass raises seat status events', () => {
+  test('the hosted watch types nothing at a proven Codex seat\'s rate-limit model chooser', async () => {
+    // The seat's pane is proven its own, as the removed auto-answer required: the watch still
+    // presses no key. The chooser is the lead's to answer (test/blocked-prompt-notice.test.ts).
+    const from = TEAM.indexOf('  - name: worker-1');
+    const to = TEAM.indexOf('  - name: worker-2');
+    const fixture = makeFixture(TEAM.slice(0, from) + `  - name: worker-1
+    role: builder
+    cli: codex
+    vendor: openai
+    model: GPT Sol
+    version: "6.2"
+    launch: codex
+` + TEAM.slice(to));
+    const session = fixture.team.session;
+    const pane = 'w2:p1';
+    const live = scene({ 'crew-lead': 'idle', 'worker-1': 'blocked' });
+    live.agents[1]!.agent = 'codex';
+    live.screens[pane] = codexChoiceFrame(1);
+    updateState(join(fixture.root, '.agents'), (state) => {
+      const current = (state.sessions[session] ??= emptySession());
+      current.seats['worker-1'] = {
+        pane, stage: 'ready', pane_shell: 100, pane_shell_start: 10,
+        launched: { shell: 100, cli: [101], cli_start: [11] },
+      };
+    });
+    const typed: string[] = [];
+    const sources = watchSources(fixture, [live], {
+      waitStatus: async () => ({ outcome: 'timeout', at: 0 }),
+    }, typed, []);
+    sources.screen = () => live.screens[pane]!;
+    sources.keyOwner = {
+      agents: () => [{ name: 'worker-1', pane }],
+      processes: () => ({ shell: 100, foreground: [101] }),
+      processStart: (pid) => pid === 100 ? 10 : pid === 101 ? 11 : null,
+    };
+    sources.sendKey = (target, key) => { typed.push(`${target} ${key}`); return true; };
+    sources.typedWake = async (target) => { typed.push(`${target} wake`); return { delivered: false } as never; };
+    sources.clearWakeLine = async (target) => { typed.push(`${target} clear`); return null; };
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runWatch(['--file', fixture.file], io, sources), io.err).toBe(0);
+    expect(typed.filter((line) => line.startsWith(`${pane} `))).toEqual([]);
+    expect(io.out + io.err).not.toContain('kept its current Codex model');
+  });
+
+  test('a fresh quota frame prevents a due idle alarm before a token mark exists', async () => {
+    const fixture = makeFixture();
+    const session = fixture.team.session;
+    upsertTeam(fixture.home, teamIdOf(fixture.root), {
+      project: fixture.team.project, entity: 'floor', root: fixture.root, session, lifecycle: 'running',
+      roster: [{ seat: 'crew-lead', agent: 'agt_crewlead0000', role: 'coordinator', leads: true }],
+    });
+    let clock = Date.parse('2026-10-19T05:00:00Z');
+    const mailbox = join(fixture.root, '.agents', 'send-drops', session, 'worker-1');
+    const id = '0bdee753-30e2-4c7f-bdc8-3d3cd54a233f';
+    mkdirSync(mailbox, { recursive: true });
+    writeFileSync(join(mailbox, id), JSON.stringify(signRecord({
+      kind: 'message', id, root: fixture.root, session, to: 'worker-1', to_id: null,
+      from: 'crew-lead', from_id: null, at: new Date(clock).toISOString(),
+      body: 'A task waits.', rule: 'test', thread: id,
+    }, fixture.home, { stamp: false })));
+    const idle = scene({ 'crew-lead': 'idle', 'worker-1': 'idle' });
+    const quota = scene({ 'crew-lead': 'idle', 'worker-1': 'idle' });
+    quota.screens['w2:p1'] = 'Usage limit reached';
+    const sources = watchSources(fixture, [idle, quota], {
+      waitStatus: async () => ({ outcome: 'timeout', at: 0 }),
+    }, [], []);
+    const wait = sources.wait!;
+    sources.now = () => new Date(clock);
+    sources.wait = async (seconds, signal) => {
+      clock += (fixture.team.watch.teamIdle + 1) * 1000;
+      return wait(seconds, signal);
+    };
+
+    const io = testIo(fixture.root, { kind: 'owner' });
+    expect(await runWatch(['--file', fixture.file], io, sources), io.err).toBe(0);
+    const alarms = waitingAlarms(fixture.home).filter((alarm) => alarm.payload.id.startsWith('evt-team-idle-'));
+    expect(alarms.some((alarm) => alarm.payload.text.includes('worker-1 (unread mail)'))).toBe(false);
+  });
+
   test('blocked then working raise seat.at-prompt and seat.unblocked, signed, and only for that seat', async () => {
     const fixture = makeFixture();
     const typed: string[] = [];

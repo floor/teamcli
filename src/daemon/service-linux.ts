@@ -253,12 +253,36 @@ function commandPath(value: string | undefined): string | null {
 /** The manager's active states in which a unit still has, or is about to have, a process. */
 const LIVE_STATES = new Set(['active', 'activating', 'deactivating', 'reloading']);
 
-export function linuxServiceManager(options: ServiceManagerOptions = {}): ServiceManager {
+/** The login manager's per-UID runtime directory, independent of the seat's environment. */
+function accountUserRuntime(uid: number): string | null {
+  const path = `/run/user/${uid}`;
+  try {
+    const dir = lstatSync(path);
+    const bus = lstatSync(join(path, 'bus'));
+    return dir.isDirectory() && dir.uid === uid && bus.isSocket() && bus.uid === uid ? path : null;
+  } catch {
+    return null;
+  }
+}
+
+export function linuxServiceManager(options: ServiceManagerOptions & { userRuntime?: (uid: number) => string | null } = {}): ServiceManager {
   const run = options.runner ?? realServiceRunner;
   const sleep = options.sleep ?? realServiceSleep;
   const uid = options.uid ?? (typeof process.getuid === 'function' ? process.getuid() : 0);
   const runtime = retainedRuntime(uid);
-  const systemctl = (...args: string[]): ServiceRunResult => run('systemctl', ['--user', ...args]);
+  const userRuntime = options.userRuntime ?? accountUserRuntime;
+  const systemctl = (...args: string[]): ServiceRunResult => {
+    const dir = userRuntime(uid);
+    return run('systemctl', ['--user', ...args], {
+      ...(dir === null ? {} : { env: {
+        ...process.env,
+        XDG_RUNTIME_DIR: dir,
+        DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(dir, 'bus')}`,
+      } }),
+      // Give the installed unit's 20-second stop window time to finish.
+      ...(args[0] === 'restart' ? { timeoutMs: 30_000 } : {}),
+    });
+  };
 
   let cachedAccountHome: string | undefined =
     options.accountHome !== undefined && options.accountHome !== '' && options.accountHome.startsWith('/')
@@ -488,6 +512,38 @@ export function linuxServiceManager(options: ServiceManagerOptions = {}): Servic
       });
     },
 
+    refreshRuntime(home, program): ServiceInstallResult {
+      const label = labelFor(home);
+      if (label === null) return accountUnreadInstall();
+      const path = unitPathFor(home, label);
+      const reload = () => systemctl('daemon-reload');
+      const offer = (): ServiceRunResult => {
+        const loaded = reload();
+        return loaded.status === 0 ? systemctl('restart', `${label}.service`) : loaded;
+      };
+      return installUnit({
+        home, program, path, runtime, wordsOf: execStartWords, namesAuthorization,
+        text: (words) => unitText(home, words, program.path),
+        refresh: {
+          replaceEntry: ({ text, words }, entry) => {
+            const previous = `ExecStart=${words.map(quoteWord).join(' ')}`;
+            const lines = text.split('\n');
+            const at = lines.indexOf(previous);
+            if (at < 0 || lines.lastIndexOf(previous) !== at) return null;
+            const next = [...words];
+            next[1] = entry;
+            lines[at] = `ExecStart=${next.map(quoteWord).join(' ')}`;
+            const updated = lines.join('\n');
+            const parsed = execStartWords(updated);
+            return parsed?.length === next.length && parsed.every((word, i) => word === next[i]) ? updated : null;
+          },
+          reloadAfterRefusal: reload,
+        },
+        firstOffer: offer,
+        commands: { stop: () => { systemctl('stop', `${label}.service`); }, load: offer, removeWritten: () => {} },
+      });
+    },
+
     uninstall(home): ServiceUninstallResult {
       const label = labelFor(home);
       if (label === null) return accountUnreadUninstall();
@@ -509,16 +565,11 @@ export function linuxServiceManager(options: ServiceManagerOptions = {}): Servic
       const label = labelFor(home);
       if (label === null) return accountUnreadRestart();
       const path = unitPathFor(home, label);
-      const commands = commandsFor(label, path);
-      // The held job is stopped first and the installed unit is offered with the install's own
-      // bounded, growing patience: a refusal while the stop is still finishing is not a verdict
-      // on the unit.
+      // Let the manager order the stop and start in one job. No unit reload or enable
+      // is needed for an installed unit, and a refused request is not retried as another restart.
       return restartUnit({
         path,
-        offer: () => {
-          commands.stop();
-          return commands.load();
-        },
+        offer: () => systemctl('restart', `${label}.service`),
       });
     },
   };

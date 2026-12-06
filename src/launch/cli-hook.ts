@@ -20,8 +20,11 @@
 // (`supportsCliHook`). Nothing under the owner's CLI home is read or written: the settings file
 // is one this run names on the seat's launch line, and the hooks take nothing from the CLI's
 // stdin — no session id, no transcript path, no environment.
-import { claudeRouteEnv, routedSettingsText } from '../settings/claude-auth.ts';
-import { shippedClaudeSettings } from '../launchers/shipped.ts';
+import { guardHookProblem, guardProblemWords } from './guard-check.ts';
+import { logLine } from '../log.ts';
+import { ANTHROPIC_ENDPOINT, PROVIDER_SWITCHES, claudeRouteEnv, routedSettingsText } from '../settings/claude-auth.ts';
+import { claudeProviderEnv, shippedClaudeSettings } from '../launchers/shipped.ts';
+import { launchAccountFor } from '../launchers/accounts.ts';
 import { claudeDesktopDeny, claudeDesktopSettings } from './desktop-control.ts';
 import { closeSync, constants, lstatSync, readFileSync, readSync, realpathSync, type Stats } from 'node:fs';
 import { fchmodSync, lutimesSync, mkdirSync, openSync, renameSync, unlinkSync, writeSync } from '../host/guarded-fs.ts';
@@ -31,7 +34,9 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SEAT_NAME } from '../file/sections/seats.ts';
 import { inboundPolicyOf, wrapperInboundOf, type CrossSessionInbound } from './declaration.ts';
-import { stableHookPath } from '../daemon/runtime-entry.ts';
+import { namesRuntimeCopy, stableHookPath } from '../daemon/runtime-entry.ts';
+export { namesRuntimeCopy } from '../daemon/runtime-entry.ts';
+import { installSeatProgram, seatRunner } from './seat-program.ts';
 import type { CliHookReading } from '../labels/state.ts';
 import { cliWordList, profileFor, shellQuote, supportsCliHook } from '../profiles/profile.ts';
 import { STATE_FILE, emptySession, readState, updateState } from '../state.ts';
@@ -63,9 +68,15 @@ export type CliHookSeat = {
   /** The seat's shipped launcher and role, when it has them: a read-only seat on the claude-code
    *  launcher gets its sandbox and denials in this same settings file, since the CLI reads one. */
   launcher?: string;
+  vendor?: string;
+  account?: string;
+  model?: string;
+  /** A running seat keeps the non-secret provider route it launched with during hook refresh. */
+  providerEnv?: Record<string, string>;
   role?: string;
   /** The seat's own `access`, over its role's default (shipped launchers). */
   access?: 'read' | 'write';
+  permissionMode?: 'default' | 'bypass';
   /** The seat's resolved `desktop_control`. Only false writes the deny rules for the computer-use,
    *  browser-control and claude.ai connector MCP tools into the seat's settings file. */
   desktopControl?: boolean;
@@ -265,8 +276,9 @@ export function hookRunnerFor(here: string, home: string = homedir()): string | 
 }
 
 /** This install's own CLI entry for a hook command. */
-function cliRunner(): string | null {
-  return hookRunnerFor(fileURLToPath(import.meta.url));
+function cliRunner(home = homedir()): string | null {
+  const runner = seatRunner(home);
+  return `${shellQuote(runner.command)} ${shellQuote(runner.entry)}`;
 }
 
 /**
@@ -642,13 +654,6 @@ function settingsBefore(path: string): {
   return { text, word: wordIn(text), mode: held.mode & 0o777, atime: held.atime, mtime: held.mtime };
 }
 
-/** Whether one path lies inside a retained daemon runtime copy: a `daemon-runtime/<64-hex>`
- *  folder. A command naming one is the command a later install may remove, so a refresh never
- *  writes another one, and `team check` names the files that still hold one. */
-export function namesRuntimeCopy(path: string): boolean {
-  return /(^|[\\/])daemon-runtime[\\/][0-9a-f]{64}(?=[\\/]|$)/.test(path);
-}
-
 /** This build's CLI entry, the file a hook command this process writes would name. */
 function ownEntry(): string {
   const here = fileURLToPath(import.meta.url);
@@ -727,6 +732,8 @@ export function restorePresenceBinding(
   }
 }
 
+type HookContext = CommandGuardContext & { entity?: string | null };
+
 /** Installs one settings file per planned seat. Returns the settings path of every seat whose
  *  file landed; a seat that failed is absent, and its launch goes without the flag. A claude-code
  *  seat's file also carries the PreToolUse command guard when the caller hands the context the
@@ -749,10 +756,53 @@ export function installCliHooks(
   dir: string,
   session: string,
   seats: readonly CliHookSeat[],
-  guard?: CommandGuardContext,
+  guard?: HookContext,
   root: string = dirname(dir),
   /** The CLI a hook command runs; see `cliHookSettings`. Callers leave it to this build. */
   runner?: string | null,
+  /** Where the run's own output takes a line: a Claude Code seat whose file landed without the
+   *  current command guard is said there and in the team log, never left silent. */
+  say?: (line: string) => void,
+): Record<string, string> {
+  const landed = writeCliHooks(dir, session, seats, guard, root, runner);
+  if (guard !== undefined) sayUnguarded(dir, seats, landed, guard.home, say);
+  // Every launch path comes through here. A seat this run starts without the route, and whose
+  // file was not rewritten (a CLI with no generated file, a line with its own settings), must not
+  // leave the route behind in the file an earlier declaration wrote.
+  dropClaudeRoutes(dir, session, seats
+    .filter((seat) => seat.fresh === true && seat.human !== true && seat.claudeRoute !== true && landed[seat.name] === undefined)
+    .map((seat) => seat.name));
+  return landed;
+}
+
+/** Every Claude Code seat whose freshly written settings file does not run the current command
+ *  guard (src/launch/guard-check.ts) — a launch whose guard path could not be named writes none —
+ *  is said in the team log and on the run's output, never left silent. */
+export function sayUnguarded(
+  dir: string,
+  seats: readonly { name: string; cli: string }[],
+  landed: Readonly<Record<string, string>>,
+  home: string,
+  say?: (line: string) => void,
+): void {
+  for (const seat of seats) {
+    const path = landed[seat.name];
+    if (path === undefined || seat.cli !== 'claude-code') continue;
+    const problem = guardHookProblem(path, home);
+    if (problem === null) continue;
+    const line = guardProblemWords(seat.name, problem);
+    logLine(dir, 'launch', seat.name, line);
+    say?.(line);
+  }
+}
+
+function writeCliHooks(
+  dir: string,
+  session: string,
+  seats: readonly CliHookSeat[],
+  guard: HookContext | undefined,
+  root: string,
+  runner: string | null | undefined,
 ): Record<string, string> {
   const planned = plannedCliHooks(dir, session, seats);
   if (Object.keys(planned).length === 0) return {};
@@ -764,7 +814,8 @@ export function installCliHooks(
   if (!hooksFoldersFor(dir, folder).every((each) => ensureFolder(each)) || !ensureFolder(join(dir, 'seat-state'))
     || !ensureFolder(states)) return {};
   const guarded = guard !== undefined && commandGuardAvailable();
-  const cli = runner === undefined ? cliRunner() : runner;
+  const home = guard?.home ?? homedir();
+  const cli = runner === undefined ? (installSeatProgram(home) ? cliRunner(home) : null) : runner;
   const launches = new Map(seats.map((seat) => [seat.name, seat.launch]));
   const byName = new Map(seats.map((seat) => [seat.name, seat]));
   const landed: Record<string, string> = {};
@@ -785,15 +836,21 @@ export function installCliHooks(
       : presenceBindingAt(dir, session, seat);
     const presence = binding === null ? undefined : { dir, session, seat, binding };
     const base = cliHookSettings(statePath, drops, command, inbound, presence, cli);
-    const shipped = shippedClaudeSettings(byName.get(seat)?.launcher, byName.get(seat)?.role, byName.get(seat)?.access);
+    const shipped = shippedClaudeSettings(byName.get(seat)?.launcher, byName.get(seat)?.role, byName.get(seat)?.access, byName.get(seat)?.permissionMode);
     // A seat whose `desktop_control` is set false is denied the computer-use, browser-control and
     // claude.ai connector MCP tools in this same file: the CLI reads one --settings.
     const claude = byName.get(seat)?.cli === 'claude-code';
     const deny = claude ? claudeDesktopDeny(byName.get(seat)?.desktopControl) : [];
     const denied = withDeny(shipped, deny);
+    const declaration = byName.get(seat);
+    const account = guard !== undefined && declaration?.launcher === 'claude-code'
+      && declaration.vendor !== undefined && declaration.vendor !== 'anthropic'
+      ? launchAccountFor(guard.home, guard.entity, declaration.account, declaration.vendor) : null;
+    const provider = declaration?.providerEnv ?? (account === null ? undefined : claudeProviderEnv(account, declaration?.model));
+    const env = declaration?.claudeRoute === true ? claudeRouteEnv() : provider;
     const off = {
-      ...(claude ? claudeDesktopSettings(byName.get(seat)?.desktopControl) : {}),
-      ...(claude && byName.get(seat)?.claudeRoute === true ? { env: claudeRouteEnv() } : {}),
+      ...(claude ? claudeDesktopSettings(declaration?.desktopControl) : {}),
+      ...(claude && env !== undefined ? { env } : {}),
     };
     const extra = Object.keys(off).length === 0 ? denied : { ...(denied ?? {}), ...off };
     const text = extra === undefined ? base : `${JSON.stringify({ ...extra, ...(JSON.parse(base) as Record<string, unknown>) }, null, 2)}\n`;
@@ -810,6 +867,67 @@ function withDeny(settings: Record<string, unknown> | undefined, deny: readonly 
   const permissions = (settings?.permissions ?? {}) as Record<string, unknown>;
   const held = Array.isArray(permissions.deny) ? (permissions.deny as string[]) : [];
   return { ...(settings ?? {}), permissions: { ...permissions, deny: [...new Set([...held, ...deny])] } };
+}
+
+/** The seat's generated settings file as it stands now, and the call that puts it back: its bytes,
+ *  its times (a launch reads them as the declaration's), or its absence. False when a file this
+ *  writer cannot read whole stands there, or the put-back could not be written. */
+export function holdSeatSettings(dir: string, session: string, seat: string): () => boolean {
+  const path = cliHookSettingsPath(dir, session, seat);
+  if (path === null) return () => true;
+  const absent = lstatOrNull(path) === null;
+  const held = absent ? null : settingsBefore(path);
+  return () => {
+    if (absent) {
+      if (lstatOrNull(path) === null) return true;
+      try {
+        unlinkSync(path);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    if (held === null || !writeSettings(path, held.text)) return false;
+    try {
+      lutimesSync(path, held.atime, held.mtime);
+    } catch {
+      // The bytes are back; only the declaration time moved.
+    }
+    return true;
+  };
+}
+
+/** Takes the direct Claude route out of the settings files a seat no longer launches with. Only
+ *  the variables TeamCLI's route wrote go, and only from a file holding that whole route: any
+ *  other `env` entry and every other word stay. The file's times stay too (`writeSettings`). False
+ *  only when a file that holds the route could not be rewritten. */
+export function dropClaudeRoute(dir: string, session: string, seat: string): boolean {
+  const paths = new Set([cliHookSettingsPath(dir, session, seat), cliHookLegacySettingsPath(dir, session, seat)]);
+  let dropped = true;
+  for (const path of paths) {
+    if (path === null || lstatOrNull(path) === null) continue;
+    const held = settingsBefore(path);
+    if (held === null) {
+      dropped = false;
+      continue;
+    }
+    if (!routedSettingsText(held.text)) continue;
+    const document = JSON.parse(held.text) as Record<string, unknown>;
+    const route = claudeRouteEnv();
+    const left = Object.entries(document.env as Record<string, unknown>).filter(([name]) => !(name in route));
+    if (left.length === 0) delete document.env;
+    else document.env = Object.fromEntries(left);
+    if (!writeSettings(path, `${JSON.stringify(document, null, 2)}\n`)) dropped = false;
+  }
+  return dropped;
+}
+
+/** `dropClaudeRoute` for several seats; a file that could not be rewritten is said in the log. */
+export function dropClaudeRoutes(dir: string, session: string, seats: readonly string[]): void {
+  for (const seat of seats) {
+    if (dropClaudeRoute(dir, session, seat)) continue;
+    logLine(dir, 'launch', 'team', `${seat}: its settings file still holds the Claude route and could not be rewritten`);
+  }
 }
 
 /** What one no-restart refresh did, per seat it looked at. A seat is in exactly one list, and a
@@ -829,6 +947,31 @@ export type CliHookRefresh = {
    *  path into the files would name the very copy a later install may remove. */
   refused?: string;
 };
+
+/** Preserve only the non-secret words written by our provider settings on a live refresh. */
+function priorProviderEnv(text: string): Record<string, string> | undefined {
+  let value: Record<string, unknown> | undefined;
+  try {
+    value = (JSON.parse(text) as { env?: Record<string, unknown> } | null)?.env;
+  } catch {
+    return undefined;
+  }
+  if (typeof value?.ANTHROPIC_BASE_URL !== 'string' || value.ANTHROPIC_BASE_URL === ANTHROPIC_ENDPOINT
+    || typeof value.ANTHROPIC_MODEL !== 'string' || value.ANTHROPIC_API_KEY !== ''
+    || value.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST !== '') return undefined;
+  const keys = [
+    'ANTHROPIC_BASE_URL', 'ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL',
+    'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL', 'ANTHROPIC_DEFAULT_FABLE_MODEL',
+    'CLAUDE_CODE_SUBAGENT_MODEL',
+  ];
+  const models = Object.fromEntries(keys.flatMap((key) => typeof value[key] === 'string' ? [[key, value[key]]] : []));
+  return {
+    ...models,
+    ANTHROPIC_API_KEY: '', CLAUDE_CODE_OAUTH_TOKEN: '', CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: '',
+    ...Object.fromEntries(PROVIDER_SWITCHES.map((name) => [name, ''])),
+    ENABLE_TOOL_SEARCH: 'false', CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: '1',
+  };
+}
 
 /**
  * Rewrites the hook settings file of a running seat without launching or closing anything: the
@@ -868,9 +1011,12 @@ export function refreshCliHooks(
   if (running.length === 0) return result;
   // A running seat keeps the route its file was launched with: a refresh that dropped it would let
   // a lower settings file route the token elsewhere when the CLI reloads its settings.
-  const landed = installCliHooks(dir, session, running.map((seat) => ({
-    ...seat, fresh: false, claudeRoute: seat.claudeRoute ?? routedSettingsText(prior.get(seat.name)!.text),
-  })), guard, root);
+  const landed = installCliHooks(dir, session, running.map((seat) => {
+    const text = prior.get(seat.name)!.text;
+    const providerEnv = priorProviderEnv(text);
+    return { ...seat, fresh: false, claudeRoute: seat.claudeRoute ?? routedSettingsText(text),
+      ...(providerEnv === undefined ? {} : { providerEnv }) };
+  }), guard, root);
   for (const seat of running) {
     const before = prior.get(seat.name)!;
     const path = landed[seat.name];

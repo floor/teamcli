@@ -22,6 +22,7 @@ const FIXTURES = join(import.meta.dir, 'fixtures', 'antigravity', '1.4.12');
 const FIXTURES_142 = join(import.meta.dir, 'fixtures', 'antigravity', '1.4.2');
 const FIXTURES_1216 = join(import.meta.dir, 'fixtures', 'antigravity', '1.2.16');
 const IDLE = readFileSync(join(FIXTURES, 'idle.txt'), 'utf8');
+const BACKGROUND_TASKS_IDLE = readFileSync(join(import.meta.dir, 'fixtures', 'antigravity', 'background-tasks-idle.txt'), 'utf8');
 const IDLE_COMPACTED = readFileSync(join(FIXTURES, 'idle-compacted.txt'), 'utf8');
 const WORKING = readFileSync(join(FIXTURES, 'working-synthetic.txt'), 'utf8');
 const EXIT_UNSENT = readFileSync(join(FIXTURES, 'exit-completion-unsent.txt'), 'utf8');
@@ -168,6 +169,56 @@ describe('the 1.4.12 frames the wake reads back', () => {
 });
 
 describe('the antigravity typed wake: the profile’s own screens gate the keys', () => {
+  test('a task panel leaves an empty composer ready for a wake', async () => {
+    expect(readScreen('antigravity', BACKGROUND_TASKS_IDLE).kind).toBe('idle');
+    const oneTask = BACKGROUND_TASKS_IDLE.replace('  ● [13:35:46] project report running\n', '').replace('2 task(s)', '1 task(s)');
+    expect(readScreen('antigravity', oneTask).kind).toBe('idle');
+    const active = BACKGROUND_TASKS_IDLE.replace('? for shortcuts', 'esc to cancel');
+    expect(readScreen('antigravity', active).kind).toBe('working');
+    const pane = wakeFake((_read, enters) => (enters > 0 ? active : BACKGROUND_TASKS_IDLE));
+    const out = await deliverTypedWake(pane.host, 'pane-1', LINE, 'antigravity', FAST);
+    expect(out).toMatchObject({ delivered: true, typed: true, tries: 1 });
+    expect(pane.prompts).toEqual([LINE]);
+    expect(pane.typed).toEqual([]);
+    expect(pane.keys).toEqual([]);
+  });
+
+  test('a draft with the 2 task(s) shortcuts footer is unsent and receives no wake keys', async () => {
+    const draft = BACKGROUND_TASKS_IDLE.replace(/^>$/m, '> a draft');
+    expect(readBox('antigravity', draft)).toMatchObject({ first: 'a draft', rows: [] });
+    expect(readBox('antigravity', draft.replace('? for shortcuts', 'esc to cancel'))).toMatchObject({ first: 'a draft', rows: [] });
+    expect(readScreen('antigravity', draft, { working: 'cluster' }).kind).toBe('unsent');
+    const pane = wakeFake(() => draft);
+    const out = await deliverTypedWake(pane.host, 'pane-1', LINE, 'antigravity', FAST);
+    expect(out).toMatchObject({ delivered: false, typed: false, tries: 0 });
+    expect([...pane.prompts, ...pane.typed, ...pane.keys]).toEqual([]);
+    expect(pane.enters).toBe(0);
+  });
+
+  test('a completed task row above a running row leaves the composer unknown', async () => {
+    const mixed = BACKGROUND_TASKS_IDLE.replace('project check running', 'project check completed');
+    expect(readScreen('antigravity', mixed, { working: 'cluster' }).kind).toBe('unknown');
+    expect(readBox('antigravity', mixed)).toBeNull();
+    const pane = wakeFake(() => mixed);
+    const out = await deliverTypedWake(pane.host, 'pane-1', LINE, 'antigravity', { ...FAST, rereadMs: 1 });
+    expect(out).toMatchObject({ delivered: false, typed: false, tries: 0 });
+    expect([...pane.prompts, ...pane.typed, ...pane.keys]).toEqual([]);
+    expect(pane.enters).toBe(0);
+  });
+
+  test('a foreground turn or an unproven task panel blocks the wake', async () => {
+    const active = BACKGROUND_TASKS_IDLE.replace('? for shortcuts', 'esc to cancel');
+    const unproven = BACKGROUND_TASKS_IDLE.replace('project check running', 'unrelated transcript row');
+    expect(readScreen('antigravity', unproven).kind).toBe('unknown');
+    for (const screen of [active, unproven]) {
+      const pane = wakeFake(() => screen);
+      const out = await deliverTypedWake(pane.host, 'pane-1', LINE, 'antigravity', { ...FAST, rereadMs: 1 });
+      expect(out).toMatchObject({ delivered: false, typed: false, tries: 0 });
+      expect([...pane.prompts, ...pane.typed, ...pane.keys]).toEqual([]);
+      expect(pane.enters).toBe(0);
+    }
+  });
+
   test('two idle reads, one line, one Enter on the captured frames: the spinner row is the delivery', async () => {
     const pane = wakeFake((read, enters, typed) => (enters > 0 ? WORKING : read < 2 ? IDLE : holding(typed[typed.length - 1] ?? '')));
     const out = await deliverTypedWake(pane.host, 'pane-1', LINE, 'antigravity', FAST);

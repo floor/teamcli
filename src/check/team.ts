@@ -1,3 +1,4 @@
+import { modelCatalogueFor, readModelCatalogue, type ModelCatalogue } from '../config/model-catalogue.ts';
 // Bare `team check`: one answer to "is anything wrong with this team that someone should act on",
 // for the callers who may see it — the owner, a seat of the team, and a pane the team's approved
 // file names (design note §3, §4). It needs no git, it reads, and it changes nothing. The owner's
@@ -14,6 +15,12 @@
 // and a caller that does not pass as one of the three gets one fixed sentence and nothing else,
 // whatever failed underneath — a loader error, a refused standing, herdr's silence, an aimed flag
 // and every caller detail among them (the two-phase rule, §4).
+import { guardProblemsOf, missingTurnHookFiles, seatSettingsPath } from '../launch/guard-check.ts';
+import { proveCodexFolder } from '../launch/codex-folder.ts';
+import { freshFolderTrustChoice } from '../launch/fresh-folder-trust.ts';
+import { pretrustModeOf } from '../policy/first-minute.ts';
+import { missingInboxFiles } from './inbox-program.ts';
+import { cliHookLegacySettingsPath, cliHookSettingsPath } from '../launch/cli-hook.ts';
 import { existsSync, readdirSync, readSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, isAbsolute, relative, resolve } from 'node:path';
@@ -51,13 +58,14 @@ import { hostedWatchCheckNotes, hostedWatchDifferences, hostedWatchRunning, pane
 import { currentTeam } from '../file/current.ts';
 import { leftoverDifferences, leftoverNote } from '../file/team-config.ts';
 import { declaredModel } from '../file/model.ts';
+import { retiredModelDeclaration } from '../profiles/model-retirements.ts';
 import { isParseError, TEAM_FILE } from '../file/load.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import { isLeadSeat, relaunchRepair } from '../file/sections/lead.ts';
 import { displayAgent, labelPersona, LEAD_NAME, seatNickname, workspaceLabel } from '../file/sections/seats.ts';
 import { inboxRegistration } from '../mcp/register.ts';
 import type { LoadResult, Problem, Seat, TeamFile } from '../file/types.ts';
-import { agentList, hasCustomHerdrRun, foregroundArgv0, PANE_WINDOW, paneProcesses, paneProcessesOf, paneProcessInfo, paneRead, reportDisplayAgent, sessionList, sessionRunning, SIDEBAR_TTL_CAP_MS, workspaceList, workspacePanes, workspaceRename, type PaneProcesses } from '../herdr.ts';
+import { agentList, hasCustomHerdrRun, foregroundArgv0, PANE_WINDOW, paneProcesses, paneProcessesOf, paneProcessInfo, paneRead, reportDisplayAgent, sessionList, sessionRunning, SIDEBAR_TTL_CAP_MS, workspaceList, workspacePanes, workspaceRename, paneCwd, type PaneProcesses } from '../herdr.ts';
 import { sidebarPolicy } from '../settings/sidebar-policy.ts';
 import type { Io } from '../io.ts';
 import { GENERAL_BRIEF_SHA256, briefBindingOf, currentBriefClaim, generalBriefRecord } from '../launch/general-brief.ts';
@@ -68,6 +76,8 @@ import { logLine } from '../log.ts';
 import { resolveLobby } from '../lobby/gate.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
 import { ownStartFolderProblem, placedStartFolders, seatCwdRefusal } from '../worktree/place.ts';
+import { orphanLine, orphanRepair, seatPaneLine, seatPaneRepair } from '../launch/orphan-panes.ts';
+import { declaredOrphanSeats, teamSeatReading, teamPlaces } from '../launch/orphan-records.ts';
 import { listUnread } from '../mcp/inbox.ts';
 import {
   collapseNotes,
@@ -111,8 +121,10 @@ import { continuityIdsOf, continuitySessionOf, recordedSeatContinuity } from '..
 import { byName, ofTeam, projectIdOf, ProjectsError, readProjects } from '../registry/projects.ts';
 import { nicknameTakenNotes } from '../registry/names.ts';
 import { getTeam, readTeams, teamIdOf, TeamsError } from '../registry/teams.ts';
+import { localLeadSigner } from '../remote-main/lead-client.ts';
+import { knownRemoteTeams, LEAD_ROUTE_NOT_CONFIGURED } from '../remote-main/route.ts';
 import { readRecord, recordHolds, receiptFile, receiptHolds, verifyRecord } from '../send/record.ts';
-import { defaultSocketsDirs } from '../send/address.ts';
+import { defaultSocketsDirs, seatSocketDirs } from '../send/address.ts';
 import { deliveryChainOf } from '../send/delivery.ts';
 import { launchWords, socketEligible } from '../send/inbound.ts';
 import { SOCKET_SEND } from '../send/uds.ts';
@@ -129,7 +141,8 @@ import {
 } from '../settings/inherit.ts';
 import { deliveryOrder, resolveOrderSetting } from '../settings/resolve.ts';
 import { emptySession, liveHold, pidAlive, readState, recordedStartFolder, seatOfFile, updateState, type SeatState, type SessionState, type State } from '../state.ts';
-import { compare, orderAndAnnotateDifferences, paneShowsSeat, seatRecordsOf, socketLegOf, type Difference, type Live } from '../status/compare.ts';
+import { limitContextOf } from '../quota/limit-reset.ts';
+import { compare, leadDriftRepair, orderAndAnnotateDifferences, paneShowsSeat, seatRecordsOf, socketLegOf, type Difference, type Live } from '../status/compare.ts';
 import { observeLabel } from '../labels/observe.ts';
 import { toolTrace } from '../labels/traces.ts';
 import { heldAt } from '../launch/rules-file.ts';
@@ -138,13 +151,16 @@ import { messageKeyState } from '../store/keys.ts';
 import type { Standing } from '../store/store.ts';
 import { listModelRuleBreaches, type RuleLookup } from '../swap/rule.ts';
 import { plainLine, plainText } from '../launch/plain.ts';
+import { dropOnlySeatNotes } from '../commands/send.ts';
 import type { Attention } from '../watch/check.ts';
 import { watchSitting } from '../watch/liveness.ts';
 import { processCommOf, processFoldersOf, processStartOf, processTable } from '../watch/process-adapter.ts';
 import { EVENT_LOG_TOTAL_BYTES } from '../bus/kinds.ts';
 import { retainedLogBytes } from '../bus/log.ts';
 import { busLogSizeNotes, busProblemNotes } from '../bus/notes.ts';
+import { tempFolderDifferences } from './temp-folders.ts';
 import { pingpongLegDifferences } from './pingpong-legs.ts';
+import { containmentLines, containmentRows } from './containment.ts';
 import { closeOrphans, orphanReading, type OrphanCloseSources, type OrphanProcessSources, type OrphanReading } from './orphans.ts';
 import {
   EMPTY_SIDEBAR_REPAIR,
@@ -156,6 +172,7 @@ import {
 } from './sidebar.ts';
 import { attentionOf } from '../watch/pass.ts';
 import { readScreen, type Screen } from '../watch/screen.ts';
+import { CODEX_KEEP_MODEL, isCodexModelChooser } from '../watch/codex-limit-choice.ts';
 import { hostedCommit } from '../host/request-scope.ts';
 import { seatDropDir, stampedListing } from '../queue/mail-tree.ts';
 import { liveRecordPath } from '../send/drop-folder.ts';
@@ -176,6 +193,7 @@ export type TeamCheckArgs = {
 // stand in for it: the same reads `status` makes, except that the live read is narrowed to the
 // panes this project's state records for this team's seats (§3.3a).
 export type CheckSources = {
+  modelCatalogue?: ModelCatalogue;
   live(session: string, team: TeamFile, state: SessionState): Live | null;
   branch(path: string): string | null;
   standing(root: string): Standing;
@@ -183,6 +201,7 @@ export type CheckSources = {
   /** The home whose store holds the approval record and the override file. Absent in a test
    *  that does not set one, exactly as `StatusSources.home`. */
   home?: string;
+  leadSignerAvailable?(home: string): boolean;
   /** The approved pane's read gate's own reads; the real ones when absent. */
   gate?: DelegateSources;
   /** The two sidebar writes `team register` makes: the workspace label and the display line.
@@ -214,6 +233,9 @@ export type CheckSources = {
   /** The panes in a workspace (`pane list --workspace`). Wired in `realCheckSources`; a scene
    *  stands in for it. */
   workspacePanes?: (session: string, workspace: string) => readonly string[] | null;
+  /** The folder a pane was started in (`pane get`'s cwd). Absent: the adapter's, under a scene's
+   *  own terminal host. */
+  paneCwd?: (session: string, pane: string) => string | null;
   /** A pane's process identity (`pane process-info --pane`). Wired in `realCheckSources`; a scene
    *  stands in for it. */
   processes?: (session: string, pane: string) => PaneProcesses | null;
@@ -263,6 +285,7 @@ function heldIn(session: string): ReadonlySet<number> | null {
  * names the seat there. The rest is the same code, not a copy of it.
  */
 export const realCheckSources: CheckSources = {
+  modelCatalogue: readModelCatalogue,
   launchPlace: realLaunchPlace(),
   live(session, team, state) {
     const running = sessionRunning(session);
@@ -317,6 +340,7 @@ export const realCheckSources: CheckSources = {
   standing: realSources.standing,
   now: realSources.now,
   home: realSources.home,
+  leadSignerAvailable: (home) => localLeadSigner(home) !== undefined,
   // The same snapshot and pending reader `status` uses, wired once: the commands cannot disagree.
   idleWork: realSources.idleWork,
   pendingGreen: realSources.pendingGreen,
@@ -587,6 +611,14 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
   }
   const state = whole.sessions[session] ?? emptySession();
   const paneDisplays = readSeatPaneDisplays(session, team, state, live, sources.sidebar);
+  const quiet = devModeActive(io, {
+    ...(sources.home !== undefined ? { home: sources.home } : {}),
+    entity: team.entity,
+    team,
+    root,
+    now: sources.now(),
+  });
+  const pausedSeats = new Set(Object.keys(whole.seat_pauses ?? {}));
   const sidebarChecked = sidebarLayoutDifferences({
     home: sources.home,
     root,
@@ -595,6 +627,7 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
     now: sources.now(),
     sidebar: sources.sidebar,
     repairState: sidebarRepair,
+    leadCanReload: quiet,
   });
   // Live agent CLIs no pane holds any more, read from the state's own launches and from the
   // working folders inside this root. A scene that wires no process source reads no process
@@ -661,11 +694,12 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
     seats: team.seats,
     states: state.seats,
   });
+  const modelCatalogue = sources.modelCatalogue === undefined ? undefined : modelCatalogueFor(sources.modelCatalogue);
   const comparison = compare(
     team,
     session,
     state,
-    live,
+    { ...live, ...(modelCatalogue === undefined ? {} : { modelCatalogue }), limits: (seat) => limitContextOf(dir, session, seat, sources.now().getTime()) },
     sources.now(),
     inForce,
     undefined,
@@ -677,27 +711,36 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
     undefined,
     sources.daemon !== undefined && hostedWatchRunning(sources.daemon, root, session),
     watchRepairOf(sources.daemon),
+    quiet,
+    pausedSeats,
   );
+  const containment = containmentRows({
+    team, root, home: sources.home ?? homedir(), session, state, live, rows: comparison.rows,
+    ...(sources.paneCwd === undefined ? {} : { paneCwd: sources.paneCwd }),
+  });
   // Dev mode is the local override, read from the caller's place: under it the approval and
   // overrides state rows fold into quiet notes, and a seat recorded under it is counted rather
   // than named seat by seat — `team seats` keeps the mark, and `team status --all --json` keeps
   // the field. Outside dev mode every row stands. The effective policy, not the variable, decides
   // once a value governs.
-  const quiet = devModeActive(io, {
-    ...(sources.home !== undefined ? { home: sources.home } : {}),
-    entity: team.entity,
-    team,
-    root,
-    now: sources.now(),
-  });
   const record = approvalAndOverrideRows(
     standing.kind === 'legacy' || standing.kind === 'refused' ? notInForce(standing) : null,
     overrides,
     quiet,
   );
   const provenance = devModeDifferences(team, root, sources.home, quiet);
-  const attention = attentionDifferences(team, state, live, sources.now(), continuityIds);
-  const briefs = generalBriefDifferences(team, state, root, sources.home, session);
+  const attention = attentionDifferences(team, state, live, sources.now(), continuityIds,
+    (name, held, pane, frame) => {
+      const cwd = recordedStartFolder(held);
+      if (held?.launched === undefined || held.stage === 'ready' || cwd === undefined
+        || seatProcessVerdict(held.launched, live.processes?.[pane]) !== 'same'
+        || sources.paneCwd?.(session, pane) !== cwd) return false;
+      const home = sources.home ?? homedir();
+      return freshFolderTrustChoice(frame, cwd, home, 'codex') === 'trust'
+        && pretrustModeOf({ home, entity: team.entity, teamRoot: root, team, now: sources.now() }) !== 'off'
+        && proveCodexFolder({ dir, root, home, team, session, name, cwd }) !== null;
+    });
+  const briefs = generalBriefDifferences(team, state, root, sources.home, session, pausedSeats);
   const socketSkipped = socketSkippedDeliveries(
     team,
     state,
@@ -721,11 +764,12 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
     }
     return on;
   };
+  const seatOrphanPanes = seatOrphanDifferences(team, state, live, root, sources.home, session, sources);
   comparison.differences = orderAndAnnotateDifferences([
     // A seat the check names itself in its own stuck-prompt line is not named again in
     // `compare()`'s plain words: one line per held seat, the richer one.
     ...comparison.differences.filter((difference) => difference.promptSeat === undefined || !attention.named.has(difference.promptSeat)),
-    ...signingDifferences(team, state, live, root, sources.home),
+    ...signingDifferences(team, state, live, root, sources.home, quiet),
     ...briefs.differences,
     ...unreadDifferences(team, state, live, root, dir, sources.home, session, sources.sockets ?? defaultSocketsDirs(), declaredUnreadAfter(inForce, watchPace), sources.now()),
     ...provenance.differences,
@@ -736,11 +780,14 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
     ...startFolderDifferences(team, state, root, sources.home ?? homedir(), session),
     ...seatCwdDifferences(team, state, root),
     ...featureDifferences(team, state, desktopOf),
+    ...guardHookDifferences(team, state, live, dir, session, sources.home ?? homedir()),
+    ...inboxProgramDifferences(team, state, live, sources.home ?? homedir()),
     ...unmanagedCodexServerDifferences(team, state, live, dir, session, continuityIds, sources, desktopOf),
     ...rosterDifferences(team, state, live, root, sources.home),
     ...registryDifferences(team, root, sources.home),
     // A team file left beside a registry team that says something else: never silent.
     ...leftoverDifferences(current.leftover),
+    ...tempFolderDifferences(root, live.agents, new Set(team.seats.map((seat) => seat.name))),
     ...deliveryOrderDifferences(team, root, sources.home),
     ...leadWakeOrderDifferences(team, root, sources.home, sources.now()),
     ...socketSkipped.differences,
@@ -754,6 +801,14 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
     // names no entity, and an unreadable value say nothing here.
     ...ownerReplyDifferences(team, root, sources.home, sources.now()),
     ...modelRule.differences,
+    ...team.seats.flatMap((seat): Difference[] => {
+      const retired = retiredModelDeclaration(seat.cli, seat.model, seat.version);
+      return retired === null ? [] : [{
+        what: `${seat.name}: declares ${retired}, which Antigravity retired`,
+        repair: `use team config set to choose a current model for ${seat.name}`,
+        who: "the team's lead",
+      }];
+    }),
     // The nightly harness's latest per-leg result: a class over its send-to-read target, a lost
     // message, or a result older than a day. A team that has not run draws nothing.
     ...pingpongLegDifferences(dir, sources.now()),
@@ -765,13 +820,16 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
     ...rulesFileDifferences(standing, team, root, sources.home, rulesOriginOf(current.source)),
     ...launchLineDifferences(team, root, sources.home ?? homedir(), sources.launchPlace ?? realLaunchPlace()),
     ...staleDifferences(stale),
-    ...unrecordedWorkspaceDifferences(team, state, live, root, sources.home, session, sources),
+    ...unrecordedWorkspaceDifferences(team, state, live, root, sources.home, session, sources, seatOrphanPanes.workspaces),
+    // A workspace `team` made for one of this team's seats that no record names any more: one
+    // line per pane, with the launch that closes it. Read-only.
+    ...seatOrphanPanes.differences,
     // A live agent CLI no pane holds: named with its pid, age and the record it answers to, with
     // the team's own close where a state record or the daemon's start proves it the team's.
     ...(orphans?.differences ?? []),
     // A blind seat — unknown past the blind threshold — counts as not working, and is
     // a must-fix here exactly as it is in `team status`.
-    ...blindDifferences(team, state, live, comparison, sources.now(), liveHold(whole, sources.now()) !== null, { project: team.project, root, home: sources.home, stateDir: dir, session }),
+    ...blindDifferences(team, state, live, comparison, sources.now(), liveHold(whole, sources.now()) !== null, { project: team.project, root, home: sources.home, stateDir: dir, session }, quiet),
     // A daemon endpoint that failed is a difference here too, with its checkout, reason and age;
     // the note above names the daemon's reading, this row is what the check counts.
     ...(sources.daemon !== undefined ? daemonDifferences(sources.daemon, sources.now()) : []),
@@ -811,6 +869,8 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
   const green = sources.pendingGreen === undefined ? null : readPendingGreen(sources.pendingGreen, dir);
   const leftoverLine = leftoverNote(current.leftover);
   const idleNotes = [
+    ...(live?.running === true && sources.home !== undefined
+      ? dropOnlySeatNotes({ dir, root, home: sources.home, session, team, seats: state.seats, now: sources.now, ...(live.processes === undefined ? {} : { processes: live.processes }) }) : []),
     ...(leftoverLine !== null ? [leftoverLine] : []),
     ...(idleWork !== undefined ? idleWorkNotes(idleWork) : []),
     ...greenNotes(green),
@@ -868,6 +928,7 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
     ...nicknameDriftNotes(team),
     ...nicknameTakenNotes(team, root, sources.home),
     ...leadRoleNotes(team),
+    ...leadRouteNotes(team, sources),
     // The default session moved to <entity>-<project>: the line the approval's own comparison
     // names, so the owner sees the old and the new session before the next launch.
     ...sessionDefaultMoveNotes(standing, team, sources.home),
@@ -917,6 +978,7 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
       warnings,
       repaired,
       notes,
+      containment,
       ...(idleWork !== undefined ? { idle_work: idleWork } : {}),
       ...(green?.kind === 'slices' ? { green_slices: green.slices } : {}),
       ...(green?.kind === 'refused' ? { green_notice: green.why } : {}),
@@ -933,6 +995,7 @@ export function runTeamCheck(args: TeamCheckArgs, io: Io, sources: CheckSources)
     for (const line of repaired) io.stdout(`repaired: ${line}\n`);
     for (const line of closedLines) io.stdout(`${line}\n`);
     for (const line of renderNotes(notes, { home: sources.home })) io.stdout(`${line}\n`);
+    for (const line of containmentLines(containment)) io.stdout(`${line}\n`);
     for (const line of renderDifferences(differences, style, sources.home)) io.stdout(`${line}\n`);
     if (sidebarChecked.tomlBlock !== null) io.stdout(`${sidebarChecked.tomlBlock}\n`);
     // One line, once, after the per-seat lines: this build's brief is ahead of a seat's claim,
@@ -1033,6 +1096,24 @@ function staleState(team: TeamFile, session: string, whole: State): Stale {
   return { seats, sessions };
 }
 
+function leadRouteNotes(team: TeamFile, sources: CheckSources): string[] {
+  const { home, leadSignerAvailable } = sources;
+  if (home === undefined || leadSignerAvailable === undefined || team.entity === null
+    || team.project === team.entity || team.orchestrator === '') return [];
+  const remote = knownRemoteTeams(home, team.entity, sources.now());
+  if (remote.size === 0 || leadSignerAvailable(home)) return [];
+  try {
+    for (const local of Object.values(readTeams(home))) {
+      remote.delete(local.project);
+      remote.delete(local.session);
+      if (local.id !== undefined) remote.delete(local.id);
+    }
+  } catch {
+    return [];
+  }
+  return remote.size === 0 ? [] : [LEAD_ROUTE_NOT_CONFIGURED];
+}
+
 /** One difference per leftover, the owner's to drop: the check names them and `--repair` is the
  *  repair — never an edit of the file, and never a guess at which record is right. */
 function staleDifferences(stale: Stale): Difference[] {
@@ -1105,6 +1186,59 @@ function collectDelegatePanes(
 }
 
 /**
+ * The orphaned seat panes of this team (src/launch/orphan-panes.ts): a workspace `team` made for a
+ * declared seat — its title, every pane started in a place the team starts seats — that no record of any team in
+ * the session names. One difference per pane, naming the pane, its workspace and the folder, and
+ * the launch that closes it. Read-only: the check closes nothing; `team up` and `team restart`
+ * close a seat's orphans before its launch, each re-proved first. Not part of `--repair`, which
+ * writes records and sidebar lines only and never closes a pane a process runs in.
+ */
+function seatOrphanDifferences(
+  team: TeamFile,
+  state: SessionState,
+  live: Live,
+  root: string,
+  home: string | undefined,
+  session: string,
+  sources: CheckSources,
+): { differences: Difference[]; workspaces: Set<string> } {
+  const none = { differences: [], workspaces: new Set<string>() };
+  if (!live.running || live.workspaces.length === 0) return none;
+  if (sources.workspacePanes === undefined && !hasCustomHerdrRun()) return none;
+  const readPanes = sources.workspacePanes ?? ((s: string, w: string) => workspacePanes(w, s === 'default' ? undefined : s));
+  const readCwd = sources.paneCwd ?? ((s: string, pane: string) => paneCwd(pane, s === 'default' ? undefined : s));
+  const readProcesses = sources.processes ?? ((s: string, pane: string) => paneProcesses(pane, s === 'default' ? undefined : s));
+  const seats = declaredOrphanSeats({ ...team, session }, root, home, state);
+  const { orphans, seatPanes } = teamSeatReading({
+    places: teamPlaces({ ...team, session }, root, home),
+    declared: team.seats,
+    root,
+    home,
+    session,
+    state,
+    seats,
+    reads: {
+      workspaces: live.workspaces,
+      agents: live.agents,
+      workspacePanes: (workspace) => readPanes(session, workspace), paneCwd: (pane) => readCwd(session, pane),
+      processes: (pane) => readProcesses(session, pane),
+      foreground: (pane) => foregroundArgv0(paneProcessInfo(pane, session === 'default' ? undefined : session)),
+    },
+  });
+  return {
+    differences: [
+      ...orphans.flatMap((orphan) => orphan.panes.map((pane) => ({
+        what: orphanLine(orphan, pane),
+        repair: orphanRepair(orphan.seat),
+      }))),
+      // The seat itself on a pane its record lost: named for the re-attach, never for a close.
+      ...seatPanes.map((one) => ({ what: seatPaneLine(one), repair: seatPaneRepair(one) })),
+    ],
+    workspaces: new Set([...orphans.map((orphan) => orphan.workspace), ...seatPanes.map((one) => one.workspace)]),
+  };
+}
+
+/**
  * Workspaces in `session` that no team record names and whose panes are all bare shells, read
  * fresh through the terminal host role (`pane list --workspace` and `pane process-info --pane`).
  * Read-only: `team check` never closes an unrecorded workspace, because it may belong to the
@@ -1120,6 +1254,8 @@ function unrecordedWorkspaceDifferences(
   home: string | undefined,
   session: string,
   sources: CheckSources,
+  /** Seat orphans, named on their own line with their own repair: not named twice. */
+  seatOrphans: ReadonlySet<string> = new Set(),
 ): Difference[] {
   if (!live.running || live.workspaces.length === 0) return [];
   if (
@@ -1174,7 +1310,7 @@ function unrecordedWorkspaceDifferences(
 
   const out: Difference[] = [];
   for (const workspace of live.workspaces) {
-    if (recordedWorkspaces.has(workspace.id)) continue;
+    if (recordedWorkspaces.has(workspace.id) || seatOrphans.has(workspace.id)) continue;
     recordedWorkspaces.add(workspace.id);
     const panes = readPanes(session, workspace.id);
     if (panes === null || panes.length === 0) continue;
@@ -1262,14 +1398,15 @@ function devModeDifferences(
   return { differences: out, notes: marked > 0 ? [`${pluralCount(marked, 'seat')} recorded under dev mode`] : [] };
 }
 
-/** The actions a card may still ask for while dev mode is on: a change to the general grant, and
- *  the loosening of a security policy (the machine's own `development-mode` record). Every other
+/** The actions a card may still ask for while dev mode is on: a change to the general grant, the
+ *  loosening of a security policy (the machine's own `development-mode` record), and a send grant,
+ *  whose gate dev mode never lifts. Every other
  *  pending request for this team is policy drift there — the lift already admits the record edit a
  *  card would ask for, and a seat model, CLI or label change is never carded under it. */
-const LIFT_CARD_ACTIONS: readonly string[] = ['team-general-grant', 'development-mode'];
+const LIFT_CARD_ACTIONS: readonly string[] = ['team-general-grant', 'development-mode', 'team-send-grant'];
 
 /**
- * Pending owner cards for this team while dev mode is on, other than the two actions that may
+ * Pending owner cards for this team while dev mode is on, other than the actions that may
  * still be carded. A request that expired or was answered is not pending and is not this
  * finding's; a request for another folder is another team's. Read-only: the check names the card
  * and the action it asks for, and the repair is to answer it or let it expire.
@@ -1441,7 +1578,7 @@ function nicknameDriftNotes(team: TeamFile): string[] {
  * the reader cannot name a model from — unread, or another maker's through Claude Code — is never
  * wrong.
  */
-function signingDifferences(team: TeamFile, state: SessionState, live: Live, root: string, home: string | undefined): Difference[] {
+function signingDifferences(team: TeamFile, state: SessionState, live: Live, root: string, home: string | undefined, developmentDriftRepair: boolean): Difference[] {
   if (home === undefined) return [];
   const out: Difference[] = [];
   const teamId = teamIdOf(root);
@@ -1476,8 +1613,10 @@ function signingDifferences(team: TeamFile, state: SessionState, live: Live, roo
       : `team remove ${seat.name} --keep, then team add ${seat.name}`;
     out.push({
       what: `${seat.name}: signs as ${signs}, runs ${running.model} ${running.version}`,
-      repair: `update the team file's model, then team register ${seat.name}, or relaunch on the recorded model (${command})`,
-      needs: 'approve',
+      ...(developmentDriftRepair ? leadDriftRepair(seat.name, true, false) : {
+        repair: `update the team file's model, then team register ${seat.name}, or relaunch on the recorded model (${command})`,
+        needs: 'approve' as const,
+      }),
     });
   }
   return out;
@@ -1506,12 +1645,14 @@ function generalBriefDifferences(
   root: string,
   home: string | undefined,
   session: string,
+  pausedSeats: ReadonlySet<string>,
 ): { differences: Difference[]; stale: boolean } {
   if (Object.keys(state.seats).length === 0 && state.briefs === undefined) return { differences: [], stale: false };
   const out: Difference[] = [];
   let stale = false;
   const key = home === undefined ? null : messageKeyState(home);
   for (const seat of team.seats) {
+    if (pausedSeats.has(seat.name)) continue;
     const recorded = state.briefs?.[seat.name];
     const running = state.seats[seat.name] !== undefined;
     const human = seat.human === true;
@@ -1728,23 +1869,28 @@ function olderReadReceipt(
 }
 
 // The kinds the check names for a seat held at a prompt, in the words the brief gives them:
-// `quota` is the watch's rate limit and `confirm` the CLI's own exit question. `unknown` is a
-// screen no profile reads whose safety floor caught a prompt row — the floor's matched line is
-// the one piece of that screen a reader may quote.
-type StuckKind = 'permission' | 'trust' | 'quota' | 'confirm' | 'unknown';
+// `quota` is the watch's rate limit, `model choice` Codex's rate-limit model chooser and
+// `confirm` the CLI's own exit question. `unknown` is a screen no profile reads whose safety
+// floor caught a prompt row — the floor's matched line is the one piece of that screen a reader
+// may quote.
+type StuckKind = 'permission' | 'trust' | 'quota' | 'model choice' | 'confirm' | 'unknown';
 
 const STUCK_WORDS: Record<StuckKind, string> = {
   permission: 'a permission prompt',
   trust: 'a trust prompt',
   quota: 'a quota prompt',
+  'model choice': 'Codex\'s "Approaching rate limits" model chooser',
   confirm: 'a confirm prompt',
   unknown: 'an unrecognised prompt',
 };
 
-const STUCK_REPAIRS: Record<StuckKind, Pick<Difference, 'repair' | 'owner'>> = {
+const STUCK_REPAIRS: Record<StuckKind, Pick<Difference, 'repair' | 'owner' | 'who'>> = {
   permission: { repair: 'its lead answers it in the pane' },
   trust: { repair: 'the owner answers it in the pane', owner: true },
-  quota: { repair: 'the owner waits for the reset; team never types into that screen', owner: true },
+  quota: { repair: 'wait for the reset; team never types into that screen', who: 'nobody' },
+  // The chooser waits for an answer, not a reset: the watch's notice names the same one
+  // (src/watch/codex-limit-choice.ts), and team never types it.
+  'model choice': { repair: `its lead answers ${CODEX_KEEP_MODEL} in the pane; team never types into that screen`, who: "the team's lead" },
   confirm: { repair: 'the owner answers it in the pane, or team down --abandon closes it', owner: true },
   unknown: { repair: 'the owner looks at the pane', owner: true },
 };
@@ -1759,7 +1905,7 @@ function stuckKind(screen: Screen): StuckKind | null {
     case 'trust':
       return 'trust';
     case 'rate limit':
-      return 'quota';
+      return isCodexModelChooser(screen) ? 'model choice' : 'quota';
     case 'exit question':
       return 'confirm';
     case 'unknown':
@@ -1789,7 +1935,9 @@ function stuckPromptDifference(
   // Every detail below is text the screen showed, not text `team` wrote: each is cleaned the way
   // the report cleans a difference line, so the same string is safe in `--json`, which renders
   // `what` as it stands (a control sequence or a `\r` in it would otherwise reach the document).
-  if (screen.kind === 'rate limit' && screen.reason !== undefined) {
+  if (kind === 'model choice') {
+    // The words above name the chooser; its reason would only repeat them.
+  } else if (screen.kind === 'rate limit' && screen.reason !== undefined) {
     details.push(plainLine(screen.reason));
   } else if (screen.kind === 'rate limit') {
     // The reset in the screen's own phrase: `at` a clock or `in` a span, never the other. A
@@ -1823,6 +1971,7 @@ function attentionDifferences(
   live: Live,
   now: Date,
   continuityIds?: ReadonlyMap<string, string | null>,
+  codexRetry?: (name: string, held: SeatState | undefined, pane: string, frame: string | null) => boolean,
 ): { differences: Difference[]; named: Set<string> } {
   const differences: Difference[] = [];
   const named = new Set<string>();
@@ -1856,6 +2005,16 @@ function attentionDifferences(
     if (!paneShowsSeat(read.recorded, agent, live, continuitySessionOf(continuityIds, read.name, read.recorded?.agent_session))) continue;
     const text = live.screens[pane];
     const screen = readScreen(read.cli, text);
+    if (read.declared && read.cli === 'codex' && screen.kind === 'trust' && agent.status !== 'working'
+      && codexRetry?.(read.name, read.recorded, pane, text ?? null)) {
+      named.add(read.name);
+      differences.push({
+        what: `${read.name}: waiting at Codex folder trust for its verified seat folder`,
+        repair: `team restart ${read.name}`,
+        who: "the team's lead",
+      });
+      continue;
+    }
     // A launch's own waiting record already names the seat and the dialog it stopped at, with
     // the repair that resumes the launch (`waitingView`, `src/status/compare.ts`): the check
     // does not name the same seat a second time beside it. The watch's own line still reads.
@@ -1873,7 +2032,9 @@ function attentionDifferences(
     const quiet = theirWord
       ? screen.kind === 'idle' || screen.kind === 'unsent'
       : agent.status === 'idle' || agent.status === 'done';
-    const view = viewOf(attentionOf(screen, agent.status, quiet, theirWord), read.name, agent.status);
+    // A limit screen reaching here has the launch's waiting row naming it (`stuckKind` names every
+    // other one above), so it is reported, and never a second, unrecognised-screen line.
+    const view = viewOf(attentionOf(screen, agent.status, quiet, theirWord, () => true), read.name, agent.status);
     if (view) differences.push(view);
   }
   return { differences, named };
@@ -1949,6 +2110,65 @@ function labelDrifts(
 // process's command line, and a record that holds no line says unknown rather than a guess. The
 // repair is the relaunch that writes the pinned line; a seat the state does not record was not
 // left running by this session and is not named.
+/** A running Claude Code seat whose settings file does not run the current command guard: a hook
+ *  that names a retained daemon runtime copy, one whose script is gone, or a file with no guard
+ *  (src/launch/guard-check.ts). The file is the one the seat's recorded launch line names, else
+ *  the one TeamCLI wrote for it; a seat on its own line's settings alone is not read. */
+function guardHookDifferences(team: TeamFile, state: SessionState, live: Live, dir: string, session: string, home: string): Difference[] {
+  const settingsOf = (seat: string) => [cliHookSettingsPath(dir, session, seat), cliHookLegacySettingsPath(dir, session, seat)];
+  const found = guardProblemsOf({
+    seats: team.seats,
+    launchLineOf: (seat) => state.seats[seat]?.launch_line,
+    cliStartOf: (seat) => {
+      const starts = state.seats[seat]?.launched?.cli_start;
+      return starts === undefined || starts.length === 0 ? undefined : Math.min(...starts);
+    },
+    running: (seat) => live.agents.some((agent) => agent.name === seat),
+    settingsOf,
+    home,
+  });
+  const differences: Difference[] = Object.entries(found).map(([seat, { words }]) => ({
+    what: words.slice(0, words.lastIndexOf('; relaunch this seat')),
+    repair: `relaunch this seat: team restart ${seat}`,
+  }));
+  for (const seat of team.seats) {
+    if (seat.human || seat.stopped || !live.agents.some((agent) => agent.name === seat.name)) continue;
+    const settings = seatSettingsPath(state.seats[seat.name]?.launch_line, settingsOf(seat.name));
+    if (settings === null) continue;
+    const guard = found[seat.name]?.problem;
+    for (const path of missingTurnHookFiles(settings, home)) {
+      if (guard !== undefined && 'script' in guard && guard.script === path) continue;
+      differences.push({
+        what: `${seat.name}: its turn hook names a file that is gone (${plainLine(path)})`,
+        repair: `relaunch this seat: team restart ${seat.name}`,
+      });
+    }
+  }
+  return differences;
+}
+
+function inboxProgramDifferences(team: TeamFile, state: SessionState, live: Live, home: string): Difference[] {
+  const found: Difference[] = [];
+  for (const seat of team.seats) {
+    if (seat.human || seat.stopped) continue;
+    const agent = live.agents.find((agent) => agent.name === seat.name);
+    if (agent === undefined) continue;
+    const held = state.seats[seat.name];
+    const cwd = recordedStartFolder(held) ?? agent.cwd ?? undefined;
+    const inbox = profileFor(seat.cli)?.mcpInbox;
+    const files = missingInboxFiles({
+      cli: seat.cli, seat: seat.name, home, cwd, launch: held?.launch_line,
+      registered: inbox?.add && !inbox.target ? state.registered_inboxes?.[seat.name] : undefined,
+    });
+    for (const path of files) found.push({
+      what: `${seat.name}: its team inbox names a file that is gone (${plainLine(path)})`,
+      repair: `regenerate the inbox configuration with the stable runner: team restart ${seat.name} --when-idle`,
+      who: "the team's lead",
+    });
+  }
+  return found;
+}
+
 function featureDifferences(team: TeamFile, state: SessionState, desktopOf: (seat: string) => boolean = () => true): Difference[] {
   const out: Difference[] = [];
   for (const seat of team.seats) {
@@ -2014,6 +2234,7 @@ function missingEndpointRecordNotes(
       stateDir: dir,
       launch,
       command: launch,
+      ...(seat.gitIdentity === undefined ? {} : { gitIdentity: seat.gitIdentity }),
     })) continue;
     const recordedLine = held.launch_line;
     const noDaemon = recordedLine !== undefined && codexCommandHasFlag(recordedLine, '--no-daemon');
@@ -2852,7 +3073,7 @@ function socketSkippedDeliveries(
       dir,
       root,
       session,
-      sockets,
+      sockets: seatSocketDirs(home, root, session, seat.name, sockets),
     });
     // The team file accepts the frame, but the launch's effective settings do not: the running
     // CLI holds every frame, which is why no socket in the class can serve the seat. Named here,

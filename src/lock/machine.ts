@@ -22,6 +22,7 @@
 import { randomBytes } from 'node:crypto';
 import { lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { mkdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from '../host/guarded-fs.ts';
+import { makeOwnFolder, OWN_FOLDER_MODE } from '../own-folder.ts';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { callerOf, describeCaller } from '../caller.ts';
@@ -311,7 +312,7 @@ function enqueue(input: TakeInput, who: Who): string | null {
   const waiterPid = input.waiterPid?.() ?? process.pid;
   const file = ticketName(input.now().getTime(), waiterPid);
   try {
-    mkdirSync(dir, { recursive: true });
+    makeOwnFolder(dir);
     if (lstatSync(dir).isSymbolicLink()) return null;
     writeFileSync(join(dir, file), formatWho(who), { flag: 'wx' });
     return file;
@@ -393,13 +394,15 @@ function takeOnce(input: TakeInput): Attempt {
   const root = locksRoot(input.home);
   const dir = lockDirectory(input.home, input.name);
   try {
-    mkdirSync(root, { recursive: true });
+    makeOwnFolder(root);
   } catch (error) {
     return { kind: 'io', message: (error as Error).message };
   }
   try {
     // The atomic take. No `recursive`: an existing directory is held, and must not look like success.
-    mkdirSync(dir);
+    // 0700: a umask only takes bits away, so no umask leaves it writable by the group. The mode
+    // is not set again after the mkdir: a narrower umask is the caller's own choice.
+    mkdirSync(dir, { mode: OWN_FOLDER_MODE });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') return { kind: 'io', message: (error as Error).message };
     const seen = see(dir);

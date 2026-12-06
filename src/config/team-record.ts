@@ -139,6 +139,14 @@ export function withValue(root: YamlValue, path: RecordPath, value: YamlValue | 
         at.push({ name: last, ...rest });
         return { ok: true, root: copy, changed: true };
       }
+      // The next index appends, as a list's next item; one past it is a slip, said as such.
+      if (/^(0|[1-9][0-9]*)$/.test(last)) {
+        if (Number(last) === at.length) {
+          at.push(value);
+          return { ok: true, root: copy, changed: true };
+        }
+        return { ok: false, why: `index ${last} is past the end of ${path.slice(0, -1).join('.')}, which has ${String(at.length)} item${at.length === 1 ? '' : 's'}; ${String(at.length)} appends` };
+      }
       return { ok: false, why: `${path.slice(0, -1).join('.')} has no item named "${last}"` };
     }
     if (value === undefined) at.splice(n, 1);

@@ -36,13 +36,13 @@ import {
   withLaunchSession,
   withResume,
 } from '../src/profiles/profile.ts';
-import { seatPins, seatPinWords } from '../src/launch/features.ts';
+import { CODEX_TUI_CONFIG, seatPins, seatPinWords } from '../src/launch/features.ts';
 
 const claude = profileFor('claude-code')!;
 const codex = profileFor('codex')!;
-/** The profile's computer- and browser-use pins a seat on the default desktop_control carries:
- *  none. */
-const PIN_ARGV = seatPinWords(seatPins(codex, true));
+/** The profile's computer- and browser-use pins a seat on the default desktop_control carries
+ *  (none), then the TUI-only config every Codex TUI line carries. */
+const PIN_ARGV = [...seatPinWords(seatPins(codex, true)), ...CODEX_TUI_CONFIG.flatMap((pair) => ['-c', pair])];
 const antigravity = profileFor('antigravity')!;
 const HOOK = '/synthetic/hook.json';
 const RULES = 'Rules for this session';

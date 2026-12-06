@@ -21,6 +21,7 @@ import type { Live } from '../src/status/compare.ts';
 import type { Standing } from '../src/store/store.ts';
 import { storePath, writeApproval } from '../src/store/store.ts';
 import { CLAUDE_IDLE, claudeBox, gitEnv, testIo, recordRenames } from './helpers.ts';
+import { stopIoFor } from './helpers/stop-io.ts';
 
 const NOW = new Date('2026-10-14T09:00:00Z');
 const OWNER = { kind: 'owner' as const };
@@ -363,6 +364,7 @@ ${seatBlock('worker', 'implementer', ['    count: 1', '    channel: off'])}
       stopSession: () => true,
       deleteSession: () => true,
       kill: () => true,
+      stopIo: stopIoFor(() => dir, { running: (pane) => !freed.has(pane), end: (pane) => { freed.add(pane); } }),
       sleep: async () => {},
       now: () => NOW,
     };

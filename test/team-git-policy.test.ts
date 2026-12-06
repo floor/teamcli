@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { ghRefusal, gitRefusal, runGitHub } from '../src/commands/git.ts';
 import type { Io } from '../src/io.ts';
 import { systemSecretStore, type SecretRunOptions, type SecretStore } from '../src/secrets/store.ts';
+import { realSecretRun } from '../src/secrets/run.ts';
 import { discardFixtures } from './fixture-cleanup.ts';
 import { testIo } from './helpers.ts';
 
@@ -182,6 +183,46 @@ describe('the token comes from the system\'s secret store, on Linux as on macOS'
     expect(failed.err).toBe('team gh: the GitHub token could not be read (the system\'s secret store could not be opened)\n');
     expect(missing.err + failed.err).not.toContain(TOKEN);
     expect(ran).toBe(0);
+  });
+
+  test.each(['fast', 'success', 'timeout', 'failed'] as const)('macOS uses the wrapper account and retries only a timeout (%s)', async (result) => {
+    const { home, cwd } = scene();
+    const io = ioFor(cwd, home);
+    io.env.USER = 'machine-seat';
+    const calls: { command: string; args: string[]; timeout: number }[] = [];
+    let ran = 0;
+    const store = systemSecretStore({
+      platform: 'darwin',
+      runner: (command, args, options) => {
+        calls.push({ command, args, timeout: options.timeoutMs });
+        if (result === 'failed') return Promise.resolve({ ok: false });
+        if (result === 'fast' || (calls.length === 2 && result === 'success')) {
+          return Promise.resolve({ ok: true, stdout: `${TOKEN}\n` });
+        }
+        return realSecretRun(process.execPath, ['-e', 'setInterval(() => {}, 1_000)'], {
+          ...options, timeoutMs: calls.length === 1 ? 25 : 40,
+        });
+      },
+    });
+    const succeeded = result === 'fast' || result === 'success';
+    const retried = result === 'success' || result === 'timeout';
+    expect(await runGitHub('gh', ['api', 'user'], io, {
+      store,
+      run: async (_binary, _args, _io, env) => {
+        expect(env.GH_TOKEN).toBe(TOKEN);
+        ran += 1;
+        return 0;
+      },
+    })).toBe(succeeded ? 0 : 1);
+    expect(calls).toEqual((retried ? [5000, 15000] : [5000]).map((timeout) => ({
+      command: '/usr/bin/security',
+      args: ['find-generic-password', '-s', 'acme-github-token', '-a', 'machine-seat', '-w'],
+      timeout,
+    })));
+    expect(io.err).toBe(succeeded ? '' : result === 'timeout'
+      ? 'team gh: the GitHub token could not be read (the credential store did not answer within 0.04 s)\n'
+      : 'team gh: the GitHub token could not be read (the lookup failed)\n');
+    expect(ran).toBe(succeeded ? 1 : 0);
   });
 
   test('a platform with no store refuses after the identity, before anything is read', async () => {

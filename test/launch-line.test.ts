@@ -4,7 +4,7 @@
 // that is the finding this check exists for. A line it cannot read is said to be unchecked, never
 // refused.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { emptySession } from '../src/state.ts';
@@ -422,6 +422,34 @@ describe('the launch line check', () => {
 
 
 describe('review: launch diagnostics use occupied own-folder placement', () => {
+  test('native Grok with empty trust can start in its default seat folder', () => {
+    const text = TEAM('grok', '    mode: shared\n')
+      .replace('trust:\n  - .\n  - ../worktrees/acme/*', 'trust: []')
+      .replace('  mode: worktree\n  path: ../worktrees/{repo}/{task}\n  base: main', '  mode: shared\n  base: next\n  protected:\n    - ../material')
+      .replace('name: worker\n    label: worker\n    cli: claude-code\n    vendor: anthropic\n    model: Claude Opus\n    version: "5.5"', 'name: worker\n    label: worker\n    cli: grok\n    vendor: xai\n    model: Grok\n    version: "4.7"');
+    const result = validateTeamFile(text);
+    if (!result.ok) throw new Error(JSON.stringify(result.errors));
+    const { team: declared } = result;
+    const worker = declared.seats.find(s => s.name === 'worker')!;
+    const start = join(root, worker.cwd);
+    expect(worker.cwdDefaulted).toBe(true);
+    expect(existsSync(start)).toBe(false);
+
+    expect(launchLineFindings(declared, root, sources())).toEqual([]);
+    expect(existsSync(start)).toBe(false);
+    expect(declared.trust).toEqual([]);
+    const protectedRoot = { ...declared, workspace: { ...declared.workspace, protected: ['.'] } };
+    expect(launchLineFindings(protectedRoot, root, sources())).toEqual([
+      { level: 'miss', text: expect.stringContaining('inside the protected checkout .') },
+    ]);
+    expect(existsSync(start)).toBe(false);
+
+    const shared = { ...worker, cwd: '.', cwdDefaulted: undefined };
+    expect(launchLineFindings({ ...declared, seats: [shared] }, root, sources())).toEqual([
+      { level: 'miss', text: expect.stringContaining('cannot start in or grant an ancestor of the shared project root') },
+    ]);
+  });
+
   for (const cli of ['grok', 'cursor']) for (const kind of ['own', 'ancestor', 'occupied']) {
     test(`${cli} diagnostic checks ${kind} from the recorded placement`, () => {
       const own = join(base, 'worktrees/acme/own'); mkdirSync(own, { recursive: true });

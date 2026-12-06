@@ -44,7 +44,7 @@ test('teamcli is the same version as team, and depends on that exact version', (
   const teamcli = readJson(join(repo, 'packages/teamcli/package.json'));
   expect(teamcli.name).toBe('@teamcli/cli');
   expect(teamcli.publishConfig?.access).toBe('public');
-  expect(teamcli.bin).toEqual({ teamcli: 'cli.js', team: 'cli.js' });
+  expect(teamcli.bin).toEqual({ teamcli: 'cli.sh', team: 'cli.sh' });
   expect(teamcli.version).toBe(root.version);
   expect(teamcli.dependencies?.team).toBe(root.version);
 });
@@ -64,7 +64,7 @@ test('the teamcli tarball lists exactly the package manifest, the shim and the r
   expect(listed.status).toBe(0);
   expect(listed.stdout.trim().split('\n').sort()).toEqual([
     'package/README.md',
-    'package/cli.js',
+    'package/cli.sh',
     'package/package.json',
   ]);
 }, 30_000);
@@ -74,16 +74,17 @@ test('the teamcli tarball lists exactly the package manifest, the shim and the r
 function publishedTeam(dest: string, home: string): string {
   const dir = join(dest, 'published-team');
   mkdirSync(join(dir, 'dist'), { recursive: true });
+  mkdirSync(join(dir, 'bin'), { recursive: true });
   writeFileSync(join(dir, 'package.json'), `${JSON.stringify({
     name: 'team',
     version: teamDependencyVersion(),
     type: 'module',
-    bin: { team: 'dist/cli.js' },
+    bin: { team: 'bin/team' },
     exports: { '.': { default: './dist/index.js' } },
-    files: ['dist'],
+    files: ['bin', 'dist'],
   }, null, 2)}\n`);
   writeFileSync(join(dir, 'dist/index.js'), 'export {};\n');
-  writeFileSync(join(dir, 'dist/cli.js'), '#!/usr/bin/env node\nconsole.log("published-line");\n');
+  writeFileSync(join(dir, 'bin/team'), '#!/usr/bin/env node\nconsole.log("published-line");\n');
   const packed = npmRun(home, ['pack', '--json', '--pack-destination', dest], dir);
   expect(packed.status).toBe(0);
   return join(dest, JSON.parse(packed.stdout)[0].filename);
@@ -92,7 +93,7 @@ function publishedTeam(dest: string, home: string): string {
 function installPair(prefix: string, teamTarball: string, teamcliTarball: string, home: string): void {
   const installed = npmRun(
     home,
-    ['install', '--no-audit', '--no-fund', '--ignore-scripts', teamTarball, teamcliTarball],
+    ['install', '--no-audit', '--no-fund', '--ignore-scripts', '--omit=optional', teamTarball, teamcliTarball],
     prefix,
     40_000,
   );
@@ -219,16 +220,17 @@ const FAKE_CLI = [
 function instrumentedTeam(dest: string, home: string): string {
   const dir = join(dest, 'instrumented-team');
   mkdirSync(join(dir, 'dist'), { recursive: true });
+  mkdirSync(join(dir, 'bin'), { recursive: true });
   writeFileSync(join(dir, 'package.json'), `${JSON.stringify({
     name: 'team',
     version: teamDependencyVersion(),
     type: 'module',
-    bin: { team: 'dist/cli.js' },
+    bin: { team: 'bin/team' },
     exports: { '.': { default: './dist/index.js' } },
-    files: ['dist'],
+    files: ['bin', 'dist'],
   }, null, 2)}\n`);
   writeFileSync(join(dir, 'dist/index.js'), 'export {};\n');
-  writeFileSync(join(dir, 'dist/cli.js'), FAKE_CLI);
+  writeFileSync(join(dir, 'bin/team'), FAKE_CLI);
   const packed = npmRun(home, ['pack', '--json', '--pack-destination', dest], dir);
   expect(packed.status).toBe(0);
   return join(dest, JSON.parse(packed.stdout)[0].filename);
@@ -296,20 +298,22 @@ test('one Ctrl-C, to the group as a terminal sends it, reaches the cli once', as
   }
 }, 30_000);
 
-// A signal sent to the shim's own pid alone is not a terminal's Ctrl-C. SIGINT and
-// SIGQUIT reach nothing at all; SIGTERM is forwarded to the cli once.
-test("a signal to the shim's pid alone: SIGINT and SIGQUIT reach nothing, SIGTERM once", async () => {
+// The shim execs the cli, so no process stands between them: a signal to that pid is the
+// cli's own, and each one arrives exactly once.
+test("a signal to the command's pid reaches the cli once, because the shim replaced itself", async () => {
   const { child, text, exited } = startShim(installedShim());
   try {
     await until(() => text().includes('ready\n'), 'the cli to start');
     process.kill(child.pid!, 'SIGINT');
+    await until(() => text().includes('signal:SIGINT'), 'SIGINT');
     process.kill(child.pid!, 'SIGQUIT');
-    await new Promise((resolve) => setTimeout(resolve, 700));
-    expect(text()).not.toContain('signal:');
+    await until(() => text().includes('signal:SIGQUIT'), 'SIGQUIT');
     expect(child.exitCode).toBeNull();
     process.kill(child.pid!, 'SIGTERM');
     const exit = await exited;
     expect(exit.code).toBe(0);
+    expect(text().match(/signal:SIGINT/g)).toHaveLength(1);
+    expect(text().match(/signal:SIGQUIT/g)).toHaveLength(1);
     expect(text().match(/signal:SIGTERM/g)).toHaveLength(1);
   } finally {
     stopGroup(child);

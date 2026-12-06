@@ -8,14 +8,14 @@
 
 import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
-import { mkdirSync } from '../host/guarded-fs.ts';
+import { makeOwnFolder } from '../own-folder.ts';
 import { dirname, join, resolve } from 'node:path';
 import { resolveLobby } from '../lobby/gate.ts';
 import * as projects from './projects.ts';
 import { withRegistryLock, withTeamProjectsLocks } from './locks.ts';
 import { checkIssueTracker, type IssueTracker } from './issue-tracker.ts';
 import { writeAtomic } from '../state.ts';
-import { currentRunMemo } from '../run-memo.ts';
+import { createRunMemo, currentRunMemo, withRunMemo } from '../run-memo.ts';
 import { parseYaml, toValue, YamlError, type YamlValue } from '../yaml.ts';
 
 export type { IssueTracker } from './issue-tracker.ts';
@@ -36,6 +36,7 @@ export type RosterEntry = { agent: string; seat: string; role: string; nickname?
 export type TeamProvenance = { registered_by: string; registered_at: string; updated_at: string };
 
 export type PreviousTeamName = { name: string; until: string };
+export type TeamBootstrap = { agent: string; protectedHash: string; complete?: true };
 
 export type TeamRecord = {
   /** The team ID this record is stored under. Filled in when a record is read; never written. */
@@ -62,6 +63,8 @@ export type TeamRecord = {
   lobbies: Record<string, string>;
   roster: RosterEntry[];
   lifecycle: TeamLifecycle;
+  /** The placed agent that initialized a team under the machine's local-fast switch. */
+  bootstrap?: TeamBootstrap;
   /** Owner-signed team-level settings, one signed entry per key, when present. */
   settings?: Record<string, YamlValue>;
   /** The issue tracker project the team's work is tracked in (src/registry/issue-tracker.ts), or
@@ -120,6 +123,7 @@ function cloneTeamRecord(record: TeamRecord): TeamRecord {
     lobbies: { ...record.lobbies },
     roster: record.roster.map((entry) => ({ ...entry })),
     provenance: { ...record.provenance },
+    ...(record.bootstrap ? { bootstrap: { ...record.bootstrap } } : {}),
     ...(record.projects !== undefined ? { projects: [...record.projects] } : {}),
     ...(record.previousNames !== undefined ? { previousNames: record.previousNames.map((entry) => ({ ...entry })) } : {}),
     ...(record.settings !== undefined ? { settings: { ...record.settings } } : {}),
@@ -293,6 +297,7 @@ export function upsertTeam(home: string, id: string, patch: TeamPatch): TeamReco
         lobbies: fields.lobbies ?? (fields.lobby ? { [fields.session as string]: fields.lobby } : {}),
         roster: fields.roster ?? [],
         lifecycle: fields.lifecycle ?? 'defined',
+        ...(fields.bootstrap ? { bootstrap: { ...fields.bootstrap } } : {}),
         ...(fields.settings !== undefined ? { settings: fields.settings } : {}),
         provenance: { registered_by: by ?? 'team', registered_at: at, updated_at: at },
       };
@@ -503,6 +508,20 @@ export function forgetTeam(home: string, id: string): TeamRecord | null {
   });
 }
 
+/** Remove a preflighted batch only while all the registry rows still match the proof. */
+export function forgetUnchangedTeams(home: string, expected: readonly (TeamRecord & { id: string })[]): boolean {
+  return withTeamProjectsLocks(home, () => {
+    const teams = withRunMemo(createRunMemo(), () => readTeams(home));
+    if (expected.some((row) => JSON.stringify(teams[row.id]) !== JSON.stringify(row))) return false;
+    for (const row of expected) {
+      projectLeave(home, row, null);
+      delete teams[row.id];
+    }
+    write(home, teams);
+    return true;
+  });
+}
+
 /** What of a team file the registry keeps. */
 export type TeamSeed = {
   project: string;
@@ -528,7 +547,7 @@ export type TeamSeed = {
  * registry is a record of what the commands did, so a registry that cannot be written is a line
  * for the caller to say, not a reason for the command to fail. Returns that line, or null.
  */
-export function noteTeam(home: string, root: string, seed: TeamSeed, lifecycle: TeamLifecycle, by: string, options: { owner?: boolean } = {}): string | null {
+export function noteTeam(home: string, root: string, seed: TeamSeed, lifecycle: TeamLifecycle, by: string, options: { owner?: boolean; bootstrap?: TeamBootstrap } = {}): string | null {
   const real = realRoot(root);
   const teamId = teamIdOf(real);
   const inProject = seed.inProject;
@@ -587,6 +606,7 @@ export function noteTeam(home: string, root: string, seed: TeamSeed, lifecycle: 
         lobby: current,
         lobbies,
         lifecycle,
+        ...(options.bootstrap !== undefined && earlier === null ? { bootstrap: options.bootstrap } : {}),
         by,
       });
       return null;
@@ -629,7 +649,7 @@ function locked<T>(home: string, work: () => T): T {
 
 function write(home: string, teams: Record<string, TeamRecord>): void {
   const path = teamsFile(home);
-  mkdirSync(dirname(path), { recursive: true });
+  makeOwnFolder(dirname(path));
   writeAtomic(path, emit(teams));
   const memo = currentRunMemo();
   if (memo !== null) {
@@ -728,6 +748,13 @@ function recordOf(id: string, raw: YamlValue, path: string, options: ReadTeamsOp
   // would answer as if the team had no settings, and the settings it holds would vanish unseen.
   if (raw.settings !== undefined && raw.settings !== null && !isMap(raw.settings)) bad('"settings" must be a map');
   const settings = isMap(raw.settings) && Object.keys(raw.settings).length > 0 ? raw.settings : undefined;
+  const bootstrap = raw.bootstrap;
+  if (bootstrap !== undefined && (!isMap(bootstrap) || typeof bootstrap.agent !== 'string'
+    || !/^agt_[0-9a-f]{12}$/.test(bootstrap.agent) || typeof bootstrap.protected_hash !== 'string'
+    || !/^[0-9a-f]{64}$/.test(bootstrap.protected_hash)
+    || (bootstrap.complete !== undefined && bootstrap.complete !== true))) {
+    return bad('"bootstrap" must name an agent and the protected record hash');
+  }
   // Absent is a team that names no tracker, so a record written before the field reads unchanged.
   // A value that does not read as one is refused here, not dropped: a reader that ignored it would
   // answer as if the team had none, and the next write would erase it unseen.
@@ -750,6 +777,10 @@ function recordOf(id: string, raw: YamlValue, path: string, options: ReadTeamsOp
     lobbies,
     roster: entries,
     lifecycle: lifecycle as TeamLifecycle,
+    ...(bootstrap === undefined ? {} : { bootstrap: {
+      agent: bootstrap.agent as string, protectedHash: bootstrap.protected_hash as string,
+      ...(bootstrap.complete === true ? { complete: true } : {}),
+    } }),
     ...(settings !== undefined ? { settings } : {}),
     ...(issueTracker !== undefined ? { issueTracker } : {}),
     provenance: { registered_by: prov.registered_by as string, registered_at: prov.registered_at as string, updated_at: prov.updated_at as string },
@@ -844,6 +875,7 @@ function emit(teams: Record<string, TeamRecord>): string {
       lines.push('    roster: []');
     }
     lines.push(`    lifecycle: ${team.lifecycle}`);
+    if (team.bootstrap) lines.push(`    bootstrap: { agent: ${scalar(team.bootstrap.agent)}, protected_hash: ${scalar(team.bootstrap.protectedHash)}${team.bootstrap.complete ? ', complete: true' : ''} }`);
     if (team.previousNames && team.previousNames.length > 0) {
       lines.push('    previous_names:');
       for (const prev of team.previousNames) {

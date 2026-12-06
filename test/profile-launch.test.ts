@@ -129,9 +129,9 @@ const differences: [string, string, (launch: string) => { model: string; version
 
 const commands: [string, string, string, string][] = [
   ['claude-code', 'claude --model claude-opus-5-5 ', "Don't stop.\n- two", "AGENT_UNATTENDED=1 claude --model claude-opus-5-5 --dangerously-skip-permissions --append-system-prompt 'Don'\\''t stop.\n- two'"],
-  // Codex launches omit the obsolete OAuth refresh override after the dialog fix, and pin
-  // computer and browser use off.
-  ['codex', 'codex -m gpt-6-sol', 'Rules.', 'AGENT_UNATTENDED=1 codex -m gpt-6-sol -a never -s danger-full-access --no-alt-screen'],
+  // Codex launches omit the obsolete OAuth refresh override after the dialog fix, pin computer
+  // and browser use off, and carry the TUI-only config (`CODEX_TUI_CONFIG`).
+  ['codex', 'codex -m gpt-6-sol', 'Rules.', 'AGENT_UNATTENDED=1 codex -m gpt-6-sol -a never -s danger-full-access --no-alt-screen -c notice.hide_rate_limit_model_nudge=true'],
   ['cursor', 'cursor-agent', 'Rules.', 'AGENT_UNATTENDED=1 cursor-agent --force --sandbox disabled'],
   ['cursor', 'cursor-agent --model grok-4.7-high', 'Rules.', 'AGENT_UNATTENDED=1 cursor-agent --model grok-4.7-high --force --sandbox disabled'],
   ['antigravity', 'agy --model gemini-3.8-flash-high', 'Rules.', 'AGENT_UNATTENDED=1 agy --model gemini-3.8-flash-high --dangerously-skip-permissions'],
@@ -377,12 +377,13 @@ describe('the startup_reads a profile may name', () => {
       { path: '.claude/CLAUDE.md', directory: false, clis: ['claude-code', 'grok'] },
       { path: '.claude/rules', directory: true, clis: ['claude-code', 'grok'] },
       { path: '.claude/settings.json', directory: false, clis: ['claude-code'] },
-      { path: 'AGENTS.md', directory: false, clis: ['codex', 'cursor', 'antigravity', 'grok'] },
+      { path: 'AGENTS.md', directory: false, clis: ['codex', 'cursor', 'antigravity', 'grok', 'vibe'] },
       { path: '.codex/config.toml', directory: false, clis: ['codex'] },
       { path: '.cursorrules', directory: false, clis: ['cursor'] },
       { path: '.cursor/rules', directory: true, clis: ['cursor'] },
       { path: 'GEMINI.md', directory: false, clis: ['antigravity', 'gemini'] },
       { path: '.gemini/settings.json', directory: false, clis: ['gemini'] },
+      { path: '.vibe', directory: true, clis: ['vibe'] },
     ]);
   });
 });

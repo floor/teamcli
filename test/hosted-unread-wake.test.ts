@@ -7,7 +7,8 @@
 // seam rather than being left out of the pass, or a daemon-hosted root reports a seat at 2N
 // without ever having tried to wake it at N. The pane here is the interrupted Codex frame, read
 // as a scripted screen; no live session is touched.
-import { afterEach, describe, expect, test } from 'bun:test';
+import { hostedNoticeWork } from '../src/watch/notice-work.ts';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -18,7 +19,9 @@ import { createHostedWatch } from '../src/daemon/watch.ts';
 import { hostedWatchRun, hostedWatchSources } from '../src/daemon/watch-run.ts';
 import type { HerdrAgent } from '../src/herdr.ts';
 import { dropMessage } from '../src/send/native.ts';
-import { signRecord } from '../src/send/record.ts';
+import { receiptFile, signReceiptPayload, signRecord } from '../src/send/record.ts';
+import * as history from '../src/send/history.ts';
+import * as signedRecords from '../src/send/record.ts';
 import { deliverTypedWake, type TypedWakeResult } from '../src/send/typed-wake.ts';
 import type { Live } from '../src/status/compare.ts';
 import { markTaken, readTaken } from '../src/send/taken.ts';
@@ -139,6 +142,105 @@ async function waitUntil(check: () => boolean, ms = 3000): Promise<void> {
 }
 
 describe('the unread pass of a daemon-hosted watch', () => {
+  test('a large hosted mailbox lets a sibling turn run before the last record is read', async () => {
+    const made = scratch();
+    world = made;
+    const ids = new Set(Array.from({ length: 80 }, (_, i) => `aaaabbbb-0000-4000-8000-${i.toString(16).padStart(12, '0')}`));
+    for (const id of ids) seedMessage(made, id, new Date(NOW));
+    const read = signedRecords.verifiedRecordAt;
+    const seen = new Set<string>();
+    let siblingTurn: number | null = null;
+    const tracked = spyOn(signedRecords, 'verifiedRecordAt').mockImplementation((path, id, key) => {
+      if (ids.has(id) && !seen.has(id)) {
+        seen.add(id);
+        if (seen.size === 1) setImmediate(() => { siblingTurn = seen.size; });
+      }
+      return read(path, id, key);
+    });
+    const sources: WatchSources = {
+      live, machine: () => fine, standing: () => ({ kind: 'none' }), readChecks: () => [],
+      screen: () => idleScreen, status: () => 'idle', foreground: () => ['codex'], processes: () => null,
+      typeText: () => false, pressEnter: () => false, sendKey: () => false, sleep: async () => {},
+      notify: () => {}, now: () => new Date(NOW), wait: async () => false, alive: () => true,
+      pid: 4244, home: made.home,
+    };
+    const route = routeOf(made.root, 'acme-web', 'crew', ['crew-lead', 'crew-op', 'worker-1']);
+    const host = createHostedWatch({ route, now: sources.now, effects: 'open', onBeat: () => {},
+      run: hostedWatchRun({ route, log: () => {}, base: sources, pid: 4244 }) });
+    try {
+      await waitUntil(() => host.state().cycles === 1);
+      expect(seen.size).toBe(ids.size);
+      expect(siblingTurn).not.toBeNull();
+      expect(siblingTurn!).toBeLessThan(ids.size);
+    } finally {
+      tracked.mockRestore();
+      await host.stop('the test is done');
+    }
+  });
+
+  test('a recent unread message wakes and completes the first cycle ahead of an old settled backlog', async () => {
+    const made = scratch();
+    world = made;
+    const paths = new Set<string>();
+    const backlogUnread = 'bbbbaaaa-0000-4000-8000-00000000009f';
+    for (let i = 0; i < 160; i++) {
+      const id = `bbbbaaaa-0000-4000-8000-${i.toString(16).padStart(12, '0')}`;
+      const old = new Date(NOW - 24 * 60 * MIN);
+      const dir = seedMessage(made, id, old);
+      const path = receiptFile(dir, id, 'read');
+      const receipt = signReceiptPayload({
+        kind: 'receipt', status: 'read', id, to: 'worker-1', root: made.root,
+        session: 'crew', at: old.toISOString(),
+      }, made.home);
+      writeFileSync(path, id === backlogUnread ? '{}' : JSON.stringify(receipt));
+      utimesSync(path, old, old);
+      paths.add(path);
+    }
+    const dropDir = seedMessage(made, UNREAD, new Date(NOW - 75_000));
+    const read = history.readNoFollow;
+    const readReceipts = new Set<string>();
+    const tracked = spyOn(history, 'readNoFollow').mockImplementation((path, ...args) => {
+      if (paths.has(path)) readReceipts.add(path);
+      return read(path, ...args);
+    });
+    let wakeAt: number | null = null;
+    let now = NOW;
+    const sources: WatchSources = {
+      live, machine: () => fine, standing: () => ({ kind: 'none' }), readChecks: () => [],
+      screen: () => CODEX_INTERRUPTED, status: () => 'idle', foreground: () => ['codex'], processes: () => null,
+      typeText: () => false, pressEnter: () => false, sendKey: () => false, sleep: async () => {},
+      notify: () => {}, now: () => new Date(now), wait: async () => false, alive: () => true,
+      pid: 4244, home: made.home,
+      typedWake: async () => { wakeAt ??= readReceipts.size; return TYPED_DELIVERED; },
+    };
+    const route = routeOf(made.root, 'acme-web', 'crew', ['crew-lead', 'crew-op', 'worker-1']);
+    let firstCycleAt: number | null = null;
+    const host = createHostedWatch({
+      route, now: sources.now, effects: 'open', onBeat: () => {},
+      onCycle: () => { firstCycleAt ??= readReceipts.size; },
+      run: hostedWatchRun({ route, log: () => {}, base: sources, pid: 4244 }),
+    });
+    try {
+      await waitUntil(() => host.state().cycles === 1);
+      expect(existsSync(wakePath(dropDir, UNREAD))).toBe(true);
+      expect(wakeAt).not.toBeNull();
+      expect(firstCycleAt).not.toBeNull();
+      expect(wakeAt!).toBeLessThan(paths.size);
+      expect(firstCycleAt!).toBeLessThan(paths.size);
+      expect(existsSync(wakePath(dropDir, backlogUnread))).toBe(false);
+      for (let cycles = 2; cycles <= 4; cycles++) {
+        now += 10 * MIN;
+        host.tick(new Date(now));
+        await waitUntil(() => host.state().cycles === cycles);
+      }
+      expect(readReceipts.size).toBe(paths.size);
+      expect(existsSync(wakePath(dropDir, backlogUnread))).toBe(true);
+    } finally {
+      tracked.mockRestore();
+      await host.stop('the test is done');
+    }
+  });
+
   test('an unread message gets one wake through the kept typed seam, and the 2N report once', async () => {
     const made = scratch();
     world = made;
@@ -842,4 +944,73 @@ describe('the unread pass of a daemon-hosted watch', () => {
       await host.stop('the test is done');
     }
   });
+});
+
+
+test('a later watch cycle records completion while a notice delivery is still waiting', async () => {
+  const calls: string[][] = [];
+  const failures: unknown[] = [];
+  const queue = hostedNoticeWork((error) => failures.push(error));
+  let release!: () => void;
+  const slow = new Promise<void>((resolve) => { release = resolve; });
+  const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
+  const report = (key: string) => ({ key, text: key, to: 'lead' });
+  let cycles = 0;
+  const cycle = (rows: ReturnType<typeof report>[], wait: Promise<void>) => {
+    queue.enqueue(rows, async (batch) => {
+      calls.push(batch.map((row) => row.key));
+      await wait;
+    });
+    cycles += 1;
+  };
+  try {
+    cycle([report('quota')], slow);
+    expect(calls).toEqual([]);
+    await turn();
+    expect(calls).toEqual([['quota']]);
+    cycle([report('dialog')], Promise.resolve());
+    cycle([report('dialog'), report('unblocked')], Promise.resolve());
+    await turn();
+    expect(cycles).toBe(3);
+    expect(calls).toEqual([['quota']]);
+    release();
+    await turn();
+    await turn();
+    expect(calls).toEqual([['quota'], ['dialog', 'unblocked']]);
+    expect(failures).toEqual([]);
+  } finally { queue.stop(); release(); }
+});
+
+test('a loop that ends without a stop waits for its queued notices; a stop drops them at once', async () => {
+  const report = (key: string) => ({ key, text: key, to: 'lead' });
+  const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
+  const delivered: string[][] = [];
+  const ending = hostedNoticeWork(() => {});
+  // Nothing queued: settled at once.
+  await ending.settled();
+  // A job queued by the last cycle has not run yet when the loop ends: settling runs it.
+  ending.enqueue([report('blocked')], async (batch) => {
+    await turn();
+    delivered.push(batch.map((row) => row.key));
+  });
+  expect(delivered).toEqual([]);
+  await ending.settled();
+  expect(delivered).toEqual([['blocked']]);
+  ending.stop();
+
+  const stopping = hostedNoticeWork(() => {});
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const ran: string[] = [];
+  stopping.enqueue([report('first')], async () => { ran.push('first'); await held; });
+  await turn();
+  stopping.enqueue([report('second')], async () => { ran.push('second'); });
+  const waiting = stopping.settled();
+  stopping.stop();
+  // A stop resolves every waiter and drops the queued job, without waiting for the running one.
+  await waiting;
+  release();
+  await turn();
+  await turn();
+  expect(ran).toEqual(['first']);
 });

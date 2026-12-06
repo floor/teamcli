@@ -17,7 +17,7 @@ import { writeDaemonState } from '../src/daemon/state.ts';
 import type { SendHost } from '../src/commands/send.ts';
 import { listenerKeyOf, offerAcks, proveOffer } from '../src/comms/offer.ts';
 import { loadTeamFile } from '../src/file/load.ts';
-import { readMessage, writeListener, type InboxListener } from '../src/mcp/inbox.ts';
+import { listUnread, readMessage, removeListener, writeListener, type InboxListener } from '../src/mcp/inbox.ts';
 import { activate, deactivate, queuesFolder, type FloorActor } from '../src/queue/floor.ts';
 import { attemptLedger, EXPOSURES, noteAttemptOutcome, offeredCopies, reserveAttempt, takeCopyNumber } from '../src/queue/handover.ts';
 import { nativePendingDir, seatMailDirIn } from '../src/queue/mail-tree.ts';
@@ -26,7 +26,7 @@ import { channelUnproven, CHANNEL_OVERDUE_MS, overdueChannelRecords } from '../s
 import { registerAgent } from '../src/registry/agents.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { publishRecordRead } from '../src/send/read-receipt.ts';
-import { clearedFile, leadAckReceiptAt, signReceiptPayload, signRecord, stampedPayload, stampedSettled, stampedSettlement, writeRecord, type RecordPayload } from '../src/send/record.ts';
+import { clearedFile, leadAckReceiptAt, recordFile, signReceiptPayload, signRecord, stampedPayload, stampedSettled, stampedSettlement, verifiedRecordAt, writeRecord, type RecordPayload } from '../src/send/record.ts';
 import { pointerLine, deliverTypedWake, type TypedWakeResult } from '../src/send/typed-wake.ts';
 import { acquireSeatLock } from '../src/launch/seat-lock.ts';
 import { typedWakeMaxFor } from '../src/send/readable-wake.ts';
@@ -63,8 +63,8 @@ function keyOf(home: string) {
 
 /** An active root whose `helper` (a Claude seat) has a recorded pane and a live level-3 channel
  *  listener, and whose `lead` is a registered sender. */
-function place(extra: Parameters<typeof world>[1] = [], order: readonly string[] | null = null): Place {
-  const at = world(order, extra);
+function place(extra: Parameters<typeof world>[1] = [], order: readonly string[] | null = null, launches?: Parameters<typeof world>[2]): Place {
+  const at = world(order, extra, launches);
   cleanups.push(at.cleanup);
   expect(activate(at.root, { home: at.home, build: 'b', actors: () => [daemon] }).kind).toBe('activated');
   const root = realpathSync(at.root);
@@ -759,17 +759,21 @@ describe('a seat the terminal host resumed without its launch line has no workin
       if (dropped) resumedWithoutFlag(at);
       const io = testIo(at.root, { kind: 'owner' });
       await send.runSend([SEAT, 'hello', '--json'], io, fake(at, { sendId: () => ID, channelGraceMs: 0 }));
-      const doc = JSON.parse(io.out.trim() === '' ? io.err : io.out) as { error: { message: string }; delivery: { leg: string; state: string; reason?: string }[] };
+      const doc = JSON.parse(io.out.trim() === '' ? io.err : io.out) as { status?: string; action_summary?: string; delivery: { leg: string; state: string; reason?: string }[] };
       expect(existsSync(join(stampedOf(at), ID))).toBe(true);
+      // The stored record is the re-send scheduler's: the send is queued, never "not delivered".
+      expect(doc.status).toBe('queued');
+      const said = doc.action_summary ?? '';
+      expect(said).not.toContain('not delivered');
       const channel = doc.delivery.find((leg) => leg.leg === 'channel');
       if (!dropped) {
         // The proven seat's walk takes the channel (no server pushes in this scene).
         expect(channel?.reason).toBe('no push receipt within 0 ms');
-        expect(doc.error.message).not.toContain('not a working push');
+        expect(said).not.toContain('not a working push');
         continue;
       }
       expect(channel).toEqual({ leg: 'channel', state: 'skipped', reason: send.CHANNEL_FLAG_DROPPED });
-      expect(doc.error.message).toContain('its channel is not a working push: the process in its pane was not started from its launch line');
+      expect(said).toContain('its channel is not a working push: the process in its pane was not started from its launch line');
       expect(offeredCopies(stampedOf(at), ID)).toEqual([]);
     }
   });
@@ -877,6 +881,135 @@ describe('the early no-route notice rechecks settlement', () => {
   });
 });
 
+describe('missing live message routes', () => {
+  test('check and status show a restored drop-only channel before the restore sweep updates state', async () => {
+    const at = place([], ['typed', 'drop'], { helper: 'claude --dangerously-load-development-channels server:team-inbox' });
+    const state = readState(at.dir);
+    const row = state.sessions[SESSION]!.seats[SEAT]!;
+    row.channel_launch = true;
+    row.launched = { shell: 111, cli: [222] };
+    const statePath = join(at.dir, 'team.state.json');
+    writeFileSync(statePath, JSON.stringify(state));
+    const scene = pass(at, new Date(), []);
+    const pane = scene.live.agents[0]!.pane;
+    expect(row.pane).toBe(pane);
+    const foreground = 333;
+    const sources = {
+      home: at.home,
+      live: () => ({ ...scene.live, processes: { [pane]: { shell: 111, foreground: [foreground] } } }),
+      now: () => scene.now, branch: () => 'main', standing: () => ({ kind: 'none' as const }),
+    };
+    const { runTeamCheck } = await import('../src/check/team.ts');
+    const { runStatus } = await import('../src/commands/status.ts');
+    const statusText = async () => {
+      const io = testIo(at.root, { kind: 'owner' });
+      await runStatus(['--file', '.agents/team.yaml'], io, sources);
+      return io.out + io.err;
+    };
+    const check = testIo(at.root, { kind: 'owner' });
+    runTeamCheck({ file: '.agents/team.yaml' }, check, sources);
+    for (const text of [check.out + check.err, await statusText()]) {
+      expect(text).toContain(`${SEAT}: drop-only`);
+      expect(text).toContain('restore through its recorded launch');
+    }
+    expect(readState(at.dir).sessions[SESSION]?.seats[SEAT]).toEqual(row);
+    row.channel_launch = false;
+    row.launched = { shell: 111, cli: [foreground] };
+    writeFileSync(statePath, JSON.stringify(state));
+    expect(await statusText()).toContain(`${SEAT}: drop-only for channel push`);
+    row.channel_launch = true;
+    writeFileSync(statePath, JSON.stringify(state));
+    expect(await statusText()).not.toContain(`${SEAT}: drop-only`);
+  });
+
+  test('check and status show a drop-only seat even if a listener still stands', async () => {
+    const at = place([], ['drop'], { helper: 'claude --dangerously-load-development-channels server:team-inbox' });
+    const state = readState(at.dir);
+    state.sessions[SESSION]!.seats[SEAT]!.channel_launch = false;
+    writeFileSync(join(at.dir, 'team.state.json'), JSON.stringify(state));
+    const scene = pass(at, new Date(), []);
+    const sources = { home: at.home, live: () => scene.live, now: () => scene.now, branch: () => 'main', standing: () => ({ kind: 'none' as const }) };
+    const { runTeamCheck } = await import('../src/check/team.ts');
+    const { runStatus } = await import('../src/commands/status.ts');
+    const check = testIo(at.root, { kind: 'owner' });
+    runTeamCheck({ file: '.agents/team.yaml' }, check, sources);
+    const status = testIo(at.root, { kind: 'owner' });
+    await runStatus(['--file', '.agents/team.yaml'], status, sources);
+    expect(check.out + check.err).toContain(`${SEAT}: drop-only`);
+    expect(status.out + status.err).toContain(`${SEAT}: drop-only`);
+  });
+
+  test('the first pending mail reaches the owner and the lead before the unread deadline', () => {
+    const at = place([], ['drop'], { helper: 'claude --dangerously-load-development-channels server:team-inbox' });
+    const context = { to: 'lead', root: at.root, session: SESSION };
+    const leadDir = seatMailDirIn(at.dir, SESSION, 'lead');
+    const owner: string[] = [];
+    const reports = { episodes: new Map(), notifyOwner: (text: string) => owner.push(text) };
+    const now = Date.now();
+    const tick = (offset: number) => reportUnreadDrops(pass(at, new Date(now + offset), []), { unreadAfter: 30 * 60 * 60 }, undefined, reports);
+    const notices = () => listUnread(leadDir, context, at.home);
+    stamped(at, ID);
+    tick(1);
+    expect(owner).toEqual([]);
+    removeListener(dropOf(at), process.pid);
+    tick(2);
+    expect(owner).toHaveLength(1);
+    expect(owner[0]).toContain(`${SEAT} has no live message route`);
+    expect(owner[0]).toContain(ID);
+    expect(notices()).toHaveLength(1);
+    const noticeId = notices()[0]!.id;
+    expect(verifiedRecordAt(recordFile(leadDir, noticeId), noticeId, keyOf(at.home))?.body).toBe(owner[0]);
+    expect(JSON.parse(readFileSync(join(at.dir, 'messages', 'owner', `live-route-loss-${noticeId}.json`), 'utf8')).payload.body).toBe(owner[0]);
+    expect(existsSync(reportedPath(dropOf(at), ID))).toBe(false);
+    tick(3);
+    expect(owner).toHaveLength(1);
+    expect(notices()).toHaveLength(1);
+    expect(writeListener(dropOf(at), at.listener)).toBe(true);
+    tick(4);
+    removeListener(dropOf(at), process.pid);
+    tick(5);
+    expect(owner).toHaveLength(2);
+    expect(notices()).toHaveLength(2);
+  });
+
+  test('a hosted pass tells the owner when the missing route is the main lead’s own', async () => {
+    const at = place([], ['typed', 'drop']);
+    const file = join(at.dir, 'team.yaml');
+    const lobby = resolveLobby(at.home, { entity: 'acme' });
+    mkdirSync(lobby, { recursive: true });
+    writeFileSync(file, `${readFileSync(file, 'utf8').replace(lobbyDir(at.home), lobby)}entity: acme\n`);
+    stampedTo(at, 'lead', ID, null);
+    const owner: string[] = [];
+    const keys: string[] = [];
+    const scene = pass(at, new Date(Date.now() + 1_000), keys, { seat: 'lead' });
+    const io = testIo(at.root, { kind: 'owner' });
+    expect(await runWatch(['--file', file, '--no-notify'], io, {
+      ...scene.sources,
+      live: () => scene.live,
+      machine: () => ({ loadPerCore: 1, memoryFree: 50, diskFree: 200e9, swapTotal: 9e9, swapFree: 8e9, swapUsed: 1e9 }),
+      standing: () => ({ kind: 'none' }),
+      readChecks: () => [],
+      foreground: () => ['claude'],
+      notify: () => {},
+      notifyRouteLoss: (text) => owner.push(text),
+      now: () => scene.now,
+      wait: async () => false,
+      alive: () => false,
+      pid: process.pid,
+      home: at.home,
+      hosted: hostedLoop(),
+    })).toBe(0);
+    expect(owner).toHaveLength(1);
+    expect(owner[0]).toContain('lead has no live message route');
+    expect(keys).toEqual([]);
+    const leadDir = seatMailDirIn(at.dir, SESSION, 'lead');
+    const context = { to: 'lead', root: at.root, session: SESSION };
+    const notices = listUnread(leadDir, context, at.home).filter(({ from }) => from === 'runtime');
+    expect(notices).toHaveLength(1);
+    expect(io.out).toContain(owner[0]!);
+  });
+});
+
 describe('round 1: a lead\'s pointer goes through the guarded typed seam', () => {
   test('an unproven idle lead gets the pointer from the seam; the raw writers stay closed', async () => {
     const at = place();
@@ -886,6 +1019,30 @@ describe('round 1: a lead\'s pointer goes through the guarded typed seam', () =>
     await wakeUnreadDrops(pass(at, new Date(Date.now() + 1_000), lines, { seat: 'lead' }), { unreadAfter: 600 });
     expect(lines).toHaveLength(1);
     expectPointer(lines[0], 'lead');
+  });
+
+  // 2026-11-26, material: a lead's pointer ended uncertain with its line in the box and the watch
+  // log said nothing about it. Every lead wake outcome is one line with its reason.
+  test('a lead\'s pointer that was not delivered writes one watch line with its reason', async () => {
+    const at = place();
+    stampedTo(at, 'lead', ID, null);
+    const lines: string[] = [];
+    const scene = pass(at, new Date(Date.now() + 1_000), lines, { seat: 'lead' });
+    const said: string[] = [];
+    scene.say = (text) => { said.push(text); };
+    const why = 'the pane did not take the Enter; no further Enter was pressed; the line was taken back out of the box';
+    scene.sources.typedWake = async (_pane, line, _cli, _session, options) => {
+      if (options?.beforeEachKey !== undefined && !options.beforeEachKey()) throw new Error('the fixture pane must pass its proof');
+      if (options?.beforeFirstKey !== undefined && !options.beforeFirstKey()) throw new Error('the fixture attempt must emit');
+      lines.push(line);
+      return { delivered: false, typed: true, tries: 0, reason: why };
+    };
+    await wakeUnreadDrops(scene, { unreadAfter: 600 });
+    expect(lines).toHaveLength(1);
+    const told = said.filter((text) => text.startsWith('lead: ') && text.includes('wake'));
+    expect(told).toHaveLength(1);
+    expect(told[0]).toContain('was not delivered');
+    expect(told[0]).toContain(why);
   });
 });
 
@@ -954,8 +1111,8 @@ describe('round 1: a silent channel stays unproven after a pointer', () => {
     expect(lines).toHaveLength(1);
     // The pointer is the newest offer now; the channel's missed offer still stands.
     expect(unproven(at)).toBe('overdue offer');
-    // A later channel attempt does not move the deadline either.
-    reserveAttempt(stampedOf(at), ID, 'channel', Date.now());
+    // The second reoffer exhausts this record's budget. Its missed offer is still evidence.
+    expect(reserveAttempt(stampedOf(at), ID, 'channel', Date.now())).toBe(2);
     expect(unproven(at)).toBe('overdue offer');
     const NEXT = '3e4f5a6b-0000-4000-8000-0000000ad003';
     stamped(at, NEXT);
@@ -964,6 +1121,8 @@ describe('round 1: a silent channel stays unproven after a pointer', () => {
     await wakeUnreadDrops(pass(at, new Date(Date.now() + 2_000), lines), { unreadAfter: 600 });
     // One line covers both waiting messages: the older record and the new one.
     expect(lines.some((line) => line.startsWith(`team: 2 unread messages waiting — read them all with: team drops --read --seat ${SEAT}`))).toBe(true);
+    expect(attemptLedger(stampedOf(at), ID).attempts).toBe(2);
+    expect(attemptLedger(stampedOf(at), NEXT).attempts).toBe(1);
   });
 });
 
@@ -1034,6 +1193,23 @@ describe('round 3: the protected panes are found by role and read again at every
     };
     await wakeUnreadDrops(scene, { unreadAfter: 600 });
     expect(lines).toEqual([]);
+  });
+});
+
+describe('the hourly cap limits typing again for the same mail', () => {
+  test('seven new messages in an hour to a lead who reads each one: each wakes a line', async () => {
+    const at = place();
+    const lines: string[] = [];
+    const base = Date.now();
+    const dropDir = seatMailDirIn(at.dir, SESSION, 'lead');
+    for (let k = 0; k < 7; k += 1) {
+      const id = `5c1a0d0e-0000-4000-8000-0000000b00${String(k + 10)}`;
+      stampedTo(at, 'lead', id, null);
+      await wakeUnreadDrops(pass(at, new Date(base + 1_000 + k * 8 * 60_000), lines, { seat: 'lead' }), { unreadAfter: 600 });
+      expect(lines).toHaveLength(k + 1);
+      expectPointer(lines[k], 'lead');
+      expect(publishRecordRead({ dropDir, id, to: 'lead', root: at.root, session: SESSION, home: at.home, key: keyOf(at.home), at: new Date().toISOString(), readBy: 'ack' }).kind).toBe('published');
+    }
   });
 });
 
@@ -1191,5 +1367,66 @@ describe('round 4: an unproven seat\'s pass never opens a fifo; the proof reader
     renameSync(sessionDir, moved);
     symlinkSync(moved, sessionDir);
     expect(offerAcks(dropOf(at), listenerKeyOf(at.listener), binding)).toEqual([]);
+  });
+});
+
+// The live sequence (a team's lead, 2026-11-22/23): three channel pushes were written, none was
+// acknowledged, and nothing offered them again for 14 hours, until one watch pass found the pane
+// at an empty idle prompt. A word that the seat is busy may hold the pointer only for a bounded
+// time; past it the pane's own screen decides, and text in the box still takes no key.
+describe('a channel push nobody acknowledged', () => {
+  const BUSY_WORD_BOUND_MS = 5 * 60_000;
+  const FOURTEEN_HOURS_MS = 14 * 60 * 60_000;
+  const DRAFT = readFileSync(join(import.meta.dir, 'fixtures', 'claude-code', '2.1.326', 'unsent-typed.txt'), 'utf8');
+  const WORKING = readFileSync(join(import.meta.dir, 'fixtures', 'claude-code', '2.1.302', 'working.txt'), 'utf8');
+  const unacked = (): { at: Place; t0: number } => {
+    const at = place();
+    proven(at);
+    stamped(at, ID);
+    pushed(at, ID, 'c'.repeat(32));
+    return { at, t0: Date.now() };
+  };
+  const withScreen = (scene: RetryScene, screen: string): RetryScene => ({ ...scene, sources: { ...scene.sources, screen: () => screen } });
+
+  test('a seat whose status word stays working gets the pointer past the bound when its screen is an empty prompt', async () => {
+    const { at, t0 } = unacked();
+    const lines: string[] = [];
+    await wakeUnreadDrops(pass(at, new Date(t0 + CHANNEL_OVERDUE_MS + 1_000), lines, { status: 'working' }), { unreadAfter: 600 });
+    expect(lines).toEqual([]);
+    await wakeUnreadDrops(pass(at, new Date(t0 + BUSY_WORD_BOUND_MS + 1_000), lines, { status: 'working' }), { unreadAfter: 600 });
+    expect(lines).toHaveLength(1);
+    expectPointer(lines[0]);
+  });
+
+  test('a seat its presence holds gets the pointer past the bound, and not before', async () => {
+    const { at, t0 } = unacked();
+    const lines: string[] = [];
+    const held = (now: number): RetryScene => ({ ...pass(at, new Date(now), lines), nativeHeld: new Set([SEAT]) });
+    await wakeUnreadDrops(held(t0 + CHANNEL_OVERDUE_MS + 1_000), { unreadAfter: 600 });
+    expect(lines).toEqual([]);
+    await wakeUnreadDrops(held(t0 + BUSY_WORD_BOUND_MS + 1_000), { unreadAfter: 600 });
+    expect(lines).toHaveLength(1);
+    expectPointer(lines[0]);
+  });
+
+  test('past the bound, a draft in the box or a working screen still takes no key, however long it waited', async () => {
+    const { at, t0 } = unacked();
+    const lines: string[] = [];
+    const late = new Date(t0 + FOURTEEN_HOURS_MS);
+    await wakeUnreadDrops(withScreen({ ...pass(at, late, lines, { status: 'working' }), nativeHeld: new Set([SEAT]) }, DRAFT), { unreadAfter: 600 });
+    await wakeUnreadDrops(withScreen(pass(at, late, lines, { status: 'working' }), DRAFT), { unreadAfter: 600 });
+    await wakeUnreadDrops(withScreen({ ...pass(at, late, lines, { status: 'working' }), nativeHeld: new Set([SEAT]) }, WORKING), { unreadAfter: 600 });
+    await wakeUnreadDrops(withScreen(pass(at, late, lines, { status: 'working' }), WORKING), { unreadAfter: 600 });
+    expect(lines).toEqual([]);
+    // The box is clear again: the same message is still owed its pointer.
+    await wakeUnreadDrops(pass(at, new Date(t0 + FOURTEEN_HOURS_MS + 1_000), lines), { unreadAfter: 600 });
+    expect(lines).toHaveLength(1);
+  });
+
+  test('a message younger than the bound keeps the no-keys-mid-turn rule', async () => {
+    const { at, t0 } = unacked();
+    const lines: string[] = [];
+    await wakeUnreadDrops(pass(at, new Date(t0 + BUSY_WORD_BOUND_MS - 5_000), lines, { status: 'working' }), { unreadAfter: 600 });
+    expect(lines).toEqual([]);
   });
 });

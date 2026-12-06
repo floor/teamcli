@@ -4,7 +4,7 @@
 // prompt) was measured against the CLI outside this suite and is quoted in the delivery report.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readEvents } from '../src/bus/log.ts';
@@ -303,6 +303,26 @@ describe('the shipped hook script', () => {
     '--project', 'crew', '--root', rootDir, '--home', homeDir, '--session', SESSION, '--seat', SEAT,
   ];
 
+  test('a failed-jobs rerun with a pipe resolves the installed hook context', () => {
+    const rerun = JSON.stringify(bash('gh run rerun 47030319764 --failed 2>&1 | tail -3'));
+    expect(runScript(rerun, args(root, home))).toBe('');
+    expect(JSON.parse(runScript(rerun)).hookSpecificOutput.permissionDecisionReason)
+      .toContain('policy could not be resolved: the hook context is missing or invalid');
+  });
+
+  test('an unreadable Actions policy denies a rerun with the source reason and allows a read', () => {
+    writeFileSync(join(dir, 'team.yaml'), 'policies: unreadable\n');
+    const rerun = JSON.stringify(bash('gh run rerun 12345 --failed'));
+    const answer = JSON.parse(runScript(rerun, args(root, home))).hookSpecificOutput;
+    expect(answer.permissionDecision).toBe('deny');
+    expect(answer.permissionDecisionReason).toContain('policy could not be resolved:');
+    expect(answer.permissionDecisionReason).toContain('"policies" must be a map of signed policy entries');
+    expect(runScript(JSON.stringify(bash('gh run view 12345')), args(root, home))).toBe('');
+    const cancel = JSON.stringify(bash('gh run cancel 12345'));
+    expect(JSON.parse(runScript(cancel, args(root, home))).hookSpecificOutput.permissionDecisionReason)
+      .toContain('the actions-commands policy does not allow that Actions command');
+  });
+
   test('a chmod gets the deny on stdout, exit 0, and raises security.refused with the class only', () => {
     const out = runScript(JSON.stringify(bash('chmod +x /tmp/SECRET-TOKEN-file')), args(root, home));
     expect(JSON.parse(out)).toEqual({
@@ -398,7 +418,9 @@ describe('the settings file and the launch line', () => {
   });
 
   test('the guard entry is the Bash matcher and one command hook', () => {
-    expect(commandGuardEntry('run it')).toEqual({ matcher: 'Bash', hooks: [{ type: 'command', command: 'run it' }] });
+    // A guard that crashes, cannot start or times out refuses the call (Claude Code 2.1.295 and
+    // later): left unset, a failed hook lets the call through, and seats run with permissions bypassed.
+    expect(commandGuardEntry('run it')).toEqual({ matcher: 'Bash', hooks: [{ type: 'command', command: 'run it', onFailure: 'block' }] });
   });
 
   test('the bakes command names this install’s interpreter, never a chmod', () => {

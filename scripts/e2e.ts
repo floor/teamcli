@@ -305,8 +305,8 @@ async function stepStatus(ctx: Context): Promise<boolean> {
   });
   show(io);
   step.check(code === 1, `status exits 1: one difference (it exited ${code})`);
-  step.check(rowShown(io.out, 'fake-coordinator', 'idle', 'Claude Opus 5.5'), 'a row reads: fake-coordinator, idle, Claude Opus 5.5');
-  step.check(rowShown(io.out, 'fake-work', 'idle', 'Claude Opus 5.5'), 'a row reads: fake-work, idle, Claude Opus 5.5');
+  step.check(rowShown(io.out, 'fake-coordinator', 'ready', 'Claude Opus 5.5'), 'a row reads: fake-coordinator, ready, Claude Opus 5.5');
+  step.check(rowShown(io.out, 'fake-work', 'ready', 'Claude Opus 5.5'), 'a row reads: fake-work, ready, Claude Opus 5.5');
   step.check(io.out.includes('difference: no watch has run for this session'), 'the difference is the missing watch');
   step.check(
     Object.keys(readState(ctx.dir).sessions[SESSION]?.seats ?? {}).length === 2,

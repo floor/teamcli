@@ -50,6 +50,12 @@
         "closed"
       ]
     },
+    "delivery": {
+      "type": "string",
+      "enum": [
+        "queued"
+      ]
+    },
     "action_summary": {
       "type": "string",
       "minLength": 1

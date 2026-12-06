@@ -24,15 +24,22 @@ test('the 1.0.77 command approval in a narrow pane, its footer without the scrol
   expect(classifyPromptKind('grok', raw)).toBe('permission');
 });
 
+test('the 1.0.92 five-choice approval is permission in the watch’s 14-row pane read', () => {
+  const raw = fixture('1.0.92', 'permission-macos.txt');
+  const rows = raw.trimEnd().split('\n');
+  expect(rows).toHaveLength(14);
+  expect(classify('grok', rows).kind).toBe('permission');
+  expect(classifyPromptKind('grok', raw)).toBe('permission');
+});
+
 test('the 1.0.52 answer widget stays a question, and an idle prompt is no permission', () => {
   expect(classify('grok', fixture('1.0.52', 'permission.txt').split('\n')).kind).toBe('question');
   expect(classify('grok', fixture('1.0.50', 'idle.txt').split('\n')).kind).not.toBe('permission');
 });
 
 test('the choices alone, without the select footer, are not read as the approval', () => {
-  const raw = fixture('1.0.77', 'permission.txt')
-    .split('\n')
-    .filter((line) => !/[0-9]+\/[0-9]+:select/.test(line))
-    .join('\n');
-  expect(classify('grok', raw.split('\n')).kind).not.toBe('permission');
+  for (const raw of [fixture('1.0.77', 'permission.txt'), fixture('1.0.92', 'permission-macos.txt')]) {
+    const rows = raw.split('\n').filter((line) => !/[0-9]+\/[0-9]+:select/.test(line));
+    expect(classify('grok', rows).kind).not.toBe('permission');
+  }
 });

@@ -56,8 +56,20 @@ export type OwnerSeatKeyStore = {
   pinGet: (label: string) => { ok: true; value: string } | { ok: false; why: string };
 };
 
+/** The helper's installed name. The system's Touch ID dialog titles itself with the name of the
+ *  program that asks, so the helper is installed as `TeamCLI`: the owner reads "TeamCLI is
+ *  trying to …", never an internal file name. */
+export const OWNER_SEAT_HELPER_NAME = 'TeamCLI';
+
+/** The name an older install used; still found, so a Mac that has not reinstalled keeps signing. */
+export const OWNER_SEAT_HELPER_LEGACY_NAME = 'owner-seat-keystore';
+
 export function ownerSeatHelperPath(home: string = homedir()): string {
-  return join(home, '.config', 'team-owner-seat', 'owner-seat-keystore');
+  const dir = join(home, '.config', 'team-owner-seat');
+  const current = join(dir, OWNER_SEAT_HELPER_NAME);
+  if (existsSync(current)) return current;
+  const legacy = join(dir, OWNER_SEAT_HELPER_LEGACY_NAME);
+  return existsSync(legacy) ? legacy : current;
 }
 
 /** The system adapter: the compiled helper (`helpers/owner-seat-keystore.swift`). */

@@ -7,6 +7,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { userInfo } from 'node:os';
 import type { Command, Io } from '../io.ts';
 import { loadTeamFile } from '../file/load.ts';
 import { systemSecretStore, type SecretStore } from '../secrets/store.ts';
@@ -83,6 +84,19 @@ function entityOf(home: string, cwd: string): string | null {
   if (!existsSync(dir)) return null;
   const withIdentity = readdirSync(dir).filter((name) => existsSync(join(dir, name, 'identity.yaml')));
   return withIdentity.length === 1 ? withIdentity[0]! : null;
+}
+
+/** A cache scope for reads that team gh performs under the same entity credential selection.
+ *  None when identity selection fails. This reads the declaration, never the secret. */
+export function githubReadScope(home: string, cwd: string): string | null {
+  try {
+    const entity = entityOf(home, cwd);
+    if (entity === null) return null;
+    const identity = identityFor(home, entity);
+    return 'why' in identity ? null : JSON.stringify([entity, identity.account, identity.keychain, identity.secret]);
+  } catch {
+    return null;
+  }
 }
 
 /** Why a git command is refused, or null. */
@@ -186,6 +200,12 @@ export type GitHubSources = {
   run?: (binary: string, args: string[], io: Io, env: Record<string, string>) => Promise<number>;
 };
 
+/** The entity wrapper's local login ($USER), available from the OS for a stripped environment. */
+function localAccount(env: Io['env']): string {
+  if (env.USER) return env.USER;
+  try { return userInfo().username; } catch { return ''; }
+}
+
 /** Shared by `team git` and `team gh`: refuse, read the identity and the token, run. */
 export async function runGitHub(tool: 'git' | 'gh', argv: string[], io: Io, sources: GitHubSources = {}): Promise<number> {
   if (argv.length === 0) {
@@ -222,7 +242,11 @@ export async function runGitHub(tool: 'git' | 'gh', argv: string[], io: Io, sour
   }
   // The store reads the name it keeps: the owner's entry, or the generic one in the entity's own
   // file, which must hold a fine-grained token.
-  const key = await store.read({ keychain: id.keychain, secret: id.secret, prefix: GITHUB_TOKEN_PREFIX });
+  // The entity wrapper's Keychain account is the local login ($USER). The identity's
+  // account field names the remote GitHub bot.
+  const key = await store.read({
+    keychain: id.keychain, keychainAccount: localAccount(io.env), secret: id.secret, prefix: GITHUB_TOKEN_PREFIX,
+  });
   if (!key.ok) {
     io.stderr(`team ${tool}: the GitHub token could not be read (${key.reason})\n`);
     // exit: git.token

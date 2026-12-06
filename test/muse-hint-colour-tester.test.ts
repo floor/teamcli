@@ -124,7 +124,7 @@ test('the unsent check and status say the box holds text and never say to clear 
     keep: () => {},
     memory: () => since,
   };
-  const seat = { name: 'worker', running: true, quiet: true, working: false, prompt: false, screen } as SeatObservation;
+  const seat = { name: 'worker', running: true, quiet: true, working: false, prompt: false, screen, draftSince: 0 } as SeatObservation;
   expect(unsent.run(seat, ctx as never).length).toBe(0);
   ctx.now = 60_000;
   const reports = unsent.run(seat, ctx as never);
@@ -164,7 +164,9 @@ test('the unsent check and status say the box holds text and never say to clear 
     screens: { [PANE]: draft },
   };
   const result = compare(parsed.team, 'acme', emptySession(), live, new Date(), parsed.team.watch, join(tmpdir(), 'fixture-muse-hint-absent'));
+  // The row says the box holds a draft; with no message waiting past the limit it is no
+  // difference, and nothing either reading says tells a person to clear the box.
+  expect(result.rows.find((row) => row.name === 'worker')?.state.startsWith('draft ')).toBe(true);
   const spoken = result.differences.flatMap((difference) => [difference.what, difference.repair]);
-  expect(spoken.some((line) => line.includes('its input box reads as holding text; nothing is typed there'))).toBe(true);
   expect(spoken.some((line) => /clear/i.test(line))).toBe(false);
 });

@@ -28,9 +28,9 @@ const fixture = (name: string) => readFileSync(new URL(`../fixtures/codex/0.157.
 const codex = profileFor('codex');
 if (!codex) throw new Error('codex has no profile');
 
-/** The profile's computer- and browser-use pins a seat on the default desktop_control carries:
- *  none. */
-const PINS = '';
+/** The words after a default Codex seat's options: no computer- or browser-use pin (the default
+ *  desktop_control carries none), and the TUI-only config every Codex TUI line carries. */
+const PINS = ' -c notice.hide_rate_limit_model_nudge=true';
 
 describe('Codex launch and captured screens', () => {
   test('unattended flags are launch arguments; rules are a first message', () => {
@@ -1380,5 +1380,31 @@ describe('Codex rules delivery retries a submit the CLI did not take', () => {
     };
     const retired = await deliverRules('codex', capturedLine, 30, d.io);
     expect(retired).toBe(false);
+  });
+});
+
+describe('the 0.167.0 status row with no context figure and no warning', () => {
+  const frame = readFileSync(new URL('../fixtures/codex/0.167.0/idle-no-context.txt', import.meta.url), 'utf8');
+
+  test('the captured idle screen reads idle', () => {
+    expect(readScreen('codex', frame).kind).toBe('idle');
+  });
+
+  test('with /exit typed the row drops its hint, and the box still reads as that word', () => {
+    const typed = readFileSync(new URL('../fixtures/codex/0.167.0/exit-typed-no-context.txt', import.meta.url), 'utf8');
+    expect(readScreen('codex', typed).kind).toBe('unsent');
+    expect(boxHoldsText('codex', '/exit', typed)).toBe(true);
+    expect(boxHoldsText('codex', '/exit now', typed)).toBe(false);
+  });
+
+  test('a row with a third field and no hint is not this row', () => {
+    const row = '  GPT-6.1-Sol default · ~/workspace · something else';
+    expect(readScreen('codex', ['\u203a Ask Codex to do anything', '', row].join('\n')).kind).toBe('unknown');
+  });
+
+  test('the same row with text under it, or with no input row above it, is not the composer', () => {
+    expect(readScreen('codex', `${frame}\nprinted by the seat`).kind).toBe('unknown');
+    const row = frame.split('\n').at(-1) ?? '';
+    expect(readScreen('codex', ['some transcript', row].join('\n')).kind).toBe('unknown');
   });
 });

@@ -13,15 +13,18 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { profileFor } from '../src/profiles/index.ts';
-import { seatPins, seatPinWords } from '../src/launch/features.ts';
+import { CODEX_TUI_CONFIG, seatPins, seatPinWords } from '../src/launch/features.ts';
 import { launchCommandOrRefusal } from '../src/profiles/profile.ts';
 
 const PROFILE = profileFor('codex')!;
 const RULES = 'Read the rules file before your first answer (pair 5e1d0a9c).';
 /** The words the profile adds to a line that sets none of them itself. */
 // Codex launches omit the obsolete OAuth refresh override after the dialog fix, and carry the
-// profile's computer- and browser-use pins after the unattended defaults.
-const ADDED = ['-a', 'never', '-s', 'danger-full-access', '--no-alt-screen', ...seatPinWords(seatPins(PROFILE, true))];
+// profile's computer- and browser-use pins after the unattended defaults, then the TUI-only config.
+const ADDED = [
+  '-a', 'never', '-s', 'danger-full-access', '--no-alt-screen', ...seatPinWords(seatPins(PROFILE, true)),
+  ...CODEX_TUI_CONFIG.flatMap((pair) => ['-c', pair]),
+];
 
 const roots: string[] = [];
 /** A folder holding a fake codex that logs its argv, one argument per line. */

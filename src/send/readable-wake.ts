@@ -6,7 +6,7 @@ import { CARRIER_DELIVERED_BY, isCarrierDeliveredBy, isStampedPayload, readVerif
 import { join } from 'node:path';
 import { currentClaimIn, readMessage } from '../mcp/inbox.ts';
 import { messageKeyState } from '../store/keys.ts';
-import { attributedBody } from './sender-claim.ts';
+import { attributedBody, copySender } from './sender-claim.ts';
 import { fullReaderLine, takesReaderLine } from './frame.ts';
 import { isGeneralBriefRecord } from '../launch/general-brief.ts';
 import { profileFor } from '../profiles/index.ts';
@@ -109,10 +109,12 @@ export function legBody(payload: RecordPayload, home: string, leg: BodyLeg, drop
     // that cannot be written sends no body now (the pointer); the record stays due. A copy whose
     // header and ack line would carry it past the leg's limit (a typed wake's few hundred bytes)
     // is the pointer too, and takes no number: the seat's own read of it is the numbered copy.
-    if (Buffer.byteLength(wrapCopy(text, payload.id, NUMBER_BOUND), 'utf8') > limit) return { text: null, carriesBody: false, handle: null };
+    // The first line's preview gives way to the limit before the body does (`wrapCopy`).
+    const sender = copySender(payload.from, { record: payload, home, root: payload.root });
+    if (Buffer.byteLength(wrapCopy(text, payload.id, NUMBER_BOUND, sender, undefined, limit), 'utf8') > limit) return { text: null, carriesBody: false, handle: null };
     const n = takeCopyNumber(dropDir, payload.id, leg);
     if (n === null) return { text: null, carriesBody: false, handle: null };
-    return { text: wrapCopy(text, payload.id, n), carriesBody: true, handle: null };
+    return { text: wrapCopy(text, payload.id, n, sender, undefined, limit), carriesBody: true, handle: null };
   }
   const decision = exposeBody({ dropDir, root: payload.root, session: payload.session, seat: payload.to, msgId: payload.id }, leg, home);
   if (decision.kind === 'pointer') return { text: exposurePointer(payload.id, null), carriesBody: false, handle: null };

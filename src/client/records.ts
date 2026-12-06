@@ -37,7 +37,7 @@ import { lobbyOf } from '../lobby/recorded.ts';
 import { keyOf, keyState, signDomain, verifyDomain, type Json } from '../store/keys.ts';
 import { DAY_MS, GRANT_DURATION_DEFAULT_DAYS, endsAtMs } from './duration-policy.ts';
 import { chooseGrantExpiry, projectIdOfTeamId } from './grant-duration.ts';
-import { BUNDLE_DEFAULT_DAYS, DEVELOPER_ONLY_OPS, MANAGER_ONLY_OPS, bundleOpsOf, bundleSignsFile, canonicalBundleOps, isBundleName, isForbiddenBundleCommand, type BundleName, type BundleOp, type BundleSpecs } from './bundle-ops.ts';
+import { ASKED_BY_NAME_OPS, BUNDLE_DEFAULT_DAYS, DEVELOPER_ONLY_OPS, MANAGER_ONLY_OPS, bundleOpsOf, bundleSignsFile, canonicalBundleOps, isBundleName, isForbiddenBundleCommand, type BundleName, type BundleOp, type BundleSpecs } from './bundle-ops.ts';
 
 /** The domain tag client-grant and client-revocation signatures carry. */
 export const CLIENT_GRANT_DOMAIN = 'team-client-grant-v1\n';
@@ -1014,6 +1014,52 @@ export function resolveEntityCoordinator(
   };
 }
 
+/** The client key the owner points `--public-key` at: the public half written by keygen, or
+ *  the private key file itself, from which the public half is read and never printed. */
+export type ClientPublicInput = {
+  publicKey: string;
+  keyId: string;
+  keyDir: string;
+};
+
+function objectOf(text: string): Record<string, unknown> | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+}
+
+/** Reads one client key directory's public half (or its private key, for the public half). */
+export function clientPublicInput(arg: string, cwd: string): { ok: true; key: ClientPublicInput } | { ok: false; why: string } {
+  const path = resolve(cwd, arg);
+  let text: string;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch (error) {
+    return { ok: false, why: `the client key file ${path} cannot be read (${(error as NodeJS.ErrnoException).code ?? 'unreadable'})` };
+  }
+  const record = objectOf(text);
+  if (record === null) return { ok: false, why: `the client key file ${path} is not a client key` };
+  if (typeof record.private === 'string') {
+    let derived: { publicKey: string; keyId: string };
+    try {
+      derived = publicRawOf(record.private);
+    } catch {
+      return { ok: false, why: `the client key file ${path} does not parse as an Ed25519 key` };
+    }
+    return { ok: true, key: { ...derived, keyDir: dirname(path) } };
+  }
+  if (typeof record.public_key !== 'string' || !CLIENT_PUBLIC_KEY_PATTERN.test(record.public_key)) {
+    return { ok: false, why: `the client key file ${path} carries no 64-hex Ed25519 public key` };
+  }
+  const keyDir = typeof record.key_dir === 'string' ? record.key_dir : dirname(path);
+  const keyId = typeof record.key_id === 'string' ? record.key_id : keyIdOf(record.public_key);
+  return { ok: true, key: { publicKey: record.public_key, keyId, keyDir } };
+}
+
 export type ClientGrantPlan = { ok: true; grant: ClientGrantRecord } | { ok: false; why: string };
 
 /** Validates one grant and builds the record a write signs — an id is minted only by the write. */
@@ -1102,13 +1148,22 @@ export function writeClientGrant(
 ): { ok: true; grant: ClientGrantRecord; path: string } | { ok: false; why: string } {
   const plan = planClientGrant(home, request, options);
   if (!plan.ok) return plan;
+  return publishClientGrant(home, plan, options.key);
+}
+
+/** Publishes a validated plan without re-resolving its recipient or its terms after approval. */
+export function publishClientGrant(
+  home: string,
+  plan: Extract<ClientGrantPlan, { ok: true }>,
+  signingKey?: KeyObject,
+): { ok: true; grant: ClientGrantRecord; path: string } | { ok: false; why: string } {
   const folder = clientGrantsFolder(home);
   try {
     mkdirSync(folder, { recursive: true, mode: 0o700 });
   } catch {
     return refusal(`the grants folder "${folder}" cannot be created`);
   }
-  const key = options.key ?? keyOf(home);
+  const key = signingKey ?? keyOf(home);
   for (let attempt = 0; attempt < 3; attempt++) {
     const grant: ClientGrantRecord = { ...plan.grant, grantId: clientGrantId() };
     const disk = onDiskGrant(grant);
@@ -1674,8 +1729,9 @@ export type ClientUpGrantRead =
 
 /** The command that asks for an up grant, spelled for one client key and team: what every
  *  refusal of an up grant ends with, so the owner's next step is always one line. */
-export function upRequestCommand(input: { clientId: string; entity: string; keyDir: string; project: string; ops?: readonly string[]; bundle?: string } | null): string {
+export function upRequestCommand(input: { clientId: string; entity: string; keyDir: string; project: string; ops?: readonly string[]; bundle?: string; events?: boolean } | null): string {
   if (input === null) return 'team grant --client <client-id> --entity <entity> --public-key <client.pub> --team <team> --up --request';
+  if (input.events === true) return `team grant --client ${input.clientId} --entity ${input.entity} --public-key ${join(input.keyDir, CLIENT_PUB_FILE)} --team ${input.project} --events --request`;
   if (input.bundle !== undefined) return `team grant --client ${input.clientId} --entity ${input.entity} --public-key ${join(input.keyDir, CLIENT_PUB_FILE)} --team ${input.project} --bundle ${input.bundle} --request`;
   return `team grant --client ${input.clientId} --entity ${input.entity} --public-key ${join(input.keyDir, CLIENT_PUB_FILE)} --team ${input.project} ${teamOpFlags(input.ops ?? ['up'])} --request`;
 }
@@ -1938,6 +1994,7 @@ function opGrantNoun(op: BundleOp, article: boolean): string {
 /** The request that asks for a grant carrying `op`: the one-op form for up and down, a bundle for the rest. */
 function opRequestCommand(op: BundleOp, input: { clientId: string; entity: string; keyDir: string; project: string } | null): string {
   if (op === 'up' || op === 'down') return input === null ? upRequestCommand(null).replace('--up', teamOpFlags([op])) : upRequestCommand({ ...input, ops: [op] });
+  if (op === 'events') return input === null ? 'team grant --client <client-id> --entity <entity> --public-key <client.pub> --team <team> --events --request' : upRequestCommand({ ...input, events: true });
   const bundle = bundleForOp(op);
   return input === null ? `team grant --client <client-id> --entity <entity> --public-key <client.pub> --team <team> --bundle ${bundle} --request` : upRequestCommand({ ...input, bundle });
 }
@@ -2128,7 +2185,9 @@ export function planClientBundleGrant(home: string, request: ClientBundleGrantRe
   if (new Set(request.ops).size !== request.ops.length) return refusal('a bundle names an op twice');
   const spec = request.specs?.[request.bundle];
   if (spec !== undefined) {
-    const outside = ops.filter((op) => !spec.ops.includes(op));
+    // An op asked for by name is outside the default list on purpose; a policy that wrote this
+    // bundle's list out decides it like any other.
+    const outside = ops.filter((op) => !spec.ops.includes(op) && !(spec.opsExplicit !== true && ASKED_BY_NAME_OPS.includes(op)));
     if (outside.length > 0) return refusal(`the policy in force no longer lets the ${request.bundle} bundle carry ${outside.join(', ')}; ask again for the bundle as it is now`);
   }
   const admitted = clientAdmission(home, request.clientId, request.entity);

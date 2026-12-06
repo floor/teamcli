@@ -1,3 +1,4 @@
+import { launchAccountsPath } from '../src/launchers/accounts.ts';
 // A Claude Code seat on Anthropic signs in from the machine's secret store: when the entity's store
 // holds CLAUDE_CODE_OAUTH_TOKEN and `claude-auth` is `store` (the default), its launch line takes
 // the entry's secret word, filled with the store's lookup, so only the seat's own shell reads the
@@ -185,6 +186,35 @@ describe('the line rule', () => {
 });
 
 describe('the launch plan', () => {
+  test.each(['missing', 'without a wire model', 'configured'] as const)('a shipped Claude seat requires a usable DeepSeek route when its account is %s', (scenario) => {
+    const w = world('login');
+    if (scenario !== 'missing') {
+      const file = launchAccountsPath(w.home, 'acme');
+      mkdirSync(dirname(file), { recursive: true });
+      const model = scenario === 'configured' ? '    default_model: deepseek-flash\n' : '';
+      writeFileSync(file, 'accounts:\n  deepseek:\n    provider: deepseek\n    endpoint: https://api.deepseek.com/anthropic\n    keychain: synthetic-entry\n' + model, { mode: 0o600 });
+    }
+    const steps = upPlan({
+      root: w.root, home: w.home, team: { ...w.team, entity: 'acme' }, session: 'morning',
+      sessionRunning: true, watchAlive: true, watchLabel: 'Watch', secretStore: fakeStore([]),
+      seats: [{ ...seat('provider', 'claude-code', 'claude'), launcher: 'claude-code', vendor: 'deepseek', model: 'DeepSeek Flash' }],
+    });
+    if (scenario === 'configured') {
+      const launch = steps.find((step) => step.do?.do === 'launch')?.do;
+      if (launch?.do !== 'launch') throw new Error('the configured provider did not launch');
+      expect(launch.command).toContain('ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic');
+      expect(launch.command).toContain('ANTHROPIC_MODEL=deepseek-flash');
+      expect(launch.command).toContain('ANTHROPIC_AUTH_TOKEN="$(fake-store-lookup DEEPSEEK_API_KEY)"');
+      expect(launch.command).not.toContain(FAKE_VALUE);
+      return;
+    }
+    expect(steps.some((step) => step.do?.do === 'launch' || step.do?.do === 'create')).toBe(false);
+    expect(steps.find((step) => step.do?.do === 'refuse')?.do).toMatchObject({
+      seat: 'provider', why: expect.stringContaining(scenario === 'missing'
+        ? 'provider launch account "deepseek" is missing' : 'provider launch account "deepseek" has no usable wire model'),
+    });
+  });
+
   test('only the Anthropic Claude seat gets the lookup; no value is read, recorded or printed', () => {
     const w = world('store');
     expect(claudeAuthInForce({ home: w.home, root: w.root, team: w.team })).toBe('store');
@@ -323,6 +353,33 @@ describe('the launch plan', () => {
 });
 
 describe('the seat\'s own settings file holds the route', () => {
+  test('a shipped DeepSeek seat pins its account endpoint and wire model in the generated settings', () => {
+    const w = world('login');
+    const dir = join(w.root, '.agents');
+    const path = launchAccountsPath(w.home, 'acme');
+    mkdirSync(join(path, '..'), { recursive: true });
+    writeFileSync(path, [
+      'accounts:', '  deepseek:', '    provider: deepseek',
+      '    endpoint: https://api.deepseek.com/anthropic', '    keychain: synthetic-entry',
+      '    default_model: deepseek-flash', '',
+    ].join('\n'), { mode: 0o600 });
+    const provider = { name: 'provider', cli: 'claude-code', launch: 'claude', launcher: 'claude-code', vendor: 'deepseek', model: 'DeepSeek Flash' };
+    const context = { project: 'acme', root: w.root, home: w.home, entity: 'acme' };
+    const landed = installCliHooks(dir, 'morning', [provider], context);
+    const settings = () => JSON.parse(readFileSync(landed.provider!, 'utf8')) as { env?: Record<string, string>; hooks?: unknown };
+    expect(settings().env).toMatchObject({
+      ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
+      ANTHROPIC_MODEL: 'deepseek-flash',
+      ANTHROPIC_DEFAULT_SONNET_MODEL: 'deepseek-flash',
+      CLAUDE_CODE_USE_BEDROCK: '',
+      ANTHROPIC_API_KEY: '',
+    });
+    expect(settings().env).not.toHaveProperty('ANTHROPIC_AUTH_TOKEN');
+    expect(settings().hooks).toBeDefined();
+    refreshCliHooks(dir, 'morning', [{ name: 'provider', cli: 'claude-code', launch: 'claude' }]);
+    expect(settings().env?.ANTHROPIC_MODEL).toBe('deepseek-flash');
+  });
+
   test('the install writes the direct route only for a seat handed the token, and a refresh keeps it', () => {
     const w = world('store');
     const dir = join(w.root, '.agents');
@@ -395,6 +452,19 @@ describe('team doctor', () => {
     expect(findings?.[0]?.text).toContain('claude setup-token');
     expect(findings?.[0]?.text).toContain(`as ${CLAUDE_TOKEN_ENTRY}`);
     expect(claudeNoLoginFindings(w.team, w.root, w.team.seats, sources(w, null), HINT)?.[0]?.level).toBe('miss');
+  });
+
+  test('a team with no entity on a per-entity store: the miss names the entity, not only the login', () => {
+    const w = world('store');
+    const perEntity = systemSecretStore({ platform: 'linux', home: w.home, env: { HOME: w.home }, isFile: () => false, isExecutable: () => false, readText: () => null })!;
+    expect(perEntity.needsEntity?.()).toBe(true);
+    const findings = claudeNoLoginFindings(w.team, w.root, w.team.seats, sources(w, perEntity), HINT);
+    expect(findings?.map((one) => one.level)).toEqual(['miss']);
+    expect(findings?.[0]?.text).toContain('this team names no entity');
+    expect(findings?.[0]?.text).toContain(CLAUDE_TOKEN_ENTRY);
+    // Named, or pointed at a file by the override, the store has its file and the plain line stands.
+    expect(systemSecretStore({ platform: 'linux', entity: 'acme', home: w.home, env: { HOME: w.home }, isFile: () => false })?.needsEntity?.()).toBe(false);
+    expect(systemSecretStore({ platform: 'linux', home: w.home, env: { HOME: w.home, TEAMCLI_SECRETS_FILE: '/x/acme.env.sops' }, isFile: () => true })?.needsEntity?.()).toBe(false);
   });
 
   test('the entry held: ok names only the seats the launch hands it, and a seat that takes none still needs the login', () => {

@@ -10,7 +10,8 @@
 // never sees half a file and two writers never lose each other's update.
 
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { mkdirSync, renameSync, writeFileSync } from '../host/guarded-fs.ts';
+import { renameSync, writeFileSync } from '../host/guarded-fs.ts';
+import { makeOwnFolder } from '../own-folder.ts';
 import { dirname, join } from 'node:path';
 import { editedRecordText, withValue } from '../config/team-record.ts';
 import type { RulesEditPlan } from '../entities.ts';
@@ -386,7 +387,7 @@ function locked<T>(home: string, work: () => T): T {
 
 function write(home: string, projects: Record<string, ProjectRecord>): void {
   const path = projectsFile(home);
-  mkdirSync(dirname(path), { recursive: true });
+  makeOwnFolder(dirname(path));
   writeAtomic(path, emit(projects));
   const memo = currentRunMemo();
   if (memo !== null) {
@@ -862,7 +863,7 @@ export function setProjectRules(
     if (!plan.changed) {
       return { ...plan, written: false };
     }
-    mkdirSync(dirname(plan.path), { recursive: true });
+    makeOwnFolder(dirname(plan.path));
     let mode = 0o600;
     try {
       mode = statSync(plan.path).mode & 0o777;

@@ -343,9 +343,8 @@ needs no card, so one still waiting means the card and the policy in force disag
 A session the terminal host restored comes back with its panes and conversations but without the
 names the launch gave them. Each seat is read against its own recorded pane with the same proof
 [`team up`](up.md#a-seat-the-terminal-host-restored) adopts with, so the check and the repair
-cannot disagree about what "restored" means. A pane that holds a process team did not launch
-reads `restored, not launched by team` with `-` in the model column; a pane back at its shell
-reads `missing`. Each finding is a difference like any other, repair and who included:
+cannot disagree about what "restored" means. A pane that holds a process nothing ties to the seat
+reads `unknown` with `-` in the model column; a pane back at its shell reads `exited`. Each finding is a difference like any other, repair and who included:
 
 | What the pane holds | The difference | `repair:` |
 | --- | --- | --- |
@@ -359,6 +358,12 @@ reads `missing`. Each finding is a difference like any other, repair and who inc
 A lead seat whose process a launcher started draws a note instead — `started by a launcher; team
 cannot tell its process from the one it launched` — and no repair: a lead's seat is never restarted
 or closed alone.
+
+## Temporary folders in the checkout
+
+The check flags untracked top-level directories whose names end in the six-character suffix
+usually made by `mktemp`. If a known seat's working directory is in one, the report names that
+seat. The check leaves the directories in place.
 
 ## A leftover team file
 
@@ -403,6 +408,17 @@ refused the close with `team check: --close-orphans is the team's lead's or the 
 
 Every run prints the declared limitation of a client app key, on stdout in text mode and as
 the `key_isolation` field in JSON: `key isolation: enforced against team panes (key file still readable by same-user processes)`.
+
+The containment preview shows each live seat's start folder, explicitly declared launch folders,
+and its execution mode as read from the launch line, script, or profile defaults. An opaque
+launch or a mode-changing override the preview cannot resolve reports `unknown`.
+A readable launch script is identified by its path and SHA-256, with a change reported against
+the existing session journal's launch-time checksum. Older launches without the checksum say
+`no baseline`. The output labels journal evidence `recorded by the launch, not sealed`.
+A process running as the same operating-system account can rewrite the record, including the
+baseline checksum. JSON carries the same evidence in `containment`, with the label in
+`record_notice`. The host wall reads `unverified` in text and in `host_wall` until the
+launcher can supply live proof. Containment rows are diagnostic and do not affect the exit code.
 
 | Outcome | What is printed | Exit |
 | --- | --- | --- |
@@ -482,13 +498,16 @@ difference is the entity's missing owner-reply endpoint:
 
 ```console
 $ team check ; echo "exit $?"
-team beacon, session "lab-beacon"
+team beacon, session "beacon"
 key isolation: enforced against team panes (key file still readable by same-user processes)
 note: the lead seat "claude-keeper" carries the 0.3.5/0.4 role word "coordinator"; the 0.5 word is "orchestrator" — sends reach it either way, since admission keys on the lead seat, not the role: set `role: orchestrator` on it when convenient
 note: claude-keeper: no cross-session socket is live, so sends go to its drop folder; its delivery class is pull-on-turn — claude-keeper reads it at its next turn, and nothing here gives it one (pull-only)
 note: claude-beacon: no cross-session socket is live, so sends go to its drop folder; its delivery class is pull-on-turn — claude-beacon reads it at its next turn, and nothing here gives it one (pull-only)
 note: worker: no cross-session socket is live, so sends go to its drop folder; its delivery class is pull-on-turn — worker reads it at its next turn, and nothing here gives it one (pull-only)
 note: watch: the recorded process 4242 is gone; the daemon health cannot say whether a hosted watch owns the route
+claude-keeper: containment preview, start ".", folders none declared, mode bypass from profile, host wall unverified, network: host, not contained
+claude-beacon: containment preview, start ".", folders none declared, mode bypass from profile, host wall unverified, network: host, not contained
+worker: containment preview, start ".", folders none declared, mode bypass from profile, host wall unverified, network: host, not contained
 difference: entity "lab" declares no owner-reply-to policy
   repair: team policy set entity owner-reply-to claude-keeper@beacon --entity lab --dry-run
   who: the owner
@@ -504,13 +523,16 @@ $ team policy set entity model-rule '*=!anthropic' ; echo "exit $?"
 policy: set model-rule=*=!anthropic at entity (lab)
 exit 0
 $ team check ; echo "exit $?"
-team beacon, session "lab-beacon"
+team beacon, session "beacon"
 key isolation: enforced against team panes (key file still readable by same-user processes)
 note: the lead seat "claude-keeper" carries the 0.3.5/0.4 role word "coordinator"; the 0.5 word is "orchestrator" — sends reach it either way, since admission keys on the lead seat, not the role: set `role: orchestrator` on it when convenient
 note: claude-keeper: no cross-session socket is live, so sends go to its drop folder; its delivery class is pull-on-turn — claude-keeper reads it at its next turn, and nothing here gives it one (pull-only)
 note: claude-beacon: no cross-session socket is live, so sends go to its drop folder; its delivery class is pull-on-turn — claude-beacon reads it at its next turn, and nothing here gives it one (pull-only)
 note: worker: no cross-session socket is live, so sends go to its drop folder; its delivery class is pull-on-turn — worker reads it at its next turn, and nothing here gives it one (pull-only)
 note: watch: the recorded process 4242 is gone; the daemon health cannot say whether a hosted watch owns the route
+claude-keeper: containment preview, start ".", folders none declared, mode bypass from profile, host wall unverified, network: host, not contained
+claude-beacon: containment preview, start ".", folders none declared, mode bypass from profile, host wall unverified, network: host, not contained
+worker: containment preview, start ".", folders none declared, mode bypass from profile, host wall unverified, network: host, not contained
 difference: entity "lab" declares no owner-reply-to policy
   repair: team policy set entity owner-reply-to claude-keeper@beacon --entity lab --dry-run
   who: the owner

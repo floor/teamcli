@@ -1,3 +1,4 @@
+import { isLeadSeat } from '../file/sections/lead.ts';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { watchInForceOf } from '../approve/approval.ts';
@@ -36,7 +37,11 @@ import { stateThresholds } from '../settings/resolve.ts';
 import { machineLiveness, watchWords } from '../settings/declared.ts';
 import { entityLiveness } from '../entities.ts';
 import { emptySession, isSeatId, liveHold, pauseText, readState, type PauseRecord, type SessionState } from '../state.ts';
-import { compare, type Comparison, type Difference, type Live } from '../status/compare.ts';
+import { legacyDocumentWord } from '../status/legacy-words.ts';
+import { conditionOfPresence, withPresenceSince, type SeatCondition } from '../status/seat-condition.ts';
+import { conditionOfRow } from '../status/state-reading.ts';
+import { limitContextOf } from '../quota/limit-reset.ts';
+import { compare, rowGone, type Comparison, type Difference, type Live } from '../status/compare.ts';
 import { seatWakeOf, wakeCell, type SeatWake } from '../status/wake.ts';
 import { waitOrStop } from '../wait.ts';
 import { realSources as realStatusSources, type StatusSources } from './status.ts';
@@ -142,6 +147,13 @@ export type SeatRegistryRow = {
   model: string;
   effort: string | null;
   status: string;
+  /** Deprecated: the word the documents carried as `status` before the closed set. */
+  legacy_status?: string;
+  /** The seat's state for a machine (src/status/seat-condition.ts). */
+  condition?: SeatCondition;
+  /** The comparison could not tie the pane's process to the seat: its hook file is not this
+   *  seat's record either. */
+  untrusted?: true;
   /** The seat's own reading (src/labels/state.ts): what it is doing, and from which
    *  source — beside `status`, which is the comparison's phrase about the record. */
   state: SeatStateWord;
@@ -183,7 +195,10 @@ export interface SeatsJson {
     cli: string;
     model: string;
     effort: string | null;
+    /** Deprecated, for one build. */
     status: string;
+    status_text: string;
+    seat_condition: SeatCondition;
     /** The seat's own reading (src/labels/state.ts), the table's STATE and SOURCE columns,
      *  beside `status`, which is the comparison's phrase about the record. */
     state: SeatStateWord;
@@ -270,18 +285,14 @@ export function seatRegistryRows(
     // seat. An agent named as another seat is that seat's, never this one's: a stale pane record
     // must not report this seat's state from another seat's pane. Its screen is the seat's
     // screen either way, and it is not read as blind.
-    const recordedPane = recorded?.pane;
-    const agent = live.agents.find((candidate) => candidate.name === row.name)
-      ?? (recordedPane !== undefined
-        ? live.agents.find((candidate) =>
-            candidate.pane === recordedPane
-            && !team.seats.some((other) => other.name === candidate.name))
-        : undefined);
-    // A pane `team` did not launch is not this seat's process: the comparison says `restored, not
-    // launched by team`, and neither that process's screen nor herdr's word for it is the seat's.
+    // The comparison bound the row's pane (by conversation, name, own folder or workspace): the
+    // agent in that pane is the seat's, and no second lookup may pick another.
+    const agent = row.pane === '-' ? undefined : live.agents.find((candidate) => candidate.pane === row.pane);
+    // A pane the comparison cannot tie is not this seat's process: the row says `unknown`, and
+    // neither that process's screen nor herdr's word for it is the seat's.
     // Its reading is what TeamCLI's own records say and nothing else — unknown, untrusted. The
     // state hook is left unread with it: its file belongs to the process this seat launched.
-    const untrusted = row.state === 'restored, not launched by team';
+    const untrusted = row.untrusted === true;
     const screenText = agent && !untrusted && live.screens[agent.pane] !== undefined ? live.screens[agent.pane] : undefined;
     // The seat's own hook reading, when its CLI is one whose launch this team can give a settings
     // file: the state file the CLI writes at turn start and turn end. Only read from the project
@@ -316,7 +327,7 @@ export function seatRegistryRows(
     // The trace is TeamCLI's own (src/labels/traces.ts) beside the record's carried-forward
     // `last_active`.
     const goneByFile = declared?.stopped === true || retained !== undefined;
-    const goneOnPurpose = row.state === 'missing' || row.state === 'stopped'
+    const goneOnPurpose = rowGone(row.state)
       || (goneByFile && agent === undefined);
     const trace = traceSources === undefined
       ? recorded?.last_active ?? retained?.last_active ?? null
@@ -390,6 +401,9 @@ export function seatRegistryRows(
       model: row.model,
       effort,
       status: row.state,
+      legacy_status: legacyDocumentWord(row),
+      condition: withPresenceSince(row.condition ?? conditionOfRow(row), reading.presence),
+      ...(untrusted ? { untrusted: true as const } : {}),
       state: reading.state,
       state_source: reading.source,
       ...(reading.presence !== undefined ? { presence: reading.presence } : {}),
@@ -420,6 +434,7 @@ export function blindDifferences(
   held = false,
   /** Where the traces are read from; absent is the old carried-forward `last_active` alone. */
   traceSources?: SeatTraceSources,
+  stalePreview = false,
 ): Difference[] {
   const teamId = traceSources === undefined ? undefined : teamIdOf(traceSources.root);
   return seatRegistryRows(team, state, live, comparison, now, true, held, traceSources)
@@ -430,8 +445,10 @@ export function blindDifferences(
         : stateLimitsOf(team, traceSources.home, teamId, row.name);
       return {
         what: `${row.name}: unknown for over ${sayThreshold(limits.blind_after_seconds)} — blind, and it counts as not working`,
-        repair: 'the owner looks at the pane',
-        owner: true,
+        repair: stalePreview && !isLeadSeat(team, row.name)
+          ? `inspect the pane; if the CLI has exited, preview with team remove ${row.name} --abandon --dry-run`
+          : 'inspect the pane and identify what is running',
+        who: "the team's lead",
       };
     });
 }
@@ -611,7 +628,7 @@ export async function runSeats(argv: string[], io: Io, sources: SeatsSources = r
       const agent = findAgent(sources.home!, { team: teamIdOf(root), seat: seat.name });
       return agent ? [[seat.name, { ...agent.signing, cli: agent.cli, launch: agent.launch }] as const] : [];
     }));
-    const comparison = compare(team, session, state, live, now, watchInForceOf(standing, team), undefined, false, signing, continuityIds);
+    const comparison = compare(team, session, state, { ...live, limits: (seat) => limitContextOf(dir, session, seat, now.getTime()) }, now, watchInForceOf(standing, team), undefined, false, signing, continuityIds);
     // One fresh daemon health probe per pass: the same answer decides whether this session's
     // presence projections are live. No persisted status word is consulted — an absent
     // verdict leaves every projection last known, never dropped.
@@ -645,7 +662,10 @@ export async function runSeats(argv: string[], io: Io, sources: SeatsSources = r
           cli: row.cli,
           model: row.model,
           effort: row.effort,
-          status: row.stored ?? row.status,
+          // Deprecated, kept for one build: the words of before the closed set (legacy-words.ts).
+          status: row.legacy_status ?? row.status,
+          status_text: row.status,
+          seat_condition: row.condition ?? conditionOfRow({ state: row.status }),
           state: row.state,
           state_source: row.state_source,
           ...(row.blind ? { blind: true as const } : {}),
@@ -654,7 +674,7 @@ export async function runSeats(argv: string[], io: Io, sources: SeatsSources = r
           launch_line: row.launch_line,
           ...(row.dev_mode === true ? { dev_mode: true } : {}),
           ...(row.start_cwd ? { start_cwd: row.start_cwd } : {}),
-          ...(row.presence !== undefined ? { presence: row.presence } : {}),
+          ...(row.presence !== undefined ? { presence: { ...row.presence, seat_condition: conditionOfPresence(row.presence) } } : {}),
           ...(row.presence_unreadable === true ? { presence_unreadable: true as const } : {}),
           ...(row.wake !== undefined ? { wake: row.wake } : {}),
         })),

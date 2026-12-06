@@ -8,6 +8,7 @@ import { shellScriptWordOf } from './cli-scope.ts';
 import { channelStart, claudeChannelSeat } from '../mcp/launch-config.ts';
 import { isLeadSeat } from '../file/sections/lead.ts';
 import { isLegacyTrust } from '../file/paths.ts';
+import { derivedTrust } from '../file/migrate.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
 import { shellWordsReason, shellWordSources } from './shell-words.ts';
 
@@ -95,6 +96,7 @@ export type LineSources = {
   home: string;
   /** Recorded starts used by the same placement gate as the launch. */
   state?: Pick<SessionState, 'seats' | 'worktrees'>;
+  preview?: boolean;
 };
 
 function miss(why: string, record?: string): LineFinding {
@@ -316,7 +318,7 @@ export function launchLineFinding(
 ): LineFinding | null {
   if (seat.cli === 'grok' || seat.cli === 'cursor') {
     const placed = seatStart(team, start === undefined ? seat : { ...seat, cwd: start.cwd }, root, sources.home,
-      undefined, start === undefined ? worktreeOf(sources.state, seat.name)?.path : undefined, sources.state);
+      undefined, start === undefined ? worktreeOf(sources.state, seat.name)?.path : undefined, sources.state, sources.preview);
     if ('problem' in placed) return miss(placed.problem);
     start = { cwd: resolve(root, placed.cwd), folder: placed.cwd };
   }
@@ -360,9 +362,12 @@ export function launchLineFinding(
 /** One finding per seat the file would start, named for the report's list. */
 export function launchLineFindings(team: TeamFile, root: string, sources: LineSources): { level: 'miss' | 'note'; text: string }[] {
   const findings: { level: 'miss' | 'note'; text: string }[] = [];
+  const derived = derivedTrust(team, root, sources.home);
+  const launchTeam = derived === null ? team : { ...team, trust: derived.trust };
+  const previewSources = { ...sources, preview: true };
   for (const seat of team.seats) {
     if (seat.stopped) continue;
-    const one = launchLineFinding(team, seat, root, sources);
+    const one = launchLineFinding(launchTeam, seat, root, previewSources);
     if (one) findings.push({ level: one.level, text: `${seat.name}: ${one.why}` });
   }
   return findings;

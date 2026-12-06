@@ -29,6 +29,9 @@ import { channelNotified, markChannelNotified } from '../src/mcp/channel.ts';
 import { retryHeldDrops, type RetryScene } from '../src/watch/retry.ts';
 import { paneShell, testIo } from './helpers.ts';
 import { seatListingDirs } from '../src/queue/mail-tree.ts';
+import { limitLaunchOf } from '../src/quota/limit-reset.ts';
+import { recordAccountQuotaHold } from '../src/quota/account-hold.ts';
+import { applyBlockingNotices, blockingNoticePath } from '../src/watch/blocking-notice.ts';
 
 const SESSION = 'acme';
 const FLAG = '--dangerously-load-development-channels server:team-inbox';
@@ -278,6 +281,87 @@ describe('the channel declaration', () => {
 });
 
 describe('the push', () => {
+  test.each(['same', 'supervised', 'other', 'without flag', 'foreign parent'] as const)('an epochless Claude child recovers only with its live conversation and channel (%s)', async (mode) => {
+    const at = place();
+    const feed = queue();
+    let running: Promise<number> | undefined;
+    try {
+      const stateFile = join(at.root, '.agents', 'team.state.json');
+      mkdirSync(join(at.root, '.claude'));
+      writeFileSync(join(at.root, '.mcp.json'), JSON.stringify({ mcpServers: { 'team-inbox': { command: 'team', args: ['mcp', 'serve', '--seat', 'lead'] } } }));
+      writeFileSync(join(at.root, '.claude', 'settings.local.json'), JSON.stringify({ enabledMcpjsonServers: ['team-inbox'] }));
+      const epoch = 'run_0123456789ab';
+      const conversation = '3fb3ac5a-1ed3-464b-8299-975f060019d0';
+      const shell = 701;
+      const cli = 703;
+      const born = 1760000000000;
+      let liveConversation = mode === 'other' ? 'another-thread' : conversation;
+      const io = testIo(at.root, seatCaller());
+      const state = JSON.parse(readFileSync(stateFile, 'utf8'));
+      Object.assign(state.sessions[SESSION].seats.lead, {
+        id: 'seat_0123456789ab', cli: 'claude-code', channel_launch: false,
+        pane_shell: shell, pane_shell_start: born, launched: { shell, cli: [702], cli_start: [born + 1000] },
+        agent_session: conversation,
+      });
+      state.sessions[SESSION].briefs = { lead: {
+        id: IDLE_ID, at: '2026-11-02T00:00:00Z', incarnation: 'inc_0123456789ab', epoch,
+        sha256: 'a'.repeat(64), stage: 'ready',
+      } };
+      writeFileSync(stateFile, JSON.stringify(state));
+      const { updateAgent } = await import('../src/registry/agents.ts');
+      updateAgent(at.home, at.leadId, { seat_handle: 'seat_0123456789ab', reach: { agent_session: conversation } });
+      io.callerSources = () => ({
+        ancestors: () => [
+          ...(mode === 'supervised' ? [{ pid: 704, name: 'bun' }] : []),
+          { pid: cli, name: mode === 'foreign parent' ? 'bash' : 'claude' }, { pid: shell, name: 'zsh' }, { pid: 700, name: 'herdr' },
+        ],
+        agents: () => [{ name: 'lead', agent: 'claude', pane: 'pane-lead', workspace: 'w', status: 'idle', cwd: null, session: liveConversation }],
+        paneRootPid: () => shell,
+        paneProcesses: () => ({ shell, foreground: [cli] }),
+        processStartOf: (pid) => pid === shell ? born : born + 2000,
+        env: {},
+        stdinIsTTY: false,
+      });
+      const host = {
+        home: at.home, ...(mode === 'supervised' ? { supervisorPid: 704 } : {}),
+        cliArguments: () => mode === 'without flag' ? ['claude'] : ['claude', ...FLAG.split(' ')],
+      };
+      running = runMcpServe({ seat: 'lead', session: SESSION, fallbackMs: 20, namesMs: 20 }, io, feed, host);
+      feed.push(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05' } }));
+      if (mode === 'same' || mode === 'supervised') {
+        await until(() => existsSync(listenerPath(at.dropDir)));
+        const { readListener } = await import('../src/mcp/inbox.ts');
+        expect(readListener(at.dropDir)).toMatchObject({ epoch, channel: true });
+        expect(JSON.parse(readFileSync(stateFile, 'utf8')).sessions[SESSION].seats.lead.launched).toEqual({
+          shell, cli: [cli], cli_start: [born + 2000], cli_anchor: cli,
+        });
+        signed(at, PUSHED_ID, 'scratch held message');
+        await until(() => notice(feed.replies).length > 0);
+        expect(notice(feed.replies)).toHaveLength(1);
+        liveConversation = 'changed-after-recovery';
+        feed.push(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'inbox_check' } }));
+        await until(() => !existsSync(listenerPath(at.dropDir)));
+        expect(existsSync(listenerPath(at.dropDir))).toBe(false);
+      } else {
+        await until(() => feed.replies.length > 0);
+        expect(existsSync(listenerPath(at.dropDir))).toBe(false);
+        expect(JSON.parse(readFileSync(stateFile, 'utf8')).sessions[SESSION].seats.lead.channel_launch).toBe(false);
+      }
+      feed.end();
+      await running;
+      const request = join(at.root, '.agents', 'self-restart', SESSION, 'lead.json');
+      expect(existsSync(request)).toBe(mode === 'without flag');
+      if (mode === 'without flag') {
+        expect(JSON.parse(readFileSync(request, 'utf8'))).toMatchObject({
+          seat: 'lead', pane: 'pane-lead', conversation, channel_restore: true,
+        });
+      }
+    } finally {
+      feed.end();
+      await running;
+      at.cleanup();
+    }
+  });
 
   test('the notification carries the content and meta only: no key object rides in a frame shown to an agent', async () => {
     const at = place();
@@ -341,6 +425,55 @@ describe('the push', () => {
       feed.end();
       expect(await running).toBe(0);
     } finally {
+      at.cleanup();
+    }
+  });
+
+  test('a quota hold suppresses channel pushes and leaves new records pending for recovery', async () => {
+    const at = place();
+    const feed = queue();
+    const running = runMcpServe({ seat: 'lead', session: SESSION, fallbackMs: 20, namesMs: 20 }, testIo(at.root, seatCaller()), feed, { home: at.home });
+    try {
+      await until(() => existsSync(listenerPath(at.dropDir)));
+      const dir = join(at.root, '.agents');
+      applyBlockingNotices(dir, {
+        session: SESSION, now: Date.now(), launchOf: (seat) => limitLaunchOf(dir, SESSION, seat),
+        reports: [{ key: 'rate-limit:lead', text: 'lead is out of quota', to: 'orchestrator' }],
+        seats: [{ name: 'lead', state: 'wall', refusal: { key: 'monthly usage limit', quota: true, reset: null } }],
+      });
+      signed(at, PUSHED_ID, 'from a worker — admitted by: the owner\n\nwaiting for quota');
+      await until(() => notice(feed.replies).length > 0, 20);
+      expect(notice(feed.replies)).toHaveLength(0);
+      expect(existsSync(join(at.dropDir, PUSHED_ID))).toBe(true);
+      expect(channelNotified(at.dropDir, PUSHED_ID)).toBe(false);
+      unlinkSync(blockingNoticePath(dir));
+      await until(() => notice(feed.replies).length > 0);
+      expect(notice(feed.replies)).toHaveLength(1);
+    } finally {
+      feed.end();
+      await running;
+      at.cleanup();
+    }
+  });
+
+  test('a quota wall on a different seat suppresses this account peer’s channel push', async () => {
+    const at = place();
+    writeFileSync(join(at.root, '.agents', 'team.yaml'), teamText(`claude ${FLAG}`).replaceAll('    vendor: test', '    vendor: test\n    account: paid')
+      + 'budgets:\n  accounts:\n    paid:\n      kind: subscription\n      reserve: 20%\n');
+    const feed = queue();
+    const running = runMcpServe({ seat: 'lead', session: SESSION, fallbackMs: 20, namesMs: 20 }, testIo(at.root, seatCaller()), feed, { home: at.home });
+    try {
+      await until(() => existsSync(listenerPath(at.dropDir)));
+      expect(existsSync(listenerPath(at.dropDir))).toBe(true);
+      recordAccountQuotaHold(at.home, { name: 'worker', root: at.root, session: SESSION, account: 'paid' }, null, Date.now());
+      signed(at, PUSHED_ID, 'from a worker — admitted by: the owner\n\nwaiting for our account');
+      await until(() => notice(feed.replies).length > 0, 100);
+      expect(notice(feed.replies)).toHaveLength(0);
+      expect(existsSync(join(at.dropDir, PUSHED_ID))).toBe(true);
+      expect(channelNotified(at.dropDir, PUSHED_ID)).toBe(false);
+    } finally {
+      feed.end();
+      await running;
       at.cleanup();
     }
   });
@@ -615,6 +748,37 @@ await runMcpServe({
       at.cleanup();
     }
   }, 60_000);
+
+  test('a slow placement refresh does not block the MCP event loop', async () => {
+    const at = place();
+    const child = runner(at, 30_000);
+    const id = 'eeeeeeee-0000-4000-8000-000000000106';
+    const herdr = join(at.home, 'bin', 'herdr');
+    const started = join(at.root, 'slow-placement-started');
+    try {
+      await until(() => existsSync(child.ready) || child.child.exitCode !== null, 2_000);
+      expect(child.child.exitCode).toBeNull();
+      // Wait out the startup observation and then slow only the next fixture agent-list reads.
+      await new Promise<void>((done) => setTimeout(done, 2_100));
+      const script = readFileSync(herdr, 'utf8');
+      writeFileSync(herdr, script.replace('#!/bin/sh', `#!/bin/sh
+case "$*" in
+  *agent*) : > "${started}"; sleep 1 ;;
+esac`));
+      signed(at, id, 'from a worker — admitted by: the owner\n\nwhile Herdr is slow');
+      await until(() => existsSync(started), 2_000);
+      expect(existsSync(started)).toBe(true);
+      child.child.stdin?.write('{"jsonrpc":"2.0","id":"placement-ping","method":"ping"}\n');
+      await until(() => child.out().includes('"id":"placement-ping"'), 500);
+      expect(child.out()).toContain('"id":"placement-ping"');
+      expect(child.out()).not.toContain(id);
+      await until(() => child.out().includes(id), 2_000);
+      expect(child.out()).toContain(id);
+    } finally {
+      await stop(child.child);
+      at.cleanup();
+    }
+  }, 15_000);
 
   test('a foreign lock is left unseen at the give-up and delivered on the next pass once it is gone', async () => {
     const at = place();

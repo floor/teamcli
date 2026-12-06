@@ -26,10 +26,16 @@ Every enforced policy comes from the release catalogue (`dev-mode`, `seats-cross
 `workspace.sidebar.rows`, `workspace.sidebar.manage`, `workspace.sidebar.status_indicators`,
 `workspace.sidebar.row_gap`,
 `daemon.sidebar-ttl-ms`, `daemon.sidebar-refresh-ms`, `seat.dialog.answer`,
-`seat-health.watchdog.after`, `seat-health.watchdog.auto-restart`, `grok-command-deny`).
+`seat-health.watchdog.after`, `seat-health.watchdog.auto-restart`, `grok-command-deny`,
+`seat-notice`, `wake-limit`).
 Inheritance tightens only: a lower level that loosens a higher level is refused at load and before
 writing, naming both levels. Where no level sets a value, the release default applies (`off` for
 gate-lifting policies); an expired value counts as unset at its level.
+
+For declared seat additions, `allowed-models` takes a comma-separated list of launch model IDs or
+`*` for all IDs. `seat-effort-max` takes a default ceiling and optional role ceilings such as
+`default=high,builder=medium,tester=medium`. The owner can set both at entity, project or team
+scope. A narrower scope can only tighten the limits it inherits.
 
 `actions-commands` is which Actions commands the command guard allows. The default is
 `rerun-failed`, `deploy` and `ci-pr-head`: `gh run rerun --failed`, `gh workflow run deploy.yml`,
@@ -220,6 +226,22 @@ the config (applying it only on the owner's explicit `team check --repair`). The
 child refreshes each seat's `display_agent` at `daemon.sidebar-refresh-ms` with `--ttl-ms`
 `daemon.sidebar-ttl-ms` under a read-back guard, and skips roots whose `daemon.chores` policy is
 `inline` with a note.
+
+`seat-notice` is how a lead hears that one of its seats stopped: `off`, or the settle time after a
+seat goes from working to idle (10 seconds by default). It is on by default, can be set at any
+level in either direction, and grants nothing. A seat that already wrote to its lead during the
+turn is not reported, seats stopping together share one message, and a stuck seat (unsent text, a
+dialog, a login or limit screen, a repeated API error, a CLI that exited) is reported at once. An
+exited seat is never restarted by this notice: the message gives the command.
+
+`wake-limit` is how many typed wake lines the watch's retry of older unread mail may put into one
+seat's pane in an hour: a whole number from 1 to 3600, or `off`. It is 30 when nothing declares it,
+can be set at any level in either direction, and the nearest level wins, so a seat can carry its
+own value. New mail is never held. Two guards hold even at `off`: nothing is typed while a wake
+line is still in the box, and each message's retry waits longer after every line that landed (at
+least 1, 2, 4, 8 minutes and on, never more than 30). A line held back is logged, and `team status` names the
+value and the level it came from. The main orchestrator's pane keeps its own stricter limit, which
+this policy cannot raise.
 
 Three words govern the seat-health watchdog (its behaviour is under
 [`team daemon`](daemon.md#seat-health)). `seat.dialog.answer` is the closed list of dialogs the

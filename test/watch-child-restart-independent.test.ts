@@ -16,6 +16,7 @@ import type { ChoresChild, ChoresChildEvent } from '../src/daemon/chores/spawn.t
 import { startMachineDaemon } from '../src/daemon/host.ts';
 import { daemonLogPath } from '../src/daemon/paths.ts';
 import { readDaemonState } from '../src/daemon/state.ts';
+import { writePolicySet } from '../src/policy/index.ts';
 import type { HostedWatchState } from '../src/watch/hosted.ts';
 
 const TEAM_YAML = `format: 1
@@ -58,10 +59,12 @@ afterEach(async () => {
 type Phase = 'starting' | 'running' | 'silent' | 'progressing' | 'foreign-progress';
 
 type Fake = {
-  root: string;
+  roots: readonly string[];
   kills: { why: string; graceMs: number | undefined }[];
+  faults: Extract<ChoresHostMessage, { type: 'watch-fault' }>[];
   heard: number;
   lastHeard: number;
+  emit(message: ChoresChildMessage): void;
   child: ChoresChild;
 };
 
@@ -119,7 +122,7 @@ function heartbeat(at: number, cpuMs: number): ChoresChildMessage {
   return { type: 'heartbeat', at: new Date(at).toISOString(), rssBytes: RSS, busy: null, markerCache: null, cpuMs };
 }
 
-function watchState(root: string, phase: 'starting' | 'running', startedAtMs: number): ChoresChildMessage {
+function watchState(root: string, phase: 'starting' | 'running' | 'failed', startedAtMs: number, cycles = phase === 'running' ? 1 : 0): ChoresChildMessage {
   const startedAt = new Date(startedAtMs).toISOString();
   const state: HostedWatchState = {
     routeId: `route-${phase}`,
@@ -130,7 +133,7 @@ function watchState(root: string, phase: 'starting' | 'running', startedAtMs: nu
     startedAt,
     lastCycleAt: phase === 'running' ? startedAt : null,
     lastCycleOutcome: phase === 'running' ? 'pass' : null,
-    cycles: phase === 'running' ? 1 : 0,
+    cycles,
     failures: 0,
     effects: 'blocked',
     required: true,
@@ -139,7 +142,7 @@ function watchState(root: string, phase: 'starting' | 'running', startedAtMs: nu
   return { type: 'watch-state', root, state };
 }
 
-function fakeChild(pid: number, root: string, bornAt: number, scene: { clock: { at: number }; phase: { stuck: Phase }; stuck: string; other: string }): Fake {
+function fakeChild(pid: number, roots: readonly string[], bornAt: number, scene: Scene): Fake {
   const listeners = new Set<(event: ChoresChildEvent) => void>();
   let settle: () => void = () => {};
   const exited = new Promise<void>((resolve) => {
@@ -159,10 +162,12 @@ function fakeChild(pid: number, root: string, bornAt: number, scene: { clock: { 
     for (const listener of [...listeners]) listener({ kind: 'message', message });
   };
   const fake: Fake = {
-    root,
+    roots,
     kills,
+    faults: [],
     heard: 0,
     lastHeard: bornAt,
+    emit,
     child: {
       pid,
       get alive() {
@@ -170,8 +175,9 @@ function fakeChild(pid: number, root: string, bornAt: number, scene: { clock: { 
       },
       send(message: ChoresHostMessage) {
         if (!alive) return false;
+        if (message.type === 'watch-fault') fake.faults.push(message);
         if (message.type !== 'tick') return true;
-        const answer = root === scene.stuck ? scene.phase.stuck : 'running';
+        const answer = roots.includes(scene.stuck) ? scene.phase.stuck : 'running';
         if (answer === 'silent') return true;
         if (!ready) {
           ready = true;
@@ -181,6 +187,12 @@ function fakeChild(pid: number, root: string, bornAt: number, scene: { clock: { 
         fake.heard += 1;
         fake.lastHeard = scene.clock.at;
         emit(heartbeat(scene.clock.at, cpuMs));
+        if (roots.length > 1) {
+          // Shared scenes drive the stuck route's watch frames independently of process beats.
+          emit(watchState(scene.other, 'running', bornAt));
+          return true;
+        }
+        const root = roots[0]!;
         emit(watchState(root, answer === 'progressing' || answer === 'foreign-progress' ? 'starting' : answer, bornAt));
         if (answer === 'progressing' || answer === 'foreign-progress') {
           emit({ type: 'watch-pulse', root: answer === 'progressing' ? root : scene.other, at: new Date(scene.clock.at).toISOString() });
@@ -205,7 +217,7 @@ function fakeChild(pid: number, root: string, bornAt: number, scene: { clock: { 
   return fake;
 }
 
-async function open(initial: Phase): Promise<Scene> {
+async function open(initial: Phase, mode: 'per-root' | 'shared' = 'per-root'): Promise<Scene> {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'team-child-restart-')));
   dirs.push(base);
   const home = join(base, 'home');
@@ -216,6 +228,9 @@ async function open(initial: Phase): Promise<Scene> {
     mkdirSync(join(root, '.agents'), { recursive: true });
     git(root);
     writeFileSync(join(root, '.agents', 'team.yaml'), TEAM_YAML);
+    if (mode === 'shared') {
+      expect(writePolicySet(home, { level: 'team', target: root, teamRoot: root, name: 'daemon.chores', value: 'shared' }).ok).toBe(true);
+    }
   }
   const clock = { at: Date.now() };
   const phase = { stuck: initial };
@@ -267,9 +282,9 @@ async function open(initial: Phase): Promise<Scene> {
     // holds the pid.
     choresCpuTimeOf: () => null,
     choresFactory: (spawn) => {
-      const root = spawn.config.routes[0]?.root;
-      if (root === undefined) throw new Error('a child was started with no root');
-      const built = fakeChild(40_000 + spawned.length, root, clock.at, scene);
+      const roots = spawn.config.routes.map((route) => route.root);
+      if (roots.length === 0) throw new Error('a child was started with no root');
+      const built = fakeChild(40_000 + spawned.length, roots, clock.at, scene);
       spawned.push(built);
       return built.child;
     },
@@ -279,7 +294,7 @@ async function open(initial: Phase): Promise<Scene> {
   }
   daemon = started.daemon;
   await until(
-    () => spawned.some((child) => child.root === stuck) && spawned.some((child) => child.root === other),
+    () => spawned.some((child) => child.roots.includes(stuck)) && spawned.some((child) => child.roots.includes(other)),
     'the daemon beat did not start both children',
   );
   // Both children answer twice before any later jump. A jump past the startup deadline must not
@@ -300,7 +315,7 @@ async function replacementAnswered(scene: Scene): Promise<void> {
 }
 
 function of(scene: Scene, root: string): Fake[] {
-  return scene.spawned.filter((child) => child.root === root);
+  return scene.spawned.filter((child) => child.roots.includes(root));
 }
 
 function latest(scene: Scene, root: string): Fake {
@@ -527,5 +542,63 @@ test('a pulse for another root cannot refresh this watched roots startup clock',
     await scene.step(START_JUMP_MS);
     await until(() => kills(scene, scene.stuck) === 1, 'a foreign-root pulse incorrectly refreshed startup');
     expectUntouched(scene);
+  } finally { await scene.close(); }
+}, SCENE_MS);
+
+test('a first cycle still advancing at ten minutes completes in a shared child', async () => {
+  const scene = await open('starting', 'shared');
+  try {
+    const child = latest(scene, scene.stuck);
+    const startedAt = scene.clock.at;
+    child.emit(watchState(scene.stuck, 'starting', startedAt));
+    for (let minute = 0; minute < 10; minute += 1) {
+      await scene.step(60_000);
+      expect(child.faults).toEqual([]);
+      child.emit({ type: 'watch-pulse', root: scene.stuck, at: new Date(scene.clock.at).toISOString() });
+    }
+    child.emit(watchState(scene.stuck, 'running', startedAt));
+    child.emit({ type: 'watch-cycle', root: scene.stuck, at: new Date(scene.clock.at).toISOString() });
+    await scene.step(120_000);
+    expect(child.faults).toEqual([]);
+    expect(scene.spawned).toEqual([child]);
+    expect(child.kills).toEqual([]);
+    const reading = readDaemonState(scene.home);
+    expect(reading.kind === 'ok' && reading.state.roots.find((row) => row.root === scene.stuck)?.watch).toMatchObject({
+      phase: 'running', cycles: 1,
+    });
+  } finally { await scene.close(); }
+}, SCENE_MS);
+
+test('120 seconds of silence faults only the shared watch, and its relaunch gets a fresh clock', async () => {
+  const scene = await open('starting', 'shared');
+  try {
+    const child = latest(scene, scene.stuck);
+    const startedAt = scene.clock.at;
+    child.emit(watchState(scene.stuck, 'starting', startedAt, 2));
+    await scene.step(40_000);
+    const pulse = { type: 'watch-pulse', root: scene.stuck, at: new Date(scene.clock.at).toISOString() } as const;
+    child.emit(pulse);
+    await scene.step(119_999);
+    expect(child.faults).toEqual([]);
+    child.emit(pulse);
+    child.emit({ type: 'watch-pulse', root: scene.other, at: new Date(scene.clock.at).toISOString() });
+    await scene.step(1);
+    const fault = {
+      type: 'watch-fault', root: scene.stuck,
+      why: 'watch: still starting for 120s, limit 120s, 2 cycles; stopped and started again',
+    } as const;
+    expect(child.faults).toEqual([fault]);
+
+    // The fault is accepted before the old run reaches its stop seam.
+    await scene.step(60_000);
+    child.emit(watchState(scene.stuck, 'failed', startedAt, 2));
+    child.emit({ type: 'watch-fault-result', root: scene.stuck, outcome: 'left', why: fault.why });
+    child.emit(watchState(scene.stuck, 'starting', scene.clock.at, 2));
+    await scene.step(119_999);
+    expect(child.faults).toEqual([fault]);
+    await scene.step(1);
+    expect(child.faults).toEqual([fault, fault]);
+    expect(scene.spawned).toEqual([child]);
+    expect(child.kills).toEqual([]);
   } finally { await scene.close(); }
 }, SCENE_MS);

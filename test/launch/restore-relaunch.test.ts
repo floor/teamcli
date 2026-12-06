@@ -10,8 +10,9 @@ import type { UpSources } from '../../src/commands/up.ts';
 import { blocksLaunch } from '../../src/commands/doctor.ts';
 import type { TeamFile } from '../../src/file/types.ts';
 import type { HerdrAgent } from '../../src/herdr.ts';
-import { relaunchRestoredSeats, unreachableAfterRestore, type RestoreRelaunchDeps } from '../../src/launch/restore-relaunch.ts';
+import { managedRestoreReachDue, recordManagedRestoreReach, relaunchRestoredSeats, unreachableAfterRestore, type RestoreRelaunchDeps } from '../../src/launch/restore-relaunch.ts';
 import { CHANNEL_OVERDUE_MS, type ChannelUnproven } from '../../src/queue/resend.ts';
+import { recordAccountQuotaHold } from '../../src/quota/account-hold.ts';
 import type { Machine } from '../../src/watch/machine.ts';
 import { CLAUDE_IDLE } from '../helpers.ts';
 
@@ -36,12 +37,12 @@ beforeEach(() => {
 });
 afterEach(() => { rmSync(base, { recursive: true, force: true }); });
 
-type SeatSpec = { name: string; launch?: string; channel?: boolean; channelOff?: boolean };
+type SeatSpec = { name: string; launch?: string; account?: string; channel?: boolean; channelOff?: boolean };
 
 function team(seats: SeatSpec[], entity: string | null = null, trust: string[] = []): TeamFile {
   return {
     project: 'proj', entity, orchestrator: 'lead', operator: 'lead', trust, machine: LIMITS,
-    seats: seats.map((one) => ({ name: one.name, cli: 'claude-code', launch: one.launch ?? FLAGGED, cwd: '.', ...(one.channelOff === true ? { channelOff: true } : {}) })),
+    seats: seats.map((one) => ({ name: one.name, cli: 'claude-code', launch: one.launch ?? FLAGGED, cwd: '.', ...(one.account === undefined ? {} : { account: one.account }), ...(one.channelOff === true ? { channelOff: true } : {}) })),
   } as unknown as TeamFile;
 }
 
@@ -98,6 +99,69 @@ const pass = (w: World, file: TeamFile) => relaunchRestoredSeats({
 });
 
 describe('a restored Claude seat comes back through its launch line', () => {
+  test('a restored lead reports once while working and waits for its own restart request', async () => {
+    const seats = [{ name: 'lead' }];
+    restoredState(seats);
+    const w = world();
+    w.status['w0:p1'] = 'working';
+    const notices: string[] = [];
+    const file = team(seats, 'proj');
+    const run = () => relaunchRestoredSeats({
+      root: base, dir, session: SESSION, team: file, sources: sourcesOf(w),
+      caller: { kind: 'owner' }, deps: { ...depsOf(w), notifyLeadLoss: (one) => { notices.push(one.body); return true; } },
+    });
+    await run();
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toContain('team restart lead --self');
+    expect(w.restarts).toEqual([]);
+    w.status['w0:p1'] = 'idle';
+    await run();
+    expect(notices).toHaveLength(1);
+    expect(w.restarts).toEqual([]);
+  });
+
+  test('a concurrent self-restart mark survives the restore pass publishing a loss notice', async () => {
+    const seats = [{ name: 'lead' }, { name: 'peer', channel: true }];
+    restoredState(seats);
+    const w = world();
+    await relaunchRestoredSeats({
+      root: base, dir, session: SESSION, team: team(seats), sources: sourcesOf(w),
+      caller: { kind: 'owner' }, deps: {
+        ...depsOf(w),
+        notifyLeadLoss: () => { recordManagedRestoreReach(dir, SESSION, 'peer', T0); return true; },
+      },
+    });
+    expect(managedRestoreReachDue(dir, SESSION)).toBe(true);
+  });
+
+  test('a terminal host restore probes a lead even when an older proof exists', async () => {
+    const seats = [{ name: 'lead', channel: true }, { name: 'worker', channel: true }];
+    restoredState(seats);
+    const w = world();
+    w.unproven = { lead: null, worker: null };
+    await relaunchRestoredSeats({
+      root: base, dir, session: SESSION, team: team(seats), sources: sourcesOf(w),
+      caller: { kind: 'owner' }, deps: depsOf(w), restoreGeneration: '1:2:3',
+    });
+    expect(w.probes).toEqual(['lead']);
+    expect(w.restarts).toEqual([]);
+  });
+
+  test('restore neither restarts nor probes any seat of a held account', async () => {
+    const kimi = ['wall', 'peer', 'closed'].map((name) => ({ name, account: 'moonshot', launch: FLAGGED.replace(/^claude /, 'claude-kimi.sh ') }));
+    const other = { name: 'other' };
+    restoredState([kimi[0]!, kimi[1]!, other]);
+    recordAccountQuotaHold(base, { name: 'wall', root: base, session: SESSION, account: 'moonshot' }, null, T0.getTime());
+    const w = world();
+    for (const pane of ['w0:p1', 'w1:p1', 'w2:p1']) w.status[pane] = 'idle';
+    await relaunchRestoredSeats({
+      root: base, dir, session: SESSION, team: team([...kimi, other]), sources: sourcesOf(w), caller: { kind: 'owner' },
+      deps: { ...depsOf(w), afterBoot: async () => true },
+    });
+    expect(w.restarts.map(([name]) => name)).toEqual(['other']);
+    expect(new Set(w.probes)).toEqual(new Set(['other']));
+  });
+
   test('idle at an empty prompt: one restart with its conversation, then the probe and the proof wait', async () => {
     const seats = [{ name: 'worker' }];
     restoredState(seats);
@@ -191,10 +255,10 @@ describe('a restored Claude seat comes back through its launch line', () => {
     const file = team(seats, 'proj');
     const first = await pass(w, file);
     expect(w.restarts.map((argv) => argv[0])).toEqual(['other-lead']);
-    expect(first.lines.join('\n')).toContain('the owner approves `team restart lead --resume conv-lead`');
-    expect(w.notices.filter((one) => one.body.includes('owner approves'))).toHaveLength(1);
+    expect(first.lines.join('\n')).toContain('approve its relaunch on the owner page');
+    expect(w.notices.filter((one) => one.body.includes('approve its relaunch on the owner page'))).toHaveLength(1);
     await pass(w, file);
-    expect(w.notices.filter((one) => one.body.includes('owner approves'))).toHaveLength(1);
+    expect(w.notices.filter((one) => one.body.includes('approve its relaunch on the owner page'))).toHaveLength(1);
   });
 
   test('a seat whose launch carries no channel flag (it declines the channel), or launched with it, is left as it is', async () => {

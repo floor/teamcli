@@ -55,7 +55,8 @@ Its owner-only actions run on the owner's signed answer, carried as files by an 
    this request and this machine, inside the signed window, and not answered or run before. The
    command then runs with `--approval <id>`, checked again and spent once in the machine's
    approval ledger. On a pinned machine `always` admits that one request once; no standing rule
-   is kept there yet.
+   is kept there yet. `team init` runs with `--execute <id>` instead
+   ([team init](init.md#on-a-machine-whose-owner-seat-is-pinned)).
 
 The files carry the request record and the signed answer unchanged; neither file grants anything
 on its own, and neither is ever written over an existing file.
@@ -95,7 +96,7 @@ owner's own device when `sign` asks for it, and checked where the request runs.
 | a request is exported | `team approvals: request <id> of machine <name> written to <file>` and its expiry | 0 |
 | a carried request is signed | `team approvals: request <id> for machine <name> answered <choice> by <signer>; answer written to <file>` | 0 |
 | a carried request waits on the owner page | `team approvals: request <id> from machine <name> is on the owner page; …` | 0 |
-| a carried answer is recorded | `team approvals: request <id> answered <choice> by <signer>, verified against the pinned owner seat <fingerprint>`, then `run the command again with --approval <id>`; a denial says `nothing runs` | 0 |
+| a carried answer is recorded | `team approvals: request <id> answered <choice> by <signer>, verified against the pinned owner seat <fingerprint>`, then `run the command again with --approval <id>` (for a team creation, `run team init --execute <id>`); a denial says `nothing runs` | 0 |
 | details are refused | `team approvals: <reason>` | 1 |
 | the revoke is refused | `team approvals: <reason>` | 1 |
 | an export, a signature or a carried answer is refused | `team approvals: <reason>` | 1 |
@@ -105,9 +106,10 @@ owner's own device when `sign` asks for it, and checked where the request runs.
 
 ```console
 $ team approvals ; echo "exit $?"
-team approvals: a verb is required: list, details, revoke, export, sign or answer
+team approvals: a verb is required: list, details, withdraw, revoke, export, sign or answer
 Usage: team approvals list [--json]
        team approvals details <id> [--json]
+       team approvals withdraw <id> [--json]
        team approvals revoke <id...> [--json]
        team approvals revoke <id...> --request [--reason <text>] [--json]
        team approvals revoke <id...> --approval <request-id> [--json]
@@ -125,11 +127,15 @@ page. One card and one Touch ID cover the whole list. A signed always rule for
 team-revoke-approval covering the folder of every rule named admits the revoke with no request. A bad id revokes
 nothing.
 
+Withdraw retires an unanswered owner-action card on the machine that recorded it. Only the
+placed lead who requested the card may withdraw it. A card shared by several askers stays pending.
+
 On a machine whose owner seat is pinned from another machine, owner requests travel as files.
 Export writes one waiting request of this machine to a file. Sign, on the machine that holds
 the owner's signers, records that request, shows its card (signed at once with --answer, or on
 the owner page) and writes the signed answer to a file. Answer, back on the pinned machine, checks that
-answer against the pinned owner seat and records it; the command then runs with --approval <id>.
+answer against the pinned owner seat and records it; the command then runs with --approval <id>
+(team init with --execute <id>).
 
 Exits 0 when the rules are listed, the details are printed, the rules are revoked, a request
 is recorded, a file is written or an answer is recorded, 1 when the details, the revoke or a

@@ -1,8 +1,12 @@
 import { currentClaimIn, sealRecoveredRead } from '../mcp/inbox.ts';
+import { guardProblemsOf } from '../launch/guard-check.ts';
+import { cliHookLegacySettingsPath as guardLegacySettingsPath, cliHookSettingsPath as guardSettingsPath } from '../launch/cli-hook.ts';
 import { SOCKET_OFF_ON_ACTIVE, socketSuppressed } from '../queue/floor.ts';
 import { realHost as realAckHost, runAck } from './ack.ts';
 import { runDrops } from './drops.ts';
 import { messageFile } from './messages.ts';
+import { CHANNEL_PUSH_GRACE_MS } from '../mcp/channel.ts';
+import { hostedNoticeWork } from '../watch/notice-work.ts';
 import { traceChildStep } from '../diagnostics/child-steps.ts';
 import { captureModelDriftFences, clearRepairedModelDrifts } from '../send/model-drift.ts';
 import { beginBeatWork } from '../diagnostics/beat-work.ts';
@@ -24,13 +28,15 @@ import type { Seat, TeamFile } from '../file/types.ts';
 import { sameFolder } from '../send/record.ts';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { chmodSync, mkdirSync, unlinkSync, writeFileSync } from '../host/guarded-fs.ts';
-import { homedir } from 'node:os';
+import { homedir, uptime } from 'node:os';
 import { join } from 'node:path';
-import { agentList, agentStatus, evictHerdrAgentList, evictHerdrPaneProcessInfo, foregroundArgv0, PANE_WINDOW, paneForeground, paneProcessInfoAsync, paneProcesses, paneProcessesOf, paneRead, paneReadAsync, reportDisplayAgent, SIDEBAR_TTL_CAP_MS, workspaceRename, type PaneProcesses } from '../herdr.ts';
+import { agentList, agentStatus, evictHerdrAgentList, evictHerdrPaneProcessInfo, foregroundArgv0, herdrRecoveryReadBudget, PANE_WINDOW, paneForeground, paneProcessInfoAsync, paneProcesses, paneProcessesOf, paneRead, paneReadAsync, reportDisplayAgent, SIDEBAR_TTL_CAP_MS, withHerdrReadBudget, workspaceRename, type PaneProcesses } from '../herdr.ts';
 import { sidebarPolicy } from '../settings/sidebar-policy.ts';
 import type { Command, Io } from '../io.ts';
 import { isShellName } from '../launch/cli-scope.ts';
 import { paneHoldsOnlyShell, type TypedPaneSources } from '../launch/identity.ts';
+import { linuxGrokProcesses } from '../launch/linux-grok.ts';
+import { CODEX_MODEL_SWITCH } from '../watch/codex-limit-choice.ts';
 import { readProcessParent } from '../process-parent-adapter.ts';
 import { logLine } from '../log.ts';
 import { readBacklogDepth, readQueueDepths } from '../queues.ts';
@@ -47,6 +53,9 @@ import { watchPushWork } from '../watch/direct-send.ts';
 import { watchCommand } from './up.ts';
 import { processStartOf } from '../launch/codex-endpoint.ts';
 import { permittedEventLegs, realHost, redeliverChannelOnSocket, resendStampedRecord, runSend, type SendHost } from './send.ts';
+import { namesRuntimeCopy, readInstalledProgram } from '../daemon/runtime-entry.ts';
+import { packedBuildIdentity, type BuildIdentity } from '../version.ts';
+import { createRunMemo, withRunMemo } from '../run-memo.ts';
 import type { PendingDrop } from '../send/pending.ts';
 import { realHost as realReplyHost, runReply } from './reply.ts';
 import { relayOutboxes } from '../send/confined-outbox.ts';
@@ -56,19 +65,26 @@ import { notify } from '../watch/notify.ts';
 import { dropMessage, readTriggerLine, triggerLine } from '../send/native.ts';
 import { listUnacked } from './messages.ts';
 import { wakeTrigger, wakeWordsFor, type WakeWords } from '../send/wake.ts';
-import { deliverTypedWake, herdrTypedWakeHost, type TypedWakeResult } from '../send/typed-wake.ts';
+import { clearLeftoverWake, deliverTypedWake, herdrTypedWakeHost, type LeftoverClear, type TypedWakeOptions, type TypedWakeResult } from '../send/typed-wake.ts';
+import { runSeatNotices, SEAT_NOTICE_DEFAULT_SECONDS, SEAT_NOTICE_POLICY, seatNoticeTold } from '../watch/seat-notice.ts';
+import { applyBlockingNotices, blockingSeatOf, walledSeat } from '../watch/blocking-notice.ts';
+import { lastFinishedTurn, probedTurn } from '../watch/seat-notice-wake.ts';
 import { labelSweep } from '../watch/label-tick.ts';
 import { newMemory, NUDGE_TEXT, ownUnsent, pass, ringText, type MailboxWaiting, type Memory } from '../watch/pass.ts';
-import { MailPass } from '../watch/mail-pass.ts';
+import { MailPass, MailStartupOrder } from '../watch/mail-pass.ts';
+import { finishReadSteps, sliceReadSteps } from '../file/read-steps.ts';
 import { modelRuleOfPass } from '../watch/rule-pass.ts';
 import { promoteInboxDrops, retryHeldDrops } from '../watch/retry.ts';
 import { expirePendingNative } from '../watch/native.ts';
 import { confirmTakenDrops } from '../watch/taken.ts';
-import { reportStuckSeats, reportUnreadDrops, wakeUnreadDrops } from '../watch/unread.ts';
-import { readScreen } from '../watch/screen.ts';
+import { reportStuckSeats, reportUnreadDrops, wakeUnreadDrops, type MissingRouteReports } from '../watch/unread.ts';
+import { limitContextOf, limitLaunchOf, limitStateOf, readLimitWake } from '../quota/limit-reset.ts';
+import { quotaSeat, accountQuotaHold, observeAccountQuotaTurn, recordAccountQuotaHold } from '../quota/account-hold.ts';
+import { wakeRefusalOf } from '../quota/wake-refusal.ts';
+import { readScreen, type Screen } from '../watch/screen.ts';
 import { dispatchIdleWork, type IdleDispatchResult, type WorkPush } from '../watch/dispatch.ts';
 import type { BrokerWorkSnapshot, BrokerWorkSource } from '../idle_work.ts';
-import { nativeHeldSeats, presenceUnproven, presenceWorkingSince, type PresenceUnproven } from '../watch/idle-work.ts';
+import { nativeHeldSeats, presenceUnproven, presenceIdleSince, presenceWorkingSince, type PresenceUnproven } from '../watch/idle-work.ts';
 import { prefetchPresence } from '../watch/presence.ts';
 import { actingWatchHandover, readWatchHandover } from '../watch/handover.ts';
 import type { HostedLoop } from '../watch/hosted.ts';
@@ -82,13 +98,17 @@ import { removeWorktree } from './worktree.ts';
 import { stateOf } from './down.ts';
 import type { DownSeat } from '../launch/plan.ts';
 import { herdrUnreliable, profileFor } from '../profiles/index.ts';
-import { wakeAttemptOf } from '../watch/wake-attempt.ts';
-import { readHistory, type HistoryEntry } from '../send/history.ts';
+import { wakeAttemptSteps } from '../watch/wake-attempt.ts';
+import { readHistory, readHistorySteps, type HistoryEntry } from '../send/history.ts';
 import { strayWebhookOf } from '../send/webhook.ts';
 import { classifyWith, overridesInForceOf, quotaWith, type OverrideForce } from '../profiles/overrides.ts';
 import { ofTeam } from '../registry/projects.ts';
 import { teamIdOf } from '../registry/teams.ts';
 import { findAgent } from '../registry/agents.ts';
+import { loadAndResolvePolicyChain } from '../policy/sources.ts';
+import { resolveProjectIdForTeam } from './policy.ts';
+import { liveLeases } from '../tasks/lease.ts';
+import type { SeatObservation } from '../watch/check.ts';
 import { continuityIdsOf } from '../registry/resume.ts';
 import type { StateThresholds } from '../settings/inherit.ts';
 import { machineLiveness, watchWords } from '../settings/declared.ts';
@@ -133,6 +153,7 @@ import {
   type StatusWaitResult,
   type StatusWaitSeat,
   type StatusClimb,
+  keepSeatNoticeRemote,
 } from '../watch/status-events.ts';
 import { mailTreeIn, seatMailDirIn } from '../queue/mail-tree.ts';
 import { floorState } from '../queue/floor.ts';
@@ -164,6 +185,7 @@ export {
 export type WatchSources = {
   live(session: string, team: TeamFile): Live | null;
   machine(root: string): Machine;
+  machineBootAt?(): number | undefined;
   // The approval store's one snapshot per pass: the drift line, the watch and
   // budget values in force and the checks all derive from it, so no later read
   // in the same pass can disagree with the first.
@@ -197,15 +219,20 @@ export type WatchSources = {
   /** One key, spelled as herdr spells it: a delivery that meets unsent text clears the box with
    *  the profile's measured keys and pastes the text back. Absent, such a delivery holds. */
   sendKey?(pane: string, key: string, session: string): boolean;
+  /** The one key path besides the typed wake: one clear of a box holding exactly the seat's own
+   *  wake line (`clearLeftoverWake`). The raw `sendKey` stays refused. */
+  clearWakeLine?(pane: string, cli: string, session: string, lines: readonly string[], options: { beforeEachKey?: () => boolean; claim?: (line: string) => boolean; emptyRows?: true; exitClear?: true }): Promise<LeftoverClear | null>;
   /** The profile-gated typed wake (src/send/typed-wake.ts), bound to one session: the unread
    *  pass's one typing seam, reached only for a seat whose profile declares a typed wake and
    *  whose retry is on. The raw writers above stay refused. */
-  typedWake?(pane: string, line: string, cli: string, session: string, options?: { beforeFirstKey?: () => boolean; beforeEachKey?: () => boolean; reportLine?: true }): Promise<TypedWakeResult>;
+  typedWake?(pane: string, line: string, cli: string, session: string, options?: Pick<TypedWakeOptions, 'beforeFirstKey' | 'beforeEachKey' | 'reportLine' | 'emptyBoxOnly' | 'past' | 'grokPaneKeys'>): Promise<TypedWakeResult>;
   // Sleeps between the typing of the nudge and the read-back that decides the Enter — the
   // bounded draw wait the exit typing and delivery make (settleScreen). Required: a watch whose
   // delivery reads back the instant it typed, with nothing to wait on, is the fault itself.
   sleep(ms: number): Promise<void>;
   notify(text: string): void;
+  /** The hosted watch's owner-only notification for a missing delivery route. */
+  notifyRouteLoss?(text: string): void;
   now(): Date;
   // Waits between passes; false ends the watch. `onTick`, when the source honours it, runs
   // about every five seconds inside the wait: the label sweep, so a running seat's status line
@@ -397,6 +424,17 @@ function readWait(interval: number, cut: boolean, cutPasses: number): number {
   return Math.min(CUT_RETRY_SECONDS * (2 ** shift), interval);
 }
 
+function idleBlockOf(screen: Screen): string | null {
+  switch (screen.kind) {
+    case 'rate limit': return screen.reason === CODEX_MODEL_SWITCH ? 'rate-limit choice' : null;
+    case 'login': return 'sign-in prompt';
+    case 'permission': case 'trust': case 'question': case 'exit question': case 'plan approval':
+    case 'confirmation': case 'vendor notice': case 'feedback survey':
+      return `${screen.kind} prompt`;
+    default: return null;
+  }
+}
+
 /** One extra screen read inside the pass, bounded by what is left of its budget. */
 async function screenRead(sources: WatchSources, gate: ReadGate, pane: string, session: string): Promise<string | null> {
   const call = gate.take();
@@ -450,6 +488,11 @@ export const realWatchSources: WatchSources = {
   // identity and the foreground names, and its panes rotate from the cursor a cut left.
   liveAsync: (session, team, options) => liveAsync(session, team, options),
   machine: readMachine,
+  machineBootAt: () => {
+    const seconds = uptime();
+    // Node reports uptime in whole seconds on some hosts. Use the earlier bound.
+    return seconds > 0 ? Date.now() - (seconds + 1) * 1000 : undefined;
+  },
   machineAsync: (root, options) => readMachineAsync(root, options),
   standing: standingSource(homedir()),
   readChecks: (standing, team, now) => runChecksOf(standing, team, now),
@@ -472,6 +515,7 @@ export const realWatchSources: WatchSources = {
     },
     processStart: (pid) => processStartOf(pid),
     processParent: readProcessParent,
+    ...(linuxGrokProcesses === undefined ? {} : { grok: { processes: linuxGrokProcesses, screen: (pane, session) => paneRead(pane, 40, session) } }),
   },
   processesAsync: async (pane, session, options) => paneProcessesOf(await paneProcessInfoAsync(pane, session, options)),
   // No pane messaging: the watch never types a nudge or a reminder (src/send/no-pane-messaging.ts).
@@ -481,6 +525,7 @@ export const realWatchSources: WatchSources = {
   pressEnter: refuseTyping,
   sendKey: refuseTyping,
   typedWake: (pane, line, cli, session, options) => deliverTypedWake(herdrTypedWakeHost(session), pane, line, cli, options ?? {}),
+  clearWakeLine: (pane, cli, session, lines, options) => clearLeftoverWake(herdrTypedWakeHost(session), pane, cli, lines, options),
   sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
   notify,
   now: () => new Date(),
@@ -1050,6 +1095,13 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
     if (notify) sources.notify(text);
   };
   const say = (text: string, desktop: boolean) => tell(text, desktop && !args.flags.has('no-notify'));
+  const missingRoutes: MissingRouteReports = {
+    episodes: new Map(),
+    notifyOwner(text: string) {
+      tell(text, hosted === undefined);
+      if (hosted !== undefined) sources.notifyRouteLoss?.(text);
+    },
+  };
 
   // A hosted pass yields to the daemon's beat between its blocking reads and synchronous sub-steps:
   // it fires the host's cross-route beat and yields a macrotask so an interval beat timer on this
@@ -1057,8 +1109,13 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
   // pass yields nothing.
   const yieldBeat = async (): Promise<void> => {
     if (hosted?.beat === undefined) return;
-    hosted.beat();
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    const finish = beginBeatWork('watch yield');
+    try {
+      hosted.beat();
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    } finally {
+      finish();
+    }
   };
 
   // Whether the host has stopped this loop. A call, not an inline comparison, so the flow
@@ -1066,6 +1123,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
   const stopped = (): boolean => hosted !== undefined && hosted.signal.aborted;
 
   const memory = newMemory();
+  const startupMail = hosted === undefined || sources.readMailbox !== undefined ? undefined : new MailStartupOrder();
   const told = new Set<string>();
   // The owner-addressed texts this process has already told: an event raised from one of them
   // must not be a second notice for the same words.
@@ -1090,14 +1148,24 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
   // doubling from five seconds up to the watch's interval, and resets when a read completes.
   let cutPasses = 0;
   let statusEngine: SeatStatusEngine | undefined;
+  /** The file the engine judges from, as a key: a different key refreshes it. */
+  let statusEngineKey = '';
   // A hosted watch's prompt climbs to this team's own lead, waiting for the daemon's notice.
   const hostedClimbs: { climb: StatusClimb; tries: number }[] = [];
   /** The current pass's native hold, replaced before the status engine, the pass and every
    *  automatic typed path read it. Empty until the first pass has read the store. */
+  const noticeTimer = dueTimer();
+  const noticeWork = hosted === undefined ? undefined : hostedNoticeWork((error) =>
+    logLine(dir, 'watch', 'watch', `the hosted notices did not run: ${(error as Error).message}`, sources.now()));
+  hosted?.signal.addEventListener('abort', () => noticeWork?.stop(), { once: true });
   let nativeHeldNow: ReadonlySet<string> = new Set();
+  let quotaScreensNow: ReadonlySet<string> = new Set();
+  let blockingScreensNow: ReadonlyMap<string, string> = new Map();
+  let seatPausesNow: ReturnType<typeof readState>['seat_pauses'] = undefined;
   /** The seats whose proven presence says a turn is running, and since when. Replaced with the
    *  hold before every pass that could report a stuck seat. */
   let workingSinceNow: ReadonlyMap<string, string> = new Map();
+  let idleSinceNow: ReadonlyMap<string, number> = new Map();
   /** The seats whose native presence this pass could not prove, with the words the stuck report's
    *  notice uses. Replaced beside the working word before every pass that could report one. */
   let unprovenPresenceNow: ReadonlyMap<string, PresenceUnproven> = new Map();
@@ -1137,6 +1205,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
       // A hosted pass starts only while the host still wants one.
       if (hosted?.signal.aborted) break;
       finishWatchPass = beginBeatWork(`watch pass (wall):${first.root}`);
+      let afterCycle: (() => void) | undefined;
       // A daemon that hosts this route asks the live pane watch to hand over before it takes the
       // session. The request is read once per pass, before any effect: it must name this
       // checkout and session, come from a live process and carry a fresh beat on that daemon's
@@ -1236,12 +1305,12 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             alreadyTold: (text) => ownerTold.has(text),
           });
       if (!foreign && ownerPath && sources.busSubscribe !== undefined) {
-        await syncWatchBus(root, busTracker, sources, memory, owner === undefined ? undefined : (record) => {
+        await traceChildStep('watch bus sync', () => syncWatchBus(root, busTracker, sources, memory, owner === undefined ? undefined : (record) => {
           const outcome = owner.onEvent(record.payload);
           if (outcome.error !== undefined) {
             tellOnce(told, 'owner-record', `the owner's inbox was not written: ${outcome.error}`, tell);
           }
-        });
+        }));
       }
 
       // The values in force, from the pass's own snapshot: until the owner approves an edit to
@@ -1273,6 +1342,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
       const driftFences = !foreign && sources.home !== undefined && current.ok && current.notice === undefined
         ? captureModelDriftFences({ dir, root, home: sources.home, session, team })
         : new Map();
+      const observedAt = sources.now().getTime();
       const liveCall = gate.take();
       let live: Live | null = null;
       let liveSkipped = false;
@@ -1286,6 +1356,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           cursor: readCursor,
           until: gate.until(),
           now: () => sources.now().getTime(),
+          ...(hosted?.beat === undefined ? {} : { onRead: hosted.beat }),
         });
         live = reading.live;
         readCursor = reading.next;
@@ -1311,6 +1382,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         }
         noteWorked(dir, session, live, sources.now());
         const whole = readState(dir);
+        seatPausesNow = whole.seat_pauses;
         // A team hold (`team hold`, which `up --no-launch` places for its quiet start) types
         // nothing automatic, as `--no-nudge` does: no work offer, no ring, no unread wake, no
         // held-drop retry and no swap. Reading and reporting go on; `team hold --release` ends it.
@@ -1332,11 +1404,11 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         // publication and every automatic typed path: they cannot disagree about a seat. The
         // hold is the explicit allow (`nativeAllowsTyping`): only a qualified native idle or a
         // genuinely absent or unsupported channel lets the screen path speak.
-        const presence = await prefetchPresence({
+        const presence = await traceChildStep('watch presence prefetch', () => prefetchPresence({
           stateDir: dir,
           session,
           seatNames: team.seats.map((seat) => seat.name),
-        });
+        }));
         nativeHeldNow = nativeHeldSeats({
           team,
           state,
@@ -1347,6 +1419,13 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         // The seats a proven presence says are mid-turn, with the instant the word began: the
         // stuck report ages that word against `watch.stuck_after` rather than guessing at what
         // the pane is doing.
+        idleSinceNow = presenceIdleSince({
+          team,
+          state,
+          presence,
+          ...(sources.presenceChannelHealthy === undefined ? {} : { channelHealthy: sources.presenceChannelHealthy }),
+          now: sources.now(),
+        });
         workingSinceNow = presenceWorkingSince({
           team,
           state,
@@ -1366,6 +1445,11 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           now: sources.now(),
         });
         if (!foreign && sources.statusSource !== undefined) {
+          // The engine judges from the file the watch reads now: a changed record (a seat stopped,
+          // parked or added, another lead, other thresholds) is handed to it, never left behind.
+          const engineKey = JSON.stringify({ seats: team.seats, orchestrator: team.orchestrator, operator: team.operator, watch: team.watch });
+          if (statusEngine !== undefined && engineKey !== statusEngineKey) statusEngine.refresh(team);
+          statusEngineKey = engineKey;
           statusEngine ??= createSeatStatusEngine({
             team,
             session,
@@ -1376,6 +1460,10 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             graceMs: inForce.interval * 1000,
             publish: sources.busPublish,
             nativeHeld: () => nativeHeldNow,
+            nativeWorking: () => new Set(workingSinceNow.keys()),
+            quotaScreens: () => quotaScreensNow,
+            blockingScreens: () => blockingScreensNow,
+            seatPauses: () => seatPausesNow ?? null,
             ...(hosted !== undefined
               ? {
                 deliverClimb: (climb: StatusClimb): boolean => {
@@ -1387,6 +1475,8 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
               : {}),
           });
           const panesBySeat: Record<string, string> = {};
+          const quotaScreens = new Set<string>();
+          const blockingScreens = new Map<string, string>();
           // The blocked seats' own reads share one allowance per pass.
           let blockedReadsLeftMs = BLOCKED_SCREEN_READS_PER_PASS_MS;
           for (const seat of team.seats) {
@@ -1426,8 +1516,22 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             if (rawScreen !== undefined && rawScreen !== '') {
               live.screens[agent.pane] = rawScreen;
             }
+            const frame = rawScreen ?? liveScreen;
+            if (frame && agent.status !== 'working') {
+              const screen = classifyWith(seat.cli, frame, overrides.profiles);
+              const prompt = idleBlockOf(screen);
+              if (prompt !== null) blockingScreens.set(seat.name, prompt);
+              // Codex's rate-limit model chooser is a prompt, not a quota wall: the seat waits for
+              // an answer, and the watch never types one. The pass's provider-error report tells
+              // the lead, with the recommended answer (src/watch/codex-limit-choice.ts).
+              const chooser = seat.cli === 'codex' && screen.kind === 'rate limit' && screen.reason === CODEX_MODEL_SWITCH;
+              if (!chooser && screen.kind === 'rate limit' && limitStateOf(seat.cli, frame, screen, limitContextOf(dir, session, seat.name, now)) === 'holds') {
+                quotaScreens.add(seat.name);
+              }
+            }
             if (herdrUnreliable(seat.cli)) {
-              await statusEngine.pollUnreliableSeat(seat.name, rawScreen ?? liveScreen, now, agent.pane);
+              const engine = statusEngine;
+              await traceChildStep('watch status observe', () => engine.pollUnreliableSeat(seat.name, rawScreen ?? liveScreen, now, agent.pane));
             } else if (
               agent.status === 'idle'
               || agent.status === 'working'
@@ -1438,15 +1542,18 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
               const verifyScreen = isScreenVerifiedStatusCli(seat.cli) || agent.status === 'blocked'
                 ? rawScreen
                 : undefined;
-              await statusEngine.observe(seat.name, agent.status, now, agent.pane, verifyScreen);
+              const engine = statusEngine;
+              const status = agent.status;
+              await traceChildStep('watch status observe', () => engine.observe(seat.name, status, now, agent.pane, verifyScreen));
             }
           }
+          // The notice tick runs before the pass writes token marks. Use the same screens
+          // now so a new quota wall cannot be reported as actionable unread work.
+          quotaScreensNow = quotaScreens;
+          blockingScreensNow = blockingScreens;
           // A stop during the seats' reads observes and escalates nothing more this pass.
-          if (hosted?.signal.aborted !== true) await statusEngine.tick(now);
-          if (hosted !== undefined && sources.home !== undefined) {
-            loadHeldClimbs(dir, hostedClimbs);
-            if (hostedClimbs.length > 0) await sendHostedClimbs(sources.home, root, team, session, hostedClimbs, dir, sources.now);
-          }
+          const engine = statusEngine;
+          if (hosted?.signal.aborted !== true) await traceChildStep('watch status tick', () => engine.tick(now));
           // A seat its sandbox confines sends and replies through its outbox: the daemon's
           // watch runs those commands for it, as that seat (src/send/confined-outbox.ts).
           // The pass hands the outbox relay its latest reading of the team and the live panes;
@@ -1482,7 +1589,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           if (checkCall !== null) {
             checksAt = now;
             outcomes = sources.readChecksAsync !== undefined
-              ? await sources.readChecksAsync(standing, team, now, checkCall)
+              ? await traceChildStep('watch checks', () => sources.readChecksAsync!(standing, team, now, checkCall))
               : sources.readChecks(standing, team, now);
             // A check command is awaited (or synchronous) and can run for its own timeout: the
             // beat it displaced lands as soon as it returns.
@@ -1576,23 +1683,39 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           project: projectLiveness(sources.home, root),
         };
         const mail = !foreign && sources.home !== undefined
-          ? new MailPass({ dir, root, session, home: sources.home, lead: team.orchestrator })
+          ? new MailPass({ dir, root, session, home: sources.home, lead: team.orchestrator },
+            startupMail?.active === true ? { order: startupMail, now } : undefined)
           : undefined;
-        const mailbox = !foreign && sources.home
-          ? (sources.readMailbox ?? mailboxWaiting)(root, dir, team, live, sources.home, new Date(now), mail)
-          : [];
-        const queued = new Set<string>();
-        if (mail !== undefined) {
-          for (const seat of team.seats) {
-            if (mail.unread(seat.name).length > 0) queued.add(seat.name);
+        const scanMail = function* (): Generator<void, { mailbox: MailboxWaiting[]; queued: Set<string> }, void> {
+          const mailbox = mail === undefined ? [] : sources.readMailbox !== undefined
+            ? sources.readMailbox(root, dir, team, live, mail.input.home, new Date(now), mail)
+            : yield* mailboxWaiting(team, live, new Date(now), mail);
+          const queued = new Set<string>();
+          if (mail !== undefined) {
+            for (const seat of team.seats) {
+              if ((yield* mail.unreadSteps(seat.name)).length > 0) queued.add(seat.name);
+            }
           }
-        }
+          return { mailbox, queued };
+        };
+        const scanned = hosted === undefined
+          ? finishReadSteps(scanMail())
+          : await traceChildStep('watch mailbox scan', () => sliceReadSteps(
+            scanMail(),
+            hosted.beat === undefined ? () => new Promise<void>((resolve) => setImmediate(resolve)) : yieldBeat,
+            stopped,
+          ));
+        if (scanned === null || stopped()) break;
+        const { mailbox, queued } = scanned;
+        mail?.finishStartupPass();
         const unsentNotes = new Map<string, number | null>();
+        let passSeats: readonly SeatObservation[] = [];
         const run = (stored: readonly Seen[]) => pass({
           machineAccounts,
           signing,
           continuityIds,
-          team, state, live, machine, now, memory,
+          team, state, machine, now, memory, machineBootAt: sources.machineBootAt?.(),
+          live: { ...live, limits: (seat) => limitContextOf(dir, session, seat, now) },
           queueDepths,
           queueBacklog,
           // The team's pause is the project's, not this session's: every watch of the project
@@ -1622,9 +1745,25 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           mailbox,
           queued,
           onUnsent: (name, since) => { unsentNotes.set(name, since); },
+          onObservations: (seats) => { passSeats = seats; },
           // The out-of-tokens mark lives beside the state, so a later send can skip the seat
           // after this pass has left the pane.
           agentsDir: dir,
+          // The command guard each running Claude Code seat's settings file runs: a hook on a
+          // retained runtime copy, or none, is told once to the lead (src/launch/guard-check.ts).
+          ...(sources.home === undefined ? {} : {
+            guardProblems: Object.fromEntries(Object.entries(guardProblemsOf({
+              seats: team.seats,
+              launchLineOf: (seat) => state.seats[seat]?.launch_line,
+    cliStartOf: (seat) => {
+      const starts = state.seats[seat]?.launched?.cli_start;
+      return starts === undefined || starts.length === 0 ? undefined : Math.min(...starts);
+    },
+              running: (seat) => live.agents.some((agent) => agent.name === seat),
+              settingsOf: (seat) => [guardSettingsPath(dir, session, seat), guardLegacySettingsPath(dir, session, seat)],
+              home: sources.home,
+            })).map(([seat, found]) => [seat, found.words])),
+          }),
         });
         // The pass computes on a snapshot read before the lock and returns its result outside
         // it: a long pass never keeps another command out of the state. Only the merge of its
@@ -1689,7 +1828,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         // not to use.
         const idleDispatch: IdleDispatchResult = dispatchHeld
           ? { pushed: [], suppressed: [] }
-          : await dispatchIdleWork({
+          : await traceChildStep('watch idle dispatch', () => dispatchIdleWork({
             root, dir, team, state, live, now: sources.now(),
             home: sources.home,
             pause: whole.pause ?? null,
@@ -1707,7 +1846,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             // The pass's prefetched broker reading, when a caller hosts one: the dispatcher
             // counts it with the picker's own rules and never reads the tracker itself.
             ...(broker === undefined ? {} : { broker }),
-          });
+          }));
         await yieldBeat();
         for (const item of idleDispatch.pushed) {
           if (item.ok) continue;
@@ -1753,11 +1892,62 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         // notices, never an owner push. The owner's immediacy list batches what arrives on the
         // bus (`OwnerDelivery`), not these; a report that is also published as an event is
         // recorded once there and not rung a second time.
+        // A quota wall is told once, and again only when its sentence changes or the seat is back
+        // at work: the check's in-memory key drops on a flicker, a bus gap or a restart, and the
+        // durable ledger beside the seat notices keeps the same wall from going out again.
+        if (!foreign && sources.home !== undefined) {
+          for (const observed of passSeats) {
+            if (!observed.running || observed.stopped || observed.identity === 'gone') continue;
+            const declared = team.seats.find((seat) => seat.name === observed.name);
+            const refusal = wakeRefusalOf(observed.screen);
+            if (declared === undefined || declared.human === true) continue;
+            const scope = quotaSeat(root, session, declared);
+            try {
+              const screen = observed.screen.kind;
+              if (refusal?.quota === true) {
+                recordAccountQuotaHold(sources.home, scope, refusal.reset, now, limitLaunchOf(dir, session, declared.name));
+                continue;
+              }
+              const phase = screen === 'working' || (screen === 'idle' && !observed.working) ? screen
+                : screen === 'provider error' || screen === 'rate limit' ? 'failed' : undefined;
+              if (phase !== undefined && observeAccountQuotaTurn(sources.home, scope, phase, now, limitLaunchOf(dir, session, declared.name))) {
+                say(`${declared.name}: successful turn cleared its quota hold`, false);
+              }
+            } catch {
+              tellOnce(told, `quota-hold:${declared.name}`, `${declared.name}: the account quota hold could not be recorded`, tell);
+            }
+          }
+        }
+        const quotaHeld = (name: string): boolean => {
+          const seat = team.seats.find((one) => one.name === name);
+          return accountQuotaHold(sources.home, quotaSeat(root, session, seat), sources.now().getTime()) !== undefined;
+        };
+        if (!foreign) {
+          const blocking = applyBlockingNotices(dir, {
+            session,
+            reports: result.reports,
+            seats: passSeats.map((seat) => blockingSeatOf(seat, new Set(workingSinceNow.keys()))),
+            now: sources.now().getTime(),
+            launchOf: (seat) => limitLaunchOf(dir, session, seat),
+            raised: new Map(passSeats.flatMap((seat) => {
+              const woken = seat.limit === 'raised' ? readLimitWake(seatMailDirIn(dir, session, seat.name)) : null;
+              return woken === null ? [] : [[seat.name, woken.at] as const];
+            })),
+          });
+          result.reports = blocking.reports;
+          for (const line of blocking.logs) logLine(dir, 'watch', 'watch', line, sources.now());
+        }
         const reportTs = sources.now().toISOString();
+        // One line per sentence: a report addressed to two recipients (a rate limit goes to the
+        // operator and to the owner) is two reports with one text, and the log and the ring say
+        // it once, ringing when either copy would.
+        const reportLines = new Map<string, boolean>();
         for (const report of result.reports) {
           if (report.to === 'owner') ownerTold.add(report.text);
-          tell(report.text, report.to === 'owner' || !args.flags.has('no-notify'));
+          const notify = report.to === 'owner' || !args.flags.has('no-notify');
+          reportLines.set(report.text, (reportLines.get(report.text) ?? false) || notify);
         }
+        for (const [text, notify] of reportLines) tell(text, notify);
         for (const item of result.cantWork ?? []) {
           // The lead's copy is a signed record in the lead's mailbox and, when this team has
           // a parent, in that orchestrator's. The report loop above already printed the line;
@@ -1768,7 +1958,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           }
           // A wake the seat did not take is retried by the unread pass below, under the same
           // hold. This loop does not type a second one.
-          if (item.restart === undefined || foreign || quiet || hosted !== undefined || sources.restartSeat === undefined) continue;
+          if (item.restart === undefined || foreign || quiet || hosted !== undefined || sources.restartSeat === undefined || quotaHeld(item.seat)) continue;
           // Marked only once the restart is actually asked for. A held pass leaves it unset,
           // so the next open pass still carries the plan.
           const workEpisodes = memory.slots['seat-cant-work'] as Record<string, { restarted?: boolean }> | undefined;
@@ -1787,11 +1977,32 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         // `unavailable` without making the pass wait. A hosted watch does not publish that bus
         // and does not write the lead's mailbox itself. One blocked episode for a seat the
         // dispatcher does not own goes out as the daemon's own notice, to the lead alone.
-        if (!foreign && hosted !== undefined && sources.home !== undefined) {
-          await sendHostedBlockedEpisodes(
-            sources.home, root, team, session, result.reports, reportTs, suppressed, memory, dir, sources.now,
-            (seat) => screenExcerpt(live, seat),
-          );
+        if (!foreign && hosted !== undefined && sources.home !== undefined && noticeWork !== undefined) {
+          const home = sources.home;
+          const observedLive = live;
+          const working = new Set(workingSinceNow.keys());
+          const idleSince = idleSinceNow;
+          afterCycle = () => noticeWork.enqueue(result.reports, async (reports, active) => {
+            loadHeldClimbs(dir, hostedClimbs);
+            if (hostedClimbs.length > 0) {
+              await sendHostedClimbs(home, root, team, session, hostedClimbs, dir, sources.now, active);
+            }
+            if (!active()) return;
+            await sendHostedBlockedEpisodes(
+              home, root, team, session, reports, reportTs, suppressed, memory, dir, sources.now,
+              (seat) => screenExcerpt(observedLive, seat), active,
+            );
+            if (!quiet && active()) {
+              const dueAt = await sendSeatNotices(home, root, dir, team, session, passSeats, working, idleSince, memory, sources.now,
+                (seat) => state.seats[seat]?.launched?.cli_start?.[0] ?? null,
+                (seat) => {
+                  const pane = state.seats[seat]?.pane;
+                  return pane !== undefined && observedLive.agents.some((agent) => agent.pane === pane && agent.agent !== ''
+                    && (agent.name === null || agent.name === undefined || agent.name === '' || agent.name === seat));
+                }, active);
+              if (active()) noticeTimer.schedule(dueAt, sources.now().getTime(), () => hosted.nudge?.());
+            }
+          });
         }
         if (!foreign && sources.busPublish !== undefined && hosted === undefined) {
           await publishWatchReportsToBus(root, session, result.reports, reportTs, sources.busPublish);
@@ -1834,7 +2045,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         const delivered = new Set<string>();
         if (!foreign && hosted === undefined) {
           for (const item of result.work) {
-            if (item.pane === ownPane) continue;
+            if (item.pane === ownPane || quotaHeld(item.seat)) continue;
             // No work drop moves a seat a swap waits on: the seat is at its boundary, or close
             // to it, and a fresh task would take the swap past another wait.
             if (waiting.has(item.seat)) continue;
@@ -1853,7 +2064,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
               cli: item.cli,
               seat: item.seat,
               said: item.body,
-            }, team, session, sources, memory, say, tell, told);
+            }, team, root, session, sources, memory, say, tell, told);
             delivered.add(item.pane);
           }
         }
@@ -1887,7 +2098,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
               text: ring.text,
               cli: ring.cli,
               ring: { to: ring.to },
-            }, team, session, sources, memory, say, tell, told);
+            }, team, root, session, sources, memory, say, tell, told);
             rung.add(ring.to);
           }
         }
@@ -1934,13 +2145,13 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         // own: this pass looks for the sign and, past the window, says so once. It types nothing,
         // so a watch without nudges still keeps that word for the sender.
         if (!foreign) {
-          await expirePendingNative(
+          await traceChildStep('watch native expiry', () => expirePendingNative(
             { dir, session, root, home: sources.home, team, live, processes, readOptions, ownPane, sources, now: sources.now(), say, nativeHeld: nativeHeldNow },
             { noNudge: quiet },
-          );
-          await confirmTakenDrops({
+          ));
+          await traceChildStep('watch drop confirmation', () => confirmTakenDrops({
             dir, session, root, home: sources.home, team, live, processes, readOptions, ownPane, sources, now: sources.now(), say,
-          });
+          }));
           await yieldBeat();
           // A delivery is a deposit until the seat's signed receipt follows: a message still
           // unread its seat's window after it landed gets the next leg down the cascade — the
@@ -1985,44 +2196,93 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             stuckAfterSeconds: inForce.stuckAfter,
             stalePresence: unprovenPresenceNow,
           };
-          reportStuckSeats(
-            { dir, session, root, home: sources.home, team, live, ownPane, sources, now: sources.now(), say, ...(mail === undefined ? {} : { mail }) },
-            { unreadAfter: inForce.unreadAfter, seatWindow: unreadWindowOf },
-            stuckReading,
-          );
-          await wakeUnreadDrops(
-            {
-              dir, session, root, home: sources.home, team, live, processes, readOptions, ownPane, sources, now: sources.now(), say, nativeHeld: nativeHeldNow, nativeWorking: new Set(workingSinceNow.keys()),
-              ...(mail === undefined ? {} : { mail }),
-              socketRedeliver,
-              // E7b (R3.4): the re-send scheduler's adapter, the seat's own resolved walk. It binds
-              // no pane writer: at its typed leg it asks for the pass's own guarded typed wake
-              // (src/watch/unread.ts), which types the pointer only.
-              resendStamped: (seat: Seat, dropDir: string, id: string, typedRequest: () => boolean, startAfter?: 'typed') => {
-                const { typedWake: _unbound, ...rest } = realHost;
-                const host: SendHost = { ...rest, home: sources.home ?? realHost.home, now: sources.now };
-                return resendStampedRecord({ host, dir, root, project: team.project, session, seat: seat.name, cli: seat.cli, dropDir, id, team, typedRequest, ...(startAfter === undefined ? {} : { startAfter }) });
-              },
-              eventLegs: (seat: string) => permittedEventLegs({ dir, root, home: sources.home ?? realHost.home, session, seat, team, now: sources.now }),
-              // A hosted watch sends the unread-lead climb as the daemon's notice, like a prompt's.
-              ...(hosted === undefined ? {} : {
-                deliverClimb: (climb: StatusClimb): boolean => {
-                  if (!hostedClimbTakes(climb, root, session, team)) return false;
-                  holdClimb(dir, hostedClimbs, climb);
-                  return true;
+          // Share registry reads for this pass while probing live route evidence on each look.
+          const routeMemo = createRunMemo();
+          const routeHome = sources.home ?? realHost.home;
+          const eventLegs = (seat: string, build = realHost.build) => withRunMemo(routeMemo, () => permittedEventLegs({
+            dir, root, home: routeHome, session, seat, team, now: sources.now,
+            ...(build === undefined ? {} : { build }),
+          }));
+          // The watch can outlive an install that its inbox listeners have already picked up.
+          // Reading a route for an alarm uses the installed package, with no change to the
+          // running-build check on a retry that may actually deliver a record.
+          let installedBuild: BuildIdentity | null | undefined;
+          const runningBuild = realHost.build;
+          const reportBuild = runningBuild === undefined ? undefined : () => {
+            if (installedBuild === undefined) {
+              const program = readInstalledProgram(routeHome);
+              installedBuild = program === null || namesRuntimeCopy(program.entry)
+                ? null : packedBuildIdentity(program.root, program.entry);
+            }
+            return installedBuild ?? runningBuild();
+          };
+          const reportEventLegs = (seat: string) => eventLegs(seat, reportBuild);
+          // Recovery does more terminal reads than the scan, including fresh proofs inside
+          // the delivery walk. Reserve their own bounded phase so a cut scan cannot starve
+          // every retry, and slow proofs cannot take the presence child's whole turn.
+          const recoveryGate = hosted === undefined ? null
+            : readGate(() => sources.now().getTime(), limits, hosted.signal);
+          const recoveryReadOptions = recoveryGate === null ? readOptions : () => recoveryGate.take();
+          const proofBudget = hosted === undefined ? null
+            : herdrRecoveryReadBudget(limits.budgetMs, limits.timeoutMs, hosted.signal);
+          const workObservation = hosted === undefined ? undefined : {
+            at: observedAt,
+            agents: live.agents.map((agent) => ({ name: agent.name ?? '', pane: agent.pane })),
+            processes,
+            screens: live.screens,
+          };
+          const recoverUnread = async (): Promise<void> => {
+            reportStuckSeats(
+              { dir, session, root, home: sources.home, team, live, ownPane, sources, now: sources.now(), say, eventLegs: reportEventLegs, ...(mail === undefined ? {} : { mail }) },
+              { unreadAfter: inForce.unreadAfter, seatWindow: unreadWindowOf },
+              stuckReading,
+              missingRoutes,
+            );
+            await traceChildStep('watch unread wake', () => wakeUnreadDrops(
+              {
+                dir, session, root, home: sources.home, team, live, processes, readOptions: recoveryReadOptions, ownPane, sources, now: sources.now(), say, nativeHeld: nativeHeldNow, nativeWorking: new Set(workingSinceNow.keys()),
+                ...(mail === undefined ? {} : { mail }),
+                socketRedeliver,
+                // E7b (R3.4): the re-send scheduler's adapter, the seat's own resolved walk. It binds
+                // no pane writer: at its typed leg it asks for the pass's own guarded typed wake
+                // (src/watch/unread.ts), which types the pointer only.
+                resendStamped: (seat: Seat, dropDir: string, id: string, typedRequest: () => boolean, startAfter?: 'typed') => {
+                  const { typedWake: _unbound, ...rest } = realHost;
+                  const host: SendHost = { ...rest, home: sources.home ?? realHost.home, now: sources.now };
+                  return resendStampedRecord({
+                    host, dir, root, project: team.project, session, seat: seat.name, cli: seat.cli,
+                    dropDir, id, team, typedRequest,
+                    ...(workObservation === undefined ? {} : { workObservation }),
+                    ...(startAfter === undefined ? {} : { startAfter }),
+                  });
                 },
-              }),
-            },
-            { unreadAfter: inForce.unreadAfter, seatWindow: unreadWindowOf, rung, heldDropRetry, ...(quiet || !paceVerified ? { noNudge: true } : {}) },
-          );
-          reportUnreadDrops(
-            { dir, session, root, home: sources.home, team, live, processes, readOptions, ownPane, sources, now: sources.now(), say, ...(mail === undefined ? {} : { mail }),
-              // The same route lookup the wake scene binds: the report pass tells a confirmed
-              // protected pane from a missing lookup by it.
-              eventLegs: (seat: string) => permittedEventLegs({ dir, root, home: sources.home ?? realHost.home, session, seat, team, now: sources.now }) },
-            { unreadAfter: inForce.unreadAfter, seatWindow: unreadWindowOf },
-            stuckReading,
-          );
+                eventLegs,
+                ...(hosted === undefined ? {} : { yieldTurn: yieldBeat, stopping: stopped }),
+                ...(proofBudget === null ? {} : { proofReadDeferred: proofBudget.cut }),
+                // A hosted watch sends the unread-lead climb as the daemon's notice, like a prompt's.
+                ...(hosted === undefined ? {} : {
+                  deliverClimb: (climb: StatusClimb): boolean => {
+                    if (!hostedClimbTakes(climb, root, session, team)) return false;
+                    holdClimb(dir, hostedClimbs, climb);
+                    return true;
+                  },
+                }),
+              },
+              { unreadAfter: inForce.unreadAfter, seatWindow: unreadWindowOf, rung, heldDropRetry, ...(quiet || !paceVerified ? { noNudge: true } : {}), ...(quiet || foreign ? { keysHeld: true } : {}) },
+            ));
+            reportUnreadDrops(
+              { dir, session, root, home: sources.home, team, live, processes, readOptions: recoveryReadOptions, ownPane, sources, now: sources.now(), say, eventLegs: reportEventLegs, ...(mail === undefined ? {} : { mail }) },
+              { unreadAfter: inForce.unreadAfter, seatWindow: unreadWindowOf },
+              stuckReading,
+              missingRoutes,
+            );
+          };
+          if (proofBudget === null) {
+            await traceChildStep('watch unread recovery', recoverUnread);
+          } else {
+            await traceChildStep('watch unread recovery', () => withHerdrReadBudget(proofBudget.take, recoverUnread, proofBudget.charge));
+            if (recoveryGate?.cut || proofBudget.cut()) gate.noteCut();
+          }
         }
         if (!foreign && sources.home !== undefined && current.ok && current.notice === undefined) {
           clearRepairedModelDrifts({ dir, root, home: sources.home, session, team, live, fences: driftFences });
@@ -2133,6 +2393,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         told.delete('read-cut');
       }
       finishWatchPass();
+      afterCycle?.();
       const waitSeconds = readWait(inForce.interval, gate.cut, cutPasses);
       // The label sweep, inside the wait: a running seat's own status line reaches line 2 in
       // about five seconds, not a whole interval. It repeats the pass's own rule on the panes
@@ -2141,7 +2402,8 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
       // A hosted watch has no sidebar and no pane line: the label sweep would only write
       // refusals to the daemon's log, so its wait carries no sweep.
       if (hosted !== undefined) {
-        if (!(await sources.wait(waitSeconds))) break;
+        const nextWatch = startupMail?.pending === true && !gate.cut ? Math.min(waitSeconds, 5) : waitSeconds;
+        if (!(await sources.wait(nextWatch))) break;
         continue;
       }
       const sweep = () => {
@@ -2162,7 +2424,13 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
       };
       if (!(await sources.wait(waitSeconds, sweep))) break;
     }
+    // A loop that ends without a stop (its last wait asked for no further pass) delivers what its
+    // last cycle queued: the lead's blocked-episode and seat notices are not dropped with the loop.
+    // A stop drops them, as it ends every other effect at once.
+    if (hosted?.signal.aborted !== true) await noticeWork?.settled();
   } finally {
+    noticeWork?.stop();
+    noticeTimer.stop();
     stopRelay();
     finishWatchPass();
     statusWaiters?.stop();
@@ -2229,16 +2497,14 @@ function spendOf(outcomes: readonly CheckOutcome[]): SpendReading[] {
 // prompt may have appeared since. An empty idle prompt is typed into; a box still holding the
 // line this same process typed itself and never sent is sent instead of typed into; anything
 // else — another person's or agent's text, or the same text found after a restart — stays.
-function mailboxWaiting(root: string, dir: string, team: TeamFile, live: Live, home: string, now: Date, mail?: MailPass): MailboxWaiting[] {
+function* mailboxWaiting(team: TeamFile, live: Live, now: Date, scan: MailPass): Generator<void, MailboxWaiting[], void> {
+  const { root, home } = scan.input;
   // The ring's line names the seat's own drop read, so a record is ringable only while that read
   // would serve it. `listUnread` is the reader's own list — a message in the seat's drop folder
   // with no verifying read receipt — so the ring and `team drops --read` can never disagree. A
   // record in the older mailbox store (`.agents/messages/<seat>`) waits for `team messages`, a
   // reader the ring never names; ringing it typed a command that served nothing and re-fired
   // every pass. Such a record still raises the owner's waiting note when its box is not free.
-  // The pass's reading is used when one is handed in, so the unacked list and each seat's unread
-  // list are taken once for the whole pass; absent, this call takes its own.
-  const scan = mail ?? new MailPass({ dir, root, session: team.session, home, lead: team.orchestrator });
   const servedByDrops = new Map<string, Set<string>>();
   // Each seat's current brief claim, read once per call.
   const claimIds = new Map<string, string | null>();
@@ -2246,26 +2512,27 @@ function mailboxWaiting(root: string, dir: string, team: TeamFile, live: Live, h
     if (!claimIds.has(seat)) claimIds.set(seat, currentClaimIn(root, team.session, seat)?.id ?? null);
     return claimIds.get(seat) ?? null;
   };
-  const waitingIds = (seat: string): Set<string> => {
+  function* waitingIds(seat: string): Generator<void, Set<string>, void> {
     let ids = servedByDrops.get(seat);
     if (ids === undefined) {
-      ids = new Set(scan.unread(seat).map((one) => one.id));
+      ids = new Set((yield* scan.unreadSteps(seat)).map((one) => one.id));
       servedByDrops.set(seat, ids);
     }
     return ids;
-  };
+  }
   // The words every ring this call types shares: the registry naming and the receiving team's
   // template are read on the first record, never once per record.
   let words: WakeWords | undefined;
   const wordsNow = (): WakeWords => (words ??= wakeWordsFor(home, { root, session: team.session, team }, now));
   // The send history, grouped by message id, read once per call and only when a record asks.
   let history: Map<string, HistoryEntry[]> | undefined;
-  const historyFor = (id: string): HistoryEntry[] => {
+  function* historyFor(id: string): Generator<void, HistoryEntry[], void> {
     if (history === undefined) {
       history = new Map();
-      const read = readHistory(team.project, root, home);
+      const read = yield* readHistorySteps(team.project, root, home);
       if (read.ok) {
         for (const entry of read.entries) {
+          yield;
           const list = history.get(entry.id);
           if (list === undefined) history.set(entry.id, [entry]);
           else list.push(entry);
@@ -2273,10 +2540,13 @@ function mailboxWaiting(root: string, dir: string, team: TeamFile, live: Live, h
       }
     }
     return history.get(id) ?? [];
-  };
+  }
   // The owner's inbox is delivered by the Runtime, not a seat's message: a record there never
   // counts as mail waiting in a pane.
-  return scan.unacked().filter((record) => record.to !== 'owner').map((record) => {
+  const mailbox: MailboxWaiting[] = [];
+  for (const record of yield* scan.unackedSteps()) {
+    yield;
+    if (record.to === 'owner') continue;
     const named = live.agents.filter((agent) => agent.name === record.to);
     const agent = named.length === 1 ? named[0] : undefined;
     const seat = team.seats.find((item) => item.name === record.to);
@@ -2285,7 +2555,11 @@ function mailboxWaiting(root: string, dir: string, team: TeamFile, live: Live, h
     const sender = wakeTrigger(record, home, { root, session: team.session, team }, now, wordsNow());
     const text = (sender === null ? null : readTriggerLine(record.to, team.session, sender, seat?.cli ?? ''))
       ?? ringText(record.to, team.session);
-    return {
+    const served = (yield* waitingIds(record.to)).has(record.id);
+    const brief = claimIdOf(record.to) === record.id;
+    const dropDir = scan.dropDir(record.to);
+    const wake = served && !brief ? yield* wakeAttemptSteps(dropDir, record.id, historyFor) : undefined;
+    mailbox.push({
       id: record.id,
       to: record.to,
       at: Date.parse(record.at),
@@ -2293,18 +2567,19 @@ function mailboxWaiting(root: string, dir: string, team: TeamFile, live: Live, h
       status: agent?.status ?? null,
       cli: seat?.cli ?? '',
       screen: agent ? live.screens[agent.pane] : undefined,
-      served: waitingIds(record.to).has(record.id),
+      served,
       // The seat's current launch brief, by the claim its state holds (never by the sender's
       // word): it waits on the seat's own turn-start read, not on a wake.
-      brief: claimIdOf(record.to) === record.id,
-      inDrops: existsSync(join(scan.dropDir(record.to), record.id)),
+      brief,
+      inDrops: existsSync(join(dropDir, record.id)),
       text,
       // Every trace a wake leaves is read: the `.wake` marker, the retry ledger, and the send's
       // own history lines, so a failed retry or a refused send-side wake is never "no wake".
-      wake: wakeAttemptOf(scan.dropDir(record.to), record.id, () => historyFor(record.id)),
+      ...(wake === undefined ? {} : { wake }),
       route: routeWords(seat),
-    };
-  });
+    });
+  }
+  return mailbox;
 }
 
 /** The route a seat's wake takes, in the words the queued line uses. */
@@ -2317,12 +2592,15 @@ function routeWords(seat: TeamFile['seats'][number] | undefined): string {
 }
 
 async function deliver(
-  nudge: { pane: string; text: string; cli?: string; seat?: string; ring?: { to: string }; said?: string }, team: TeamFile, session: string, sources: WatchSources,
+  nudge: { pane: string; text: string; cli?: string; seat?: string; ring?: { to: string }; said?: string }, team: TeamFile, root: string, session: string, sources: WatchSources,
   memory: ReturnType<typeof newMemory>, say: (text: string, desktop: boolean) => void,
   tell: (text: string, notify: boolean) => void, told: Set<string>,
 ): Promise<void> {
   const who = nudge.ring?.to ?? nudge.seat ?? 'the seat';
-  const cli = nudge.cli ?? team.seats.find((seat) => seat.name === who)?.cli ?? '';
+  const seat = team.seats.find((one) => one.name === who);
+  const quotaHeld = () => accountQuotaHold(sources.home, quotaSeat(root, session, seat), sources.now().getTime()) !== undefined;
+  if (quotaHeld()) return;
+  const cli = nudge.cli ?? seat?.cli ?? '';
   // A pane the team file marks as a human's is never typed into, and a nudge is typing: the
   // line is not typed, and the report says whose pane was spared. A ring's record stays
   // unacked, so the message waits for the person rather than being lost.
@@ -2359,7 +2637,7 @@ async function deliver(
   const quiet = herdrUnreliable(cli)
     ? kind === 'idle' || (mine && kind === 'unsent')
     : status === 'idle' || status === 'done';
-  if (!quiet || (!mine && (kind !== 'idle' || !sources.typeText(nudge.pane, nudge.text, session)))) {
+  if (!quiet || quotaHeld() || (!mine && (kind !== 'idle' || !sources.typeText(nudge.pane, nudge.text, session)))) {
     return;
   }
   // The typing, and the record of whose it is: from here this process can claim the line, and a
@@ -2418,7 +2696,7 @@ async function deliver(
     tell(`a nudge was typed and not sent: ${who} was not free when the box was read back`, true);
     return;
   }
-  if (sources.pressEnter(nudge.pane, session)) {
+  if (!quotaHeld() && sources.pressEnter(nudge.pane, session)) {
     // Sent: the line has left the box, so nothing here can claim it any more.
     memory.ownNudge = null;
     const spoken = nudge.said ?? nudge.text;
@@ -2685,6 +2963,19 @@ export function watchReportEvent(
       reason: report.text,
     };
   }
+  // A quota wall that ended: the seat is working again, and the open rate-limit prompt clears.
+  if (prefix === 'rate-limit-cleared') {
+    return {
+      ts,
+      kind: 'seat.unblocked',
+      session,
+      record_id: `watch:rate-limit-cleared:${seat}:${ts}`,
+      seat,
+      subject: seat,
+      prompt: 'rate limit',
+      reason: report.text,
+    };
+  }
   if (prefix === 'prompt-escalated') {
     return {
       ts,
@@ -2800,7 +3091,14 @@ function foldedWatchEvents(
 
 /** One blocked episode waiting on a daemon notice. `id` is the episode's start. `sent` is
  *  set only after a send succeeds, so a refusal keeps this same id for the next pass. */
-type PendingBlockedNotice = { body: string; id: string; sent: boolean };
+type PendingBlockedNotice = { body: string; id: string; sent: boolean; kept?: true };
+
+/** A notice the send did not deliver but kept in the lead's inbox: the record stands and the lead
+ *  reads it when it is reached, so it is not written again under the same id (a retry is refused),
+ *  and the seat notice does not write a second one there. */
+function keptInInbox(text: string): boolean {
+  return /; kept in \S+'s inbox/.test(text);
+}
 
 /** A hosted watch's blocked episodes: one daemon notice per episode, to the team's lead and
  *  to nobody else. A seat the dispatcher owns is not among them. The notice id is the
@@ -2810,6 +3108,117 @@ type PendingBlockedNotice = { body: string; id: string; sent: boolean };
  *  recovery: a pass that does not repeat the report leaves the episode in place. The next
  *  blocked stretch is a new start and a new notice even when the words are the same. The raw
  *  bus and the direct mailbox write stay closed on this path. */
+/** One pending wake of the hosted loop, at the moment the next seat notice falls due. */
+function dueTimer(): { schedule(at: number | null, now: number, fire: () => void): void; stop(): void } {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const stop = (): void => {
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+  };
+  return {
+    stop,
+    schedule(at, now, fire) {
+      stop();
+      if (at === null) return;
+      timer = setTimeout(() => {
+        timer = null;
+        fire();
+      }, Math.max(0, at - now));
+      timer.unref?.();
+    },
+  };
+}
+
+/** The seat's settle time from the policy chain, in ms; null when `seat-notice` is off. A chain
+ *  that cannot be read keeps the default: a lead hears about its seats. */
+function seatNoticeDelay(home: string, root: string, team: TeamFile, seat: string, now: Date): number | null {
+  const declared = team.seats.find((one) => one.name === seat);
+  try {
+    const agent = findAgent(home, { team: teamIdOf(root), seat });
+    const resolved = loadAndResolvePolicyChain(
+      { home, entity: team.entity, projectId: resolveProjectIdForTeam(home, root, team), teamRoot: root, team, agentId: agent?.id ?? null, seat: declared ?? null },
+      { now, upToLevel: 'seat' },
+    );
+    if (resolved.ok) {
+      const value = resolved.policies[SEAT_NOTICE_POLICY]?.value;
+      if (value === 'off') return null;
+      if (typeof value === 'number') return value * 1000;
+    }
+  } catch {
+    // The default below.
+  }
+  return SEAT_NOTICE_DEFAULT_SECONDS * 1000;
+}
+
+/** The notice worker shares one delivery allowance across fresh terminal reads, bus nudge
+ *  and channel receipt. The durable copy never waits for the receiver's queue lock. */
+function sendWatchNotice(
+  context: Parameters<typeof sendDaemonDirect>[0],
+  request: Parameters<typeof sendDaemonDirect>[1],
+  home: string,
+  now: () => Date,
+): ReturnType<typeof sendDaemonDirect> {
+  const deadline = performance.now() + CHANNEL_PUSH_GRACE_MS;
+  const noticeTimeLeft = () => deadline - performance.now();
+  return withHerdrReadBudget(noticeTimeLeft, () =>
+    sendDaemonDirect(context, request, { ...realHost, home, now, noticeTimeLeft }));
+}
+
+/** One pass of the lead's seat notices, sent as the daemon's own notice on the normal path. */
+async function sendSeatNotices(
+  home: string,
+  root: string,
+  dir: string,
+  team: TeamFile,
+  session: string,
+  observations: readonly SeatObservation[],
+  nativeWorking: ReadonlySet<string>,
+  nativeIdleSince: ReadonlyMap<string, number>,
+  memory: Memory,
+  now: () => Date,
+  launchOf: (seat: string) => number | null,
+  recordedPaneRunsCli: ((seat: string) => boolean) | undefined,
+  active: () => boolean,
+): Promise<number | null> {
+  const blocked = memory.slots['blocked-notice'] as Record<string, PendingBlockedNotice> | undefined;
+  const prompted = memory.slots['prompt-notice'] as Record<string, PendingPromptNotice> | undefined;
+  try {
+    return await runSeatNotices({
+      dir, root, session, project: team.project, lead: team.orchestrator, observations, nativeWorking,
+      nativeTurn: (seat) => (nativeIdleSince.has(seat) ? lastFinishedTurn(dir, session, seat) : probedTurn(dir, session, seat)),
+      now: now().getTime(),
+      launchOf,
+      ...(recordedPaneRunsCli === undefined ? {} : { recordedPaneRunsCli }),
+      delayOf: (seat) => seatNoticeDelay(home, root, team, seat, now()),
+      history: () => {
+        const read = readHistory(team.project, root, home);
+        return read.ok ? read.entries : [];
+      },
+      leaseOf: (seat) => liveLeases(root, now().getTime()).find((lease) => lease.seat === seat)?.id ?? null,
+      main: () => readEntityOrchestrator(home, teamIdOf(root)),
+      keepRemote: (seat, body, id) => keepSeatNoticeRemote({ home, root, project: team.project, seat, id, text: body, at: now().toISOString() }),
+      walled: (seat) => walledSeat(dir, session, seat),
+      toldElsewhere: (seat, cause) => {
+        const held = cause === 'dialog' || cause === 'login' ? prompted?.[seat] : blocked?.[seat];
+        return held?.sent === true ? true : held?.kept === true ? 'kept' : false;
+      },
+      send: async (target, body, id) => {
+        if (!active()) return { ok: false, text: 'the watch stopped' };
+        const sent = await sendWatchNotice(
+          { reminder: 'seat-notice', due: now().toISOString(), recipients: [target], notice: 'seat-status' },
+          { root: target.root, seat: target.seat, body, id },
+          home, now,
+        );
+        return { ok: sent.ok, text: sent.text };
+      },
+      log: (line) => logLine(dir, 'watch', 'watch', line, now()),
+    });
+  } catch (error) {
+    logLine(dir, 'watch', 'watch', `the seat notices did not run: ${(error as Error).message}`, now());
+    return null;
+  }
+}
+
 async function sendHostedBlockedEpisodes(
   home: string,
   root: string,
@@ -2821,7 +3230,8 @@ async function sendHostedBlockedEpisodes(
   memory: Memory,
   dir: string,
   now: () => Date,
-  excerpt: (seat: string) => string | null = () => null,
+  excerpt: (seat: string) => string | null,
+  active: () => boolean,
 ): Promise<void> {
   const lead = team.orchestrator;
   if (lead === '') return;
@@ -2829,11 +3239,12 @@ async function sendHostedBlockedEpisodes(
   const pending = (memory.slots['blocked-notice'] ??= {}) as Record<string, PendingBlockedNotice>;
   const prompts = (memory.slots['prompt-notice'] ??= {}) as Record<string, PendingPromptNotice>;
   for (const seat of Object.keys(pending)) {
+    if (!active()) return;
     if (episodes?.[seat] === undefined) delete pending[seat];
   }
   const sendNotice = async (body: string, id: string): Promise<{ ok: boolean; text: string }> => {
     try {
-      const sent = await sendDaemonDirect(
+      const sent = await sendWatchNotice(
         {
           reminder: 'seat-blocked',
           due: ts,
@@ -2841,7 +3252,7 @@ async function sendHostedBlockedEpisodes(
           notice: 'seat-blocked',
         },
         { root, seat: lead, body, id },
-        { ...realHost, home, now: () => now() },
+        home, now,
       );
       return { ok: sent.ok, text: sent.text };
     } catch (error) {
@@ -2853,17 +3264,26 @@ async function sendHostedBlockedEpisodes(
   // not take to a dialog is told again, with what the dialog is. The same cause stays quiet.
   const deliverPrompt = async (seat: string, body: string, id: string): Promise<void> => {
     const held = prompts[seat];
-    if (held !== undefined && held.id === id && (held.sent || held.tries >= PROMPT_NOTICE_TRIES)) return;
+    if (held !== undefined && held.id === id && (held.sent || held.kept === true || held.tries >= PROMPT_NOTICE_TRIES)) return;
+    // The seat notice already told the lead of this dialog: one trouble, one message.
+    if (seatNoticeTold(dir, session, seat, ['dialog', 'login'])) {
+      prompts[seat] = { id, body, sent: true, tries: 1 };
+      return;
+    }
     const tries = held !== undefined && held.id === id ? held.tries + 1 : 1;
     const sent = await sendNotice(body, id);
-    prompts[seat] = { id, body, sent: sent.ok, tries };
+    prompts[seat] = { id, body, sent: sent.ok, tries, ...(!sent.ok && keptInInbox(sent.text) ? { kept: true as const } : {}) };
     if (!sent.ok) logLine(dir, 'watch', 'watch', `${seat}: the prompt notice was not sent — ${sent.text}`, now());
   };
   const deliver = async (seat: string, body: string, id: string): Promise<void> => {
     const held = pending[seat];
-    if (held !== undefined && held.id === id && held.sent) return;
+    if (held !== undefined && held.id === id && (held.sent || held.kept === true)) return;
+    if (seatNoticeTold(dir, session, seat, ['unsent', 'limit', 'api-error', 'exited'])) {
+      pending[seat] = { body, id, sent: true };
+      return;
+    }
     try {
-      const sent = await sendDaemonDirect(
+      const sent = await sendWatchNotice(
         {
           reminder: 'seat-blocked',
           due: ts,
@@ -2871,11 +3291,11 @@ async function sendHostedBlockedEpisodes(
           notice: 'seat-blocked',
         },
         { root, seat: lead, body, id },
-        { ...realHost, home, now: () => now() },
+        home, now,
       );
       if (sent.ok) pending[seat] = { body, id, sent: true };
       else {
-        pending[seat] = { body, id, sent: false };
+        pending[seat] = { body, id, sent: false, ...(keptInInbox(sent.text) ? { kept: true as const } : {}) };
         logLine(dir, 'watch', 'watch', `${seat}: the blocked episode was not sent — ${sent.text}`, now());
       }
     } catch (error) {
@@ -2885,6 +3305,7 @@ async function sendHostedBlockedEpisodes(
   };
   const seen = new Set<string>();
   for (const event of foldedWatchEvents(reports, session, ts)) {
+    if (!active()) return;
     if (event.seat === undefined || event.seat === '') continue;
     if (event.kind === 'seat.at-prompt' || (event.kind === 'seat.blocked' && blockedEpisodeKey(event) === event.record_id)) {
       if (suppressed.has(event.seat)) continue;
@@ -2900,6 +3321,12 @@ async function sendHostedBlockedEpisodes(
       await deliverPrompt(event.seat, body, `blocked-episode-${event.seat}-${digest}-${spell}`);
       continue;
     }
+    // A quota wall the lead was told of has ended: one line says the seat is working again.
+    if (event.kind === 'seat.unblocked' && event.record_id.startsWith('watch:rate-limit-cleared:')) {
+      const sent = await sendNotice(event.reason ?? `${event.seat} is working again`, `quota-cleared-${event.seat}-${ts.replace(/[^0-9A-Za-z]/g, '')}`);
+      if (!sent.ok) logLine(dir, 'watch', 'watch', `${event.seat}: the working-again notice was not sent — ${sent.text}`, now());
+      continue;
+    }
     if (event.kind !== 'seat.blocked') continue;
     seen.add(event.seat);
     if (suppressed.has(event.seat)) continue;
@@ -2911,15 +3338,17 @@ async function sendHostedBlockedEpisodes(
     await deliver(event.seat, body, `blocked-episode-${event.seat}-${identity}`);
   }
   for (const seat of Object.keys(pending)) {
+    if (!active()) return;
     if (seen.has(seat) || suppressed.has(seat)) continue;
     const held = pending[seat];
-    if (held === undefined || held.sent) continue;
+    if (held === undefined || held.sent || held.kept === true) continue;
     if (episodes?.[seat]?.open !== true) continue;
     await deliver(seat, held.body, held.id);
   }
   // A prompt notice that did not go out is tried again on the next passes, a few times at most:
   // its report is said once per spell, so no later pass would carry it again.
   for (const seat of Object.keys(prompts)) {
+    if (!active()) return;
     const held = prompts[seat];
     if (held === undefined || held.sent || suppressed.has(seat)) continue;
     if (held.tries >= PROMPT_NOTICE_TRIES) continue;
@@ -3155,12 +3584,17 @@ async function sendHostedClimbs(
   queue: { climb: StatusClimb; tries: number }[],
   dir: string,
   now: () => Date,
+  active: () => boolean,
 ): Promise<void> {
   const kept: { climb: StatusClimb; tries: number }[] = [];
   for (const held of supersededClimbs(queue.splice(0), now(), (climb, why) => {
     releaseHeldClimb(dir, climb.id);
     logLine(dir, 'watch', 'watch', `${climb.seat}: the prompt climb ${climb.id} was not sent: ${why}`, now());
   })) {
+    if (!active()) {
+      kept.push(held);
+      continue;
+    }
     // The climb's own target: this team's lead, or the entity's orchestrator in its own checkout.
     const target = held.climb.target;
     // A fallback record a stopped run already left settles the climb: no second copy anywhere.
@@ -3171,7 +3605,7 @@ async function sendHostedClimbs(
     let ok = false;
     let text = '';
     try {
-      const sent = await sendDaemonDirect(
+      const sent = await sendWatchNotice(
         {
           reminder: 'seat-blocked',
           due: held.climb.at ?? now().toISOString(),
@@ -3179,7 +3613,7 @@ async function sendHostedClimbs(
           notice: 'seat-blocked',
         },
         { root: target.root, seat: target.seat, body: held.climb.text, id: held.climb.id },
-        { ...realHost, home, now: () => now() },
+        home, now,
       );
       // A record staged under the notice's id is in the seat's inbox already: a failed
       // transport after it is not a reason to leave a second copy anywhere.
@@ -3221,7 +3655,7 @@ async function sendHostedClimbs(
 
 /** One prompt notice: its id names the seat, the cause's digest and the pass that said the spell.
  *  `tries` caps the retries of a notice whose send did not succeed. A seat keeps its latest one. */
-type PendingPromptNotice = { id: string; body: string; sent: boolean; tries: number };
+type PendingPromptNotice = { id: string; body: string; sent: boolean; tries: number; kept?: true };
 
 const PROMPT_NOTICE_TRIES = 5;
 

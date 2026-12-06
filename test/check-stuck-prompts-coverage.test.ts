@@ -130,6 +130,23 @@ test('a seat herdr no longer lists keeps its process row, and the dialog in the 
   expect(out).not.toContain('Write(synthetic-note.txt)');
 });
 
+test('a paused seat at its shell is intentional and check offers no relaunch', () => {
+  live = {
+    ...built(),
+    agents: built().agents.filter((candidate) => candidate.name !== 'deepseek-acme'),
+    processes: { 'w3:p1': { shell: 10, foreground: [10] } },
+  };
+  recordSeat('deepseek-acme', 'w3:p1', 'w3', 'claude-code', AT, { launched: { shell: 10, cli: [11] } });
+  updateState(join(dir, '.agents'), (state) => {
+    state.seat_pauses = { 'deepseek-acme': { at: AT, by: 'owner', stops: [{ seat: 'deepseek-acme' }] } };
+  });
+  const { out } = run();
+  expect(out).not.toContain('deepseek-acme: its pane runs no CLI');
+  expect(out).not.toContain('deepseek-acme is in the file and is not running');
+  expect(out).not.toContain('deepseek-acme: the general seat brief');
+  expect(out).not.toContain('team reload deepseek-acme or team up');
+});
+
 test('a pane running a process the record does not name keeps its process row, and its dialog is not read', () => {
   live = {
     ...built(),
@@ -236,6 +253,7 @@ test('a style sequence around the reset time is removed from the quota line in t
   const doc = JSON.parse(json.out) as { differences: Array<Record<string, unknown>> };
   const row = doc.differences.find((candidate) => String(candidate.what).includes('stuck at a quota prompt'));
   expect(row?.what).toBe('deepseek-acme: stuck at a quota prompt (last active 4m ago): resets at 11:00');
+  expect(row?.who).toBe('nobody');
 });
 
 // Two held seats on one pass: each line names its own seat once, and neither keeps the watch's

@@ -20,6 +20,7 @@ import type { HerdrAgent } from '../src/herdr.ts';
 import { registerAgent } from '../src/registry/agents.ts';
 import { emptySession, LOG_FILE, updateState } from '../src/state.ts';
 import { claudeBox, gitEnv, testIo } from './helpers.ts';
+import { stopIoFor } from './helpers/stop-io.ts';
 
 const NOW = new Date('2026-10-16T11:00:00Z');
 const FUTURE = '2026-12-31T23:59:59Z';
@@ -188,6 +189,7 @@ describe('the record admits the seat whose team file names another session', () 
         stopSession: () => true,
         deleteSession: () => true,
         kill: () => true,
+        stopIo: stopIoFor(join(sb.covered, '.agents'), { running: () => live, end: () => { live = false; } }),
         sleep: async () => {},
         now: () => NOW,
       };

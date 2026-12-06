@@ -1,9 +1,15 @@
+import { placedSeatGrantAdmits } from '../permissions/placed-seat-grant-runtime.ts';
+import { reportAgentPresent, reportRestoreHandoff } from '../herdr.ts';
+import { linuxGrokProcesses } from '../launch/linux-grok.ts';
+import { liveLaunchProcesses, liveSeatLaunchLine } from '../launch/shell-launch.ts';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { claudeTokenSeats } from '../settings/claude-auth-policy.ts';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { auditClientRefusal, authorizeClientRun, clientFormProblem, clientRosterText, verifyClientForm, type ClientRun } from '../client/client-form.ts';
 import { KEY_ISOLATION_LINE } from '../client/records.ts';
+import { editedRecordText, withValue } from '../config/team-record.ts';
+import { declarationModelId, seatDeclarationPolicyProblem } from '../config/seat-limits.ts';
 import { approvedFingerprints, budgetsInForceOf, ceilingsOf, notInForce, recordNamedSeatDigestsOf, recordSeatDigestOf } from '../approve/approval.ts';
 import { fingerprints } from '../approve/fingerprint.ts';
 import { readArgs } from '../args.ts';
@@ -11,9 +17,11 @@ import { callerOf, describeCaller, detachedRefusal, fileOwnerRefusal, isOwner, j
 import { blocksLaunch, doctorFindings, realSources as doctorSources, type DoctorSources } from '../commands/doctor.ts';
 import { seatBudget } from '../budgets/gate.ts';
 import { loadReadings, loadSpendReadings } from '../budgets/readings.ts';
+import { armManagedRestore } from '../launch/managed-restore.ts';
+import { processStartOf } from '../watch/pane.ts';
 import type { Launch } from '../commands/up.ts';
 import { ADD_DELEGATE_EDIT, delegateGate, logDelegated } from '../delegate.ts';
-import { devModeExpiryNote, devModeFileApproval, devModeMark, devModeOwnerLift, logDevMode, logDevModeState, resolveDevMode } from '../dev_mode.ts';
+import { devModeExpiryNote, devModeFileApproval, devModeMark, devModeOwnerLift, logDevMode, logDevModeState, projectIdOfTeam, resolveDevMode } from '../dev_mode.ts';
 import type { ActingCommand } from '../delegate-types.ts';
 import { entityGrantAdmits, readEntityCreateGrants } from '../grant.ts';
 import { pathInsideRoot } from '../charter/body.ts';
@@ -27,7 +35,7 @@ import { seatNumberingInForce } from '../settings/seat-numbering.ts';
 import { sidebarPolicy } from '../settings/sidebar-policy.ts';
 import { branchPresent, readMerge } from '../end/condition.ts';
 import { branchProblem, resultPathProblem } from '../end/until.ts';
-import { copySeat, hasSeat, seatIsStopped } from '../file/lines.ts';
+import { copySeat, hasSeat, rewriteSeatModel, seatIsStopped } from '../file/lines.ts';
 import { setSeatStopped } from '../file/stopped-mark.ts';
 import { findRoot, launchTeamFile, placedProblems } from '../file/load.ts';
 import { readTeamConfig } from '../file/team-config.ts';
@@ -39,10 +47,11 @@ import { isLeadSeat, relaunchRepair } from '../file/sections/lead.ts';
 import { DAEMON_NAME, displayAgent, LEAD_NAME, workspaceLabel } from '../file/sections/seats.ts';
 import type { Problem, Seat, TeamFile } from '../file/types.ts';
 import { defaultLabel, validateTeamFile } from '../file/validate.ts';
-import { recheckLobby, verifyLobby, type FsReader, type LobbyRefusal, type LobbySeen } from '../lobby/gate.ts';
+import { type FsReader, type LobbyRefusal, type LobbySeen } from '../lobby/gate.ts';
+import { verifyLaunchLobby as verifyLobby, recheckLaunchLobby as recheckLobby } from '../lobby/launch-gate.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
 import {
-  agentList, agentRename, agentStatus, paneForeground, paneProcesses, paneRead, paneRun, paneShellBack, pressEnter, reportDisplayAgent, sendKey, sessionRunning,
+  agentList, agentRename, agentStatus, paneCwd, paneForeground, paneProcesses, paneRead, paneRun, paneShellBack, pressEnter, reportDisplayAgent, sendKey, sessionRunning,
   sessionState, SIDEBAR_TTL_CAP_MS, startServer, typeText, workspaceClose, workspaceCreate, workspaceList, workspacePanes,
   type HerdrAgent, type PaneProcesses,
 } from '../herdr.ts';
@@ -57,7 +66,8 @@ import { launchRefusal, readEntityModelRule } from '../launch/model-guard.ts';
 import { lobbyPretrustLine, projectRootPretrust } from '../launch/pretrust.ts';
 import { charterTargetOf, ownerSeatRuleAdmits, ownerSeatStep } from '../client/owner-action-step.ts';
 import type { OwnerSeatKeyStore } from '../client/owner-seat.ts';
-import { formatPlan, registryLaunches, upPlan, type UpSeat } from '../launch/plan.ts';
+import { formatPlan, registryLaunches, upPlan, type Step, type UpSeat } from '../launch/plan.ts';
+import { isShippedLauncher, launcherFieldsOf } from '../launchers/shipped.ts';
 import { seatDesktopControl } from '../launch/desktop-control.ts';
 import { loadTeamLaunchers } from '../launch/resolve-flag.ts';
 import { plainLine, plainText } from '../launch/plain.ts';
@@ -66,25 +76,29 @@ import { acquireRunLock, runLockText } from '../launch/run-lock.ts';
 import { logLine } from '../log.ts';
 import { hasJsonFlag, planStepsOf, refuse, writeJson, type PlanStep } from '../output/index.ts';
 import { gateVerdict } from '../permissions/who.ts';
+import { effortRank } from '../profiles/efforts.ts';
 import { profileFor, shippedStartupReads } from '../profiles/index.ts';
-import { resolveEffortOverride, resolveModelOverride, shellQuote, supportsEffortLaunch, withLaunchOverrides } from '../profiles/profile.ts';
+import { cliWordList, explicitSeatModel, resolveEffortOverride, resolveModelOverride, seatEffortLine, shellQuote, supportsEffortLaunch, withLaunchOverrides, type Profile } from '../profiles/profile.ts';
 import { reachProjectionNote, writeReachProjection } from '../reach/projection.ts';
 import { ensureSeatLine, registerEnd, registerLaunch } from '../registry/sync.ts';
 import { beginSession } from '../sessions/registry.ts';
-import { refreshAgentAddress } from '../send/address.ts';
+import { refreshAgentAddress, seatSocketDirs } from '../send/address.ts';
 import { seatSessionName, senderNameModeFor } from '../send/names.ts';
 import { teamIdOf } from '../registry/teams.ts';
 import { emptySession, mintSeatId, readState, carriedStartFolderProblem, keptStartFolder, recordedStartFolder, retireCarriedStartFolder, updateState, withLock, worktreeOf, type SeatState, type SessionState } from '../state.ts';
 import { approvalStanding, recordLedger, storePath, type Ceilings, type Standing } from '../store/store.ts';
+import { modelDiffers } from '../status/statusline.ts';
 import { launchLimit, readMachine, readingsText, type Machine, type SwapSample } from '../watch/machine.ts';
 import { watchLabel } from '../watch/pane.ts';
 import { readScreen } from '../watch/screen.ts';
 import { placedStartFolders, seatCwdRefusal, seatStart, type SeatStart } from '../worktree/place.ts';
+import { planCopyWorktree, prepareCopyWorktree } from '../worktree/copy.ts';
 import { registerInbox } from '../mcp/register.ts';
 import { channelLaunchFallback, channelLobbyFolder } from '../mcp/launch-config.ts';
 import { withoutChannel } from '../mcp/channel.ts';
 import { readLaunchedTeam, readTeamText, teamPlace, writeTeamText } from '../file/team-text.ts';
 import { autoNamedText, claimNames, namesAutoOf, nicknameChangeGate, withNamingLock } from '../registry/names.ts';
+import { parseYaml, toValue } from '../yaml.ts';
 
 export type AddSources = {
   /** The credential store an owner-seat answer's signer key is confirmed against. Absent: the system one. */
@@ -119,7 +133,9 @@ const realLaunch: Launch = {
   startServer,
   sessionUp: sessionRunning,
   createWorkspace: (session, cwd, label) => workspaceCreate(cwd, label, aim(session)),
-  paneRun: (session, pane, command) => paneRun(pane, command, aim(session)),
+  paneRun: (session, pane, command, once) => paneRun(pane, command, aim(session), once),
+  seatLaunch: liveSeatLaunchLine,
+  ...(linuxGrokProcesses === undefined ? {} : { grokProcesses: linuxGrokProcesses }),
   registerInbox: (cli, seat, cwd, session, teamFile) =>
     registerInbox({ cli, seat, cwd, session, ...(teamFile === undefined ? {} : { file: teamFile }) }),
   codexEndpoint: {
@@ -130,6 +146,9 @@ const realLaunch: Launch = {
   reportDisplayAgent: (session, pane, text, ttlMs = SIDEBAR_TTL_CAP_MS) =>
     reportDisplayAgent(pane, text, aim(session), ttlMs),
   renameAgent: (session, pane, name) => agentRename(pane, name, aim(session)),
+  processStartOf,
+  reportRestoreHandoff: (session, pane, agent, source, id, receipt) => reportRestoreHandoff(pane, agent, source, id, receipt, aim(session)),
+  reportAgent: (session, pane, agent) => reportAgentPresent(pane, agent, aim(session)),
   closeWorkspace: (session, workspace) => workspaceClose(workspace, aim(session)),
   agentPanes(session) {
     const agents = agentList(aim(session));
@@ -137,6 +156,7 @@ const realLaunch: Launch = {
   },
   agents: (session) => agentList(aim(session)),
   workspacePanes: (session, workspace) => workspacePanes(workspace, aim(session)),
+  paneCwd: (session, pane) => paneCwd(pane, aim(session)),
   paneText: (session, pane) => paneRead(pane, 200, aim(session)),
   typeText: (session, pane, text) => typeText(pane, text, aim(session)),
   pressEnter: (session, pane) => pressEnter(pane, aim(session)),
@@ -144,7 +164,7 @@ const realLaunch: Launch = {
   agentStatus: (session, pane) => agentStatus(pane, aim(session)),
   foreground: (session, pane) => paneForeground(pane, aim(session)),
   shellBack: (session, pane) => paneShellBack(pane, aim(session)),
-  processInfo: (session, pane) => paneProcesses(pane, aim(session)),
+  processInfo: liveLaunchProcesses,
   sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
   now: () => new Date(),
 };
@@ -318,6 +338,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   }
   const clientText = clientRun === null ? null : `client:${clientRun.grant.clientId}`;
   const temporary = args.flags.has('temporary');
+  const declaredCopy = !temporary && args.values.like !== undefined;
   const dry = args.flags.has('dry-run');
   if (temporary ? args.rest.length > 0 : args.rest.length !== 1) {
     refuse(io, json, 'add', {
@@ -402,9 +423,9 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     }
     return ownerFlagRefused(fileFlag !== undefined, flagRefusal);
   }
-  // `--model` and `--effort` on a declared seat are the owner's too. A request still carries them
-  // to the owner seat; every other non-owner is refused before that door can admit the run.
-  if (!temporary && clientRun === null && !args.flags.has('request') && (args.values.model !== undefined || args.values.effort !== undefined)) {
+  // An override to an existing declaration keeps the owner-only gate. A new copy can use
+  // the lead's admission after its proposed settings have been checked.
+  if (!temporary && !declaredCopy && clientRun === null && !args.flags.has('request') && (args.values.model !== undefined || args.values.effort !== undefined)) {
     const walked = flagWalk ?? walkCaller(io);
     if (!isOwner(walked) && detachedRefusal(walked) === undefined) {
       return overrideOwnerRefused();
@@ -448,7 +469,10 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     ? (refuse(io, json, 'add', { id: 'add.approval-refused', message: '--client and the owner-seat door are two doors: pass one', repair: null }), { kind: 'refused' as const })
     : args.flags.has('request') && args.values.approval !== undefined
       ? (refuse(io, json, 'add', { id: 'add.approval-refused', message: '--request asks the owner seat and --approval runs an answered request: pass one', repair: null }), { kind: 'refused' as const })
-      : ownerSeatStep('add', 'team-add', argv, { request: false, approval: args.values.approval, dry: args.flags.has('dry-run'), json, reason: args.values.reason }, io, { ...sources, root: seatRoot }, [seatRoot]);
+      : ownerSeatStep('add', 'team-add', argv, {
+        request: false, approval: args.values.approval, dry, json, reason: args.values.reason,
+        ...(declaredCopy && args.values.approval !== undefined ? { ownerAnswerOnly: true as const } : {}),
+      }, io, { ...sources, root: seatRoot }, [seatRoot]);
   if (seatStep.kind === 'refused') return approvalRefused();
   // `--request` files a card later. A charter that covers this folder does not run the add in
   // this same invocation when the caller asked for the card.
@@ -585,7 +609,10 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   const leadSeat = !temporary && isLeadSeat(team, args.rest[0] ?? '');
   // An owner-seat approval for this run, or a signed always rule asked only where the ordinary
   // rule refused, admits it the way a create-grant does.
-  const createGranted = clientRun !== null || seatApproved || (mayChange.kind !== 'ok' && !leadSeat && ownerSeatRuleAdmits('team-add', root, dry, io, sources)) || (mayChange.kind !== 'ok'
+  const placedGrant = () => !leadSeat && !temporary && args.values.file === undefined && args.values.session === undefined
+    && placedSeatGrantAdmits({ home: sources.home, io, entity: team.entity, root, cwd: io.cwd, op: 'add', now: sources.now() });
+  const placedGranted = mayChange.kind !== 'ok' && placedGrant();
+  const createGranted = placedGranted || clientRun !== null || seatApproved || (mayChange.kind !== 'ok' && !leadSeat && ownerSeatRuleAdmits('team-add', root, dry, io, sources)) || (mayChange.kind !== 'ok'
     && !leadSeat
     && readEntityCreateGrants(sources.home).length > 0
     && entityGrantAdmits(root, io, { home: sources.home, now: sources.now(), cwd: root }));
@@ -680,7 +707,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   // The orchestrator seat stays the owner's only when the default rule is what admitted the run.
   // A passed delegate, a grant, a client run and the owner keep the start they had before this limit.
   const admittedByLeads = seatStep.kind === 'admitted' && seatStep.admission.via === 'leads';
-  const byDefaultRule = delegatePane === null && clientRun === null && !isOwner(caller)
+  const ownTeam = delegatePane === null && clientRun === null && !isOwner(caller)
     && !(createGranted && !admittedByLeads)
     && leadsOwnTeamAdmits({
       caller,
@@ -691,8 +718,8 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
       root,
       command: 'add',
       now: sources.now(),
-    }) !== null;
-  if (!temporary && orchestratorSeatStaysOwner(team, args.rest[0] ?? '') && byDefaultRule) {
+    });
+  if (!temporary && orchestratorSeatStaysOwner(team, args.rest[0] ?? '') && ownTeam) {
     refuse(io, json, 'add', {
       id: 'add.coordinator',
       message: `only the owner changes the orchestrator's seat; this call is ${describeCaller(caller)}`,
@@ -902,11 +929,21 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     // exit: add.no-profile
     return 1;
   }
-  if (!temporary && (args.values.model !== undefined || args.values.effort !== undefined) && !ownerRun && !seatApproved && !requesting) {
+  const overrides = args.values.model !== undefined || args.values.effort !== undefined;
+  const isLiveTeam = (): boolean => {
+    if (args.values.file === undefined) return true;
+    const active = readTeamConfig(root, { home: sources.home });
+    return active.ok && active.path === path && active.source === loaded.source;
+  };
+  const leadCopy = declaredCopy && ownTeam && ownTeam.role === 'lead' && io.general === undefined;
+  const ownerAnswered = seatStep.kind === 'admitted' && seatStep.admission.via === 'owner-seat';
+  if (!temporary && overrides && !ownerRun && !ownerAnswered && !requesting && !leadCopy) {
     return overrideOwnerRefused();
   }
   const resolvedModel = args.values.model !== undefined
-    ? resolveModelOverride(profile, args.values.model, built.seat.version)
+    ? declaredCopy
+      ? resolveCopyModel(args.values.model, built.seat, profile, team, sources.home)
+      : resolveModelOverride(profile, args.values.model, built.seat.version)
     : undefined;
   if (args.values.model !== undefined && !resolvedModel) {
     refuse(io, json, 'add', {
@@ -920,10 +957,14 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   const resolvedEffort = args.values.effort !== undefined
     ? resolveEffortOverride(built.seat.cli, built.seat.vendor, args.values.effort)
     : undefined;
-  if (resolvedEffort && 'error' in resolvedEffort) {
+  const effortProblem = resolvedEffort === undefined ? null
+    : 'error' in resolvedEffort ? resolvedEffort.error
+    : declaredCopy && effortRank(resolvedEffort.effort) < 0 ? `unknown effort ${JSON.stringify(resolvedEffort.effort)}`
+    : null;
+  if (effortProblem !== null) {
     refuse(io, json, 'add', {
       id: 'add.effort',
-      message: `${plainLine(built.name)}: ${plainText(resolvedEffort.error)}`,
+      message: `${plainLine(built.name)}: ${plainText(effortProblem)}`,
       repair: null,
     });
     // exit: add.effort
@@ -933,11 +974,28 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     const nextModel = resolvedModel?.model ?? built.seat.model;
     const nextVersion = resolvedModel?.version ?? built.seat.version;
     const nextEffort = resolvedEffort && !('error' in resolvedEffort) ? resolvedEffort.effort : built.seat.effort;
-    const nextDisplay = resolvedModel ? defaultLabel(nextModel, nextVersion) : built.seat.display;
-    const nextLaunch = withLaunchOverrides(profile, built.seat.launch, {
-      ...(resolvedModel ? { modelId: resolvedModel.id } : {}),
-      ...(nextEffort && supportsEffortLaunch(built.seat.cli) ? { effort: nextEffort } : {}),
+    const sameModel = resolvedModel && !modelDiffers(resolvedModel, built.seat);
+    const nextDisplay = resolvedModel && !sameModel ? defaultLabel(nextModel, nextVersion) : built.seat.display;
+    const shipped = declaredCopy && isShippedLauncher(built.seat.launcher);
+    let nextLaunch = withLaunchOverrides(profile, built.seat.launch, {
+      ...(resolvedModel && (!declaredCopy || (!shipped && !sameModel)) ? { modelId: resolvedModel.id } : {}),
+      ...(!declaredCopy && nextEffort && supportsEffortLaunch(built.seat.cli) ? { effort: nextEffort } : {}),
     });
+    if (declaredCopy && !shipped && resolvedModel && !sameModel && explicitSeatModel(built.seat.cli, nextLaunch)?.id !== resolvedModel.id) {
+      refuse(io, json, 'add', { id: 'add.model', message: `${built.name}: its launcher does not prove that the selected model will run`, repair: null });
+      return 2; // exit: add.model
+    }
+    if (declaredCopy && !shipped && nextEffort !== undefined) {
+      const read = seatEffortLine(built.seat.cli, nextLaunch, nextEffort, nextModel, nextVersion, built.seat.vendor);
+      if (read !== null) nextLaunch = read.line;
+      else if (built.seat.cli === 'claude-code' && profile.vendors.some((vendor) => vendor.name === built.seat.vendor)
+        && cliWordList(built.seat.cli, nextLaunch) !== null) {
+        nextLaunch = withLaunchOverrides(profile, nextLaunch, { effort: nextEffort });
+      } else {
+        refuse(io, json, 'add', { id: 'add.effort', message: `${built.name}: its launch cannot be proved to pass the requested effort. Use a declared launcher`, repair: null });
+        return 2; // exit: add.effort
+      }
+    }
     built.seat = {
       ...built.seat,
       model: nextModel,
@@ -946,6 +1004,49 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
       ...(nextEffort ? { effort: nextEffort } : {}),
       launch: nextLaunch,
     };
+    if (declaredCopy) {
+      built.edited = rewriteSeatModel(built.edited, built.name, built.seat);
+    }
+  }
+
+  const copyPolicyProblem = (): string | null => {
+    if (!isLiveTeam()) return 'the owner’s limits must be read from this team’s active record';
+    return seatDeclarationPolicyProblem({
+      home: sources.home, root, team, seat: built.seat,
+      now: sources.now(), projectId: projectIdOfTeam(sources.home, team, root),
+    });
+  };
+  const refuseCopyLimit = (message: string): number => {
+    refuse(io, json, 'add', {
+      id: 'add.override-owner',
+      message: `${built.name}: ${message}. This add needs the owner's signed answer. Run it with --request`,
+      repair: null,
+    });
+    return 1; // exit: add.override-owner
+  };
+  const checkCopyLimits = declaredCopy && !ownerRun && !ownerAnswered;
+  const copyLimit = checkCopyLimits ? copyPolicyProblem() : null;
+  if (copyLimit !== null && !requesting) return refuseCopyLimit(copyLimit);
+
+  const refuseCopyWorktree = (why: string): number => {
+    refuse(io, json, 'add', { id: 'add.copy-worktree', message: `${built.name}: ${plainLine(why)}`, repair: null });
+    return 1; // exit: add.copy-worktree
+  };
+  // This Git operation belongs to the direct add. Delegated copies and client grants keep the
+  // scope of their existing roster edit, and an alternate file cannot supply worktree policy.
+  const template = team.seats.find((seat) => seat.name === built.copiedFrom);
+  const copyTreeInput = template !== undefined && delegatePane === null && clientRun === null && isLiveTeam()
+    && (ownerRun || ownerAnswered || leadCopy || requesting)
+    ? { team, source: template, copy: built.seat, root, dir, home: sources.home, session }
+    : undefined;
+  const copyTree = copyTreeInput === undefined ? undefined : planCopyWorktree(copyTreeInput);
+  if (copyTree !== undefined && 'why' in copyTree) return refuseCopyWorktree(copyTree.why);
+  if (copyTree !== undefined) {
+    const key = ['seats', built.name, 'cwd'];
+    const changed = withValue(toValue(parseYaml(built.edited)), key, copyTree.path);
+    if (!changed.ok) return refuseCopyWorktree(changed.why);
+    built.edited = editedRecordText(built.edited, key, copyTree.path, changed.root).text;
+    built.seat = { ...built.seat, cwd: copyTree.path, cwdDefaulted: undefined, cwdOutside: undefined };
   }
 
   // A seat with no name takes the first free one of its entity's pool, written into the same edit
@@ -1021,7 +1122,8 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   // Where the seat waits: the lobby the gate verified, or a refusal — before the file is edited.
   const start: SeatStart = startProblem
     ? { problem: startProblem }
-    : seatStart(runTeam, built.seat, root, sources.home, verifiedLobby ?? undefined, recordedTree?.path, recorded);
+    : copyTree !== undefined ? { cwd: copyTree.absolute }
+      : seatStart(runTeam, built.seat, root, sources.home, verifiedLobby ?? undefined, recordedTree?.path, recorded);
   if ('problem' in start) {
     refuse(io, json, 'add', { id: 'add.start', message: start.problem, repair: null });
     // exit: add.start
@@ -1041,7 +1143,9 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
       ? undefined
       : unnamedIn(built.name, recorded.seats, agents);
   const resumeCwd = recordedStartFolder(recorded.seats[built.name]);
-  const line = !stray
+  // The new ref and workspace.setup can supply relative launch files. Check those in the
+  // created worktree before saving the seat. The model and doctor gates still read here.
+  const line = copyTree !== undefined ? null : !stray
     ? launchLineFinding(prepared.team, built.seat, root, {
         onPath: (binary) => sources.doctor.onPath(binary),
         home: sources.doctor.home,
@@ -1213,7 +1317,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   const seatForPlan = {
     ...planned,
     ...(built.seat.channelOff === true ? { channelOff: true as const } : {}),
-    ...(recordedTree === undefined ? {} : { worktree: recordedTree.path }),
+    ...(copyTree !== undefined ? { worktree: copyTree.absolute } : recordedTree === undefined ? {} : { worktree: recordedTree.path }),
     ...(launchProblem && wouldLaunch
       ? { launchProblem, ...(launchProblemDetail ? { launchProblemDetail } : {}) }
       : {}),
@@ -1256,7 +1360,13 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     if (line) return refusePretrust(io, json, built.name, line, dry);
   }
   if (requesting) {
-    const askedStep = ownerSeatStep('add', 'team-add', argv, { request: true, approval: undefined, dry, json, reason: args.values.reason }, io, { ...sources, root }, [root]);
+    // The gate the run itself asks dev mode for: putting a seat back stays owner-reserved.
+    const devGate = !temporary && !runTeam.seats.some((seat) => seat.name === (args.rest[0] ?? '')) && args.values.like === undefined ? 'restore-seat' : 'caller';
+    const askedStep = ownerSeatStep('add', 'team-add', argv, {
+      request: true, approval: undefined, dry, json, reason: args.values.reason,
+      ...(copyLimit === null ? { devGate } : {}),
+      ...(declaredCopy ? { quoteRerun: true as const } : {}),
+    }, io, { ...sources, root }, [root]);
     if (askedStep.kind === 'requested') {
       // exit: add.approval-requested
       return 0;
@@ -1269,7 +1379,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
       root,
       session,
       sessionRunning: live === 'running',
-      seats: [seatForPlan],
+      seats: [copyTree !== undefined && !copyTree.reuse ? { ...seatForPlan, worktreeToCreate: true } : seatForPlan],
       startFolders: placedStartFolders(prepared.team.seats, recorded),
       team: prepared.team,
       ...(seatForPlan.launcher !== undefined ? { launcherDiscovery: loadTeamLaunchers(root) } : {}),
@@ -1280,6 +1390,12 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
       watchLabel: watchLabel(prepared.team.project),
       home: sources.home,
     });
+    if (copyTree !== undefined) {
+      const step: Step = copyTree.reuse
+        ? { kind: 'skip', text: `reuse worktree ${copyTree.absolute} on branch ${copyTree.branch}` }
+        : { kind: 'run', argv: ['git', '-C', root, 'worktree', 'add', '-q', '-b', copyTree.branch, copyTree.absolute, copyTree.ref] };
+      preview.unshift(step);
+    }
     if (json) {
       writeJson(io, 'team.add', {
         format: 1,
@@ -1311,6 +1427,10 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     return 1;
   }
   try {
+    if (placedGranted && !placedGrant()) {
+      refuse(io, json, 'add', { id: 'add.caller', message: 'the placed-seat grant or its holder changed while planning the launch', repair: null });
+      return 1;
+    }
     // The client's grant, read once more under its own lock immediately before the first effect (the
     // lobby, the file edit and the launch all come after), and its audit line written while that lock
     // is held. A dry run returned above and decides nothing.
@@ -1320,6 +1440,23 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
         auditClientRefusal('add', clientRun.grant, stood, sources.now());
         return clientRefused(plainText(stood));
       }
+    }
+    if (copyTree !== undefined && copyTreeInput !== undefined) {
+      const stillAllowed = (): string | null => {
+        if (readTeamText(path, { home: sources.home }) !== original) return 'the team record changed while add was checking';
+        return checkCopyLimits ? copyPolicyProblem() : null;
+      };
+      const problem = prepareCopyWorktree(copyTreeInput, copyTree, stillAllowed);
+      if (problem !== null) return refuseCopyWorktree(problem);
+      const ready = readState(dir).sessions[session];
+      const actual = seatStart(runTeam, built.seat, root, sources.home, undefined, copyTree.absolute, ready);
+      if ('problem' in actual) return refuseCopyWorktree(actual.problem);
+      if (resolve(root, actual.cwd) !== copyTree.absolute) return refuseCopyWorktree('the launch directory changed after worktree setup');
+      const line = launchLineFinding(prepared.team, built.seat, root,
+        { onPath: (binary) => sources.doctor.onPath(binary), home: sources.doctor.home, state: ready },
+        { cwd: copyTree.absolute, folder: copyTree.path });
+      if (line?.level === 'miss') return refuseCopyWorktree(line.why);
+      if (line?.level === 'note') records.detail(`  note ${built.name}: ${line.why}`);
     }
     if (intoLobby) {
       const gate = verifyLobby(sources.home, { create: true, getuid: sources.getuid, fs: sources.fs, reads: startupReads, lobby });
@@ -1367,6 +1504,18 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
         // lock: another checkout that took it meanwhile refuses this write, and nothing lands.
         return withNamingLock(namedLine === null ? undefined : sources.home ?? homedir(), () => {
           if (readTeamText(path, where) !== original) return { kind: 'changed' as const };
+          if (checkCopyLimits) {
+            const limit = copyPolicyProblem();
+            if (limit !== null) return { kind: 'limit' as const, limit };
+          }
+          if (copyTree !== undefined && copyTreeInput !== undefined) {
+            const state = readState(dir);
+            const verified = planCopyWorktree(copyTreeInput, state);
+            if (!verified || 'why' in verified || !verified.reuse || verified.key !== copyTree.key
+              || state.sessions[session]?.worktrees[copyTree.task]?.setup !== 'ok') {
+              return { kind: 'worktree' as const, why: 'the new worktree changed before the seat could be saved' };
+            }
+          }
           if (namedLine !== null) {
             const gate = nicknameChangeGate({ home: sources.home ?? homedir(), teamId: teamIdOf(root), root, before: team, after: prepared.team });
             if (!gate.ok) return { kind: 'name-taken' as const, message: gate.message };
@@ -1395,6 +1544,8 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
         // exit: add.changed
         return 1;
       }
+      if (written.kind === 'limit') return refuseCopyLimit(written.limit);
+      if (written.kind === 'worktree') return refuseCopyWorktree(written.why);
       if (written.kind === 'invalid') {
         if (json) {
           refuse(io, json, 'add', {
@@ -1407,6 +1558,17 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
         return 2;
       }
       if (namedLine !== null) out.stderr(namedLine);
+      if (copyTree !== undefined) {
+        updateState(dir, (state) => {
+          const tree = state.sessions[session]?.worktrees[copyTree.task];
+          if (tree?.add_copy?.key !== copyTree.key) return false;
+          delete tree.add_copy;
+          return true;
+        }, { writeWhen: (changed) => changed });
+        const note = `${built.name}: worktree ${copyTree.path} on branch ${copyTree.branch}`;
+        if (json) jsonNotes.push(note);
+        else io.stdout(`team add: ${plainLine(note)}\n`);
+      }
       const parsed = validateTeamFile(built.edited, { home: sources.home, fs: sources.fs, root });
       // The approval follows a handed-out name and nothing else (src/approve/approval.ts).
       if (namedLine !== null && parsed.ok && clientRun === null) recordNamedSeatDigestsOf(standing, team, parsed.team, root, [built.name], sources.home);
@@ -1427,6 +1589,9 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
 
     const planSeat = verifiedLobby && seatForPlan.lobby ? { ...seatForPlan, cwd: channelLobbyFolder(verifiedLobby, seatForPlan) } : seatForPlan;
     const tree = worktreeOf(readState(dir).sessions[session], planSeat.name);
+    if (copyTree !== undefined && (tree?.path !== copyTree.path || tree.branch !== copyTree.branch || tree.setup !== 'ok')) {
+      return refuseCopyWorktree('the recorded worktree changed before the launch');
+    }
     if (tree !== undefined) planSeat.worktree = tree.path;
     const who = clientText ?? describeCaller(caller);
     if (clientRun !== null && built.edited !== original) {
@@ -1467,7 +1632,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     // launch only if the plan runs the seat's line, and a refusal before that puts this back.
     const priorBinding = readState(dir).sessions[session]?.seats[planSeat.name]?.presence_binding;
     const plannedHooks = plannedCliHooks(dir, session, [planSeat]);
-    const installed = installCliHooks(dir, session, [{ ...planSeat, fresh: true, ...(sources.home !== undefined && claudeTokenSeats({ home: sources.home, root, team: prepared.team, ...(sources.launch.secretStore === undefined ? {} : { store: sources.launch.secretStore }) }).has(planSeat.name) ? { claudeRoute: true as const } : {}), desktopControl: seatDesktopControl({ team: prepared.team, seat: planSeat.name, home: sources.home ?? null, root }), ...(prepared.team.seats.find((item) => item.name === planSeat.name)?.inbound === undefined ? {} : { inbound: prepared.team.seats.find((item) => item.name === planSeat.name)!.inbound! }) }], { project: prepared.team.project, root, home: sources.home });
+    const installed = installCliHooks(dir, session, [{ ...planSeat, fresh: true, ...(sources.home !== undefined && claudeTokenSeats({ home: sources.home, root, team: prepared.team, ...(sources.launch.secretStore === undefined ? {} : { store: sources.launch.secretStore }) }).has(planSeat.name) ? { claudeRoute: true as const } : {}), desktopControl: seatDesktopControl({ team: prepared.team, seat: planSeat.name, home: sources.home ?? null, root }), ...(prepared.team.seats.find((item) => item.name === planSeat.name)?.inbound === undefined ? {} : { inbound: prepared.team.seats.find((item) => item.name === planSeat.name)!.inbound! }) }], { project: prepared.team.project, root, home: sources.home, entity: prepared.team.entity }, undefined, undefined, (line: string) => (json ? io.stderr(`${line}\n`) : io.stdout(`${line}\n`)));
     if (plannedHooks[planSeat.name] !== undefined && installed[planSeat.name] === undefined) {
       logLine(dir, 'add', who, `${planSeat.name}: no state hook written; its launch line is the file's own`, sources.now());
     }
@@ -1519,6 +1684,12 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
         }
       });
       logLine(dir, 'add', who, `${built.name} runs its new agent (swap started by ${swapped.by} at ${swapped.at})`, sources.now());
+    }
+    if (launched && !built.temporary) {
+      for (const note of await armManagedRestore({
+        root, dir, session, team: prepared.team, only: new Set([built.name]),
+        sources: { home: sources.home, launch: sources.launch },
+      })) logLine(dir, 'add', who, note, sources.now());
     }
     if (launched && built.temporary) {
       recordLedger(storePath(team.project, root, sources.home), [built.seat]);
@@ -1612,11 +1783,49 @@ function declaredSeat(
   return { name, seat: { ...restored, stopped: false }, edited, temporary: undefined };
 }
 
+function resolveCopyModel(raw: string, seat: Seat, profile: Profile, team: TeamFile, home: string):
+  ReturnType<typeof resolveModelOverride> {
+  const modelId = declarationModelId(seat, team, home);
+  // Provider display names can put the version before the variant. A match for the template's
+  // current model keeps its provider and its existing alias.
+  if (modelId !== undefined && (raw === modelId || !modelDiffers({ model: raw, version: seat.version }, seat))) {
+    return { id: modelId, model: seat.model, version: seat.version };
+  }
+  if (profile.vendors.some((vendor) => vendor.name === seat.vendor)) return null;
+  return resolveModelOverride(profile, raw, seat.version);
+}
+
+function copyTemplate(team: TeamFile, source: Seat): Seat | BuildRefusal {
+  // Only the seat the team resolves as its lead supplies a leadership template.
+  if (source.name !== team.orchestrator) return source;
+  if (source.human) return { id: 'add.human', error: `${source.name} is a human's pane: nothing is typed into it or launched over it; left as it is` };
+
+  const builders = team.seats.filter((seat) => seat.role === 'builder' && !seat.human
+    && !seat.assistant && !seat.parked && !isLeadSeat(team, seat.name));
+  const matching = builders.filter((seat) => seat.cli === source.cli && seat.vendor === source.vendor
+    && !modelDiffers(seat, source));
+  const builder = matching[0];
+  // Compare the actual launch as well as its fields. A raw line can carry an account,
+  // permission or identity choice that has no separate field.
+  const recipe = (seat: Seat): string => JSON.stringify([
+    seat.launch, seat.launcher, seat.account, seat.permissionMode, seat.gitIdentity,
+    seat.access, seat.modelFrom, seat.effort, seat.mode,
+  ]);
+  if (builder !== undefined) {
+    const first = recipe(builder);
+    if (matching.every((seat) => recipe(seat) === first)) return builder;
+  }
+
+  const reason = builder === undefined ? 'has no matching builder launch' : 'matches different builder launches';
+  const suggestion = builder ?? builders[0];
+  const next = suggestion === undefined ? 'declare a builder seat and use --like <builder-seat>' : `use --like ${suggestion.name}`;
+  return { id: 'add.no-like', error: `${source.name}: this leadership template ${reason}. ${next}` };
+}
+
 /**
  * The new declared seat `team add <name> --like <seat>` writes: the file gains one entry, named
- * `name`, that the source describes field for field except for the name, the title, the nickname
- * and the stopped flag. The copy starts now, so it is written without `stopped: true` or
- * `nickname:` and launched like any declared seat. A source that is a human's pane is refused:
+ * `name`, with its own start folder and label and without a lead marker. The
+ * copy starts now and has no nickname. A source that is a human's pane is refused:
  * nothing is launched over it.
  */
 function copiedSeat(
@@ -1628,20 +1837,21 @@ function copiedSeat(
     return { id: 'add.like-exists', error: `${place} already declares ${JSON.stringify(name)}; --like adds a copy under a new name` };
   }
   if (source.human) return { id: 'add.human', error: `${like} is a human's pane: nothing is typed into it or launched over it; left as it is` };
-  const edited = copySeat(current, like, name);
+  const template = copyTemplate(team, source);
+  if ('error' in template) return template;
+  const edited = copySeat(current, template.name, name);
   if (edited === current || !hasSeat(edited, name)) {
-    return { id: 'add.not-restored', error: `couldn't copy ${like} into ${place} as ${name}` };
+    return { id: 'add.not-restored', error: `couldn't copy ${template.name} into ${place} as ${name}` };
   }
-  // A copy the file refuses — a second `leads` or `assistant` — is read here so the seat carries
-  // what the file would say; the validation before the write then refuses it by name and the file
-  // is never touched.
+  // If the edited file refuses the copy, the validation before the write reports its reasons.
   const again = validateTeamFile(edited, { home, fs, root });
   const copied = again.ok ? again.team.seats.find((item) => item.name === name) : undefined;
   return {
     name,
-    seat: copied ? { ...copied, stopped: false } : { ...source, name, label: name, nickname: undefined, stopped: false },
+    seat: copied ? { ...copied, stopped: false }
+      : { ...template, name, label: name, nickname: undefined, cwd: '.', cwdDefaulted: undefined, cwdOutside: undefined, stopped: false },
     edited,
-    copiedFrom: like,
+    copiedFrom: template.name,
     temporary: undefined,
   };
 }
@@ -1650,8 +1860,10 @@ function temporarySeat(
   values: Record<string, string>, current: string, approved: TeamFile, state: SessionState, agents: readonly HerdrAgent[],
   root: string, base: string | null, home: string, now: Date, place: string,
 ): Built | BuildRefusal {
-  const like = approved.seats.find((item) => item.name === values.like);
-  if (!like) return { id: 'add.no-like', error: `${place} has no seat ${JSON.stringify(values.like)}` };
+  const source = approved.seats.find((item) => item.name === values.like);
+  if (!source) return { id: 'add.no-like', error: `${place} has no seat ${JSON.stringify(values.like)}` };
+  const like = copyTemplate(approved, source);
+  if ('error' in like) return like;
   const until = parseUntil(values.until ?? '');
   if (!until) return { id: 'add.until', error: '--until is result:<path> or merged:<branch>' };
   let own: boolean | undefined;
@@ -1681,7 +1893,7 @@ function temporarySeat(
     edited: current,
     // A temporary seat is not declared and starts without this team's channel.
     seat: {
-      ...like, name, label: name, cwd: worktree?.path ?? like.cwd, stopped: false,
+      ...like, name, label: name, cwd: worktree?.path ?? '.', cwdDefaulted: undefined, cwdOutside: undefined, stopped: false,
       channelOff: true,
       launch: like.cli === 'claude-code' ? withoutChannel(like.launch) : like.launch,
     },
@@ -1726,11 +1938,7 @@ function seatPlan(
     cli: seat.cli,
     launch: seat.launch,
     // A seat that names a launcher starts from it, as on `team up` and `team restart`.
-    ...(seat.launcher !== undefined ? { launcher: seat.launcher } : {}),
-    ...(seat.launcher !== undefined && seat.role !== undefined ? { role: seat.role } : {}),
-    ...(seat.launcher !== undefined && seat.access !== undefined ? { access: seat.access } : {}),
-    ...(seat.launcher !== undefined && seat.vendor !== undefined ? { vendor: seat.vendor } : {}),
-    ...(seat.launcher !== undefined && seat.account !== undefined ? { account: seat.account } : {}),
+    ...launcherFieldsOf(seat),
     cwd: start.cwd,
     ...(seat.cwdDefaulted === true ? { cwdDefaulted: true as const } : {}),
     label: workspaceLabel(seat),
@@ -1870,10 +2078,13 @@ function hostOf(input: {
     createWorkspace: launch.createWorkspace,
     confirmLobby: input.confirmLobby,
     paneRun: launch.paneRun,
+    ...(launch.seatLaunch === undefined ? {} : { seatLaunch: launch.seatLaunch }),
+    ...(launch.grokProcesses === undefined ? {} : { grokProcesses: launch.grokProcesses }),
+    home: input.home,
     ...(launch.codexEndpoint === undefined
       ? {}
       : {
-          managedCodexEndpoint: (endpoint: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; pane?: string }) => launch.codexEndpoint!.managed(endpoint),
+          managedCodexEndpoint: (endpoint: { dir: string; session: string; seat: string; cwd?: string; config?: string[]; pane?: string; tempDir?: string }) => launch.codexEndpoint!.managed(endpoint),
           stopManagedCodexEndpoint: (endpoint: { dir: string; session: string; seat: string }) => launch.codexEndpoint!.stop(endpoint),
           ...(launch.codexEndpoint!.preflight === undefined ? {} : { codexEndpointProblem: (endpoint: { dir: string; session: string; seat: string }) => launch.codexEndpoint!.preflight!(endpoint) }),
         }),
@@ -1925,7 +2136,10 @@ function hostOf(input: {
       });
       return delivered === false && stopped.why !== null ? stopped.why : delivered;
     },
+    ...(launch.paneCwd === undefined ? {} : { paneCwd: launch.paneCwd }),
     renameAgent: launch.renameAgent,
+    ...(launch.reportAgent === undefined ? {} : { reportAgent: launch.reportAgent }),
+    seatStates: () => readState(dir).sessions[session]?.seats ?? null,
     closeWorkspace: launch.closeWorkspace,
     stopSession: () => false,
     /**
@@ -1934,12 +2148,12 @@ function hostOf(input: {
      * it with `team up`.
      */
     dialog: { mode: 'keep' },
-    recordWaiting(name, waiting, pane, workspace) {
+    recordWaiting(name, waiting, pane, workspace, proven) {
       // The terminal host is read before the state lock: its 10 s timeout must not hold team.lock
       // while another command waits to write. The identity goes in the same write as the waiting
       // record, so the owner's later `team up` — and `team answer` — can tell a pane that is
       // still the seat's from one that is not.
-      const identity = launchedIdentity(launch.processInfo?.(session, pane) ?? null);
+      const identity = proven ?? launchedIdentity(launch.processInfo?.(session, pane, true) ?? null);
       updateState(dir, (file) => {
         const current = (file.sessions[session] ??= emptySession());
         const prior = current.seats[name] ?? { stage: 'launched' as const };
@@ -1967,7 +2181,7 @@ function hostOf(input: {
     foreground: (_name, pane) => launch.foreground(session, pane),
     shellBack: (_name, pane) => launch.shellBack?.(session, pane) ?? null,
     agentStatus: (_name, pane) => launch.agentStatus?.(session, pane) ?? null,
-    processInfo: (_name, pane) => launch.processInfo?.(session, pane) ?? null,
+    processInfo: (_name, pane, fresh) => launch.processInfo?.(session, pane, fresh) ?? null,
     ...(launch.processStartOf ? { processStartOf: launch.processStartOf } : {}),
     sleep: launch.sleep,
     now: () => input.now().getTime(),
@@ -2060,7 +2274,7 @@ function hostOf(input: {
           if ('note' in made) logLine(dir, 'add', input.caller, made.note, input.now());
           else {
             // The address: the live session socket this launch answers at, recorded on the agent.
-            const refreshed = refreshAgentAddress(input.home, made.id, patch.pane, session);
+            const refreshed = refreshAgentAddress(input.home, made.id, patch.pane, session, seatSocketDirs(input.home, input.root, session, name));
             if (refreshed.note) logLine(dir, 'add', input.caller, refreshed.note, input.now());
           }
         }
@@ -2082,6 +2296,7 @@ function hostOf(input: {
         pane: started.pane,
         ...(started.workspace === undefined ? {} : { workspace: started.workspace }),
         ...(started.cli_session === undefined ? {} : { cli_session: started.cli_session }),
+        ...(started.containment === undefined ? {} : { containment: started.containment }),
         now: input.now(),
       });
       if ('note' in began) logLine(dir, 'add', input.caller, began.note, input.now());

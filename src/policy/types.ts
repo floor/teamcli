@@ -6,6 +6,7 @@
 // policies come from a closed, release-owned vocabulary; advised policies may be from the
 // catalogue or a project's own text.
 
+import { effortCapWithin, formatEffortCap, inheritEffortCap, parseEffortCap } from '../profiles/efforts.ts';
 import { bundlePolicyWithin, formatBundlePolicy, parseBundlePolicy } from '../client/bundle-ops.ts';
 import { OWNER_PROOF_MAX_AGE_MS } from '../signing/owner-statement.ts';
 import { durationPolicyWithin, formatDurationPolicy, inheritDurationPolicy, parseDurationPolicy } from '../client/duration-policy.ts';
@@ -32,6 +33,7 @@ import {
   parseMessageDisplayValue,
 } from '../settings/message-display.ts';
 import { ownerReplyToValueProblem, parseOwnerReplyToValue } from '../settings/owner-reply.ts';
+import { alarmSourcesValueProblem, parseAlarmSourcesValue } from '../settings/alarm-sources.ts';
 import { parseSenderLineValue, senderLineValueProblem } from '../settings/sender-line.ts';
 import { WEBHOOK_SENDER_DEADLINE_MAX_MS, WEBHOOK_SENDER_DEADLINE_MIN_MS, WEBHOOK_SENDER_DEADLINE_MS } from '../settings/webhook-sender.ts';
 import { EVENT_SEGMENT_MB, EVENT_SEGMENT_MB_MAX, EVENT_THRESHOLDS } from './events.ts';
@@ -110,6 +112,8 @@ export const ENFORCED_POLICY_NAMES = [
   'dev-mode',
   'lead-gates',
   'leads.authority',
+  'seat-effort-max',
+  'allowed-models',
   'seats-cross-teams',
   'state-trace-window-seconds',
   'state-blind-after-seconds',
@@ -134,6 +138,7 @@ export const ENFORCED_POLICY_NAMES = [
   'model-rule',
   'swap-wait-seconds',
   'owner-reply-to',
+  'alarm-sources',
   'codex-daemon',
   'grok-command-deny',
   'idle-threshold',
@@ -167,6 +172,8 @@ export const ENFORCED_POLICY_NAMES = [
   'seat-health.watchdog.auto-restart',
   'pretrust',
   'first-run-admission',
+  'seat-notice',
+  'wake-limit',
 ] as const;
 
 export type EnforcedPolicyName = (typeof ENFORCED_POLICY_NAMES)[number];
@@ -348,6 +355,7 @@ export const POLICY_NAME_ALIASES: Readonly<Record<string, CataloguePolicyName>> 
   model_rule: 'model-rule',
   swap_wait_seconds: 'swap-wait-seconds',
   owner_reply_to: 'owner-reply-to',
+  alarm_sources: 'alarm-sources',
   codex_daemon: 'codex-daemon',
   grok_command_deny: 'grok-command-deny',
   idle_threshold: 'idle-threshold',
@@ -483,6 +491,14 @@ function parseOwnerSigners(raw: unknown): string[] | null {
   return Array.isArray(list) && list.length > 0 && list.every((n) => typeof n === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(n)) && new Set(list).size === list.length
     ? (list as string[])
     : null;
+}
+
+/** A list of launch model IDs, or the unrestricted word `*`. */
+function parseAllowedModels(raw: unknown): '*' | string[] | null {
+  if (raw === '*') return raw;
+  const words = typeof raw === 'string' ? raw.split(',').map((word) => word.trim()) : raw;
+  if (!Array.isArray(words) || !words.every((word) => typeof word === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._:\[\]-]*$/.test(word))) return null;
+  return [...new Set(words as string[])].sort();
 }
 
 /** `approval-rule-ttl`: whole days, 1 to 90; on the command line `60` or `60d`. */
@@ -1403,6 +1419,18 @@ function parseWatchdogAuto(raw: unknown): number | null {
   return raw === 0 || raw === 1 ? raw : null;
 }
 
+/** The typed wake lines a retry of older unread mail may put into one pane in an hour, when no
+ *  level declares `wake-limit` (src/watch/wake-limit.ts). */
+export const WAKE_LIMIT_DEFAULT = 30;
+
+const WAKE_LIMIT_MAX = 3600;
+
+function parseWakeLimit(raw: unknown): number | 'off' | null {
+  if (raw === 'off') return 'off';
+  const value = typeof raw === 'string' && /^[1-9][0-9]*$/.test(raw) ? Number.parseInt(raw, 10) : raw;
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= WAKE_LIMIT_MAX ? value : null;
+}
+
 export const POLICY_CATALOGUE: Readonly<Record<CataloguePolicyName, PolicySpec<any>>> = {
   'dev-mode': {
     name: 'dev-mode',
@@ -1444,6 +1472,31 @@ export const POLICY_CATALOGUE: Readonly<Record<CataloguePolicyName, PolicySpec<a
     // `owner-asks` is tighter: it restores the owner gates. A nearer level cannot widen them
     // back to `own-team` past a farther level that asked the owner.
     isWithin: (lower: LeadsAuthorityValue, higher: LeadsAuthorityValue) => lower === 'owner-asks' || lower === higher,
+  },
+  'seat-effort-max': {
+    name: 'seat-effort-max',
+    kind: 'enforced',
+    levels: ['entity', 'project', 'team'],
+    defaultValue: 'default=high',
+    gateLifting: false,
+    needsOwner: true,
+    parseValue: (raw: unknown) => {
+      const cap = parseEffortCap(raw);
+      return cap === null ? null : formatEffortCap(cap);
+    },
+    inherit: inheritEffortCap,
+    isWithin: effortCapWithin,
+  },
+  'allowed-models': {
+    name: 'allowed-models',
+    kind: 'enforced',
+    levels: ['entity', 'project', 'team'],
+    defaultValue: '*',
+    gateLifting: false,
+    needsOwner: true,
+    parseValue: parseAllowedModels,
+    isWithin: (lower: '*' | readonly string[], higher: '*' | readonly string[]) =>
+      higher === '*' || (lower !== '*' && lower.every((model) => higher.includes(model))),
   },
   'seats-cross-teams': {
     name: 'seats-cross-teams',
@@ -1784,6 +1837,18 @@ export const POLICY_CATALOGUE: Readonly<Record<CataloguePolicyName, PolicySpec<a
   // left on; `on` is only within an inherited `on`, so a level that turned the daemon off is not
   // turned back on lower down. The runtime reader that consumes this value is owned elsewhere;
   // this entry is only the name, its alias and the value rule.
+  // The machines whose alarm outbox this machine pulls for the entity's orchestrator:
+  // `name=ssh-target` pairs. The empty default names none, and nothing is pulled.
+  'alarm-sources': {
+    name: 'alarm-sources',
+    kind: 'enforced',
+    levels: ['entity'],
+    defaultValue: '',
+    gateLifting: false,
+    parseValue: (raw: unknown) => (parseAlarmSourcesValue(raw) === null ? null : String(raw).trim()),
+    valueProblem: alarmSourcesValueProblem,
+    isWithin: () => true,
+  },
   'codex-daemon': {
     name: 'codex-daemon',
     kind: 'enforced',
@@ -2521,6 +2586,35 @@ export const POLICY_CATALOGUE: Readonly<Record<CataloguePolicyName, PolicySpec<a
     gateLifting: false,
     parseValue: parseWatchdogAuto,
     isWithin: (lower: number, higher: number) => lower <= higher,
+  },
+  // How a lead hears that one of its seats stopped (src/watch/seat-notice.ts): `off`, or the
+  // settle time after a seat goes idle. Any level may set either, in either direction: it changes
+  // how much a lead is told, and grants nothing.
+  'seat-notice': {
+    name: 'seat-notice',
+    kind: 'enforced',
+    levels: ['entity', 'project', 'team', 'seat'],
+    defaultValue: 10,
+    gateLifting: false,
+    parseValue: (raw: unknown) => (raw === 'off' ? 'off' : parseDurationSeconds(raw)),
+    valueProblem: (raw: unknown) => (raw === 'off' || parseDurationSeconds(raw) !== null
+      ? null
+      : 'policy "seat-notice" is off, or a settle time such as 10s or 1m'),
+    isWithin: () => true,
+  },
+  // How many typed wake lines a retry of older unread mail may put into one pane in an hour, or
+  // `off`. Any level may set it in either direction and the nearest level wins: it paces a retry
+  // and grants nothing. New mail is never held, and the main orchestrator's pane keeps its own
+  // limit (src/send/main-pane-fallback.ts), which this policy does not read.
+  'wake-limit': {
+    name: 'wake-limit',
+    kind: 'enforced',
+    levels: ['entity', 'project', 'team', 'seat'],
+    defaultValue: WAKE_LIMIT_DEFAULT,
+    gateLifting: false,
+    parseValue: parseWakeLimit,
+    valueProblem: () => `policy "wake-limit" is off, or a whole number of lines per hour from 1 to ${String(WAKE_LIMIT_MAX)}, such as 30`,
+    isWithin: () => true,
   },
   // Captured trust records for a start folder. `project` writes only a record this build has
   // already captured, and only inside the project. `off` writes none. A lower level may turn

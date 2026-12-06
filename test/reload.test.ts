@@ -1,5 +1,7 @@
 // A drifted model or effort is closed only at an idle prompt, then launched again. A ready
 // seat that `up` leaves alone keeps the launch record, including a lead.
+import { profileFor, versionVerdict } from '../src/profiles/profile.ts';
+import { classify } from '../src/watch/screen.ts';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { existsSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
@@ -199,7 +201,7 @@ beforeEach(() => {
   home = join(base, 'home');
   lobby = join(home, '.config', 'team', 'lobby');
   mkdirSync(dir, { recursive: true });
-  mkdirSync(lobby, { recursive: true });
+  mkdirSync(lobby, { recursive: true, mode: 0o700 });
   chmodSync(lobby, 0o700);
   git(base, 'init', '-q', '--bare', '-b', 'main', join(base, 'remote.git'));
   git(root, 'init', '-q', '-b', 'main');
@@ -216,6 +218,33 @@ afterEach(() => {
 });
 
 describe('team reload', () => {
+  test('Iris: an idle Cursor/Grok Build session survives reload when status reports signed out with exit zero', async () => {
+    mkdirSync(join(base, 'iris-tree'));
+    approve(teamYaml(['reload']).replace('project: acme', 'project: acme\nentity: floor').replace(
+      /(?<=    name: worker\n    label: worker\n)    cli: claude-code\n    vendor: anthropic\n    model: Claude Opus\n    version: "5.5"\n    launch: claude --model claude-opus-5-5/,
+      '    cli: cursor\n    vendor: xai\n    model: Grok\n    version: "4.7"\n    launch: zsh ~/.config/team/floor/tools/as-account.sh cursor-agent',
+    ).replace(/(launch: zsh [^\n]+\n    effort: high\n    mode: shared\n    cwd:) \./, '$1 ../iris-tree')
+      .replace('trust:\n', `trust:\n  - ${join(home, '.config', 'team', 'lobbies', 'floor')}\n  - ${join(base, 'iris-tree')}\n`));
+
+    remember('worker', 'low', '4.7', 'Grok');
+    const idle = readFileSync(new URL('./fixtures/cursor/2.0.9/live-idle.txt', import.meta.url), 'utf8');
+    const { sources, closed, commands } = harness({ text: idle });
+    const calls: string[][] = [];
+    sources.version = () => 'grok 2.0.9';
+    sources.authCommand = (binary, args) => {
+      calls.push([binary, ...args]);
+      return { status: 0, stdout: 'Not logged in\n', stderr: '' };
+    };
+    const before = readState(dir).sessions.alpha?.seats.worker;
+    const io = testIo(root, OWNER);
+    expect(await runReload(['worker', '--json'], io, sources)).toBe(1);
+    expect(io.out).toContain('signed out: the relaunch would stop at sign-in; owner signs in first');
+    expect(calls).toEqual([['cursor-agent', 'status']]);
+    expect(closed).toEqual([]);
+    expect(commands).toEqual([]);
+    expect(readState(dir).sessions.alpha?.seats.worker).toEqual(before);
+  });
+
   test('an effort-only edit at an idle prompt closes once and stores the new effort', async () => {
     remember('worker', 'low');
     const { sources, closed } = harness();
@@ -229,6 +258,29 @@ describe('team reload', () => {
       line: expect.stringContaining('reload [owner] worker: effort'),
     });
     expect(logText().match(/reload \[owner\] worker: effort/g)).toHaveLength(1);
+  });
+
+  test('a reload preserves the existing state and registry seat handle', async () => {
+    remember('worker', 'low');
+    const id = 'seat_0123456789ab';
+    updateState(dir, (state) => { state.sessions.alpha!.seats.worker!.id = id; });
+    const { sources } = harness();
+    expect(await runReload(['worker'], testIo(root, OWNER), sources)).toBe(0);
+    expect(readState(dir).sessions.alpha?.seats.worker?.id).toBe(id);
+    expect(findAgent(home, { team: teamIdOf(root), seat: 'worker' })?.seat_handle).toBe(id);
+  });
+
+  test('an effort reload uses the shipped recipe and its declared permission mode', async () => {
+    const raw = seat('worker', 'implementer', 'high');
+    const declared = raw.replace('launch: claude --model claude-opus-5-5', 'launch: claude\n    launcher: claude-code\n    permission_mode: default');
+    approve(teamYaml(['reload']).replace(raw, declared));
+    remember('worker', 'low');
+    const { sources, commands } = harness();
+    expect(await runReload(['worker'], testIo(root, OWNER), sources)).toBe(0);
+    expect(commands).toHaveLength(1);
+    expect(commands[0]).toContain('CLAUDE_CODE_EFFORT_LEVEL=high');
+    expect(commands[0]).toContain('--model claude-opus-5-5');
+    expect(commands[0]).not.toContain('--dangerously-skip-permissions');
   });
 
   test('model and effort together are one close and one line naming both', async () => {
@@ -265,6 +317,16 @@ describe('team reload', () => {
     expect(readState(dir).sessions.alpha?.seats.worker?.effort).toBe('low');
   });
 
+  test.each([
+    ['cursor', 'grok 2.0.9 (a43f92cc35ed, public 1.0.100) [unified]', 'cursor/2.0.9/live-idle.txt'],
+    ['antigravity', '1.5.23', 'antigravity/1.5.23/live-idle.txt'],
+    ['muse', 'Muse Code 1.4.25 (1.4.25-R9361.1)', 'muse/1.4.25/live-idle-ansi.txt'],
+  ])('the captured %s build reaches a ready composer and passes the reload version gate', (cli, version, file) => {
+    const screen = readFileSync(new URL(`./fixtures/${file}`, import.meta.url), 'utf8');
+    expect(classify(cli, screen.split('\n')).kind).toBe('idle');
+    expect(versionVerdict(version, profileFor(cli)!.tested)).toBe('tested');
+  });
+
   test('an installed version outside the tested range closes nothing', async () => {
     remember('worker', 'low');
     const { sources, closed, commands } = harness();
@@ -273,6 +335,7 @@ describe('team reload', () => {
     expect(code).toBe(1);
     expect(closed).toEqual([]);
     expect(commands).toEqual([]);
+    expect(io.err).toContain('capture its ready screen and update the CLI profile with a fixture');
     expect(io.err).toContain('claude 2.2.0 is newer than the tested 2.1.288 to 2.1.302; its ready screen may not be recognised, so nothing closed');
     // The record and the log are untouched: the seat is still the one the file's last run made.
     expect(readState(dir).sessions.alpha?.seats.worker?.effort).toBe('low');

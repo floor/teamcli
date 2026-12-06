@@ -57,6 +57,7 @@ import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { emptySession, LOG_FILE, updateState } from '../src/state.ts';
 import { keyOf, signDomain } from '../src/store/keys.ts';
 import { CLAUDE_IDLE, claudeBox, gitEnv, testIo, recordRenames } from './helpers.ts';
+import { stopIoFor } from './helpers/stop-io.ts';
 
 const made: string[] = [];
 const realTmp = process.env.TMPDIR;
@@ -163,7 +164,7 @@ function world() {
   made.push(scratch);
   process.env.TMPDIR = scratch;
   const home = join(base, 'home');
-  mkdirSync(join(home, '.config', 'team'), { recursive: true });
+  mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
   const docs = repo(base, 'docs', (root) => teamText('docs', base, root, home));
   const other = repo(base, 'other', (root) => teamText('other', base, root, home));
   const keys = (clientId: string) => {
@@ -315,6 +316,7 @@ function downSourcesOf(w: World, now: () => Date, running = true): { sources: Do
     stopSession(session) { stopped.push(session); return true; },
     deleteSession: () => true,
     kill: () => true,
+    stopIo: stopIoFor(() => join(tmpdir(), 'no-team-record'), { running: (pane) => live, end: (pane) => { live = false; } }),
     sleep: async () => {},
     now,
   };

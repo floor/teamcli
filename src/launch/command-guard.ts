@@ -20,6 +20,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { shellQuote } from '../profiles/profile.ts';
 import { stableHookPath } from '../daemon/runtime-entry.ts';
+import { FAILED_SEAT_GUARD, installSeatProgram, seatRunner, SEAT_GUARD } from './seat-program.ts';
 import { ACTIONS_COMMANDS_DEFAULT, type ActionsCommand } from '../policy/types.ts';
 
 /** The command classes the guard denies. One rule name and one line of guidance each. */
@@ -40,7 +41,13 @@ export type GuardRule =
   | 'git-branch-force-delete'
   | 'npm-publish'
   | 'github-actions'
-  | 'github-comment-delete';
+  | 'github-comment-delete'
+  | 'unparseable-substitution'
+  | 'unparseable-zsh-flags'
+  | 'unparseable-chain';
+
+/** The repair every unparseable-shape refusal names (docs: practice/command-guard-unparseable.md). */
+const UNPARSEABLE = 'split this into simple commands, one per call, or write the steps to a script file and run `bash <file>`';
 
 /** What a denied command is and what the model is told instead. */
 export type GuardMatch = { rule: GuardRule; guidance: string };
@@ -63,6 +70,9 @@ const GUIDANCE: Record<GuardRule, string> = {
   'npm-publish': 'refused in team seats: the release moves only on the owner\'s word',
   'github-actions': 'refused in team seats: the actions-commands policy does not allow that Actions command',
   'github-comment-delete': 'refused in team seats: post a superseding comment instead',
+  'unparseable-substitution': `refused in team seats: process substitution (\`<(…)\` or \`>(…)\`) makes Claude Code stop for a person; ${UNPARSEABLE}`,
+  'unparseable-zsh-flags': `refused in team seats: a zsh parameter flag (\`\${(…)…}\`) makes Claude Code stop for a person; ${UNPARSEABLE}`,
+  'unparseable-chain': `refused in team seats: a long chain of commands that overwrites a file makes Claude Code stop for a person; ${UNPARSEABLE}`,
 };
 
 /** One segment of a shell command line: its words, and whether a `|` put it after another. */
@@ -71,8 +81,9 @@ type Segment = { words: string[]; piped: boolean };
 /**
  * Splits a command line on unquoted `;`, a lone `&` and newlines (and `|`, remembering the pipe).
  * Quotes and backslash escapes are honoured, so `git commit -m "do not chmod"` is one word
- * sequence the guard never reads as a chmod. Redirects stay inside their command: `2>&1`, `>&2`
- * and `&>` are not segment breaks, and `|&` is one pipe. This is not a shell parser: it only
+ * sequence the guard never reads as a chmod. A standalone descriptor duplication such as
+ * `2>&1` is shell syntax, so it contributes no argument. Other redirects stay inside their
+ * command and `|&` is one pipe. This is not a shell parser: it only
  * needs to find where a command word stands.
  */
 function segments(line: string): Segment[] {
@@ -115,6 +126,20 @@ function segments(line: string): Segment[] {
       quote = char;
       justPiped = false;
       continue;
+    }
+    if (char === '>' && line[at + 1] === '&' && /^[0-9]+$/.test(word)) {
+      // Check the raw boundary too: a quoted or escaped descriptor is a shell word.
+      const start = at - word.length;
+      const boundary = start === 0 || /[ \t\n;&|]/.test(line[start - 1]!);
+      if (boundary && line.slice(start, at) === word) {
+        const duplicate = /^>&[0-9]+(?=$|[ \t\n;&|])/.exec(line.slice(at));
+        if (duplicate !== null) {
+          word = '';
+          at += duplicate[0].length - 1;
+          justPiped = false;
+          continue;
+        }
+      }
     }
     if (char === '&') {
       // `|&` is the pipe already taken; `>&`, `<&` and `&>` are redirects, not breaks.
@@ -820,10 +845,92 @@ export function lineRunsGh(line: string): boolean {
  * It matches commands, never words: a sentence in a quote, a heredoc body or a `team send` body
  * only ever sits in the arguments of the command that carries it.
  */
+/** Top-level command breaks (`;`, `&&`, `||`, `&`, a newline) a line may hold, alongside a file
+ *  overwrite, before it is the long chain Claude Code cannot read with certainty. Seven segments
+ *  or more with a `>` into a file is refused; a short `a && b && c`, any pipeline, and a long
+ *  chain that writes no file all pass. */
+const CHAIN_BREAKS = 5;
+
+/**
+ * The shapes that make Claude Code stop and ask a person whether it read a Bash line the way the
+ * shell will — asked even with permissions bypassed, so an unattended seat freezes. Measured on
+ * 2026-11-28: a line with process substitution, zsh array flags and `git show HEAD:f > f` inside a
+ * long `;` chain. The scan is narrow: quotes and escapes are honoured (a `<(` inside quotes is
+ * text), heredoc bodies are not read (a script written to a file stays allowed), and `$(…)` or a
+ * `( … )` subshell holds its own breaks. Nothing is rewritten: the line is allowed or refused.
+ */
+export function unparseableShape(line: string): GuardRule | null {
+  const text = withoutHeredocBodies(line);
+  let quote: '"' | "'" | null = null;
+  let escaped = false;
+  let depth = 0;
+  let breaks = 0;
+  let overwrite = false;
+  for (let at = 0; at < text.length; at += 1) {
+    const char = text[at]!;
+    const next = text[at + 1] ?? '';
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (quote === "'") {
+      if (char === "'") quote = null;
+      continue;
+    }
+    if (char === '\\') {
+      escaped = true;
+      continue;
+    }
+    // A zsh flag is expanded inside double quotes too.
+    if (char === '$' && next === '{' && text[at + 2] === '(') return 'unparseable-zsh-flags';
+    if (quote === '"') {
+      if (char === '"') quote = null;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      continue;
+    }
+    if ((char === '<' || char === '>') && next === '(') return 'unparseable-substitution';
+    if (char === '(') {
+      depth += 1;
+      continue;
+    }
+    if (char === ')') {
+      depth = Math.max(0, depth - 1);
+      continue;
+    }
+    if (depth > 0) continue;
+    if (char === ';' || char === '\n') {
+      breaks += 1;
+      continue;
+    }
+    if ((char === '&' && next === '&') || (char === '|' && next === '|')) {
+      breaks += 1;
+      at += 1;
+      continue;
+    }
+    if (char === '&' && text[at - 1] !== '>' && text[at - 1] !== '<' && next !== '>' && text[at - 1] !== '|') {
+      breaks += 1;
+      continue;
+    }
+    if (char === '>') {
+      // `>>` appends, `>&2` and `2>&1` duplicate a descriptor; `&>` and `>` overwrite a file
+      // unless the file is /dev/null.
+      if (next === '>' || next === '&' || text[at - 1] === '>') continue;
+      const target = /^\s*([^\s;&|<>()]+)/.exec(text.slice(at + 1))?.[1] ?? '';
+      if (target !== '' && target !== '/dev/null') overwrite = true;
+    }
+  }
+  return breaks > CHAIN_BREAKS && overwrite ? 'unparseable-chain' : null;
+}
+
 export function refusedByGuard(
   line: string,
   actions: readonly ActionsCommand[] = ACTIONS_COMMANDS_DEFAULT,
 ): GuardMatch | null {
+  const shape = unparseableShape(line);
+  if (shape !== null) return { rule: shape, guidance: GUIDANCE[shape] };
   const parsed = segments(withoutHeredocBodies(line));
   for (let at = 0; at < parsed.length; at++) {
     const segment = parsed[at]!;
@@ -863,11 +970,15 @@ export type CommandGuardContext = { project: string; root: string; home: string 
  * be named; the settings file then carries no guard.
  */
 export function commandGuardHookCommand(context: CommandGuardContext, session: string, seat: string): string | null {
-  const script = commandGuardScriptPath();
-  if (script === null) return null;
+  const runner = seatRunner(context.home);
+  const source = runner.entry.endsWith('.ts');
+  const program = source ? commandGuardScriptPath() : runner.entry;
+  if (program === null) return null;
+  if (!source && !installSeatProgram(context.home)) return FAILED_SEAT_GUARD;
   return [
-    shellQuote(process.execPath),
-    shellQuote(script),
+    shellQuote(runner.command),
+    shellQuote(program),
+    ...(source ? [] : [SEAT_GUARD]),
     '--project', shellQuote(context.project),
     '--root', shellQuote(context.root),
     '--home', shellQuote(context.home),
@@ -879,11 +990,14 @@ export function commandGuardHookCommand(context: CommandGuardContext, session: s
 /** True when the hook script this build would name is there: a settings file that names a
  *  missing script would make every Bash call report a broken hook. */
 export function commandGuardAvailable(): boolean {
+  if (!fileURLToPath(import.meta.url).endsWith('.ts')) return true;
   const script = commandGuardScriptPath();
   return script !== null && existsSync(script);
 }
 
-/** The one PreToolUse entry the settings file adds: a Bash matcher and the hook command. */
+/** The one PreToolUse entry the settings file adds: a Bash matcher and the hook command. A guard
+ *  that crashes, cannot start or times out refuses the call (`onFailure`, Claude Code 2.1.295 and
+ *  later): left unset, a failed hook lets the call go on, and seats run with permissions bypassed. */
 export function commandGuardEntry(run: string): unknown {
-  return { matcher: 'Bash', hooks: [{ type: 'command', command: run }] };
+  return { matcher: 'Bash', hooks: [{ type: 'command', command: run, onFailure: 'block' }] };
 }

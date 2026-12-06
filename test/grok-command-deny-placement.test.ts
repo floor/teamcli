@@ -9,7 +9,7 @@ import { executePlan, type Host } from '../src/launch/execute.ts';
 import { grokCommandDenyLine, grokCommandDenyNotes, grokCommandDenyPolicy, writeCursorCommandDeny } from '../src/launch/grok-command-deny.ts';
 import { upPlan, type UpSeat } from '../src/launch/plan.ts';
 import { writePolicySet } from '../src/policy/index.ts';
-import { cliWordList } from '../src/profiles/profile.ts';
+import { cliWordList, shellQuote } from '../src/profiles/profile.ts';
 import { teamIdOf } from '../src/registry/teams.ts';
 import { getRelativeDirOps } from '../src/send/drop-retention.ts';
 import { cursorCommandDenyConfig, grokCommandDenyArgs, type GrokCommandDeny } from '../src/settings/grok-command-deny.ts';
@@ -239,24 +239,26 @@ const baseline=upPlan({...input,team:undefined}).find(step=>step.do?.do==='launc
 const commands=[],said=[]; let workspaceCreates=0,inboxRegisters=0;
 const host={startServer:()=>true,sessionUp:()=>true,createWorkspace:()=>{workspaceCreates++;return {pane:'plain-node-pane',workspace:'plain-node-space'};},registerInbox:()=>{inboxRegisters++;return null;},paneRun:(_session,_pane,command)=>{commands.push(command);return true;},typeLine:()=>false,deliverRules:async()=>true,renameAgent:()=>true,closeWorkspace:()=>true,stopSession:()=>true,kill:()=>true,agentPanes:()=>[],foreground:()=>['cursor-agent'],classify:()=>'idle',sleep:async()=>{},now:()=>0,allow:()=>null,record:()=>{},running:()=>{},drop:()=>{},say:line=>said.push(line),log:()=>{}};
 const executed=await executePlan(plan,'morning',host);
-console.log(JSON.stringify({runtime:process.release.name,execArgv:process.execArgv,relativeAvailable:getRelativeDirOps()!==null,commands,said,workspaceCreates,inboxRegisters,dryRun:plan.map(step=>step.text).join('\\n'),ops:plan.filter(step=>step.do?.seat==='worker').map(step=>step.do.do),dropped:executed.dropped,marker:launch?.cursorCommandDeny??null,command:launch?.command,baseline:baseline?.command,recordLine:launch?.recordLine,baselineRecord:baseline?.recordLine}));
+console.log(JSON.stringify({runtime:process.release.name,execArgv:process.execArgv,relativeAvailable:getRelativeDirOps()!==null,commands,said,workspaceCreates,inboxRegisters,dryRun:plan.map(step=>step.text).join('\\n'),ops:plan.filter(step=>step.do?.seat==='worker').map(step=>step.do.do),dropped:executed.dropped,marker:launch?.cursorCommandDeny??null,command:launch?.command,seatTemp:launch?.seatTemp?.path??null,baseline:baseline?.command,recordLine:launch?.recordLine,baselineRecord:baseline?.recordLine}));
 `);
   const output = execFileSync('node', [script, JSON.stringify({ root: w.root, home: w.home, cwd: w.cwd })], {
     cwd: w.root, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: w.home, USERPROFILE: w.home, TMPDIR: process.env.TMPDIR, NODE_ENV: 'test', LC_ALL: 'C', LANG: 'C', TZ: 'UTC' },
   });
-  return { result: JSON.parse(output) as { runtime: string; execArgv: string[]; relativeAvailable: boolean; workspaceCreates: number; inboxRegisters: number; dryRun: string; ops: string[]; commands: string[]; said: string[]; dropped: string[]; marker: string | null; command: string; baseline: string; recordLine: string; baselineRecord: string }, bytes, after: readFileSync(w.config, 'utf8') };
+  return { home: w.home, result: JSON.parse(output) as { runtime: string; execArgv: string[]; relativeAvailable: boolean; workspaceCreates: number; inboxRegisters: number; dryRun: string; ops: string[]; commands: string[]; said: string[]; dropped: string[]; marker: string | null; command: string; seatTemp: string | null; baseline: string; recordLine: string; baselineRecord: string }, bytes, after: readFileSync(w.config, 'utf8') };
 }
 
 for (const mode of ['unset', 'off'] as const) {
   test(`plain Node launches Cursor with policy ${mode} exactly as the existing launch`, () => {
-    const { result, bytes, after } = plainNodeLaunch(mode);
+    const { home, result, bytes, after } = plainNodeLaunch(mode);
     expect(result.runtime).toBe('node');
     expect(result.execArgv).toEqual([]);
     expect(result.relativeAvailable).toBe(false);
     expect(result.marker).toBeNull();
     expect(result.command).toBe(result.baseline);
     expect(result.recordLine).toBe(result.baselineRecord);
-    expect(result.commands).toEqual([result.baseline]);
+    // The pane line is the existing launch behind the seat's own TMPDIR (74ed10d1e), nothing else.
+    expect(result.seatTemp).toStartWith(join(home, '.config', 'team', 'seat-tmp') + '/');
+    expect(result.commands).toEqual([`TMPDIR=${shellQuote(result.seatTemp!)} ${result.baseline}`]);
     expect(result.workspaceCreates).toBe(1);
     expect(result.inboxRegisters).toBe(1);
     expect(result.dropped, JSON.stringify(result)).toEqual([]);

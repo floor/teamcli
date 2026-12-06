@@ -84,7 +84,7 @@ its own seat. The operator's lever is `team hold`, not a pause.
 | a run with no terminal | nothing: `team pause: only the owner or the orchestrator runs this, from a terminal outside herdr or its own seat` |
 | any other seat, or an agent-run CLI | nothing: `team pause: only the owner or the orchestrator pauses the team; this call is <caller>` |
 | the orchestrator's seat, when the state records no pane for it | nothing: `team pause: no pane is recorded for seat <name> in this session: a lead stops that seat and runs \`team up\`` |
-| the same seat on a pane the state doesn't record for it | nothing: `team pause: the state records pane <recorded> for seat <name> in this session, not the pane this call is on: a lead stops the team and starts it again (\`team down\`, then \`team up\`)` |
+| the same seat on a pane the state doesn't record for it | nothing: `team pause: the state records pane <recorded> for seat <name> in this session, not the pane this call is on: a lead stops the team and starts it again (\`team down\`, then \`team up\`; \`team down --abandon\` first where that stop leaves the seat)` |
 
 ## Flags
 
@@ -129,7 +129,7 @@ A client with no terminal that the owner signed a **developer** bundle grant for
 | `team pause: only the owner or the orchestrator runs this, from a terminal outside herdr or its own seat` | 1 |
 | `team pause: only the owner or the orchestrator pauses the team; this call is <caller>` | 1 |
 | `team pause: no pane is recorded for seat <name> in this session: a lead stops that seat and runs \`team up\`` | 1 |
-| `team pause: the state records pane <recorded> for seat <name> in this session, not the pane this call is on: a lead stops the team and starts it again (\`team down\`, then \`team up\`)` | 1 |
+| `team pause: the state records pane <recorded> for seat <name> in this session, not the pane this call is on: a lead stops the team and starts it again (\`team down\`, then \`team up\`; \`team down --abandon\` first where that stop leaves the seat)` | 1 |
 | `team pause: already paused: <pause line>` (team-wide) | 1 |
 | `team pause: already paused: <seat> (<pause line>)` | 1 |
 | `team pause: <why the state or the registry could not be read or written>` | 1 |

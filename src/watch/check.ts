@@ -15,13 +15,20 @@ import type { LivenessThresholds } from '../settings/inherit.ts';
 import type { Live } from '../status/compare.ts';
 import type { SessionState } from '../state.ts';
 import type { ModelRecipe, RuleDonor } from '../swap/rule.ts';
+import type { LimitState } from '../quota/limit-reset.ts';
 import type { Machine } from './machine.ts';
 import type { Screen } from './screen.ts';
 import type { QueueDepths } from '../queues.ts';
 
 // A report says what is. The model and launcher reports also name the restart; a report never
 // starts a seat. `to` is who can act on it.
-export type Report = { key: string; text: string; to: 'operator' | 'owner' | 'orchestrator' };
+export type Report = {
+  key: string;
+  text: string;
+  to: 'operator' | 'owner' | 'orchestrator';
+  /** A limit-screen notice's reset instant, or null when the screen names no usable reset. */
+  tokenResetAt?: number | null;
+};
 
 // The one exclusive reading of a seat's screen and herdr status: a seat at a permission prompt is
 // never also merely idle. `permission` covers a permission or trust screen; `question` a question
@@ -117,6 +124,8 @@ export type SeatObservation = {
   // The stage the session state records, when it records one. `named` and `ready` mean the
   // seat was running even when this pass sees no agent.
   recorded: 'launched' | 'named' | 'ready' | undefined;
+  /** A missing CLI whose last recorded process belongs to a previous machine boot. */
+  machineRestarted?: true;
   quiet: boolean;
   working: boolean;
   prompt: boolean;
@@ -125,6 +134,9 @@ export type SeatObservation = {
   // Parked or stopped: watched for attention, unsent text and model drift; idle is skipped.
   parked: boolean;
   stopped: boolean;
+  /** Whether a usage wall on the screen still holds (src/quota/limit-reset.ts). Absent: no wall,
+   *  or a pass with nothing to judge it by. */
+  limit?: LimitState;
   // The team's `.agents` folder when this pass records the out-of-tokens mark. Absent, the
   // check reports and writes no mark.
   agentsDir?: string;
@@ -134,6 +146,17 @@ export type SeatObservation = {
   // The dialog's own question, read off the pane when the profile places one: what the seat waits
   // to be asked about, quoted in the report. Null for every other screen.
   dialogText: string | null;
+  // A box that reads as unsent and holds exactly a line TeamCLI typed (src/watch/own-box.ts): its
+  // own leftover, never a person's draft. Absent for every other screen.
+  ownBox?: 'exit' | 'wake' | 'rules';
+  /** First observation of these unchanged, readable input rows, in this watch process. */
+  draftSince?: number;
+  // The seat's settings file does not run the current command guard (src/launch/guard-check.ts):
+  // the sentence for its lead. Absent when it does, or when the caller did not read it.
+  guardProblem?: string;
+  // No agent answers to the seat's name, but its recorded pane is listed unnamed and still runs
+  // the process its launch recorded: the pane lost its host name. Absent otherwise.
+  unnamedPane?: string;
   // The model the seat's screen shows it running, when it has a file seat and the screen says.
   model: { model: string; version: string } | null;
   history: SeatHistory;
@@ -226,6 +249,7 @@ export const CHECK_NAMES = [
   'provider-error',
   'out-of-tokens',
   'unsent',
+  'command-guard',
   'idle',
   'extra',
   'team-idle',

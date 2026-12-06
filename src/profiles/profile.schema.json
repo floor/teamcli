@@ -16,7 +16,8 @@
       "required": ["from", "to"],
       "properties": {
         "from": { "type": "string", "minLength": 1 },
-        "to": { "type": "string", "minLength": 1 }
+        "to": { "type": "string", "minLength": 1 },
+        "also": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[0-9]+(\\.[0-9]+)*$" } }
       }
     },
     "unattended": { "type": "array", "items": { "type": "string", "minLength": 1 } },
@@ -52,7 +53,10 @@
           "additionalProperties": false,
           "required": ["launch_prompt"],
           "description": "A first-message CLI whose launch line takes an initial prompt: the line that points at the seat's rules file rides the launch, never typed. `positional` is a bare trailing prompt; any other value is the option before it.",
-          "properties": { "launch_prompt": { "type": "string", "minLength": 1 } }
+          "properties": {
+            "launch_prompt": { "type": "string", "minLength": 1 },
+            "standing_config": { "type": "string", "minLength": 1, "description": "optional: the CLI's setting for standing instructions. A fresh launch gives it the seat's rules over the app-server's socket, so no first turn is spent on them and they are in no process argument; a launch with a task for its first turn keeps the launch prompt" }
+          }
         }
       ]
     },
@@ -188,6 +192,22 @@
       "type": "array", "minItems": 1,
       "description": "optional: prompts team down --abandon answers so the seat closes fully; keys are only escape, ctrl+c or ctrl+u, never a menu option",
       "items": { "type": "object", "additionalProperties": false, "required": ["all", "keys"], "properties": { "all": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }, "keys": { "type": "array", "minItems": 1, "items": { "enum": ["escape", "ctrl+c", "ctrl+u"] } } } }
+    },
+    "live_effort": {
+      "oneOf": [
+        { "enum": ["native", "none"] },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["versions", "command", "panel", "session_key", "readback"],
+          "properties": {
+            "versions": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+            "command": { "type": "string", "pattern": "^/[a-z][a-z-]+$" },
+            "panel": { "type": "string", "minLength": 1 },
+            "session_key": { "type": "string", "pattern": "^[a-z]$" },
+            "readback": { "type": "string", "minLength": 1 }
+          }
+        }
+      ]
     },
     "typed_wake": {
       "enum": ["screen"],
@@ -548,6 +568,7 @@
       "required": ["rules", "tested"],
       "description": "A vendor's own notice — an update screen, for one. Never answered, and never a reading without a record: the `tested` range is the version the capture was taken on, and the loader requires it. The list form is refused.",
       "properties": {
+        "reason": { "type": "string", "minLength": 1, "pattern": "\\S" },
         "ignore_case": {
           "type": "boolean",
           "description": "Ignore ASCII case only: each letter matches its other case; no other character folds. The flag reaches every rule of the stage, the exceptions written beside a match included."
@@ -604,7 +625,7 @@
         {
           "if": {
             "required": ["at_composer"],
-            "properties": { "at_composer": { "const": true } }
+            "properties": { "at_composer": { "enum": [true, "empty"] } }
           },
           "then": {
             "anyOf": [{ "required": ["any"] }, { "required": ["all"] }],
@@ -631,7 +652,7 @@
         "below_last_rule": { "type": "string", "maxLength": 200 },
         "without_rule": { "type": "boolean" },
         "live": { "type": "boolean", "description": "an any/all rule read on the live region alone: the composer's own rows and the newest turn above them, never a turn the window has scrolled past" },
-        "at_composer": { "type": "boolean", "description": "an any/all rule read on the block of rows directly above the composer alone: blanks are skipped, every non-blank row of the block must match the rule, and the block ends at the first row that does not (or at the profile's turn_end). A composer that cannot be read leaves the whole window to the rule, so a wall already held stays held" },
+        "at_composer": { "enum": [true, false, "empty"], "description": "Read an any/all rule directly above the composer. The empty form requires a readable idle box. The true form falls back to the whole window if the composer cannot be read." },
         "none_after": {
           "type": "object",
           "additionalProperties": false,
@@ -776,7 +797,7 @@
           ]
         },
         "status_below": {
-          "description": "Where the status row must sit, declared only for a CLI whose captures show the pane drawing a workspace line under it. The line directly under the row must match `line` and be the pane's last non-blank one, and the `  →` input row must sit above the row within the distance the captures show; a grammar line anywhere else is ordinary text. A row matching `except` keeps its grammar-only reading, wherever it is — the reading it had before this field existed. A bare string is `line` with no exemption.",
+          "description": "Where the status row must sit, declared only for a CLI whose captures show the pane drawing a workspace line under it. The line directly under the row must match `line` and be the pane's last non-blank one, and the `  →` input row must sit above the row within the distance the captures show; a grammar line anywhere else is ordinary text. A row matching `except` keeps its grammar-only reading, wherever it is — the reading it had before this field existed. A row matching `last` may instead be the pane's last non-blank line, with the input row at the same distance above it. A bare string is `line` with no exemption.",
           "oneOf": [
             { "$ref": "#/$defs/patternString" },
             {
@@ -785,7 +806,8 @@
               "required": ["line"],
               "properties": {
                 "line": { "$ref": "#/$defs/patternString" },
-                "except": { "$ref": "#/$defs/patternString" }
+                "except": { "$ref": "#/$defs/patternString" },
+                "last": { "$ref": "#/$defs/patternString" }
               }
             }
           ]
@@ -811,6 +833,16 @@
           "description": "The foregrounds a CLI draws its rotating hints in, as SGR parameter lists (`90`, `38;5;244`, `38;2;103;108;116`), measured off a capture. An input row whose visible text past the prompt is exactly one of these colours is the empty box, with no faint attribute needed (Muse 1.4.14's rotating hint). Only a measured colour is declared — an undeclared one keeps the row text. Requires placeholder_style: dim."
         },
         "footers": { "type": "array", "items": { "$ref": "#/$defs/patternString" }, "minItems": 1 },
+        "footer_panel": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["row", "status"],
+          "description": "An optional panel between the composer and the status footer. At least one matching row must sit between matching frame rules, followed immediately by the status row.",
+          "properties": {
+            "row": { "$ref": "#/$defs/patternString" },
+            "status": { "$ref": "#/$defs/patternString" }
+          }
+        },
         "fold": { "$ref": "#/$defs/patternString" },
         "wrap": {
           "type": "object",
@@ -869,6 +901,7 @@
         { "if": { "properties": { "mode": { "const": "status-then-one" } }, "required": ["mode"] }, "then": { "required": ["status_line", "fallback"] } },
         { "if": { "properties": { "mode": { "const": "two-rules-footer-below" } }, "required": ["mode"] }, "then": { "required": ["rule", "footers"] } },
         { "if": { "required": ["ignore_case"] }, "then": { "properties": { "mode": { "const": "two-rules-footer-below" } } } },
+        { "if": { "required": ["footer_panel"] }, "then": { "properties": { "mode": { "const": "two-rules-footer-below" } } } },
         { "if": { "required": ["status_below"] }, "then": { "properties": { "mode": { "enum": ["status-last", "status-then-one"] } } } },
         { "if": { "required": ["status"] }, "then": { "properties": { "mode": { "const": "box-to-rule" } } } },
         { "if": { "required": ["border"] }, "then": { "properties": { "mode": { "enum": ["status-last", "status-then-one"] } } } },

@@ -107,15 +107,15 @@ describe('a terminal on a pinned machine is not the owner', () => {
       expect(io.err + io.out).not.toContain('dev mode continues');
       expect(existsSync(join(root, '.agents', 'team.yaml'))).toBe(false);
     }
-    // The same agent on a machine that is not pinned: dev mode folds the gate, as before.
+    // The same unplaced agent also lacks authority on a machine with a local owner.
     const home = tempHome('init-local');
     const root = join(home, 'code', 'fresh');
     mkdirSync(root, { recursive: true });
     execFileSync('git', ['init', '-q'], { cwd: root, stdio: 'ignore' });
     const io = testIo(root, { kind: 'unplaced', reason: 'it is run by an agent (claude) outside herdr' });
     io.env = { TEAMCLI_DEV_MODE: '1' };
-    await runInit([], io, home, undefined, { loggedIn: () => true, now: () => NOW });
-    expect(io.err + io.out).toContain('dev mode continues');
+    expect(await runInit([], io, home, undefined, { loggedIn: () => true, now: () => NOW })).toBe(1);
+    expect(io.err + io.out).not.toContain('dev mode continues');
   });
 });
 

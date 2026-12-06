@@ -19,6 +19,7 @@ import { CLAUDE_IDLE, gitEnv, testIo, recordRenames } from './helpers.ts';
 
 const NOW = new Date('2026-10-20T11:00:00Z');
 const OWNER = { kind: 'owner' as const };
+const REPAIR = '  repair: use a tested CLI version, or capture its ready screen and update the CLI profile with a fixture before retrying\n';
 /** The closest captured screen for an AGY 1.4.3 install: the 1.4.2 idle capture, which reads
  *  as idle, so the relaunch reaches ready in the synthetic world. */
 const AGY_IDLE = readFileSync(join(import.meta.dir, 'fixtures/antigravity/1.4.2/idle.txt'), 'utf8');
@@ -44,7 +45,7 @@ beforeEach(() => {
   home = join(base, 'home');
   lobby = join(home, '.config', 'team', 'lobby');
   mkdirSync(dir, { recursive: true });
-  mkdirSync(lobby, { recursive: true });
+  mkdirSync(lobby, { recursive: true, mode: 0o700 });
   chmodSync(lobby, 0o700);
   git(base, 'init', '-q', '--bare', '-b', 'main', join(base, 'remote.git'));
   git(root, 'init', '-q', '-b', 'main');
@@ -262,7 +263,7 @@ describe('AGY 1.4.3 and dev mode', () => {
     expect(code).toBe(1);
     expect(io.err).toBe(
       'team reload: worker: agy 1.4.3 is newer than the tested 1.2.16 to 1.4.2; '
-      + 'its ready screen may not be recognised, so nothing closed\n',
+      + 'its ready screen may not be recognised, so nothing closed\n' + REPAIR,
     );
     expect(closed).toEqual([]);
     expect(commands).toEqual([]);
@@ -338,7 +339,7 @@ describe('AGY 1.4.3 and dev mode', () => {
       io.env = { TEAMCLI_DEV_MODE: '1' };
       const code = await runReload(['worker'], io, { ...sources, version: () => scenario.printed });
       expect(code).toBe(1);
-      expect(io.err).toBe(`team reload: ${scenario.said}\n`);
+      expect(io.err).toBe(`team reload: ${scenario.said}\n${REPAIR}`);
       expect(closed).toEqual([]);
       expect(commands).toEqual([]);
       expect(logText()).toBe('');

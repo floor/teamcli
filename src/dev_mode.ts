@@ -77,6 +77,7 @@ import {
   type DevelopmentMode,
   type DevelopmentModeRead,
 } from './development_mode.ts';
+import { getAgent } from './registry/agents.ts';
 import { byName, ofTeam, projectIdOf } from './registry/projects.ts';
 import { readTeams, teamIdOf } from './registry/teams.ts';
 
@@ -109,6 +110,12 @@ function chainFor(context: DevModeContext & { home: string }): ReturnType<typeof
     },
     { ...(context.now ? { now: context.now } : {}), upToLevel: 'team' },
   );
+}
+
+/** The explicit machine switch, without falling back to policy or the environment. */
+export function machineLocalFast(home: string): DevModeRun | null {
+  const state = machineRun(readDevelopmentMode(home), null, false);
+  return state?.by === 'machine' ? state : null;
 }
 
 /** An expired `dev-mode` declaration: what the gate fell back to `off` from, and where. */
@@ -413,6 +420,36 @@ export function ownerSubjectProof(
   return roleAtTarget(caller, options) ?? roleElsewhere(io, options);
 }
 
+/** The placed lead of one registered team that can act at the target. */
+export function placedDevLead(
+  io: Pick<Io, 'env' | 'stdinIsTTY' | 'caller' | 'callerSources'>,
+  home: string,
+  scope: (root: string, entity: string | null) => boolean,
+): (DevModeOwnerProof & { entity: string | null; agent: string }) | null {
+  try {
+    let found: (DevModeOwnerProof & { entity: string | null; agent: string }) | null = null;
+    for (const record of Object.values(readTeams(home))) {
+      if (record.lifecycle !== 'running' || !scope(record.root, record.entity)) continue;
+      const caller = callerOf(io, record.session);
+      if (caller.kind !== 'seat' || caller.session !== record.session) continue;
+      const entry = record.roster.find((seat) => seat.seat === caller.name);
+      const agent = entry === undefined ? null : getAgent(home, entry.agent);
+      if (agent?.lifecycle !== 'running' || agent.reach.team !== record.id || agent.reach.seat !== caller.name
+        || agent.reach.session !== caller.session || agent.reach.pane !== caller.pane) continue;
+      const loaded = readTeamConfig(record.root, { home });
+      if (!loaded.ok || loaded.root !== record.root || loaded.team.session !== record.session
+        || loaded.team.entity !== record.entity) continue;
+      const proof = roleAtTarget(caller, { team: loaded.team, dir: dirname(loaded.path) });
+      if (proof?.role !== 'lead') continue;
+      if (found !== null) return null;
+      found = { ...proof, entity: record.entity, agent: agent.id };
+    }
+    return found;
+  } catch {
+    return null;
+  }
+}
+
 /** The result of asking whether dev mode admits this caller to an owner-only gate. */
 export type DevModeOwnerLift = {
   lifted: boolean;
@@ -439,7 +476,6 @@ export const OWNER_RESERVED_GATES: readonly { command: string; gate: string }[] 
   { command: 'remove', gate: 'abandon-seat' },
   { command: 'down', gate: 'abandon-team' },
   { command: 'add', gate: 'restore-seat' },
-  { command: 'forget', gate: 'forget' },
   { command: 'grant', gate: 'grant' },
   { command: 'delegate', gate: 'delegate' },
   { command: 'revoke', gate: 'revoke' },
@@ -450,6 +486,23 @@ export const OWNER_RESERVED_GATES: readonly { command: string; gate: string }[] 
 export function ownerReservedGate(command: string, gate: string | undefined): boolean {
   if (gate === undefined) return false;
   return OWNER_RESERVED_GATES.some((row) => row.command === command && row.gate === gate);
+}
+
+function ownerGateDevMode(
+  io: Pick<Io, 'env'>,
+  context: DevModeContext,
+  command: string,
+  gate: string | undefined,
+): DevModeRun {
+  const state = devModeStateAt(io, context);
+  if ((command === 'config' && gate === 'record')
+    || (command === 'daemon' && gate === 'restart' && state.by === 'machine')
+    || queueRecoveryGate(command, gate)) return state;
+  return withoutPinnedMachine(state, context.home);
+}
+
+function queueRecoveryGate(command: string, gate: string | undefined): boolean {
+  return command === 'queues' && (gate === 'prove' || gate === 'activate');
 }
 
 /**
@@ -493,14 +546,24 @@ export function devModeOwnerLift(
   // Owner-reserved actions refuse every caller but the owner. That answer is not a warning:
   // dev mode is not consulted, and nothing is written.
   if (ownerReservedGate(options.command, options.gate)) return NO_LIFT(caller);
-  const state = devModeState(io, {
+  // A team's own record (its rules, seats, labels and launch lines) belongs to the team, on every
+  // machine (owner, 2026-11-27: "there is no reason I should sign a card"). So the `record` gate of
+  // `team config` keeps dev mode on a machine pinned from another one, for the placed lead the
+  // proof below still requires. A daemon restart on a pinned machine requires the verified
+  // machine switch and may only restart the retained unit. `trust` stays reserved above.
+  const stateContext = {
     ...(options.home !== undefined ? { home: options.home } : {}),
     team: options.team,
     root: options.root,
     ...(options.now !== undefined ? { now: options.now } : {}),
-  });
+  };
+  const state = ownerGateDevMode(io, stateContext, options.command, options.gate);
   if (!state.on) return NO_LIFT(caller);
-  const proof = ownerSubjectProof(io, options);
+  // On a pinned host only this root's own placed lead may restore its existing delivery.
+  // Cross-team admission and the other queue switches keep their existing owner boundary.
+  const proof = queueRecoveryGate(options.command, options.gate) && ownerMachinePinned(options.home)
+    ? roleAtTarget(caller, options)
+    : ownerSubjectProof(io, options);
   if (proof === null) return NO_LIFT(caller);
   // The operator's admission is the policy's to give, gate by gate: a site that did not ask,
   // a chain that cannot be read, and the `lead` default all fail closed, and no other route
@@ -551,11 +614,11 @@ export function devModeOwnerLiftAtCwd(
       if (options.home === undefined) return null;
       const root = findRoot(io.cwd);
       if (root === null) return null;
-      const early = devModeState(io, {
+      const early = ownerGateDevMode(io, {
         home: options.home,
         root,
         ...(options.now !== undefined ? { now: options.now } : {}),
-      });
+      }, options.command, options.gate);
       if (!early.on) return null;
     }
   }

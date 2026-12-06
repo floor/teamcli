@@ -6,7 +6,7 @@ import { compare, describe, fingerprints } from './approve/fingerprint.ts';
 import { anotherPaneRefusal, callerOf, callerVerdict, describeCaller, noPaneRefusal, standingOf, type Caller } from './caller.ts';
 import { ORDINARY_SECTIONS } from './delegate.ts';
 import { devModeFileApproval, type DevModeRun } from './dev_mode.ts';
-import { declaredRoots } from './entities.ts';
+import { declaredRoots, entityProjectsRoot, noDeclaredProjectScopes } from './entities.ts';
 import { readTeamConfig } from './file/team-config.ts';
 import type { GrantScope, LoadResult } from './file/types.ts';
 import type { Io } from './io.ts';
@@ -46,13 +46,17 @@ export function grantsDir(home: string = homedir()): string {
  * each file a plain one — a symbolic link anywhere is skipped rather than followed — and the
  * file must parse to a mapping. What each reader makes of the record's own fields is its own.
  */
-export function readGrantRecords(home: string = homedir()): { stem: string; record: Record<string, unknown> }[] {
+export function readGrantRecords(home: string = homedir(), options: { strict?: boolean } = {}): { stem: string; record: Record<string, unknown> }[] {
   const homeResolved = resolve(home);
   for (const dir of [homeResolved, join(homeResolved, '.config'), join(homeResolved, '.config', 'team'), grantsDir(homeResolved)]) {
     try {
       const stat = lstatSync(dir);
-      if (stat.isSymbolicLink() || !stat.isDirectory()) return [];
-    } catch {
+      if (stat.isSymbolicLink() || !stat.isDirectory()) {
+        if (options.strict) throw new Error('the grant store is not in real directories');
+        return [];
+      }
+    } catch (error) {
+      if (options.strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       return [];
     }
   }
@@ -60,7 +64,8 @@ export function readGrantRecords(home: string = homedir()): { stem: string; reco
   let entries: string[];
   try {
     entries = readdirSync(folder).sort();
-  } catch {
+  } catch (error) {
+    if (options.strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     return [];
   }
   const out: { stem: string; record: Record<string, unknown> }[] = [];
@@ -69,13 +74,20 @@ export function readGrantRecords(home: string = homedir()): { stem: string; reco
     const full = join(folder, entry);
     try {
       const stat = lstatSync(full);
-      if (stat.isSymbolicLink() || !stat.isFile()) continue;
+      if (stat.isSymbolicLink() || !stat.isFile()) {
+        if (options.strict) throw new Error('a grant record is not a regular file');
+        continue;
+      }
       // A record replaced under this reader can parse as a torn prefix on the first read: the
       // retry reads the settled file once more, so a transient failure never drops a grant.
       const parsed = readParsed(full, (text) => (entry.endsWith('.json') ? JSON.parse(text) : toValue(parseYaml(text))));
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        if (options.strict) throw new Error('a grant record is not a map');
+        continue;
+      }
       out.push({ stem: entry.replace(/\.(?:yaml|yml|json)$/, ''), record: parsed as Record<string, unknown> });
     } catch {
+      if (options.strict) throw new Error(`the grant record ${full} could not be read as a regular map`);
       continue;
     }
   }
@@ -347,6 +359,38 @@ function pathUnderGranted(grantedRaw: string, root: string, cwd: string, home: s
     }
   }
   return true;
+}
+
+function entityGrantRoots(home: string, entity: string | null): string[] | null {
+  const projects = entityProjectsRoot(home, entity);
+  if (!projects.ok) return null;
+  const roots = entity === null ? [] : [...(declaredRoots(home).get(entity) ?? [])];
+  if (projects.root !== null) roots.push(projects.root);
+  return roots;
+}
+
+/** The read-only snapshot of declared roots an owner may sign for an entity. */
+export function placedGrantRoots(home: string, entity: string): string[] {
+  return [...new Set((entityGrantRoots(home, entity) ?? [])
+    .map(scope => scope.startsWith('~/') ? resolve(home, scope.slice(2)) : scope)
+    .filter(scope => scope.startsWith('/') && pathUnderGranted(scope, scope, scope, home)))].sort();
+}
+
+/** A signed entity grant has no fallback to a sibling folder or a root added after it was signed. */
+export function declaredGrantPathAllowed(home: string, entity: string, root: string, cwd: string, signed: readonly string[]): boolean {
+  return placedGrantRoots(home, entity).some(scope => pathUnderGranted(scope, root, cwd, home))
+    && signed.some(scope => pathUnderGranted(scope, root, cwd, home));
+}
+
+/** Bound a team move or fresh creation to its entity, or to the same registered checkout
+ * parent on a host that has no root declarations. This proves paths, never a caller. */
+export function teamDevPathAllowed(home: string, entity: string | null, root: string, cwd: string, prior: string): boolean {
+  const roots = entityGrantRoots(home, entity);
+  if (roots === null) return false;
+  if (roots.length > 0) return roots.some((scope) => pathUnderGranted(scope, root, cwd, home));
+  const parent = dirname(prior);
+  return prior !== root && dirname(root) === parent && noDeclaredProjectScopes(home)
+    && pathUnderGranted(parent, root, cwd, home);
 }
 
 /**

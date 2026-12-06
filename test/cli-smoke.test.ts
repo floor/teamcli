@@ -46,15 +46,19 @@ const allCommandNames = Array.from(
  * state, require live tmux/herdr panes or network/Keychain access, or run long-lived daemons.
  */
 export const EXCUSED_SIDE_EFFECT_COMMANDS: Record<string, string> = {
+  alarms: 'export marks the machine outbox read, and pull reads another machine over ssh; a cold run would reach the network',
+  'remote-main': 'allow records an owner request, and send, reply, export and ack are run over ssh by another machine of the entity',
   git: 'runs git against GitHub with the entity\'s token from the keychain; a cold run would reach the network',
   gh: 'runs the gh CLI against GitHub with the entity\'s token from the keychain; a cold run would reach the network',
   ack: "writes one signed read receipt into the addressee's folder",
+  events: 'keeps its retained index in the state folder, and its lines are NDJSON rather than one schema document',
   ping: 'sends one message per seat through team send and waits for the read receipts',
   analyse: 'reads a project only after an owner-signed analyser is named; the cold smoke fixture names none, so it cannot produce the team.analyse report',
   show: "prints one message record from the addressee's folder and writes a signed read receipt",
   approvals: 'lists or revokes owner-seat always rules under the owner home',
   forget: 'removes a team registry record from the owner home',
   fallback: "lists the project's finished fallback episodes and, with --apply, retires them and reclaims stale lock folders; its --json output has no registered schema",
+  wait: 'records a CI wait in the machine folder and starts a detached watcher that reads GitHub; it has no --json output',
   waits: 'lists the signed records a seat or a lead still waits on, read-only across every registered transport tree; its --json output has no registered schema',
   batch: 'records several owner-seat actions as one request, or runs a batch the owner seat already signed',
   answer: 'types an answer into a live herdr pane dialog',

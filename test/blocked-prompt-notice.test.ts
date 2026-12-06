@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
+import { verifiedOf } from '../src/approve/approval.ts';
 import { daemonLockPath } from '../src/daemon/paths.ts';
 import { writeDaemonState } from '../src/daemon/state.ts';
 import { holdClimb, HELD_CLIMB_STALE_MS, hostedClimbTakes, loadHeldClimbs, releaseHeldClimb, runWatch, screenExcerpt, supersededClimbs } from '../src/commands/watch.ts';
@@ -18,6 +19,7 @@ import { emptySession, updateState } from '../src/state.ts';
 import type { Live } from '../src/status/compare.ts';
 import { forgetIdleEpisodes } from '../src/watch/dispatch.ts';
 import { unreadMachine } from '../src/watch/machine.ts';
+import { readPending } from '../src/send/pending.ts';
 import {
   createSeatStatusEngine,
   PROMPT_REMINDER_MS,
@@ -26,8 +28,10 @@ import {
 } from '../src/watch/status-events.ts';
 import { withHostedLoop } from './helpers/hosted-watch.ts';
 import { owner, world } from './send-native-fixtures.ts';
+import { codexChoiceFrame } from './helpers/codex-limit-choice.ts';
 
 const GROK_PERMISSION = readFileSync(join(import.meta.dir, 'fixtures', 'grok', '1.0.77', 'permission.txt'), 'utf8');
+const GROK_PRIVACY = readFileSync(join(import.meta.dir, 'fixtures', 'grok', 'help-improve-idle.txt'), 'utf8');
 const MIN = 60_000;
 
 const cleanups: (() => void)[] = [];
@@ -225,27 +229,47 @@ test('the lead\'s own prompt climbs at once and is never reminded', async () => 
   expect(climbs.filter((climb) => climb.id.startsWith('evt-prompt-remind-'))).toHaveLength(0);
 });
 
-test('a hosted watch tells the lead a grok seat waits at its command approval, with the screen, once', async () => {
+test.each([
+  { cli: 'grok', prompt: 'command approval', screen: GROK_PERMISSION, status: 'blocked', off: [] as string[], notice: 'gravel waits at a permission prompt', excerpt: 'Yes, proceed' },
+  { cli: 'grok', prompt: 'privacy banner', screen: GROK_PRIVACY, status: 'idle', off: [] as string[], notice: 'answer Opt out via /privacy and verify the ● Opt out row', excerpt: 'Help improve Grok' },
+  // The watch never types: Codex's rate-limit model chooser is one notice to the lead, naming the
+  // answer it recommends, whatever herdr calls the seat, and whichever of the two limit checks a
+  // file may turn off (provider-error, out-of-tokens) its approved record turns off.
+  ...[[], ['provider-error'], ['out-of-tokens']].flatMap((off) => ['blocked', 'idle'].map((status) => ({
+    cli: 'codex', prompt: `rate-limit model chooser (${[status, ...off.map((name) => `${name} off`)].join(', ')})`, screen: codexChoiceFrame(1), status, off,
+    notice: 'gravel waits at Codex\'s "Approaching rate limits" model chooser, and the watch does not answer it; recommended answer: 2. Keep current model',
+    excerpt: '2. Keep current model',
+  }))),
+])('a hosted watch tells the lead about its $cli $prompt once, with the screen and no input', async ({ cli, screen, status, off, notice, excerpt }) => {
   const when = new Date('2026-11-14T18:18:00.000Z');
-  const made = world(null, [{ name: 'gravel', role: 'implementer', cli: 'grok', launch: 'grok' }]);
+  const made = world(null, [{ name: 'gravel', role: 'implementer', cli, launch: cli }]);
   cleanups.push(made.cleanup);
+  // A check is off only under an approved record: the file names it, and the standing is verified.
+  const teamPath = join(made.dir, 'team.yaml');
+  if (off.length > 0) {
+    writeFileSync(teamPath, `${readFileSync(teamPath, 'utf8')}watch:\n  checks:\n${off.map((name) => `    ${name}: off\n`).join('')}`);
+  }
+  const written = validateTeamFile(readFileSync(teamPath, 'utf8'));
+  if (!written.ok) throw new Error(JSON.stringify(written.errors));
+  expect(written.team.watch.checks).toEqual(off);
+  const standing = off.length > 0 ? verifiedOf(written.team, teamPath, made.root, when) : ({ kind: 'none' } as const);
   updateState(made.dir, (state) => {
     const session = (state.sessions.acme ??= emptySession());
     session.seats.gravel = {
       stage: 'ready',
-      cli: 'grok',
+      cli,
       pane: 'pane-gravel',
       last_active: when.toISOString(),
-      launched: { shell: 31, cli: [32] },
+      launched: { shell: 31, cli: [32], cli_start: [11] },
     };
   });
   const live: Live = {
     running: true,
-    agents: [{ name: 'gravel', agent: 'grok', pane: 'pane-gravel', workspace: 'gravel', status: 'blocked', cwd: made.root }],
+    agents: [{ name: 'gravel', agent: cli, pane: 'pane-gravel', workspace: 'gravel', status, cwd: made.root }],
     workspaces: [],
-    screens: { 'pane-gravel': GROK_PERMISSION },
+    screens: { 'pane-gravel': screen },
     processes: { 'pane-gravel': { shell: 31, foreground: [32] } },
-    foreground: { 'pane-gravel': ['grok'] },
+    foreground: { 'pane-gravel': [cli] },
   };
   forgetIdleEpisodes();
   writeDaemonState(made.home, {
@@ -263,22 +287,36 @@ test('a hosted watch tells the lead a grok seat waits at its command approval, w
   });
   mkdirSync(dirname(daemonLockPath(made.home)), { recursive: true });
   writeFileSync(daemonLockPath(made.home), `${String(process.pid)}\n`);
+  const keys: string[] = [];
+  const leadDrops = join(made.dir, 'send-drops', 'acme', 'lead');
   const run = async (): Promise<number> => {
     const io = owner(made.root);
     return runWatch([], io, withHostedLoop({
       live: () => live,
       machine: () => unreadMachine(),
-      standing: () => ({ kind: 'none' }),
+      standing: () => standing,
       readChecks: () => [],
       screen: () => null,
       status: () => null,
       foreground: () => null,
-      typeText: () => false,
-      pressEnter: () => false,
+      typeText: () => { keys.push('text'); return false; },
+      pressEnter: () => { keys.push('enter'); return false; },
+      sendKey: (_pane, key) => { keys.push(key); return false; },
+      typedWake: async () => { keys.push('wake'); return { delivered: false, why: 'test' } as never; },
+      clearWakeLine: async () => { keys.push('clear'); return false as never; },
       sleep: async () => {},
       notify: () => {},
       now: () => when,
-      wait: async () => false,
+      async wait() {
+        // The cycle completes before a notice delivers. Keep this synthetic host alive until
+        // the worker finishes the drop, then end it before checking the record.
+        const deadline = performance.now() + 3000;
+        while (!readPending(leadDrops).some((entry) => entry.id.startsWith('blocked-episode-gravel-'))) {
+          if (performance.now() >= deadline) throw new Error('the hosted notice did not reach the lead');
+          await Bun.sleep(10);
+        }
+        return false;
+      },
       alive: () => false,
       pid: 1,
       home: made.home,
@@ -288,15 +326,20 @@ test('a hosted watch tells the lead a grok seat waits at its command approval, w
   };
   expect(await run()).toBe(0);
   forgetIdleEpisodes();
-  const leadDrops = join(made.dir, 'send-drops', 'acme', 'lead');
   const notices = existsSync(leadDrops)
     ? readdirSync(leadDrops).filter((name) => name.startsWith('blocked-episode-gravel-') && !name.includes('.'))
     : [];
   expect(notices).toHaveLength(1);
-  const body = readFileSync(join(leadDrops, notices[0] as string), 'utf8');
-  expect(body).toContain('gravel waits at a permission prompt');
+  const body = (JSON.parse(readFileSync(join(leadDrops, notices[0] as string), 'utf8')) as { payload: { body: string } }).payload.body;
+  expect(body).toContain(notice);
   expect(body).toContain('On its screen:');
-  expect(body).toContain('Yes, proceed');
+  expect(body).toContain(excerpt);
+  expect(keys).toEqual([]);
+  // One trouble, one message: no other notice about the seat reached the lead.
+  const others = existsSync(leadDrops)
+    ? readdirSync(leadDrops).filter((name) => !name.includes('.') && readFileSync(join(leadDrops, name), 'utf8').includes('gravel'))
+    : [];
+  expect(others).toEqual(notices);
 });
 
 test('a taken climb is held on disk until it is sent, so a restarted daemon still sends it', () => {

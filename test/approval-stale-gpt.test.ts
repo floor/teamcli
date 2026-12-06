@@ -136,7 +136,7 @@ test('[changed] config JSON gives no explanation and leaves the gate list alone'
   expect(Object.hasOwn(doc, 'approval_differences')).toBe(false);
   expect(differences(current())).toEqual([LIMITS_CHANGED]);
 });
-test('[changed] a legacy session-default write draws no approval advice', async () => {
+test('[changed] unsetting the canonical session draws no approval advice', async () => {
   const text = TWO.replace('project: beacon\n', 'project: beacon\nentity: lab\nsession: beacon\n');
   approve(text); registry();
   const io = testIo(root, owner);
@@ -146,11 +146,7 @@ test('[changed] a legacy session-default write draws no approval advice', async 
   expect(io.out).not.toContain('new default session');
   expect(io.out).not.toContain(REPAIR);
   expect(io.out).not.toMatch(OLD_ADVICE);
-  const gate = differences(current());
-  expect(gate).toHaveLength(1);
-  expect(gate[0]).toContain('new default session');
-  expect(gate[0]).toContain('to keep the old one');
-  expect(gate[0]).not.toMatch(OLD_ADVICE);
+  expect(differences(current())).toEqual([]);
 });
 test('[changed] migrate distinguishes unchanged content from a signature that no longer verifies', async () => {
   approve(TWO);

@@ -28,6 +28,7 @@ import { emptySession, LOG_FILE, updateState } from '../src/state.ts';
 import { keyOf } from '../src/store/keys.ts';
 import { claudeBox, gitEnv, testIo } from './helpers.ts';
 import { readScreen } from '../src/watch/screen.ts';
+import { stopIoFor } from './helpers/stop-io.ts';
 
 const made: string[] = [];
 const realTmp = process.env.TMPDIR;
@@ -218,6 +219,7 @@ function downSourcesOf(w: World, now: () => Date, running = true): { sources: Do
     stopSession(session) { stopped.push(session); return true; },
     deleteSession: () => true,
     kill: () => true,
+    stopIo: stopIoFor(() => join(tmpdir(), 'no-team-record'), { running: (pane) => live, end: (pane) => { live = false; } }),
     sleep: async () => {},
     now,
   };
@@ -279,7 +281,8 @@ describe('request, owner-seat answer, execute, then the client stops the team', 
     expect(run.err).toContain('key isolation: enforced against team panes');
     expect(run.code, run.err + run.out).toBe(0);
     expect(run.closed).toEqual(['lead-ws']);
-    expect(run.typed.length).toBeGreaterThan(0);
+    // The stop types nothing: the lead's CLI is signalled and its pane closes.
+    expect(run.typed).toEqual([]);
     expect(run.log).toContain(`client-down-authorized: grant ${g.grantId} client grok-bot team docs root ${w.docs}`);
     expect(run.log).toContain('lead: stopped');
     // Never a prompt: nothing waited for a key, and the grant was the whole of the admission.

@@ -1,3 +1,4 @@
+import { finishReadSteps } from '../file/read-steps.ts';
 import { copyFor } from '../queue/handover.ts';
 import { isStampedPayload } from '../send/record.ts';
 // `team messages`: verify a record that is already waiting, publish the read receipt that proves
@@ -27,7 +28,7 @@ import { raiseRefusalEvent } from '../bus/refusals.ts';
 import { describeCaller, judgeCallerIn, type Caller } from '../caller.ts';
 import { runClientMessages } from '../client/inbox.ts';
 import { isNoRepository, withoutFileOffer } from '../file/load.ts';
-import { readTeamConfig } from '../file/team-config.ts';
+import { readTeamConfigForMail } from '../file/team-config.ts';
 import type { Command, Io } from '../io.ts';
 import { currentClaimIn } from '../mcp/inbox.ts';
 import { isGeneralBriefRecord, type CurrentBriefClaim } from '../launch/general-brief.ts';
@@ -75,7 +76,7 @@ import {
   type SignedRecord,
 } from '../send/record.ts';
 import { publishRecordRead } from '../send/read-receipt.ts';
-import { attributedBody, attributeSenderClaim, senderReading, type SenderAttribution } from '../send/sender-claim.ts';
+import { attributedBody, attributeSenderClaim, copySender, senderReading, type SenderAttribution } from '../send/sender-claim.ts';
 import { seatDropDir, seatMailParts, sessionMailDir, type MailTree } from '../queue/mail-tree.ts';
 
 export const USAGE = `Usage: team messages [--json]
@@ -149,11 +150,13 @@ export function recordDir(root: string, session: string, seat: string): string {
 }
 
 /** One candidate file: a signed record in the transport tree, or a legacy message file. */
-type Candidate = {
+export type Candidate = {
   store: 'record' | 'legacy';
   seat: string;
   id: string;
   path: string;
+  receiptHint?: boolean;
+  mtimeMs?: number;
   /** The session directory the record was found under (records only). */
   session?: string;
   /** The mail tree the record was found in (records only; src/queue/mail-tree.ts). */
@@ -236,23 +239,46 @@ export function legacyReceiptMatches(path: string, seat: string, id: string, roo
   return verifyDomain(RECEIPT_DOMAIN, payload as Json, parsed.signature, key);
 }
 
+function mailCandidateFields(path: string, names: ReadonlySet<string> | null, id: string): Pick<Candidate, 'receiptHint' | 'mtimeMs'> | null {
+  if (names === null) return isFile(path) ? {} : null;
+  try {
+    const stat = lstatSync(path);
+    if (!stat.isFile()) return null;
+    return {
+      receiptHint: ['read', 'replied', 'ack', 'cleared'].some((status) => names.has(`${id}.${status}.json`)),
+      mtimeMs: stat.mtimeMs,
+    };
+  } catch {
+    return null;
+  }
+}
+
 function legacyCandidates(root: string): Candidate[] {
+  return finishReadSteps(legacyCandidatesSteps(root));
+}
+
+function* legacyCandidatesSteps(root: string, priority = false): Generator<void, Candidate[], void> {
   const dir = join(root, '.agents', 'messages');
   if (!isDir(dir)) return [];
   const out: Candidate[] = [];
   // Seat directories in the seats' own order, not the filesystem's string order: builder-9
   // before builder-10 before builder-100. Message ids inside a seat keep their code-unit sort.
   for (const seat of readdirSync(dir).sort(compareSeatNames)) {
+    yield;
     if (!NAME.test(seat)) continue;
     const seatDir = join(dir, seat);
     if (!isDir(seatDir)) continue;
-    for (const name of readdirSync(seatDir).sort()) {
+    const names = readdirSync(seatDir).sort();
+    const hints = priority ? new Set(names) : null;
+    for (const name of names) {
+      yield;
       if (!name.endsWith('.json') || name.endsWith('.read.json')) continue;
       const id = name.slice(0, -'.json'.length);
       if (!NAME.test(id)) continue;
       const path = join(seatDir, name);
-      if (!isFile(path)) continue;
-      out.push({ store: 'legacy', seat, id, path });
+      const fields = mailCandidateFields(path, hints, id);
+      if (fields === null) continue;
+      out.push({ store: 'legacy', seat, id, path, ...fields });
     }
   }
   return out;
@@ -267,20 +293,29 @@ const WORK_PREFIX = 'work-';
  *  report marker, a receipt publisher's `.new` temp, a work nudge — is not a candidate. The names
  *  alone are returned here; whether a regular file at one is JSON is read by each caller. */
 function recordNames(root: string, session: string): Candidate[] {
+  return finishReadSteps(recordNamesSteps(root, session));
+}
+
+function* recordNamesSteps(root: string, session: string, priority = false): Generator<void, Candidate[], void> {
   const out: Candidate[] = [];
   // E7b revision 3: both trees (src/queue/mail-tree.ts), legacy first.
   for (const tree of ['legacy', 'stamped'] as const) {
     const dir = sessionMailDir(root, session, tree);
     if (!isDir(dir)) continue;
     for (const seat of readdirSync(dir).sort(compareSeatNames)) {
+      yield;
       if (!NAME.test(seat)) continue;
       const seatDir = join(dir, seat);
       if (!isDir(seatDir)) continue;
-      for (const name of readdirSync(seatDir).sort()) {
+      const names = readdirSync(seatDir).sort();
+      const hints = priority ? new Set(names) : null;
+      for (const name of names) {
+        yield;
         if (!NAME.test(name) || isRecordSidecarName(name) || name.startsWith(WORK_PREFIX)) continue;
         const path = join(seatDir, name);
-        if (!isFile(path)) continue;
-        out.push({ store: 'record', seat, id: name, path, session, ...(tree === 'stamped' ? { tree } : {}) });
+        const fields = mailCandidateFields(path, hints, name);
+        if (fields === null) continue;
+        out.push({ store: 'record', seat, id: name, path, session, ...fields, ...(tree === 'stamped' ? { tree } : {}) });
       }
     }
   }
@@ -353,6 +388,18 @@ export function listUnackedMessages(
   lead?: string,
   measure?: (source: 'drops' | 'messages', ms: number, count: number) => void,
 ): UnackedMessage[] {
+  return finishReadSteps(listUnackedMessageSteps(root, session, home, records, lead, measure));
+}
+
+export function* listUnackedMessageSteps(
+  root: string,
+  session: string,
+  home: string,
+  records?: RecordReader,
+  lead?: string,
+  measure?: (source: 'drops' | 'messages', ms: number, count: number) => void,
+  order?: (candidates: readonly Candidate[]) => readonly Candidate[],
+): Generator<void, UnackedMessage[], void> {
   const state = messageKeyState(home);
   if (state.kind !== 'key') return [];
   const readRecordAt: RecordReader = records ?? ((path, id) => verifiedRecordAt(path, id, state.key));
@@ -364,13 +411,11 @@ export function listUnackedMessages(
     realRoot = root;
   }
   const out: UnackedMessage[] = [];
-  let began = performance.now();
-  const drops = recordNames(root, session);
-  measure?.('drops', performance.now() - began, 0);
-  began = performance.now();
-  const messages = legacyCandidates(root);
-  measure?.('messages', performance.now() - began, 0);
-  for (const candidate of [...drops, ...messages]) {
+  const drops = yield* recordNamesSteps(root, session, order !== undefined);
+  const messages = yield* legacyCandidatesSteps(root, order !== undefined);
+  const candidates = [...drops, ...messages];
+  for (const candidate of order === undefined ? candidates : order(candidates)) {
+    yield;
     const started = performance.now();
     try {
     if (candidate.store === 'legacy') {
@@ -906,7 +951,7 @@ export async function runMessages(argv: string[], io: Io, sources: MessagesSourc
   // beside it). A folder that is neither is the no-repository refusal — `team messages` takes no
   // `--file`, so the shared sentence must not offer one — and any other unreadable file keeps its
   // own exit.
-  const loaded = readTeamConfig(io.cwd, { home: sources.home });
+  const loaded = readTeamConfigForMail(io.cwd, { home: sources.home });
   if (!loaded.ok) {
     const problem = loaded.errors[0];
     const message = problem?.message ?? 'the team file can\'t be read';
@@ -1133,7 +1178,8 @@ export async function runMessages(argv: string[], io: Io, sources: MessagesSourc
         record: recordPayload, home: sources.home, root,
         ...(recordPayload?.rule === undefined ? {} : { rule: recordPayload.rule }),
         at: result.at,
-      }), dirname(candidate.path), candidate.id, recordPayload !== null && recordPayload !== undefined && isStampedPayload(recordPayload), 'read'),
+      }), dirname(candidate.path), candidate.id, recordPayload !== null && recordPayload !== undefined && isStampedPayload(recordPayload), 'read',
+      () => copySender(result.from ?? candidate.seat, { record: recordPayload, home: sources.home, root })),
     };
     rows.push(row);
     shownCount += 1;

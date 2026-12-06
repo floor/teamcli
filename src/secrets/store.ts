@@ -34,7 +34,13 @@ export type SecretLookup = { ok: true; command: string } | { ok: false; reason: 
  *  (`keychain`), and the generic name an entity's own file holds it under (`secret`). `prefix`
  *  is what the value under the generic name must start with: a generic name is the same in every
  *  entity's file, so the kind of key it holds is checked when it is read. */
-export type SecretEntry = { keychain: string; secret: string; prefix?: string };
+export type SecretEntry = {
+  keychain: string;
+  /** A local account filter for a Keychain entry. Omit for service-only legacy lookups. */
+  keychainAccount?: string;
+  secret: string;
+  prefix?: string;
+};
 
 /** What a caller asks a store for: one name every store reads, or an entry's two names. */
 export type SecretName = string | SecretEntry;
@@ -54,6 +60,9 @@ export type SecretStore = {
    * answers as one that holds nothing. A launch line still names the entry only.
    */
   holds?(name: SecretName): boolean | null;
+  /** True when this store keeps one file per entity and none was named, so it has no file to
+   *  open. Says why `holds` cannot answer; absent on a store that needs no entity. */
+  needsEntity?(): boolean;
 };
 
 export type SecretStoreOptions = {

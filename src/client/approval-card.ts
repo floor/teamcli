@@ -1,17 +1,21 @@
+import { parsePlacedGrantWords, PLACED_SEAT_GRANT_ACTION } from '../permissions/placed-seat-grant.ts';
 // The owner's card for one request, shown where she answers it: the Touch ID prompt at signing
 // (its dialog title is the key helper's name, so the card says what it is) and the owner page.
 // A card is at most three lines — a title in plain words, the question in one sentence, and at
 // most one scope line — and every word comes from the message catalog (`grant-messages.ts`),
 // keyed by a stable id per request kind.
 //
-// The record is never on the card: the request id, the arguments (a seat record, a launch
-// command, a diff), the root, HEAD and the parameter hash stay in the request file and the audit
-// folder, and the details functions below render them for `team approvals details` and the owner
-// page's folded details. Nothing here decides what is signed or what is admitted.
+// The request id, full argument record, root, HEAD and parameter hash stay in the request and
+// audit files. A config card shows the exact bound change. The details functions below render
+// the request for `team approvals details` and the owner page. Nothing here decides what is signed.
 
 import { createHash } from 'node:crypto';
+import { homedir } from 'node:os';
+import { readArgs } from '../args.ts';
+import { parseValue } from '../config/team-record.ts';
 import { msg, type MessageId } from './grant-messages.ts';
 import type { OwnerActionParams } from './owner-action.ts';
+import { sendGrantNameOf } from '../send/grant-name.ts';
 import { namesPinnedGrant, parsePinnedGrantWords } from './pinned-grant-words.ts';
 import type { TeamCreateParams } from './team-create.ts';
 
@@ -38,22 +42,24 @@ export const CARD_KINDS = ['team-create', 'grant'] as const;
  * - The scope names the team and either `no permission change` or what changes:
  *   `Team demo · no permission change`.
  *
- * The card never carries a raw key, a path, a flag, `once`, or the credential store's name.
+ * These three lines keep raw arguments in the exact change or in the details.
  */
 export type ApprovalCard = {
   title: string;
   question: string;
   scope?: string;
   /**
-   * The exact change, for a request whose words are the change itself (an entity's record, the
-   * machine daemon): the operation, the key or verb, the value in full and the file or folders it
-   * acts on. The owner signs what this line says, so it is never cut: the owner page and the
-   * terminal show it whole, and a signing prompt it does not fit carries `changeShort` instead.
+   * The exact change read from the bound words. The owner page and terminal show it whole.
+   * Actions with a short form can use it at signing time when the whole change does not fit.
    */
   change?: string;
   /** The change as the signing prompt carries it when `change` does not fit: the operation, the
    *  target, the value's length and a digest of the exact value the owner was shown in full. */
   changeShort?: string;
+  /** The required device text when the full card also shows supporting identifiers and paths. */
+  deviceChange?: string;
+  /** The target and requester for a config prompt, which always carries the whole change. */
+  configPrompt?: string;
 };
 
 /** The card's lines, top to bottom: at most CARD_MAX_LINES. */
@@ -61,16 +67,29 @@ export function cardLines(card: ApprovalCard): string[] {
   return [card.title, card.question, ...(card.scope === undefined ? [] : [card.scope])];
 }
 
-/** The card as one line, for a prompt that shows one (the signing reason). A card that carries
- *  its exact change carries it whole when it fits the prompt, and its short form otherwise. */
+/** The card as one signing line. A config change always stays whole. Other actions may
+ *  supply a short form for the prompt. */
 export function cardPrompt(card: ApprovalCard): string {
   if (card.change === undefined) return cardLines(card).join(' — ');
+  if (card.configPrompt !== undefined) return `${card.configPrompt} — ${card.change}`;
   // A card with an exact change gives the prompt's room to the change: the title and the scope
   // name what and where, and the question (who asked, and why) stays on the screen's whole card.
   const base = [card.title, ...(card.scope === undefined ? [] : [card.scope])].join(' — ');
+  if (card.deviceChange !== undefined) return `${base} — ${card.deviceChange}`;
   const whole = `${base} — ${card.change}`;
   if (whole.length <= PROMPT_MAX) return whole;
   return `${base} — ${card.changeShort ?? card.change}`;
+}
+
+/** The full change and the required device text for a bound plain client grant. */
+export function plainClientGrantChange(input: { client: string; entity: string; recipient: string; fingerprint: string; inbox: boolean; expires: string; keyDir: string; teamId: string }): { change: string; deviceChange: string } {
+  const end = `${input.expires.slice(0, 10)} ${input.expires.slice(11, -1)} UTC`;
+  const replies = input.inbox ? 'read its own replies' : 'no inbox';
+  const terms = `client ${bare(input.client)}, entity ${bare(input.entity)} — send to ${bare(input.recipient)}@${bare(input.entity)}, ${replies} — ends ${end}`;
+  return {
+    deviceChange: `${terms} — key SHA-256 ${input.fingerprint.slice(0, 32)}`,
+    change: `${terms} — key SHA-256 ${input.fingerprint} — key folder ${quoted(input.keyDir)} — team id ${bare(input.teamId)}`,
+  };
 }
 
 /** The first twelve hex digits of the SHA-256 of `text`: the digest a short form names. */
@@ -81,7 +100,59 @@ export function shortDigest(text: string): string {
 /** Display text with no control character: a value is shown as a JSON string, so nothing in it
  *  can start a line of its own or hide a character. */
 function quoted(value: string): string {
-  return JSON.stringify(value).replace(/[\u007f-\u009f\u2028\u2029]/g, (one) => `\\u${one.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  // Plain ASCII shows as it is. Anything else shows as its escape: some letters and symbols draw
+  // nothing, and a prompt is no place to tell them apart.
+  return JSON.stringify(value).replace(/[^\x20-\x7e]/g, (one) => `\\u${one.charCodeAt(0).toString(16).padStart(4, '0')}`);
+}
+
+// Only a literal descendant can be abbreviated. Keep lookalike prefixes and dot segments whole.
+function homeRelative(home: string | undefined, path: string): string | undefined {
+  if (home?.startsWith('/') !== true || !path.startsWith(`${home}/`)) return undefined;
+  const relative = path.slice(home.length + 1);
+  if (relative.startsWith('~') || relative.split('/').some((part) => part === '' || part === '.' || part === '..')) return undefined;
+  return relative;
+}
+
+/** A semicolon ends a group. A comma inside that group separates sibling leaves. Paths that
+ *  cannot be shortened against the signed home stay absolute and never join a group. */
+function daemonCheckouts(home: string | undefined, roots: readonly string[]): string {
+  if (roots.length === 0) return 'none';
+  const parts: ({ path: string; raw?: true } | { parent: string; leaves: string[] })[] = [];
+  const groups = new Map<string, string[]>();
+  for (const root of roots) {
+    if (!root.startsWith('/')) {
+      parts.push({ path: root, raw: true });
+      continue;
+    }
+    const relative = homeRelative(home, root);
+    if (relative === undefined) {
+      parts.push({ path: root });
+      continue;
+    }
+    const slash = relative.lastIndexOf('/');
+    if (slash < 0) {
+      parts.push({ path: relative });
+      continue;
+    }
+    const parent = relative.slice(0, slash);
+    let leaves = groups.get(parent);
+    if (leaves === undefined) {
+      leaves = [];
+      groups.set(parent, leaves);
+      parts.push({ parent, leaves });
+    }
+    leaves.push(relative.slice(slash + 1));
+  }
+  return parts.map((part) => {
+    if ('path' in part) return part.raw === true ? `path ${quoted(part.path)}` : quoted(part.path);
+    if (part.leaves.length === 1) return quoted(`${part.parent}/${part.leaves[0]}`);
+    return `in ${quoted(part.parent)}:${part.leaves.map(quoted).join(',')}`;
+  }).join(';');
+}
+
+/** A name or a path shown as it is when it holds only plain characters, else as a JSON string. */
+function bare(value: string): string {
+  return /^[A-Za-z0-9~/:._@+-]+$/.test(value) ? value : quoted(value);
 }
 
 /** One line as a terminal shows it: every control character written as an escape. */
@@ -96,7 +167,8 @@ export function cardWhole(card: ApprovalCard): string {
 
 /** Whether the signing prompt itself carries the card's exact change whole. */
 export function promptCarriesChange(card: ApprovalCard): boolean {
-  return card.change === undefined || cardPrompt(card).includes(card.change);
+  const required = card.deviceChange ?? card.change;
+  return required === undefined || cardPrompt(card).includes(required);
 }
 
 /** A bound word `key=value`, read back. */
@@ -105,12 +177,69 @@ function boundValue(words: readonly string[], key: string): string | undefined {
   return word === undefined ? undefined : word.slice(key.length + 1);
 }
 
-/**
- * The exact change an entity-record or daemon request makes, read from its bound words, in full
- * and short. Null for every other kind, whose card stays three plain lines.
- */
-export function ownerActionChange(action: string, words: readonly string[] | undefined): { change: string; changeShort: string } | null {
+type ConfigAction = 'team-config' | 'team-entity-config';
+
+function isConfigAction(action: string): action is ConfigAction {
+  return action === 'team-config' || action === 'team-entity-config';
+}
+
+type ConfigLocation = Pick<OwnerActionParams, 'machine' | 'account'> & { root?: string };
+
+/** Use a conventional home prefix for a carried request when its bound root and account agree.
+ *  The card spells out the prefix for the signer. */
+function configHome(params: ConfigLocation): string | undefined {
+  if (params.machine === undefined) return homedir();
+  if (params.account === undefined) return undefined;
+  for (const parent of ['/home', '/Users']) {
+    const home = `${parent}/${params.account}`;
+    if (params.root === home || params.root?.startsWith(`${home}/`)) return home;
+  }
+  return undefined;
+}
+
+/** Config words bind the replacement, not the old list. Use the same value reader as the writer
+ *  for string lists, preserving order and duplicates. Every other value keeps its exact spelling. */
+function configChange(action: ConfigAction, words: readonly string[], home?: string): { change: string } | null {
+  const entity = action === 'team-entity-config';
+  const args = entity ? undefined : readArgs([...words], ['general', 'key'], []);
+  if (args?.error !== undefined) return null;
+  const [verb, path, value, fileWord] = args?.rest ?? words;
+  if (path === undefined || (verb !== 'set' && verb !== 'unset')) return null;
+  const fileArg = verb === 'set' ? fileWord : value;
+  const file = entity && fileArg?.startsWith('file=') ? fileArg.slice('file='.length) : undefined;
+  if (entity && (file === undefined || file === '')) return null;
+  if (verb === 'set' && value === undefined) return null;
+  const raw = verb === 'set' ? value : undefined;
+  const parsed = raw === undefined ? undefined : parseValue(raw);
+  const list = Array.isArray(parsed) && parsed.every((item): item is string => typeof item === 'string') ? parsed : undefined;
+  const values = list ?? (raw === undefined ? [] : [raw]);
+  // A literal tilde path and an abbreviated absolute path would have the same spelling.
+  const canShorten = [...values, file ?? ''].every((item) => !item.startsWith('~'));
+  let short = false;
+  const show = (text: string): string => {
+    const relative = canShorten ? homeRelative(home, text) : undefined;
+    if (relative === undefined) return quoted(text);
+    short = true;
+    return quoted(`~/${relative}`);
+  };
+  const to = raw === undefined ? '' : ` to ${list === undefined ? show(raw) : `[${list.map(show).join(', ')}]`}`;
+  const where = file === undefined ? '' : ` in ${show(file)}`;
+  const homeLabel = short && home !== undefined ? ` (home ${quoted(home)})` : '';
+  return { change: `${verb} ${quoted(path)}${to}${where}${homeLabel}` };
+}
+
+/** The exact change for an action whose bound words must appear on the card. */
+export function ownerActionChange(action: string, words: readonly string[] | undefined, home?: string): Pick<ApprovalCard, 'changeShort' | 'deviceChange'> & { change: string } | null {
   if (words === undefined || words.length === 0) return null;
+  if (isConfigAction(action)) return configChange(action, words, home);
+  if (action === PLACED_SEAT_GRANT_ACTION) {
+    const terms = parsePlacedGrantWords(words);
+    if (terms === null) return { change: 'unreadable placed-seat grant; it admits nothing' };
+    const { subject, roots, ops, expires, local } = terms;
+    const where = local === undefined ? 'on this machine and account' : `on this Mac for account ${quoted(local.account)}`;
+    const change = `Allow ${quoted(subject.seat + '@' + subject.session)} (agent ${subject.agent}, pane ${quoted(subject.pane)}) to run ${ops.join(', ')} for entity ${quoted(subject.entity)} ${where}; roots ${roots.map(quoted).join(', ')}; ${expires ?? 'no expiry'}.`;
+    return { change, changeShort: `${subject.agent}: ${ops.join(', ')} for ${subject.entity}, this host; ${expires ?? 'no expiry'}; digest ${shortDigest(JSON.stringify(words))}` };
+  }
   if (action === 'team-general-grant' && namesPinnedGrant(words)) {
     const terms = parsePinnedGrantWords(words);
     if (typeof terms === 'string') return { change: `a general grant that cannot be read (${terms}); it admits nothing`, changeShort: 'an unreadable general grant; it admits nothing' };
@@ -122,18 +251,64 @@ export function ownerActionChange(action: string, words: readonly string[] | und
       changeShort: `to ${terms.to}: ${few(terms.entities, 'entities')}; ${few(terms.ops, 'ops')}${terms.mayIssue ? '; may issue' : ''}; ${terms.days}d; digest ${shortDigest(JSON.stringify(words))}`,
     };
   }
-  if (action === 'team-entity-config') {
-    const [verb, path] = words;
-    const file = boundValue(words, 'file');
-    const value = words.length >= 4 ? words[2]! : undefined;
-    const key = keyOfPath(path ?? '');
-    const where = file === undefined ? 'the entities file' : quoted(file);
-    if (verb === 'unset' || value === undefined) {
-      return { change: `${verb} ${quoted(path ?? '')} in ${where}`, changeShort: `${verb} ${key}, the file shown in full on screen` };
+  if (action === 'team-remote-main') {
+    const entity = boundValue(words, 'entity') ?? '';
+    const seat = boundValue(words, 'seat') ?? '';
+    const from = boundValue(words, 'from-machine') ?? '';
+    const change = `let ${quoted(seat)} on machine ${quoted(from)}, the main orchestrator of entity ${quoted(entity)}, send to and read for this machine's teams of that entity, over this account's ssh only`;
+    const peerKey = boundValue(words, 'lead-key');
+    const localKey = boundValue(words, 'local-lead-key');
+    if (peerKey !== undefined && localKey !== undefined) {
+      return {
+        change: `${change}. Also let placed leads of this entity message each other over SSH. Peer lead key SHA-256 ${peerKey}. Local lead key SHA-256 ${localKey}.`,
+        changeShort: `${seat} on ${from} and placed leads of ${entity} over SSH, peer key ${peerKey.slice(0, 12)}, local key ${localKey.slice(0, 12)}`,
+      };
     }
+    return { change, changeShort: `${seat} on ${from}, over ssh, digest ${shortDigest(JSON.stringify({ entity, seat, from }))}` };
+  }
+  if (action === 'team-send-grant') {
+    const name = boundValue(words, 'name') ?? '';
+    const from = boundValue(words, 'from') ?? '';
+    const to = boundValue(words, 'to') ?? '';
+    const expires = boundValue(words, 'expires') ?? '';
+    // The default name follows from the pair alone, so the line says so instead of spelling it:
+    // the whole change then fits the Touch ID prompt. A chosen name is always spelled.
+    const named = name === sendGrantNameOf(from, to) ? 'under its default name' : `as send grant ${quoted(name)}`;
     return {
-      change: `${verb} ${quoted(path ?? '')} to ${quoted(value)} in ${where}`,
-      changeShort: `${verb} ${key} to a value of ${value.length} characters, digest ${shortDigest(JSON.stringify({ path, value, file: file ?? null }))}, shown in full on screen`,
+      change: `let ${quoted(from)} send to ${quoted(to)} until ${quoted(expires)}, ${named}`,
+      changeShort: `${quoted(from)} to ${quoted(to)} until ${quoted(expires)}, digest ${shortDigest(JSON.stringify({ name, from, to, expires }))}`,
+    };
+  }
+  if (action === 'team-client-grant') {
+    const client = boundValue(words, 'client');
+    const entity = boundValue(words, 'entity');
+    const recipient = boundValue(words, 'recipient-seat');
+    const fingerprint = boundValue(words, 'key-sha256');
+    const inbox = boundValue(words, 'inbox');
+    const expires = boundValue(words, 'expires');
+    const keyDir = boundValue(words, 'key-dir');
+    const teamId = boundValue(words, 'team-id');
+    if (client === undefined || entity === undefined || recipient === undefined || keyDir === undefined || teamId === undefined) return null;
+    if (fingerprint === undefined || !/^[0-9a-f]{64}$/.test(fingerprint) || (inbox !== 'true' && inbox !== 'false')) return null;
+    if (expires === undefined || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(expires)) return null;
+    return plainClientGrantChange({ client, entity, recipient, fingerprint, inbox: inbox === 'true', expires, keyDir, teamId });
+  }
+  if (action === 'team-register-reattach') {
+    // The pane, the folder its CLI runs in, the seat and the team: what the owner's own
+    // re-attach would record. The process identity and the team id are bound beside them, and a
+    // run whose live pane no longer reads the same is refused.
+    const project = bare(boundValue(words, 'project') ?? '');
+    const seat = bare(boundValue(words, 'seat') ?? '');
+    const pane = bare(boundValue(words, 'pane') ?? '');
+    const full = boundValue(words, 'folder') ?? '';
+    // The folder under the reader's home is shown from `~`, so a seat folder fits the prompt; a
+    // folder anywhere else is shown whole.
+    const home = homedir();
+    const folder = home !== '' && home !== '/' && full.startsWith(`${home}/`) ? `~${full.slice(home.length)}` : full;
+    const last = full.split('/').filter((one) => one !== '').pop() ?? full;
+    return {
+      change: `record pane ${pane} (its CLI in ${bare(folder)}) as seat ${seat} of team ${project}`,
+      changeShort: `record pane ${pane} (its CLI in …/${bare(last)}) as seat ${seat} of team ${project}, digest ${shortDigest(JSON.stringify(words))}`,
     };
   }
   if (action === 'team-daemon') {
@@ -144,28 +319,22 @@ export function ownerActionChange(action: string, words: readonly string[] | und
     // flags over the installed unit's), or, on a plan written before those, the flags it names.
     const effective = (flag: string): boolean | null =>
       words.includes(`effective-${flag}=on`) ? true : words.includes(`effective-${flag}=off`) ? false : null;
-    const flags = ['presence', 'watch'].filter((flag) => effective(flag) ?? words.includes(flag));
-    const with_ = flags.length > 0 ? `, with ${flags.join(' and ')}` : '';
+    const flags = ['presence', 'watch', 'send-server'].filter((flag) => effective(flag) ?? words.includes(flag));
+    const with_ = flags.length > 0 ? `;${flags.join(',')}` : '';
+    const shortWith = flags.length > 0 ? `, with ${flags.join(', ')}` : '';
     const forHome = `for home ${home === undefined ? 'this home' : quoted(home)}`;
     if (verb !== 'install') {
       const digest = shortDigest(JSON.stringify({ verb, home: home ?? null }));
       return { change: `${verb} ${forHome}`, changeShort: `${verb}, digest ${digest}, shown in full on screen` };
     }
-    // The unit hosts whatever this account registers, at each start: the list is the one now.
-    const now = registered.length === 0 ? 'none registered now' : `now ${registered.map(quoted).join(', ')}`;
-    const change = `install ${forHome}, hosting the teams registered for this account (${now})${with_}`;
+    // The unit hosts whatever this account registers, at each start. The card names the
+    // current checkouts, each complete when read with the signed home and any shared parent.
+    const change = `home ${home === undefined ? 'this home' : quoted(home)}; teams now ${daemonCheckouts(home, registered)}${with_}`;
     const digest = shortDigest(JSON.stringify({ verb, home: home ?? null, registered, flags }));
-    const changeShort = `install, hosting the teams registered for this account (${registered.length} now)${with_}, digest ${digest}, shown in full on screen`;
+    const changeShort = `install, hosting the teams registered for this account (${registered.length} now)${shortWith}, digest ${digest}, shown in full on screen`;
     return { change, changeShort };
   }
   return null;
-}
-
-/** The last key of an entity path, as a short form names it: `root`, `names.unique`, `rules`. */
-function keyOfPath(path: string): string {
-  for (const key of ['names.unique', 'names.auto', 'names.pool']) if (path.endsWith(`.${key}`)) return key;
-  const last = path.split('.').pop() ?? '';
-  return /^[a-z][a-z.]{0,31}$/.test(last) ? last : 'the key';
 }
 
 /** The three answers, as the signing prompt names the one being signed. */
@@ -180,7 +349,11 @@ export function answerCard(card: ApprovalCard, choice: AnswerChoice): ApprovalCa
   if (choice === 'once') return card;
   const base = scopeBase(card.scope);
   const key = choice === 'always' ? 'card.scope.always' : 'card.scope.deny';
-  return { ...card, scope: base === '' ? msg(key) : msg(`${key}.base` as MessageId, { base }) };
+  return {
+    ...card,
+    scope: base === '' ? msg(key) : msg(`${key}.base` as MessageId, { base }),
+    ...(card.configPrompt === undefined ? {} : { configPrompt: `${msg(key)} — ${card.configPrompt}` }),
+  };
 }
 
 /** `a, then b` — the order the request runs its kinds in. */
@@ -247,7 +420,7 @@ function lastSegment(word: string): string | undefined {
  * `…` when cut. A caller's reason cannot put a machine path, a control sequence or a line of its
  * own on the card.
  */
-function shortReason(reason: string): string {
+export function shortReason(reason: string): string {
   const why = reason
     .replace(ESCAPE_SEQUENCE, '')
     .replace(CONTROL_CHARS, ' ')
@@ -270,6 +443,7 @@ function askedMode(verb: readonly string[] | undefined): string | undefined {
 
 /** The title line: a plain verb and its object, or the name of a switch whose title is not a phrase. */
 function titleOf(action: string, what: string, words: readonly string[] | undefined): string {
+  if (action === 'team-daemon' && words?.[0] === 'install') return msg('card.title.daemon.install');
   if (action === 'development-mode') {
     const mode = askedMode(words);
     return mode === undefined ? msg('card.title.development-mode') : msg(`card.title.development-mode.${mode}` as MessageId);
@@ -297,15 +471,32 @@ function questionOf(action: string, who: readonly string[], what: string, reason
 
 /** The scope line: the team plus what changes, or that no permission changes. A bundled request
  *  names every change it carries; the machine-wide development-mode switch names the machine. */
-function scopeOf(actions: readonly string[], team: string, machine?: string): string {
+function scopeOf(actions: readonly string[], team: string, machine?: string, daemonInstall = false): string | undefined {
   if (actions.length === 1 && actions[0] === 'development-mode') {
     return machine === undefined ? msg('card.scope.development-mode') : msg('card.scope.development-mode.machine', { machine });
   }
   if (actions.length === 1 && actions[0] === 'team-daemon') {
-    return machine === undefined ? msg('card.scope.daemon') : msg('card.scope.daemon.machine', { machine });
+    if (machine === undefined) return msg('card.scope.daemon');
+    return daemonInstall ? machine : msg('card.scope.daemon.machine', { machine });
   }
   if (actions.length === 1 && actions[0] === 'team-entity-config') {
     return machine === undefined ? msg('card.scope.entity', { team }) : msg('card.scope.entity.machine', { team, machine });
+  }
+  if (actions.length === 1 && actions[0] === 'team-remote-main') {
+    return machine === undefined ? msg('card.scope.remote-main', { team }) : msg('card.scope.remote-main.machine', { team, machine });
+  }
+  if (actions.length === 1 && actions[0] === 'team-send-grant') {
+    return machine === undefined ? msg('card.scope.send-grant') : msg('card.scope.send-grant.machine', { machine });
+  }
+  if (actions.length === 1 && actions[0] === 'team-client-grant') {
+    return machine;
+  }
+  if (actions.length === 1 && actions[0] === PLACED_SEAT_GRANT_ACTION) {
+    // The request's team word is the entity the grant names: the seat runs its ops there.
+    return machine === undefined ? msg('card.scope.placed-seat-grant', { team }) : msg('card.scope.placed-seat-grant.machine', { team, machine });
+  }
+  if (actions.length === 1 && actions[0] === 'team-register-reattach') {
+    return machine === undefined ? msg('card.scope.register-reattach', { team }) : msg('card.scope.register-reattach.machine', { team, machine });
   }
   const changes = [...new Set(actions.filter((action) => CHANGED.has(action)).map((action) => msg(`card.change.${action}` as MessageId)))];
   if (changes.length === 0) return machine === undefined ? msg('card.scope.team', { team }) : msg('card.scope.team.machine', { team, machine });
@@ -314,17 +505,15 @@ function scopeOf(actions: readonly string[], team: string, machine?: string): st
     : msg('card.scope.changes.many.machine', { team, machine, changes: changes.join('; ') });
 }
 
-/** The machine a carried request names, as the card shows it: its display name, cleaned of
- *  anything that is not a plain name, and, on a machine whose accounts share one owner, the
- *  account that asked (`server (account floor)`). A request made where it is answered names none. */
-function machineOf(params: Pick<OwnerActionParams, 'machine' | 'account'>): string | undefined {
+/** The carried machine and account. Plain names keep their spelling and every other name
+ *  is quoted whole. Install uses `account@machine` to leave room for the checkout list. */
+function machineOf(params: Pick<OwnerActionParams, 'machine' | 'account'>, accountFirst: boolean): string | undefined {
   const name = params.machine?.name;
   if (typeof name !== 'string') return undefined;
-  const plain = name.replace(ESCAPE_SEQUENCE, '').replace(/[^A-Za-z0-9.-]/g, '').slice(0, 63);
-  const shown = plain === '' ? 'another machine' : plain;
-  if (typeof params.account !== 'string') return shown;
-  const account = params.account.replace(ESCAPE_SEQUENCE, '').replace(/[^a-z0-9_-]/g, '').slice(0, 32);
-  return account === '' ? shown : `${shown} (account ${account})`;
+  const machine = name !== '' && !/[^A-Za-z0-9.-]/.test(name) ? name : quoted(name);
+  if (typeof params.account !== 'string') return machine;
+  const account = params.account !== '' && !/[^a-z0-9_-]/.test(params.account) ? params.account : quoted(params.account);
+  return accountFirst ? `${account}@${machine}` : `${machine} (account ${account})`;
 }
 
 /** The thing one action changes, in plain words. An entity's record and the machine daemon name
@@ -353,19 +542,63 @@ function whatOf(action: string, words: readonly string[] | undefined): string {
 const CHANGED: ReadonlySet<string> = new Set(['team-create', 'team-import', 'team-migrate', 'team-config', 'team-revoke-approval', 'team-general-grant']);
 
 /** One owner-action request, as the owner reads it before answering. */
-export function ownerActionCard(params: Pick<OwnerActionParams, 'actions' | 'team' | 'requested_by' | 'requesters' | 'reason' | 'words' | 'machine' | 'account'>): ApprovalCard {
+export function ownerActionCard(params: Pick<OwnerActionParams, 'actions' | 'team' | 'requested_by' | 'requesters' | 'reason' | 'words' | 'window'> & ConfigLocation): ApprovalCard {
   const what = params.actions.map((action) => whatOf(action, params.words?.[action]));
   const who = askers(params);
-  const machine = machineOf(params);
+  const daemonInstall = params.actions.length === 1 && params.actions[0] === 'team-daemon' && params.words?.['team-daemon']?.[0] === 'install';
+  const machine = machineOf(params, daemonInstall);
   if (params.actions.length === 1) {
     const action = params.actions[0]!;
-    const change = ownerActionChange(action, params.words?.[action]);
-    return {
+    if (action === 'team-remote-main') {
+      const words = params.words?.[action] ?? [];
+      if (boundValue(words, 'lead-key') !== undefined && boundValue(words, 'local-lead-key') !== undefined) {
+        const change = ownerActionChange(action, words);
+        const place = machineOf(params, true);
+        return {
+          title: 'Allow cross-machine lead messages',
+          question: questionOf(action, who, 'let placed leads of this entity message each other over SSH', params.reason, words),
+          scope: `Entity ${bare(params.team)}${place === undefined ? '' : ` · ${place}`}`,
+          ...(change === null ? {} : change),
+        };
+      }
+    }
+    if (action === 'team-owner-relaunch') {
+      const words = params.words?.[action] ?? [];
+      const label = boundValue(words, 'label');
+      const seat = boundValue(words, 'seat');
+      const pane = boundValue(words, 'pane');
+      const conversation = boundValue(words, 'conversation');
+      const expires = params.window?.expires_at;
+      if (label && seat && pane && conversation && expires && Number.isFinite(Date.parse(expires))) {
+        const end = expires.slice(0, 10) + ' ' + expires.slice(11, -1) + ' UTC';
+        const target = `${bare(seat)}@${bare(params.team)}`;
+        const machineText = machine === undefined ? '' : ` on ${machine}`;
+        const relaunch = `relaunch ${bare(label)}, resuming this conversation at the next empty idle prompt`;
+        return {
+          title: `Relaunch ${bare(label)}`,
+          question: questionOf(action, who, relaunch, params.reason, words),
+          scope: scopeOf(params.actions, params.team, machine),
+          change: `${target}${machineText} in pane ${bare(pane)}. Resume ${bare(conversation)}. Expires ${end}.`,
+          deviceChange: `${target}${machineText} in ${bare(pane)} at idle. Resume ${bare(conversation)}. Ends ${end}`,
+        };
+      }
+    }
+    const config = isConfigAction(action);
+    const change = ownerActionChange(action, params.words?.[action], config ? configHome(params) : undefined);
+    const card: ApprovalCard = {
       title: titleOf(action, what[0]!, params.words?.[action]),
       question: questionOf(action, who, what[0]!, params.reason, params.words?.[action]),
-      scope: scopeOf(params.actions, params.team, machine),
+      scope: scopeOf(params.actions, params.team, machine, daemonInstall),
       ...(change === null ? {} : change),
     };
+    if (config && change !== null) {
+      const place = machineOf(params, true);
+      const target = `${action === 'team-config' ? 'Team' : 'Entity'} ${bare(params.team)}${place === undefined ? '' : ` on ${place}`}`;
+      const requesters = (params.requesters ?? [params.requested_by]).map((label) =>
+        /^unplaced(?: \(|$)/.test(label) ? 'an unplaced call' : bare(plainAsker(label)));
+      card.configPrompt = `${target} — ${requesters.join(' and ')}`;
+    }
+    return card;
   }
   return {
     title: msg('card.title.several', { actions: sentence(inOrder(what)) }),

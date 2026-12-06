@@ -22,7 +22,7 @@ import { busSocket, startBus, type BusHandle, type StartBusInput, type StartBusR
 import { freshBusWatch, nextBackoffMs, reviveBus, type BusWatch } from '../bus/supervise.ts';
 import { projectIdOfTeam } from '../dev_mode.ts';
 import { holdGitRoots, launchTeamFile } from '../file/load.ts';
-import { readTeamConfig } from '../file/team-config.ts';
+import { readTeamConfig, readTeamConfigForMail } from '../file/team-config.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
 import { getTeam, noteStoppedTeamRunning, readTeams, teamIdOf } from '../registry/teams.ts';
 import { currentRunMemo } from '../run-memo.ts';
@@ -35,7 +35,10 @@ import { plainLine, plainText } from '../launch/plain.ts';
 import type { RestoreSweepResult } from '../launch/restore-sweep.ts';
 import { runRestoreSweepInChild, runSelfRestartsInChild } from './restore/spawn.ts';
 import { hasSelfRestartRequests, SELF_RESTART_LOOK_MS } from '../launch/self-restart.ts';
-import { createRestoreAttachWatch, sessionsRunningMap, type RestorePending } from './restore/attach-watch.ts';
+import { ownerChannelRestoreDue } from '../launch/owner-channel-restore.ts';
+import { managedHandoffDue } from '../launch/managed-restore.ts';
+import { managedRestoreReachDue } from '../launch/restore-relaunch.ts';
+import { changedRestoreSockets, createRestoreAttachWatch, restoreSocketGenerations, sessionsRunningMap, type RestoreHold, type RestorePending } from './restore/attach-watch.ts';
 import { restoreLifecycleProblem } from '../launch/restore-lifecycle.ts';
 import { spawnWakeChild } from './wake/spawn.ts';
 import { pidAlive, readState, type State } from '../state.ts';
@@ -54,7 +57,7 @@ import { FALLBACK_STORE_PASS_LIMIT, FALLBACK_STORE_PASS_MS, storeBacklogLimits, 
 import { createHeartbeatPolicy } from './heartbeat.ts';
 import { daemonLockPath, daemonLogPath, daemonSocketPath, daemonStatePath } from './paths.ts';
 import { createHostServer } from '../../packages/relay/host/server.js';
-import { canonicalRoot, duplicateRoute, resolveScope, routeOf, type HostedRoute } from './routes.ts';
+import { canonicalRoot, resolveScope, routeOf, type HostedRoute } from './routes.ts';
 import type { NextAnswer, NextClaim, NextHandlerInput } from './next.ts';
 import { createFaultInbox } from './fault.ts';
 import { createHostedBeat, createHostedWatch, type HostedEffects, type HostedWatch } from './watch.ts';
@@ -81,6 +84,7 @@ import { logLine as teamLogLine } from '../log.ts';
 import { createStuckBook, type StuckFacts } from './stuck-child.ts';
 import type { HostedLoop } from '../watch/hosted.ts';
 import { reminderTick, type ReminderSend, type ReminderSpec } from '../reminder/run.ts';
+import { ciWaitTick } from '../ci/wait.ts';
 import {
   ensureMachineDir,
   serializeDaemonState,
@@ -180,6 +184,7 @@ export type StartMachineDaemonInput = {
    *  seat's session socket under it. */
   tempDir?: string;
   version: string;
+  buildId?: string | null;
   /** The packaged commit this build was installed from; null or absent in a source checkout. */
   gitHead?: string | null;
   now?: () => Date;
@@ -315,7 +320,7 @@ export type StartMachineDaemonInput = {
    * A route with no recorded seats, or whose session is not running,
    * is skipped, and the sweep never cold-starts a team.
    */
-  restoreSweep?: boolean | ((root: string, teamFile: string | undefined, scope?: { session: string }) => Promise<RestoreSweepResult>);
+  restoreSweep?: boolean | ((root: string, teamFile: string | undefined, scope?: { session: string; restoreGeneration?: string }) => Promise<RestoreSweepResult>);
   /**
    * The queued self-restarts (`team restart <own-seat> --self`, `../launch/self-restart.ts`): on
    * each beat, a route whose state folder holds a request gets one pass in a restore child, one
@@ -755,7 +760,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   const roots: MachineRootStatus[] = [];
   /** Each hosted bus whose first pass is still worth reading on a state write: the row carries
    *  how far the scan has got, so a bus that serves while its first pass runs says so. */
-  const passRefreshers: (() => void)[] = [];
+  const passRefreshers = new Map<MachineRootStatus, () => void>();
   const routes: HostedRoute[] = [];
   /** The validated team file per accepted route, by canonical root: the chores policy chain and
    *  the child's own config are read from what the daemon accepted, never from a re-read that
@@ -776,13 +781,9 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   // Filled once the roots loop has resolved every route; a status entry gains its `watch`
   // record on each state write, and only entries that actually got a host ever have one.
   const hostedWatches: { status: MachineRootStatus; watch: HostedWatch }[] = [];
+  const detachingRoots = new Set<string>();
   /** Restarts of a stuck watch or a late chores child, per root, so three in an hour is the cap. */
   const stuckBook = createStuckBook();
-  /** When this root's watch entered `starting`. A restart gets a fresh limit. A watch already
-   *  starting when it is first seen keeps that start; one that had left `starting` is timed
-   *  from the return. */
-  const watchStartingAt = new Map<string, number>();
-  const watchLeftStarting = new Set<string>();
   /** The presence work per accepted route, and this process's one in-flight run per route. */
   const presenceWork: {
     /** Sources retired by a rebind whose close has not settled yet; the daemon's close drains
@@ -797,6 +798,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       slots: Map<string, RebindSlot>;
     } | null;
     route: HostedRoute;
+    detaching?: true;
     /** The team file's folder; the seat's current binding is read from its state record. */
     stateDir: string;
     ingester: PresenceIngester;
@@ -826,6 +828,13 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   /** Ends a restore child whose pass is still running when the daemon closes: the child's own
    *  flag stops the pass between seat steps, and the spawner bounds the step it is inside. */
   const restoreAbort = new AbortController();
+  const restoreRunner = typeof input.restoreSweep === 'function'
+    ? input.restoreSweep
+    : (root: string, teamFile: string | undefined, scope?: { session: string; restoreGeneration?: string }) =>
+        runRestoreSweepInChild({
+          home, root, ...(teamFile === undefined ? {} : { teamFile }),
+          ...scope, signal: restoreAbort.signal,
+        });
   // The hosted send server may take a delivery while this start is still wiring the presence
   // answers. Until the verdict helper below exists the per-seat answer is false, which holds
   // typing instead of reading a helper that is not initialised yet.
@@ -867,7 +876,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   // interval's own beat does that when it next runs.
   const hostedBeat = createHostedBeat({
     intervalMs: () => heartbeatMs,
-    watches: () => hostedWatches.map((one) => one.watch),
+    watches: () => hostedWatches.filter((one) => !detachingRoots.has(one.status.root)).map((one) => one.watch),
     log: (text) => logLine(text),
     now,
   });
@@ -897,7 +906,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   const rootsSnapshot = (at: Date): DaemonRootHealthSnapshot[] => {
     const checkedAt = at.toISOString();
     return routes.map((route) => {
-      const presence = presenceWork.find((one) => one.route.root === route.root);
+      const presence = presenceWork.find((one) => !one.detaching && one.route.root === route.root);
       if (presence === undefined) return { root: route.root };
       if (!seatsReady) {
         // The route is known and its presence work exists, but the per-seat answer is still being
@@ -1032,7 +1041,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   const writeState = (afterClose = false): Promise<void> => traceBeatWork('state snapshot (sync)', () => {
     if (closed && !afterClose) return Promise.resolve();
     for (const one of hostedWatches) one.status.watch = one.watch.state();
-    for (const refresh of passRefreshers) refresh();
+    for (const refresh of passRefreshers.values()) refresh();
     // Each route's chores record is this beat's reading, never a stored word: the supervisor
     // reports what its child last said, and a route the fleet does not know keeps no field.
     if (choresFleet !== null) {
@@ -1052,6 +1061,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       gitHead: input.gitHead ?? null,
       heartbeatAt,
       socket: socketPath,
+      ...(input.buildId == null ? {} : { buildId: input.buildId }),
       floorLevel: ACTOR_LEVEL,
       features,
       stuck: stuckNow(),
@@ -1164,6 +1174,9 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   // keeps the protocol: the same line parser and refusal bytes, the same health answer and
   // in-flight tracking, and the same socket file, permission and stale-path ownership below.
   let adoptNotifiedRoot: ((root: string) => Promise<void>) | null = null;
+  let retireNotifiedRoot: ((root: string) => Promise<void>) | null = null;
+  const startingRoots = new Map<string, Promise<void>>();
+  const retiringRoots = new Map<string, Promise<void>>();
   const pendingRootAdds: string[] = [];
   hostedCommit('relay.createHostServer');
   const host = createHostServer({
@@ -1213,6 +1226,23 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
           if (adoptNotifiedRoot === null) pendingRootAdds.push(named);
           else await adoptNotifiedRoot(named);
           return formatDaemonResponse(answerDaemonRequest({ ...request, op: 'health' }, health({ roots: true })));
+        }
+        if (request.op === 'root.removed' && request.v === 2) {
+          const root = request.scope?.root;
+          if (!root || !root.startsWith('/')) return formatDaemonResponse({
+            v: 2, id: request.id, ok: false,
+            error: { code: 'daemon.bad-frame', message: 'root.removed needs an absolute checkout path' },
+          });
+          try {
+            if (retireNotifiedRoot === null) throw new Error('the daemon is still setting up its routes');
+            await retireNotifiedRoot(root);
+            return formatDaemonResponse(answerDaemonRequest({ ...request, op: 'health' }, health({ roots: true })));
+          } catch (error) {
+            return formatDaemonResponse({
+              v: 2, id: request.id, ok: false,
+              error: { code: 'daemon.internal', message: messageOf(error) },
+            });
+          }
         }
         // Only the health answer returns roots. Every other op, including send, skips the
         // per-seat state read.
@@ -1284,14 +1314,16 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   // therefore mean 2N+1 endpoints in one process until the machine endpoint serves route
   // delivery and a shared per-seat queue behind the relay package boundary.
   const hosting = new Set<string>();
+  const endpointRoots = new Set<string>();
   // Reserve a registry run before the first awaited state write. A later checkout row (or
   // simultaneous notice) must not start beside the lobby route this process already admitted.
   const registryRuns = new Map<string, string>();
-  const hostCheckout = async (rootArg: string): Promise<void> => {
+  const startCheckout = async (rootArg: string): Promise<void> => {
     const key = resolve(rootArg);
     if (hosting.has(key)) return;
     hosting.add(key);
-    const loaded = readTeamConfig(rootArg, { home });
+    const full = readTeamConfig(rootArg, { home });
+    const loaded = full.ok ? full : readTeamConfigForMail(rootArg, { home });
     const loadedRoot = loaded.ok ? canonicalRoot(loaded.root) : null;
     if (loaded.ok && input.rootsFromRegistry === true && loadedRoot !== null) {
       let lobby = lobbyOf(home, loaded.root, loaded.team);
@@ -1350,7 +1382,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       return writeState();
     };
     if (!loaded.ok) {
-      status.why = loaded.errors[0]?.message ?? 'the team file cannot be read';
+      status.why = (full.ok ? loaded.errors : full.errors)[0]?.message ?? 'the team file cannot be read';
       status.send = 'failed';
       status.bus = 'failed';
       await register();
@@ -1368,7 +1400,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       logLine(`root ${rootArg}: ${status.why}`);
       return;
     }
-    if (duplicateRoute(routes, canonical) !== null) {
+    if (endpointRoots.has(canonical)) {
       status.root = canonical;
       status.why = 'this checkout is already hosted by this daemon';
       status.send = 'failed';
@@ -1380,8 +1412,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
     status.root = canonical;
     status.team = loaded.team.project;
     watch.busRoot = canonical;
-    sweepRoots.push({ root: loaded.root, team: loaded.team });
-    teams.set(canonical, loaded.team);
+    endpointRoots.add(canonical);
     // Registered before any endpoint is started: status can name the root, and a heartbeat
     // keeps its record fresh, while a large store or a slow start below is still in progress.
     // The write is awaited so the record names the root before its endpoints do.
@@ -1392,9 +1423,15 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       loaded.team.session,
       loaded.team.seats.map((seat) => seat.name),
     );
-    routes.push(route);
-    routeTeams.set(canonical, { root: loaded.root, file: launchTeamFile(loaded), handle: loaded.path });
-    if (input.presenceHosting === true) {
+    if (full.ok) {
+      sweepRoots.push({ root: full.root, team: full.team });
+      teams.set(canonical, full.team);
+      routes.push(route);
+      routeTeams.set(canonical, { root: full.root, file: launchTeamFile(full), handle: full.path });
+    } else {
+      logLine(`root ${canonical}: hosting send and bus only: ${full.errors[0]?.message ?? 'the launch configuration cannot be read'}`);
+    }
+    if (full.ok && input.presenceHosting === true) {
       // One ingester per canonical route, created only after the duplicate check above accepted
       // the route: the daemon's single-instance lock is what makes this process the only writer.
       // A root with no readable team file or a second spelling of a hosted checkout got no route,
@@ -1554,7 +1591,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
     // The route's presence work holds the same per-seat verdict the hosted watch consults: the
     // send server's last mile only types when this answer is true. Without presence hosting no
     // work entry exists, so the send start keeps its pre-opt-in input exactly.
-    const presence = presenceWork.find((one) => one.route.root === canonical);
+    const presence = presenceWork.find((one) => !one.detaching && one.route.root === canonical);
     // The same start is kept for a later restart: a send endpoint that stops answering is
     // started again from here, with the same team, host and live presence answers, on the
     // heartbeat's own schedule.
@@ -1657,7 +1694,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       // caught up yet. A settle instant, once written, is not overwritten by a later pass. The
       // handle is read through the watch: a revive replaces it, and a failure clears it so an
       // endpoint that is gone never keeps the last bus's pass on its row.
-      passRefreshers.push(() => {
+      passRefreshers.set(status, () => {
         const current = watch.busHandle;
         if (current !== null) status.firstPass = current.firstPass();
       });
@@ -1673,6 +1710,15 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
     }
     await register();
     logLine(`root ${rootArg}: send ${status.send}, bus ${status.bus}`);
+  };
+  const hostCheckout = (root: string): Promise<void> => {
+    const key = canonicalRoot(root) ?? resolve(root);
+    if (retiringRoots.has(key) || detachingRoots.has(key)) return Promise.resolve();
+    const existing = startingRoots.get(key);
+    if (existing !== undefined) return existing;
+    const run = startCheckout(root).finally(() => startingRoots.delete(key));
+    startingRoots.set(key, run);
+    return run;
   };
   adoptNotifiedRoot = async (named: string): Promise<void> => {
     let running: readonly string[] = [];
@@ -1875,7 +1921,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       // The route's channel health comes from this daemon's own fixed liveness, never from the
       // store's last word: with presence hosting off there is no pass, so the answer is absent
       // and the dispatcher holds a native projection rather than believing it.
-      const presence = presenceWork.find((one) => one.route.root === route.root);
+      const presence = presenceWork.find((one) => !one.detaching && one.route.root === route.root);
       // The route's broker reading is a daemon capability: only a daemon that hosts the broker
       // resolves one, and only through the injected builder. Otherwise this daemon opens no
       // socket and a tracker team's idle reading stays explicitly unknown.
@@ -2366,7 +2412,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
     presenceTimer = setInterval(() => {
       if (closed) return;
       for (const one of presenceWork) {
-        if (presenceRuns.has(one.route.root)) continue;
+        if (one.detaching || presenceRuns.has(one.route.root)) continue;
         presenceRuns.set(one.route.root, runPresence(one));
       }
     }, input.presenceEveryMs ?? PRESENCE_EVERY_MS);
@@ -2382,12 +2428,13 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
    *  guarded, its late answer writes neither the record nor the log. A beat that finds one
    *  running joins it. */
   let refreshRun: Promise<void> | null = null;
+  const endpointRefreshes = new Map<EndpointWatch, Promise<void>>();
   const reviveHostedBus = async (watch: EndpointWatch): Promise<void> => {
     const root = watch.busRoot;
     if (root === null || closed) return;
     const at = now().getTime();
     if (at < watch.busState.nextAt || watch.busState.starting) return;
-    const loaded = readTeamConfig(root, { home });
+    const loaded = readTeamConfigForMail(root, { home });
     if (!loaded.ok) {
       watch.busState.failures += 1;
       watch.busState.nextAt = at + nextBackoffMs(watch.busState.failures);
@@ -2541,82 +2588,89 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       // recorded rather than allowed to settle the run early: a close joins this run before it
       // releases ownership, and a Promise.all rejection would let the other roots' revives
       // outlive that close and bind a listener behind the release.
+      const snapshot = watched.filter((one) => !detachingRoots.has(one.status.root));
       const settled = await Promise.allSettled(
-        watched.map(async (watch) => {
-          const { status } = watch;
-          if (watch.sendStarted && watch.sendStart !== null) {
-            if (status.send === 'failed') {
-              // The record already names the failure and its instant; the restart is the next
-              // step, under the same capped backoff a bus revive uses.
-              await restartHostedSend(watch);
-            } else if (status.send === 'serving' || status.send === 'already-running') {
-              // Elapsed time on the monotonic clock: the injected wall clock may stand still.
-              const probeBegan = performance.now();
-              const how = watch.sendSocket === null ? 'answered' : await probeDaemonSocketReading(watch.sendSocket, SEND_PROBE_TIMEOUT_MS);
-              const answered = how === 'answered';
-              const probeEnded = performance.now();
-              if (answered) watch.sendAnsweredAt = probeEnded;
-              // The endpoint shares this event loop: a probe whose own timeout fired well past its
-              // bound was held by the loop (a synchronous read elsewhere), not refused by the
-              // endpoint. Such a miss is not counted; a restart would only close the connections
-              // the endpoint holds (2026-11-15: every root's endpoint restarted every few
-              // minutes, and senders lost their typed handoffs).
-              const probe = sendProbeReading(answered, probeEnded - probeBegan, probeEnded - watch.sendAnsweredAt, how === 'timeout');
-              if (probe === 'miss') {
-                watch.sendMisses += 1;
-                if (watch.sendMisses >= SEND_PROBE_MISSES) {
-                  watch.sendMisses = 0;
-                  status.sendWhy ??=
-                    status.send === 'serving'
-                      ? 'the hosted send endpoint stopped answering'
-                      : 'the send server that was already running stopped answering';
-                  status.send = 'failed';
-                  status.sendFailedAt = now().toISOString();
-                  logLine(`root ${status.root}: send endpoint stopped answering (${String(SEND_PROBE_MISSES)} probes in a row)`);
-                  await restartHostedSend(watch);
-                }
-              } else if (probe === 'answered') {
-                watch.sendMisses = 0;
-              }
-            }
-          }
-          if (watch.busStarted && watch.busRoot !== null) {
-            const socket = busSocket(watch.busRoot);
-            const up = await probeBusSocket(socket);
-            if (up) {
-              watch.busState.failures = 0;
-              watch.busState.nextAt = 0;
-              // A live socket is a serving bus whatever the last row said: another process may
-              // have started one after this daemon's own start failed (a start still holding
-              // its lock answers a live socket too). The row follows the socket, and its reason
-              // is cleared with it — the revive path never runs while the socket answers.
-              watch.busSocket = socket;
-              status.bus = 'serving';
-              status.busFailedAt = null;
-              status.busWhy = null;
-            } else {
-              if (status.bus === 'serving') {
-                status.busWhy = status.busWhy ?? 'the hosted bus endpoint stopped answering';
-                status.bus = 'failed';
-                status.busFailedAt = now().toISOString();
-                // The bus whose pass this row carried is gone: a later revive sets its own handle,
-                // and until then the row must not keep reading a pass nobody is running.
-                watch.busHandle = null;
-                delete status.firstPass;
-                logLine(`root ${status.root}: bus endpoint stopped answering`);
-              }
-              await reviveHostedBus(watch);
-            }
-          }
+        snapshot.map((watch) => {
+          const run = refreshRoot(watch).finally(() => endpointRefreshes.delete(watch));
+          endpointRefreshes.set(watch, run);
+          return run;
         }),
       );
       for (const [index, one] of settled.entries()) {
         if (one.status !== 'rejected') continue;
-        const root = watched[index]?.status.root ?? 'an unknown root';
+        const root = snapshot[index]?.status.root ?? 'an unknown root';
         logLine(`root ${root}: the endpoint refresh failed: ${messageOf(one.reason)}`);
       }
     } finally {
       void writeState();
+    }
+  };
+
+  const refreshRoot = async (watch: EndpointWatch): Promise<void> => {
+    const { status } = watch;
+    if (watch.sendStarted && watch.sendStart !== null) {
+      if (status.send === 'failed') {
+        // The record already names the failure and its instant; the restart is the next
+        // step, under the same capped backoff a bus revive uses.
+        await restartHostedSend(watch);
+      } else if (status.send === 'serving' || status.send === 'already-running') {
+        // Elapsed time on the monotonic clock: the injected wall clock may stand still.
+        const probeBegan = performance.now();
+        const how = watch.sendSocket === null ? 'answered' : await probeDaemonSocketReading(watch.sendSocket, SEND_PROBE_TIMEOUT_MS);
+        const answered = how === 'answered';
+        const probeEnded = performance.now();
+        if (answered) watch.sendAnsweredAt = probeEnded;
+        // The endpoint shares this event loop: a probe whose own timeout fired well past its
+        // bound was held by the loop (a synchronous read elsewhere), not refused by the
+        // endpoint. Such a miss is not counted; a restart would only close the connections
+        // the endpoint holds (2026-11-15: every root's endpoint restarted every few
+        // minutes, and senders lost their typed handoffs).
+        const probe = sendProbeReading(answered, probeEnded - probeBegan, probeEnded - watch.sendAnsweredAt, how === 'timeout');
+        if (probe === 'miss') {
+          watch.sendMisses += 1;
+          if (watch.sendMisses >= SEND_PROBE_MISSES) {
+            watch.sendMisses = 0;
+            status.sendWhy ??=
+              status.send === 'serving'
+                ? 'the hosted send endpoint stopped answering'
+                : 'the send server that was already running stopped answering';
+            status.send = 'failed';
+            status.sendFailedAt = now().toISOString();
+            logLine(`root ${status.root}: send endpoint stopped answering (${String(SEND_PROBE_MISSES)} probes in a row)`);
+            await restartHostedSend(watch);
+          }
+        } else if (probe === 'answered') {
+          watch.sendMisses = 0;
+        }
+      }
+    }
+    if (watch.busStarted && watch.busRoot !== null) {
+      const socket = busSocket(watch.busRoot);
+      const up = await probeBusSocket(socket);
+      if (up) {
+        watch.busState.failures = 0;
+        watch.busState.nextAt = 0;
+        // A live socket is a serving bus whatever the last row said: another process may
+        // have started one after this daemon's own start failed (a start still holding
+        // its lock answers a live socket too). The row follows the socket, and its reason
+        // is cleared with it — the revive path never runs while the socket answers.
+        watch.busSocket = socket;
+        status.bus = 'serving';
+        status.busFailedAt = null;
+        status.busWhy = null;
+      } else {
+        if (status.bus === 'serving') {
+          status.busWhy = status.busWhy ?? 'the hosted bus endpoint stopped answering';
+          status.bus = 'failed';
+          status.busFailedAt = now().toISOString();
+          // The bus whose pass this row carried is gone: a later revive sets its own handle,
+          // and until then the row must not keep reading a pass nobody is running.
+          watch.busHandle = null;
+          delete status.firstPass;
+          logLine(`root ${status.root}: bus endpoint stopped answering`);
+        }
+        await reviveHostedBus(watch);
+      }
     }
   };
   const refreshHostedEndpoints = (): Promise<void> => {
@@ -2633,7 +2687,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   // consumed before the beat's ticks, and only the route it names exactly can be faulted. The
   // request must name this daemon's resolved home, pid and start instant; a pending fault is
   // answered `not reached` at close, never left to a later incarnation.
-  const faultTargets: readonly HostedWatch[] = hostedWatches.map((one) => one.watch);
+
   const faultInbox = createFaultInbox({
     home,
     pid,
@@ -2729,56 +2783,59 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       logLine(`reminders: the beat failed — ${messageOf(error)}`);
     });
   };
+  // CI waits ride the same beat as reminders, and the same rule: with a machine child in the fleet,
+  // the child delivers them; without one, this beat does. One tick at a time.
+  let ciRunning = false;
+  const ciBeat = (): void => {
+    if (closed || remindersInFleet || ciRunning) return;
+    ciRunning = true;
+    void (async () => {
+      let send = input.reminderSend;
+      if (send === undefined) {
+        const [{ sendDaemonDirect }, { realHost }] = await Promise.all([import('../reminder/direct-send.ts'), import('../commands/send.ts')]);
+        send = (context, request) => sendDaemonDirect(context, request, { ...realHost, home });
+      }
+      const hosted = input.reminderHosted ?? routes.map((route) => route.root);
+      const log = (line: string) => logLine(line);
+      await ciWaitTick({ home, now: now(), hosted, send, log });
+      const { ciLaneBeat } = await import('../ci/lane-runtime.ts');
+      await ciLaneBeat({ home, now: now(), hosted, send, log });
+    })()
+      .catch((error: unknown) => {
+        logLine(`ci waits: the beat failed — ${messageOf(error)}`);
+      })
+      .finally(() => {
+        ciRunning = false;
+      });
+  };
   /**
-   * One root at a time. A watch still in `starting` past this team's limit, or a chores child
-   * that has missed more heartbeats than the limit, is stopped and started again. Only the
-   * child this daemon started for that root; every other root and this daemon keep running.
+   * One root at a time. A watch that makes no startup progress within this team's limit, or a
+   * dedicated chores child that misses too many heartbeats, is stopped and started again.
    * Three such restarts in an hour is the cap, and the one past it is left for a person.
    */
   const restartStuckChildren = (at: Date): void => {
     if (closed) return;
     for (const hosted of hostedWatches) {
+      if (detachingRoots.has(hosted.status.root)) continue;
       const root = hosted.watch.route.root;
       const team = teams.get(root);
       if (team === undefined) continue;
-      const reading = hosted.watch.state();
+      const { phase, cycles } = hosted.watch.state();
       const stuck = choresFleet?.stuckOf(root) ?? null;
-      const hostsWatch = stuck !== null && stuck.watchPhase !== null;
-      const phase = stuck !== null && stuck.watchPhase !== null ? stuck.watchPhase : reading.phase;
-      const startedAt = stuck !== null && stuck.watchPhase !== null ? stuck.watchStartedAt : reading.startedAt;
-      const cycles = stuck !== null && stuck.watchPhase !== null ? stuck.cycles : reading.cycles;
       const missed = stuck?.missed ?? 0;
-      const watchStuck = phase === 'starting';
-      const late = missed > (team.watch.childLateLimit ?? 30);
-      // The chores child is the one to stop when it hosts the watch or it is the late child.
-      // An in-process watch is stopped through its own fault, which restarts it on the next beat.
-      const child: StuckFacts['child'] = (hostsWatch || late) && stuck !== null ? 'chores' : 'watch';
-      if (child === 'watch' && !watchStuck) continue;
-      if (child === 'chores' && !watchStuck && !late) continue;
-      const reportedStart = startedAt === null ? Number.NaN : Date.parse(startedAt);
-      if (phase !== 'starting') {
-        watchStartingAt.delete(root);
-        watchLeftStarting.add(root);
-      } else if (!watchStartingAt.has(root)) {
-        watchStartingAt.set(
-          root,
-          watchLeftStarting.has(root) || Number.isNaN(reportedStart) ? at.getTime() : reportedStart,
-        );
-      }
-      // Lead decision 2026-11-11 05:55Z: a hosted child reports its latest real watch work
-      // seam as the startup clock. Preserve the existing configured silence bound and never
-      // let an older mirror move the clock backwards. Ordinary heartbeats do not change it.
-      if (hostsWatch && phase === 'starting' && Number.isFinite(reportedStart)) {
-        watchStartingAt.set(root, Math.max(watchStartingAt.get(root) ?? reportedStart, reportedStart));
-      }
+      const childLateLimit = team.watch.childLateLimit ?? 30;
+      const late = missed > childLateLimit;
+      if (phase !== 'starting' && !late) continue;
+      // A shared child's watch is faulted through its own handle, leaving its siblings alive.
+      const child: StuckFacts['child'] = stuck?.hostsWatch === true || late ? 'chores' : 'watch';
       const facts: StuckFacts = {
         nowMs: at.getTime(),
         watchPhase: phase,
-        watchStartedAtMs: phase === 'starting' ? watchStartingAt.get(root) ?? null : null,
+        watchProgressAtMs: hosted.watch.startupProgressAt(),
         cycles,
         missed,
         watchStartLimitMs: (team.watch.watchStartLimit ?? 120) * 1000,
-        childLateLimit: team.watch.childLateLimit ?? 30,
+        childLateLimit,
         child,
       };
       const decision = stuckBook.consider(root, facts);
@@ -2789,10 +2846,6 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
           : hosted.watch.fault(decision.text);
         if (!stopped) continue;
         stuckBook.committed(root, at.getTime());
-        // The child just started again. The next limit is measured from this beat, so a watch
-        // that is still `starting` inside that limit is not stopped on the following beat.
-        watchStartingAt.set(root, at.getTime());
-        watchLeftStarting.add(root);
       }
       const entry = routeTeams.get(root);
       if (entry !== undefined) teamLogLine(dirname(entry.handle), 'daemon', 'daemon', decision.text, at);
@@ -2817,12 +2870,72 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   /** When the request folders were last looked at: once a second at most, never every beat. A
    *  queued request waits for its seat to come idle anyway, so a second is no delay to it. */
   let selfRestartLookedAt = 0;
+  const HANDOFF_POLL_MS = 15_000;
+  let handoffsLookedAt = 0;
+  const restoreSockets = new Map<string, string>();
+  const hostRestoreDue = new Map<string, number>();
+  let handoffRun: Promise<void> | null = null;
+  const noteHandoff = (root: string, result: RestoreSweepResult): void => {
+    if (result.kind !== 'ran' || result.retry !== undefined) return;
+    const status = roots.find((row) => row.root === root);
+    if (status === undefined) return;
+    if (result.handoffHold !== undefined) {
+      const previous = status.restore;
+      status.restore = { reason: 'handoff', since: previous?.reason === 'handoff' ? previous.since : now().toISOString(), detail: result.handoffHold };
+    } else if (status.restore?.reason === 'handoff') {
+      delete status.restore;
+    }
+  };
+  const handoffBeat = (): void => {
+    if (closed || input.restoreSweep === false || handoffRun !== null) return;
+    const lookAt = now().getTime();
+    if (lookAt - handoffsLookedAt < HANDOFF_POLL_MS) return;
+    handoffsLookedAt = lookAt;
+    const run = (async (): Promise<void> => {
+      if (typeof input.restoreSweep !== 'function' && routes.length > 0) {
+        const sessions = await sessionListAsync({ signal: restoreAbort.signal, timeoutMs: 2_000 });
+        const hosted = new Set(routes.map((route) => route.session));
+        for (const session of restoreSockets.keys()) {
+          if (!hosted.has(session)) { restoreSockets.delete(session); hostRestoreDue.delete(session); }
+        }
+        if (sessions !== null) {
+          const current = restoreSocketGenerations(sessions.filter((one) => hosted.has(one.name)));
+          for (const session of changedRestoreSockets(restoreSockets, current)) hostRestoreDue.set(session, lookAt);
+        }
+      }
+      for (const route of routes) {
+        const entry = routeTeams.get(route.root);
+        if (closed || entry === undefined) continue;
+        const dir = dirname(entry.handle);
+        const first = hostRestoreDue.get(route.session);
+        const restored = first !== undefined && lookAt - first < RESTORE_RETRY_BUDGET_MS;
+        if (first !== undefined && !restored) hostRestoreDue.delete(route.session);
+        if (!restored && !managedHandoffDue(route.root, dir, route.session) && !managedRestoreReachDue(dir, route.session)) continue;
+        try {
+          const result = await restoreRunner(route.root, entry.file, {
+            session: route.session, ...(restored ? { restoreGeneration: restoreSockets.get(route.session)! } : {}),
+          });
+          if (restored && result.kind === 'ran' && result.retry === undefined) hostRestoreDue.delete(route.session);
+          noteHandoff(route.root, result);
+          if (result.kind === 'ran' && result.handoffHold === undefined) logLine(`restore ${route.root}: ${result.summary.line}`);
+        } catch (error) {
+          logLine(`restore ${route.root}: ${messageOf(error)}`);
+        }
+      }
+    })().finally(() => { if (handoffRun === run) handoffRun = null; });
+    handoffRun = run;
+  };
   const selfRestartBeat = (): void => {
     if (closed || input.selfRestart === false || selfRestartRun !== null) return;
     const lookAt = now().getTime();
     if (lookAt - selfRestartLookedAt < SELF_RESTART_LOOK_MS) return;
     selfRestartLookedAt = lookAt;
-    const due = [...routeTeams.values()].filter((entry) => hasSelfRestartRequests(dirname(entry.handle)));
+    const due = routes.flatMap((route) => {
+      const entry = routeTeams.get(route.root);
+      if (entry === undefined) return [];
+      const dir = dirname(entry.handle);
+      return hasSelfRestartRequests(dir) || ownerChannelRestoreDue(home, dir, route.session, lookAt) ? [entry] : [];
+    });
     if (due.length === 0) return;
     const runner = typeof input.selfRestart === 'function'
       ? input.selfRestart
@@ -2855,8 +2968,18 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
         logLine(`registry roots: ${messageOf(error)}`);
       }
     }
+    if (input.rootsFromRegistry === true && retireNotifiedRoot !== null && !closed) {
+      try {
+        const registered = registeredPaths();
+        for (const row of roots) {
+          if (detachingRoots.has(row.root) || !registered.has(row.root)) void retireNotifiedRoot(row.root).catch((error: unknown) => logLine(messageOf(error)));
+        }
+      } catch (error) {
+        logLine(`registry roots: ${messageOf(error)}`);
+      }
+    }
     try {
-      traceBeatWork('fault inbox (sync)', () => faultInbox.consume(faultTargets));
+      traceBeatWork('fault inbox (sync)', () => faultInbox.consume(hostedWatches.filter((one) => !detachingRoots.has(one.status.root)).map((one) => one.watch)));
     } catch (error) {
       logLine(`fault request: ${(error as Error).message}`);
     }
@@ -2881,7 +3004,9 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
     // go unswept here. With none left, the beat does nothing at this point.
     if (closed) return;
     reminderBeat();
+    ciBeat();
     traceBeatWork('self-restart (sync)', () => selfRestartBeat());
+    traceBeatWork('managed handoff (sync)', () => handoffBeat());
     const fleet = choresFleet;
     const inlineRoots = fleet === null
       ? sweepRoots
@@ -2972,9 +3097,10 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   })));
 
   const closeIngester = (index: number): Promise<unknown> => {
-    const slot = presenceCloses[index];
     const one = presenceWork[index];
-    if (slot === undefined || one === undefined || slot.closed) return Promise.resolve();
+    if (one === undefined) return Promise.resolve();
+    const slot = presenceCloses[index] ??= { attempt: null, closed: false };
+    if (slot.closed) return Promise.resolve();
     if (slot.attempt === null) {
       let attempt: Promise<unknown>;
       try {
@@ -3003,7 +3129,7 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
    *  actually finished; a rejection retains ownership and is retried by a later close. */
   const closeSource = (workIndex: number, sourceIndex: number): Promise<unknown> => {
     const source = presenceWork[workIndex]?.sources[sourceIndex];
-    const slots = presenceSourceCloses[workIndex];
+    const slots = presenceSourceCloses[workIndex] ??= [];
     // A source a rebind added after start has no slot yet; it gets one here.
     if (slots !== undefined && source !== undefined && slots[sourceIndex] === undefined) {
       slots[sourceIndex] = { attempt: null, closed: false, why: null };
@@ -3047,6 +3173,92 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
     const one = presenceWork[workIndex];
     if (one === undefined) return Promise.resolve();
     return Promise.all(one.sources.map((_source, sourceIndex) => closeSource(workIndex, sourceIndex)));
+  };
+
+  // The notice only requests reconciliation. The disk registry decides whether
+  // a root may be stopped; a still-registered alias protects the hosted route.
+  const registeredPaths = (): Set<string> => new Set(Object.values(readTeams(home)).flatMap((record) =>
+    [record.root, record.lobby].filter(Boolean).map((path) => canonicalRoot(path) ?? resolve(path))));
+  const removeItem = <T>(items: T[], item: T): void => {
+    const index = items.indexOf(item);
+    if (index >= 0) items.splice(index, 1);
+  };
+  retireNotifiedRoot = (named): Promise<void> => {
+    if (input.rootsFromRegistry !== true) return Promise.resolve();
+    const root = canonicalRoot(named) ?? resolve(named);
+    const existing = retiringRoots.get(root);
+    if (existing !== undefined) return existing;
+    if (registeredPaths().has(root) && !detachingRoots.has(root)) return Promise.reject(new Error('the root still has a team registration'));
+    const run = (async (): Promise<void> => {
+      await startingRoots.get(root);
+      if (registeredPaths().has(root) && !detachingRoots.has(root)) return;
+      const matches = watched.filter((one) => one.status.root === root);
+      if (matches.length === 0) return;
+      detachingRoots.add(root);
+      for (const route of routes.filter((one) => one.root === root)) removeItem(routes, route);
+      for (const sweep of sweepRoots.filter((one) => one.root === root)) removeItem(sweepRoots, sweep);
+      routeTeams.delete(root);
+      teams.delete(root);
+      const watches = hostedWatches.filter((one) => one.status.root === root);
+      const presenceIndex = presenceWork.findLastIndex((one) => one.route.root === root);
+      const presence = presenceWork[presenceIndex];
+      if (presence !== undefined) {
+        presence.detaching = true;
+        presence.native.close();
+      }
+      const stop = Promise.allSettled([
+        ...watches.map(async (one) => {
+          await one.watch.stop('the team was forgotten');
+          removeItem(hostedWatches, one);
+        }),
+        choresFleet?.retireRoot(root),
+        presence === undefined ? undefined : closeSources(presenceIndex),
+      ]);
+      // A refresh already in flight can still install a replacement handle.
+      await Promise.allSettled(matches.map((one) => endpointRefreshes.get(one)));
+      const endpoints = Promise.allSettled(matches.flatMap((one) => {
+        const send = one.sendHandle;
+        const bus = one.busHandle;
+        return [
+          send === null ? undefined : Promise.resolve().then(() => send.close()).then(() => {
+            removeItem(sendHandles, send);
+            one.sendHandle = null;
+          }),
+          bus === null ? undefined : Promise.resolve().then(() => bus.close()).then(() => {
+            removeItem(busHandles, bus);
+            one.busHandle = null;
+          }),
+        ];
+      }));
+      const closedParts = (await Promise.all([stop, endpoints])).flat();
+      const failed = closedParts.find((part) => part.status === 'rejected');
+      if (failed?.status === 'rejected') throw failed.reason;
+      if (presence !== undefined) {
+        await Promise.allSettled([presenceRuns.get(root), ...presence.sourceRuns, ...presence.retired]);
+        const sourceSlots = presenceSourceCloses[presenceIndex] ?? [];
+        if (!sourceSlots.every((slot) => slot.closed)) throw new Error('the runtime sources did not quiesce');
+        await closeIngester(presenceIndex);
+        if (presenceCloses[presenceIndex]?.closed !== true) throw new Error('the presence ingester did not quiesce');
+      }
+      for (const one of matches) {
+        removeItem(watched, one);
+        removeItem(roots, one.status);
+        passRefreshers.delete(one.status);
+      }
+      endpointRoots.delete(root);
+      hosting.delete(root);
+      hosting.delete(resolve(named));
+      for (const [runKey, path] of registryRuns) if (path === root) registryRuns.delete(runKey);
+      await writeState();
+      detachingRoots.delete(root);
+      logLine(`root ${root}: retired after its team was forgotten`);
+    })().catch((error: unknown) => {
+      for (const row of roots) if (row.root === root) row.why = `route retirement pending: ${messageOf(error)}`;
+      void writeState();
+      throw error;
+    }).finally(() => retiringRoots.delete(root));
+    retiringRoots.set(root, run);
+    return run;
   };
 
   const closeOnce = async (): Promise<void> => {
@@ -3151,8 +3363,10 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
     // only after the tracked run settles.
     await Promise.allSettled([
       ...presenceRuns.values(),
+      ...retiringRoots.values(),
       ...(restoreSweepRun === null ? [] : [restoreSweepRun]),
       ...(selfRestartRun === null ? [] : [selfRestartRun]),
+      ...(handoffRun === null ? [] : [handoffRun]),
       // A fallback pass mid-walk ends at its next slice boundary once `closed` is set; the
       // drain keeps its durable writes from landing after ownership is released.
       ...(sweepRun === null ? [] : [sweepRun]),
@@ -3244,20 +3458,27 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
   // can repeat, name a folder with no accepted route, or differ in spelling from the route's own
   // root.
   if (input.restoreSweep !== false && routes.length > 0) {
-    const runner = typeof input.restoreSweep === 'function'
-      ? input.restoreSweep
-      : (root: string, teamFile: string | undefined, scope?: { session: string }) =>
-          runRestoreSweepInChild({
-            home,
-            root,
-            ...(teamFile === undefined ? {} : { teamFile }),
-            ...(scope === undefined ? {} : { session: scope.session }),
-            signal: restoreAbort.signal,
-          });
+    const runner = restoreRunner;
     // A hosted route whose registry row still says stopped is the same team when the row's id
     // is the canonical root, that root still realpath's to the row, and the terminal host
     // reports the row's own session running. The write is the compare-and-set; a failed proof
     // leaves the row stopped and the refusal below is today's.
+    // `team down` leaves a person's pane up, so their session still runs after a complete stop.
+    // With no other seat on record there, the running session is not a sign the team is back.
+    const onlyHumansLeft = (route: HostedRoute, session: string): boolean => {
+      const entry = routeTeams.get(route.root);
+      if (entry === undefined) return false;
+      try {
+        const loaded = readRouteTeam(entry, home);
+        if (!loaded.ok) return false;
+        const humans = new Set(loaded.team.seats.filter((seat) => seat.human).map((seat) => seat.name));
+        if (humans.size === 0) return false;
+        const recorded = Object.keys(readState(dirname(loaded.path)).sessions[session]?.seats ?? {});
+        return recorded.every((name) => humans.has(name));
+      } catch {
+        return false;
+      }
+    };
     const noteLiveStopped = async (route: HostedRoute): Promise<boolean> => {
       let canonical: string;
       try { canonical = realpathSync(route.root); }
@@ -3275,8 +3496,12 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       catch { return false; }
       if (stored !== canonical) return false;
       const provedSession = record.session;
+      // Herdr's default session is never stopped, so its running says nothing about this team:
+      // a complete `team down` there records stopped with the session still up.
+      if (provedSession === 'default') return false;
       const running = await sessionRunningAsync(provedSession, { signal: restoreAbort.signal });
       if (running !== true) return false;
+      if (onlyHumansLeft(route, provedSession)) return false;
       let wrote = false;
       try { wrote = noteStoppedTeamRunning(home, id, canonical, provedSession); }
       catch { return false; }
@@ -3406,16 +3631,26 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       // reads running. The running-routes record is kept current for the next restart.
       const bootRun = bootSessionsEnabled ? runBootWork(bootDeps()) : Promise.resolve();
       let pendingRoutes: HostedRoute[] = [];
-      const loadReasons = new Map<string, string>();
+      const holds = new Map<string, RestoreHold & { since: string }>();
       /** Routes whose pass refused a seat on a timeout: retried once on the retry schedule. */
       const timeoutRetry = new Set<string>();
       const timeoutRetried = new Set<string>();
-      const loadHeld = (route: HostedRoute, result: RestoreSweepResult): boolean => {
-        if ((result.kind !== 'refused' && result.kind !== 'ran') || result.retry !== 'load') return false;
-        const reason = result.detail ?? 'the load guard refused this restore';
-        if (loadReasons.get(route.root) !== reason) logLine(`restore ${route.root}: waiting for load guard: ${reason}`);
-        loadReasons.set(route.root, reason);
-        notePending(route, { reason: 'load', since: new Date().toISOString(), detail: reason });
+      const holdOf = (result: RestoreSweepResult): RestoreHold | null => {
+        if (result.kind === 'lock-held') return { reason: 'prerequisite', detail: 'another session-mutating run holds the session' };
+        if ((result.kind !== 'refused' && result.kind !== 'ran') || result.retry === undefined) return null;
+        const detail = result.detail ?? (result.retry === 'load' ? 'the load guard refused this restore' : 'a restore prerequisite is still unmet');
+        return { reason: result.retry, detail };
+      };
+      const markHold = (route: HostedRoute, result: RestoreSweepResult): boolean => {
+        const hold = holdOf(result);
+        if (hold === null) { holds.delete(route.root); return false; }
+        const previous = holds.get(route.root);
+        if (previous?.reason !== hold.reason || previous.detail !== hold.detail) {
+          logLine(`restore ${route.root}: waiting for ${hold.reason === 'load' ? 'load guard' : 'a prerequisite'}: ${hold.detail}`);
+        }
+        const pending = { ...hold, since: previous?.reason === hold.reason ? previous.since : new Date().toISOString() };
+        holds.set(route.root, pending);
+        notePending(route, pending);
         return true;
       };
       // A seat refused only because its launch timed out (a loaded machine after a restart) gets
@@ -3457,19 +3692,19 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
           const result = await traceBeatWork(`restore child wait (wall):${route.root}`, () => runner(route.root, entry.file, { session: route.session }));
           if (result.kind === 'not-running') return 'not-running';
           if (result.kind === 'ran') logLine(`restore ${route.root}: ${result.summary.line}`);
-          if ((result.kind === 'ran' || result.kind === 'refused') && result.retry === 'load') return 'load';
+          const hold = holdOf(result);
+          if (hold !== null) {
+            if (result.kind === 'lock-held') logLine(`restore ${route.root}: ${hold.detail}; tried again at a later poll`);
+            else if (hold.detail !== undefined) logLine(`restore ${route.root}: ${hold.detail}`);
+            return hold;
+          }
+          noteHandoff(route.root, result);
           if (timedOut(route, result)) {
             // The same one extra pass the start-up schedule gives; the next poll runs it.
             timeoutRetry.delete(route.root);
             timeoutRetried.add(route.root);
             logLine(`restore ${route.root}: a seat timed out; one more pass at the next poll`);
             return 'retry';
-          }
-          // Another run holding the session (a hand-run `team up`) is not a settled answer: the
-          // pass is tried again on a later poll, inside the same bounded budget.
-          if (result.kind === 'lock-held') {
-            logLine(`restore ${route.root}: another session-mutating run holds the session; tried again at a later poll`);
-            return 'load';
           }
           if (result.kind === 'unreadable') logLine(`restore ${route.root}: ${result.reason}`);
           else if (result.kind === 'refused') {
@@ -3482,7 +3717,11 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
         closing: () => closed || restoreAbort.signal.aborted,
         now: () => Date.now(),
         log: logLine,
-        onPending: notePending,
+        onPending: (route, pending) => {
+          // A completed attach clears the attach wait. Its handoff is watched independently.
+          if (pending === null && roots.find((row) => row.root === route.root)?.restore?.reason === 'handoff') return;
+          notePending(route, pending);
+        },
       });
       const watchRun = watch.run();
 
@@ -3505,22 +3744,18 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
         }
         try {
           const result = await traceBeatWork(`restore child wait (wall):${route.root}`, () => runner(route.root, entry.file, { session: route.session }));
+          if (result.kind === 'ran') logLine(`restore ${route.root}: ${result.summary.line}`);
+          if (markHold(route, result)) return true;
+          notePending(route, null);
           if (result.kind === 'ran') {
-            logLine(`restore ${route.root}: ${result.summary.line}`);
-            if (loadHeld(route, result)) return true;
-            notePending(route, null);
+            noteHandoff(route.root, result);
             if (timedOut(route, result)) return true;
-          } else if (result.kind === 'lock-held') {
-            logLine(`restore ${route.root}: another session-mutating run holds the session; tried again on the retry schedule`);
-            return true;
           } else if (result.kind === 'not-running') {
             if (!retrying) logLine(`restore ${route.root}: the session is ${result.state ?? 'unreadable'}; skipped`);
-            loadReasons.delete(route.root);
             watch.add(route);
           } else if (result.kind === 'unreadable') {
             logLine(`restore ${route.root}: ${result.reason}`);
           } else if (result.kind === 'refused') {
-            if (loadHeld(route, result)) return true;
             const detail = result.detail === undefined ? '' : `: ${result.detail}`;
             logLine(`restore ${route.root}: the run exited ${String(result.exit)} before it planned a seat${detail}`);
           }
@@ -3550,10 +3785,12 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       while (pendingRoutes.length > 0 && elapsedMs < budgetMs && !closed && !restoreAbort.signal.aborted) {
         const delayMs = Math.min(currentDelayMs, maxDelayMs, budgetMs - elapsedMs);
         if (delayMs <= 0) break;
-        const loadCount = pendingRoutes.filter((route) => loadReasons.has(route.root)).length;
+        const loadCount = pendingRoutes.filter((route) => holds.get(route.root)?.reason === 'load').length;
+        const prerequisites = pendingRoutes.filter((route) => holds.get(route.root)?.reason === 'prerequisite').length;
         const timeoutCount = pendingRoutes.filter((route) => timeoutRetry.has(route.root)).length;
         const waits = [
           ...(loadCount === 0 ? [] : [`${loadCount} waiting for load guard`]),
+          ...(prerequisites === 0 ? [] : [`${prerequisites} waiting for other prerequisites`]),
           ...(timeoutCount === 0 ? [] : [`${timeoutCount} retrying a seat that timed out`]),
         ];
         logLine(
@@ -3574,16 +3811,16 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
         pendingRoutes = stillPending;
       }
 
-      const loadHeldRoutes = pendingRoutes.filter((route) => loadReasons.has(route.root));
-      if (loadHeldRoutes.length > 0 && !closed && !restoreAbort.signal.aborted) {
-        const at = new Date().toISOString();
-        for (const route of loadHeldRoutes) {
-          const detail = loadReasons.get(route.root);
-          notePending(route, { reason: 'load-bound', since: at, ...(detail === undefined ? {} : { detail }) });
+      if (!closed && !restoreAbort.signal.aborted) {
+        let loadBound = 0;
+        for (const route of pendingRoutes) {
+          const hold = holds.get(route.root);
+          if (hold === undefined) continue;
+          notePending(route, { ...hold, reason: `${hold.reason}-bound` });
+          if (hold.reason === 'load') loadBound++;
+          else logLine(`restore: pending for ${route.root} (${hold.detail}; retry wait bound reached after ${formatWait(elapsedMs)})`);
         }
-        logLine(
-          `restore: pending (${loadHeldRoutes.length} session${loadHeldRoutes.length === 1 ? '' : 's'}, ${loadHeldRoutes.length} still load-held after ${formatWait(elapsedMs)}; retry wait bound reached; run "team up --all" once the load guard clears)`,
-        );
+        if (loadBound > 0) logLine(`restore: pending (${loadBound} still load-held after ${formatWait(elapsedMs)}; retry wait bound reached; run "team up --all" once the load guard clears)`);
       }
       watch.seal();
       await watchRun;
@@ -3603,6 +3840,6 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
 
   return {
     kind: 'serving',
-    daemon: { socketPath, roots, routes: [...routes], health, close },
+    daemon: { socketPath, roots, get routes() { return [...routes]; }, health, close },
   };
 }

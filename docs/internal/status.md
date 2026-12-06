@@ -80,29 +80,27 @@ to make. No path opens a cross-session socket directly; `--wait` writes the
 signed record through the receiving seat's delivery walk and awaits a reply record on the thread.
 The word is read from the processes the comparison already holds, so no extra terminal-host call is
 made; the seat's own files and the agent record a send would resolve are read from disk.
-The state is what the terminal host says (`idle`, `working`, `blocked`…), with `, parked` added for a seat
-the file parks and `, temporary`
-for a temporary one; or `<state> (unsent text)` when an idle or done seat holds text in its input
-box that was never sent; or `<state> (screen not recognised)`
-when an idle or done seat's screen is not one its profile reads: the terminal host's word alone
-would read a stall as settled, so the row says what could not be read; or `missing` when the seat is in the
-file and nothing is running for it, or when the pane the state recorded for it runs no CLI — the
-CLI ended, or the session was restored, and the pane is back at its shell; or `restored, not
-launched by team` when its pane runs a process `team` did not launch — another session's restore,
-or a CLI started by hand; or `stopped` when the file marks it stopped; or `wrong name`
-when an agent sits in the seat's workspace under another name. A `wrong name` row's model is
-the one that pane's screen names, or the seat's declared display marked `(declared, unread)`
-when the screen names none.
+The state is one word of the closed set in `src/status/state-reading.ts` (`STATE_WORDS`): the
+terminal host's word as `working` or `ready`; `blocked: <reason>` for a wall, an error or a dialog;
+`draft <age>` for a person's text in the box; `exited` for a pane back at its shell; `not running`
+where no pane holds the seat; `unknown` where nothing this pass trusts reads it. `, parked`,
+`, temporary` and `, paused` follow the word, and a seat the file stops reads `stopped`. A quiet
+seat on a screen its profile does not read is `ready: screen not recognised`. The same cause
+(`readSeatCause`) decides a send's refusal, the watch's wake hold and `team restart`, so one screen
+is never read two ways. An agent in the seat's workspace under another name, or unnamed, is the
+seat's row with a difference that names the rename.
 
-A pane is its seat only while the process `team` launched is still in it. The state records, for
+A pane is its seat while the process `team` launched is still in it, or while it is tied to the
+seat as below. The state records, for
 each seat `up` or `add` launched, the pane's own shell process and the processes the launch left in
 front of it — pids only, never a command line. The reading is one `herdr pane process-info` of the
 pane, taken once, after the idle prompt appears and after the launch model check: nothing is read
 again after a first message. Wherever `status` reads the seat as running, the two are compared:
-`same` is the pane team launched, `missing` a pane back at its shell, `restored, not launched by
-team` a pane held by another process. The comparison is pids only, and it accepts the seat while
+`same` is the pane team launched, `gone` a pane back at its shell (`exited`), `replaced` a pane
+held by another process. The comparison is pids only, and it accepts the seat while
 **any** recorded CLI pid is still in front: an extra pid beside them, or another order, changes
-nothing. A restored row's model is `-`, never the file's: nothing checks what that process runs.
+nothing. A replaced pane nothing ties reads `unknown` and its model is `-`, never the file's:
+nothing checks what that process runs.
 When that pane's screen names a model, a note names it — `<seat>: its pane runs <model> <version>; that process is not the one team launched` — and the note does not change the exit. A
 seat with no `launched` record — a seat launched before this record existed, or one whose process
 herdr could not read (the reading is taken once, after the seat's idle prompt; a seat stopped at a
@@ -119,13 +117,15 @@ seat and herdr session and the CLI the file now declares, and when the state nam
 session — and, for a seat no record covers, the copy the state stored with the launch. Where the
 record exists and is refused for any reason, no state copy stands in for it. When that session is
 the one the pane reports, the row is the ordinary running seat: the conversation came back, the
-process did not, and nothing in the reading starts anything. The classification only recognizes;
+process did not, and nothing in the reading starts anything. Where no conversation is known on one
+side, the pane the state recorded, under the seat's name and running the seat's own CLI, is the
+seat too, unless its records disagree or it starts through a launcher. The classification only recognizes;
 a resume id is still read from the two records' agreement alone, and a state naming no session
 offers none.
 
 The comparison is wrong in the safe direction, but it is wrong: a CLI that replaces its own process
 — an updater that re-executes, a wrapper that hands over — changes the foreground pids, and where
-nothing ties the pane to the seat's session the seat reads `restored, not launched by team`
+nothing ties the pane to the seat the row reads `unknown`
 although nothing was restored and its conversation is intact. `up` acts on that reading: it closes
 the pane without input and launches the seat fresh, and the conversation in it is lost. The
 session proof above keeps every CLI that reports its session through such a replacement out of
@@ -200,7 +200,7 @@ here.
 | `<seat> is in the file and is not running` | `team restart <seat>` when something else runs — the map admits the owner and the team's leads — and `team up` when nothing does (the session is down, so a lead cannot prove its pane; the difference stays the owner's, and its `who:` line says so) |
 | `<seat>: its pane runs no CLI (the CLI ended or the session was restored)` | `team up` (it closes the pane without input and launches the seat fresh; the map admits the owner and the team's leads, so `who:` names the team's lead) |
 | `<seat>: the process in its pane is not the one team launched; nothing checks its model, account or rules` | `team up` (it closes the pane without input and launches the seat fresh; the map admits the owner and the team's leads, so `who:` names the team's lead) |
-| `<seat>: its pane holds a process this record cannot tie to the launch` | `look at the pane`. The row is `restored, not launched by team` and its model is `-`. A screen that names a model adds a note; it is not shown as the model running |
+| `<seat>: its pane holds a process this record cannot tie to the launch` | `look at the pane`. The row is `unknown` and its model is `-`. A screen that names a model adds a note; it is not shown as the model running |
 | `<seat> runs <model> <version>; the file says <declared>; the process in its pane is not the one team launched` | `team restart <seat> --abandon` for a seat that is not a lead while herdr still names that seat on the pane the state recorded (its `who:` line names the team's lead), and `look at the pane` where it does not — the flag is what takes a process a plain restart leaves in place. A lead's own seat draws a note with no difference, in the same words — a lead is never restarted alone, and the whole-team restart is not this repair. The row stays `-`. `status` does not start the seat |
 | `<seat>: its launch line starts a launcher, and the process in its pane is not the one team launched` | `team restart <seat>` for a seat that is not a lead (its `who:` line names the team's lead) while the stored agent session still ties the pane to the seat; where nothing ties it, `team restart <seat> --abandon` while herdr still names the seat on the recorded pane, and `look at the pane` where it does not. A lead's own seat draws a note with no difference: `<seat>: started by a launcher; team cannot tell its process from the one it launched` — a lead is never restarted alone, and the whole-team restart is not this repair. Said when the launch line starts a program other than the CLI's own binary, or the file says the launcher chooses the model, and the process is not the one `team` launched — including when the stored agent session is still the live one, in which case the row stays the running seat |
 | `<seat> runs <model> <version>; the file says <declared>; its launch line starts a launcher; the process in its pane is not the one team launched` | `team restart <seat> --abandon` for a seat that is not a lead while herdr still names that seat on the pane the state recorded (its `who:` line names the team's lead), `look at the pane` where it does not. A lead's own seat draws a note with no difference, in the same words as the difference — a lead is never restarted alone, and the whole-team restart is not this repair. Said when the screen's model is not the file's and the launch line names a launcher |

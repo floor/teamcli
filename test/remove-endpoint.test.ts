@@ -10,7 +10,8 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { approvalOf } from '../src/approve/approval.ts';
-import { realSources as downSources, type DownLaunch } from '../src/commands/down.ts';
+import { type DownLaunch } from '../src/commands/down.ts';
+import { stopIoFor } from './helpers/stop-io.ts';
 import { runRemove, type RemoveSources } from '../src/commands/remove.ts';
 import { loadTeamFile } from '../src/file/load.ts';
 import { readState, emptySession, updateState } from '../src/state.ts';
@@ -143,7 +144,7 @@ function sourcesOf(
 ): { sources: RemoveSources; calls: StopSeen[] } {
   const calls: StopSeen[] = [];
   const sources: RemoveSources = {
-    ...downSources,
+    alive: () => false,
     home: place.home,
     sessionRunning: () => false,
     agents: () => [],
@@ -237,11 +238,12 @@ describe('a removal that stops the seat’s CLI', () => {
     expect(stateSeat(at)).toBeUndefined();
   });
 
-  test('a running CLI is exited first, and the endpoint stops after it', async () => {
+  test('a running CLI is ended first, with nothing typed, and the endpoint stops after it', async () => {
     const at = place();
     seedEndpoint(at);
     let typed = '';
     let shelled = false;
+    const signals: string[] = [];
     const { sources, calls } = sourcesOf(at, {
       sessionRunning: () => true,
       agents: () => [agent('worker')],
@@ -251,9 +253,11 @@ describe('a removal that stops the seat’s CLI', () => {
       launch: launchOf({
         typeText: (_session, _pane, text) => { typed = text; return true; },
         pressEnter: () => { shelled = true; return true; },
+        // The stop signals the seat's CLI; the pane is then back at its shell.
+        stopIo: stopIoFor(at.dir, { running: () => !shelled, end: () => { shelled = true; }, signals }),
       }),
     }, () => {
-      // The CLI's exit is confirmed before the endpoint is touched: the pane read as its shell.
+      // The CLI's end is confirmed before the endpoint is touched: the pane read as its shell.
       expect(shelled).toBe(true);
       return { stopped: true };
     });
@@ -261,10 +265,57 @@ describe('a removal that stops the seat’s CLI', () => {
     expect(await runRemove(['worker'], io, sources)).toBe(0);
     expect(calls).toHaveLength(1);
     expect(stateSeat(at)).toBeUndefined();
+    // Nothing was typed into the pane; the CLI got one SIGTERM.
+    expect(typed).toBe('');
+    expect(signals.map((one) => one.split(':')[1])).toEqual(['SIGTERM']);
   });
 });
 
 describe('a removal that abandons the seat', () => {
+  test.each(['clean', 'dirty', 'live', 'claimed', 'mail', 'unpublished'])(
+    'the placed dev lead sees the scoped stale proof for a %s seat',
+    async (scene) => {
+      const at = place();
+      const work = join(at.base, 'work');
+      git(at.root, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+      git(at.root, 'worktree', 'add', '-qb', 'worker-work', work);
+      updateState(at.dir, (state) => {
+        const session = (state.sessions.acme ??= emptySession());
+        session.seats.lead = { stage: 'ready', pane: 'lead-pane' };
+        session.seats.worker = { stage: 'ready', pane: 'pane-a', workspace: 'w1', start_cwd: work };
+        session.worktrees.worker = { path: work, branch: 'worker-work', seat: 'worker', setup: 'ok' };
+      });
+      if (scene === 'dirty') writeFileSync(join(work, 'only-local.txt'), 'local\n');
+      if (scene === 'unpublished') git(work, 'commit', '-q', '--allow-empty', '-m', 'unpublished');
+      if (scene === 'claimed') writeFileSync(join(at.dir, 'events.jsonl'), JSON.stringify({ kind: 'work.claimed', seat: 'worker', session: 'acme' }) + '\n');
+      if (scene === 'mail') {
+        mkdirSync(join(at.dir, 'messages', 'worker'), { recursive: true });
+        writeFileSync(join(at.dir, 'messages', 'worker', 'held-mail'), 'unverified mail');
+      }
+      const { sources } = sourcesOf(at, {
+        sessionRunning: () => true,
+        agents: () => [agent('worker')],
+        processes: () => ({ shell: 10, foreground: scene === 'live' ? [11] : [10] }),
+      });
+      const io = testIo(at.root, { kind: 'seat', name: 'lead', session: 'acme', pane: 'lead-pane' });
+      io.env.TEAMCLI_DEV_MODE = '1';
+      expect(await runRemove(['worker', '--abandon', '--dry-run'], io, sources)).toBe(scene === 'clean' ? 0 : 1);
+      expect(io.out + io.err).toContain(scene === 'clean' ? 'no unpublished work'
+        : ({ dirty: 'uncommitted files', live: 'live process', claimed: 'outstanding work claim', mail: 'could not verify mail', unpublished: 'unpushed commits' })[scene]);
+      expect(readFileSync(at.file, 'utf8')).toContain('name: worker');
+      if (scene === 'clean') {
+        const refusedEffects = () => { throw new Error('removing a stale seat must leave the shell alone'); };
+        const apply = testIo(at.root, { kind: 'seat', name: 'lead', session: 'acme', pane: 'lead-pane' });
+        apply.env.TEAMCLI_DEV_MODE = '1';
+        expect(await runRemove(['worker', '--abandon'], apply, {
+          ...sources, launch: launchOf({ closeWorkspace: refusedEffects, typeText: refusedEffects, kill: refusedEffects }),
+        })).toBe(0);
+        expect(readFileSync(at.file, 'utf8')).not.toContain('name: worker');
+        expect(readFileSync(join(at.dir, 'team.log'), 'utf8')).toContain('no unpublished work');
+      }
+    },
+  );
+
   test('--abandon stops the recorded endpoint before the state record goes', async () => {
     const at = placeCodex();
     seedEndpoint(at);

@@ -1,3 +1,4 @@
+import { finishReadSteps } from '../file/read-steps.ts';
 import { traceChildStep, measureChildStore } from '../diagnostics/child-steps.ts';
 import { FALLBACK_STEP_CHUNK_ENTRIES } from '../send/fallback-events.ts';
 // One watch pass's mail reads, taken once.
@@ -13,11 +14,11 @@ import { FALLBACK_STEP_CHUNK_ENTRIES } from '../send/fallback-events.ts';
 // Only the pass's own reading is kept. A record is write-once, so its verified payload stands for
 // the pass. The wake's typing leg still reads names and receipts afresh under the seat's lock,
 // before anything is typed; what it reuses is this pass's record reads, so only a record that
-// landed after the scan is opened there. Nothing here delays or narrows that look.
+// landed after the scan is opened there. Nothing here narrows that look.
 import { join } from 'node:path';
 import type { KeyObject } from 'node:crypto';
-import { listUnackedMessages, type UnackedMessage } from '../commands/messages.ts';
-import { listUnread, type InboxMessage } from '../mcp/inbox.ts';
+import { listUnackedMessageSteps, type Candidate as MailCandidate, type UnackedMessage } from '../commands/messages.ts';
+import { listUnread, listUnreadSteps, type InboxMessage } from '../mcp/inbox.ts';
 import { isStampedPayload, recordFile, recordStampAt, verifiedRecordAt, type RecordPayload, type RecordReader } from '../send/record.ts';
 import { messageKeyState } from '../store/keys.ts';
 import { seatMailDirIn } from '../queue/mail-tree.ts';
@@ -26,6 +27,82 @@ import { seatMailDirIn } from '../queue/mail-tree.ts';
  *  session whose drops are read, the home whose message key verifies them, and the team's resolved
  *  lead, when the caller loaded the team. A reader with no lead sees only the owner's clearances. */
 export type MailPassInput = { dir: string; root: string; session: string; home: string; lead?: string; measure?: (source: 'drops' | 'messages', ms: number, count: number) => void };
+
+const STARTUP_RECENT_MS = 5 * 60_000;
+const STARTUP_BACKLOG_BATCH = 64;
+
+function mailKey(seat: string, id: string): string {
+  return `${seat}\0${id}`;
+}
+
+/** Schedule the old, receipt-bearing candidates across the first hosted passes. The receipt
+ * name is only an ordering hint. Every candidate reaches the normal signed readers. */
+export class MailStartupOrder {
+  private first = true;
+  private complete = false;
+  private readonly examined = new Set<string>();
+  private lastSeen = new Set<string>();
+  private unread = new Set<string>();
+  private selected: string[] = [];
+  private remaining = 0;
+
+  get active(): boolean {
+    return !this.complete;
+  }
+
+  get pending(): boolean {
+    return this.remaining > 0;
+  }
+
+  plan(candidates: readonly MailCandidate[], now: number): {
+    selected: readonly MailCandidate[];
+    deferred: Map<string, Set<string>>;
+  } {
+    const deferred = new Map<string, Set<string>>();
+    if (this.complete) return { selected: candidates, deferred };
+    const priority = new Set<string>();
+    const older = new Map<string, number>();
+    const seen = new Set<string>();
+    for (const candidate of candidates) {
+      const key = mailKey(candidate.seat, candidate.id);
+      seen.add(key);
+      const at = candidate.mtimeMs ?? 0;
+      if ((!this.first && !this.lastSeen.has(key)) || !candidate.receiptHint || at >= now - STARTUP_RECENT_MS || this.unread.has(key)) {
+        priority.add(key);
+      } else if (!this.examined.has(key)) {
+        older.set(key, Math.max(at, older.get(key) ?? 0));
+      }
+    }
+    this.lastSeen = seen;
+    const waiting = [...older].filter(([key]) => !priority.has(key)).sort((a, b) => b[1] - a[1]);
+    this.selected = this.first ? [] : waiting.slice(0, STARTUP_BACKLOG_BATCH).map(([key]) => key);
+    this.remaining = waiting.length - this.selected.length;
+    if (waiting.length === 0 && this.examined.size === 0) return { selected: candidates, deferred };
+    const batch = new Set(this.selected);
+    const selected = candidates.filter(({ seat, id }) => {
+      const key = mailKey(seat, id);
+      if (priority.has(key) || batch.has(key)) return true;
+      const ids = deferred.get(seat);
+      if (ids === undefined) deferred.set(seat, new Set([id]));
+      else ids.add(id);
+      return false;
+    });
+    return { selected, deferred };
+  }
+
+  finish(unread: ReadonlySet<string>): void {
+    this.first = false;
+    this.complete = !this.pending;
+    if (this.complete) {
+      this.lastSeen.clear();
+      this.examined.clear();
+      this.unread.clear();
+      return;
+    }
+    for (const key of this.selected) this.examined.add(key);
+    this.unread = new Set(unread);
+  }
+}
 
 /** The stuck-episode marker beside a seat's drop folder. Dot-named, so no inbox scan takes it
  *  for mail; its presence is read from the folder listing, its contents only when it is there. */
@@ -43,9 +120,13 @@ export class MailPass {
   /** The raw folder listing each seat's unread was taken from, kept for the pass's readers. */
   private readonly listedBySeat = new Map<string, readonly string[]>();
   private unackedOnce: UnackedMessage[] | null = null;
+  private deferred = new Map<string, Set<string>>();
 
-  constructor(input: MailPassInput) {
+  private readonly startup: { order: MailStartupOrder; now: number } | undefined;
+
+  constructor(input: MailPassInput, startup?: { order: MailStartupOrder; now: number }) {
     this.input = input;
+    this.startup = startup;
     const state = messageKeyState(input.home);
     this.key = state.kind === 'key' ? state.key : null;
   }
@@ -76,9 +157,14 @@ export class MailPass {
 
   /** Every message still waiting in `seat`'s own folder, listed once for the pass. */
   unread(seat: string): InboxMessage[] {
+    return traceChildStep('snapshot drops unread', () => finishReadSteps(this.unreadSteps(seat)));
+  }
+
+  *unreadSteps(seat: string): Generator<void, InboxMessage[], void> {
     const held = this.unreadBySeat.get(seat);
     if (held !== undefined) return held;
-    const listed = traceChildStep('snapshot drops unread', () => listUnread(
+    let names: readonly string[] | undefined;
+    const listed = yield* listUnreadSteps(
       this.dropDir(seat),
       {
         to: seat,
@@ -88,19 +174,49 @@ export class MailPass {
       },
       this.input.home,
       this.recordAt,
-      (names) => {
-        this.listedBySeat.set(seat, names);
+      (listedNames) => {
+        names = listedNames;
       },
-    ));
+      // The watch uses signed times and checks queue position separately at delivery.
+      { queue: 'skip', includes: (id) => this.includes(seat, id) },
+    );
+    if (names !== undefined) this.listedBySeat.set(seat, names);
     this.unreadBySeat.set(seat, listed);
     return listed;
+  }
+
+  includes(seat: string, id: string): boolean {
+    return this.deferred.get(seat)?.has(id) !== true;
+  }
+
+  partial(seat: string): boolean {
+    return this.deferred.has(seat);
+  }
+
+  /** A delivery proof still reads current names and receipts for every candidate in this pass.
+   * New names were never deferred, so a record arriving after the snapshot remains eligible. */
+  freshUnread(dropDir: string, context: Parameters<typeof listUnread>[1]): InboxMessage[] {
+    return listUnread(
+      dropDir, context, this.input.home, this.recordAt, undefined,
+      this.partial(context.to) ? { queue: 'skip', includes: (id) => this.includes(context.to, id) } : undefined,
+    );
+  }
+
+  finishStartupPass(): void {
+    if (this.startup === undefined) return;
+    const unread = new Set<string>();
+    for (const record of this.unackedOnce ?? []) unread.add(mailKey(record.to, record.id));
+    for (const [seat, records] of this.unreadBySeat) {
+      for (const record of records) unread.add(mailKey(seat, record.id));
+    }
+    this.startup.order.finish(unread);
   }
 
   /** The ids still waiting in `seat`'s folder, or undefined when the folder could not be listed
    *  (then nothing is known settled). */
   waitingIds(seat: string): ReadonlySet<string> | undefined {
     const unread = this.unread(seat);
-    return this.listedBySeat.has(seat) ? new Set(unread.map((one) => one.id)) : undefined;
+    return !this.partial(seat) && this.listedBySeat.has(seat) ? new Set(unread.map((one) => one.id)) : undefined;
   }
 
   /** Whether this pass's listing of `seat`'s folder showed the stuck-episode marker. The folder
@@ -114,9 +230,14 @@ export class MailPass {
   /** Every record in the session's drops with no verifying read receipt, listed once for the
    *  pass. */
   unacked(): UnackedMessage[] {
+    return traceChildStep('snapshot unacked', () => finishReadSteps(this.unackedSteps()));
+  }
+
+  *unackedSteps(): Generator<void, UnackedMessage[], void> {
     if (this.unackedOnce === null) {
+      const startup = this.startup;
       let count = 0;
-      this.unackedOnce = traceChildStep('snapshot unacked', () => listUnackedMessages(
+      this.unackedOnce = yield* listUnackedMessageSteps(
         this.input.root, this.input.session, this.input.home, this.recordAt, this.input.lead,
         (source, ms, items) => {
           this.input.measure?.(source, ms, items);
@@ -124,7 +245,12 @@ export class MailPass {
           // Reuse the fallback driver's existing chunk-entry cadence for diagnostic output.
           measureChildStore(`snapshot ${source}`, ms, items, items === 0 || count % FALLBACK_STEP_CHUNK_ENTRIES === 0);
         },
-      ));
+        startup === undefined ? undefined : (candidates) => {
+          const plan = startup.order.plan(candidates, startup.now);
+          this.deferred = plan.deferred;
+          return plan.selected;
+        },
+      );
     }
     return this.unackedOnce;
   }

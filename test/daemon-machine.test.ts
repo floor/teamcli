@@ -4,9 +4,11 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runForget } from '../src/commands/forget.ts';
 import { runDaemon, type DaemonCommandSources } from '../src/commands/daemon.ts';
-import { daemonHealth, type DaemonHealth } from '../src/daemon/health.ts';
+import { daemonHealth, notifyDaemonRootRemoved, type DaemonHealth } from '../src/daemon/health.ts';
 import { startMachineDaemon, type HostedWatchExtras } from '../src/daemon/host.ts';
+import { eventLogSettingsFor } from '../src/bus/log-settings.ts';
 import { busListening, startBus, type StartBusInput, type StartBusResult } from '../src/bus/server.ts';
 import type { BrokerWorkSource } from '../src/idle_work.ts';
 import { daemonLockPath, daemonLogPath, daemonSocketPath, daemonStatePath, machineConfigDir } from '../src/daemon/paths.ts';
@@ -18,8 +20,12 @@ import { daemonSocketPath as sendSocketPath, startSendDaemon } from '../src/send
 import { darwinServiceManager } from '../src/daemon/service-darwin.ts';
 import type { ServiceManager, ServiceProgram, ServiceRunResult } from '../src/daemon/service.ts';
 import { DAEMON_PROTOCOL_VERSION, type DaemonHealthSnapshot } from '../src/daemon/protocol.ts';
-import { noteTeam } from '../src/registry/teams.ts';
+import { resolveLobby } from '../src/lobby/gate.ts';
+import { noteTeam, teamIdOf } from '../src/registry/teams.ts';
 import { testIo, thisProcessJobRecord, thisProcessUnitRecord } from './helpers.ts';
+import { intoRegistry, underRegistry } from './helpers/registry-team.ts';
+import { writeTeamText } from '../src/file/team-text.ts';
+import { readTeamConfig } from '../src/file/team-config.ts';
 
 const TEAM = `format: 1
 project: acme
@@ -169,6 +175,36 @@ describe('one machine daemon hosts the existing send and bus endpoints in one pr
     expect(existsSync(daemonSocketPath(home))).toBe(false);
     const after = await daemonHealth(home);
     expect(after.state).toBe('not-running');
+  });
+
+  test('a bad stored workspace landing still serves the mail endpoints without restoring seats', async () => {
+    const { root, home } = scratch();
+    const file = join(root, '.agents', 'team.yaml');
+    intoRegistry(root, home);
+    const lobby = resolveLobby(home);
+    mkdirSync(lobby, { recursive: true });
+    const bad = TEAM.replace('workspace:', `trust:\n  - ${lobby}\n  - ${root}\nworkspace:`)
+      .replace('  mode: shared', '  mode: shared\n  path: .agents/worktrees/{task}');
+    expect(writeTeamText(file, bad, { home, source: 'registry' }).ok).toBe(true);
+    await underRegistry(async () => {
+      expect(readTeamConfig(root, { home })).toMatchObject({ ok: false });
+      const restore: string[] = [];
+      const started = await startMachineDaemon({
+        home, roots: [root], startedBy: 'service-manager', version: 'test', heartbeatMs: 25,
+        restoreSweep: async (target) => { restore.push(target); throw new Error('an invalid team must not restore'); },
+      });
+      if (started.kind !== 'serving') throw new Error('the machine daemon did not start');
+      try {
+        expect(started.daemon.roots[0]).toMatchObject({ team: 'acme', send: 'serving', bus: 'serving', why: null });
+        expect(existsSync(sendSocketPath('acme', root, home))).toBe(true);
+        expect(await busListening(root)).toBe(true);
+        expect(eventLogSettingsFor(root, home).unknown).toBeUndefined();
+        unlinkSync(join(root, '.agents', 'bus.sock'));
+        await waitFor(async () => readFileSync(daemonLogPath(home), 'utf8').includes('bus restarted')
+          && await busListening(root));
+        expect(restore).toEqual([]);
+      } finally { await started.daemon.close(); }
+    });
   });
 
   test('a crash’s leftover lock and socket are reclaimed by the next start', async () => {
@@ -1706,4 +1742,40 @@ describe('team daemon status, install, uninstall and run', () => {
     expect(io.out).toContain('team daemon: stopped');
     expect(existsSync(daemonSocketPath(home))).toBe(false);
   });
+});
+
+test('forget retires the daemon watch and endpoints without waiting for a heartbeat', async () => {
+  const { home, root } = scratch();
+  const other = scratch().root;
+  writeFileSync(join(other, '.agents/team.yaml'), TEAM.replace('project: acme', 'project: other').replace('session: acme', 'session: other'));
+  expect(noteTeam(home, other, { project: 'other', entity: null, session: 'other', lobby: null }, 'stopped', 'fixture')).toBeNull();
+  const stopped: string[] = [];
+  expect(noteTeam(home, root, { project: 'acme', entity: null, session: 'acme', lobby: null }, 'stopped', 'fixture')).toBeNull();
+  const started = await startMachineDaemon({
+    home, roots: [root, other], rootsFromRegistry: true, version: 'test', restoreSweep: false,
+    heartbeatMs: 60_000, watchHosting: true,
+    hostedWatch: (route) => ({ run: async (loop) => {
+      await new Promise<void>((done) => loop.signal.addEventListener('abort', () => done(), { once: true }));
+      stopped.push(route.root);
+      return 0;
+    } }),
+  });
+  expect(started.kind).toBe('serving');
+  if (started.kind !== 'serving') return;
+  try {
+    expect(existsSync(sendSocketPath('acme', root, home))).toBe(true);
+    expect(await busListening(root)).toBe(true);
+    // A caller can request a rescan, but a notice alone never retires a registered route.
+    expect((await notifyDaemonRootRemoved(home, root)).kind).toBe('refused');
+    expect(started.daemon.roots).toHaveLength(2);
+    const io = testIo(root, { kind: 'owner' });
+    expect(await runForget([teamIdOf(root)], io, { home })).toBe(0);
+    expect(started.daemon.roots.map((row) => row.root)).toEqual([other]);
+    expect(started.daemon.routes.map((route) => route.root)).toEqual([other]);
+    expect(stopped).toEqual([root]);
+    expect(existsSync(sendSocketPath('acme', root, home))).toBe(false);
+    expect(await busListening(root)).toBe(false);
+    expect(existsSync(sendSocketPath('other', other, home))).toBe(true);
+    expect(await busListening(other)).toBe(true);
+  } finally { await started.daemon.close(); }
 });

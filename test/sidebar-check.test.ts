@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runTeamCheck, type CheckSidebarSources } from '../src/check/team.ts';
+import { sidebarLayoutDifferences } from '../src/check/sidebar.ts';
 import { displayAgent, workspaceLabel } from '../src/file/sections/seats.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import {
@@ -112,7 +113,7 @@ function setupWorld(options?: { writeValidConfig?: boolean; recordCurrentReload?
   if (!reply.ok) throw new Error(reply.why);
 
   updateState(join(root, '.agents'), (state) => {
-    const session = (state.sessions['acme-acme-app'] ??= emptySession());
+    const session = (state.sessions['acme-app'] ??= emptySession());
     session.seats.lead = { stage: 'ready', pane: 'pane-lead', workspace: 'ws-lead' };
     session.seats['worker-stopped'] = { stage: 'ready', pane: 'pane-stopped', workspace: 'ws-stopped' };
     session.watch = { pid: 1, heartbeat: NOW.toISOString() };
@@ -121,7 +122,7 @@ function setupWorld(options?: { writeValidConfig?: boolean; recordCurrentReload?
   deliverBriefs({
     dir: join(root, '.agents'),
     root,
-    session: 'acme-acme-app',
+    session: 'acme-app',
     seats: ['lead', 'worker-stopped'],
     home,
     at: NOW.toISOString(),
@@ -136,7 +137,7 @@ function setupWorld(options?: { writeValidConfig?: boolean; recordCurrentReload?
   if (options?.recordCurrentReload !== false) {
     recordSidebarReloads(home, [
       {
-        session: 'acme-acme-app',
+        session: 'acme-app',
         record: { rows: DEFAULT_ROWS_WORD, indicators: 'symbols', at: NOW.toISOString() },
       },
     ]);
@@ -199,7 +200,7 @@ function runCheck(
       ...(options.reportDisplayAgent === undefined ? {} : { reportDisplayAgent: options.reportDisplayAgent }),
       sidebar:
         options.rawSidebar ?? {
-          sessions: () => [{ name: 'acme-acme-app', running: true }],
+          sessions: () => [{ name: 'acme-app', running: true }],
           paneDisplays: () => [{ pane: 'pane-lead', workspace: 'ws-lead', displayAgent: LEAD_DISPLAY }],
           ...(options.sidebar ?? {}),
         },
@@ -254,7 +255,7 @@ describe('sidebar check and --repair (Test 9)', () => {
     writeFileSync(cfgPath, `${ renderSidebarTomlBlock(DEFAULT_SIDEBAR_ROWS, 'symbols') }\n`);
     recordSidebarReloads(home, [
       {
-        session: 'acme-acme-app',
+        session: 'acme-app',
         record: { rows: DEFAULT_ROWS_WORD, indicators: 'dots', at: NOW.toISOString() },
       },
     ]);
@@ -304,6 +305,22 @@ describe('sidebar check and --repair (Test 9)', () => {
     expect(after).toContain('row_gap = 2');
     expect(after).toContain('theme = "x"');
     expect(after).not.toContain('row_gap = 1');
+  });
+
+  test('dev mode names the lead for session reload without relabeling host config', () => {
+    const { root, home } = setupWorld({ writeValidConfig: false, recordCurrentReload: false });
+    const parsed = validateTeamFile(TEAM_YAML);
+    if (!parsed.ok) throw new Error('test team did not validate');
+    const session = parsed.team.session;
+    const input = {
+      home, root, team: parsed.team, session, now: NOW,
+      sidebar: { sessions: () => [{ name: session, running: true }] },
+    };
+    const reported = (leadCanReload: boolean) => sidebarLayoutDifferences({ ...input, leadCanReload }).differences;
+    const reload = (leadCanReload: boolean) => reported(leadCanReload).find((row) => row.what.includes('no TeamCLI reload recorded'));
+    expect(reload(false)).toMatchObject({ owner: true });
+    expect(reload(true)).toMatchObject({ repair: 'team check --repair', who: "the team's lead" });
+    expect(reported(true).find((row) => row.what.includes("terminal host's config"))).toMatchObject({ owner: true });
   });
 
   test('per running session: names missing or older reload records (including hand-reloaded), skips current, stopped, and another entity\'s sessions', () => {
@@ -357,7 +374,7 @@ describe('sidebar check and --repair (Test 9)', () => {
     const { code, out } = runCheck(root, home, {
       sidebar: {
         sessions: () => [
-          { name: 'acme-acme-app', running: true },
+          { name: 'acme-app', running: true },
           { name: 'session-older-rows', running: true },
           { name: 'session-older-indicators', running: true },
           { name: 'session-current', running: true },
@@ -370,7 +387,7 @@ describe('sidebar check and --repair (Test 9)', () => {
 
     expect(code).toBe(1);
     // Running session with no reload record (or reloaded by hand outside TeamCLI): named with presumption wording.
-    expect(out).toContain('session "acme-acme-app": no TeamCLI reload recorded at the current layout');
+    expect(out).toContain('session "acme-app": no TeamCLI reload recorded at the current layout');
     expect(out).toContain(
       "the terminal host's live sidebar layout cannot be read back, so a running session is presumed to hold an older layout until TeamCLI records a reload (even if reloaded by hand)",
     );
@@ -392,7 +409,7 @@ describe('sidebar check and --repair (Test 9)', () => {
       repair: true,
       sidebar: {
         sessions: () => [
-          { name: 'acme-acme-app', running: true },
+          { name: 'acme-app', running: true },
           { name: 'session-older-rows', running: true },
           { name: 'session-older-indicators', running: true },
           { name: 'session-current', running: true },
@@ -408,7 +425,7 @@ describe('sidebar check and --repair (Test 9)', () => {
       },
     });
     expect(repaired.code).toBe(0);
-    expect(reloaded).toEqual(['acme-acme-app', 'session-older-indicators', 'session-older-rows']);
+    expect(reloaded).toEqual(['acme-app', 'session-older-indicators', 'session-older-rows']);
     expect(reloaded).not.toContain('globex-registered-session');
     expect(reloaded).not.toContain('globex-reload-only-session');
   });
@@ -484,7 +501,7 @@ describe('sidebar check and --repair (Test 9)', () => {
         },
         sidebar: {
           sessions: () => [
-            { name: 'acme-acme-app', running: true },
+            { name: 'acme-app', running: true },
             { name: 'dormant-session', running: false },
           ],
           paneDisplays: () => [{ pane: 'pane-lead', workspace: 'ws-lead' }],
@@ -501,7 +518,7 @@ describe('sidebar check and --repair (Test 9)', () => {
         `repaired: the terminal host's sidebar config is set to rows "${DEFAULT_ROWS_WORD}" and status_indicators "symbols"`,
       );
       expect(out).toContain(
-        `repaired: session "acme-acme-app": reloaded the terminal host's sidebar config (rows "${DEFAULT_ROWS_WORD}", status_indicators "symbols")`,
+        `repaired: session "acme-app": reloaded the terminal host's sidebar config (rows "${DEFAULT_ROWS_WORD}", status_indicators "symbols")`,
       );
       expect(out).toContain('repaired: lead:');
       expect(out).toContain(`is set back to "${LEAD_DISPLAY}"`);
@@ -511,9 +528,9 @@ describe('sidebar check and --repair (Test 9)', () => {
       expect(cfgText).toContain('status_indicators = "symbols" # managed by team');
       expect(cfgText).toContain('[ui.sidebar.agents] # managed by team');
 
-      expect(reloadedCalls).toEqual(['acme-acme-app']);
+      expect(reloadedCalls).toEqual(['acme-app']);
       const recordedReloads = readSidebarReloads(home);
-      expect(recordedReloads['acme-acme-app']).toEqual({
+      expect(recordedReloads['acme-app']).toEqual({
         rows: DEFAULT_ROWS_WORD,
         indicators: 'symbols',
         at: NOW.toISOString(),
@@ -521,7 +538,7 @@ describe('sidebar check and --repair (Test 9)', () => {
 
       expect(displayReports).toEqual([
         {
-          session: 'acme-acme-app',
+          session: 'acme-app',
           pane: 'pane-lead',
           text: LEAD_DISPLAY,
           ttlMs: Math.min(2 * 3_600_000, SIDEBAR_TTL_CAP_MS),
@@ -541,7 +558,7 @@ describe('sidebar check and --repair (Test 9)', () => {
     const refusedConfig = runCheck(world1.root, world1.home, {
       repair: true,
       sidebar: {
-        sessions: () => [{ name: 'acme-acme-app', running: true }],
+        sessions: () => [{ name: 'acme-app', running: true }],
         checkConfig: () => ({ ok: false, text: 'invalid sidebar table' }),
       },
     });
@@ -559,18 +576,18 @@ describe('sidebar check and --repair (Test 9)', () => {
       live: buildLive(undefined),
       reportDisplayAgent: () => false,
       sidebar: {
-        sessions: () => [{ name: 'acme-acme-app', running: true }],
+        sessions: () => [{ name: 'acme-app', running: true }],
         paneDisplays: () => [{ pane: 'pane-lead', workspace: 'ws-lead' }],
         reloadSession: () => ({ applied: false, text: 'reload socket refused' }),
       },
     });
     expect(refusedReloadAndDisplay.code).toBe(1);
     expect(refusedReloadAndDisplay.out).toContain(
-      'session "acme-acme-app": sidebar config reload was refused (reload socket refused)',
+      'session "acme-app": sidebar config reload was refused (reload socket refused)',
     );
     expect(refusedReloadAndDisplay.out).toContain('lead: its display was not reported');
     expect(refusedReloadAndDisplay.out).toContain(
-      'difference: session "acme-acme-app": no TeamCLI reload recorded at the current layout',
+      'difference: session "acme-app": no TeamCLI reload recorded at the current layout',
     );
     expect(refusedReloadAndDisplay.out).toContain(
       `difference: lead: its sidebar display line is missing or expired; the file's line is "${LEAD_DISPLAY}"`,
@@ -587,7 +604,7 @@ describe('sidebar check and --repair (Test 9)', () => {
         kind: 'seat',
         name: 'lead',
         pane: 'pane-lead',
-        session: 'acme-acme-app',
+        session: 'acme-app',
       },
       live: buildLive(undefined),
       sidebar: {
@@ -615,7 +632,7 @@ describe('sidebar check and --repair (Test 9)', () => {
     setCaptureExec((args) => {
       captureCalls.push(args);
       if (args[0] === 'session' && args[1] === 'list') {
-        return JSON.stringify({ sessions: [{ name: 'acme-acme-app', running: true }] });
+        return JSON.stringify({ sessions: [{ name: 'acme-app', running: true }] });
       }
       if (args[0] === 'config' && args[1] === 'check') {
         if (!configCheckOk) {
@@ -669,11 +686,11 @@ describe('sidebar check and --repair (Test 9)', () => {
     });
     expect(second.code).toBe(1);
     expect(
-      runCalls.some((c) => c.args[0] === 'server' && c.args[1] === 'reload-config' && c.session === 'acme-acme-app'),
+      runCalls.some((c) => c.args[0] === 'server' && c.args[1] === 'reload-config' && c.session === 'acme-app'),
     ).toBe(true);
-    expect(second.out).toContain('session "acme-acme-app": sidebar config reload was refused');
+    expect(second.out).toContain('session "acme-app": sidebar config reload was refused');
     expect(second.out).toContain('adapter reload refused');
-    expect(second.out).toContain('difference: session "acme-acme-app": no TeamCLI reload recorded at the current layout');
+    expect(second.out).toContain('difference: session "acme-app": no TeamCLI reload recorded at the current layout');
     expect(second.out).toContain(
       `difference: lead: its sidebar display line is missing or expired; the file's line is "${LEAD_DISPLAY}"`,
     );

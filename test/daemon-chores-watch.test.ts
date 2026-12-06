@@ -14,6 +14,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
+import { liveAsync } from '../src/commands/status.ts';
 import type { WatchSources } from '../src/commands/watch.ts';
 import { serveChoresChild } from '../src/daemon/chores/child.ts';
 import type { ChoresChildRoute } from '../src/daemon/chores/protocol.ts';
@@ -157,8 +158,7 @@ async function waitUntil(check: () => boolean, ms = 3000): Promise<void> {
   }
 }
 
-/** The child only reports on the daemon's beats, so a scene that needs a pass to have landed
- *  beats until the report shows it. Beating twice at one instant is an ordinary renewal. */
+/** Advances the child's waits until the report shows the required pass. */
 async function beatUntil(
   watch: { beat(root: string, at: Date, presence: null): void },
   clock: { at: number },
@@ -197,8 +197,8 @@ describe('the chores child\'s hosted watch', () => {
       // in this process will admit its effects.
       await waitUntil(() => record()?.pid === process.pid);
       expect(typeof record()?.epoch).toBe('string');
-      // The pass lands before the first beat; the beat that follows reports it.
-      await beatUntil(watch, clock, () => (reports.at(-1)?.state.cycles ?? 0) >= 1);
+      // The first cycle reports running before any subsequent daemon beat.
+      await waitUntil(() => (reports.at(-1)?.state.cycles ?? 0) >= 1);
       expect(reports.at(-1)?.state).toMatchObject({ phase: 'running', cycles: 1, failures: 0, lastCycleOutcome: 'pass' });
 
       // A beat renews the captured record on this child's own clock and reports the state again.
@@ -251,9 +251,13 @@ describe('the chores child\'s hosted watch', () => {
         why: 'the test faults the run',
       });
 
-      // A root this child does not host is refused, and a host already leaving answers once.
+      // A root this child does not host is refused.
       watch.fault(join(base, 'elsewhere'), 'nowhere');
       expect(results.at(-1)).toMatchObject({ outcome: 'refused', why: 'this child hosts no watch for the root' });
+
+      clock.at += MIN;
+      watch.beat(root, new Date(clock.at), null);
+      expect(reports.at(-1)).toMatchObject({ phase: 'starting', startedAt: iso(clock.at), failures: 1 });
     } finally {
       await watch.stop('the test is done');
     }
@@ -280,6 +284,45 @@ describe('the chores child\'s hosted watch', () => {
       expect(pulses[0]).toEqual({ root, at: iso(NOW) });
       expect(cycles).toEqual([{ root, at: iso(NOW) }]);
     } finally {
+      await watch.stop('the test is done');
+    }
+  }, 15_000);
+
+  test('a completed terminal-host read pulses while the following read is still pending', async () => {
+    bind();
+    const clock = { at: NOW };
+    const pulses: number[] = [];
+    let readingAgents = false;
+    let releaseAgents!: () => void;
+    const agentsRead = new Promise<[]>((resolve) => { releaseAgents = () => resolve([]); });
+    const watch = createChoresWatch({
+      routes: [route()],
+      log: () => {},
+      report: () => {},
+      pulse: (_root, at) => pulses.push(at.getTime()),
+      faultResult: () => {},
+      now: () => new Date(clock.at),
+      base: {
+        ...quietSources(clock),
+        liveAsync: (session, team, options) => liveAsync(session, team, options, {
+          running: async () => { clock.at += 10; return true; },
+          agents: () => { readingAgents = true; return agentsRead; },
+          workspaces: async () => [],
+          screen: async () => null,
+          processInfo: async () => null,
+        }),
+      },
+    });
+    try {
+      await waitUntil(() => readingAgents);
+      expect(pulses.at(-1)).toBe(NOW + 10);
+      clock.at += 10;
+      watch.beat(root, new Date(clock.at), null);
+      expect(pulses.at(-1)).toBe(NOW + 10);
+      releaseAgents();
+      await waitUntil(() => pulses.at(-1) === NOW + 20);
+    } finally {
+      releaseAgents();
       await watch.stop('the test is done');
     }
   }, 15_000);

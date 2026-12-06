@@ -1,8 +1,9 @@
+import { placedSeatGrantAdmits } from '../permissions/placed-seat-grant-runtime.ts';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { readArgs } from '../args.ts';
 import { callerOf, describeCaller, isOwner } from '../caller.ts';
-import { devModeOwnerLiftAtCwd } from '../dev_mode.ts';
+import { devModeOwnerLift } from '../dev_mode.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import type { Command, Io } from '../io.ts';
 import { cleanedIo } from '../io.ts';
@@ -39,7 +40,8 @@ activate    turns on at-least-once delivery for this team, once every live TeamC
             delivery number; any copy after the first says it is a re-send. If an older TeamCLI
             process appears later, the daemon rolls the team back to dark on its next pass.
             Messages sent while the team was active keep the guarantee after a rollback. Not
-            covered: an older TeamCLI process started outside TeamCLI's own launch.
+            covered: an older TeamCLI process started outside TeamCLI's own launch. A new team
+            starts active (init); this verb is for a team that predates that.
 prove       places one channel proof probe for each running Claude Code seat that activate
             refuses as unproven since launch (a live channel, no proving ack yet), or for the
             one seat named. The seat's channel server pushes it with an offer token; the seat's
@@ -48,6 +50,9 @@ prove       places one channel proof probe for each running Claude Code seat tha
 deactivate  the rollback to dark, in one command; it resumes a cut-off rollback.
 reader      turns the reader switch on (seats read their mail in queue order, once every seat
             queue is complete) or off (every reader is back on the legacy listing at once).
+
+A wildcard general grant also runs status, activate and prove (--general <grant.json> --key
+<client.key>); it never runs deactivate or reader.
 
 Exits 0 on success, 1 when the change is refused or fails, 2 when the invocation or project can't be read.
 `;
@@ -111,14 +116,14 @@ export async function runQueues(argv: string[], io: Io, sources: QueuesSources):
     // exit: queues.status
     return 0;
   }
-  if (!allowed(io, out, sources, verb)) {
+  if (!allowed(io, out, sources, verb, loaded)) {
     // exit: queues.not-owner
     return 1;
   }
   if (verb === 'activate' || verb === 'prove') {
     // Check before activate creates its folder, takes a lock or recovers a cut-off publication:
     // a refused activation must leave the root and the machine folder exactly as they were.
-    const gaps = channelGaps(root, home, loaded.team, lead, sources);
+    const gaps = channelGaps(root, home, loaded.team, lead, sources, verb === 'prove');
     if (gaps === 'unreadable') {
       out.stderr(`team queues: ${verb === 'prove' ? 'nothing probed' : 'activation refused'}: recorded seat state cannot be read\n`);
       for (const seat of loaded.team.seats) if (seat.cli === 'claude-code' && !seat.stopped) out.stderr(`  ${seat.name}: seat state cannot be read\n`);
@@ -184,7 +189,7 @@ type ChannelGap = { seat: string; why: string; channel: ChannelUnproven | 'no me
  * positively proved typed pointer: the activation check, read-only. `unreadable` when the
  * recorded seat state cannot be read (never a positive proof).
  */
-function channelGaps(root: string, home: string, team: TeamFile, lead: string | undefined, sources: QueuesSources): ChannelGap[] | 'unreadable' {
+function channelGaps(root: string, home: string, team: TeamFile, lead: string | undefined, sources: QueuesSources, proving = false): ChannelGap[] | 'unreadable' {
   const key = messageKeyState(home);
   const nowMs = (sources.now?.() ?? new Date()).getTime();
   const session = team.session;
@@ -214,8 +219,10 @@ function channelGaps(root: string, home: string, team: TeamFile, lead: string | 
       const legs = permittedEventLegs({ dir: join(root, '.agents'), root, home, session, seat: seat.name, team, now: () => new Date(nowMs) });
       if (legs.pointer === true && owner !== undefined) {
         const proof = typedPaneProof(held, seat.name, held.pane, session, owner, true);
-        if (proof.ok) return [];
-        pointerWhy = proof.why;
+        // A withdrawn channel with a working pointer does not block activation, but an explicit
+        // prove is how it earns its proof back.
+        if (proof.ok && !(proving && why === 'channel withdrawn')) return [];
+        pointerWhy = proof.ok ? 'its typed pointer still reaches it' : proof.why;
       }
     } catch { /* No unreadable setting permits typing. */ }
     return [{ seat: seat.name, why: `${why}; ${pointerWhy}`, channel: why }];
@@ -225,7 +232,8 @@ function channelGaps(root: string, home: string, team: TeamFile, lead: string | 
 /**
  * `team queues prove [<seat>]`: one channel proof probe (src/queue/channel-probe.ts) for each seat
  * the activation check refuses as unproven since launch, which is exactly a seat with a live
- * channel listener of this level and no proving ack yet. The seat's own channel server pushes the
+ * channel listener of this level and no proving ack yet, and for each seat whose channel stands
+ * withdrawn (src/queue/channel-liveness.ts). The seat's own channel server pushes the
  * probe with an offer token; the seat's ack with it proves the channel, and the next activation
  * reads that proof. A seat refused for any other reason is named and gets nothing. A probe still
  * pending for the seat's current listener is not placed twice. Nothing is activated here.
@@ -244,7 +252,7 @@ function proveSeats(out: Io, root: string, home: string, session: string, lead: 
   const plan: { seat: string; listenerKey: string; pending: string | null }[] = [];
   const refused: string[] = [];
   for (const gap of chosen) {
-    if (gap.channel !== 'unproven since launch' || key.kind !== 'key') {
+    if ((gap.channel !== 'unproven since launch' && gap.channel !== 'channel withdrawn') || key.kind !== 'key') {
       refused.push(`  ${gap.seat}: no probe: ${gap.why}\n`);
       continue;
     }
@@ -297,12 +305,20 @@ function proveSeats(out: Io, root: string, home: string, session: string, lead: 
 
 /** activate and reader change what every seat of the root does: the owner's, or a lead's in
  *  development mode (the daemon command's rule). */
-function allowed(io: Io, out: Io, sources: QueuesSources, verb: string): boolean {
-  const caller = callerOf(io);
+function allowed(io: Io, out: Io, sources: QueuesSources, verb: string, loaded: Extract<ReturnType<typeof readTeamConfig>, { ok: true }>): boolean {
+  const caller = callerOf(io, loaded.team.session);
   if (isOwner(caller)) return true;
+  if ((verb === 'prove' || verb === 'activate') && placedSeatGrantAdmits({
+    home: sources.home, io, entity: loaded.team.entity, root: loaded.root, cwd: io.cwd,
+    op: verb === 'prove' ? 'queues-prove' : 'queues-activate', now: sources.now?.(),
+  })) return true;
   const message = `only the owner or a lead in development mode activates the queues or turns the reader switch; this call is ${describeCaller(caller)}`;
-  const lift = devModeOwnerLiftAtCwd(io, { command: 'queues', gate: verb, refusal: message, home: sources.home, ...(sources.now ? { now: sources.now() } : {}) });
-  if (lift !== null && lift.lifted) {
+  const lift = devModeOwnerLift(io, {
+    command: 'queues', gate: verb, refusal: message, home: sources.home,
+    root: loaded.root, team: loaded.team, dir: dirname(loaded.path),
+    ...(sources.now ? { now: sources.now() } : {}),
+  });
+  if (lift.lifted) {
     out.stderr(`${lift.warning}\n`);
     return true;
   }

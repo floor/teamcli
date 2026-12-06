@@ -100,6 +100,10 @@
               "refused"
             ]
           },
+          "first_line": {
+            "type": "string",
+            "minLength": 1
+          },
           "body": {
             "type": "string"
           }
@@ -137,7 +141,8 @@
               "the owner",
               "the team's lead",
               "a grant holder",
-              "any seat"
+              "any seat",
+              "nobody"
             ]
           }
         }

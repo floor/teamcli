@@ -9,7 +9,8 @@ import { copyFileSync, mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readTeamConfig } from '../../src/file/team-config.ts';
-import { codexEndpointConfig, remoteCodexCommand, upPlan, type UpInput, type UpSeat } from '../../src/launch/plan.ts';
+import { codexEndpointConfig, codexEndpointStartConfig, remoteCodexCommand, upPlan, type UpInput, type UpSeat } from '../../src/launch/plan.ts';
+import { cliWordList } from '../../src/profiles/profile.ts';
 
 const REPAIR = '`team remove coder --keep` then `team add coder`';
 const STATE_DIR = '/tmp/acme/.agents';
@@ -210,5 +211,151 @@ describe('the managed Codex endpoint intent', () => {
     const launch = launchOp(plan);
     expect(launch.kind === 'run' ? launch.argv.at(-1) : '').toContain('--no-daemon');
     expect(launch.do).not.toHaveProperty('codexEndpoint');
+  });
+});
+
+describe('the TUI-only rate-limit nudge switch', () => {
+  const NUDGE = 'notice.hide_rate_limit_model_nudge=true';
+
+  test('the TUI launch words carry it, and the app-server start words never do', () => {
+    for (const desktopControl of [true, false]) {
+      const launch = launchOp(upPlan(input({}, { desktopControl })));
+      if (launch.do?.do !== 'launch') throw new Error('the plan launches no seat');
+      const command = launch.do.command;
+      expect(command).toContain(`-c ${NUDGE}`);
+      // The managed app-server starts from the seat's line closed by its pins: never the nudge.
+      const start = codexEndpointStartConfig(command, desktopControl);
+      expect(start.some((word) => word.startsWith('notice.'))).toBe(false);
+      expect(codexEndpointConfig(command)).not.toContain(NUDGE);
+      // The TUI that attaches to that server keeps it on its own line.
+      expect(remoteCodexCommand(command)).toContain(`-c ${NUDGE}`);
+    }
+  });
+
+  test('a line that sets the key itself keeps its own value, and the server gets neither', () => {
+    const launch = launchOp(upPlan(input({}, { launch: 'codex -c notice.hide_rate_limit_model_nudge=false' })));
+    if (launch.do?.do !== 'launch') throw new Error('the plan launches no seat');
+    const command = launch.do.command;
+    expect(command).toContain('-c notice.hide_rate_limit_model_nudge=false');
+    expect(command).not.toContain(NUDGE);
+    expect(codexEndpointStartConfig(command).some((word) => word.startsWith('notice.'))).toBe(false);
+  });
+
+  // codex-cli's own override parser (codex-rs/utils/cli/src/config_override.rs) takes `-c` and
+  // `--config` spaced, attached or `=`-joined, and a parent table set whole.
+  const commandOf = (line: string): string => {
+    const launch = launchOp(upPlan(input({}, { launch: line })));
+    if (launch.do?.do !== 'launch') throw new Error('the plan launches no seat');
+    return launch.do.command;
+  };
+  const serverWords = (command: string): string[] => codexEndpointStartConfig(command);
+
+  test.each([
+    'codex -cnotice.hide_rate_limit_model_nudge=false',
+    'codex -c=notice.hide_rate_limit_model_nudge=false',
+    'codex --config=notice.hide_rate_limit_model_nudge=false',
+    'codex --config notice.hide_rate_limit_model_nudge=false',
+    "codex -c 'notice={hide_rate_limit_model_nudge=false}'",
+    "codex -c 'notice = { \"hide_rate_limit_model_nudge\" = false }'",
+  ])('the line\'s own value stands in every spelling, and the server gets none of it: %s', (line) => {
+    const command = commandOf(line);
+    expect(command).not.toContain(NUDGE);
+    expect(serverWords(command).some((word) => word.includes('hide_rate_limit_model_nudge'))).toBe(false);
+  });
+
+  test('a notice table without the key keeps its fields and takes the TUI pair after it; the server gets the table as written', () => {
+    const command = commandOf("codex -c 'notice={hide_full_access_warning=true}'");
+    // The pair rides after the table, so the CLI adds the field to it and keeps the sibling.
+    expect(command.indexOf(`-c ${NUDGE}`)).toBeGreaterThan(command.indexOf('notice={hide_full_access_warning=true}'));
+    expect(serverWords(command)).toContain('notice={hide_full_access_warning=true}');
+    expect(serverWords(command).some((word) => word.includes('hide_rate_limit_model_nudge'))).toBe(false);
+  });
+
+  test('a notice table holding the key keeps it on the TUI line; the server table loses that field and keeps its siblings', () => {
+    const line = "codex -c 'notice={hide_rate_limit_model_nudge=true, hide_full_access_warning=true}'";
+    const command = commandOf(line);
+    expect(command).not.toContain(NUDGE);
+    expect(command).toContain('notice={hide_rate_limit_model_nudge=true, hide_full_access_warning=true}');
+    expect(serverWords(command)).toContain('notice={hide_full_access_warning=true}');
+    expect(codexEndpointConfig(line)).toEqual(['-c', 'notice={hide_full_access_warning=true}']);
+    // A table holding the key alone goes to the server as the empty table it leaves.
+    expect(codexEndpointConfig("codex -c 'notice={hide_rate_limit_model_nudge=true}'")).toEqual(['-c', 'notice={}']);
+  });
+
+  // A quoted key is the key TOML decodes, whatever escape spells it: `\U` (which JSON has no
+  // form of), `\u`, or a literal string. The sibling field rides beside it to both places. The
+  // shell argument that carries it is single-quoted, double-quoted or unquoted: the TUI and the
+  // server read it through the same shell-word reader, so inside double quotes a backslash goes
+  // only before `$`, a backtick, `"`, a backslash or a newline, and a TOML `\U` or `\u` reaches
+  // the TOML reader as written. The third column is the argument the CLI receives.
+  const TABLE_U = 'notice={"hide_rate_limit_model_nud\\U00000067e"=false, hide_full_access_warning=true}';
+  const TABLE_LOWER_U = 'notice={"hide_rate_limit_model_nud\\u0067e"=false, hide_full_access_warning=true}';
+  const TABLE_SIBLING = 'notice={hide_full_access_warning=true}';
+  const DOTTED_SIBLING = 'notice.hide_full_access_warning=true';
+  test.each([
+    // Single-quoted: the shell hands every character over as written.
+    ["codex -c 'notice={\"hide_rate_limit_model_nud\\U00000067e\"=false, hide_full_access_warning=true}'", TABLE_SIBLING, TABLE_U],
+    ["codex -c 'notice={\"hide_rate_limit_model_nud\\u0067e\"=false, hide_full_access_warning=true}'", TABLE_SIBLING, TABLE_LOWER_U],
+    ["codex -c 'notice.\"hide_rate_limit_model_nud\\U00000067e\"=false' -c notice.hide_full_access_warning=true", DOTTED_SIBLING, 'notice."hide_rate_limit_model_nud\\U00000067e"=false'],
+    // Double-quoted: `\"` is a quote, and the backslash of `\U`, `\u` stays; `\\U` is the same `\U`.
+    ["codex -c \"notice={'hide_rate_limit_model_nudge'=false, hide_full_access_warning=true}\"", TABLE_SIBLING, "notice={'hide_rate_limit_model_nudge'=false, hide_full_access_warning=true}"],
+    ["codex -c \"'notice'.'hide_rate_limit_model_nudge'=false\" -c notice.hide_full_access_warning=true", DOTTED_SIBLING, "'notice'.'hide_rate_limit_model_nudge'=false"],
+    ['codex -c "notice={\\"hide_rate_limit_model_nud\\U00000067e\\"=false, hide_full_access_warning=true}"', TABLE_SIBLING, TABLE_U],
+    ['codex -c "notice={\\"hide_rate_limit_model_nud\\u0067e\\"=false, hide_full_access_warning=true}"', TABLE_SIBLING, TABLE_LOWER_U],
+    ['codex -c "notice={\\"hide_rate_limit_model_nud\\\\U00000067e\\"=false, hide_full_access_warning=true}"', TABLE_SIBLING, TABLE_U],
+    ['codex -c "notice.\\"hide_rate_limit_model_nud\\U00000067e\\"=false" -c notice.hide_full_access_warning=true', DOTTED_SIBLING, 'notice."hide_rate_limit_model_nud\\U00000067e"=false'],
+    // Unquoted: every backslash takes the next character, so the TOML backslash is written `\\`;
+    // the comma is escaped too, so no shell reads the braces as a brace expansion.
+    ['codex -c notice={\\"hide_rate_limit_model_nud\\\\U00000067e\\"=false\\,\\ hide_full_access_warning=true}', TABLE_SIBLING, TABLE_U],
+    ['codex -c notice.\\"hide_rate_limit_model_nud\\\\u0067e\\"=false -c notice.hide_full_access_warning=true', DOTTED_SIBLING, 'notice."hide_rate_limit_model_nud\\u0067e"=false'],
+  ])('an escaped or literal quoted key keeps the line\'s own value, and the server gets only the sibling: %s', (line, sibling, received) => {
+    const command = commandOf(line);
+    // The TUI keeps the user's own value, byte for byte, and adds no default of its own.
+    expect(command).toContain(line);
+    const tui = cliWordList('codex', command) ?? [];
+    const program = tui.indexOf('codex');
+    expect(program).toBeGreaterThanOrEqual(0);
+    expect(tui.slice(program + 1, program + 3)).toEqual(['-c', received]);
+    expect(command).not.toContain(NUDGE);
+    // A resumed TUI that attaches keeps the argument as the line spells it; only the permission
+    // word, which is the server's, leaves its line.
+    const resumed = line.replace(/^codex /, 'codex resume ');
+    expect(remoteCodexCommand(`${resumed} -s read-only`)).toBe(resumed);
+    // The server gets the sibling alone, byte for byte, and no word of the key.
+    expect(codexEndpointConfig(line)).toEqual(['-c', sibling]);
+    const server = serverWords(command);
+    expect(server.filter((word) => word.startsWith('notice'))).toEqual([sibling]);
+    expect(server.some((word) => word.includes('hide_rate_limit_model_nud'))).toBe(false);
+  });
+
+  test('a TOML escape in a double-quoted or unquoted override value reaches the server as the CLI receives it', () => {
+    // The TOML text is `developer_instructions="line\nnexté"`: a shell keeps the backslash of
+    // `\n` and `\u` inside double quotes, and an unquoted line spells each one `\\`.
+    const value = 'developer_instructions="line\\nnext\\u00e9"';
+    const lines: [string, string[]][] = [
+      ['codex -c \'developer_instructions="line\\nnext\\u00e9"\'', ['-c', value]],
+      ['codex -c "developer_instructions=\\"line\\nnext\\u00e9\\""', ['-c', value]],
+      ['codex -c developer_instructions=\\"line\\\\nnext\\\\u00e9\\"', ['-c', value]],
+      ['codex --config="developer_instructions=\\"line\\nnext\\u00e9\\""', [`--config=${value}`]],
+    ];
+    for (const [line, received] of lines) {
+      expect(cliWordList('codex', line)?.slice(1)).toEqual(received);
+      expect(codexEndpointConfig(line)).toEqual(['-c', value]);
+    }
+  });
+
+  test('every spelling of an ordinary config pair reaches the server, and the attached TUI keeps it', () => {
+    for (const line of [
+      'codex -c model_reasoning_summary=detailed',
+      'codex --config model_reasoning_summary=detailed',
+      'codex -cmodel_reasoning_summary=detailed',
+      'codex -c=model_reasoning_summary=detailed',
+      'codex --config=model_reasoning_summary=detailed',
+    ]) {
+      expect(codexEndpointConfig(line)).toEqual(['-c', 'model_reasoning_summary=detailed']);
+    }
+    // The attached spelling of a permission key is the server's, not the resumed TUI's.
+    expect(remoteCodexCommand('codex resume -csandbox_mode="read-only" -cmodel_reasoning_summary=detailed'))
+      .toBe('codex resume -cmodel_reasoning_summary=detailed');
   });
 });

@@ -12,11 +12,14 @@ import { join, resolve } from 'node:path';
 import { readArgs } from '../args.ts';
 import { ownerSeatStep } from '../client/owner-action-step.ts';
 import { admitGeneral } from '../client/general-grant.ts';
-import { readTeamConfig } from '../file/team-config.ts';
+import { readTeamConfig, readTeamConfigForMail } from '../file/team-config.ts';
+import type { TeamFile } from '../file/types.ts';
+import { acquireRunLock } from '../launch/run-lock.ts';
 import { addressedTeam } from '../registry/binding.ts';
 import {
   callerLabel,
   callerOf,
+  callerVerdict,
   describeCaller,
   detachedRefusal,
   isOwner,
@@ -26,9 +29,10 @@ import {
   type SeatStanding,
 } from '../caller.ts';
 import { charterGate, passCharterOwner } from '../charter/check.ts';
-import { devModeOwnerLiftAtCwd } from '../dev_mode.ts';
+import { devModeOwnerLift, devModeOwnerLiftAtCwd } from '../dev_mode.ts';
 import { gateVerdict } from '../permissions/who.ts';
-import { findRoot, TEAM_FILE } from '../file/load.ts';
+import { leadsOwnTeamAdmits } from '../leads-authority.ts';
+import { findRoot, placedProblems, TEAM_FILE, validateWithWorkspaceMode } from '../file/load.ts';
 import { labelPersona, nicknameProblem, SEAT_NAME } from '../file/sections/seats.ts';
 import { readTeamText, teamTextTarget, writeTeamText } from '../file/team-text.ts';
 import { validateTeamFile } from '../file/validate.ts';
@@ -36,13 +40,18 @@ import { cleanedIo, type Io } from '../io.ts';
 import { hasJsonFlag, refuse, writeJson } from '../output/index.ts';
 import { claimNames, nicknameChangeGate, withNamingLock } from '../registry/names.ts';
 import { readStoredTeamConfig } from '../registry/team-config-store.ts';
-import { teamIdOf } from '../registry/teams.ts';
+import { teamIdOf, type TeamBootstrap } from '../registry/teams.ts';
 import { refreshRoster } from '../registry/sync.ts';
 import { findAgent, updateAgent } from '../registry/agents.ts';
 import { parseYaml, toValue, YamlError, type YamlValue } from '../yaml.ts';
 import { editedRecordText, getAt, parsePath, parseValue, reservedKeyIn, shownValue, withValue, type RecordPath } from './team-record.ts';
 import type { ConfigSources } from '../commands/config.ts';
 import { hostedCommit } from '../host/request-scope.ts';
+import { effortInput, launchEffortWord, planSeatEffort, seatEffortPolicyProblem, writeSeatSettings } from './seat-effort.ts';
+import { modelInput } from './seat-model.ts';
+import { modelCatalogueFor, readModelCatalogue } from './model-catalogue.ts';
+import { loadAndResolvePolicyChain } from '../policy/sources.ts';
+import { checkBootstrapRecord, teamBootstrapOf } from './team-bootstrap.ts';
 
 function realRoot(cwd: string): string {
   return findRoot(cwd) ?? resolve(cwd);
@@ -85,13 +94,24 @@ function runEditor(path: string, env: Record<string, string | undefined>): numbe
 export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: ConfigSources = {}): Promise<number> {
   const io = cleanedIo(rawIo);
   const json = hasJsonFlag(argv);
-  const args = readArgs(argv, ['approval', 'general', 'key', 'reason'], ['json', 'request']);
+  const args = readArgs(argv, ['approval', 'general', 'key', 'reason', 'from'], ['json', 'request', 'dry-run', 'when-idle', 'live']);
   const [verb, rawPath, rawValue, extra] = args.rest;
   const usage = (await import('../commands/config.ts')).USAGE;
+  const dry = args.flags.has('dry-run');
+  const idle = args.flags.has('when-idle');
+  const live = args.flags.has('live');
+  const seatEdit = args.error === undefined
+    ? modelInput(args.rest, dry, idle) ?? effortInput(args.rest, args.values.from, dry, idle, io.cwd, live) : null;
+  if (typeof seatEdit === 'string') return usageRefused(io, json, seatEdit, usage);
+  if (live && (idle || seatEdit?.kind !== 'effort')) return usageRefused(io, json, '--live takes only seat effort and cannot be combined with --when-idle', usage);
+  if (seatEdit !== null && (args.flags.has('request') || args.values.approval !== undefined || args.values.general !== undefined || args.values.key !== undefined || args.values.reason !== undefined || (seatEdit.kind === 'model' && args.values.from !== undefined))) {
+    return usageRefused(io, json, `seat ${seatEdit.kind} takes a direct set by an admitted caller`, usage);
+  }
+  if (seatEdit === null && dry) return usageRefused(io, json, '--dry-run takes seat model and version assignments or seat effort settings', usage);
   const wants = verb === 'edit' ? 0 : verb === 'set' ? 2 : 1;
   const given = args.rest.length - 1;
   let why: string | null = args.error ?? null;
-  if (why === null && given !== wants) {
+  if (seatEdit === null && why === null && given !== wants) {
     why = given > wants ? `unexpected "${args.rest[wants + 1] ?? extra}"` : verb === 'set' && given === 1 ? 'a value is required: team config set <path> <value>' : 'a path is required';
   }
   if (why === null && (args.flags.has('request') || args.values.approval !== undefined) && verb !== 'set' && verb !== 'unset') {
@@ -99,15 +119,16 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
   }
   if (why === null && (args.values.general !== undefined) !== (args.values.key !== undefined)) why = '--general and --key go together';
   if (why === null && args.values.general !== undefined && verb !== 'set' && verb !== 'unset') why = '--general takes set or unset';
-  const path = why === null && rawPath !== undefined ? parsePath(rawPath) : [];
+  const path = seatEdit === null && why === null && rawPath !== undefined ? parsePath(rawPath) : [];
   if (why === null && typeof path === 'string') why = path;
   if (why !== null || typeof path === 'string') return usageRefused(io, json, why ?? 'invalid path', usage);
   const home = sources.home ?? homedir();
   const env = sources.env ?? process.env;
-  const seat = path[0] === 'seats' && path[1] !== undefined && !/^\d+$/.test(path[1]) ? path[1] : undefined;
+  const seat = seatEdit?.edits[0]?.seat ?? (path[0] === 'seats' && path[1] !== undefined && !/^\d+$/.test(path[1]) ? path[1] : undefined);
   const binding = addressedTeam(home, io.cwd, seat, io);
   if (binding.kind === 'ambiguous' || binding.kind === 'unreadable') return refuseUnreadable(io, json, binding.message);
   const root = binding.kind === 'bound' ? binding.team.root : realRoot(io.cwd);
+  const bootstrapManaged = binding.kind === 'bound' && binding.team.bootstrap !== undefined;
   const file = join(root, TEAM_FILE);
   let target: ReturnType<typeof teamTextTarget>;
   try {
@@ -132,6 +153,10 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
     text = readTeamText(file, { home, env });
   } catch (error) {
     return unreadable(io, json, error instanceof Error ? error.message : String(error));
+  }
+  if (seatEdit !== null) {
+    return writeSeatSettings(seatEdit, rawIo, json, { root, file, home, text, source: target.kind, ...(binding.kind === 'bound' ? { binding: binding.team } : {}) }, sources,
+      (seats) => { syncAgentLaunches(home, teamIdOf(root), text, seats, root); });
   }
   const where = target.kind === 'registry' ? "the registry's record" : TEAM_FILE;
   // A reserved name is refused only where the path addresses it as a key the record does not
@@ -183,10 +208,30 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
   // binds these words. Nothing is written on a request, and an approval for other words refuses.
   let seatApproved = false;
   let auditRule = 'owner-only';
+  let auditCaller: Caller | undefined;
   let auditClient = rawIo.general?.clientId;
   if (rawIo.general !== undefined) auditRule = `general-grant:${rawIo.general.grantId}`;
+  // A request is checked whole before its card is recorded: a path the record cannot take, or a
+  // record the change would leave invalid, is refused here, and the owner is never asked about it.
+  if (args.flags.has('request') && (verb === 'set' || verb === 'unset') && parsed !== null) {
+    const value: YamlValue | undefined = verb === 'set' ? parseValue(rawValue as string) : undefined;
+    const pre = withValue(parsed, path, value);
+    if (!pre.ok) {
+      refuse(io, json, 'config', { id: 'config.path', message: `${rawPath}: ${pre.why}; nothing was written and no request was recorded`, repair: null });
+      // exit: config.path
+      return 1;
+    }
+    if (pre.changed) {
+      const after = validateTeamFile(editedRecordText(text, path, value, pre.root).text, { home, root });
+      if (!after.ok) {
+        refuse(io, json, 'config', { id: 'config.invalid', message: `the change does not validate, and no request was recorded: ${after.errors.map((p) => (p.line ? `line ${p.line}: ` : '') + p.message).join('; ')}`, repair: null });
+        // exit: config.invalid
+        return 1;
+      }
+    }
+  }
   if (args.flags.has('request') || args.values.approval !== undefined) {
-    const step = ownerSeatStep('config', 'team-config', argv, { request: args.flags.has('request'), approval: args.values.approval, dry: false, json, reason: args.values.reason }, io, { home, root, ...(sources.now ? { now: sources.now } : {}), ...(sources.ownerSeatStore ? { ownerSeatStore: sources.ownerSeatStore } : {}), ...(sources.present !== undefined ? { present: sources.present } : {}) }, [root]);
+    const step = ownerSeatStep('config', 'team-config', argv, { request: args.flags.has('request'), approval: args.values.approval, dry: false, json, reason: args.values.reason, devGate: path[0] === 'trust' ? 'trust' : 'record' }, io, { home, root, ...(sources.now ? { now: sources.now } : {}), ...(sources.ownerSeatStore ? { ownerSeatStore: sources.ownerSeatStore } : {}), ...(sources.present !== undefined ? { present: sources.present } : {}) }, [root]);
     if (step.kind === 'requested') {
       // exit: config.approval-requested
       return 0;
@@ -238,7 +283,12 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
       ...(sources.now !== undefined ? { now: sources.now() } : {}),
     });
   }
+  let workspaceRepair: (() => ReturnType<typeof devModeOwnerLift> | null) | undefined;
+  let workspaceRepairSession: string | undefined;
+  const editsWorkspacePath = (verb === 'set' || verb === 'unset') && path.length === 2
+    && path[0] === 'workspace' && path[1] === 'path';
   let liftAudit: (() => void) | null = null;
+  let bootstrap: { enrollment: TeamBootstrap; team: TeamFile } | null = null;
   if (gate.kind === 'admit' && !seatApproved && rawIo.general === undefined) auditRule = 'charter';
   if (gate.kind !== 'admit' && !seatApproved) {
     const caller = callerOf(rawIo);
@@ -253,14 +303,53 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
     // `team restart` makes when it revives that seat. Every other key, verb and seat keeps the
     // owner door. This allowance is the team's own power, not dev mode's: it takes no warning
     // and leaves no audit line, and it reaches no further than the one key it names.
-    if (!isOwner(caller) && !liftsStopped(caller, verb, path, rawIo, root, home, sources)) {
+    const bootstrapPrivate = bootstrapManaged && ['grant', 'grants', 'delegates', 'trust', 'policies'].includes(path[0] ?? '');
+    const ownTeam = isOwner(caller) || bootstrapPrivate ? null : leadEditsOwnRecord(verb, path, rawIo, root, home, sources, bootstrapManaged);
+    if (ownTeam === null && bootstrapManaged && (verb === 'set' || verb === 'unset') && (path[0] === 'rules' || path[0] === 'seats')) {
+      const current = validateTeamFile(text, { home, root });
+      if (current.ok) {
+        const enrollment = teamBootstrapOf({ home, root, team: current.team }, rawIo);
+        if (enrollment !== null) bootstrap = { enrollment, team: current.team };
+      }
+    }
+    if (ownTeam === null && bootstrap === null && !isOwner(caller) && editsWorkspacePath) {
+      const selection = { home, env };
+      const broken = readTeamConfig(root, selection);
+      const identity = broken.ok ? null : readTeamConfigForMail(root, selection);
+      if (identity?.ok && identity.root === root && identity.text === text) {
+        const check = () => {
+          const session = identity.team.session;
+          const placed = callerOf(rawIo, session);
+          if (callerVerdict(placed, identity.team.orchestrator, standingOf(join(root, '.agents'), session, placed)).kind !== 'ok') return null;
+          return devModeOwnerLift(rawIo, {
+            command: 'config', gate: 'record', refusal: 'repairing the invalid workspace.path', home, root,
+            team: identity.team, dir: join(root, '.agents'), now: sources.now?.(), audit: 'later',
+          });
+        };
+        const lift = check();
+        if (lift?.lifted) {
+          workspaceRepair = check;
+          workspaceRepairSession = identity.team.session;
+          liftAudit = lift.audit;
+          auditRule = 'dev-mode:workspace-path-repair';
+          io.stderr(`${lift.warning}\n`);
+        }
+      }
+    }
+    if (ownTeam !== null) {
+      auditRule = `leads-own-team:${ownTeam.role}`;
+      auditCaller = ownTeam.caller;
+    } else if (bootstrap !== null) {
+      auditRule = `dev-team-bootstrap:${bootstrap.enrollment.agent}`;
+    } else if (workspaceRepair === undefined && !isOwner(caller)
+      && (bootstrapManaged || !liftsStopped(caller, verb, path, rawIo, root, home, sources))) {
       const message = `only the owner edits the team's record, from a terminal outside herdr; this call is ${describeCaller(caller)}`;
       // Dev mode's owner admission for exactly this gate, read through the one resolver the
       // sibling owner-only writers use: a placed orchestrator continues with the warning and
       // the audit line; the owner's own path above is untouched, and every other caller keeps
       // this refusal byte for byte. The audit waits for the write below: this gate answers
       // before the change is validated, and a refused or unchanged run writes no record line.
-      const lift = devModeOwnerLiftAtCwd(rawIo, {
+      const lift = bootstrapManaged ? null : devModeOwnerLiftAtCwd(rawIo, {
         command: 'config',
         gate: path[0] === 'trust' ? 'trust' : 'record',
         refusal: message,
@@ -276,7 +365,7 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
       liftAudit = lift.audit;
       auditRule = `dev-mode:${lift.role}`;
       io.stderr(`${lift.warning}\n`);
-    } else if (!isOwner(caller)) {
+    } else if (workspaceRepair === undefined && !isOwner(caller)) {
       auditRule = 'leads-own-team:clear-stopped';
     }
   }
@@ -329,6 +418,19 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
       pairedNames = paired.changed;
     }
   }
+  const workspaceProblems = (): string | null => {
+    const checked = validateWithWorkspaceMode(next, root, { home });
+    const session = workspaceRepairSession ?? (binding.kind === 'bound' ? binding.team.session : undefined);
+    const problems = checked.ok ? placedProblems(checked.team, root, home, undefined, session) : checked.errors;
+    return problems.length === 0 ? null : problems.map((p) => p.message).join('; ');
+  };
+  if (editsWorkspacePath && next !== text) {
+    const why = workspaceProblems();
+    if (why !== null) {
+      refuse(io, json, 'config', { id: 'config.invalid', message: `workspace.path could not be saved: ${why}; nothing was written`, repair: null });
+      return 1;
+    }
+  }
   if (next === text) {
     if (json) writeJson(io, 'team.config-edit', { format: 1, verb, path: rawPath ?? null, changed: false, source: target.kind, comments_kept: true });
     else io.stdout(`nothing changed in ${where}\n`);
@@ -338,9 +440,53 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
   // A nickname this write newly sets is held to the entity's `names.unique` word, before the
   // record is touched: the same check for an owner's set, an edit and a general grant. A file
   // that does not validate is left to the writer below, whose refusal names its own problems.
-  const namesAfter = validateTeamFile(next, { home, root });
+  let namesAfter = validateTeamFile(next, { home, root });
+  if (bootstrap !== null && namesAfter.ok) {
+    const checked = checkBootstrapRecord({
+      home, root, team: namesAfter.team, text: next, enrollment: bootstrap.enrollment, now: sources.now?.() ?? new Date(),
+    }, { checkSeats: path[0] === 'seats', ...(path[0] === 'seats' ? { previousTeam: bootstrap.team } : {}) });
+    if (!checked.ok) return usageRefused(io, json, checked.why, usage);
+    if (checked.text !== next) {
+      next = checked.text;
+      namesAfter = validateTeamFile(next, { home, root });
+    }
+  }
+  let newEffortCheck: (() => string | null) | undefined;
   if (namesAfter.ok) {
     const namesBefore = validateTeamFile(text, { home, root });
+    if (bootstrap === null && !isOwner(callerOf(rawIo)) && !seatApproved && namesBefore.ok) {
+      const prior = new Map(namesBefore.team.seats.map((seat) => [seat.name, seat]));
+      const fresh = verb === 'set' && path[0] === 'seats' && path.length === 2 && typeof path[1] === 'string' && !prior.has(path[1])
+        ? namesAfter.team.seats.find((seat) => seat.name === path[1] && seat.effort !== undefined) : undefined;
+      const outside = namesAfter.team.seats.some((seat) => {
+        if (seat === fresh) return false;
+        const before = prior.get(seat.name);
+        if (seat.effort !== undefined && before?.effort !== seat.effort) return true;
+        if (seat.launch === before?.launch) return false;
+        const level = launchEffortWord(seat);
+        return level !== null && (before === undefined || launchEffortWord(before) !== level);
+      });
+      if (outside) return usageRefused(io, json, 'set effort with named seats.<seat>.effort settings', usage);
+      if (fresh?.effort !== undefined) {
+        const level = fresh.effort;
+        newEffortCheck = () => seatEffortPolicyProblem(loadAndResolvePolicyChain(
+          { home, team: namesBefore.team, teamRoot: root, projectId: binding.kind === 'bound' ? binding.team.projectId : null },
+          { now: sources.now?.() ?? new Date(), upToLevel: 'team' },
+        ), fresh, level, false);
+        const plan = newEffortCheck() ?? planSeatEffort(fresh, root, home, level, modelCatalogueFor(sources.modelCatalogue ?? readModelCatalogue));
+        if (typeof plan === 'string') return usageRefused(io, json, `${fresh.name}: ${plan}`, usage);
+        if (plan.line !== fresh.launch) {
+          const key = ['seats', fresh.name, 'launch'];
+          const change = withValue(toValue(parseYaml(next)), key, plan.line);
+          if (!change.ok) return usageRefused(io, json, `${fresh.name}: ${change.why}`, usage);
+          const edited = editedRecordText(next, key, plan.line, change.root);
+          next = edited.text;
+          commentsKept = commentsKept && edited.kept;
+          namesAfter = validateTeamFile(next, { home, root });
+          if (!namesAfter.ok) return usageRefused(io, json, `${fresh.name}: its effort-adjusted declaration does not validate`, usage);
+        }
+      }
+    }
     const names = nicknameChangeGate({
       home,
       teamId: teamIdOf(root),
@@ -367,7 +513,12 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
   // A nickname this write brings is checked again and written in one transaction under the
   // naming lock (src/registry/names.ts:withNamingLock): a name another checkout took between the
   // check above and this write is refused, never published twice.
-  const locked = withNamingLock(home, () => {
+  const bootstrapLock = bootstrap === null ? null : acquireRunLock(join(root, '.agents'), bootstrap.team.session);
+  type LockedWrite = ReturnType<typeof writeTeamText> | { conflict: true } | { taken: string } | { policyRefused: string };
+  const write = (): LockedWrite => withNamingLock(home, () => {
+    if (bootstrap !== null && teamBootstrapOf({ home, root, team: bootstrap.team }, rawIo) === null) {
+      return { conflict: true as const };
+    }
     // The record as it stands now, against the text this edit started from: a write that landed
     // meanwhile — a handed-out name, another edit — is never overwritten by a stale draft.
     let disk: string | null = null;
@@ -375,14 +526,23 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
       disk = readTeamText(file, { home, env });
     } catch {}
     if (disk !== text) return { conflict: true as const };
+    if (workspaceRepair !== undefined && (workspaceRepair()?.lifted !== true || workspaceProblems() !== null)) return { conflict: true as const };
+    if (bootstrap !== null && namesAfter.ok) {
+      const checked = checkBootstrapRecord({
+        home, root, team: namesAfter.team, text: next, enrollment: bootstrap.enrollment, now: sources.now?.() ?? new Date(),
+      }, { checkSeats: path[0] === 'seats' });
+      if (!checked.ok) return { policyRefused: checked.why };
+    }
     if (namesAfter.ok) {
       const again = validateTeamFile(text, { home, root });
       const names = nicknameChangeGate({ home, teamId: teamIdOf(root), root, before: again.ok ? again.team : null, after: namesAfter.team });
       if (!names.ok) return { taken: names.message };
     }
+    const newEffortProblem = newEffortCheck?.();
+    if (newEffortProblem) return { policyRefused: newEffortProblem };
     const wrote = writeTeamText(file, next, {
       home, env, command: `config ${verb}`, ...(now !== undefined ? { now } : {}),
-      audit: { caller: callerOf(rawIo), rule: auditRule, ...(auditClient === undefined ? {} : { client: auditClient }) },
+      audit: { caller: auditCaller ?? callerOf(rawIo), rule: auditRule, ...(auditClient === undefined ? {} : { client: auditClient }) },
     });
     // A nickname this write brings is claimed before the lock is released (claimNames).
     if (wrote.ok && namesAfter.ok) {
@@ -391,6 +551,14 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
     }
     return wrote;
   });
+  const locked: LockedWrite = (() => {
+    if (bootstrapLock !== null && 'held' in bootstrapLock) return { conflict: true as const };
+    try {
+      return write();
+    } finally {
+      bootstrapLock?.release();
+    }
+  })();
   if ('conflict' in locked) {
     refuse(io, json, 'config', {
       id: 'config.changed',
@@ -404,6 +572,9 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
     refuse(io, json, 'config', { id: 'config.name-taken', message: locked.taken, repair: null });
     // exit: config.name-taken
     return 1;
+  }
+  if ('policyRefused' in locked) {
+    return usageRefused(io, json, locked.policyRefused, usage);
   }
   const wrote = locked;
   if (!wrote.ok) {
@@ -549,6 +720,43 @@ function syncSeatNames(
  * map admits it in. Every other key, verb, seat and caller is not this allowance and keeps the
  * owner door.
  */
+/**
+ * The team's own record is the team's (`leads.authority`, default `own-team`): its placed lead
+ * and operator set and unset its rules, seats, labels and launch lines with no owner card and no
+ * dev mode, on every machine (owner, 2026-11-27: "a lead should be able to edit its own team even
+ * when dev mode is off"). `trust` and the `orchestrator` key stay the owner's, as does every
+ * other team's record: the proof is this record's own seat on the pane its state records.
+ * `owner-asks` restores the owner door. Return the caller proved in the team session for audit.
+ */
+function leadEditsOwnRecord(
+  verb: string | undefined,
+  path: RecordPath,
+  io: Pick<Io, 'env' | 'stdinIsTTY' | 'caller' | 'callerSources'>,
+  root: string,
+  home: string,
+  sources: ConfigSources,
+  leadOnly = false,
+): { role: 'lead' | 'operator'; caller: Caller } | null {
+  if (verb !== 'set' && verb !== 'unset') return null;
+  if (path.length === 0 || path[0] === 'trust' || path[0] === 'orchestrator' || path[0] === 'coordinator') return null;
+  const loaded = readTeamConfig(root, { home, ...(sources.env === undefined ? {} : { env: sources.env }) });
+  if (!loaded.ok) return null;
+  const dir = join(root, '.agents');
+  const judged = judgeCallerIn(io, dir, loaded.team);
+  if (leadOnly && (judged.caller.kind !== 'seat' || judged.caller.name !== loaded.team.orchestrator)) return null;
+  const admitted = leadsOwnTeamAdmits({
+    caller: judged.caller,
+    team: loaded.team,
+    teamFile: loaded.team,
+    at: standingOf(dir, judged.session, judged.caller),
+    home,
+    root,
+    command: 'config',
+    now: sources.now?.() ?? new Date(),
+  });
+  return admitted === null ? null : { role: admitted.role, caller: judged.caller };
+}
+
 function liftsStopped(
   caller: Caller,
   verb: string | undefined,

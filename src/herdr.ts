@@ -1,7 +1,8 @@
 import { hostedCommit } from './host/request-scope.ts';
 import { traceChildStep } from './diagnostics/child-steps.ts';
-import { directSocketOf, herdrDirect, sessionAnswersNow } from './herdr-direct.ts';
+import { directRequestOf, directSocketOf, herdrDirect, HerdrDirectTimeout, sessionAnswersNow } from './herdr-direct.ts';
 import { traceBeatWork } from './diagnostics/beat-work.ts';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { accessSync, closeSync, constants, fsyncSync, lstatSync, readFileSync, statSync } from 'node:fs';
@@ -36,6 +37,7 @@ export type HerdrAgent = {
    * returns it beside the other fields (probed 2026-10-17 against herdr 0.7.1).
    */
   displayAgent?: string;
+  sessionSource?: string;
 };
 
 export type HerdrRun = (args: string[], session?: string) => unknown;
@@ -116,6 +118,44 @@ function run(args: string[], session?: string): unknown {
 const SYNC_READ_LIMIT_MS = 10_000;
 let syncReadLimitMs = SYNC_READ_LIMIT_MS;
 
+const syncReadBudget = new AsyncLocalStorage<{ remaining: () => number | null; charge?: (ms: number, timedOut: boolean) => void }>();
+
+/** Bounds fresh terminal reads in one hosted watch's recovery work, including reads made by
+ *  nested delivery and key proofs. Concurrent roots keep their own budgets. */
+export function withHerdrReadBudget<T>(remaining: () => number | null, operation: () => T, charge?: (ms: number, timedOut: boolean) => void): T {
+  return syncReadBudget.run({ remaining, charge }, operation);
+}
+
+/** A recovery proof can span the CLI's normal redraw waits. Charge only time inside
+ * synchronous terminal reads so an Enter still gets a fresh proof after its wait. */
+export function herdrRecoveryReadBudget(budgetMs: number, timeoutMs: number, signal?: AbortSignal) {
+  let remaining = budgetMs;
+  let deferred = false;
+  return {
+    take(): number | null {
+      if (signal?.aborted || remaining < 1) {
+        deferred = true;
+        return null;
+      }
+      return Math.min(remaining, timeoutMs);
+    },
+    charge(ms: number, timedOut = false): void {
+      remaining -= ms;
+      if (timedOut || remaining < 1) deferred = true;
+    },
+    cut: () => deferred || signal?.aborted === true,
+  };
+}
+
+function syncReadTimeout(limit: number): number {
+  const available = syncReadBudget.getStore();
+  if (available === undefined) return limit;
+  const left = available.remaining();
+  if (left === null || left < 1) throw new HerdrDirectTimeout();
+  return Math.min(limit, Math.floor(left));
+}
+
+
 /** Tests only: the synchronous read limit (undefined restores 10 s). */
 export function setHerdrSyncReadLimitForTests(ms: number | undefined): void {
   syncReadLimitMs = ms ?? SYNC_READ_LIMIT_MS;
@@ -129,11 +169,31 @@ export function fallbackBudgetMs(limitMs: number, elapsedMs: number): number | n
 }
 
 function runMeasured(args: string[], session?: string): unknown {
+  const read = directRequestOf(args) !== null;
+  return read ? measureSyncRead(() => runWithinLimit(args, session, true)) : runWithinLimit(args, session, false);
+}
+
+function measureSyncRead<T>(operation: () => T): T {
+  const charge = syncReadBudget.getStore()?.charge;
+  if (charge === undefined) return operation();
+  const started = performance.now();
+  let timedOut = false;
+  try {
+    return operation();
+  } catch (error) {
+    timedOut = error instanceof HerdrDirectTimeout || (error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT';
+    throw error;
+  } finally {
+    charge(performance.now() - started, timedOut);
+  }
+}
+
+function runWithinLimit(args: string[], session: string | undefined, read: boolean): unknown {
+  const limit = read ? syncReadTimeout(syncReadLimitMs) : syncReadLimitMs;
   if (customRun) return customRun(args, session);
   // The read-only calls go over the host's socket when the CLI's own socket is certain; the
   // answer is the same `result` the CLI prints. Any other case starts the CLI, as before. The
   // two share one limit: a fallback after a socket attempt waits only for what is left of it.
-  const limit = syncReadLimitMs;
   const started = Date.now();
   const direct = traceBeatWork('terminal-host read (socket)', () => herdrDirect(args, session, limit));
   if (direct !== undefined) return direct.result;
@@ -184,6 +244,8 @@ function agentsOf(result: unknown): HerdrAgent[] | null {
     if (typeof agent.pane_id !== 'string' || agent.pane_id === ''
       || typeof agent.workspace_id !== 'string' || agent.workspace_id === '') return null;
     const session = agentSessionOf(agent.agent_session);
+    const source = agent.agent_session as { source?: unknown } | null | undefined;
+    const sessionSource = typeof source?.source === 'string' ? source.source : undefined;
     const displayAgent = typeof agent.display_agent === 'string' && agent.display_agent ? agent.display_agent : undefined;
     agents.push({
       name: typeof agent.name === 'string' && agent.name ? agent.name : null,
@@ -193,6 +255,7 @@ function agentsOf(result: unknown): HerdrAgent[] | null {
       status: typeof agent.agent_status === 'string' ? agent.agent_status : 'unknown',
       cwd: typeof agent.cwd === 'string' ? agent.cwd : null,
       ...(session ? { session } : {}),
+      ...(sessionSource === undefined ? {} : { sessionSource }),
       ...(displayAgent ? { displayAgent } : {}),
     });
   }
@@ -227,19 +290,28 @@ export async function agentListAsync(session: string | undefined, options: Herdr
 // The pid of a pane's root process, or null. Always by `--pane`: herdr 0.7.1's `--current`
 // answered for another pane than the caller's.
 export function paneRootPid(pane: string, session?: string): number | null {
-  const result = paneProcessInfo(pane, session) as { process_info?: { shell_pid?: unknown } } | null;
-  const pid = result?.process_info?.shell_pid;
+  return paneRootPidOf(paneProcessInfo(pane, session));
+}
+
+export function paneRootPidOf(result: unknown): number | null {
+  const pid = (result as { process_info?: { shell_pid?: unknown } } | null)?.process_info?.shell_pid;
   return typeof pid === 'number' ? pid : null;
 }
 
 // argv0 of each foreground process, in herdr's order, or null when the pane can't be
 // read. `name` is not the process: a Claude entry's name is its version. After a CLI
-// exits, herdr keeps the pane and the foreground process is the shell.
+// exits, herdr keeps the pane and the foreground process is the shell. On Linux herdr 0.9.5
+// reports no `argv0` field, only the `argv` list: its first word is the same value, and no
+// other word of the list is read.
 export function foregroundArgv0(result: unknown): string[] | null {
-  const list = (result as { process_info?: { foreground_processes?: { argv0?: unknown }[] } } | null)
+  const list = (result as { process_info?: { foreground_processes?: { argv0?: unknown; argv?: unknown }[] } } | null)
     ?.process_info?.foreground_processes;
   if (!Array.isArray(list)) return null;
-  return list.map((proc) => (typeof proc?.argv0 === 'string' ? proc.argv0 : ''));
+  return list.map((proc) => {
+    if (typeof proc?.argv0 === 'string') return proc.argv0;
+    const first = Array.isArray(proc?.argv) ? proc.argv[0] : undefined;
+    return typeof first === 'string' ? first : '';
+  });
 }
 
 export function paneForeground(pane: string, session?: string): string[] | null {
@@ -260,6 +332,19 @@ export function paneForegroundCwd(pane: string, session?: string): string | null
     const result = run(['pane', 'get', pane], session) as { pane?: { foreground_cwd?: unknown } };
     const cwd = result.pane?.foreground_cwd;
     return typeof cwd === 'string' ? cwd : null;
+  } catch {
+    return null;
+  }
+}
+
+// The folder a pane was started in: `pane get`'s `cwd`, which keeps the start folder where
+// `foreground_cwd` follows the program. A bare shell whose CLI exited has no agent row to carry a
+// cwd, and this is the reading that says where its pane stands. Null when herdr can't say.
+export function paneCwd(pane: string, session?: string): string | null {
+  try {
+    const result = run(['pane', 'get', pane], session) as { pane?: { cwd?: unknown } };
+    const cwd = result.pane?.cwd;
+    return typeof cwd === 'string' && cwd !== '' ? cwd : null;
   } catch {
     return null;
   }
@@ -375,6 +460,21 @@ export function workspaceList(session?: string): HerdrWorkspace[] | null {
 export async function workspaceListAsync(session: string | undefined, options: HerdrReadOptions = {}): Promise<HerdrWorkspace[] | null> {
   try {
     return workspacesOf(await runAsync(['workspace', 'list'], session, options));
+  } catch {
+    return null;
+  }
+}
+
+export type HerdrSessionSnapshot = { agents: HerdrAgent[]; workspaces: HerdrWorkspace[] };
+
+/** Read the agent and workspace inventories from one session snapshot. Older hosts still
+ *  use the separate inventory calls. A malformed inventory is unread, never empty. */
+export async function sessionSnapshotAsync(session: string, options: HerdrReadOptions): Promise<HerdrSessionSnapshot | null> {
+  try {
+    const response = await runAsync(['api', 'snapshot'], session, options) as { snapshot?: unknown } | null;
+    const agents = agentsOf(response?.snapshot);
+    const workspaces = workspacesOf(response?.snapshot);
+    return agents === null || workspaces === null ? null : { agents, workspaces };
   } catch {
     return null;
   }
@@ -549,17 +649,18 @@ export function setCaptureExec(exec: CaptureExec | null): void {
 
 // What a herdr command printed, or null when it did not run. Exit status is not the answer: a
 // command aimed at a session that does not exist can print an error and exit 0.
-function capture(args: string[], session?: string): string | null {
-  return traceChildStep(`terminal-host ${args.slice(0, 2).join(' ')}`, () => captureMeasured(args, session));
+function capture(args: string[], session?: string, readError = false): string | null {
+  return traceChildStep(`terminal-host ${args.slice(0, 2).join(' ')}`, () => captureMeasured(args, session, readError));
 }
 
-function captureMeasured(args: string[], session?: string): string | null {
+function captureMeasured(args: string[], session?: string, readError = false): string | null {
   if (customCapture) return customCapture(args, session);
   const full = [...(session ? ['--session', session] : []), ...args];
   try {
     return captureExec(full);
-  } catch {
-    return null;
+  } catch (error) {
+    const stdout = (error as { stdout?: unknown } | null)?.stdout;
+    return readError && typeof stdout === 'string' && isHerdrError(parsed(stdout)) ? stdout : null;
   }
 }
 
@@ -910,7 +1011,9 @@ function waitsForPrompt(said: string): boolean {
   return said.includes('pane_send_failed') && said.includes('canonical mode');
 }
 
-export function paneRun(pane: string, command: string, session?: string): boolean {
+/** `once`: the line is offered a single time. A pane a CLI ran in before was proven at an empty prompt
+ *  right before this send; offered again later, the line could follow a person's text there. */
+export function paneRun(pane: string, command: string, session?: string, once = false): boolean {
   hostedCommit('herdr paneRun');
   const deadline = Date.now() + PANE_RUN_PROMPT_WAIT_MS;
   for (;;) {
@@ -933,7 +1036,7 @@ export function paneRun(pane: string, command: string, session?: string): boolea
       refused = out;
     }
     // The shell is still starting: the same line is offered again once it is at its prompt.
-    if (!waitsForPrompt(refused) || Date.now() >= deadline) return false;
+    if (once || !waitsForPrompt(refused) || Date.now() >= deadline) return false;
     blockFor(PANE_RUN_RETRY_MS);
   }
 }
@@ -1618,18 +1721,61 @@ export function reportAgentPresent(pane: string, agent: string, session?: string
   return true;
 }
 
-export function agentRename(pane: string, name: string, session?: string): boolean {
+/** Attach a shell-only receipt to the native provider's saved session. */
+export function reportRestoreHandoff(pane: string, agent: string, source: string, conversation: string, receipt: string, session?: string): boolean {
+  hostedCommit('herdr reportRestoreHandoff');
+  const seq = String(BigInt(Date.now()) * 1_000_000n + 999_999n);
+  const out = capture([
+    'pane', 'report-agent-session', pane, '--source', source, '--agent', agent, '--seq', seq,
+    '--session-start-source', 'resume', '--agent-session-id', conversation, '--',
+    'sh', '-c', 'test "$HERDR_PANE_ID" = "$1" || exit 1; if test -e "$2" || test -L "$2"; then touch -h "$2"; else (umask 077; set -C; : > "$2"); fi',
+    'teamcli-handoff', pane, receipt,
+  ], session);
+  return out !== null && !isHerdrError(parsed(out));
+}
+
+export type AgentRenameResult = { ok: true } | { ok: false; code?: string; message?: string };
+
+function renameCall(pane: string, word: string, session: string | undefined): AgentRenameResult {
   hostedCommit('herdr agentRename');
+  const out = capture(['agent', 'rename', pane, word], session, true);
+  const body = out === null ? null : parsed(out);
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) return { ok: false };
+  if (isHerdrError(body)) {
+    const error = body.error as { code?: unknown; message?: unknown } | null | undefined;
+    return {
+      ok: false,
+      ...(typeof error?.code === 'string' ? { code: error.code } : {}),
+      ...(typeof error?.message === 'string' ? { message: error.message } : {}),
+    };
+  }
+  return { ok: 'result' in body };
+}
+
+export function agentRenameResult(pane: string, name: string, session?: string): AgentRenameResult {
   const named = (listed: HerdrAgent[] | null): boolean =>
     listed?.some((agent) => agent.pane === pane && agent.name === name) === true;
-  if (named(agentList(session))) return true;
-  const out = capture(['agent', 'rename', pane, name], session);
-  if (out === null) return false;
-  const body = parsed(out);
-  if (body === null || typeof body !== 'object' || Array.isArray(body) || !('result' in body) || isHerdrError(body)) {
-    return false;
-  }
-  return named(agentList(session));
+  evictHerdrAgentList(session);
+  if (named(agentList(session))) return { ok: true };
+  const result = renameCall(pane, name, session);
+  if (!result.ok) return result;
+  evictHerdrAgentList(session);
+  return { ok: named(agentList(session)) };
+}
+
+export function agentRename(pane: string, name: string, session?: string): boolean {
+  return agentRenameResult(pane, name, session).ok;
+}
+
+/** Callers prove the old pane's shell before asking to release its exact name. */
+export function clearAgentName(pane: string, name: string, session?: string): boolean {
+  evictHerdrAgentList(session);
+  const before = agentList(session);
+  if (before?.filter((agent) => agent.name === name).length !== 1
+    || !before.some((agent) => agent.pane === pane && agent.name === name)) return false;
+  if (!renameCall(pane, '--clear', session).ok) return false;
+  evictHerdrAgentList(session);
+  return agentList(session)?.every((agent) => agent.pane !== pane || agent.name !== name) === true;
 }
 
 // Brings an agent's pane to the owner's attention and changes nothing in it: no key, no text.
@@ -1747,13 +1893,17 @@ export type PaneExec = (args: string[]) => string;
 // The styled read goes over the host's socket when the CLI's own socket is certain
 // (src/herdr-direct.ts): the same text, without a process start per read. An error answer throws
 // as the CLI's exit does; any other miss starts the CLI.
-const shellPaneExec: PaneExec = (args) => {
+const shellPaneExec: PaneExec = (args) => measureSyncRead(() => {
   const session = args[0] === '--session' ? args[1] : undefined;
-  const direct = herdrDirect(session === undefined ? args : args.slice(2), session);
+  const limit = syncReadTimeout(SYNC_READ_LIMIT_MS);
+  const started = Date.now();
+  const direct = herdrDirect(session === undefined ? args : args.slice(2), session, limit);
   const text = (direct?.result as { read?: { text?: unknown } } | undefined)?.read?.text;
   if (typeof text === 'string') return text;
-  return traceBeatWork('terminal-host pane read (sync)', () => execFileSync('herdr', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 }));
-};
+  const remaining = fallbackBudgetMs(limit, Date.now() - started);
+  if (remaining === null) throw new HerdrDirectTimeout();
+  return traceBeatWork('terminal-host pane read (sync)', () => execFileSync('herdr', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: remaining }));
+});
 let paneExec: PaneExec = shellPaneExec;
 
 /** Swaps the process call paneRead makes; null restores the real one. */

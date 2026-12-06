@@ -179,7 +179,8 @@ the seat: `team answer: --file is the owner's, from a terminal outside herdr; th
 <caller>`, ``team answer: no pane is recorded for seat <name> in this session: a lead stops
 that seat and runs `team up` ``, ``team answer: the state records pane <pane> for seat <name>
 in this session, not the pane this call is on: a lead stops the team and starts it again
-(`team down`, then `team up`) ``, and `team answer: only the owner or the orchestrator from its
+(`team down`, then `team up`; `team down --abandon` first where that stop leaves the seat) ``,
+and `team answer: only the owner or the orchestrator from its
 own seat runs this, from a terminal outside herdr or its own seat` — a run placed with no
 terminal, judged before the file or the caller is read. The classes are the log line's own
 (`refused trust: <class>` or `refused question: <class>`):

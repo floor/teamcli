@@ -32,6 +32,7 @@ import { storePath } from '../src/store/store.ts';
 import { discardFixtures } from './fixture-cleanup.ts';
 import { CLAUDE_IDLE, claudeBox, gitEnv, testIo } from './helpers.ts';
 import { assertMatchesOutputSchema } from './helpers/output.ts';
+import { stopIoFor } from './helpers/stop-io.ts';
 
 const NOW = new Date('2026-11-04T12:00:00.000Z');
 const BOUND_CLI_SESSION = 'sess-watchdog-001';
@@ -266,6 +267,7 @@ function makeRestartHarness(
     stopSession: () => true,
     deleteSession: () => true,
     kill: () => true,
+    stopIo: stopIoFor(fixture.dir, { running: (pane) => !shelled.has(pane), end: (pane) => { shelled.add(pane); } }),
     sleep: async () => {},
     now: () => NOW,
   };

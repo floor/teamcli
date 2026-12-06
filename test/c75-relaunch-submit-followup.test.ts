@@ -3,7 +3,8 @@
 // launch in the recorded pane, then the idle wait. The pane, its screen, its foreground and
 // the clock are synthetic. No live host, CLI, or process signal is invoked.
 import { expect, test } from 'bun:test';
-import type { HerdrAgent } from '../src/herdr.ts';
+import type { HerdrAgent, PaneProcesses } from '../src/herdr.ts';
+import { stopSeatProcess } from '../src/launch/stop-signal.ts';
 import { CLAUDE_IDLE } from './helpers.ts';
 import { executePlan, type Host, type ScreenKind } from '../src/launch/execute.ts';
 import type { Step } from '../src/launch/plan.ts';
@@ -17,6 +18,8 @@ const PANE = 'fixture-pane-one';
 const SPACE = 'fixture-space';
 const TALK = 'fixture-session';
 const PROMPT = '~ >';
+/** The shell before any line: its folder, then its glyph alone. The line is typed only there. */
+const EMPTY_SHELL = '~/acme\n❯ \n';
 const IDLE_SCREEN = 'fixture stand-in is up\n>\n';
 const OLD_SHELL = 700;
 const OLD_CLI = 900;
@@ -40,6 +43,8 @@ type World = {
   type?: () => boolean;
   run?: (command: string) => void;
   press?: () => boolean;
+  /** What a stop signal does to the scene's CLI; its presence puts `endCli` on the host. */
+  end?: () => void;
 };
 
 function sceneOf(world: World) {
@@ -48,6 +53,7 @@ function sceneOf(world: World) {
   // the naming step proves that listed name before the seat can reach ready.
   let named = false;
   const presses: number[] = [];
+  const signals: string[] = [];
   const finals: string[] = [];
   const logs: string[] = [];
   const host: Host = {
@@ -60,6 +66,26 @@ function sceneOf(world: World) {
     },
     typeLine: () => false,
     ...(world.type === undefined ? {} : { typeText: () => world.type!() }),
+    // The stop types nothing: the pane's own CLI pid, on the reading the relaunch proved, is
+    // signalled (src/launch/stop-signal.ts), and the scene's CLI then leaves.
+    ...(world.end === undefined ? {} : {
+      endCli: async (_session: string, pane: string, seat: string, _cli: string, seconds: number, proven?: PaneProcesses | null) => {
+        const paneNow = () => world.process?.() ?? ({ shell: NEW_SHELL, foreground: [NEW_SHELL] });
+        return stopSeatProcess(undefined, ['claude'], seconds, {
+          processes: paneNow,
+          startOf: () => null,
+          readProcess: (pid) => ({ ppid: pid === paneNow().shell ? 1 : paneNow().shell, name: pid === paneNow().shell ? 'zsh' : 'claude' }),
+          namedHere: () => (world.agents?.() ?? []).some((agent) => agent.pane === pane && agent.name === seat),
+          signal: (pid, signal) => {
+            signals.push(`${pid}:${signal}`);
+            world.end!();
+            return true;
+          },
+          sleep: async (ms) => { clock += ms; },
+          now: () => clock,
+        }, proven);
+      },
+    }),
     renameAgent: () => {
       named = true;
       return true;
@@ -102,7 +128,7 @@ function sceneOf(world: World) {
       logs.push(line);
     },
   };
-  return { host, presses, finals, logs, at: () => clock };
+  return { host, presses, signals, finals, logs, at: () => clock };
 }
 
 function idleAndRename(command: string, seconds: number): Step[] {
@@ -203,14 +229,17 @@ test('an own-line relaunch whose first Enter never lands is pressed once more at
   let phase: Phase = 'cli';
   let typed: string | null = null;
   const scene = sceneOf({
-    type: () => true,
     run: (command) => {
       typed = command;
       phase = 'typed';
     },
     press: () => {
-      phase = phase === 'cli' ? 'shell' : 'running';
+      phase = 'running';
       return true;
+    },
+    // The stop's signal ends the bare CLI: the pane is its shell alone.
+    end: () => {
+      if (phase === 'cli') phase = 'shell';
     },
     agents: () => [listed(phase)],
     process: () => (phase === 'cli' || phase === 'running'
@@ -220,8 +249,8 @@ test('an own-line relaunch whose first Enter never lands is pressed once more at
       // Enter follows the exit word only when that word is drawn, or the composer is idle and empty of it.
       // `>\n` is neither. This composer is idle, so the word is not drawn yet and the Enter still goes.
       if (phase === 'cli') return CLAUDE_IDLE;
-      if (phase === 'shell') return `${PROMPT}\n`;
-      if (phase === 'typed') return typed !== null ? `${PROMPT} ${typed}\n` : `${PROMPT}\n`;
+      if (phase === 'shell') return EMPTY_SHELL;
+      if (phase === 'typed') return typed !== null ? `${PROMPT} ${typed}\n` : EMPTY_SHELL;
       return IDLE_SCREEN;
     },
     classify: () => (phase === 'cli' || phase === 'running' ? 'idle' : 'unknown'),
@@ -229,7 +258,9 @@ test('an own-line relaunch whose first Enter never lands is pressed once more at
     shellBack: () => phase === 'shell' || phase === 'typed',
   });
   await executePlan(ownLineSteps(), SESSION, scene.host);
-  expect(scene.presses).toEqual([0, 12_000]);
+  // The exit is one SIGTERM, never a key; the one Enter is the wait's, at 12 s.
+  expect(scene.signals).toEqual([`${NEW_CLI}:SIGTERM`]);
+  expect(scene.presses).toEqual([12_000]);
   expect(scene.logs.some((line) => line.includes('pressed Enter again'))).toBe(true);
   expect(said(scene.finals)).toContain(`${SEAT}: ready`);
   expect(said(scene.finals)).not.toContain('shows no CLI prompt');
@@ -246,7 +277,7 @@ test('a long line whose wrap splits the tail across two rows is still read as si
       running = true;
       return true;
     },
-    screen: () => (running ? IDLE_SCREEN : typed !== null ? splitEcho(typed) : `${PROMPT}\n`),
+    screen: () => (running ? IDLE_SCREEN : typed !== null ? splitEcho(typed) : EMPTY_SHELL),
     classify: () => (running ? 'idle' : 'unknown'),
     foreground: () => (running ? ['claude'] : ['fixture-shell']),
     shellBack: () => !running,

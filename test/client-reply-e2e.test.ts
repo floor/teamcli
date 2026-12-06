@@ -118,7 +118,8 @@ test('a seat answers a client thread and the client reads and acks the reply', a
   const replied = await runReply([THREAD, 'all green, shipping today'], seat, { home: w.home, now, newId: () => REPLY });
   expect(seat.err).toBe('');
   expect(replied).toBe(0);
-  expect(seat.out).toContain('client:grok-bot: replied');
+  expect(seat.out).toContain('client:grok-bot: reply queued in its inbox; not confirmed delivered');
+  expect(seat.out).not.toContain('delivered to');
   const inbox = clientInboxFolder(w.root, 'acme', 'grok-bot');
   expect(readdirSync(inbox)).toContain(REPLY);
 

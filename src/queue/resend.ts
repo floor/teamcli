@@ -2,8 +2,8 @@
 //
 // Every stamped record that is not settled (its recipient's ack, a reply, or a lead's or the
 // owner's clearance; `stampedSettled`) is offered again through the seat's current adapter once
-// its backoff has passed: 60 s, doubling, capped at 30 minutes, with no attempt limit and no last
-// day (`resendDue`, src/queue/handover.ts). The schedule is read from the delivery history and
+// its backoff has passed: 60 s, doubling, capped at 30 minutes, for two automatic reoffers
+// (`resendDue`, src/queue/handover.ts). The schedule is read from the delivery history and
 // the offer ledger beside it, never from a per-leg ladder, so every leg type is covered the same
 // way: a native queue, a typed wake, a socket frame and a channel push each take the next
 // numbered copy when they carry the body, and a drop-only seat's copy is its next inbox read.
@@ -25,11 +25,12 @@ import { readStateShared } from '../state.ts';
 import { join } from 'node:path';
 import { stampedListing } from './mail-tree.ts';
 import { ACTOR_LEVEL } from './floor.ts';
-import { attemptTimes, backoffMs, copyHistory, copyLegs, firstChannelOffer, firstRetiredRoundAborted, newestOffer, noteAttemptOutcome, reserveAttempt, resendDue } from './handover.ts';
+import { attemptTimes, backoffMs, copyHistory, copyLegs, firstChannelOffer, firstRetiredRoundAborted, MAX_RESEND_ATTEMPTS, newestOffer, noteAttemptOutcome, reserveAttempt, resendDue } from './handover.ts';
 import { floorState } from './floor.ts';
 import { inboxLive } from '../mcp/inbox.ts';
 import { channelAborted, channelPushed } from '../mcp/channel.ts';
 import { listenerKeyOf, offerAcks } from '../comms/offer.ts';
+import { channelWithdrawal } from './channel-liveness.ts';
 import { isRecordSidecarName, recordStampAt, stampedSettled, type StatusContext } from '../send/record.ts';
 
 /** At most this many records are offered to one seat in one pass; the rest stay due. */
@@ -51,15 +52,16 @@ export type ResendSeat = {
   /** Only these records are offered (the Claude adapter: a proven seat's overdue records). */
   only?: ReadonlySet<string>;
   /** Only records this answers true for are candidates; their clock is the ordinary one
-   *  (`resendDue`). The channel server on an active root re-offers given-up channel offers. */
-  admit?: (folder: string, id: string) => boolean;
+   *  (`resendDue`). The channel server on an active root re-offers given-up channel offers, and
+   *  its own pushes once they are overdue (`channelOfferOverdue`). */
+  admit?: (folder: string, id: string, nowMs: number, arrived: number) => boolean;
 };
 
 /** How long a channel offer may stay unsettled before the seat is unproven (§2.3). */
 export const CHANNEL_OVERDUE_MS = 90_000;
 
 /** Why a claude-code seat's channel is not proven, or null when it is (the doctor's words). */
-export type ChannelUnproven = 'no listener' | 'not started from its launch line' | 'unproven since launch' | 'overdue offer';
+export type ChannelUnproven = 'no listener' | 'not started from its launch line' | 'channel withdrawn' | 'unproven since launch' | 'overdue offer';
 
 /** Whether the seat's record says the process in its pane carries no development-channel flag
  *  (`channel_launch: false`): a launch that fell back without it, or a pane the terminal host
@@ -77,11 +79,12 @@ export function channelFlagDropped(root: string, session: string, seat: string):
 /**
  * The Claude adapter's one fact, read live at each decision (§2.1): a live inbox listener of this
  * level for the seat declares the channel, the seat's record does not say its process runs without
- * the channel flag (`channelFlagDropped`), that listener's token-ack log holds at least one ack
- * that carried a valid offer (src/comms/offer.ts), and no channel offer of this seat is overdue —
+ * the channel flag (`channelFlagDropped`), its channel has not been withdrawn for going unanswered
+ * on an idle seat (src/queue/channel-liveness.ts), that listener's token-ack log holds at least one
+ * ack that carried a valid offer (src/comms/offer.ts), and no channel offer of this seat is overdue —
  * a record still unsettled 90 s after its newest offer started (the attempt's reservation, or the
  * record's arrival for the send's own first offer) with no proving ack from this listener for a
- * copy taken after that start. Nothing is stored; every unknown reads as not proven.
+ * copy taken after that start. Every unknown reads as not proven.
  */
 export function channelUnproven(input: { dropDir: string; root: string; session: string; seat: string; context: StatusContext; key: KeyObject; nowMs: number }): ChannelUnproven | null {
   const live = inboxLive(input.dropDir, input.root, input.session, input.seat);
@@ -89,6 +92,7 @@ export function channelUnproven(input: { dropDir: string; root: string; session:
   if (channelFlagDropped(input.root, input.session, input.seat)) return 'not started from its launch line';
   const listenerKey = listenerKeyOf(live.listener);
   const acks = offerAcks(input.dropDir, listenerKey, { root: input.root, session: input.session, seat: input.seat, key: input.key });
+  if (channelWithdrawal(input.dropDir, listenerKey, () => acks, input.nowMs) !== null) return 'channel withdrawn';
   if (acks.length === 0) return 'unproven since launch';
   const overdue = overdueChannelRecords(input);
   if (overdue === 'unreadable') return 'overdue offer';
@@ -102,16 +106,17 @@ export function channelUnproven(input: { dropDir: string; root: string; session:
  * The seat's stamped records whose first outstanding channel offer is overdue (§2.3): unsettled
  * 90 s after that offer started (the record's arrival, or the earliest channel attempt). A pointer
  * or a later push never moves the deadline, and a proving ack for another message never excuses
- * it: each stays owed a pointer until it settles. Maps id to that start; `unreadable` for a
- * stamped folder that cannot be listed.
+ * it. Exhausting the record's reoffers does not prove that the channel works; the reservation
+ * gate applies the cap. Maps id to that start; `unreadable` for a stamped folder that cannot be
+ * listed.
  */
-export function overdueChannelRecords(input: { dropDir: string; context: StatusContext; key: KeyObject; nowMs: number; givenUp?: boolean }): Map<string, number> | 'unreadable' {
+export function overdueChannelRecords(input: { dropDir: string; context: StatusContext; key: KeyObject; nowMs: number; givenUp?: boolean; includes?: (id: string) => boolean }): Map<string, number> | 'unreadable' {
   const out = new Map<string, number>();
   const listing = stampedListing(input.dropDir);
   if (listing === 'unreadable') return 'unreadable';
   if (listing === null) return out;
   for (const name of listing.names) {
-    if (name.startsWith('.') || isRecordSidecarName(name) || !RECORD_NAME.test(name)) continue;
+    if (name.startsWith('.') || isRecordSidecarName(name) || !RECORD_NAME.test(name) || input.includes?.(name) === false) continue;
     let arrived: number;
     try {
       const stat = lstatSync(join(listing.folder, name));
@@ -170,6 +175,18 @@ function channelOfferStart(folder: string, id: string, arrived: number): number 
   if (attempts === 'unknown') return 'unknown';
   const channel = attempts.filter((one) => one.channel).map((one) => one.atMs);
   return channel.length === 0 ? null : Math.min(...channel);
+}
+
+/**
+ * Whether this record's channel offer has gone unacknowledged past its deadline: the bound after
+ * which a push no longer counts as being in flight. The channel server then offers it again on
+ * the ordinary capped backoff, because the typed pointer that follows can only land on an empty
+ * idle prompt, and a pane that never shows one (a long turn, a draft in the box) must not leave
+ * the message with no retry at all. An unreadable history authorizes nothing.
+ */
+export function channelOfferOverdue(folder: string, id: string, nowMs: number, arrived: number): boolean {
+  const start = channelOfferStart(folder, id, arrived);
+  return typeof start === 'number' && nowMs - start >= CHANNEL_OVERDUE_MS;
 }
 
 /** The seat's stamped records that are unsettled and due now, oldest arrival first. */
@@ -232,7 +249,7 @@ export function claudeAdapterRoot(cli: string, root: string, home: string, webho
 
 function dueNow(folder: string, id: string, seat: ResendSeat, nowMs: number, arrived: number): boolean {
   if (seat.only !== undefined && !seat.only.has(id)) return false;
-  if (seat.admit !== undefined && !seat.admit(folder, id)) return false;
+  if (seat.admit !== undefined && !seat.admit(folder, id, nowMs, arrived)) return false;
   if (recordStampAt(folder, id) !== true || stampedSettled(folder, id, seat.context, seat.key)) return false;
   // The Claude adapter's seats (the watch binds `unproven`, or the proven seat's `only` set) keep
   // the pointer clock alone (§2.3): an unreadable history declines the attempt before any other
@@ -242,7 +259,7 @@ function dueNow(folder: string, id: string, seat: ResendSeat, nowMs: number, arr
   if (seat.only !== undefined || seat.unproven !== undefined) {
     const start = channelOfferStart(folder, id, arrived);
     const attempts = attemptTimes(folder, id);
-    if (start === 'unknown' || attempts === 'unknown') return false;
+    if (start === 'unknown' || attempts === 'unknown' || attempts.length >= MAX_RESEND_ATTEMPTS) return false;
     // A channel offer its sender gave up before any push has no offer start to count from: every
     // pointer attempt is its own, the first due at once, each later one on the pointer backoff.
     const givenUp = seat.only !== undefined && channelOfferGivenUp(folder, id);

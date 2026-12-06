@@ -1,3 +1,4 @@
+import { paneHoldsOnlyShell } from '../src/launch/identity.ts';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -90,6 +91,7 @@ beforeEach(() => {
   teamFile = join(stateDir, 'team.yaml');
   mkdirSync(stateDir, { recursive: true });
   mkdirSync(home, { recursive: true });
+  mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
   execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'init', '-q'], {
     cwd: root,
     env: gitEnv(),
@@ -317,6 +319,8 @@ function makeHarness(initialSeats: Record<string, WorldSeat>): Harness {
     paneText(_session, pane) {
       for (const item of seats.values()) {
         if (item.pane === pane && item.screen !== undefined) return item.screen;
+        // A pane at its bare shell shows an empty prompt.
+        if (item.pane === pane && paneHoldsOnlyShell(item.process)) return '~/acme\n❯ ';
       }
       return CLAUDE_IDLE;
     },

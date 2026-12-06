@@ -81,6 +81,8 @@ function nonAscii(text: string): boolean {
 // holds the YAML cases the same way. An unlisted folder is not exempt: its `.txt` files are named.
 const EXEMPT = new Map<string, string>([
   ['banner', "constructed wrapper banner screens the banner scenes read, not a shipped CLI's screen"],
+  ['shell', "the bare shell a pane falls back to after its CLI ends, read by src/launch/bare-shell.ts, not a shipped CLI's screen"],
+  ['fallback-reads', "live captures the code readers after the profile data read (src/quota/token-fallback.ts): the profile alone reads them idle, by design"],
   ['hatch', "a fake CLI used only by the hatch tests, not a shipped CLI's screen"],
   ['herdr', 'JSON shapes herdr itself prints, read by the herdr tests'],
   ['linux', 'a fake /proc tree for the load and memory readers'],

@@ -1,6 +1,7 @@
 # team remove
 
-Takes one seat out of the team: asks it to exit, waits for its pane to come back to its shell,
+Takes one seat out of the team: ends its CLI by signal with nothing typed, waits for its pane to
+come back to its shell,
 closes its workspace, and edits the file so the seat is not started again. `--keep` leaves the seat
 in the file as `stopped: true`; a seat that is busy — working, blocked at a prompt, at its own exit
 question, on a screen the profile does not recognise, or holding unsent text — is left as it is,
@@ -15,17 +16,20 @@ exactly that entry removed as the seat's record goes, and nothing else in the st
 removal that cannot be made is said and the removal still proceeds. A removed seat's agent
 record stays in the machine's agent registry, retired rather than deleted: the record and its
 signed settings remain readable, and `team agents prune` lists it as already retired. `--keep`
-stops the record instead.
+stops the record instead. Removal clears the seat's TeamCLI temporary directory once its
+process is stopped. A preview, `--keep`, or a removal that leaves a process running preserves
+the directory.
 
 ## Synopsis
 
-    team remove <name> [--keep] [--abandon] [--session <name>] [--file <path>] [--json]
-    team remove <name> --client <grant-file> --key <client-key> --team <team> [--json]
+    team remove <name> [--dry-run] [--keep] [--abandon] [--session <name>] [--file <path>] [--json]
+    team remove <name> --client <grant-file> --key <client-key> --team <team> [--dry-run] [--json]
 
 ## Flags
 
 | Flag | Value | Effect |
 | --- | --- | --- |
+| `--dry-run` | — | check the caller and seat, then preview whether the seat would be stopped, removed or left running. No pane, registry or file changes |
 | `--keep` | — | leave the seat in the file with `stopped: true`: `team up` leaves it out; `team restart <name>` brings it back, clears the mark and launches it again (the owner, or the team's `leads` seat), and `team add <name>` also starts it again. On the orchestrator's or the operator's seat it is a swap: the file is not edited, the state records the swap, and `team add <name>` starts the new agent |
 | `--abandon` | — | the owner's: close the workspace of a seat that can't be asked, typing nothing into it |
 | `--session` | `<name>` | the herdr session, instead of `team.session`; the owner's alone |
@@ -82,8 +86,8 @@ seat out of the team and leaves its pane running: nothing typed, the workspace l
 pane's agent renamed so it no longer answers the seat's name.
 
 A seat whose profile says herdr cannot report it (`herdr_status: unreliable`) is free when the
-profile's own screen reads idle, so the owner's removal stops it on its profile's exit key as it
-stops any free seat.
+profile's own screen reads idle, so the owner's removal stops it as it stops any free
+seat.
 
 ## Output and exit codes
 
@@ -102,7 +106,8 @@ stops any free seat.
 `--json` prints the `team.error` document on stdout — its `id` is the contract row for that
 refusal (`remove.caller`, `remove.busy`, `remove.edit`, …) — and nothing on stderr; a stop that
 could not be completed is `remove.stop-failed` (`remove.no-launch` when the call cannot reach
-herdr at all).
+herdr at all). A preview returns `dry_run: true`, `status: "dry-run"`, and the
+proposed action in `action_summary`. The real run also checks the live process before stopping it.
 
 ## Example
 

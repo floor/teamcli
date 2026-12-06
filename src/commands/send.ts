@@ -1,10 +1,13 @@
-import { deliveryHeader, EXPOSURES, takeCopyNumber, wrapCopy } from '../queue/handover.ts';
+import { attemptLedger, copyHistory, deliveryHeader, EXPOSURES, MAX_RESEND_ATTEMPTS, takeCopyNumber, wrapCopy } from '../queue/handover.ts';
 import { SOCKET_OFF_ON_ACTIVE, socketSuppressed } from '../queue/floor.ts';
 import { withSignedIdentity } from '../comms/identity.ts';
-import { typedPaneProof, type TypedPaneSources } from '../launch/identity.ts';
+import { grokWakePaneProof, typedPaneProof, type TypedPaneSources } from '../launch/identity.ts';
+import { linuxGrokProcesses } from '../launch/linux-grok.ts';
 import { processStartOf } from '../launch/codex-endpoint.ts';
 import { readProcessParent } from '../process-parent-adapter.ts';
 import { channelFlagDropped, claudeAdapterRoot, TYPED_REQUESTED } from '../queue/resend.ts';
+import { channelWithdrawal } from '../queue/channel-liveness.ts';
+import { listenerKeyOf, offerAcks } from '../comms/offer.ts';
 import { ensureFolder } from '../queue/durable.ts';
 import { deferHosted, hostedCommit, hostedFallbackPoint } from '../host/request-scope.ts';
 import { exposeBody, exposurePointer as pointerFor } from '../queue/exposure.ts';
@@ -25,7 +28,7 @@ import { relayDeliver } from '../send/relay-stage.ts';
 import { relayStage } from '../send/relay-stage.ts';
 import { readArgs, type Args } from '../args.ts';
 import { raiseRefusalEvent } from '../bus/refusals.ts';
-import { nudgeBusNoWait } from '../bus/server.ts';
+import { nudgeBusNoWait, type BusNudgeSent } from '../bus/server.ts';
 import { postArrivalWebhook, type SenderPostOutcome } from '../bus/webhook.ts';
 import { runClientSend, type ClientSendDelivery, type ResolvedClientTarget } from '../client/send.ts';
 import { KEY_ISOLATION_LINE } from '../client/records.ts';
@@ -35,14 +38,17 @@ import { charterTargetOf, ownerSeatRuleAdmits, ownerSeatRuleCovers, ownerSeatSte
 import type { OwnerSeatKeyStore } from '../client/owner-seat.ts';
 import { resolveSeatOverrides, seatOverridesOf, seatSettingsOf, type SeatOverrides } from '../config/apply.ts';
 import { NOT_A_REPO } from '../file/load.ts';
-import { readTeamConfig } from '../file/team-config.ts';
+import { readTeamConfigForMail } from '../file/team-config.ts';
 import { clearUnrecognisedScreen, leadOfRoot, noteUnrecognisedScreen } from '../send/unrecognised-screen.ts';
 import type { Seat, TeamFile } from '../file/types.ts';
 import { agentList, agentStatus, beginHerdrSnapshot, endHerdrSnapshot, evictHerdrAgentList, evictHerdrPaneProcessInfo, paneForegroundCwd, paneProcesses, paneRead, type PaneProcesses } from '../herdr.ts';
+import { seatProcessVerdict } from '../launch/identity.ts';
+import { channelLaunchFallback, claudeChannelSeat } from '../mcp/launch-config.ts';
 import type { Command, Io } from '../io.ts';
 import { deliveryWords, effectiveDeliveryClass, seatDeliveryClass, WEBHOOK_QUEUED_WORDS, type DeliveryClass, type WakeOutcome } from '../launch/delivery-class.ts';
 import { rulesOf, rulesOriginOf } from '../launch/rules.ts';
 import { acquireSeatLock, holderText, seatLockHolder, seatLockPath, type LockHolder } from '../launch/seat-lock.ts';
+import { RUN_LOCK } from '../launch/run-lock.ts';
 import { LOG_FILE, readState, updateState, type SeatState } from '../state.ts';
 import { wakeMarkAt, wakePath } from '../send/wake-marker.ts';
 import { cliHookStatePath, reportedModel } from '../launch/cli-hook.ts';
@@ -55,7 +61,11 @@ import { cliHookStatePath, reportedModel } from '../launch/cli-hook.ts';
  *  unread pass wakes the seat again when the wake did not land. */
 const HANDED_WAIT_MS = 0;
 import { logLine } from '../log.ts';
-import { tokenMark } from '../quota/out-of-tokens.ts';
+import { heldWakeRefusal, limitContextOf, pastLimitOf } from '../quota/limit-reset.ts';
+import { quotaSeat, accountQuotaHold, accountQuotaWords, quotaRefusalOf } from '../quota/account-hold.ts';
+import { wakeRefusalOf, wakeRefusalText } from '../quota/wake-refusal.ts';
+import { readScreen } from '../watch/screen.ts';
+import { markAfterReading, tokenMark } from '../quota/out-of-tokens.ts';
 import { messageKeyOf } from '../store/keys.ts';
 import { seatCanWork, type CantWorkReason } from '../watch/seat-can-work.ts';
 import { briefTransportOf, MEMORY_TRANSPORT_UNSUPPORTED } from '../policy/brief-transport.ts';
@@ -69,14 +79,17 @@ import { findTeams, getTeam, readTeams, teamIdOf, type TeamRecord } from '../reg
 import { crossTeamsFor } from '../send/cross-teams.ts';
 import { realSources as realProjectSources, type ProjectSources } from './projects.ts';
 import { livePlacement } from '../send/placement.ts';
-import { socketAddressOf, type SocketAddress } from '../send/address.ts';
-import { admitSend, RULE_SUMMARY, sendGrantFor, senderHeader, teamOf, unverifiedGrantFor, type AdmitContext, type AdmitProjects, type AdmitTeam, type AdmitTeams, type DeclaredSender, type ReplyContext, type SendSide } from '../send/admit.ts';
+import { seatSocketDirs, socketAddressOf, type SocketAddress } from '../send/address.ts';
+import { admitSend, REMOTE_MAIN_FROM, REMOTE_MAIN_RULE, RULE_SUMMARY, sendGrantFor, senderHeader, teamOf, unverifiedGrantFor, type AdmitContext, type AdmitProjects, type AdmitTeam, type AdmitTeams, type DeclaredSender, type RemoteMainSender, type ReplyContext, type SendSide } from '../send/admit.ts';
+import type { RemoteMainRun } from '../remote-main/route.ts';
+import type { LeadSignerClient } from '../remote-main/lead-signer.ts';
+import { crossMachineSend, handBackRemoteSend } from '../remote-main/send-hook.ts';
 import { deliverCompose } from '../send/compose.ts';
 import { readSendGrantReads, unverifiedSendGrantRefusal } from '../send/grants.ts';
 import { appendHistory } from '../send/history.ts';
 import { markAnsweredBySend } from '../send/answered-by-send.ts';
-import { ensureRecord, sameFolder, isRead, isRecordSidecarName, isStampedPayload, readRecord, recordTextOf, signReceiptPayload, signRecord, stampedPayload, stampedSettlement, verifyRecord, writeReceipt, type RecordPayload, type SignedRecord } from '../send/record.ts';
-import { attributedBody } from '../send/sender-claim.ts';
+import { ensureRecord, sameFolder, isRead, isRecordSidecarName, isStampedPayload, readRecord, recordStampAt, recordTextOf, signReceiptPayload, signRecord, stampedPayload, stampedSettlement, verifyRecord, writeReceipt, type RecordPayload, type SignedRecord } from '../send/record.ts';
+import { attributedBody, copySender } from '../send/sender-claim.ts';
 import { legStep, stagedStep, webhookStep, type StepFields } from '../send/steps.ts';
 import { isPublicOnly, scanPublicBody, type PrivateListPaths } from '../send/public-only.ts';
 import { realRepoRead, type RepoRead } from '../send/repo-visibility.ts';
@@ -99,7 +112,8 @@ import {
 import { bindPane, deliverTrigger, draftNote, showsTranscriptToken, TRIGGER_TAKEN_NOTE, type DeliverResult } from '../send/deliver.ts';
 import { clearEndpointBlocked, endpointBlockedLine, writeEndpointBlockedNotice, writeRuntimeNotice } from '../send/endpoint-notice.ts';
 import { dropMessage, readTriggerLine, TRIGGER_MAX, type NativePane } from '../send/native.ts';
-import { deliverTypedWake, herdrTypedWakeHost, type TypedWakeHost } from '../send/typed-wake.ts';
+import { deliverTypedWake, herdrTypedWakeHost, pointerLine, type TypedWakeHost, type TypedWakeOptions } from '../send/typed-wake.ts';
+import { isMainOrchestrator, SEAT_BLOCKED_RULE, SEAT_STATUS_RULE, STUCK_CHILD_RULE, typedPaneRefusal } from '../send/main-pane-fallback.ts';
 import { claimBindingIn, inboxLive, INBOX_POLL_MS, receiptHeld, type InboxLiveness } from '../mcp/inbox.ts';
 import { channelLaunchEnabled, channelNotified, recordChannelHeld, reserveChannelFallback, CHANNEL_HELD_RECEIPT, CHANNEL_LOOK_MS, CHANNEL_PUSH_GRACE_MS, CHANNEL_UNCONFIRMED_REASON } from '../mcp/channel.ts';
 import { beginFallbackWalk, type FallbackWalk, type WalkAttempt } from '../send/fallback-walk.ts';
@@ -127,7 +141,6 @@ import { buildIdentity, type BuildIdentity } from '../version.ts';
 import { modelDiffers, positiveModelObservation, signedSeatModel, signedSeatModelObservation, type SeatModelObservation } from '../status/statusline.ts';
 import { clearPreflightReports, reportHeldSend } from '../send/held-reports.ts';
 import { NO_STAMPED_FOLDER, mailTreeIn, recordFolderFor, seatMailDirIn, sessionMailDir } from '../queue/mail-tree.ts';
-import { liveRecordPath } from '../send/drop-folder.ts';
 
 export const USAGE = `Usage: team send <seat> <message> [--subject <text>] [--wait] [--timeout <s>] [--json] [--dry-run]
        team send <seat> --file <path> [--subject <text>] [--wait] [--timeout <s>] [--json] [--dry-run]
@@ -427,12 +440,26 @@ export type DaemonSendPrincipal = {
   roots: readonly string[];
   recheck(): { ok: true } | { ok: false; why: string };
   /** A daemon notice addresses the loaded team's lead and nobody else. Absent on a reminder. */
-  notice?: 'stuck-child' | 'seat-blocked' | 'drops-archived';
+  notice?: 'stuck-child' | 'seat-blocked' | 'drops-archived' | 'seat-status';
+};
+
+/**
+ * The entity's main orchestrator of another machine, for one send that arrived over ssh. It is
+ * established only by `team remote-main send` after `admitRemoteMain` verified the owner-signed
+ * remote-main record and the sshd ancestry (src/remote-main/admit.ts): no ordinary placement
+ * yields it. Admission admits a declared seat of a team of that entity on this machine and
+ * nothing else; `recheck` asks the same admission again before every transport.
+ */
+export type RemoteMainSendPrincipal = {
+  entity: string;
+  /** The orchestrator's seat and team on the machine it runs on, and that machine's name. */
+  seat: string;
+  team: string;
+  machine: string;
+  recheck(): { ok: true } | { ok: false; why: string };
 };
 
 export type SendHost = {
-  /** Internal ordinary drift notice: stable timestamp/id, and no recursive lead notification. */
-  modelDriftNotice?: { at: string; admitted?(): void };
   /** The live agents of a session; null when herdr can't be reached. `cli` is the agent herdr
    *  reads on the pane (`claude`, `codex`, …), the process name a CLI profile names — null or
    *  absent when herdr reported none. */
@@ -501,6 +528,8 @@ export type SendHost = {
    *  host leaves it at `CHANNEL_PUSH_GRACE_MS`; a test sets 0 to see the ending without waiting,
    *  with the marker it also writes already in place. */
   channelGraceMs?: number;
+  /** Deadline for a watch notice. Only its bounded channel route and durable store are used. */
+  noticeTimeLeft?: () => number;
   /** How long `--wait` polls for a reply record on the thread, in milliseconds. Left out on the
    *  real host so `--timeout <s>` (default 120s) sets the window; a test sets a small number or 0
    *  to exercise the thread wait without sleeping. */
@@ -526,6 +555,13 @@ export type SendHost = {
    *  `sendDaemonDirect`. Absent, no daemon send is possible: the ordinary placement never yields
    *  this kind. */
   daemon?: DaemonSendPrincipal;
+  /** The remote main orchestrator's principal, set only by `team remote-main send`. */
+  remoteMain?: RemoteMainSendPrincipal;
+  /** Runs one command on another machine of the entity over this user's ssh (the Mac side of
+   *  the remote main orchestrator). Absent: the real ssh (src/remote-main/route.ts). */
+  remoteRun?: RemoteMainRun;
+  /** Requests a durable send from the host-owned lead signer. It never gives a seat a key. */
+  leadSigner?: LeadSignerClient | null;
   /** Optional process runner override for the `headless-resume` leg (`gemini` / `cursor-agent`). */
   headlessResumeSpawn?: HeadlessResumeSpawn;
   /** The Codex native route a reply's (and a re-send's) walk takes. Absent (the real host), the
@@ -578,6 +614,7 @@ export const realHost: SendHost = {
     },
     processStart: (pid) => processStartOf(pid),
     processParent: readProcessParent,
+    ...(linuxGrokProcesses === undefined ? {} : { grok: { processes: linuxGrokProcesses, screen: (pane, session) => paneRead(pane, 40, session) } }),
   },
   now: () => new Date(),
   home: homedir(),
@@ -637,6 +674,7 @@ type Report = {
   recipientDrift?: string;
   /** Why the receiving seat's channel was not walked, when its process carries no channel flag. */
   channelNote?: string;
+  heldWithoutRoute?: boolean;
   json: boolean;
   seat: string | null;
   sent: string | null;
@@ -672,6 +710,9 @@ type Report = {
    *  blocked line, the same line is written to the lead, and the history outcome stays
    *  `queued, not woken`. The value is the probe's own reason. */
   endpointBlocked?: string;
+  /** A candidate for the Claude re-send scheduler; acceptance still checks its stored stamp,
+   *  current root and readable delivery history at the ending, never just the intended write. */
+  resendQueue?: { root: string; dropDir: string; id: string };
 };
 
 /** The address as the caller wrote it, kept on the history line beside the resolved seat: the
@@ -698,6 +739,42 @@ function seatStateOf(dir: string, session: string, seat: string): SeatState | un
   }
 }
 
+/** A Codex seat whose launch is running: its record is not yet `ready`, and a live run holds the
+ *  session's run lock (a swap, restart or `up`). That launch hands the mail waiting for it to the
+ *  new CLI as its first turn once it is ready (`mailFirstTurn`), and records `ready` before it
+ *  looks, so a drop written before this reading is in the inbox the launch reads. A record left
+ *  `launched` by a run that died holds nothing: no live run holds the lock. */
+function launchHoldsMail(dir: string, session: string, seat: string, cli: string): boolean {
+  if (cli !== 'codex') return false;
+  const stage = seatStateOf(dir, session, seat)?.stage;
+  if (stage === undefined || stage === 'ready') return false;
+  const holder = seatLockHolder(dir, session, RUN_LOCK);
+  return holder !== null && holder.held > 0;
+}
+
+/**
+ * The pane to read for "is this seat back at its shell" when the terminal host no longer lists the
+ * seat. Herdr drops a seat from its agent list as soon as its CLI exits and keeps the pane, so the
+ * seat's recorded pane is the only place left to look. Undefined when the session cannot be read,
+ * the seat is listed, or no pane is recorded: only the process table of that pane is read from
+ * it, never its screen, and nothing is ever typed into it on this reading.
+ */
+function unlistedSeatPane(host: SendHost, dir: string, session: string, seat: string): string | undefined {
+  if (typeof host.agents !== 'function' || typeof host.processInfo !== 'function') return undefined;
+  const agents = host.agents(session);
+  if (agents === null || agents.some((agent) => agent.name === seat)) return undefined;
+  return seatStateOf(dir, session, seat)?.pane;
+}
+
+/** One watch cycle's observation, used only to classify whether a seat can take work.
+ *  Delivery and key ownership obtain their own current evidence. */
+type WorkBlockObservation = {
+  at: number;
+  agents: NonNullable<ReturnType<SendHost['agents']>>;
+  processes: Readonly<Record<string, PaneProcesses | null>>;
+  screens: Readonly<Record<string, string>>;
+};
+
 /** A seat that cannot take work, read once before any route. Wake-not-taken is not decided
  *  here: that reason exists only after a typed wake. No pane is not "no CLI". `seen` is the
  *  pane text this send already read; when it is passed, this check does not read the pane again. */
@@ -707,21 +784,55 @@ function workBlock(
   session: string,
   seat: string,
   cli: string,
-  seen?: { raw: string | null },
-): { reason: CantWorkReason; line: string } | null {
-  const marked = host.tokens ? host.tokens(session, seat, dir) : tokenMark(dir, seat);
-  const canRead = typeof host.agents === 'function' && typeof host.processInfo === 'function';
-  if (!canRead && marked === undefined) return null;
-  const found = canRead ? findAgent(host, session, seat) : { ok: false as const };
+  vendor: string | undefined,
+  seen?: { raw: string | null; at?: number },
+  scope?: ReturnType<typeof quotaSeat>,
+  observation?: WorkBlockObservation,
+): { reason: CantWorkReason; line: string; detail?: string } | null {
+  // When this check reads the pane itself, the reading's time is taken before the read.
+  const readAt = seen?.at ?? observation?.at ?? host.now().getTime();
+  const account = accountQuotaHold(host.home, scope, readAt);
+  if (account !== undefined) {
+    const detail = accountQuotaWords(account);
+    return { reason: 'out of tokens', line: `${seat}: ${detail}`, detail };
+  }
+  const held = quotaRefusalOf(host.home, scope, heldWakeRefusal(dir, session, seat));
+  if (held !== undefined) {
+    const detail = wakeRefusalText(held, held.since);
+    return { reason: held.quota ? 'out of tokens' : 'model failing', line: `${seat}: ${detail}`, detail };
+  }
+  const stored = host.tokens ? host.tokens(session, seat, dir) : tokenMark(dir, seat);
+  const reader: SendHost = observation === undefined ? host : {
+    ...host,
+    agents: () => observation.agents,
+    processInfo: (_session, pane) => observation.processes[pane] ?? null,
+  };
+  const canRead = typeof reader.agents === 'function' && typeof reader.processInfo === 'function';
+  if (!canRead && stored === undefined) return null;
+  const found = canRead ? findAgent(reader, session, seat) : { ok: false as const };
   const pane = found.ok ? found.pane : undefined;
-  const processes = pane === undefined ? null : host.processInfo(session, pane);
-  const raw = seen !== undefined
-    ? seen.raw
-    : pane === undefined ? null : host.native.paneText?.(session, pane) ?? null;
+  const processPane = pane ?? (canRead ? unlistedSeatPane(reader, dir, session, seat) : undefined);
+  const processes = processPane === undefined ? null : reader.processInfo(session, processPane);
+  const raw = seen !== undefined ? seen.raw
+    : pane === undefined ? null
+      : observation !== undefined ? observation.screens[pane] ?? null
+        : host.native.paneText?.(session, pane) ?? null;
   const screen = raw ?? { kind: 'idle' as const };
+  if (typeof raw === 'string') {
+    const classified = readScreen(cli, raw);
+    if (classified.kind === 'rate limit' && (classified.reason === 'monthly usage limit' || classified.reason === 'repeated HTTP 429')) {
+      const refusal = wakeRefusalOf(classified)!;
+      const detail = wakeRefusalText(refusal, readAt);
+      return { reason: 'out of tokens', line: `${seat}: ${detail}`, detail };
+    }
+  }
+  // A stored mark does not outlive a clear reading of this pane taken after it.
+  const limits = limitContextOf(dir, session, seat, host.now().getTime(), vendor);
+  const past = pastLimitOf(cli, raw, limits);
+  const marked = past ? undefined : markAfterReading(stored, cli, { text: raw, at: readAt });
   // A usage wall is the detector's out-of-tokens reason. The old preflight returned
   // on its own, before this reading, and a cross-team send must judge the recipient.
-  const wall = typeof raw === 'string' && raw !== '' ? quotaOutOf(cli, raw) : null;
+  const wall = typeof raw === 'string' && raw !== '' ? quotaOutOf(cli, raw, limits) : null;
   const tokens = marked ?? (wall !== null ? { reason: 'out of tokens' as const } : undefined);
   const recorded = canRead ? seatStateOf(dir, session, seat)?.launched : undefined;
   const verdict = seatCanWork({
@@ -881,7 +992,7 @@ type Aim = {
   teamId?: string;
 };
 
-type TeamLoad = ReturnType<typeof readTeamConfig>;
+type TeamLoad = ReturnType<typeof readTeamConfigForMail>;
 type LoadedTeam = Extract<TeamLoad, { ok: true }>;
 
 /** Both halves of `team send` share these before a message exists: the team file, the caller's
@@ -934,7 +1045,7 @@ function prologue(io: Io, host: SendHost, seatName: string, first?: ResolvedTarg
   // The pane places the sender before the folder does. A seat whose shell sits in another
   // team's bound root is still that seat; an unnamed pane leaves the folder to decide.
   const placed = placedCallerTeam(host.home, io);
-  const loaded = readTeamConfig(placed === null ? io.cwd : placed.root, { home: host.home });
+  const loaded = readTeamConfigForMail(placed === null ? io.cwd : placed.root, { home: host.home });
   if (!loaded.ok) {
     if (noTeamFolder(loaded.errors)) {
       const parsed = parseSpec(seatName);
@@ -1015,7 +1126,7 @@ function homeless(io: Io, host: SendHost, seatName: string, first?: ResolvedTarg
     if (resolved.kind === 'configuration') return { ended: 'configuration', message: resolved.error };
     return { ended: 'refused', dir: null, who: 'owner', reason: resolved.error };
   }
-  const loaded = readTeamConfig(resolved.team.root, { home: host.home });
+  const loaded = readTeamConfigForMail(resolved.team.root, { home: host.home });
   if (!loaded.ok) {
     const message = loaded.errors.map((problem) => (problem.line ? `line ${problem.line}: ${problem.message}` : problem.message)).join('; ');
     const why = `${seatName}: the team "${resolved.team.project}" has a registry record, but its team file cannot be read (${resolved.team.root})`;
@@ -1090,6 +1201,15 @@ function bodyFrom(source: string, io: Io): string {
   return io.stdin !== undefined ? io.stdin() : readFileSync(0, 'utf8');
 }
 
+function sendBodyUsageProblem(seat: string | undefined, words: readonly string[], file?: string, brief?: string): string | null {
+  if (!seat) return 'a seat and a message are required';
+  if (brief !== undefined && file !== undefined) return 'a brief and --file cannot both be given';
+  if (brief !== undefined && words.length > 0) return 'a message and --brief cannot both be given';
+  if (file !== undefined && words.length > 0) return 'a message and --file cannot both be given';
+  if (file === undefined && brief === undefined && words.length === 0) return 'a message or --file is required';
+  return null;
+}
+
 /** A line that begins like a terminal's output: a check mark, or a number in brackets. */
 const OUTPUT_LINE = /^\s*(?:[✓✔]|\[\d+\])/;
 
@@ -1120,6 +1240,8 @@ type WalkOrderPlan = {
   staleChannel: InboxLiveness | null;
   /** Why the walk does not take the development channel first, or null when it does. */
   channelSkip: string | null;
+  /** The channel failure this walk's history line names, or null. */
+  channelFailed: string | null;
   sessionFirst: boolean;
   ordered: readonly DeliveryLeg[];
   human: boolean;
@@ -1131,6 +1253,7 @@ type WalkOrderPlan = {
   eventLegs: WalkLeg[];
   typingSetAside: DeliveryLeg[];
   noEventAdapter: boolean;
+  adapterRoot: boolean;
   chosen: readonly WalkLeg[];
 };
 
@@ -1294,7 +1417,8 @@ function resolveWalkOrder(input: WalkOrderInput): WalkOrderPlan {
   const inboxFirst = input.cli === 'claude-code' && chainNamesInboxFirst(input.rawChain);
   if ((channelProbe !== null || inboxFirst) && !human) {
     const probe = channelProbe ?? inboxLive(dropDir, input.root, input.session, input.seat, input.build?.());
-    const connected = probe.live === true && probe.listener.channel === true && !channelFlagDropped(input.root, input.session, input.seat);
+    const connected = probe.live === true && probe.listener.channel === true && !channelFlagDropped(input.root, input.session, input.seat)
+      && !channelWithdrawnFor(input, dropDir, probe);
     if (connected && !declaredWithWake.includes('channel')) declaredWithWake.unshift('channel');
     // A chain led by the retired inbox word resolves to the drop leg alone, which nothing reads
     // while the seat is idle. When its channel is not proven (a dark root, a listener that is not
@@ -1357,12 +1481,22 @@ function resolveWalkOrder(input: WalkOrderInput): WalkOrderPlan {
   // This holds on every root and for a seat with a webhook too: the channel leg leaves the walk.
   const listening = channelProbe !== null && channelProbe.live === true && channelProbe.listener.channel === true;
   const flagDropped = !human && listening && channelFlagDropped(input.root, input.session, input.seat);
-  if (flagDropped && eventLegs.includes('channel')) eventLegs.splice(eventLegs.indexOf('channel'), 1);
+  // A channel whose pushes went unanswered on an idle seat (src/queue/channel-liveness.ts) is not
+  // walked either. Its server still pushes what lands, so a working channel can earn its proof.
+  const withdrawn = !human && listening && !flagDropped && channelWithdrawnFor(input, dropDir, channelProbe);
+  const channelOff = flagDropped || withdrawn;
+  if (channelOff && eventLegs.includes('channel')) eventLegs.splice(eventLegs.indexOf('channel'), 1);
   if (adapterRoot) {
-    eventLegs.splice(0, eventLegs.length, ...(listening && !flagDropped ? ['channel', 'drop'] as WalkLeg[] : ['drop'] as WalkLeg[]));
+    eventLegs.splice(0, eventLegs.length, ...(listening && !channelOff ? ['channel', 'drop'] as WalkLeg[] : ['drop'] as WalkLeg[]));
     typingSetAside.splice(0, typingSetAside.length);
   }
-  const channelSkip = flagDropped ? CHANNEL_FLAG_DROPPED : channelSkip0;
+  const channelSkip = flagDropped ? CHANNEL_FLAG_DROPPED : withdrawn ? CHANNEL_WITHDRAWN : channelSkip0;
+  // The failed channel a history line names, which the main orchestrator's last-resort pointer
+  // reads (src/send/main-pane-fallback.ts). A main orchestrator whose process carries no channel
+  // flag counts, whatever its listener declares; any other seat with that record has its own pointer.
+  const mainFlagDropped = !human && input.team !== null && isMainOrchestrator(input.team, input.seat)
+    && channelFlagDropped(input.root, input.session, input.seat);
+  const channelFailed = withdrawn ? CHANNEL_WITHDRAWN : mainFlagDropped ? CHANNEL_FLAG_DROPPED : null;
   const noEventAdapter = !human && !eventLegs.some((leg) => leg !== 'drop' && leg !== 'webhook');
   const chosen: readonly WalkLeg[] = human ? (webhookWalked ? ['webhook', 'drop'] : ['drop']) : eventLegs;
   return {
@@ -1379,6 +1513,7 @@ function resolveWalkOrder(input: WalkOrderInput): WalkOrderPlan {
     channelFirst,
     staleChannel,
     channelSkip,
+    channelFailed,
     sessionFirst,
     ordered,
     human,
@@ -1390,6 +1525,7 @@ function resolveWalkOrder(input: WalkOrderInput): WalkOrderPlan {
     eventLegs,
     typingSetAside,
     noEventAdapter,
+    adapterRoot,
     chosen,
   };
 }
@@ -1488,7 +1624,7 @@ export async function runSend(argv: string[], rawIo: Io, rawHost: SendHost): Pro
     // A seat its sandbox confines cannot write the recipient's drop or lock: its outbox carries
     // the send to the team's watch, which runs this same command as that seat. The placement is
     // the snapshot's own, so the send's gate reads the same one.
-    const relayed = await relayIfConfined('send', argv, io);
+    const relayed = host.daemon === undefined ? await relayIfConfined('send', argv, io) : null;
     if (relayed !== null) return relayed;
     return await runSendWithSnapshot(argv, io, host);
   } finally {
@@ -1535,9 +1671,9 @@ const HANDOFF_REPLAY_MS = 10_000;
  *  the shell is in. `default` is the sessionless key `judgeCallerIn` already uses. A folder
  *  that is not a team leaves the session unset, and the gate keeps the placement it has today. */
 function sendTeamSession(io: Io, home: string): string | undefined {
-  let loaded: ReturnType<typeof readTeamConfig>;
+  let loaded: ReturnType<typeof readTeamConfigForMail>;
   try {
-    loaded = readTeamConfig(io.cwd, { home });
+    loaded = readTeamConfigForMail(io.cwd, { home });
   } catch {
     return undefined;
   }
@@ -1596,6 +1732,25 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   if (args.values.key !== undefined || args.values['request-id'] !== undefined) {
     return usage(io, '--key and --request-id are only meaningful with --client', report);
   }
+  const words = args.rest.slice(1);
+  const file = args.values.file;
+  const brief = args.values.brief;
+  if (args.flags.has('request')) {
+    const problem = sendBodyUsageProblem(seatName, words, file, brief);
+    if (problem !== null) return usage(io, problem, report);
+    hostedFallbackPoint('the sender is asking the owner');
+    const source = brief ?? file;
+    let body: string;
+    try {
+      body = source === undefined ? words.join(' ') : bodyFrom(source, io);
+    } catch {
+      return configuration(io, `the message file cannot be read: ${source}`, report);
+    }
+    if (body.trim() === '') return usage(io, 'the message is empty', report);
+  }
+  if (seatName !== undefined && internalCallerOf(host) === null) {
+    handBackRemoteSend(host.home, seatName, () => host.now());
+  }
   // The owner-seat door, for a send that is not an internal principal's own. `--request` records
   // the send and returns before anything is written; `--approval` and an always rule admit this
   // run, so a caller with no terminal can send exactly what the owner seat signed. List, confirm
@@ -1637,7 +1792,7 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
           let session = seated.session !== undefined && seated.session !== '' ? seated.session : null;
           if (session === null) {
             try {
-              const loaded = readTeamConfig(io.cwd, { home: host.home });
+              const loaded = readTeamConfigForMail(io.cwd, { home: host.home });
               if (loaded.ok && loaded.team.session !== '') session = loaded.team.session;
             } catch {
               session = null;
@@ -1696,24 +1851,9 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   // then reads a fixed millisecond count.
   const startedAt = host.now().getTime();
 
-  const words = args.rest.slice(1);
-  const file = args.values.file;
-  const brief = args.values.brief;
-  if (!seatName) {
-    return usage(io, 'a seat and a message are required', report);
-  }
-  if (brief !== undefined && file !== undefined) {
-    return usage(io, 'a brief and --file cannot both be given', report);
-  }
-  if (brief !== undefined && words.length > 0) {
-    return usage(io, 'a message and --brief cannot both be given', report);
-  }
-  if (file !== undefined && words.length > 0) {
-    return usage(io, 'a message and --file cannot both be given', report);
-  }
-  if (file === undefined && brief === undefined && words.length === 0) {
-    return usage(io, 'a message or --file is required', report);
-  }
+  if (!seatName) return usage(io, 'a seat and a message are required', report);
+  const bodyProblem = sendBodyUsageProblem(seatName, words, file, brief);
+  if (bodyProblem !== null) return usage(io, bodyProblem, report);
   const wait = args.flags.has('wait');
   let timeoutS = DEFAULT_WAIT_S;
   if (args.values.timeout !== undefined) {
@@ -1726,6 +1866,23 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
     timeoutS = seconds;
   }
 
+  // A `<seat>@<team>` no team of this machine answers may be a team of another machine of the
+  // entity, or the entity's main orchestrator of another machine: asked only for an
+  // ordinary caller, and null for every send that is not that route's.
+  if (internalCallerOf(host) === null) {
+    const unsupported = file !== undefined || brief !== undefined ? 'a send across machines carries the message on its own line only (no --file or --brief)'
+      : wait ? 'a send across machines does not wait for the answer (no --wait); the answer comes back through the alarm pull'
+        : args.flags.has('dry-run') ? 'a send across machines has no dry run' : null;
+    const crossed = await crossMachineSend({
+      io, home: host.home, now: host.now(), spec: seatName, words, json,
+      ...(args.values.subject === undefined ? {} : { subject: args.values.subject }),
+      unsupported,
+      ...(host.ownerSeatStore === undefined ? {} : { ownerSeatStore: host.ownerSeatStore }),
+      ...(host.remoteRun === undefined ? {} : { remoteRun: host.remoteRun }),
+      ...(host.leadSigner === undefined ? {} : { leadSigner: host.leadSigner }),
+    });
+    if (crossed !== null) return crossed;
+  }
   const pro = prologue(io, host, seatName, firstTarget);
   if ('ended' in pro) {
     if (pro.ended === 'configuration') return configuration(io, pro.message, report);
@@ -1809,7 +1966,6 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   }
   const ownSeat = selfAddressed(acting, seatName, to, root);
   if (ownSeat !== null) return refuse(io, dir, who, ownSeat, host, report);
-  host.modelDriftNotice?.admitted?.();
   // Whether this sender can make the native leg itself: a seat whose registry record or team file
   // declares Claude Code carries the cross-session SendMessage the leg is made with. The owner's
   // terminal, and every other CLI, do not, and their native leg stays a skip.
@@ -1827,8 +1983,12 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   // walked, nothing is typed and nothing is written down. The dry run reports the real run's
   // refusal, and the check stands above every other delivery refusal, since none of them can
   // make a stopped seat take a message.
-  const receiving = to.cross ? readTeamConfig(to.root, { home: host.home }) : loaded;
+  const receiving = to.cross ? readTeamConfigForMail(to.root, { home: host.home }) : loaded;
   const declared = receiving.ok ? receiving.team.seats.find((seat) => seat.name === to.seat) : undefined;
+  const like = declared === undefined && receiving.ok
+    ? seatStateOf(to.dir, to.session, to.seat)?.temporary?.like : undefined;
+  const quotaVendor = declared?.vendor ?? (receiving.ok && like !== undefined
+    ? receiving.team.seats.find((seat) => seat.name === like)?.vendor : undefined);
   if (receiving.ok) report.holdScope = {
     root: to.root, project: to.project, session: to.session,
     lead: receiving.team.orchestrator || receiving.team.operator,
@@ -1904,6 +2064,7 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   }
   const preflightLive = findAgent(host, to.session, to.seat);
   const driftFence = captureModelDriftFence({ dir: to.dir, root: to.root, home: host.home, session: to.session, seat: to.seat }, registeredTarget);
+  const preflightAt = host.now().getTime();
   const preflightScreen = preflightLive.ok ? host.native.paneText?.(to.session, preflightLive.pane) : undefined;
   if (registeredTarget !== undefined && preflightLive.ok) {
     const screen = preflightScreen ?? null;
@@ -2103,7 +2264,9 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
     staleChannel, channelSkip, human, typedWake, walkingTyped, webhookWalked, webhookReason,
     typingSetAside, chosen,
   } = plan;
-  if (channelSkip === CHANNEL_FLAG_DROPPED) report.channelNote = CHANNEL_FLAG_DROPPED;
+  if (channelSkip === CHANNEL_FLAG_DROPPED || channelSkip === CHANNEL_WITHDRAWN) report.channelNote = channelSkip;
+  report.heldWithoutRoute = plan.adapterRoot && chosen.length === 1 && chosen[0] === 'drop'
+    && (plan.channelProbe?.live === false || channelFlagDropped(to.root, to.session, to.seat));
   // A direct-only walk (the watch's idle dispatch) is a wake or nothing: only a route that
   // reaches a live receiver stays. The native leg types and the drop leg is a stored copy rather
   // than a wake, so neither is attempted. The profile-gated typed wake stays when the plan walks
@@ -2114,9 +2277,11 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   // caller built.
   const DIRECT_WAKE_LEGS: readonly WalkLeg[] = ['socket', 'headless-resume'];
   const directWalk = host.direct !== undefined || host.watch !== undefined;
-  const declaredWalk: readonly WalkLeg[] = directWalk
-    ? chosen.filter((leg) => DIRECT_WAKE_LEGS.includes(leg) || (leg === 'typed' && walkingTyped))
-    : chosen;
+  const boundedNotice = host.noticeTimeLeft !== undefined;
+  const declaredWalk = chosen.filter((leg) => {
+    if (boundedNotice) return leg === 'channel' || leg === 'drop';
+    return !directWalk || DIRECT_WAKE_LEGS.includes(leg) || (leg === 'typed' && walkingTyped);
+  });
   // The walk is the cascade exactly as resolved: a live MCP inbox server standing beside the
   // seat no longer splices a leg into it. MCP push is not a wake (ADR D1); the inbox is the
   // store's reader, and the record is already stored there for it to read.
@@ -2174,8 +2339,11 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   // E7b: the delivery era is decided once, here, and this exact payload is what is signed, staged,
   // carried by every leg and retried. A send that keeps no record (`messaging.store: none`) has no
   // stored copy to retry or acknowledge, so it stays on legacy delivery (unstamped).
-  const unstamped = recordOf(msgId, to, body, from, admission, host.modelDriftNotice?.at ?? host.now().toISOString(), subject === '' ? undefined : subject);
+  const unstamped = recordOf(msgId, to, body, from, admission, host.now().toISOString(), subject === '' ? undefined : subject);
   const record = store === 'none' ? unstamped : withSignedIdentity(stampedPayload(unstamped, host.home), host.home);
+  if (!human && isStampedPayload(record) && claudeAdapterRoot(to.cli, to.root, host.home, declared?.webhook !== undefined)) {
+    report.resendQueue = { root: to.root, dropDir, id: msgId };
+  }
   const callerRoot = { root, session: team.session };
   if (dry) {
     // A dry run reports the same ordered legs a real send would, but it can only say whether each
@@ -2270,12 +2438,12 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   // daemon principal is composed the same way. It is composed once here, before the walk, so no
   // route can transport without it and no caller has to remember to pass one.
   const directGuard = composedGuard(host);
-  if (repairedRecipient !== undefined && repairedObservation !== undefined && host.modelDriftNotice === undefined) {
+  if (repairedRecipient !== undefined && repairedObservation !== undefined) {
     const refusal = guardRefusal(directGuard);
     if (refusal !== null) return refuse(io, dir, who, refusal.why, host, report);
     clearModelDrift({ dir: to.dir, root: to.root, home: host.home, session: to.session, seat: to.seat, recipient: repairedRecipient, observation: repairedObservation, fence: driftFence });
   }
-  if (recipientDrift !== undefined && host.modelDriftNotice === undefined) {
+  if (recipientDrift !== undefined) {
     const refusal = guardRefusal(directGuard);
     if (refusal !== null) return refuse(io, dir, who, refusal.why, host, report);
     const lead = receiving.ok ? receiving.team.orchestrator || receiving.team.operator : '';
@@ -2284,38 +2452,13 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
       dir: to.dir, root: to.root, session: to.session, seat: to.seat,
       drift: recipientDrift, lead, leadId, now: host.now(),
       send: async (notice) => {
-        let output = '';
-        let noticeAdmitted = false;
-        const quiet: Io = { ...io, stdout: (text) => { output += text; }, stderr: (text) => { output += text; } };
-        const noticeHost: SendHost = { ...host, modelDriftNotice: { at: notice.at, admitted: () => { noticeAdmitted = true; } }, sendId: () => notice.id,
-          ...(host.direct === undefined ? {} : { direct: { ...host.direct, ended: () => {} } }),
-        };
-        // By the team's id, never its project's name: a project with two teams makes the name
-        // ambiguous and the notice was refused (2026-11-13, material and md3io-marketing).
-        const spec = to.cross ? `${lead}@${teamIdOf(to.root)}` : lead;
-        const code = await runSend([spec, notice.body, '--json'], quiet, noticeHost);
-        let recorded = code === 0;
-        let detail = recorded ? 'lead notice accepted by the ordinary send' : 'lead notice refused or not delivered';
-        try {
-          const result = JSON.parse(output) as { status?: string; error?: { id?: string; message?: string } };
-          detail = recorded ? `lead notice: ${result.status ?? 'accepted by the ordinary send'}`
-            : `lead notice not delivered: ${result.error?.message ?? detail}`;
-          // Only a post-admission ending may inspect its own notice copy. Admission refusals
-          // never reach this read, and there is no fallback writer or transport here.
-          if (!recorded && ['send.held', 'send.not-delivered', 'send.not-submitted', 'send.unreachable'].includes(result.error?.id ?? '')) {
-            const copy = readRecord(liveRecordPath(seatMailDirIn(to.dir, to.session, lead), notice.id), notice.id);
-            const key = messageKeyState(host.home);
-            if (key.kind === 'key' && copy.ok && copy.record !== null && verifyRecord(copy.record, key.key)) {
-              const payload = copy.record.payload;
-              if (payload.to === lead && payload.to_id === leadId && payload.session === to.session && samePath(payload.root, to.root)
-                && payload.from === from && payload.from_id === senderIdOf(admission) && payload.body.endsWith(notice.body)) {
-                recorded = true;
-                detail = 'lead notice kept by the ordinary send; awaiting delivery';
-              }
-            }
-          }
-        } catch { /* An unreadable result or copy never proves that a notice was delivered. */ }
-        return { ok: recorded, detail, retry: !noticeAdmitted };
+        const outcome = writeRuntimeNotice({
+          home: host.home, root: to.root, session: to.session, lead, leadId,
+          id: notice.id, body: notice.body, at: notice.at,
+        });
+        return outcome.ok
+          ? { ok: true, detail: 'lead notice kept in its inbox' }
+          : { ok: false, detail: `lead notice not delivered: ${outcome.reason}`, retry: true };
       },
     });
     report.recipientDrift = `${modelDriftText(recipientDrift)}; ${notice}`;
@@ -2367,6 +2510,9 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   }
   if (!human) {
     for (const leg of typingSetAside) failures.push(`${leg}: ${NO_PANE_MESSAGING}`);
+    // Named on the history line: the main orchestrator's last-resort pointer counts it as the push
+    // that did not take the message (src/send/main-pane-fallback.ts).
+    if (plan.channelFailed !== null) failures.push(`channel: ${plan.channelFailed}`);
     // A profile that declares a typed wake but whose order leaves the typed leg out: the wake
     // cannot run, and the words a fallback prints say that rather than implying one was tried.
     if (typedWake !== null && !walkingTyped) {
@@ -2424,14 +2570,17 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
       // a failed send, and it is logged here where the send's own log folder is in hand.
       if (episode) {
         const fields = { store: { project: to.project, root: to.root, home: host.home }, id: msgId, session: to.session, from: who, to: to.seat, thread: record.thread };
-        if (!stagedTraced && stagedWalk?.ok === true && stagedWalk.path !== null) stagedStep({ ...fields, from: record.from, rule: record.rule, ts: record.at });
+        const traceLockWait = boundedNotice ? 0 : undefined;
+        if (!stagedTraced && stagedWalk?.ok === true && stagedWalk.path !== null) {
+          stagedStep({ ...fields, from: record.from, rule: record.rule, ts: record.at }, traceLockWait);
+        }
         stagedTraced = true;
         const step = legStep({ ...fields, ts: attempt.at.toISOString() }, {
           route: attempt.route,
           outcome: attempt.outcome,
           ms: attempt.ms,
           ...(attempt.reason === undefined ? {} : { reason: attempt.reason }),
-        });
+        }, traceLockWait);
         if (!step.ok) logLine(dir, 'send', who, `${to.seat}: the leg step ${attempt.route} was not written (${step.reason})`, host.now());
       }
       // A direct-only caller hears the walk's ending here: the attempt that took the send, or
@@ -2476,7 +2625,10 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
         reason: "the sender's own walk wakes the seat; the serving channel runs another install",
       });
     }
-    stagedWalk = await stageSendRecord(dropDir, record, host.home, host.now, to.project);
+    // A busy receiver queue can recover the canonical drop later. A notice cannot wait for
+    // its optional index entry, even when it reached the store with time still on the clock.
+    const queueLockWait = boundedNotice ? 0 : undefined;
+    stagedWalk = await stageSendRecord(dropDir, record, host.home, host.now, to.project, undefined, queueLockWait);
     if (!stagedWalk.ok) {
       installNote(null);
       return;
@@ -2538,7 +2690,7 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   const announceStaged = async (): Promise<void> => {
     if (store === 'none' || announced || stagedWalk === null || !stagedWalk.ok || stagedWalk.existing === true) return;
     announced = true;
-    await announceArrival(record);
+    await announceArrival(record, noticeTimeLeft(host));
   };
   const ensureEpisode = async (): Promise<void> => {
     await ensureStaged();
@@ -2597,6 +2749,7 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   const keepBlocked = async (): Promise<void> => {
     // messaging.store none keeps no copy. The refusal says so and writes nothing.
     if (store === 'none') return;
+    if (boundedNotice) await ensureStaged();
     const stored = await storeDropRecord(
       to.dir,
       who,
@@ -2613,19 +2766,27 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
       note,
       'the record is stored; the seat cannot take it',
       to.project,
+      boundedNotice ? stagedWrittenOf() : undefined,
     );
     if (!stored.ok) return;
     stored.release();
     journalKept();
   };
+  if (!human && store !== 'none' && launchHoldsMail(to.dir, to.session, to.seat, to.cli)) {
+    // The seat's launch is running: nothing is sent to a CLI that is still starting. The drop is
+    // kept, and the launch gives it to the new CLI as its first turn once it reads as ready.
+    await keepBlocked();
+    return heldForLaunch(io, dir, who, to.seat, host, report);
+  }
   if (!human) {
     const blocked = workBlock(
-      host, to.dir, to.session, to.seat, to.cli,
-      preflightLive.ok ? { raw: preflightScreen ?? null } : undefined,
+      host, to.dir, to.session, to.seat, to.cli, quotaVendor,
+      preflightLive.ok ? { raw: preflightScreen ?? null, at: preflightAt } : undefined,
+      quotaSeat(to.root, to.session, declared),
     );
     if (blocked !== null) {
       await keepBlocked();
-      return notDelivered(io, dir, who, to.seat, blocked.reason, host, report, store === 'none');
+      return notDelivered(io, dir, who, to.seat, blocked.reason, host, report, store === 'none', blocked.detail);
     }
   }
   for (const [at, leg] of walk.entries()) {
@@ -2634,12 +2795,20 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
     // state record that now names another process, or a heartbeat that stopped answering ends the
     // walk here with nothing further staged, typed or dialled. An answer that throws is a refusal,
     // never consent. Every other run reads no daemon guard at all.
-    const daemonIdentity = host.daemon === undefined ? null : guardRefusal(directGuard);
+    // The remote main orchestrator's admission is asked again the same way.
+    const daemonIdentity = host.daemon === undefined && host.remoteMain === undefined ? null : guardRefusal(directGuard);
     if (daemonIdentity !== null) {
       failures.push(`${leg}: refused: ${daemonIdentity.why}`);
       markLeg(leg, 'refused', daemonIdentity.why);
       note(walkAttempt(leg, 'refused', false, host.now(), startedAt, { reason: daemonIdentity.why }));
       return refuse(io, dir, who, `${to.seat}: the daemon's identity no longer stands (${daemonIdentity.why}); nothing further was sent`, host, report);
+    }
+    if (leg !== 'drop' && noticeTimeLeft(host) <= 0) {
+      const why = 'the notice delivery deadline passed';
+      failures.push(`${leg}: ${why}`);
+      markLeg(leg, 'skipped', why);
+      note(walkAttempt(leg, 'unreachable', liveRoutesAfter(walk, at, to.cli), host.now(), startedAt, { reason: why }));
+      continue;
     }
     if (leg === 'channel') {
       // The seat's own inbox server pushes the record into its CLI. The record is written to
@@ -2982,6 +3151,22 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
       // into a pane, and a queue acceptance is transport only — the signed read receipt the seat's
       // own `inbox_read` writes is still the one proof of a read.
       if (to.cli === 'codex') {
+        // A managed app-server outlives its CLI, and its queue still accepts a turn with nobody
+        // attached: that is not a seat woken. Only a pane read as back at its shell passes the
+        // route over; a pane that cannot be read says nothing, and the route is tried. A seat
+        // whose CLI has exited is no longer listed, so its recorded pane is the one read.
+        const codexPane = findAgent(host, to.session, to.seat);
+        const shellPane = codexPane.ok ? codexPane.pane : unlistedSeatPane(host, to.dir, to.session, to.seat);
+        if (shellPane !== undefined && isBareShellPane(to.dir, to.session, to.seat, host.processInfo(to.session, shellPane))) {
+          const why = 'the seat is back at its shell, so its runtime queue has no CLI attached';
+          await ensureEpisode();
+          failures.push(`native: ${why}`);
+          markLeg('native', 'skipped', why);
+          note(walkAttempt('native', 'unreachable', liveRoutesAfter(walk, at, to.cli), host.now(), startedAt, { reason: why }));
+          walkLost.endpoint = true;
+          lowerDelivery();
+          continue;
+        }
         // The route's clock starts here, before this process prepares anything for it: the
         // policy read, the staged copy and the bounded readiness probe all spend the signed
         // attempt budget rather than getting a fresh one.
@@ -3331,15 +3516,18 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
     const compose = profileFor(to.cli)?.compose ?? null;
     // The receiving team's `message-display` policy decides the words the wake opens with; a team
     // file that did not read leaves the shipped template, never an unnamed wake.
-    const trigger = inlineWake(record, host.home, typedWakeMaxFor(to.cli), 'typed') ?? readTriggerLine(to.seat, to.session, {
-      seat: record.from,
-      team: team.project,
-      template: wakeTemplate,
-      name: wakeName,
-      body: record.body,
-      ageMs: 0,
-      ...(record.subject === undefined ? {} : { subject: record.subject }),
-    }, to.cli, 'Body too long; read it with: team drops --read.');
+    const grokOwner = to.cli === 'grok' && typedWake !== null && host.keyOwner?.grok !== undefined ? host.keyOwner : undefined;
+    const trigger = grokOwner !== undefined
+      ? pointerLine(1, to.seat, typedWakeMaxFor(to.cli))
+      : inlineWake(record, host.home, typedWakeMaxFor(to.cli), 'typed') ?? readTriggerLine(to.seat, to.session, {
+        seat: record.from,
+        team: team.project,
+        template: wakeTemplate,
+        name: wakeName,
+        body: record.body,
+        ageMs: 0,
+        ...(record.subject === undefined ? {} : { subject: record.subject }),
+      }, to.cli, 'Body too long; read it with: team drops --read.');
     if (trigger === null && compose === null && typedWake === null) {
       const why = `${to.seat}: the trigger would exceed ${String(MESSAGE_LINE_MAX)} characters; nothing was sent`;
       markLeg('typed', 'refused', `the trigger would exceed ${String(MESSAGE_LINE_MAX)} characters; nothing was sent`);
@@ -3361,7 +3549,9 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
     // that answers `direct: true` (it runs no wake child, and staged and typed nothing): the walk
     // below is then this process's, exactly once.
     // A direct walk types here, behind its own recheck: its caller reads the wake's real ending.
-    const handoff = !directWalk && !to.cross && compose === null && typedWake !== null && !wait && trigger !== null;
+    // A wrapped Grok wake needs this process's per-key proof. The name-only daemon handoff
+    // cannot bind it when herdr does not report the agent.
+    const handoff = grokOwner === undefined && !directWalk && !to.cross && compose === null && typedWake !== null && !wait && trigger !== null;
     // E7b revision 3 (carrier 2): a stamped record's body is never handed to the daemon. Its
     // record is already staged in the stamped tree, and this process (the installed build, level 3)
     // walks its legs itself, so no request carrying the body can reach an older daemon.
@@ -3414,7 +3604,8 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
     // reused since it was written, and a trigger typed into a pane another seat now holds would
     // reach that seat. A name the session does not list is never typed into; when no leg stands
     // behind the typed leg that is the walk's ending, and when one does the send goes on to it.
-    const found: Found = findAgent(host, to.session, to.seat);
+    const grokWake = grokOwner === undefined ? null : grokWakeTarget(to.dir, to.session, to.seat, grokOwner);
+    const found: Found = grokWake ?? findAgent(host, to.session, to.seat);
     if (!found.ok) {
       // A typed wake is the order's fallback, not its only route: an ambiguous pane is one this
       // wake will not type into, and the send goes on to the leg behind it (the drop inbox).
@@ -3452,11 +3643,18 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
     const boundLaunch = launchOf(seatStateOf(to.dir, to.session, to.seat));
     const paneProcs = host.processInfo(to.session, found.pane);
     // The usage wall already read this pane. A second look would be a second read of the same box.
-    const preScreen = preflightLive.ok && preflightLive.pane === found.pane
+    const reusesPreflight = preflightLive.ok && preflightLive.pane === found.pane;
+    const preAt = reusesPreflight ? preflightAt : host.now().getTime();
+    const preScreen = reusesPreflight
       ? (preflightScreen ?? null)
       : host.native.paneText?.(to.session, found.pane);
     const recorded = seatStateOf(to.dir, to.session, to.seat)?.launched;
-    const marked = host.tokens ? host.tokens(to.session, to.seat, to.dir) : tokenMark(to.dir, to.seat);
+    const past = pastLimitOf(to.cli, preScreen, limitContextOf(to.dir, to.session, to.seat, host.now().getTime(), quotaVendor));
+    const marked = past ? undefined : markAfterReading(
+      host.tokens ? host.tokens(to.session, to.seat, to.dir) : tokenMark(to.dir, to.seat),
+      to.cli,
+      { text: preScreen, at: preAt },
+    );
     const blocked = seatCanWork({
       seat: to.seat,
       cli: to.cli,
@@ -3503,16 +3701,18 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
       // A direct caller's recipient is re-proven the same way, as the watch's pointer is: still
       // listed at the pane the pass bound, still that pass's exact target, still not a protected
       // pane. Any move or replacement ends the walk with nothing more typed.
-      const recipientNow = bound === undefined ? undefined : (): { ok: false; why: string } | null => {
+      const recipientNow = bound === undefined && grokWake === null ? undefined : (): { ok: false; why: string } | null => {
         // A live read each time: the send's snapshot of the session list is not reused here.
         (host as SnapshotSendHost).evictAgents?.(to.session);
-        const here = findAgent(host, to.session, to.seat);
-        if (!here.ok) return { ok: false, why: `${to.seat}: ${here.reason}` };
-        if (here.pane !== bound.pane || here.pane !== found.pane) return { ok: false, why: `${to.seat}: its pane is now ${here.pane}, not the ${bound.pane} the pass saw` };
-        const exact = host.watch === undefined ? null : exactWatchTarget(host, to, bound, dir);
+        if (grokWake === null && bound !== undefined) {
+          const here = findAgent(host, to.session, to.seat);
+          if (!here.ok) return { ok: false, why: `${to.seat}: ${here.reason}` };
+          if (here.pane !== bound.pane || here.pane !== found.pane) return { ok: false, why: `${to.seat}: its pane is now ${here.pane}, not the ${bound.pane} the pass saw` };
+        }
+        const exact = host.watch === undefined || bound === undefined ? null : exactWatchTarget(host, to, bound, dir);
         if (exact !== null) return { ok: false, why: exact };
         try {
-          const loaded = readTeamConfig(to.root, { home: host.home });
+          const loaded = readTeamConfigForMail(to.root, { home: host.home });
           if (!loaded.ok) return { ok: false, why: `${to.seat}: its declaration cannot be read now` };
           // The declaration as it stands now must still let this seat, on this CLI, take keys.
           const declaredNow = loaded.team.seats.find((one) => one.name === to.seat);
@@ -3529,8 +3729,8 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
           // One read of the seat's record per key: the launch comparison and the process proof
           // judge the same snapshot, so a relaunch recorded between two reads cannot pass both.
           const heldNow = readState(to.dir).sessions[to.session]?.seats[to.seat];
-          if (launchOf(heldNow) !== boundLaunch) return { ok: false, why: `${to.seat}: its launch changed since the wake read its pane` };
-          const proof = typedPaneProof(heldNow, to.seat, here.pane, to.session, host.keyOwner);
+          if (grokWake?.ok !== true && launchOf(heldNow) !== boundLaunch) return { ok: false, why: `${to.seat}: its launch changed since the wake read its pane` };
+          const proof = grokWake?.ok === true ? grokWake.prove(heldNow) : typedPaneProof(heldNow, to.seat, found.pane, to.session, host.keyOwner);
           if (!proof.ok) return { ok: false, why: `${to.seat}: ${proof.why}` };
         } catch {
           return { ok: false, why: `${to.seat}: its protection cannot be read` };
@@ -3546,7 +3746,10 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
       }
       await ensureEpisode();
       const wake = await deliverTypedWakeSeat(io, to.dir, to.root, who, from, to.project, to.session, to.seat, to.cli, found.pane, dropDir, record, trigger, host, report, startedAt, failures, to.sentAs, note, true, stagedWrittenOf(),
-        directGuard === undefined && recipientNow === undefined ? undefined : () => guardRefusal(directGuard) === null && (recipientNow?.() ?? null) === null);
+        {
+          ...(directGuard === undefined && recipientNow === undefined ? {} : { beforeEachKey: () => guardRefusal(directGuard) === null && (recipientNow?.() ?? null) === null }),
+          ...(grokWake?.ok === true ? { grokPaneKeys: true } : {}),
+        });
       if (wake.delivered) {
         markLeg('typed', 'attempted');
         return delivered(io, to.seat, report, 'typed wake', 'typed');
@@ -3594,7 +3797,7 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   if (!ended && walk.length > 0) {
     note(walkAttempt(walk[walk.length - 1] as string, 'unreachable', false, host.now(), startedAt, { reason: why }));
   }
-  appendHistory(to.project, to.root, host.home, { ts: host.now().toISOString(), from, to: to.seat, ...sentAs, ...historySender(report), body, id: msgId, thread: record.thread, outcome: 'unreachable', ms: host.now().getTime() - startedAt, ...(failures.length > 0 ? { failed: [...failures] } : {}) });
+  appendHistory(to.project, to.root, host.home, { ts: host.now().toISOString(), from, to: to.seat, ...sentAs, ...historySender(report), body, id: msgId, thread: record.thread, outcome: scheduledDeliveryOf(report, host) === null ? 'unreachable' : 'queued, not woken', ms: host.now().getTime() - startedAt, ...(failures.length > 0 ? { failed: [...failures] } : {}) });
   return notDelivered(io, dir, who, label, 'no live route', host, report, store === 'none');
 }
 
@@ -3610,6 +3813,19 @@ function nativeIneligibleReason(cli: string, handoffEligible: boolean): string |
 /** The channel's reason, and the ending's note, for a Claude seat whose process carries no channel
  *  flag (`channelFlagDropped`): the push is not walked, and the watch's pointer reaches the seat. */
 export const CHANNEL_FLAG_DROPPED = 'its channel is not a working push: the process in its pane was not started from its launch line (a terminal-host resume drops the channel flag); the watch types a pointer when the seat is idle and its pane takes one';
+
+/** The channel's reason, and the ending's note, for a seat whose channel was withdrawn. */
+export const CHANNEL_WITHDRAWN = 'its channel is not proven: pushed messages went unacknowledged while the seat sat idle; the watch types a pointer when the seat is idle and its pane takes one';
+
+/** Whether the live listener's channel stands withdrawn. The acks are read only when it does. */
+function channelWithdrawnFor(input: { root: string; home: string; session: string; seat: string; now: () => Date }, dropDir: string, probe: InboxLiveness | null): boolean {
+  if (probe === null || probe.live !== true) return false;
+  const listenerKey = listenerKeyOf(probe.listener);
+  return channelWithdrawal(dropDir, listenerKey, () => {
+    const key = messageKeyState(input.home);
+    return key.kind === 'key' ? offerAcks(dropDir, listenerKey, { root: input.root, session: input.session, seat: input.seat, key: key.key }) : [];
+  }, input.now().getTime()) !== null;
+}
 
 /** Why a receiving Claude seat's development channel is not the first leg its walk takes, or
  *  null when the walk carries it. The three words the walk reads in this order: the launch's own
@@ -3895,7 +4111,7 @@ function fallbackAfterNative(
  *  daemon are named by their reserved words alone, and a declared sender the store holds no
  *  record for carries none. */
 export function senderIdOf(admission: Admission): string | null {
-  if (!admission.ok || admission.sender === 'owner' || admission.sender === 'watch' || admission.sender === 'daemon') return null;
+  if (!admission.ok || admission.sender === 'owner' || admission.sender === 'watch' || admission.sender === 'daemon' || 'remoteMain' in admission.sender) return null;
   return 'id' in admission.sender ? admission.sender.id : null;
 }
 
@@ -4014,7 +4230,7 @@ async function postArrivalNow(
   project: string,
 ): Promise<SenderPostOutcome> {
   try {
-    const loaded = readTeamConfig(payload.root, { home });
+    const loaded = readTeamConfigForMail(payload.root, { home });
     if (!loaded.ok) return { kind: 'none', why: 'no-route' };
     const seat = loaded.team.seats.find((one) => one.name === payload.to);
     if (seat === undefined || seat.webhook === undefined) return { kind: 'none', why: 'no-route' };
@@ -4047,6 +4263,7 @@ export async function stageSendRecord(
   now: () => Date,
   project: string,
   alreadySigned?: SignedRecord,
+  lockWaitMs?: number,
 ): Promise<RecordWritten> {
   let signed: SignedRecord;
   if (alreadySigned !== undefined) {
@@ -4079,7 +4296,7 @@ export async function stageSendRecord(
       const result = await relayStage({ dir: recordDir, name: payload.id }, { id: payload.id, record }, { now });
       return { ok: result.outcome !== 'refused', value: result };
     },
-    { home, log: queueLog(dropDir, now) },
+    { home, log: queueLog(dropDir, now), ...(lockWaitMs === undefined ? {} : { lockWaitMs }) },
   );
   if (staged.outcome === 'refused') return { ok: false, reason: staged.reason };
   if (staged.receipt.existing) {
@@ -4165,16 +4382,22 @@ export const ARRIVAL_NUDGE_MS = 250;
  * so a missing or unsigned record delivers nothing. Best effort: no bus, a refusal or a slow
  * answer leaves the send exactly as it was, and the reader's own poll still finds the record.
  */
-export async function announceArrival(payload: RecordPayload): Promise<void> {
+export async function announceArrival(
+  payload: RecordPayload, remainingMs = ARRIVAL_NUDGE_MS,
+): Promise<BusNudgeSent['kind'] | 'skipped' | 'error'> {
+  const deadlineMs = Math.floor(Math.min(ARRIVAL_NUDGE_MS, remainingMs));
+  if (deadlineMs <= 0) return 'skipped';
   try {
     // Only the line has to reach the bus; its answer is never read here (`nudgeBusNoWait`).
-    await nudgeBusNoWait(
+    const result = await nudgeBusNoWait(
       payload.root,
       { session: payload.session, seat: payload.to, record_id: payload.id },
-      { deadlineMs: ARRIVAL_NUDGE_MS },
+      { deadlineMs },
     );
+    return result.kind;
   } catch {
     // The announcement is an optimisation; the record is already where its reader looks.
+    return 'error';
   }
 }
 
@@ -4402,7 +4625,7 @@ function recordRun(args: Args, io: Io, host: SendHost, json: boolean): number {
   // A stopped seat takes no record either: the same file read and the same refusal as a real
   // send, before a dry run or a history line exists. `--record` reaches here before the
   // delivery path's own check.
-  const receiving = to.cross ? readTeamConfig(to.root, { home: host.home }) : loaded;
+  const receiving = to.cross ? readTeamConfigForMail(to.root, { home: host.home }) : loaded;
   const declared = receiving.ok ? receiving.team.seats.find((seat) => seat.name === to.seat) : undefined;
   if (declared?.stopped === true) return stoppedSeat(io, dir, who, to.seat, host, report);
   const msgId = randomUUID();
@@ -4473,7 +4696,7 @@ async function confirmRun(args: Args, io: Io, host: SendHost, json: boolean): Pr
   if (args.rest.length > 0) return usage(io, '--confirm takes the id the handoff printed and no message', report);
   if (!PENDING_ID.test(id)) return usage(io, `--confirm takes the id a native handoff printed (got "${id}")`, report);
 
-  const loaded = readTeamConfig(io.cwd, { home: host.home });
+  const loaded = readTeamConfigForMail(io.cwd, { home: host.home });
   if (!loaded.ok) {
     const message = loaded.errors.map((problem) => (problem.line ? `line ${problem.line}: ${problem.message}` : problem.message)).join('; ');
     return configuration(io, message || 'the team file cannot be read', report);
@@ -4541,7 +4764,7 @@ async function confirmRun(args: Args, io: Io, host: SendHost, json: boolean): Pr
   // queued whatever the bus is doing now: the send's own webhook leg posts it, and the bus
   // carries the same arrival after the send returns.
   if (outcome === 'sent (unconfirmed)') {
-    const receiving = readTeamConfig(record.root, { home: host.home });
+    const receiving = readTeamConfigForMail(record.root, { home: host.home });
     const receivingSeat = receiving.ok ? receiving.team.seats.find((seat) => seat.name === record.to) : undefined;
     const unconfirmedWords = deliveryWordsOf({
       dir: join(record.root, '.agents'),
@@ -4871,7 +5094,7 @@ function findThreadReply(
 /** The receiving team's lead seat, whose clearance settles a stamped record; null when unread. */
 function leadAt(root: string, home: string): string | null {
   try {
-    const loaded = readTeamConfig(root, { home });
+    const loaded = readTeamConfigForMail(root, { home });
     return loaded.ok && loaded.team.orchestrator !== '' ? loaded.team.orchestrator : null;
   } catch {
     return null;
@@ -5012,6 +5235,18 @@ async function finishThreadWait(
 }
 
 type Found = { ok: true; pane: string } | { ok: false; kind: 'unreachable' | 'refused'; reason: string };
+
+function grokWakeTarget(dir: string, session: string, seat: string, owner: TypedPaneSources) {
+  const held = seatStateOf(dir, session, seat);
+  const pane = held?.pane;
+  const launch = held?.launched?.grok;
+  if (pane === undefined || launch === undefined) {
+    return { ok: false as const, kind: 'unreachable' as const, reason: 'no recorded sandboxed Grok launch' };
+  }
+  const prove = (current: SeatState | undefined) => grokWakePaneProof(current, launch, seat, pane, session, owner);
+  const proof = prove(held);
+  return proof.ok ? { ok: true as const, pane, prove } : { ok: false as const, kind: 'unreachable' as const, reason: proof.why };
+}
 
 /** The one live agent of this name, or why the send cannot use a pane. */
 function findAgent(host: SendHost, session: string, seatName: string): Found {
@@ -5169,8 +5404,8 @@ async function deliverDropped(
       return finishThreadWait(io, dir, root, who, from, project, session, seatName, dropDir, payload, 'drop', timeoutS, host, report, startedAt, failures, sentAs, undefined, extraRoot);
     }
     const ms = host.now().getTime() - startedAt;
-    // Keeping a copy is not delivery. A person's explicitly addressed inbox keeps its existing
-    // acceptance; every agent with no successful live leg returns the not-delivered contract.
+    // Keeping a copy is not delivery. A person's inbox keeps its existing acceptance;
+    // scheduler-owned records are queued, and other agents keep the not-delivered contract.
     appendHistory(project, root, host.home, {
       ts: host.now().toISOString(),
       from,
@@ -5180,7 +5415,7 @@ async function deliverDropped(
       body,
       id: msgId,
       thread: payload.thread,
-      outcome: human ? 'sent (unconfirmed)' : 'not delivered',
+      outcome: human ? 'sent (unconfirmed)' : scheduledDeliveryOf(report, host) === null ? 'not delivered' : 'queued, not woken',
       ms,
       via: 'drop',
       ...failed,
@@ -5246,7 +5481,7 @@ async function deliverDropped(
     body,
     id: msgId,
     thread: payload.thread,
-    outcome: human ? 'queued (receiver busy)' : 'not delivered',
+    outcome: human ? 'queued (receiver busy)' : scheduledDeliveryOf(report, host) === null ? 'not delivered' : 'queued, not woken',
     ms: host.now().getTime() - startedAt,
     ...failed,
   });
@@ -5489,9 +5724,12 @@ async function deliverTypedWakeSeat(
    *  cascade): this leg then records nothing. A send leaves it true. */
   writeHistory = true,
   staged?: RecordWritten | null,
-  /** A direct-only caller's recheck, asked before every key the wake types. */
-  beforeEachKey?: () => boolean,
+  /** The sender and pane recheck, asked before every key the wake types. */
+  wakeOptions: Pick<TypedWakeOptions, 'beforeEachKey' | 'grokPaneKeys'> = {},
 ): Promise<{ delivered: true } | { delivered: false; reason: string; typed: boolean }> {
+  // The one check before any typed line: a send never types into the owner's or a person's pane.
+  const protectedPane = typedPaneRefusal(root, host.home, seatName);
+  if (protectedPane !== null) return { delivered: false, typed: false, reason: protectedPane };
   const lock = acquireSeatLock(dir, session, seatName);
   if (!('release' in lock)) {
     return { delivered: false, typed: false, reason: `another command holds the seat (${holderText(lock)}); nothing was typed` };
@@ -5525,7 +5763,7 @@ async function deliverTypedWakeSeat(
         receipt: () => host.wakeReceipt!({ dropDir, id: payload.id, seat: seatName, root, session, home: host.home }),
       }),
       draftFile: join(dropDir, `${payload.id}.draft`),
-      ...(beforeEachKey === undefined ? {} : { beforeEachKey }),
+      ...wakeOptions,
     });
     if (!wake.delivered) {
       settleLegBody(typedBody, wake.typed ? 'unknown' : 'no');
@@ -5601,15 +5839,22 @@ async function stageChannelRecord(
   return null;
 }
 
-/** Polls for the server's push marker: one short look per tick, at most the grace window's worth.
- *  The wait is a fixed number of ticks so a clock that does not advance can never hold a send.
- *  Only the server's own push ends the wait: a held marker the sender left for another leg is at
- *  the same name and is not a delivery. */
+function noticeTimeLeft(host: SendHost): number {
+  return host.noticeTimeLeft?.() ?? Infinity;
+}
+
+/** Polls for the server's push marker until the grace deadline. The poll cap also
+ *  bounds a caller with a frozen clock. Only the server's own push counts as delivery. */
 async function awaitChannelPush(dropDir: string, id: string, graceMs: number, host: SendHost): Promise<boolean> {
-  const polls = Math.max(1, Math.ceil(Math.max(0, graceMs) / CHANNEL_LOOK_MS));
+  const grace = Math.max(0, graceMs);
+  const graceDeadline = host.now().getTime() + grace;
+  const monotonicDeadline = performance.now() + Math.min(grace, noticeTimeLeft(host));
+  const polls = Math.max(1, Math.ceil(grace / CHANNEL_LOOK_MS));
   for (let at = 0; at < polls; at += 1) {
     if (channelNotified(dropDir, id)) return true;
-    if (at + 1 < polls) await host.native.wait(CHANNEL_LOOK_MS);
+    const remaining = Math.min(graceDeadline - host.now().getTime(), monotonicDeadline - performance.now(), noticeTimeLeft(host));
+    if (remaining < 1 || at + 1 >= polls) break;
+    await host.native.wait(Math.min(CHANNEL_LOOK_MS, Math.floor(remaining)));
   }
   return channelNotified(dropDir, id);
 }
@@ -5771,7 +6016,7 @@ export async function walkBriefDelivery(input: {
   }
   let file: TeamFile | undefined;
   try {
-    const loaded = readTeamConfig(input.root, { home: input.host.home });
+    const loaded = readTeamConfigForMail(input.root, { home: input.host.home });
     if (loaded.ok) file = loaded.team;
   } catch {
     // A file that cannot even be read declares nothing, as one that does not validate does.
@@ -5818,7 +6063,7 @@ export async function walkBriefDelivery(input: {
     }
   }
   if (!human) {
-    const blocked = workBlock(input.host, input.dir, input.session, seatName, input.cli);
+    const blocked = workBlock(input.host, input.dir, input.session, seatName, input.cli, declared?.vendor, undefined, quotaSeat(input.root, input.session, declared));
     if (blocked !== null) return { via: null, walked: false, exit: 1, failures: [blocked.line] };
   }
   for (const leg of walk) {
@@ -5917,7 +6162,7 @@ async function deliverClientRecord(
   // pane is read on a guess.
   let team: TeamFile | null = null;
   try {
-    const loaded = readTeamConfig(root, { home: host.home });
+    const loaded = readTeamConfigForMail(root, { home: host.home });
     if (loaded.ok) team = loaded.team;
   } catch {
     team = null;
@@ -6119,6 +6364,7 @@ export async function walkReplyDelivery(input: {
   /** The re-send scheduler's continuation (E7b): the legs up to and including this one are not
    *  walked again; the walk goes on from the leg after it (a typed request refused before any key). */
   startAfter?: WalkLeg;
+  workObservation?: WorkBlockObservation;
 }): Promise<ReplyWalkResult> {
   const seatName = input.seat;
   const from = input.payload.from;
@@ -6157,7 +6403,7 @@ export async function walkReplyDelivery(input: {
   let file: TeamFile | null = input.file;
   if (file === null) {
     try {
-      const loaded = readTeamConfig(input.root, { home: input.host.home });
+      const loaded = readTeamConfigForMail(input.root, { home: input.host.home });
       if (loaded.ok) file = loaded.team;
     } catch {
       file = null;
@@ -6223,6 +6469,9 @@ export async function walkReplyDelivery(input: {
   const { human, ordered, typingSetAside, typedWake, walkingTyped, socketWord, inbound, heldStanding, chosen } = plan;
   if (!human) {
     for (const leg of typingSetAside) failures.push(`${leg}: ${NO_PANE_MESSAGING}`);
+    // Named on the history line: the main orchestrator's last-resort pointer counts it as the push
+    // that did not take the message (src/send/main-pane-fallback.ts).
+    if (plan.channelFailed !== null) failures.push(`channel: ${plan.channelFailed}`);
     // A retired `mcp-inbox` word never reaches this walk either: the chain that feeds
     // `resolveWalkOrder` drops it (src/send/delivery.ts), so there is no leg to name.
   } else {
@@ -6260,7 +6509,7 @@ export async function walkReplyDelivery(input: {
     ...(input.recipient === undefined ? {} : { teamId: input.recipient.teamId }),
   };
   if (!human) {
-    const blocked = workBlock(input.host, input.dir, input.session, seatName, cli);
+    const blocked = workBlock(input.host, input.dir, input.session, seatName, cli, declared.vendor, undefined, quotaSeat(input.root, input.session, declared), input.workObservation);
     if (blocked !== null) {
       failures.push(blocked.line);
       return ended({ via: 'drop', walked: false, unconfirmed: false, summary: blocked.line });
@@ -6284,6 +6533,13 @@ export async function walkReplyDelivery(input: {
       // short grace means nothing was delivered on this leg, so the walk moves on.
       await ensureStaged();
       const staged = await stageChannelRecord(input.dir, input.session, seatName, dropDir, input.payload, from, input.host, report, null, input.project, stagedRecordOf());
+      // Wake the inbox listener once the signed reply and pending marker are visible.
+      if (staged === null && input.resend !== true) {
+        const began = input.host.now();
+        const result = await announceArrival(input.payload);
+        logLine(input.dir, 'reply channel', seatName,
+          `nudge ${msgId} started_at=${began.toISOString()} result=${result}`, input.host.now());
+      }
       const grace = input.host.channelGraceMs ?? CHANNEL_PUSH_GRACE_MS;
       let miss = staged ?? ((await awaitChannelPush(dropDir, msgId, grace, input.host)) ? null : `no push receipt within ${String(grace)} ms`);
       if (miss !== null && staged === null) {
@@ -6659,7 +6915,7 @@ type SeatRow = { name: string; nickname: string | null; cli: string; role: strin
 /** `--list`: the file's seats and its entity's other teams' seats, nothing sent and no caller
  *  check. Exit 0, always. */
 function listSeats(io: Io, host: SendHost, report: Report): number {
-  const loaded = readTeamConfig(io.cwd, { home: host.home });
+  const loaded = readTeamConfigForMail(io.cwd, { home: host.home });
   if (!loaded.ok) {
     const message = loaded.errors.map((problem) => (problem.line ? `line ${problem.line}: ${problem.message}` : problem.message)).join('; ');
     return configuration(io, message || 'the team file cannot be read', report);
@@ -6896,7 +7152,7 @@ async function deliverSocketFrame(
   if (bodyIncluded && isStampedPayload(payload)) {
     const n = takeCopyNumber(dropDir, msgId, 'socket');
     if (n === null) return { kind: 'fallback', reason: 'the delivery history could not be written' };
-    content = wrapCopy(content, msgId, n);
+    content = wrapCopy(content, msgId, n, copySender(from, { record: payload, home: host.home, root: to.root }));
   }
   // The reader line rides with the body too: a seat handed the whole body still needs the id to
   // answer it on its thread.
@@ -7038,6 +7294,8 @@ export type PermittedEventLegs = {
    *  its team file or settings). Absent reads as not permitted. */
   pointer?: boolean;
   why?: string;
+  /** The resolved walk has no wake route, including the watch's permitted pointer. */
+  noLiveRoute?: string;
 };
 
 /**
@@ -7056,6 +7314,7 @@ export function permittedEventLegs(input: {
   seat: string;
   team: TeamFile;
   now: () => Date;
+  build?: () => BuildIdentity;
 }): PermittedEventLegs {
   const declared = input.team.seats.find((one) => one.name === input.seat);
   if (declared === undefined) return { channel: false, socket: false, why: 'the team file names no such seat' };
@@ -7088,18 +7347,57 @@ export function permittedEventLegs(input: {
     rawChain,
     overrides: read.overrides,
     now: input.now,
+    ...(input.build === undefined ? {} : { build: input.build }),
   });
   if (plan.human) return { channel: false, socket: false, pointer: false, why: 'its pane is a human\'s' };
   // The protected panes take no key, and wait for their hook or a pull:
   // - the entity's main orchestrator, which runs in the owner's pane by design: the orchestrator
   //   of the team whose project is the entity itself. It is found by its role in the signed team
-  //   file, never guessed from a pane, and no order opts it in;
+  //   file, never guessed from a pane, and no order opts it in. Its one typed line is the watch's
+  //   last resort (src/send/main-pane-fallback.ts), which this ordinary pointer never stands for;
   // - a person's pane (above);
   // - any seat whose declared order leaves the `typed` word out.
   // Every other seat, other teams' leads included, takes the pointer through the guarded seam.
-  const mainOrchestrator = input.team.entity !== null && input.team.project === input.team.entity && input.seat === input.team.orchestrator;
+  const mainOrchestrator = isMainOrchestrator(input.team, input.seat);
   const pointer = !mainOrchestrator && (!plan.declaredOrder || plan.ordered.includes('typed'));
-  return { channel: plan.chosen.includes('channel'), socket: plan.chosen.includes('socket'), pointer };
+  const channel = plan.chosen.includes('channel');
+  const socket = plan.chosen.includes('socket');
+  const watchPointer = pointer && (plan.adapterRoot
+    || (plan.typedWake !== null && (declared.watchWake ?? profileFor(declared.cli)?.watchWake) === true));
+  const directWake = plan.chosen.some((leg) => {
+    if (leg === 'socket') return plan.socketNow;
+    if (leg === 'webhook') return plan.webhookReason === null;
+    return leg !== 'drop';
+  });
+  if (watchPointer || directWake) return { channel, socket, pointer };
+  const reason = declared.cli === 'claude-code'
+    ? plan.channelFailed ?? plan.channelSkip ?? 'its resolved delivery order has no wake route'
+    : 'its resolved delivery order has no wake route';
+  return { channel, socket, pointer, noLiveRoute: reason };
+}
+
+/** The same read-only drop-only finding for check and status, including a restored Claude pane. */
+export function dropOnlySeatNotes(input: {
+  dir: string; root: string; home: string; session: string; team: TeamFile;
+  seats: Readonly<Record<string, SeatState>>; now: () => Date;
+  processes?: Readonly<Record<string, PaneProcesses | null>>;
+}): string[] {
+  return input.team.seats.flatMap((seat) => {
+    const row = input.seats[seat.name];
+    if (!claudeChannelSeat(seat) || seat.parked || row?.stage !== 'ready') return [];
+    const recordedChannel = row.channel_launch === true || channelLaunchEnabled(row.launch_line ?? seat.launch);
+    const replaced = row.pane !== undefined && seatProcessVerdict(row.launched, input.processes?.[row.pane]) === 'replaced';
+    const restoredWithoutChannel = (row.channel_launch === false || (recordedChannel && replaced))
+      && channelLaunchFallback(input.team, seat, input.root, input.home) === undefined;
+    if (row.channel_launch === undefined && !recordedChannel) return [];
+    const route = permittedEventLegs({ ...input, seat: seat.name });
+    if (restoredWithoutChannel) {
+      const label = route.noLiveRoute === undefined ? 'drop-only for channel push' : 'drop-only';
+      const reason = route.noLiveRoute ?? 'the terminal host is running the pane without its recorded launch';
+      return [`${seat.name}: ${label} (${reason}. To recover push, restore through its recorded launch)`];
+    }
+    return route.noLiveRoute === undefined ? [] : [`${seat.name}: drop-only (${route.noLiveRoute})`];
+  });
 }
 
 /** The result of the watch's one socket redelivery for a channel push no receipt confirmed. */
@@ -7209,6 +7507,7 @@ export async function resendStampedRecord(input: {
   typedRequest?: () => boolean;
   /** The walk goes on from the leg after this one (a typed request refused before any key). */
   startAfter?: 'typed';
+  workObservation?: WorkBlockObservation;
 }): Promise<string | null> {
   const { dir, root, project, session, seat, cli, dropDir, id, team } = input;
   const payload = verifiedPayloadOf(dropDir, id, input.host.home);
@@ -7239,6 +7538,7 @@ export async function resendStampedRecord(input: {
     address: null,
     who: 'watch',
     resend: true,
+    ...(input.workObservation === undefined ? {} : { workObservation: input.workObservation }),
     typedRequest: input.typedRequest ?? (() => false),
     ...(input.startAfter === undefined ? {} : { startAfter: input.startAfter }),
   });
@@ -7275,7 +7575,7 @@ function socketPathFor(host: SendHost, to: Aim, pane: string): SocketAddress | n
   if ('error' in placed || placed.pane !== pane) return null;
   const processes = host.processInfo(to.session, pane);
   if (processes === null) return null;
-  return socketAddressOf(to.address, processes, sockets);
+  return socketAddressOf(to.address, processes, seatSocketDirs(host.home, to.root, to.session, to.seat, sockets));
 }
 
 /** The receiving seat's webhook row, read from its team file: an `Aim` carries the address, not
@@ -7283,7 +7583,7 @@ function socketPathFor(host: SendHost, to: Aim, pane: string): SocketAddress | n
  *  be read proves no adapter — the conservative reading, never a guess. */
 function declaredWebhookAt(to: Aim, home: string | undefined): Seat['webhook'] | undefined {
   try {
-    const loaded = readTeamConfig(to.root, home === undefined ? {} : { home });
+    const loaded = readTeamConfigForMail(to.root, home === undefined ? {} : { home });
     if (!loaded.ok) return undefined;
     return loaded.team.seats.find((seat) => seat.name === to.seat)?.webhook;
   } catch {
@@ -7294,7 +7594,7 @@ function declaredWebhookAt(to: Aim, home: string | undefined): Seat['webhook'] |
 /** Whether the receiving seat's team file declares `compact_delivery: true`. */
 function declaredCompactDeliveryAt(to: Aim, home: string | undefined): boolean {
   try {
-    const loaded = readTeamConfig(to.root, home === undefined ? {} : { home });
+    const loaded = readTeamConfigForMail(to.root, home === undefined ? {} : { home });
     if (!loaded.ok) return false;
     return loaded.team.seats.find((seat) => seat.name === to.seat)?.compactDelivery === true;
   } catch {
@@ -7444,6 +7744,10 @@ function daemonCaller(): Caller {
 function internalCallerOf(host: SendHost): Caller | null {
   if (host.watch !== undefined) return watchCaller(host.watch);
   if (host.daemon !== undefined) return daemonCaller();
+  if (host.remoteMain !== undefined) {
+    const { entity, seat, team, machine } = host.remoteMain;
+    return { kind: 'remote-main', entity, seat, team, machine };
+  }
   return null;
 }
 
@@ -7463,7 +7767,7 @@ function daemonContext(host: SendHost, root: string): { principal: DaemonSendPri
  *  for the watch's own direct-work principal, `daemon` for the daemon's reminder principal, or
  *  `owner` for every other non-seat. */
 function senderLabelOf(caller: Caller): string {
-  return caller.kind === 'seat' ? caller.name : caller.kind === 'watch' ? 'watch' : caller.kind === 'daemon' ? 'daemon' : 'owner';
+  return caller.kind === 'seat' ? caller.name : caller.kind === 'watch' ? 'watch' : caller.kind === 'daemon' ? 'daemon' : caller.kind === 'remote-main' ? REMOTE_MAIN_FROM : 'owner';
 }
 
 /** One direct route's recheck, read as a refusal on any refusal or throw: a guard that cannot
@@ -7489,7 +7793,7 @@ function guardRefusal(guard: (() => { ok: true } | { ok: false; why: string }) |
 function composedGuard(host: SendHost): (() => { ok: true } | { ok: false; why: string }) | undefined {
   const principal = host.watch;
   if (principal === undefined) {
-    const daemon = host.daemon;
+    const daemon = host.remoteMain ?? host.daemon;
     if (daemon === undefined) return host.direct?.guard;
     const narrowing = host.direct?.guard;
     return () => {
@@ -7541,7 +7845,7 @@ function declaredPlacementProblem(caller: Caller, name: string, at: SeatStanding
 /** Why the send is admitted, and the rule that admitted it — or why it is not. A refusal carries
  *  `grantInvalid` when it is the send-grant refusal proper: a record names the pair but is not
  *  signed by the owner, so the words name the record and the line that re-issues it signed. */
-export type Admission = { ok: true; rule: string; sender: Agent | DeclaredSender | 'owner' | 'watch' | 'daemon' } | { ok: false; why: string; grantInvalid?: boolean };
+export type Admission = { ok: true; rule: string; sender: Agent | DeclaredSender | RemoteMainSender | 'owner' | 'watch' | 'daemon' } | { ok: false; why: string; grantInvalid?: boolean };
 
 /**
  * The authority rule for this send: `admitSend`, over the registry's own records, default deny.
@@ -7600,6 +7904,7 @@ export function admissionOf(
   if (caller.kind === 'owner') return { ok: true, rule: 'the owner', sender: 'owner' };
   if (caller.kind === 'watch') return watchAdmissionOf(caller, team, target, seatName, watch);
   if (caller.kind === 'daemon') return daemonAdmissionOf(team, target, seatName, daemon);
+  if (caller.kind === 'remote-main') return remoteMainAdmissionOf(caller, team, target, seatName);
   const record = recordFor(home, team.session, caller.kind === 'seat' ? caller.name : '');
   // A record is bound to a call only where the call stands as it: the record's own seat, running,
   // on the pane the record holds, in its session, and on the pane the state records for that seat
@@ -7763,10 +8068,11 @@ function daemonAdmissionOf(
   // to name that lead, so the principal cannot be reused for any other seat. The lead is who the
   // notice is for, including when that seat is a person's: the seat's own delivery order decides
   // the transport, and no other seat is admitted by this notice.
-  if (daemon.principal.notice === 'stuck-child' || daemon.principal.notice === 'seat-blocked' || daemon.principal.notice === 'drops-archived') {
+  if (daemon.principal.notice === 'stuck-child' || daemon.principal.notice === 'seat-blocked' || daemon.principal.notice === 'drops-archived' || daemon.principal.notice === 'seat-status') {
     const notice = daemon.principal.notice === 'stuck-child'
       ? 'a stuck-child notice'
-      : daemon.principal.notice === 'seat-blocked' ? 'a blocked-episode notice' : 'a drops-archive notice';
+      : daemon.principal.notice === 'seat-blocked' ? 'a blocked-episode notice'
+        : daemon.principal.notice === 'seat-status' ? 'a seat-status notice' : 'a drops-archive notice';
     if (team.orchestrator === '' || seat !== team.orchestrator) {
       return { ok: false, why: `${seat}: ${notice} goes to this team's lead and to nobody else` };
     }
@@ -7781,8 +8087,9 @@ function daemonAdmissionOf(
     return {
       ok: true,
       rule: daemon.principal.notice === 'stuck-child'
-        ? "the daemon's stuck-child notice"
-        : daemon.principal.notice === 'seat-blocked' ? "the daemon's blocked-episode notice" : "the daemon's drops-archive notice",
+        ? STUCK_CHILD_RULE
+        : daemon.principal.notice === 'seat-blocked' ? SEAT_BLOCKED_RULE
+          : daemon.principal.notice === 'seat-status' ? SEAT_STATUS_RULE : "the daemon's drops-archive notice",
       sender: 'daemon',
     };
   }
@@ -7800,6 +8107,39 @@ function daemonAdmissionOf(
     return { ok: false, why: `${seat}: the pane is a person's, and the daemon addresses seats only` };
   }
   return { ok: true, rule: "the daemon's reminder authority", sender: 'daemon' };
+}
+
+/**
+ * The remote main orchestrator's own admission. Its authority is the owner-signed
+ * remote-main record and the sshd ancestry `team remote-main send` verified before this run began
+ * (src/remote-main/admit.ts), asked again before every transport. It admits what the entity's main
+ * orchestrator rule admits on its own machine — any declared seat of a team of its entity — and
+ * nothing else: another entity's team, the owner, or a resolved address outside the loaded team.
+ */
+function remoteMainAdmissionOf(
+  caller: Extract<Caller, { kind: 'remote-main' }>,
+  team: TeamFile,
+  target: Pick<Target, 'team' | 'agent'> | null,
+  seatName: string,
+): Admission {
+  if (team.entity === undefined || team.entity === null || team.entity !== caller.entity) {
+    return { ok: false, why: `team ${team.project} is not a team of entity ${caller.entity}; the main orchestrator of another machine reaches its own entity's teams only` };
+  }
+  if (target !== null) {
+    if (target.team.project !== team.project || target.agent.reach.session !== team.session || seatName !== target.agent.reach.seat) {
+      return { ok: false, why: `${seatName}: the main orchestrator of another machine addresses a declared seat of the loaded team by its own name` };
+    }
+  }
+  const seat = target === null ? seatName : target.agent.reach.seat;
+  if (seat === 'owner') return { ok: false, why: 'owner: the main orchestrator of another machine addresses a seat, never the owner' };
+  if (!team.seats.some((entry) => entry.name === seat)) {
+    return { ok: false, why: `${seat}: it is not a declared seat of team ${team.project}; the file's seats are ${seatList(team)}` };
+  }
+  return {
+    ok: true,
+    rule: REMOTE_MAIN_RULE,
+    sender: { remoteMain: true, entity: caller.entity, seat: caller.seat, team: caller.team, machine: caller.machine },
+  };
 }
 
 /** Whether two paths name the same place canonically; an unreadable side is not the same place. */
@@ -7984,7 +8324,7 @@ function admitRecordsOf(
     // the record `admitSend` asks for. The caller's team is overlaid above already.
     const receivingId = target.agent.reach.team;
     if (receivingId !== teamId) {
-      const receiving = readTeamConfig(target.team.root, { home });
+      const receiving = readTeamConfigForMail(target.team.root, { home });
       if (receiving.ok) overlayTeam(home, records, receiving.team, receivingId);
     }
   }
@@ -8274,9 +8614,25 @@ function refuseAdmission(io: Io, dir: string | null, who: string, admission: Ext
   return refuse(io, dir, who, admission.why, host, report);
 }
 
+/** The next copy of a durably stamped record owned by the active Claude re-send scheduler.
+ *  An intended write or unreadable history cannot promise a scheduled delivery. */
+function scheduledDeliveryOf(report: Report, host: SendHost): number | null {
+  const queue = report.resendQueue;
+  if (queue === undefined || (report.sent !== null && report.sent !== queue.id)) return null;
+  if (!claudeAdapterRoot('claude-code', queue.root, host.home) || recordStampAt(queue.dropDir, queue.id) !== true) return null;
+  if (attemptLedger(queue.dropDir, queue.id).attempts >= MAX_RESEND_ATTEMPTS) return null;
+  const history = copyHistory(queue.dropDir, queue.id);
+  if (history === 'unknown') return null;
+  // Merely reporting the next number never takes it: the scheduler reserves its own copy.
+  report.sent = queue.id;
+  return history.copies + 1;
+}
+
 /** The detector refused the send, or a typed wake was not taken. The drop is already in the
  *  recipient's inbox when this line is reached: the sentence says so, and nothing is typed.
- *  Exit 1. */
+ *  A missing route is queued instead when the re-send scheduler owns the durable record
+ *  (`scheduledDeliveryOf`): `sent`, `delivered` and `read` keep their meaning. Exit 1 when not
+ *  delivered, exit 0 when queued. */
 function notDelivered(
   io: Io,
   dir: string,
@@ -8287,15 +8643,39 @@ function notDelivered(
   report: Report,
   /** The recipient's store is `none`: nothing was written, and the line says so. */
   unstored = false,
+  detail?: string,
 ): number {
+  const next = reason === 'no live route' && !unstored ? scheduledDeliveryOf(report, host) : null;
+  const held = reason === 'no live route' && !unstored && report.heldWithoutRoute === true;
+  if (next !== null) {
+    const message = withId(held
+      ? `${seat}: held, not woken: no live route; queued for delivery ${String(next)} when a route returns; do not resend`
+      : `${seat}: queued: delivery ${String(next)} will follow (up to two automatic reoffers); do not resend`, report);
+    logLine(dir, 'send', who, message, host.now());
+    if (report.json) writeAction(io, report, { status: 'queued', summary: message, nextDelivery: next });
+    else { openText(io, report); io.stdout(`${message}\n`); }
+    return 0; // exit: send.queued
+  }
   const kept = unstored
     ? '; not kept (store none)'
     : report.sent !== null && report.sent !== '' ? `; kept in ${seat}'s inbox` : '';
-  const message = withId(`${seat}: not delivered: ${reason}${kept}`, report);
+  const message = withId(held
+    ? `${seat}: held, not woken: no live route${kept}`
+    : `${seat}: not delivered: ${detail ?? reason}${kept}`, report);
   logLine(dir, 'send', who, message, host.now());
   if (report.json) writeSendError(io, 'send.not-delivered', message, report);
   else io.stderr(`team send: ${message}\n`);
   return 1; // exit: send.not-delivered
+}
+
+/** The seat's launch is running (`launchHoldsMail`): the drop is kept for the launch, which hands
+ *  it to the new CLI once it is ready. Exit 0, as a queued delivery. */
+function heldForLaunch(io: Io, dir: string, who: string, seat: string, host: SendHost, report: Report): number {
+  const message = withId(`${seat}: queued: its CLI is starting; its launch hands this message to it once it is ready; do not resend`, report);
+  logLine(dir, 'send', who, message, host.now());
+  if (report.json) writeAction(io, report, { status: 'queued', summary: message });
+  else { openText(io, report); io.stdout(`${message}\n`); }
+  return 0; // exit: send.queued
 }
 
 /** The seat's channel was not open, and nothing was sent. A dialog is the one unreachable the
@@ -8358,12 +8738,15 @@ type ActionFields = {
     | 'queued, not woken'
     | 'sent (channel)'
     | 'queued (receiver busy)'
+    | 'queued'
     | 'handed to the daemon for a typed wake'
     | 'answered'
     | 'recorded'
     | 'native'
     | 'dry-run';
   summary: string;
+  /** A queued send: the delivery number the scheduler's next copy will carry. */
+  nextDelivery?: number;
   dryRun?: boolean;
   /** The leg that carried the send: `socket`, `typed`, `drop`, `mcp-inbox`, `headless-resume`,
    *  `channel` for the seat's own development channel, `session` for the CLI's own
@@ -8406,6 +8789,7 @@ function writeAction(io: Io, report: Report, fields: ActionFields): void {
     project: report.project,
     session: report.session,
     seat: report.seat,
+    ...(fields.nextDelivery === undefined ? {} : { next_delivery: fields.nextDelivery }),
     ...(fields.channel !== undefined ? { channel: fields.channel } : {}),
     ...(fields.to !== undefined ? { to: fields.to } : {}),
     ...(fields.confirm !== undefined ? { confirm: fields.confirm } : {}),

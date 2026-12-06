@@ -13,13 +13,13 @@ async function run(argv: string[]): Promise<{ code: number; out: string; err: st
 }
 
 const TABLE = [
-  "  KEY              LEVELS      ALLOWED                                                          DEFAULT      GOVERNED BY     APPLIES",
-  "  model            seat        a model the seat's profile and the allowed-models policy accept  -            allowed-models  restart that resumes",
-  "  effort           seat        one of the CLI profile's effort levels                           -            -               restart that resumes",
-  "  nickname         seat        unique in the team, never lead                                   -            -               at once",
-  "  delivery_order   seat        delivery legs, tighten only                                      typed, drop  delivery-order  at once",
-  "  human            seat        true or false                                                    false        -               at once",
-  "  desktop_control  team, seat  true or false                                                    true         -               restart that resumes",
+  "  KEY              LEVELS      ALLOWED                                                          DEFAULT      GOVERNED BY      APPLIES",
+  "  model            seat        a model the seat's profile and the allowed-models policy accept  -            allowed-models   restart that resumes",
+  "  effort           seat        one of the CLI profile's effort levels                           -            seat-effort-max  restart that resumes",
+  "  nickname         seat        unique in the team, never lead                                   -            -                at once",
+  "  delivery_order   seat        delivery legs, tighten only                                      typed, drop  delivery-order   at once",
+  "  human            seat        true or false                                                    false        -                at once",
+  "  desktop_control  team, seat  true or false                                                    true         -                restart that resumes",
 ].join('\n') + '\n';
 
 describe('team config keys', () => {
@@ -84,6 +84,7 @@ describe('team config keys', () => {
       governed_by: 'allowed-models',
       applies: 'restart-resume',
     });
+    expect(doc.keys[1]!.governed_by).toBe('seat-effort-max');
     expect(doc.keys[3]!.default).toEqual(['typed', 'drop']);
     expect(doc.keys[4]!.default).toBe(false);
     expect(doc.keys[5]).toEqual({
@@ -110,7 +111,7 @@ describe('refusals', () => {
   test('no subcommand', async () => {
     const result = await run([]);
     expect(result.code).toBe(2);
-    expect(result.err).toBe(`team config: a subcommand is required (keys, get, set, unset, edit)\n${USAGE}`);
+    expect(result.err).toBe(`team config: a subcommand is required (keys, get, set, unset, edit, export)\n${USAGE}`);
   });
 
   test('an unknown subcommand', async () => {

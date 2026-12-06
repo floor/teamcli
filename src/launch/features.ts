@@ -10,6 +10,7 @@
 // script's closing quote is not. A line neither can decode is read as carrying no pin and says
 // so, rather than as carrying one no CLI was shown to receive.
 import { cliBodyOn, cliWordListOf, decodedWordsOf, plainBodyOf, shellScriptWordOf } from './cli-scope.ts';
+import { codexConfigArg, codexConfigOverrides, codexConfigSets, codexConfigWithout, configPair } from './codex-config.ts';
 import { shellWords } from './shell-words.ts';
 
 /** The words a launch line carries for one pinned feature set: `-c features.<name>=<value>`,
@@ -71,11 +72,10 @@ export function featureSettings(line: string, words?: readonly string[] | null):
       settings.set(toggle.name, toggle.value);
       continue;
     }
-    const inline = /^--config=(.*)$/.exec(word);
-    const value = word === '-c' || word === '--config' ? decoded[i + 1] : inline?.[1];
-    if (value === undefined) continue;
-    if (word === '-c' || word === '--config') i++;
-    const pair = /^features\.([A-Za-z0-9_]+)=(true|false)$/.exec(value.trim());
+    const option = codexConfigArg(word, decoded[i + 1]);
+    if (option === null) continue;
+    i += option.took;
+    const pair = /^features\.([A-Za-z0-9_]+)=(true|false)$/.exec(option.value.trim());
     if (pair !== null) settings.set(pair[1]!, pair[2] === 'true');
   }
   return settings;
@@ -136,12 +136,11 @@ export function currentCodexRecipe(line: string): string | null {
     for (let i = 0; i < words.length; i++) {
       const word = words[i]!;
       if (word.text === '--') break;
-      if (word.text === '-c' || word.text === '--config') {
-        const value = words[++i];
-        if (value?.text.trim() === obsolete) spans.push({ start: word.start, end: value.end });
-      } else if (word.text.startsWith('--config=') && word.text.slice('--config='.length).trim() === obsolete) {
-        spans.push({ start: word.start, end: word.end });
-      }
+      const option = codexConfigArg(word.text, words[i + 1]?.text);
+      if (option === null) continue;
+      const last = option.took === 1 ? words[i + 1]! : word;
+      i += option.took;
+      if (option.value.trim() === obsolete) spans.push({ start: word.start, end: last.end });
     }
     return spans;
   };
@@ -166,23 +165,46 @@ export function currentCodexRecipe(line: string): string | null {
   return after !== null && JSON.stringify(after) === JSON.stringify(expected) ? changed : null;
 }
 
-/** One `-c` pair's key and value, split at its first `=`; null for a word with none. */
-function configPair(pair: string): { key: string; value: string } | null {
-  const at = pair.indexOf('=');
-  return at <= 0 ? null : { key: pair.slice(0, at).trim(), value: pair.slice(at + 1).trim() };
+/**
+ * Codex config pairs for its TUI alone: they ride a Codex seat's TUI launch words and never its
+ * managed app-server's start words (`codexEndpointConfig` leaves each of their keys out).
+ *
+ * `notice.hide_rate_limit_model_nudge=true` asks the TUI not to draw its "Approaching rate limits"
+ * model chooser (the `Notice` config of codex-cli 0.167.0), which stops a seat until someone
+ * answers it; the watch never types that answer, it tells the seat's lead
+ * (src/watch/codex-limit-choice.ts). A best effort, unmeasured against a managed app-server: a
+ * TUI attached with `--remote` may take this notice from the server's configuration rather than
+ * its own, so the chooser can still appear, and is then reported.
+ */
+export const CODEX_TUI_CONFIG: readonly string[] = ['notice.hide_rate_limit_model_nudge=true'];
+
+const tuiKeys = (): string[] => CODEX_TUI_CONFIG.map((pair) => configPair(pair)?.key ?? pair);
+
+/** One config override as a managed app-server's start words carry it: null for one that sets a
+ *  {@link CODEX_TUI_CONFIG} key (or a value below one); a parent table (`notice={...}`) with those
+ *  fields taken out and its other fields kept; any other override as it stands. */
+export function codexServerConfig(value: string): string | null {
+  return codexConfigWithout(value, tuiKeys());
+}
+
+/** The {@link CODEX_TUI_CONFIG} pairs a Codex line does not set itself, as launch words: the
+ *  line's own value for a key stands, in any spelling of `-c`/`--config` and inside a parent
+ *  table such as `notice={...}`. The pairs ride after the line's own words, so a parent table
+ *  the line sets without the key keeps its other fields and takes the pair. A line this reader
+ *  cannot decode is given every pair. */
+export function codexTuiConfigWords(line: string, words?: readonly string[] | null): string[] {
+  const decoded = decodedFor(line, words);
+  const overrides = decoded === null ? [] : codexConfigOverrides(decoded);
+  return CODEX_TUI_CONFIG
+    .filter((pair) => !codexConfigSets(overrides, configPair(pair)?.key ?? pair))
+    .flatMap((pair) => ['-c', pair]);
 }
 
 /** Every `-c`/`--config` key a decoded line sets, with the last value it gives, read as the CLI
  *  reads its own words: a bare `--` ends option parsing. */
 function configValues(decoded: readonly string[]): Map<string, string> {
   const values = new Map<string, string>();
-  for (let i = 0; i < decoded.length; i++) {
-    const word = decoded[i]!;
-    if (word === '--') break;
-    const inline = /^--config=(.*)$/.exec(word);
-    const value = word === '-c' || word === '--config' ? decoded[i + 1] : inline?.[1];
-    if (value === undefined) continue;
-    if (word === '-c' || word === '--config') i++;
+  for (const value of codexConfigOverrides(decoded)) {
     const pair = configPair(value);
     if (pair !== null) values.set(pair.key, pair.value);
   }

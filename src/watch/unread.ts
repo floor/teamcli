@@ -50,7 +50,7 @@ import { recordStampAt } from '../send/record.ts';
 // reach (`unreachable`) gives nothing back, because an uncertain attempt is not repeated.
 import { readTeamConfig } from '../file/team-config.ts';
 import { typedWakeMaxFor } from '../send/readable-wake.ts';
-import { floorState, socketSuppressed } from '../queue/floor.ts';
+import { ACTOR_LEVEL, floorState, socketSuppressed } from '../queue/floor.ts';
 
 /** Whether the root's floor reads active now: positive, never unknown or fenced. */
 function floorActive(root: string, home: string): boolean {
@@ -64,28 +64,33 @@ import { appendDeliverySync } from '../queue/append.ts';
 import { queueLog } from '../queue/log.ts';
 import { createHash, type KeyObject } from 'node:crypto';
 import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, readdirSync, realpathSync, readFileSync } from 'node:fs';
-import { openSync, renameSync, unlinkSync, writeFileSync } from '../host/guarded-fs.ts';
+import { mkdirSync, openSync, renameSync, unlinkSync, writeFileSync } from '../host/guarded-fs.ts';
 import { dirname, join } from 'node:path';
 import { appendEvent } from '../bus/log.ts';
+import type { PermittedEventLegs } from '../commands/send.ts';
+import { legacyReceiptMatches, receiptFile } from '../commands/messages.ts';
 import { nudgeBus } from '../bus/server.ts';
-import { OWNER_MAILBOX, writeRuntimeMailboxRecord } from '../bus/owner.ts';
+import { LIVE_ROUTE_NOTICE_PREFIX, OWNER_ALARM_PREFIX, OWNER_MAILBOX, OWNER_RECORD_FROM, writeRuntimeMailboxRecord } from '../bus/owner.ts';
 import { postArrivalWebhook } from '../bus/webhook.ts';
 import { strayWebhookOf } from '../send/webhook.ts';
 import type { Seat, SeatWebhook } from '../file/types.ts';
 import { boxHoldsText } from '../launch/deliver.ts';
 import { acquireSeatLock } from '../launch/seat-lock.ts';
-import { claimBindingIn, currentClaimIn, listUnread, receiptHeld } from '../mcp/inbox.ts';
+import { claimBindingIn, currentClaimIn, inboxLive, listUnread, receiptHeld } from '../mcp/inbox.ts';
 import { channelPushPath } from '../mcp/channel.ts';
 import { herdrUnreliable, profileFor } from '../profiles/profile.ts';
 import { AGENT_ID_PATTERN, getAgent } from '../registry/agents.ts';
 import { getTeam, teamIdOf } from '../registry/teams.ts';
 import { isBareShellPane } from '../send/daemon.ts';
-import { RUNTIME_RULE as LEAD_REPORT_RULE } from '../send/endpoint-notice.ts';
-import { deliverTrigger, draftNote, TRIGGER_TAKEN_NOTE, type DeliverHost } from '../send/deliver.ts';
+import { IMPORTED_ALARM_RULE, RUNTIME_FROM, RUNTIME_RULE as LEAD_REPORT_RULE, writeRuntimeNotice } from '../send/endpoint-notice.ts';
+import { captureDraft, deliverTrigger, draftNote, TRIGGER_TAKEN_NOTE, type DeliverHost } from '../send/deliver.ts';
 import { appendHistory, readHistory, type HistoryEntry } from '../send/history.ts';
+import { lastResortStep } from '../send/steps.ts';
 import { dropMessage, readTriggerLine, socketWakeHint } from '../send/native.ts';
 import { logLine } from '../log.ts';
-import { deliverLeadTypedWake, pointerLine, type TypedWakeHost } from '../send/typed-wake.ts';
+import { clearLeftoverWake, deliverLeadTypedWake, isOwnWakeLine, pointerLine, type TypedWakeHost } from '../send/typed-wake.ts';
+import { isMainOrchestrator, LAST_RESORT_NOTE, lastResortRefusal, MAIN_PANE_CAP_REFUSAL, MAIN_PANE_CAP_WORDS, noteCapHeld, pushTriedAtOf, SEAT_BLOCKED_RULE, SEAT_STATUS_RULE, spendLastResort, STUCK_CHILD_RULE } from '../send/main-pane-fallback.ts';
+import { EVENT_THRESHOLDS } from '../policy/events.ts';
 import { DEFAULT_WATCH_WAKE_TRIES } from '../profiles/profile.ts';
 import {
   markWake as mark,
@@ -103,19 +108,28 @@ import { wakeTrigger, wakeWordsFor, type WakeWords } from '../send/wake.ts';
 import { DELIVERY_LEGS } from '../settings/inherit.ts';
 import { messageKeyState } from '../store/keys.ts';
 import { MailPass, STUCK_MARKER } from './mail-pass.ts';
-import { passPaneProcesses, passPaneScreen, passPaneScreenAsync, passPaneStatus, type RetryScene } from './retry.ts';
+import { notePassScreen, passPaneProcesses, passPaneScreen, passPaneScreenAsync, passPaneStatus, type RetryScene } from './retry.ts';
 import { climbUnreadLead } from './status-events.ts';
-import { attemptGate, incarnationOf, prepareAttemptAs, tokenText, type GateOutcome } from '../queue/wake-attempt.ts';
+import { attemptGate, incarnationOf, prepareAttemptAs, sentWakeLines, tokenText, type GateOutcome } from '../queue/wake-attempt.ts';
 import { deactivate, floorPass } from '../queue/floor.ts';
 import { clearStranded, noteReachedPointer, noteStrandedPointer, strandedSeats } from '../queue/stranded.ts';
-import { channelOfferGivenUp, channelOwnsSeat, channelUnproven, claudeAdapterRoot, overdueChannelRecords, resendPass, TYPED_REQUESTED } from '../queue/resend.ts';
+import { channelFlagDropped, channelOfferGivenUp, channelOwnsSeat, channelUnproven, claudeAdapterRoot, overdueChannelRecords, resendPass, TYPED_REQUESTED } from '../queue/resend.ts';
+import { noteChannelLossTold, observeChannel } from '../queue/channel-liveness.ts';
+import { listenerKeyOf } from '../comms/offer.ts';
 import { liveChannelCopy, noteAttemptOutcome, withdrawAttempt } from '../queue/handover.ts';
 import { liveFloorActors } from '../queue/floor-actors.ts';
 import { queuePlaceOf } from '../queue/append.ts';
-import { readState } from '../state.ts';
-import { typedPaneProof } from '../launch/identity.ts';
+import { readState, readStateShared } from '../state.ts';
+import { ownBoxText } from './own-box.ts';
+import { claimLimitWake, heldWakeRefusal, limitContextOf, limitStateOf, pastWall, refusalProbeOf, releaseLimitWake, wallOf } from '../quota/limit-reset.ts';
+import { accountQuotaHold, accountQuotaProbeDue, claimAccountQuotaProbe, quotaRefusalOf, quotaSeat, type AccountQuotaHold } from '../quota/account-hold.ts';
+import { wakeRefusalOf } from '../quota/wake-refusal.ts';
+import { endHold, firstHold, firstHoldOfPause, heldScreenKey, wakePauseOf, wakePauseWords, wakeScreenWords } from './wake-pause.ts';
+import { grokWakePaneProof, seatProcessVerdict, typedPaneProof } from '../launch/identity.ts';
 import { readScreen } from './screen.ts';
 import { seatDropDir, seatMailDirIn } from '../queue/mail-tree.ts';
+import { backoffMs } from '../queue/handover.ts';
+import { claimLineClear, settleLineClear, wakeHoldOf, wakeLimitOf, wakeLimitWords, wakeLinesPath, type WakeLimit } from './wake-limit.ts';
 import { liveRecordPath, seatFolderOf } from '../send/drop-folder.ts';
 
 /** The marker beside a message whose one wake line was typed (`src/send/wake-marker.ts` holds
@@ -149,6 +163,10 @@ function windowForSeat(window: UnreadWindow, seat: Seat): number {
  *  either way. */
 export type UnreadOptions = UnreadWindow & {
   noNudge?: boolean;
+  /** No key at all goes into any pane this pass (`--no-nudge`, a team hold): the housekeeping
+   *  that takes TeamCLI's own leftovers out is held too. `noNudge` alone (an unverified pace)
+   *  holds the wakes, not the housekeeping. */
+  keysHeld?: boolean;
   /** Seats this pass already rang with their message-display line: the ring and the unread wake
    *  now type the same line, so a seat rung this pass is not woken a second time. */
   rung?: ReadonlySet<string>;
@@ -180,23 +198,18 @@ export function wakeBackoffMs(tries: number): number {
   return Math.min(WAKE_TRY_BASE_MS * 2 ** Math.max(0, tries - 1), WAKE_TRY_MAX_MS);
 }
 
-/** The most typed wake lines the retry puts into one seat's pane in any hour. */
-export const WAKE_LINES_PER_HOUR = 6;
+export { wakeLinesPath };
 
-/** The dot-named record of the retry's typed lines beside a seat's mail: never read as a message. */
-export function wakeLinesPath(dropDir: string): string {
-  return join(dropDir, '.wake-lines.json');
-}
-
-/** The record as written: the instants of the typed lines, and the instant the cap last held a
- *  line back (`held`), when it did since the last typed line. */
-function wakeLinesOf(dropDir: string): { at: number[]; held: number | null } {
+/** The record as written: the instants of the typed lines, the instant the cap last held a line
+ *  back (`held`), when it did since the last typed line, and the mail the last line covered. */
+function wakeLinesOf(dropDir: string): { at: number[]; held: number | null; covered: string[] | null } {
   try {
-    const parsed = JSON.parse(readFileSync(wakeLinesPath(dropDir), 'utf8')) as { at?: unknown; held?: unknown };
+    const parsed = JSON.parse(readFileSync(wakeLinesPath(dropDir), 'utf8')) as { at?: unknown; held?: unknown; covered?: unknown };
     const at = Array.isArray(parsed.at) ? parsed.at.filter((one): one is number => typeof one === 'number' && Number.isFinite(one)) : [];
-    return { at, held: typeof parsed.held === 'number' && Number.isFinite(parsed.held) ? parsed.held : null };
+    const covered = Array.isArray(parsed.covered) ? parsed.covered.filter((one): one is string => typeof one === 'string') : null;
+    return { at, held: typeof parsed.held === 'number' && Number.isFinite(parsed.held) ? parsed.held : null, covered };
   } catch {
-    return { at: [], held: null };
+    return { at: [], held: null, covered: null };
   }
 }
 
@@ -209,12 +222,27 @@ function typedLinesWithinHour(dropDir: string, nowMs: number): number {
   return typedLinesOf(dropDir).filter((at) => at > nowMs - 60 * 60_000 && at <= nowMs).length;
 }
 
-/** Records one typed line, or (`held`) a line the cap held back; only the last hour is kept,
- *  and a typed line ends the hold. Best effort: an unwritable record only loosens the cap, or
- *  leaves the hold unsaid, and never blocks a wake. */
-function noteTypedLine(dropDir: string, nowMs: number, held = false): void {
-  const kept = typedLinesOf(dropDir).filter((at) => at > nowMs - 60 * 60_000 && at <= nowMs);
-  const record = held ? { at: kept, held: nowMs } : { at: [...kept, nowMs] };
+/** Whether a message is new since the last typed line, which names all mail unread when typed.
+ *  A record from before the line kept that list is read by time: mail later than its last line. */
+function newSinceLastLine(dropDir: string): (message: { id: string; ts: string }) => boolean {
+  const { at, covered } = wakeLinesOf(dropDir);
+  if (covered !== null) {
+    const seen = new Set(covered);
+    return (message) => !seen.has(message.id);
+  }
+  const last = at.length === 0 ? null : Math.max(...at);
+  return (message) => last === null || Date.parse(message.ts) > last;
+}
+
+/** Records one typed line and the mail it covered, or (`held`) a line the cap held back; only the
+ *  last hour is kept, and a typed line ends the hold. Best effort: an unwritable record only
+ *  loosens the cap, or leaves the hold unsaid, and never blocks a wake. */
+function noteTypedLine(dropDir: string, nowMs: number, held = false, covered: readonly string[] = [], limit?: WakeLimit): void {
+  const before = wakeLinesOf(dropDir);
+  const kept = before.at.filter((at) => at > nowMs - 60 * 60_000 && at <= nowMs);
+  const record = held
+    ? { at: kept, held: nowMs, ...(limit === undefined ? {} : { limit: limit.value, from: limit.from }), ...(before.covered === null ? {} : { covered: before.covered }) }
+    : { at: [...kept, nowMs], covered };
   try {
     writeFileSync(wakeLinesPath(dropDir), `${JSON.stringify(record)}\n`, { mode: 0o600 });
   } catch {
@@ -225,9 +253,8 @@ function noteTypedLine(dropDir: string, nowMs: number, held = false): void {
 /** The words the reports add when the hourly cap held this seat's wake line back within the last
  *  hour and no line was typed since; empty otherwise. The cap is a storm guard, never a silence. */
 function capHeldWords(dropDir: string, nowMs: number): string {
-  const held = wakeLinesOf(dropDir).held;
-  if (held === null || !(held > nowMs - 60 * 60_000 && held <= nowMs)) return '';
-  return `; the hourly cap of ${String(WAKE_LINES_PER_HOUR)} typed wake lines held a wake line back at ${new Date(held).toISOString()}`;
+  const hold = wakeHoldOf(dropDir, nowMs);
+  return hold === null ? '' : `; ${hold.words} held a wake line back at ${new Date(hold.at).toISOString()}`;
 }
 
 /** The first slow retry, once the profile's fast bound is spent; each later one doubles. */
@@ -241,10 +268,14 @@ const WAKE_SLOW_MAX_MS = 30 * 60_000;
 export const WAKE_SLOW_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
 
 /** The wait before the next attempt once `tries` attempts have failed under a fast bound of
- *  `fastTries`: the fast backoff inside the bound, then 5, 10, 20 and 30 minutes. */
-export function wakeRetryDelayMs(tries: number, fastTries: number): number {
-  if (tries < fastTries) return wakeBackoffMs(tries);
-  return Math.min(WAKE_SLOW_BASE_MS * 2 ** Math.max(0, tries - fastTries), WAKE_SLOW_MAX_MS);
+ *  `fastTries`: the fast backoff inside the bound, then 5, 10, 20 and 30 minutes. Once an attempt
+ *  put a key into the pane (`keyLanded`), which can cost the seat a turn, the wait is at least the
+ *  re-send backoff (1, 2, 4, 8 minutes, capped at 30), whatever the wake limit says. */
+export function wakeRetryDelayMs(tries: number, fastTries: number, keyLanded = false): number {
+  const ladder = tries < fastTries
+    ? wakeBackoffMs(tries)
+    : Math.min(WAKE_SLOW_BASE_MS * 2 ** Math.max(0, tries - fastTries), WAKE_SLOW_MAX_MS);
+  return keyLanded ? Math.max(ladder, backoffMs(tries)) : ladder;
 }
 
 /** The typed wake ledger, when it can be read; null when the message has had no typed wake
@@ -417,15 +448,16 @@ function leadWakeHost(scene: RetryScene, pane: string): TypedWakeHost {
 }
 
 /** The watch's sources as the delivery sees one pane. */
-function hostOf(scene: RetryScene, pane: string): DeliverHost {
+function hostOf(scene: RetryScene, seat: Seat, home: string): DeliverHost {
+  const canWake = () => accountQuotaHold(home, quotaSeat(scene.root, scene.session, seat), scene.now.getTime()) === undefined;
   return {
-    typeText: (id, text) => scene.sources.typeText(id, text, scene.session),
-    pressEnter: (id) => scene.sources.pressEnter(id, scene.session),
+    typeText: (id, text) => canWake() && scene.sources.typeText(id, text, scene.session),
+    pressEnter: (id) => canWake() && scene.sources.pressEnter(id, scene.session),
     status: (id) => scene.sources.status(id, scene.session),
     wait: (ms) => scene.sources.sleep(ms),
     readAnsi: (id) => scene.sources.screen(id, scene.session),
     ...(scene.sources.sendKey
-      ? { sendKey: (id: string, key: string) => scene.sources.sendKey!(id, key, scene.session) }
+      ? { sendKey: (id: string, key: string) => canWake() && scene.sources.sendKey!(id, key, scene.session) }
       : {}),
   };
 }
@@ -475,6 +507,34 @@ function dueForWake(
   const next = Date.parse(ledger.next_at);
   if (Number.isFinite(next) && nowMs < next) return false;
   return true;
+}
+
+/**
+ * How long a word that the seat is busy (its presence, or the terminal host's status) may keep
+ * the typed pointer from a stamped message nobody acknowledged. Such a word can stand for hours
+ * after the turn it described, with the pane at an empty prompt. Past this bound the pane's own
+ * screen decides: only a screen that reads as an empty idle prompt takes the pointer, through
+ * the same guarded typed wake (two idle reads before any key), so a running turn or a draft in
+ * the box still takes none. Five minutes keeps a normal turn free of keys and is the same span
+ * after which a lead's parent is told of a missing receipt.
+ */
+export const UNACKED_BUSY_WORD_MS = 5 * 60_000;
+
+/**
+ * Whether a seat a busy word holds has a stamped message past that bound and a pane that reads as
+ * an empty idle prompt. Read before any reservation, so a held seat whose screen is busy records
+ * no attempt at all.
+ */
+async function unackedPastBusyWord(scene: RetryScene, seat: Seat, mail: MailPass, home: string, nowMs: number): Promise<boolean> {
+  if (!claudeAdapterRoot(seat.cli, scene.root, home, seat.webhook !== undefined)) return false;
+  const dropDir = seatMailDirIn(scene.dir, scene.session, seat.name);
+  const past = mail.unread(seat.name).some((one) => nowMs - Date.parse(one.ts) >= UNACKED_BUSY_WORD_MS && stampedRecord(dropDir, one.id, mail));
+  if (!past) return false;
+  const agents = scene.live.agents.filter((agent) => agent.name === seat.name);
+  const pane = agents.length === 1 ? agents[0]?.pane : undefined;
+  if (pane === undefined || pane === scene.ownPane) return false;
+  const screen = await passPaneScreenAsync(scene, pane);
+  return screen !== null && readScreen(seat.cli, screen).kind === 'idle';
 }
 
 /**
@@ -843,6 +903,13 @@ async function resendStampedDrops(scene: RetryScene, seat: Seat, key: KeyObject,
   const legs = scene.eventLegs?.(seat.name);
   const dropDir = seatMailDirIn(scene.dir, scene.session, seat.name);
   const context: StatusContext = { to: seat.name, root: scene.root, session: scene.session, lead: scene.team.orchestrator };
+  // A zero-key refusal withdraws the offer so it does not spend the reoffer budget. Respect
+  // the typed retry's separate backoff before reserving another offer for that message.
+  const admit = (_folder: string, id: string, at: number): boolean => {
+    if (scene.mail?.includes(seat.name, id) === false) return false;
+    const next = Date.parse(wakeTryOf(dropDir, id)?.next_at ?? '');
+    return !Number.isFinite(next) || at >= next;
+  };
   // The Claude adapter (§2.1, §2.4): on an active root a claude-code seat's attempt is the channel
   // push while its channel is proven (its channel server offers then), and otherwise the typed
   // pointer, which this pass's guarded typed wake types. No walk is asked.
@@ -856,11 +923,14 @@ async function resendStampedDrops(scene: RetryScene, seat: Seat, key: KeyObject,
     // overdue is still owed a pointer until it settles, whatever proves the channel since.
     let only: ReadonlySet<string> | undefined;
     if (!unproven()) {
-      const overdue = overdueChannelRecords({ dropDir, context, key, nowMs, givenUp: true });
+      const overdue = overdueChannelRecords({
+        dropDir, context, key, nowMs, givenUp: true,
+        includes: (id) => scene.mail?.includes(seat.name, id) !== false,
+      });
       if (overdue === 'unreadable' || overdue.size === 0) return requested;
       only = new Set(overdue.keys());
     }
-    const results = await resendPass({ dropDir, context, key, agentsDir: scene.dir, unproven, ...(only === undefined ? {} : { only }) }, nowMs, async (id) => {
+    const results = await resendPass({ dropDir, context, key, agentsDir: scene.dir, admit, unproven, ...(only === undefined ? {} : { only }) }, nowMs, async (id) => {
       release(wakePath(dropDir, id));
       return TYPED_REQUESTED;
     }, 'watch');
@@ -868,7 +938,7 @@ async function resendStampedDrops(scene: RetryScene, seat: Seat, key: KeyObject,
     return requested;
   }
   if (channelOwnsSeat({ dropDir, root: scene.root, session: scene.session, seat: seat.name, walkTakesChannel: legs?.channel === true })) return requested;
-  const results = await resendPass({ dropDir, context, key, agentsDir: scene.dir }, nowMs, (id) => resend(seat, dropDir, id, () => {
+  const results = await resendPass({ dropDir, context, key, agentsDir: scene.dir, admit }, nowMs, (id) => resend(seat, dropDir, id, () => {
     // The pointer wake's single-writer marker belongs to the scheduler's attempt for a stamped
     // record: the earlier attempt's marker is let go, so this attempt's wake can reserve it.
     release(wakePath(dropDir, id));
@@ -878,6 +948,11 @@ async function resendStampedDrops(scene: RetryScene, seat: Seat, key: KeyObject,
     if (one.via === TYPED_REQUESTED) {
       // Not a re-send yet: this pass's typed wake records it once the pointer is typed.
       requested.set(one.id, one.attempt);
+      continue;
+    }
+    // No leg took it and no copy went out: nothing was offered, so the line does not say it was.
+    if (one.via === null && one.copy === null) {
+      scene.say(`${seat.name}: message ${one.id} is not acknowledged; nothing was offered this pass (no route took it)`, false);
       continue;
     }
     const carried = one.copy === null ? 'no copy was carried' : `delivery ${String(one.copy)}`;
@@ -898,16 +973,420 @@ async function resendStampedDrops(scene: RetryScene, seat: Seat, key: KeyObject,
  * nothing is typed and the message stays due. A source set that binds no owner reader (a test
  * host) keeps today's path.
  */
-function paneStillSeats(scene: RetryScene, seatName: string, pane: string, conversationFallback = false, refused?: (why: string) => void): boolean {
+function paneStillSeats(scene: RetryScene, seatName: string, pane: string, proofMode: boolean | 'anchored' = false, refused?: (why: string) => void): boolean {
   const owner = scene.sources.keyOwner;
   if (owner === undefined) return true;
   try {
-    const proof = typedPaneProof(readState(scene.dir).sessions[scene.session]?.seats[seatName], seatName, pane, scene.session, owner, conversationFallback);
+    const proof = typedPaneProof(readState(scene.dir).sessions[scene.session]?.seats[seatName], seatName, pane, scene.session, owner, proofMode);
     if (!proof.ok) refused?.(proof.why);
     return proof.ok;
   } catch {
     refused?.('the recorded pane identity cannot be read');
     return false;
+  }
+}
+
+/** The terminal host's own agent list, read fresh, names exactly this seat on exactly this pane,
+ *  and the seat on no other pane. */
+function paneNamesSeat(scene: RetryScene, seatName: string, pane: string): boolean {
+  const owner = scene.sources.keyOwner;
+  if (owner === undefined) return true;
+  try {
+    const agents = owner.agents(scene.session);
+    if (agents === null) return false;
+    const onPane = agents.filter((agent) => agent.pane === pane);
+    return onPane.length === 1 && onPane[0]?.name === seatName && agents.filter((agent) => agent.name === seatName).length === 1;
+  } catch {
+    return false;
+  }
+}
+
+/** The seat's recorded pane, listed unnamed (or under this seat's name) and named for no other
+ *  seat, still runs the very process the seat's launch recorded: its recorded shell, and its
+ *  recorded CLI pids at their recorded births. The proof a pane that lost its host name still
+ *  gives; no conversation id is read. */
+function paneRunsRecordedLaunch(scene: RetryScene, seatName: string, pane: string): boolean {
+  const owner = scene.sources.keyOwner;
+  if (owner === undefined) return true;
+  try {
+    const held = readState(scene.dir).sessions[scene.session]?.seats[seatName];
+    if (held?.pane !== pane || held.launched === undefined) return false;
+    const agents = owner.agents(scene.session);
+    if (agents === null) return false;
+    const onPane = agents.filter((agent) => agent.pane === pane);
+    // The live owner reading spells an unnamed pane `''` (src/commands/watch.ts `keyOwner`), the
+    // pass's own list `null`: both are no name. Seen 2026-11-28: the `''` read as another name,
+    // and tester-codex's clear was refused although its own launch still ran there.
+    const nameOnPane = onPane[0]?.name;
+    const unnamed = nameOnPane === null || nameOnPane === undefined || nameOnPane === '';
+    if (onPane.length !== 1 || (!unnamed && nameOnPane !== seatName)) return false;
+    if (agents.some((agent) => agent.name === seatName && agent.pane !== pane)) return false;
+    const processes = owner.processes(pane, scene.session);
+    if (processes === null || seatProcessVerdict(held.launched, processes) !== 'same') return false;
+    if (held.pane_shell_start !== undefined && owner.processStart(processes.shell) !== held.pane_shell_start) return false;
+    const starts = held.launched.cli_start;
+    if (starts === undefined || starts.length !== held.launched.cli.length) return false;
+    return held.launched.cli.every((pid, at) => !processes.foreground.includes(pid) || owner.processStart(pid) === starts[at]);
+  } catch {
+    return false;
+  }
+}
+
+/** Fallback screen reads the housekeeping may add to one pass for panes the pass did not read. */
+const HOUSEKEEPING_READS = 2;
+
+/**
+ * TeamCLI's own leftovers, taken out of every seat's box at the start of the unread pass: the
+ * exit text a typed stop left, or an own wake line. Housekeeping, not a wake: it does not wait for
+ * mail being due, a resume, a presence reading, a live typed route or a verified pace. Seen live on
+ * 2026-11-28: every md3io GPT seat held weeks-old mail too old to be retried, so the clear behind
+ * the wake path was never reached, and a paused team's seats were never reached either. Only an
+ * idle or done seat is looked at; a pane the pass did not read gets at most `HOUSEKEEPING_READS`
+ * fallback reads, inside the pass's own read budget.
+ */
+export async function clearOwnLeftovers(scene: RetryScene, home: string): Promise<void> {
+  let reads = 0;
+  let records: Record<string, { pane?: string }> | null | undefined;
+  const recordOf = (name: string): { pane?: string } | undefined => {
+    if (records === undefined) {
+      try {
+        records = readState(scene.dir).sessions[scene.session]?.seats ?? null;
+      } catch {
+        records = null;
+      }
+    }
+    return records?.[name];
+  };
+  for (const seat of scene.team.seats) {
+    if (scene.yieldTurn !== undefined) await scene.yieldTurn();
+    if (scene.stopping?.() === true) return;
+    if (seat.human === true || seat.stopped === true || isMainOrchestrator(scene.team, seat.name)
+      || accountQuotaHold(home, quotaSeat(scene.root, scene.session, seat), scene.now.getTime()) !== undefined) continue;
+    const agents = scene.live.agents.filter((agent) => agent.name === seat.name);
+    // A pane the host restored without its name (status: `wrong name`) is still the seat's on its
+    // recorded pane: the host lists it unnamed there, and the key fence proves the launch's own
+    // process still runs in it (`paneRunsRecordedLaunch`).
+    const recordedPane = agents.length === 0 ? recordOf(seat.name)?.pane : undefined;
+    const unnamed = recordedPane === undefined ? [] : scene.live.agents.filter((agent) => agent.pane === recordedPane && (agent.name === null || agent.name === undefined));
+    const agent = agents.length === 1 ? agents[0] : unnamed.length === 1 ? unnamed[0] : undefined;
+    if (agent === undefined || agent.pane === scene.ownPane) continue;
+    // The pass's own agent list word: a housekeeping look asks the host nothing more.
+    if (agent.status !== 'idle' && agent.status !== 'done') continue;
+    let screen: string | null;
+    if (agent.pane in scene.live.screens) screen = scene.live.screens[agent.pane] ?? null;
+    else if (scene.live.processes === undefined && scene.sources.screenAsync === undefined) {
+      // A direct scene with no snapshot: one read, kept for the rest of the pass to see.
+      screen = scene.sources.screen(agent.pane, scene.session);
+      notePassScreen(scene, agent.pane, screen);
+    } else {
+      if (reads >= HOUSEKEEPING_READS) continue;
+      reads += 1;
+      screen = await passPaneScreenAsync(scene, agent.pane);
+    }
+    if (screen === null) continue;
+    const dropDir = seatMailDirIn(scene.dir, scene.session, seat.name);
+    const adapterSeat = claudeAdapterRoot(seat.cli, scene.root, home, seat.webhook !== undefined);
+    // An own wake line is left to the wake below when mail may wait: it takes the line out and
+    // types nothing over it this pass. The exit text never waits.
+    const mailWaits = scene.mail === undefined || scene.mail.partial(seat.name) || scene.mail.unread(seat.name).length > 0;
+    await clearLeftoverExit(scene, seat, dropDir, adapterSeat, mailWaits, home, screen, agent.pane);
+  }
+}
+
+/**
+ * The exit text a stop typed and never confirmed — `/exit` under Codex's slash popup, from
+ * 2026-11-22 until stops stopped typing (src/launch/stop-signal.ts) — still sitting in a seat's box.
+ * Only a box that holds exactly the profile's exit text and nothing else is touched: a person's
+ * draft, or any other text, is left. The profile's clear keys are pressed once (the one-clear
+ * record beside the seat's mail), under the seat lock and the per-key pane proof, and the outcome
+ * is logged once. A person's pane and the main orchestrator's are never keyed.
+ */
+async function clearLeftoverExit(scene: RetryScene, seat: Seat, dropDir: string, adapterSeat: boolean, mailWaits: boolean, home: string, read?: string | null, onPane?: string): Promise<void> {
+  if (seat.human === true || isMainOrchestrator(scene.team, seat.name)) return;
+  const agents = scene.live.agents.filter((agent) => agent.name === seat.name);
+  const pane = onPane ?? (agents.length === 1 ? agents[0]?.pane : undefined);
+  if (pane === undefined || pane === scene.ownPane) return;
+  const screen = read === undefined ? passPaneScreen(scene, pane) : read;
+  if (screen === null || readScreen(seat.cli, screen).kind !== 'unsent') return;
+  // The exit text always; an own wake line only when no mail waits, since the wake below takes
+  // its own leftover out before typing again. A rules line is left for its launch to report.
+  const recorded = (): string[] => sentWakeLines({ root: scene.root, session: scene.session, seat: seat.name, incarnation: seatIncarnation(scene.dir, scene.session, seat.name, pane) }, home)
+    .map((line) => line.replace(/ \[w:[0-9a-f]{4}\]$/, ''));
+  const own = ownBoxText(seat.cli, seat.name, screen, recorded);
+  if (own === null || own.kind === 'rules' || (own.kind === 'wake' && mailWaits)) return;
+  const exit = own.text;
+  const lock = acquireSeatLock(scene.dir, scene.session, seat.name);
+  if (!('release' in lock)) return;
+  try {
+    // The one-clear record lives beside the seat's mail; a seat that never had mail has no folder.
+    try {
+      mkdirSync(dropDir, { recursive: true, mode: 0o700 });
+    } catch {
+      return;
+    }
+    // The pane must still be the seat's before each key: the launch proof, or — for a pane the
+    // terminal host restored, whose pids the record no longer names — the host's own agent list
+    // naming exactly this seat on exactly this pane. The box holds only TeamCLI's text either way.
+    let refusedWhy: string | null = null;
+    const clearing = {
+      beforeEachKey: () => paneStillSeats(scene, seat.name, pane, adapterSeat, (why) => { refusedWhy = why; })
+        || paneNamesSeat(scene, seat.name, pane)
+        || paneRunsRecordedLaunch(scene, seat.name, pane),
+      claim: (one: string) => claimLineClear(dropDir, one),
+      // The CLI's own frame may leave empty rows in the box under the line (Codex 6.1).
+      emptyRows: true as const,
+      // The exit text goes out with the profile's `exit_clear` key, once per character.
+      exitClear: true as const,
+    };
+    const cleared = scene.sources.clearWakeLine !== undefined
+      ? await scene.sources.clearWakeLine(pane, seat.cli, scene.session, [exit], clearing)
+      : await clearLeftoverWake(leadWakeHost(scene, pane), pane, seat.cli, [exit], clearing);
+    if (cleared === null || cleared.repeat === true) return;
+    // A line taken out, or no key reached the pane: the clear is given back for a later leftover.
+    if (cleared.removed || !cleared.pressed) settleLineClear(dropDir);
+    // A refused key is said once while it lasts, never each pass and never silently.
+    if (!cleared.pressed) {
+      const why = refusedWhy ?? cleared.note;
+      if (firstHold(dropDir, `own-clear-refused:${why}`, '.own-clear-refused.json')) {
+        logLine(join(scene.root, '.agents'), 'watch', seat.name, `its box holds TeamCLI's own ${own.kind === 'exit' ? `exit text (${exit})` : 'wake line'}; the clear was refused: ${why}`, scene.now);
+      }
+      return;
+    }
+    const what = own.kind === 'exit'
+      ? `its box held this CLI's exit text (${exit}), left by an earlier typed stop: ${cleared.note}`
+      : `its box held TeamCLI's own wake line, not submitted: ${cleared.note}`;
+    // One line, under the seat: the watch's own echo of it would log the same clear twice.
+    logLine(join(scene.root, '.agents'), 'watch', seat.name, what, scene.now);
+  } finally {
+    lock.release();
+  }
+}
+
+/**
+ * The last-resort pointer into the main orchestrator's pane (src/send/main-pane-fallback.ts): the
+ * oldest unread message that passes the shared check gets one line, naming how many wait. The
+ * check runs on the pass's screen, again under the seat lock on a fresh read, and the typed walk
+ * then takes its own two idle reads with `emptyBoxOnly`. The attempt is spent before the first key
+ * and goes into the history, so `team trace` shows it whatever the walk did.
+ */
+async function offerLastResortPointer(
+  scene: RetryScene,
+  seat: Seat,
+  dropDir: string,
+  context: StatusContext,
+  candidates: readonly { id: string; ts: string }[],
+  nowMs: number,
+  home: string,
+  linesNow: () => Map<string, HistoryEntry>,
+): Promise<void> {
+  const wake = scene.sources.typedWake;
+  if (wake === undefined || candidates.length === 0) return;
+  const agents = scene.live.agents.filter((agent) => agent.name === seat.name);
+  const found = agents.length === 1 ? agents[0] : undefined;
+  const pane = found?.pane === scene.ownPane ? undefined : found?.pane;
+  if (pane === undefined) return;
+  const status = passPaneStatus(scene, pane, found?.status);
+  if (status !== 'idle' && status !== 'done') return;
+  const screen = await passPaneScreenAsync(scene, pane);
+  const refusalOf = (id: string, read: string | null): string | null => lastResortRefusal({
+    cli: seat.cli, dropDir, id, screen: read, pushTriedAt: pushTriedAtOf(linesNow().get(id)), nowMs,
+  });
+  const oldest = [...candidates].sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0))
+    // A seat-status notice reaches the main orchestrator through its channel only: it earns no
+    // line, and does not stand in the way of the mail behind it.
+    .find((one) => refusalOf(one.id, screen) === null && payloadOf(dropDir, one.id, home)?.rule !== SEAT_STATUS_RULE);
+  if (oldest === undefined) {
+    // The cap alone held a line back (every other condition held): said once per message in the
+    // team log, with where the cap comes from, as the other wake limits say theirs.
+    const held = [...candidates].sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0))
+      .find((one) => refusalOf(one.id, screen) === MAIN_PANE_CAP_REFUSAL && payloadOf(dropDir, one.id, home)?.rule !== SEAT_STATUS_RULE);
+    if (held !== undefined && noteCapHeld(dropDir, held.id, nowMs)) {
+      logLine(join(scene.root, '.agents'), 'watch', seat.name, `${MAIN_PANE_CAP_WORDS} held a last-resort pointer back for message ${held.id}`, scene.now);
+    }
+    return;
+  }
+  const lock = acquireSeatLock(scene.dir, scene.session, seat.name);
+  if (!('release' in lock)) return;
+  try {
+    if (isBareShellPane(scene.dir, scene.session, seat.name, passPaneProcesses(scene, pane))) return;
+    const waiting = scene.mail?.freshUnread(dropDir, context) ?? listUnread(dropDir, context, home);
+    if (!waiting.some((one) => one.id === oldest.id)) return;
+    const fresh = scene.sources.screen(pane, scene.session);
+    if (refusalOf(oldest.id, fresh) !== null) return;
+    const payload = payloadOf(dropDir, oldest.id, home);
+    if (payload === null) return;
+    const line = pointerLine(waiting.length, seat.name, typedWakeMaxFor(seat.cli));
+    if (line === null) return;
+    let spent = false;
+    const started = Date.now();
+    const typed = await wake(pane, line, seat.cli, scene.session, {
+      emptyBoxOnly: true,
+      beforeEachKey: () => accountQuotaHold(home, quotaSeat(scene.root, scene.session, seat), nowMs) === undefined
+        && paneStillSeats(scene, seat.name, pane, seat.cli === 'claude-code'),
+      beforeFirstKey: () => (spent = spendLastResort(dropDir, oldest.id, scene.now.getTime())),
+      reportLine: true,
+    });
+    if (!spent) return;
+    appendHistory(scene.team.project, scene.root, home, {
+      ts: scene.now.toISOString(),
+      from: payload.from,
+      to: seat.name,
+      body: payload.body,
+      id: oldest.id,
+      thread: payload.thread,
+      outcome: typed.delivered ? 'delivered (typed wake)' : 'unreachable',
+      note: `${LAST_RESORT_NOTE}; ${typed.reason}`,
+      via: 'typed',
+    });
+    // `team trace` reads the event log once a message has a staged step: the pointer is a step
+    // there too. Best effort: a step that cannot be filed never undoes the line.
+    lastResortStep(
+      {
+        store: { project: scene.team.project, root: scene.root, home },
+        id: oldest.id,
+        session: scene.session,
+        from: payload.from,
+        to: seat.name,
+        ...(payload.thread === undefined ? {} : { thread: payload.thread }),
+        ts: scene.now.toISOString(),
+      },
+      { outcome: typed.delivered ? 'delivered (typed wake)' : 'unreachable', ms: Date.now() - started, reason: `${LAST_RESORT_NOTE}; ${typed.reason}` },
+    );
+    scene.say(`${seat.name}: a message from ${payload.from} stayed unconfirmed on its push; one last-resort pointer ${typed.delivered ? 'was delivered' : `did not land (${typed.reason})`}`, false);
+  } finally {
+    lock.release();
+  }
+}
+
+/**
+ * One liveness reading of the seat's channel (src/queue/channel-liveness.ts), on an active root:
+ * it withdraws a channel whose pushes went unanswered on an idle seat, and restores one that a
+ * proving ack answered. Each loss is told once: a seat's to its lead, a lead's to the entity's
+ * main orchestrator. The main orchestrator's own loss has nobody above it, so it is logged and
+ * `team doctor` names it. A reading never stops the pass.
+ */
+async function tendChannelLiveness(scene: RetryScene, seat: Seat, key: KeyObject, nowMs: number, home: string): Promise<void> {
+  try {
+    if (!claudeAdapterRoot(seat.cli, scene.root, home, seat.webhook !== undefined) || !floorActive(scene.root, home)) return;
+    const dropDir = seatMailDirIn(scene.dir, scene.session, seat.name);
+    const live = inboxLive(dropDir, scene.root, scene.session, seat.name);
+    if (!live.live || live.listener.channel !== true || (live.listener.level ?? 0) < ACTOR_LEVEL) return;
+    if (channelFlagDropped(scene.root, scene.session, seat.name)) return;
+    const listenerKey = listenerKeyOf(live.listener);
+    const agents = scene.live.agents.filter((agent) => agent.name === seat.name);
+    const agent = agents.length === 1 ? agents[0] : undefined;
+    const pane = agent?.pane;
+    const word = pane === undefined ? undefined : passPaneStatus(scene, pane, agent?.status);
+    const statusIdle = scene.nativeHeld?.has(seat.name) !== true && (word === 'idle' || word === 'done');
+    const step = await observeChannel({
+      dropDir, listenerKey, nowMs, statusIdle,
+      binding: { root: scene.root, session: scene.session, seat: seat.name, key },
+      screenIdle: async () => {
+        if (pane === undefined) return false;
+        const screen = await passPaneScreenAsync(scene, pane);
+        return screen !== null && readScreen(seat.cli, screen).kind === 'idle';
+      },
+    });
+    if (step.kind === 'restored') scene.say(`${seat.name}: an acknowledged offer restored its channel`, false);
+    if (step.kind !== 'withdrawn' || step.told) return;
+    const body = `${seat.name}: its channel is not proven: pushed messages went unacknowledged while it sat idle at an empty prompt. Messages now go by typed pointer; an acknowledged offer restores the channel, and \`team restart ${seat.name}\` gives it a new one.`;
+    const lead = scene.team.orchestrator;
+    let told = true;
+    if (seat.name === lead) {
+      climbUnreadLead({
+        home, root: scene.root, project: scene.team.project, seat: seat.name,
+        episode: `channel${createHash('sha256').update(step.id).digest('hex').slice(0, 24)}`,
+        why: body, at: scene.now.toISOString(),
+        ...(scene.deliverClimb === undefined ? {} : { deliver: scene.deliverClimb }),
+      });
+    } else if (lead !== '') {
+      const hex = createHash('sha256').update(`channel-lost\0${scene.root}\0${scene.session}\0${seat.name}\0${step.id}`).digest('hex');
+      const id = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+      told = writeRuntimeNotice({ home, root: scene.root, session: scene.session, lead, id, body, at: scene.now.toISOString() }).ok;
+    }
+    scene.say(body, false);
+    if (told) noteChannelLossTold(dropDir, listenerKey);
+  } catch {
+    // The next pass reads it again.
+  }
+}
+
+/**
+ * A root rolled back to dark has lost at-least-once delivery until the owner activates it again,
+ * and a hosted watch has no desktop notice, so the log line alone reached nobody. The rollback goes
+ * to the team's lead as a notice in its inbox and climbs to the entity's orchestrator (or its alarm
+ * outbox), once per activation: both ids are derived from the root and the activation it ended.
+ * A write that fails is not retried; the log line stands.
+ */
+function tellFloorDark(scene: RetryScene, home: string, body: string, activatedAt: string): void {
+  try {
+    const lead = scene.team.orchestrator;
+    const hex = createHash('sha256').update(`floor-dark\0${scene.root}\0${scene.session}\0${activatedAt}`).digest('hex');
+    const at = scene.now.toISOString();
+    if (lead !== '') {
+      const id = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+      writeRuntimeNotice({ home, root: scene.root, session: scene.session, lead, id, body, at });
+    }
+    climbUnreadLead({
+      home, root: scene.root, project: scene.team.project, seat: lead === '' ? 'team' : lead,
+      episode: hex.slice(0, 24), why: body, at, idPrefix: 'evt-floor-dark',
+      ...(scene.deliverClimb === undefined ? {} : { deliver: scene.deliverClimb }),
+    });
+  } catch {
+    // The log line above stands; the next activation's rollback is told again.
+  }
+}
+
+/** A held seat takes at most one probe on its permitted pointer route, with the same pane lock
+ * and proof as a normal pointer. Its signed mail stays pending until the seat reads it. */
+async function probeHeldSeat(
+  scene: RetryScene, seat: Seat, hold: { account: AccountQuotaHold } | { refusal: NonNullable<ReturnType<typeof heldWakeRefusal>> },
+  mail: MailPass, home: string, now: number,
+): Promise<void> {
+  const wake = scene.sources.typedWake;
+  const pointerPermitted = (): boolean => scene.eventLegs?.(seat.name)?.pointer !== false;
+  if (wake === undefined || seat.watchWake === false || isMainOrchestrator(scene.team, seat.name)
+    || !pointerPermitted() || mail.unread(seat.name).length === 0) return;
+  const agents = scene.live.agents.filter((agent) => agent.name === seat.name);
+  const pane = agents.length === 1 ? agents[0]?.pane : undefined;
+  if (pane === undefined || pane === scene.ownPane) return;
+  const shown = await passPaneScreenAsync(scene, pane);
+  if (shown === null) return;
+  const scope = quotaSeat(scene.root, scene.session, seat);
+  const screen = readScreen(seat.cli, shown);
+  const refusal = wakeRefusalOf(screen);
+  const seatProbe = 'refusal' in hold
+    ? refusalProbeOf(hold.refusal, limitContextOf(scene.dir, scene.session, seat.name, now, seat.vendor), screen)
+    : null;
+  if ('refusal' in hold && seatProbe === null) return;
+  const past = seatProbe?.override ?? (refusal?.quota === true ? { refusal } : undefined);
+  if (readScreen(seat.cli, past === undefined ? shown : pastWall(seat.cli, shown, past)).kind !== 'idle') return;
+  const lock = acquireSeatLock(scene.dir, scene.session, seat.name);
+  if (!('release' in lock)) return;
+  try {
+    if (isBareShellPane(scene.dir, scene.session, seat.name, passPaneProcesses(scene, pane))) return;
+    const dropDir = seatMailDirIn(scene.dir, scene.session, seat.name);
+    const waiting = mail.freshUnread(dropDir, { to: seat.name, root: scene.root, session: scene.session, lead: scene.team.orchestrator });
+    if (waiting.length === 0) return;
+    const line = pointerLine(waiting.length, seat.name, typedWakeMaxFor(seat.cli));
+    if (line === null) return;
+    let spent = false;
+    const result = await wake(pane, line, seat.cli, scene.session, {
+      ...(past === undefined ? {} : { past }),
+      emptyBoxOnly: true,
+      beforeEachKey: () => accountQuotaHold(home, scope, now)?.since === ('account' in hold ? hold.account.since : undefined)
+        && pointerPermitted() && paneStillSeats(scene, seat.name, pane, seat.cli === 'claude-code'),
+      beforeFirstKey: () => {
+        if ('account' in hold) return claimAccountQuotaProbe(home, scope, hold.account.since, now);
+        const held = quotaRefusalOf(home, scope, heldWakeRefusal(scene.dir, scene.session, seat.name));
+        if (seatProbe === null || held?.launch !== hold.refusal.launch || held.since !== hold.refusal.since || held.key !== hold.refusal.key) return false;
+        spent = claimLimitWake(dropDir, seatProbe.wall, now, seatProbe.renewAfter);
+        return spent;
+      },
+    });
+    if (spent && !result.typed && result.tries === 0) releaseLimitWake(dropDir);
+  } finally {
+    lock.release();
   }
 }
 
@@ -925,8 +1404,12 @@ function paneStillSeats(scene: RetryScene, seatName: string, pane: string, conve
  * was not spends nothing and is tried again while its messages are inside the window.
  */
 export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions): Promise<void> {
+  if (!scene.live.running) return;
   const home = scene.home;
   if (home === undefined) return;
+  // Housekeeping first: a watch that types nothing at all (`--no-nudge`, a team hold) presses no
+  // key either; every other pass takes TeamCLI's own leftovers out, wakes or none.
+  if (options.keysHeld !== true) await clearOwnLeftovers(scene, home);
   if (options.noNudge === true) return;
   const pendingOwned = options.heldDropRetry !== false;
   const key = messageKeyState(home);
@@ -940,9 +1423,17 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
   let words: WakeWords | undefined;
   const wordsNow = (): WakeWords => (words ??= wakeWordsFor(home, { root: scene.root, session: scene.session, team: scene.team }, scene.now));
   catchUpBlockedSeatEvents(scene, home);
-  // The activation floor (rfc-event-comms §3, E6): the hosted watch runs the root's floor pass —
-  // activation once every live actor is at the floor, and the legacy-actor watch after it.
-  floorPass(scene.root, home, scene.now.getTime(), () => liveFloorActors(scene.root, home), null);
+  // The activation floor (rfc-event-comms §3, E6): the hosted watch runs the root's floor pass, the
+  // legacy-actor watch on an active root. It never activates a root; `team queues activate` does.
+  // A pass that rolls an active root back to dark (an actor below the floor, or actors that cannot
+  // be read) is told as the stranded rollback below is: the log alone reaches nobody.
+  const floorBefore = floorState(scene.root, home);
+  const floorAfter = floorPass(scene.root, home, scene.now.getTime(), () => liveFloorActors(scene.root, home), null);
+  if (floorBefore.kind === 'active' && floorAfter.kind === 'dark') {
+    const body = 'the root was rolled back to dark by the floor check: the daemon reported a level below the floor, or its state stayed unreadable for 90 s; dark delivery applies until the owner runs `team queues activate` again once `team queues status` shows the daemon at the floor';
+    scene.say(body, true);
+    tellFloorDark(scene, home, body, String(floorBefore.at));
+  }
   // The net under the restart rebind (src/queue/stranded.ts): a seat whose typed pointer the pane
   // ownership proof has kept refusing is reached by nothing on an active root, and by dark
   // delivery once the root is rolled back. The rollback is said, never silent.
@@ -954,7 +1445,9 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     const rolled = deactivate(scene.root, home, { expectAt: floorNow.at });
     if (rolled.kind === 'dark') {
       clearStranded(scene.root);
-      scene.say(`the root was rolled back to dark: its typed pointers kept failing the pane ownership proof for ${names}; dark delivery reaches them again; activate it again once \`team doctor\` shows them proven`, true);
+      const body = `the root was rolled back to dark: its typed pointers kept failing the pane ownership proof for ${names}; dark delivery reaches them again; activate it again once \`team doctor\` shows them proven`;
+      scene.say(body, true);
+      tellFloorDark(scene, home, body, String(floorNow.at));
     } else if (rolled.kind === 'superseded') {
       clearStranded(scene.root);
     } else {
@@ -979,13 +1472,43 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     settleRequested = null;
     await settle?.();
   };
+  // The project's pause records, read once for the pass and only when a seat reaches the check.
+  // A state that cannot be read holds nothing: the pause is a narrowing, never a new way to fail.
+  let pauses: ReturnType<typeof readStateShared> | null | undefined;
+  const pauseState = (): ReturnType<typeof readStateShared> | null => {
+    if (pauses !== undefined) return pauses;
+    try {
+      pauses = readStateShared(scene.dir);
+    } catch {
+      pauses = null;
+    }
+    return pauses;
+  };
   for (const seat of scene.team.seats) {
     await settleNow();
+    if (scene.yieldTurn !== undefined) await scene.yieldTurn();
+    if (scene.stopping?.() === true) return;
     // A person's drop is read by a person, and nothing is typed into a human's pane.
     if (seat.human === true) continue;
     // A stopped seat keeps its unread messages until its next start; a stale pane sighting does
     // not turn a stopped roster entry into an invitation to wake it.
     if (seat.stopped === true) continue;
+    const scope = quotaSeat(scene.root, scene.session, seat);
+    const account = accountQuotaHold(home, scope, nowMs);
+    const refusal = quotaRefusalOf(home, scope, heldWakeRefusal(scene.dir, scene.session, seat.name));
+    if (account !== undefined || refusal !== undefined) {
+      if (options.rung?.has(seat.name) !== true && scene.nativeWorking?.has(seat.name) !== true
+        && wakePauseOf(pauseState(), seat.name, isLeadSeat(scene, seat.name)) === null) {
+        if (account !== undefined) {
+          if (accountQuotaProbeDue(account, nowMs)) await probeHeldSeat(scene, seat, { account }, mail, home, nowMs);
+        } else if (refusal !== undefined) {
+          await probeHeldSeat(scene, seat, { refusal }, mail, home, nowMs);
+        }
+      }
+      continue;
+    }
+    await tendChannelLiveness(scene, seat, key.key, nowMs, home);
+    let heldByWord = false;
     // A held seat is not woken: its native presence proves a turn, a person wait, a session end,
     // or a projection this pass cannot trust. The message stays unread and the later report
     // still speaks; no reservation is taken and nothing is typed.
@@ -993,13 +1516,28 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
       // RFC event-comms E3: a lead the presence proves mid-turn is not idle. Every running
       // lead-alarm clock is re-armed here, so the alarm counts from the end of the turn, never
       // from the wake before it. Other holds (a person wait, a gone or untrusted projection) keep
-      // the legacy clock. Nothing else happens for a held seat: no wake, no reservation, no key.
+      // the legacy clock. Nothing else happens for a held seat: no wake, no reservation, no key,
+      // with one bounded exception: a stamped message nobody acknowledged, past
+      // `UNACKED_BUSY_WORD_MS`, at a pane that reads as an empty prompt, is owed its pointer.
       if (isLeadSeat(scene, seat.name) && scene.nativeWorking?.has(seat.name) === true) {
         rearmLeadEpisodes(seatMailDirIn(scene.dir, scene.session, seat.name), scene.now.getTime(), mail.waitingIds(seat.name));
       }
-      continue;
+      if (!(await unackedPastBusyWord(scene, seat, mail, home, nowMs))) continue;
+      heldByWord = true;
     }
     if (options.rung?.has(seat.name) === true) continue;
+    // A paused seat, or a seat of a paused team (its lead and the main orchestrator aside), is
+    // neither woken nor offered its mail again: the mail stays in the inbox and the first pass
+    // after `team resume` serves it. The hold is logged once per pause (src/watch/wake-pause.ts).
+    const pausedHold = wakePauseOf(pauseState(), seat.name, isLeadSeat(scene, seat.name) || isMainOrchestrator(scene.team, seat.name));
+    if (pausedHold !== null) {
+      // TeamCLI's own leftover was already taken out above (`clearOwnLeftovers`): that is not work.
+      const waitingNow = mail.unread(seat.name).length;
+      if (waitingNow > 0 && firstHoldOfPause(seatMailDirIn(scene.dir, scene.session, seat.name), pausedHold)) {
+        logLine(join(scene.root, '.agents'), 'watch', seat.name, wakePauseWords(pausedHold, waitingNow), scene.now);
+      }
+      continue;
+    }
     // E7b (R3.4): the one re-send scheduler, for every stamped record of the seat that is not
     // settled, through the seat's current adapter. The ladders below never see a stamped record.
     const requested = scene.resendStamped === undefined ? new Map<string, number>() : await resendStampedDrops(scene, seat, key.key, nowMs);
@@ -1073,12 +1611,15 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     // it would wait a whole sweep. The look lists the folder's names and opens only the records
     // this pass has not read yet (the pass's reader answers the others), and it runs for every
     // seat: an empty list, or a list the webhook empties, is no reason not to see a late message.
-    const fresh = listUnread(dropDir, context, home, mail.recordAt);
+    const fresh = mail.freshUnread(dropDir, context);
     // A lead is woken from unread mail whatever its delivery order is, including drop only.
     const leadSeat = isLeadSeat(scene, seat.name);
     // A lead's clocks for messages settled since are removed, so no pass tends them again.
     const waiting = leadSeat ? mail.waitingIds(seat.name) : undefined;
     if (waiting !== undefined) rearmLeadEpisodes(dropDir, null, new Set([...waiting, ...fresh.map((one) => one.id)]));
+    // A box holding exactly a line TeamCLI typed (the exit text of a typed stop, an own wake line)
+    // is its own leftover, never a person's draft. A seat with no mail has it cleared here, once
+    // and logged once; a seat with mail has it taken out by the wake below, before any new line.
     if (unread.length === 0 && fresh.length === 0) continue;
     // The seat's class is read only for a seat something waits at: the window is the one its
     // delivery class earns, and a seat with nothing unread costs no read.
@@ -1095,17 +1636,19 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     })();
     const windowOf = (id: string): number => (id === readyBrief ? 0 : unreadAfter);
     const scanned = new Set(unread.map((one) => one.id));
-    const due = unread
+    // A seat a busy word holds is reached only by the re-send scheduler's pointer: the legacy
+    // ladders below keep their rule and type nothing for it.
+    const due = heldByWord ? [] : unread
       .filter((message) => !stampedRecord(dropDir, message.id, mail)
         && dueForWake(dropDir, message, nowMs, windowOf(message.id), retry === null ? null : retry.tries, pendingOwned));
     // A message the scan did not list is new here, and it is due now if its window has passed.
     // One the cascade would take by webhook waits for the pass that reaches the webhook first:
     // this pass types no line ahead of a leg it has not walked for the message.
-    const arrived = fresh.filter((one) => !scanned.has(one.id)
+    const arrived = heldByWord ? [] : fresh.filter((one) => !scanned.has(one.id)
       && !stampedRecord(dropDir, one.id, mail)
       && dueForWake(dropDir, one, nowMs, windowOf(one.id), retry === null ? null : retry.tries, pendingOwned)
       && !(seat.webhook !== undefined && webhookNext(seat, linesNow().get(one.id))));
-    if (leadSeat) {
+    if (leadSeat && !heldByWord) {
       const pending = [...unread];
       for (const one of fresh) {
         if (!pending.some((item) => item.id === one.id)) pending.push(one);
@@ -1118,17 +1661,29 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
         // wake below takes exactly the reads it took before.
         const leadAgents = scene.live.agents.filter((agent) => agent.name === seat.name);
         const leadWorking = leadAgents.length === 1 && leadAgents[0]?.status === 'working';
-        noteLeadEpisode(scene, seat.name, dropDir, oldest.id, nowMs, false, leadWorking);
+        // The clock starts once the oldest message is past its window, whatever route this pass
+        // takes or cannot take: a dead channel's re-offer, a held-drop marker the retry owns, or a
+        // pane no pointer may reach all leave the typed wake below unreached, and the lead must
+        // not be left with no alarm. A lead seen working re-arms it instead.
+        const age = nowMs - Date.parse(oldest.ts);
+        const due = Number.isFinite(age) && age >= windowOf(oldest.id) * 1000;
+        noteLeadEpisode(scene, seat.name, dropDir, oldest.id, nowMs, due, leadWorking);
       }
     }
     // A Claude seat has no typed wake of its own, so without this a message its channel push or
     // its socket did not get read sat "pull-only" until the seat's next turn: the watch re-offers
     // it on the event legs, channel push then socket, on the typed wake's slow ladder.
-    if (seat.cli === 'claude-code' && retry === null && !(adapterSeat && requested.size > 0)) {
+    if (!heldByWord && seat.cli === 'claude-code' && retry === null && !(adapterSeat && requested.size > 0)) {
       const candidates = [...unread];
       for (const one of fresh) if (!candidates.some((item) => item.id === one.id)) candidates.push(one);
       const reoffered = await reofferOnEventLegs(scene, seat, dropDir, candidates, nowMs, unreadAfter, home, pendingOwned);
       if (reoffered) continue;
+    }
+    // The owner's pane takes no ordinary wake on any floor: its one typed route is the last-resort
+    // pointer, under the shared check. No path below this line runs for it.
+    if (isMainOrchestrator(scene.team, seat.name)) {
+      if (!heldByWord) await offerLastResortPointer(scene, seat, dropDir, context, [...unread, ...fresh.filter((one) => !scanned.has(one.id))], nowMs, home, linesNow);
+      continue;
     }
     // The re-send scheduler's typed requests (E7b): stamped records its walk stopped at the typed
     // leg for. They take this pass's typed wake whatever the legacy windows say.
@@ -1182,7 +1737,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
       // more, after the posts, before the seat is left to a later pass; only an unseen id is
       // opened, and one the cascade would take by webhook waits for that leg as before.
       if (typedDue.length === 0) {
-        const after = listUnread(dropDir, context, home, mail.recordAt);
+        const after = mail.freshUnread(dropDir, context);
         const late = after.filter((one) => !scanned.has(one.id)
           && !stampedRecord(dropDir, one.id, mail)
           && dueForWake(dropDir, one, nowMs, windowOf(one.id), retry === null ? null : retry.tries, pendingOwned)
@@ -1198,20 +1753,78 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     };
     const agents = scene.live.agents.filter((agent) => agent.name === seat.name);
     const agent = agents.length === 1 ? agents[0] : undefined;
-    const found = agent?.pane;
+    const owner = scene.sources.keyOwner;
+    const linuxGrok = seat.cli === 'grok' && owner?.grok !== undefined;
+    const held = linuxGrok ? pauseState()?.sessions[scene.session]?.seats[seat.name] : undefined;
+    const grok = held?.launched?.grok;
+    if (linuxGrok && (grok === undefined || held?.stage !== 'ready' || retry === null)) continue;
+    const found = linuxGrok ? held?.pane : agent?.pane;
     const pane = found === scene.ownPane ? undefined : found;
     if (pane === undefined) continue;
-    const status = passPaneStatus(scene, pane, agent?.status);
-    const screen = await passPaneScreenAsync(scene, pane);
+    const status = passPaneStatus(scene, pane, agent?.pane === pane ? agent.status : undefined);
+    const ownsWakePane = (conversationFallback = false, refused?: (why: string) => void): boolean => {
+      if (accountQuotaHold(home, quotaSeat(scene.root, scene.session, seat), nowMs) !== undefined) return false;
+      if (grok === undefined || owner === undefined) {
+        return paneStillSeats(scene, seat.name, pane, seat.cli === 'antigravity' ? 'anchored' : conversationFallback, refused);
+      }
+      try {
+        const current = readState(scene.dir).sessions[scene.session]?.seats[seat.name];
+        const loaded = readTeamConfig(scene.root, { home });
+        const declared = loaded.ok ? loaded.team.seats.find((one) => one.name === seat.name) : undefined;
+        if (declared?.cli !== 'grok' || declared.human === true || declared.stopped === true
+          || (loaded.ok && isMainOrchestrator(loaded.team, seat.name))) {
+          refused?.('the Grok pane is protected now');
+          return false;
+        }
+        const proof = grokWakePaneProof(current, grok, seat.name, pane, scene.session, owner);
+        if (!proof.ok) refused?.(proof.why);
+        return proof.ok;
+      } catch {
+        refused?.('the recorded Grok pane identity cannot be read');
+        return false;
+      }
+    };
+    const shown = await passPaneScreenAsync(scene, pane);
     // A box that cannot be read is not typed into. The delivery below reads it again; this is
     // only the pass's own look, so a dialog is never entered and a busy seat is not nudged.
-    if (screen === null) continue;
+    if (shown === null) continue;
+    // A wall past its own reset takes one wake, and this pass reads the pane without it. The wake
+    // is spent at its first key (`spendLimitWake`); once it ran, the wall holds as it did before.
+    const limits = limitContextOf(scene.dir, scene.session, seat.name, nowMs, seat.vendor);
+    const shownReading = readScreen(seat.cli, shown);
+    const past = shownReading.kind === 'rate limit' && shownReading.reset !== null
+      && limitStateOf(seat.cli, shown, shownReading, limits) === 'unproven'
+      && limits.woken?.wall !== wallOf(shownReading.reset, limits)
+      ? shownReading.reset : undefined;
+    const screen = past === undefined ? shown : pastWall(seat.cli, shown, past);
+    const spendLimitWake = (): boolean => past === undefined || claimLimitWake(dropDir, wallOf(past, limits), nowMs);
     // The screen is classified before the host's status word is consulted. An unrecognised
     // screen is the one reading the lead is owed once the message is due, and a host word that
     // is not idle or done must never keep it from being said: a seat behind an unrecognised
     // prompt whose host word was `unknown` was never reported, and its messages were lost in
     // silence. A recognised screen still meets the status rule below.
-    const kind = readScreen(seat.cli, screen).kind;
+    // Use the typed wake's view of the composer for a recorded Linux Grok launch. A
+    // compaction spinner can survive in the transcript beyond the live composer cluster.
+    const reading = readScreen(seat.cli, screen, linuxGrok ? { working: 'cluster' } : undefined);
+    const kind = reading.kind;
+    // A wall or a provider error holds the wake (the gate below types into an idle box only); the
+    // hold is logged once while it lasts, and an idle or unsent box ends it.
+    const heldBy = heldScreenKey(reading);
+    if (heldBy !== null) {
+      if (firstHold(dropDir, heldBy)) logLine(join(scene.root, '.agents'), 'watch', seat.name, wakeScreenWords(reading, fresh.length), scene.now);
+      continue;
+    }
+    // Past a reset the wake goes to an empty box only, on every typed path: text under the old
+    // refusal is nobody's to clear, the lead's legacy path included.
+    if (past !== undefined && kind !== 'idle') continue;
+    if (kind === 'idle' || kind === 'unsent') endHold(dropDir);
+    // A busy word past its bound (`UNACKED_BUSY_WORD_MS`): a screen that reads as an empty idle
+    // prompt outranks the word for the pointer a stamped message is owed, and for nothing else.
+    // A `blocked` word is never outranked: it can name a dialog the screen reading has not placed.
+    const pastBusyWord = adapterSeat && kind === 'idle' && status !== 'blocked'
+      && requestedDue.some((one) => nowMs - Date.parse(one.ts) >= UNACKED_BUSY_WORD_MS);
+    if (heldByWord && !pastBusyWord) continue;
+    const pointerOnly = heldByWord || (pastBusyWord && status !== 'idle' && status !== 'done');
     if (kind === 'unknown') {
       // The capture request, once per episode, beside the per-message blocked report below: the
       // lead learns the seat needs a capture even when no message is due for that report yet.
@@ -1233,7 +1846,10 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     // the return key and reads the box again); a word of working or blocked still refuses it,
     // and every other screen keeps the plain status rule.
     const scrolledWake = retry !== null && (kind === 'scroll back' || kind === 'feedback survey') && status !== 'working' && status !== 'blocked';
-    if ((retry === null || !herdrUnreliable(seat.cli)) && status !== 'idle' && status !== 'done' && !scrolledWake) continue;
+    // herdr can carry the previous working status over the idle composer too. The wake
+    // still requires two fresh idle reads and re-proves the recorded launch before each key.
+    const grokIdle = linuxGrok && kind === 'idle' && (status === null || status === 'unknown' || status === 'working');
+    if ((retry === null || !herdrUnreliable(seat.cli)) && status !== 'idle' && status !== 'done' && !grokIdle && !scrolledWake && !pastBusyWord) continue;
     // A pane scrolled back over its transcript, or at a post-turn feedback survey the profile
     // skips once, is handled by the typed retry alone: that wake sends the profile's single key
     // and reads the box again. The drop-file leg types into no screen but the visible composer.
@@ -1242,6 +1858,34 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
     if (!('release' in lock)) continue;
     try {
       if (isBareShellPane(scene.dir, scene.session, seat.name, passPaneProcesses(scene, pane))) continue;
+      // An earlier wake's own line still in the box blocks every later wake, and a person's next
+      // words would join it. Exactly that line comes out; the next pass wakes on the empty box.
+      // The main orchestrator never reaches this point: its pane has only the last-resort line.
+      const tookOutLeftover = async (lines: readonly string[]): Promise<boolean> => {
+        // No key ever goes into a person's pane or the main orchestrator's.
+        if (lines.length === 0 || seat.human === true || isMainOrchestrator(scene.team, seat.name)) return false;
+        const clearing = {
+          beforeEachKey: () => ownsWakePane(adapterSeat),
+          claim: (one: string) => claimLineClear(dropDir, one),
+          emptyRows: true as const,
+          exitClear: true as const,
+        };
+        const leftover = scene.sources.clearWakeLine !== undefined
+          ? await scene.sources.clearWakeLine(pane, seat.cli, scene.session, lines, clearing)
+          : await clearLeftoverWake(leadWakeHost(scene, pane), pane, seat.cli, lines, clearing);
+        if (leftover === null) return false;
+        if (leftover.repeat === true) return true;
+        if (leftover.removed || !leftover.pressed) settleLineClear(dropDir);
+        scene.say(`${seat.name}: an earlier wake line was still in its box: ${leftover.note}`, false);
+        logLine(join(scene.root, '.agents'), 'watch', seat.name, `leftover wake line: ${leftover.note}`, scene.now);
+        return true;
+      };
+      if (kind === 'unsent' && seat.human !== true
+        && await tookOutLeftover([
+          ...sentWakeLines({ root: scene.root, session: scene.session, seat: seat.name, incarnation: seatIncarnation(scene.dir, scene.session, seat.name, pane) }, home),
+          // A typed stop's exit text left unsent is TeamCLI's own too (src/watch/own-box.ts).
+          ...(profileFor(seat.cli)?.exit == null ? [] : [profileFor(seat.cli)!.exit!]),
+        ])) continue;
       // The oldest due message that verifies supplies the audit: the read the trigger names
       // serves the whole folder, and the history line says which message the wake was for. A
       // message that does not verify cannot be read, so it neither earns a wake nor spends one,
@@ -1253,19 +1897,27 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
       // above: a message that landed even after the look at the wake step is new under the lock
       // and is woken by this pass instead of waiting for the next one. The pass's reader already
       // holds every record it read, so only the new names are opened.
-      const freshNow = listUnread(dropDir, context, home, mail.recordAt);
+      const freshNow = mail.freshUnread(dropDir, context);
       const unreadNow = new Set(freshNow.map((one) => one.id));
-      const arrivedNow = freshNow.filter((one) => !scanned.has(one.id)
+      const arrivedNow = pointerOnly ? [] : freshNow.filter((one) => !scanned.has(one.id)
         && !stampedRecord(dropDir, one.id, mail)
         && dueForWake(dropDir, one, nowMs, windowOf(one.id), retry === null ? null : retry.tries, pendingOwned)
         && !(seat.webhook !== undefined && webhookNext(seat, linesNow().get(one.id))));
       const wakeable = [
-        ...typedDue.filter((one) => unreadNow.has(one.id) && !existsSync(wakePath(dropDir, one.id))),
+        ...typedDue.filter((one) => (!pointerOnly || requested.has(one.id)) && unreadNow.has(one.id) && !existsSync(wakePath(dropDir, one.id))),
         ...arrivedNow,
       ];
-      const audited = wakeable.map((message) => ({ message, payload: payloadOf(dropDir, message.id, home) }))
-        .find((one) => one.payload !== null);
+      // The cap below limits typing again for the same unread mail. Mail the last line did not
+      // cover always earns a line, so it is what this wake is for: an older message's own attempt
+      // fence then cannot keep the new one waiting. With nothing new, the oldest stands as before.
+      const isNew = newSinceLastLine(dropDir);
+      const verified = wakeable.map((message) => ({ message, payload: payloadOf(dropDir, message.id, home) }))
+        .filter((one) => one.payload !== null);
+      const oldestVerified = verified[0];
+      const audited = verified.find((one) => isNew(one.message)
+        && requested.has(one.message.id) === requested.has(oldestVerified!.message.id)) ?? oldestVerified;
       if (audited === undefined || audited.payload === null) continue;
+      const newMail = wakeable.some(isNew);
       // A re-send's wake (E7b) is the pointer only: one line for every message waiting at the
       // seat, with the count and the read that serves them all (`pointerLine`), never a line per
       // message and never a word a sender wrote. Every request the pass holds for a message still
@@ -1284,12 +1936,30 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
       // A socket delivery's re-wake names the message the frame carried: answer it or ack it
       // (ADR `message-path`, D3). Any other message keeps the profile's read sentence.
       const wakeHint = linesNow().get(audited.message.id)?.via === 'socket' ? socketWakeHint(audited.message.id) : undefined;
-      const line = batch
+      const line = batch || linuxGrok
         ? pointerLine(freshNow.length, seat.name, typedWakeMaxFor(seat.cli))
         : sender === null
           ? null
           : readTriggerLine(seat.name, scene.session, sender, seat.cli, wakeHint);
       if (line === null) continue;
+      // A lead whose profile declares a typed wake takes the same seam as any other seat: the raw
+      // writers stay refused. It types only into an empty idle prompt, so it never answers a
+      // dialog and never works around text in the box.
+      const leadSeam = leadSeat && !adapterPointer && retry !== null && seat.human !== true && scene.sources.typedWake !== undefined;
+      // A floor that records no attempt leaves no list of sent lines, so an earlier wake's line is
+      // known by its exact form here, before the draft rule below could keep it as a person's.
+      if (kind === 'unsent' && seat.human !== true && (leadSeam || !boxHoldsText(seat.cli, line, screen))) {
+        const drawn = captureDraft(seat.cli, screen);
+        const own = 'text' in drawn && isOwnWakeLine(drawn.text, seat.name, () => freshNow.flatMap((one) => {
+          const unread = payloadOf(dropDir, one.id, home);
+          const from = unread === null ? null : wakeTrigger(unread, home, { root: scene.root, session: scene.session, team: scene.team }, scene.now, wordsNow());
+          if (from === null) return [];
+          return [readTriggerLine(seat.name, scene.session, from, seat.cli), readTriggerLine(seat.name, scene.session, from, seat.cli, socketWakeHint(one.id))]
+            .filter((text): text is string => text !== null);
+        }));
+        if (own && await tookOutLeftover([drawn.text])) continue;
+      }
+      if (leadSeam && kind !== 'idle') continue;
       // The typed retry submits a box that already holds exactly its line, and leaves every
       // other draft. A lead's draft is the exception the delivery below can keep: it copies
       // the text and puts it back, and types nothing when it cannot. The typed-wake seam has
@@ -1317,6 +1987,19 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
       // delivery cannot become the wake's read here.
       const binding = claimBindingIn(scene.root, scene.session, seat.name, message.id);
       const receipt = (): boolean => receiptHeld(dropDir, message.id, context, home, binding);
+      // The `wake-limit` policy, for every retry that would type: new mail is never held, and a
+      // line held back is recorded with the value in force for the reports and `team status`.
+      const heldByLimit = (): boolean => {
+        if (newMail) return false;
+        const limit = wakeLimitOf(home, scene.root, scene.team, seat.name, scene.now);
+        if (limit.value === 'off' || typedLinesWithinHour(dropDir, nowMs) < limit.value) return false;
+        for (const id of reserved) release(wakePath(dropDir, id));
+        const words = wakeLimitWords(limit);
+        if (wakeHoldOf(dropDir, nowMs) === null) logLine(join(scene.root, '.agents'), 'watch', seat.name, `${words} held a wake line back`, scene.now);
+        noteTypedLine(dropDir, nowMs, true, [], limit);
+        scene.say(`${seat.name}: ${words} is reached; no wake line was typed this pass, ${String(freshNow.length)} unread message${freshNow.length === 1 ? ' waits' : 's wait'}`, false);
+        return true;
+      };
       // A lead is woken by a socket nudge first (the bus fans `message.arrived` to the seat and
       // to a channel server). No bus, and the typed wake: a box that holds other text is cleared
       // and that text is put back, or the wake line is not typed.
@@ -1334,6 +2017,7 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
         } catch {
           pushed = false;
         }
+        if (!pushed && leadSeam && heldByLimit()) continue;
         // The lead's legacy typed fallback is under the same wake-attempt fence (rfc-event-comms
         // §5, E6): the gate first, then `emitted` before its first key of any kind.
         const leadScope = { root: scene.root, session: scene.session, seat: seat.name, incarnation: seatIncarnation(scene.dir, scene.session, seat.name, pane) };
@@ -1342,25 +2026,44 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
           settled: (id) => id === message.id ? receipt() : false,
           scrollback: () => passPaneScreen(scene, pane),
         });
-        const leadHandle = pushed || leadGate.kind === 'blocked' ? null : prepareAttemptAs(leadScope, leadTarget, home, leadGate.create);
+        const leadHandle = pushed || leadGate.kind === 'blocked' ? null : prepareAttemptAs(leadScope, leadTarget, home, leadGate.create, undefined,
+          (token) => (leadGate.kind === 'open' && leadGate.create === 'enforce' ? `${line} ${tokenText(token)}` : line));
         const leadBlocked = leadGate.kind === 'blocked' || (leadHandle === null && leadGate.kind === 'open' && leadGate.create === 'enforce');
         if (leadBlocked) scene.say(`${seat.name}: ${leadGate.kind === 'blocked' ? leadGate.why : 'the wake attempt could not be recorded'}; no wake line was typed`, false);
         const leadLine = leadHandle !== null && leadGate.kind === 'open' && leadGate.create === 'enforce' ? `${line} ${tokenText(leadHandle.attempt.token)}` : line;
         const typed = pushed || leadBlocked
           ? null
-          : await deliverLeadTypedWake(leadWakeHost(scene, pane), pane, leadLine, seat.cli, {
+          : leadSeam
+            ? await scene.sources.typedWake!(pane, leadLine, seat.cli, scene.session, {
+                beforeEachKey: () => ownsWakePane(),
+                beforeFirstKey: () => spendLimitWake() && (leadHandle === null || leadHandle.emit()),
+                reportLine: true,
+                emptyBoxOnly: true,
+                ...(linuxGrok ? { grokPaneKeys: true } : {}),
+                ...(past === undefined ? {} : { past }),
+              })
+            : await deliverLeadTypedWake(leadWakeHost(scene, pane), pane, leadLine, seat.cli, {
               now: () => scene.now.getTime(),
               dropPath: liveRecordPath(dropDir, message.id),
               seatDir: join(scene.dir, 'seats', seat.name),
               log: (kept) => logLine(join(scene.root, '.agents'), 'watch', seat.name, kept, scene.now),
               // The shared typed path's proof before every key; the attempt's `emitted` before
               // the first.
-              beforeEachKey: () => paneStillSeats(scene, seat.name, pane),
-              beforeFirstKey: () => leadHandle === null || leadHandle.emit(),
+              beforeEachKey: () => ownsWakePane(),
+              beforeFirstKey: () => spendLimitWake() && (leadHandle === null || leadHandle.emit()),
               reportLine: true,
+              ...(past === undefined ? {} : { past }),
             });
         if (typed !== null) leadHandle?.settle(typed);
+        if (leadSeam && typed?.typed === true) {
+          noteTypedLine(dropDir, nowMs, false, freshNow.map((one) => one.id));
+          settleLineClear(dropDir);
+        }
         settleTypedRequest(pointerIds, typed, leadLine !== line, at);
+        // Every lead wake outcome is one line with its reason: a typed wake the module could not
+        // confirm is told here, and only a confirmed one is told as delivered below.
+        const undelivered = !pushed && typed !== null && !typed.delivered;
+        if (undelivered && !typed.typed) scene.say(`${seat.name}: a message from ${payload.from} was unread and the typed wake line was not delivered (${typed.reason})`, false);
         if (!pushed && (typed === null || !typed.typed)) {
           for (const id of reserved) release(wakePath(dropDir, id));
           continue;
@@ -1394,7 +2097,9 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
             ...failedLeg(message.id),
           });
           scene.say(
-            `${seat.name}: a message from ${payload.from} was unread and one wake was delivered; it counts when the read receipt appears`,
+            undelivered
+              ? `${seat.name}: a message from ${payload.from} was unread and its typed wake line was not confirmed (${typed!.reason}); it counts when the read receipt appears`
+              : `${seat.name}: a message from ${payload.from} was unread and one wake was delivered; it counts when the read receipt appears`,
             false,
           );
         }
@@ -1408,15 +2113,9 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
       // That wake is delivered only when the profile's working screen showed; a refused or
       // failed attempt gives its reservations back, so it never spends the message's one wake.
       if ((retry !== null || adapterPointer) && !preserveDraft) {
-        // One pane takes at most `WAKE_LINES_PER_HOUR` typed lines from this retry, whatever
-        // number of messages wait: the slow retries must never flood a seat's box.
-        // A line held back is recorded, so the unread reports say the cap held it.
-        if (scene.sources.typedWake !== undefined && typedLinesWithinHour(dropDir, nowMs) >= WAKE_LINES_PER_HOUR) {
-          for (const id of reserved) release(wakePath(dropDir, id));
-          noteTypedLine(dropDir, nowMs, true);
-          scene.say(`${seat.name}: the hourly cap of ${String(WAKE_LINES_PER_HOUR)} typed wake lines is reached; no wake line was typed this pass, ${String(freshNow.length)} unread message${freshNow.length === 1 ? ' waits' : 's wait'}`, false);
-          continue;
-        }
+        // One pane takes at most the `wake-limit` policy's typed lines an hour from this retry,
+        // whatever number of messages wait; `off` lifts only this count.
+        if (scene.sources.typedWake !== undefined && heldByLimit()) continue;
         // The wake-attempt fence (rfc-event-comms §5, E6): an attempt whose keys may have landed
         // and that nothing confirmed is never retyped; it resolves only on a read, its token in
         // the scrollback, or a new seat incarnation. Dark roots write the states in shadow only.
@@ -1433,7 +2132,8 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
           scene.say(`${seat.name}: ${gate.why}; no wake line was typed`, false);
           continue;
         }
-        const handle = scene.sources.typedWake === undefined ? null : prepareAttemptAs(attemptScope, attemptTarget, home, gate.create);
+        const handle = scene.sources.typedWake === undefined ? null : prepareAttemptAs(attemptScope, attemptTarget, home, gate.create, undefined,
+          (token) => (gate.create === 'enforce' ? `${line} ${tokenText(token)}` : line));
         if (handle === null && gate.create === 'enforce') {
           for (const id of reserved) release(wakePath(dropDir, id));
           scene.say(`${seat.name}: the wake attempt could not be recorded; no wake line was typed`, false);
@@ -1465,18 +2165,34 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
         // under the seat lock this pass holds.
         let refusal: string | undefined;
         let ownership: string | undefined;
+        let proofDeferred = false;
         let typed = await scene.sources.typedWake?.(pane, typedLine, seat.cli, scene.session, {
           beforeEachKey: () => {
-            if (!paneStillSeats(scene, seat.name, pane, adapterPointer, why => { refusal = why; ownership = why; })) return false;
+            // The newest proof decides: a refusal the wake asked again and that passed now is not
+            // the wake's reason, and does not strand the pointer.
+            refusal = undefined;
+            ownership = undefined;
+            proofDeferred = false;
+            if (!ownsWakePane(adapterPointer, why => { refusal = why; ownership = why; })) {
+              if (scene.proofReadDeferred?.() === true) {
+                proofDeferred = true;
+                refusal = 'the fresh pane proof is deferred to the next watch pass';
+                ownership = undefined;
+              }
+              return false;
+            }
             if (adapterPointer && !floorActive(scene.root, home)) { refusal = 'the queue floor is no longer active'; return false; }
             if (adapterPointer && !pointerPermittedNow()) { refusal = 'the typed pointer is no longer permitted'; return false; }
             return true;
           },
           beforeFirstKey: () => {
+            if (!spendLimitWake()) { refusal = 'the one wake past the limit reset could not be recorded'; return false; }
             if (handle !== null && !handle.emit()) { refusal = 'the wake attempt could not be emitted'; return false; }
             return true;
           },
           reportLine: true,
+          ...(linuxGrok ? { grokPaneKeys: true } : {}),
+          ...(past === undefined ? {} : { past }),
         });
         if (typed !== undefined && refusal !== undefined) typed = { ...typed, reason: `${typed.reason}; ${refusal}` };
         if (adapterPointer && typed !== undefined) {
@@ -1491,13 +2207,19 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
           clearUnrecognisedScreen(dropDir);
         }
         settleTypedRequest(pointerIds, typed, typedLine !== line, at);
-        if (typed?.typed === true) noteTypedLine(dropDir, nowMs);
+        if (typed?.typed === true) {
+          noteTypedLine(dropDir, nowMs, false, freshNow.map((one) => one.id));
+          settleLineClear(dropDir);
+        }
         if (typed === undefined) {
           // No seam bound: nothing was attempted, so nothing is spent and no attempt is counted.
           for (const id of reserved) release(wakePath(dropDir, id));
           continue;
         }
         if (!typed.delivered) {
+          // A lead's wake outcome is always told, as a delivered one is below: an undelivered
+          // pointer whose line may sit in the box was the one outcome the log never named.
+          if (leadSeat) scene.say(`${seat.name}: a message from ${payload.from} was unread and the typed wake line was not delivered (${typed.reason})`, false);
           // Nothing the module could confirm. A wake that put no key into the pane spent nothing:
           // its reservations go back and every message keeps its one wake. Once a socket
           // delivery's line was typed, its re-wake has fired (ADR `message-path`, D3): the
@@ -1509,12 +2231,13 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
           for (const id of reserved) {
             if (typed.typed && linesNow().get(id)?.via === 'socket') continue;
             release(wakePath(dropDir, id));
+            if (proofDeferred && !typed.typed) continue;
             const before = wakeTryOf(dropDir, id);
             const tries = (before?.tries ?? 0) + 1;
             recordWakeTry(dropDir, id, {
               tries,
               typed: before?.typed === true || typed.typed,
-              next_at: new Date(nowMs + wakeRetryDelayMs(tries, retry?.tries ?? DEFAULT_WATCH_WAKE_TRIES)).toISOString(),
+              next_at: new Date(nowMs + wakeRetryDelayMs(tries, retry?.tries ?? DEFAULT_WATCH_WAKE_TRIES, before?.typed === true || typed.typed)).toISOString(),
               reason: typed.reason,
             });
           }
@@ -1561,11 +2284,17 @@ export async function wakeUnreadDrops(scene: RetryScene, options: UnreadOptions)
         }
         continue;
       }
-      const result = await deliverTrigger(hostOf(scene, pane), pane, line, seat.cli, {
+      if (!spendLimitWake()) {
+        for (const id of reserved) release(wakePath(dropDir, id));
+        continue;
+      }
+      const result = await deliverTrigger(hostOf(scene, seat, home), pane, line, seat.cli, {
         submitHeld: true,
         dropPath: liveRecordPath(dropDir, message.id),
         receipt,
+        ...(past === undefined ? {} : { past }),
       });
+      if (past !== undefined && result.typed !== true && result.tries === 0) releaseLimitWake(dropDir);
       // `held` left the box as it was, and `not-submitted` left the trigger in it for the next
       // Enter: neither put a line the seat could act on, so a typed seat's reservations go back
       // and a later pass inside the window may still wake. A delivery that wrote nothing to the
@@ -1835,7 +2564,7 @@ function reportBlockedScreenToLead(
       // still a stall the lead is owed the reason for, not only the generic report's word.
       const age = nowMs - Date.parse(message.ts);
       const payload = payloadOf(dropDir, message.id, home);
-      if (payload === null || payload.rule === LEAD_REPORT_RULE) continue;
+      if (payload === null || isRuntimeReport(payload)) continue;
       eligible.push({ message, payload, age });
     }
     if (eligible.length === 0) return;
@@ -2054,7 +2783,11 @@ function closeStuckEpisode(mail: MailPass, dropDir: string): void {
 /** What the stuck report reads, once per pass: the seats whose proven presence says a turn is
  *  running (with the instant the word began), the age past which that word is no longer a live
  *  turn, and the native readings the proof refused, with the words the notice uses. */
-export type StuckStalePresence = { word: string; state: string; since: string };
+export type StuckStalePresence = { word: string; state: string; since: string; noStep?: true };
+
+/** How long a running turn explains a window with no presence step. Past it the alarm is raised
+ *  whatever the screen shows: a turn that long with no step is a channel to look at. */
+export const NO_STEP_TURN_MS = 2 * 60 * 60 * 1000;
 
 export type StuckReading = {
   workingSince: ReadonlyMap<string, string>;
@@ -2063,10 +2796,23 @@ export type StuckReading = {
   stalePresence?: ReadonlyMap<string, StuckStalePresence>;
 };
 
+/** Whether this pass proves the seat's CLI mid-turn: its screen draws a running turn, or, where
+ *  the pass read no screen (a hosted pass skips the one of a seat herdr calls working), herdr's
+ *  word and the projection the seat last showed both say so. Either word alone is no proof. */
+function cliProvenWorking(scene: RetryScene, seat: RetryScene['team']['seats'][number], stale: StuckStalePresence): boolean {
+  const agents = scene.live.agents.filter((agent) => agent.name === seat.name);
+  const agent = agents.length === 1 ? agents[0] : undefined;
+  if (agent === undefined || agent.pane === scene.ownPane) return false;
+  const screen = passPaneScreen(scene, agent.pane);
+  if (screen !== null) return readScreen(seat.cli, screen).kind === 'working';
+  return agent.status === 'working' && stale.state === 'working';
+}
+
 /**
  * The stuck-episode report. A seat whose oldest unread drop has waited past twice its window is
  * named to the lead once per episode, unless a proven working presence younger than the
- * configured bound (`watch.stuck_after`, 15 minutes by default) says a turn is running. Nothing
+ * configured bound (`watch.stuck_after`, 15 minutes by default) says a turn is running, or the
+ * pass proves the CLI itself mid-turn while its presence is the part it cannot prove. Nothing
  * else excuses it: not a recognised screen, not an unproven or unhealthy presence, not a stale
  * projection, and not a pending retry. It runs for every non-human, non-stopped seat regardless
  * of the native hold, because those are exactly the states that keep the wake path from ever
@@ -2082,7 +2828,8 @@ export type StuckReading = {
  * episode: a `.stuck` marker names the messages the lead was told about, further passes inside
  * the episode say nothing, and the episode ends when the seat reads one of those messages.
  */
-export function reportStuckSeats(scene: RetryScene, window: UnreadWindow, reading: StuckReading): void {
+export function reportStuckSeats(scene: RetryScene, window: UnreadWindow, reading: StuckReading, missingRoutes?: MissingRouteReports): void {
+  if (!scene.live.running) return;
   const home = scene.home;
   if (home === undefined) return;
   const key = messageKeyState(home);
@@ -2105,7 +2852,7 @@ export function reportStuckSeats(scene: RetryScene, window: UnreadWindow, readin
     const dropDir = seatMailDirIn(scene.dir, scene.session, seat.name);
     const unread = mail.unread(seat.name);
     if (unread.length === 0) {
-      closeStuckEpisode(mail, dropDir);
+      if (!mail.partial(seat.name)) closeStuckEpisode(mail, dropDir);
       continue;
     }
     const unreadIds = new Set(unread.map((one) => one.id));
@@ -2113,7 +2860,10 @@ export function reportStuckSeats(scene: RetryScene, window: UnreadWindow, readin
     const covered = stuckCoverOf(episode, unreadIds) !== null;
     // A read is the one thing that ends an episode: the named set no longer all stands, so the
     // marker is given back even when this pass finds nothing new to say.
-    if (!covered && episode !== null) closeStuckEpisode(mail, dropDir);
+    if (!covered && episode !== null) {
+      if (mail.partial(seat.name)) continue;
+      closeStuckEpisode(mail, dropDir);
+    }
     if (covered) continue;
     // The reason the watch cannot reach the seat. A proven working word younger than the bound is
     // the one live turn that excuses it; every other state is named, with what the watch saw.
@@ -2131,6 +2881,12 @@ export function reportStuckSeats(scene: RetryScene, window: UnreadWindow, readin
     } else {
       const stale = reading.stalePresence?.get(seat.name);
       if (stale !== undefined) {
+        // A window with no presence step says nothing about a CLI that is proven mid-turn: a long
+        // turn is no alarm about its channel, for as long as `NO_STEP_TURN_MS` from the word it
+        // last showed. A failure that was measured is reported while the turn runs. The unread
+        // report still owes the lead the mail.
+        const shownFor = nowMs - Date.parse(stale.since);
+        if (stale.noStep === true && shownFor >= 0 && shownFor < NO_STEP_TURN_MS && cliProvenWorking(scene, seat, stale)) continue;
         reason = {
           class: 'presence',
           kind: 'unproven',
@@ -2185,15 +2941,30 @@ export function reportStuckSeats(scene: RetryScene, window: UnreadWindow, readin
     // the hourly cap held back is said too.
     deliveredWakes ??= deliveredTypedWakesOf(scene, home);
     const woken = newestWakeOf(deliveredWakes, unreadIds);
+    const retry = wakeTryOf(dropDir, oldest.id);
+    const refusal = retry !== null && retry.tries > 0 && !retry.typed
+      ? '; the last recorded wake retry sent no keys'
+      : '';
     const typedWord = (woken === undefined
       ? 'no wake line was typed for any of them'
-      : `a typed wake was delivered at ${woken} and the seat has not read it since; this report typed nothing`) + capHeldWords(dropDir, nowMs);
+      : `a typed wake was delivered at ${woken} and the seat has not read it since; this report typed nothing`) + refusal + capHeldWords(dropDir, nowMs);
     // The screen words end in "no wake reached it": true of this pass, false of the message once
     // a delivered wake is known, so the clause goes and only what the pass saw stays.
     const word = woken === undefined ? reason.word : reason.word.replace(/, no wake reached it$/, '');
-    const body = reason.ageMin === undefined
+    const stuck = reason.ageMin === undefined
       ? `${seat.name}: ${word}; ${waits} - ${typedWord}; ${where}`
       : `${seat.name}: ${word}; ${waits} - the word has stood for ${String(reason.ageMin)} min; ${typedWord}; ${where}`;
+    const route = missingRoutes === undefined || missingRoutes.episodes.get(seat.name)?.leadStored === true
+      ? undefined
+      : scene.eventLegs?.(seat.name)?.noLiveRoute;
+    const pending = route === undefined || seat.parked
+      ? undefined
+      : pendingRouteMail(scene, mail, seat.name, dropDir, unread, key.key);
+    // A late first look owes both explanations. Put the route in the lead's stuck notice and
+    // use that publication for the lead's side of the outage alarm.
+    const body = route === undefined || pending === undefined
+      ? stuck
+      : `${stuck}\n${missingRouteText(scene, seat.name, route, pending.id)}`;
     // An episode whose named messages no longer all stand (one was read) is over: its marker was
     // given back above, and this pass claims the new one. The claim comes before the notice it
     // covers, so a crash between the two leaves a marker with nothing said rather than a notice
@@ -2212,6 +2983,9 @@ export function reportStuckSeats(scene: RetryScene, window: UnreadWindow, readin
     if (!outcome.ok) {
       closeStuckEpisode(mail, dropDir);
       continue;
+    }
+    if (missingRoutes !== undefined && route !== undefined && pending !== undefined) {
+      reportMissingRoute(scene, missingRoutes, seat.name, route, pending.id, home, null);
     }
     scene.say(body, true);
   }
@@ -2418,12 +3192,12 @@ function notifyNoRoute(scene: RetryScene, seat: string, dropDir: string, id: str
   // same fresh check the regular report makes, under the same claim binding, comes first.
   if (isRead(dropDir, id, context, key, claimBindingIn(scene.root, scene.session, seat, id))) return;
   const payload = payloadOf(dropDir, id, home);
-  if (payload === null || payload.rule === LEAD_REPORT_RULE) return;
+  if (payload === null || isRuntimeReport(payload)) return;
   const { targets } = reportTargets(scene, payload, home);
   const senders = targets.filter((target) => lead === null || target.root !== lead.root || target.session !== lead.session || target.to !== lead.to);
   if (senders.length === 0) return;
   if (!reserve(noRouteReportedPath(dropDir, id), { id, at, state: 'reserved' })) return;
-  const text = `${seat}: a message from ${payload.from} has no route to wake its seat yet (id ${id}): the send's channel offer was given up before any push, and ${seat} is a protected pane that takes no typed pointer; the channel re-offers it as a numbered copy; the drop is at ${liveRecordPath(dropDir, id)}`;
+  const text = `${seat}: a message from ${payload.from} has no route to wake its seat yet (id ${id}): the send's channel offer was given up before any push, and ${seat} is a protected pane that takes no ordinary typed pointer; the channel re-offers it as a numbered copy; the drop is at ${liveRecordPath(dropDir, id)}`;
   let landed = 0;
   for (const target of senders) {
     const outcome = writeRuntimeMailboxRecord({ root: target.root, home, to: target.to, id: `no-route-${id}`, text, session: target.session, at, once: true });
@@ -2437,7 +3211,93 @@ function notifyNoRoute(scene: RetryScene, seat: string, dropDir: string, id: str
   scene.say(`${seat}: no route is left to wake it for ${id}; its sender was told`, true);
 }
 
-export function reportUnreadDrops(scene: RetryScene, window: UnreadWindow, reading?: StuckReading): void {
+export type MissingRouteReports = {
+  episodes: Map<string, { at: string; text: string; ownerStored: boolean; leadStored: boolean }>;
+  notifyOwner(text: string): void;
+};
+
+function pendingRouteMail<T extends { id: string }>(
+  scene: RetryScene, mail: MailPass, seat: string, dropDir: string, unread: readonly T[], key: KeyObject,
+): T | undefined {
+  const context = { to: seat, root: scene.root, session: scene.session, lead: scene.team.orchestrator };
+  return unread.find(({ id }) => {
+    const payload = mail.recordAt(recordFile(dropDir, id), id);
+    return payload !== null && !isRuntimeReport(payload)
+      && !isReadOrCleared(dropDir, id, context, key, claimBindingIn(scene.root, scene.session, seat, id));
+  });
+}
+
+function missingRouteText(scene: RetryScene, seat: string, reason: string, id: string): string {
+  return `${scene.team.project}: ${seat} has no live message route (${reason}). Unread mail is held in its inbox (id ${id}).`;
+}
+
+/** Report once per outage with pending mail. The owner is reached independently of the
+ *  missing wake route, and mailbox writes are retried under the same id. */
+function reportMissingRoute(
+  scene: RetryScene, reports: MissingRouteReports, seat: string, reason: string, pendingId: string,
+  home: string, lead: ReportTarget | null,
+): void {
+  let episode = reports.episodes.get(seat);
+  if (episode === undefined) {
+    const text = missingRouteText(scene, seat, reason, pendingId);
+    episode = { at: scene.now.toISOString(), text, ownerStored: false, leadStored: false };
+    reports.episodes.set(seat, episode);
+    reports.notifyOwner(text);
+  }
+  const hex = createHash('sha256').update(`live-route-loss\0${scene.root}\0${scene.session}\0${seat}\0${episode.at}`).digest('hex');
+  const id = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+  const { text, at } = episode;
+  if (!episode.ownerStored) {
+    episode.ownerStored = writeRuntimeMailboxRecord({
+      home, root: scene.root, session: scene.session, to: OWNER_MAILBOX, id: LIVE_ROUTE_NOTICE_PREFIX + id, text, at, once: true,
+    }).ok;
+  }
+  if (!episode.leadStored) {
+    episode.leadStored = lead === null || writeRuntimeNotice({
+      home, root: lead.root, session: lead.session, lead: lead.to, id, body: text, at,
+    }).ok;
+  }
+}
+
+function isRuntimeReport(payload: RecordPayload): boolean {
+  return payload.rule === LEAD_REPORT_RULE || payload.rule === IMPORTED_ALARM_RULE;
+}
+
+const DAEMON_ALARM_RULES = new Set([SEAT_STATUS_RULE, SEAT_BLOCKED_RULE, STUCK_CHILD_RULE]);
+const OWNER_ALARM_WAIT_SECONDS = EVENT_THRESHOLDS.prompt_escalation_seconds;
+const LEGACY_ALARM_ID = /^evt-(?:prompt-(?:lead|climb|remind)|cant-work)-/;
+const OWNER_ALARM_BODY_LIMIT = 1000; // Keep a bounded excerpt within the owner page's signed record read limit.
+
+function escalateUnreadAlarm(
+  scene: RetryScene, mail: MailPass, dropDir: string, id: string, context: StatusContext,
+  home: string, key: KeyObject,
+): void {
+  const payload = mail.recordAt(recordFile(dropDir, id), id);
+  if (payload === null || payload.to !== context.to || payload.session !== scene.session || payload.root !== scene.root) return;
+  const isAlarm = (payload.from === 'daemon' && DAEMON_ALARM_RULES.has(payload.rule))
+    || (payload.from === RUNTIME_FROM && payload.rule === IMPORTED_ALARM_RULE);
+  if (!isAlarm || !(scene.now.getTime() - Date.parse(payload.at) >= OWNER_ALARM_WAIT_SECONDS * 1000)) return;
+  if (isReadOrCleared(dropDir, id, context, key, claimBindingIn(scene.root, scene.session, context.to, id))) return;
+  writeOwnerAlarm(scene, home, context.to, id, payload.body);
+}
+
+function writeOwnerAlarm(scene: RetryScene, home: string, seat: string, id: string, text: string): void {
+  const digest = createHash('sha256').update(`unreached-alarm\0${scene.root}\0${scene.session}\0${seat}\0${id}`).digest('hex');
+  const body = text.length <= OWNER_ALARM_BODY_LIMIT ? text : `${text.slice(0, OWNER_ALARM_BODY_LIMIT)}…`;
+  writeRuntimeMailboxRecord({
+    home, root: scene.root, session: scene.session, to: OWNER_MAILBOX, id: OWNER_ALARM_PREFIX + digest.slice(0, 32),
+    at: scene.now.toISOString(), once: true,
+    text: `${scene.team.project}: alarm to ${seat} is still unread after ${OWNER_ALARM_WAIT_SECONDS / 60} minutes and has no live route (id ${id}).\n\n${body}`,
+  });
+}
+
+export function reportUnreadDrops(scene: RetryScene, window: UnreadWindow, reading?: StuckReading, missingRoutes?: MissingRouteReports): void {
+  // The host may keep a watch installed for a stopped session. Its inbox
+  // stays intact, but a stop is no route-loss episode and owes no new mail.
+  if (!scene.live.running) {
+    missingRoutes?.episodes.clear();
+    return;
+  }
   const home = scene.home;
   if (home === undefined) return;
   const key = messageKeyState(home);
@@ -2452,6 +3312,9 @@ export function reportUnreadDrops(scene: RetryScene, window: UnreadWindow, readi
     ? null
     : { root: scene.root, session: scene.session, to: leadName, label: leadName };
   const due: DueReport[] = [];
+  const routeReadings = new Map<string, PermittedEventLegs | undefined>();
+  const noLiveRoute = (legs: PermittedEventLegs | undefined): boolean =>
+    legs?.why === undefined && legs?.noLiveRoute !== undefined;
   // The one live turn that keeps the lead quiet: a proven working presence younger than
   // `watch.stuck_after` may read the message before any report is owed. Read as the stuck report
   // reads it, from the same per-pass map.
@@ -2482,7 +3345,10 @@ export function reportUnreadDrops(scene: RetryScene, window: UnreadWindow, readi
     const context: StatusContext = { to: seat.name, root: scene.root, session: scene.session, lead: scene.team.orchestrator };
     // The seat's class is read only for a seat something waits at, as the wake pass reads it.
     const unread = mail.unread(seat.name);
-    if (unread.length === 0) continue;
+    if (unread.length === 0) {
+      if (!mail.partial(seat.name)) missingRoutes?.episodes.delete(seat.name);
+      continue;
+    }
     // Two audiences, two rules. The senders are told as always, whatever the seat's state: the
     // drop is theirs and this 2N word is the one it is owed. The lead hears the generic line only
     // while no stuck episode already speaks for the seat and no proven working turn may yet read
@@ -2491,11 +3357,21 @@ export function reportUnreadDrops(scene: RetryScene, window: UnreadWindow, readi
     const leadSpeaks = stuckEpisodeFor(mail, seat.name, dropDir) === null && !youngWorking(seat.name);
     // Twice this seat's own window: the wake at N and the report at 2N read one value.
     const threshold = windowForSeat(window, seat) * 1000 * 2;
-    // A confirmed protected pane on an active root (the route lookup answers, and it permits no
-    // pointer) whose channel offer its sender gave up before any push: no wake is coming until the
-    // channel server's re-offer. Its sender is told now, under its own marker and heading; the
-    // generic report at 2N (lead and senders) is untouched by it.
     const legs = scene.eventLegs?.(seat.name);
+    routeReadings.set(seat.name, legs);
+    if (missingRoutes !== undefined && legs !== undefined && legs.why === undefined && !seat.stopped && !seat.parked) {
+      if (legs.noLiveRoute === undefined) {
+        missingRoutes.episodes.delete(seat.name);
+      } else {
+        const episode = missingRoutes.episodes.get(seat.name);
+        if (episode?.ownerStored !== true || episode.leadStored !== true) {
+          const pending = pendingRouteMail(scene, mail, seat.name, dropDir, unread, key.key);
+          if (pending !== undefined) reportMissingRoute(scene, missingRoutes, seat.name, legs.noLiveRoute, pending.id, home, lead);
+        }
+      }
+    }
+    // A protected pane whose first channel offer was given up can still get a later re-offer.
+    // The sender gets its own notice now, independently of the missing-route report above.
     // Only an explicit verdict counts: a lookup that could not read the settings or the delivery
     // chain answers without `pointer`, and that is not a protected pane.
     const protectedPane = legs?.pointer === false
@@ -2508,6 +3384,9 @@ export function reportUnreadDrops(scene: RetryScene, window: UnreadWindow, readi
     }
     for (const message of unread) {
       const age = nowMs - Date.parse(message.ts);
+      if (age >= OWNER_ALARM_WAIT_SECONDS * 1000 && !seat.stopped && !seat.parked && noLiveRoute(legs)) {
+        escalateUnreadAlarm(scene, mail, dropDir, message.id, context, home, key.key);
+      }
       if (!(age >= threshold)) continue;
       if (existsSync(reportedPath(dropDir, message.id))) continue;
       // The pass listed this folder before the seat could read it: a receipt that landed since
@@ -2524,7 +3403,7 @@ export function reportUnreadDrops(scene: RetryScene, window: UnreadWindow, readi
       if (payload === null) continue;
       // A report the pass wrote is not a message to report about: served as an ordinary drop, it
       // waits for the lead's next read like any other message, and never seeds a report of itself.
-      if (payload.rule === LEAD_REPORT_RULE) continue;
+      if (isRuntimeReport(payload)) continue;
       const { targets, unresolved } = reportTargets(scene, payload, home);
       if (targets.length === 0) continue;
       const senders = lead === null
@@ -2572,6 +3451,20 @@ export function reportUnreadDrops(scene: RetryScene, window: UnreadWindow, readi
         toLead: leadSpeaks,
         to: [...senders.map((target) => target.label), ...(lead === null || !leadSpeaks ? [] : [lead.label])],
       });
+    }
+  }
+  // Some runtime climbs fall back directly to a signed legacy mailbox record. Reuse the
+  // pass's verified listing, then check its receipt again before raising it to the owner.
+  if (scene.eventLegs !== undefined) {
+    for (const alarm of mail.unacked()) {
+      if (alarm.from !== OWNER_RECORD_FROM || !LEGACY_ALARM_ID.test(alarm.id)
+        || !(nowMs - Date.parse(alarm.at) >= OWNER_ALARM_WAIT_SECONDS * 1000)) continue;
+      const seat = scene.team.seats.find((candidate) => candidate.name === alarm.to);
+      if (seat === undefined || seat.human || seat.stopped || seat.parked) continue;
+      if (!routeReadings.has(seat.name)) routeReadings.set(seat.name, scene.eventLegs(seat.name));
+      if (!noLiveRoute(routeReadings.get(seat.name))) continue;
+      if (legacyReceiptMatches(receiptFile(scene.root, seat.name, alarm.id), seat.name, alarm.id, scene.root, scene.session, key.key)) continue;
+      writeOwnerAlarm(scene, home, seat.name, alarm.id, alarm.body);
     }
   }
   if (due.length === 0) return;

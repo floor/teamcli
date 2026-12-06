@@ -8,12 +8,21 @@ writes nothing. `pull` runs the seat CLI's own pull call in the worktree — the
 declares, with the session id and `--apply` — so a remote session's result lands as a local patch;
 it commits, pushes and creates no branch.
 
+A team whose trusted folders are its protected checkout and its lobby can set `workspace.path` to
+a checkout-relative path that ends in `<lobby>/.worktrees/<team>/{task}`. With `workspace.mode: worktree`
+and a `workspace.base`, `team worktree new <task> --seat <seat>` creates and records a
+linked checkout there without editing trust. Set the seat's `cwd` to that checkout to start it
+there. The lobby startup scan treats a recorded worktree on its recorded Git branch as a separate
+checkout. Its repository instructions stay with it. The scan still checks file ownership and
+symbolic links, and it checks startup files everywhere outside the confirmed checkout.
+
+
 ## Synopsis
 
     team worktree new <task> [--kind <kind>] [--seat <name>] [--session <name>] [--file <path>] [--json]
     team worktree list [--session <name>] [--file <path>] [--json]
     team worktree pull <task> --remote-session <id> [--seat <name>] [--session <name>] [--file <path>] [--json]
-    team worktree remove <task> [--branch <name>] [--session <name>] [--file <path>] [--json]
+    team worktree remove <task> [--dry-run] [--branch <name>] [--session <name>] [--file <path>] [--json]
 
     Ignored files in the worktree are deleted with it.
 
@@ -24,6 +33,7 @@ it commits, pushes and creates no branch.
 | `<task>` | — | one path segment: letters, digits, `.`, `_`, `-`, starting with a letter or a digit |
 | `--kind` | `<kind>` | fills `{kind}` in `workspace.branch`; required when the pattern holds it, refused when it doesn't |
 | `--seat` | `<name>` | records a declared seat in the worktree's record; on `pull`, names the seat whose CLI pulls when the record holds none, and must agree with a seat the record does hold |
+| `--dry-run` | — | `remove` only. Run the removal checks and show the proposed action. No worktree, branch or registry changes |
 | `--branch` | `<name>` | `remove` only: the branch the worktree must be on; any other is refused |
 | `--remote-session` | `<id>` | `pull` only: the session id the seat CLI created and recorded as the delivery |
 | `--session` | `<name>` | the session the caller is judged in, instead of the team's own; every subcommand reads that session, and `new`, `pull` and `remove` act on its records; the owner's alone |
@@ -60,7 +70,8 @@ folder that is gone, no seat whose CLI declares a pull, or the CLI's own non-zer
 last error line — and no patch is applied.
 
 Under `--json` the same run is a `team.worktree` document: the reading document on `list`, the
-action envelope on `new`, `pull` and `remove`, and the `team.error` document for a refusal — see
+action envelope on `new`, `pull` and `remove`, and the `team.error` document for a refusal.
+A removal preview returns `dry_run: true` and `status: "dry-run"`. See
 [the output contract](../reference/output.md).
 
 ## Example

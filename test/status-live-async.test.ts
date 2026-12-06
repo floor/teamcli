@@ -132,6 +132,31 @@ function optionsAt(clock: { ms: number }, extra: Partial<AsyncLiveOptions> = {})
 }
 
 describe('one awaited whole-session read', () => {
+  test('one slow host snapshot supplies the roster and each pane is read once', async () => {
+    const clock = { ms: NOW };
+    const agents = [agent('lead', 'pane-a'), agent('worker-1', 'pane-w'), agent('alias', 'pane-w')];
+    const { reads, harvest } = seamsOf({ clock, agents });
+    const slow = async <T>(answer: T): Promise<T> => {
+      clock.ms += 550;
+      return answer;
+    };
+    const legacy = { running: () => slow(true), agents: () => slow(agents), workspaces: () => slow(agents.map((row) => ({ id: row.workspace, label: row.name ?? '' }))) };
+    let snapshots = 0;
+    const complete = await liveAsync('async', team(), optionsAt(clock, { until: NOW + 1500 }), {
+      ...reads,
+      ...legacy,
+      snapshot: () => {
+        snapshots += 1;
+        return slow({ agents, workspaces: agents.map((row) => ({ id: row.workspace, label: row.name ?? '' })) });
+      },
+    });
+    expect(snapshots).toBe(1);
+    expect(complete.cut).toBe(false);
+    expect(harvest.infos).toEqual(['pane-a', 'pane-w']);
+    expect(harvest.screens).toEqual(['pane-a', 'pane-w']);
+    expect(complete.live?.processes?.['pane-w']).toEqual({ shell: 500, foreground: [501] });
+  });
+
   test('a cut leaves the unreached pane out of every map and the next call resumes at the cursor', async () => {
     const clock = { ms: NOW };
     const agents = [agent('lead', 'pane-a'), agent('op', 'pane-b'), agent('worker-1', 'pane-c')];

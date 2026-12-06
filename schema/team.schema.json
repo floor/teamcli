@@ -293,7 +293,7 @@
           "prototype"
         ]
       },
-      "$comment": "the session key, or <entity>-<project> for a team in a project (<entity>-<project>-<team> when the team is not the project's namesake), <entity>-<team> for a team that is its own project"
+      "$comment": "the session key, or the team name when the key is omitted"
     },
     "visibility": {
       "enum": [
@@ -504,6 +504,7 @@
               "provider-error",
               "out-of-tokens",
               "unsent",
+              "command-guard",
               "idle",
               "extra",
               "team-idle",
@@ -556,7 +557,8 @@
               "antigravity",
               "gemini",
               "muse",
-              "jules"
+              "jules",
+              "vibe"
             ]
           },
           "vendor": {
@@ -600,6 +602,19 @@
             ],
             "$comment": "overrides the role default of a shipped launcher: read holds the seat to reads and team commands, write lets it write whatever its role; omitted, the role decides (reviewer, tester and assistant read)"
           },
+          "git_identity": {
+            "enum": [
+              "entity"
+            ],
+            "$comment": "binds a shipped launch to the team entity GitHub account, independently of the vendor account"
+          },
+          "permission_mode": {
+            "enum": [
+              "default",
+              "bypass"
+            ],
+            "$comment": "explicit launch permission for the shipped codex, muse and claude-code launchers"
+          },
           "brief": {
             "type": "string",
             "minLength": 1,
@@ -616,7 +631,7 @@
           "effort": {
             "type": "string",
             "minLength": 1,
-            "$comment": "optional; a lab with a vocabulary warns when the word is outside it, and check still passes; launch does not read it"
+            "$comment": "optional; a shipped launcher that supports effort reads it, and a lab with a vocabulary warns when the word is outside it"
           },
           "delivery_order": {
             "type": "array",
@@ -1210,7 +1225,7 @@
         "session": {
           "type": "string",
           "minLength": 1,
-          "$comment": "the file's own session: the session key, or the default derived when that key is omitted (<entity>-<project> for a team in a project, <entity>-<team> for one that is its own)"
+          "$comment": "the file's own session: the session key, or the default derived when that key is omitted (the team name)"
         },
         "seat": {
           "type": "string",

@@ -14,7 +14,7 @@
 // chain demands. Those three levels refuse the chain (`StoreChainUnreadable`) instead.
 import type { ProjectRecord } from '../registry/projects.ts';
 import type { Seat, TeamFile } from '../file/types.ts';
-import { readTeamConfig } from '../file/team-config.ts';
+import { readTeamConfigForMail } from '../file/team-config.ts';
 import type { PolicySourceRead } from '../policy/resolve.ts';
 import { readEntityPolicySource, readProjectPolicySource, readSeatPolicySource, readTeamPolicySource } from '../policy/sources.ts';
 import { getPolicySpec, normalizePolicyName, type Policy } from '../policy/types.ts';
@@ -75,7 +75,7 @@ export function messagingStoreChainOf(input: {
   let file = input.file;
   if (!file) {
     try {
-      const loaded = readTeamConfig(input.root, { home: input.home });
+      const loaded = readTeamConfigForMail(input.root, { home: input.home });
       if (loaded.ok) file = loaded.team;
     } catch {
       // A file that cannot even be read declares nothing, as one that does not validate does.

@@ -20,6 +20,7 @@
 // (`team drops --read`), or its inbox client's `inbox_read` — promotes it the same way. A drop no
 // watcher read is given up on with the file's path once the age bound ends, and is never called lost.
 import type { StatusClimb } from './status-events.ts';
+import type { PermittedEventLegs } from '../commands/send.ts';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ChildOptions } from '../child.ts';
@@ -32,6 +33,7 @@ import { isBareShellPane } from '../send/daemon.ts';
 import { claimBindingIn, currentClaimIn, INBOX_FALLBACK_MS, INBOX_FALLBACK_REASON, inboxLive, receiptHeld } from '../mcp/inbox.ts';
 import { briefBindingOf, GENERAL_BRIEF_FROM } from '../launch/general-brief.ts';
 import { profileFor } from '../profiles/profile.ts';
+import { quotaSeat, accountQuotaHold } from '../quota/account-hold.ts';
 import {
   channelLaunchEnabled,
   CHANNEL_CONFIRM_MS,
@@ -56,7 +58,7 @@ import { deliverTrigger, draftNote, TRIGGER_TAKEN_NOTE, type DeliverHost } from 
 import { appendHistory } from '../send/history.ts';
 import { readTriggerLine } from '../send/native.ts';
 import { leadAckReceiptAt, recordStampAt, stampedSettled } from '../send/record.ts';
-import type { TypedWakeResult } from '../send/typed-wake.ts';
+import type { LeftoverClear, TypedWakeOptions, TypedWakeResult } from '../send/typed-wake.ts';
 import { markTaken } from '../send/taken.ts';
 import { verifiedPayloadOf, wakeTrigger } from '../send/wake.ts';
 import type { Live } from '../status/compare.ts';
@@ -88,13 +90,19 @@ export type RetrySources = {
    *  through which the watch's unread pass types, and only for a seat whose profile declares
    *  `typed_wake` and whose retry is on. Absent, the pass keeps its drop-file typed leg, whose
    *  own writer refuses in every real binding. */
-  typedWake?(pane: string, line: string, cli: string, session: string, options?: { beforeFirstKey?: () => boolean; beforeEachKey?: () => boolean; reportLine?: true }): Promise<TypedWakeResult>;
+  typedWake?(pane: string, line: string, cli: string, session: string, options?: Pick<TypedWakeOptions, 'beforeFirstKey' | 'beforeEachKey' | 'reportLine' | 'emptyBoxOnly' | 'past' | 'grokPaneKeys'>): Promise<TypedWakeResult>;
+  /** The one key path besides the typed wake: one clear of a box holding exactly the seat's own
+   *  wake line (`clearLeftoverWake`). The raw `sendKey` stays refused. */
+  clearWakeLine?(pane: string, cli: string, session: string, lines: readonly string[], options: { beforeEachKey?: () => boolean; claim?: (line: string) => boolean; emptyRows?: true; exitClear?: true }): Promise<LeftoverClear | null>;
 };
 
 export type RetryScene = {
   /** A hosted watch's climb sink: a climb it takes goes out as the daemon's notice to the
    *  target's real inbox (src/commands/watch.ts `sendHostedClimbs`). Absent: the runtime record. */
   deliverClimb?: (climb: StatusClimb) => boolean;
+  /** The hosted watch lets other roots and presence IPC run between seats. */
+  yieldTurn?(): Promise<void>;
+  stopping?(): boolean;
   dir: string;
   session: string;
   root: string;
@@ -107,6 +115,8 @@ export type RetryScene = {
   /** How one fallback async screen read is bounded in this pass (or the options directly).
    *  Absent in direct test scenes, the read uses the documented per-read timeout. */
   readOptions?: ChildOptions | (() => ChildOptions | null);
+  /** The hosted read budget deferred a fresh proof. This is not a failed owner check. */
+  proofReadDeferred?(): boolean;
   /** The watch's own pane: never typed into. */
   ownPane: string | null;
   sources: RetrySources;
@@ -130,7 +140,7 @@ export type RetryScene = {
   resendStamped?(seat: Seat, dropDir: string, id: string, typedRequest: () => boolean, startAfter?: 'typed'): Promise<string | null>;
   /** The event legs the seat's own resolved order permits a re-offer on (`permittedEventLegs`):
    *  the send walk's own answer, exclusions included. Absent, the unread pass re-offers nothing. */
-  eventLegs?(seat: string): { channel: boolean; socket: boolean; pointer?: boolean; why?: string };
+  eventLegs?(seat: string): PermittedEventLegs;
   /** The pass's shared mail reading: the folds' unread and unacked lists, already taken once.
    *  Absent, this pass takes its own — the same answer, read once more in the pass. */
   mail?: MailPass;
@@ -149,10 +159,26 @@ export function passPaneStatus(scene: RetryScene, pane: string, agentStatus?: st
 
 const fallbackScreens = new WeakMap<Live, Map<string, string | null>>();
 
+/** Screens a direct scene (no snapshot) already read once this pass, by scene: the later look at
+ *  the same pane in the same pass sees that read, and the next pass reads again. */
+const sceneScreens = new WeakMap<RetryScene, Map<string, string | null>>();
+
+/** Keeps one direct read for the rest of this scene's pass. */
+export function notePassScreen(scene: RetryScene, pane: string, screen: string | null): void {
+  let held = sceneScreens.get(scene);
+  if (held === undefined) {
+    held = new Map();
+    sceneScreens.set(scene, held);
+  }
+  held.set(pane, screen);
+}
+
 /** The pane's visible screen from the pass's live snapshot when present, falling back to
  *  `sources.screen` only for minimal test scenes whose `live` snapshot omits pane readings. */
 export function passPaneScreen(scene: RetryScene, pane: string): string | null {
   if (pane in scene.live.screens) return scene.live.screens[pane] ?? null;
+  const noted = sceneScreens.get(scene);
+  if (noted !== undefined && noted.has(pane)) return noted.get(pane) ?? null;
   const cached = fallbackScreens.get(scene.live);
   if (cached !== undefined && cached.has(pane)) return cached.get(pane) ?? null;
   if (scene.live.processes !== undefined || scene.sources.screenAsync !== undefined) return null;
@@ -163,6 +189,8 @@ export function passPaneScreen(scene: RetryScene, pane: string): string | null {
  *  awaited `sources.screenAsync` read per pass when the snapshot screen map omits the pane. */
 export async function passPaneScreenAsync(scene: RetryScene, pane: string): Promise<string | null> {
   if (pane in scene.live.screens) return scene.live.screens[pane] ?? null;
+  const noted = sceneScreens.get(scene);
+  if (noted !== undefined && noted.has(pane)) return noted.get(pane) ?? null;
   let cached = fallbackScreens.get(scene.live);
   if (cached !== undefined && cached.has(pane)) return cached.get(pane) ?? null;
   if (scene.sources.screenAsync !== undefined) {
@@ -276,15 +304,16 @@ function noteWake(
 }
 
 /** The watch's sources as the delivery sees one pane. */
-function hostOf(scene: RetryScene, pane: string): DeliverHost {
+function hostOf(scene: RetryScene, seat: Seat): DeliverHost {
+  const canWake = () => accountQuotaHold(scene.home, quotaSeat(scene.root, scene.session, seat), scene.now.getTime()) === undefined;
   return {
-    typeText: (id, text) => scene.sources.typeText(id, text, scene.session),
-    pressEnter: (id) => scene.sources.pressEnter(id, scene.session),
+    typeText: (id, text) => canWake() && scene.sources.typeText(id, text, scene.session),
+    pressEnter: (id) => canWake() && scene.sources.pressEnter(id, scene.session),
     status: (id) => scene.sources.status(id, scene.session),
     wait: (ms) => scene.sources.sleep(ms),
     readAnsi: (id) => scene.sources.screen(id, scene.session),
     ...(scene.sources.sendKey
-      ? { sendKey: (id: string, key: string) => scene.sources.sendKey!(id, key, scene.session) }
+      ? { sendKey: (id: string, key: string) => canWake() && scene.sources.sendKey!(id, key, scene.session) }
       : {}),
   };
 }
@@ -445,7 +474,7 @@ async function retryOne(scene: RetryScene, seat: Seat, pane: string, dropDir: st
     // refused while the retry goes on.
     if (channelSeat(scene, seat, dropDir)) holdChannelPush(scene, dropDir, drop);
     const began = Date.now();
-    const result = await deliverTrigger(hostOf(scene, pane), pane, line, seat.cli, {
+    const result = await deliverTrigger(hostOf(scene, seat), pane, line, seat.cli, {
       submitHeld: true,
       dropPath: liveRecordPath(dropDir, drop.id),
       receipt,
@@ -736,7 +765,9 @@ async function reofferQueuedDrop(
     markDropOffered(dropDir, drop);
     const line = queuedTriggerLine(scene, seat, dropDir, drop);
     if (line === null) return;
-    await wake(pane, line, seat.cli, scene.session);
+    await wake(pane, line, seat.cli, scene.session, {
+      beforeEachKey: () => accountQuotaHold(scene.home, quotaSeat(scene.root, scene.session, seat), scene.now.getTime()) === undefined,
+    });
   } finally {
     lock.release();
   }
@@ -748,6 +779,7 @@ async function reofferQueuedDrop(
  */
 export async function retryHeldDrops(scene: RetryScene): Promise<void> {
   for (const seat of scene.team.seats) {
+    if (accountQuotaHold(scene.home, quotaSeat(scene.root, scene.session, seat), scene.now.getTime()) !== undefined) continue;
     const dropDir = seatMailDirIn(scene.dir, scene.session, seat.name);
     const drops = readPending(dropDir);
     if (drops.length === 0) continue;

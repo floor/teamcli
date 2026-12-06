@@ -93,11 +93,13 @@ export type OwnStartFolderInput = {
   peers: readonly StartFolder[];
   /** Recorded cwd of a pane whose existing process/workspace will be reused. */
   inPlaceCwd?: string;
+  /** Inspect a folder that would be created at launch without creating it now. */
+  preview?: boolean;
 };
 
 /** Profiles that write their start folder need an explicit own folder, never shared startup
  *  instruction space. Used for Grok's workspace preset and Cursor's project MCP configuration. */
-export function ownStartFolderProblem(input: OwnStartFolderInput): string | null {
+export function ownStartFolderProblem(input: OwnStartFolderInput, beforeWorktreeCreate = false): string | null {
   const repair = 'set the seat cwd to its own worktree or clone, then launch it again';
   let start: string;
   // A seat's own folder inside the team's folder is made when it is missing: it is where the
@@ -105,12 +107,17 @@ export function ownStartFolderProblem(input: OwnStartFolderInput): string | null
   // folder itself, never its state folder, never a path outside it.
   const wanted = resolve(input.root, input.cwd);
   const below = relative(input.root, wanted);
-  if (below !== '' && !below.startsWith('..') && !isAbsolute(below) && below.split(sep)[0] !== '.agents' && !existsSync(wanted)) {
+  const canCreate = below !== '' && !below.startsWith('..') && !isAbsolute(below) && below.split(sep)[0] !== '.agents';
+  const missing = !existsSync(wanted);
+  if (!beforeWorktreeCreate && !input.preview && canCreate && missing) {
     try { mkdirSync(wanted, { recursive: true }); } catch { /* the check below reports it */ }
   }
   try {
-    start = realpathSync(resolve(input.root, input.cwd));
-    if (!statSync(start).isDirectory()) throw new Error('not a directory');
+    if (missing && (beforeWorktreeCreate || (input.preview && canCreate))) start = realLanding(input.root, wanted).real;
+    else {
+      start = realpathSync(wanted);
+      if (!statSync(start).isDirectory()) throw new Error('not a directory');
+    }
   } catch {
     return `${input.cli} needs an existing start folder of its own; ${repair}`;
   }
@@ -205,9 +212,9 @@ function sameRecordedPlace(root: string, cwd: string, recorded: string): boolean
 // keep their own branch. In a legacy file, a shared seat starts in its cwd, and a worktree seat
 // starts in the old derived lobby.
 export function seatStart(
-  team: Pick<TeamFile, 'project' | 'session' | 'workspace' | 'trust' | 'seats' | 'entity' | 'lobby' | 'orchestrator' | 'operator'>, seat: Seat, root: string, home: string = homedir(), verifiedLobby?: string, worktree?: string, recorded?: Pick<SessionState, 'seats' | 'worktrees'>,
+  team: Pick<TeamFile, 'project' | 'session' | 'workspace' | 'trust' | 'seats' | 'entity' | 'lobby' | 'orchestrator' | 'operator'>, seat: Seat, root: string, home: string = homedir(), verifiedLobby?: string, worktree?: string, recorded?: Pick<SessionState, 'seats' | 'worktrees'>, preview = false,
 ): SeatStart {
-  const placed = placedSeatStart(team, seat, root, home, verifiedLobby, worktree, recorded);
+  const placed = placedSeatStart(team, seat, root, home, verifiedLobby, worktree, recorded, preview);
   if ('problem' in placed || !claudeChannelSeat(seat)) return placed;
   if (!isMigratedTrust(team.trust)) return placed;
   const start = channelStart(seat, root, verifiedLobby ?? lobbyOf(home, root, team), isLeadSeat(team, seat.name));
@@ -216,7 +223,7 @@ export function seatStart(
 }
 
 function placedSeatStart(
-  team: Pick<TeamFile, 'project' | 'session' | 'workspace' | 'trust' | 'seats' | 'entity' | 'lobby' | 'orchestrator' | 'operator'>, seat: Seat, root: string, home: string, verifiedLobby?: string, worktree?: string, recorded?: Pick<SessionState, 'seats' | 'worktrees'>,
+  team: Pick<TeamFile, 'project' | 'session' | 'workspace' | 'trust' | 'seats' | 'entity' | 'lobby' | 'orchestrator' | 'operator'>, seat: Seat, root: string, home: string, verifiedLobby?: string, worktree?: string, recorded?: Pick<SessionState, 'seats' | 'worktrees'>, preview = false,
 ): SeatStart {
   if (!team.trust || team.trust.length === 0) {
     const lobby = lobbyOf(home, root, team);
@@ -234,7 +241,7 @@ function placedSeatStart(
     // A fresh workspace can use the seat's recorded worktree. An explicit file cwd still
     // stands and is checked, so naming a lobby is refused rather than silently repaired.
     const cwd = (seat.cwd === '.' || seat.cwdDefaulted === true) && worktree !== undefined ? worktree : seat.cwd;
-    const problem = ownStartFolderProblem({ cli: seat.cli, seat: seat.name, cwd, root, home, lobby, peers: placedStartFolders(team.seats, recorded) });
+    const problem = ownStartFolderProblem({ cli: seat.cli, seat: seat.name, cwd, root, home, lobby, peers: placedStartFolders(team.seats, recorded), preview });
     if (problem !== null) return { problem: `seat ${seat.name}: ${problem}` };
     const start = realLanding(root, cwd);
     // A worktree this seat recorded is its own checkout, even when it sits inside a protected one.

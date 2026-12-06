@@ -9,6 +9,10 @@ import type { WorkPush } from '../watch/dispatch.ts';
 import type { HostedLoop } from '../watch/hosted.ts';
 import type { HostedRoute } from './routes.ts';
 import { startArrivalWake } from '../watch/arrival-wake.ts';
+import { startSeatNoticeWake } from '../watch/seat-notice-wake.ts';
+import { join } from 'node:path';
+import { agentListAsync } from '../herdr.ts';
+import { withChildRoot } from '../diagnostics/child-steps.ts';
 
 export type HostedWatchRunInput = {
   route: HostedRoute;
@@ -60,7 +64,10 @@ export function hostedWatchSources(
     // idle reads, a guarded Enter and its own working-screen acknowledgement. The raw writers
     // above stay closed; a seat whose profile declares no wake never reaches this seam.
     typedWake: base.typedWake,
+    // The one key besides it: one clear of a box holding exactly the seat's own wake line.
+    clearWakeLine: base.clearWakeLine,
     notify: () => {},
+    notifyRouteLoss: base.notify,
     createWorkspace: undefined,
     paneRun: undefined,
     closeWorkspace: undefined,
@@ -103,7 +110,7 @@ export function hostedWatchRun(input: HostedWatchRunInput): (loop: HostedLoop) =
     stdoutIsTTY: false,
     stderrIsTTY: false,
   };
-  return async (loop) => {
+  return (loop) => withChildRoot(input.route.root, async () => {
     const sources = hostedWatchSources(
       input.route,
       loop,
@@ -123,10 +130,24 @@ export function hostedWatchRun(input: HostedWatchRunInput): (loop: HostedLoop) =
     const closeWake = nudge === undefined || base.home === undefined
       ? null
       : startArrivalWake({ root: input.route.root, session: input.route.session, home: base.home, nudge: () => nudge.call(loop) });
+    // A seat that stops working starts the next pass now, for its lead's notice.
+    const closeNoticeWake = nudge === undefined
+      ? null
+      : startSeatNoticeWake({
+          stateDir: join(input.route.root, '.agents'),
+          session: input.route.session,
+          nudge: () => nudge.call(loop),
+          // A hosted scene with its own sources reads no real terminal host.
+          ...(input.base === undefined ? {
+            probe: async () => (await agentListAsync(input.route.session, { timeoutMs: 2_000 }))
+              ?.flatMap((agent) => (typeof agent.name === 'string' && agent.name !== '' ? [{ name: agent.name, status: agent.status ?? 'unknown' }] : [])) ?? null,
+          } : {}),
+        });
     try {
       return await runWatch([], io, sources);
     } finally {
       closeWake?.();
+      closeNoticeWake?.();
     }
-  };
+  });
 }

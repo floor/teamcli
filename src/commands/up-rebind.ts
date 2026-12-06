@@ -5,15 +5,17 @@ import { evictHerdrAgentList, evictHerdrPaneProcessInfo } from '../herdr.ts';
 import { reportedAgentIsCli } from '../launch/agent.ts';
 import { seatProcessVerdict } from '../launch/identity.ts';
 import { profileFor } from '../profiles/index.ts';
+import { namedResumeTarget, withoutResume } from '../profiles/profile.ts';
 import { acquireRunLock, runLockText } from '../launch/run-lock.ts';
 import { logLine } from '../log.ts';
 import { refuse, writeJson } from '../output/index.ts';
 import { findAgent, recordProvenSeatConversation, recordRebootRebind } from '../registry/agents.ts';
-import { launchTreeStands, rebootRebindProof, restartedGeneration, sameGeneration, type RebootRebind } from '../launch/reboot-rebind.ts';
+import { launchTreeStands, ownLaunchInFront, rebootRebindProof, restartedGeneration, sameGeneration, type LaunchRecord, type RebootRebind } from '../launch/reboot-rebind.ts';
 import { readProcessParent } from '../process-parent-adapter.ts';
 import { processStartOf } from '../watch/pane.ts';
+import { readWithPs } from '../caller.ts';
 import { teamIdOf } from '../registry/teams.ts';
-import { liveSocketOf, defaultSocketsDirs } from '../send/address.ts';
+import { liveSocketOf, seatSocketDirs } from '../send/address.ts';
 import { declaredInboundOf, inboundStaleReason } from '../send/inbound.ts';
 import { livePlacement } from '../send/placement.ts';
 import { readState } from '../state.ts';
@@ -22,7 +24,7 @@ import type { Io } from '../io.ts';
 import type { UpSources } from './up.ts';
 
 export function proveSeatRebind(input: {
-  root: string; dir: string; session: string; seat: Seat; sources: UpSources;
+  root: string; dir: string; session: string; seat: Seat; sources: Pick<UpSources, 'home' | 'launch' | 'sockets'>;
 }) {
   const { root, dir, session, seat, sources } = input;
   const fail = (why: string) => ({ ok: false as const, why });
@@ -89,27 +91,37 @@ export function proveSeatRebind(input: {
   // has no socket to prove, so only the restart proof — the recorded conversation, the pre-boot
   // launch and the declared CLI in front — ties its pane. A pane that lost its name needs that
   // same strength: the recorded pid in front is not shown to be this seat's pane by a name.
-  if (reboot === null && seat.cli !== 'claude-code') {
+  // Its launch's own process, at the births the record holds, is the seat wherever the host names
+  // no one: no socket and no name is needed beside it (`ownLaunchInFront`). Anything less keeps the
+  // two rules below.
+  const records = readState(dir).sessions[session]?.seats ?? {};
+  const readProcess = launch.readProcess ?? readWithPs;
+  const byBirth = reboot === null && ownLaunchInFront({ cli: seat.cli, recorded: held, processes: measured, startOf, readProcess })
+    && held.workspace !== undefined && reports[0]?.workspace === held.workspace
+    && !Object.entries(records).some(([other, one]) => other !== seat.name && one.pane === held.pane);
+  if (reboot === null && !byBirth && seat.cli !== 'claude-code') {
     return fail('only a Claude Code seat with a socket can be rebound outside a machine restart; this pane does not show the restart proof');
   }
-  if (reboot === null && unnamed) {
+  if (reboot === null && unnamed && !byBirth) {
     return fail('the pane the host restored carries no name, and its process is not shown to be the seat across a machine restart');
   }
-  const address = liveSocketOf(agent.reach.address, measured, sources.sockets ?? defaultSocketsDirs());
+  const address = liveSocketOf(agent.reach.address, measured, seatSocketDirs(sources.home, root, session, seat.name, sources.sockets));
   const inbound = declaredInboundOf({ dir, root, session, seat: seat.name, launch: agent.launch });
   const socketOk = address !== null && inboundStaleReason(inbound, address) === null;
   // A restored pane may not have its channel back yet: the rebind ties the pane and clears the
   // dead address, and the next register or send re-reads the socket. A live pid needs a socket.
-  if (!socketOk && reboot === null) return fail('the pane has no live socket with a current inbound declaration');
-  const final: FinalPane = { session, pane: held.pane, seat: seat.name, unnamed, agentKind: reports[0]?.agent ?? null, conversation, reboot };
+  if (!socketOk && reboot === null && !byBirth) return fail('the pane has no live socket with a current inbound declaration');
+  const final: FinalPane = { session, pane: held.pane, seat: seat.name, unnamed, agentKind: reports[0]?.agent ?? null, conversation, reboot, ...(byBirth ? { byBirth: { cli: seat.cli, recorded: held } } : {}) };
   const changed = finalPaneHolds(final, sources);
   if (changed !== null) return fail(changed);
-  return { ok: true as const, agent, held, conversation, address: socketOk && seat.cli === 'claude-code' ? address : null, reboot, unnamed, final };
+  return { ok: true as const, agent, held, conversation, address: socketOk && seat.cli === 'claude-code' ? address : null, reboot, unnamed, byBirth, final };
 }
 
 type FinalPane = {
   session: string; pane: string; seat: string; unnamed: boolean; agentKind: string | null; conversation: string;
   reboot: Extract<RebootRebind, { ok: true }> | null;
+  /** The launch's own process and births, read again at the final check. */
+  byBirth?: { cli: string; recorded: LaunchRecord };
 };
 
 /**
@@ -120,7 +132,7 @@ type FinalPane = {
  * foreground, births and process tree exactly as about to be recorded. Null when it all holds,
  * else why not.
  */
-function finalPaneHolds(input: FinalPane, sources: UpSources): string | null {
+function finalPaneHolds(input: FinalPane, sources: Pick<UpSources, 'launch'>): string | null {
   const launch = sources.launch;
   if (launch === undefined) return 'this call has no live pane reader';
   const aim = input.session === 'default' ? undefined : input.session;
@@ -136,8 +148,12 @@ function finalPaneHolds(input: FinalPane, sources: UpSources): string | null {
   }
   if (agents.filter((one) => one.session === input.conversation).length !== 1) return 'the conversation is reported by another pane too';
   const reboot = input.reboot;
-  if (reboot === null) return null;
+  if (reboot === null && input.byBirth === undefined) return null;
   evictHerdrPaneProcessInfo(input.pane, aim);
+  if (reboot === null) {
+    return ownLaunchInFront({ ...input.byBirth!, processes: launch.processInfo?.(input.session, input.pane) ?? null, startOf: launch.processStartOf ?? processStartOf, readProcess: launch.readProcess ?? readWithPs })
+      ? null : 'the pane\'s launched process changed while its proof was being read';
+  }
   const now = launch.processInfo?.(input.session, input.pane) ?? null;
   if (now === null || now.shell !== reboot.launched.shell) return 'the pane\'s processes changed while its restart proof was being read';
   const front = now.foreground.filter((pid) => pid !== now.shell);
@@ -153,9 +169,31 @@ function finalPaneHolds(input: FinalPane, sources: UpSources): string | null {
 
 type SeatRebindProof = Extract<ReturnType<typeof proveSeatRebind>, { ok: true }>;
 
+/** The recorded launch lines with the conversation they select taken off: TeamCLI put that selection
+ *  there, and the next launch puts the rebound one. Undefined where nothing is to change. A line the
+ *  declaration itself pins is the person's, and stays. */
+function followedLines(proof: SeatRebindProof, seat: Seat): { launch?: string; launch_line?: string } | undefined {
+  if (proof.reboot !== null || namedResumeTarget(seat.cli, seat.launch) !== null) return undefined;
+  const follow = (line: string | undefined): string | undefined => {
+    const target = line === undefined ? null : namedResumeTarget(seat.cli, line);
+    return line === undefined || target === null || target === proof.conversation ? undefined : withoutResume(seat.cli, line) ?? undefined;
+  };
+  const launch = follow(proof.agent.launch);
+  const launch_line = follow(proof.held.launch_line);
+  return launch === undefined && launch_line === undefined ? undefined : { ...(launch === undefined ? {} : { launch }), ...(launch_line === undefined ? {} : { launch_line }) };
+}
+
+/** What a restart of the rebound seat still needs, where its line selects another conversation. */
+function nextStep(proof: SeatRebindProof, seat: Seat): string {
+  const pinned = namedResumeTarget(seat.cli, seat.launch);
+  if (pinned !== null && pinned !== proof.conversation) return '; its declared launch line names a conversation of its own: clear that selection from it for a restart to resume this one';
+  const left = namedResumeTarget(seat.cli, followedLines(proof, seat)?.launch ?? proof.agent.launch);
+  return left !== null && left !== proof.conversation ? '; its recorded launch line selects another conversation this version cannot take off: clear that selection for a restart to resume this one' : '';
+}
+
 /** Whether a proven rebind changes anything the records hold. */
-function rebindChanges(proof: SeatRebindProof): boolean {
-  return proof.reboot !== null || proof.unnamed || proof.conversation !== proof.agent.reach.agent_session || proof.address !== proof.agent.reach.address;
+function rebindChanges(proof: SeatRebindProof, seat: Seat): boolean {
+  return proof.reboot !== null || proof.unnamed || followedLines(proof, seat) !== undefined || proof.conversation !== proof.agent.reach.agent_session || proof.address !== proof.agent.reach.address;
 }
 
 /** Writes a proven rebind through the fenced dual-store writers, then gives an unnamed pane its
@@ -171,7 +209,7 @@ function applySeatRebind(proof: SeatRebindProof, input: { dir: string; session: 
     ? recordRebootRebind(sources.home, proof.agent, dir, proof.held, {
       launched: proof.reboot.launched, paneShell: proof.reboot.shell, paneShellStart: proof.reboot.shellStart, address: proof.address,
     }, stillLive)
-    : proof.address !== null && recordProvenSeatConversation(sources.home, proof.agent, dir, proof.held, proof.conversation, proof.address, stillLive);
+    : (proof.address !== null || proof.byBirth) && recordProvenSeatConversation(sources.home, proof.agent, dir, proof.held, proof.conversation, proof.address, stillLive, followedLines(proof, seat));
   if (!written) return { written: false, named: '' };
   // The host cleared the pane's name: it is given back once the record names the pane, so a
   // send and the next `up` find the seat by it. A failed rename is said; the record stands.
@@ -247,7 +285,7 @@ export function runSeatRebind(input: {
       refuse(io, json, 'up', { id: 'up.rebind-proof', message: `${seat.name}: ${proof.why}; nothing was changed`, repair: null });
       return 1;
     }
-    const changed = rebindChanges(proof);
+    const changed = rebindChanges(proof, seat);
     let named = '';
     if (!dry && changed) {
       const applied = applySeatRebind(proof, input);
@@ -258,7 +296,7 @@ export function runSeatRebind(input: {
       named = applied.named;
     } else if (dry && proof.unnamed) named = '; would name its pane back';
     const across = proof.reboot !== null ? ' across a restart (its pane is a later start than the recorded launch)' : '';
-    const detail = `${seat.name}: ${dry ? changed ? 'would rebind' : 'already bound' : changed ? 'rebound' : 'already bound'} to the live conversation on its recorded pane${across}${named}; no process was stopped or launched`;
+    const detail = `${seat.name}: ${dry ? changed ? 'would rebind' : 'already bound' : changed ? 'rebound' : 'already bound'} to the live conversation on its recorded pane${across}${named}${nextStep(proof, seat)}; no process was stopped or launched`;
     if (!dry && changed) logLine(input.dir, 'up', input.actor, detail, sources.now?.() ?? new Date());
     if (json) writeJson(io, 'team.up', { format: 1, dry_run: dry, status: dry ? 'dry-run' : 'ready',
       action_summary: detail, project: input.team.project, session: input.session, seats: [seat.name],

@@ -1,8 +1,9 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, test } from 'bun:test';
+import { runConfig } from '../../src/commands/config.ts';
 import { runTeamImport as run } from '../../src/commands/migrate.ts';
 import { OWNER_ACTION_TTL_MS } from '../../src/client/owner-action.ts';
 import { readArgs } from '../../src/args.ts';
@@ -15,7 +16,9 @@ import {
   readTeamConfig,
   resolveTeamConfigSource,
 } from '../../src/file/team-config.ts';
-import { teamConfigDir } from '../../src/registry/team-config-store.ts';
+import { teamConfigDir, teamConfigRecordPath } from '../../src/registry/team-config-store.ts';
+import { teamIdOf } from '../../src/registry/teams.ts';
+import { emptySession, updateState } from '../../src/state.ts';
 import { testIo } from '../helpers.ts';
 import { unreadableFolder } from '../helpers/registry-team.ts';
 import { fakeOwnerStore } from '../helpers/owner-seat.ts';
@@ -148,6 +151,62 @@ describe('reading from the registry', () => {
     expect(read.ok && read.team.project).toBe('acme');
   });
 
+  test('config export previews and refreshes the stale YAML from registry without importing it', async () => {
+    const { home, root } = scene();
+    await runTeamImport('migrate', [], testIo(root, OWNER), { home, now: NOW });
+    const file = join(root, '.agents', 'team.yaml');
+    const obsolete = TEAM.replace('project: acme', 'project: acme\ntempo: urgent');
+    writeFileSync(file, obsolete);
+    const before = readTeamConfig(root, registry(home));
+    if (!before.ok) throw new Error('test registry did not load');
+    const path = teamConfigRecordPath(home, teamIdOf(root));
+    const stored = readFileSync(path, 'utf8');
+    const preview = testIo(root, OWNER);
+    expect(await runConfig(['export'], preview, registry(home))).toBe(0);
+    expect(preview.out).toContain('would export');
+    expect(readFileSync(file, 'utf8')).toBe(obsolete);
+    expect(await runConfig(['export', '--apply'], testIo(root, OWNER), registry(home))).toBe(0);
+    expect(readFileSync(file, 'utf8')).toBe(before.text);
+    const after = readTeamConfig(root, registry(home));
+    expect(after.ok && after.leftover?.matches).toBe(true);
+    expect(readFileSync(path, 'utf8')).toBe(stored);
+    expect(after.ok && after.text).toBe(before.text);
+    expect(leftoverDifferences(before.leftover)[0]?.repair).toContain('team config export');
+  });
+
+  test('export applies only for the placed lead of a registry-backed team', async () => {
+    const { home, root } = scene();
+    await runTeamImport('migrate', [], testIo(root, OWNER), { home, now: NOW });
+    const read = readTeamConfig(root, registry(home));
+    if (!read.ok) throw new Error('test registry did not load');
+    const file = join(root, '.agents', 'team.yaml');
+    const stale = TEAM.replace('project: acme', 'project: acme\ntempo: urgent');
+    writeFileSync(file, stale);
+    const session = read.team.session;
+    updateState(join(root, '.agents'), (state) => {
+      const current = (state.sessions[session] ??= emptySession());
+      current.seats.lead = { stage: 'ready', pane: 'lead-pane' };
+    });
+    const lead = (pane: string) => testIo(root, { kind: 'seat', name: 'lead', session, pane });
+    expect(await runConfig(['export', '--apply'], lead('wrong-pane'), registry(home))).toBe(1);
+    expect(await runConfig(['export', '--apply'], lead('lead-pane'), { home, env: { TEAM_CONFIG_SOURCE: 'file' } })).toBe(1);
+    expect(readFileSync(file, 'utf8')).toBe(stale);
+    expect(await runConfig(['export', '--apply'], lead('lead-pane'), registry(home))).toBe(0);
+    expect(readFileSync(file, 'utf8')).toBe(read.text);
+  });
+
+  test('export refuses a linked destination and never follows it', async () => {
+    const { home, root } = scene();
+    await runTeamImport('migrate', [], testIo(root, OWNER), { home, now: NOW });
+    const protectedFile = join(root, 'keep');
+    writeFileSync(protectedFile, 'keep this\n');
+    symlinkSync(protectedFile, join(root, '.agents', 'team.yaml'));
+    const io = testIo(root, OWNER);
+    expect(await runConfig(['export', '--apply'], io, registry(home))).toBe(1);
+    expect(io.err).toContain('regular file');
+    expect(readFileSync(protectedFile, 'utf8')).toBe('keep this\n');
+  });
+
   test('a leftover file that differs is flagged, and team import makes it the record', async () => {
     const { home, root } = scene();
     await runTeamImport('migrate', [], testIo(root, OWNER), { home, now: NOW });
@@ -156,7 +215,7 @@ describe('reading from the registry', () => {
     expect(before.ok && before.leftover?.matches).toBe(false);
     const rows = leftoverDifferences(before.ok ? before.leftover : undefined);
     expect(rows).toHaveLength(1);
-    expect(rows[0]?.repair).toBe('team import');
+    expect(rows[0]?.repair).toBe('team config export --apply');
     const io = testIo(root, OWNER);
     expect(await runTeamImport('import', [], io, { home, now: NOW })).toBe(0);
     const after = readTeamConfig(root, registry(home));

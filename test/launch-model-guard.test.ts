@@ -13,6 +13,7 @@ import { approvalDifferencesOf, approvalOf } from '../src/approve/approval.ts';
 import { runAdd, type AddSources } from '../src/commands/add.ts';
 import type { DoctorSources } from '../src/commands/doctor.ts';
 import type { DownLaunch } from '../src/commands/down.ts';
+import { stopIoFor } from './helpers/stop-io.ts';
 import { runRestart, type RestartSources } from '../src/commands/restart.ts';
 import { runUp, type Launch, type UpSources } from '../src/commands/up.ts';
 import { loadTeamFile } from '../src/file/load.ts';
@@ -540,9 +541,9 @@ function makeFixture(rawYaml: string): Fixture {
 
 function makeHarness(fixture: Fixture): {
   sources: RestartSources;
-  did: { typed: string[]; pasted: string[]; closed: string[]; created: number; runs: string[] };
+  did: { typed: string[]; pasted: string[]; closed: string[]; created: number; runs: string[]; signals: string[] };
 } {
-  const did = { typed: [] as string[], pasted: [] as string[], closed: [] as string[], created: 0, runs: [] as string[] };
+  const did = { typed: [] as string[], pasted: [] as string[], closed: [] as string[], created: 0, runs: [] as string[], signals: [] as string[] };
   let workerAlive = true;
   let boxedText = claudeBox('');
   let shelled = false;
@@ -585,6 +586,13 @@ function makeHarness(fixture: Fixture): {
     stopSession: () => true,
     deleteSession: () => true,
     kill: () => true,
+    // The stop types nothing: the seat (no launch record) is found under its pane's shell by
+    // name and signalled; the old pane is then its shell alone.
+    stopIo: stopIoFor(fixture.dir, {
+      running: (pane) => !(pane === 'pane-old' && shelled),
+      end: (pane) => { if (pane === 'pane-old') shelled = true; },
+      signals: did.signals,
+    }),
     sleep: async () => {},
     now: () => NOW,
   };
@@ -711,7 +719,9 @@ describe('restart under the entity model rule', () => {
 
     const io = testIo(fixture.root, OWNER);
     expect(await runRestart(['worker'], io, sources)).toBe(0);
-    expect(did.typed).toEqual(['/exit']);
+    // The stop types nothing: the worker's CLI gets one SIGTERM.
+    expect(did.typed).toEqual([]);
+    expect(did.signals).toEqual(['11:SIGTERM']);
     expect(did.closed).toEqual(['ws-old']);
     expect(io.out).toContain('team restart: restarted worker; pane pane-old -> pane-new\n');
   });

@@ -3,6 +3,7 @@
 format: 1
 cli: cursor
 binary: cursor-agent
+live_effort: none
 process_names:
   - cursor-agent
 # 2026.10.19 extends the range on one retained screen: `cursor/2026.10.19/idle.txt`, the ready
@@ -12,6 +13,7 @@ process_names:
 tested:
   from: '2026.10.01'
   to: '2026.10.22'
+  also: ['2.0.9'] # Read-only ready capture in test/fixtures/cursor/2.0.9/.
 unattended:
   - --force
   - --sandbox
@@ -178,6 +180,10 @@ models:
     - match: '^gemini-([0-9]+(?:\.[0-9]+)*)-argon(?:-(?:low|medium|high))?$'
       ignore_case: true
       model: 'Gemini Argon'
+      version: '{1}'
+    - match: '^gemini-([0-9]+(?:\.[0-9]+)*)-neon(?:-(?:low|medium|high))?$'
+      ignore_case: true
+      model: 'Gemini Neon'
       version: '{1}'
     - match: '^composer-2\.5(?:-fast)?$'
       ignore_case: true

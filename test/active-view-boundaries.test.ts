@@ -52,7 +52,7 @@ test('a launch line on the source rows reaches neither the table nor the json', 
   const rows = (JSON.parse(ioJson.out) as { rows: ListSeatsRow[] }).rows;
   expect(rows[0]?.roster).toHaveLength(2);
   expect(Object.keys(rows[0]?.roster[0] ?? {}).sort()).toEqual([
-    'cli', 'effort', 'id', 'last_active', 'model', 'name', 'pane', 'role', 'status',
+    'cli', 'effort', 'id', 'last_active', 'model', 'name', 'pane', 'role', 'seat_condition', 'status',
   ]);
 });
 

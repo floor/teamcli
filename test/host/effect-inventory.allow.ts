@@ -14,8 +14,8 @@ export const READS: Record<string, string> = {
   'packages/relay/index.js#dial node:net.createConnection': 'package internal; reached through deliver/dial, whose closure call sites are guarded',
   // Process-starting runners: their own body, listed through each call of the runner.
   'src/child.ts#run node:child_process.execFile': 'the body of the execText runner; every execText call is listed',
-  'src/daemon/restore/boot-sessions.ts#bootId runner.execText(-n kern.bootsessionuuid)': 'a read: `sysctl -n kern.bootsessionuuid` (this boot\'s id), awaited, daemon-side only',
-  'src/herdr.ts#runMeasured node:child_process.execFileSync': 'the body of the run runner; every run call is listed (reads by subcommand, or guarded)',
+  'src/daemon/restore/boot-sessions.ts#readBootIdText runner.execText(-n kern.bootsessionuuid)': 'a read: `sysctl -n kern.bootsessionuuid` (this boot\'s id), awaited, daemon-side only',
+  'src/herdr.ts#runWithinLimit node:child_process.execFileSync': 'the body of the run runner (runMeasured), after the socket read; every run call is listed (reads by subcommand, or guarded)',
   'src/herdr.ts#shellCaptureExec node:child_process.execFileSync': 'the body of the captureExec runner; every capture call is listed',
   'src/herdr.ts#shellPaneExec node:child_process.execFileSync': 'the body of the paneExec runner (herdr pane read)',
   // Reads: the child, probe or query changes nothing.
@@ -38,12 +38,15 @@ export const READS: Record<string, string> = {
   'src/herdr.ts#herdrVersion node:child_process.execFileSync': 'herdr --version',
   'src/herdr.ts#parentPidOf node:child_process.execFileSync': 'ps parent read',
   'src/herdr.ts#hostConfigCheck runner.captureExec(config check)': 'herdr config check: validates, writes nothing',
+  'src/herdr.ts#sessionSnapshotAsync runner.runAsync(api snapshot)': 'herdr api snapshot: one read of the session\'s agents and workspaces',
   'src/herdr.ts#paneRead runner.paneExec(? --format)': 'herdr pane read',
   'src/herdr.ts#paneRead runner.paneExec(full)': 'herdr pane read',
   'src/herdr.ts#paneReadAsync runner.execText(\'herdr\')': 'herdr pane read',
   'src/herdr.ts#paneReadAsync runner.execText(? --format)': 'herdr pane read',
   'src/herdr.ts#shellWaitExec node:child_process.spawn': 'herdr agent wait: waits for a state, changes nothing',
   'src/launch/grok-sandbox.ts#gitAnswer node:child_process.execFileSync': 'git rev-parse',
+  'src/launch/relaunch-login.ts#readLaunchAuth node:child_process.spawnSync': "the profile's login status read (`claude auth status`, `grok models`, …), asked by restart and reload before a relaunch; never on a hosted line",
+  'src/mcp/private-group.ts#readTool node:child_process.execFileSync': 'reads the account and access-list records with fixed system tools',
   'src/placement/confined.ts#agentDirs node:child_process.execFileSync': 'placement read',
   'src/placement/confined.ts#unlockedOnDarwin node:child_process.execFileSync': 'placement read',
   'src/process-tools-adapter.ts#exec node:child_process.execFile': 'the process-tools adapter runs only ps, lsof or pgrep',
@@ -55,19 +58,30 @@ export const READS: Record<string, string> = {
   'src/send/push-adapters/relay-runtime.ts#runtimeRelayCapabilities relay.capabilities': 'relay capabilities: a pure table lookup',
   'src/send/session-cli.ts#originRepoOf node:child_process.spawnSync': 'git remote read',
   // The host's and the client's own bookkeeping, not a hosted line's effect.
+  'src/containment/seat-mail.ts#callSeatMail Bun.connect': 'scratch seat CLI entry only, before ordinary dispatch',
+  'src/containment/seat-mail.ts#serveSeatMail Bun.listen': 'host scratch launch staging, outside the hosted command',
   'src/host/client.ts#tryHost Bun.connect': 'runs in the client process, never in a hosted line',
   'src/host/run.ts#runHostedLine process.chdir': "the host sets the client's cwd for the line and restores its own",
   'src/host/server.ts#liveListener Bun.connect': "the host's own stale-socket probe, before any request",
   'src/host/server.ts#startSendHost Bun.listen': "the host's own socket, before any request",
   'src/host/supervise.ts#probeSendHost Bun.connect': 'daemon side: the watchdog probe',
   'src/host/supervise.ts#start node:child_process.spawn': 'daemon side: starts the host',
+  'src/ci/lane-runtime.ts#(module) value node:child_process.execFile': "the fast lane's classifier run: the daemon's lane beat and `team wait ci-lane` only, never a hosted line",
+  'src/daemon/lead-link.ts#runOnLink node:child_process.spawn': "daemon side: the lead link's ssh to the configured peer machine",
+  // The cross-machine lead signer: a separate service process, and its client, which a send or a
+  // reply reaches only after `hostedFallbackPoint` has sent the line back to the caller.
+  'src/remote-main/lead-client.ts#localLeadSigner Bun.connect': "the caller's own process: crossMachineSend and the remote lead reply call hostedFallbackPoint before the signer is asked",
+  'src/remote-main/lead-signer-server.ts#startLeadSignerServer Bun.listen': "the lead signer service's own socket, in its own host process; never a hosted line",
 };
 
 /** Raw file-changing `node:fs` imports allowed in the closure, with the reason. */
 export const RAW_FS: Record<string, string> = {
+  'src/containment/seat-mail.ts: chmodSync from node:fs': 'private staged socket mode before the scratch seat is released',
   'src/host/main.ts: appendFileSync from node:fs': "the host's own log, outside the line's effects",
   'src/host/server.ts: chmodSync from node:fs': "the host's own socket mode, before any request",
   'src/host/server.ts: unlinkSync from node:fs': "the host's own stale socket, before any request or at close",
+  'src/events/sources.ts: openSync from node:fs': 'readRange opens with O_RDONLY | O_NOFOLLOW only: a bounded read of a team record for the change feed',
+  'src/watch/seat-notice-wake.ts: openSync from node:fs': "opens with 'r' only: a bounded read of the tail of a seat's presence log, never a create or a write",
   'src/queue/handover.ts: openSync from node:fs': 'readRegularNoFollow opens with O_RDONLY | O_NOFOLLOW | O_NONBLOCK only: a bounded read of a proof or history entry, never a create or a write',
   'packages/relay/index.js: chmodSync from node:fs': 'package internal; entered only through the guarded relayStage/relayDeliver/sendFrame',
   'packages/relay/index.js: linkSync from node:fs': 'package internal; entered only through the guarded relayStage/relayDeliver/sendFrame',
@@ -92,7 +106,7 @@ export const DYNAMIC: Record<string, string> = {
 export const FFI: Record<string, string> = {
   'src/process-kernel.ts': 'proc_pidinfo/sysctl/sandbox_check: kernel process reads',
   'src/process-parent-adapter.ts': 'proc_pidinfo (macOS only; Linux reads /proc/<pid>/stat): a kernel read of a process parent and birth',
-  'src/host/peer.ts': 'getsockopt/proc_pidinfo/sandbox_check: socket peer and process reads',
+  'src/host/peer.ts': 'getsockopt/proc_pidinfo/sandbox_check (macOS), getsockopt from libc (Linux, with /proc reads): socket peer and process reads',
   'src/herdr-direct.ts': 'socket/connect/write/read to herdr for the read methods directRequestOf admits only (agent list, workspace list, pane process-info, pane get, pane list, the styled pane read)',
   'src/bus/relative-read.ts': 'openat with O_RDONLY only: a link-free read walk',
   'src/lock/flock.ts': 'flock on a descriptor its caller opened; a lock file opened for writing passes the guard at its open',

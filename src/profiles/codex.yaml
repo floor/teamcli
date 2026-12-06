@@ -3,6 +3,7 @@
 format: 1
 cli: codex
 binary: codex
+live_effort: native
 process_names:
   - codex
 tested:
@@ -83,6 +84,12 @@ desktop_control:
     - mcp_servers.codex_apps.enabled=false
 rules:
   launch_prompt: positional
+  # The setting that holds standing instructions for the whole session. A fresh seat's thread is
+  # started on its managed app-server with its rules and the general brief in this setting, sent
+  # as `developerInstructions` over the owner-only socket and never as a process argument
+  # (src/launch/codex-standing-thread.ts). The seat spends no model turn on them: its first turn
+  # is its first real message. Measured on codex-cli 0.167.0.
+  standing_config: developer_instructions
 # The delivery class a run measured: a seat whose app-server endpoint the runtime hosts takes a
 # pointer through its own queue between turns (src/send/push-adapters/codex-relay.ts); a seat
 # without that endpoint reads its MCP inbox when it takes a turn.
@@ -325,8 +332,8 @@ screen:
         - '^\s*Approaching rate limits\s*$'
         - '^\s*Switch to gpt-6-luna for lower credit usage\?\s*$'
         - '^\s*›?\s*1\. Switch to gpt-6-luna\s+Fast and affordable model for easier tasks\.\s*$'
-        - '^\s*2\. Keep current model\s*$'
-        - '^\s*3\. Keep current model \(never show again\)\s+Hide future rate limit reminders about switching models\s*$'
+        - '^\s*›?\s*2\. Keep current model\s*$'
+        - '^\s*›?\s*3\. Keep current model \(never show again\)\s+Hide future rate limit reminders about switching models\s*$'
       footer: 'enter select · esc back'
       reason: 'needs a choice: rate-limit model switch'
     - any:
@@ -398,7 +405,15 @@ screen:
     # nothing follows it.
     status_below:
       line: '^…\s*$'
-      except: '…|L:|% (?:left|used)$|⚠ \d+ warnings?\s*·\s*f2 to view\s*$'
+      # A later build draws its agents hint at the end of the status row itself, after the
+      # figures: `GPT-6.1-Sol high · Context 52% left · weekly 73% left · ← for agents`, the
+      # pane's last row (exit-typing/codex-idle-agents-hint-ansi.txt). Read
+      # by its grammar, as the `% left` ending is.
+      except: '…|L:|% (?:left|used)$|% (?:left|used)\s*·\s*←\s*for agents\s*$|⚠ \d+ warnings?\s*·\s*f2 to view\s*$'
+      # 0.167.0 with no context figure and no account warning draws only the model and the
+      # workspace, then its own hint while the box is empty, and nothing under the row. Only
+      # that row, as the pane's last line under the input row.
+      last: '^\s+GPT-[0-9][\w.-]*\s+[^·]*·\s+[^·]+(?:·\s+←\s+for agents\s*)?$'
     # The pane's own row under the status line, and the whole of what may stand there: the
     # captures draw `← for agents · ? for shortcuts` (0.161.0/idle-hint.txt, working.txt), and
     # the same hint carries the account's warning right-aligned on the same row — `? for

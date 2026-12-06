@@ -27,6 +27,7 @@ import { registerLaunch } from '../src/registry/sync.ts';
 import { teamIdOf } from '../src/registry/teams.ts';
 import { emptySession, updateState } from '../src/state.ts';
 import { CLAUDE_IDLE, claudeBox, testIo } from './helpers.ts';
+import { stopIoFor } from './helpers/stop-io.ts';
 
 const NOW = new Date('2026-11-10T20:00:00Z');
 
@@ -107,7 +108,7 @@ type SendScene = {
 function sendScene(): SendScene {
   base = realpathSync(mkdtempSync(join(tmpdir(), 'team-lead-wake-')));
   const home = join(base, 'home');
-  mkdirSync(join(home, '.config', 'team'), { recursive: true });
+  mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
   const acmeRoot = join(base, 'acme');
   const apiRoot = join(base, 'api');
   for (const root of [acmeRoot, apiRoot]) mkdirSync(join(root, '.agents'), { recursive: true });
@@ -277,6 +278,7 @@ function restartScene(withSocket: boolean): RestartScene {
   const dir = join(root, '.agents');
   mkdirSync(dir, { recursive: true });
   mkdirSync(home, { recursive: true });
+  mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
   const text = `format: 1
 project: acme
 coordinator: lead
@@ -362,6 +364,7 @@ seats:
     stopSession: () => true,
     deleteSession: () => true,
     kill: () => true,
+    stopIo: stopIoFor(dir, { running: (pane) => !(pane === 'pane-old' && shelled), end: (pane) => { if (pane === 'pane-old') shelled = true; } }),
     sleep: async () => {},
     now: () => NOW,
   };

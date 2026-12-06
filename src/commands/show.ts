@@ -36,7 +36,7 @@ import { hasJsonFlag, refuse, writeJson } from '../output/index.ts';
 import { existingRecordIdsIn, readerLine, shortIdPrefix } from '../send/frame.ts';
 import { publishRecordRead } from '../send/read-receipt.ts';
 import { recordNameOk } from '../send/record.ts';
-import { attributedBody } from '../send/sender-claim.ts';
+import { attributedBody, copySender } from '../send/sender-claim.ts';
 import { messageKeyState } from '../store/keys.ts';
 import { recordDir } from './messages.ts';
 import {
@@ -280,7 +280,8 @@ export async function runShow(argv: string[], io: Io, host: ShowHost): Promise<n
     home: host.home,
     root,
     rule: shown.rule,
-  }).replace(/\n+$/, ''), dropDir, resolvedId, isStampedPayload(shown), 'read');
+  }).replace(/\n+$/, ''), dropDir, resolvedId, isStampedPayload(shown), 'read',
+  () => copySender(shown.from, { record: shown, home: host.home, root }));
   const footer = readerLine(resolvedId, existingIds);
   const content = `${renderedBody}\n\n${footer}`;
 

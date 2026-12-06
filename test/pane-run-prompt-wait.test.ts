@@ -37,3 +37,17 @@ describe('paneRun and a shell that is still starting', () => {
     expect(calls).toBe(1);
   });
 });
+
+test('one send only, where the pane was reused: a canonical-mode refusal is not offered again', () => {
+  let calls = 0;
+  setCaptureExec(() => {
+    calls += 1;
+    return JSON.stringify({ id: 'x', error: { code: 'pane_send_failed', message: 'canonical mode with a 1024-byte limit; wait for the shell prompt and retry' } });
+  });
+  try {
+    expect(paneRun('p1', 'claude', undefined, true)).toBe(false);
+    expect(calls).toBe(1);
+  } finally {
+    setCaptureExec(null);
+  }
+});

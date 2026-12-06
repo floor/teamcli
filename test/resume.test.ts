@@ -8,6 +8,7 @@ import type { Caller } from '../src/caller.ts';
 import { runPause, type PauseSources } from '../src/commands/pause.ts';
 import { runResume, type ResumeSources } from '../src/commands/resume.ts';
 import { RESUME_OUTPUT_SCHEMA } from '../src/output/index.ts';
+import { accountQuotaHold, recordAccountQuotaHold } from '../src/quota/account-hold.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { emptySession, readState, updateState } from '../src/state.ts';
 import { testIo } from './helpers.ts';
@@ -89,6 +90,20 @@ function recordPane(where: { root: string }, name: string, pane: string): void {
 }
 
 describe('resuming', () => {
+  test('a named quota resume clears the shared account and preserves a team pause', async () => {
+    const where = place(TEAM.replaceAll('    vendor: anthropic', '    vendor: anthropic\n    account: paid')
+      + 'budgets:\n  accounts:\n    paid:\n      kind: subscription\n      reserve: 20%\n');
+    const peer = { name: 'lead', root: where.root, session: 'acme', account: 'paid' };
+    recordAccountQuotaHold(where.home, peer, null, NOW.getTime() - 1);
+    const paused = await pause(where);
+    expect(paused.code, paused.err).toBe(0);
+    const result = await resume(['--quota', '--seat', 'worker', '--json'], where);
+    expect(result.code, result.err).toBe(0);
+    expect(assertMatchesOutputSchema(result.out, RESUME_OUTPUT_SCHEMA)).toMatchObject({ status: 'quota-cleared', value: 'worker', quota: { name: 'paid', scope: 'account' } });
+    expect(readState(join(where.root, '.agents')).pause?.reason).toBe('freeze deploys');
+    expect(accountQuotaHold(where.home, peer, NOW.getTime())).toBeUndefined();
+  });
+
   test('it clears the record, prints the stop points it held, and logs the resume', async () => {
     const where = place();
     await pause(where);

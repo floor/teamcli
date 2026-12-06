@@ -5,7 +5,7 @@
 // already shows under the name is not renamed again. Pane ids, names and answers are synthetic;
 // no live herdr is asked.
 import { afterEach, describe, expect, test } from 'bun:test';
-import { agentRename, setHerdrCapture, setHerdrRun } from '../src/herdr.ts';
+import { agentRename, agentRenameResult, clearAgentName, setCaptureExec, setHerdrCapture, setHerdrRun } from '../src/herdr.ts';
 
 const PANE = 'fixture-pane-one';
 const SEAT = 'fixture-seat';
@@ -16,6 +16,7 @@ const WORKSPACE = 'fixture-workspace';
 afterEach(() => {
   setHerdrRun(null);
   setHerdrCapture(null);
+  setCaptureExec(null);
 });
 
 type Call = { args: string[]; session?: string };
@@ -106,5 +107,31 @@ describe('agentRename', () => {
     expect(agentRename(PANE, SEAT, SESSION)).toBe(true);
     expect(made.captures).toEqual([{ args: ['agent', 'rename', PANE, SEAT], session: SESSION }]);
     expect(made.lists.every((call) => call.session === SESSION)).toBe(true);
+  });
+
+  test('a nonzero exit still carries the native rename error', () => {
+    world({});
+    setHerdrCapture(null);
+    const error = { code: 'agent_name_taken', message: 'agent name is already used' };
+    setCaptureExec((args) => {
+      expect(args).toEqual(['--session', SESSION, 'agent', 'rename', PANE, SEAT]);
+      throw Object.assign(new Error('herdr exited nonzero'), { stdout: JSON.stringify({ id: 'fixture-1', error }) });
+    });
+    expect(agentRenameResult(PANE, SEAT, SESSION)).toEqual({ ok: false, ...error });
+  });
+});
+
+describe('clearAgentName', () => {
+  test('clears only the confirmed holder, and verifies the name is gone', () => {
+    const made = world({ before: listing({ name: SEAT }), after: listing({ name: null }), answer: SUCCESS });
+    expect(clearAgentName(PANE, SEAT, SESSION)).toBe(true);
+    expect(made.captures).toEqual([{ args: ['agent', 'rename', PANE, '--clear'], session: SESSION }]);
+    expect(made.lists).toHaveLength(2);
+  });
+
+  test('a moved name is never cleared', () => {
+    const moved = world({ before: listing({ name: SEAT, pane: 'fixture-pane-two' }), answer: SUCCESS });
+    expect(clearAgentName(PANE, SEAT)).toBe(false);
+    expect(moved.captures).toHaveLength(0);
   });
 });
