@@ -15,7 +15,7 @@ export const READS: Record<string, string> = {
   // Process-starting runners: their own body, listed through each call of the runner.
   'src/child.ts#run node:child_process.execFile': 'the body of the execText runner; every execText call is listed',
   'src/daemon/restore/boot-sessions.ts#readBootIdText runner.execText(-n kern.bootsessionuuid)': 'a read: `sysctl -n kern.bootsessionuuid` (this boot\'s id), awaited, daemon-side only',
-  'src/herdr.ts#runMeasured node:child_process.execFileSync': 'the body of the run runner; every run call is listed (reads by subcommand, or guarded)',
+  'src/herdr.ts#runWithinLimit node:child_process.execFileSync': 'the body of the run runner (runMeasured), after the socket read; every run call is listed (reads by subcommand, or guarded)',
   'src/herdr.ts#shellCaptureExec node:child_process.execFileSync': 'the body of the captureExec runner; every capture call is listed',
   'src/herdr.ts#shellPaneExec node:child_process.execFileSync': 'the body of the paneExec runner (herdr pane read)',
   // Reads: the child, probe or query changes nothing.
@@ -38,12 +38,14 @@ export const READS: Record<string, string> = {
   'src/herdr.ts#herdrVersion node:child_process.execFileSync': 'herdr --version',
   'src/herdr.ts#parentPidOf node:child_process.execFileSync': 'ps parent read',
   'src/herdr.ts#hostConfigCheck runner.captureExec(config check)': 'herdr config check: validates, writes nothing',
+  'src/herdr.ts#sessionSnapshotAsync runner.runAsync(api snapshot)': 'herdr api snapshot: one read of the session\'s agents and workspaces',
   'src/herdr.ts#paneRead runner.paneExec(? --format)': 'herdr pane read',
   'src/herdr.ts#paneRead runner.paneExec(full)': 'herdr pane read',
   'src/herdr.ts#paneReadAsync runner.execText(\'herdr\')': 'herdr pane read',
   'src/herdr.ts#paneReadAsync runner.execText(? --format)': 'herdr pane read',
   'src/herdr.ts#shellWaitExec node:child_process.spawn': 'herdr agent wait: waits for a state, changes nothing',
   'src/launch/grok-sandbox.ts#gitAnswer node:child_process.execFileSync': 'git rev-parse',
+  'src/launch/relaunch-login.ts#readLaunchAuth node:child_process.spawnSync': "the profile's login status read (`claude auth status`, `grok models`, …), asked by restart and reload before a relaunch; never on a hosted line",
   'src/mcp/private-group.ts#readTool node:child_process.execFileSync': 'reads the account and access-list records with fixed system tools',
   'src/placement/confined.ts#agentDirs node:child_process.execFileSync': 'placement read',
   'src/placement/confined.ts#unlockedOnDarwin node:child_process.execFileSync': 'placement read',
@@ -64,6 +66,12 @@ export const READS: Record<string, string> = {
   'src/host/server.ts#startSendHost Bun.listen': "the host's own socket, before any request",
   'src/host/supervise.ts#probeSendHost Bun.connect': 'daemon side: the watchdog probe',
   'src/host/supervise.ts#start node:child_process.spawn': 'daemon side: starts the host',
+  'src/ci/lane-runtime.ts#(module) value node:child_process.execFile': "the fast lane's classifier run: the daemon's lane beat and `team wait ci-lane` only, never a hosted line",
+  'src/daemon/lead-link.ts#runOnLink node:child_process.spawn': "daemon side: the lead link's ssh to the configured peer machine",
+  // The cross-machine lead signer: a separate service process, and its client, which a send or a
+  // reply reaches only after `hostedFallbackPoint` has sent the line back to the caller.
+  'src/remote-main/lead-client.ts#localLeadSigner Bun.connect': "the caller's own process: crossMachineSend and the remote lead reply call hostedFallbackPoint before the signer is asked",
+  'src/remote-main/lead-signer-server.ts#startLeadSignerServer Bun.listen': "the lead signer service's own socket, in its own host process; never a hosted line",
 };
 
 /** Raw file-changing `node:fs` imports allowed in the closure, with the reason. */

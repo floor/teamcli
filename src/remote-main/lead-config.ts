@@ -1,4 +1,5 @@
-import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs';
+import { constants, closeSync, fstatSync, lstatSync, readFileSync } from 'node:fs';
+import { openSync } from '../host/guarded-fs.ts';
 import { join } from 'node:path';
 import { isEntityName } from '../file/sections/entity.ts';
 import type { LeadReceiver } from './lead.ts';
