@@ -1,4 +1,5 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
+import * as fs from 'node:fs';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -65,14 +66,14 @@ describe('the account folders above a seat scratch folder', () => {
   }
   const modeOf = (path: string): number => lstatSync(path).mode & 0o777;
   const linux: FolderOps = { ...systemFolderOps, platform: 'linux' };
-  const darwin = (accessList: (path: string) => boolean | null = () => false): FolderOps => ({ ...systemFolderOps, platform: 'darwin', accessList });
+  const darwin: FolderOps = { ...systemFolderOps, platform: 'darwin' };
   function underUmask<T>(mask: number, run: () => T): T {
     const before = process.umask(mask);
     try { return run(); } finally { process.umask(before); }
   }
 
-  for (const mask of [0o002, 0o022]) {
-    test(`made under umask ${mask.toString(8).padStart(3, '0')}, every scratch folder has its explicit mode`, () => {
+  for (const mask of [0o002, 0o022, 0o077]) {
+    test(`made under umask ${mask.toString(8).padStart(3, '0')}, every scratch folder is 0700 by its mkdir alone`, () => {
       const base = realpathSync(mkdtempSync(join(tmpdir(), 'seat-temp-made-')));
       try {
         const home = join(base, 'home');
@@ -84,7 +85,12 @@ describe('the account folders above a seat scratch folder', () => {
         underUmask(mask, () => mkdirSync(join(base, 'plain')));
         expect(modeOf(join(base, 'plain'))).toBe(0o777 & ~mask);
         const said: string[] = [];
-        underUmask(mask, () => prepareSeatTemp(temp, (line) => { said.push(line); }));
+        const spies = [spyOn(fs, 'chmodSync'), spyOn(fs, 'fchmodSync')];
+        try {
+          underUmask(mask, () => prepareSeatTemp(temp, (line) => { said.push(line); }));
+          // No mode is changed after a mkdir.
+          expect(spies.map((spy) => spy.mock.calls.length)).toEqual([0, 0]);
+        } finally { for (const spy of spies) spy.mockRestore(); }
         for (const path of ['.config', '.config/team', '.config/team/seat-tmp']) expect(modeOf(join(home, path))).toBe(0o700);
         expect(modeOf(temp.path)).toBe(0o700);
         expect(said).toEqual([]);
@@ -113,7 +119,7 @@ describe('the account folders above a seat scratch folder', () => {
     const s = scene(0o700, 0o775);
     try {
       const said: string[] = [];
-      expect(() => prepareSeatTemp(s.temp, (line) => { said.push(line); }, darwin())).toThrow(
+      expect(() => prepareSeatTemp(s.temp, (line) => { said.push(line); }, darwin)).toThrow(
         `the seat temporary directory path is not private and owned: ${s.team} has mode 0775, so its group can write in it; remove the group write: chmod g-w ${s.team}`);
       expect(said).toEqual([]);
       expect(modeOf(s.team)).toBe(0o775);
@@ -121,25 +127,16 @@ describe('the account folders above a seat scratch folder', () => {
     } finally { s.done(); }
   });
 
-  test('on macOS a folder on the way with an access list, or whose list cannot be read, is refused', async () => {
-    for (const [carries, words] of [[true, `carries an access list, which can let other accounts write in it whatever its mode; remove it: chmod -N`], [null, 'whether it carries an access list cannot be read, so it is not trusted; check it with ls -lde']] as const) {
-      const s = scene();
-      try {
-        const asked: string[] = [];
-        const ops = darwin((path) => { asked.push(path); return path === s.team ? carries : false; });
-        expect(() => prepareSeatTemp(s.temp, () => {}, ops)).toThrow(`${s.team}${carries === true ? ' ' : ': '}${words} ${s.team}`);
-        expect(asked).toEqual([s.config, s.team]);
-        expect(existsSync(join(s.team, 'seat-tmp'))).toBe(false);
-      } finally { s.done(); }
-    }
+  test('a scratch folder made here that reads back wider than 0700 is refused, never repaired', () => {
     const s = scene();
     try {
-      const asked: string[] = [];
-      expect(prepareSeatTemp(s.temp, () => {}, darwin((path) => { asked.push(path); return false; }))).toBe(s.temp.path);
-      expect(asked).toEqual([s.config, s.team, join(s.team, 'seat-tmp'), s.temp.path]);
-      // Removal reads the same evidence: none readable, nothing removed.
-      await expect(removeSeatTemp(s.temp, undefined, darwin(() => null))).rejects.toThrow('whether it carries an access list cannot be read');
-      expect(existsSync(s.temp.path)).toBe(true);
+      const tmp = join(s.team, 'seat-tmp');
+      // A file system that ignores the mkdir mode.
+      const loose: FolderOps = { ...systemFolderOps, mkdir: (path, mode) => { systemFolderOps.mkdir(path, mode); chmodSync(path, 0o750); } };
+      expect(() => prepareSeatTemp(s.temp, () => {}, loose)).toThrow(
+        `the seat temporary directory path is not private and owned: ${tmp} was made with mode 0700 but has mode 0750`);
+      expect(modeOf(tmp)).toBe(0o750);
+      expect(existsSync(s.temp.path)).toBe(false);
     } finally { s.done(); }
   });
 

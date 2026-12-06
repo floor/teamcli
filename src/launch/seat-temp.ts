@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { lstatSync, realpathSync, type Stats } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { rm } from '../host/guarded-fs.ts';
-import { accessListProblem, makeOneFolder, octalMode, OWN_FOLDER_MODE, systemFolderOps, tightenOwnFolder, type FolderOps } from '../own-folder.ts';
+import { makeOneFolder, octalMode, OWN_FOLDER_MODE, systemFolderOps, tightenOwnFolder, type FolderOps } from '../own-folder.ts';
 import { shellQuote } from '../profiles/profile.ts';
 import { readShellWords } from './shell-words.ts';
 
@@ -91,10 +91,14 @@ function inspect(temp: SeatTemp, create: boolean, tell: (line: string) => void, 
     path = join(path, part);
     let st = ops.lstat(path);
     if (st === undefined && create) {
-      // Its own mkdir: a folder another process made first is not this launch's, and keeps its mode.
-      makeOneFolder(path, OWN_FOLDER_MODE, ops);
+      // Its own mkdir at 0700, and no mode change after it: a folder another process made first
+      // keeps its mode, and one made here that reads back wider is refused, never repaired.
+      const made = makeOneFolder(path, OWN_FOLDER_MODE, ops);
       st = ops.lstat(path);
       if (st === undefined) throw new Error(`the seat temporary directory path changed: ${path}`);
+      if (made && (st.mode & 0o7777 & ~OWN_FOLDER_MODE) !== 0) {
+        throw new Error(`the seat temporary directory path is not private and owned: ${path} was made with mode 0700 but has mode ${octalMode(st.mode)}`);
+      }
     }
     if (st === undefined) return false;
     const place: Place = index === 0 ? 'shared' : index === 1 ? 'root' : 'scratch';
@@ -109,7 +113,7 @@ function inspect(temp: SeatTemp, create: boolean, tell: (line: string) => void, 
         if (st === undefined) throw new Error(`the seat temporary directory path changed: ${path}`);
       }
     }
-    const problem = folderProblem(path, st, uid, place) ?? accessListProblem(path, shellQuote(path), ops);
+    const problem = folderProblem(path, st, uid, place);
     if (problem !== null) throw new Error(`the seat temporary directory path is not private and owned: ${problem}`);
     if (create && lstatSync(join(path, '.git'), { throwIfNoEntry: false }) !== undefined) {
       throw new Error('the seat temporary folder would be inside a Git checkout');

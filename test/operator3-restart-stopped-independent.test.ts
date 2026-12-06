@@ -18,8 +18,6 @@ const realExec = child.execFileSync;
 const exec = spyOn(child, 'execFileSync').mockImplementation(((command: any, args: any, options: any) => {
   if (command === 'git' && options?.cwd?.startsWith(fixturePrefix)) return realExec(command, args, options);
   if (command === 'ps') return ''; // Synthetic unavailable ancestry; never read another process.
-  // Synthetic access-list evidence for a seat's scratch folders on macOS: none carried.
-  if (command === '/bin/ls' && args?.[0] === '-lde') return 'drwx------  2 ada  staff  64 Dec  6 12:00 folder\n';
   forbidden.push(String(command)); throw Error('independent fixture refused an external command');
 }) as typeof child.execFileSync);
 const spawn = spyOn(child, 'spawn').mockImplementation((() => { forbidden.push('spawn'); throw Error('no external launches'); }) as typeof child.spawn);

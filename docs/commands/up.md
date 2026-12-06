@@ -61,16 +61,21 @@ checkout. This applies to the managed Codex server as well as the terminal proce
 `mktemp -d "$TMPDIR/name.XXXXXX"` for scratch that belongs to the seat.
 The folder lives under `~/.config/team/seat-tmp/`. Every folder on the way must be yours, and
 neither its group nor every account may write it; the scratch folders are 0700. No group is
-trusted, on Linux or macOS. TeamCLI makes its own folders under `~/.config/team` at an explicit
-mode, whatever the umask, each with its own `mkdir`; a folder another process made first keeps
-its mode. On Linux, one of its own folders it finds writable by its group, as a umask of 002 left
-it before, it tightens itself, and the run prints one line naming the folder and both modes:
-there the group bits are the mask of any access list, so clearing them caps every entry
-(acl(5)). On macOS an access list does not follow the mode, so TeamCLI changes nothing there, and
-a folder on the way that carries an access list, or whose list `ls -lde` cannot read, is refused
-too. It never changes `~/.config`, which other programs share, another account's folder or a
-folder every account can write: the seat is left out, and its record names the folder, its mode
-and the `chmod` that fixes it (`chmod -N` for an access list).
+trusted, on Linux or macOS. TeamCLI makes each of its own folders under `~/.config/team` with
+its own `mkdir` at the mode it needs (0700 unless one needs another) and never changes that mode
+afterwards: a umask can only take bits away, so the folder is never writable by its group, and
+one that reads back wider is refused. A folder another process made first keeps its mode. On
+Linux, one of its own folders it finds already there and writable by its group, as a umask of
+002 left it before, it tightens itself, and the run prints one line naming the folder and both
+modes: there the group bits are the mask of any access list, so clearing them caps every entry
+(acl(5)). On macOS TeamCLI tightens nothing: a group-writable folder on the way is refused, as
+before this release. It never changes `~/.config`, which other programs share, another account's
+folder or a folder every account can write: the seat is left out, and its record names the
+folder, its mode and the `chmod` that fixes it.
+
+On macOS only the mode bits are read: an access list on a folder on the way, set on it or
+inherited from the folder above, is not read, and one that lets another account write there is
+not caught. Check a folder with `ls -lde`; `chmod -N` removes its access list.
 
 At `team up`, every unnamed seat of an entity's team gets a name, whether or not this run starts
 it — a stopped or already running seat too — before the launch, while the entity's `names.auto`

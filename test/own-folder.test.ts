@@ -1,15 +1,16 @@
-// TeamCLI makes its own folders under `~/.config/team` at an explicit mode, whatever the umask, one
-// mkdir each, and changes a mode only through a descriptor on the folder it checked. On Linux it
-// tightens one of its own it finds writable by its group; on macOS it never does, and an access
-// list is refused. The seat scratch check's use of all this is in test/launch/seat-temp.test.ts.
-import { afterEach, describe, expect, test } from 'bun:test';
+// TeamCLI makes its own folders under `~/.config/team` with one mkdir each at the mode asked for,
+// and never changes a mode after it: a umask only takes bits away, and a folder that reads back
+// wider is refused. The one mode change is the Linux tightening of an existing group-writable
+// folder of its own, through a descriptor on the folder it checked; on macOS nothing is tightened.
+// The seat scratch check's use of all this is in test/launch/seat-temp.test.ts.
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+import * as fs from 'node:fs';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, type Stats } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { lockedEntities } from '../src/entities.ts';
 import { verifyLobby } from '../src/lobby/gate.ts';
-import { accessListFromLs, macAccessList } from '../src/mcp/private-group.ts';
-import { accessListProblem, makeOneFolder, makeOwnFolder, systemFolderOps, tightenOwnFolder, type FolderOps } from '../src/own-folder.ts';
+import { makeOneFolder, makeOwnFolder, systemFolderOps, tightenOwnFolder, type FolderOps } from '../src/own-folder.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 
 const bases: string[] = [];
@@ -26,20 +27,42 @@ function underUmask<T>(mask: number, run: () => T): T {
   const before = process.umask(mask);
   try { return run(); } finally { process.umask(before); }
 }
+/** The mode changes of `node:fs` made while `run` runs, the descriptor ones included. */
+function modeChanges(run: () => void): string[] {
+  const calls: string[] = [];
+  const spies = (['chmod', 'chmodSync', 'fchmod', 'fchmodSync', 'lchmod', 'lchmodSync'] as const)
+    .filter((name) => typeof (fs as Record<string, unknown>)[name] === 'function')
+    .map((name) => {
+      const spy = spyOn(fs, name as 'chmodSync');
+      return { name, spy };
+    });
+  try {
+    run();
+  } finally {
+    for (const { name, spy } of spies) {
+      for (let i = 0; i < spy.mock.calls.length; i += 1) calls.push(name);
+      spy.mockRestore();
+    }
+  }
+  return calls;
+}
 
 describe('folders TeamCLI makes under ~/.config/team', () => {
-  for (const mask of [0o002, 0o022]) {
+  for (const mask of [0o002, 0o022, 0o077]) {
     const name = mask.toString(8).padStart(3, '0');
 
-    test(`makeOwnFolder gives every folder it makes the explicit mode under umask ${name}`, () => {
+    test(`under umask ${name} every folder made has at most the mode asked for, and no mode is changed`, () => {
       const { base, home } = fresh();
       // The umask is in force: a folder made without a mode takes it.
       underUmask(mask, () => mkdirSync(join(base, 'plain')));
       expect(modeOf(join(base, 'plain'))).toBe(0o777 & ~mask);
-      const deep = join(home, '.config', 'team', 'made', 'below');
-      underUmask(mask, () => makeOwnFolder(deep));
-      for (const path of ['.config', '.config/team', '.config/team/made', '.config/team/made/below']) {
-        expect(modeOf(join(home, path))).toBe(0o700);
+      for (const asked of [0o700, 0o755]) {
+        const deep = join(home, `.config-${asked.toString(8)}`, 'team', 'made', 'below');
+        expect(modeChanges(() => underUmask(mask, () => makeOwnFolder(deep, asked)))).toEqual([]);
+        for (const path of ['', 'team', 'team/made', 'team/made/below']) {
+          // The mkdir mode less the umask: never a bit more than asked, never group-writable.
+          expect(modeOf(join(home, `.config-${asked.toString(8)}`, path))).toBe(asked & ~mask);
+        }
       }
     });
 
@@ -62,19 +85,12 @@ describe('folders TeamCLI makes under ~/.config/team', () => {
     });
   }
 
-  test('the mode is set again after the mkdir, so a narrower umask does not take bits the caller asked for', () => {
-    const { home } = fresh();
-    const readable = join(home, '.config', 'team', 'readable');
-    underUmask(0o077, () => makeOwnFolder(readable, 0o755));
-    expect(modeOf(readable)).toBe(0o755);
-  });
-
   test('a folder that is already there keeps its mode', () => {
     const { home } = fresh();
     const there = join(home, '.config', 'team');
     mkdirSync(there, { recursive: true, mode: 0o700 });
     chmodSync(there, 0o775);
-    makeOwnFolder(join(there, 'below'));
+    expect(modeChanges(() => makeOwnFolder(join(there, 'below')))).toEqual([]);
     expect(modeOf(there)).toBe(0o775);
     expect(modeOf(join(there, 'below'))).toBe(0o700);
   });
@@ -87,31 +103,33 @@ const linux = opsWith({ platform: 'linux' });
 function asOtherAccount(st: Stats): Stats {
   return Object.assign(Object.create(Object.getPrototypeOf(st)) as Stats, st, { uid: st.uid + 1 });
 }
+const taken = (): Error => Object.assign(new Error('EEXIST: file already exists'), { code: 'EEXIST' });
 
 describe('making folders when another process is at work', () => {
   test('a folder another process made first (EEXIST) is used as it is: its mode is never changed', () => {
-    const { home } = fresh();
+    const { base, home } = fresh();
     const team = join(home, '.config', 'team');
-    const changed: number[] = [];
+    const winner = join(base, 'winner');
+    mkdirSync(winner, { mode: 0o700 });
+    chmodSync(winner, 0o750);
     const ops = opsWith({
       mkdir: (path, mode) => {
         if (path === team) {
           // The other process wins the name, with a mode of its own.
-          mkdirSync(path, { mode: 0o750 });
-          chmodSync(path, 0o750);
-          throw Object.assign(new Error('EEXIST: file already exists'), { code: 'EEXIST' });
+          renameSync(winner, path);
+          throw taken();
         }
         systemFolderOps.mkdir(path, mode);
       },
-      fchmod: (fd, mode) => { changed.push(mode); systemFolderOps.fchmod(fd, mode); },
     });
-    underUmask(0o077, () => makeOwnFolder(join(team, 'below'), 0o755, ops));
+    expect(modeChanges(() => underUmask(0o077, () => makeOwnFolder(join(team, 'below'), 0o755, ops)))).toEqual([]);
     expect(modeOf(team)).toBe(0o750);
-    // Only the folders this call made had their mode set again (the umask took bits from 0755).
-    expect(modeOf(join(home, '.config'))).toBe(0o755);
-    expect(modeOf(join(team, 'below'))).toBe(0o755);
-    expect(changed).toEqual([0o755, 0o755]);
-    expect(makeOneFolder(team, 0o700, ops)).toBe(false);
+    // The folders this call made keep what the umask left of the mode asked for.
+    expect(modeOf(join(home, '.config'))).toBe(0o700);
+    expect(modeOf(join(team, 'below'))).toBe(0o700);
+    // The system's own EEXIST says the same.
+    expect(makeOneFolder(team, 0o700)).toBe(false);
+    expect(modeOf(team)).toBe(0o750);
   });
 
   test('nothing is made in a folder of another account or through a link', () => {
@@ -147,7 +165,7 @@ describe('making folders when another process is at work', () => {
       mkdir: (path, mode) => {
         if (path === racing) {
           symlinkSync(base, racing);
-          throw Object.assign(new Error('EEXIST: file already exists'), { code: 'EEXIST' });
+          throw taken();
         }
         systemFolderOps.mkdir(path, mode);
       },
@@ -157,11 +175,11 @@ describe('making folders when another process is at work', () => {
 
     // A concurrent creator of another account takes a name on the way: nothing goes in it.
     const team = join(config, 'team');
-    const taken = opsWith({
+    const foreignWinner = opsWith({
       mkdir: (path, mode) => {
         if (path === team) {
           mkdirSync(path, { mode: 0o700 });
-          throw Object.assign(new Error('EEXIST: file already exists'), { code: 'EEXIST' });
+          throw taken();
         }
         systemFolderOps.mkdir(path, mode);
       },
@@ -170,26 +188,53 @@ describe('making folders when another process is at work', () => {
         return st !== undefined && path === team ? asOtherAccount(st) : st;
       },
     });
-    expect(() => makeOwnFolder(join(team, 'below'), 0o700, taken)).toThrow(`${team} is not a real folder of this account, so nothing is made in it`);
+    expect(() => makeOwnFolder(join(team, 'below'), 0o700, foreignWinner)).toThrow(`${team} is not a real folder of this account, so nothing is made in it`);
     expect(existsSync(join(team, 'below'))).toBe(false);
   });
 
-  test('a folder swapped in between the mkdir and the mode change is refused and left as it is', () => {
-    const { base, home } = fresh();
-    const made = join(home, 'made');
-    const away = join(base, 'away');
+  test('a folder swapped in right after the mkdir, before anything reads it, is refused and left as it is', () => {
+    for (const swap of ['wider folder', 'link'] as const) {
+      const { base, home } = fresh();
+      const made = join(home, 'made');
+      const away = join(base, 'away');
+      const other = join(base, 'other');
+      mkdirSync(other, { mode: 0o700 });
+      chmodSync(other, 0o775);
+      const ops = opsWith({
+        mkdir: (path, mode) => {
+          systemFolderOps.mkdir(path, mode);
+          if (path !== made) return;
+          // Between the mkdir and the first lookup, the folder this call made is moved away and
+          // another entry, of this same account, put in its place.
+          renameSync(path, away);
+          if (swap === 'wider folder') renameSync(other, path);
+          else symlinkSync(other, path);
+        },
+      });
+      const expected = swap === 'wider folder'
+        ? `${made} was made with mode 0700 but has mode 0775; it is not used`
+        : `${made} is not a real folder of this account, so nothing is made in it`;
+      expect(modeChanges(() => expect(() => makeOwnFolder(join(made, 'below'), 0o700, ops)).toThrow(expected))).toEqual([]);
+      // Neither folder was changed, and nothing was made in either.
+      expect(modeOf(away)).toBe(0o700);
+      expect(modeOf(swap === 'wider folder' ? made : other)).toBe(0o775);
+      expect(existsSync(join(made, 'below'))).toBe(false);
+    }
+  });
+
+  test('a folder made here that reads back wider than asked is refused, never repaired', () => {
+    const { home } = fresh();
+    const made = join(home, '.config');
+    // A file system that ignores the mkdir mode.
     const ops = opsWith({
-      open: (path) => {
-        // Between the lstat and the open, the folder this call made is moved away and another put in.
-        renameSync(path, away);
-        mkdirSync(path, { mode: 0o700 });
+      mkdir: (path, mode) => {
+        systemFolderOps.mkdir(path, mode);
         chmodSync(path, 0o770);
-        return systemFolderOps.open(path);
       },
     });
-    expect(() => underUmask(0o077, () => makeOneFolder(made, 0o755, ops))).toThrow(`${made} changed while it was being made`);
+    expect(() => makeOwnFolder(join(made, 'team'), 0o700, ops)).toThrow(`${made} was made with mode 0700 but has mode 0770; it is not used`);
     expect(modeOf(made)).toBe(0o770);
-    expect(modeOf(away)).toBe(0o700);
+    expect(existsSync(join(made, 'team'))).toBe(false);
   });
 });
 
@@ -202,10 +247,20 @@ describe('tightening one of TeamCLI\'s own folders', () => {
     return path;
   }
 
-  test('on Linux a group-writable folder of this account loses the bits asked for, with one line', () => {
+  test('on Linux a group-writable folder of this account loses the bits asked for, through its descriptor, with one line', () => {
     const path = folder(0o775);
-    expect(tightenOwnFolder(path, 0o020, linux))
-      .toBe(`${path} was writable by its group (mode 0775); TeamCLI set it to 0755, as it makes its own folders`);
+    const opened: number[] = [];
+    const changed: Array<[number, number]> = [];
+    const ops = opsWith({
+      platform: 'linux',
+      open: (at) => { const fd = systemFolderOps.open(at); opened.push(fd); return fd; },
+      fchmod: (fd, mode) => { changed.push([fd, mode]); systemFolderOps.fchmod(fd, mode); },
+    });
+    let line = null as string | null;
+    // The one mode change is the descriptor's: no chmod by path.
+    expect(modeChanges(() => { line = tightenOwnFolder(path, 0o020, ops); })).toEqual(['fchmodSync']);
+    expect(line).toBe(`${path} was writable by its group (mode 0775); TeamCLI set it to 0755, as it makes its own folders`);
+    expect(changed).toEqual([[opened[0]!, 0o755]]);
     expect(modeOf(path)).toBe(0o755);
     const scratch = folder(0o770);
     expect(tightenOwnFolder(scratch, 0o077, linux)).toContain('TeamCLI set it to 0700');
@@ -214,7 +269,7 @@ describe('tightening one of TeamCLI\'s own folders', () => {
 
   test('on macOS nothing is ever tightened: an access list does not follow the mode', () => {
     const path = folder(0o775);
-    expect(tightenOwnFolder(path, 0o020, opsWith({ platform: 'darwin' }))).toBeNull();
+    expect(modeChanges(() => expect(tightenOwnFolder(path, 0o020, opsWith({ platform: 'darwin' }))).toBeNull())).toEqual([]);
     expect(modeOf(path)).toBe(0o775);
   });
 
@@ -254,36 +309,5 @@ describe('tightening one of TeamCLI\'s own folders', () => {
       expect(lstatSync(swap === 'folder' ? path : other).mode & 0o777).toBe(0o775);
       if (swap === 'link') expect(lstatSync(path).isSymbolicLink()).toBe(true);
     }
-  });
-});
-
-describe('access lists on macOS', () => {
-  const darwin = (carries: boolean | null) => opsWith({ platform: 'darwin', accessList: () => carries });
-
-  test('a folder that carries one, or whose list cannot be read, is not trusted', () => {
-    expect(accessListProblem('/x/team', "'/x/team'", darwin(false))).toBeNull();
-    expect(accessListProblem('/x/team', "'/x/team'", darwin(true)))
-      .toBe("/x/team carries an access list, which can let other accounts write in it whatever its mode; remove it: chmod -N '/x/team'");
-    expect(accessListProblem('/x/team', "'/x/team'", darwin(null)))
-      .toBe("/x/team: whether it carries an access list cannot be read, so it is not trusted; check it with ls -lde '/x/team'");
-    // On Linux the group bits cap every entry, so the mode alone decides.
-    expect(accessListProblem('/x/team', "'/x/team'", opsWith({ platform: 'linux', accessList: () => null }))).toBeNull();
-  });
-
-  test('ls -lde is read for the + mark and for the entries -e prints', () => {
-    expect(accessListFromLs('drwx------  3 ada  staff  96 Dec  6 12:00 /x\n')).toBe(false);
-    expect(accessListFromLs('drwx------@ 3 ada  staff  96 Dec  6 12:00 /x\n')).toBe(false);
-    expect(accessListFromLs('drwx------+ 3 ada  staff  96 Dec  6 12:00 /x\n 0: group:everyone deny delete\n')).toBe(true);
-    // Extended attributes take the + place; the entries below still show the list.
-    expect(accessListFromLs('drwx------@ 3 ada  staff  96 Dec  6 12:00 /x\n 0: user:grace allow add_file,add_subdirectory\n')).toBe(true);
-    expect(accessListFromLs('')).toBeNull();
-    expect(accessListFromLs('ls: /x: No such file or directory\n')).toBeNull();
-    expect(accessListFromLs('-rw-r--r--  1 ada  staff  0 Dec  6 12:00 /x\n')).toBeNull();
-  });
-
-  test.if(process.platform === 'darwin')('the system reader finds none on a plain folder', () => {
-    const { home } = fresh();
-    expect(macAccessList(home)).toBe(false);
-    expect(macAccessList(join(home, 'missing'))).toBeNull();
   });
 });

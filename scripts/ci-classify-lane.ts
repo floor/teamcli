@@ -96,7 +96,7 @@ export const CAREFUL_RULES: readonly LaneRule[] = [
       'src/index.ts',
       'src/state.ts',
       'src/file-write.ts',
-      // Sets the mode of TeamCLI's own state and scratch folders, and tightens one found group-writable.
+      // Makes TeamCLI's own state and scratch folders at their mode; on Linux tightens one found group-writable.
       'src/own-folder.ts',
       'src/caller.ts',
       // Places a sandboxed seat by the folders its confinement lets it write.
