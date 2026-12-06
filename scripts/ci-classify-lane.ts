@@ -134,6 +134,9 @@ export const CAREFUL_RULES: readonly LaneRule[] = [
       'src/client',
       'src/config',
       'src/conformance',
+      // The seat wall: the Linux bwrap plan, its supervisor, the scratch launch and the walled
+      // seat's mail socket, which proves a connection's generation before delivery.
+      'src/containment',
       'src/daemon',
       // The change feed: who may read it, and what each line carries.
       'src/events',
