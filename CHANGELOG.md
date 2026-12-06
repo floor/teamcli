@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A seat is bound to its pane by its conversation first, wherever that runs in the session; then by its herdr name on the recorded pane, its own start folder, or its recorded workspace.
 - Codex's "Approaching rate limits" model chooser is a blocked prompt the watch never answers: the seat's lead gets one notice naming the seat, with `2. Keep current model` as the recommended answer. The owner no longer gets a quota line for it, nor a second line calling its screen unrecognised.
 - A Codex seat's TUI line carries `-c notice.hide_rate_limit_model_nudge=true`, a best effort to keep that chooser away; its managed app-server's start words never do. Its effect under a managed app-server is not measured.
+- A seat's own `TMPDIR` folder, under `~/.config/team/seat-tmp/`, is refused when a folder on the way is writable by its group or by every account, on Linux and macOS alike: no group is trusted. One of TeamCLI's own folders found writable by its group is tightened instead, and the run prints one line naming the folder and both modes. `~/.config`, another account's folder and a world-writable folder are never changed: the seat is left out, and its record names the folder, its mode and the `chmod` that fixes it.
 
 ### Fixed
 

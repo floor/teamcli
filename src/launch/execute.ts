@@ -2182,7 +2182,8 @@ export async function executePlan(
         let tempDir: string | undefined;
         if (op.seatTemp !== undefined) {
           try {
-            tempDir = prepareSeatTemp(op.seatTemp);
+            const seat = op.seat;
+            tempDir = prepareSeatTemp(op.seatTemp, (line) => { host.say(`${seat}: ${line}\n`); host.log(seat, line); });
             seatTemps.set(op.seat, tempDir);
           } catch (error) {
             leftOut(op.seat, `its temporary folder was not prepared: ${error instanceof Error ? error.message : String(error)}; nothing was launched`);

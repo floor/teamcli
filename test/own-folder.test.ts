@@ -1,11 +1,13 @@
-// TeamCLI makes its own folders under `~/.config/team` at an explicit mode, whatever the umask.
+// TeamCLI makes its own folders under `~/.config/team` at an explicit mode, whatever the umask, and
+// tightens one of its own it finds writable by its group. The seat scratch check's use of both is
+// in test/launch/seat-temp.test.ts.
 import { afterEach, describe, expect, test } from 'bun:test';
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { lockedEntities } from '../src/entities.ts';
 import { verifyLobby } from '../src/lobby/gate.ts';
-import { makeOwnFolder } from '../src/own-folder.ts';
+import { makeOwnFolder, tightenOwnFolder } from '../src/own-folder.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 
 const bases: string[] = [];
@@ -73,5 +75,38 @@ describe('folders TeamCLI makes under ~/.config/team', () => {
     makeOwnFolder(join(there, 'below'));
     expect(modeOf(there)).toBe(0o775);
     expect(modeOf(join(there, 'below'))).toBe(0o700);
+  });
+});
+
+describe('tightening one of TeamCLI\'s own folders', () => {
+  function folder(mode: number): string {
+    const { home } = fresh();
+    const path = join(home, '.config', 'team');
+    mkdirSync(path, { recursive: true, mode: 0o700 });
+    chmodSync(path, mode);
+    return path;
+  }
+
+  test('a group-writable folder of this account loses the bits asked for, with one line', () => {
+    const path = folder(0o775);
+    expect(tightenOwnFolder(path, lstatSync(path), 0o020))
+      .toBe(`${path} was writable by its group (mode 0775); TeamCLI set it to 0755, as it makes its own folders`);
+    expect(modeOf(path)).toBe(0o755);
+    const scratch = folder(0o770);
+    expect(tightenOwnFolder(scratch, lstatSync(scratch), 0o077)).toContain('TeamCLI set it to 0700');
+    expect(modeOf(scratch)).toBe(0o700);
+  });
+
+  test('a world-writable folder, another account\'s folder and one nobody else can write are left as they are', () => {
+    for (const mode of [0o777, 0o757, 0o755, 0o700]) {
+      const path = folder(mode);
+      expect(tightenOwnFolder(path, lstatSync(path), 0o020)).toBeNull();
+      expect(modeOf(path)).toBe(mode);
+    }
+    const path = folder(0o775);
+    const st = lstatSync(path);
+    const other = Object.assign(Object.create(Object.getPrototypeOf(st)) as typeof st, st, { uid: st.uid + 1 });
+    expect(tightenOwnFolder(path, other, 0o020)).toBeNull();
+    expect(modeOf(path)).toBe(0o775);
   });
 });

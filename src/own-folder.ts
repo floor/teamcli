@@ -1,6 +1,8 @@
 // TeamCLI's own folders under the account's `~/.config/team`: made at an explicit mode whatever
-// the umask.
-import { lstatSync } from 'node:fs';
+// the umask, and tightened when one is found writable by its group. A folder of another account,
+// one outside TeamCLI's roots (`~/.config` itself is shared with other programs) and a folder
+// every account can write are never changed here: their checks refuse them.
+import { lstatSync, type Stats } from 'node:fs';
 import { dirname } from 'node:path';
 import { chmodSync, mkdirSync } from './host/guarded-fs.ts';
 
@@ -27,4 +29,19 @@ export function makeOwnFolder(folder: string, mode: number = OWN_FOLDER_MODE): v
     const st = lstatSync(made, { throwIfNoEntry: false });
     if (st !== undefined && st.isDirectory() && (uid === undefined || st.uid === uid)) chmodSync(made, mode);
   }
+}
+
+/**
+ * One of TeamCLI's own folders found writable by its group, as a umask of 002 made it before
+ * TeamCLI set its modes: when it is a real folder of this account and not writable by every
+ * account, the bits in `remove` are taken away and the line that says so is returned. Null when
+ * nothing was changed; the caller's own check then decides.
+ */
+export function tightenOwnFolder(path: string, st: Stats, remove: number): string | null {
+  const uid = process.getuid?.();
+  if (!st.isDirectory() || uid === undefined || st.uid !== uid) return null;
+  if ((st.mode & 0o002) !== 0 || (st.mode & 0o020) === 0) return null;
+  const mode = st.mode & 0o7777 & ~remove;
+  chmodSync(path, mode);
+  return `${path} was writable by its group (mode ${octalMode(st.mode)}); TeamCLI set it to ${octalMode(mode)}, as it makes its own folders`;
 }

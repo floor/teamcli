@@ -1145,7 +1145,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
           const possiblyRunning = leave || (!agent && live && recorded?.pane !== undefined
             && (pane == null || !paneHoldsOnlyShell(pane)));
           if (possiblyRunning) tempNote = `kept its temporary folder at ${temp.path} because the seat's process was not confirmed stopped`;
-          else await removeSeatTemp(temp);
+          else await removeSeatTemp(temp, (line) => logLine(dir, 'remove', whoText, `${name}: ${line}`, sources.now()));
         }
       } catch (error) {
         tempNote = `its temporary folder could not be removed: ${error instanceof Error ? error.message : String(error)}`;

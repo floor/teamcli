@@ -19,7 +19,6 @@ import { runOwnerSpend, verdictLine } from '../src/client/owner-spend.ts';
 import { revokePinnedGrant } from '../src/client/pinned-grant.ts';
 import { accountName } from '../src/client/owner-state-roots.ts';
 import { localPlacedGrantBinding, macPlacedGrantState, protectedFolder, revokeMacPlacedGrant } from '../src/client/mac-placed-grant.ts';
-import type { AccountRecords } from '../src/mcp/private-group.ts';
 import { newClientKeyPair, readClientPrivateKey, writeClientKeyFiles } from '../src/client/records.ts';
 import { readArgs } from '../src/args.ts';
 import { runPlacedSeatGrant } from '../src/commands/grant-placed-seat.ts';
@@ -517,45 +516,30 @@ seats:
   expect(run('--approval', id).exit).toBe(1);
 });
 
-// The administrator folders that hold the placed-seat pin: no world write, and group write only on
-// the folder owner's own private group (the owner named by uid, not the account running the check).
+// The administrator folders that hold the placed-seat pin: a real folder of their owner that
+// neither its group nor any other account can write. No group is trusted, on Linux or macOS, and a
+// group-writable one is refused as it is: the install makes them 0755 and sets that mode again.
 describe('a pinned grant folder', () => {
   function folder(mode: number) {
     const path = join(fresh('admin-folder'), 'teamcli');
     mkdirSync(path, { mode: 0o700 });
     chmodSync(path, mode);
-    return { path, gid: lstatSync(path).gid };
+    return path;
   }
-  const recordsFor = (gid: number, group: string): AccountRecords => ({
-    user: () => { throw new Error('the check reads the folder owner by uid, not the running account'); },
-    groupById: () => `${group}\n`,
-    allGroups: () => `${group}\n`,
-    allUsers: () => `ada:x:${UID}:${gid}::/home/ada:/bin/bash\ngrace:x:${UID + 1}:${gid + 1}::/home/grace:/bin/bash\n`,
-    hasExtendedAcl: () => false,
-  });
 
-  test('a group-writable folder on its owner\'s private group is accepted', () => {
-    const { path, gid } = folder(0o775);
-    expect(protectedFolder(path, UID, recordsFor(gid, `ada:x:${gid}:`))).toBe(true);
-    expect(protectedFolder(path, UID + 1, recordsFor(gid, `ada:x:${gid}:`))).toBe(false);
-  });
-
-  test('a group-writable folder on a shared group is refused', () => {
-    const { path, gid } = folder(0o775);
-    expect(protectedFolder(path, UID, recordsFor(gid, `ada:x:${gid}:grace`))).toBe(false);
-    expect(protectedFolder(path, UID, recordsFor(gid, `devs:x:${gid}:ada,grace`))).toBe(false);
-  });
-
-  test('a world-writable folder is refused, even on its owner\'s private group', () => {
-    for (const mode of [0o777, 0o757]) {
-      const { path, gid } = folder(mode);
-      expect(protectedFolder(path, UID, recordsFor(gid, `ada:x:${gid}:`))).toBe(false);
+  test('a folder only its owner can write is accepted, for that owner only', () => {
+    for (const mode of [0o755, 0o700, 0o750]) {
+      const path = folder(mode);
+      expect(protectedFolder(path, UID)).toBe(true);
+      expect(protectedFolder(path, UID + 1)).toBe(false);
     }
   });
 
-  test('a folder no other account can write needs no account lookup', () => {
-    const { path, gid } = folder(0o755);
-    const untouched = { ...recordsFor(gid, `ada:x:${gid}:`), allUsers: () => { throw new Error('must not be read'); } };
-    expect(protectedFolder(path, UID, untouched)).toBe(true);
+  test('a group-writable or world-writable folder is refused and left as it is', () => {
+    for (const mode of [0o775, 0o770, 0o777, 0o757]) {
+      const path = folder(mode);
+      expect(protectedFolder(path, UID)).toBe(false);
+      expect(lstatSync(path).mode & 0o777).toBe(mode);
+    }
   });
 });

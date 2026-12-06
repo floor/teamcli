@@ -6,7 +6,6 @@ import { executePlan, type Host } from '../../src/launch/execute.ts';
 import { upPlan } from '../../src/launch/plan.ts';
 import { recordText } from '../../src/launch/progress.ts';
 import { prepareSeatTemp, removeSeatTemp, seatTempOf, withSeatTemp } from '../../src/launch/seat-temp.ts';
-import { systemAccountRecords, type AccountRecords } from '../../src/mcp/private-group.ts';
 
 test('temp folders are scoped by checkout, session and seat; cleanup does not follow links', async () => {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'seat-temp-cleanup-')));
@@ -40,74 +39,99 @@ test('the per-seat temp environment replaces a leading launch override', () => {
     .toBe("X=1 TMPDIR='/an account/tmp' cli --flag");
 });
 
-// The account's `.config` and `.config/team` may be group-writable only when the group is the
-// owner's own private group (Debian and Ubuntu with umask 002), the rule Debian's OpenSSH applies
-// to user private groups. World write, and group write for any other group, still leave the seat
-// out, and the record says which folder, its mode and what to change.
+// TeamCLI makes its own folders at an explicit mode whatever the umask. One of its own folders
+// found writable by its group (a umask of 002 before it set its modes) is tightened and said.
+// `~/.config`, which other programs share, a folder of another account and a folder every account
+// can write are never changed: the seat is left out, and the record says which folder, its mode
+// and what to change. No group is trusted, on Linux or macOS.
 describe('the account folders above a seat scratch folder', () => {
-  function scene(mode: number) {
+  function scene(config = 0o700, team = 0o700) {
     const base = realpathSync(mkdtempSync(join(tmpdir(), 'seat-temp-group-')));
     const home = join(base, 'home');
     const root = join(base, 'repo');
     mkdirSync(home, { mode: 0o755 });
     mkdirSync(root, { mode: 0o755 });
-    const config = join(home, '.config');
-    mkdirSync(join(config, 'team'), { recursive: true, mode: 0o700 });
-    chmodSync(config, mode);
-    const { uid, gid } = lstatSync(config);
-    const recordsFor = (group: string): AccountRecords => ({
-      user: () => ({ name: 'ada', uid, gid }),
-      groupById: () => `${group}\n`,
-      allGroups: () => `${group}\n`,
-      allUsers: () => `ada:x:${uid}:${gid}::/home/ada:/bin/bash\n`,
-      hasExtendedAcl: () => false,
-    });
+    const dot = join(home, '.config');
+    mkdirSync(join(dot, 'team'), { recursive: true, mode: 0o700 });
+    chmodSync(join(dot, 'team'), team);
+    chmodSync(dot, config);
     return {
-      base, home, root, config,
+      base, home, root, config: dot, team: join(dot, 'team'),
       temp: seatTempOf(home, root, 'scratch', 'worker'),
-      own: recordsFor(`ada:x:${gid}:`),
-      shared: recordsFor(`devs:x:${gid}:ada,grace`),
       done: () => rmSync(base, { recursive: true, force: true }),
     };
   }
+  const modeOf = (path: string): number => lstatSync(path).mode & 0o777;
+  function underUmask<T>(mask: number, run: () => T): T {
+    const before = process.umask(mask);
+    try { return run(); } finally { process.umask(before); }
+  }
 
-  test('a group-writable folder on the owner\'s private group is accepted', async () => {
-    const s = scene(0o775);
+  for (const mask of [0o002, 0o022]) {
+    test(`made under umask ${mask.toString(8).padStart(3, '0')}, every scratch folder has its explicit mode`, () => {
+      const base = realpathSync(mkdtempSync(join(tmpdir(), 'seat-temp-made-')));
+      try {
+        const home = join(base, 'home');
+        const root = join(base, 'repo');
+        mkdirSync(home, { mode: 0o755 });
+        mkdirSync(root, { mode: 0o755 });
+        const temp = seatTempOf(home, root, 'scratch', 'worker');
+        // The umask is in force: a folder made without a mode takes it.
+        underUmask(mask, () => mkdirSync(join(base, 'plain')));
+        expect(modeOf(join(base, 'plain'))).toBe(0o777 & ~mask);
+        const said: string[] = [];
+        underUmask(mask, () => prepareSeatTemp(temp, (line) => { said.push(line); }));
+        for (const path of ['.config', '.config/team', '.config/team/seat-tmp']) expect(modeOf(join(home, path))).toBe(0o700);
+        expect(modeOf(temp.path)).toBe(0o700);
+        expect(said).toEqual([]);
+      } finally { rmSync(base, { recursive: true, force: true }); }
+    });
+  }
+
+  test('its own group-writable folders are tightened, each with one line', async () => {
+    const s = scene(0o700, 0o775);
     try {
-      expect(prepareSeatTemp(s.temp, s.own)).toBe(s.temp.path);
-      expect(statSync(s.temp.path).mode & 0o777).toBe(0o700);
-      await removeSeatTemp(s.temp, s.own);
+      mkdirSync(join(s.team, 'seat-tmp'), { mode: 0o700 });
+      chmodSync(join(s.team, 'seat-tmp'), 0o770);
+      const said: string[] = [];
+      expect(prepareSeatTemp(s.temp, (line) => { said.push(line); })).toBe(s.temp.path);
+      expect(said).toEqual([
+        `${s.team} was writable by its group (mode 0775); TeamCLI set it to 0755, as it makes its own folders`,
+        `${join(s.team, 'seat-tmp')} was writable by its group (mode 0770); TeamCLI set it to 0700, as it makes its own folders`,
+      ]);
+      expect([modeOf(s.team), modeOf(join(s.team, 'seat-tmp')), modeOf(s.temp.path)]).toEqual([0o755, 0o700, 0o700]);
+      await removeSeatTemp(s.temp);
       expect(existsSync(s.temp.path)).toBe(false);
     } finally { s.done(); }
   });
 
-  test('a group-writable folder on a shared group is refused, naming the folder, its mode and the change', () => {
-    const s = scene(0o775);
+  test('the shared ~/.config and a world-writable folder are refused and left as they are', () => {
+    const shared = scene(0o775);
     try {
-      let said = '';
-      try { prepareSeatTemp(s.temp, s.shared); } catch (error) { said = (error as Error).message; }
-      expect(said).toBe(`the seat temporary directory path is not private and owned: ${s.config} has mode 0775, so its group devs (gid ${lstatSync(s.config).gid}) can write in it, and that group is not this account's own private group; remove the group write: chmod g-w ${s.config}`);
-      expect(existsSync(join(s.config, 'team', 'seat-tmp'))).toBe(false);
-    } finally { s.done(); }
-  });
-
-  test('a world-writable folder is refused, even on the owner\'s private group', () => {
-    for (const mode of [0o777, 0o757]) {
-      const s = scene(mode);
+      expect(() => prepareSeatTemp(shared.temp)).toThrow(
+        `the seat temporary directory path is not private and owned: ${shared.config} has mode 0775, so its group can write in it, and other programs share it, so TeamCLI leaves it as it is; remove the group write: chmod g-w ${shared.config}`);
+      expect(modeOf(shared.config)).toBe(0o775);
+      expect(existsSync(join(shared.team, 'seat-tmp'))).toBe(false);
+    } finally { shared.done(); }
+    for (const [config, team] of [[0o777, 0o700], [0o757, 0o700], [0o700, 0o777], [0o700, 0o773]] as const) {
+      const s = scene(config, team);
+      const open = config !== 0o700 ? s.config : s.team;
+      const mode = config !== 0o700 ? config : team;
       try {
-        expect(() => prepareSeatTemp(s.temp, s.own))
-          .toThrow(`${s.config} has mode 0${mode.toString(8)}, so every account can write in it; remove that write: chmod go-w ${s.config}`);
-        expect(existsSync(join(s.config, 'team', 'seat-tmp'))).toBe(false);
+        expect(() => prepareSeatTemp(s.temp))
+          .toThrow(`${open} has mode 0${mode.toString(8)}, so every account can write in it; remove that write: chmod go-w ${open}`);
+        expect([modeOf(s.config), modeOf(s.team)]).toEqual([config, team]);
+        expect(existsSync(join(s.team, 'seat-tmp'))).toBe(false);
       } finally { s.done(); }
     }
   });
 
-  test('the scratch folders below stay 0700 whatever the group', () => {
-    const s = scene(0o700);
+  test('the scratch folders below stay 0700', () => {
+    const s = scene();
     try {
-      mkdirSync(join(s.config, 'team', 'seat-tmp'), { mode: 0o700 });
-      chmodSync(join(s.config, 'team', 'seat-tmp'), 0o770);
-      expect(() => prepareSeatTemp(s.temp, s.own)).toThrow(`${join(s.config, 'team', 'seat-tmp')} has mode 0770; it must be 0700`);
+      mkdirSync(join(s.team, 'seat-tmp'), { mode: 0o700 });
+      chmodSync(join(s.team, 'seat-tmp'), 0o750);
+      expect(() => prepareSeatTemp(s.temp)).toThrow(`${join(s.team, 'seat-tmp')} has mode 0750; it must be 0700`);
     } finally { s.done(); }
   });
 
@@ -119,33 +143,48 @@ describe('the account folders above a seat scratch folder', () => {
       record: () => {}, running: () => {}, drop: () => {}, say: () => {}, log: () => {}, ...over,
     };
   }
+  async function launch(s: ReturnType<typeof scene>) {
+    const steps = upPlan({
+      root: s.root, home: s.home, session: 'scratch', sessionRunning: true, watchAlive: true, watchLabel: 'Watch', stateDir: join(s.root, '.agents'),
+      seats: [{ name: 'coder', cli: 'codex', launch: 'codex', cwd: s.root, label: 'coder', stopped: false, rules: 'Rules.', repairLine: 'repair' }],
+    });
+    const records: string[] = [];
+    const said: string[] = [];
+    const logged: string[] = [];
+    const runs: string[] = [];
+    await executePlan(steps, 'scratch', host({
+      final: (seat, record) => { records.push(recordText(seat, record)); },
+      say: (line) => { said.push(line); },
+      log: (who, what) => { logged.push(`${who}: ${what}`); },
+      paneRun: (_s, _p, command) => { runs.push(command); return true; },
+    }));
+    return { records, said, logged, runs };
+  }
 
   test('a seat left out for it says so on the launch\'s own record line', async () => {
-    for (const [mode, change] of [[0o775, 'chmod g-w'], [0o777, 'chmod go-w']] as const) {
-      const s = scene(mode);
-      const saved = { ...systemAccountRecords };
-      Object.assign(systemAccountRecords, s.shared);
+    for (const [config, team, open, change] of [[0o775, 0o700, '.config', 'chmod g-w'], [0o700, 0o777, '.config/team', 'chmod go-w']] as const) {
+      const s = scene(config, team);
       try {
-        const steps = upPlan({
-          root: s.root, home: s.home, session: 'scratch', sessionRunning: true, watchAlive: true, watchLabel: 'Watch', stateDir: join(s.root, '.agents'),
-          seats: [{ name: 'coder', cli: 'codex', launch: 'codex', cwd: s.root, label: 'coder', stopped: false, rules: 'Rules.', repairLine: 'repair' }],
-        });
-        const said: string[] = [];
-        const runs: string[] = [];
-        await executePlan(steps, 'scratch', host({
-          final: (seat, record) => { said.push(recordText(seat, record)); },
-          paneRun: (_s, _p, command) => { runs.push(command); return true; },
-        }));
-        const line = said.find((one) => one.startsWith('coder: '));
+        const { records, runs } = await launch(s);
+        const line = records.find((one) => one.startsWith('coder: '));
         expect(line).toStartWith('coder: left out: its temporary folder was not prepared: ');
-        expect(line).toContain(`${s.config} has mode 0${mode.toString(8)}`);
-        expect(line).toContain(`${change} ${s.config}`);
+        expect(line).toContain(`${join(s.home, open)} has mode 0${(open === '.config' ? config : team).toString(8)}`);
+        expect(line).toContain(`${change} ${join(s.home, open)}`);
         expect(line).toEndWith('; nothing was launched');
         expect(runs.some((command) => command.includes('codex'))).toBe(false);
-      } finally {
-        Object.assign(systemAccountRecords, saved);
-        s.done();
-      }
+      } finally { s.done(); }
     }
+  });
+
+  test('a tightened folder is said once on the launch\'s output and in its log', async () => {
+    const s = scene(0o700, 0o775);
+    try {
+      const { said, logged, records } = await launch(s);
+      const line = `${s.team} was writable by its group (mode 0775); TeamCLI set it to 0755, as it makes its own folders`;
+      expect(said.filter((one) => one.includes('was writable by its group'))).toEqual([`coder: ${line}\n`]);
+      expect(logged.filter((one) => one.includes('was writable by its group'))).toEqual([`coder: ${line}`]);
+      expect(records.some((one) => one.includes('its temporary folder was not prepared'))).toBe(false);
+      expect(modeOf(s.team)).toBe(0o755);
+    } finally { s.done(); }
   });
 });
