@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
-import { mkdirSync, renameSync, rmdirSync } from '../host/guarded-fs.ts';
+import { renameSync, rmdirSync } from '../host/guarded-fs.ts';
+import { makeOwnFolder } from '../own-folder.ts';
 import { homedir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { approvedFingerprints, recordSeatRenameOf, recordTeamRenameOf } from '../approve/approval.ts';
@@ -125,7 +126,7 @@ function moveFolder(fromDir: string, toDir: string): boolean {
   } catch {
     return false;
   }
-  mkdirSync(dirname(toDir), { recursive: true });
+  makeOwnFolder(dirname(toDir));
   if (!existsSync(toDir)) {
     renameSync(fromDir, toDir);
     return true;

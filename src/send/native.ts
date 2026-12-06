@@ -14,7 +14,8 @@ import { NO_PANE_MESSAGING } from './no-pane-messaging.ts';
 //
 // `delivered` rests on that status change, not on the exit code and not on pane text read here.
 import { randomBytes } from 'node:crypto';
-import { chmodSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from '../host/guarded-fs.ts';
+import { chmodSync, renameSync, unlinkSync, writeFileSync } from '../host/guarded-fs.ts';
+import { makeOwnFolder } from '../own-folder.ts';
 import { join } from 'node:path';
 import {
   composeMessageLine,
@@ -190,7 +191,7 @@ export function sawSubmission(before: string | null, samples: readonly string[])
  * The directory is mode 0700. The bytes are not truncated.
  */
 export function dropMessage(directory: string, id: string, body: string): string {
-  mkdirSync(directory, { recursive: true });
+  makeOwnFolder(directory);
   chmodSync(directory, 0o700);
   const finalPath = join(directory, id);
   const tmp = `${finalPath}.${randomBytes(6).toString('hex')}.tmp`;

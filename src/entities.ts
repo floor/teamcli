@@ -4,7 +4,8 @@
 // nothing and opens no pane; the `names.unique` word has its own writer in
 // `src/config/entity-edit.ts`.
 import { closeSync, existsSync, realpathSync, readFileSync, statSync } from 'node:fs';
-import { mkdirSync, openSync, renameSync, unlinkSync, writeFileSync, writeSync } from './host/guarded-fs.ts';
+import { openSync, renameSync, unlinkSync, writeFileSync, writeSync } from './host/guarded-fs.ts';
+import { makeOwnFolder } from './own-folder.ts';
 import { dirname, join, normalize } from 'node:path';
 import { editedRecordText, getAt, withValue } from './config/team-record.ts';
 import { leadWordProblem } from './lead.ts';
@@ -35,7 +36,7 @@ const LOCK_STALE_MS = 15000;
  */
 export function lockedEntities<T>(home: string, work: () => T): T {
   const path = entitiesLockPath(home);
-  mkdirSync(dirname(path), { recursive: true });
+  makeOwnFolder(dirname(path));
   const deadline = Date.now() + LOCK_WAIT_MS;
   for (;;) {
     try {
@@ -586,7 +587,7 @@ export function writeEntityRulesSet(
     if (!plan.changed) {
       return { ...plan, written: false };
     }
-    mkdirSync(dirname(plan.path), { recursive: true });
+    makeOwnFolder(dirname(plan.path));
     let mode = 0o600;
     try {
       mode = statSync(plan.path).mode & 0o777;

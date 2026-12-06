@@ -3,7 +3,6 @@ import { closeSync, constants, fstatSync, fsyncSync, lstatSync, readFileSync, re
 import { dirname, join, resolve } from 'node:path';
 import { chmodSync, fchmodSync, linkSync, mkdirSync, openSync, unlinkSync, writeFileSync } from '../host/guarded-fs.ts';
 import { createExclusive, fsyncFolder } from '../queue/durable.ts';
-import { ownersPrivateGroup, systemAccountRecords, type AccountRecords } from '../mcp/private-group.ts';
 import { PLACED_SEAT_GRANT_ACTION, PLACED_SEAT_GRANT_ID } from '../permissions/placed-seat-grant.ts';
 import { ACCOUNT_NAME_PATTERN, accountName, ownerStateRoots } from './owner-state-roots.ts';
 import { MACHINE_FORMAT, plainObject, verifyOwnerSeatExport, verifyPinnedOwnerAnswer, type OwnerPin } from './owner-pin-verify.ts';
@@ -46,12 +45,13 @@ function systemPlace() {
   }
 }
 
-/** An administrator folder: a real folder of `uid` that no other account can write. World write is
- *  refused; group write passes only when the group is that owner's own private group. */
-export function protectedFolder(path: string, uid: number, records: AccountRecords = systemAccountRecords): boolean {
+/** An administrator folder: a real folder of `uid` that neither its group nor any other account
+ *  can write. No group is trusted here: neither platform's account records can prove who holds
+ *  one. The install makes these folders 0755 and sets that mode after the mkdir, so a group-
+ *  writable one was changed by someone else; it is refused, never tightened. */
+export function protectedFolder(path: string, uid: number): boolean {
   const stat = lstatSync(path);
-  if (stat.uid !== uid || !stat.isDirectory() || (stat.mode & 0o002) !== 0) return false;
-  return (stat.mode & 0o020) === 0 || ownersPrivateGroup(path, stat.gid, records, uid);
+  return stat.uid === uid && stat.isDirectory() && (stat.mode & 0o022) === 0;
 }
 
 function readPin(path: string, uid: number): { account: string; pin: OwnerPin } | null {

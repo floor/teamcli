@@ -284,8 +284,9 @@ function checkClosedTree(lobby: string, reads: readonly LobbyRead[], fs: FsReade
 /**
  * Verifies the lobby folder and every component from `home` down to it.
  * When `create` is set, missing components are made one at a time, without following a link,
- * and the lobby is created with mode `0700` in its own mkdir call — this runtime applies that
- * mode under umask 022 and 077 alike — and nothing chmods it afterwards: the mode is checked
+ * and the lobby is created with mode `0700` in its own mkdir call, as are `~/.config` and the
+ * folders under `~/.config/team` on the way — this runtime applies that mode under umask 022, 002
+ * and 077 alike: a umask only takes bits away — and nothing chmods it afterwards: the mode is checked
  * below and a wrong one is refused, never repaired, so no link swapped in after creation can
  * steer a mode change at a folder the gate did not create. The successful result's `path` is
  * the canonical path rebuilt from the components just `lstat`ed: the same string `realpath` of
@@ -354,6 +355,7 @@ export function verifyLobby(home: string, options?: VerifyLobbyOptions): LobbyGa
 
   const homeCheck = checkComp(home);
   if (!homeCheck.ok) return homeCheck;
+  const teamRoot = join(home, '.config', 'team');
 
   if (options?.create) {
     for (let i = 1; i < chain.length; i++) {
@@ -374,7 +376,11 @@ export function verifyLobby(home: string, options?: VerifyLobbyOptions): LobbyGa
           };
         }
         try {
-          fs.mkdir(comp, comp === lobby ? { mode: 0o700 } : undefined);
+          // `~/.config` and every folder under TeamCLI's own `~/.config/team` are made 0700 like
+          // the lobby, so no umask leaves them writable by the group; a folder elsewhere on the
+          // way to a lobby the team file places keeps the umask's mode.
+          const own = comp === join(home, '.config') || comp === teamRoot || comp.startsWith(`${teamRoot}${sep}`);
+          fs.mkdir(comp, comp === lobby || own ? { mode: 0o700 } : undefined);
         } catch (mkErr) {
           return {
             ok: false, problem: 'not-directory',

@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { lstatSync, realpathSync, type Stats } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
-import { mkdirSync, rm } from '../host/guarded-fs.ts';
-import { groupNameOf, ownersPrivateGroup, systemAccountRecords, type AccountRecords } from '../mcp/private-group.ts';
+import { chmodSync, mkdirSync, rm } from '../host/guarded-fs.ts';
+import { octalMode, OWN_FOLDER_MODE, tightenOwnFolder } from '../own-folder.ts';
 import { shellQuote } from '../profiles/profile.ts';
 import { readShellWords } from './shell-words.ts';
 
@@ -49,32 +49,29 @@ function outsideGit(path: string): void {
   }
 }
 
-const octal = (mode: number): string => `0${(mode & 0o777).toString(8).padStart(3, '0')}`;
+/** Where a folder on the way to a seat's scratch sits: `~/.config`, which other programs share;
+ *  `~/.config/team`, TeamCLI's own root; or one of the scratch folders below it. */
+type Place = 'shared' | 'root' | 'scratch';
 
 /** Why one folder on the way to a seat's scratch may not hold it, in words the person running
- *  the launch can act on: the folder, its mode and what to change; null when it may. `.config`
- *  and `.config/team` are the account's own: no world write, and group write only when the group
- *  is the owner's private group, as on Debian and Ubuntu with umask 002. The scratch folders
- *  below them are this launch's own and stay 0700. */
-function folderProblem(path: string, st: Stats, uid: number | undefined, accountFolder: boolean, records: AccountRecords): string | null {
+ *  the launch can act on: the folder, its mode and what to change; null when it may. None of them
+ *  may be written by the group or by every account; the scratch folders are 0700. */
+function folderProblem(path: string, st: Stats, uid: number | undefined, place: Place): string | null {
   const where = shellQuote(path);
   if (!st.isDirectory()) {
     return `${path} is ${st.isSymbolicLink() ? 'a symbolic link' : 'not a folder'}; make it a real folder of this account`;
   }
   if (uid !== undefined && st.uid !== uid) return `${path} belongs to uid ${st.uid}, not to this account (uid ${uid}); give it to this account`;
-  const mode = octal(st.mode);
-  if (!accountFolder) {
-    return (st.mode & 0o077) === 0 ? null : `${path} has mode ${mode}; it must be 0700: chmod 700 ${where}`;
-  }
+  const mode = octalMode(st.mode);
   if ((st.mode & 0o002) !== 0) return `${path} has mode ${mode}, so every account can write in it; remove that write: chmod go-w ${where}`;
-  if ((st.mode & 0o020) !== 0 && !ownersPrivateGroup(path, st.gid, records)) {
-    const name = groupNameOf(st.gid, records);
-    return `${path} has mode ${mode}, so its group ${name === null ? `(gid ${st.gid})` : `${name} (gid ${st.gid})`} can write in it, and that group is not this account's own private group; remove the group write: chmod g-w ${where}`;
+  if ((st.mode & 0o020) !== 0) {
+    return `${path} has mode ${mode}, so its group can write in it${place === 'shared' ? ', and other programs share it, so TeamCLI leaves it as it is' : ''}; remove the group write: chmod g-w ${where}`;
   }
+  if (place === 'scratch' && (st.mode & 0o077) !== 0) return `${path} has mode ${mode}; it must be 0700: chmod 700 ${where}`;
   return null;
 }
 
-function inspect(temp: SeatTemp, create: boolean, records: AccountRecords): boolean {
+function inspect(temp: SeatTemp, create: boolean, tell: (line: string) => void): boolean {
   const parts = relative(temp.home, temp.path).split(sep);
   const [config, team, store, key] = parts;
   if (parts.length !== 4 || config !== '.config' || team !== 'team' || store !== 'seat-tmp' || !/^[a-f0-9]{20}$/.test(key ?? '')) {
@@ -93,12 +90,25 @@ function inspect(temp: SeatTemp, create: boolean, records: AccountRecords): bool
     path = join(path, part);
     let st = lstatSync(path, { throwIfNoEntry: false });
     if (st === undefined && create) {
-      try { mkdirSync(path, { mode: 0o700 }); }
+      let made = false;
+      try { mkdirSync(path, { mode: OWN_FOLDER_MODE }); made = true; }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+      // The mode again after the mkdir, so the umask cannot leave it otherwise.
+      if (made) chmodSync(path, OWN_FOLDER_MODE);
       st = lstatSync(path);
     }
     if (st === undefined) return false;
-    const problem = folderProblem(path, st, uid, index < 2, records);
+    const place: Place = index === 0 ? 'shared' : index === 1 ? 'root' : 'scratch';
+    // TeamCLI's own folder left writable by its group (a umask of 002 before TeamCLI set its
+    // modes) is tightened and said; `~/.config` belongs to every program and is only checked.
+    if (place !== 'shared') {
+      const tightened = tightenOwnFolder(path, st, place === 'root' ? 0o020 : 0o077);
+      if (tightened !== null) {
+        tell(tightened);
+        st = lstatSync(path);
+      }
+    }
+    const problem = folderProblem(path, st, uid, place);
     if (problem !== null) throw new Error(`the seat temporary directory path is not private and owned: ${problem}`);
     if (create && lstatSync(join(path, '.git'), { throwIfNoEntry: false }) !== undefined) {
       throw new Error('the seat temporary folder would be inside a Git checkout');
@@ -112,15 +122,16 @@ function inspect(temp: SeatTemp, create: boolean, records: AccountRecords): bool
   return true;
 }
 
-/** Make a seat's narrowly scoped folder without following aliases below the account home. */
-export function prepareSeatTemp(temp: SeatTemp, records: AccountRecords = systemAccountRecords): string {
-  inspect(temp, true, records);
+/** Make a seat's narrowly scoped folder without following aliases below the account home. A
+ *  line for each of TeamCLI's own folders it tightened on the way goes to `tell`. */
+export function prepareSeatTemp(temp: SeatTemp, tell: (line: string) => void = () => {}): string {
+  inspect(temp, true, tell);
   return temp.path;
 }
 
 /** Remove only the validated seat folder. Entries that are symbolic links are unlinked, not followed. */
-export async function removeSeatTemp(temp: SeatTemp, records: AccountRecords = systemAccountRecords): Promise<void> {
-  if (!inspect(temp, false, records)) return;
+export async function removeSeatTemp(temp: SeatTemp, tell: (line: string) => void = () => {}): Promise<void> {
+  if (!inspect(temp, false, tell)) return;
   await new Promise<void>((resolve, reject) => {
     rm(temp.path, { recursive: true, force: true }, (error) => error === null ? resolve() : reject(error));
   });

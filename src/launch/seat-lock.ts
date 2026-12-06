@@ -1,7 +1,8 @@
 import { hostedCommit } from '../host/request-scope.ts';
 import { randomBytes } from 'node:crypto';
 import { accessSync, readFileSync } from 'node:fs';
-import { linkSync, mkdirSync, unlinkSync, writeFileSync } from '../host/guarded-fs.ts';
+import { linkSync, unlinkSync, writeFileSync } from '../host/guarded-fs.ts';
+import { makeOwnFolder } from '../own-folder.ts';
 import { join } from 'node:path';
 import { processStartOf } from '../watch/pane.ts';
 
@@ -82,7 +83,7 @@ export type LockSteps = {
 
 export const lockSteps: LockSteps = {
   prepare: (folder) => {
-    mkdirSync(folder, { recursive: true });
+    makeOwnFolder(folder);
   },
   stage: (target, token) => {
     const path = `${target}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;

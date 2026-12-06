@@ -8,7 +8,7 @@
 
 import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
-import { mkdirSync } from '../host/guarded-fs.ts';
+import { makeOwnFolder } from '../own-folder.ts';
 import { dirname, join, resolve } from 'node:path';
 import { resolveLobby } from '../lobby/gate.ts';
 import * as projects from './projects.ts';
@@ -649,7 +649,7 @@ function locked<T>(home: string, work: () => T): T {
 
 function write(home: string, teams: Record<string, TeamRecord>): void {
   const path = teamsFile(home);
-  mkdirSync(dirname(path), { recursive: true });
+  makeOwnFolder(dirname(path));
   writeAtomic(path, emit(teams));
   const memo = currentRunMemo();
   if (memo !== null) {
