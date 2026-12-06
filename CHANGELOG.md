@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.25] - 2026-12-06
+
 ### Added
 
 - `team init --request` works on a machine whose owner seat is pinned from another machine. It records an owner-action request, carried with `team approvals export`, `sign` and `answer` as any other, and `team init --execute <id>` creates the team once. The answer is bound to the machine, root, team name, HEAD and window; `--then-up` is carried the same way. A machine with its own owner seat is unchanged.
@@ -3099,7 +3101,8 @@ The first release: set up, change and watch a project's team of AI agents from o
   footer, or a Yes/No choice below the last rule. An idle seat that only quotes "Do you want to proceed?"
   stays idle.
 
-[Unreleased]: https://github.com/floor/teamcli/compare/v0.5.24...HEAD
+[Unreleased]: https://github.com/floor/teamcli/compare/v0.5.25...HEAD
+[0.5.25]: https://github.com/floor/teamcli/releases/tag/v0.5.25
 [0.5.24]: https://github.com/floor/teamcli/releases/tag/v0.5.24
 [0.5.23]: https://github.com/floor/teamcli/releases/tag/v0.5.23
 [0.5.22]: https://github.com/floor/teamcli/releases/tag/v0.5.22
