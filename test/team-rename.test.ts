@@ -458,6 +458,9 @@ test.each(['fresh start', 'conflicting server', 'owner warning'] as const)(
   intoRegistry(origin.root, home);
   pinnedLocalFast(workspace, home, false);
   const root = join(workspace, 'new-team');
+  // An explicit mode, not the umask's: the project folder holds the lead's channel, refused when
+  // its group can write it.
+  mkdirSync(root, { mode: 0o755 });
   execFileSync('git', ['init', '-q', root], { env: gitEnv() });
   const caller: Caller = { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'origin' };
   const init = testIo(root, caller);
