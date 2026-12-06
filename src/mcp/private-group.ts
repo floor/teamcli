@@ -45,12 +45,21 @@ function holdsNoGroupPassword(field: string): boolean {
   return field === '' || field === 'x' || field === '*' || field === '!' || field === '!!';
 }
 
-/** True only when `gid` is the current user's primary group, named after the user, with no
- *  other member, no other account on it, no second record for it and no extended access list. */
-export function ownersPrivateGroup(path: string, gid: number, records: AccountRecords = systemAccountRecords): boolean {
+/** The one account record for `uid`; null when there is none or more than one. */
+function accountOf(uid: number, records: AccountRecords): UserRecord | null {
+  const users = lines(records.allUsers()).map(userRecord);
+  if (users.some((entry) => entry === null)) return null;
+  const found = users.filter((entry) => entry!.uid === uid);
+  return found.length === 1 ? found[0]! : null;
+}
+
+/** True only when `gid` is the owner's primary group, named after the owner, with no other
+ *  member, no other account on it, no second record for it and no extended access list. The
+ *  owner is the current user, or the account `owner` names by uid. */
+export function ownersPrivateGroup(path: string, gid: number, records: AccountRecords = systemAccountRecords, owner?: number): boolean {
   try {
-    const user = records.user();
-    if (gid !== user.gid) return false;
+    const user = owner === undefined ? records.user() : accountOf(owner, records);
+    if (user === null || gid !== user.gid) return false;
     const group = groupRecord(records.groupById(gid).trim());
     if (group === null || group.gid !== gid || group.name !== user.name || !holdsNoGroupPassword(group.password)) return false;
     if (group.members.some((member) => member !== user.name)) return false;
@@ -66,6 +75,16 @@ export function ownersPrivateGroup(path: string, gid: number, records: AccountRe
     return !records.hasExtendedAcl(path);
   } catch {
     return false;
+  }
+}
+
+/** The group's name for a message, when the group database answers; never a decision. */
+export function groupNameOf(gid: number, records: AccountRecords = systemAccountRecords): string | null {
+  try {
+    const group = groupRecord(records.groupById(gid).trim());
+    return group !== null && group.gid === gid ? group.name : null;
+  } catch {
+    return null;
   }
 }
 

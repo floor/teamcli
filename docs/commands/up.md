@@ -59,6 +59,11 @@ it is — and it does not count as short of ready.
 A new seat process gets its own `TMPDIR` under the account's TeamCLI state, outside the
 checkout. This applies to the managed Codex server as well as the terminal process. Use
 `mktemp -d "$TMPDIR/name.XXXXXX"` for scratch that belongs to the seat.
+The folder lives under `~/.config/team/seat-tmp/`. `~/.config` and `~/.config/team` must be
+yours and not writable by every account; group write is accepted only when the group is your own
+private group (one named after you, with no other member, as Debian and Ubuntu make with umask
+002). Otherwise the seat is left out, and its record names the folder, its mode and the `chmod`
+that fixes it.
 
 At `team up`, every unnamed seat of an entity's team gets a name, whether or not this run starts
 it — a stopped or already running seat too — before the launch, while the entity's `names.auto`

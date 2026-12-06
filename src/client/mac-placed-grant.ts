@@ -3,6 +3,7 @@ import { closeSync, constants, fstatSync, fsyncSync, lstatSync, readFileSync, re
 import { dirname, join, resolve } from 'node:path';
 import { chmodSync, fchmodSync, linkSync, mkdirSync, openSync, unlinkSync, writeFileSync } from '../host/guarded-fs.ts';
 import { createExclusive, fsyncFolder } from '../queue/durable.ts';
+import { ownersPrivateGroup, systemAccountRecords, type AccountRecords } from '../mcp/private-group.ts';
 import { PLACED_SEAT_GRANT_ACTION, PLACED_SEAT_GRANT_ID } from '../permissions/placed-seat-grant.ts';
 import { ACCOUNT_NAME_PATTERN, accountName, ownerStateRoots } from './owner-state-roots.ts';
 import { MACHINE_FORMAT, plainObject, verifyOwnerSeatExport, verifyPinnedOwnerAnswer, type OwnerPin } from './owner-pin-verify.ts';
@@ -37,7 +38,7 @@ function systemPlace() {
   if (system === null || shared != null) return null;
   try {
     const parent = realpathSync(dirname(system)); // macOS /etc resolves to /private/etc.
-    if (!protectedEntry(parent, systemOwner, true)) return null;
+    if (!protectedFolder(parent, systemOwner)) return null;
     const folder = join(system, 'placed-seat-grants');
     return { system, systemOwner, folder, pin: join(folder, 'public-pin.json'), revoked: join(folder, 'revoked') };
   } catch {
@@ -45,9 +46,12 @@ function systemPlace() {
   }
 }
 
-function protectedEntry(path: string, uid: number, directory: boolean): boolean {
+/** An administrator folder: a real folder of `uid` that no other account can write. World write is
+ *  refused; group write passes only when the group is that owner's own private group. */
+export function protectedFolder(path: string, uid: number, records: AccountRecords = systemAccountRecords): boolean {
   const stat = lstatSync(path);
-  return stat.uid === uid && (stat.mode & 0o022) === 0 && (directory ? stat.isDirectory() : stat.isFile());
+  if (stat.uid !== uid || !stat.isDirectory() || (stat.mode & 0o002) !== 0) return false;
+  return (stat.mode & 0o020) === 0 || ownersPrivateGroup(path, stat.gid, records, uid);
 }
 
 function readPin(path: string, uid: number): { account: string; pin: OwnerPin } | null {
@@ -73,7 +77,7 @@ export function macPlacedGrantState(): { account: string; pin: OwnerPin; revoked
   const at = systemPlace();
   if (at === null) return null;
   try {
-    if (![at.system, at.folder, at.revoked].every(path => protectedEntry(path, at.systemOwner, true))) return null;
+    if (![at.system, at.folder, at.revoked].every(path => protectedFolder(path, at.systemOwner))) return null;
     const checked = readPin(at.pin, at.systemOwner);
     return checked === null ? null : { ...checked, revoked: at.revoked };
   } catch { return null; }
@@ -139,7 +143,7 @@ export function installMacPlacedGrantPin(input: { account: string; fingerprint: 
   if (!dry && uid !== at.systemOwner) return { ok: false, why: 'apply from the administrator account with sudo' };
   const dirs = [at.system, at.folder, at.revoked];
   try {
-    if (dirs.some(path => !missing(path) && !protectedEntry(path, at.systemOwner, true))) {
+    if (dirs.some(path => !missing(path) && !protectedFolder(path, at.systemOwner))) {
       return { ok: false, why: 'an install directory is not controlled by the administrator' };
     }
     if (!missing(at.pin)) {
@@ -156,7 +160,7 @@ export function installMacPlacedGrantPin(input: { account: string; fingerprint: 
         chmodSync(dir, 0o755);
         fsyncFolder(dirname(dir));
       }
-      if (!protectedEntry(dir, at.systemOwner, true)) throw new Error('unprotected directory');
+      if (!protectedFolder(dir, at.systemOwner)) throw new Error('unprotected directory');
     }
     const temp = join(at.folder, `.pin-${randomBytes(12).toString('hex')}`);
     const fd = openSync(temp, 'wx', 0o644);

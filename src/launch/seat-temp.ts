@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
-import { lstatSync, realpathSync } from 'node:fs';
+import { lstatSync, realpathSync, type Stats } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { mkdirSync, rm } from '../host/guarded-fs.ts';
+import { groupNameOf, ownersPrivateGroup, systemAccountRecords, type AccountRecords } from '../mcp/private-group.ts';
 import { shellQuote } from '../profiles/profile.ts';
 import { readShellWords } from './shell-words.ts';
 
@@ -48,7 +49,32 @@ function outsideGit(path: string): void {
   }
 }
 
-function inspect(temp: SeatTemp, create: boolean): boolean {
+const octal = (mode: number): string => `0${(mode & 0o777).toString(8).padStart(3, '0')}`;
+
+/** Why one folder on the way to a seat's scratch may not hold it, in words the person running
+ *  the launch can act on: the folder, its mode and what to change; null when it may. `.config`
+ *  and `.config/team` are the account's own: no world write, and group write only when the group
+ *  is the owner's private group, as on Debian and Ubuntu with umask 002. The scratch folders
+ *  below them are this launch's own and stay 0700. */
+function folderProblem(path: string, st: Stats, uid: number | undefined, accountFolder: boolean, records: AccountRecords): string | null {
+  const where = shellQuote(path);
+  if (!st.isDirectory()) {
+    return `${path} is ${st.isSymbolicLink() ? 'a symbolic link' : 'not a folder'}; make it a real folder of this account`;
+  }
+  if (uid !== undefined && st.uid !== uid) return `${path} belongs to uid ${st.uid}, not to this account (uid ${uid}); give it to this account`;
+  const mode = octal(st.mode);
+  if (!accountFolder) {
+    return (st.mode & 0o077) === 0 ? null : `${path} has mode ${mode}; it must be 0700: chmod 700 ${where}`;
+  }
+  if ((st.mode & 0o002) !== 0) return `${path} has mode ${mode}, so every account can write in it; remove that write: chmod go-w ${where}`;
+  if ((st.mode & 0o020) !== 0 && !ownersPrivateGroup(path, st.gid, records)) {
+    const name = groupNameOf(st.gid, records);
+    return `${path} has mode ${mode}, so its group ${name === null ? `(gid ${st.gid})` : `${name} (gid ${st.gid})`} can write in it, and that group is not this account's own private group; remove the group write: chmod g-w ${where}`;
+  }
+  return null;
+}
+
+function inspect(temp: SeatTemp, create: boolean, records: AccountRecords): boolean {
   const parts = relative(temp.home, temp.path).split(sep);
   const [config, team, store, key] = parts;
   if (parts.length !== 4 || config !== '.config' || team !== 'team' || store !== 'seat-tmp' || !/^[a-f0-9]{20}$/.test(key ?? '')) {
@@ -72,10 +98,8 @@ function inspect(temp: SeatTemp, create: boolean): boolean {
       st = lstatSync(path);
     }
     if (st === undefined) return false;
-    const mask = index < 2 ? 0o022 : 0o077;
-    if (!st.isDirectory() || (uid !== undefined && st.uid !== uid) || (st.mode & mask) !== 0) {
-      throw new Error(`the seat temporary directory path is not private and owned: ${path}`);
-    }
+    const problem = folderProblem(path, st, uid, index < 2, records);
+    if (problem !== null) throw new Error(`the seat temporary directory path is not private and owned: ${problem}`);
     if (create && lstatSync(join(path, '.git'), { throwIfNoEntry: false }) !== undefined) {
       throw new Error('the seat temporary folder would be inside a Git checkout');
     }
@@ -89,14 +113,14 @@ function inspect(temp: SeatTemp, create: boolean): boolean {
 }
 
 /** Make a seat's narrowly scoped folder without following aliases below the account home. */
-export function prepareSeatTemp(temp: SeatTemp): string {
-  inspect(temp, true);
+export function prepareSeatTemp(temp: SeatTemp, records: AccountRecords = systemAccountRecords): string {
+  inspect(temp, true, records);
   return temp.path;
 }
 
 /** Remove only the validated seat folder. Entries that are symbolic links are unlinked, not followed. */
-export async function removeSeatTemp(temp: SeatTemp): Promise<void> {
-  if (!inspect(temp, false)) return;
+export async function removeSeatTemp(temp: SeatTemp, records: AccountRecords = systemAccountRecords): Promise<void> {
+  if (!inspect(temp, false, records)) return;
   await new Promise<void>((resolve, reject) => {
     rm(temp.path, { recursive: true, force: true }, (error) => error === null ? resolve() : reject(error));
   });
