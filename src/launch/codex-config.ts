@@ -1,11 +1,19 @@
 // The Codex config overrides a launch line carries, read the way codex-cli reads them
 // (codex-rs/utils/cli/src/config_override.rs): `-c`/`--config` is one clap option, so its value is
 // the next argument, or attached to the flag (`-ck=v`, `-c=k=v`, `--config=k=v`). A value is split
-// at its first `=`, and both halves are trimmed. The key is a dotted path, split on `.`, and the
-// value is read as TOML. Each override replaces whatever its path held before it, a whole table
-// included, so a later `-c notice={...}` replaces an earlier `notice.x` pair and a later
-// `notice.x` pair goes into an earlier `notice={...}` table. One reader serves every caller: the
-// TUI words, the managed app-server's start words, and the attached TUI's line.
+// at its first `=`, and both halves are trimmed. The value is read as TOML (`_x_ = <value>`), and
+// text that is no TOML value stays a string. Each override replaces whatever its path held before
+// it, a whole table included, so a later `-c notice={...}` replaces an earlier `notice.x` pair and
+// a later `notice.x` pair goes into an earlier `notice={...}` table. One reader serves every
+// caller: the TUI words, the managed app-server's start words, and the attached TUI's line.
+//
+// Every key and value is decoded by the repository's own TOML reader (src/launch/toml.ts): bare,
+// quoted and dotted keys alike, every escape TOML gives (`\u`, `\U` and the rest), in the `-c`
+// key and inside an inline table. The CLI splits a `-c` key on `.` without unquoting it, so a
+// quoted `-c` key the TOML reading names as a TUI-only key is one the CLI would not apply to it.
+// Taking it as that key anyway is the safe side both ways: the line's own word stands on the TUI,
+// and the server never gets it.
+import { parseToml, type TomlTable } from './toml.ts';
 
 /** One config override taken from an argument and the one after it: `-c k=v`, `--config k=v`,
  *  `-ck=v`, `-c=k=v` or `--config=k=v`. `took` is 1 when the value is the next argument. Null for
@@ -45,23 +53,89 @@ export function configPair(pair: string): { key: string; value: string } | null 
   return key === '' ? null : { key, value: pair.slice(at + 1).trim() };
 }
 
-/** A key path as the CLI splits it: on every `.`, with nothing trimmed or unquoted. */
+/** A key path as TOML reads it, by the repository's own reader: bare, quoted and dotted parts,
+ *  escapes decoded. Null for text that is no TOML key. */
+function tomlKeyPath(text: string): string[] | null {
+  // One line holds one key: a line break could make the text a header and a key.
+  if (/[\r\n]/.test(text)) return null;
+  let at: unknown;
+  try {
+    at = parseToml(`${text} = 0\n`);
+  } catch {
+    return null;
+  }
+  const path: string[] = [];
+  while (isTable(at)) {
+    const keys = Object.keys(at);
+    if (keys.length !== 1) return null;
+    path.push(keys[0]!);
+    at = at[keys[0]!];
+  }
+  return at === 0 && path.length > 0 ? path : null;
+}
+
+/** A `-c` key's path: as TOML reads it, or split on every `.` as the CLI splits it when the text
+ *  is no TOML key. */
 function pathOf(key: string): string[] {
-  return key.split('.');
+  return tomlKeyPath(key) ?? key.split('.');
+}
+
+function isTable(value: unknown): value is TomlTable {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** An override's value as the CLI reads it: the TOML value, by the repository's reader, or null
+ *  for text that is none (the CLI then keeps it as a string). */
+function tomlValue(text: string): { value: unknown } | null {
+  try {
+    return { value: parseToml(`_x_ = ${text}\n`)['_x_'] };
+  } catch {
+    return null;
+  }
 }
 
 function startsWith(path: readonly string[], prefix: readonly string[]): boolean {
   return prefix.length <= path.length && prefix.every((part, index) => path[index] === part);
 }
 
+/** Whether a decoded table holds a value at `rest`. */
+function holds(table: unknown, rest: readonly string[]): boolean {
+  let at = table;
+  for (const part of rest) {
+    if (!isTable(at) || !Object.prototype.hasOwnProperty.call(at, part)) return false;
+    at = at[part];
+  }
+  return true;
+}
+
+/** Every value of a decoded table as `path -> value`, a table with no field being a value of its
+ *  own. Keys are joined by JSON so a key holding a `.` stays one part. */
+function leaves(table: TomlTable, path: string[] = [], out = new Map<string, string>()): Map<string, string> {
+  const keys = Object.keys(table);
+  if (keys.length === 0 && path.length > 0) out.set(JSON.stringify(path), '{}');
+  for (const key of keys) {
+    const value = table[key];
+    if (isTable(value)) leaves(value, [...path, key], out);
+    else out.set(JSON.stringify([...path, key]), canonical(value));
+  }
+  return out;
+}
+
+/** A decoded value as text that does not depend on its tables' key order. */
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  if (isTable(value)) return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(',')}}`;
+  if (typeof value === 'number') return Number.isNaN(value) ? 'nan' : String(value);
+  return JSON.stringify(value);
+}
+
 type Entry = { path: string[]; start: number; valueStart: number; end: number };
 
 /**
- * A TOML inline table's entries, each with its key path (a dotted key, with its bare or quoted
- * parts) and its span in `text`. Null when `text` is not one inline table. The CLI then reads
- * the value as some other TOML value, or as a plain string when it is not TOML at all, and
- * neither holds a table. The grammar is TOML 1.0's single-line inline table: no trailing comma,
- * no newline between entries.
+ * An inline table's entries, each with its key path and its span in `text`, for a text the
+ * repository's TOML reader has already read as one inline table. The scan only finds where each
+ * entry starts and ends; every key is decoded by that reader. Null when the scan cannot place the
+ * entries.
  */
 function inlineEntries(text: string): Entry[] | null {
   let at = 0;
@@ -73,13 +147,12 @@ function inlineEntries(text: string): Entry[] | null {
     for (let i = from + 1; i < text.length; i++) {
       if (text[i] === '\\') i++;
       else if (text[i] === '"') return i + 1;
-      else if (text[i] === '\n') return -1;
     }
     return -1;
   };
   const literal = (from: number): number => {
     const close = text.indexOf("'", from + 1);
-    return close < 0 || text.slice(from + 1, close).includes('\n') ? -1 : close + 1;
+    return close < 0 ? -1 : close + 1;
   };
   const multiline = (from: number, quote: string): number => {
     for (let i = from + 3; i <= text.length - 3; i++) {
@@ -93,33 +166,24 @@ function inlineEntries(text: string): Entry[] | null {
     }
     return -1;
   };
-  const key = (): string[] | null => {
-    const path: string[] = [];
+  // A string of any form at `at`: its end, or -1.
+  const string = (): number => {
+    if (text.startsWith('"""', at) || text.startsWith("'''", at)) return multiline(at, text.slice(at, at + 3));
+    return text[at] === '"' ? basic(at) : literal(at);
+  };
+  // The key's text, up to its `=`.
+  const key = (): string | null => {
+    const start = at;
     for (;;) {
-      space();
       const c = text[at];
-      if (c === '"') {
-        const end = basic(at);
+      if (c === undefined) return null;
+      if (c === '=') return text.slice(start, at);
+      if (c === '"' || c === "'") {
+        const end = c === '"' ? basic(at) : literal(at);
         if (end < 0) return null;
-        try {
-          path.push(JSON.parse(text.slice(at, end)) as string);
-        } catch {
-          return null;
-        }
         at = end;
-      } else if (c === "'") {
-        const end = literal(at);
-        if (end < 0) return null;
-        path.push(text.slice(at + 1, end - 1));
-        at = end;
-      } else {
-        const bare = /^[A-Za-z0-9_-]+/.exec(text.slice(at));
-        if (bare === null) return null;
-        path.push(bare[0]);
-        at += bare[0].length;
+        continue;
       }
-      space();
-      if (text[at] !== '.') return path;
       at++;
     }
   };
@@ -127,18 +191,9 @@ function inlineEntries(text: string): Entry[] | null {
   const value = (): boolean => {
     space();
     const c = text[at];
-    if (c === '{') {
-      const inner = table();
-      return inner !== null;
-    }
-    if (text.startsWith('"""', at) || text.startsWith("'''", at)) {
-      const end = multiline(at, text.slice(at, at + 3));
-      if (end < 0) return false;
-      at = end;
-      return true;
-    }
+    if (c === '{') return table() !== null;
     if (c === '"' || c === "'") {
-      const end = c === '"' ? basic(at) : literal(at);
+      const end = string();
       if (end < 0) return false;
       at = end;
       return true;
@@ -147,16 +202,15 @@ function inlineEntries(text: string): Entry[] | null {
       let depth = 0;
       while (at < text.length) {
         const d = text[at]!;
-        if (text.startsWith('"""', at) || text.startsWith("'''", at)) {
-          const end = multiline(at, text.slice(at, at + 3));
+        if (d === '"' || d === "'") {
+          const end = string();
           if (end < 0) return false;
           at = end;
           continue;
         }
-        if (d === '"' || d === "'") {
-          const end = d === '"' ? basic(at) : literal(at);
-          if (end < 0) return false;
-          at = end;
+        // An array may hold comments, to the end of their line.
+        if (d === '#') {
+          while (at < text.length && text[at] !== '\n') at++;
           continue;
         }
         if (d === '[' || d === '{') depth++;
@@ -190,8 +244,9 @@ function inlineEntries(text: string): Entry[] | null {
     for (;;) {
       space();
       const start = at;
-      const path = key();
-      if (path === null || text[at] !== '=') return null;
+      const written = key();
+      const path = written === null ? null : tomlKeyPath(written);
+      if (path === null) return null;
       at++;
       space();
       const valueStart = at;
@@ -215,40 +270,44 @@ function inlineEntries(text: string): Entry[] | null {
   return at === text.length ? entries : null;
 }
 
-/** Whether an inline table holds a value at `rest` or below it, its own dotted keys and nested
- *  tables both read. */
+/** Whether an override's value is an inline table holding a value at `rest`. */
 function tableHolds(text: string, rest: readonly string[]): boolean {
-  const entries = inlineEntries(text);
-  if (entries === null) return false;
-  return entries.some((entry) => startsWith(entry.path, rest)
-    || (startsWith(rest, entry.path) && tableHolds(text.slice(entry.valueStart, entry.end), rest.slice(entry.path.length))));
+  const read = tomlValue(text);
+  return read !== null && isTable(read.value) && holds(read.value, rest);
 }
 
-/** The inline table without every value at `rest` or below it, with its other entries as they
- *  were written. Null when the table holds none: nothing to take out. */
-function tableWithout(text: string, rest: readonly string[]): string | null {
-  const entries = inlineEntries(text.trim());
-  if (entries === null) return null;
+/** The inline table without every value at `rest` or below it, its other entries as they were
+ *  written: `none` when it holds none, `drop` when it does and its entries cannot be placed. */
+function tableWithout(text: string, rest: readonly string[]): { text: string } | 'none' | 'drop' {
   const trimmed = text.trim();
-  let changed = false;
+  if (!tableHolds(trimmed, rest)) return 'none';
+  const entries = inlineEntries(trimmed);
+  if (entries === null) return 'drop';
   const kept: string[] = [];
   for (const entry of entries) {
-    if (startsWith(entry.path, rest)) {
-      changed = true;
-      continue;
-    }
-    const raw = trimmed.slice(entry.start, entry.end).trim();
+    if (startsWith(entry.path, rest)) continue;
     if (startsWith(rest, entry.path)) {
       const inner = tableWithout(trimmed.slice(entry.valueStart, entry.end), rest.slice(entry.path.length));
-      if (inner !== null) {
-        changed = true;
-        kept.push(`${trimmed.slice(entry.start, entry.valueStart)}${inner}`);
+      if (inner === 'drop') return 'drop';
+      if (inner !== 'none') {
+        kept.push(`${trimmed.slice(entry.start, entry.valueStart)}${inner.text}`);
         continue;
       }
     }
-    kept.push(raw);
+    kept.push(trimmed.slice(entry.start, entry.end).trim());
   }
-  return changed ? `{${kept.join(', ')}}` : null;
+  return { text: `{${kept.join(', ')}}` };
+}
+
+/** Whether `after` is `before` with every value at `rest` or below it taken out, as the
+ *  repository's TOML reader decodes both: no value there, and every other value the same. */
+function strippedOf(before: string, after: string, rest: readonly string[]): boolean {
+  const was = tomlValue(before);
+  const now = tomlValue(after);
+  if (was === null || now === null || !isTable(was.value) || !isTable(now.value) || holds(now.value, rest)) return false;
+  const wanted = [...leaves(was.value)].filter(([path]) => !startsWith(JSON.parse(path) as string[], rest));
+  const got = leaves(now.value);
+  return wanted.length === got.size && wanted.every(([path, value]) => got.get(path) === value);
 }
 
 /** Whether the overrides, read in order, leave `key` set: by a pair for it or below it, or by a
@@ -269,7 +328,9 @@ export function codexConfigSets(overrides: readonly string[], key: string): bool
 
 /** One override without the values under `keys`: null when the override sets one of them or a
  *  value below one; a parent's inline table with those fields taken out and its other fields
- *  kept; any other override exactly as it was. */
+ *  kept as written; any other override exactly as it was. A table that holds one of them but
+ *  whose rewrite the TOML reader does not read back as exactly that table without them is
+ *  dropped whole: the field never passes. */
 export function codexConfigWithout(override: string, keys: readonly string[]): string | null {
   const pair = configPair(override);
   if (pair === null) return override;
@@ -280,11 +341,12 @@ export function codexConfigWithout(override: string, keys: readonly string[]): s
     const target = pathOf(key);
     if (startsWith(path, target)) return null;
     if (!startsWith(target, path)) continue;
-    const stripped = tableWithout(value, target.slice(path.length));
-    if (stripped !== null) {
-      value = stripped;
-      changed = true;
-    }
+    const rest = target.slice(path.length);
+    const stripped = tableWithout(value, rest);
+    if (stripped === 'none') continue;
+    if (stripped === 'drop' || !strippedOf(value, stripped.text, rest)) return null;
+    value = stripped.text;
+    changed = true;
   }
   return changed ? `${pair.key}=${value}` : override;
 }

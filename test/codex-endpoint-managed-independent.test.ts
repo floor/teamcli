@@ -314,11 +314,12 @@ describe('independent diagnostics use recorded facts, never process command line
 
   test('the start flags are read through the launch recipe: every -c spelling, and a notice table without the TUI-only field', () => {
     const w = checkWorld();
-    const line = "codex -a never -s read-only -c model_reasoning_effort=low -cmodel_reasoning_summary=detailed -c 'notice={hide_rate_limit_model_nudge=true, hide_full_access_warning=true}'";
+    // The TUI-only key spelled with TOML's \U escape, which the recipe decodes as TOML does.
+    const line = "codex -a never -s read-only -c model_reasoning_effort=low -cmodel_reasoning_summary=detailed -c 'notice={\"hide_rate_limit_model_nud\\U00000067e\"=true, hide_full_access_warning=true}'";
     const planned = codexEndpointStartConfig(line);
     expect(planned).toContain('model_reasoning_summary=detailed');
     expect(planned).toContain('notice={hide_full_access_warning=true}');
-    expect(planned.some((word) => word.includes('hide_rate_limit_model_nudge'))).toBe(false);
+    expect(planned.some((word) => word.includes('hide_rate_limit_model_nud'))).toBe(false);
     const without = (value: string): string[] => planned.flatMap((word, index) =>
       index % 2 === 0 && planned[index + 1] !== value ? [word, planned[index + 1]!] : []);
     const recorded = (config: string[]) => updateState(w.dir, (s) => {
@@ -332,7 +333,7 @@ describe('independent diagnostics use recorded facts, never process command line
     recorded(without('model_reasoning_summary=detailed'));
     expect(w.check().endpoint).toEqual([expect.stringContaining("lacks the seat's start flags")]);
     // So does one started with the TUI-only field still in its notice table.
-    recorded([...without('notice={hide_full_access_warning=true}'), '-c', 'notice={hide_rate_limit_model_nudge=true, hide_full_access_warning=true}']);
+    recorded([...without('notice={hide_full_access_warning=true}'), '-c', 'notice={"hide_rate_limit_model_nud\\U00000067e"=true, hide_full_access_warning=true}']);
     expect(w.check().endpoint).toEqual([expect.stringContaining("lacks the seat's start flags")]);
   });
 
