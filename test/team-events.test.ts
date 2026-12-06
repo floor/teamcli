@@ -719,4 +719,3 @@ describe('what it must not touch', () => {
     expect([...seen].filter((file) => file.includes('/src/events/') || file.endsWith('bundle-ops.ts') || file.endsWith('/records.ts'))).toEqual([]);
   });
 });
-

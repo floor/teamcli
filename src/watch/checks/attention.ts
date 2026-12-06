@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { plainLine } from '../../launch/plain.ts';
 import { reported, type CheckContext, type SeatCheck } from '../check.ts';
+import { codexModelSwitchNotice, isCodexModelChooser } from '../codex-limit-choice.ts';
 import { GROK_PRIVACY_REPAIR, isGrokPrivacyNotice } from '../screen.ts';
 
 // One occurrence of a dialog is the question it shows: the digest of that text names it, so the
@@ -30,6 +31,14 @@ function held(kind: 'plan approval' | 'confirmation', name: string, dialogText: 
 export const attention: SeatCheck = {
   name: 'attention',
   run(seat, ctx) {
+    // Codex's rate-limit model chooser is a prompt the lead answers, not a quota wall: one
+    // notice, to the lead alone, naming the answer to choose. It is this check's because this
+    // check cannot be turned off, so a team that turns off provider-error or out-of-tokens still
+    // hears of it. Its key is the rate-limit one, so it maps to the same event and the same
+    // one-report ledger (src/watch/blocking-notice.ts). Nothing is typed.
+    if (seat.running && !seat.working && isCodexModelChooser(seat.screen)) {
+      return reported(ctx.once(`rate-limit:${seat.name}`, codexModelSwitchNotice(seat.name), 'orchestrator'));
+    }
     if (seat.attention === 'permission') {
       return reported(ctx.once(`blocked:${seat.name}`, `${seat.name} waits at a permission prompt: its owner's to answer`, 'owner'));
     }

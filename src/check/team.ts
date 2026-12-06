@@ -172,6 +172,7 @@ import {
 } from './sidebar.ts';
 import { attentionOf } from '../watch/pass.ts';
 import { readScreen, type Screen } from '../watch/screen.ts';
+import { CODEX_KEEP_MODEL, isCodexModelChooser } from '../watch/codex-limit-choice.ts';
 import { hostedCommit } from '../host/request-scope.ts';
 import { seatDropDir, stampedListing } from '../queue/mail-tree.ts';
 import { liveRecordPath } from '../send/drop-folder.ts';
@@ -1868,15 +1869,17 @@ function olderReadReceipt(
 }
 
 // The kinds the check names for a seat held at a prompt, in the words the brief gives them:
-// `quota` is the watch's rate limit and `confirm` the CLI's own exit question. `unknown` is a
-// screen no profile reads whose safety floor caught a prompt row — the floor's matched line is
-// the one piece of that screen a reader may quote.
-type StuckKind = 'permission' | 'trust' | 'quota' | 'confirm' | 'unknown';
+// `quota` is the watch's rate limit, `model choice` Codex's rate-limit model chooser and
+// `confirm` the CLI's own exit question. `unknown` is a screen no profile reads whose safety
+// floor caught a prompt row — the floor's matched line is the one piece of that screen a reader
+// may quote.
+type StuckKind = 'permission' | 'trust' | 'quota' | 'model choice' | 'confirm' | 'unknown';
 
 const STUCK_WORDS: Record<StuckKind, string> = {
   permission: 'a permission prompt',
   trust: 'a trust prompt',
   quota: 'a quota prompt',
+  'model choice': 'Codex\'s "Approaching rate limits" model chooser',
   confirm: 'a confirm prompt',
   unknown: 'an unrecognised prompt',
 };
@@ -1885,6 +1888,9 @@ const STUCK_REPAIRS: Record<StuckKind, Pick<Difference, 'repair' | 'owner' | 'wh
   permission: { repair: 'its lead answers it in the pane' },
   trust: { repair: 'the owner answers it in the pane', owner: true },
   quota: { repair: 'wait for the reset; team never types into that screen', who: 'nobody' },
+  // The chooser waits for an answer, not a reset: the watch's notice names the same one
+  // (src/watch/codex-limit-choice.ts), and team never types it.
+  'model choice': { repair: `its lead answers ${CODEX_KEEP_MODEL} in the pane; team never types into that screen`, who: "the team's lead" },
   confirm: { repair: 'the owner answers it in the pane, or team down --abandon closes it', owner: true },
   unknown: { repair: 'the owner looks at the pane', owner: true },
 };
@@ -1899,7 +1905,7 @@ function stuckKind(screen: Screen): StuckKind | null {
     case 'trust':
       return 'trust';
     case 'rate limit':
-      return 'quota';
+      return isCodexModelChooser(screen) ? 'model choice' : 'quota';
     case 'exit question':
       return 'confirm';
     case 'unknown':
@@ -1929,7 +1935,9 @@ function stuckPromptDifference(
   // Every detail below is text the screen showed, not text `team` wrote: each is cleaned the way
   // the report cleans a difference line, so the same string is safe in `--json`, which renders
   // `what` as it stands (a control sequence or a `\r` in it would otherwise reach the document).
-  if (screen.kind === 'rate limit' && screen.reason !== undefined) {
+  if (kind === 'model choice') {
+    // The words above name the chooser; its reason would only repeat them.
+  } else if (screen.kind === 'rate limit' && screen.reason !== undefined) {
     details.push(plainLine(screen.reason));
   } else if (screen.kind === 'rate limit') {
     // The reset in the screen's own phrase: `at` a clock or `in` a span, never the other. A
@@ -2024,7 +2032,9 @@ function attentionDifferences(
     const quiet = theirWord
       ? screen.kind === 'idle' || screen.kind === 'unsent'
       : agent.status === 'idle' || agent.status === 'done';
-    const view = viewOf(attentionOf(screen, agent.status, quiet, theirWord), read.name, agent.status);
+    // A limit screen reaching here has the launch's waiting row naming it (`stuckKind` names every
+    // other one above), so it is reported, and never a second, unrecognised-screen line.
+    const view = viewOf(attentionOf(screen, agent.status, quiet, theirWord, () => true), read.name, agent.status);
     if (view) differences.push(view);
   }
   return { differences, named };

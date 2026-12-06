@@ -239,4 +239,60 @@ describe('the TUI-only rate-limit nudge switch', () => {
     expect(command).not.toContain(NUDGE);
     expect(codexEndpointStartConfig(command).some((word) => word.startsWith('notice.'))).toBe(false);
   });
+
+  // codex-cli's own override parser (codex-rs/utils/cli/src/config_override.rs) takes `-c` and
+  // `--config` spaced, attached or `=`-joined, and a parent table set whole.
+  const commandOf = (line: string): string => {
+    const launch = launchOp(upPlan(input({}, { launch: line })));
+    if (launch.do?.do !== 'launch') throw new Error('the plan launches no seat');
+    return launch.do.command;
+  };
+  const serverWords = (command: string): string[] => codexEndpointStartConfig(command);
+
+  test.each([
+    'codex -cnotice.hide_rate_limit_model_nudge=false',
+    'codex -c=notice.hide_rate_limit_model_nudge=false',
+    'codex --config=notice.hide_rate_limit_model_nudge=false',
+    'codex --config notice.hide_rate_limit_model_nudge=false',
+    "codex -c 'notice={hide_rate_limit_model_nudge=false}'",
+    "codex -c 'notice = { \"hide_rate_limit_model_nudge\" = false }'",
+  ])('the line\'s own value stands in every spelling, and the server gets none of it: %s', (line) => {
+    const command = commandOf(line);
+    expect(command).not.toContain(NUDGE);
+    expect(serverWords(command).some((word) => word.includes('hide_rate_limit_model_nudge'))).toBe(false);
+  });
+
+  test('a notice table without the key keeps its fields and takes the TUI pair after it; the server gets the table as written', () => {
+    const command = commandOf("codex -c 'notice={hide_full_access_warning=true}'");
+    // The pair rides after the table, so the CLI adds the field to it and keeps the sibling.
+    expect(command.indexOf(`-c ${NUDGE}`)).toBeGreaterThan(command.indexOf('notice={hide_full_access_warning=true}'));
+    expect(serverWords(command)).toContain('notice={hide_full_access_warning=true}');
+    expect(serverWords(command).some((word) => word.includes('hide_rate_limit_model_nudge'))).toBe(false);
+  });
+
+  test('a notice table holding the key keeps it on the TUI line; the server table loses that field and keeps its siblings', () => {
+    const line = "codex -c 'notice={hide_rate_limit_model_nudge=true, hide_full_access_warning=true}'";
+    const command = commandOf(line);
+    expect(command).not.toContain(NUDGE);
+    expect(command).toContain('notice={hide_rate_limit_model_nudge=true, hide_full_access_warning=true}');
+    expect(serverWords(command)).toContain('notice={hide_full_access_warning=true}');
+    expect(codexEndpointConfig(line)).toEqual(['-c', 'notice={hide_full_access_warning=true}']);
+    // A table holding the key alone goes to the server as the empty table it leaves.
+    expect(codexEndpointConfig("codex -c 'notice={hide_rate_limit_model_nudge=true}'")).toEqual(['-c', 'notice={}']);
+  });
+
+  test('every spelling of an ordinary config pair reaches the server, and the attached TUI keeps it', () => {
+    for (const line of [
+      'codex -c model_reasoning_summary=detailed',
+      'codex --config model_reasoning_summary=detailed',
+      'codex -cmodel_reasoning_summary=detailed',
+      'codex -c=model_reasoning_summary=detailed',
+      'codex --config=model_reasoning_summary=detailed',
+    ]) {
+      expect(codexEndpointConfig(line)).toEqual(['-c', 'model_reasoning_summary=detailed']);
+    }
+    // The attached spelling of a permission key is the server's, not the resumed TUI's.
+    expect(remoteCodexCommand('codex resume -csandbox_mode="read-only" -cmodel_reasoning_summary=detailed'))
+      .toBe('codex resume -cmodel_reasoning_summary=detailed');
+  });
 });

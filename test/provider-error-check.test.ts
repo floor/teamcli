@@ -3,6 +3,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { TeamFile } from '../src/file/types.ts';
 import type { CheckContext, Report, SeatObservation } from '../src/watch/check.ts';
+import { attention } from '../src/watch/checks/attention.ts';
 import { providerError } from '../src/watch/checks/provider-error.ts';
 import type { Reset, Screen } from '../src/watch/screen.ts';
 
@@ -92,18 +93,22 @@ describe('provider-error check', () => {
     ]);
   });
 
-  test('a Codex model-switch chooser is one notice, to the lead alone, naming the answer to choose', () => {
-    // The watch never types: the chooser is a blocked prompt its lead answers in the pane.
+  test('a Codex model-switch chooser is not this check\'s: the always-on attention check tells the lead once', () => {
+    // The watch never types: the chooser is a blocked prompt its lead answers in the pane. A file
+    // may turn provider-error off, and the attention check cannot be, so the notice is the
+    // attention check's (src/watch/checks/attention.ts).
     const { ctx, finish } = harness();
-    const choosing = seat('codex-seat', {
+    const choosing = { ...seat('codex-seat', {
       kind: 'rate limit',
       reset: null,
       reason: 'needs a choice: rate-limit model switch',
-    }, true, false, 'openai');
-    expect(texts(providerError.run(choosing, ctx))).toEqual([
+    }, true, false, 'openai'), attention: null } as SeatObservation;
+    expect(providerError.run(choosing, ctx)).toEqual([]);
+    expect(texts(attention.run(choosing, ctx))).toEqual([
       'orchestrator: codex-seat waits at Codex\'s "Approaching rate limits" model chooser, and the watch does not answer it; recommended answer: 2. Keep current model',
     ]);
     finish();
+    expect(attention.run(choosing, ctx)).toEqual([]);
     expect(providerError.run(choosing, ctx)).toEqual([]);
   });
 

@@ -37,7 +37,8 @@ import { grokCommandDenyLine, grokCommandDenyPolicy } from './grok-command-deny.
 import { getRelativeDirOps } from '../send/drop-retention.ts';
 import type { GrokCommandDeny } from '../settings/grok-command-deny.ts';
 import { launchedCliBinary } from './line.ts';
-import { codexTuiConfigKey, featureToggle, seatPins, withPinnedConfig } from './features.ts';
+import { codexServerConfig, featureToggle, seatPins, withPinnedConfig } from './features.ts';
+import { codexConfigArg, configPair } from './codex-config.ts';
 import { seatDesktopControl } from './desktop-control.ts';
 import { channelRestoreStep } from './reboot.ts';
 import type { WaitingRecord } from '../state.ts';
@@ -1002,10 +1003,11 @@ export function codexCommandRemoteUrl(command: string): string | null {
  * app-server's configuration, not its own: the TUI's `-c mcp_servers.…` pairs are not loaded
  * (the seat loses its team inbox server), and a resumed thread's permissions are the
  * app-server's (a danger-full-access thread read "Workspace" under a default app-server and
- * "Full Access" under one started with `-c sandbox_mode="danger-full-access"`). So every `-c`
- * pair of the line but the TUI-only ones (`CODEX_TUI_CONFIG`), and its `-a`/`-s` overrides as
- * their config keys — however the line spells them (spaced, `=`-joined, or attached short) — go
- * to the endpoint. A bare `--` ends option parsing as it does for the CLI: every word after the
+ * "Full Access" under one started with `-c sandbox_mode="danger-full-access"`). So every config
+ * override of the line, in every spelling the CLI reads (`codexConfigArg`), goes to the endpoint
+ * without the TUI-only keys (`CODEX_TUI_CONFIG`: the pair itself, or its field inside a parent
+ * table, whose other fields stay). Its `-a`/`-s` overrides go as their config keys, however the
+ * line spells them (spaced, `=`-joined, or attached short). A bare `--` ends option parsing as it does for the CLI: every word after the
  * first one is positional (a prompt), so a prompt word shaped like an option never becomes an
  * endpoint permission. A line's own `--enable`/`--disable <FEATURE>` goes as the
  * `-c features.<name>=…` pair it stands for.
@@ -1038,15 +1040,19 @@ export function codexEndpointConfig(command: string): string[] {
     if (word === '--') { positional = true; continue; }
     if (positional) continue;
     const next = i + 1 < words.length ? unquoteWord(words[i + 1]!) : undefined;
+    const option = codexConfigArg(unquoteWord(word), next);
+    if (option !== null) {
+      // A TUI-only key (`CODEX_TUI_CONFIG`) stays on the TUI's line: never a server word.
+      const value = codexServerConfig(option.value);
+      if (value !== null) config.push('-c', value);
+      i += option.took;
+      continue;
+    }
     const own = joined(word);
     const flag = own === null ? word : own.flag;
     const value = own === null ? next : own.value;
     const took = own === null ? 1 : 0;
-    if ((flag === '-c' || flag === '--config') && value !== undefined) {
-      // A TUI-only pair (`CODEX_TUI_CONFIG`) stays on the TUI's line: never a server word.
-      if (!codexTuiConfigKey(value)) config.push('-c', value);
-      i += took;
-    } else if ((flag === '-a' || flag === '--ask-for-approval') && value !== undefined && !value.startsWith('-')) {
+    if ((flag === '-a' || flag === '--ask-for-approval') && value !== undefined && !value.startsWith('-')) {
       config.push('-c', `approval_policy=${toml(value)}`); i += took;
     } else if ((flag === '-s' || flag === '--sandbox') && value !== undefined && !value.startsWith('-')) {
       config.push('-c', `sandbox_mode=${toml(value)}`); i += took;
@@ -1129,21 +1135,16 @@ export function remoteCodexCommand(command: string): string {
       if (words[i + 1] !== undefined && !words[i + 1]!.startsWith('-')) i++;
       continue;
     }
-    const config = word === '-c' || word === '--config';
-    const inline = word.startsWith('--config=');
-    const value = config ? words[i + 1] : inline ? word.slice('--config='.length) : undefined;
-    if (value !== undefined) {
-      // A config value is one shell word even when quotes or spaces occur inside it.
-      const key = unquoteWord(value).split('=', 1)[0]!.trim();
-      if (/^(approval_policy|sandbox_mode|sandbox_workspace_write)(\.|$)/.test(key)) {
-        if (config) i++;
-        continue;
-      }
-      if (config) {
-        kept.push(word, value);
-        i++;
-        continue;
-      }
+    // A config override in any spelling the CLI reads (`codexConfigArg`). Its value is one shell
+    // word even when quotes or spaces occur inside it.
+    const option = codexConfigArg(unquoteWord(word), words[i + 1] === undefined ? undefined : unquoteWord(words[i + 1]!));
+    if (option !== null) {
+      const key = configPair(option.value)?.key ?? '';
+      const own = option.took === 1 ? [word, words[i + 1]!] : [word];
+      i += option.took;
+      if (/^(approval_policy|sandbox_mode|sandbox_workspace_write)(\.|$)/.test(key)) continue;
+      kept.push(...own);
+      continue;
     }
     kept.push(word);
   }

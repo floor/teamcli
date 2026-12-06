@@ -66,6 +66,7 @@ import type { QueueDepths } from '../queues.ts';
 import { unsent } from './checks/unsent.ts';
 import type { Machine } from './machine.ts';
 import { questionText, readBox, readFoldMark, readScreen, statusRow, type Screen } from './screen.ts';
+import { isCodexModelChooser } from './codex-limit-choice.ts';
 export {
   classifyPromptKind,
   createSeatStatusEngine,
@@ -230,18 +231,26 @@ export const TEAM_CHECKS: TeamCheck[] = [extra, teamIdle, promptEscalation, appr
 // the state records for a seat of this team: one reading, two readers, and no second rule.
 // `theirWord` is a profile herdr cannot report: the screen alone is the reading there, so an idle
 // table, a running turn or a limit the CLI draws itself is never "herdr's word is unknown", and
-// only a screen no profile reads is.
-export function attentionOf(screen: Screen, status: string, quiet: boolean, theirWord = false): Attention {
+// only a screen no profile reads is. `limitReported` says whether a check that runs reports a
+// limit screen in its own words; by default none does, and the screen is left to this reading.
+export function attentionOf(
+  screen: Screen,
+  status: string,
+  quiet: boolean,
+  theirWord = false,
+  limitReported: (screen: Screen) => boolean = () => false,
+): Attention {
   if (screen.kind === 'permission' || screen.kind === 'trust') return 'permission';
   if (screen.kind === 'question' || screen.kind === 'exit question') return 'question';
   if (screen.kind === 'plan approval') return 'plan approval';
   if (screen.kind === 'confirmation') return 'confirmation';
   if (screen.kind === 'vendor notice') return 'vendor notice';
   if (theirWord) return screen.kind === 'unknown' ? 'unknown' : null;
-  // A limit screen is one the watch reads, and its own checks report it (provider-error,
-  // out-of-tokens): herdr's "blocked" over it, such as Codex's rate-limit model chooser, is not
-  // an unrecognised screen, and a second line about it would only repeat the first.
-  if (screen.kind === 'rate limit') return null;
+  // A limit screen a running check reports (provider-error, out-of-tokens, or the attention
+  // check's own notice for Codex's rate-limit model chooser): herdr's "blocked" over it is not an
+  // unrecognised screen, and a second line about it would only repeat the first. A team that
+  // turned that check off still hears of the seat here.
+  if (screen.kind === 'rate limit' && limitReported(screen)) return null;
   if (status === 'blocked') return 'blocked';
   // A quiet seat on a screen no profile reads is not "nothing to report": it is the shape a
   // stalled seat leaves — herdr says idle or done, and nothing may ever free it. The report is
@@ -428,6 +437,24 @@ export function pass({
   const workers: { idle: boolean }[] = [];
   const observations: SeatObservation[] = [];
   const labels: PassResult['labels'] = [];
+
+  // The four § 4.2 keeps out of `watch.checks` run whatever the list says: the validation refuses
+  // them, and this holds even for a file that reached memory another way.
+  //
+  // The off list is the section in force, which the caller passes as `watch`. A file with a
+  // record in force — `approval` is a list, empty or not — runs that list, edited or not: the
+  // live file is the record. A file with no record, or one whose record was not looked at,
+  // turns nothing off.
+  const off = Array.isArray(approval) ? new Set(watch.checks) : new Set<string>();
+  const enabled = (name: string) => ALWAYS_ON.includes(name) || !off.has(name);
+  // The check that reports a limit screen in its own words, when it runs: Codex's model chooser
+  // is the always-on attention check's, an out-of-tokens screen the out-of-tokens check's, and
+  // every other limit provider-error's.
+  const limitReported = (screen: Screen): boolean => {
+    if (screen.kind !== 'rate limit') return false;
+    if (isCodexModelChooser(screen)) return enabled('attention');
+    return enabled(screen.reason === 'out of tokens' ? 'out-of-tokens' : 'provider-error');
+  };
 
   // A stopped seat is kept in the file and not started; should its owner start one by hand, herdr
   // shows it running, and the watch gives it a parked seat's treatment: attention (permission,
@@ -631,7 +658,7 @@ export function pass({
         return limit === 'none' ? {} : { limit };
       })(),
       ...(seat?.role === undefined ? {} : { role: seat.role }),
-      attention: attentionOf(screen, agent.status, quiet, theirWord),
+      attention: attentionOf(screen, agent.status, quiet, theirWord, limitReported),
       dialogText: questionText(cli, pane),
       ...(guardProblems?.[name] === undefined ? {} : { guardProblem: guardProblems[name] }),
       ...(ownBox === null ? {} : { ownBox: ownBox.kind }),
@@ -750,15 +777,7 @@ export function pass({
     },
   };
 
-  // The four § 4.2 keeps out of `watch.checks` run whatever the list says: the validation refuses
-  // them, and this holds even for a file that reached memory another way.
-  //
-  // The off list is the section in force, which the caller passes as `watch`. A file with a
-  // record in force — `approval` is a list, empty or not — runs that list, edited or not: the
-  // live file is the record. A file with no record, or one whose record was not looked at,
-  // turns nothing off.
-  const off = Array.isArray(approval) ? new Set(watch.checks) : new Set<string>();
-  const enabled = (name: string) => ALWAYS_ON.includes(name) || !off.has(name);
+  // The checks run as `enabled` reads the section in force (above).
   for (const seat of observations) {
     beat?.();
     for (const check of SEAT_CHECKS) if (enabled(check.name)) reports.push(...check.run(seat, ctx));
