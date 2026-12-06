@@ -1,5 +1,6 @@
 import { closeSync, statSync } from 'node:fs';
-import { mkdirSync, openSync, unlinkSync, writeSync } from '../host/guarded-fs.ts';
+import { openSync, unlinkSync, writeSync } from '../host/guarded-fs.ts';
+import { makeOwnFolder } from '../own-folder.ts';
 import { dirname, join, resolve } from 'node:path';
 
 type Kind = 'teams' | 'projects';
@@ -13,7 +14,7 @@ export function withRegistryLock<T>(home: string, kind: Kind, work: () => T, err
   if (stack.includes(kind)) return work();
   if (kind === 'teams' && stack.includes('projects')) throw error('registry lock order must be teams, then projects');
   const path = join(key, '.config', 'team', `${kind}.yaml.lock`);
-  mkdirSync(dirname(path), { recursive: true });
+  makeOwnFolder(dirname(path));
   const deadline = Date.now() + 5000;
   for (;;) {
     try {

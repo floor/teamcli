@@ -11,7 +11,8 @@
 // refusal, because the sidebar is presentation and never blocks a launch.
 
 import { closeSync, readFileSync, statSync } from 'node:fs';
-import { mkdirSync, openSync, unlinkSync, writeSync } from '../host/guarded-fs.ts';
+import { openSync, unlinkSync, writeSync } from '../host/guarded-fs.ts';
+import { makeOwnFolder } from '../own-folder.ts';
 import { dirname, join } from 'node:path';
 import { writeAtomic } from '../state.ts';
 import { parseYaml, toValue, YamlError, type YamlValue } from '../yaml.ts';
@@ -86,7 +87,7 @@ const LOCK_STALE_MS = 15000;
 
 function locked<T>(home: string, work: () => T): T {
   const path = `${sidebarReloadsFile(home)}.lock`;
-  mkdirSync(dirname(path), { recursive: true });
+  makeOwnFolder(dirname(path));
   const deadline = Date.now() + LOCK_WAIT_MS;
   for (;;) {
     try {
@@ -147,7 +148,7 @@ export function recordSidebarReloads(home: string, applied: readonly { session: 
     const records = readSidebarReloads(home);
     for (const one of applied) records[one.session] = one.record;
     const path = sidebarReloadsFile(home);
-    mkdirSync(dirname(path), { recursive: true });
+    makeOwnFolder(dirname(path));
     writeAtomic(path, emit(records));
   });
 }

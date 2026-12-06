@@ -13,6 +13,7 @@
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { linkSync, mkdirSync, unlinkSync } from '../host/guarded-fs.ts';
+import { makeOwnFolder } from '../own-folder.ts';
 import { basename, dirname, join } from 'node:path';
 import { fsyncFolder } from '../queue/durable.ts';
 import { writeAtomic } from '../state.ts';
@@ -174,7 +175,7 @@ function readDefinitionAt(path: string, id: string): StoredTeamConfig | null {
 /** Writes the team's configuration record, replacing any previous one atomically. */
 export function writeStoredTeamConfig(home: string, record: StoredTeamConfig): string {
   const path = teamConfigRecordPath(home, record.id);
-  mkdirSync(dirname(path), { recursive: true });
+  makeOwnFolder(dirname(path));
   writeAtomic(path, `${JSON.stringify(record, null, 2)}\n`);
   return path;
 }
