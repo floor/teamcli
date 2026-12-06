@@ -19,7 +19,7 @@ test('temp folders are scoped by checkout, session and seat; cleanup does not fo
     writeFileSync(outside, 'outside the temp folder');
     const first = seatTempOf(home, root, 'scratch', 'worker');
     const paths = [first, seatTempOf(home, root, 'another', 'worker'), seatTempOf(home, root, 'scratch', 'other'),
-      seatTempOf(home, join(base, 'another'), 'scratch', 'worker')].map(prepareSeatTemp);
+      seatTempOf(home, join(base, 'another'), 'scratch', 'worker')].map((temp) => prepareSeatTemp(temp));
     expect(new Set(paths).size).toBe(4);
     symlinkSync(outside, join(first.path, 'link'));
     await removeSeatTemp(first);
