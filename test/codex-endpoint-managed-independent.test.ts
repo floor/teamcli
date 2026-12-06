@@ -312,6 +312,30 @@ describe('independent diagnostics use recorded facts, never process command line
     expect(result.output).toContain('repair: team restart worker');
   });
 
+  test('the start flags are read through the launch recipe: every -c spelling, and a notice table without the TUI-only field', () => {
+    const w = checkWorld();
+    const line = "codex -a never -s read-only -c model_reasoning_effort=low -cmodel_reasoning_summary=detailed -c 'notice={hide_rate_limit_model_nudge=true, hide_full_access_warning=true}'";
+    const planned = codexEndpointStartConfig(line);
+    expect(planned).toContain('model_reasoning_summary=detailed');
+    expect(planned).toContain('notice={hide_full_access_warning=true}');
+    expect(planned.some((word) => word.includes('hide_rate_limit_model_nudge'))).toBe(false);
+    const without = (value: string): string[] => planned.flatMap((word, index) =>
+      index % 2 === 0 && planned[index + 1] !== value ? [word, planned[index + 1]!] : []);
+    const recorded = (config: string[]) => updateState(w.dir, (s) => {
+      const seat = s.sessions[SESSION]!.seats[SEAT]!;
+      seat.launch_line = `${line} --remote ${w.socket.url}`;
+      seat.codex_endpoint = { ...w.record, config };
+    });
+    recorded(planned);
+    expect(w.check().endpoint).toEqual([]);
+    // A server started without the attached pair lacks one of the seat's start flags.
+    recorded(without('model_reasoning_summary=detailed'));
+    expect(w.check().endpoint).toEqual([expect.stringContaining("lacks the seat's start flags")]);
+    // So does one started with the TUI-only field still in its notice table.
+    recorded([...without('notice={hide_full_access_warning=true}'), '-c', 'notice={hide_rate_limit_model_nudge=true, hide_full_access_warning=true}']);
+    expect(w.check().endpoint).toEqual([expect.stringContaining("lacks the seat's start flags")]);
+  });
+
   test.each(['unknown start', 'missing start source', 'missing socket source', 'missing config', 'missing launch evidence'] as const)('reports cannot tell instead of guessing: %s', (kind) => {
     const w = checkWorld();
     updateState(w.dir, (s) => {
