@@ -18,7 +18,14 @@ import { pathToFileURL } from 'node:url';
 import { nodeFolderChain, readSealedRelative, readThrough } from '../src/bus/relative-read.ts';
 import { signRecord, type RecordPayload } from '../src/send/record.ts';
 
-const COMPILE_TIMEOUT_MS = 30_000;
+/** One full `tsc -p tsconfig.build.json`, which type-checks and emits all of src (about 1,070
+ *  files): about 9s on a developer machine and 23s on a hosted macOS runner, where a 30s budget
+ *  failed on a slower day. The compile gets about four times the slowest seen. */
+const COMPILE_TIMEOUT_MS = 90_000;
+
+/** The hook runs that compile and then copies the profiles, so it gets the compile's budget and
+ *  room after it: a slow compile then fails on its own named error, never as an unnamed hook. */
+const BUILD_HOOK_TIMEOUT_MS = COMPILE_TIMEOUT_MS + 10_000;
 
 let tempBaseDir: string | null = null;
 let tempBuildDir: string | null = null;
@@ -77,7 +84,7 @@ describe('node build compilation and Bun/Node relative-read parity (independent 
         );
       }
     }
-  }, COMPILE_TIMEOUT_MS);
+  }, BUILD_HOOK_TIMEOUT_MS);
 
   afterAll(() => {
     if (tempBaseDir) {
