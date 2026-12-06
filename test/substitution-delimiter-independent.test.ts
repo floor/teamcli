@@ -19,12 +19,14 @@ import { join } from 'node:path';
 import { appendOnLaunchLine, cliWordListOf, lineDelimiterRisk } from '../src/launch/cli-scope.ts';
 import { profileFor } from '../src/profiles/index.ts';
 import { launchCommandOrRefusal } from '../src/profiles/profile.ts';
+import { CODEX_TUI_CONFIG } from '../src/launch/features.ts';
 
 const PROFILE = profileFor('codex')!;
 const RULES = 'Read the rules file before your first answer (pair 3b7c1d42).';
 /** The words the profile adds to a line that sets none of them itself. */
-// Codex launches omit the obsolete OAuth refresh override after the dialog fix.
-const ADDED = ['-a', 'never', '-s', 'danger-full-access', '--no-alt-screen'];
+// Codex launches omit the obsolete OAuth refresh override after the dialog fix, and carry the
+// TUI-only config after the unattended defaults.
+const ADDED = ['-a', 'never', '-s', 'danger-full-access', '--no-alt-screen', ...CODEX_TUI_CONFIG.flatMap((pair) => ['-c', pair])];
 
 const roots: string[] = [];
 afterAll(() => {

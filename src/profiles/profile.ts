@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { REACH_ROSTER_FILE, REACH_ROSTER_TEMP } from '../reach/rules.ts';
 import type { SessionCliSpec } from '../send/session-cli.ts';
-import { currentCodexRecipe, seatPins, seatPinWords } from '../launch/features.ts';
+import { codexTuiConfigWords, currentCodexRecipe, seatPins, seatPinWords } from '../launch/features.ts';
 import {
   appendOnLaunchLine,
   appendPositionalOnLaunchLine,
@@ -632,6 +632,10 @@ export function launchCommandOrRefusal(
   // pins the profile names; off carries every feature pin and the profile's computer, browser and
   // connector config pairs (src/launch/desktop-control.ts).
   options.push(...seatPinWords(seatPins(profile, runtimePolicies?.desktopControl !== false)));
+  // Codex's TUI-only config (`CODEX_TUI_CONFIG`): the rate-limit model nudge off, on the TUI's
+  // words alone. The managed app-server's start words never carry it (`codexEndpointConfig`).
+  // Best effort, unmeasured against a managed app-server.
+  if (profile.cli === 'codex') options.push(...codexTuiConfigWords(launch, words));
   // A first-message seat's rules line rides the launch as the CLI's initial prompt, last, so it
   // is never typed into the pane. It is positional: it stays after the line's own `--`, where a
   // message-mode CLI reads its prompt, never among the options before the delimiter.

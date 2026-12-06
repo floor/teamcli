@@ -234,7 +234,11 @@ Every launch also pins the profile's feature set, appended last as `-c features.
 every seat presents the same settings to the one background server they share.
 It adds `-a never -s danger-full-access`
 for unattended execution, plus `--no-daemon --no-alt-screen` for the captured pane mode,
-and checks login with `codex login status`. Rules go as a first message
+and `-c notice.hide_rate_limit_model_nudge=true` on the TUI's line alone, never on its managed
+app-server's start words: a best effort to keep Codex's "Approaching rate limits" model chooser
+away, not measured against a managed app-server. When the chooser still shows, the watch does not
+answer it: the seat's lead is told once, with `2. Keep current model` as the recommended answer.
+It checks login with `codex login status`. Rules go as a first message
 only at an empty idle prompt; delivery is recorded after Codex starts working with the input
 empty again. Nothing writes a lab's config or an `AGENTS.md`. `/exit` is sent only to a free
 seat. Update and workspace-trust screens are reported and closed without input; the owner

@@ -172,6 +172,35 @@ function configPair(pair: string): { key: string; value: string } | null {
   return at <= 0 ? null : { key: pair.slice(0, at).trim(), value: pair.slice(at + 1).trim() };
 }
 
+/**
+ * Codex config pairs for its TUI alone: they ride a Codex seat's TUI launch words and never its
+ * managed app-server's start words (`codexEndpointConfig` leaves each of their keys out).
+ *
+ * `notice.hide_rate_limit_model_nudge=true` asks the TUI not to draw its "Approaching rate limits"
+ * model chooser (the `Notice` config of codex-cli 0.167.0), which stops a seat until someone
+ * answers it; the watch never types that answer, it tells the seat's lead
+ * (src/watch/codex-limit-choice.ts). A best effort, unmeasured against a managed app-server: a
+ * TUI attached with `--remote` may take this notice from the server's configuration rather than
+ * its own, so the chooser can still appear, and is then reported.
+ */
+export const CODEX_TUI_CONFIG: readonly string[] = ['notice.hide_rate_limit_model_nudge=true'];
+
+/** Whether one `-c` value sets a key of {@link CODEX_TUI_CONFIG}. */
+export function codexTuiConfigKey(value: string): boolean {
+  const key = configPair(value)?.key;
+  return key !== undefined && CODEX_TUI_CONFIG.some((pair) => configPair(pair)?.key === key);
+}
+
+/** The {@link CODEX_TUI_CONFIG} pairs a Codex line does not set itself, as launch words: the
+ *  line's own value for a key stands. A line this reader cannot decode is given every pair. */
+export function codexTuiConfigWords(line: string, words?: readonly string[] | null): string[] {
+  const decoded = decodedFor(line, words);
+  const values = decoded === null ? new Map<string, string>() : configValues(decoded);
+  return CODEX_TUI_CONFIG
+    .filter((pair) => !values.has(configPair(pair)?.key ?? pair))
+    .flatMap((pair) => ['-c', pair]);
+}
+
 /** Every `-c`/`--config` key a decoded line sets, with the last value it gives, read as the CLI
  *  reads its own words: a bare `--` ends option parsing. */
 function configValues(decoded: readonly string[]): Map<string, string> {
