@@ -90,7 +90,7 @@ seats:
     version: "5.5"
     launch: claude --model claude-opus-5-5
 `;
-  mkdirSync(lobby, { recursive: true });
+  mkdirSync(lobby, { recursive: true, mode: 0o700 });
   chmodSync(lobby, 0o700);
   mkdirSync(join(root, '.agents'), { recursive: true });
   writeFileSync(file, TEXT);
@@ -329,7 +329,7 @@ ${seat('worker', 'implementer', ['    count: 1'])}
     made.push(scratch);
     process.env.TMPDIR = scratch;
     const homeDir = join(worldBase, 'home');
-    mkdirSync(join(homeDir, '.config', 'team'), { recursive: true });
+    mkdirSync(join(homeDir, '.config', 'team'), { recursive: true, mode: 0o700 });
     const docs = repo(worldBase, 'docs', (rootDir) => teamText('docs', worldBase, rootDir, homeDir));
     const pair = newClientKeyPair();
     const dir = clientKeyDir(homeDir, 'grok-bot');

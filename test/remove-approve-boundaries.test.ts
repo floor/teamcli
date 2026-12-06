@@ -259,6 +259,7 @@ beforeEach(() => {
   lobby = join(home, '.config', 'team', 'lobby');
   mkdirSync(dir, { recursive: true });
   mkdirSync(home, { recursive: true });
+  mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
   git(base, 'init', '-q', '--bare', '-b', 'main', join(base, 'remote.git'));
   git(root, 'init', '-q', '-b', 'main');
   git(root, 'config', 'user.name', 'Test');

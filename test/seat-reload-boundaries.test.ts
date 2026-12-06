@@ -176,7 +176,7 @@ beforeEach(() => {
   home = join(base, 'home');
   lobby = join(home, '.config', 'team', 'lobby');
   mkdirSync(dir, { recursive: true });
-  mkdirSync(lobby, { recursive: true });
+  mkdirSync(lobby, { recursive: true, mode: 0o700 });
   chmodSync(lobby, 0o700);
   git(root, 'init', '-q', '-b', 'main');
   git(root, 'add', '.');

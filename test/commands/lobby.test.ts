@@ -380,8 +380,10 @@ beforeEach(() => {
   dir = join(root, '.agents');
   home = join(base, 'home');
   lobby = lobbyDir(home);
-  mkdirSync(dir, { recursive: true });
+  // Explicit modes: the project root is a channel folder, refused when another account can write it.
+  mkdirSync(dir, { recursive: true, mode: 0o755 });
   mkdirSync(home, { recursive: true });
+  mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
   const remote = join(base, 'remote.git');
   git(base, 'init', '-q', '--bare', '-b', 'main', remote);
   git(root, 'init', '-q', '-b', 'main');
@@ -402,7 +404,7 @@ afterEach(() => {
 describe('the lobby gate', () => {
   test('refusal: a symbolic link at the lobby', async () => {
     approveYaml(migratedTeamYaml());
-    mkdirSync(join(home, '.config', 'team'), { recursive: true });
+    mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
     const target = join(base, 'target');
     mkdirSync(target, { recursive: true });
     symlinkSync(target, lobby, 'dir');
@@ -470,7 +472,7 @@ describe('the lobby gate', () => {
 
   test('refusal: mode 0755', async () => {
     approveYaml(migratedTeamYaml());
-    mkdirSync(lobby, { recursive: true });
+    mkdirSync(lobby, { recursive: true, mode: 0o700 });
     chmodSync(lobby, 0o755);
 
     const made = world();
@@ -482,7 +484,7 @@ describe('the lobby gate', () => {
 
   test('refusal: mode 0750', async () => {
     approveYaml(migratedTeamYaml());
-    mkdirSync(lobby, { recursive: true });
+    mkdirSync(lobby, { recursive: true, mode: 0o700 });
     chmodSync(lobby, 0o750);
 
     const made = world();
@@ -494,7 +496,7 @@ describe('the lobby gate', () => {
 
   test('refusal: mode 0600', async () => {
     approveYaml(migratedTeamYaml());
-    mkdirSync(lobby, { recursive: true });
+    mkdirSync(lobby, { recursive: true, mode: 0o700 });
     chmodSync(lobby, 0o600);
 
     const made = world();
@@ -506,7 +508,7 @@ describe('the lobby gate', () => {
 
   test('refusal: a regular file where the lobby should be', async () => {
     approveYaml(migratedTeamYaml());
-    mkdirSync(join(home, '.config', 'team'), { recursive: true });
+    mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
     writeFileSync(lobby, 'not a folder');
 
     const made = world();
@@ -572,7 +574,7 @@ describe('the lobby gate', () => {
 
   test('a dotfile no shipped CLI reads at start passes', async () => {
     approveYaml(migratedTeamYaml());
-    mkdirSync(lobby, { recursive: true });
+    mkdirSync(lobby, { recursive: true, mode: 0o700 });
     chmodSync(lobby, 0o700);
     writeFileSync(join(lobby, '.gitkeep'), '');
 
@@ -635,7 +637,7 @@ describe('the lobby gate', () => {
   test('a link planted between creation of two components is refused', () => {
     const homePlant = join(base, 'home-plant');
     mkdirSync(homePlant, { recursive: true });
-    mkdirSync(join(homePlant, '.config'), { recursive: true });
+    mkdirSync(join(homePlant, '.config'), { recursive: true, mode: 0o700 });
     const target = join(base, 'planted-target');
     mkdirSync(target, { recursive: true });
     symlinkSync(target, join(homePlant, '.config', 'team'), 'dir');
@@ -657,7 +659,7 @@ describe('the lobby gate', () => {
     expect(doc.out).toContain('the lobby ~/.config/team/lobby: will be created at the first launch\n');
     expect(existsSync(lobby)).toBe(false);
 
-    mkdirSync(lobby, { recursive: true });
+    mkdirSync(lobby, { recursive: true, mode: 0o700 });
     chmodSync(lobby, 0o700);
     const docVerified = await runDoctorCmd();
     expect(docVerified.code).toBe(0);
@@ -666,7 +668,7 @@ describe('the lobby gate', () => {
 
   test('refusal: mode 01700 (sticky) and 02700 (setgid) refused as not 0700', async () => {
     approveYaml(migratedTeamYaml());
-    mkdirSync(lobby, { recursive: true });
+    mkdirSync(lobby, { recursive: true, mode: 0o700 });
     chmodSync(lobby, 0o1700);
     const run1 = await runUpCmd([], world());
     expect(run1.code).toBe(1);
@@ -709,7 +711,7 @@ describe('the lobby gate', () => {
 
   test('refusal: dangling link at lobby refused safely in both create: true and create: false', async () => {
     approveYaml(migratedTeamYaml());
-    mkdirSync(join(home, '.config', 'team'), { recursive: true });
+    mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
     symlinkSync(join(base, 'non-existent-target'), lobby);
 
     const resCreate = verifyLobby(home, { create: true });
@@ -734,7 +736,7 @@ describe('the lobby gate', () => {
         throw err;
       },
     };
-    mkdirSync(lobby, { recursive: true });
+    mkdirSync(lobby, { recursive: true, mode: 0o700 });
     chmodSync(lobby, 0o700);
     const res = verifyLobby(home, { create: false, fs: brokenFs });
     expect(res.ok).toBe(false);
@@ -750,7 +752,7 @@ describe('the lobby gate', () => {
   });
 
   test('refusal: component owned by foreign user via injected FsReader', () => {
-    mkdirSync(lobby, { recursive: true });
+    mkdirSync(lobby, { recursive: true, mode: 0o700 });
     chmodSync(lobby, 0o700);
     const myUid = process.getuid ? process.getuid() : 1000;
     const foreignFs: FsReader = {
@@ -772,7 +774,7 @@ describe('the lobby gate', () => {
 
   test('a plain directory no shipped CLI reads at start passes', async () => {
     approveYaml(migratedTeamYaml());
-    mkdirSync(join(lobby, 'subfolder'), { recursive: true });
+    mkdirSync(join(lobby, 'subfolder'), { recursive: true, mode: 0o700 });
     chmodSync(lobby, 0o700);
     const made = world();
     const run = await runUpCmd([], made);
@@ -937,7 +939,7 @@ describe('the lobby gate and the files a shipped CLI reads at start', () => {
   const readBy = ' is read at start by ';
 
   function makeLobby(): void {
-    mkdirSync(lobby, { recursive: true });
+    mkdirSync(lobby, { recursive: true, mode: 0o700 });
     chmodSync(lobby, 0o700);
   }
 
@@ -995,7 +997,7 @@ describe('the lobby gate and the files a shipped CLI reads at start', () => {
     expect(fifoGate.ok).toBe(true);
 
     const other = join(base, 'home-folder-case');
-    mkdirSync(join(other, '.config', 'team', 'lobby'), { recursive: true });
+    mkdirSync(join(other, '.config', 'team', 'lobby'), { recursive: true, mode: 0o700 });
     const otherLobby = lobbyDir(other);
     chmodSync(otherLobby, 0o700);
     mkdirSync(join(otherLobby, 'CLAUDE.md'));
@@ -1009,7 +1011,7 @@ describe('the lobby gate and the files a shipped CLI reads at start', () => {
 
   test('a regular file where a deeper read would sit passes', () => {
     const other = join(base, 'home-midcase');
-    mkdirSync(join(other, '.config', 'team', 'lobby'), { recursive: true });
+    mkdirSync(join(other, '.config', 'team', 'lobby'), { recursive: true, mode: 0o700 });
     const otherLobby = lobbyDir(other);
     chmodSync(otherLobby, 0o700);
     writeFileSync(join(otherLobby, 'a'), 'not a folder\n');
@@ -1396,12 +1398,12 @@ describe('the lobby set every caller reads', () => {
   const lock = () => join(lobby, '.claude', 'scheduled_tasks.lock');
 
   function makeLobby(): void {
-    mkdirSync(lobby, { recursive: true });
+    mkdirSync(lobby, { recursive: true, mode: 0o700 });
     chmodSync(lobby, 0o700);
   }
 
   function withLock(): void {
-    mkdirSync(join(lobby, '.claude'), { recursive: true });
+    mkdirSync(join(lobby, '.claude'), { recursive: true, mode: 0o700 });
     writeFileSync(lock(), '{}\n');
   }
 
@@ -1942,7 +1944,7 @@ describe('a refused folder is refused under every spelling that names it', () =>
   });
 
   test('a second spelling of the folders that hold the lobby and the approval store is refused', () => {
-    mkdirSync(join(home, '.config', 'team'), { recursive: true });
+    mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
     const folds = foldsSpellings(join(base, 'HOME'), home);
     const found = [
       join(base, 'HOME', '.config'),
@@ -3110,7 +3112,7 @@ describe('the gate fails closed and the launch uses the path it verified', () =>
   });
 
   test('a read error on .git refuses and names the path and the code', () => {
-    mkdirSync(lobby, { recursive: true });
+    mkdirSync(lobby, { recursive: true, mode: 0o700 });
     chmodSync(lobby, 0o700);
     const fs: FsReader = {
       ...defaultFs,
@@ -3131,7 +3133,7 @@ describe('the gate fails closed and the launch uses the path it verified', () =>
   });
 
   test('resolving the home is a refusal when it cannot be read', () => {
-    mkdirSync(lobby, { recursive: true });
+    mkdirSync(lobby, { recursive: true, mode: 0o700 });
     chmodSync(lobby, 0o700);
     const fs: FsReader = {
       ...defaultFs,
@@ -3422,7 +3424,7 @@ describe('the gate fails closed and the launch uses the path it verified', () =>
   });
 
   test('an existing lobby with a looser mode is refused, never repaired', () => {
-    mkdirSync(lobby, { recursive: true });
+    mkdirSync(lobby, { recursive: true, mode: 0o700 });
     chmodSync(lobby, 0o755);
     const res = verifyLobby(home, { create: true });
     expect(res.ok).toBe(false);
@@ -3441,7 +3443,7 @@ describe('the gate fails closed and the launch uses the path it verified', () =>
 
   test('a resumed launch from a migrated approved file keeps the recorded start folder', async () => {
     approveYaml(migratedTeamYaml());
-    mkdirSync(lobby, { recursive: true });
+    mkdirSync(lobby, { recursive: true, mode: 0o700 });
     chmodSync(lobby, 0o700);
     updateState(dir, (st) => {
       st.sessions['acme'] = {

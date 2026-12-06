@@ -104,7 +104,7 @@ function world(project = 'acme', base = dir()): { base: string; home: string; ro
   const root = join(base, 'project');
   const start = join(root, 'seat');
   const grokHome = join(base, 'grok-home');
-  mkdirSync(join(home, '.config', 'team'), { recursive: true });
+  mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
   mkdirSync(join(root, '.agents'), { recursive: true });
   mkdirSync(start, { recursive: true });
   mkdirSync(grokHome, { recursive: true });
@@ -182,7 +182,7 @@ describe('the profile name and the file it lives in', () => {
     const root = join(base, 'project');
     const state = join(base, 'state');
     const messages = join(base, 'messages');
-    mkdirSync(join(home, '.config'), { recursive: true });
+    mkdirSync(join(home, '.config'), { recursive: true, mode: 0o700 });
     mkdirSync(join(root, '.agents'), { recursive: true });
     mkdirSync(state);
     mkdirSync(messages);
@@ -198,7 +198,7 @@ describe('the profile name and the file it lives in', () => {
     const { home, root } = world();
     // The lobby is where a Grok seat starts, under the shared team config directory.
     const lobby = join(home, '.config', 'team', 'lobbies', 'acme');
-    mkdirSync(lobby, { recursive: true });
+    mkdirSync(lobby, { recursive: true, mode: 0o700 });
     const sandbox = grokSandboxOf({ home, root, project: 'acme', seat: 'grok-seat', session: 'acme', cwd: lobby });
     expect(sandbox.readWrite).not.toContain(realpathSync(lobby));
     expect(sandbox.readWrite.some((grant) => grant === realpathSync(join(home, '.config', 'team')) || grant.startsWith(`${realpathSync(join(home, '.config', 'team'))}/`))).toBe(false);
@@ -445,7 +445,7 @@ describe('writing the file', () => {
     const home = join(base, 'home');
     const root = join(base, 'project');
     const real = join(base, 'real-grok');
-    mkdirSync(join(home, '.config', 'team'), { recursive: true });
+    mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
     mkdirSync(join(root, '.agents'), { recursive: true });
     mkdirSync(real);
     symlinkSync(real, join(home, '.grok'));
@@ -660,7 +660,7 @@ describe('the plan and the launch', () => {
 
   test('an uncovered start folder refuses execution without changing the profile', async () => {
     const { home, sandbox } = world();
-    const lobby = join(home, '.config/team/lobby'); mkdirSync(lobby, { recursive: true });
+    const lobby = join(home, '.config/team/lobby'); mkdirSync(lobby, { recursive: true, mode: 0o700 });
     const before = '# synthetic profile must remain unchanged\n'; writeFileSync(sandbox.file, before);
     const scene = execute(sandbox, lobby); await scene.done;
     expect(scene.runs).toEqual([]);
@@ -809,7 +809,7 @@ describe('Grok start folders stay within the seat grants', () => {
   }
   for (const customProfile of [false, true]) test(`a lobby start refuses before workspace/profile writes, custom profile=${customProfile}`, () => {
     const w = scene(({ home }) => {
-      const lobby = join(home, '.config/team/lobby'); mkdirSync(lobby, { recursive: true }); return lobby;
+      const lobby = join(home, '.config/team/lobby'); mkdirSync(lobby, { recursive: true, mode: 0o700 }); return lobby;
     }, customProfile ? 'grok --sandbox own-profile' : 'grok');
     const refused = w.plan.find(step => step.do?.do === 'refuse')?.do;
     expect(refused?.do).toBe('refuse');
@@ -846,7 +846,7 @@ describe('Grok start folders stay within the seat grants', () => {
     const w = world();
     const checked = validateTeamFile(TEAM, { home: w.home, root: w.root });
     if (!checked.ok) throw new Error('invalid synthetic team');
-    const lobby = join(w.home, '.config/team/lobby'); mkdirSync(lobby, { recursive: true });
+    const lobby = join(w.home, '.config/team/lobby'); mkdirSync(lobby, { recursive: true, mode: 0o700 });
     const team = { ...checked.team, trust: [w.root, lobby], lobby };
     const start = join(w.base, 'own-worktree'); mkdirSync(start);
     const seat = { ...team.seats.find(s => s.name === 'grok-seat')!, cwd: start };
@@ -935,9 +935,9 @@ describe('start folders cannot contain shared instruction folders', () => {
   for (const cli of ['grok', 'cursor']) for (const name of ['home', 'filesystem-root', 'project-parent', 'config-parent', 'custom-lobby-parent', 'linked-home']) {
     test(`${cli} refuses ${name} as an ancestor grant`, () => {
       const w = world();
-      let lobby = join(w.home, '.config/team/lobby'); mkdirSync(lobby, { recursive: true });
+      let lobby = join(w.home, '.config/team/lobby'); mkdirSync(lobby, { recursive: true, mode: 0o700 });
       let cwd = name === 'home' ? w.home : name === 'filesystem-root' ? '/' : name === 'config-parent' ? join(w.home, '.config') : w.base;
-      if (name === 'custom-lobby-parent') { cwd = join(w.base, 'shared-start'); lobby = join(cwd, 'lobby'); mkdirSync(lobby, { recursive: true }); }
+      if (name === 'custom-lobby-parent') { cwd = join(w.base, 'shared-start'); lobby = join(cwd, 'lobby'); mkdirSync(lobby, { recursive: true, mode: 0o700 }); }
       if (name === 'linked-home') { cwd = join(w.base, 'home-alias'); symlinkSync(w.home, cwd); }
       const problem = ownStartFolderProblem({ cli, seat: 'worker', cwd, root: w.root, home: w.home, lobby, peers: [] });
       expect(problem).not.toBeNull();
@@ -950,19 +950,19 @@ describe('start folders cannot contain shared instruction folders', () => {
 
 describe('a non-writing peer at the shared root does not own the worktree', () => {
   for (const cli of ['grok', 'cursor']) for (const linked of [false, true]) test(`${cli} can start below the project root beside a shared-root peer, alias=${linked}`, () => {
-    const w = world(), lobby = join(w.home, '.config/team/lobby'); mkdirSync(lobby, { recursive: true });
+    const w = world(), lobby = join(w.home, '.config/team/lobby'); mkdirSync(lobby, { recursive: true, mode: 0o700 });
     let peerCwd = '.';
     if (linked) { peerCwd = join(w.base, 'root-alias'); symlinkSync(w.root, peerCwd); }
     expect(ownStartFolderProblem({ cli, seat: 'worker', cwd: w.start, root: w.root, home: w.home, lobby,
       peers: [{ name: 'lead', cli: 'claude-code', cwd: peerCwd }] })).toBeNull();
   });
   for (const peerCli of ['grok', 'cursor', 'claude-code']) test(`overlap with ${peerCli} outside the shared root is still refused`, () => {
-    const w = world(), lobby = join(w.home, '.config/team/lobby'); mkdirSync(lobby, { recursive: true });
+    const w = world(), lobby = join(w.home, '.config/team/lobby'); mkdirSync(lobby, { recursive: true, mode: 0o700 });
     expect(ownStartFolderProblem({ cli: 'cursor', seat: 'worker', cwd: w.start, root: w.root, home: w.home, lobby,
       peers: [{ name: 'peer', cli: peerCli, cwd: w.start }] })).not.toBeNull();
   });
   test('fresh Grok placement below an unprotected project root keeps its explicit folder', () => {
-    const w = world(), lobby = join(w.home, '.config/team/lobby'); mkdirSync(lobby, { recursive: true });
+    const w = world(), lobby = join(w.home, '.config/team/lobby'); mkdirSync(lobby, { recursive: true, mode: 0o700 });
     const checked = validateTeamFile(TEAM, { home: w.home, root: w.root }); if (!checked.ok) throw new Error('invalid synthetic team');
     const team = { ...checked.team, trust: [w.root, lobby], lobby, workspace: { ...checked.team.workspace, protected: [] } };
     const seat = { ...team.seats.find(s => s.name === 'grok-seat')!, cwd: w.start };
@@ -981,7 +981,7 @@ describe('recorded peer placement is part of own-folder checks', () => {
       const alias = join(w.base, 'occupied-link'); symlinkSync(target, alias);
       const peer = { ...checked.team.seats[0]!, cwd: '.' };
       const own = { ...checked.team.seats.find(s => s.name === 'grok-seat')!, cli, cwd: alias };
-      const lobby = join(w.home, '.config/team/lobby'); mkdirSync(lobby, { recursive: true });
+      const lobby = join(w.home, '.config/team/lobby'); mkdirSync(lobby, { recursive: true, mode: 0o700 });
       const team = { ...checked.team, trust: [w.root, w.base], lobby, seats: [peer, own] };
       const state = emptySession();
       if (source === 'worktree') state.worktrees['assigned-task'] = { seat: peer.name, path: target, branch: 'fix/task', setup: 'ok' };
@@ -1068,7 +1068,7 @@ describe('in-place restore proves the folder the pane will reuse', () => {
   for (const cli of ['grok', 'cursor']) for (const kind of ['own', 'unknown', 'lobby', 'different-own']) {
     test(`${cli} in-place start ${kind}`, () => {
       const w = world(), own = join(w.base, 'own-tree'); mkdirSync(own);
-      const lobby = join(w.home, '.config/team/lobby'); mkdirSync(lobby, { recursive: true });
+      const lobby = join(w.home, '.config/team/lobby'); mkdirSync(lobby, { recursive: true, mode: 0o700 });
       const other = join(w.base, 'other-tree'); mkdirSync(other);
       const checked = validateTeamFile(TEAM, { home: w.home, root: w.root });
       if (!checked.ok) throw new Error('invalid synthetic team');
@@ -1089,7 +1089,7 @@ describe('in-place restore proves the folder the pane will reuse', () => {
 
 for (const cli of ['grok', 'cursor']) test(`${cli} rechecks a reused pane's recorded folder alias`, () => {
   const w = world(), own = join(w.base, 'own'); mkdirSync(own);
-  const lobby = join(w.home, '.config/team/lobby'); mkdirSync(lobby, { recursive: true });
+  const lobby = join(w.home, '.config/team/lobby'); mkdirSync(lobby, { recursive: true, mode: 0o700 });
   const alias = join(w.base, 'recorded-start'); symlinkSync(own, alias);
   const input = { cli, seat: 'worker', cwd: own, inPlaceCwd: alias, root: w.root, home: w.home, lobby, peers: [] };
   expect(ownStartFolderProblem(input)).toBeNull();

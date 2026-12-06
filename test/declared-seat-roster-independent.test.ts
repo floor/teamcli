@@ -59,6 +59,7 @@ function scratch(prefix: string): { base: string; root: string; home: string } {
   const home = join(base, 'home');
   mkdirSync(join(root, '.agents'), { recursive: true });
   mkdirSync(home, { recursive: true });
+  mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
   execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'init', '-q', '-b', 'main'], {
     cwd: root,
     env: gitEnv(),

@@ -33,7 +33,7 @@ afterEach(() => {
 function fresh(): { base: string; home: string } {
   base = realpathSync(mkdtempSync(join(tmpdir(), 'team-plain-')));
   const home = join(base, 'home');
-  mkdirSync(lobbyDir(home), { recursive: true });
+  mkdirSync(lobbyDir(home), { recursive: true, mode: 0o700 });
   chmodSync(lobbyDir(home), 0o700);
   return { base, home };
 }

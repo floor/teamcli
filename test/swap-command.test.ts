@@ -821,7 +821,7 @@ describe('team swap now and --run', () => {
     place();
     // The entity's projects root on this machine (src/file/root-word.ts), and a donor whose line
     // names it: the run builds the lead's new line from the team as read, the word filled.
-    mkdirSync(join(home, '.config', 'team'), { recursive: true });
+    mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
     writeFileSync(join(home, '.config', 'team', 'entities.yaml'), 'lab:\n  root: /srv/lab/repos\n');
     const path = join(root, '.agents', 'team.yaml');
     writeFileSync(path, readFileSync(path, 'utf8').replace('launch: claude --model deepseek-flash', 'launch: claude --model deepseek-flash --add-dir {root}/docs'));

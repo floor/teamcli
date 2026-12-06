@@ -186,8 +186,8 @@ beforeEach(() => {
   hqRoot = join(base, 'hq');
   acmeRoot = join(base, 'Code', 'acme');
   repoRoot = join(acmeRoot, 'v4');
-  mkdirSync(join(home, '.config', 'team', 'grants'), { recursive: true });
-  mkdirSync(lobby, { recursive: true });
+  mkdirSync(join(home, '.config', 'team', 'grants'), { recursive: true, mode: 0o700 });
+  mkdirSync(lobby, { recursive: true, mode: 0o700 });
   // The lobby gate refuses a lobby anyone else can read; a recursive mkdir makes 0755.
   chmodSync(lobby, 0o700);
   mkdirSync(join(hqRoot, '.agents'), { recursive: true });

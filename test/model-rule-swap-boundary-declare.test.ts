@@ -108,6 +108,7 @@ function makeFixture(): Fixture {
   const dir = join(root, '.agents');
   mkdirSync(dir, { recursive: true });
   mkdirSync(home, { recursive: true });
+  mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
   execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'init', '-q', '-b', 'main'], {
     cwd: root,
     env: gitEnv(),

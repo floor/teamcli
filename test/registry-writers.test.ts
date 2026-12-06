@@ -84,6 +84,7 @@ function makeFixture(): Fixture {
   const dir = join(root, '.agents');
   mkdirSync(dir, { recursive: true });
   mkdirSync(home, { recursive: true });
+  mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
   execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'init', '-q', '-b', 'main'], {
     cwd: root,
     env: gitEnv(),
@@ -306,8 +307,9 @@ describe('registry writers: the shared register-or-repoint rule', () => {
     const fixture = makeFixture();
     const input = registryOf(fixture);
     const worker = input.team.seats.find((seat) => seat.name === 'worker')!;
-    // A file where the registry's folder must be.
-    mkdirSync(join(fixture.home, '.config'), { recursive: true });
+    // A file where the registry's folder must be: the fixture's own folder is taken away first.
+    rmSync(join(fixture.home, '.config', 'team'), { recursive: true, force: true });
+    mkdirSync(join(fixture.home, '.config'), { recursive: true, mode: 0o700 });
     writeFileSync(join(fixture.home, '.config', 'team'), 'not a folder');
     const made = registerLaunch(input, worker, 'pane-1');
     expect('note' in made && made.note.length > 0).toBe(true);

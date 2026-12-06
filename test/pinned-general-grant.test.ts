@@ -43,7 +43,9 @@ const base = realpathSync(fixtureBase('.pinned-grant-'));
 let serial = 0;
 const fresh = (label: string): string => {
   const dir = join(base, `${label}-${serial++}`);
-  mkdirSync(dir, { recursive: true });
+  // An explicit mode, not the process umask: the administrator folder's parent must not be
+  // group-writable under umask 002 either.
+  mkdirSync(dir, { recursive: true, mode: 0o755 });
   return dir;
 };
 afterEach(() => {
@@ -77,7 +79,7 @@ function fakeStore(): OwnerSeatKeyStore {
 function signerMachine() {
   setOwnerStateRootsForTests(SUITE_OWNER_STATE_ROOTS);
   const home = join(fresh('mac'), 'home');
-  mkdirSync(join(home, '.config', 'team'), { recursive: true });
+  mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
   keyOf(home);
   const store = fakeStore();
   if (!registerOwnerSeat(home, { team: 'floor', signer: 'mac' }, store, NOW).ok) throw new Error('seat');
@@ -152,7 +154,7 @@ function sharedMachine(signed: SignedOwnerSeatExport, name = 'server') {
   }
   writeFileSync(join(system, 'owner-helper.json'), `${JSON.stringify({ format: 'team-owner-helper-v1', user: 'teamcli-owner', uid: UID })}\n`, { mode: 0o644 });
   const homes: Record<string, string> = { floor: join(at, 'home', 'floor'), studio: join(at, 'home', 'studio') };
-  for (const home of Object.values(homes)) mkdirSync(join(home, '.config', 'team'), { recursive: true });
+  for (const home of Object.values(homes)) mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
   let account = 'floor';
   const roots: OwnerStateRoots = { system, account: () => 'none', systemOwner: UID, shared: { ledger, account: () => account } };
   const use = (who: string) => {

@@ -45,7 +45,7 @@ const worker: Caller = { kind: 'seat', name: 'observer', pane: 'pane-observer', 
 const foreign: Caller = { kind: 'seat', name: 'captain', pane: 'pane-foreign', session: 'foreign-team' };
 function world(dev = false, pausedExtra = '') {
   const base = realpathSync(mkdtempSync(fixturePrefix)), home = join(base, 'home'), root = join(base, 'checkout'), dir = join(root, '.agents');
-  mkdirSync(dir, { recursive: true }); mkdirSync(home);
+  mkdirSync(dir, { recursive: true }); mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
   child.execFileSync('git', ['init', '-q'], { cwd: root });
   const file = join(dir, 'team.yaml');
   const seat = (name: string, role: string, extra = '') => `  - role: ${role}\n    name: ${name}\n    cli: claude-code\n    vendor: anthropic\n    model: Claude Opus\n    version: "5.5"\n    launch: claude --model claude-opus-5-5\n${extra}`;

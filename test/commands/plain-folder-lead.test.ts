@@ -34,7 +34,7 @@ function fresh(): { home: string; lobby: string } {
   base = realpathSync(mkdtempSync(join(tmpdir(), 'team-plain-lead-')));
   const home = join(base, 'home');
   const lobby = lobbyDir(home);
-  mkdirSync(lobby, { recursive: true });
+  mkdirSync(lobby, { recursive: true, mode: 0o700 });
   chmodSync(lobby, 0o700);
   return { home, lobby };
 }

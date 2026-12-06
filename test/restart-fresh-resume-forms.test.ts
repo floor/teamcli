@@ -144,6 +144,7 @@ function open(form: Form, workerLaunch: string): Scene {
   const dir = join(root, '.agents');
   mkdirSync(dir, { recursive: true });
   mkdirSync(home, { recursive: true });
+  mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
   git(root, 'init', '-q', '-b', 'main');
   writeFileSync(join(dir, 'team.yaml'), teamText(form, workerLaunch).replace('workspace:\n', `trust:\n  - ~/.config/team/lobby\n  - ${root}\nworkspace:\n`));
   // Grok writes its start folder. The checkout itself would grant that whole tree, so the seat

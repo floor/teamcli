@@ -277,6 +277,7 @@ function makeFixture(rawYaml = TEAM_YAML): Fixture {
   const dir = join(root, '.agents');
   mkdirSync(dir, { recursive: true });
   mkdirSync(home, { recursive: true });
+  mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
   execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'init', '-q', '-b', 'main'], {
     cwd: root,
     env: gitEnv(),
@@ -1123,7 +1124,7 @@ describe('team restart <seat>', () => {
         session.seats.worker = { stage: 'ready', pane: 'pane-old', workspace: 'ws-old', id: 'seat_0123456789ab' };
       });
       // The registry folder this run would write the agent record into is a file.
-      mkdirSync(join(fixture.home, '.config', 'team'), { recursive: true });
+      mkdirSync(join(fixture.home, '.config', 'team'), { recursive: true, mode: 0o700 });
       writeFileSync(join(fixture.home, '.config', 'team', 'agents'), 'synthetic blocked registry');
       return { fixture, io: testIo(fixture.root, { kind: 'owner' }) };
     }
@@ -1317,7 +1318,7 @@ describe('team restart <seat>', () => {
   test('the lead can restart another seat from its recorded pane, including from the lobby', async () => {
     const fixture = makeFixture();
     const lobby = join(fixture.home, '.config', 'team', 'lobby');
-    mkdirSync(join(fixture.home, '.config', 'team'), { recursive: true });
+    mkdirSync(join(fixture.home, '.config', 'team'), { recursive: true, mode: 0o700 });
     mkdirSync(lobby, { mode: 0o700 });
     updateState(fixture.dir, (state) => {
       const session = (state.sessions.acme ??= emptySession());
@@ -1344,7 +1345,7 @@ describe('team restart <seat>', () => {
     // restart proceeds from the pane-proven team without a pointer fallback.
     const fixture = makeFixture();
     const lobby = join(fixture.home, '.config', 'team', 'lobby');
-    mkdirSync(join(fixture.home, '.config', 'team'), { recursive: true });
+    mkdirSync(join(fixture.home, '.config', 'team'), { recursive: true, mode: 0o700 });
     mkdirSync(lobby, { mode: 0o700 });
     const olderFile = join(fixture.dir, 'team-old.yaml');
     writeFileSync(olderFile, olderTeamYaml(fixture.yaml));
@@ -1383,7 +1384,7 @@ describe('team restart <seat>', () => {
     // session — the session-aware walk, not the sessionless one that places nobody.
     const fixture = makeFixture();
     const lobby = join(fixture.home, '.config', 'team', 'lobby');
-    mkdirSync(join(fixture.home, '.config', 'team'), { recursive: true });
+    mkdirSync(join(fixture.home, '.config', 'team'), { recursive: true, mode: 0o700 });
     mkdirSync(lobby, { mode: 0o700 });
     const olderFile = join(fixture.dir, 'team-old.yaml');
     writeFileSync(olderFile, olderTeamYaml(fixture.yaml));
@@ -1421,7 +1422,7 @@ describe('team restart <seat>', () => {
     // one-candidate rule reads anything: a shared seat name never resolves a team by itself.
     const fixture = makeFixture();
     const lobby = join(fixture.home, '.config', 'team', 'lobby');
-    mkdirSync(join(fixture.home, '.config', 'team'), { recursive: true });
+    mkdirSync(join(fixture.home, '.config', 'team'), { recursive: true, mode: 0o700 });
     mkdirSync(lobby, { mode: 0o700 });
     const olderFile = join(fixture.dir, 'team-old.yaml');
     writeFileSync(olderFile, olderTeamYaml(fixture.yaml));
@@ -1470,7 +1471,7 @@ describe('team restart <seat>', () => {
     // candidate — it can neither collapse the ambiguity nor be skipped in favour of the first.
     const fixture = makeFixture();
     const lobby = join(fixture.home, '.config', 'team', 'lobby');
-    mkdirSync(join(fixture.home, '.config', 'team'), { recursive: true });
+    mkdirSync(join(fixture.home, '.config', 'team'), { recursive: true, mode: 0o700 });
     mkdirSync(lobby, { mode: 0o700 });
     const olderFile = join(fixture.dir, 'team-old.yaml');
     writeFileSync(olderFile, olderTeamYaml(fixture.yaml));
@@ -1523,7 +1524,7 @@ describe('team restart <seat>', () => {
     // refusal the pointer's own file would get, and starts nothing.
     const fixture = makeFixture();
     const lobby = join(fixture.home, '.config', 'team', 'lobby');
-    mkdirSync(join(fixture.home, '.config', 'team'), { recursive: true });
+    mkdirSync(join(fixture.home, '.config', 'team'), { recursive: true, mode: 0o700 });
     mkdirSync(lobby, { mode: 0o700 });
     const olderFile = join(fixture.dir, 'team-old.yaml');
     writeFileSync(olderFile, olderTeamYaml(fixture.yaml));

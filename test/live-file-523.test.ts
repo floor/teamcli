@@ -140,6 +140,7 @@ beforeEach(() => {
   file = join(dir, 'team.yaml');
   mkdirSync(dir, { recursive: true });
   mkdirSync(home);
+  mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
   execFileSync('git', ['init', '-q'], { cwd: root, stdio: 'ignore', env: gitEnv() });
   writeFileSync(file, yaml());
   noApproval();

@@ -44,6 +44,7 @@ function world(treeMode?: number, legacyTrust = false) {
   const lobby = join(home, 'lobby');
   const tree = join(root, 'wt');
   mkdirSync(home, { mode: 0o700 });
+  mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
   mkdirSync(lobby, { mode: 0o700 });
   mkdirSync(join(root, '.agents'), { recursive: true });
   if (treeMode !== undefined) {

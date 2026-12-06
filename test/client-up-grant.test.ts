@@ -130,7 +130,7 @@ function world() {
   made.push(scratch);
   process.env.TMPDIR = scratch;
   const home = join(base, 'home');
-  mkdirSync(join(home, '.config', 'team'), { recursive: true });
+  mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
   const docs = repo(base, 'docs', (root) => teamText('docs', base, root, home));
   const other = repo(base, 'other', (root) => teamText('other', base, root, home));
   const keys = (clientId: string) => {

@@ -102,7 +102,7 @@ seats:
     version: "5.5"
     launch: claude --model claude-opus-5-5
 `;
-  mkdirSync(lobby, { recursive: true });
+  mkdirSync(lobby, { recursive: true, mode: 0o700 });
   chmodSync(lobby, 0o700);
   mkdirSync(join(root, '.agents'), { recursive: true });
   writeFileSync(file, TEXT);

@@ -143,7 +143,7 @@ beforeEach(() => {
   // setup slice writes (absolute, with `~`, as the migration line prints it) and the project.
   // The lobby it names must exist for the load's landing reads and the gate's mode check, so
   // the world makes it first, at 0700 as the gate requires.
-  mkdirSync(lobbyDir(home), { recursive: true });
+  mkdirSync(lobbyDir(home), { recursive: true, mode: 0o700 });
   chmodSync(lobbyDir(home), 0o700);
   fileText = `${FILE}trust:\n  - ~/.config/team/lobby\n  - ${dir}\n`;
   writeFileSync(file, fileText);

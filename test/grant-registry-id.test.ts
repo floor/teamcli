@@ -128,14 +128,14 @@ function initGitRepo(dir: string): void {
 function makeSandbox() {
   const base = realpathSync(mkdtempSync('/tmp/gri-'));
   const home = join(base, 'home');
-  mkdirSync(grantsDir(home), { recursive: true });
+  mkdirSync(grantsDir(home), { recursive: true, mode: 0o700 });
   const code = join(home, 'Code', 'beacon');
-  mkdirSync(code, { recursive: true });
+  mkdirSync(code, { recursive: true, mode: 0o755 });
   return { base, home, code };
 }
 
 function writeGrant(home: string, name: string, body: string): void {
-  mkdirSync(grantsDir(home), { recursive: true });
+  mkdirSync(grantsDir(home), { recursive: true, mode: 0o700 });
   writeFileSync(join(grantsDir(home), name), body);
 }
 

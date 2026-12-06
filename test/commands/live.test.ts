@@ -81,6 +81,7 @@ beforeEach(() => {
   home = join(base, 'home');
   mkdirSync(join(root, '.agents'), { recursive: true });
   mkdirSync(home);
+  mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
   writeFileSync(join(root, '.agents/team.yaml'), makeExample(base, root));
 });
 

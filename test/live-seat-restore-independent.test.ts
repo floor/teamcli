@@ -91,6 +91,7 @@ beforeEach(() => {
   teamFile = join(stateDir, 'team.yaml');
   mkdirSync(stateDir, { recursive: true });
   mkdirSync(home, { recursive: true });
+  mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
   execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'init', '-q'], {
     cwd: root,
     env: gitEnv(),

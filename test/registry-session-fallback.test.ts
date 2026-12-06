@@ -52,6 +52,7 @@ function scene(text: string): { home: string; root: string } {
   const home = join(base, 'home');
   const root = join(base, 'docs');
   mkdirSync(home, { recursive: true });
+  mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
   mkdirSync(join(root, '.agents'), { recursive: true });
   execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root, env: gitEnv() });
   writeFileSync(join(root, '.agents', 'team.yaml'), text);

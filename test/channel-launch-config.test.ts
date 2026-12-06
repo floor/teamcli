@@ -35,8 +35,10 @@ function world() {
   const root = join(base, 'project');
   const lobby = join(home, 'lobby');
   mkdirSync(home, { mode: 0o700 });
+  // The account state the registry writes, at an explicit mode: the seat scratch check reads it.
+  mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
   mkdirSync(lobby, { mode: 0o700 });
-  mkdirSync(join(root, '.agents'), { recursive: true });
+  mkdirSync(join(root, '.agents'), { recursive: true, mode: 0o755 });
   const file = join(root, '.agents/team.yaml');
   writeFileSync(file, `format: 1
 project: synthetic-project
