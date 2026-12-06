@@ -1,5 +1,7 @@
 import { stripSgr } from '../ansi.ts';
 
+/** The reason the Codex profile's rate-limit rule gives its "Approaching rate limits" chooser
+ *  (src/profiles/codex.yaml). */
 export const CODEX_MODEL_SWITCH = 'needs a choice: rate-limit model switch';
 
 const CHOICE_ROWS = [
@@ -28,20 +30,15 @@ export function codexModelSwitchSelection(frame: string | null): number | null {
   return selected;
 }
 
-/** Select the temporary Keep current model option. Only Enter on a freshly verified option
- *  2 can submit a choice. A changed frame or lost pane ownership stops the attempt. */
-export async function keepCodexModel(input: {
-  read(): Promise<string | null>;
-  owns(): boolean;
-  key(key: 'down' | 'enter'): Promise<boolean>;
-  settle(): Promise<void>;
-}): Promise<boolean> {
-  const selected = codexModelSwitchSelection(await input.read());
-  if (selected === null || selected === 3 || !input.owns()) return false;
-  if (selected === 1) {
-    if (!await input.key('down')) return false;
-    await input.settle();
-  }
-  if (codexModelSwitchSelection(await input.read()) !== 2 || !input.owns()) return false;
-  return input.key('enter');
+/** The answer a lead is told to choose: the temporary keep, which leaves the seat on the model
+ *  its file declares and asks again at the next nudge. */
+export const CODEX_KEEP_MODEL = '2. Keep current model';
+
+/**
+ * The one notice a seat at the chooser raises, to its lead alone. The watch never types into a
+ * pane, so the chooser waits until someone answers it. A model chooser is not a permission, a
+ * login or a trust prompt: a lead may choose the option in the seat's pane under the team rules.
+ */
+export function codexModelSwitchNotice(seat: string): string {
+  return `${seat} waits at Codex's "Approaching rate limits" model chooser, and the watch does not answer it; recommended answer: ${CODEX_KEEP_MODEL}`;
 }

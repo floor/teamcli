@@ -162,6 +162,10 @@ const MUTABLE: Record<string, string> = {
   'src/caller.ts: cachedCurrentCallers': 'reset',
   'src/caller.ts: notedAncestorFailures': 'reset',
   'src/client/approval-card.ts: CHANGED': 'constant',
+  // The general grant's fixed command and op sets, read by the queues authority on the send path.
+  'src/client/general-grant.ts: GENERAL_REFUSED_COMMANDS': 'constant',
+  'src/client/general-grant.ts: GENERAL_QUEUES_VERBS': 'constant',
+  'src/client/general-grant.ts: EXPLICIT_GENERAL_OPS': 'constant',
   'src/client/grant-prompt.ts: SEAT_OPS': 'constant',
   'src/client/inbox.ts: DELIVERED_OUTCOMES': 'constant',
   'src/client/owner-action.ts: EXACT_ANSWER_ACTIONS': 'constant',
@@ -223,6 +227,9 @@ const MUTABLE: Record<string, string> = {
   'src/permissions/grants.ts: lockSequence': 'process',
   'src/process-kernel.ts: bound': 'process',
   'src/process-kernel.ts: override': 'test',
+  // The kernel socket-peer reader, bound once for this process (the lead signer client reaches it).
+  'src/host/peer.ts: bound': 'process',
+  'src/host/peer.ts: override': 'test',
   // The kernel reader of a process's parent, bound once for this process.
   'src/process-parent-adapter.ts: native': 'process',
   'src/profiles/trust-answer.ts: captures': 'constant',

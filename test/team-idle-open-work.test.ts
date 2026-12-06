@@ -281,6 +281,36 @@ test('a live rate-limit choice is a blocked seat and its unread mail is not acti
   expect(idleNotices(climbs)[0]?.text).not.toContain('worker-1 (unread mail)');
 });
 
+test('a status waiter tick between passes leaves the team-idle judgement to the pass, which reads the quota screens', async () => {
+  // The waiter's timeout lands after the idle stretch is due but before the next pass reads the
+  // screens: the quota wall worker-1 now shows is not in the last pass's reading yet.
+  for (const quotaWall of [true, false]) {
+    const at = world();
+    writeSignedMail(at, mailFolder(at.root));
+    const clock = { now: T0 };
+    const shown = new Set<string>();
+    const climbs: StatusClimb[] = [];
+    const engine = createSeatStatusEngine({
+      team: team(), root: at.root, home: at.home, source: source(), now: () => clock.now,
+      quotaScreens: () => shown,
+      deliverClimb: (climb) => { climbs.push(climb); return true; },
+    });
+    await engine.observe('lead', 'idle', T0, 'p0', '');
+    await engine.observe('worker-1', 'idle', T0, 'p1', '');
+    await engine.tick(T0);
+    clock.now = T0 + 11 * MIN;
+    const waited = await engine.waitSeatOnce('worker-1', 30_000, 'p1');
+    expect(waited.outcome).toBe('timeout');
+    expect(idleNotices(climbs)).toEqual([]);
+    // The pass then reads the screens and ticks: a quota wall keeps the mail out of the alarm.
+    if (quotaWall) shown.add('worker-1');
+    await engine.tick(clock.now);
+    expect(idleNotices(climbs).map((notice) => notice.text)).toEqual(quotaWall
+      ? []
+      : ['crew: every seat, the lead included, has been idle for 11 minutes with open work: worker-1 (unread mail)']);
+  }
+});
+
 test.each(['token mark', 'account hold'] as const)('a quota-blocked operator’s unread mail does not count as idle open work (%s)', async (held) => {
   const at = world();
   const file = team();

@@ -28,9 +28,9 @@ const fixture = (name: string) => readFileSync(new URL(`../fixtures/codex/0.157.
 const codex = profileFor('codex');
 if (!codex) throw new Error('codex has no profile');
 
-/** The profile's computer- and browser-use pins a seat on the default desktop_control carries:
- *  none. */
-const PINS = '';
+/** The words after a default Codex seat's options: no computer- or browser-use pin (the default
+ *  desktop_control carries none), and the TUI-only config every Codex TUI line carries. */
+const PINS = ' -c notice.hide_rate_limit_model_nudge=true';
 
 describe('Codex launch and captured screens', () => {
   test('unattended flags are launch arguments; rules are a first message', () => {

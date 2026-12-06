@@ -134,6 +134,9 @@ describe('the approval card', () => {
       } else if (action === 'team-client-grant') {
         // The entity and reach are already in the grant's change line.
         expect(scope).toBe('');
+      } else if (action === 'team-placed-seat-grant') {
+        // The grant names an entity and changes what one placed seat may run there.
+        expect(scope).toBe('Entity demo · grants lifecycle operations to a placed seat');
       } else if (action === 'team-register-reattach') {
         // A re-attach writes one seat's record of the team: its pane and process identity.
         expect(scope).toBe("Team demo · records one seat's pane");

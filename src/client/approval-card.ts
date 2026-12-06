@@ -443,7 +443,6 @@ function askedMode(verb: readonly string[] | undefined): string | undefined {
 
 /** The title line: a plain verb and its object, or the name of a switch whose title is not a phrase. */
 function titleOf(action: string, what: string, words: readonly string[] | undefined): string {
-  if (action === PLACED_SEAT_GRANT_ACTION) return 'Grant lifecycle operations to a placed seat';
   if (action === 'team-daemon' && words?.[0] === 'install') return msg('card.title.daemon.install');
   if (action === 'development-mode') {
     const mode = askedMode(words);
@@ -492,6 +491,10 @@ function scopeOf(actions: readonly string[], team: string, machine?: string, dae
   if (actions.length === 1 && actions[0] === 'team-client-grant') {
     return machine;
   }
+  if (actions.length === 1 && actions[0] === PLACED_SEAT_GRANT_ACTION) {
+    // The request's team word is the entity the grant names: the seat runs its ops there.
+    return machine === undefined ? msg('card.scope.placed-seat-grant', { team }) : msg('card.scope.placed-seat-grant.machine', { team, machine });
+  }
   if (actions.length === 1 && actions[0] === 'team-register-reattach') {
     return machine === undefined ? msg('card.scope.register-reattach', { team }) : msg('card.scope.register-reattach.machine', { team, machine });
   }
@@ -516,7 +519,6 @@ function machineOf(params: Pick<OwnerActionParams, 'machine' | 'account'>, accou
 /** The thing one action changes, in plain words. An entity's record and the machine daemon name
  *  the key or the verb their bound words carry; a word this build does not know names the kind. */
 function whatOf(action: string, words: readonly string[] | undefined): string {
-  if (action === PLACED_SEAT_GRANT_ACTION) return 'grant lifecycle operations to a placed seat';
   if (action === 'team-daemon') {
     const verb = words?.[0];
     return verb === 'install' || verb === 'restart' || verb === 'uninstall' || verb === 'fault-watch'

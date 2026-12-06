@@ -496,7 +496,8 @@ export type SeatStatusEngine = {
   tick(atMs?: number): Promise<EmittedStatusEvent[]>;
   /** Polls a `herdr_status: unreliable` seat (`jules`) via the screen module instead of `herdr wait`. */
   pollUnreliableSeat(seatName: string, rawScreen?: string, atMs?: number, pane?: string): Promise<SeatStatusStep>;
-  /** Runs one `waitStatus` cycle for `seatName`. Re-arms on timeout without emitting a transition event. */
+  /** Runs one `waitStatus` cycle for `seatName`. Re-arms on timeout without emitting a transition event;
+   *  a timeout fires the seats' own due events, never the team-idle judgement (the pass's `tick` owns it). */
   waitSeatOnce(seatName: string, timeoutMs?: number, pane?: string, signal?: AbortSignal): Promise<SeatStatusWaitStep>;
   /** Starts one background `waitSeatOnce` loop per eligible running seat. */
   startWaiters(
@@ -862,6 +863,10 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
    * entity's own main team has nobody above its lead and sends nothing. A seat that works again,
    * or one the engine has not observed, ends or prevents the episode. Open work found later in the
    * same episode is told then; once told, the episode says nothing more.
+   * Judged by the pass's own tick only (`tick`, `tickSync`): it reads that pass's quota and
+   * blocking screens and its native presence. A status waiter's tick between passes would judge
+   * a later instant against the previous pass's screens, and tell a quota wall the next pass
+   * would read as unread work.
    */
   function teamIdleTick(atMs: number): void {
     // Only seats this engine has observed are judged: a seat the watch never reads (not running,
@@ -1450,6 +1455,13 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
   }
 
   function tickSync(atMs = now()): EmittedStatusEvent[] {
+    const emitted = seatTicks(atMs);
+    teamIdleTick(atMs);
+    return emitted;
+  }
+
+  /** The per-seat due events alone: what a status waiter's tick between passes may fire. */
+  function seatTicks(atMs: number): EmittedStatusEvent[] {
     const emitted: EmittedStatusEvent[] = [];
     const ts = new Date(atMs).toISOString();
     for (const [seatName, state] of states.entries()) {
@@ -1549,7 +1561,6 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
         );
       }
     }
-    teamIdleTick(atMs);
     return emitted;
   }
 
@@ -1748,7 +1759,10 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
 
       if (waited.outcome === 'timeout') {
         const tickAt = waited.at > 0 ? waited.at : now();
-        const dueEvents = await this.tick(tickAt);
+        // The seats' own due events only: the team-idle judgement waits for the next pass's
+        // tick, which reads that pass's screens (`teamIdleTick`).
+        const dueEvents = seatTicks(tickAt);
+        await publishEmitted(dueEvents);
         const seatEvents = dueEvents.filter((ev) => ev.input.seat === seatName);
         return {
           seat: seatName,

@@ -431,7 +431,7 @@ Switch to gpt-6-luna for lower credit usage?
       approval: [],
     }));
     const first = runSwitch(0);
-    expect(first).toContain('codex-acme needs a choice: rate-limit model switch');
+    expect(first).toContain('codex-acme waits at Codex\'s "Approaching rate limits" model chooser, and the watch does not answer it; recommended answer: 2. Keep current model');
     expect(first.some((line) => line.includes('has been idle'))).toBe(false);
     const later = runSwitch(11 * 60_000);
     expect(later.some((line) => line.includes('has been idle'))).toBe(false);

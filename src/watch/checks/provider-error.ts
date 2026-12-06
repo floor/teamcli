@@ -1,5 +1,6 @@
 import { reported, type SeatCheck, type SeatObservation } from '../check.ts';
 import { wakeRefusalOf } from '../../quota/wake-refusal.ts';
+import { CODEX_MODEL_SWITCH, codexModelSwitchNotice } from '../codex-limit-choice.ts';
 import type { Reset, Screen } from '../screen.ts';
 
 // A seat stopped on its CLI's provider error or usage limit. herdr calls that seat done, and the
@@ -59,6 +60,9 @@ export const providerError: SeatCheck = {
     // A provider error is one episode and one line. The report is addressed to the owner, and
     // the blocked-seat routing still carries the operator, so both see that one event.
     if (state.kind === 'provider error') return reported(ctx.once(key, text, 'owner'));
+    // Codex's rate-limit model chooser is a prompt the lead answers, not a quota wall: one notice,
+    // to the lead alone, naming the answer to choose. Nothing is typed.
+    if (state.reason === CODEX_MODEL_SWITCH) return reported(ctx.once(key, codexModelSwitchNotice(seat.name), 'orchestrator'));
     if (state.reason === 'monthly usage limit' || state.reason === 'repeated HTTP 429') {
       return reported(ctx.once(key, text, 'orchestrator'));
     }

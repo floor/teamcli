@@ -1,41 +1,32 @@
+// Codex's "Approaching rate limits" chooser is read, never answered: the watch tells the seat's
+// lead and types nothing (src/watch/codex-limit-choice.ts). Frames are synthetic.
 import { expect, test } from 'bun:test';
-import { keepCodexModel } from '../src/watch/codex-limit-choice.ts';
+import { CODEX_KEEP_MODEL, CODEX_MODEL_SWITCH, codexModelSwitchNotice, codexModelSwitchSelection } from '../src/watch/codex-limit-choice.ts';
 import { readScreen } from '../src/watch/screen.ts';
 
 import { codexChoiceFrame as frame } from './helpers/codex-limit-choice.ts';
 
-test.each([
-  { before: 1, after: 2, ownerAfter: true, keys: ['down', 'enter'] },
-  { before: 2, after: 2, ownerAfter: true, keys: ['enter'] },
-  { before: 3, after: 2, ownerAfter: true, keys: [] },
-  { before: 1, after: 1, ownerAfter: true, keys: ['down'] },
-  { before: 1, after: 2, ownerAfter: false, keys: ['down'] },
-  { before: 1, after: 0, ownerAfter: true, keys: ['down'] },
-])('Codex keep-model keys require exact selection and fresh ownership (%j)', async ({ before, after, ownerAfter, keys }) => {
-  let reads = 0;
-  let proofs = 0;
-  const sent: string[] = [];
-  const answered = await keepCodexModel({
-    read: async () => frame(reads++ === 0 ? before : after),
-    owns: () => proofs++ === 0 || ownerAfter,
-    key: async (key) => { sent.push(key); return true; },
-    settle: async () => {},
-  });
-  expect(sent).toEqual([...keys]);
-  expect(answered).toBe(keys.some((key) => key === 'enter'));
-  expect(readScreen('codex', frame(before)).kind).toBe('rate limit');
+test.each([1, 2, 3])('the measured chooser reads with its selected row (%i), and the profile calls it the model switch', (row) => {
+  expect(codexModelSwitchSelection(frame(row))).toBe(row);
+  const screen = readScreen('codex', frame(row));
+  expect(screen.kind).toBe('rate limit');
+  expect(screen.kind === 'rate limit' ? screen.reason : undefined).toBe(CODEX_MODEL_SWITCH);
 });
 
-test('a different chooser or more than one selected row gets no key', async () => {
+test('a different chooser or more than one selected row is not the measured chooser', () => {
   for (const text of [
     frame(1).replace('Keep current model\n', 'Switch to another model\n'),
     frame(1).replace('  2. Keep', '› 2. Keep'),
   ]) {
-    expect(await keepCodexModel({
-      read: async () => text,
-      owns: () => true,
-      key: async () => { throw new Error('an unmatched frame got a key'); },
-      settle: async () => {},
-    })).toBe(false);
+    expect(codexModelSwitchSelection(text)).toBeNull();
   }
+  expect(codexModelSwitchSelection(null)).toBeNull();
+});
+
+test('the lead\'s notice names the seat, says the chooser waits, and recommends the temporary keep', () => {
+  expect(CODEX_KEEP_MODEL).toBe('2. Keep current model');
+  expect(frame(2)).toContain(CODEX_KEEP_MODEL);
+  expect(codexModelSwitchNotice('worker-1')).toBe(
+    'worker-1 waits at Codex\'s "Approaching rate limits" model chooser, and the watch does not answer it; recommended answer: 2. Keep current model',
+  );
 });

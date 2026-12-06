@@ -9,7 +9,7 @@ import { copyFileSync, mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readTeamConfig } from '../../src/file/team-config.ts';
-import { codexEndpointConfig, remoteCodexCommand, upPlan, type UpInput, type UpSeat } from '../../src/launch/plan.ts';
+import { codexEndpointConfig, codexEndpointStartConfig, remoteCodexCommand, upPlan, type UpInput, type UpSeat } from '../../src/launch/plan.ts';
 
 const REPAIR = '`team remove coder --keep` then `team add coder`';
 const STATE_DIR = '/tmp/acme/.agents';
@@ -210,5 +210,33 @@ describe('the managed Codex endpoint intent', () => {
     const launch = launchOp(plan);
     expect(launch.kind === 'run' ? launch.argv.at(-1) : '').toContain('--no-daemon');
     expect(launch.do).not.toHaveProperty('codexEndpoint');
+  });
+});
+
+describe('the TUI-only rate-limit nudge switch', () => {
+  const NUDGE = 'notice.hide_rate_limit_model_nudge=true';
+
+  test('the TUI launch words carry it, and the app-server start words never do', () => {
+    for (const desktopControl of [true, false]) {
+      const launch = launchOp(upPlan(input({}, { desktopControl })));
+      if (launch.do?.do !== 'launch') throw new Error('the plan launches no seat');
+      const command = launch.do.command;
+      expect(command).toContain(`-c ${NUDGE}`);
+      // The managed app-server starts from the seat's line closed by its pins: never the nudge.
+      const start = codexEndpointStartConfig(command, desktopControl);
+      expect(start.some((word) => word.startsWith('notice.'))).toBe(false);
+      expect(codexEndpointConfig(command)).not.toContain(NUDGE);
+      // The TUI that attaches to that server keeps it on its own line.
+      expect(remoteCodexCommand(command)).toContain(`-c ${NUDGE}`);
+    }
+  });
+
+  test('a line that sets the key itself keeps its own value, and the server gets neither', () => {
+    const launch = launchOp(upPlan(input({}, { launch: 'codex -c notice.hide_rate_limit_model_nudge=false' })));
+    if (launch.do?.do !== 'launch') throw new Error('the plan launches no seat');
+    const command = launch.do.command;
+    expect(command).toContain('-c notice.hide_rate_limit_model_nudge=false');
+    expect(command).not.toContain(NUDGE);
+    expect(codexEndpointStartConfig(command).some((word) => word.startsWith('notice.'))).toBe(false);
   });
 });

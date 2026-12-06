@@ -37,7 +37,7 @@ import { grokCommandDenyLine, grokCommandDenyPolicy } from './grok-command-deny.
 import { getRelativeDirOps } from '../send/drop-retention.ts';
 import type { GrokCommandDeny } from '../settings/grok-command-deny.ts';
 import { launchedCliBinary } from './line.ts';
-import { featureToggle, seatPins, withPinnedConfig } from './features.ts';
+import { codexTuiConfigKey, featureToggle, seatPins, withPinnedConfig } from './features.ts';
 import { seatDesktopControl } from './desktop-control.ts';
 import { channelRestoreStep } from './reboot.ts';
 import type { WaitingRecord } from '../state.ts';
@@ -1003,11 +1003,12 @@ export function codexCommandRemoteUrl(command: string): string | null {
  * (the seat loses its team inbox server), and a resumed thread's permissions are the
  * app-server's (a danger-full-access thread read "Workspace" under a default app-server and
  * "Full Access" under one started with `-c sandbox_mode="danger-full-access"`). So every `-c`
- * pair of the line, and its `-a`/`-s` overrides as their config keys — however the line spells
- * them (spaced, `=`-joined, or attached short) — go to the endpoint. A bare `--` ends option
- * parsing as it does for the CLI: every word after the first one is positional (a prompt), so a
- * prompt word shaped like an option never becomes an endpoint permission. A line's own
- * `--enable`/`--disable <FEATURE>` goes as the `-c features.<name>=…` pair it stands for.
+ * pair of the line but the TUI-only ones (`CODEX_TUI_CONFIG`), and its `-a`/`-s` overrides as
+ * their config keys — however the line spells them (spaced, `=`-joined, or attached short) — go
+ * to the endpoint. A bare `--` ends option parsing as it does for the CLI: every word after the
+ * first one is positional (a prompt), so a prompt word shaped like an option never becomes an
+ * endpoint permission. A line's own `--enable`/`--disable <FEATURE>` goes as the
+ * `-c features.<name>=…` pair it stands for.
  */
 export function codexEndpointConfig(command: string): string[] {
   const unwrapped = unwrapCodexCommand(command);
@@ -1042,7 +1043,9 @@ export function codexEndpointConfig(command: string): string[] {
     const value = own === null ? next : own.value;
     const took = own === null ? 1 : 0;
     if ((flag === '-c' || flag === '--config') && value !== undefined) {
-      config.push('-c', value); i += took;
+      // A TUI-only pair (`CODEX_TUI_CONFIG`) stays on the TUI's line: never a server word.
+      if (!codexTuiConfigKey(value)) config.push('-c', value);
+      i += took;
     } else if ((flag === '-a' || flag === '--ask-for-approval') && value !== undefined && !value.startsWith('-')) {
       config.push('-c', `approval_policy=${toml(value)}`); i += took;
     } else if ((flag === '-s' || flag === '--sandbox') && value !== undefined && !value.startsWith('-')) {

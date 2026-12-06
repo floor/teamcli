@@ -165,7 +165,9 @@ function readLog(fixture: Fixture) {
 }
 
 describe('the watch pass raises seat status events', () => {
-  test('the hosted watch keeps a proven Codex seat on its current model', async () => {
+  test('the hosted watch types nothing at a proven Codex seat\'s rate-limit model chooser', async () => {
+    // The seat's pane is proven its own, as the removed auto-answer required: the watch still
+    // presses no key. The chooser is the lead's to answer (test/blocked-prompt-notice.test.ts).
     const from = TEAM.indexOf('  - name: worker-1');
     const to = TEAM.indexOf('  - name: worker-2');
     const fixture = makeFixture(TEAM.slice(0, from) + `  - name: worker-1
@@ -188,7 +190,6 @@ describe('the watch pass raises seat status events', () => {
         launched: { shell: 100, cli: [101], cli_start: [11] },
       };
     });
-    const keys: string[] = [];
     const typed: string[] = [];
     const sources = watchSources(fixture, [live], {
       waitStatus: async () => ({ outcome: 'timeout', at: 0 }),
@@ -199,16 +200,13 @@ describe('the watch pass raises seat status events', () => {
       processes: () => ({ shell: 100, foreground: [101] }),
       processStart: (pid) => pid === 100 ? 10 : pid === 101 ? 11 : null,
     };
-    sources.codexChoiceKey = async (target, key) => {
-      expect(target).toBe(pane);
-      keys.push(key);
-      if (key === 'down') live.screens[pane] = codexChoiceFrame(2);
-      return true;
-    };
+    sources.sendKey = (target, key) => { typed.push(`${target} ${key}`); return true; };
+    sources.typedWake = async (target) => { typed.push(`${target} wake`); return { delivered: false } as never; };
+    sources.clearWakeLine = async (target) => { typed.push(`${target} clear`); return null; };
     const io = testIo(fixture.root, { kind: 'owner' });
     expect(await runWatch(['--file', fixture.file], io, sources), io.err).toBe(0);
-    expect(keys).toEqual(['down', 'enter']);
-    expect(typed).toEqual([]);
+    expect(typed.filter((line) => line.startsWith(`${pane} `))).toEqual([]);
+    expect(io.out + io.err).not.toContain('kept its current Codex model');
   });
 
   test('a fresh quota frame prevents a due idle alarm before a token mark exists', async () => {

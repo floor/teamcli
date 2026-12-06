@@ -4,7 +4,7 @@ import type { Seat, TeamFile } from '../file/types.ts';
 import { isShippedLauncher } from '../launchers/shipped.ts';
 import { profileFor } from '../profiles/index.ts';
 import { claudeAuthInForce, claudeTokenSeat } from '../settings/claude-auth-policy.ts';
-import { shellWords } from './shell-words.ts';
+import { decodedWordsOf } from './cli-scope.ts';
 
 export type LaunchAuthCommand = (binary: string, args: string[], home: string) =>
   { status: number | null; stdout: string; stderr: string } | null;
@@ -33,17 +33,21 @@ export function relaunchLoginProblem(
   if (seat.cli === 'claude-code'
     && (!claudeTokenSeat(seat) || claudeAuthInForce({ home, root, team }) !== 'login')) return null;
   if (seat.launcher === undefined) {
-    const words = shellWords(seat.launch);
-    const [first, wrapper, nested] = words ?? [];
-    const direct = first?.text === profile.binary && !first.expands;
+    // The words the line's program receives, through the launch readers: null when the line
+    // cannot be proved (an operator, a comment, a word the shell computes), and such a line
+    // identifies no login. A proved list holds no computed word, so each text is literal.
+    const words = decodedWordsOf(seat.launch);
+    if (words === null) return null;
+    const [first, wrapper, nested] = words;
+    const direct = first === profile.binary;
     const entity = team.entity;
     const accountWrapper = (seat.cli === 'cursor' || seat.cli === 'grok')
       && typeof entity === 'string' && /^[A-Za-z0-9._-]+$/.test(entity) && entity !== '.' && entity !== '..'
-      && first?.text === 'zsh' && !first.expands && nested?.text === profile.binary && !nested.expands
-      && (wrapper?.text === `~/.config/team/${entity}/tools/as-account.sh`
-        || wrapper?.text === join(home, '.config', 'team', entity, 'tools', 'as-account.sh'));
+      && first === 'zsh' && nested === profile.binary
+      && (wrapper === `~/.config/team/${entity}/tools/as-account.sh`
+        || wrapper === join(home, '.config', 'team', entity, 'tools', 'as-account.sh'));
     if (!direct && !accountWrapper) return null;
-    if (words?.some(({ text }) => /^--(?:api-key|base-url|auth)(?:=|$)/.test(text))) return null;
+    if (words.some((text) => /^--(?:api-key|base-url|auth)(?:=|$)/.test(text))) return null;
   }
 
   const result = run(profile.binary, [...profile.loginCheck], home);

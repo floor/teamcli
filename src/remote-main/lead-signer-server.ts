@@ -1,5 +1,6 @@
 import { createPrivateKey, generateKeyPairSync } from 'node:crypto';
-import { chmodSync, closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, readFileSync } from 'node:fs';
+import { chmodSync, openSync } from '../host/guarded-fs.ts';
 import { dirname, join } from 'node:path';
 import { currentCaller, readAncestors, standingOf } from '../caller.ts';
 import { readTeamConfigForMail } from '../file/team-config.ts';

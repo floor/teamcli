@@ -238,6 +238,10 @@ export function attentionOf(screen: Screen, status: string, quiet: boolean, thei
   if (screen.kind === 'confirmation') return 'confirmation';
   if (screen.kind === 'vendor notice') return 'vendor notice';
   if (theirWord) return screen.kind === 'unknown' ? 'unknown' : null;
+  // A limit screen is one the watch reads, and its own checks report it (provider-error,
+  // out-of-tokens): herdr's "blocked" over it, such as Codex's rate-limit model chooser, is not
+  // an unrecognised screen, and a second line about it would only repeat the first.
+  if (screen.kind === 'rate limit') return null;
   if (status === 'blocked') return 'blocked';
   // A quiet seat on a screen no profile reads is not "nothing to report": it is the shape a
   // stalled seat leaves — herdr says idle or done, and nothing may ever free it. The report is

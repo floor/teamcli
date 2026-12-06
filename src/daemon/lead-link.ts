@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstatSync, mkdirSync } from 'node:fs';
+import { lstatSync } from 'node:fs';
+import { mkdirSync } from '../host/guarded-fs.ts';
 import { join } from 'node:path';
 import { readLeadMachineConfig } from '../remote-main/lead-config.ts';
 import { exchangeLeadMessages } from '../remote-main/lead-exchange.ts';
