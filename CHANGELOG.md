@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `team restart` no longer refuses a seat whose last turn ended in a model, provider or quota error as "blocked at a prompt": with the box empty or holding the CLI's own placeholder it is closed without typing and launched again. Dialogs, a person's text, a running turn and an unreadable box still refuse.
 - `team restart` compared pane ids without their session: a lead in a pane of one session was refused the seat in the same pane id of another session as its own.
 - A usage wall no longer holds a seat after its own reset: `team status` reads `ready: limit reset, unproven`, sends are allowed, and one typed wake may run; the same refusal after that wake raises it again. A time with no zone is read late.
+- A Codex seat's managed app-server reads the line's words with the shell-word reader its TUI uses. Inside double quotes a backslash goes only before `$`, a backtick, `"`, a backslash or a newline, so a TOML `\n`, `\u` or `\U` in a double-quoted `-c` value reaches the app-server as the CLI receives it. Every backslash used to be dropped there.
 - The watch no longer reports "presence channel unhealthy" for a seat whose CLI is proven mid-turn when all it measured is that no presence step finished in the window, for up to two hours; a measured failure is still reported.
 
 ## [0.5.24] - 2026-11-23
