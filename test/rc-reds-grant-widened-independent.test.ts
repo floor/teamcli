@@ -279,12 +279,13 @@ describe('fix/rc-reds-grant-widened independent verification', () => {
   test('probe 4: wildcards admit order and trace immediately and follow the unreleased-ops rule', () => {
     // 4a. Every command in the dispatcher is in GENERAL_OPS and has a measured release, except
     // a route no release has shipped yet. The v0.5.16 tag measures analyse, checkpoint and show;
-    // `events` is in no tag, so it has no row until the release that first ships it.
+    // the 0.5.25 release row measures `events` and `wait`, the release that first ships them.
     for (const cmd of Object.keys(commands)) {
       expect([...(GENERAL_OPS as readonly string[]), ...GENERAL_REFUSED_COMMANDS]).toContain(cmd);
     }
     const unreleased = GENERAL_OPS.filter((op: GeneralOp) => OP_FIRST_SHIPPED[op] === null).sort();
-    expect(unreleased).toEqual(['events', 'wait']);
+    // Empty because the 0.5.25 release row measures `events` and `wait`.
+    expect(unreleased).toEqual([]);
 
     // 4b. A wildcard grant signed at v0.5.11 admits `order` and `trace` right now, and reports the
     // four ops 0.5.12 first shipped and the three from v0.5.16 as later releases:
@@ -296,13 +297,15 @@ describe('fix/rc-reds-grant-widened independent verification', () => {
     const at0511 = widened.find(
       (w) => w.grant.grant_id === wildcardAt0511.split('/').pop()?.replace('.json', ''),
     );
-    expect(at0511?.ops).toEqual(['analyse', 'checkpoint', 'fallback', 'order', 'show', 'trace', 'waits']);
+    // `events` and `wait` are here because of the 0.5.25 release row.
+    expect(at0511?.ops).toEqual(['analyse', 'checkpoint', 'events', 'fallback', 'order', 'show', 'trace', 'wait', 'waits']);
 
-    // A wildcard grant signed at v0.5.12's own time reports v0.5.16's three ops.
+    // A wildcard grant signed at v0.5.12's own time reports v0.5.16's three ops and v0.5.25's two.
     const wildcardAt0512 = issueGrant(['*'], { issuedAt: new Date('2026-11-05T22:50:33Z') });
     const later = wildcardGrantsWidened(home, new Date('2026-11-06T00:00:00Z'));
+    // `events` and `wait` are here because of the 0.5.25 release row.
     expect(
       later.find((w) => w.grant.grant_id === wildcardAt0512.split('/').pop()?.replace('.json', ''))?.ops,
-    ).toEqual(['analyse', 'checkpoint', 'show']);
+    ).toEqual(['analyse', 'checkpoint', 'events', 'show', 'wait']);
   });
 });

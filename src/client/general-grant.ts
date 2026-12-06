@@ -386,6 +386,9 @@ export const OP_RELEASE_GROUPS: readonly { tag: string; at: string; ops: readonl
   // The existing v0.5.16 tag contains these routes, even though that version was not
   // published to npm. The tag remains their first measured dispatcher.
   { tag: 'v0.5.16', at: '2026-11-07T06:08:57+01:00', ops: ['analyse', 'checkpoint', 'show'] },
+  // First shipped by 0.5.25: v0.5.24's dispatcher has neither route. Set while preparing the
+  // release, before its tag exists, so `at` is its CHANGELOG date at the T23:59:59Z boundary.
+  { tag: 'v0.5.25', at: '2026-12-06T23:59:59Z', ops: ['events', 'wait'] },
 ];
 /** The first release that shipped each op, or null while no release ships it. */
 export const OP_FIRST_SHIPPED: Readonly<Record<GeneralOp, OpRelease | null>> = (() => {

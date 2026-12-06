@@ -145,7 +145,8 @@ function check(root: string, home: string, json = false): { code: number; out: s
   return { code, out: `${io.out}${io.err}`, stdout: io.out };
 }
 
-const SHIPPED = 'agents, analyse, approvals, batch, checkpoint, fallback, order, peek, setup, show, trace, waits';
+// `events` and `wait` are here because of the 0.5.25 release row.
+const SHIPPED = 'agents, analyse, approvals, batch, checkpoint, events, fallback, order, peek, setup, show, trace, wait, waits';
 
 describe('team check names a wildcard grant that reaches newer ops', () => {
   test('one widened note and one chain note per grant, neither a difference, exit unchanged', () => {
