@@ -8,7 +8,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { cardPrompt, ownerActionCard, promptCarriesChange, PROMPT_MAX } from '../src/client/approval-card.ts';
 import { approveOwnerAction, readOwnerActionRecord } from '../src/client/owner-action.ts';
@@ -37,10 +37,13 @@ afterEach(() => {
 type World = { home: string; root: string; dir: string; folder: string; store: FakeStore };
 
 function world(): World {
-  const base = realpathSync(mkdtempSync(join(tmpdir(), 'rra-')));
+  // The scene lives outside the reader's real home: the card shows a folder under that home from
+  // `~`, and a seat's own TMPDIR is under it (~/.config/team/seat-tmp/…), so a scene made in
+  // tmpdir() would read differently when a seat runs the suite. The home is the fixture's own.
+  const base = realpathSync(mkdtempSync('/tmp/rra-'));
   made.push(base);
   const home = join(base, 'h');
-  mkdirSync(lobbyDir(home), { recursive: true });
+  mkdirSync(lobbyDir(home), { recursive: true, mode: 0o700 });
   const root = join(base, 'acme');
   const folder = join(base, 'seat-worker');
   mkdirSync(join(root, '.agents'), { recursive: true });
