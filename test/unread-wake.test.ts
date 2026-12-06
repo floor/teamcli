@@ -871,6 +871,23 @@ describe('wakeUnreadDrops', () => {
       expect(hosted.sendKey?.('p', 'ctrl+u', 's')).toBe(false);
       expect(hosted.clearWakeLine).toBe(realWatchSources.clearWakeLine);
     });
+
+    test('the hosted watch has no key path but the typed wake and its clear', () => {
+      const hosted = hostedWatchSources({} as never, {} as never, realWatchSources);
+      // Every source that could put a key into a pane: the three raw writers refuse, and the only
+      // open ones are the profile-gated typed wake and the one clear of its own line. Codex's
+      // rate-limit model chooser is its lead's to answer: no source answers it.
+      const writers = Object.keys(hosted)
+        .filter((name) => /key|type|press|enter|wake|clear|choice/i.test(name) && typeof (hosted as Record<string, unknown>)[name] === 'function')
+        .sort();
+      expect(writers).toEqual(['clearWakeLine', 'pressEnter', 'sendKey', 'typeText', 'typedWake']);
+      expect(hosted.typeText('p', 'x', 's')).toBe(false);
+      expect(hosted.pressEnter('p', 's')).toBe(false);
+      expect(hosted.sendKey?.('p', 'down', 's')).toBe(false);
+      expect(hosted.typedWake).toBe(realWatchSources.typedWake);
+      expect(hosted.clearWakeLine).toBe(realWatchSources.clearWakeLine);
+      expect('codexChoiceKey' in realWatchSources).toBe(false);
+    });
   });
 
   test('a refused wake attempt leaves no reservation, so a second pass may still try', async () => {

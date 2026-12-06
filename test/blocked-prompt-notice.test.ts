@@ -27,6 +27,7 @@ import {
 } from '../src/watch/status-events.ts';
 import { withHostedLoop } from './helpers/hosted-watch.ts';
 import { owner, world } from './send-native-fixtures.ts';
+import { codexChoiceFrame } from './helpers/codex-limit-choice.ts';
 
 const GROK_PERMISSION = readFileSync(join(import.meta.dir, 'fixtures', 'grok', '1.0.77', 'permission.txt'), 'utf8');
 const GROK_PRIVACY = readFileSync(join(import.meta.dir, 'fixtures', 'grok', 'help-improve-idle.txt'), 'utf8');
@@ -228,29 +229,36 @@ test('the lead\'s own prompt climbs at once and is never reminded', async () => 
 });
 
 test.each([
-  { prompt: 'command approval', screen: GROK_PERMISSION, status: 'blocked', notice: 'gravel waits at a permission prompt', excerpt: 'Yes, proceed' },
-  { prompt: 'privacy banner', screen: GROK_PRIVACY, status: 'idle', notice: 'answer Opt out via /privacy and verify the ● Opt out row', excerpt: 'Help improve Grok' },
-])('a hosted watch tells the lead about its Grok $prompt once, with the screen and no input', async ({ screen, status, notice, excerpt }) => {
+  { cli: 'grok', prompt: 'command approval', screen: GROK_PERMISSION, status: 'blocked', notice: 'gravel waits at a permission prompt', excerpt: 'Yes, proceed' },
+  { cli: 'grok', prompt: 'privacy banner', screen: GROK_PRIVACY, status: 'idle', notice: 'answer Opt out via /privacy and verify the ● Opt out row', excerpt: 'Help improve Grok' },
+  // The watch never types: Codex's rate-limit model chooser is one notice to the lead, naming the
+  // answer it recommends, whatever herdr calls the seat.
+  ...['blocked', 'idle'].map((status) => ({
+    cli: 'codex', prompt: `rate-limit model chooser (${status})`, screen: codexChoiceFrame(1), status,
+    notice: 'gravel waits at Codex\'s "Approaching rate limits" model chooser, and the watch does not answer it; recommended answer: 2. Keep current model',
+    excerpt: '2. Keep current model',
+  })),
+])('a hosted watch tells the lead about its $cli $prompt once, with the screen and no input', async ({ cli, screen, status, notice, excerpt }) => {
   const when = new Date('2026-11-14T18:18:00.000Z');
-  const made = world(null, [{ name: 'gravel', role: 'implementer', cli: 'grok', launch: 'grok' }]);
+  const made = world(null, [{ name: 'gravel', role: 'implementer', cli, launch: cli }]);
   cleanups.push(made.cleanup);
   updateState(made.dir, (state) => {
     const session = (state.sessions.acme ??= emptySession());
     session.seats.gravel = {
       stage: 'ready',
-      cli: 'grok',
+      cli,
       pane: 'pane-gravel',
       last_active: when.toISOString(),
-      launched: { shell: 31, cli: [32] },
+      launched: { shell: 31, cli: [32], cli_start: [11] },
     };
   });
   const live: Live = {
     running: true,
-    agents: [{ name: 'gravel', agent: 'grok', pane: 'pane-gravel', workspace: 'gravel', status, cwd: made.root }],
+    agents: [{ name: 'gravel', agent: cli, pane: 'pane-gravel', workspace: 'gravel', status, cwd: made.root }],
     workspaces: [],
     screens: { 'pane-gravel': screen },
     processes: { 'pane-gravel': { shell: 31, foreground: [32] } },
-    foreground: { 'pane-gravel': ['grok'] },
+    foreground: { 'pane-gravel': [cli] },
   };
   forgetIdleEpisodes();
   writeDaemonState(made.home, {
@@ -282,6 +290,9 @@ test.each([
       foreground: () => null,
       typeText: () => { keys.push('text'); return false; },
       pressEnter: () => { keys.push('enter'); return false; },
+      sendKey: (_pane, key) => { keys.push(key); return false; },
+      typedWake: async () => { keys.push('wake'); return { delivered: false, why: 'test' } as never; },
+      clearWakeLine: async () => { keys.push('clear'); return false as never; },
       sleep: async () => {},
       notify: () => {},
       now: () => when,
@@ -308,11 +319,16 @@ test.each([
     ? readdirSync(leadDrops).filter((name) => name.startsWith('blocked-episode-gravel-') && !name.includes('.'))
     : [];
   expect(notices).toHaveLength(1);
-  const body = readFileSync(join(leadDrops, notices[0] as string), 'utf8');
+  const body = (JSON.parse(readFileSync(join(leadDrops, notices[0] as string), 'utf8')) as { payload: { body: string } }).payload.body;
   expect(body).toContain(notice);
   expect(body).toContain('On its screen:');
   expect(body).toContain(excerpt);
   expect(keys).toEqual([]);
+  // One trouble, one message: no other notice about the seat reached the lead.
+  const others = existsSync(leadDrops)
+    ? readdirSync(leadDrops).filter((name) => !name.includes('.') && readFileSync(join(leadDrops, name), 'utf8').includes('gravel'))
+    : [];
+  expect(others).toEqual(notices);
 });
 
 test('a taken climb is held on disk until it is sent, so a restarted daemon still sends it', () => {

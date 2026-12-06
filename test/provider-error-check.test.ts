@@ -92,16 +92,19 @@ describe('provider-error check', () => {
     ]);
   });
 
-  test('a Codex model-switch limit reports the choice the owner must make', () => {
-    const { ctx } = harness();
-    expect(texts(providerError.run(seat('codex-seat', {
+  test('a Codex model-switch chooser is one notice, to the lead alone, naming the answer to choose', () => {
+    // The watch never types: the chooser is a blocked prompt its lead answers in the pane.
+    const { ctx, finish } = harness();
+    const choosing = seat('codex-seat', {
       kind: 'rate limit',
       reset: null,
       reason: 'needs a choice: rate-limit model switch',
-    }, true, false, 'openai'), ctx))).toEqual([
-      'operator: codex-seat needs a choice: rate-limit model switch',
-      'owner: codex-seat needs a choice: rate-limit model switch',
+    }, true, false, 'openai');
+    expect(texts(providerError.run(choosing, ctx))).toEqual([
+      'orchestrator: codex-seat waits at Codex\'s "Approaching rate limits" model chooser, and the watch does not answer it; recommended answer: 2. Keep current model',
     ]);
+    finish();
+    expect(providerError.run(choosing, ctx)).toEqual([]);
   });
 
   test('a seat working on a provider-error screen is not reported, and is reported when it stops', () => {
