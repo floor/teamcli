@@ -498,16 +498,16 @@ difference is the entity's missing owner-reply endpoint:
 
 ```console
 $ team check ; echo "exit $?"
-team beacon, session "lab-beacon"
+team beacon, session "beacon"
 key isolation: enforced against team panes (key file still readable by same-user processes)
 note: the lead seat "claude-keeper" carries the 0.3.5/0.4 role word "coordinator"; the 0.5 word is "orchestrator" — sends reach it either way, since admission keys on the lead seat, not the role: set `role: orchestrator` on it when convenient
 note: claude-keeper: no cross-session socket is live, so sends go to its drop folder; its delivery class is pull-on-turn — claude-keeper reads it at its next turn, and nothing here gives it one (pull-only)
 note: claude-beacon: no cross-session socket is live, so sends go to its drop folder; its delivery class is pull-on-turn — claude-beacon reads it at its next turn, and nothing here gives it one (pull-only)
 note: worker: no cross-session socket is live, so sends go to its drop folder; its delivery class is pull-on-turn — worker reads it at its next turn, and nothing here gives it one (pull-only)
 note: watch: the recorded process 4242 is gone; the daemon health cannot say whether a hosted watch owns the route
-claude-keeper: containment preview, start ".", folders none declared, mode bypass from profile, host wall unverified
-claude-beacon: containment preview, start ".", folders none declared, mode bypass from profile, host wall unverified
-worker: containment preview, start ".", folders none declared, mode bypass from profile, host wall unverified
+claude-keeper: containment preview, start ".", folders none declared, mode bypass from profile, host wall unverified, network: host, not contained
+claude-beacon: containment preview, start ".", folders none declared, mode bypass from profile, host wall unverified, network: host, not contained
+worker: containment preview, start ".", folders none declared, mode bypass from profile, host wall unverified, network: host, not contained
 difference: entity "lab" declares no owner-reply-to policy
   repair: team policy set entity owner-reply-to claude-keeper@beacon --entity lab --dry-run
   who: the owner
@@ -523,16 +523,16 @@ $ team policy set entity model-rule '*=!anthropic' ; echo "exit $?"
 policy: set model-rule=*=!anthropic at entity (lab)
 exit 0
 $ team check ; echo "exit $?"
-team beacon, session "lab-beacon"
+team beacon, session "beacon"
 key isolation: enforced against team panes (key file still readable by same-user processes)
 note: the lead seat "claude-keeper" carries the 0.3.5/0.4 role word "coordinator"; the 0.5 word is "orchestrator" — sends reach it either way, since admission keys on the lead seat, not the role: set `role: orchestrator` on it when convenient
 note: claude-keeper: no cross-session socket is live, so sends go to its drop folder; its delivery class is pull-on-turn — claude-keeper reads it at its next turn, and nothing here gives it one (pull-only)
 note: claude-beacon: no cross-session socket is live, so sends go to its drop folder; its delivery class is pull-on-turn — claude-beacon reads it at its next turn, and nothing here gives it one (pull-only)
 note: worker: no cross-session socket is live, so sends go to its drop folder; its delivery class is pull-on-turn — worker reads it at its next turn, and nothing here gives it one (pull-only)
 note: watch: the recorded process 4242 is gone; the daemon health cannot say whether a hosted watch owns the route
-claude-keeper: containment preview, start ".", folders none declared, mode bypass from profile, host wall unverified
-claude-beacon: containment preview, start ".", folders none declared, mode bypass from profile, host wall unverified
-worker: containment preview, start ".", folders none declared, mode bypass from profile, host wall unverified
+claude-keeper: containment preview, start ".", folders none declared, mode bypass from profile, host wall unverified, network: host, not contained
+claude-beacon: containment preview, start ".", folders none declared, mode bypass from profile, host wall unverified, network: host, not contained
+worker: containment preview, start ".", folders none declared, mode bypass from profile, host wall unverified, network: host, not contained
 difference: entity "lab" declares no owner-reply-to policy
   repair: team policy set entity owner-reply-to claude-keeper@beacon --entity lab --dry-run
   who: the owner

@@ -106,9 +106,10 @@ owner's own device when `sign` asks for it, and checked where the request runs.
 
 ```console
 $ team approvals ; echo "exit $?"
-team approvals: a verb is required: list, details, revoke, export, sign or answer
+team approvals: a verb is required: list, details, withdraw, revoke, export, sign or answer
 Usage: team approvals list [--json]
        team approvals details <id> [--json]
+       team approvals withdraw <id> [--json]
        team approvals revoke <id...> [--json]
        team approvals revoke <id...> --request [--reason <text>] [--json]
        team approvals revoke <id...> --approval <request-id> [--json]
@@ -125,6 +126,9 @@ id as one request (--reason <text> is the short reason the card shows) and --app
 page. One card and one Touch ID cover the whole list. A signed always rule for
 team-revoke-approval covering the folder of every rule named admits the revoke with no request. A bad id revokes
 nothing.
+
+Withdraw retires an unanswered owner-action card on the machine that recorded it. Only the
+placed lead who requested the card may withdraw it. A card shared by several askers stays pending.
 
 On a machine whose owner seat is pinned from another machine, owner requests travel as files.
 Export writes one waiting request of this machine to a file. Sign, on the machine that holds

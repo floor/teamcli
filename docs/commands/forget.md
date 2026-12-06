@@ -76,7 +76,7 @@ place. Run `team init` again from the placed lead's pane to record the bootstrap
 ```console
 $ team forget ; echo "exit $?"
 team forget: a team id is required
-Usage: team forget <id...> [--json]
+Usage: team forget <id...> [--dry-run | --unused-skeleton] [--json]
        team forget <id...> --request [--reason <text>] [--json]
        team forget <id...> --approval <request-id> [--json]
 
@@ -85,6 +85,10 @@ a project name, or a session name; a word that names more than one team is refus
 repeated team. Each team's place in any project record is dropped with it. Panes are not stopped
 and the team file is not deleted. A bad word removes nothing.
 
+--unused-skeleton takes one team id from that checkout. A placed lead in local-fast
+may retire its untouched init definition and empty registry row, within the same
+root scope as init, if there has been no launch and there are no grants.
+
 The owner runs it from a terminal outside herdr, and a charter never refuses that run. A charter
 admits anyone else only when it covers every team being forgotten, not the caller's folder. --request records every id as one request
 (--reason <text> is the short reason the card shows) and removes nothing, including when that
@@ -92,7 +96,10 @@ charter covers the teams; --approval <request-id> runs it once the owner has ans
 One card and one Touch ID cover the whole list. A signed always rule for team-forget admits the
 run only when it covers every team being forgotten. With dev mode on, a team's placed lead forgets
 its own team and the main orchestrator a team under it, with a warning; their --request records no
-card and says to run the line without it.
+card and says to run the line without it. The placed entity main orchestrator may also forget an
+inactive team of the same entity after checking that its sessions are stopped, it has no live seat,
+unread mail, outstanding work or unpublished changes, and its last activity was at least 14 days ago.
+--dry-run prints this proof or what prevents it, without removing records or recording an approval.
 
 Exits 0 when the records are removed or a request is recorded, 1 when it is refused or a record
 is not there, 2 when the invocation can't be read.

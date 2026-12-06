@@ -180,27 +180,27 @@ now: "2026-10-04T09:00:00Z"
 state:
   briefs:
     claude-keeper:
-      id: c1578a15-8f39-5f88-b6ce-d66a311a39ba
+      id: ec428418-0c20-54fc-a8b3-0e41a0063cfb
       at: "2026-10-04T08:00:00.000Z"
       incarnation: inc_000000000000
       epoch: run_000000000000
-      sha256: 43ef85c0d984fb5cc5ea8fb6d4cf563f45ac170e81b5400923e14580ba2f8fdc
+      sha256: 2708097eaae91c7e6bda0820efe68df6421b0ae1b45b3d583406abe38ae5c79f
       attempt: 0
       stage: claimed
     claude-beacon:
-      id: 68f249a5-9e9b-5069-b564-9ed33d1b6e45
+      id: c076f296-fd5c-546e-ba31-939448516302
       at: "2026-10-04T08:00:00.000Z"
       incarnation: inc_000000000001
       epoch: run_000000000001
-      sha256: 43ef85c0d984fb5cc5ea8fb6d4cf563f45ac170e81b5400923e14580ba2f8fdc
+      sha256: 2708097eaae91c7e6bda0820efe68df6421b0ae1b45b3d583406abe38ae5c79f
       attempt: 0
       stage: claimed
     desk:
-      id: 1002932a-2cf8-5a47-b232-034a69a406ab
+      id: 5bb786a2-1f16-5a95-8531-648dda9a2e5c
       at: "2026-10-04T08:00:00.000Z"
       incarnation: inc_000000000002
       epoch: run_000000000002
-      sha256: 43ef85c0d984fb5cc5ea8fb6d4cf563f45ac170e81b5400923e14580ba2f8fdc
+      sha256: 2708097eaae91c7e6bda0820efe68df6421b0ae1b45b3d583406abe38ae5c79f
       attempt: 0
       stage: claimed
 ```
@@ -256,8 +256,8 @@ the claim was stopped before its drop. The dry run plans the deliveries and writ
 
 ```console
 $ team brief rollout ; echo "exit $?"
-deliver claude-keeper: 43ef85c0d984 -> c1578a15-8f39-5f88-b6ce-d66a311a39ba
-deliver claude-beacon: 43ef85c0d984 -> 68f249a5-9e9b-5069-b564-9ed33d1b6e45
+deliver claude-keeper: 2708097eaae9 -> ec428418-0c20-54fc-a8b3-0e41a0063cfb
+deliver claude-beacon: 2708097eaae9 -> c076f296-fd5c-546e-ba31-939448516302
 human desk: delivery only
 exit 1
 ```
@@ -267,8 +267,8 @@ exit 1
 
 ```console
 $ team brief rollout --apply ; echo "exit $?"
-deliver claude-keeper: 43ef85c0d984 -> c1578a15-8f39-5f88-b6ce-d66a311a39ba
-deliver claude-beacon: 43ef85c0d984 -> 68f249a5-9e9b-5069-b564-9ed33d1b6e45
+deliver claude-keeper: 2708097eaae9 -> ec428418-0c20-54fc-a8b3-0e41a0063cfb
+deliver claude-beacon: 2708097eaae9 -> c076f296-fd5c-546e-ba31-939448516302
 human desk: delivery only
 exit 0
 ```
@@ -278,8 +278,8 @@ still reported as delivery only, because it is never read:
 
 ```console
 $ team brief rollout ; echo "exit $?"
-brief claude-keeper: current 43ef85c0d984 c1578a15-8f39-5f88-b6ce-d66a311a39ba
-brief claude-beacon: current 43ef85c0d984 68f249a5-9e9b-5069-b564-9ed33d1b6e45
+brief claude-keeper: current 2708097eaae9 ec428418-0c20-54fc-a8b3-0e41a0063cfb
+brief claude-beacon: current 2708097eaae9 c076f296-fd5c-546e-ba31-939448516302
 human desk: delivery only
 exit 0
 ```
@@ -287,14 +287,14 @@ exit 0
 A name that is not this brief's is never replaced. Here another file sits at the implementer's
 expected id; the plan moves the delivery to the claim's next attempt and says what it found:
 
-```file file=.agents/send-drops/beacon/claude-beacon/68f249a5-9e9b-5069-b564-9ed33d1b6e45
+```file file=.agents/send-drops/beacon/claude-beacon/c076f296-fd5c-546e-ba31-939448516302
 not a message record: another program's file, left where it is
 ```
 
 ```console
 $ team brief rollout ; echo "exit $?"
-brief claude-keeper: current 43ef85c0d984 c1578a15-8f39-5f88-b6ce-d66a311a39ba
-recover claude-beacon: the name at 68f249a5-9e9b-5069-b564-9ed33d1b6e45 is not this brief's; would deliver at b9918705-5c76-57d6-9734-4d47d3cb233d
+brief claude-keeper: current 2708097eaae9 ec428418-0c20-54fc-a8b3-0e41a0063cfb
+recover claude-beacon: the name at c076f296-fd5c-546e-ba31-939448516302 is not this brief's; would deliver at 3eba9d15-37da-5471-8dcd-cc538f5f5342
 human desk: delivery only
 exit 1
 ```
@@ -303,8 +303,8 @@ exit 1
 
 ```console
 $ team brief rollout --apply ; echo "exit $?"
-brief claude-keeper: current 43ef85c0d984 c1578a15-8f39-5f88-b6ce-d66a311a39ba
-recovered claude-beacon: the name at 68f249a5-9e9b-5069-b564-9ed33d1b6e45 is not this brief's; delivered at b9918705-5c76-57d6-9734-4d47d3cb233d
+brief claude-keeper: current 2708097eaae9 ec428418-0c20-54fc-a8b3-0e41a0063cfb
+recovered claude-beacon: the name at c076f296-fd5c-546e-ba31-939448516302 is not this brief's; delivered at 3eba9d15-37da-5471-8dcd-cc538f5f5342
 human desk: delivery only
 exit 0
 ```
@@ -326,8 +326,8 @@ $ team brief rollout --json ; echo "exit $?"
     {
       "seat": "claude-keeper",
       "action": "current",
-      "hash12": "43ef85c0d984",
-      "id": "c1578a15-8f39-5f88-b6ce-d66a311a39ba",
+      "hash12": "2708097eaae9",
+      "id": "ec428418-0c20-54fc-a8b3-0e41a0063cfb",
       "from": null,
       "reason": null,
       "current": true
@@ -335,8 +335,8 @@ $ team brief rollout --json ; echo "exit $?"
     {
       "seat": "claude-beacon",
       "action": "current",
-      "hash12": "43ef85c0d984",
-      "id": "b9918705-5c76-57d6-9734-4d47d3cb233d",
+      "hash12": "2708097eaae9",
+      "id": "3eba9d15-37da-5471-8dcd-cc538f5f5342",
       "from": null,
       "reason": null,
       "current": true
@@ -344,8 +344,8 @@ $ team brief rollout --json ; echo "exit $?"
     {
       "seat": "desk",
       "action": "human",
-      "hash12": "43ef85c0d984",
-      "id": "1002932a-2cf8-5a47-b232-034a69a406ab",
+      "hash12": "2708097eaae9",
+      "id": "5bb786a2-1f16-5a95-8531-648dda9a2e5c",
       "from": null,
       "reason": null,
       "current": true
@@ -368,8 +368,8 @@ A held delivery leaves a retry marker beside its record. Here the keeper's folde
 for the delivery its claim names — unread, so a retry still owes it — and one for an earlier
 delivery the claim has moved past:
 
-```file file=.agents/send-drops/beacon/claude-keeper/c1578a15-8f39-5f88-b6ce-d66a311a39ba.pending
-{"id":"c1578a15-8f39-5f88-b6ce-d66a311a39ba","from":"the launch","to":"claude-keeper","body":"an earlier held delivery\n","ts":"2026-10-04T08:30:00.000Z","tries":0}
+```file file=.agents/send-drops/beacon/claude-keeper/ec428418-0c20-54fc-a8b3-0e41a0063cfb.pending
+{"id":"ec428418-0c20-54fc-a8b3-0e41a0063cfb","from":"the launch","to":"claude-keeper","body":"an earlier held delivery\n","ts":"2026-10-04T08:30:00.000Z","tries":0}
 ```
 
 ```file file=.agents/send-drops/beacon/claude-keeper/0b2c4d6e-8f0a-4b1c-9d2e-3f4a5b6c7d8e.pending
