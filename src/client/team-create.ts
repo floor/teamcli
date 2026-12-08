@@ -18,11 +18,11 @@ import { closeSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'n
 import { mkdirSync, openSync, renameSync, unlinkSync, writeSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { answerCard, cardPrompt, teamCreateCard } from './approval-card.ts';
-import { answerChoiceOf, approvalRuleExpired } from './emission.ts';
+import { answerCard, cardPrompt, PROMPT_MAX, teamCreateCard } from './approval-card.ts';
+import { answerChoiceOf, approvalRuleExpired, LOCAL_PRESENCE_CHANNEL, type PresenceOutcome } from './emission.ts';
 import { presentOwnerRequest } from './owner-page-link.ts';
 import { ownerMachinePinned } from './owner-pin-path.ts';
-import { answerDeadline, deliverToOwnerSeat, readOwnerSeat, signOwnerAnswer, verifyOwnerAnswer, type AnswerWindow, type OwnerSeatAnswer, type OwnerSeatKeyStore, type SignedOwnerAnswer } from './owner-seat.ts';
+import { acceptedSigners, answerDeadline, deliverToOwnerSeat, readOwnerSeat, signOwnerAnswer, verifyOwnerAnswer, type AnswerWindow, type OwnerSeatAnswer, type OwnerSeatKeyStore, type SignedOwnerAnswer } from './owner-seat.ts';
 import { readSecurityProfile, ruleRelaxed } from '../security/profile.ts';
 
 export const TEAM_CREATE_TTL_MS = 15 * 60 * 1000;
@@ -210,6 +210,45 @@ export function approveTeamCreate(
     return { ok: true, choice, ruleId: id };
   }
   return { ok: true, choice };
+}
+
+/**
+ * Presents one recorded team-create request through the local user-presence adapter
+ * (`mac-keystore` signer behind Touch ID). Never executes `team init`. Reports confirmed
+ * `touch-id` delivery only after `approveTeamCreate` signs the exact request hash and the
+ * written `.seat-answer.json` verifies under the credential store.
+ */
+export function presentTeamCreateToOwnerSeat(
+  home: string,
+  requestId: string,
+  store: OwnerSeatKeyStore,
+  now: Date = new Date(),
+): PresenceOutcome {
+  const channel = LOCAL_PRESENCE_CHANNEL;
+  const no = (why: string): PresenceOutcome => ({ delivered: false, approved: false, channel, why });
+  if (ownerMachinePinned(home)) return no("this machine's owner signs on another machine");
+  const seat = readOwnerSeat(home);
+  if (seat === null) return no('no owner seat is registered');
+  const accepted = acceptedSigners(home, seat, now);
+  if ('why' in accepted) return no(accepted.why);
+  const signer = seat.signers.find((s) => s.type === 'mac-keystore' && accepted.names.includes(s.name));
+  if (signer === undefined) {
+    return seat.signers.some((s) => s.type === 'mac-keystore')
+      ? no('the Touch ID (mac-keystore) signer is not accepted by the owner-signers policy')
+      : no('the owner seat has no Touch ID (mac-keystore) signer');
+  }
+  if (!store.available()) return no(`the ${store.name} adapter is not available here`);
+  const record = readTeamCreateRecord(home, requestId);
+  if (typeof record === 'string') return no(record);
+  const prompt = cardPrompt(answerCard(teamCreateCard(record.params), 'once'));
+  if (prompt.length > PROMPT_MAX) return no(`request ${requestId} does not fit the confirmation prompt; answer it on the owner page; nothing was signed`);
+  const answered = approveTeamCreate(home, requestId, 'oui', store, now, { signer: signer.name, expect: record.params_sha256 });
+  if (!answered.ok) return no(answered.why);
+  const path = join(actionRequestsFolder(home), `${requestId}.seat-answer.json`);
+  if (!heldAnswer(home, path, requestId, record.params_sha256, store, now)) {
+    return no("the Touch ID answer did not verify as the owner seat's");
+  }
+  return { delivered: true, approved: true, channel, signer: signer.name };
 }
 
 export type TeamCreateRule = { rule_id: string; kind: 'team-create'; scope: string; signer: string; created: string };

@@ -158,7 +158,7 @@ function runGeneralGrant(argv: string[], args: Args, io: Io, home: string, owner
   } else {
     if (!args.flags.has('request') && args.values.approval === undefined) return bad('the owner issues through the owner seat (--request), or a holder issues with --via and --key');
     if (ownerMachinePinned(home)) return issueOnPinnedMachine(argv, args, io, home, { to, publicKey, entities, ops, mayIssue: input.mayIssue, days }, now, ownerSeatStore);
-    const step = ownerSeatStep('client', 'team-general-grant', argv, { request: args.flags.has('request'), approval: args.values.approval, dry: false, json, reason: args.values.reason }, io, { home }, []);
+    const step = ownerSeatStep('client', 'team-general-grant', argv, { request: args.flags.has('request'), approval: args.values.approval, dry: false, json, reason: args.values.reason }, io, { home, ...(ownerSeatStore === undefined ? {} : { ownerSeatStore }) }, []);
     if (step.kind === 'requested') return 0; // exit: client.general-grant.requested
     if (step.kind !== 'admitted') {
       return 1; // exit: client.general-grant.refused

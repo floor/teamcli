@@ -54,6 +54,26 @@ export function ownerPageLive(home: string): boolean {
   return link !== null && processAlive(link.pid);
 }
 
+export const OWNER_PAGE_START_CMD = 'team owner-seat serve';
+
+export type OwnerPageFallback = {
+  page: 'live' | 'closed';
+  url: string | null;
+  start: string | null;
+};
+
+/**
+ * Fallback details for when native user presence did not approve a request. Never starts a
+ * server: returns the live page URL when one is running, or the exact command to start it.
+ */
+export function ownerPageFallback(home: string): OwnerPageFallback {
+  const link = readOwnerPageLink(home);
+  if (link !== null && processAlive(link.pid)) {
+    return { page: 'live', url: link.url, start: null };
+  }
+  return { page: 'closed', url: null, start: OWNER_PAGE_START_CMD };
+}
+
 /**
  * Tells the caller whether the owner page is already up. `open` is not called: a live page
  * shows the new card itself, and a request does not start a browser when no page is up
