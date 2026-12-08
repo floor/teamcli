@@ -75,7 +75,7 @@ whether a seat with no nickname takes one at team add and team up, and names.poo
 drawn from: a built-in pool (greek-myth, the default) or a YAML list of names, in order. reminders is the list the reminder
 chore fires: each item is {name, at, zone, catchUp, text, to}, the same shape the daemon reads.
 A set is the owner's, or a seat's under the owner's general grant: 0.5.10 admits a wildcard grant
-only, so one that lists entities is refused until 0.5.11, and the grant's operations must admit
+only, so one that lists entities is not supported in this release, and the grant's operations must admit
 config. A charter covers a folder and does not reach it. The owner's signed answer is the third
 way: --request records the exact set or unset for the owner seat, and --approval <request-id>
 applies it once; the answer is spent only by a write that goes through. On a machine whose owner

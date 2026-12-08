@@ -122,7 +122,7 @@ saying how far apart seat nicknames stay. It sits at the top of the entity's ent
 `entities.yaml`, beside `liveness` and `policies` and not under `settings`, and is set today by the
 path form the command has — `team config set <entity>.names.unique <word>` (under the §3 forms,
 `team config set entity <entity> names.unique <word>`) — the owner's, or a seat's under a wildcard
-general grant that admits `config`; a grant that lists entities is refused until 0.5.11
+general grant that admits `config`; a grant that lists entities is not supported in this release
 ([registry](registry.md), [config](../commands/config.md)).
 
 ## 7. Open points

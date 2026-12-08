@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { readArgs, type Args } from '../args.ts';
 import { KEY_ISOLATION_LINE, clientKeyPlacementProblem, newClientKeyPair, writeClientKeyFiles } from '../client/records.ts';
-import { issueHeldGeneralGrant, issueOwnerGeneralGrant, issuePinnedGeneralGrant, parseEntities, parseOps } from '../client/general-grant.ts';
+import { issueHeldGeneralGrant, issueOwnerGeneralGrant, issuePinnedGeneralGrant, parseEntities, parseOps, SCOPED_GRANT_REFUSAL } from '../client/general-grant.ts';
 import { readOwnerActionRecord } from '../client/owner-action.ts';
 import { ownerRequestDoor, ownerSeatStep } from '../client/owner-action-step.ts';
 import { ownerMachinePinned } from '../client/owner-pin-path.ts';
@@ -30,9 +30,11 @@ holds the private half 0600 and client.pub holds the public half and the key id.
 must sit under ~/.config/team-client, outside every project, lobby and the OS temp folder.
 key isolation: enforced against team panes (key file still readable by same-user processes).
 
-general-grant issues a general grant: every entity (or the listed ones) and every op (or the listed
+general-grant issues a general grant: every entity and every op (or the listed
 ones: any command's name, or abandon for down --abandon), applied with no per-action request: every
-command but this one takes --general <grant.json> --key <client.key>. Without --ops the grant carries the wildcard \`*\`: every op, including ops later releases add.
+command but this one takes --general <grant.json> --key <client.key>. A grant that lists entities is not
+supported in this release: --entities takes the wildcard \`*\` alone, and a list is refused before any
+request is recorded, any approval is claimed, or anything is signed or written. Without --ops the grant carries the wildcard \`*\`: every op, including ops later releases add.
 The owner issues one through the owner seat. --request records the card and issues nothing in
 that run (--reason <text> is the short reason the card shows); --approval issues it once the
 owner has answered. A charter never admits this grant. A holder whose grant may issue
@@ -135,6 +137,13 @@ function runGeneralGrant(argv: string[], args: Args, io: Io, home: string, owner
   if (typeof ops === 'string') return bad(ops);
   const days = args.values.days === undefined ? 30 : Number(args.values.days);
   if (!Number.isInteger(days) || days < 1 || days > 365) return bad('--days is a whole number from 1 to 365');
+  // An entity list is refused before anything moves: no owner request is filed, no approval is
+  // claimed, no signer is called and no grant is published, on every route below — the owner
+  // seat's, a holder's `--via`, and the pinned machine's door. Admission is wildcard-only.
+  if (!(entities.length === 1 && entities[0] === '*')) {
+    io.stderr(`team client general-grant: ${SCOPED_GRANT_REFUSAL}\n`);
+    return 1; // exit: client.general-grant.refused
+  }
   let publicKey: string;
   try {
     publicKey = String((JSON.parse(readFileSync(resolve(io.cwd, pubPath), 'utf8')) as { public_key?: unknown }).public_key ?? '');
@@ -158,7 +167,7 @@ function runGeneralGrant(argv: string[], args: Args, io: Io, home: string, owner
   } else {
     if (!args.flags.has('request') && args.values.approval === undefined) return bad('the owner issues through the owner seat (--request), or a holder issues with --via and --key');
     if (ownerMachinePinned(home)) return issueOnPinnedMachine(argv, args, io, home, { to, publicKey, entities, ops, mayIssue: input.mayIssue, days }, now, ownerSeatStore);
-    const step = ownerSeatStep('client', 'team-general-grant', argv, { request: args.flags.has('request'), approval: args.values.approval, dry: false, json, reason: args.values.reason }, io, { home }, []);
+    const step = ownerSeatStep('client', 'team-general-grant', argv, { request: args.flags.has('request'), approval: args.values.approval, dry: false, json, reason: args.values.reason }, io, { home, ...(ownerSeatStore === undefined ? {} : { ownerSeatStore }) }, []);
     if (step.kind === 'requested') return 0; // exit: client.general-grant.requested
     if (step.kind !== 'admitted') {
       return 1; // exit: client.general-grant.refused

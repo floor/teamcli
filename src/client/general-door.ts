@@ -6,8 +6,9 @@
 // (its caller is the owner, so no detached or terminal refusal applies), with the two options
 // taken off its argv. A command added later is covered the same way, with no wiring of its own.
 //
-// 0.5.10's narrow door: a grant whose entities are not exactly `['*']` is refused, in one
-// sentence every door gives (`SCOPED_GRANT_REFUSAL`); scoped grants arrive in 0.5.11. With the
+// The narrow door: a grant whose entities are not exactly `['*']` is refused, in one
+// sentence every door gives (`SCOPED_GRANT_REFUSAL`) — a grant that lists entities is not
+// supported. With the
 // wildcard the only admitted shape there is no team target to resolve here, and this door reads
 // none: what the line acts on is the command's own reading of it.
 //
@@ -373,8 +374,8 @@ export function generalDoor(name: string, rest: string[], io: Io, now: Date = ne
   if (!read.ok) return { kind: 'refused', why: read.why, json };
   const keyed = grantKeyMatches(home, read.grant, keyPath);
   if (!keyed.ok) return { kind: 'refused', why: keyed.why, json };
-  // 0.5.10's narrow door: a grant that lists entities is not admitted at all, whatever the line
-  // names; 0.5.11 adds scoped grants. The refusal is its own exit id, team.general-target.
+  // The narrow door: a grant that lists entities is not admitted at all, whatever the line
+  // names. The refusal is its own exit id, team.general-target.
   const wildcard = grantIsWildcard(read.grant);
   if (!wildcard.ok) return { kind: 'target', why: wildcard.why, json };
   const doubled = opFlagProblem(command, scanned);
