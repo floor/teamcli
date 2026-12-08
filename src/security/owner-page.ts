@@ -387,6 +387,17 @@ export function ownerPageHandler(options: OwnerPageOptions & { port: number; tok
       const result = approveOwnerAction(home, id, String(b.word ?? ''), store, now(), { signer: signer.name, expect: b.shown });
       return result.ok ? { status: 200, body: { ok: true, choice: result.choice } } : { status: 400, body: { error: result.why } };
     },
+    'POST /api/touch-id/answer': (b) => {
+      const id = String(b.id ?? '');
+      const word = String(b.word ?? '');
+      const signer = readOwnerSeat(home)?.signers.find((one) => one.type === 'mac-keystore');
+      if (signer === undefined) return { status: 400, body: { error: 'no Touch ID signer on the owner seat' } };
+      if (!stillShown(id, b.shown)) return { status: 409, body: { error: msg('page.changed') } };
+      const answered = answerOrDefer(id, word, now(), { signer: signer.name, ...(typeof b.shown === 'string' ? { expect: b.shown } : {}) });
+      return answered.ok
+        ? { status: 200, body: { ok: true, choice: answered.choice, ...('until' in answered ? { until: answered.until, notice: answered.notice } : {}) } }
+        : { status: 400, body: { error: answered.why } };
+    },
     'POST /api/register/options': () => {
       if (readOwnerSeat(home) === null) return { status: 409, body: { error: 'no owner seat yet: the orchestrator runs team owner-seat setup first' } };
       const challenge = randomBytes(32).toString('base64url');
@@ -616,9 +627,15 @@ async function register() {
 }
 async function signProfile() { const a = await assertOver(S.proposal.challenge); const r = await api('POST', '/api/profile/sign', a); log('Profile signed. ' + r.profile); load(); }
 async function answer(card, word) {
-  if (card.ownerRelaunch && S.seat.signers.some(s => s.type === 'mac-keystore')) {
+  const hasTouchId = S.seat.signers.some(s => s.type === 'mac-keystore');
+  if (card.ownerRelaunch && hasTouchId) {
     log('Confirm with Touch ID on the Mac…');
     const r = await api('POST', '/api/relaunch/touch-id', { id: card.id, word, shown: card.shown });
+    log('Answer saved: ' + r.choice); load(); return;
+  }
+  if (hasTouchId) {
+    log('Confirm with Touch ID on the Mac…');
+    const r = await api('POST', '/api/touch-id/answer', { id: card.id, word, shown: card.shown });
     log('Answer saved: ' + r.choice); load(); return;
   }
   const first = S.seat.signers.find(s => s.type === 'webauthn');
@@ -649,11 +666,12 @@ async function load() {
   for (const n of S.notices || []) card('<b>Message delivery</b><p>' + esc(n.text) + '</p><p class="hint">' + esc(n.at) + '</p>');
   if (!S.seat) { card('No owner seat yet. Ask the orchestrator to run setup.'); return; }
   const hasPasskey = S.seat.signers.some(s => s.type === 'webauthn');
+  const hasTouchId = S.seat.signers.some(s => s.type === 'mac-keystore');
   const reg = card('<b>Passkey</b>: ' + (hasPasskey ? 'saved.' : 'none yet.') + '<br><button>Add a passkey (iPhone or Mac)</button>'); reg.querySelector('button').onclick = run(register);
   if (S.proposal && hasPasskey) { const d = card('<b>Proposed security profile</b>: ' + esc(S.proposal.profile) + ' until ' + esc(S.proposal.expires) + '<br><button>Approve with my passkey</button>'); d.querySelector('button').onclick = run(signProfile); }
-  if (hasPasskey && S.requests.length === 0) card('<p class="hint">${msg('page.no_pending')}</p>');
+  if ((hasPasskey || hasTouchId) && S.requests.length === 0) card('<p class="hint">${msg('page.no_pending')}</p>');
   for (const r of S.requests) {
-    if (!hasPasskey && !(r.ownerRelaunch && S.seat.signers.some(s => s.type === 'mac-keystore'))) continue;
+    if (!hasPasskey && !hasTouchId) continue;
     // The card is at most three plain lines; the record is only in the fold. The request id is
     // in the fold too, never beside the title.
     const scope = (r.change ? '<p><b>' + esc(r.change) + '</b></p>' : '') + (r.scope ? '<p class="hint">' + esc(r.scope) + '</p>' : '');
