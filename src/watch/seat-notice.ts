@@ -532,11 +532,24 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
       }
     }
   };
-  const deliver = async (target: NoticeTarget, group: readonly Due[], heading: string): Promise<boolean> => {
+  const isDuplicateNoticeId = (text: string): boolean => /already holds that id/i.test(text);
+  const isReachabilityFailure = (text: string): boolean => {
+    const trimmed = text.trim();
+    if (trimmed === '' || trimmed === 'refused') return true;
+    return /no live route|not delivered|not running|no pane|cannot be reached|not woken|no route|gone|exited|stopped|watch stopped/i.test(trimmed);
+  };
+  type DeliverOutcome = 'delivered' | 'unreachable' | 'other';
+  const deliver = async (target: NoticeTarget, group: readonly Due[], heading: string): Promise<DeliverOutcome> => {
     const body = group.length === 1 ? `${heading}${group[0]!.line}` : `${heading}${group.map((due) => `- ${due.line}`).join('\n')}`;
-    const sent = await input.send(target, body, noticeId(target, group.map((due) => due.key)));
-    if (!sent.ok) input.log(`${target.seat}: a seat notice was not delivered: ${sent.text.replace(/\s+/g, ' ').trim().slice(0, 200)}`);
-    return sent.ok;
+    const id = noticeId(target, group.map((due) => due.key));
+    const sent = await input.send(target, body, id);
+    if (sent.ok) return 'delivered';
+    if (isDuplicateNoticeId(sent.text)) {
+      input.log(`${target.seat}: notice ${id} already exists for this episode; counted as delivered`);
+      return 'delivered';
+    }
+    input.log(`${target.seat}: a seat notice was not delivered: ${sent.text.replace(/\s+/g, ' ').trim().slice(0, 200)}`);
+    return isReachabilityFailure(sent.text) ? 'unreachable' : 'other';
   };
   const mainTarget = lines.length > 0 || toMain.length > 0 || keptForLead.length > 0 ? input.main() : null;
   const mainIsLead = mainTarget !== null && mainTarget.root === input.root && mainTarget.seat === input.lead;
@@ -560,18 +573,23 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
 
   if (lines.length > 0) {
     const heading = lines.length === 1 ? '' : `${String(lines.length)} seats need a look:\n`;
-    let ok = false;
-    if (!leadDown) ok = await deliver(here, lines, heading);
-    if (!ok && inRestartGrace) {
+    const localOutcome: DeliverOutcome = leadDown ? 'unreachable' : await deliver(here, lines, heading);
+    if (localOutcome === 'delivered') {
+      settle(lines, true, '');
+    } else if (localOutcome === 'other') {
+      // Non-reachability refusal: log and retry on later passes, never escalate as "cannot be reached".
+      settle(lines, false, 'delivery refused (non-reachability)');
+    } else if (inRestartGrace) {
       // Hold escalation to the main orchestrator while the local lead's channel/bus reconnects
       // after a daemon restart; retry delivery to the local lead on the next watch pass.
       input.log(`${input.lead || 'lead'}: holding escalation to main orchestrator during post-restart grace window`);
       const graceEnd = input.restartedAt! + POST_RESTART_LEAD_GRACE_MS;
       nextDue = nextDue === null ? graceEnd : Math.min(nextDue, graceEnd);
     } else {
+      let ok = false;
       let outbox: boolean | null = null;
-      if (!ok && viaMain !== null) ok = await deliver(viaMain, lines, reachedHeading);
-      else if (!ok) {
+      if (viaMain !== null) ok = (await deliver(viaMain, lines, reachedHeading)) === 'delivered';
+      else {
         outbox = keep(lines, reachedHeading);
         ok = outbox === true;
       }
@@ -585,7 +603,7 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
       const outbox = keep(keptForLead, keptHeading);
       settle(keptForLead, outbox ?? true, 'the alarm outbox did not take it');
     } else {
-      settle(keptForLead, await deliver(viaMain, keptForLead, keptHeading), 'no route took it');
+      settle(keptForLead, (await deliver(viaMain, keptForLead, keptHeading)) === 'delivered', 'no route took it');
     }
   }
   if (toMain.length > 0) {
@@ -595,7 +613,7 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
       const outbox = keep(toMain, `Team ${input.project}, its lead: `);
       settle(toMain, outbox ?? true, 'the alarm outbox did not take it');
     } else {
-      settle(toMain, await deliver(viaMain, toMain, `Team ${input.project}, its lead: `), 'no route took it');
+      settle(toMain, (await deliver(viaMain, toMain, `Team ${input.project}, its lead: `)) === 'delivered', 'no route took it');
     }
   }
 

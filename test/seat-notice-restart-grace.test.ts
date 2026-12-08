@@ -122,4 +122,79 @@ describe('seat-notice post-restart grace window (#767)', () => {
     expect(sentTo.some((s) => s.seat === 'orchestrator')).toBe(true);
     expect(sentTo.some((s) => s.seat === 'atlas')).toBe(false);
   });
+
+  test('deterministic notice id collision on the same lead counts as delivered and never escalates (#771)', async () => {
+    const dir = fresh('id-collision');
+    const root = dir;
+    const mainTarget: NoticeTarget = { root: join(base, 'floor'), session: 'floor', seat: 'atlas' };
+    const sentTo: Array<{ seat: string; body: string }> = [];
+    const t0 = 1_700_000_000_000;
+
+    const pass = (now: number) => runSeatNotices({
+      dir,
+      root,
+      session: 'material',
+      project: 'material',
+      lead: 'orchestrator',
+      observations: [liveLead(), stuckWorker()],
+      nativeWorking: new Set(),
+      now,
+      delayOf: () => 10_000,
+      history: () => [],
+      main: () => mainTarget,
+      send: async (target, body) => {
+        sentTo.push({ seat: target.seat, body });
+        if (target.seat === 'orchestrator') {
+          return { ok: false, text: 'team send: refused: orchestrator: the record could not be written (a different record already holds that id); nothing was sent' };
+        }
+        return { ok: true, text: 'ok' };
+      },
+      log: () => {},
+    });
+
+    await pass(t0);
+    sentTo.length = 0;
+    await pass(t0 + 300_000);
+    // Counted as delivered to local lead; never escalated to atlas
+    expect(sentTo.some((s) => s.seat === 'orchestrator')).toBe(true);
+    expect(sentTo.some((s) => s.seat === 'atlas')).toBe(false);
+    // Marked told so next pass does not resend or escalate
+    sentTo.length = 0;
+    await pass(t0 + 360_000);
+    expect(sentTo).toHaveLength(0);
+  });
+
+  test('non-reachability refusal does not escalate as cannot-be-reached (#771)', async () => {
+    const dir = fresh('non-reachability');
+    const root = dir;
+    const mainTarget: NoticeTarget = { root: join(base, 'floor'), session: 'floor', seat: 'atlas' };
+    const sentTo: Array<{ seat: string; body: string }> = [];
+    const t0 = 1_700_000_000_000;
+
+    const pass = (now: number) => runSeatNotices({
+      dir,
+      root,
+      session: 'material',
+      project: 'material',
+      lead: 'orchestrator',
+      observations: [liveLead(), stuckWorker()],
+      nativeWorking: new Set(),
+      now,
+      delayOf: () => 10_000,
+      history: () => [],
+      main: () => mainTarget,
+      send: async (target, body) => {
+        sentTo.push({ seat: target.seat, body });
+        if (target.seat === 'orchestrator') return { ok: false, text: 'team send: refused: unexpected write lock error' };
+        return { ok: true, text: 'ok' };
+      },
+      log: () => {},
+    });
+
+    await pass(t0);
+    sentTo.length = 0;
+    await pass(t0 + 300_000);
+    expect(sentTo.some((s) => s.seat === 'orchestrator')).toBe(true);
+    expect(sentTo.some((s) => s.seat === 'atlas')).toBe(false);
+  });
 });
