@@ -6,6 +6,7 @@ import { linuxGrokProcesses } from '../launch/linux-grok.ts';
 import { processStartOf } from '../launch/codex-endpoint.ts';
 import { readProcessParent } from '../process-parent-adapter.ts';
 import { channelFlagDropped, claudeAdapterRoot, TYPED_REQUESTED } from '../queue/resend.ts';
+import { ACTOR_LEVEL } from '../queue/floor.ts';
 import { channelWithdrawal } from '../queue/channel-liveness.ts';
 import { listenerKeyOf, offerAcks } from '../comms/offer.ts';
 import { ensureFolder } from '../queue/durable.ts';
@@ -1362,9 +1363,22 @@ function resolveWalkOrder(input: WalkOrderInput): WalkOrderPlan {
   // whatever the sender's walk chooses, so the sender leaves its held marker before a wake of its
   // own and the stale push cannot follow that wake as a second one. The launch read is the
   // runtime record's first, the same line the declaration above is read from.
-  const channelProbe = input.cli === 'claude-code' && channelLaunchEnabled(runtimeLaunch)
+  const rawChannelProbe = input.cli === 'claude-code' && channelLaunchEnabled(runtimeLaunch)
     ? inboxLive(dropDir, input.root, input.session, input.seat, input.build?.())
     : null;
+  // On an active Claude adapter root, a live channel listener from an earlier install running at a
+  // compatible delivery level (`level >= ACTOR_LEVEL`) still pushes and receives proving acks;
+  // treating its build mismatch as dead strips the only wake leg and leaves the seat "no live
+  // route" until restarted. Incompatible listeners (`level < ACTOR_LEVEL`) stay stale.
+  const adapterRootCandidate = claudeAdapterRoot(input.cli, input.root, input.home, input.declared?.webhook !== undefined);
+  const channelProbe: InboxLiveness | null =
+    adapterRootCandidate
+    && rawChannelProbe !== null
+    && rawChannelProbe.live === false
+    && rawChannelProbe.listener?.channel === true
+    && (rawChannelProbe.listener.level ?? 0) >= ACTOR_LEVEL
+      ? { live: true, listener: rawChannelProbe.listener }
+      : rawChannelProbe;
   const channelFirst = !declaredOrder && channelProbe !== null && channelProbe.live === true && channelProbe.listener.channel === true;
   const staleChannel = channelProbe !== null && channelProbe.live === false && channelProbe.listener?.channel === true
     ? channelProbe
