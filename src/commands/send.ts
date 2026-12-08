@@ -1387,7 +1387,7 @@ function resolveWalkOrder(input: WalkOrderInput): WalkOrderPlan {
   // The word the channel leg is missing, for the report: the launch does not flag it, the seat's
   // inbox server is not serving, or it serves without declaring the channel. A walk that takes
   // the channel has no such word and reports the leg itself.
-  const channelSkip0 = channelSkipReason(input.declared?.launch, channelProbe);
+  const channelSkip0 = channelSkipReason(runtimeLaunch, channelProbe);
   // The fourth implied default: a receiving CLI whose profile declares its own session call
   // (`session_cli`) takes the send there first, while no level of its chain declares an order.
   // The call is the only route such a CLI has that reaches an agent at all — it has no inbox, no

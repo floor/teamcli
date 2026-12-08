@@ -200,4 +200,37 @@ describe('wrapper-script launch channel detection (#769)', () => {
     const doc2 = JSON.parse(io2.out) as { delivery: Array<{ leg: string; eligible?: boolean }> };
     expect(doc2.delivery.some((d) => d.leg === 'channel' && d.eligible === true), JSON.stringify(doc2.delivery)).toBe(false);
   });
+
+  test('declared wrapper launch + runtime launch_line with dev-channel flag + no live listener reports no live inbox listener', async () => {
+    const s = makeScene('wrapper-no-listener', {});
+    // Remove the listener and write a runtime launch_line that carries the dev-channel flag
+    rmSync(join(s.repo, '.agents', 'send-drops', 'proj', 'worker', '.inbox-listener'), { force: true });
+    writeAtomic(join(s.repo, '.agents', STATE_FILE), JSON.stringify({
+      format: 1,
+      sessions: {
+        proj: {
+          session: 'proj',
+          seats: {
+            worker: {
+              pane: 'w1:p1',
+              workspace: 'ws1',
+              start_cwd: s.repo,
+              status: 'idle',
+              agent: 'claude',
+              cli: 'claude-code',
+              launch_line: `${WRAPPER_LAUNCH} --dangerously-load-development-channels server:team-inbox`,
+              channel_launch: true,
+            },
+          },
+        },
+      },
+    }, null, 2));
+    const io = testIo(s.repo, { kind: 'owner' });
+    io.env = { HOME: s.home };
+    expect(await runSend(['worker', 'hello', '--dry-run', '--json'], io, s.sendHost)).toBe(0);
+    const doc = JSON.parse(io.out) as { delivery: Array<{ leg: string; eligible?: boolean; reason?: string }> };
+    const ch = doc.delivery.find((d) => d.leg === 'channel');
+    expect(ch?.eligible).toBe(false);
+    expect(ch?.reason).toContain('no live inbox listener');
+  });
 });
