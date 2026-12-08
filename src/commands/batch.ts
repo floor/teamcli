@@ -10,9 +10,11 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { readArgs } from '../args.ts';
 import { callerLabel, callerOf } from '../caller.ts';
-import { admitOwnerAction, boundWords, createOwnerActionRequest, OWNER_ACTION_ID_PATTERN, readOwnerActionRecord, type OwnerAction } from '../client/owner-action.ts';
+import { admitOwnerAction, boundWords, createOwnerActionRequest, OWNER_ACTION_ID_PATTERN, presentOwnerActionToOwnerSeat, readOwnerActionRecord, type OwnerAction } from '../client/owner-action.ts';
 import { headOf, teamNameAt } from '../client/owner-action-step.ts';
-import { systemOwnerSeatKeyStore, type OwnerSeatKeyStore } from '../client/owner-seat.ts';
+import { LOCAL_PRESENCE_CHANNEL } from '../client/emission.ts';
+import { ownerPageFallback } from '../client/owner-page-link.ts';
+import { ownerSeatHelperPath, systemOwnerSeatKeyStore, type OwnerSeatKeyStore } from '../client/owner-seat.ts';
 import { actionApprovalsFolder, TEAM_CREATE_ID_PATTERN } from '../client/team-create.ts';
 import { findRoot } from '../file/load.ts';
 import type { Command, Io } from '../io.ts';
@@ -59,7 +61,7 @@ const BATCHABLE: Record<string, OwnerAction> = {
 
 const COMMAND_OF: Partial<Record<OwnerAction, string>> = Object.fromEntries(Object.entries(BATCHABLE).map(([command, action]) => [action, command]));
 
-export type BatchSources = { home?: string; now?: () => Date; ownerSeatStore?: OwnerSeatKeyStore };
+export type BatchSources = { home?: string; now?: () => Date; ownerSeatStore?: OwnerSeatKeyStore; present?: boolean };
 
 export const batch: Command = (argv, io) => runBatch(argv, io);
 export default batch;
@@ -96,12 +98,13 @@ async function perform(parsed: Parsed, io: Io, sources: BatchSources & { home: s
   const home = sources.home;
   const team = teamNameAt(root, home);
   const head = headOf(root);
-  const store = sources.ownerSeatStore ?? systemOwnerSeatKeyStore();
+  const store = sources.ownerSeatStore ?? systemOwnerSeatKeyStore(ownerSeatHelperPath(home));
   if (parsed.request) {
     const compiled = compile(parsed.pieces);
     if (!compiled.ok) return say(io, json, compiled.why);
     const args: Partial<Record<OwnerAction, string[]>> = {};
     for (const item of compiled.items) args[item.action] = boundWords(item.argv);
+    const now = sources.now();
     const made = createOwnerActionRequest(home, {
       actions: compiled.items.map((item) => item.action),
       root,
@@ -109,12 +112,38 @@ async function perform(parsed: Parsed, io: Io, sources: BatchSources & { home: s
       head,
       args,
       requestedBy: callerLabel(callerOf(io)),
-    }, sources.now());
+    }, now);
     if (!made.ok) return say(io, json, made.why);
-    const where = made.page === 'live' ? 'the owner page is already open and will show this card' : 'the owner answers it on the owner page';
+    const presence = sources.present === false
+      ? { delivered: false as const, approved: false as const, channel: LOCAL_PRESENCE_CHANNEL, why: 'local presence skipped' }
+      : presentOwnerActionToOwnerSeat(home, made.record.request_id, store, now);
+    const fallback = ownerPageFallback(home);
+    const notified = presence.delivered
+      ? { delivered: true as const, channel: presence.channel, approved: true as const, signer: presence.signer }
+      : { delivered: false as const, channel: null, approved: false as const, why: presence.why };
     const run = `team batch --approval ${made.record.request_id}`;
-    if (json) io.stdout(`${JSON.stringify({ format: 1, status: 'requested', request_id: made.record.request_id, expires_at: made.record.expires_at, page: made.page, actions: made.record.params.actions, text: made.text, run })}\n`);
-    else io.stdout(`team batch: owner-seat request ${made.record.request_id} recorded; ${where}\none signature covers ${String(made.record.params.actions.length)} actions\nthen run: ${run}\n`);
+    if (json) {
+      io.stdout(`${JSON.stringify({
+        format: 1,
+        status: 'requested',
+        request_id: made.record.request_id,
+        expires_at: made.record.expires_at,
+        page: fallback.page,
+        notified,
+        owner_page_url: presence.delivered ? null : fallback.url,
+        owner_page_start: presence.delivered ? null : fallback.start,
+        actions: made.record.params.actions,
+        text: made.text,
+        run,
+      })}\n`);
+    } else if (presence.delivered) {
+      io.stdout(`team batch: owner-seat request ${made.record.request_id} recorded; owner notified via ${presence.channel}: approved with a verified owner-seat signature\none signature covers ${String(made.record.params.actions.length)} actions\nthen run: ${run}\n`);
+    } else {
+      const pageLine = fallback.page === 'live'
+        ? `owner page: ${fallback.url}`
+        : `start the owner page: ${fallback.start}`;
+      io.stdout(`team batch: owner-seat request ${made.record.request_id} recorded; owner NOT notified (${presence.why})\n${pageLine}\none signature covers ${String(made.record.params.actions.length)} actions\nthen run: ${run}\n`);
+    }
     return 'requested';
   }
   const record = readOwnerActionRecord(home, parsed.approval!);

@@ -62,6 +62,7 @@ export async function runGrant(argv: string[], rawIo: Io, options: AuthorityEdit
     ...(options.notify !== undefined ? { notify: options.notify } : {}),
     ...(options.now !== undefined ? { now: options.now } : {}),
     ...(options.ownerSeatStore !== undefined ? { ownerSeatStore: options.ownerSeatStore } : {}),
+    ...(options.present !== undefined ? { present: options.present } : {}),
   };
   const home = options.home ?? homedir();
   if (args.values['placed-seat'] !== undefined) {

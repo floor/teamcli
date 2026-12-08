@@ -10,9 +10,10 @@ import { readArgs } from '../args.ts';
 import { admitGeneral } from '../client/general-grant.ts';
 import { callerLabel, callerOf, describeCaller, detachedRefusal, isOwner } from '../caller.ts';
 import { charterGate, passCharterOwner } from '../charter/check.ts';
-import { admitOwnerAction, approveOwnerAction, canonicalRoot, createOwnerActionRequest, OWNER_ACTION_ID_PATTERN, type OwnerAction } from '../client/owner-action.ts';
+import { admitOwnerAction, approveOwnerAction, canonicalRoot, createOwnerActionRequest, OWNER_ACTION_ID_PATTERN, presentOwnerActionToOwnerSeat, type OwnerAction } from '../client/owner-action.ts';
 import { ownerAdmitsRecord } from '../client/owner-action-step.ts';
-import { canonicalScope } from '../client/emission.ts';
+import { canonicalScope, LOCAL_PRESENCE_CHANNEL } from '../client/emission.ts';
+import { ownerPageFallback } from '../client/owner-page-link.ts';
 import { devModeCallerGate, devModeExpiryNote, logDevMode, logDevModeState, machineLocalFast, placedDevLead, resolveDevMode } from '../dev_mode.ts';
 import { bootstrapProtectedHash } from '../config/team-bootstrap.ts';
 import { TEAM_FILE, findRoot } from '../file/load.ts';
@@ -33,9 +34,9 @@ import { readArchive, type ArchiveManifest } from './archive.ts';
 import { realSources as doctorSources, type DoctorSources } from './doctor.ts';
 import { ownerMachinePinned } from '../client/owner-pin-path.ts';
 import { readOwnerPin } from '../client/owner-pin.ts';
-import { systemOwnerSeatKeyStore, type OwnerSeatKeyStore } from '../client/owner-seat.ts';
+import { ownerSeatHelperPath, systemOwnerSeatKeyStore, type OwnerSeatKeyStore } from '../client/owner-seat.ts';
 import { ruleRelaxed } from '../security/profile.ts';
-import { admitTeamCreate, approveTeamCreate, createTeamCreateRequest, listApprovalModes, listTeamCreateRules, revokeTeamCreateRule, setApprovalMode } from '../client/team-create.ts';
+import { admitTeamCreate, approveTeamCreate, createTeamCreateRequest, listApprovalModes, listTeamCreateRules, presentTeamCreateToOwnerSeat, revokeTeamCreateRule, setApprovalMode } from '../client/team-create.ts';
 import { assertionFile } from '../client-cli.ts';
 import { teamTextTarget, writeTeamText } from '../file/team-text.ts';
 import { hasRetiredTeamConfig, readStoredTeamConfig, teamConfigRecordPath } from '../registry/team-config-store.ts';
@@ -259,7 +260,7 @@ export async function runInit(
   io: Io,
   home?: string,
   readStanding?: (root: string) => Standing,
-  sources: Pick<DoctorSources, 'loggedIn'> & { now?: () => Date; registryHome?: string; ownerSeatStore?: OwnerSeatKeyStore } = doctorSources,
+  sources: Pick<DoctorSources, 'loggedIn'> & { now?: () => Date; registryHome?: string; ownerSeatStore?: OwnerSeatKeyStore; present?: boolean } = doctorSources,
 ): Promise<number> {
   // A bad option stops the parser before `--json` is read when it comes first, and the
   // structured refusal is still the one the caller asked for.
@@ -291,7 +292,7 @@ export async function runInit(
   // The revoke is the one that reads the caller: it is the owner's act, admitted by her terminal
   // or by an owner-signer's always rule, as `team approvals revoke` admits it.
   const actionHome = home ?? homedir();
-  const store = sources.ownerSeatStore ?? systemOwnerSeatKeyStore();
+  const store = sources.ownerSeatStore ?? systemOwnerSeatKeyStore(ownerSeatHelperPath(actionHome));
   const now = sources.now?.() ?? new Date();
   const actionRefusal = (message: string) => refuse(io, json, 'init', { id: 'init.approval-refused', message, repair: null });
   const actionDone = (status: 'requested' | 'answered', summary: string, extra: Record<string, unknown>) => {
@@ -332,7 +333,31 @@ export async function runInit(
         }, now)
         : createTeamCreateRequest(actionHome, root, git(root, 'rev-parse', 'HEAD'), now, ask);
       if (!made.ok) actionRefusal(made.why);
-      else actionDone('requested', `team init: request recorded`, { request_id: made.record.request_id, text: made.text, ...(made.inbox !== null ? { inbox: made.inbox } : {}), ...(pin.kind === 'pinned' ? { next: `team approvals export ${made.record.request_id} --out <file>` } : {}) });
+      else {
+        const isAction = OWNER_ACTION_ID_PATTERN.test(made.record.request_id);
+        const presence = sources.present === false
+          ? { delivered: false as const, approved: false as const, channel: LOCAL_PRESENCE_CHANNEL, why: 'local presence skipped' }
+          : isAction
+            ? presentOwnerActionToOwnerSeat(actionHome, made.record.request_id, store, now)
+            : presentTeamCreateToOwnerSeat(actionHome, made.record.request_id, store, now);
+        const fallback = ownerPageFallback(actionHome);
+        const notified = presence.delivered
+          ? { delivered: true as const, channel: presence.channel, approved: true as const, signer: presence.signer }
+          : { delivered: false as const, channel: null, approved: false as const, why: presence.why };
+        const summary = presence.delivered
+          ? `team init: request recorded; owner notified via ${presence.channel}: approved with a verified owner-seat signature`
+          : `team init: request recorded; owner NOT notified (${presence.why})`;
+        actionDone('requested', summary, {
+          request_id: made.record.request_id,
+          text: made.text,
+          page: fallback.page,
+          notified,
+          ...(!presence.delivered && fallback.url !== null ? { owner_page_url: fallback.url } : {}),
+          ...(!presence.delivered && fallback.start !== null ? { owner_page_start: fallback.start } : {}),
+          ...(made.inbox !== null ? { inbox: made.inbox } : {}),
+          ...(pin.kind === 'pinned' ? { next: `team approvals export ${made.record.request_id} --out <file>` } : {}),
+        });
+      }
       actionOutcome = made.ok ? 'done' : 'refused';
     }
     actionOutcome ??= 'refused';

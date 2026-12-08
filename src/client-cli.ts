@@ -38,6 +38,7 @@ import { expiresArgument, expiresField } from './client/duration-policy.ts';
 import { acceptOwnerSigner, addOwnerSigner, deliverToOwnerSeat, readOwnerSeat, ownerSeatMessages, registerOwnerSeat, ownerSeatHelperPath, systemOwnerSeatKeyStore, type OwnerSeatKeyStore } from './client/owner-seat.ts';
 import { charterGate, passCharterOwner } from './charter/check.ts';
 import { createRequestLink } from './client/request-link.ts';
+import { ownerPageFallback } from './client/owner-page-link.ts';
 import { approveAsOwnerSeat, GRANT_CHOICES, type PendingUpBinding, answerPendingGrant, approvalRuleFolders, confirmationLine, autoApprovePendingGrant, createPendingGrant, denyPendingGrant, executePendingGrant, grantEmissionOf, grantPrompt, listApprovalRules, matchingApprovalRule, oneTimeCodeAdapter, pendingGrantFolders, pendingSummary, presentToOwnerSeat, revokeApprovalRule, type OwnerNotifier, type PendingGrantParams } from './client/emission.ts';
 import { ownerAdmitsRecord, type OwnerRecordAdmission, type OwnerSeatSources } from './client/owner-action-step.ts';
 import { answerCard, cardWhole, ownerActionCard, promptCarriesChange } from './client/approval-card.ts';
@@ -602,6 +603,7 @@ export function runPendingGrantMode(rawIo: Io, io: Io, args: Args, json: boolean
       : { delivered: false, channel: null, approved: false, why: [presence !== null && !presence.delivered ? `${presence.channel}: ${presence.why}` : null, created.notDelivered ?? null].filter((x) => x !== null).join('; ') || 'no confirmed channel' };
   const link = createRequestLink(home, id, created.record.expires_at);
   const linkUrl = link.ok ? link.url : null;
+  const fallback = ownerPageFallback(home);
   const choices = GRANT_CHOICES.filter((choice) => !(choice === 'always' && (exact || params.allow_grant || up !== null))).map((choice) => ({
     id: choice,
     label: choice === 'once' ? 'Yes, once' : choice === 'always' ? 'Always for this' : 'No',
@@ -613,6 +615,7 @@ export function runPendingGrantMode(rawIo: Io, io: Io, args: Args, json: boolean
   const notifiedLine = notified.delivered
     ? `owner notified via ${notified.channel}${notified.approved ? ': approved with a verified owner-seat signature; run team grant --execute ' + id : ''}`
     : `owner NOT notified (${notified.why}): relay the link below to the owner; it shows only this request and approval still needs his signature`;
+  const pageFallbackLine = !notified.delivered && fallback.start !== null ? `\nstart the owner page: ${fallback.start}` : '';
   if (json) {
     writeJson(io, 'team.grant', {
       format: 1 as const,
@@ -629,10 +632,13 @@ export function runPendingGrantMode(rawIo: Io, io: Io, args: Args, json: boolean
       answer_command: exact ? answer : `team grant --answer ${id} <oui|always|non>`,
       owner_seat: delivered !== null ? { delivered: true, inbox: delivered, answer_command: answer } : { delivered: false },
       notified,
+      page: fallback.page,
+      owner_page_url: notified.delivered ? null : fallback.url,
+      owner_page_start: notified.delivered ? null : fallback.start,
       link: linkUrl,
     });
   } else {
-    io.stdout(`grant: request recorded\nrequest: ${id}\nconfirmation: ${confirmation}\nprompt: ${grantPrompt(params, now, home)}\nsummary: ${summary.text}\nparams sha256: ${created.record.params_sha256}\napproval: ${created.record.adapter}\n${notifiedLine}\nlink: ${linkUrl ?? '(none: ' + (link.ok ? '' : link.why) + ')'}\nexpires: ${created.record.expires_at}\nchoices: ${choices.map((c) => c.id).join(' | ')}\n${choices.map((c) => `  ${c.id}: ${c.command}`).join('\n')}\n`);
+    io.stdout(`grant: request recorded\nrequest: ${id}\nconfirmation: ${confirmation}\nprompt: ${grantPrompt(params, now, home)}\nsummary: ${summary.text}\nparams sha256: ${created.record.params_sha256}\napproval: ${created.record.adapter}\n${notifiedLine}${pageFallbackLine}\nlink: ${linkUrl ?? '(none: ' + (link.ok ? '' : link.why) + ')'}\nexpires: ${created.record.expires_at}\nchoices: ${choices.map((c) => c.id).join(' | ')}\n${choices.map((c) => `  ${c.id}: ${c.command}`).join('\n')}\n`);
   }
   return 'ok';
 }

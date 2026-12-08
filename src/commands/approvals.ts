@@ -65,7 +65,7 @@ is recorded, a file is written or an answer is recorded, 1 when the details, the
 carried file are refused, 2 when the invocation can't be read.
 `;
 
-export type ApprovalsSources = { home?: string; now?: () => Date; ownerSeatStore?: OwnerSeatKeyStore };
+export type ApprovalsSources = { home?: string; now?: () => Date; ownerSeatStore?: OwnerSeatKeyStore; present?: boolean };
 
 export const approvals: Command = (argv, io) => runApprovals(argv, io);
 export default approvals;
@@ -141,7 +141,7 @@ export async function runApprovals(argv: string[], io: Io, sources: ApprovalsSou
   const ids = args.rest.slice(1);
   const repeated = ids.find((id, index) => ids.indexOf(id) !== index);
   if (repeated !== undefined) return refused(io, json, `"${repeated}" is repeated; nothing was revoked`);
-  const seatSources = { home, now: () => now, ...(sources.ownerSeatStore ? { ownerSeatStore: sources.ownerSeatStore } : {}) };
+  const seatSources = { home, now: () => now, ...(sources.ownerSeatStore ? { ownerSeatStore: sources.ownerSeatStore } : {}), ...(sources.present !== undefined ? { present: sources.present } : {}) };
   // The charter judges each rule's own folder. An id that does not resolve names no folder, so
   // the charter does not admit the run.
   const placed = recordFolders(home, store, now, ids);

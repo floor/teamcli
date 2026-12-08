@@ -5,9 +5,11 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { findRoot, loadTeamText, TEAM_FILE } from '../file/load.ts';
 import { charterGate, passCharterOwner } from '../charter/check.ts';
-import { admitOwnerAction, createOwnerActionRequest, OWNER_ACTION_TTL_MS } from '../client/owner-action.ts';
+import { admitOwnerAction, createOwnerActionRequest, OWNER_ACTION_TTL_MS, presentOwnerActionToOwnerSeat } from '../client/owner-action.ts';
 import { charterTargetOf, headOf, ownerSeatRuleAdmits, ownerSeatStep } from '../client/owner-action-step.ts';
-import { systemOwnerSeatKeyStore, type OwnerSeatKeyStore } from '../client/owner-seat.ts';
+import { LOCAL_PRESENCE_CHANNEL } from '../client/emission.ts';
+import { ownerPageFallback } from '../client/owner-page-link.ts';
+import { ownerSeatHelperPath, systemOwnerSeatKeyStore, type OwnerSeatKeyStore } from '../client/owner-seat.ts';
 import { actionRequestsFolder } from '../client/team-create.ts';
 import { retireTeamFile, type Retired } from '../file/retire.ts';
 import { canonicalTeam, readTeamConfig } from '../file/team-config.ts';
@@ -71,6 +73,7 @@ export type ImportSources = {
   home?: string;
   now?: () => Date;
   ownerSeatStore?: OwnerSeatKeyStore;
+  present?: boolean;
   /** Called once the card is recorded, before this run looks for the signature. */
   onOwnerRequest?: (id: string) => void | Promise<void>;
   /** The pause between looks. Production waits one second. */
@@ -249,13 +252,14 @@ async function migrateDoor(
     refuse(io, json, 'migrate', { id: 'migrate.invalid', message: read.why, repair: null });
     return { kind: 'end', end: 'invalid' };
   }
-  const store = sources.ownerSeatStore ?? systemOwnerSeatKeyStore();
+  const store = sources.ownerSeatStore ?? systemOwnerSeatKeyStore(ownerSeatHelperPath(home));
   if (args.values.approval !== undefined) {
     const admitted = admitMigrate(home, args.values.approval, read.facts, keepFile, store, now());
     if (!admitted.ok) return refused(admitted.why);
     if (!json) io.stderr(`team migrate: owner-seat approval ${args.values.approval} (signed by ${admitted.signer})\n`);
     return { kind: 'admitted' };
   }
+  const at = now();
   const made = createOwnerActionRequest(home, {
     actions: ['team-migrate'],
     root: read.facts.root,
@@ -263,20 +267,48 @@ async function migrateDoor(
     head: headOf(read.facts.root),
     args: { 'team-migrate': migrateWords(keepFile, read.facts) },
     requestedBy: callerLabel(caller),
-  }, now());
+  }, at);
   if (!made.ok) return refused(made.why);
   const id = made.record.request_id;
+  const presence = sources.present === false
+    ? { delivered: false as const, approved: false as const, channel: LOCAL_PRESENCE_CHANNEL, why: 'local presence skipped' }
+    : presentOwnerActionToOwnerSeat(home, id, store, at);
+  const fallback = ownerPageFallback(home);
+  const notified = presence.delivered
+    ? { delivered: true as const, channel: presence.channel, approved: true as const, signer: presence.signer }
+    : { delivered: false as const, channel: null, approved: false as const, why: presence.why };
   const rerun = `team migrate${keepFile ? ' --keep-file' : ''} --approval ${id}`;
-  const where = made.page === 'live' ? 'the owner page is already open and will show this card' : 'the owner answers it on the owner page';
   if (args.flags.has('request')) {
-    if (json) io.stdout(`${JSON.stringify({ format: 1, status: 'requested', request_id: id, expires_at: made.record.expires_at, text: made.text, page: made.page, run: rerun })}\n`);
-    else io.stdout(`team migrate: owner-seat request ${id} recorded; ${where}\nthen run: ${rerun}\n`);
+    if (json) {
+      io.stdout(`${JSON.stringify({
+        format: 1,
+        status: 'requested',
+        request_id: id,
+        expires_at: made.record.expires_at,
+        text: made.text,
+        page: fallback.page,
+        notified,
+        owner_page_url: presence.delivered ? null : fallback.url,
+        owner_page_start: presence.delivered ? null : fallback.start,
+        run: rerun,
+      })}\n`);
+    } else if (presence.delivered) {
+      io.stdout(`team migrate: owner-seat request ${id} recorded; owner notified via ${presence.channel}: approved with a verified owner-seat signature\nthen run: ${rerun}\n`);
+    } else {
+      const pageLine = fallback.page === 'live'
+        ? `owner page: ${fallback.url}`
+        : `start the owner page: ${fallback.start}`;
+      io.stdout(`team migrate: owner-seat request ${id} recorded; owner NOT notified (${presence.why})\n${pageLine}\nthen run: ${rerun}\n`);
+    }
     return { kind: 'end', end: 'approval-requested' };
   }
   // The card is the inbox text. Under --json the result document is the only stdout, so the wait stays quiet.
-  if (!json) io.stdout(`team migrate: owner-seat request ${id} recorded; ${where}\n${made.text}\nwaiting for the signed approval\n`);
-  if (sources.onOwnerRequest) await sources.onOwnerRequest(id);
-  else await waitForSeatAnswer(home, id, made.record.expires_at, now, sources.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))));
+  if (!presence.delivered) {
+    const pageLine = fallback.page === 'live' ? `owner page: ${fallback.url}` : `start the owner page: ${fallback.start}`;
+    if (!json) io.stdout(`team migrate: owner-seat request ${id} recorded; owner NOT notified (${presence.why})\n${pageLine}\n${made.text}\nwaiting for the signed approval\n`);
+    if (sources.onOwnerRequest) await sources.onOwnerRequest(id);
+    else await waitForSeatAnswer(home, id, made.record.expires_at, now, sources.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))));
+  }
   const again = readMigrateFacts(io.cwd, home);
   if (!again.ok) return refused(again.why);
   const admitted = admitMigrate(home, id, again.facts, keepFile, store, now());
