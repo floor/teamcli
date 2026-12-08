@@ -1363,14 +1363,15 @@ function resolveWalkOrder(input: WalkOrderInput): WalkOrderPlan {
   // whatever the sender's walk chooses, so the sender leaves its held marker before a wake of its
   // own and the stale push cannot follow that wake as a second one. The launch read is the
   // runtime record's first, the same line the declaration above is read from.
-  const rawChannelProbe = input.cli === 'claude-code' && channelLaunchEnabled(runtimeLaunch)
+  // On an active Claude adapter root, probe the listener even when the seat's launch is a wrapper
+  // script that does not literally spell the development-channel flag; channel is still walked
+  // only when the live listener itself declares `channel: true` (the CLI's own handshake). A live
+  // listener from an earlier install running at a compatible delivery level (`level >= ACTOR_LEVEL`)
+  // also counts as live; incompatible listeners (`level < ACTOR_LEVEL`) stay stale.
+  const adapterRootCandidate = claudeAdapterRoot(input.cli, input.root, input.home, input.declared?.webhook !== undefined);
+  const rawChannelProbe = input.cli === 'claude-code' && (channelLaunchEnabled(runtimeLaunch) || adapterRootCandidate)
     ? inboxLive(dropDir, input.root, input.session, input.seat, input.build?.())
     : null;
-  // On an active Claude adapter root, a live channel listener from an earlier install running at a
-  // compatible delivery level (`level >= ACTOR_LEVEL`) still pushes and receives proving acks;
-  // treating its build mismatch as dead strips the only wake leg and leaves the seat "no live
-  // route" until restarted. Incompatible listeners (`level < ACTOR_LEVEL`) stay stale.
-  const adapterRootCandidate = claudeAdapterRoot(input.cli, input.root, input.home, input.declared?.webhook !== undefined);
   const channelProbe: InboxLiveness | null =
     adapterRootCandidate
     && rawChannelProbe !== null
@@ -3850,10 +3851,11 @@ function channelWithdrawnFor(input: { root: string; home: string; session: strin
  *  development-channel flag, a live inbox listener, and that listener's declaration of the
  *  channel. A report names the one that is missing. */
 function channelSkipReason(launch: string | undefined, probe: InboxLiveness | null): string | null {
+  if (probe !== null && probe.live === true && probe.listener.channel === true) return null;
   if (!channelLaunchEnabled(launch)) return "the receiving seat's launch carries no development channel";
   if (probe === null) return null;
   if (probe.live === false) return probe.reason;
-  return probe.listener.channel === true ? null : "the receiving seat's inbox server does not declare the development channel";
+  return "the receiving seat's inbox server does not declare the development channel";
 }
 
 /** The human ruling's reason for one leg, or null for the drop file. These are the same words
