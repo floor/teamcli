@@ -50,7 +50,7 @@ function sendRecords(home: string): string[] {
 }
 
 async function run(s: Scene, argv: string[], io: TestIo = seat(s)): Promise<{ code: number; io: TestIo }> {
-  const code = await runGrant(argv, io, { home: s.home, now: NOW, ownerSeatStore: s.store });
+  const code = await runGrant(argv, io, { home: s.home, now: NOW, ownerSeatStore: s.store, present: false });
   return { code, io };
 }
 
