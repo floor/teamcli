@@ -1,5 +1,7 @@
 # Contributing to team
 
+Outside issues and pull requests receive an [automated acknowledgement](.github/workflows/outside-intake.yml) before the team verifies the report on the base branch and shares its verdict in the thread.
+
 `team` is a TypeScript command-line tool with no runtime dependencies. This page is for people
 changing it.
 
