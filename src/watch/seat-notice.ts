@@ -308,6 +308,10 @@ export function seatNoticeTold(dir: string, session: string, seat: string, cause
 
 export type NoticeTarget = { root: string; session: string; seat: string };
 
+/** Grace window after a daemon/watch restart before escalating an unreachable local lead to the
+ *  entity's main orchestrator (120 s: covers the measured channel/bus reconnect window). */
+export const POST_RESTART_LEAD_GRACE_MS = 120_000;
+
 export type SeatNoticeInput = {
   dir: string;
   root: string;
@@ -320,6 +324,9 @@ export type SeatNoticeInput = {
   /** The seat's last finished turn by its CLI's own events, where it reports them. */
   nativeTurn?(seat: string): { from: number; to: number } | null;
   now: number;
+  /** When this watch/daemon instance started, in ms; holds lead-unreachable escalation during
+   *  `POST_RESTART_LEAD_GRACE_MS` so reconnecting leads are not falsely escalated. */
+  restartedAt?: number;
   /** The seat's settle time in ms from the policy chain; null when the policy turns it off. */
   delayOf(seat: string): number | null;
   /** The start of the CLI process in the seat's pane, in ms, when the state records one. */
@@ -549,17 +556,27 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
   const reachedHeading = `Team ${input.project}: its lead ${input.lead === '' ? '(none named)' : input.lead} cannot be reached, so this comes to you.\n`;
   const keptHeading = `Team ${input.project}: its lead ${input.lead === '' ? '(none named)' : input.lead} has this waiting in its inbox and has not taken it, so this comes to you.\n`;
 
+  const inRestartGrace = input.restartedAt !== undefined && input.now >= input.restartedAt && input.now - input.restartedAt < POST_RESTART_LEAD_GRACE_MS;
+
   if (lines.length > 0) {
     const heading = lines.length === 1 ? '' : `${String(lines.length)} seats need a look:\n`;
     let ok = false;
     if (!leadDown) ok = await deliver(here, lines, heading);
-    let outbox: boolean | null = null;
-    if (!ok && viaMain !== null) ok = await deliver(viaMain, lines, reachedHeading);
-    else if (!ok) {
-      outbox = keep(lines, reachedHeading);
-      ok = outbox === true;
+    if (!ok && inRestartGrace) {
+      // Hold escalation to the main orchestrator while the local lead's channel/bus reconnects
+      // after a daemon restart; retry delivery to the local lead on the next watch pass.
+      input.log(`${input.lead || 'lead'}: holding escalation to main orchestrator during post-restart grace window`);
+      const graceEnd = input.restartedAt! + POST_RESTART_LEAD_GRACE_MS;
+      nextDue = nextDue === null ? graceEnd : Math.min(nextDue, graceEnd);
+    } else {
+      let outbox: boolean | null = null;
+      if (!ok && viaMain !== null) ok = await deliver(viaMain, lines, reachedHeading);
+      else if (!ok) {
+        outbox = keep(lines, reachedHeading);
+        ok = outbox === true;
+      }
+      settle(lines, ok, outbox === false ? 'the alarm outbox did not take it' : leadDown && viaMain === null ? 'its lead cannot be reached and no main orchestrator is named' : 'no route took it');
     }
-    settle(lines, ok, outbox === false ? 'the alarm outbox did not take it' : leadDown && viaMain === null ? 'its lead cannot be reached and no main orchestrator is named' : 'no route took it');
   }
   if (keptForLead.length > 0) {
     if (viaMain === null) {
