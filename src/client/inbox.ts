@@ -21,6 +21,7 @@
 // revocation and reissue. It does have to be in the canonical store.
 
 import { clientPaneGuard } from './pane-guard.ts';
+import { opsCover, type GeneralGrant } from './general-grant.ts';
 import { randomBytes, type KeyObject } from 'node:crypto';
 import { closeSync, fsyncSync, lstatSync, readdirSync, realpathSync } from 'node:fs';
 import { linkSync, mkdirSync, openSync, unlinkSync, writeSync } from '../host/guarded-fs.ts';
@@ -301,6 +302,7 @@ function refusedRow(id: string, payload: RecordPayload | null, why: string): Ref
 type ThreadRead =
   | { ok: true; kind: 'grant'; grant: ClientGrantRecord; root: RecordPayload }
   | { ok: true; kind: 'bundle'; grant: ClientUpGrantRecord; root: RecordPayload }
+  | { ok: true; kind: 'general'; grant: { grantId: string; clientId: string; raw: GeneralGrant }; root: RecordPayload }
   | { ok: false; why: string; payload: RecordPayload | null };
 
 /**
@@ -356,6 +358,15 @@ function threadOf(context: ScanContext, payload: RecordPayload): ThreadRead {
     }
     writerSeat = origin.grant.recipientSeat;
     writerId = origin.grant.recipientId;
+  } else if (origin.kind === 'general') {
+    if (!opsCover(origin.grant.raw.ops, 'send')) {
+      return { ok: false, why: `the thread's general grant ${grantId} does not cover send, so no thread root can name it`, payload };
+    }
+    if (payload.from_id === null) {
+      return { ok: false, why: 'the reply carries no from_id', payload };
+    }
+    writerSeat = payload.from;
+    writerId = payload.from_id;
   } else {
     if (!origin.grant.ops.includes('send')) {
       return { ok: false, why: `the thread's bundle grant ${grantId} does not carry send, so no thread root can name it`, payload };
@@ -408,7 +419,9 @@ function threadOf(context: ScanContext, payload: RecordPayload): ThreadRead {
   // are different signed records, and only the caller that read the fields knows which it read.
   return origin.kind === 'grant'
     ? { ok: true, kind: 'grant', grant: origin.grant, root }
-    : { ok: true, kind: 'bundle', grant: origin.grant, root };
+    : origin.kind === 'general'
+      ? { ok: true, kind: 'general', grant: origin.grant, root }
+      : { ok: true, kind: 'bundle', grant: origin.grant, root };
 }
 
 /**

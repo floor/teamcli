@@ -1077,7 +1077,7 @@ function prologue(io: Io, host: SendHost, seatName: string, first?: ResolvedTarg
     : { caller: internal, shown: internal, session: internalSessionOf(host, team) };
   const { caller } = judged;
   const who = logTag(caller);
-  const from = senderLabelOf(caller);
+  const from = io.general !== undefined ? `client:${io.general.clientId}` : senderLabelOf(caller);
   const resolved = first ?? resolveTarget(host.home, seatName, io, (session) => host.agents(session));
   // A settings record that exists and does not verify refuses the send: the address it may
   // stand for cannot be decided from a record the store disowns.
@@ -1144,7 +1144,7 @@ function homeless(io: Io, host: SendHost, seatName: string, first?: ResolvedTarg
     loaded,
     caller: judged.caller,
     who: logTag(judged.caller),
-    from: 'owner',
+    from: io.general !== undefined ? `client:${io.general.clientId}` : 'owner',
     standing: standingOf(dir, judged.session, judged.caller),
     hit: resolved,
   };
@@ -2168,7 +2168,10 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
     ...(receiving.ok ? { file: receiving.team } : {}),
     ...(host.projects ? { projectOfTeam: (id: string) => host.projects!.ofTeam(id) } : {}),
   });
-  body = `${senderHeader(admission.sender, admission.rule, naming)}\n${body}`;
+  const generalRule = "client: under the owner's general grant";
+  body = io.general !== undefined
+    ? `from client:${io.general.clientId} — admitted by: ${generalRule}\n\n${body}`
+    : `${senderHeader(admission.sender, admission.rule, naming)}\n${body}`;
   // A seat whose profile carries its rules in every brief has no standing session to keep
   // them: `rules: prepend` puts the same text a launch would deliver in front of each brief,
   // on every leg — the drop file, the socket frame and a compose seat's typed box all carry
@@ -2339,7 +2342,8 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   // E7b: the delivery era is decided once, here, and this exact payload is what is signed, staged,
   // carried by every leg and retried. A send that keeps no record (`messaging.store: none`) has no
   // stored copy to retry or acknowledge, so it stays on legacy delivery (unstamped).
-  const unstamped = recordOf(msgId, to, body, from, admission, host.now().toISOString(), subject === '' ? undefined : subject);
+  const fromClient = io.general !== undefined ? { client_id: io.general.clientId, grant_id: io.general.grantId } : undefined;
+  const unstamped = recordOf(msgId, to, body, from, admission, host.now().toISOString(), subject === '' ? undefined : subject, fromClient, io.general !== undefined ? generalRule : undefined);
   const record = store === 'none' ? unstamped : withSignedIdentity(stampedPayload(unstamped, host.home), host.home);
   if (!human && isStampedPayload(record) && claudeAdapterRoot(to.cli, to.root, host.home, declared?.webhook !== undefined)) {
     report.resendQueue = { root: to.root, dropDir, id: msgId };
@@ -4118,7 +4122,17 @@ export function senderIdOf(admission: Admission): string | null {
 /** The record a send transports, built once the message's body is final: the id is the record's
  *  name, the thread is the first message's id (its own, on a first message), and the rule that
  *  admitted the pair is written on it. */
-function recordOf(msgId: string, to: Aim, body: string, from: string, admission: Admission, at: string, subject?: string): RecordPayload {
+function recordOf(
+  msgId: string,
+  to: Aim,
+  body: string,
+  from: string,
+  admission: Admission,
+  at: string,
+  subject?: string,
+  fromClient?: { client_id: string; grant_id: string },
+  ruleOverride?: string,
+): RecordPayload {
   return {
     kind: 'message',
     id: msgId,
@@ -4129,10 +4143,11 @@ function recordOf(msgId: string, to: Aim, body: string, from: string, admission:
     at,
     body,
     from,
-    from_id: senderIdOf(admission),
-    rule: admission.ok ? admission.rule : 'unrecorded',
+    from_id: fromClient !== undefined ? null : senderIdOf(admission),
+    rule: ruleOverride ?? (admission.ok ? admission.rule : 'unrecorded'),
     thread: msgId,
     ...(subject === undefined ? {} : { subject }),
+    ...(fromClient === undefined ? {} : { from_client: fromClient }),
   };
 }
 
@@ -4706,7 +4721,7 @@ async function confirmRun(args: Args, io: Io, host: SendHost, json: boolean): Pr
   const judged = judgeCallerIn(io, dir, team);
   const { caller } = judged;
   const who = logTag(caller);
-  const from = senderLabelOf(caller);
+  const from = io.general !== undefined ? `client:${io.general.clientId}` : senderLabelOf(caller);
   const read = readPending(team.project, root, host.home, id, host.now());
   if (!read.ok) return refuse(io, dir, who, `${id}: the pending record cannot be read (${read.reason}); nothing was recorded`, host, report);
   if (read.record === null) return refuse(io, dir, who, `${id}: no pending native record holds that id; nothing was recorded`, host, report);
