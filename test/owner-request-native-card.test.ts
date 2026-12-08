@@ -291,7 +291,7 @@ describe('owner requests raise native Touch ID card first (#764)', () => {
       name: 'orchestrator',
       signing: { model: 'M', version: '1', role: 'orchestrator' },
       lab: 'test', cli: 'claude-code', launcher: null, launch: 'true',
-      reach: { team: 'cccccccccccc', seat: 'orchestrator', session: 'floor', pane: 'w1:p1', address: join(wGrant.dir, 'x.sock') },
+      reach: { team: 'cccccccccccc', seat: 'orchestrator', session: 'floor', pane: 'fixture-pane-1', address: join(wGrant.dir, 'x.sock') },
       mcp: [], skills: [], lifecycle: 'running', by: 'test',
     });
     writeFileSync(join(wGrant.home, '.config', 'team', 'teams.yaml'), `teams:\n  "cccccccccccc":\n    project: floor\n    project_id: null\n    entity: floor\n    session: floor\n    root: ${wGrant.repo}\n    roster:\n      - { agent: ${orch.id}, seat: orchestrator, role: orchestrator, leads: true }\n    lifecycle: running\n    provenance: { registered_by: test, registered_at: "2026-10-19T00:00:00.000Z", updated_at: "2026-10-19T00:00:00.000Z" }\n`);

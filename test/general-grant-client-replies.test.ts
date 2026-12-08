@@ -59,7 +59,7 @@ function makeWorld(label: string, now: Date = new Date()) {
     cli: 'claude-code',
     launcher: null,
     launch: 'true',
-    reach: { team: teamId, seat: 'lead', session: 'beta', pane: 'w1:p1', address: join(dir, 'lead.sock') },
+    reach: { team: teamId, seat: 'lead', session: 'beta', pane: 'fixture-pane-1', address: join(dir, 'lead.sock') },
     mcp: [],
     skills: [],
     lifecycle: 'running',
@@ -72,7 +72,7 @@ function makeWorld(label: string, now: Date = new Date()) {
     cli: 'claude-code',
     launcher: null,
     launch: 'true',
-    reach: { team: teamId, seat: 'worker', session: 'beta', pane: 'w1:p2', address: join(dir, 'worker.sock') },
+    reach: { team: teamId, seat: 'worker', session: 'beta', pane: 'fixture-pane-2', address: join(dir, 'worker.sock') },
     mcp: [],
     skills: [],
     lifecycle: 'running',
@@ -117,8 +117,8 @@ function makeWorld(label: string, now: Date = new Date()) {
       beta: {
         session: 'beta',
         seats: {
-          lead: { pane: 'w1:p1', workspace: 'ws1', start_cwd: repo, status: 'idle', agent: 'claude', cli: 'claude-code' },
-          worker: { pane: 'w1:p2', workspace: 'ws1', start_cwd: repo, status: 'idle', agent: 'claude', cli: 'claude-code' },
+          lead: { pane: 'fixture-pane-1', workspace: 'ws1', start_cwd: repo, status: 'idle', agent: 'claude', cli: 'claude-code' },
+          worker: { pane: 'fixture-pane-2', workspace: 'ws1', start_cwd: repo, status: 'idle', agent: 'claude', cli: 'claude-code' },
         },
       },
     },
@@ -173,7 +173,7 @@ describe('general-grant client replies (#766)', () => {
     expect(stored.record.payload.body).toContain('general grant');
 
     // Recipient seat (lead) replies "pong" — must succeed without owner-reply-to policy
-    const replyIo = testIo(w.repo, { kind: 'seat', name: 'lead', pane: 'w1:p1', session: 'beta' });
+    const replyIo = testIo(w.repo, { kind: 'seat', name: 'lead', pane: 'fixture-pane-1', session: 'beta' });
     replyIo.env = { HOME: w.home };
     const replyCode = await runReply([msgId, 'pong', '--json'], replyIo, { home: w.home, now: () => w.now, send: w.sendHost });
     expect(replyCode, replyIo.err).toBe(0);
@@ -191,13 +191,13 @@ describe('general-grant client replies (#766)', () => {
     expect(scanned.scan.shown[0]!.body).toContain('pong');
 
     // A non-recipient seat (worker) cannot reply to the client's thread
-    const wrongIo = testIo(w.repo, { kind: 'seat', name: 'worker', pane: 'w1:p2', session: 'beta' });
+    const wrongIo = testIo(w.repo, { kind: 'seat', name: 'worker', pane: 'fixture-pane-2', session: 'beta' });
     wrongIo.env = { HOME: w.home };
     const wrongCode = await runReply([msgId, 'hijack', '--json'], wrongIo, { home: w.home, now: () => w.now, send: w.sendHost });
     expect(wrongCode).toBe(1);
 
     // Recipient seat can also ack the record
-    const ackIo = testIo(w.repo, { kind: 'seat', name: 'lead', pane: 'w1:p1', session: 'beta' });
+    const ackIo = testIo(w.repo, { kind: 'seat', name: 'lead', pane: 'fixture-pane-1', session: 'beta' });
     ackIo.env = { HOME: w.home };
     const ackCode = await runAck([msgId, '--json'], ackIo, { home: w.home, now: () => w.now });
     expect(ackCode, ackIo.err).toBe(0);
@@ -216,7 +216,7 @@ describe('general-grant client replies (#766)', () => {
 
     // Advance past grant expiry (2 days later)
     const later = new Date(w.now.getTime() + 2 * 86_400_000);
-    const replyIo = testIo(w.repo, { kind: 'seat', name: 'lead', pane: 'w1:p1', session: 'beta' });
+    const replyIo = testIo(w.repo, { kind: 'seat', name: 'lead', pane: 'fixture-pane-1', session: 'beta' });
     replyIo.env = { HOME: w.home };
     const replyCode = await runReply([msgId, 'too-late', '--json'], replyIo, { home: w.home, now: () => later, send: w.sendHost });
     expect(replyCode).toBe(1);
@@ -239,7 +239,7 @@ describe('general-grant client replies (#766)', () => {
     const stored = readRecord(recordFile(recordDir(w.repo, 'beta', 'worker'), msgId), msgId);
     expect(stored.ok && stored.record !== null).toBe(true);
 
-    const replyIo = testIo(w.repo, { kind: 'seat', name: 'worker', pane: 'w1:p2', session: 'beta' });
+    const replyIo = testIo(w.repo, { kind: 'seat', name: 'worker', pane: 'fixture-pane-2', session: 'beta' });
     replyIo.env = { HOME: w.home };
     const replyCode = await runReply([msgId, 'done', '--json'], replyIo, { home: w.home, now: () => w.now, send: w.sendHost });
     expect(replyCode, replyIo.err).toBe(0);
