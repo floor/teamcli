@@ -246,7 +246,7 @@ export async function runAck(argv: string[], io: Io, host: AckHost): Promise<num
   if (origin !== null && acknowledged.from_client !== undefined && !origin.ok) {
     return refused(io, json, `the record's originating grant ${acknowledged.from_client.grant_id} does not verify in the canonical store: ${origin.why}; nothing was written`);
   }
-  if (origin !== null && origin.ok && origin.kind === 'grant') {
+  if (origin !== null && origin.ok && (origin.kind === 'grant' || origin.kind === 'general')) {
     if (me !== acknowledged.to) {
       return refused(io, json, `record ${resolvedId} was written by a client to ${acknowledged.to}; only ${acknowledged.to} acknowledges it; nothing was written`);
     }

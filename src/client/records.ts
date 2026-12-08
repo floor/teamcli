@@ -33,6 +33,7 @@ import { getAgent } from '../registry/agents.ts';
 import { readStoredTeamConfig, teamConfigRecordPath, TeamConfigStoreError } from '../registry/team-config-store.ts';
 import { isTeamId, readTeams, teamIdOf, teamIdOfRealPath, type TeamRecord } from '../registry/teams.ts';
 import { STATE_FILE } from '../state.ts';
+import { GENERAL_GRANT_ID, generalGrantPath, readGeneralGrant, type GeneralGrant } from './general-grant.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
 import { keyOf, keyState, signDomain, verifyDomain, type Json } from '../store/keys.ts';
 import { DAY_MS, GRANT_DURATION_DEFAULT_DAYS, endsAtMs } from './duration-policy.ts';
@@ -1232,10 +1233,17 @@ export function readClientGrant(home: string, grantId: string): ClientGrantRead 
 export type ClientThreadGrantRead =
   | { ok: true; kind: 'grant'; grant: ClientGrantRecord; signature: string }
   | { ok: true; kind: 'bundle'; grant: ClientUpGrantRecord; signature: string }
+  | { ok: true; kind: 'general'; grant: { grantId: string; clientId: string; raw: GeneralGrant } }
   | { ok: false; why: string };
 
-/** The verified origin grant of a client thread, plain or bundle, or the reason it is not one. */
-export function readClientThreadGrant(home: string, grantId: string): ClientThreadGrantRead {
+/** The verified origin grant of a client thread (plain, bundle, or general), or the reason it is not one. */
+export function readClientThreadGrant(home: string, grantId: string, now: Date = new Date(0)): ClientThreadGrantRead {
+  if (GENERAL_GRANT_ID.test(grantId)) {
+    const read = readGeneralGrant(home, generalGrantPath(home, grantId), now);
+    return read.ok
+      ? { ok: true, kind: 'general', grant: { grantId: read.grant.grant_id, clientId: read.grant.client_id, raw: read.grant } }
+      : read;
+  }
   if (!CLIENT_GRANT_ID_PATTERN.test(grantId)) return refusal(`"${grantId}" is not a client grant id`);
   const path = clientGrantPath(home, grantId);
   if (claimsBundleGrantFile(path)) {
