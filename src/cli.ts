@@ -121,7 +121,7 @@ Options:
 
 Every command but team client general-grant also takes --general <grant.json> --key <client.key>:
 a general grant the owner signed over every entity and covering the command runs it as the owner,
-with no terminal; a grant that lists entities is refused until 0.5.11. up, init and config read it
+with no terminal; a grant that lists entities is not supported in this release. up, init and config read it
 themselves, and refuse it beside the owner-seat options and on a form that reads no record (config
 keys, init --approval-modes); every other command is admitted here.
 
@@ -236,7 +236,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
   if (rest.includes('--help') || rest.includes('-h')) return printHelp(io, command.USAGE);
   // The general door (src/client/general-door.ts): `--general <grant.json> --key <client.key>` on
   // any command is verified here, once, for the op the line reaches; a grant that lists entities
-  // is refused until 0.5.11. up, init and config read it themselves, after this door has refused
+  // is refused, whatever it names. up, init and config read it themselves, after this door has refused
   // a scoped grant and a grant named beside their owner-seat options. An admitted run reaches the
   // command as the owner, with the two options taken off its line.
   // Loaded here, not at the top: a line the warm send host serves never needs it, and the

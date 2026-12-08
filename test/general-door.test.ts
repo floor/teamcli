@@ -134,7 +134,7 @@ test('an expired grant is refused', async () => {
   expect(ran.err).toContain('has expired');
 });
 
-test('a grant that lists entities is refused until 0.5.11, before anything runs', async () => {
+test('a grant that lists entities is refused as unsupported, before anything runs', async () => {
   const ran = await run(['status', '--general', grant(['*'], ['material']), '--key', a.path]);
   expect(ran.code).toBe(1);
   expect(ran.err).toContain(SCOPED_GRANT_REFUSAL);

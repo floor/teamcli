@@ -124,7 +124,7 @@ function scopedRefusal(result: Door): void {
 }
 
 test('the scoped-grant refusal is one sentence, word for word', () => {
-  expect(SCOPED_GRANT_REFUSAL).toBe('scoped general grants arrive in 0.5.11; use a wildcard grant or the owner path');
+  expect(SCOPED_GRANT_REFUSAL).toBe('a general grant that lists entities is not supported in this release; sign a wildcard grant only if the owner wants that wider scope');
 });
 
 // The door reads a line with the command's own valued options; the contract says which they are,

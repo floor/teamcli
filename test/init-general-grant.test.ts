@@ -91,7 +91,7 @@ test('a general grant without init is refused init.general-refused, nothing writ
   expect(existsSync(join(project, '.agents', 'team.yaml'))).toBe(false);
 });
 
-test('a grant that lists entities is refused until 0.5.11, with the one sentence and nothing written', async () => {
+test('a grant that lists entities is refused as unsupported, with the one sentence and nothing written', async () => {
   const g = grant(['material'], ['*']);
   const r = await run(['--general', g.path, '--key', g.key]);
   expect(r.code).toBe(1);
