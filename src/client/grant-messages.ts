@@ -114,6 +114,7 @@ const EN = {
   // An owner-signed grant of lifecycle ops to one placed seat (src/permissions/placed-seat-grant.ts):
   // the change line names the seat, its ops, its roots and the expiry; the scope names the entity.
   'card.what.team-placed-seat-grant': 'issue a placed-seat grant',
+  'card.what.team-envelope-sign': 'sign team envelopes for an entity',
   'card.scope.placed-seat-grant': 'Entity {team} · grants lifecycle operations to a placed seat',
   'card.scope.placed-seat-grant.machine': 'Entity {team} on {machine} · grants lifecycle operations to a placed seat',
   'card.scope.send-grant': 'This machine · lets one sender reach one receiver',

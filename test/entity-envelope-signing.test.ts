@@ -1,0 +1,249 @@
+// P1.3b: One owner card signs every team's Format 3 envelope across an entity.
+// Synthetic owner key store, fake card, and 3-team synthetic entity only; never touches any real store.
+import { afterEach, describe, expect, test } from 'bun:test';
+import { generateKeyPairSync, sign } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { approvalOf } from '../src/approve/approval.ts';
+import { approveOwnerAction } from '../src/client/owner-action.ts';
+import { registerOwnerSeat, type OwnerSeatKeyStore } from '../src/client/owner-seat.ts';
+import { runEnvelope } from '../src/commands/envelope.ts';
+import { validateTeamFile } from '../src/file/validate.ts';
+import { writePolicySet } from '../src/policy/sources.ts';
+import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
+import { keyOf } from '../src/store/keys.ts';
+import { approvalStanding, storePath, writeApproval } from '../src/store/store.ts';
+import { testIo } from './helpers.ts';
+
+const dirs: string[] = [];
+const NOW = new Date('2026-12-10T18:50:00Z');
+
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function makeTeamYaml(project: string, root: string, lobby: string, seatsLimit = 6): string {
+  return `format: 1
+project: ${project}
+entity: demo
+session: ${project}
+coordinator: lead
+operator: lead
+lobby: ${lobby}
+trust:
+  - ${root}
+  - ${lobby}
+limits:
+  seats: ${seatsLimit}
+  temporary: 2
+workspace:
+  mode: shared
+seats:
+  - name: lead
+    role: orchestrator
+    cli: claude-code
+    vendor: anthropic
+    model: Claude Opus
+    version: "5.5"
+    cwd: .
+    launch: claude --dangerously-skip-permissions
+  - name: builder-1
+    role: builder
+    cli: claude-code
+    vendor: anthropic
+    model: Claude Sonnet
+    version: "5.5"
+    cwd: .
+    launch: claude --model claude-sonnet-5-5 --dangerously-skip-permissions
+`;
+}
+
+function syntheticThreeTeamEntity() {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'entity-envelope-')));
+  dirs.push(base);
+  const home = join(base, 'home');
+  const lobby = join(home, 'lobby');
+  mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
+  mkdirSync(lobby, { mode: 0o700 });
+  keyOf(home);
+
+  // Synthetic owner-seat signer (never touches real Keychain/Touch ID)
+  const pair = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const publicKey = pair.publicKey.export({ type: 'spki', format: 'der' }).subarray(-65).toString('hex');
+  const ownerSeatStore: OwnerSeatKeyStore = {
+    name: 'synthetic-owner-key',
+    available: () => true,
+    create: () => ({ ok: true, publicKey }),
+    publicKey: () => ({ ok: true, publicKey }),
+    sign: (_label, payload) => ({ ok: true, signature: sign('sha256', payload, pair.privateKey).toString('hex') }),
+    pinSet: () => ({ ok: true }),
+    pinGet: () => ({ ok: false, why: 'fixture only' }),
+  };
+  expect(registerOwnerSeat(home, { team: 'demo', signer: 'test-key' }, ownerSeatStore, NOW).ok).toBe(true);
+  expect(writePolicySet(home, { level: 'entity', target: 'demo', name: 'owner-signers', value: ['test-key'] }, { now: NOW }).ok).toBe(true);
+
+  const makeTeam = (name: string, seatsLimit = 6) => {
+    const root = join(base, name);
+    mkdirSync(join(root, '.agents'), { recursive: true });
+    const yaml = makeTeamYaml(name, root, lobby, seatsLimit);
+    writeFileSync(join(root, '.agents', 'team.yaml'), yaml);
+    const parsed = validateTeamFile(yaml, { home, root });
+    if (!parsed.ok) throw new Error(parsed.errors.map((e) => e.message).join('; '));
+    upsertTeam(home, teamIdOf(root), {
+      root,
+      project: name,
+      session: name,
+      entity: 'demo',
+      lobby,
+      lifecycle: 'running',
+      roster: [],
+    });
+    return { name, root, yaml, team: parsed.team };
+  };
+
+  // Team 1: alpha — valid Format 2 approval
+  const alpha = makeTeam('alpha', 6);
+  writeApproval(storePath(alpha.name, alpha.root, home), { approval: approvalOf(alpha.team, alpha.root, NOW), file: alpha.yaml }, [], home, NOW);
+
+  // Team 2: beta — tampered/invalid approval signature
+  const beta = makeTeam('beta', 8);
+  const betaStore = storePath(beta.name, beta.root, home);
+  writeApproval(betaStore, { approval: approvalOf(beta.team, beta.root, NOW), file: beta.yaml }, [], home, NOW);
+  const betaRecPath = join(betaStore, 'approval.json');
+  const betaRaw = JSON.parse(readFileSync(betaRecPath, 'utf8')) as { ceilings: { seats: number } };
+  betaRaw.ceilings.seats = 99;
+  writeFileSync(betaRecPath, `${JSON.stringify(betaRaw, null, 2)}\n`);
+
+  // Team 3: gamma — unsigned (never approved)
+  const gamma = makeTeam('gamma', 4);
+
+  return { home, ownerSeatStore, alpha, beta, gamma };
+}
+
+describe('team envelope sign --entity (P1.3b)', () => {
+  test('dry-run lists all 3 teams, their standing, invalid reasons, protected seats, and limits without writing', async () => {
+    const { home, ownerSeatStore, alpha, beta, gamma } = syntheticThreeTeamEntity();
+    const io = testIo(alpha.root, { kind: 'seat', name: 'lead', pane: 'w1:p1', session: 'alpha' });
+    const code = await runEnvelope(['sign', '--entity', 'demo', '--dry-run'], io, {
+      home,
+      now: () => NOW,
+      ownerSeatStore,
+      present: false,
+    });
+    expect(code, io.err).toBe(0);
+    expect(io.out).toContain('alpha');
+    expect(io.out).toContain('beta');
+    expect(io.out).toContain('gamma');
+    expect(io.out).toContain('invalid');
+    expect(io.out).toContain('unsigned');
+    expect(io.out).toContain('changed after approval');
+    // Dry run wrote nothing
+    expect(approvalStanding(gamma.root, home).kind).toBe('none');
+    expect(approvalStanding(beta.root, home).kind).toBe('refused');
+  });
+
+  test('one owner card (--request -> approve -> --approval) signs all 3 teams as Format 3 and refuses replay', async () => {
+    const { home, ownerSeatStore, alpha, beta, gamma } = syntheticThreeTeamEntity();
+    const lead = { kind: 'seat' as const, name: 'lead', pane: 'w1:p1', session: 'alpha' };
+
+    const reqIo = testIo(alpha.root, lead);
+    expect(
+      await runEnvelope(['sign', '--entity', 'demo', '--request', '--json'], reqIo, {
+        home,
+        now: () => NOW,
+        ownerSeatStore,
+        present: false,
+      }),
+      reqIo.out + reqIo.err,
+    ).toBe(0);
+    const req = JSON.parse(reqIo.out) as { request_id: string; teams: number };
+    expect(req.teams).toBe(3);
+
+    // Unanswered approval must refuse
+    const unansIo = testIo(alpha.root, lead);
+    expect(
+      await runEnvelope(['sign', '--entity', 'demo', '--approval', req.request_id], unansIo, {
+        home,
+        now: () => NOW,
+        ownerSeatStore,
+        present: false,
+      }),
+    ).toBe(1);
+    expect(unansIo.err).toContain('has no owner-seat answer yet');
+
+    // Owner approves the single batch card
+    const approved = approveOwnerAction(home, req.request_id, 'yes', ownerSeatStore, NOW);
+    expect(approved.ok, approved.ok ? undefined : approved.why).toBe(true);
+
+    // Apply with --approval
+    const applyIo = testIo(alpha.root, lead);
+    expect(
+      await runEnvelope(['sign', '--entity', 'demo', '--approval', req.request_id, '--json'], applyIo, {
+        home,
+        now: () => NOW,
+        ownerSeatStore,
+        present: false,
+      }),
+      applyIo.out + applyIo.err,
+    ).toBe(0);
+
+    for (const t of [alpha, beta, gamma]) {
+      const st = approvalStanding(t.root, home);
+      expect(st.kind).toBe('verified');
+      if (st.kind === 'verified') expect(st.signedOver).toBe('envelope');
+    }
+
+    // Replay must refuse (single-use)
+    const replayIo = testIo(alpha.root, lead);
+    expect(
+      await runEnvelope(['sign', '--entity', 'demo', '--approval', req.request_id], replayIo, {
+        home,
+        now: () => NOW,
+        ownerSeatStore,
+        present: false,
+      }),
+    ).toBe(1);
+  });
+
+  test('a team whose envelope changed between --request and --approval is refused while unchanged teams still apply', async () => {
+    const { home, ownerSeatStore, alpha, beta, gamma } = syntheticThreeTeamEntity();
+    const lead = { kind: 'seat' as const, name: 'lead', pane: 'w1:p1', session: 'alpha' };
+
+    const reqIo = testIo(alpha.root, lead);
+    expect(
+      await runEnvelope(['sign', '--entity', 'demo', '--request', '--json'], reqIo, {
+        home,
+        now: () => NOW,
+        ownerSeatStore,
+        present: false,
+      }),
+      reqIo.out + reqIo.err,
+    ).toBe(0);
+    const req = JSON.parse(reqIo.out) as { request_id: string };
+    expect(approveOwnerAction(home, req.request_id, 'yes', ownerSeatStore, NOW).ok).toBe(true);
+
+    // Drift beta's owner-reserved limits after the owner signed the request
+    const driftedYaml = beta.yaml.replace('seats: 8', 'seats: 20');
+    writeFileSync(join(beta.root, '.agents', 'team.yaml'), driftedYaml);
+
+    const applyIo = testIo(alpha.root, lead);
+    const code = await runEnvelope(['sign', '--entity', 'demo', '--approval', req.request_id, '--json'], applyIo, {
+      home,
+      now: () => NOW,
+      ownerSeatStore,
+      present: false,
+    });
+    expect(code).toBe(1);
+    const report = JSON.parse(applyIo.out) as { signed: string[]; refused: { team: string; why: string }[] };
+    expect(report.signed).toEqual(['alpha', 'gamma']);
+    expect(report.refused).toHaveLength(1);
+    expect(report.refused[0]?.team).toBe('beta');
+    expect(report.refused[0]?.why).toContain('changed');
+
+    // alpha and gamma are now verified Format 3; beta stays refused
+    expect(approvalStanding(alpha.root, home).kind).toBe('verified');
+    expect(approvalStanding(gamma.root, home).kind).toBe('verified');
+    expect(approvalStanding(beta.root, home).kind).toBe('refused');
+  });
+});
