@@ -2,15 +2,19 @@
 // `<lobby>/<seat>` folder created before workspace creation, never the shared lobby root
 // and never a nonexistent folder that would make the terminal host fall back to $HOME.
 import { afterEach, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runReload, type ReloadSources } from '../src/commands/reload.ts';
+import { runRestart, type RestartSources } from '../src/commands/restart.ts';
 import { readTeamConfig } from '../src/file/team-config.ts';
 import { executePlan, type Host } from '../src/launch/execute.ts';
 import { upPlan, type Step, type UpSeat } from '../src/launch/plan.ts';
 import { channelLaunchFallback, channelLobbyFolder } from '../src/mcp/launch-config.ts';
 import type { SecretStore } from '../src/secrets/store.ts';
+import { emptySession, updateState } from '../src/state.ts';
 import { seatStart } from '../src/worktree/place.ts';
+import { CLAUDE_IDLE, testIo } from './helpers.ts';
 
 const FLAG = '--dangerously-load-development-channels';
 const SESSION = 'synthetic-session';
@@ -257,4 +261,123 @@ test('shipped claude-code provider launcher for deepseek keeps its own lobby sub
   expect(launch.channel).toBeDefined();
   expect(launch.command).toContain(FLAG);
   expect(launch.command).toContain('ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic');
+});
+
+test('restart verifies the lobby and refuses an unsafe lobby before stopping or creating a workspace', async () => {
+  const w = syntheticWorld();
+  const dir = join(w.root, '.agents');
+  // World-writable lobby: restart must verify the lobby and refuse before touching anything.
+  chmodSync(w.lobby, 0o777);
+
+  const now = new Date('2026-12-10T19:30:00Z');
+  updateState(dir, (s) => {
+    const sess = s.sessions[SESSION] ?? emptySession();
+    sess.seats['ds-legacy'] = {
+      stage: 'ready', pane: 'pane-1', workspace: 'ws-1',
+      cli: 'claude-code',
+      start_cwd: join(w.lobby, 'ds-legacy'),
+      model: 'DeepSeek Flash', version: '4.0',
+    };
+    s.sessions[SESSION] = sess;
+  });
+
+  let created = 0;
+  let closed = 0;
+  const io = testIo(w.root, { kind: 'owner' });
+  const sources: RestartSources = {
+    home: w.home,
+    now: () => now,
+    standing: () => ({ kind: 'none' }),
+    sessionRunning: () => true,
+    sessionState: () => 'running',
+    alive: () => true,
+    status: () => 'idle',
+    screen: () => ({ kind: 'idle' as const }),
+    screenText: () => CLAUDE_IDLE,
+    foreground: () => ['claude'],
+    agents: () => [{ name: 'ds-legacy', agent: 'claude', pane: 'pane-1', workspace: 'ws-1', cwd: join(w.lobby, 'ds-legacy'), status: 'idle' }],
+    workspaces: () => [{ id: 'ws-1', label: 'ds-legacy' }],
+    doctor: {
+      onPath: () => true,
+      home: w.home,
+      version: () => '2.0.0',
+      loggedIn: () => true,
+      herdrVersion: () => '0.5.0',
+      sessionRunning: () => true,
+      now: () => now,
+    },
+    upLaunch: {
+      startServer: () => true,
+      sessionUp: () => true,
+      sessionState: () => null,
+      createWorkspace: () => { created += 1; return { pane: 'pane-2', workspace: 'ws-2' }; },
+      paneRun: () => true,
+      renameAgent: () => true,
+      closeWorkspace: () => { closed += 1; return true; },
+      stopSession: () => true,
+      kill: () => true,
+      agentPanes: () => [],
+      agents: () => [],
+      paneText: () => CLAUDE_IDLE,
+      foreground: () => ['claude'],
+      sleep: async () => {},
+      now: () => now,
+    },
+  };
+  const code = await runRestart(['ds-legacy', '--dry-run'], io, sources);
+  expect(code, io.err + io.out).toBe(1);
+  expect(created).toBe(0);
+  expect(closed).toBe(0);
+  expect(io.err + io.out).toMatch(/lobby/i);
+});
+
+test('reload places a fallback seat in its own verified <lobby>/<seat> folder and refuses an unsafe lobby', async () => {
+  const w = syntheticWorld();
+  const dir = join(w.root, '.agents');
+  chmodSync(w.lobby, 0o777);
+
+  const now = new Date('2026-12-10T19:30:00Z');
+  updateState(dir, (s) => {
+    const sess = s.sessions[SESSION] ?? emptySession();
+    sess.seats['ds-legacy'] = {
+      stage: 'ready', pane: 'pane-1', workspace: 'ws-1',
+      cli: 'claude-code',
+      start_cwd: join(w.lobby, 'ds-legacy'),
+      launched: { shell: 1001, cli: [1002] },
+      model: 'Old Model', version: '1.0',
+    };
+    s.sessions[SESSION] = sess;
+  });
+
+  let created = 0;
+  let closed = 0;
+  const io = testIo(w.root, { kind: 'owner' });
+  const sources: ReloadSources = {
+    home: w.home,
+    now: () => now,
+    standing: () => ({ kind: 'none' }),
+    authCommand: () => ({ ok: true, status: 0, stdout: 'logged in', stderr: '' }),
+    launch: {
+      startServer: () => true,
+      sessionUp: () => true,
+      sessionState: () => null,
+      createWorkspace: () => { created += 1; return { pane: 'pane-2', workspace: 'ws-2' }; },
+      paneRun: () => true,
+      renameAgent: () => true,
+      closeWorkspace: () => { closed += 1; return true; },
+      stopSession: () => true,
+      kill: () => true,
+      agentPanes: () => [],
+      agents: () => [{ name: 'ds-legacy', agent: 'claude', pane: 'pane-1', workspace: 'ws-1', cwd: join(w.lobby, 'ds-legacy'), status: 'idle' }],
+      paneText: () => CLAUDE_IDLE,
+      foreground: () => ['claude'],
+      sleep: async () => {},
+      now: () => now,
+    },
+  };
+  const code = await runReload(['ds-legacy'], io, sources);
+  expect(code, io.err + io.out).toBe(1);
+  expect(created).toBe(0);
+  expect(closed).toBe(0);
+  expect(io.err + io.out).toMatch(/lobby/i);
 });

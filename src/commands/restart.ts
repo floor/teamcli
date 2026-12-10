@@ -42,7 +42,11 @@ import { launchTeamFile, placedProblems } from '../file/load.ts';
 import { teamTextTarget } from '../file/team-text.ts';
 import { readTeamConfig, type ReadTeamConfigOptions } from '../file/team-config.ts';
 import { channelLaunchEnabled } from '../mcp/channel.ts';
-import { channelLaunchFallback, claudeChannelSeat } from '../mcp/launch-config.ts';
+import { channelLaunchFallback, channelLobbyFolder, claudeChannelSeat } from '../mcp/launch-config.ts';
+import { isMigratedTrust } from '../file/paths.ts';
+import type { LobbyRefusal, LobbySeen } from '../lobby/gate.ts';
+import { recheckLaunchLobby, verifyLaunchLobby } from '../lobby/launch-gate.ts';
+import { lobbyOf } from '../lobby/recorded.ts';
 import { isMainOrchestrator } from '../send/main-pane-fallback.ts';
 import { readLaunchedTeam, readTeamText, readTeamTextTarget, teamPlace, writeTeamText } from '../file/team-text.ts';
 import { clearStopped, hasSeat, markStopped } from '../file/lines.ts';
@@ -1290,9 +1294,30 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
   for (const problem of placedProblems(team, root, home, undefined, session)) {
     return { kind: 'not-ready', message: problem.message };
   }
-  const start = seatStart({ ...team, session }, next, root, home, undefined, worktreeOf(recordedSession, next.name)?.path, recordedSession);
+  const migrated = isMigratedTrust(team.trust);
+  const teamLobby = lobbyOf(home, root, { ...team, session });
+  let verifiedLobby: string | undefined;
+  let lobbySeen: LobbySeen | undefined;
+  if (migrated) {
+    const gate = verifyLaunchLobby(home, { create: false, lobby: teamLobby });
+    if (!gate.ok) return { kind: 'not-ready', message: gate.text };
+    if ('path' in gate) {
+      verifiedLobby = gate.path;
+      lobbySeen = { path: gate.path, dev: gate.dev, ino: gate.ino, files: gate.files };
+    }
+  }
+  let start = seatStart({ ...team, session }, next, root, home, verifiedLobby, worktreeOf(recordedSession, next.name)?.path, recordedSession);
   if ('problem' in start) {
     return { kind: 'not-ready', message: start.problem };
+  }
+  if (start.lobby === true && migrated && !input.dry) {
+    const gate = verifyLaunchLobby(home, { create: true, lobby: teamLobby });
+    if (!gate.ok) return { kind: 'not-ready', message: gate.text };
+    if ('path' in gate) {
+      verifiedLobby = gate.path;
+      lobbySeen = { path: gate.path, dev: gate.dev, ino: gate.ino, files: gate.files };
+      start = { cwd: channelLobbyFolder(gate.path, next), lobby: true };
+    }
   }
   const doctorTeam = { ...team, seats: [next] };
   for (const finding of doctorFindings(doctorTeam, root, dir, session, sources.doctor, [], standing, team, [], [], input.rulesOrigin ?? 'file')) {
@@ -2105,6 +2130,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       teamFile: path,
       startCwd: planSeat.cwd,
       inLobby: planSeat.lobby === true,
+      confirmLobby: () => (lobbySeen ? recheckLaunchLobby(home, lobbySeen, { lobby: teamLobby }) : null),
       records,
       bindings,
       allowCodexFolderTrust: input.allowCodexFolderTrust === true,
@@ -3043,6 +3069,7 @@ function hostOf(input: {
   teamFile: string;
   startCwd: string;
   inLobby: boolean;
+  confirmLobby?: () => LobbyRefusal | null;
   records: Progress;
   bindings: ReturnType<typeof provisionalBindings>;
   allowCodexFolderTrust?: boolean;
@@ -3063,7 +3090,7 @@ function hostOf(input: {
     startServer: launch.startServer,
     sessionUp: launch.sessionUp,
     createWorkspace: launch.createWorkspace,
-    confirmLobby: () => null,
+    confirmLobby: input.confirmLobby ?? (() => null),
     paneRun: launch.paneRun,
     ...(launch.seatLaunch === undefined ? {} : { seatLaunch: launch.seatLaunch }),
     ...(launch.grokProcesses === undefined ? {} : { grokProcesses: launch.grokProcesses }),

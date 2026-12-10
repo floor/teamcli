@@ -90,7 +90,11 @@ import { armManagedRestore } from '../launch/managed-restore.ts';
 import { processStartOf } from '../watch/pane.ts';
 import type { Launch } from './up.ts';
 import { registerInbox } from '../mcp/register.ts';
+import { isMigratedTrust } from '../file/paths.ts';
+import type { LobbySeen } from '../lobby/gate.ts';
+import { recheckLaunchLobby, verifyLaunchLobby } from '../lobby/launch-gate.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
+import { channelLobbyFolder } from '../mcp/launch-config.ts';
 import { ownStartFolderProblem, placedStartFolders, seatStart } from '../worktree/place.ts';
 
 export const USAGE = `Usage: team reload <seat> [--file <path>] [--json]
@@ -691,14 +695,40 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
 
     const placement = readState(dir).sessions[session];
     const tree = worktreeOf(placement, seat.name);
-    // Profile-writing seats use the same own-folder placement as up/add/restart. Refuse
-    // before the brief or hook writes, and before closing the seat's existing workspace.
-    const start = seat.cli === 'grok' || seat.cli === 'cursor'
-      ? seatStart({ ...team, session }, seat, root, home ?? homedir(), undefined, tree?.path, placement)
-      : { cwd: seat.cwd };
+    // Every seat uses the same verified lobby and own-folder placement as up/add/restart.
+    // Refuse before the brief or hook writes, and before closing the seat's existing workspace.
+    const effectiveHome = home ?? homedir();
+    const migrated = isMigratedTrust(team.trust);
+    const teamLobby = lobbyOf(effectiveHome, root, { ...team, session });
+    let verifiedLobby: string | undefined;
+    let lobbySeen: LobbySeen | undefined;
+    if (migrated) {
+      const gate = verifyLaunchLobby(effectiveHome, { create: false, lobby: teamLobby });
+      if (!gate.ok) {
+        refuse(io, json, 'reload', { id: 'reload.start', message: gate.text, repair: null });
+        return 1; // exit: reload.start
+      }
+      if ('path' in gate) {
+        verifiedLobby = gate.path;
+        lobbySeen = { path: gate.path, dev: gate.dev, ino: gate.ino, files: gate.files };
+      }
+    }
+    let start = seatStart({ ...team, session }, seat, root, effectiveHome, verifiedLobby, tree?.path, placement);
     if ('problem' in start) {
       refuse(io, json, 'reload', { id: 'reload.start', message: start.problem, repair: null });
       return 1; // exit: reload.start
+    }
+    if (start.lobby === true && migrated) {
+      const gate = verifyLaunchLobby(effectiveHome, { create: true, lobby: teamLobby });
+      if (!gate.ok) {
+        refuse(io, json, 'reload', { id: 'reload.start', message: gate.text, repair: null });
+        return 1; // exit: reload.start
+      }
+      if ('path' in gate) {
+        verifiedLobby = gate.path;
+        lobbySeen = { path: gate.path, dev: gate.dev, ino: gate.ino, files: gate.files };
+        start = { cwd: channelLobbyFolder(gate.path, seat), lobby: true };
+      }
     }
     const login = relaunchLoginProblem({ seat, team, root, home: home ?? homedir() }, sources.authCommand);
     if (login !== null) {
@@ -715,6 +745,7 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
       launch: seat.launch,
       ...(isShippedLauncher(seat.launcher) ? launcherFieldsOf(seat) : {}),
       cwd: start.cwd,
+      ...(start.lobby ? { lobby: true as const } : {}),
       ...(tree === undefined ? {} : { worktree: tree.path }),
       label: workspaceLabel(seat),
       displayAgent: displayAgent(seat),
@@ -815,6 +846,7 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
       agentStatus: (current, pane) => launch.agentStatus?.(current, pane) ?? null,
       agentPanes: (current) => launch.agentPanes(current),
       createWorkspace: (current, cwd, label) => launch.createWorkspace(current, cwd, label),
+      confirmLobby: () => (lobbySeen ? recheckLaunchLobby(effectiveHome, lobbySeen, { lobby: teamLobby }) : null),
       paneRun: (current, pane, command, once) => launch.paneRun(current, pane, command, once),
       ...(launch.seatLaunch === undefined ? {} : { seatLaunch: launch.seatLaunch }),
       ...(launch.grokProcesses === undefined ? {} : { grokProcesses: launch.grokProcesses }),
