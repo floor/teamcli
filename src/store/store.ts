@@ -4,7 +4,7 @@ import { mkdirSync, renameSync, writeFileSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import type { Fingerprints } from '../approve/fingerprint.ts';
-import { canonicalRecord, teamRecordOf } from '../file/canonical-record.ts';
+import { canonicalRecord, teamEnvelopeOf, teamRecordOf } from '../file/canonical-record.ts';
 import { validateTeamFile } from '../file/validate.ts';
 import { readStoredTeamConfig } from '../registry/team-config-store.ts';
 import { teamIdOf } from '../registry/teams.ts';
@@ -32,7 +32,7 @@ export interface Ceilings {
 }
 
 export interface Approval {
-  format: 1 | 2;
+  format: 1 | 2 | 3;
   approvedAt: string;
   /** The project root the approval is for. */
   root: string;
@@ -229,10 +229,24 @@ export type Standing =
  * `text`: the stored file text, the form approvals written before the canonical record were
  * signed over; still verified (same key, its own domain), never written again.
  */
-export type SignedOver = 'record' | 'text';
+export type SignedOver = 'record' | 'text' | 'envelope';
 
 /** The domain of a signature over the canonical team record. `team-approval-v1` stays the text form's. */
 export const RECORD_DOMAIN = 'team-approval-v2\n';
+
+/** The domain of a Format 3 signature over the owner-signed team envelope (`team-envelope-c14n-v1`). */
+export const ENVELOPE_DOMAIN = 'team-approval-v3-envelope\n';
+
+/** The canonical team envelope of a stored copy's text, or null when invalid. */
+export function approvedEnvelopeOf(file: string, options: { home?: string; lead?: string; root?: string } = {}): string | null {
+  try {
+    const checked = validateTeamFile(file, { home: options.home, lead: options.lead, root: options.root });
+    if (!checked.ok) return null;
+    return canonicalRecord(teamEnvelopeOf(checked.team as unknown as Record<string, unknown> & { seats: object[] }));
+  } catch {
+    return null;
+  }
+}
 
 /**
  * The canonical team record of a stored copy's text, or null when the text does not validate
@@ -381,16 +395,23 @@ export function approvalStanding(root: string, home: string = homedir()): Standi
   let valid: boolean;
   let signedOver: SignedOver = 'record';
   try {
-    // The canonical record first: what this version signs. The stored text must still parse to
-    // the record that was signed, read with the lead the approval pinned rather than the live
-    // default chain; a copy that does not validate verifies as nothing here.
-    const canonical = approvedRecordOf(record.file, { home, root, ...(record.approval.lead !== undefined ? { lead: record.approval.lead } : {}) });
-    valid = canonical !== null && verifyDomain(RECORD_DOMAIN, recordPayloadOf(record.approval, canonical, generation), signature, key.key);
-    if (!valid) {
-      // Compatibility: a record signed over the file text before the canonical record existed.
-      // Same key, its own domain; anything else still refuses.
-      valid = verifyPayload(payloadOf(record.approval, record.file, generation), signature, key.key);
-      signedOver = 'text';
+    const opts = { home, root, ...(record.approval.lead !== undefined ? { lead: record.approval.lead } : {}) };
+    if (record.approval.format === 3) {
+      const envelope = approvedEnvelopeOf(record.file, opts);
+      valid = envelope !== null && verifyDomain(ENVELOPE_DOMAIN, recordPayloadOf(record.approval, envelope, generation), signature, key.key);
+      signedOver = 'envelope';
+    } else {
+      // The canonical record first: what format 2 signs. The stored text must still parse to
+      // the record that was signed, read with the lead the approval pinned rather than the live
+      // default chain; a copy that does not validate verifies as nothing here.
+      const canonical = approvedRecordOf(record.file, opts);
+      valid = canonical !== null && verifyDomain(RECORD_DOMAIN, recordPayloadOf(record.approval, canonical, generation), signature, key.key);
+      if (!valid) {
+        // Compatibility: a record signed over the file text before the canonical record existed.
+        // Same key, its own domain; anything else still refuses.
+        valid = verifyPayload(payloadOf(record.approval, record.file, generation), signature, key.key);
+        signedOver = 'text';
+      }
     }
   } catch {
     // Belt and braces: the shape check below already refuses what the canonical
@@ -484,12 +505,12 @@ function countProblem(value: unknown, field: string): string | null {
 export function shapeProblem(record: unknown): string | null {
   if (record === null || typeof record !== 'object' || Array.isArray(record)) return 'the record is not an object';
   const flat = record as Record<string, unknown>;
-  if (flat.format !== 1 && flat.format !== 2) return `"format" is neither 1 nor 2`;
+  if (flat.format !== 1 && flat.format !== 2 && flat.format !== 3) return `"format" is neither 1, 2 nor 3`;
   if (flat.format === 1 && (flat.signature !== undefined || flat.generation !== undefined)) {
     return 'the record says format 1 but carries a signature';
   }
   const allowed = ['format', 'approvedAt', 'root', 'fingerprints', 'ceilings', 'file', 'checks', 'overrides'];
-  if (flat.format === 2) allowed.push('generation', 'signature', 'actor', 'lead');
+  if (flat.format === 2 || flat.format === 3) allowed.push('generation', 'signature', 'actor', 'lead');
   for (const key of Object.keys(flat)) {
     if (!allowed.includes(key)) return `the record carries a field this version does not know ("${key}")`;
   }
@@ -498,7 +519,7 @@ export function shapeProblem(record: unknown): string | null {
   for (const key of ['approvedAt', 'root', 'file']) {
     if (typeof flat[key] !== 'string') return `"${key}" is not a string`;
   }
-  if (flat.format === 2) {
+  if (flat.format === 2 || flat.format === 3) {
     if (flat.generation === undefined) return 'the record has no "generation"';
     if (typeof flat.generation !== 'number' || !Number.isInteger(flat.generation) || flat.generation < 1) return `"generation" is not a positive integer`;
     if (flat.generation > SAFE_GENERATION) return '"generation" is beyond the safe integer range';
@@ -649,12 +670,16 @@ function writeApprovalLocked(
   now: Date,
 ): number {
   const key = keyOf(home);
-  // Signed over the canonical team record, never the text: a file whose keys are reordered
-  // signs the same bytes. A text with no canonical record is not signed at all.
-  const canonical = approvedRecordOf(record.file, { home, root: record.approval.root, ...(record.approval.lead !== undefined ? { lead: record.approval.lead } : {}) });
+  const opts = { home, root: record.approval.root, ...(record.approval.lead !== undefined ? { lead: record.approval.lead } : {}) };
+  const isEnvelope = record.approval.format === 3;
+  const canonical = isEnvelope ? approvedEnvelopeOf(record.file, opts) : approvedRecordOf(record.file, opts);
   if (canonical === null) throw new Error('the copy to approve is not a team record; nothing signed');
   const generation = bumpGeneration(record.approval.root, home, now);
-  const signature = signDomain(RECORD_DOMAIN, recordPayloadOf(record.approval, canonical, generation), key);
+  const signature = signDomain(
+    isEnvelope ? ENVELOPE_DOMAIN : RECORD_DOMAIN,
+    recordPayloadOf(record.approval, canonical, generation),
+    key,
+  );
   mkdirSync(store, { recursive: true, mode: 0o700 });
   writeAtomic(join(store, LEDGER), `${JSON.stringify(mergeLedger(readLedger(store), seats), null, 2)}\n`);
   writeAtomic(join(store, APPROVAL), `${JSON.stringify({ ...record.approval, file: record.file, generation, signature }, null, 2)}\n`);

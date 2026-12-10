@@ -5,6 +5,7 @@ import type { TeamFile } from '../file/types.ts';
 import { defaultBudgets, defaultWatch, validateTeamFile } from '../file/validate.ts';
 import {
   approvalStanding,
+  approvedEnvelopeOf,
   LEGACY_LINE,
   storePath,
   withApprovalLock,
@@ -14,6 +15,7 @@ import {
   type Ceilings,
   type Standing,
 } from '../store/store.ts';
+import { canonicalRecord, teamEnvelopeOf } from '../file/canonical-record.ts';
 import { applyTempo, type Tempo } from '../file/sections/tempo.ts';
 import { parseYaml } from '../yaml.ts';
 import { compare, describe, fingerprints, legacyLabelDigests, legacySeatDigests, legacyWatchDigests, OWNER_SECTIONS, type Fingerprints } from './fingerprint.ts';
@@ -45,6 +47,42 @@ export function approvalOf(
     checks,
     ...(actor !== undefined ? { actor } : {}),
   };
+}
+
+/** Approval Format 3: signs only the owner-reserved team envelope (`team-envelope-c14n-v1`),
+ *  so lead-managed non-orchestrator seat edits stay inside the verified envelope. */
+export function envelopeApprovalOf(
+  team: TeamFile,
+  root: string,
+  now: Date = new Date(),
+  checks: Record<string, ApprovedCheck> = {},
+  actor?: string,
+): Approval {
+  return {
+    ...approvalOf(team, root, now, checks, actor),
+    format: 3,
+  };
+}
+
+/** Whether `liveTeam`'s owner-reserved envelope matches a verified Format 3 approval byte-for-byte. */
+export function envelopeMatchesStanding(
+  standing: Standing,
+  liveTeam: TeamFile,
+  home: string = homedir(),
+): boolean {
+  if (standing.kind !== 'verified' || standing.record.approval.format !== 3) return false;
+  const approved = approvedEnvelopeOf(standing.record.file, {
+    home,
+    root: standing.record.approval.root,
+    ...(standing.record.approval.lead !== undefined ? { lead: standing.record.approval.lead } : {}),
+  });
+  if (approved === null) return false;
+  try {
+    const live = canonicalRecord(teamEnvelopeOf(liveTeam as unknown as Record<string, unknown> & { seats: object[] }));
+    return live === approved;
+  } catch {
+    return false;
+  }
 }
 
 /** A standing that is not `verified`: no record, a legacy one, or one the verification refused. */
