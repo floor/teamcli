@@ -126,7 +126,7 @@ describe('GitHub App installation token minting (fake GitHub server)', () => {
   let server: ReturnType<typeof Bun.serve>;
   let apiBase: string;
   let lastPostBody: unknown = null;
-  let mode: 'ok' | '401' | '404' | '429' | '500' = 'ok';
+  let mode: 'ok' | '401' | '403-perm' | '403-primary' | '403-secondary' | '404' | '422' | '429' | '500' = 'ok';
 
   beforeAll(() => {
     server = Bun.serve({
@@ -136,12 +136,28 @@ describe('GitHub App installation token minting (fake GitHub server)', () => {
         const url = new URL(req.url);
         if (url.pathname === '/repos/floor/material/installation' && req.method === 'GET') {
           if (mode === '401') return new Response('Unauthorized', { status: 401 });
+          if (mode === '403-perm') return Response.json({ message: 'Resource not accessible by integration' }, { status: 403 });
+          if (mode === '403-primary') {
+            return Response.json(
+              { message: 'API rate limit exceeded' },
+              { status: 403, headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1765383600' } },
+            );
+          }
+          if (mode === '403-secondary') {
+            return Response.json(
+              { message: 'You have exceeded a secondary rate limit.' },
+              { status: 403, headers: { 'retry-after': '60' } },
+            );
+          }
           if (mode === '404') return new Response('Not Found', { status: 404 });
           if (mode === '429') return new Response('Rate limited', { status: 429, headers: { 'x-ratelimit-reset': '1765383600' } });
           if (mode === '500') return new Response('Server error', { status: 500 });
           return Response.json({ id: 777111 });
         }
         if (url.pathname === '/app/installations/777111/access_tokens' && req.method === 'POST') {
+          if (mode === '422') {
+            return Response.json({ message: 'The permissions requested are not granted to this installation.' }, { status: 422 });
+          }
           lastPostBody = await req.json();
           return Response.json(
             { token: 'ghs_testSyntheticToken123456', expires_at: '2026-12-10T18:00:00Z' },
@@ -235,6 +251,56 @@ describe('GitHub App installation token minting (fake GitHub server)', () => {
     });
     expect(serverErr.ok).toBe(false);
     if (!serverErr.ok) expect(serverErr.why).toContain('unreachable');
+
+    mode = '403-perm';
+    const permErr = await mintInstallationToken({
+      config: { appId: '424242', keychain: 'floor-app-key', secret: 'GITHUB_APP_PRIVATE_KEY', apiBase },
+      store: fakeStore(TEST_PEM),
+      owner: 'floor',
+      repo: 'material',
+      role: 'lead',
+    });
+    expect(permErr.ok).toBe(false);
+    if (!permErr.ok) {
+      expect(permErr.why).toContain('permission');
+      expect(permErr.why).not.toContain('rate-limited');
+    }
+
+    mode = '403-primary';
+    const primaryLim = await mintInstallationToken({
+      config: { appId: '424242', keychain: 'floor-app-key', secret: 'GITHUB_APP_PRIVATE_KEY', apiBase },
+      store: fakeStore(TEST_PEM),
+      owner: 'floor',
+      repo: 'material',
+      role: 'lead',
+    });
+    expect(primaryLim.ok).toBe(false);
+    if (!primaryLim.ok) expect(primaryLim.why).toContain('rate-limited');
+
+    mode = '403-secondary';
+    const secondaryLim = await mintInstallationToken({
+      config: { appId: '424242', keychain: 'floor-app-key', secret: 'GITHUB_APP_PRIVATE_KEY', apiBase },
+      store: fakeStore(TEST_PEM),
+      owner: 'floor',
+      repo: 'material',
+      role: 'lead',
+    });
+    expect(secondaryLim.ok).toBe(false);
+    if (!secondaryLim.ok) expect(secondaryLim.why).toContain('rate-limited');
+
+    mode = '422';
+    const unprocessable = await mintInstallationToken({
+      config: { appId: '424242', keychain: 'floor-app-key', secret: 'GITHUB_APP_PRIVATE_KEY', apiBase },
+      store: fakeStore(TEST_PEM),
+      owner: 'floor',
+      repo: 'material',
+      role: 'lead',
+    });
+    expect(unprocessable.ok).toBe(false);
+    if (!unprocessable.ok) {
+      expect(unprocessable.why).toContain('422');
+      expect(unprocessable.why).not.toContain('unreachable');
+    }
   });
 
   test('accepts a single-line base64-encoded PEM that passes darwin keyOf and mints a valid token', async () => {

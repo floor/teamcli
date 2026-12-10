@@ -31,6 +31,47 @@ export type MintTokenResult =
     }
   | { ok: false; why: string };
 
+/** Classifies non-OK GitHub REST API responses per GitHub's documented status/header rules:
+ *  - 401: authentication rejected
+ *  - 404: installation/repository not found
+ *  - 429 or 403 with `x-ratelimit-remaining: 0`, `retry-after`, or rate-limit body message: rate-limited
+ *  - 403 without rate-limit indicators: permission denied
+ *  - 422: unprocessable/rejected permissions or repository request (not unreachable) */
+async function classifyGitHubError(res: Response, notFoundText: string): Promise<string> {
+  if (res.status === 401) {
+    return 'GitHub App token mint failed: authentication rejected (HTTP 401)';
+  }
+  if (res.status === 404) {
+    return notFoundText;
+  }
+  if (res.status === 429) {
+    const retryAfter = res.headers.get('retry-after');
+    const reset = res.headers.get('x-ratelimit-reset');
+    const detail = retryAfter ? ` (retry after ${retryAfter}s)` : reset ? ` (resets at ${reset})` : '';
+    return `GitHub App token mint rate-limited${detail}`;
+  }
+  if (res.status === 403) {
+    const remaining = res.headers.get('x-ratelimit-remaining');
+    const retryAfter = res.headers.get('retry-after');
+    const reset = res.headers.get('x-ratelimit-reset');
+    let bodyMessage = '';
+    try {
+      const parsed = await res.json() as { message?: unknown };
+      if (typeof parsed.message === 'string') bodyMessage = parsed.message;
+    } catch { /* non-JSON body */ }
+    const isRateLimit = remaining === '0' || retryAfter !== null || /rate limit/i.test(bodyMessage);
+    if (isRateLimit) {
+      const detail = retryAfter ? ` (retry after ${retryAfter}s)` : reset ? ` (resets at ${reset})` : '';
+      return `GitHub App token mint rate-limited${detail}`;
+    }
+    return 'GitHub App token mint failed: permission denied (HTTP 403)';
+  }
+  if (res.status === 422) {
+    return 'GitHub App token mint rejected: requested permissions or repository not permitted (HTTP 422)';
+  }
+  return `GitHub App token mint failed: GitHub API unreachable (HTTP ${res.status})`;
+}
+
 /** Mints a 1-hour GitHub App installation token down-scoped to a single repository and role.
  *  Fails closed with a single plain line on any error; never leaks keys, JWTs, or tokens. */
 export async function mintInstallationToken(input: MintTokenInput): Promise<MintTokenResult> {
@@ -80,18 +121,8 @@ export async function mintInstallationToken(input: MintTokenInput): Promise<Mint
   } catch {
     return { ok: false, why: 'GitHub App token mint failed: GitHub API unreachable' };
   }
-  if (installRes.status === 401) {
-    return { ok: false, why: 'GitHub App token mint failed: authentication rejected (HTTP 401)' };
-  }
-  if (installRes.status === 404) {
-    return { ok: false, why: `GitHub App is not installed on ${fullRepo}` };
-  }
-  if (installRes.status === 403 || installRes.status === 429) {
-    const reset = installRes.headers.get('x-ratelimit-reset');
-    return { ok: false, why: `GitHub App token mint rate-limited${reset ? ` (resets at ${reset})` : ''}` };
-  }
   if (!installRes.ok) {
-    return { ok: false, why: `GitHub App token mint failed: GitHub API unreachable (HTTP ${installRes.status})` };
+    return { ok: false, why: await classifyGitHubError(installRes, `GitHub App is not installed on ${fullRepo}`) };
   }
 
   let installationId: number;
@@ -120,15 +151,8 @@ export async function mintInstallationToken(input: MintTokenInput): Promise<Mint
   } catch {
     return { ok: false, why: 'GitHub App token mint failed: GitHub API unreachable' };
   }
-  if (tokenRes.status === 401) {
-    return { ok: false, why: 'GitHub App token mint failed: authentication rejected (HTTP 401)' };
-  }
-  if (tokenRes.status === 403 || tokenRes.status === 429) {
-    const reset = tokenRes.headers.get('x-ratelimit-reset');
-    return { ok: false, why: `GitHub App token mint rate-limited${reset ? ` (resets at ${reset})` : ''}` };
-  }
   if (tokenRes.status !== 201) {
-    return { ok: false, why: `GitHub App token mint failed: GitHub API unreachable (HTTP ${tokenRes.status})` };
+    return { ok: false, why: await classifyGitHubError(tokenRes, `GitHub App installation not found for ${fullRepo}`) };
   }
 
   try {
