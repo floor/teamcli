@@ -488,8 +488,8 @@ function parseActionsCommands(raw: unknown): ActionsCommand[] | null {
 }
 
 /** The narrow `gh api` writes a team's lead may perform on the project's own GitHub repository.
- *  The release default is both; a lower level may only drop entries down to `[]`. */
-export const LEAD_GITHUB_WRITES = ['issue-status', 'milestones'] as const;
+ *  The release default is all three; a lower level may only drop entries down to `[]`. */
+export const LEAD_GITHUB_WRITES = ['issue-status', 'issue-close', 'milestones'] as const;
 
 export type LeadGithubWrite = (typeof LEAD_GITHUB_WRITES)[number];
 

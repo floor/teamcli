@@ -740,7 +740,8 @@ const GH_READ_WORKFLOW = new Set(['list', 'view']);
 const GITHUB_REPO_PATTERN = /^[a-z0-9][a-z0-9._-]{0,99}\/[a-z0-9][a-z0-9._-]{0,99}$/;
 const ISSUE_STATUS_PATH = /^repos\/([^/]+)\/([^/]+)\/issues\/([1-9][0-9]*)$/;
 const MILESTONES_PATH = /^repos\/([^/]+)\/([^/]+)\/milestones$/;
-const ISSUE_STATUS_FIELDS = new Set(['status']);
+const ISSUE_STATE_VALUES = new Set(['open', 'closed']);
+const ISSUE_STATE_REASON_VALUES = new Set(['duplicate', 'not_planned', 'completed', 'reopened']);
 const MILESTONE_FIELDS = new Set(['title', 'description', 'due_on', 'state']);
 
 function isMethodOverrideHeader(header: string): boolean {
@@ -775,15 +776,15 @@ function leadGithubWriteAllowed(
   const path = rawPath.startsWith('/') ? rawPath.slice(1) : rawPath;
 
   let match: RegExpExecArray | null = null;
-  let allowedFields: ReadonlySet<string>;
+  let kind: 'issue' | 'milestones';
   if (method === 'PATCH') {
-    if (!leadWrites.writes.includes('issue-status')) return false;
+    if (!leadWrites.writes.includes('issue-status') && !leadWrites.writes.includes('issue-close')) return false;
     match = ISSUE_STATUS_PATH.exec(path);
-    allowedFields = ISSUE_STATUS_FIELDS;
+    kind = 'issue';
   } else if (method === 'POST') {
     if (!leadWrites.writes.includes('milestones')) return false;
     match = MILESTONES_PATH.exec(path);
-    allowedFields = MILESTONE_FIELDS;
+    kind = 'milestones';
   } else {
     return false;
   }
@@ -798,12 +799,25 @@ function leadGithubWriteAllowed(
   if (`${resolvedOwner}/${resolvedRepo}` !== ownRepo) return false;
 
   if (api.fields.length === 0) return false;
+  const allowStatus = leadWrites.writes.includes('issue-status');
+  const allowClose = leadWrites.writes.includes('issue-close');
   for (const body of api.fields) {
     const eq = body.indexOf('=');
     if (eq <= 0) return false;
     const key = body.slice(0, eq);
     const val = body.slice(eq + 1);
-    if (val.startsWith('@') || !allowedFields.has(key)) return false;
+    if (val.startsWith('@')) return false;
+    if (kind === 'milestones') {
+      if (!MILESTONE_FIELDS.has(key)) return false;
+    } else if (key === 'status') {
+      if (!allowStatus) return false;
+    } else if (key === 'state') {
+      if (!allowClose || !ISSUE_STATE_VALUES.has(val)) return false;
+    } else if (key === 'state_reason') {
+      if (!allowClose || !ISSUE_STATE_REASON_VALUES.has(val)) return false;
+    } else {
+      return false;
+    }
   }
   return true;
 }
