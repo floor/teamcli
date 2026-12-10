@@ -20,7 +20,7 @@ const KEYCHAIN_RETRY_TIMEOUT_MS = 15_000;
 
 /** A bound on what the lookup may print before it is cut off: a key is a short ASCII string. */
 const STDOUT_CAP = 4096;
-/** Higher cap for multi-line PEM keys (macOS `security -w` hex-encodes items containing newlines). */
+/** Higher cap for multi-line PEM private keys. */
 const MULTILINE_STDOUT_CAP = 16384;
 
 /** The system tool and its words, as one argv. */
@@ -58,8 +58,8 @@ export function keyOf(stdout: string): KeyResult {
   return { ok: true, key };
 }
 
-/** Multi-line printable ASCII secret (such as a pasted PEM private key, or hex-encoded PEM from
- *  `security -w`): strips one trailing line feed and allows spaces, CR, LF, and 0x21..0x7e. */
+/** Multi-line printable ASCII secret (such as a pasted PEM private key): strips one trailing
+ *  line feed and allows spaces, CR, LF, and 0x21..0x7e. */
 export function multilineKeyOf(stdout: string): KeyResult {
   const key = stdout.endsWith('\n') ? stdout.slice(0, -1) : stdout;
   if (key.trim().length === 0) return { ok: false, reason: 'the lookup printed nothing' };

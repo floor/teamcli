@@ -2,37 +2,28 @@
 import { createSign } from 'node:crypto';
 
 const APP_ID_PATTERN = /^[1-9][0-9]*$/;
-const PEM_HEADER = /^-----BEGIN (?:RSA )?PRIVATE KEY-----/m;
-const PEM_BLOCK = /^(-----BEGIN (?:RSA )?PRIVATE KEY-----)([\sA-Za-z0-9+/=]+)(-----END (?:RSA )?PRIVATE KEY-----)$/;
+const PEM_BLOCK = /^-----BEGIN (RSA )?PRIVATE KEY-----([\sA-Za-z0-9+/=]+)-----END \1PRIVATE KEY-----$/;
 const BASE64_SINGLE_LINE = /^[A-Za-z0-9+/]+=*$/;
-const HEX_EVEN = /^(?:[0-9a-fA-F]{2})+$/;
 
 function normalizePem(text: string): string | null {
   const trimmed = text.trim();
   const block = PEM_BLOCK.exec(trimmed);
-  if (block) {
-    const body = block[2]!.replace(/\s+/g, '');
-    if (body.length >= 64 && BASE64_SINGLE_LINE.test(body)) {
-      return `${block[1]}\n${body.replace(/.{1,64}/g, '$&\n')}${block[3]}`;
-    }
-  }
-  return PEM_HEADER.test(trimmed) ? trimmed : null;
+  if (!block) return null;
+  const label = block[1] ?? '';
+  const body = block[2]!.replace(/\s+/g, '');
+  if (body.length < 64 || !BASE64_SINGLE_LINE.test(body)) return null;
+  return `-----BEGIN ${label}PRIVATE KEY-----\n${body.replace(/.{1,64}/g, '$&\n')}-----END ${label}PRIVATE KEY-----`;
 }
 
-/** Accepts a GitHub-downloaded PEM as-is (raw multi-line, space-collapsed from a single-line
- *  GUI password box, hex-encoded as macOS `security -w` prints multi-line Keychain items, or
- *  single-line base64-encoded PEM). Decodes strictly in memory. */
+/** Accepts a complete PEM private-key block (raw multi-line, space-collapsed, or single-line
+ *  base64-encoded PEM) and returns a strictly normalized PEM, or null on any other input.
+ *  Decodes strictly in memory. */
 export function decodeAppPrivateKey(rawKey: string): string | null {
   const trimmed = rawKey.trim();
   const direct = normalizePem(trimmed);
   if (direct !== null) return direct;
-  if (HEX_EVEN.test(trimmed) && trimmed.length >= 128) {
-    const fromHex = normalizePem(Buffer.from(trimmed, 'hex').toString('utf8'));
-    if (fromHex !== null) return fromHex;
-  }
   if (BASE64_SINGLE_LINE.test(trimmed) && trimmed.length >= 64) {
-    const fromB64 = normalizePem(Buffer.from(trimmed, 'base64').toString('utf8'));
-    if (fromB64 !== null) return fromB64;
+    return normalizePem(Buffer.from(trimmed, 'base64').toString('utf8'));
   }
   return null;
 }

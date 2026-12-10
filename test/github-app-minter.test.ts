@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readGitHubAppConfig, parseGithubOrigin } from '../src/github-app/config.ts';
-import { signAppJwt } from '../src/github-app/jwt.ts';
+import { decodeAppPrivateKey, signAppJwt } from '../src/github-app/jwt.ts';
 import { rolePermissions, resolveSeatAppRole } from '../src/github-app/roles.ts';
 import { mintInstallationToken } from '../src/github-app/mint.ts';
 import { readSeatHostsToken, removeSeatHostsDir, seatGhConfigDir, writeSeatHostsFile } from '../src/github-app/hosts.ts';
@@ -50,6 +50,22 @@ describe('GitHub App JWT signing', () => {
     } catch (err) {
       expect((err as Error).message).not.toContain('SECRET_LEAK_SENTINEL_12345');
     }
+  });
+
+  test('decodeAppPrivateKey strictly requires a complete PEM block with matching END and rejects malformed inputs', () => {
+    const headerOnly = '-----BEGIN PRIVATE KEY-----';
+    const noEnd = `-----BEGIN RSA PRIVATE KEY-----\n${'A'.repeat(128)}`;
+    const shortBody = '-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----';
+    const nonBase64Body = `-----BEGIN PRIVATE KEY-----\n${'!@#$'.repeat(32)}\n-----END PRIVATE KEY-----`;
+    const extraBefore = `noise line\n${TEST_PEM}`;
+    const extraAfter = `${TEST_PEM}\ntrailing noise`;
+    const mismatchedEnd = `-----BEGIN RSA PRIVATE KEY-----\n${'A'.repeat(128)}\n-----END PRIVATE KEY-----`;
+    const b64HeaderOnly = Buffer.from(`${headerOnly}\n${'padding-not-a-block'.repeat(4)}`, 'utf8').toString('base64');
+
+    for (const bad of [headerOnly, noEnd, shortBody, nonBase64Body, extraBefore, extraAfter, mismatchedEnd, b64HeaderOnly]) {
+      expect(decodeAppPrivateKey(bad), `expected null for ${JSON.stringify(bad.slice(0, 48))}`).toBeNull();
+    }
+    expect(decodeAppPrivateKey(TEST_PEM)).not.toBeNull();
   });
 });
 
@@ -326,11 +342,10 @@ describe('GitHub App installation token minting (fake GitHub server)', () => {
     expect(minted.permissions.contents).toBe('write');
   });
 
-  test('accepts raw multi-line PEM, macOS security -w hex-encoded PEM, and space-collapsed PEM via darwinSecretStore without terminal encoding', async () => {
+  test('accepts raw multi-line PEM and space-collapsed PEM via darwinSecretStore without terminal encoding', async () => {
     mode = 'ok';
-    const hexPem = Buffer.from(TEST_PEM, 'utf8').toString('hex');
     const spaceCollapsedPem = TEST_PEM.trim().replace(/\r?\n+/g, ' ');
-    for (const rawOutput of [`${TEST_PEM}\n`, `${hexPem}\n`, `${spaceCollapsedPem}\n`]) {
+    for (const rawOutput of [`${TEST_PEM}\n`, `${spaceCollapsedPem}\n`]) {
       const store = darwinSecretStore({
         runner: async () => ({ ok: true, stdout: rawOutput }),
         probe: () => 0,
