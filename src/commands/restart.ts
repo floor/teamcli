@@ -7,7 +7,7 @@ import { isLeadSeat } from '../file/sections/lead.ts';
 import { liveLaunchProcesses, liveSeatLaunchLine } from '../launch/shell-launch.ts';
 import { evictHerdrAgentList, evictHerdrPaneProcessInfo, type PaneProcesses } from '../herdr.ts';
 import { claudeTokenSeats } from '../settings/claude-auth-policy.ts';
-import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { chmodSync, mkdirSync, unlinkSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
@@ -1317,6 +1317,16 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       verifiedLobby = gate.path;
       lobbySeen = { path: gate.path, dev: gate.dev, ino: gate.ino, files: gate.files };
       start = { cwd: channelLobbyFolder(gate.path, next), lobby: true };
+      try {
+        const info = lstatSync(start.cwd);
+        if (!info.isDirectory() || info.isSymbolicLink()) {
+          return { kind: 'not-ready', message: `${next.name}: its lobby folder is not a real directory` };
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          return { kind: 'not-ready', message: `${next.name}: its lobby folder could not be verified` };
+        }
+      }
     }
   }
   const doctorTeam = { ...team, seats: [next] };

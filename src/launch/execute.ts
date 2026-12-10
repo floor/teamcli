@@ -2,7 +2,7 @@ import { namedLaunchDialog, signInStop } from './named-dialog.ts';
 import { mkdirSync, writeFileSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
 import { dirname } from 'node:path';
-import { realpathSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
 import { ownedCodexFolder, type CodexFolderProof, type FolderStamp } from './codex-folder.ts';
 import { PANE_RUN_PROMPT_WAIT_MS, SIDEBAR_TTL_CAP_MS, type AgentRenameResult, type ConfigReload, type HerdrAgent, type PaneProcesses, type SidebarApply } from '../herdr.ts';
 
@@ -1868,9 +1868,35 @@ export async function executePlan(
           if (proof) codexFolders.set(op.seat, proof);
         }
         if (op.seat && op.lobby && (op.channel === undefined || channelAside.has(op.seat))) {
+          let folderError: string | null = null;
           try {
             mkdirSync(op.cwd, { recursive: true, mode: 0o700 });
-          } catch { /* confirmLobby and createWorkspace report an inaccessible folder */ }
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+              folderError = 'its lobby folder could not be created';
+            }
+          }
+          if (folderError === null) {
+            try {
+              const info = lstatSync(op.cwd);
+              if (!info.isDirectory() || info.isSymbolicLink()) {
+                folderError = 'its lobby folder is not a real directory';
+              } else {
+                const parentReal = realpathSync(dirname(op.cwd));
+                const selfReal = realpathSync(op.cwd);
+                if (dirname(selfReal) !== parentReal) {
+                  folderError = 'its lobby folder resolves outside the lobby';
+                }
+              }
+            } catch {
+              folderError = 'its lobby folder could not be verified as a directory';
+            }
+          }
+          if (folderError !== null) {
+            dropped.add(op.seat);
+            final(op.seat, { kind: 'left out', reason: folderError });
+            break;
+          }
         }
         if (op.lobby && host.confirmLobby) {
           // The last look at the starting folder, with nothing between it and the create. The

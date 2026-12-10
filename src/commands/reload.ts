@@ -1,5 +1,6 @@
 import { linuxGrokProcesses } from '../launch/linux-grok.ts';
 import { liveLaunchProcesses, liveSeatLaunchLine } from '../launch/shell-launch.ts';
+import { lstatSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { claudeTokenSeats } from '../settings/claude-auth-policy.ts';
 import { dirname, join, resolve } from 'node:path';
@@ -728,6 +729,18 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
         verifiedLobby = gate.path;
         lobbySeen = { path: gate.path, dev: gate.dev, ino: gate.ino, files: gate.files };
         start = { cwd: channelLobbyFolder(gate.path, seat), lobby: true };
+        try {
+          const info = lstatSync(start.cwd);
+          if (!info.isDirectory() || info.isSymbolicLink()) {
+            refuse(io, json, 'reload', { id: 'reload.start', message: `${seat.name}: its lobby folder is not a real directory`, repair: null });
+            return 1; // exit: reload.start
+          }
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+            refuse(io, json, 'reload', { id: 'reload.start', message: `${seat.name}: its lobby folder could not be verified`, repair: null });
+            return 1; // exit: reload.start
+          }
+        }
       }
     }
     const login = relaunchLoginProblem({ seat, team, root, home: home ?? homedir() }, sources.authCommand);
