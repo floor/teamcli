@@ -83,4 +83,23 @@ describe('GitHub App launch env injection (#775)', () => {
       rmSync(home, { recursive: true, force: true });
     }
   });
+
+  test('blanks all four GitHub token env vars (including enterprise) so git_identity PAT never overrides GH_CONFIG_DIR', () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), 'gh-app-launch-env-')));
+    try {
+      const entityDir = join(home, '.config', 'team', 'entities', 'floor');
+      mkdirSync(entityDir, { recursive: true, mode: 0o700 });
+      writeFileSync(join(entityDir, 'identity.yaml'), 'github_app:\n  app_id: 424242\n  keychain: floor-app-key\n', { mode: 0o600 });
+      const res = githubAppLaunchEnv(home, 'material', 'lead-1', fakeTeam());
+      expect(res.kind).toBe('ok');
+      if (res.kind !== 'ok') return;
+      expect(res.envWords).toContain('GH_TOKEN=');
+      expect(res.envWords).toContain('GITHUB_TOKEN=');
+      expect(res.envWords).toContain('GH_ENTERPRISE_TOKEN=');
+      expect(res.envWords).toContain('GITHUB_ENTERPRISE_TOKEN=');
+      expect(res.envWords.some((w) => w.startsWith('GH_CONFIG_DIR='))).toBe(true);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
 });

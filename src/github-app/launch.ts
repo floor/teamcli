@@ -40,6 +40,8 @@ export function githubAppLaunchEnv(
     envWords: [
       'GH_TOKEN=',
       'GITHUB_TOKEN=',
+      'GH_ENTERPRISE_TOKEN=',
+      'GITHUB_ENTERPRISE_TOKEN=',
       `GH_CONFIG_DIR=${dirWord}`,
       'GIT_TERMINAL_PROMPT=0',
       'GIT_CONFIG_COUNT=3',

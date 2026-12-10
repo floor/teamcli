@@ -9,6 +9,7 @@ import { signAppJwt } from '../src/github-app/jwt.ts';
 import { rolePermissions, resolveSeatAppRole } from '../src/github-app/roles.ts';
 import { mintInstallationToken } from '../src/github-app/mint.ts';
 import { readSeatHostsToken, removeSeatHostsDir, seatGhConfigDir, writeSeatHostsFile } from '../src/github-app/hosts.ts';
+import { keyOf } from '../src/secrets/store-darwin.ts';
 import type { SecretStore } from '../src/secrets/store.ts';
 import type { TeamFile } from '../src/file/types.ts';
 
@@ -231,6 +232,28 @@ describe('GitHub App installation token minting (fake GitHub server)', () => {
     });
     expect(serverErr.ok).toBe(false);
     if (!serverErr.ok) expect(serverErr.why).toContain('unreachable');
+  });
+
+  test('accepts a single-line base64-encoded PEM that passes darwin keyOf and mints a valid token', async () => {
+    mode = 'ok';
+    const b64Pem = Buffer.from(TEST_PEM, 'utf8').toString('base64');
+    // Multi-line PEM is rejected by darwin keyOf; single-line base64 passes keyOf (0x21-0x7e, <=4096B).
+    expect(keyOf(TEST_PEM).ok).toBe(false);
+    const checked = keyOf(`${b64Pem}\n`);
+    expect(checked.ok).toBe(true);
+    if (!checked.ok) return;
+
+    const minted = await mintInstallationToken({
+      config: { appId: '424242', keychain: 'floor-app-key', secret: 'GITHUB_APP_PRIVATE_KEY', apiBase },
+      store: fakeStore(checked.key),
+      owner: 'floor',
+      repo: 'material',
+      role: 'builder',
+    });
+    expect(minted.ok).toBe(true);
+    if (!minted.ok) return;
+    expect(minted.token).toBe('ghs_testSyntheticToken123456');
+    expect(minted.permissions.contents).toBe('write');
   });
 });
 

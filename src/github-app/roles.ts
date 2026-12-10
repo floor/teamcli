@@ -14,7 +14,12 @@ export type GitHubAppPermissions = {
   checks: 'read';
 };
 
-/** Exact least-privilege repository permissions per seat role (design v3 §2.4). */
+/** Exact least-privilege repository permissions per seat role (design v3 §2.4).
+ *  Note: GitHub has no `contents` permission that allows pushing a branch without also
+ *  permitting API merges (`PUT /repos/{owner}/{repo}/pulls/{pull_number}/merge`), so
+ *  `builder` (`contents: write`) can merge via the REST API; the local command guard
+ *  (`gh pr merge`) remains the local net. Likewise `reviewer` (`pull_requests: write`)
+ *  is the minimum level for PR comments and also permits creating/editing pull requests. */
 const ROLE_PERMISSIONS: Record<AppRole, GitHubAppPermissions> = {
   lead: {
     metadata: 'read',
