@@ -2,7 +2,7 @@
 // argument forms, path tricks, and flag spellings the base tests do not pin.
 // Pure guard level: `refusedByGuard` with a synthetic LeadGithubWriteContext.
 import { describe, expect, test } from 'bun:test';
-import { refusedByGuard, type LeadGithubWriteContext } from '../src/launch/command-guard.ts';
+import { refusedByGuard, type GuardRule, type LeadGithubWriteContext } from '../src/launch/command-guard.ts';
 import { ACTIONS_COMMANDS_DEFAULT, LEAD_GITHUB_WRITES_DEFAULT } from '../src/policy/types.ts';
 
 const lead: LeadGithubWriteContext = {
@@ -11,7 +11,7 @@ const lead: LeadGithubWriteContext = {
   placeholderAllowed: true,
 };
 
-const denied = (cmd: string, rule: string = 'github-actions') => {
+const denied = (cmd: string, rule: GuardRule = 'github-actions') => {
   expect(refusedByGuard(cmd, ACTIONS_COMMANDS_DEFAULT, lead)?.rule, cmd).toBe(rule);
 };
 const allowed = (cmd: string) => {
