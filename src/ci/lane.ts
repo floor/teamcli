@@ -25,13 +25,17 @@ export type LaneSelectorConfig =
       laneEnv?: Partial<Record<'fast' | 'core', Record<string, string>>>;
       changedFilesEnv?: string;
       changedFilesMode?: 'file' | 'names';
+      commandTemplate?: string;
       timeoutMs?: number;
     };
 export type LanePickSelector = (input: {
   next: string;
   head: string;
   lane: keyof LaneRules['lanes'];
-}) => Promise<{ ok: true; picks: string[] } | { ok: false; problem: string }>;
+}) => Promise<
+  | { ok: true; picks: string[]; exactCommands?: boolean }
+  | { ok: false; problem: string }
+>;
 export type LaneRules = {
   repository: string;
   bases: string[];
@@ -106,12 +110,48 @@ function parseSelectorConfig(raw: unknown): LaneSelectorConfig | null | undefine
     if (obj.changedFilesMode !== 'file' && obj.changedFilesMode !== 'names') return null;
     out.changedFilesMode = obj.changedFilesMode;
   }
+  if (obj.commandTemplate !== undefined) {
+    if (typeof obj.commandTemplate !== 'string' || !obj.commandTemplate.includes('{pick}')
+      || obj.commandTemplate.trim() === '' || /[\r\n]/.test(obj.commandTemplate)) return null;
+    out.commandTemplate = obj.commandTemplate;
+  }
   if (obj.timeoutMs !== undefined) {
     if (typeof obj.timeoutMs !== 'number' || !Number.isSafeInteger(obj.timeoutMs)
       || obj.timeoutMs < 1 || obj.timeoutMs > MAX_SELECTOR_TIMEOUT_MS) return null;
     out.timeoutMs = obj.timeoutMs;
   }
   return out;
+}
+
+function normalizeCommand(command: string): string {
+  const trimmed = command.trim().replace(/^`+|`+$/g, '').trim();
+  return trimmed.replace(/\s+/g, ' ');
+}
+
+/** Parses stdout from a project's CI check selector. Supports JSON `{ commands: [...] }` (exact
+ *  expected commands), JSON array / `{ picks|checks }` (check IDs), or newline-separated check
+ *  tokens. Returns null if empty or unparseable (fail closed). */
+export function parseSelectorOutput(stdout: string): { items: string[]; exactCommands: boolean } | null {
+  const trimmed = stdout.trim();
+  if (trimmed === '') return null;
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as { commands?: unknown };
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.commands !== undefined) {
+        if (!Array.isArray(parsed.commands) || parsed.commands.length === 0) return null;
+        const cmds: string[] = [];
+        for (const item of parsed.commands) {
+          if (typeof item !== 'string') return null;
+          const norm = normalizeCommand(item);
+          if (norm === '' || /[\r\n]/.test(norm)) return null;
+          cmds.push(norm);
+        }
+        return { items: [...new Set(cmds)], exactCommands: true };
+      }
+    } catch { return null; }
+  }
+  const picks = parseSelectorPicks(stdout);
+  return picks === null ? null : { items: picks, exactCommands: false };
 }
 
 /** Parses stdout from a project's CI check selector (JSON array, JSON `{picks|checks}`, or
@@ -143,9 +183,16 @@ export function parseSelectorPicks(stdout: string): string[] | null {
   return [...new Set(lines)];
 }
 
-function commandNamesPick(command: string, pick: string): boolean {
-  const tokens = command.split(/[\s`'"]+/).filter((token) => token !== '');
-  return tokens.includes(pick);
+const EXACT_RUNNERS = new Set(['bun run', 'bun', 'npm run', 'pnpm run', 'yarn']);
+
+function commandCoversPick(command: string, pick: string, exactCommand: boolean): boolean {
+  const norm = normalizeCommand(command);
+  if (exactCommand) return norm === normalizeCommand(pick);
+  if (norm === pick) return true;
+  for (const runner of EXACT_RUNNERS) {
+    if (norm === `${runner} ${pick}`) return true;
+  }
+  return false;
 }
 
 export function parseLaneRules(text: string): LaneRules | null {
@@ -317,7 +364,14 @@ export async function lanePullProblems(
   const selected = await selectPicks({ next: info.gateBase, head: info.head, lane: info.lane });
   if (!selected.ok) return [selected.problem];
   if (selected.picks.length === 0) return ['the pick selector printed nothing parseable'];
-  const missing = selected.picks.filter((pick) => !info.passingCommands.some((cmd) => commandNamesPick(cmd, pick)));
+  const template = rules.selector.commandTemplate;
+  const exactCommand = selected.exactCommands === true || template !== undefined;
+  const expected = selected.exactCommands === true
+    ? selected.picks
+    : template !== undefined
+      ? selected.picks.map((pick) => normalizeCommand(template.replaceAll('{pick}', pick)))
+      : selected.picks;
+  const missing = expected.filter((item) => !info.passingCommands.some((cmd) => commandCoversPick(cmd, item, exactCommand)));
   return missing.length === 0 ? [] : [`the gate log is missing passing rows for selector picks: ${missing.join(', ')}`];
 }
 

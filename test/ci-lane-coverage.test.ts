@@ -172,6 +172,11 @@ test('parseLaneRules validates selector config and explicit opt-out', () => {
     command: ['bun'],
     changedFilesMode: 'names',
   });
+  expect(parseLaneRules(baseRules({ command: ['bun'], commandTemplate: 'bun run {pick}' }))?.selector).toEqual({
+    command: ['bun'],
+    commandTemplate: 'bun run {pick}',
+  });
+  expect(parseLaneRules(baseRules({ command: ['bun'], commandTemplate: 'bun run fixed' }))).toBeNull();
   expect(parseLaneRules(baseRules({ command: ['bun'], changedFilesMode: 'invalid' }))).toBeNull();
   expect(parseLaneRules(baseRules({ command: [] }))).toBeNull();
   expect(parseLaneRules(baseRules({ command: ['bun'], timeoutMs: 0 }))).toBeNull();
@@ -354,4 +359,75 @@ test('supports changedFilesMode file (default, removes temp file after) and name
   try {
     expect(await ciLaneMergeGate(namesMode.input)).toBeNull();
   } finally { namesMode.cleanup(); }
+});
+
+test('refuses negating flags, argument-value mentions, and empty diffs; enforces exact commandTemplate / commands', async () => {
+  const script = `console.log(JSON.stringify(['button-profile:check']));`;
+
+  // Attack 1: --exclude button-profile:check must NOT cover button-profile:check
+  const excludeAttack = setupSyntheticProject({
+    scriptBody: script,
+    selector: { command: [process.execPath, 'fake-selector.ts'] },
+    rows: ['| static | bun run checks --exclude button-profile:check | pass | 10 |'],
+  });
+  try {
+    expect(await ciLaneMergeGate(excludeAttack.input)).toContain('button-profile:check');
+  } finally { excludeAttack.cleanup(); }
+
+  // Attack 2: pick named only as an argument value must NOT cover it
+  const argAttack = setupSyntheticProject({
+    scriptBody: script,
+    selector: { command: [process.execPath, 'fake-selector.ts'] },
+    rows: ['| static | bun run other --target button-profile:check | pass | 10 |'],
+  });
+  try {
+    expect(await ciLaneMergeGate(argAttack.input)).toContain('button-profile:check');
+  } finally { argAttack.cleanup(); }
+
+  // Exact commandTemplate: normalized equality required
+  const templateMismatch = setupSyntheticProject({
+    scriptBody: script,
+    selector: { command: [process.execPath, 'fake-selector.ts'], commandTemplate: 'bun run {pick}' },
+    rows: ['| static | npm run button-profile:check | pass | 10 |'],
+  });
+  try {
+    expect(await ciLaneMergeGate(templateMismatch.input)).toContain('bun run button-profile:check');
+  } finally { templateMismatch.cleanup(); }
+
+  const templateMatch = setupSyntheticProject({
+    scriptBody: script,
+    selector: { command: [process.execPath, 'fake-selector.ts'], commandTemplate: 'bun run {pick}' },
+    rows: ['| static | bun   run   button-profile:check | pass | 10 |'],
+  });
+  try {
+    expect(await ciLaneMergeGate(templateMatch.input)).toBeNull();
+  } finally { templateMatch.cleanup(); }
+
+  // Exact commands JSON from selector
+  const exactCommands = setupSyntheticProject({
+    scriptBody: `console.log(JSON.stringify({ commands: ['bun run button-profile:check'] }));`,
+    selector: { command: [process.execPath, 'fake-selector.ts'] },
+    rows: ['| static | bun run button-profile:check | pass | 10 |'],
+  });
+  try {
+    expect(await ciLaneMergeGate(exactCommands.input)).toBeNull();
+  } finally { exactCommands.cleanup(); }
+
+  // Empty diff (Next === Head) must fail closed
+  const emptyDiff = setupSyntheticProject({
+    scriptBody: script,
+    selector: { command: [process.execPath, 'fake-selector.ts'] },
+    rows: ['| static | bun run button-profile:check | pass | 10 |'],
+  });
+  try {
+    const sameShaInput = {
+      ...emptyDiff.input,
+      head: emptyDiff.nextSha,
+      github: (via: unknown, cwd: string, args: readonly string[]) => {
+        const res = emptyDiff.input.github(via, cwd, args);
+        return { ...res, stdout: res.stdout.replaceAll(emptyDiff.headSha, emptyDiff.nextSha) };
+      },
+    };
+    expect(await ciLaneMergeGate(sameShaInput)).toContain('empty');
+  } finally { emptyDiff.cleanup(); }
 });

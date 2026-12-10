@@ -18,7 +18,7 @@ import {
   laneTick,
   newLaneState,
   parseLaneRules,
-  parseSelectorPicks,
+  parseSelectorOutput,
   readLanePull,
   type LanePickSelector,
   type LaneSelectorConfig,
@@ -88,6 +88,9 @@ function makePickSelector(root: string, selector: LaneSelectorConfig | undefined
     } catch {
       return { ok: false, problem: `could not compute changed files for ${next}...${head} in the project checkout` };
     }
+    if (changedFiles === '') {
+      return { ok: false, problem: `the diff between Next ${next} and Head ${head} is empty` };
+    }
     let tempDir: string | undefined;
     try {
       let envValue = changedFiles;
@@ -109,9 +112,9 @@ function makePickSelector(root: string, selector: LaneSelectorConfig | undefined
         timeout,
         maxBuffer: 256 * 1024,
       });
-      const picks = parseSelectorPicks(run.stdout);
-      if (picks === null) return { ok: false, problem: 'the pick selector printed nothing parseable' };
-      return { ok: true, picks };
+      const parsed = parseSelectorOutput(run.stdout);
+      if (parsed === null) return { ok: false, problem: 'the pick selector printed nothing parseable' };
+      return { ok: true, picks: parsed.items, exactCommands: parsed.exactCommands };
     } catch (error) {
       const err = error as { killed?: boolean; code?: unknown; signal?: unknown };
       if (err.killed === true || err.code === 'ETIMEDOUT') {
