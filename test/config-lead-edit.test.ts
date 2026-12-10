@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { envelopeApprovalOf, envelopeMatchesStanding } from '../src/approve/approval.ts';
 import { runConfig } from '../src/commands/config.ts';
+import { isOwnerReservedConfigPath } from '../src/config/edit.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import { writePolicySet } from '../src/policy/sources.ts';
 import { teamIdOf } from '../src/registry/teams.ts';
@@ -107,12 +108,16 @@ const leadCaller = { kind: 'seat' as const, name: 'lead', pane: 'w1:p1', session
 describe('Lead team config on non-reserved keys (P1.6)', () => {
   test('placed lead can edit non-reserved seat fields and rules while keeping Format 3 envelope valid', async () => {
     const { home, root, file } = fixtureWorld();
+    const agents = () => [
+      { name: 'lead', agent: 'claude', cwd: root, pane: 'w1:p1', workspace: 'w1', status: 'idle' },
+      { name: 'builder-1', agent: 'claude', cwd: root, pane: 'w2:p1', workspace: 'w2', status: 'idle' },
+    ];
 
     const effortIo = testIo(root, leadCaller);
-    expect(await runConfig(['set', 'seats.builder-1.effort', 'medium'], effortIo, { home, now: () => NOW }), effortIo.out + effortIo.err).toBe(0);
+    expect(await runConfig(['set', 'seats.builder-1.effort', 'medium'], effortIo, { home, now: () => NOW, agents }), effortIo.out + effortIo.err).toBe(0);
 
     const stopIo = testIo(root, leadCaller);
-    expect(await runConfig(['set', 'seats.builder-1.stopped', 'true'], stopIo, { home, now: () => NOW }), stopIo.out + stopIo.err).toBe(0);
+    expect(await runConfig(['set', 'seats.builder-1.stopped', 'true'], stopIo, { home, now: () => NOW, agents }), stopIo.out + stopIo.err).toBe(0);
 
     const parsed = validateTeamFile(readFileSync(file, 'utf8'), { home, root });
     expect(parsed.ok).toBe(true);
@@ -161,5 +166,61 @@ describe('Lead team config on non-reserved keys (P1.6)', () => {
     const code = await runConfig(['set', 'seats.builder-1.effort', 'high'], io, { home, now: () => NOW });
     expect(code).toBe(1);
     expect(io.err).toContain('seat-effort-max');
+  });
+
+  test('table-driven pin of every owner-reserved top-level key and seat field', async () => {
+    const { home, root, file } = fixtureWorld();
+    const parsed = validateTeamFile(readFileSync(file, 'utf8'), { home, root });
+    if (!parsed.ok) throw new Error(parsed.errors.map((e) => e.message).join('; '));
+
+    const allReservedTopKeys = [
+      'trust', 'orchestrator', 'coordinator', 'operator', 'limits', 'budgets', 'delegates',
+      'entity', 'project', 'session', 'lobby', 'workspace', 'machine', 'grant', 'clients',
+      'identity', 'policies', 'visibility', 'in_project', 'format',
+    ];
+    for (const key of allReservedTopKeys) {
+      expect(isOwnerReservedConfigPath([key], parsed.team), `top key ${key} must be reserved`).toBe(true);
+      expect(isOwnerReservedConfigPath([key, 'sub'], parsed.team), `nested ${key}.sub must be reserved`).toBe(true);
+    }
+    expect(isOwnerReservedConfigPath(['watch', 'checks'], parsed.team)).toBe(true);
+
+    const allReservedSeatFields = ['human', 'reach', 'cwdOutside', 'cwd_outside', 'delegates'];
+    for (const field of allReservedSeatFields) {
+      expect(isOwnerReservedConfigPath(['seats', 'builder-1', field], parsed.team), `seat field ${field} must be reserved`).toBe(true);
+    }
+    expect(isOwnerReservedConfigPath(['seats', 'lead', 'effort'], parsed.team)).toBe(true);
+    expect(isOwnerReservedConfigPath(['seats', 'owner-pane', 'label'], parsed.team)).toBe(true);
+    // Non-reserved ordinary seat field stays allowed
+    expect(isOwnerReservedConfigPath(['seats', 'builder-1', 'effort'], parsed.team)).toBe(false);
+  });
+
+  test('team config set enforces strict limits.vendors (unlisted vendor caps at 0) and fails closed when running list is unreadable', async () => {
+    const { home, root, file } = fixtureWorld();
+    const updatedYaml = readFileSync(file, 'utf8').replace(
+      'limits:\n  seats: 6\n  temporary: 2',
+      'limits:\n  seats: 6\n  temporary: 2\n  vendors:\n    anthropic: 4',
+    );
+    writeFileSync(file, updatedYaml);
+    const parsed = validateTeamFile(updatedYaml, { home, root });
+    if (!parsed.ok) throw new Error(parsed.errors.map((e) => e.message).join('; '));
+    writeApproval(storePath(SESSION, root, home), { approval: envelopeApprovalOf(parsed.team, root, NOW), file: updatedYaml }, [], home, NOW);
+
+    const agents = () => [
+      { name: 'lead', agent: 'claude', cwd: root, pane: 'w1:p1', workspace: 'w1', status: 'idle' },
+      { name: 'builder-1', agent: 'claude', cwd: root, pane: 'w2:p1', workspace: 'w2', status: 'idle' },
+    ];
+    const io = testIo(root, leadCaller);
+    const code = await runConfig(['set', 'seats.builder-1.vendor', 'mistral'], io, { home, now: () => NOW, agents });
+    expect(code, `${io.out}\n${io.err}`).toBe(2);
+    expect(io.err).toContain('allows 0 mistral seats');
+
+    const unreadableIo = testIo(root, leadCaller);
+    const unreadableCode = await runConfig(['set', 'seats.builder-1.stopped', 'true'], unreadableIo, {
+      home,
+      now: () => NOW,
+      agents: () => null,
+    });
+    expect(unreadableCode).toBe(2);
+    expect(unreadableIo.err).toContain('running seat list');
   });
 });

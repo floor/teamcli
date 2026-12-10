@@ -33,7 +33,9 @@ import { devModeOwnerLift, devModeOwnerLiftAtCwd } from '../dev_mode.ts';
 import { gateVerdict } from '../permissions/who.ts';
 import { envelopeMatchesStanding } from '../approve/approval.ts';
 import { leadsOwnTeamAdmits } from '../leads-authority.ts';
-import { checkStaffingLimits } from './staffing-limits.ts';
+import { checkStaffingLimits, runningSummaryOf } from './staffing-limits.ts';
+import { agentList, sessionState } from '../herdr.ts';
+import { emptySession, readState } from '../state.ts';
 import { approvalStanding } from '../store/store.ts';
 import { findRoot, placedProblems, TEAM_FILE, validateWithWorkspaceMode } from '../file/load.ts';
 import { labelPersona, nicknameProblem, SEAT_NAME } from '../file/sections/seats.ts';
@@ -562,12 +564,23 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
       if (path[0] === 'seats' && typeof path[1] === 'string') {
         const editedSeat = namesAfter.team.seats.find((seat) => seat.name === path[1]);
         if (editedSeat !== undefined) {
+          const liveAgents = sources.agents !== undefined
+            ? sources.agents(namesAfter.team.session)
+            : (() => {
+                const state = sessionState(namesAfter.team.session);
+                if (state === null) return null;
+                return state === 'running' ? (sources.restart?.agents ?? agentList)(namesAfter.team.session) : [];
+              })();
+          const liveRunning = liveAgents === null
+            ? null
+            : runningSummaryOf(liveAgents, namesAfter.team, readState(join(root, '.agents')).sessions[namesAfter.team.session] ?? emptySession());
           const limitProblem = checkStaffingLimits({
             home,
             root,
             team: namesAfter.team,
             seat: editedSeat,
             now: sources.now?.() ?? new Date(),
+            running: liveRunning,
             isAdd: false,
           });
           if (limitProblem !== null) return { policyRefused: limitProblem };
