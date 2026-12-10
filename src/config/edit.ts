@@ -31,7 +31,10 @@ import {
 import { charterGate, passCharterOwner } from '../charter/check.ts';
 import { devModeOwnerLift, devModeOwnerLiftAtCwd } from '../dev_mode.ts';
 import { gateVerdict } from '../permissions/who.ts';
+import { envelopeMatchesStanding } from '../approve/approval.ts';
 import { leadsOwnTeamAdmits } from '../leads-authority.ts';
+import { checkStaffingLimits } from './staffing-limits.ts';
+import { approvalStanding } from '../store/store.ts';
 import { findRoot, placedProblems, TEAM_FILE, validateWithWorkspaceMode } from '../file/load.ts';
 import { labelPersona, nicknameProblem, SEAT_NAME } from '../file/sections/seats.ts';
 import { readTeamText, teamTextTarget, writeTeamText } from '../file/team-text.ts';
@@ -155,6 +158,21 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
     return unreadable(io, json, error instanceof Error ? error.message : String(error));
   }
   if (seatEdit !== null) {
+    const caller = callerOf(rawIo);
+    if (!isOwner(caller)) {
+      const current = validateTeamFile(text, { home, root });
+      if (current.ok && seatEdit.edits.some((edit) =>
+        edit.seat === current.team.orchestrator || current.team.seats.some((s) => s.name === edit.seat && s.human),
+      )) {
+        refuse(io, json, 'config', {
+          id: 'config.orchestrator',
+          message: `only the owner changes the orchestrator's or a human seat; this call is ${describeCaller(caller)}`,
+          repair: null,
+          rule: 'owner-only',
+        });
+        return 1;
+      }
+    }
     return writeSeatSettings(seatEdit, rawIo, json, { root, file, home, text, source: target.kind, ...(binding.kind === 'bound' ? { binding: binding.team } : {}) }, sources,
       (seats) => { syncAgentLaunches(home, teamIdOf(root), text, seats, root); });
   }
@@ -540,6 +558,26 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
     }
     const newEffortProblem = newEffortCheck?.();
     if (newEffortProblem) return { policyRefused: newEffortProblem };
+    if (auditRule.startsWith('leads-own-team:') && namesAfter.ok) {
+      if (path[0] === 'seats' && typeof path[1] === 'string') {
+        const editedSeat = namesAfter.team.seats.find((seat) => seat.name === path[1]);
+        if (editedSeat !== undefined) {
+          const limitProblem = checkStaffingLimits({
+            home,
+            root,
+            team: namesAfter.team,
+            seat: editedSeat,
+            now: sources.now?.() ?? new Date(),
+            isAdd: false,
+          });
+          if (limitProblem !== null) return { policyRefused: limitProblem };
+        }
+      }
+      const standing = approvalStanding(root, home);
+      if (standing.kind === 'verified' && standing.record.approval.format === 3 && !envelopeMatchesStanding(standing, namesAfter.team, home)) {
+        return { policyRefused: 'this change modifies an owner-reserved envelope field' };
+      }
+    }
     const wrote = writeTeamText(file, next, {
       home, env, command: `config ${verb}`, ...(now !== undefined ? { now } : {}),
       audit: { caller: auditCaller ?? callerOf(rawIo), rule: auditRule, ...(auditClient === undefined ? {} : { client: auditClient }) },
@@ -728,6 +766,35 @@ function syncSeatNames(
  * other team's record: the proof is this record's own seat on the pane its state records.
  * `owner-asks` restores the owner door. Return the caller proved in the team session for audit.
  */
+const OWNER_RESERVED_TOP_KEYS: ReadonlySet<string> = new Set([
+  'trust', 'orchestrator', 'coordinator', 'operator', 'limits', 'budgets', 'delegates',
+  'entity', 'project', 'session', 'lobby', 'workspace', 'machine', 'grant', 'clients',
+  'identity', 'policies', 'visibility', 'in_project', 'format',
+]);
+
+const OWNER_RESERVED_SEAT_FIELDS: ReadonlySet<string> = new Set([
+  'human', 'reach', 'cwdOutside', 'cwd_outside', 'delegates',
+]);
+
+/** Whether a `team config set`/`unset` path touches an owner-reserved envelope key or protected seat. */
+export function isOwnerReservedConfigPath(
+  path: RecordPath,
+  team: { orchestrator: string; seats: readonly { name: string; human?: boolean }[] },
+): boolean {
+  if (path.length === 0) return true;
+  const top = String(path[0]);
+  if (OWNER_RESERVED_TOP_KEYS.has(top)) return true;
+  if (top === 'watch' && path[1] === 'checks') return true;
+  if (top === 'seats') {
+    if (typeof path[1] !== 'string') return true;
+    const seatName = path[1];
+    if (seatName === team.orchestrator) return true;
+    if (team.seats.some((seat) => seat.name === seatName && seat.human)) return true;
+    if (typeof path[2] === 'string' && OWNER_RESERVED_SEAT_FIELDS.has(path[2])) return true;
+  }
+  return false;
+}
+
 function leadEditsOwnRecord(
   verb: string | undefined,
   path: RecordPath,
@@ -738,9 +805,10 @@ function leadEditsOwnRecord(
   leadOnly = false,
 ): { role: 'lead' | 'operator'; caller: Caller } | null {
   if (verb !== 'set' && verb !== 'unset') return null;
-  if (path.length === 0 || path[0] === 'trust' || path[0] === 'orchestrator' || path[0] === 'coordinator') return null;
+  if (path.length === 0 || OWNER_RESERVED_TOP_KEYS.has(String(path[0]))) return null;
   const loaded = readTeamConfig(root, { home, ...(sources.env === undefined ? {} : { env: sources.env }) });
   if (!loaded.ok) return null;
+  if (isOwnerReservedConfigPath(path, loaded.team)) return null;
   const dir = join(root, '.agents');
   const judged = judgeCallerIn(io, dir, loaded.team);
   if (leadOnly && (judged.caller.kind !== 'seat' || judged.caller.name !== loaded.team.orchestrator)) return null;

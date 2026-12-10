@@ -1,0 +1,165 @@
+// P1.6: Placed lead edits non-reserved team config keys inside a Format 3 signed envelope;
+// every owner-reserved key and protected seat stays strictly owner-only.
+import { afterEach, describe, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { envelopeApprovalOf, envelopeMatchesStanding } from '../src/approve/approval.ts';
+import { runConfig } from '../src/commands/config.ts';
+import { validateTeamFile } from '../src/file/validate.ts';
+import { writePolicySet } from '../src/policy/sources.ts';
+import { teamIdOf } from '../src/registry/teams.ts';
+import { keyOf } from '../src/store/keys.ts';
+import { approvalStanding, storePath, writeApproval } from '../src/store/store.ts';
+import { testIo } from './helpers.ts';
+
+const dirs: string[] = [];
+const NOW = new Date('2026-12-10T19:10:00Z');
+const SESSION = 'cfg-team';
+
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function fixtureWorld() {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'config-lead-edit-')));
+  dirs.push(base);
+  const home = join(base, 'home');
+  const root = join(base, 'project');
+  const lobby = join(home, 'lobby');
+  mkdirSync(join(home, '.config', 'team'), { recursive: true, mode: 0o700 });
+  mkdirSync(lobby, { mode: 0o700 });
+  mkdirSync(join(root, '.agents'), { recursive: true });
+  keyOf(home);
+
+  const file = join(root, '.agents', 'team.yaml');
+  const yaml = `format: 1
+project: ${SESSION}
+entity: demo
+session: ${SESSION}
+coordinator: lead
+operator: lead
+lobby: ${lobby}
+trust:
+  - ${root}
+  - ${lobby}
+limits:
+  seats: 6
+  temporary: 2
+workspace:
+  mode: shared
+rules:
+  - keep commits small
+seats:
+  - name: lead
+    role: orchestrator
+    cli: claude-code
+    vendor: anthropic
+    model: Claude Opus
+    version: "5.5"
+    cwd: .
+    launch: claude --model claude-opus-5-5 --dangerously-skip-permissions
+  - name: owner-pane
+    role: owner
+    human: true
+    cli: claude-code
+    vendor: anthropic
+    model: Claude Opus
+    version: "5.5"
+    cwd: .
+    launch: claude
+  - name: builder-1
+    role: builder
+    cli: claude-code
+    vendor: anthropic
+    model: Claude Sonnet
+    version: "5.5"
+    effort: low
+    cwd: .
+    launch: claude --model claude-sonnet-5-5 --dangerously-skip-permissions
+`;
+  writeFileSync(file, yaml);
+  const parsed = validateTeamFile(yaml, { home, root });
+  if (!parsed.ok) throw new Error(parsed.errors.map((e) => e.message).join('; '));
+
+  writeApproval(storePath(SESSION, root, home), { approval: envelopeApprovalOf(parsed.team, root, NOW), file: yaml }, [], home, NOW);
+
+  writeFileSync(
+    join(root, '.agents', 'team.state.json'),
+    `${JSON.stringify({
+      format: 1,
+      sessions: {
+        [SESSION]: {
+          worktrees: {},
+          seats: {
+            lead: { stage: 'ready', pane: 'w1:p1', workspace: 'w1' },
+          },
+        },
+      },
+    }, null, 2)}\n`,
+  );
+
+  return { home, root, file };
+}
+
+const leadCaller = { kind: 'seat' as const, name: 'lead', pane: 'w1:p1', session: SESSION };
+
+describe('Lead team config on non-reserved keys (P1.6)', () => {
+  test('placed lead can edit non-reserved seat fields and rules while keeping Format 3 envelope valid', async () => {
+    const { home, root, file } = fixtureWorld();
+
+    const effortIo = testIo(root, leadCaller);
+    expect(await runConfig(['set', 'seats.builder-1.effort', 'medium'], effortIo, { home, now: () => NOW }), effortIo.out + effortIo.err).toBe(0);
+
+    const stopIo = testIo(root, leadCaller);
+    expect(await runConfig(['set', 'seats.builder-1.stopped', 'true'], stopIo, { home, now: () => NOW }), stopIo.out + stopIo.err).toBe(0);
+
+    const parsed = validateTeamFile(readFileSync(file, 'utf8'), { home, root });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const standing = approvalStanding(root, home);
+    expect(standing.kind).toBe('verified');
+    expect(envelopeMatchesStanding(standing, parsed.team, home)).toBe(true);
+  });
+
+  test('placed lead is refused editing every owner-reserved key and protected seat', async () => {
+    const { home, root, file } = fixtureWorld();
+    const before = readFileSync(file, 'utf8');
+
+    const forbidden: [string, string][] = [
+      ['limits.seats', '20'],
+      ['budgets.check_every', '120'],
+      ['trust', '/tmp'],
+      ['orchestrator', 'builder-1'],
+      ['watch.checks', '[]'],
+      ['seats.lead.effort', 'high'],
+      ['seats.owner-pane.label', 'hijacked'],
+      ['seats.builder-1.reach', 'all'],
+    ];
+
+    for (const [key, val] of forbidden) {
+      const io = testIo(root, leadCaller);
+      const code = await runConfig(['set', key, val], io, { home, now: () => NOW });
+      expect(code, `expected refusal for ${key}, got ${code}: ${io.out} ${io.err}`).toBe(1);
+    }
+    expect(readFileSync(file, 'utf8')).toBe(before);
+  });
+
+  test('placed lead is refused editing a seat beyond owner seat-effort-max policy', async () => {
+    const { home, root } = fixtureWorld();
+    expect(
+      writePolicySet(home, {
+        level: 'team',
+        target: teamIdOf(root),
+        teamRoot: root,
+        name: 'seat-effort-max',
+        value: 'builder=low',
+      }, { now: NOW }).ok,
+    ).toBe(true);
+
+    const io = testIo(root, leadCaller);
+    const code = await runConfig(['set', 'seats.builder-1.effort', 'high'], io, { home, now: () => NOW });
+    expect(code).toBe(1);
+    expect(io.err).toContain('seat-effort-max');
+  });
+});
