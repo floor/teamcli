@@ -1,4 +1,5 @@
 // GitHub App installation-token minter (#775): daemon-only, down-scoped to one repo and role.
+import { hostedCommit } from '../host/request-scope.ts';
 import type { SecretStore } from '../secrets/store.ts';
 import { DEFAULT_GITHUB_API_BASE, type GitHubAppConfig } from './config.ts';
 import { signAppJwt } from './jwt.ts';
@@ -71,6 +72,7 @@ export async function mintInstallationToken(input: MintTokenInput): Promise<Mint
 
   let installRes: Response;
   try {
+    hostedCommit('fetch');
     installRes = await doFetch(
       `${apiBase}/repos/${encodeURIComponent(input.owner)}/${encodeURIComponent(input.repo)}/installation`,
       { method: 'GET', headers, signal: AbortSignal.timeout(MINT_TIMEOUT_MS) },
@@ -102,6 +104,7 @@ export async function mintInstallationToken(input: MintTokenInput): Promise<Mint
 
   let tokenRes: Response;
   try {
+    hostedCommit('fetch');
     tokenRes = await doFetch(
       `${apiBase}/app/installations/${installationId}/access_tokens`,
       {

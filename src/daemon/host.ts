@@ -2800,6 +2800,8 @@ export async function startMachineDaemon(input: StartMachineDaemonInput): Promis
       await ciWaitTick({ home, now: now(), hosted, send, log });
       const { ciLaneBeat } = await import('../ci/lane-runtime.ts');
       await ciLaneBeat({ home, now: now(), hosted, send, log });
+      const { githubAppRefreshBeat } = await import('../github-app/refresh.ts');
+      await githubAppRefreshBeat({ home, now: now(), hosted, log });
     })()
       .catch((error: unknown) => {
         logLine(`ci waits: the beat failed — ${messageOf(error)}`);
