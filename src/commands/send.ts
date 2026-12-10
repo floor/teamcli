@@ -6,6 +6,7 @@ import { linuxGrokProcesses } from '../launch/linux-grok.ts';
 import { processStartOf } from '../launch/codex-endpoint.ts';
 import { readProcessParent } from '../process-parent-adapter.ts';
 import { channelFlagDropped, claudeAdapterRoot, TYPED_REQUESTED } from '../queue/resend.ts';
+import { ACTOR_LEVEL } from '../queue/floor.ts';
 import { channelWithdrawal } from '../queue/channel-liveness.ts';
 import { listenerKeyOf, offerAcks } from '../comms/offer.ts';
 import { ensureFolder } from '../queue/durable.ts';
@@ -1362,9 +1363,23 @@ function resolveWalkOrder(input: WalkOrderInput): WalkOrderPlan {
   // whatever the sender's walk chooses, so the sender leaves its held marker before a wake of its
   // own and the stale push cannot follow that wake as a second one. The launch read is the
   // runtime record's first, the same line the declaration above is read from.
-  const channelProbe = input.cli === 'claude-code' && channelLaunchEnabled(runtimeLaunch)
+  // On an active Claude adapter root, probe the listener even when the seat's launch is a wrapper
+  // script that does not literally spell the development-channel flag; channel is still walked
+  // only when the live listener itself declares `channel: true` (the CLI's own handshake). A live
+  // listener from an earlier install running at a compatible delivery level (`level >= ACTOR_LEVEL`)
+  // also counts as live; incompatible listeners (`level < ACTOR_LEVEL`) stay stale.
+  const adapterRootCandidate = claudeAdapterRoot(input.cli, input.root, input.home, input.declared?.webhook !== undefined);
+  const rawChannelProbe = input.cli === 'claude-code' && (channelLaunchEnabled(runtimeLaunch) || adapterRootCandidate)
     ? inboxLive(dropDir, input.root, input.session, input.seat, input.build?.())
     : null;
+  const channelProbe: InboxLiveness | null =
+    adapterRootCandidate
+    && rawChannelProbe !== null
+    && rawChannelProbe.live === false
+    && rawChannelProbe.listener?.channel === true
+    && (rawChannelProbe.listener.level ?? 0) >= ACTOR_LEVEL
+      ? { live: true, listener: rawChannelProbe.listener }
+      : rawChannelProbe;
   const channelFirst = !declaredOrder && channelProbe !== null && channelProbe.live === true && channelProbe.listener.channel === true;
   const staleChannel = channelProbe !== null && channelProbe.live === false && channelProbe.listener?.channel === true
     ? channelProbe
@@ -1372,7 +1387,7 @@ function resolveWalkOrder(input: WalkOrderInput): WalkOrderPlan {
   // The word the channel leg is missing, for the report: the launch does not flag it, the seat's
   // inbox server is not serving, or it serves without declaring the channel. A walk that takes
   // the channel has no such word and reports the leg itself.
-  const channelSkip0 = channelSkipReason(input.declared?.launch, channelProbe);
+  const channelSkip0 = channelSkipReason(runtimeLaunch, channelProbe);
   // The fourth implied default: a receiving CLI whose profile declares its own session call
   // (`session_cli`) takes the send there first, while no level of its chain declares an order.
   // The call is the only route such a CLI has that reaches an agent at all — it has no inbox, no
@@ -3836,10 +3851,11 @@ function channelWithdrawnFor(input: { root: string; home: string; session: strin
  *  development-channel flag, a live inbox listener, and that listener's declaration of the
  *  channel. A report names the one that is missing. */
 function channelSkipReason(launch: string | undefined, probe: InboxLiveness | null): string | null {
+  if (probe !== null && probe.live === true && probe.listener.channel === true) return null;
   if (!channelLaunchEnabled(launch)) return "the receiving seat's launch carries no development channel";
   if (probe === null) return null;
   if (probe.live === false) return probe.reason;
-  return probe.listener.channel === true ? null : "the receiving seat's inbox server does not declare the development channel";
+  return "the receiving seat's inbox server does not declare the development channel";
 }
 
 /** The human ruling's reason for one leg, or null for the drop file. These are the same words

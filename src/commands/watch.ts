@@ -3182,11 +3182,13 @@ async function sendSeatNotices(
 ): Promise<number | null> {
   const blocked = memory.slots['blocked-notice'] as Record<string, PendingBlockedNotice> | undefined;
   const prompted = memory.slots['prompt-notice'] as Record<string, PendingPromptNotice> | undefined;
+  const startedAt = (memory.slots['seat-notice-started'] ??= now().getTime()) as number;
   try {
     return await runSeatNotices({
       dir, root, session, project: team.project, lead: team.orchestrator, observations, nativeWorking,
       nativeTurn: (seat) => (nativeIdleSince.has(seat) ? lastFinishedTurn(dir, session, seat) : probedTurn(dir, session, seat)),
       now: now().getTime(),
+      restartedAt: startedAt,
       launchOf,
       ...(recordedPaneRunsCli === undefined ? {} : { recordedPaneRunsCli }),
       delayOf: (seat) => seatNoticeDelay(home, root, team, seat, now()),
