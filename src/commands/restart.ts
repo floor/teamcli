@@ -683,7 +683,7 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
   if (!declared) {
     return unknownRefused(out, json, name);
   }
-  if (abandon && caller.kind !== 'owner' && name === team.orchestrator) {
+  if (abandon && caller.kind !== 'owner' && ((name === team.orchestrator && mainOrchestrator === null) || declared.human)) {
     return leadRefused(out, json, describeCaller(caller));
   }
   // A stopped seat is its own team's sign-off to lift: the owner, a seat this team's map admits
