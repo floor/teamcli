@@ -3,16 +3,36 @@ import { createSign } from 'node:crypto';
 
 const APP_ID_PATTERN = /^[1-9][0-9]*$/;
 const PEM_HEADER = /^-----BEGIN (?:RSA )?PRIVATE KEY-----/m;
+const PEM_BLOCK = /^(-----BEGIN (?:RSA )?PRIVATE KEY-----)([\sA-Za-z0-9+/=]+)(-----END (?:RSA )?PRIVATE KEY-----)$/;
 const BASE64_SINGLE_LINE = /^[A-Za-z0-9+/]+=*$/;
+const HEX_EVEN = /^(?:[0-9a-fA-F]{2})+$/;
 
-/** Accepts either a raw multi-line PEM or a single-line base64-encoded PEM (the single-line
- *  ASCII form accepted by the system credential store adapters). Decodes strictly in memory. */
+function normalizePem(text: string): string | null {
+  const trimmed = text.trim();
+  const block = PEM_BLOCK.exec(trimmed);
+  if (block) {
+    const body = block[2]!.replace(/\s+/g, '');
+    if (body.length >= 64 && BASE64_SINGLE_LINE.test(body)) {
+      return `${block[1]}\n${body.replace(/.{1,64}/g, '$&\n')}${block[3]}`;
+    }
+  }
+  return PEM_HEADER.test(trimmed) ? trimmed : null;
+}
+
+/** Accepts a GitHub-downloaded PEM as-is (raw multi-line, space-collapsed from a single-line
+ *  GUI password box, hex-encoded as macOS `security -w` prints multi-line Keychain items, or
+ *  single-line base64-encoded PEM). Decodes strictly in memory. */
 export function decodeAppPrivateKey(rawKey: string): string | null {
   const trimmed = rawKey.trim();
-  if (PEM_HEADER.test(trimmed)) return trimmed;
+  const direct = normalizePem(trimmed);
+  if (direct !== null) return direct;
+  if (HEX_EVEN.test(trimmed) && trimmed.length >= 128) {
+    const fromHex = normalizePem(Buffer.from(trimmed, 'hex').toString('utf8'));
+    if (fromHex !== null) return fromHex;
+  }
   if (BASE64_SINGLE_LINE.test(trimmed) && trimmed.length >= 64) {
-    const decoded = Buffer.from(trimmed, 'base64').toString('utf8');
-    if (PEM_HEADER.test(decoded)) return decoded;
+    const fromB64 = normalizePem(Buffer.from(trimmed, 'base64').toString('utf8'));
+    if (fromB64 !== null) return fromB64;
   }
   return null;
 }

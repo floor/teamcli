@@ -89,6 +89,7 @@ export async function mintInstallationToken(input: MintTokenInput): Promise<Mint
     keychain: input.config.keychain,
     ...(input.localAccount ? { keychainAccount: input.localAccount } : {}),
     secret: input.config.secret,
+    multiline: true,
   });
   if (!keyRead.ok) {
     return { ok: false, why: `GitHub App private key unavailable in the system's secret store (${keyRead.reason})` };

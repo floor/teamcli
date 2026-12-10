@@ -11,8 +11,8 @@ Only you create the app, choose which repositories it can reach, and hold its pr
 1. Sign in to GitHub as an organization owner and open the organization's **Settings** page (`https://github.com/organizations/<org>/settings/apps`, or open the organization page → **Settings** → left sidebar **Developer settings** → **GitHub Apps**).
 2. Click **New GitHub App**.
 3. Fill in the basic details:
-   - **GitHub App name:** choose a clear name (for example, `floor-team-seats`).
-   - **Homepage URL:** `https://github.com/floor` (or your project's URL).
+   - **GitHub App name:** choose a clear name (for example, `<entity>-team-seats`).
+   - **Homepage URL:** your organization's or project's URL (for example, `https://github.com/<org>`).
    - **Identifying and authorizing users:** leave **Callback URL** blank, and leave **Expire user authorization tokens**, **Request user authorization (OAuth) during installation**, and **Enable Device Flow** unchecked.
    - **Webhook:** **uncheck Active** (TeamCLI does not use webhooks).
 4. Under **Permissions → Repository permissions**, set **only** these permissions (leave everything else — including Actions and Checks — as **No access**):
@@ -32,12 +32,12 @@ Only you create the app, choose which repositories it can reach, and hold its pr
 2. Scroll down to **Private keys** and click **Generate a private key**.
 3. Your browser will download a `.pem` file.
 4. Immediately save the contents of that `.pem` file in your **password manager** (your hands only).
-5. Store the private key once in your Mac's credential store as a **single-line base64-encoded PEM** value (not a multi-line PEM) so the local TeamCLI daemon can mint 1-hour tokens:
-   - Convert the `.pem` file's contents to a single-line base64 string (no line breaks; `TeamCLI` decodes base64-encoded PEMs in memory).
+5. Store the downloaded private key once in your Mac's credential store so the local TeamCLI daemon can mint 1-hour tokens (**no terminal commands or encoding needed**):
+   - Open the downloaded `.pem` file (for example, double-click it or open it in **TextEdit**), select all (`⌘A`), and copy (`⌘C`).
    - Open the **Keychain Access** app.
    - Select the **login** keychain in the left sidebar.
    - Choose **File → New Password Item…** from the menu bar *(exact menu wording can vary slightly across macOS versions — confirm during your walkthrough)*.
-   - Enter the exact default service name `<entity>-github-app-key` (for example, `floor-github-app-key`, matching `github_app.keychain` default in `src/github-app/config.ts`) in **Keychain Item Name**, your macOS login name in **Account Name**, paste the **single-line base64** value into **Password**, and click **Add**.
+   - Enter the exact default service name `<entity>-github-app-key` (matching `github_app.keychain` default in `src/github-app/config.ts`) in **Keychain Item Name**, your macOS login name in **Account Name**, paste (`⌘V`) the downloaded `.pem` text directly into **Password**, and click **Add**.
    - *(Note: Linux key placement is out of scope for now; on Linux hosts, `github_app.secret` defaults to `GITHUB_APP_PRIVATE_KEY` in the entity's secret store and will be documented separately when Linux placement is enabled.)*
 6. **Delete the downloaded plaintext `.pem` file** from your Downloads folder and empty the trash.
 
@@ -46,9 +46,9 @@ Only you create the app, choose which repositories it can reach, and hold its pr
 ## 3. Install the App on Chosen Repositories
 
 1. On the app's settings page, click **Install App** in the left sidebar.
-2. Click **Install** next to the **floor** organization.
+2. Click **Install** next to your organization.
 3. Choose **Only select repositories** (do **not** choose "All repositories").
-4. Select only the repositories you want team seats to access (for example, `material`, `teamcli`).
+4. Select only the repositories you want team seats to access.
 5. Click **Install** and confirm if GitHub prompts for authentication.
 
 ---

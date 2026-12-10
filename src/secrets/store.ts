@@ -40,6 +40,8 @@ export type SecretEntry = {
   keychainAccount?: string;
   secret: string;
   prefix?: string;
+  /** True for multi-line secrets such as PEM private keys; single-line token reads stay strict. */
+  multiline?: true;
 };
 
 /** What a caller asks a store for: one name every store reads, or an entry's two names. */

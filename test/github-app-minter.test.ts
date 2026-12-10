@@ -10,7 +10,7 @@ import { rolePermissions, resolveSeatAppRole } from '../src/github-app/roles.ts'
 import { mintInstallationToken } from '../src/github-app/mint.ts';
 import { readSeatHostsToken, removeSeatHostsDir, seatGhConfigDir, writeSeatHostsFile } from '../src/github-app/hosts.ts';
 import { maskSecretRows, maskSecretsLine } from '../src/file/secrets.ts';
-import { keyOf } from '../src/secrets/store-darwin.ts';
+import { darwinSecretStore, keyOf } from '../src/secrets/store-darwin.ts';
 import type { SecretStore } from '../src/secrets/store.ts';
 import type { TeamFile } from '../src/file/types.ts';
 
@@ -324,6 +324,29 @@ describe('GitHub App installation token minting (fake GitHub server)', () => {
     if (!minted.ok) return;
     expect(minted.token).toBe('ghs_testSyntheticToken123456');
     expect(minted.permissions.contents).toBe('write');
+  });
+
+  test('accepts raw multi-line PEM, macOS security -w hex-encoded PEM, and space-collapsed PEM via darwinSecretStore without terminal encoding', async () => {
+    mode = 'ok';
+    const hexPem = Buffer.from(TEST_PEM, 'utf8').toString('hex');
+    const spaceCollapsedPem = TEST_PEM.trim().replace(/\r?\n+/g, ' ');
+    for (const rawOutput of [`${TEST_PEM}\n`, `${hexPem}\n`, `${spaceCollapsedPem}\n`]) {
+      const store = darwinSecretStore({
+        runner: async () => ({ ok: true, stdout: rawOutput }),
+        probe: () => 0,
+      });
+      const minted = await mintInstallationToken({
+        config: { appId: '424242', keychain: 'floor-app-key', secret: 'GITHUB_APP_PRIVATE_KEY', apiBase },
+        store,
+        owner: 'floor',
+        repo: 'material',
+        role: 'builder',
+      });
+      expect(minted.ok).toBe(true);
+      if (minted.ok) {
+        expect(minted.token).toBe('ghs_testSyntheticToken123456');
+      }
+    }
   });
 });
 
