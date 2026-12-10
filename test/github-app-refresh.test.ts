@@ -323,4 +323,54 @@ describe('GitHub App refresh scheduling and cleanup', () => {
       rmSync(base, { recursive: true, force: true });
     }
   });
+
+  test('refreshTeamAppTokens refuses non-github.com origin remotes (uses parseGithubOrigin)', async () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'gh-app-non-gh-')));
+    try {
+      const home = join(base, 'home');
+      const root = join(base, 'repo');
+      mkdirSync(join(home, '.config', 'team', 'entities', 'floor'), { recursive: true });
+      mkdirSync(join(root, '.agents'), { recursive: true });
+      writeFileSync(
+        join(home, '.config', 'team', 'entities', 'floor', 'identity.yaml'),
+        `github_app:\n  app_id: 424242\n  keychain: floor-key\n`,
+        { mode: 0o600 },
+      );
+      const teamYaml = [
+        'format: 1',
+        'project: material',
+        'entity: floor',
+        'session: material',
+        'operator: lead-1',
+        'workspace:',
+        '  mode: shared',
+        'seats:',
+        '  - name: lead-1',
+        '    role: coordinator',
+        '    cli: claude-code',
+        '    vendor: test',
+        '    model: Test',
+        '    version: "1"',
+        '    launch: claude',
+        '    leads: true',
+        '',
+      ].join('\n');
+      writeFileSync(join(root, '.agents', 'team.yaml'), teamYaml);
+      execFileSync('git', ['init', '-q', root], { env: gitEnv() });
+      execFileSync('git', ['-C', root, 'remote', 'add', 'origin', 'https://gitlab.com/floor/material.git'], { env: gitEnv() });
+
+      let fetched = 0;
+      const logs: string[] = [];
+      const nowMs = Date.parse('2026-12-10T17:00:00Z');
+      await refreshTeamAppTokens({
+        home, root, nowMs, store: fakeStore(TEST_PEM),
+        fetchImpl: (async () => { fetched += 1; return new Response('nope', { status: 500 }); }) as unknown as typeof fetch,
+        log: (l) => logs.push(l),
+      });
+      expect(fetched).toBe(0);
+      expect(logs.some((l) => l.includes('result=refused') && l.includes('origin'))).toBe(true);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
 });

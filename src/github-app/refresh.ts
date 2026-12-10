@@ -6,8 +6,8 @@ import { runtimeDir } from '../daemon/paths.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import { rmSync } from '../host/guarded-fs.ts';
 import { systemSecretStore, type SecretStore } from '../secrets/store.ts';
-import { originRepoOf } from '../send/session-cli.ts';
-import { readGitHubAppConfig, type GitHubAppConfig } from './config.ts';
+import { originUrlOf } from '../send/session-cli.ts';
+import { parseGithubOrigin, readGitHubAppConfig, type GitHubAppConfig } from './config.ts';
 import {
   readSeatTokenMeta,
   removeSeatHostsDir,
@@ -22,7 +22,6 @@ import { resolveSeatAppRole, type AppRole } from './roles.ts';
 export const GITHUB_APP_REFRESH_LEAD_MS = 15 * 60_000;
 
 const SAFE_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-const OWNER_REPO = /^[a-z0-9][a-z0-9._-]{0,99}\/[a-z0-9][a-z0-9._-]{0,99}$/;
 
 /** True when a seat has no valid metadata, is within 15 min of expiry, or changed role/repo. */
 export function needsTokenRefresh(
@@ -155,12 +154,13 @@ export async function refreshTeamAppTokens(input: RefreshTeamInput): Promise<voi
     ? { ...cfgRead.config, apiBase: input.apiBaseOverride }
     : cfgRead.config;
 
-  const origin = originRepoOf(input.root)?.toLowerCase() ?? null;
-  if (origin === null || !OWNER_REPO.test(origin)) {
-    input.log?.(`github-app [${team.project}] result=refused reason=origin repository could not be resolved`);
+  const originUrl = originUrlOf(input.root);
+  const parsedOrigin = originUrl === null ? null : parseGithubOrigin(originUrl);
+  if (parsedOrigin === null) {
+    input.log?.(`github-app [${team.project}] result=refused reason=origin repository is not a valid github.com remote`);
     return;
   }
-  const [owner, repo] = origin.split('/') as [string, string];
+  const { owner, repo, fullName: origin } = parsedOrigin;
   const store = input.store !== undefined ? input.store : systemSecretStore({ home: input.home, entity });
   const nowMs = input.nowMs ?? Date.now();
   const activeSeats = new Set<string>();
