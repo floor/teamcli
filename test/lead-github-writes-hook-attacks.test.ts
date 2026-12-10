@@ -226,5 +226,76 @@ describe('command-guard-hook: lead-github-writes attack fixtures', () => {
     denyRule(bash(PATCH, root), 'worker-seat', root);
     denyRule(bash(POST, root), 'worker-seat', root);
     denyRule(bash('gh api -X PATCH repos/{owner}/{repo}/issues/1 -f status=Done', root), 'worker-seat', root);
+    denyRule(bash('gh api -X PATCH repos/floor/material/issues/1 -f state=closed -f state_reason=duplicate', root), 'worker-seat', root);
+  });
+
+  test('narrows to issue-close only, and to none, through the signed chain', () => {
+    setup();
+    const close = 'gh api -X PATCH repos/floor/material/issues/1492 -f state=closed -f state_reason=duplicate';
+    const closeOnly = writePolicySet(
+      home,
+      { level: 'team', target: teamIdOf(root), teamRoot: root, name: 'lead-github-writes', value: ['issue-close'] },
+      { now: NOW },
+    );
+    expect(closeOnly.ok).toBe(true);
+    expect(runHook(bash(close, root), hookArgs('lead-seat'), root)).toBe('');
+    denyRule(bash(PATCH, root), 'lead-seat', root);
+    denyRule(bash(POST, root), 'lead-seat', root);
+
+    const none = writePolicySet(
+      home,
+      { level: 'team', target: teamIdOf(root), teamRoot: root, name: 'lead-github-writes', value: [] },
+      { now: new Date(NOW.getTime() + 1000) },
+    );
+    expect(none.ok).toBe(true);
+    denyRule(bash(close, root), 'lead-seat', root);
+    denyRule(bash(PATCH, root), 'lead-seat', root);
+    denyRule(bash(POST, root), 'lead-seat', root);
+  });
+
+  test('narrows to each milestone value independently through the signed chain', () => {
+    setup();
+    const assign = 'gh api -X PATCH repos/floor/material/issues/1492 -F milestone=9';
+    const closeMilestone = 'gh api -X PATCH repos/floor/material/milestones/7 -f state=closed';
+    // Defaults allow both.
+    expect(runHook(bash(assign, root), hookArgs('lead-seat'), root)).toBe('');
+    expect(runHook(bash(closeMilestone, root), hookArgs('lead-seat'), root)).toBe('');
+
+    const assignOnly = writePolicySet(
+      home,
+      { level: 'team', target: teamIdOf(root), teamRoot: root, name: 'lead-github-writes', value: ['issue-milestone'] },
+      { now: NOW },
+    );
+    expect(assignOnly.ok).toBe(true);
+    expect(runHook(bash(assign, root), hookArgs('lead-seat'), root)).toBe('');
+    denyRule(bash(closeMilestone, root), 'lead-seat', root);
+    denyRule(bash(PATCH, root), 'lead-seat', root);
+    denyRule(bash(POST, root), 'lead-seat', root);
+
+    const stateOnly = writePolicySet(
+      home,
+      { level: 'team', target: teamIdOf(root), teamRoot: root, name: 'lead-github-writes', value: ['milestone-state'] },
+      { now: new Date(NOW.getTime() + 1000) },
+    );
+    expect(stateOnly.ok).toBe(true);
+    expect(runHook(bash(closeMilestone, root), hookArgs('lead-seat'), root)).toBe('');
+    denyRule(bash(assign, root), 'lead-seat', root);
+    denyRule(bash(PATCH, root), 'lead-seat', root);
+    denyRule(bash(POST, root), 'lead-seat', root);
+
+    const none = writePolicySet(
+      home,
+      { level: 'team', target: teamIdOf(root), teamRoot: root, name: 'lead-github-writes', value: [] },
+      { now: new Date(NOW.getTime() + 2000) },
+    );
+    expect(none.ok).toBe(true);
+    denyRule(bash(assign, root), 'lead-seat', root);
+    denyRule(bash(closeMilestone, root), 'lead-seat', root);
+  });
+
+  test('refuses a non-lead the milestone writes too', () => {
+    setup();
+    denyRule(bash('gh api -X PATCH repos/floor/material/issues/1 -F milestone=9', root), 'worker-seat', root);
+    denyRule(bash('gh api -X PATCH repos/floor/material/milestones/7 -f state=closed', root), 'worker-seat', root);
   });
 });

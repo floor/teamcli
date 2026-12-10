@@ -254,7 +254,6 @@ describe('lead gh api writes: field extraction edge cases', () => {
 
   test('refuses endpoint-foreign fields on each endpoint', () => {
     const cmds = [
-      'gh api -X PATCH repos/floor/material/issues/1 -f state=closed',
       'gh api -X PATCH repos/floor/material/issues/1 -f due_on=2026-12-31',
       'gh api -X POST repos/floor/material/milestones -f title=v1 -f status=open',
       'gh api -X POST repos/floor/material/milestones -f title=v1 -f labels=release',
@@ -278,5 +277,139 @@ describe('lead gh api writes: field extraction edge cases', () => {
     allowed('gh api -X PATCH repos/floor/material/issues/1 -f status=Done -f status=Backlog');
     allowed('gh api -X PATCH repos/floor/material/issues/1 -f status=');
     allowed('gh api -X POST repos/floor/material/milestones -f title=v1 -f title=v2 -f state=open');
+  });
+});
+
+describe('lead gh api writes: issue-close value sets', () => {
+  const closeOnly: LeadGithubWriteContext = { ...lead, writes: ['issue-close'] };
+  const statusOnly: LeadGithubWriteContext = { ...lead, writes: ['issue-status'] };
+
+  test('allows every exact state and state_reason value, alone and combined', () => {
+    const cmds = [
+      'gh api -X PATCH repos/floor/material/issues/1 -f state=open',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state=closed',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state_reason=duplicate',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state_reason=not_planned',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state_reason=completed',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state_reason=reopened',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state=closed -f state=open',
+      'gh api -X PATCH repos/floor/material/issues/1 -ifstate=closed',
+      'gh api -iXPATCH repos/floor/material/issues/1 -ifstate=closed -ifstate_reason=duplicate',
+    ];
+    for (const cmd of cmds) allowed(cmd);
+  });
+
+  test('refuses case shifts, whitespace, hyphens, lookalikes, and extra equals in values', () => {
+    const cmds = [
+      'gh api -X PATCH repos/floor/material/issues/1 -f state=Closed',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state=OPEN',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state_reason=Not_planned',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state_reason=NOT_PLANNED',
+      'gh api -X PATCH repos/floor/material/issues/1 -f "state=closed "',
+      'gh api -X PATCH repos/floor/material/issues/1 -f "state= open"',
+      'gh api -X PATCH repos/floor/material/issues/1 -f "state_reason= duplicate"',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state_reason=not-planned',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state=clοsed',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state_reason=duplicatе',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state=closed=1',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state_reason=duplicate=x',
+      'gh api -X PATCH repos/floor/material/issues/1 -ifstate=deleted',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state=closed -f state_reason=planned',
+    ];
+    for (const cmd of cmds) denied(cmd);
+  });
+
+  test('refuses issue-close fields under the other narrowings', () => {
+    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/1 -f state=closed', ACTIONS_COMMANDS_DEFAULT, statusOnly)?.rule).toBe('github-actions');
+    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/1 -f state_reason=duplicate', ACTIONS_COMMANDS_DEFAULT, statusOnly)?.rule).toBe('github-actions');
+    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/1 -f state=closed', ACTIONS_COMMANDS_DEFAULT, { ...lead, writes: ['milestones'] })?.rule).toBe('github-actions');
+    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/1 -f state=closed -f status=Done', ACTIONS_COMMANDS_DEFAULT, closeOnly)?.rule).toBe('github-actions');
+    expect(refusedByGuard('gh api -X POST repos/floor/material/milestones -f title=v1', ACTIONS_COMMANDS_DEFAULT, closeOnly)?.rule).toBe('github-actions');
+    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/1 -f status=Done', ACTIONS_COMMANDS_DEFAULT, closeOnly)?.rule).toBe('github-actions');
+  });
+});
+
+describe('lead gh api writes: issue-milestone and milestone-state value grammar', () => {
+  const milestoneOnly: LeadGithubWriteContext = { ...lead, writes: ['issue-milestone'] };
+  const milestoneStateOnly: LeadGithubWriteContext = { ...lead, writes: ['milestone-state'] };
+
+  test('allows the milestone field as a positive integer, null, or quoted, alone or with in-scope fields', () => {
+    const cmds = [
+      'gh api -X PATCH repos/floor/material/issues/1 -f milestone=9',
+      'gh api -X PATCH repos/floor/material/issues/1 -F milestone=9',
+      'gh api -X PATCH repos/floor/material/issues/1 -f milestone=null',
+      'gh api -X PATCH repos/floor/material/issues/1 -f "milestone=9"',
+      'gh api -X PATCH repos/floor/material/issues/1 -f "milestone=null"',
+      'gh api -X PATCH repos/floor/material/issues/1 -f milestone=99999999999999999999',
+      'gh api -X PATCH repos/floor/material/issues/1 -f milestone=null -f milestone=9',
+      'gh api -X PATCH repos/floor/material/issues/1 -f milestone=9 -f state=closed',
+      'gh api -iXPATCH repos/floor/material/issues/1 -ifmilestone=9',
+    ];
+    for (const cmd of cmds) allowed(cmd);
+  });
+
+  test('refuses milestone values that are not a bare positive integer or lowercase null', () => {
+    const cmds = [
+      'gh api -X PATCH repos/floor/material/issues/1 -f milestone=09',
+      'gh api -X PATCH repos/floor/material/issues/1 -f milestone=+9',
+      'gh api -X PATCH repos/floor/material/issues/1 -f milestone=9.0',
+      'gh api -X PATCH repos/floor/material/issues/1 -f milestone=9.5',
+      'gh api -X PATCH repos/floor/material/issues/1 -f milestone=9e1',
+      'gh api -X PATCH repos/floor/material/issues/1 -f milestone=0x9',
+      'gh api -X PATCH repos/floor/material/issues/1 -f "milestone= 9"',
+      'gh api -X PATCH repos/floor/material/issues/1 -f "milestone=9 "',
+      'gh api -X PATCH repos/floor/material/issues/1 -f milestone=Null',
+      'gh api -X PATCH repos/floor/material/issues/1 -f "milestone=null "',
+      'gh api -X PATCH repos/floor/material/issues/1 -f "milestone= null"',
+      'gh api -X PATCH repos/floor/material/issues/1 -f milestone=nullify',
+      'gh api -X PATCH repos/floor/material/issues/1 -f milestone=nu11',
+      'gh api -X PATCH repos/floor/material/issues/1 -f Milestone=9',
+      'gh api -X PATCH repos/floor/material/issues/1 -f milestone=9=0',
+      'gh api -X PATCH repos/floor/material/issues/1 -ifmilestone=-1',
+    ];
+    for (const cmd of cmds) denied(cmd);
+  });
+
+  test('milestone fields stay out of the milestone endpoints', () => {
+    const cmds = [
+      'gh api -X POST repos/floor/material/milestones -f title=v1 -f milestone=9',
+      'gh api -X PATCH repos/floor/material/milestones/7 -f milestone=9',
+      'gh api -X PATCH repos/floor/material/milestones/7 -f state=closed -f milestone=9',
+    ];
+    for (const cmd of cmds) denied(cmd);
+  });
+
+  test('refuses issue-milestone and milestone-state under the other narrowings', () => {
+    const assign = 'gh api -X PATCH repos/floor/material/issues/1 -f milestone=9';
+    const close = 'gh api -X PATCH repos/floor/material/milestones/7 -f state=closed';
+    expect(refusedByGuard(assign, ACTIONS_COMMANDS_DEFAULT, { ...lead, writes: ['issue-status'] })?.rule).toBe('github-actions');
+    expect(refusedByGuard(assign, ACTIONS_COMMANDS_DEFAULT, { ...lead, writes: ['issue-close'] })?.rule).toBe('github-actions');
+    expect(refusedByGuard(assign, ACTIONS_COMMANDS_DEFAULT, milestoneStateOnly)?.rule).toBe('github-actions');
+    expect(refusedByGuard(assign, ACTIONS_COMMANDS_DEFAULT, { ...lead, writes: ['milestones'] })?.rule).toBe('github-actions');
+    expect(refusedByGuard(close, ACTIONS_COMMANDS_DEFAULT, milestoneOnly)?.rule).toBe('github-actions');
+    expect(refusedByGuard(close, ACTIONS_COMMANDS_DEFAULT, { ...lead, writes: ['milestones'] })?.rule).toBe('github-actions');
+    expect(refusedByGuard(close, ACTIONS_COMMANDS_DEFAULT, { ...lead, writes: ['issue-status', 'issue-close', 'issue-milestone', 'milestones'] })?.rule).toBe('github-actions');
+    expect(refusedByGuard(assign, ACTIONS_COMMANDS_DEFAULT, milestoneOnly)).toBeNull();
+    expect(refusedByGuard(close, ACTIONS_COMMANDS_DEFAULT, milestoneStateOnly)).toBeNull();
+    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/1 -f status=Done', ACTIONS_COMMANDS_DEFAULT, milestoneOnly)?.rule).toBe('github-actions');
+    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/1 -f state=closed', ACTIONS_COMMANDS_DEFAULT, milestoneOnly)?.rule).toBe('github-actions');
+    expect(refusedByGuard('gh api -X POST repos/floor/material/milestones -f title=v1', ACTIONS_COMMANDS_DEFAULT, milestoneStateOnly)?.rule).toBe('github-actions');
+  });
+
+  test('milestone-state PATCH: path grammar, duplicate in-set fields, and cluster forms', () => {
+    allowed('gh api -X PATCH repos/floor/material/milestones/7 -f state=closed -f state=open');
+    allowed('gh api -iXPATCH repos/floor/material/milestones/7 -ifstate=closed');
+    const cmds = [
+      'gh api -X PATCH repos/floor/material/milestones/7/ -f state=closed',
+      'gh api -X PATCH repos/floor/material/milestones/07 -f state=closed',
+      'gh api -X PATCH repos/floor/material/milestones/ -f state=closed',
+      'gh api -X PATCH repos/floor/material/milestones -f state=closed',
+      'gh api -X PATCH /repos/floor/material/milestones/7 -f "state=closed "',
+      'gh api -X PATCH repos/floor/material/milestones/7 -ifstate=archived',
+      'gh api -X PATCH repos/floor/material/milestones/7 -f state=Closed',
+      'gh api -X DELETE repos/floor/material/milestones/7',
+    ];
+    for (const cmd of cmds.slice(0, 7)) denied(cmd);
+    denied(cmds[7]!, 'github-comment-delete');
   });
 });

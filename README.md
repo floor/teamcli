@@ -14,7 +14,7 @@ It is early and herdr only. Every command `team --help` lists is here. Bun 1.4 o
 
 ```sh
 npm install -g team
-team --version # 0.5.25
+team --version # 0.5.26
 ```
 
 ## Your first team in five minutes
