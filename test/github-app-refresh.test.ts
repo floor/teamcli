@@ -244,6 +244,11 @@ describe('GitHub App refresh scheduling and cleanup', () => {
         now: () => new Date('2026-12-10T17:40:00Z'),
         sessionRunning: () => false,
         agents: () => [],
+        alive: () => false,
+        screen: () => ({ kind: 'idle' }),
+        screenText: () => '',
+        status: () => 'idle',
+        foreground: () => ['zsh'],
       });
       expect(code).toBe(0);
       expect(existsSync(seatDir)).toBe(false);
