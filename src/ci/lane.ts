@@ -166,7 +166,8 @@ export function parseLaneRules(text: string): LaneRules | null {
       || !GATE_FIELDS.every((field) => typeof rules.gateLog[field] === 'string' && rules.gateLog[field].startsWith('^')
         && rules.gateLog[field].endsWith('$') && rules.gateLog[field].length < 250)) return null;
     const patterns = Object.fromEntries(GATE_FIELDS.map((field) => [field, new RegExp(rules.gateLog[field])])) as Record<GateField, RegExp>;
-    return { ...rules, ...(selector === undefined ? {} : { selector }), gateLog: { ...patterns, marker: rules.gateLog.marker } };
+    const { selector: _rawSelector, ...rest } = rules;
+    return { ...rest, ...(selector === undefined ? {} : { selector }), gateLog: { ...patterns, marker: rules.gateLog.marker } };
   } catch { return null; }
 }
 
