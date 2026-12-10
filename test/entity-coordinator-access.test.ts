@@ -160,24 +160,30 @@ describe('Entity coordinator cross-team access (P1.7)', () => {
 
   test('entity coordinator can preset-swap a worker AND a non-human sub-team lead, but never the owner human pane or foreign entity', async () => {
     const { home, subInside, foreign } = syntheticEntityWorld();
+    const swapSources = {
+      agents: () => [
+        { name: 'lead', agent: 'claude', cwd: subInside.root, pane: 'sub-a:p1', workspace: 'sub-a-w1', status: 'idle' },
+        { name: 'worker', agent: 'claude', cwd: subInside.root, pane: 'sub-a:p2', workspace: 'sub-a-w2', status: 'idle' },
+      ],
+    } as never;
 
     // Swap worker on sub-a
     const workerIo = testIo(subInside.root, coordCaller);
-    expect(await runPresetSwap(['worker', 'vibe', '--dry-run'], workerIo, { home, now: () => NOW }), workerIo.out + workerIo.err).toBe(0);
+    expect(await runPresetSwap(['worker', 'vibe', '--dry-run'], workerIo, { home, now: () => NOW, sources: swapSources }), workerIo.out + workerIo.err).toBe(0);
     expect(workerIo.out).toContain('swap worker to vibe');
 
     // Swap non-human sub-team lead on sub-a
     const subLeadIo = testIo(subInside.root, coordCaller);
-    expect(await runPresetSwap(['lead', 'vibe', '--dry-run'], subLeadIo, { home, now: () => NOW }), subLeadIo.out + subLeadIo.err).toBe(0);
+    expect(await runPresetSwap(['lead', 'vibe', '--dry-run'], subLeadIo, { home, now: () => NOW, sources: swapSources }), subLeadIo.out + subLeadIo.err).toBe(0);
     expect(subLeadIo.out).toContain('swap lead to vibe');
 
     // Never swap the owner's human pane
     const humanIo = testIo(subInside.root, coordCaller);
-    expect(await runPresetSwap(['owner-pane', 'vibe', '--dry-run'], humanIo, { home, now: () => NOW })).toBe(1);
+    expect(await runPresetSwap(['owner-pane', 'vibe', '--dry-run'], humanIo, { home, now: () => NOW, sources: swapSources })).toBe(1);
 
     // Never swap a foreign entity's seat
     const foreignIo = testIo(foreign.root, coordCaller);
-    expect(await runPresetSwap(['worker', 'vibe', '--dry-run'], foreignIo, { home, now: () => NOW })).toBe(1);
+    expect(await runPresetSwap(['worker', 'vibe', '--dry-run'], foreignIo, { home, now: () => NOW, sources: swapSources })).toBe(1);
   });
 
   test('entity coordinator `up` is admitted only inside owner-declared entity roots and respects owner-asks', () => {
