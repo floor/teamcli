@@ -15,7 +15,7 @@ import {
   type Ceilings,
   type Standing,
 } from '../store/store.ts';
-import { canonicalRecord, teamEnvelopeOf } from '../file/canonical-record.ts';
+import { canonicalRecord, isProtectedEnvelopeSeat, teamEnvelopeOf } from '../file/canonical-record.ts';
 import { applyTempo, type Tempo } from '../file/sections/tempo.ts';
 import { parseYaml } from '../yaml.ts';
 import { compare, describe, fingerprints, legacyLabelDigests, legacySeatDigests, legacyWatchDigests, OWNER_SECTIONS, type Fingerprints } from './fingerprint.ts';
@@ -444,6 +444,32 @@ export function approvalDifferencesOf(
 ): string[] {
   const approved = approvedFingerprints(standing.record, home);
   const current = fingerprints(team);
+  if (standing.record.approval.format === 3) {
+    const checked = validateTeamFile(standing.record.file, {
+      home,
+      root: standing.record.approval.root,
+      ...(standing.record.approval.lead !== undefined ? { lead: standing.record.approval.lead } : {}),
+    });
+    const protectedApproved = new Set(
+      checked.ok
+        ? checked.team.seats
+            .filter((seat) => isProtectedEnvelopeSeat(seat as unknown as Record<string, unknown>, checked.team.orchestrator))
+            .map((seat) => seat.name)
+        : Object.keys(approved.seats),
+    );
+    const protectedCurrent = new Set(
+      team.seats
+        .filter((seat) => isProtectedEnvelopeSeat(seat as unknown as Record<string, unknown>, team.orchestrator))
+        .map((seat) => seat.name),
+    );
+    const keep = (seats: Record<string, string>, names: ReadonlySet<string>) =>
+      Object.fromEntries(Object.entries(seats).filter(([name]) => names.has(name)));
+    return compare(
+      { sections: approved.sections, seats: keep(approved.seats, protectedApproved) },
+      { sections: current.sections, seats: keep(current.seats, protectedCurrent) },
+      team,
+    ).map(describe);
+  }
   return compare(approved, current, team).map(describe);
 }
 

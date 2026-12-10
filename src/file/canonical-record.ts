@@ -139,7 +139,7 @@ export function teamRecordOf(team: { seats?: readonly object[] } & Record<string
 
 /** Whether a seat stanza belongs in the owner-signed envelope: the orchestrator seat, every
  *  human seat, and any seat carrying owner-reserved privileges (`reach`, `cwdOutside`). */
-function isProtectedEnvelopeSeat(seat: Record<string, unknown>, orchestrator: unknown): boolean {
+export function isProtectedEnvelopeSeat(seat: Record<string, unknown>, orchestrator: unknown): boolean {
   if (typeof orchestrator === 'string' && seat.name === orchestrator) return true;
   if (seat.human === true) return true;
   if (seat.reach !== undefined) return true;

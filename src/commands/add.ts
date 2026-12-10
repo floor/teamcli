@@ -740,7 +740,9 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   const standing = sources.standing?.(root) ?? approvalStanding(root, sources.home);
   if (standing.kind !== 'verified' && standing.kind !== 'none') {
     const said = notInForce(standing);
-    const folded = devModeFileApproval(dev, said, path);
+    // Decision 4: an invalid/refused signature refuses in both `add` and `swap`, dev mode included.
+    // Only a pre-signing legacy (Format 1) record may still fold in dev mode.
+    const folded = standing.kind === 'legacy' ? devModeFileApproval(dev, said, path) : null;
     if (folded !== null) {
       devFolded = true;
       devApprovalRefusal = said;
