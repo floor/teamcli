@@ -65,14 +65,15 @@ describe('lead gh api writes: clustered boolean shorthand before -H and -X', () 
   });
 
   test('refuses -iX<verb> clustered method forms: gh sends the verb the guard never read', () => {
-    // gh takes the LAST -X; `-X PATCH -iXDELETE` leaves DELETE in effect while the guard
-    // grades the line as the allowed PATCH.
-    const actions = [
+    // gh takes the LAST -X; `-X PATCH -iXDELETE` leaves DELETE in effect while a parser that
+    // missed the cluster would grade the line as the allowed PATCH. DELETE lands on the
+    // comment-delete fence, which runs first.
+    const deletesFirst = [
       'gh api -X PATCH -iXDELETE repos/floor/material/issues/1 -f status=Done',
-      'gh api -X PATCH -iXPUT repos/floor/material/issues/1 -f status=Done',
       'gh api -X POST -iXDELETE repos/floor/material/milestones -f title=v1',
     ];
-    for (const cmd of actions) denied(cmd);
+    for (const cmd of deletesFirst) denied(cmd, 'github-comment-delete');
+    denied('gh api -X PATCH -iXPUT repos/floor/material/issues/1 -f status=Done');
     const deletes = [
       'gh api -iXDELETE repos/floor/material/issues/1',
       'gh api -iXDELETE repos/floor/material/milestones/3',
