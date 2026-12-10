@@ -1269,17 +1269,24 @@ export function displayEffort(cli: string, effort?: string): string | null {
 }
 
 /**
- * Resolves a `--model` value against a CLI profile. Accepts either a CLI model id
- * (`claude-sonnet-5-5`, `gpt-6-sol`, `gemini-3.1-pro`, `grok-4.7`, `composer-2.5`)
- * or a display string (`Claude Sonnet 5.5`, `GPT Sol 6`, `Gemini Pro 3.1`, `Grok 4.7`).
+ * Resolves a `--model` value against a CLI profile. Accepts a CLI model id
+ * (`claude-sonnet-5-5`, `gpt-6-sol`, `gemini-3.1-pro`, `grok-4.7`, `composer-2.5`),
+ * a display string (`Claude Sonnet 5.5`, `GPT Sol 6`, `Gemini Pro 3.1`, `Grok 4.7`),
+ * or a model id/display/name declared in `profile.vendors[].models`.
+ * When `vendor` matches a vendor in `profile.vendors`, only that vendor's catalogue
+ * is searched; ambiguous matches fail closed (`null`).
  */
 export function resolveModelOverride(
   profile: Profile,
   rawModel: string,
   defaultVersion?: string,
-): { id: string; model: string; version: string } | null {
+  vendor?: string,
+): { id: string; model: string; version: string; vendor?: string } | null {
   const trimmed = rawModel.trim();
   if (!trimmed) return null;
+  if (vendor !== undefined && profile.vendors.some((entry) => entry.name.toLowerCase() === vendor.toLowerCase())) {
+    return resolveVendorModel(profile, trimmed, vendor);
+  }
   const option = profile.modelFlag('', '').option;
   if (!/\s/.test(trimmed)) {
     const direct = profile.modelOf(`${option} ${trimmed}`);
@@ -1289,7 +1296,7 @@ export function resolveModelOverride(
       const hit = profile.modelOf(`${option} ${candidate}`);
       if (hit) return { id: candidate, model: hit.model, version: hit.version };
     }
-    return null;
+    return resolveVendorModel(profile, trimmed);
   }
   const fastGrok = /^Grok\s+(\S+)\s+Fast$/i.exec(trimmed);
   let modelName: string;
@@ -1299,7 +1306,7 @@ export function resolveModelOverride(
     modelName = `Grok ${version} Fast`;
   } else {
     const at = trimmed.lastIndexOf(' ');
-    if (at <= 0) return null;
+    if (at <= 0) return resolveVendorModel(profile, trimmed);
     modelName = trimmed.slice(0, at).trim();
     version = trimmed.slice(at + 1).trim();
   }
@@ -1309,9 +1316,43 @@ export function resolveModelOverride(
     if (hit) return { id: flagged, model: hit.model, version: hit.version };
   }
   const candidate = synthesizeModelId(profile.cli, modelName, version);
-  if (!candidate) return null;
-  const hit = profile.modelOf(`${option} ${candidate}`);
-  return hit ? { id: candidate, model: hit.model, version: hit.version } : null;
+  if (candidate) {
+    const hit = profile.modelOf(`${option} ${candidate}`);
+    if (hit) return { id: candidate, model: hit.model, version: hit.version };
+  }
+  return resolveVendorModel(profile, trimmed);
+}
+
+function resolveVendorModel(
+  profile: Profile,
+  trimmed: string,
+  vendor?: string,
+): { id: string; model: string; version: string; vendor: string } | null {
+  if (profile.vendors.length === 0) return null;
+  const needle = trimmed.toLowerCase();
+  const blocks = vendor === undefined
+    ? profile.vendors
+    : profile.vendors.filter((entry) => entry.name.toLowerCase() === vendor.toLowerCase());
+  const seen = new Set<string>();
+  const matches: { id: string; model: string; version: string; vendor: string }[] = [];
+  for (const block of blocks) {
+    for (const item of block.models) {
+      const combined = `${item.model} ${item.version}`.trim().toLowerCase();
+      if (
+        item.id.toLowerCase() === needle
+        || item.display.toLowerCase() === needle
+        || combined === needle
+        || item.model.toLowerCase() === needle
+      ) {
+        const key = `${block.name}\0${item.id}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          matches.push({ id: item.id, model: item.model, version: item.version, vendor: block.name });
+        }
+      }
+    }
+  }
+  return matches.length === 1 ? matches[0]! : null;
 }
 
 function synthesizeModelId(cli: string, modelName: string, version: string): string | null {
