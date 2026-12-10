@@ -21,7 +21,17 @@ import { fileURLToPath } from 'node:url';
 import { shellQuote } from '../profiles/profile.ts';
 import { stableHookPath } from '../daemon/runtime-entry.ts';
 import { FAILED_SEAT_GUARD, installSeatProgram, seatRunner, SEAT_GUARD } from './seat-program.ts';
-import { ACTIONS_COMMANDS_DEFAULT, type ActionsCommand } from '../policy/types.ts';
+import { ACTIONS_COMMANDS_DEFAULT, type ActionsCommand, type LeadGithubWrite } from '../policy/types.ts';
+
+/** Context allowing a team's lead narrow `gh api` writes on its own GitHub repository. */
+export type LeadGithubWriteContext = {
+  /** Normalized `owner/repo` from the root checkout's `origin` remote on `github.com`. */
+  ownRepo: string;
+  /** Allowed write kinds from the owner-signed `lead-github-writes` policy. */
+  writes: readonly LeadGithubWrite[];
+  /** True only when `{owner}/{repo}` placeholders resolve to `ownRepo`. */
+  placeholderAllowed?: boolean;
+};
 
 /** The command classes the guard denies. One rule name and one line of guidance each. */
 export type GuardRule =
@@ -628,11 +638,6 @@ function parseGhApiArgs(args: readonly string[]): ParsedGhApi {
   return parsed;
 }
 
-function isMethodOverrideHeader(header: string): boolean {
-  const lower = header.trim().toLowerCase();
-  return lower.startsWith('x-http-method-override:') || lower.startsWith('x-method-override:');
-}
-
 /** `graphql` as its own word, or a path whose last segment is `graphql`. */
 function ghApiGraphql(api: ParsedGhApi): boolean {
   return api.positionals.some((word) => {
@@ -732,10 +737,85 @@ function ghCall(args: readonly string[]): { group: string; sub: string | null; p
 const GH_READ_RUN = new Set(['list', 'view', 'watch']);
 const GH_READ_WORKFLOW = new Set(['list', 'view']);
 
+const GITHUB_REPO_PATTERN = /^[a-z0-9][a-z0-9._-]{0,99}\/[a-z0-9][a-z0-9._-]{0,99}$/;
+const ISSUE_STATUS_PATH = /^repos\/([^/]+)\/([^/]+)\/issues\/([1-9][0-9]*)$/;
+const MILESTONES_PATH = /^repos\/([^/]+)\/([^/]+)\/milestones$/;
+const ISSUE_STATUS_FIELDS = new Set(['status']);
+const MILESTONE_FIELDS = new Set(['title', 'description', 'due_on', 'state']);
+
+function isMethodOverrideHeader(header: string): boolean {
+  const lower = header.trim().toLowerCase();
+  return lower.startsWith('x-http-method-override:') || lower.startsWith('x-method-override:');
+}
+
+/** Narrow lead-only `gh api` write allowance: issue planning-status PATCH and milestone POST on
+ *  the project's own GitHub repository. Everything else stays refused. */
+function leadGithubWriteAllowed(
+  api: ParsedGhApi,
+  method: string,
+  leadWrites?: LeadGithubWriteContext | null,
+): boolean {
+  if (!leadWrites || leadWrites.writes.length === 0) return false;
+  const ownRepo = leadWrites.ownRepo.toLowerCase();
+  if (!GITHUB_REPO_PATTERN.test(ownRepo)) return false;
+  const [ownOwner, ownName] = ownRepo.split('/') as [string, string];
+
+  if (api.unparseable || api.methods.length > 1 || api.inputs.length > 0) return false;
+  if (api.hostnames.some((host) => host.toLowerCase() !== 'github.com')) return false;
+  if (api.headers.some((header) => isMethodOverrideHeader(header))) return false;
+  if (api.positionals.length !== 1) return false;
+
+  const rawPath = api.positionals[0]!;
+  if (
+    rawPath === '' || /[\s?#%]/.test(rawPath) || rawPath.includes('..')
+    || rawPath.startsWith('//') || /^https?:\/\//i.test(rawPath)
+  ) {
+    return false;
+  }
+  const path = rawPath.startsWith('/') ? rawPath.slice(1) : rawPath;
+
+  let match: RegExpExecArray | null = null;
+  let allowedFields: ReadonlySet<string>;
+  if (method === 'PATCH') {
+    if (!leadWrites.writes.includes('issue-status')) return false;
+    match = ISSUE_STATUS_PATH.exec(path);
+    allowedFields = ISSUE_STATUS_FIELDS;
+  } else if (method === 'POST') {
+    if (!leadWrites.writes.includes('milestones')) return false;
+    match = MILESTONES_PATH.exec(path);
+    allowedFields = MILESTONE_FIELDS;
+  } else {
+    return false;
+  }
+  if (match === null) return false;
+
+  const segOwner = match[1]!;
+  const segRepo = match[2]!;
+  const usesPlaceholder = segOwner === '{owner}' || segRepo === '{repo}';
+  if (usesPlaceholder && leadWrites.placeholderAllowed !== true) return false;
+  const resolvedOwner = segOwner === '{owner}' ? ownOwner : segOwner.toLowerCase();
+  const resolvedRepo = segRepo === '{repo}' ? ownName : segRepo.toLowerCase();
+  if (`${resolvedOwner}/${resolvedRepo}` !== ownRepo) return false;
+
+  if (api.fields.length === 0) return false;
+  for (const body of api.fields) {
+    const eq = body.indexOf('=');
+    if (eq <= 0) return false;
+    const key = body.slice(0, eq);
+    const val = body.slice(eq + 1);
+    if (val.startsWith('@') || !allowedFields.has(key)) return false;
+  }
+  return true;
+}
+
 /** True when this `gh` line is an Actions read, or one of the three writes the policy still holds.
  *  A read is `run list|view|watch`, `workflow list|view`, `pr checks`, or `gh api` with GET,
  *  including a path under `/actions`. `/dispatches` is a write on every verb. */
-function actionsAllowed(args: readonly string[], actions: readonly ActionsCommand[]): boolean {
+function actionsAllowed(
+  args: readonly string[],
+  actions: readonly ActionsCommand[],
+  leadWrites?: LeadGithubWriteContext | null,
+): boolean {
   const call = ghCall(args);
   if (call === null) return true;
   if (call.group === 'api') {
@@ -743,7 +823,10 @@ function actionsAllowed(args: readonly string[], actions: readonly ActionsComman
     if (api.unparseable) return false;
     if (api.headers.some((header) => isMethodOverrideHeader(header))) return false;
     // One verb for the write fence and the comment fence: explicit spellings, then the implied POST.
-    if (GH_WRITE_METHODS.has(ghApiMethod(api))) return false;
+    const method = ghApiMethod(api);
+    if (GH_WRITE_METHODS.has(method)) {
+      return leadGithubWriteAllowed(api, method, leadWrites);
+    }
     if (args.some((arg) => arg.includes('/dispatches'))) return false;
     if (ghApiGraphql(api)) {
       const queries = graphqlQueries(api);
@@ -773,7 +856,11 @@ function actionsAllowed(args: readonly string[], actions: readonly ActionsComman
   return true;
 }
 
-function matchSegment(words: readonly string[], actions: readonly ActionsCommand[]): GuardMatch | null {
+function matchSegment(
+  words: readonly string[],
+  actions: readonly ActionsCommand[],
+  leadWrites?: LeadGithubWriteContext | null,
+): GuardMatch | null {
   const command = commandOf(words);
   if (command.length === 0) return null;
   const word = base(command[0]!);
@@ -829,13 +916,13 @@ function matchSegment(words: readonly string[], actions: readonly ActionsCommand
   if (word === 'gh' && githubCommentDelete(args)) {
     return { rule: 'github-comment-delete', guidance: GUIDANCE['github-comment-delete'] };
   }
-  if (word === 'gh' && !actionsAllowed(args, actions)) {
+  if (word === 'gh' && !actionsAllowed(args, actions, leadWrites)) {
     return { rule: 'github-actions', guidance: GUIDANCE['github-actions'] };
   }
   if (word === 'xargs') {
     // `find … | xargs chmod +x`: the command xargs runs is the first word that is not its option.
     const at = args.findIndex((arg) => !arg.startsWith('-'));
-    if (at !== -1) return matchSegment(args.slice(at), actions);
+    if (at !== -1) return matchSegment(args.slice(at), actions, leadWrites);
   }
   if (word === 'find') {
     // Every `-exec`, `-execdir`, `-ok` and `-okdir` runs the words that follow it, up to the
@@ -847,7 +934,7 @@ function matchSegment(words: readonly string[], actions: readonly ActionsCommand
       if (action === -1) break;
       const command = args.slice(action + 1);
       const end = command.findIndex((arg) => arg === ';' || arg === '+');
-      const match = matchSegment(end === -1 ? command : command.slice(0, end), actions);
+      const match = matchSegment(end === -1 ? command : command.slice(0, end), actions, leadWrites);
       if (match !== null) return match;
       scan = end === -1 ? args.length : action + end + 2;
     }
@@ -963,13 +1050,14 @@ export function unparseableShape(line: string): GuardRule | null {
 export function refusedByGuard(
   line: string,
   actions: readonly ActionsCommand[] = ACTIONS_COMMANDS_DEFAULT,
+  leadWrites?: LeadGithubWriteContext | null,
 ): GuardMatch | null {
   const shape = unparseableShape(line);
   if (shape !== null) return { rule: shape, guidance: GUIDANCE[shape] };
   const parsed = segments(withoutHeredocBodies(line));
   for (let at = 0; at < parsed.length; at++) {
     const segment = parsed[at]!;
-    const match = matchSegment(segment.words, actions);
+    const match = matchSegment(segment.words, actions, leadWrites);
     if (match !== null) return match;
     if (segment.piped && at > 0) {
       const left = commandOf(parsed[at - 1]!.words);
