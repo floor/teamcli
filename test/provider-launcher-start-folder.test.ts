@@ -381,3 +381,240 @@ test('reload places a fallback seat in its own verified <lobby>/<seat> folder an
   expect(closed).toBe(0);
   expect(io.err + io.out).toMatch(/lobby/i);
 });
+
+test('executePlan refuses when <lobby>/<seat> is swapped to a file during confirmLobby', async () => {
+  const w = syntheticWorld();
+  const seat = w.team.seats.find((s) => s.name === 'ds-legacy')!;
+  const seatDir = join(w.lobby, seat.name);
+  mkdirSync(seatDir, { mode: 0o700 });
+
+  const steps = upPlan({
+    root: w.root,
+    home: w.home,
+    session: SESSION,
+    sessionRunning: true,
+    team: w.team,
+    seats: [{
+      name: seat.name,
+      cli: seat.cli,
+      launch: seat.launch,
+      cwd: seatDir,
+      lobby: true,
+      label: seat.name,
+      displayAgent: 'DeepSeek Flash 4.0',
+      model: seat.model,
+      version: seat.version,
+      rules: 'rules',
+      repairLine: '',
+      stopped: false,
+    }],
+    watchLabel: 'Watch',
+    watchAlive: true,
+    startWatch: false,
+  });
+
+  let created = 0;
+  const host: Host = {
+    startServer: () => true,
+    sessionUp: () => true,
+    confirmLobby: () => {
+      // Simulate TOCTOU swap: replace the seat directory with a regular file during confirmLobby.
+      rmSync(seatDir, { recursive: true, force: true });
+      writeFileSync(seatDir, 'not a dir\n');
+      return null;
+    },
+    createWorkspace: () => {
+      created += 1;
+      return { pane: 'p1', workspace: 'w1' };
+    },
+    paneRun: () => true,
+    registerInbox: () => null,
+    typeLine: () => false,
+    renameAgent: () => true,
+    closeWorkspace: () => true,
+    stopSession: () => true,
+    kill: () => true,
+    agentPanes: () => [],
+    classify: () => 'idle',
+    sleep: async () => {},
+    now: () => 0,
+    allow: () => null,
+    record: () => {},
+    running: () => {},
+    drop: () => {},
+    say: () => {},
+    log: () => {},
+  };
+  const createSteps = steps.filter((step) => step.do?.do === 'create');
+  const report = await executePlan(createSteps, SESSION, host);
+  expect(created).toBe(0);
+  expect(report.dropped).toContain(seat.name);
+});
+
+test('reload refuses before destructive steps when <lobby>/<seat> is swapped to a file after initial check', async () => {
+  const w = syntheticWorld();
+  const dir = join(w.root, '.agents');
+  // Use an anthropic claude-code seat so relaunchLoginProblem runs authCommand between
+  // the initial lobby check and the first destructive step (deliverBrief / installCliHooks).
+  writeFileSync(
+    join(dir, 'team.yaml'),
+    `format: 1
+project: synthetic-project
+entity: demo
+session: ${SESSION}
+coordinator: lead
+operator: lead
+lobby: ${w.lobby}
+trust:
+  - ${w.root}
+  - ${w.lobby}
+workspace:
+  mode: shared
+seats:
+  - name: lead
+    role: orchestrator
+    cli: claude-code
+    vendor: anthropic
+    model: Claude Opus
+    version: "5.5"
+    cwd: .
+    launch: claude --dangerously-skip-permissions
+  - name: worker-1
+    role: reviewer
+    cli: claude-code
+    vendor: anthropic
+    model: Claude Opus
+    version: "5.5"
+    cwd: .
+    launch: claude --dangerously-skip-permissions
+`,
+  );
+  const seatDir = join(w.lobby, 'worker-1');
+  mkdirSync(seatDir, { mode: 0o700 });
+
+  const now = new Date('2026-12-10T19:30:00Z');
+  updateState(dir, (s) => {
+    const sess = s.sessions[SESSION] ?? emptySession();
+    sess.seats['worker-1'] = {
+      stage: 'ready', pane: 'pane-1', workspace: 'ws-1',
+      cli: 'claude-code',
+      start_cwd: seatDir,
+      launched: { shell: 1001, cli: [1002] },
+      model: 'Old Model', version: '1.0',
+    };
+    s.sessions[SESSION] = sess;
+  });
+
+  let created = 0;
+  let closed = 0;
+  let swapped = false;
+  const io = testIo(w.root, { kind: 'owner' });
+  const sources: ReloadSources = {
+    home: w.home,
+    now: () => now,
+    standing: () => ({ kind: 'none' }),
+    authCommand: () => {
+      // Runs right after the top-of-function lobby check and before deliverBrief / installCliHooks.
+      rmSync(seatDir, { recursive: true, force: true });
+      writeFileSync(seatDir, 'swapped to file\n');
+      swapped = true;
+      return { ok: true, status: 0, stdout: 'logged in', stderr: '' };
+    },
+    launch: {
+      startServer: () => true,
+      sessionUp: () => true,
+      sessionState: () => null,
+      createWorkspace: () => { created += 1; return { pane: 'pane-2', workspace: 'ws-2' }; },
+      paneRun: () => true,
+      renameAgent: () => true,
+      closeWorkspace: () => { closed += 1; return true; },
+      stopSession: () => true,
+      kill: () => true,
+      agentPanes: () => [],
+      agents: () => [{ name: 'worker-1', agent: 'claude', pane: 'pane-1', workspace: 'ws-1', cwd: seatDir, status: 'idle' }],
+      paneText: () => CLAUDE_IDLE,
+      foreground: () => ['claude'],
+      sleep: async () => {},
+      now: () => now,
+    },
+  };
+  const code = await runReload(['worker-1'], io, sources);
+  expect(swapped).toBe(true);
+  expect(code, io.err + io.out).toBe(1);
+  expect(created).toBe(0);
+  expect(closed).toBe(0);
+  expect(io.err + io.out).toContain('not a real directory');
+});
+
+test('restart refuses before run lock and stop when <lobby>/<seat> is swapped to a file after initial check', async () => {
+  const w = syntheticWorld();
+  const dir = join(w.root, '.agents');
+  const seatDir = join(w.lobby, 'ds-legacy');
+  mkdirSync(seatDir, { mode: 0o700 });
+
+  const now = new Date('2026-12-10T19:30:00Z');
+  updateState(dir, (s) => {
+    const sess = s.sessions[SESSION] ?? emptySession();
+    sess.seats['ds-legacy'] = {
+      stage: 'ready', pane: 'pane-1', workspace: 'ws-1',
+      cli: 'claude-code',
+      start_cwd: seatDir,
+      model: 'DeepSeek Flash', version: '4.0',
+    };
+    s.sessions[SESSION] = sess;
+  });
+
+  let created = 0;
+  let closed = 0;
+  const io = testIo(w.root, { kind: 'owner' });
+  const sources: RestartSources = {
+    home: w.home,
+    now: () => now,
+    standing: () => ({ kind: 'none' }),
+    sessionRunning: () => true,
+    sessionState: () => 'running',
+    alive: () => true,
+    status: () => 'idle',
+    screen: () => ({ kind: 'idle' as const }),
+    screenText: () => CLAUDE_IDLE,
+    foreground: () => ['claude'],
+    agents: () => [{ name: 'ds-legacy', agent: 'claude', pane: 'pane-1', workspace: 'ws-1', cwd: seatDir, status: 'idle' }],
+    workspaces: () => [{ id: 'ws-1', label: 'ds-legacy' }],
+    doctor: {
+      onPath: () => true,
+      home: w.home,
+      version: () => '2.0.0',
+      loggedIn: () => true,
+      herdrVersion: () => {
+        // Runs after initial lobby check and before acquireRunLockWithin / stop.
+        rmSync(seatDir, { recursive: true, force: true });
+        writeFileSync(seatDir, 'swapped to file\n');
+        return '0.5.0';
+      },
+      sessionRunning: () => true,
+      now: () => now,
+    },
+    upLaunch: {
+      startServer: () => true,
+      sessionUp: () => true,
+      sessionState: () => null,
+      createWorkspace: () => { created += 1; return { pane: 'pane-2', workspace: 'ws-2' }; },
+      paneRun: () => true,
+      renameAgent: () => true,
+      closeWorkspace: () => { closed += 1; return true; },
+      stopSession: () => true,
+      kill: () => true,
+      agentPanes: () => [],
+      agents: () => [],
+      paneText: () => CLAUDE_IDLE,
+      foreground: () => ['claude'],
+      sleep: async () => {},
+      now: () => now,
+    },
+  };
+  const code = await runRestart(['ds-legacy'], io, sources);
+  expect(code, io.err + io.out).toBe(1);
+  expect(created).toBe(0);
+  expect(closed).toBe(0);
+  expect(io.err + io.out).toContain('not a real directory');
+});

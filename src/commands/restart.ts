@@ -7,7 +7,7 @@ import { isLeadSeat } from '../file/sections/lead.ts';
 import { liveLaunchProcesses, liveSeatLaunchLine } from '../launch/shell-launch.ts';
 import { evictHerdrAgentList, evictHerdrPaneProcessInfo, type PaneProcesses } from '../herdr.ts';
 import { claudeTokenSeats } from '../settings/claude-auth-policy.ts';
-import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { chmodSync, mkdirSync, unlinkSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
@@ -45,7 +45,7 @@ import { channelLaunchEnabled } from '../mcp/channel.ts';
 import { channelLaunchFallback, channelLobbyFolder, claudeChannelSeat } from '../mcp/launch-config.ts';
 import { isMigratedTrust } from '../file/paths.ts';
 import type { LobbyRefusal, LobbySeen } from '../lobby/gate.ts';
-import { recheckLaunchLobby, verifyLaunchLobby } from '../lobby/launch-gate.ts';
+import { recheckLaunchLobby, verifyLaunchLobby, verifySeatLobbyFolder } from '../lobby/launch-gate.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
 import { isMainOrchestrator } from '../send/main-pane-fallback.ts';
 import { readLaunchedTeam, readTeamText, readTeamTextTarget, teamPlace, writeTeamText } from '../file/team-text.ts';
@@ -1317,15 +1317,9 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       verifiedLobby = gate.path;
       lobbySeen = { path: gate.path, dev: gate.dev, ino: gate.ino, files: gate.files };
       start = { cwd: channelLobbyFolder(gate.path, next), lobby: true };
-      try {
-        const info = lstatSync(start.cwd);
-        if (!info.isDirectory() || info.isSymbolicLink()) {
-          return { kind: 'not-ready', message: `${next.name}: its lobby folder is not a real directory` };
-        }
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-          return { kind: 'not-ready', message: `${next.name}: its lobby folder could not be verified` };
-        }
+      const folderError = verifySeatLobbyFolder(gate.path, start.cwd, next.name, { allowMissing: true });
+      if (folderError !== null) {
+        return { kind: 'not-ready', message: `${next.name}: ${folderError}` };
       }
     }
   }
@@ -1535,6 +1529,13 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
     };
   }
 
+  // Re-prove the seat's lobby folder immediately before taking the run lock and stopping the seat.
+  if (start.lobby === true && verifiedLobby !== undefined) {
+    const folderError = verifySeatLobbyFolder(verifiedLobby, start.cwd, next.name, { allowMissing: true });
+    if (folderError !== null) {
+      return { kind: 'not-ready', message: `${next.name}: ${folderError}` };
+    }
+  }
   // The stop below is this run's first effect, so the session mutator lock is taken before it —
   // standing aside while another run (the watch's restore, a launch) holds it, and refusing with
   // the holder named and nothing stopped once the wait is spent.

@@ -1,6 +1,5 @@
 import { linuxGrokProcesses } from '../launch/linux-grok.ts';
 import { liveLaunchProcesses, liveSeatLaunchLine } from '../launch/shell-launch.ts';
-import { lstatSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { claudeTokenSeats } from '../settings/claude-auth-policy.ts';
 import { dirname, join, resolve } from 'node:path';
@@ -93,7 +92,7 @@ import type { Launch } from './up.ts';
 import { registerInbox } from '../mcp/register.ts';
 import { isMigratedTrust } from '../file/paths.ts';
 import type { LobbySeen } from '../lobby/gate.ts';
-import { recheckLaunchLobby, verifyLaunchLobby } from '../lobby/launch-gate.ts';
+import { recheckLaunchLobby, verifyLaunchLobby, verifySeatLobbyFolder } from '../lobby/launch-gate.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
 import { channelLobbyFolder } from '../mcp/launch-config.ts';
 import { ownStartFolderProblem, placedStartFolders, seatStart } from '../worktree/place.ts';
@@ -729,17 +728,10 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
         verifiedLobby = gate.path;
         lobbySeen = { path: gate.path, dev: gate.dev, ino: gate.ino, files: gate.files };
         start = { cwd: channelLobbyFolder(gate.path, seat), lobby: true };
-        try {
-          const info = lstatSync(start.cwd);
-          if (!info.isDirectory() || info.isSymbolicLink()) {
-            refuse(io, json, 'reload', { id: 'reload.start', message: `${seat.name}: its lobby folder is not a real directory`, repair: null });
-            return 1; // exit: reload.start
-          }
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-            refuse(io, json, 'reload', { id: 'reload.start', message: `${seat.name}: its lobby folder could not be verified`, repair: null });
-            return 1; // exit: reload.start
-          }
+        const folderError = verifySeatLobbyFolder(gate.path, start.cwd, seat.name, { allowMissing: true });
+        if (folderError !== null) {
+          refuse(io, json, 'reload', { id: 'reload.start', message: `${seat.name}: ${folderError}`, repair: null });
+          return 1; // exit: reload.start
         }
       }
     }
@@ -799,6 +791,14 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
     if (planned.rulesProblem !== undefined) {
       refuse(io, json, 'reload', { id: 'reload.rules', message: `${seat.name}: ${planned.rulesProblem}; nothing closed`, repair: null });
       return 1; // exit: reload.rules
+    }
+    // Re-prove the seat's lobby folder immediately before the first destructive step (brief and hook writes).
+    if (start.lobby === true && verifiedLobby !== undefined) {
+      const folderError = verifySeatLobbyFolder(verifiedLobby, start.cwd, seat.name, { allowMissing: true });
+      if (folderError !== null) {
+        refuse(io, json, 'reload', { id: 'reload.start', message: `${seat.name}: ${folderError}; nothing closed`, repair: null });
+        return 1; // exit: reload.start
+      }
     }
     // The general seat brief goes first, before the state hook and the plan's rules line: the
     // claim is written before the hook that resolves it and the signed drop before the launch.
