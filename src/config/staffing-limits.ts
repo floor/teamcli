@@ -1,8 +1,10 @@
 // Unified owner-signed staffing limits gate shared by `team add` and `team swap` (P1.5).
 import { ceilingsOf } from '../approve/approval.ts';
 import type { Seat, TeamFile } from '../file/types.ts';
+import type { HerdrAgent } from '../herdr.ts';
 import { readEntityModelRule } from '../launch/model-guard.ts';
 import { modelRuleAllows } from '../policy/model-rule.ts';
+import type { SessionState } from '../state.ts';
 import type { Ceilings } from '../store/store.ts';
 import { seatDeclarationPolicyProblem } from './seat-limits.ts';
 
@@ -12,6 +14,28 @@ export type RunningSeatSummary = {
   temporary: boolean;
 };
 
+/** Builds the live running-seat summary from herdr agents and session state. */
+export function runningSummaryOf(
+  agents: readonly HerdrAgent[],
+  team: TeamFile,
+  state: SessionState,
+): RunningSeatSummary[] {
+  const seats = new Map(team.seats.map((seat) => [seat.name, seat]));
+  const running: RunningSeatSummary[] = [];
+  for (const agent of agents) {
+    if (!agent.name) continue;
+    const seat = seats.get(agent.name);
+    const known = state.seats[agent.name];
+    const like = known?.temporary ? seats.get(known.temporary.like) : undefined;
+    running.push({
+      name: agent.name,
+      vendor: seat?.vendor ?? like?.vendor ?? 'unknown',
+      temporary: !seat || Boolean(known?.temporary),
+    });
+  }
+  return running;
+}
+
 export type StaffingLimitsInput = {
   home: string;
   root: string;
@@ -20,8 +44,9 @@ export type StaffingLimitsInput = {
   now: Date;
   projectId?: string | null;
   accountModels?: readonly string[];
-  /** Present when checking live capacity (`add` or `swap`). */
-  running?: readonly RunningSeatSummary[];
+  /** Present when checking live capacity (`add` or `swap`). `null` means the host could not be
+   *  read and fails closed instead of skipping capacity and strict `limits.vendors` checks. */
+  running?: readonly RunningSeatSummary[] | null;
   /** Defaults to `ceilingsOf(team)` when omitted. */
   ceilings?: Ceilings;
   /** True on `team add` (increments total seat count); false on `team swap` (replaces seat). */
@@ -59,6 +84,9 @@ export function checkStaffingLimits(input: StaffingLimitsInput): string | null {
     return `the entity model-rule does not allow vendor "${seat.vendor}" for ${seat.role}`;
   }
 
+  if (input.running === null) {
+    return 'the running seat list could not be read to verify staffing limits';
+  }
   if (input.running !== undefined) {
     const ceilings = input.ceilings ?? ceilingsOf(team);
     const isAdd = input.isAdd === true;

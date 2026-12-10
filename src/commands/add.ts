@@ -10,7 +10,7 @@ import { auditClientRefusal, authorizeClientRun, clientFormProblem, clientRoster
 import { KEY_ISOLATION_LINE } from '../client/records.ts';
 import { editedRecordText, withValue } from '../config/team-record.ts';
 import { declarationModelId } from '../config/seat-limits.ts';
-import { checkStaffingLimits } from '../config/staffing-limits.ts';
+import { checkStaffingLimits, runningSummaryOf } from '../config/staffing-limits.ts';
 import { approvedFingerprints, budgetsInForceOf, ceilingsOf, envelopeMatchesStanding, notInForce, recordNamedSeatDigestsOf, recordSeatDigestOf } from '../approve/approval.ts';
 import { fingerprints } from '../approve/fingerprint.ts';
 import { readArgs } from '../args.ts';
@@ -1041,9 +1041,15 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
 
   const copyPolicyProblem = (): string | null => {
     if (!isLiveTeam()) return 'the owner’s limits must be read from this team’s active record';
+    const liveState = sources.sessionState(session);
+    const liveAgents = liveState === null ? null : liveState === 'running' ? sources.agents(session) : [];
+    const liveRunning = liveAgents === null
+      ? null
+      : runningSummaryOf(liveAgents, team, readState(dir).sessions[session] ?? emptySession());
     return checkStaffingLimits({
       home: sources.home, root, team, seat: built.seat,
       now: sources.now(), projectId: projectIdOfTeam(sources.home, team, root),
+      running: liveRunning, isAdd: true, temporary: Boolean(built.temporary),
     });
   };
   const refuseCopyLimit = (message: string): number => {
