@@ -4,7 +4,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { approvalDifferencesOf, envelopeApprovalOf } from '../src/approve/approval.ts';
+import { approvalDifferencesOf, envelopeApprovalOf, envelopeMatchesStanding } from '../src/approve/approval.ts';
 import { runAdd } from '../src/commands/add.ts';
 import { writeDevelopmentMode } from '../src/development_mode.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
@@ -108,6 +108,82 @@ describe('Format 3 approvalDifferencesOf', () => {
     expect(tamperedLead.ok).toBe(true);
     if (!tamperedLead.ok) return;
     expect(approvalDifferencesOf(standing, tamperedLead.team, home).length).toBeGreaterThan(0);
+  });
+
+  test('removing or un-protecting a protected seat produces drift matching envelopeMatchesStanding', () => {
+    const { home, root, lobby } = fixtureWorld();
+    const withHuman = makeTeamYaml(root, lobby, {
+      extraSeats: `  - name: owner-pane
+    role: owner
+    cli: claude-code
+    vendor: anthropic
+    model: Claude Opus
+    version: "5.5"
+    cwd: .
+    human: true
+    launch: claude
+`,
+    });
+    const base = validateTeamFile(withHuman, { home, root });
+    if (!base.ok) throw new Error(base.errors.map((e) => e.message).join('; '));
+
+    const store = storePath(base.team.project, root, home);
+    writeApproval(store, { approval: envelopeApprovalOf(base.team, root, NOW), file: withHuman }, [], home, NOW);
+    const standing = approvalStanding(root, home);
+    expect(standing.kind).toBe('verified');
+    if (standing.kind !== 'verified') return;
+
+    // 1. Removing the protected human seat must produce drift.
+    const removed = validateTeamFile(makeTeamYaml(root, lobby), { home, root });
+    expect(removed.ok).toBe(true);
+    if (!removed.ok) return;
+    expect(envelopeMatchesStanding(standing, removed.team, home)).toBe(false);
+    expect(approvalDifferencesOf(standing, removed.team, home).length).toBeGreaterThan(0);
+
+    // 2. Clearing human: true on the protected seat must also produce drift.
+    const demoted = validateTeamFile(
+      makeTeamYaml(root, lobby, {
+        extraSeats: `  - name: owner-pane
+    role: owner
+    cli: claude-code
+    vendor: anthropic
+    model: Claude Opus
+    version: "5.5"
+    cwd: .
+    launch: claude
+`,
+      }),
+      { home, root },
+    );
+    expect(demoted.ok).toBe(true);
+    if (!demoted.ok) return;
+    expect(envelopeMatchesStanding(standing, demoted.team, home)).toBe(false);
+    expect(approvalDifferencesOf(standing, demoted.team, home).length).toBeGreaterThan(0);
+  });
+
+  test('changing a signed envelope field such as lobby produces drift iff envelope bytes changed', () => {
+    const { base: tmpBase, home, root, lobby } = fixtureWorld();
+    const lobby2 = join(home, 'lobby-2');
+    mkdirSync(lobby2, { mode: 0o700 });
+    const yaml = makeTeamYaml(root, lobby, { trust: `  - ${root}\n  - ${lobby}\n  - ${lobby2}` });
+    const base = validateTeamFile(yaml, { home, root });
+    if (!base.ok) throw new Error(base.errors.map((e) => e.message).join('; '));
+
+    const store = storePath(base.team.project, root, home);
+    writeApproval(store, { approval: envelopeApprovalOf(base.team, root, NOW), file: yaml }, [], home, NOW);
+    const standing = approvalStanding(root, home);
+    expect(standing.kind).toBe('verified');
+    if (standing.kind !== 'verified') return;
+
+    const movedLobby = validateTeamFile(
+      makeTeamYaml(root, lobby2, { trust: `  - ${root}\n  - ${lobby}\n  - ${lobby2}` }),
+      { home, root },
+    );
+    expect(movedLobby.ok).toBe(true);
+    if (!movedLobby.ok) return;
+    expect(tmpBase.length).toBeGreaterThan(0);
+    expect(envelopeMatchesStanding(standing, movedLobby.team, home)).toBe(false);
+    expect(approvalDifferencesOf(standing, movedLobby.team, home).length).toBeGreaterThan(0);
   });
 });
 
