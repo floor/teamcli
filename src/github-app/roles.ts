@@ -10,11 +10,10 @@ export type GitHubAppPermissions = {
   issues: PermissionLevel;
   pull_requests: PermissionLevel;
   contents: PermissionLevel;
-  actions: 'read';
-  checks: 'read';
 };
 
 /** Exact least-privilege repository permissions per seat role (design v3 §2.4).
+ *  `actions` and `checks` are omitted (no endpoint requires them by default).
  *  Note: GitHub has no `contents` permission that allows pushing a branch without also
  *  permitting API merges (`PUT /repos/{owner}/{repo}/pulls/{pull_number}/merge`), so
  *  `builder` (`contents: write`) can merge via the REST API; the local command guard
@@ -26,32 +25,24 @@ const ROLE_PERMISSIONS: Record<AppRole, GitHubAppPermissions> = {
     issues: 'write',
     pull_requests: 'write',
     contents: 'read',
-    actions: 'read',
-    checks: 'read',
   },
   builder: {
     metadata: 'read',
     contents: 'write',
     pull_requests: 'write',
     issues: 'read',
-    actions: 'read',
-    checks: 'read',
   },
   reviewer: {
     metadata: 'read',
     pull_requests: 'write',
     issues: 'read',
     contents: 'read',
-    actions: 'read',
-    checks: 'read',
   },
   operator: {
     metadata: 'read',
     contents: 'write',
     pull_requests: 'write',
     issues: 'read',
-    actions: 'read',
-    checks: 'read',
   },
 };
 
@@ -73,6 +64,7 @@ export function normalizeAppRole(rawRole: string | undefined): AppRole | null {
 /** Resolves a seat's AppRole from the validated team file, failing closed (null) on doubt. */
 export function resolveSeatAppRole(team: TeamFile, seatName: string): AppRole | null {
   if (team.orchestrator === seatName) return 'lead';
+  if (team.operator === seatName) return 'operator';
   const seat = team.seats.find((one) => one.name === seatName);
   if (seat === undefined) return null;
   return normalizeAppRole(seat.role);

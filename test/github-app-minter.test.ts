@@ -53,29 +53,31 @@ describe('GitHub App JWT signing', () => {
 });
 
 describe('GitHub App role permission down-scoping', () => {
-  test('maps lead, builder, reviewer/tester, operator strictly and fails closed on unknown roles', () => {
+  test('maps lead, builder, reviewer/tester, operator strictly without unused actions/checks and reads team.operator', () => {
     expect(rolePermissions('lead')).toEqual({
-      metadata: 'read', issues: 'write', pull_requests: 'write', contents: 'read', actions: 'read', checks: 'read',
+      metadata: 'read', issues: 'write', pull_requests: 'write', contents: 'read',
     });
     expect(rolePermissions('builder')).toEqual({
-      metadata: 'read', contents: 'write', pull_requests: 'write', issues: 'read', actions: 'read', checks: 'read',
+      metadata: 'read', contents: 'write', pull_requests: 'write', issues: 'read',
     });
     expect(rolePermissions('reviewer')).toEqual({
-      metadata: 'read', pull_requests: 'write', issues: 'read', contents: 'read', actions: 'read', checks: 'read',
+      metadata: 'read', pull_requests: 'write', issues: 'read', contents: 'read',
     });
     expect(rolePermissions('operator')).toEqual({
-      metadata: 'read', contents: 'write', pull_requests: 'write', issues: 'read', actions: 'read', checks: 'read',
+      metadata: 'read', contents: 'write', pull_requests: 'write', issues: 'read',
     });
     expect(rolePermissions('admin' as never)).toBeNull();
 
     const team = {
       orchestrator: 'coord',
+      operator: 'merger-1',
       seats: [
         { name: 'coord', role: 'coordinator' },
         { name: 'b1', role: 'implementer' },
         { name: 'r1', role: 'reviewer' },
         { name: 't1', role: 'tester' },
         { name: 'op1', role: 'operator' },
+        { name: 'merger-1', role: 'reviewer' },
         { name: 'x1', role: 'mystery' },
       ],
     } as unknown as TeamFile;
@@ -84,6 +86,7 @@ describe('GitHub App role permission down-scoping', () => {
     expect(resolveSeatAppRole(team, 'r1')).toBe('reviewer');
     expect(resolveSeatAppRole(team, 't1')).toBe('reviewer');
     expect(resolveSeatAppRole(team, 'op1')).toBe('operator');
+    expect(resolveSeatAppRole(team, 'merger-1')).toBe('operator');
     expect(resolveSeatAppRole(team, 'x1')).toBeNull();
     expect(resolveSeatAppRole(team, 'absent')).toBeNull();
   });
@@ -170,7 +173,7 @@ describe('GitHub App installation token minting (fake GitHub server)', () => {
     expect(lastPostBody).toEqual({
       repositories: ['material'],
       permissions: {
-        metadata: 'read', issues: 'write', pull_requests: 'write', contents: 'read', actions: 'read', checks: 'read',
+        metadata: 'read', issues: 'write', pull_requests: 'write', contents: 'read',
       },
     });
   });
