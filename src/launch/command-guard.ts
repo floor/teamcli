@@ -513,51 +513,142 @@ function firstWordIn(args: readonly string[], read: ReadonlySet<string>): boolea
 }
 
 const GH_TAKES_VALUE = new Set([
-  '-R', '--repo', '--hostname', '-H', '--ref', '-f', '--field', '-F', '--raw-field', '--json', '--jq', '--job',
-  '-X', '--method', '--input',
+  '-R', '--repo', '--hostname', '-H', '--header', '--ref', '-f', '--field', '-F', '--raw-field',
+  '--json', '--jq', '-q', '--job', '-X', '--method', '--input',
 ]);
 
 const GH_WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
-/** The last explicit verb, or null when the line names none. `-X` and `--method` take the next word.
- *  A later verb replaces an earlier one, the way the flag parser keeps the last. */
-function ghExplicitMethod(args: readonly string[]): string | null {
-  let method: string | null = null;
+/** `gh api` flags from `gh api --help`, modeled on spf13/pflag so shorthand clusters like
+ *  `-iXDELETE` and `-iHX-HTTP-Method-Override:DELETE` are parsed identically for every fence. */
+const GH_API_SHORT_BOOL = new Set(['i', 'h']);
+const GH_API_SHORT_VALUE = new Set(['F', 'H', 'q', 'X', 'p', 'f', 't']);
+const GH_API_LONG_BOOL = new Set(['include', 'paginate', 'silent', 'slurp', 'verbose', 'help']);
+const GH_API_LONG_VALUE = new Set([
+  'cache', 'field', 'header', 'hostname', 'input', 'jq', 'method', 'preview', 'raw-field', 'template',
+]);
+
+type ParsedGhApi = {
+  positionals: string[];
+  methods: string[];
+  headers: string[];
+  fields: string[];
+  hostnames: string[];
+  inputs: string[];
+  unparseable: boolean;
+};
+
+/** Parses `gh api` arguments using pflag's rules: walks shorthand clusters through boolean letters
+ *  (`-i`, `-h`), lets any value-taking shorthand (`-F`, `-H`, `-q`, `-X`, `-p`, `-f`, `-t`) consume
+ *  the rest of the word (stripping an optional leading `=`) or the next word, and marks any unknown
+ *  flag or missing value `unparseable` so callers fail closed. */
+function parseGhApiArgs(args: readonly string[]): ParsedGhApi {
+  const parsed: ParsedGhApi = {
+    positionals: [],
+    methods: [],
+    headers: [],
+    fields: [],
+    hostnames: [],
+    inputs: [],
+    unparseable: false,
+  };
+  const record = (flag: string, value: string): void => {
+    if (flag === 'X' || flag === 'method') {
+      if (value === '') parsed.unparseable = true;
+      else parsed.methods.push(value.toUpperCase());
+    } else if (flag === 'H' || flag === 'header') {
+      parsed.headers.push(value);
+    } else if (flag === 'f' || flag === 'F' || flag === 'raw-field' || flag === 'field') {
+      parsed.fields.push(value);
+    } else if (flag === 'hostname') {
+      parsed.hostnames.push(value);
+    } else if (flag === 'input') {
+      parsed.inputs.push(value);
+    }
+  };
+
+  let sawApi = false;
   for (let at = 0; at < args.length; at += 1) {
     const arg = args[at]!;
-    if (arg === '-X' || arg === '--method') {
-      const verb = args[at + 1];
-      if (verb !== undefined && verb !== '') method = verb.toUpperCase();
+    if (arg === '--') {
+      for (const word of args.slice(at + 1)) {
+        if (!sawApi && word === 'api') {
+          sawApi = true;
+          continue;
+        }
+        parsed.positionals.push(word);
+      }
+      break;
+    }
+    if (arg === '-' || !arg.startsWith('-')) {
+      if (!sawApi && arg === 'api') {
+        sawApi = true;
+        continue;
+      }
+      parsed.positionals.push(arg);
       continue;
     }
-    if (arg.startsWith('--method=')) {
-      const verb = arg.slice('--method='.length);
-      if (verb !== '') method = verb.toUpperCase();
+    if (arg.startsWith('--')) {
+      const eq = arg.indexOf('=');
+      const name = eq === -1 ? arg.slice(2) : arg.slice(2, eq);
+      const inline = eq === -1 ? undefined : arg.slice(eq + 1);
+      if (GH_API_LONG_BOOL.has(name)) continue;
+      if (GH_API_LONG_VALUE.has(name)) {
+        const value = inline !== undefined ? inline : args[++at];
+        if (value === undefined) parsed.unparseable = true;
+        else record(name, value);
+        continue;
+      }
+      parsed.unparseable = true;
       continue;
     }
-    // pflag accepts `-X=VERB` for a shorthand flag. `-XVERB` is the glued form without the equals.
-    if (arg.startsWith('-X=')) {
-      const verb = arg.slice(3);
-      if (verb !== '') method = verb.toUpperCase();
-      continue;
+    // Shorthand or shorthand cluster: walk booleans until a value-taking shorthand consumes the rest.
+    for (let j = 1; j < arg.length; j += 1) {
+      const ch = arg[j]!;
+      if (GH_API_SHORT_BOOL.has(ch)) {
+        if (arg[j + 1] === '=') break;
+        continue;
+      }
+      if (GH_API_SHORT_VALUE.has(ch)) {
+        let value: string | undefined;
+        if (j + 1 < arg.length) {
+          const rest = arg.slice(j + 1);
+          value = rest.startsWith('=') ? rest.slice(1) : rest;
+        } else {
+          value = args[++at];
+        }
+        if (value === undefined) parsed.unparseable = true;
+        else record(ch, value);
+        break;
+      }
+      parsed.unparseable = true;
+      break;
     }
-    if (/^-X[A-Za-z]+$/.test(arg)) method = arg.slice(2).toUpperCase();
   }
-  return method;
+  return parsed;
 }
 
-/** The verb `gh api` sends, read once for every fence. The last explicit spelling wins:
- *  `-X VERB`, `-X=VERB`, `-XVERB`, `--method VERB`, `--method=VERB`, any case. With no explicit
- *  verb, a field or `--input` is POST. A graphql call is not that implied POST — its query is
- *  judged on its own. An explicit GET stays GET beside a field. */
-function ghMethod(
-  args: readonly string[],
-  call: { sub: string | null; positionals: readonly string[] },
-): string {
-  const explicit = ghExplicitMethod(args);
-  if (explicit !== null) return explicit;
-  if (ghGraphql(call)) return 'GET';
-  if (ghHasRequestParameters(args)) return 'POST';
+function isMethodOverrideHeader(header: string): boolean {
+  const lower = header.trim().toLowerCase();
+  return lower.startsWith('x-http-method-override:') || lower.startsWith('x-method-override:');
+}
+
+/** `graphql` as its own word, or a path whose last segment is `graphql`. */
+function ghApiGraphql(api: ParsedGhApi): boolean {
+  return api.positionals.some((word) => {
+    if (word === 'graphql') return true;
+    const path = word.split('?')[0] ?? word;
+    return path.endsWith('/graphql');
+  });
+}
+
+/** The verb `gh api` sends, read once for every fence. The last explicit spelling wins. With no
+ *  explicit verb, a field or `--input` is POST. A graphql call is not that implied POST — its
+ *  query is judged on its own. An explicit GET stays GET beside a field. */
+function ghApiMethod(api: ParsedGhApi): string {
+  if (api.methods.length > 0) return api.methods[api.methods.length - 1]!;
+  if (ghApiGraphql(api)) return 'GET';
+  if (api.fields.length > 0 || api.inputs.length > 0) return 'POST';
   return 'GET';
 }
 
@@ -572,86 +663,27 @@ function ghFlag(args: readonly string[], name: string): boolean {
 function githubCommentDelete(args: readonly string[]): boolean {
   const call = ghCall(args);
   if (call === null) return false;
-  if (call.group === 'api') return ghMethod(args, call) === 'DELETE';
+  if (call.group === 'api') return ghApiMethod(parseGhApiArgs(args)) === 'DELETE';
   if ((call.group === 'pr' || call.group === 'issue') && call.sub === 'comment' && ghFlag(args, '--delete-last')) {
     return true;
   }
   return call.group === 'pr' && call.sub === 'review' && ghFlag(args, '--dismiss');
 }
 
-/** `-fquery=…` and `-Fquery=…`: the short flag glued to its value. Null for `-f`, `-f=`, and other words. */
-function gluedFieldBody(arg: string): string | null {
-  if ((arg.startsWith('-f') && arg !== '-f' && !arg.startsWith('-f='))
-    || (arg.startsWith('-F') && arg !== '-F' && !arg.startsWith('-F='))) {
-    return arg.slice(2);
-  }
-  return null;
-}
-
-/** A parameter gh turns into a POST when the line names no GET. `--input` counts with the fields. */
-function ghHasRequestParameters(args: readonly string[]): boolean {
-  for (const arg of args) {
-    if (arg === '-f' || arg === '--field' || arg === '-F' || arg === '--raw-field' || arg === '--input') return true;
-    if (
-      arg.startsWith('--field=') || arg.startsWith('--raw-field=') || arg.startsWith('--input=')
-      || arg.startsWith('-f=') || arg.startsWith('-F=')
-    ) return true;
-    if (gluedFieldBody(arg) !== null) return true;
-  }
-  return false;
-}
-
-/** `graphql` as its own word, or a path whose last segment is `graphql`. */
-function ghGraphql(call: { sub: string | null; positionals: readonly string[] }): boolean {
-  const words = call.sub === null ? call.positionals : [call.sub, ...call.positionals];
-  return words.some((word) => {
-    if (word === 'graphql') return true;
-    const path = word.split('?')[0] ?? word;
-    return path.endsWith('/graphql');
-  });
-}
-
-const GH_FIELD_FLAGS = ['-f', '--field', '-F', '--raw-field'];
-
 /** The query texts a graphql call carries, files included. Null when one of them cannot be read. */
-function graphqlQueries(args: readonly string[]): string[] | null {
+function graphqlQueries(api: ParsedGhApi): string[] | null {
   const texts: string[] = [];
-  const take = (body: string | undefined): boolean => {
-    if (body === undefined) return true;
-    const value = body.startsWith('query=') ? body.slice('query='.length) : body;
+  for (const body of api.fields) {
+    if (!body.startsWith('query=')) continue;
+    const value = body.slice('query='.length);
     const text = value.startsWith('@') ? readQueryFile(value.slice(1)) : value;
-    if (text === null) return false;
+    if (text === null) return null;
     texts.push(text);
-    return true;
-  };
-  for (let at = 0; at < args.length; at += 1) {
-    const arg = args[at]!;
-    for (const flag of GH_FIELD_FLAGS) {
-      if (!arg.startsWith(`${flag}=`)) continue;
-      const body = arg.slice(flag.length + 1);
-      if (body === 'query' || body.startsWith('query=')) {
-        if (!take(body === 'query' ? args[at + 1] : body)) return null;
-      }
-    }
-    if (GH_FIELD_FLAGS.includes(arg)) {
-      const body = args[at + 1];
-      if (body === 'query' || (body !== undefined && body.startsWith('query='))) {
-        if (!take(body === 'query' ? args[at + 2] : body)) return null;
-      }
-    }
-    const glued = gluedFieldBody(arg);
-    if (glued !== null && (glued === 'query' || glued.startsWith('query='))) {
-      if (!take(glued)) return null;
-    }
-    if (arg === '--input') {
-      const text = readQueryFile(args[at + 1] ?? '');
-      if (text === null) return null;
-      texts.push(text);
-    } else if (arg.startsWith('--input=')) {
-      const text = readQueryFile(arg.slice('--input='.length));
-      if (text === null) return null;
-      texts.push(text);
-    }
+  }
+  for (const path of api.inputs) {
+    const text = readQueryFile(path);
+    if (text === null) return null;
+    texts.push(text);
   }
   return texts;
 }
@@ -707,11 +739,14 @@ function actionsAllowed(args: readonly string[], actions: readonly ActionsComman
   const call = ghCall(args);
   if (call === null) return true;
   if (call.group === 'api') {
+    const api = parseGhApiArgs(args);
+    if (api.unparseable) return false;
+    if (api.headers.some((header) => isMethodOverrideHeader(header))) return false;
     // One verb for the write fence and the comment fence: explicit spellings, then the implied POST.
-    if (GH_WRITE_METHODS.has(ghMethod(args, call))) return false;
+    if (GH_WRITE_METHODS.has(ghApiMethod(api))) return false;
     if (args.some((arg) => arg.includes('/dispatches'))) return false;
-    if (ghGraphql(call)) {
-      const queries = graphqlQueries(args);
+    if (ghApiGraphql(api)) {
+      const queries = graphqlQueries(api);
       if (queries === null || queries.length === 0) return false;
       if (queries.some((query) => /mutation/i.test(query))) return false;
       return true;
