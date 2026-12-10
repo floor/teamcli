@@ -7,7 +7,7 @@ import { insideTrust, isLegacyTrust, isMigratedTrust, protectedBy } from '../fil
 import { isLeadSeat } from '../file/sections/lead.ts';
 import type { Seat, TeamFile } from '../file/types.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
-import { channelStart, claudeChannelSeat } from '../mcp/launch-config.ts';
+import { channelLaunchFallback, channelStart, claudeChannelSeat } from '../mcp/launch-config.ts';
 import { recordedStartFolder, worktreeOf, type SessionState } from '../state.ts';
 
 // A task name is one path segment. It is also the last segment of the folder and part of the branch.
@@ -217,6 +217,7 @@ export function seatStart(
   const placed = placedSeatStart(team, seat, root, home, verifiedLobby, worktree, recorded, preview);
   if ('problem' in placed || !claudeChannelSeat(seat)) return placed;
   if (!isMigratedTrust(team.trust)) return placed;
+  if (channelLaunchFallback(team, seat, root, home) !== undefined) return placed;
   const start = channelStart(seat, root, verifiedLobby ?? lobbyOf(home, root, team), isLeadSeat(team, seat.name));
   if (start === null) return placed;
   return start.lobby ? { cwd: start.cwd, lobby: true } : { cwd: start.cwd };

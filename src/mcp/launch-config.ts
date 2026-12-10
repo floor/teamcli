@@ -35,9 +35,22 @@ export function claudeChannelSeat(seat: ChannelSeat): boolean {
   return seat.cli === 'claude-code' && seat.channelOff !== true && seat.human !== true && seat.stopped !== true;
 }
 
-/** Used at placement and again after the existing lobby gate canonicalizes its root. */
-export function channelLobbyFolder(lobby: string, seat: ChannelSeat & { name: string }): string {
-  return claudeChannelSeat(seat) ? join(lobby, seat.name) : lobby;
+/** Used at placement and again after the existing lobby gate canonicalizes its root.
+ *  A seat that falls back from channels (e.g. an opaque provider script or legacy trust)
+ *  keeps the verified lobby root rather than a per-seat subfolder that will never be created. */
+export function channelLobbyFolder(
+  lobby: string,
+  seat: ChannelSeat & { name: string },
+  team?: Pick<TeamFile, 'trust' | 'orchestrator' | 'operator'>,
+  root?: string,
+  home?: string,
+): string {
+  if (!claudeChannelSeat(seat)) return lobby;
+  if (opaqueDeepSeekRoute(seat)) return lobby;
+  if (team !== undefined && root !== undefined && channelLaunchFallback(team, { ...seat, cwd: seat.cwd ?? lobby }, root, home) !== undefined) {
+    return lobby;
+  }
+  return join(lobby, seat.name);
 }
 
 export function samePlace(left: string, right: string): boolean {
