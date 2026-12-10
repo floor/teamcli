@@ -57,7 +57,7 @@ function makeScene(label: string, opts: { channel?: boolean; channelLaunch?: boo
     cli: 'claude-code',
     launcher: null,
     launch: WRAPPER_LAUNCH,
-    reach: { team: teamId, seat: 'worker', session: 'proj', pane: 'w1:p1', address: join(dir, 'worker.sock') },
+    reach: { team: teamId, seat: 'worker', session: 'proj', pane: 'fixture-pane-1', address: join(dir, 'worker.sock') },
     mcp: [],
     skills: [],
     lifecycle: 'running',
@@ -96,7 +96,7 @@ function makeScene(label: string, opts: { channel?: boolean; channelLaunch?: boo
         session: 'proj',
         seats: {
           worker: {
-            pane: 'w1:p1',
+            pane: 'fixture-pane-1',
             workspace: 'ws1',
             start_cwd: repo,
             status: 'idle',
@@ -147,7 +147,7 @@ function makeScene(label: string, opts: { channel?: boolean; channelLaunch?: boo
     ...realHost,
     home,
     now: () => now,
-    agents: () => [{ name: 'worker', pane: 'w1:p1', cli: 'claude-code', session: 'proj' }],
+    agents: () => [{ name: 'worker', pane: 'fixture-pane-1', cli: 'claude-code', session: 'proj' }],
     build: () => ({ version: '0.5.26', build: '2'.repeat(16), head: '2'.repeat(40), builtAt: now.getTime() }),
   };
 
@@ -212,7 +212,7 @@ describe('wrapper-script launch channel detection (#769)', () => {
           session: 'proj',
           seats: {
             worker: {
-              pane: 'w1:p1',
+              pane: 'fixture-pane-1',
               workspace: 'ws1',
               start_cwd: s.repo,
               status: 'idle',

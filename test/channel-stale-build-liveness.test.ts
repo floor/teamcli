@@ -54,7 +54,7 @@ function makeAdapterScene(label: string, opts: { listenerLevel?: number; channel
     cli: 'claude-code',
     launcher: null,
     launch: 'claude --dangerously-load-development-channels server:team-inbox',
-    reach: { team: teamId, seat: 'lead', session: 'proj', pane: 'w1:p1', address: join(dir, 'lead.sock') },
+    reach: { team: teamId, seat: 'lead', session: 'proj', pane: 'fixture-pane-1', address: join(dir, 'lead.sock') },
     mcp: [],
     skills: [],
     lifecycle: 'running',
@@ -93,7 +93,7 @@ function makeAdapterScene(label: string, opts: { listenerLevel?: number; channel
         session: 'proj',
         seats: {
           lead: {
-            pane: 'w1:p1',
+            pane: 'fixture-pane-1',
             workspace: 'ws1',
             start_cwd: repo,
             status: 'idle',
@@ -133,7 +133,7 @@ function makeAdapterScene(label: string, opts: { listenerLevel?: number; channel
     ...realHost,
     home,
     now: () => now,
-    agents: () => [{ name: 'lead', pane: 'w1:p1', cli: 'claude-code', session: 'proj' }],
+    agents: () => [{ name: 'lead', pane: 'fixture-pane-1', cli: 'claude-code', session: 'proj' }],
     build: () => ({ version: '0.5.26', build: '2'.repeat(16), head: '2'.repeat(40), builtAt: now.getTime() }),
   };
 
