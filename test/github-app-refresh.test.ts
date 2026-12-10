@@ -12,9 +12,10 @@ import {
   needsTokenRefresh,
   refreshTeamAppTokens,
 } from '../src/github-app/refresh.ts';
-import { readSeatHostsToken, seatGhConfigDir } from '../src/github-app/hosts.ts';
+import { readSeatHostsToken, seatGhConfigDir, writeSeatHostsFile } from '../src/github-app/hosts.ts';
+import { runDown } from '../src/commands/down.ts';
 import type { SecretStore } from '../src/secrets/store.ts';
-import { gitEnv } from './helpers.ts';
+import { gitEnv, testIo } from './helpers.ts';
 
 const { privateKey: TEST_PEM } = generateKeyPairSync('rsa', {
   modulusLength: 2048,
@@ -194,6 +195,58 @@ describe('GitHub App refresh scheduling and cleanup', () => {
       cleanupSessionAppTokens(home, 'material');
       expect(existsSync(seatGhConfigDir(home, 'material', 'lead-1'))).toBe(false);
       expect(existsSync(seatGhConfigDir(home, 'material', 'builder-1'))).toBe(false);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test('team down removes per-seat GitHub App token dirs for the stopped session', async () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'gh-app-down-')));
+    try {
+      const home = join(base, 'home');
+      const root = join(base, 'repo');
+      mkdirSync(join(root, '.agents'), { recursive: true });
+      mkdirSync(home, { recursive: true });
+      const teamYaml = [
+        'format: 1',
+        'project: material',
+        'session: material',
+        'operator: lead-1',
+        'workspace:',
+        '  mode: shared',
+        'seats:',
+        '  - name: lead-1',
+        '    role: coordinator',
+        '    cli: claude-code',
+        '    vendor: test',
+        '    model: Test',
+        '    version: "1"',
+        '    launch: claude',
+        '    leads: true',
+        '',
+      ].join('\n');
+      writeFileSync(join(root, '.agents', 'team.yaml'), teamYaml);
+      execFileSync('git', ['init', '-q', root], { env: gitEnv() });
+
+      const seatDir = seatGhConfigDir(home, 'material', 'lead-1');
+      writeSeatHostsFile(seatDir, {
+        token: 'ghs_lingeringToken123',
+        expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+        role: 'lead',
+        repo: 'floor/material',
+      });
+      expect(existsSync(seatDir)).toBe(true);
+
+      const io = testIo(root, { kind: 'owner' });
+      io.env = { HOME: home };
+      const code = await runDown([], io, {
+        home,
+        now: () => new Date('2026-12-10T17:40:00Z'),
+        sessionRunning: () => false,
+        agents: () => [],
+      });
+      expect(code).toBe(0);
+      expect(existsSync(seatDir)).toBe(false);
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
