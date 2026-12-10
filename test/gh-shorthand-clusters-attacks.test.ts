@@ -3,9 +3,9 @@
 // and the everyday reads that must keep passing. Complements, never restates,
 // test/gh-shorthand-clusters.test.ts.
 import { describe, expect, test } from 'bun:test';
-import { refusedByGuard } from '../src/launch/command-guard.ts';
+import { refusedByGuard, type GuardRule } from '../src/launch/command-guard.ts';
 
-const denied = (cmd: string, rule: string) => {
+const denied = (cmd: string, rule: GuardRule) => {
   expect(refusedByGuard(cmd)?.rule, cmd).toBe(rule);
 };
 const allowed = (cmd: string) => {
