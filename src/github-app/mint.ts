@@ -127,7 +127,7 @@ export async function mintInstallationToken(input: MintTokenInput): Promise<Mint
 
   try {
     const body = await tokenRes.json() as { token?: unknown; expires_at?: unknown };
-    if (typeof body.token !== 'string' || !body.token.startsWith(APP_TOKEN_PREFIX)
+    if (typeof body.token !== 'string' || !body.token.startsWith(APP_TOKEN_PREFIX) || /[\s"'\\]/.test(body.token)
       || typeof body.expires_at !== 'string' || !Number.isFinite(Date.parse(body.expires_at))) {
       return { ok: false, why: 'GitHub App token mint failed: malformed installation token response' };
     }

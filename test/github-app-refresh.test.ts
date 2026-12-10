@@ -251,4 +251,71 @@ describe('GitHub App refresh scheduling and cleanup', () => {
       rmSync(base, { recursive: true, force: true });
     }
   });
+
+  test('malformed token for one seat skips that seat, logs one line, and continues refreshing remaining seats', async () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'gh-app-malformed-')));
+    try {
+      const home = join(base, 'home');
+      const root = join(base, 'repo');
+      mkdirSync(join(home, '.config', 'team', 'entities', 'floor'), { recursive: true });
+      mkdirSync(join(root, '.agents'), { recursive: true });
+      writeFileSync(
+        join(home, '.config', 'team', 'entities', 'floor', 'identity.yaml'),
+        'github_app:\n  app_id: 424242\n  keychain: floor-key\n',
+        { mode: 0o600 },
+      );
+      const teamYaml = [
+        'format: 1',
+        'project: material',
+        'entity: floor',
+        'session: material',
+        'operator: lead-1',
+        'workspace:',
+        '  mode: shared',
+        'seats:',
+        '  - name: lead-1',
+        '    role: coordinator',
+        '    cli: claude-code',
+        '    vendor: test',
+        '    model: Test',
+        '    version: "1"',
+        '    launch: claude',
+        '    leads: true',
+        '  - name: builder-1',
+        '    role: implementer',
+        '    cli: claude-code',
+        '    vendor: test',
+        '    model: Test',
+        '    version: "1"',
+        '    launch: claude',
+        '',
+      ].join('\n');
+      writeFileSync(join(root, '.agents', 'team.yaml'), teamYaml);
+      execFileSync('git', ['init', '-q', root], { env: gitEnv() });
+      execFileSync('git', ['-C', root, 'remote', 'add', 'origin', 'https://github.com/floor/material.git'], { env: gitEnv() });
+
+      let callNum = 0;
+      const nowMs = Date.parse('2026-12-10T17:00:00Z');
+      const fakeFetch = (async (url: string | URL | Request) => {
+        const u = String(url);
+        if (u.endsWith('/installation')) return Response.json({ id: 555000 });
+        callNum += 1;
+        const tok = callNum === 1 ? 'ghs_malformed token with spaces' : 'ghs_validSecondSeatToken';
+        return Response.json({ token: tok, expires_at: new Date(nowMs + 3600_000).toISOString() }, { status: 201 });
+      }) as typeof fetch;
+
+      const logs: string[] = [];
+      await refreshTeamAppTokens({
+        home, root, nowMs, store: fakeStore(TEST_PEM), fetchImpl: fakeFetch, log: (l) => logs.push(l),
+      });
+      expect(readSeatHostsToken(seatGhConfigDir(home, 'material', 'lead-1'), nowMs + 1000).ok).toBe(false);
+      expect(readSeatHostsToken(seatGhConfigDir(home, 'material', 'builder-1'), nowMs + 1000)).toEqual({
+        ok: true, token: 'ghs_validSecondSeatToken', expiresAt: new Date(nowMs + 3600_000).toISOString(),
+      });
+      expect(logs.some((l) => l.includes('[lead-1]') && l.includes('result=refused'))).toBe(true);
+      expect(logs.join('\n')).not.toContain('ghs_');
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
 });

@@ -86,12 +86,18 @@ export async function mintOrRefreshSeatToken(input: MintOrRefreshInput): Promise
     input.log?.(`github-app [${input.seat}] role=${input.role} repo=${fullRepo} result=refused reason=${minted.why}`);
     return { ok: false, why: minted.why };
   }
-  writeSeatHostsFile(dir, {
-    token: minted.token,
-    expiresAt: minted.expiresAt,
-    role: input.role,
-    repo: minted.repo,
-  }, nowMs);
+  try {
+    writeSeatHostsFile(dir, {
+      token: minted.token,
+      expiresAt: minted.expiresAt,
+      role: input.role,
+      repo: minted.repo,
+    }, nowMs);
+  } catch (error) {
+    const why = error instanceof Error ? error.message : 'failed to write seat GitHub token';
+    input.log?.(`github-app [${input.seat}] role=${input.role} repo=${minted.repo} result=refused reason=${why}`);
+    return { ok: false, why };
+  }
   input.log?.(`github-app [${input.seat}] role=${input.role} repo=${minted.repo} expires_at=${minted.expiresAt} result=ok`);
   return { ok: true, dir, refreshed: true, expiresAt: minted.expiresAt };
 }
@@ -167,19 +173,24 @@ export async function refreshTeamAppTokens(input: RefreshTeamInput): Promise<voi
       input.log?.(`github-app [${seat.name}] repo=${origin} result=refused reason=unrecognized seat role`);
       continue;
     }
-    await mintOrRefreshSeatToken({
-      home: input.home,
-      session: team.session,
-      seat: seat.name,
-      role,
-      owner,
-      repo,
-      config,
-      store,
-      nowMs,
-      fetchImpl: input.fetchImpl,
-      log: input.log,
-    });
+    try {
+      await mintOrRefreshSeatToken({
+        home: input.home,
+        session: team.session,
+        seat: seat.name,
+        role,
+        owner,
+        repo,
+        config,
+        store,
+        nowMs,
+        fetchImpl: input.fetchImpl,
+        log: input.log,
+      });
+    } catch (error) {
+      const why = error instanceof Error ? error.message : 'seat token refresh failed';
+      input.log?.(`github-app [${seat.name}] role=${role} repo=${origin} result=refused reason=${why}`);
+    }
   }
   cleanupStaleSeats(input.home, team.session, activeSeats);
 }
