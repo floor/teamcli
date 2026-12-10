@@ -122,7 +122,7 @@ describe('GitHub App installation token minting (fake GitHub server)', () => {
   let server: ReturnType<typeof Bun.serve>;
   let apiBase: string;
   let lastPostBody: unknown = null;
-  let mode: 'ok' | '404' | '429' | '500' = 'ok';
+  let mode: 'ok' | '401' | '404' | '429' | '500' = 'ok';
 
   beforeAll(() => {
     server = Bun.serve({
@@ -131,6 +131,7 @@ describe('GitHub App installation token minting (fake GitHub server)', () => {
       async fetch(req) {
         const url = new URL(req.url);
         if (url.pathname === '/repos/floor/material/installation' && req.method === 'GET') {
+          if (mode === '401') return new Response('Unauthorized', { status: 401 });
           if (mode === '404') return new Response('Not Found', { status: 404 });
           if (mode === '429') return new Response('Rate limited', { status: 429, headers: { 'x-ratelimit-reset': '1765383600' } });
           if (mode === '500') return new Response('Server error', { status: 500 });
@@ -205,6 +206,20 @@ describe('GitHub App installation token minting (fake GitHub server)', () => {
     });
     expect(limited.ok).toBe(false);
     if (!limited.ok) expect(limited.why).toContain('rate-limited');
+
+    mode = '401';
+    const authFail = await mintInstallationToken({
+      config: { appId: '424242', keychain: 'floor-app-key', secret: 'GITHUB_APP_PRIVATE_KEY', apiBase },
+      store: fakeStore(TEST_PEM),
+      owner: 'floor',
+      repo: 'material',
+      role: 'lead',
+    });
+    expect(authFail.ok).toBe(false);
+    if (!authFail.ok) {
+      expect(authFail.why).toContain('authentication');
+      expect(authFail.why).not.toContain('unreachable');
+    }
 
     mode = '500';
     const serverErr = await mintInstallationToken({

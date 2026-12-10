@@ -80,6 +80,9 @@ export async function mintInstallationToken(input: MintTokenInput): Promise<Mint
   } catch {
     return { ok: false, why: 'GitHub App token mint failed: GitHub API unreachable' };
   }
+  if (installRes.status === 401) {
+    return { ok: false, why: 'GitHub App token mint failed: authentication rejected (HTTP 401)' };
+  }
   if (installRes.status === 404) {
     return { ok: false, why: `GitHub App is not installed on ${fullRepo}` };
   }
@@ -116,6 +119,9 @@ export async function mintInstallationToken(input: MintTokenInput): Promise<Mint
     );
   } catch {
     return { ok: false, why: 'GitHub App token mint failed: GitHub API unreachable' };
+  }
+  if (tokenRes.status === 401) {
+    return { ok: false, why: 'GitHub App token mint failed: authentication rejected (HTTP 401)' };
   }
   if (tokenRes.status === 403 || tokenRes.status === 429) {
     const reset = tokenRes.headers.get('x-ratelimit-reset');
