@@ -42,13 +42,18 @@ function runHook(payload: unknown, args: readonly string[], cwd?: string): strin
 describe('lead-github-writes policy spec', () => {
   const spec = getPolicySpec('lead-github-writes');
 
-  test('defaults to issue-status, issue-close, and milestones at entity/project/team levels and only narrows', () => {
+  test('defaults to all five lead write kinds at entity/project/team levels and only narrows', () => {
     expect(spec).not.toBeNull();
     expect(spec?.kind).toBe('enforced');
     expect(spec?.levels).toEqual(['entity', 'project', 'team']);
-    expect(spec?.defaultValue).toEqual(['issue-status', 'issue-close', 'milestones']);
+    expect(spec?.defaultValue).toEqual([
+      'issue-status', 'issue-close', 'issue-milestone', 'milestones', 'milestone-state',
+    ]);
     expect(normalizePolicyName('lead_github_writes')).toBe('lead-github-writes');
-    expect(spec?.parseValue('issue-status, issue-close, milestones')).toEqual(['issue-status', 'issue-close', 'milestones']);
+    expect(spec?.parseValue('issue-status, issue-close, issue-milestone, milestones, milestone-state')).toEqual([
+      'issue-status', 'issue-close', 'issue-milestone', 'milestones', 'milestone-state',
+    ]);
+    expect(spec?.parseValue(['issue-milestone', 'milestone-state'])).toEqual(['issue-milestone', 'milestone-state']);
     expect(spec?.parseValue(['issue-close'])).toEqual(['issue-close']);
     expect(spec?.parseValue(['issue-status'])).toEqual(['issue-status']);
     expect(spec?.parseValue('')).toEqual([]);
@@ -57,9 +62,12 @@ describe('lead-github-writes policy spec', () => {
     expect(spec?.parseValue('milestones, milestones')).toBeNull();
     expect(spec?.isWithin(['issue-status'], LEAD_GITHUB_WRITES_DEFAULT)).toBe(true);
     expect(spec?.isWithin(['issue-close'], LEAD_GITHUB_WRITES_DEFAULT)).toBe(true);
+    expect(spec?.isWithin(['issue-milestone', 'milestone-state'], LEAD_GITHUB_WRITES_DEFAULT)).toBe(true);
     expect(spec?.isWithin([], ['issue-status'])).toBe(true);
     expect(spec?.isWithin(LEAD_GITHUB_WRITES_DEFAULT, ['milestones'])).toBe(false);
     expect(spec?.isWithin(['issue-close'], ['issue-status', 'milestones'])).toBe(false);
+    expect(spec?.isWithin(['issue-milestone'], ['issue-status', 'milestones'])).toBe(false);
+    expect(spec?.isWithin(['milestone-state'], ['issue-status', 'milestones'])).toBe(false);
     expect(spec?.isWithin(['issue-status'], [])).toBe(false);
   });
 });
@@ -138,6 +146,73 @@ describe('command guard: lead gh api writes', () => {
     }
   });
 
+  test('allows issue milestone PATCH on own repo with positive integer or null, and refuses invalid values or omitted policy', () => {
+    const allowed = [
+      'gh api -X PATCH repos/floor/material/issues/915 -F milestone=9',
+      'gh api -X PATCH repos/floor/material/issues/915 -f milestone=9',
+      'gh api -X PATCH repos/floor/material/issues/915 -F milestone=null',
+      'gh api -X PATCH repos/floor/material/issues/915 -f milestone=null',
+      'gh api --method=PATCH repos/{owner}/{repo}/issues/915 --field milestone=12',
+      'gh api -X PATCH repos/floor/material/issues/915 -F milestone=9 -f status=Todo',
+    ];
+    for (const cmd of allowed) {
+      expect(refusedByGuard(cmd, ACTIONS_COMMANDS_DEFAULT, leadCtx), cmd).toBeNull();
+    }
+    const noIssueMilestone = { ...leadCtx, writes: ['issue-status', 'issue-close', 'milestones', 'milestone-state'] as readonly LeadGithubWrite[] };
+    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/915 -F milestone=9', ACTIONS_COMMANDS_DEFAULT, noIssueMilestone)?.rule).toBe('github-actions');
+    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/915 -F milestone=9 -f status=Todo', ACTIONS_COMMANDS_DEFAULT, noIssueMilestone)?.rule).toBe('github-actions');
+    const refused = [
+      'gh api -X PATCH repos/floor/material/issues/915 -F milestone=0',
+      'gh api -X PATCH repos/floor/material/issues/915 -F milestone=-1',
+      'gh api -X PATCH repos/floor/material/issues/915 -F milestone=v1',
+      'gh api -X PATCH repos/floor/material/issues/915 -F milestone=NULL',
+      'gh api -X PATCH repos/floor/material/issues/915 -F milestone=',
+      'gh api -X PATCH repos/floor/material/issues/915 -F milestone=@/tmp/m',
+      'gh api -X PATCH repos/floor/material/issues/915 -F milestone=9 -f body=Hacked',
+      'gh api -X PATCH repos/floor/teamcli/issues/915 -F milestone=9',
+    ];
+    for (const cmd of refused) {
+      expect(refusedByGuard(cmd, ACTIONS_COMMANDS_DEFAULT, leadCtx)?.rule, cmd).toBe('github-actions');
+    }
+  });
+
+  test('allows milestone state PATCH on own repo with open|closed only, and tightens POST milestones state to open|closed', () => {
+    const allowed = [
+      'gh api -X PATCH repos/floor/material/milestones/7 -f state=closed',
+      'gh api -X PATCH repos/floor/material/milestones/7 -f state=open',
+      'gh api --method=PATCH /repos/floor/material/milestones/7 -F state=closed',
+      'gh api -X PATCH repos/{owner}/{repo}/milestones/7 --raw-field=state=open',
+      'gh api -X POST repos/floor/material/milestones -f title=v1.0 -f state=open',
+      'gh api -X POST repos/floor/material/milestones -f title=v1.0 -f state=closed',
+    ];
+    for (const cmd of allowed) {
+      expect(refusedByGuard(cmd, ACTIONS_COMMANDS_DEFAULT, leadCtx), cmd).toBeNull();
+    }
+    const noMilestoneState = { ...leadCtx, writes: ['issue-status', 'issue-close', 'issue-milestone', 'milestones'] as readonly LeadGithubWrite[] };
+    expect(refusedByGuard('gh api -X PATCH repos/floor/material/milestones/7 -f state=closed', ACTIONS_COMMANDS_DEFAULT, noMilestoneState)?.rule).toBe('github-actions');
+    const refused = [
+      'gh api -X PATCH repos/floor/material/milestones/7 -f state=CLOSED',
+      'gh api -X PATCH repos/floor/material/milestones/7 -f state=archived',
+      'gh api -X PATCH repos/floor/material/milestones/7 -f state=',
+      'gh api -X PATCH repos/floor/material/milestones/7 -f state=@/tmp/s',
+      'gh api -X PATCH repos/floor/material/milestones/7 -f title=Renamed',
+      'gh api -X PATCH repos/floor/material/milestones/7 -f description=Changed',
+      'gh api -X PATCH repos/floor/material/milestones/7 -f due_on=2026-12-31T00:00:00Z',
+      'gh api -X PATCH repos/floor/material/milestones/7 -f state=closed -f title=Renamed',
+      'gh api -X PATCH repos/floor/material/milestones/0 -f state=closed',
+      'gh api -X PATCH repos/floor/material/milestones/v1 -f state=closed',
+      'gh api -X PATCH repos/floor/material/milestones/7/extra -f state=closed',
+      'gh api -X PATCH repos/floor/teamcli/milestones/7 -f state=closed',
+      'gh api -X POST repos/floor/material/milestones/7 -f state=closed',
+      'gh api -X POST repos/floor/material/milestones -f title=v1.0 -f state=invalid',
+      'gh api -X POST repos/floor/material/milestones -f title=v1.0 -f state=CLOSED',
+      'gh api -X POST repos/floor/material/milestones -f title=v1.0 -f state=',
+    ];
+    for (const cmd of refused) {
+      expect(refusedByGuard(cmd, ACTIONS_COMMANDS_DEFAULT, leadCtx)?.rule, cmd).toBe('github-actions');
+    }
+  });
+
   test('allows milestone POST on own repo with explicit or implied POST and allowed fields', () => {
     const allowed = [
       'gh api -X POST repos/floor/material/milestones -f title=v0.6.0',
@@ -195,7 +270,6 @@ describe('command guard: lead gh api writes', () => {
       'gh api -X PATCH repos/floor/material/issues/1 -f body=Hacked',
       'gh api -X PATCH repos/floor/material/issues/1 -f assignees=alice',
       'gh api -X PATCH repos/floor/material/issues/1 -f labels=bug',
-      'gh api -X PATCH repos/floor/material/issues/1 -f milestone=1',
       'gh api -X PATCH repos/floor/material/issues/1 -f status=Done -f body=Hacked',
       'gh api -X PATCH repos/floor/material/issues/1 -f status=Done -fbody=Hacked',
       'gh api -X PATCH repos/floor/material/issues/1 -f status=@/tmp/status.txt',
@@ -341,8 +415,14 @@ describe('command-guard-hook: lead-github-writes end-to-end', () => {
 
   test('respects owner-signed lead-github-writes policy narrowed to empty or without issue-close', () => {
     const closeCmd = 'gh api -X PATCH repos/floor/material/issues/1492 -f state=closed -f state_reason=duplicate';
+    const milestoneAssignCmd = 'gh api -X PATCH repos/floor/material/issues/915 -F milestone=9';
+    const milestoneCloseCmd = 'gh api -X PATCH repos/floor/material/milestones/7 -f state=closed';
     const statusCmd = 'gh api -X PATCH repos/floor/material/issues/1492 -f status=Done';
     expect(runHook(bash(closeCmd, root), hookArgs('lead-seat'), root)).toBe('');
+    expect(runHook(bash(milestoneAssignCmd, root), hookArgs('lead-seat'), root)).toBe('');
+    expect(runHook(bash(milestoneCloseCmd, root), hookArgs('lead-seat'), root)).toBe('');
+    expect(JSON.parse(runHook(bash(milestoneAssignCmd, root), hookArgs('worker-seat'), root)).hookSpecificOutput.permissionDecision).toBe('deny');
+    expect(JSON.parse(runHook(bash(milestoneCloseCmd, root), hookArgs('worker-seat'), root)).hookSpecificOutput.permissionDecision).toBe('deny');
     const dropClose = writePolicySet(
       home,
       { level: 'team', target: teamIdOf(root), teamRoot: root, name: 'lead-github-writes', value: ['issue-status', 'milestones'] },
@@ -350,6 +430,8 @@ describe('command-guard-hook: lead-github-writes end-to-end', () => {
     );
     expect(dropClose.ok).toBe(true);
     expect(JSON.parse(runHook(bash(closeCmd, root), hookArgs('lead-seat'), root)).hookSpecificOutput.permissionDecision).toBe('deny');
+    expect(JSON.parse(runHook(bash(milestoneAssignCmd, root), hookArgs('lead-seat'), root)).hookSpecificOutput.permissionDecision).toBe('deny');
+    expect(JSON.parse(runHook(bash(milestoneCloseCmd, root), hookArgs('lead-seat'), root)).hookSpecificOutput.permissionDecision).toBe('deny');
     expect(runHook(bash(statusCmd, root), hookArgs('lead-seat'), root)).toBe('');
     const setEmpty = writePolicySet(
       home,

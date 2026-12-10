@@ -51,11 +51,14 @@ seat on the project's own GitHub repository (resolved from the root checkout's `
 `github.com`, failing closed if unreadable). Its values are `issue-status`
 (`PATCH repos/<owner>/<repo>/issues/<n>` with only the `status` field), `issue-close`
 (`PATCH repos/<owner>/<repo>/issues/<n>` with `state` in `open|closed` and `state_reason` in
-`duplicate|not_planned|completed|reopened`), and `milestones`
-(`POST repos/<owner>/<repo>/milestones` with only `title`, `description`, `due_on`, or `state`).
-The default is all three (`issue-status`, `issue-close`, `milestones`); `DELETE`, `--input`,
-`@file`, other fields, other repos, and non-lead seats stay refused. The owner can set it at
-`entity`, `project`, or `team` level, and a lower level may only narrow it down to empty (`[]`):
+`duplicate|not_planned|completed|reopened`), `issue-milestone`
+(`PATCH repos/<owner>/<repo>/issues/<n>` with `milestone` as a positive integer or `null` to
+clear), `milestones` (`POST repos/<owner>/<repo>/milestones` with `title`, `description`,
+`due_on`, or `state` in `open|closed`), and `milestone-state`
+(`PATCH repos/<owner>/<repo>/milestones/<n>` with only `state` in `open|closed`).
+The default is all five; `DELETE`, `--input`, `@file`, other fields, other repos, and non-lead
+seats stay refused. The owner can set it at `entity`, `project`, or `team` level, and a lower
+level may only narrow it down to empty (`[]`):
 
     team policy set team lead-github-writes "" --file .agents/team.yaml
     team policy set team lead-github-writes issue-status --file .agents/team.yaml

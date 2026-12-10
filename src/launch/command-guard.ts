@@ -740,8 +740,11 @@ const GH_READ_WORKFLOW = new Set(['list', 'view']);
 const GITHUB_REPO_PATTERN = /^[a-z0-9][a-z0-9._-]{0,99}\/[a-z0-9][a-z0-9._-]{0,99}$/;
 const ISSUE_STATUS_PATH = /^repos\/([^/]+)\/([^/]+)\/issues\/([1-9][0-9]*)$/;
 const MILESTONES_PATH = /^repos\/([^/]+)\/([^/]+)\/milestones$/;
+const MILESTONE_ITEM_PATH = /^repos\/([^/]+)\/([^/]+)\/milestones\/([1-9][0-9]*)$/;
 const ISSUE_STATE_VALUES = new Set(['open', 'closed']);
 const ISSUE_STATE_REASON_VALUES = new Set(['duplicate', 'not_planned', 'completed', 'reopened']);
+const MILESTONE_STATE_VALUES = new Set(['open', 'closed']);
+const POSITIVE_INT = /^[1-9][0-9]*$/;
 const MILESTONE_FIELDS = new Set(['title', 'description', 'due_on', 'state']);
 
 function isMethodOverrideHeader(header: string): boolean {
@@ -776,11 +779,23 @@ function leadGithubWriteAllowed(
   const path = rawPath.startsWith('/') ? rawPath.slice(1) : rawPath;
 
   let match: RegExpExecArray | null = null;
-  let kind: 'issue' | 'milestones';
+  let kind: 'issue' | 'milestones' | 'milestone-patch';
   if (method === 'PATCH') {
-    if (!leadWrites.writes.includes('issue-status') && !leadWrites.writes.includes('issue-close')) return false;
-    match = ISSUE_STATUS_PATH.exec(path);
-    kind = 'issue';
+    const issueMatch = ISSUE_STATUS_PATH.exec(path);
+    if (issueMatch !== null) {
+      if (
+        !leadWrites.writes.includes('issue-status')
+        && !leadWrites.writes.includes('issue-close')
+        && !leadWrites.writes.includes('issue-milestone')
+      ) return false;
+      match = issueMatch;
+      kind = 'issue';
+    } else {
+      const milestoneMatch = MILESTONE_ITEM_PATH.exec(path);
+      if (milestoneMatch === null || !leadWrites.writes.includes('milestone-state')) return false;
+      match = milestoneMatch;
+      kind = 'milestone-patch';
+    }
   } else if (method === 'POST') {
     if (!leadWrites.writes.includes('milestones')) return false;
     match = MILESTONES_PATH.exec(path);
@@ -801,6 +816,7 @@ function leadGithubWriteAllowed(
   if (api.fields.length === 0) return false;
   const allowStatus = leadWrites.writes.includes('issue-status');
   const allowClose = leadWrites.writes.includes('issue-close');
+  const allowMilestone = leadWrites.writes.includes('issue-milestone');
   for (const body of api.fields) {
     const eq = body.indexOf('=');
     if (eq <= 0) return false;
@@ -809,12 +825,17 @@ function leadGithubWriteAllowed(
     if (val.startsWith('@')) return false;
     if (kind === 'milestones') {
       if (!MILESTONE_FIELDS.has(key)) return false;
+      if (key === 'state' && !MILESTONE_STATE_VALUES.has(val)) return false;
+    } else if (kind === 'milestone-patch') {
+      if (key !== 'state' || !MILESTONE_STATE_VALUES.has(val)) return false;
     } else if (key === 'status') {
       if (!allowStatus) return false;
     } else if (key === 'state') {
       if (!allowClose || !ISSUE_STATE_VALUES.has(val)) return false;
     } else if (key === 'state_reason') {
       if (!allowClose || !ISSUE_STATE_REASON_VALUES.has(val)) return false;
+    } else if (key === 'milestone') {
+      if (!allowMilestone || (val !== 'null' && !POSITIVE_INT.test(val))) return false;
     } else {
       return false;
     }
