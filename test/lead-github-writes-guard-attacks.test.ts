@@ -2,7 +2,7 @@
 // argument forms, path tricks, and flag spellings the base tests do not pin.
 // Pure guard level: `refusedByGuard` with a synthetic LeadGithubWriteContext.
 import { describe, expect, test } from 'bun:test';
-import { refusedByGuard, type LeadGithubWriteContext } from '../src/launch/command-guard.ts';
+import { refusedByGuard, type GuardRule, type LeadGithubWriteContext } from '../src/launch/command-guard.ts';
 import { ACTIONS_COMMANDS_DEFAULT, LEAD_GITHUB_WRITES_DEFAULT } from '../src/policy/types.ts';
 
 const lead: LeadGithubWriteContext = {
@@ -11,7 +11,7 @@ const lead: LeadGithubWriteContext = {
   placeholderAllowed: true,
 };
 
-const denied = (cmd: string, rule: string = 'github-actions') => {
+const denied = (cmd: string, rule: GuardRule = 'github-actions') => {
   expect(refusedByGuard(cmd, ACTIONS_COMMANDS_DEFAULT, lead)?.rule, cmd).toBe(rule);
 };
 const allowed = (cmd: string) => {
@@ -254,7 +254,6 @@ describe('lead gh api writes: field extraction edge cases', () => {
 
   test('refuses endpoint-foreign fields on each endpoint', () => {
     const cmds = [
-      'gh api -X PATCH repos/floor/material/issues/1 -f state=closed',
       'gh api -X PATCH repos/floor/material/issues/1 -f due_on=2026-12-31',
       'gh api -X POST repos/floor/material/milestones -f title=v1 -f status=open',
       'gh api -X POST repos/floor/material/milestones -f title=v1 -f labels=release',
@@ -278,5 +277,54 @@ describe('lead gh api writes: field extraction edge cases', () => {
     allowed('gh api -X PATCH repos/floor/material/issues/1 -f status=Done -f status=Backlog');
     allowed('gh api -X PATCH repos/floor/material/issues/1 -f status=');
     allowed('gh api -X POST repos/floor/material/milestones -f title=v1 -f title=v2 -f state=open');
+  });
+});
+
+describe('lead gh api writes: issue-close value sets', () => {
+  const closeOnly: LeadGithubWriteContext = { ...lead, writes: ['issue-close'] };
+  const statusOnly: LeadGithubWriteContext = { ...lead, writes: ['issue-status'] };
+
+  test('allows every exact state and state_reason value, alone and combined', () => {
+    const cmds = [
+      'gh api -X PATCH repos/floor/material/issues/1 -f state=open',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state=closed',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state_reason=duplicate',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state_reason=not_planned',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state_reason=completed',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state_reason=reopened',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state=closed -f state=open',
+      'gh api -X PATCH repos/floor/material/issues/1 -ifstate=closed',
+      'gh api -iXPATCH repos/floor/material/issues/1 -ifstate=closed -ifstate_reason=duplicate',
+    ];
+    for (const cmd of cmds) allowed(cmd);
+  });
+
+  test('refuses case shifts, whitespace, hyphens, lookalikes, and extra equals in values', () => {
+    const cmds = [
+      'gh api -X PATCH repos/floor/material/issues/1 -f state=Closed',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state=OPEN',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state_reason=Not_planned',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state_reason=NOT_PLANNED',
+      'gh api -X PATCH repos/floor/material/issues/1 -f "state=closed "',
+      'gh api -X PATCH repos/floor/material/issues/1 -f "state= open"',
+      'gh api -X PATCH repos/floor/material/issues/1 -f "state_reason= duplicate"',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state_reason=not-planned',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state=clοsed',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state_reason=duplicatе',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state=closed=1',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state_reason=duplicate=x',
+      'gh api -X PATCH repos/floor/material/issues/1 -ifstate=deleted',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state=closed -f state_reason=planned',
+    ];
+    for (const cmd of cmds) denied(cmd);
+  });
+
+  test('refuses issue-close fields under the other narrowings', () => {
+    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/1 -f state=closed', ACTIONS_COMMANDS_DEFAULT, statusOnly)?.rule).toBe('github-actions');
+    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/1 -f state_reason=duplicate', ACTIONS_COMMANDS_DEFAULT, statusOnly)?.rule).toBe('github-actions');
+    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/1 -f state=closed', ACTIONS_COMMANDS_DEFAULT, { ...lead, writes: ['milestones'] })?.rule).toBe('github-actions');
+    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/1 -f state=closed -f status=Done', ACTIONS_COMMANDS_DEFAULT, closeOnly)?.rule).toBe('github-actions');
+    expect(refusedByGuard('gh api -X POST repos/floor/material/milestones -f title=v1', ACTIONS_COMMANDS_DEFAULT, closeOnly)?.rule).toBe('github-actions');
+    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/1 -f status=Done', ACTIONS_COMMANDS_DEFAULT, closeOnly)?.rule).toBe('github-actions');
   });
 });
