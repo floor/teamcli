@@ -11,7 +11,17 @@ import { acquireLockAt } from '../launch/seat-lock.ts';
 import { readNoFollow } from '../send/history.ts';
 import { readState, writeAtomic } from '../state.ts';
 import type { CiGitHub, GitHubRun } from './github-read.ts';
-import { lanePullProblems, laneTick, newLaneState, parseLaneRules, readLanePull, type LaneState } from './lane.ts';
+import {
+  lanePullProblems,
+  laneTick,
+  newLaneState,
+  parseLaneRules,
+  parseSelectorPicks,
+  readLanePull,
+  type LanePickSelector,
+  type LaneSelectorConfig,
+  type LaneState,
+} from './lane.ts';
 import { nextHead, readNextVerdict, retainNextStop } from './next-verdict.ts';
 import { CI_WAIT_INTERVAL_MS } from './wait-record.ts';
 import type { CiSend } from './wait.ts';
@@ -58,6 +68,49 @@ function stateOf(path: string, now: number): LaneState | null {
   } catch { return null; }
 }
 
+const DEFAULT_SELECTOR_TIMEOUT_MS = 30_000;
+
+function makePickSelector(root: string, selector: LaneSelectorConfig | undefined): LanePickSelector | undefined {
+  if (selector === undefined || 'disabled' in selector) return undefined;
+  const timeout = selector.timeoutMs ?? DEFAULT_SELECTOR_TIMEOUT_MS;
+  const changedFilesEnv = selector.changedFilesEnv ?? 'CI_CHANGED_FILES';
+  return async ({ next, head, lane }) => {
+    let changedFiles: string;
+    try {
+      const diff = await exec('git', ['-C', root, 'diff', '--name-only', `${next}...${head}`], {
+        timeout,
+        maxBuffer: 512 * 1024,
+      });
+      changedFiles = diff.stdout.trim();
+    } catch {
+      return { ok: false, problem: `could not compute changed files for ${next}...${head} in the project checkout` };
+    }
+    try {
+      const [file, ...args] = selector.command;
+      const run = await exec(file!, args, {
+        cwd: root,
+        env: {
+          ...process.env,
+          ...selector.env,
+          ...selector.laneEnv?.[lane],
+          [changedFilesEnv]: changedFiles,
+        },
+        timeout,
+        maxBuffer: 256 * 1024,
+      });
+      const picks = parseSelectorPicks(run.stdout);
+      if (picks === null) return { ok: false, problem: 'the pick selector printed nothing parseable' };
+      return { ok: true, picks };
+    } catch (error) {
+      const err = error as { killed?: boolean; code?: unknown; signal?: unknown };
+      if (err.killed === true || err.code === 'ETIMEDOUT') {
+        return { ok: false, problem: `the pick selector timed out after ${timeout} ms` };
+      }
+      return { ok: false, problem: 'the pick selector failed to run' };
+    }
+  };
+}
+
 /** The merge command consults the same nightly stop and exact-head evidence as the watch. */
 export async function ciLaneMergeGate(input: CiGitHub & { pr: number; head: string }): Promise<string | null> {
   const dir = machineConfigDir(input.home);
@@ -79,7 +132,7 @@ export async function ciLaneMergeGate(input: CiGitHub & { pr: number; head: stri
   const tip = nextHead(branch);
   if (tip === undefined) return 'the current next status could not be read';
   const evidence = await readLanePull(query, rules, input.pr, input.head);
-  const problems = await lanePullProblems(query, rules, evidence, tip);
+  const problems = await lanePullProblems(query, rules, evidence, tip, makePickSelector(root, rules.selector));
   return problems.length === 0 ? null : problems.join('. ');
 }
 
@@ -167,6 +220,7 @@ export async function ciLaneBeat(input: {
     await laneTick(rules, state, {
       github: query, available, save,
       ...(destination(operator) === undefined ? {} : { operator }),
+      selectPicks: makePickSelector(root, rules.selector),
       next: () => readNextVerdict(query, rules.repository),
       notify: async (address, body, id) => {
         const seat = destination(address);
