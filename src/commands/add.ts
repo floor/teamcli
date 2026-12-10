@@ -1793,7 +1793,9 @@ function resolveCopyModel(raw: string, seat: Seat, profile: Profile, team: TeamF
   if (modelId !== undefined && (raw === modelId || !modelDiffers({ model: raw, version: seat.version }, seat))) {
     return { id: modelId, model: seat.model, version: seat.version };
   }
-  if (profile.vendors.some((vendor) => vendor.name === seat.vendor)) return null;
+  if (profile.vendors.some((vendor) => vendor.name === seat.vendor)) {
+    return resolveModelOverride(profile, raw, seat.version, seat.vendor);
+  }
   return resolveModelOverride(profile, raw, seat.version);
 }
 
