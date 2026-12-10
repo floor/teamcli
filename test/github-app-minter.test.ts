@@ -9,6 +9,7 @@ import { signAppJwt } from '../src/github-app/jwt.ts';
 import { rolePermissions, resolveSeatAppRole } from '../src/github-app/roles.ts';
 import { mintInstallationToken } from '../src/github-app/mint.ts';
 import { readSeatHostsToken, removeSeatHostsDir, seatGhConfigDir, writeSeatHostsFile } from '../src/github-app/hosts.ts';
+import { maskSecretRows, maskSecretsLine } from '../src/file/secrets.ts';
 import { keyOf } from '../src/secrets/store-darwin.ts';
 import type { SecretStore } from '../src/secrets/store.ts';
 import type { TeamFile } from '../src/file/types.ts';
@@ -358,5 +359,29 @@ describe('Per-seat hosts.yml atomic write, mode 0600, expiry check, and cleanup'
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
+  });
+});
+
+describe('Secret masker covers dotted stateless ghs_ tokens and JWTs', () => {
+  test('masks dotted ghs_ tokens and signed RS256 JWTs completely on a single line and across wrapped rows', () => {
+    const dottedGhs = 'ghs_statelessPart1.segmentTwoABC123.tailSegmentXYZ987';
+    const maskedGhs = maskSecretsLine(`Authorization: token ${dottedGhs}.`);
+    expect(maskedGhs).not.toContain('ghs_');
+    expect(maskedGhs).not.toContain('segmentTwoABC123');
+    expect(maskedGhs).not.toContain('tailSegmentXYZ987');
+    expect(maskedGhs).toContain('[masked].');
+
+    const jwt = signAppJwt('424242', TEST_PEM, 1_765_380_000);
+    const [hdr, pay, sig] = jwt.split('.') as [string, string, string];
+    const maskedJwt = maskSecretsLine(`Authorization: Bearer ${jwt}`);
+    expect(maskedJwt).not.toContain(hdr);
+    expect(maskedJwt).not.toContain(pay);
+    expect(maskedJwt).not.toContain(sig);
+    expect(maskedJwt).toContain('[masked]');
+
+    const wrapped = maskSecretRows([`Bearer ${jwt.slice(0, 30)}`, jwt.slice(30)]);
+    expect(wrapped.join('')).not.toContain(hdr);
+    expect(wrapped.join('')).not.toContain(pay);
+    expect(wrapped.join('')).not.toContain(sig);
   });
 });

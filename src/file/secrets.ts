@@ -30,7 +30,11 @@ const SECRET_SHAPES = {
    * token — a backtick, a bracket, a colon, an equals sign, a comma — is a boundary, not part of
    * the word; a prefix shape inside a longer word (`risk-…`) is not a token.
    */
-  keyToken: `(^|[^A-Za-z0-9_-])((?:${PREFIX_ALTERNATION})${TOKEN_BODY}{16,})`,
+  keyToken: `(^|[^A-Za-z0-9_-])((?:${PREFIX_ALTERNATION})${TOKEN_BODY}(?:\\.?${TOKEN_BODY}){15,})`,
+  /**
+   * A three-segment JWT (`eyJ<header>.<payload>.<signature>`), such as a GitHub App RS256 JWT.
+   */
+  jwt: '(^|[^A-Za-z0-9_-])(eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,})',
   /**
    * A URL's userinfo — a user, and the password when one is written — captured with the scheme
    * that precedes it. A user with no password is userinfo too, so the password is optional; the
@@ -59,7 +63,7 @@ export function findSecrets(root: YamlNode, fs: FsReader = defaultFs): { refused
   const refused: Problem[] = [];
   const warned: Problem[] = [];
   walk(root, (value, line, field) => {
-    if (keyRefused(value, field, fs)) {
+    if (keyRefused(value, field, fs) || secretPattern('jwt').test(value)) {
       refused.push({ line, message: 'a value shaped like a key or token: a team file never holds a credential' });
       return;
     }
@@ -172,6 +176,9 @@ const URL_USERINFO_URL = secretPattern('urlUserinfo', 'gi');
 /** One key-shaped token wherever it sits, for a line's replacement scan. */
 const KEY_TOKEN = secretPattern('keyToken', 'g');
 
+/** One three-segment JWT wherever it sits, for a line's replacement scan. */
+const JWT_TOKEN = secretPattern('jwt', 'g');
+
 /** A private-key header on a line. */
 const PRIVATE_KEY = secretPattern('privateKey', 'g');
 
@@ -214,6 +221,7 @@ function maskOnce(line: string, fs: FsReader): string {
   let masked = line.replace(URL_USERINFO_URL, '$1[masked]@');
   masked = masked.replace(PRIVATE_KEY, '[masked]');
   masked = masked.replace(KEY_TOKEN, (_whole, separator: string) => `${separator}[masked]`);
+  masked = masked.replace(JWT_TOKEN, (_whole, separator: string) => `${separator}[masked]`);
   masked = replaceWords(masked, (word) => looksRandom(word, fs));
   return masked;
 }
@@ -346,6 +354,14 @@ function crossingSpans(text: string, joins: readonly number[], fs: FsReader): Sp
     const start = match.index ?? 0;
     const end = start + match[0].length;
     if (crosses(start, end)) spans.push({ start, end });
+  }
+  for (const pattern of [KEY_TOKEN, JWT_TOKEN]) {
+    for (const match of text.matchAll(pattern)) {
+      const separator = match[1] ?? '';
+      const start = (match.index ?? 0) + separator.length;
+      const end = (match.index ?? 0) + match[0].length;
+      if (crosses(start, end)) spans.push({ start, end });
+    }
   }
   // A token is judged inside a token-character run that crosses a join: the wrap may have fallen
   // anywhere inside the token, the prefix itself included, and the join is a boundary even when
