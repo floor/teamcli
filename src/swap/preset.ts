@@ -17,7 +17,7 @@ import type { Seat, TeamFile } from '../file/types.ts';
 import type { Io } from '../io.ts';
 import { charterGate, passCharterOwner } from '../charter/check.ts';
 import { loadTeamLaunchers } from '../launch/resolve-flag.ts';
-import { checkStaffingLimits } from '../config/staffing-limits.ts';
+import { checkStaffingLimits, runningSummaryOf } from '../config/staffing-limits.ts';
 import { launchRefusal, readEntityModelRule } from '../launch/model-guard.ts';
 import { plainText } from '../launch/plain.ts';
 import { resolveLaunch } from '../launchers/resolve.ts';
@@ -27,7 +27,7 @@ import { modelRuleAllows } from '../policy/model-rule.ts';
 import { loadAndResolvePolicyChain } from '../policy/sources.ts';
 import { profileFor, shellQuote, namedResumeTarget } from '../profiles/profile.ts';
 import { rosterOf } from '../permissions/who.ts';
-import { readState } from '../state.ts';
+import { emptySession, readState } from '../state.ts';
 import { approvalStanding } from '../store/store.ts';
 import { createPresetFolder, presetFolder, rollbackPresetFolder, type PresetAllocation } from './folder.ts';
 import { performSwapLaunch, swapAccountNotice, type SwapLaunch } from './launch.ts';
@@ -185,8 +185,13 @@ export async function runPresetSwap(argv: string[], io: Io, options: SwapCommand
   const rule = readEntityModelRule(home, team);
   if (rule.kind === 'unreadable') return fail('swap.rule', rule.why);
   if (rule.kind === 'rule' && !modelRuleAllows(rule.entries, { name, role: declared.role, vendor: recipe.vendor })) return fail('swap.target', 'the seat policy does not allow this preset’s vendor');
+  const sources = options.sources ?? realSources;
   if (!owner) {
-    const limitProblem = checkStaffingLimits({ home, root, team, seat: nextBase, now, isAdd: false });
+    const liveAgents = sources.agents(team.session);
+    const liveRunning = liveAgents === null
+      ? null
+      : runningSummaryOf(liveAgents, team, readState(dir).sessions[team.session] ?? emptySession());
+    const limitProblem = checkStaffingLimits({ home, root, team, seat: nextBase, now, running: liveRunning, isAdd: false });
     if (limitProblem !== null) return fail('swap.target', limitProblem);
   }
   const policy = launchRefusal(nextBase, rule);
@@ -220,7 +225,6 @@ export async function runPresetSwap(argv: string[], io: Io, options: SwapCommand
     }
     return 0; // exit: swap.preset-planned
   }
-  const sources = options.sources ?? realSources;
   const agents = sources.agents(team.session);
   if (agents === null) return fail('swap.herdr', 'the terminal host cannot be read');
   const old = agents.find(agent => agent.name === name);
