@@ -157,7 +157,7 @@ export function inspectEntityEnvelopes(home: string, entity: string): TeamEnvelo
         temporary: loaded.team.limits.temporary,
         vendors: { ...loaded.team.limits.vendors },
       },
-      policies: [],
+      policies: policiesOf(loaded.team),
       teamFile: loaded.team,
       rawText,
     });
@@ -165,11 +165,20 @@ export function inspectEntityEnvelopes(home: string, entity: string): TeamEnvelo
   return entries;
 }
 
+function policiesOf(team: TeamFile): string[] {
+  const raw = team.policies;
+  if (raw === undefined || raw === null || typeof raw !== 'object' || Array.isArray(raw)) return [];
+  return Object.keys(raw).sort();
+}
+
 function pinnedWordsFor(entity: string, entries: readonly TeamEnvelopeEntry[]): string[] {
   const words = ['--entity', entity];
   for (const entry of entries) {
     if (entry.envelopeSha256 !== undefined) {
       words.push(`team:${entry.team}:${entry.root}:${entry.envelopeSha256}`);
+      const seats = entry.protectedSeats.join(',');
+      const lim = entry.limits ? `${entry.limits.seats}/${entry.limits.temporary}` : 'n/a';
+      words.push(`cover:${encodeURIComponent(entry.team)}:${encodeURIComponent(seats)}:${lim}:${entry.envelopeSha256.slice(0, 12)}`);
     }
   }
   return words;

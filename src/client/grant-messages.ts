@@ -67,6 +67,7 @@ const EN = {
   'card.change.team-config': 'changes the team file',
   'card.change.team-revoke-approval': 'removes an approval rule',
   'card.change.team-general-grant': 'grants operations to another tool',
+  'card.change.team-envelope-sign': 'signs team envelopes',
   'card.grant.question': 'Approve this request',
   'card.grant.title.grant': 'Issue a grant',
   'card.grant.title.master': 'Issue a master grant',
