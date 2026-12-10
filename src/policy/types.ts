@@ -167,6 +167,7 @@ export const ENFORCED_POLICY_NAMES = [
   'client-bundles',
   'client-grant-max-duration',
   'actions-commands',
+  'lead-github-writes',
   'seat.dialog.answer',
   'seat-health.watchdog.after',
   'seat-health.watchdog.auto-restart',
@@ -377,6 +378,7 @@ export const POLICY_NAME_ALIASES: Readonly<Record<string, CataloguePolicyName>> 
   client_bundles: 'client-bundles',
   client_grant_max_duration: 'client-grant-max-duration',
   actions_commands: 'actions-commands',
+  lead_github_writes: 'lead-github-writes',
   'seat-dialog-answer': 'seat.dialog.answer',
   seat_dialog_answer: 'seat.dialog.answer',
   'seat-health.watchdog.auto_restart': 'seat-health.watchdog.auto-restart',
@@ -479,6 +481,27 @@ function parseActionsCommands(raw: unknown): ActionsCommand[] | null {
   if (!Array.isArray(items)) return null;
   const out: ActionsCommand[] = [];
   for (const name of ACTIONS_COMMANDS) {
+    if (items.includes(name)) out.push(name);
+  }
+  if (out.length !== items.length || new Set(items).size !== items.length) return null;
+  return out;
+}
+
+/** The narrow `gh api` writes a team's lead may perform on the project's own GitHub repository.
+ *  The release default is both; a lower level may only drop entries down to `[]`. */
+export const LEAD_GITHUB_WRITES = ['issue-status', 'milestones'] as const;
+
+export type LeadGithubWrite = (typeof LEAD_GITHUB_WRITES)[number];
+
+export const LEAD_GITHUB_WRITES_DEFAULT: readonly LeadGithubWrite[] = LEAD_GITHUB_WRITES;
+
+function parseLeadGithubWrites(raw: unknown): LeadGithubWrite[] | null {
+  const items = typeof raw === 'string'
+    ? raw.split(',').map((item) => item.trim()).filter((item) => item !== '')
+    : raw;
+  if (!Array.isArray(items)) return null;
+  const out: LeadGithubWrite[] = [];
+  for (const name of LEAD_GITHUB_WRITES) {
     if (items.includes(name)) out.push(name);
   }
   if (out.length !== items.length || new Set(items).size !== items.length) return null;
@@ -2269,6 +2292,18 @@ export const POLICY_CATALOGUE: Readonly<Record<CataloguePolicyName, PolicySpec<a
     parseValue: parseActionsCommands,
     isWithin: (lower: readonly ActionsCommand[], higher: readonly ActionsCommand[]) =>
       lower.every((command) => higher.includes(command)),
+  },
+  // Narrow `gh api` writes the guard allows for a team's lead on the project's own repository
+  // (issue planning-status PATCH and milestone POST). A lower level may only narrow, down to `[]`.
+  'lead-github-writes': {
+    name: 'lead-github-writes',
+    kind: 'enforced',
+    levels: ['entity', 'project', 'team'],
+    defaultValue: LEAD_GITHUB_WRITES_DEFAULT,
+    gateLifting: false,
+    parseValue: parseLeadGithubWrites,
+    isWithin: (lower: readonly LeadGithubWrite[], higher: readonly LeadGithubWrite[]) =>
+      lower.every((write) => higher.includes(write)),
   },
   'grant-emission': {
     name: 'grant-emission',
