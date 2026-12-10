@@ -498,8 +498,8 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
     && caller.kind === 'seat' && !caller.confined && devModeOwnerRoleOf(caller.name, team) === 'lead'
     && callerVerdict(caller, caller.name, standingOf(dir, session, caller)).kind === 'ok'
     && !team.seats.some((seat) => seat.name === name && seat.human);
-  const abandonLogs = !(name === team.operator && name !== team.orchestrator);
-  if (abandon && !ownerRun && !staleLead && (name === team.orchestrator || leadsOwnTeamAdmits({
+  const targetIsHuman = team.seats.some((seat) => seat.name === name && seat.human);
+  if (abandon && !ownerRun && !staleLead && (name === team.orchestrator || targetIsHuman || leadsOwnTeamAdmits({
     caller,
     team,
     at: standingOf(dir, session, caller),
@@ -508,7 +508,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
     command: 'remove',
     gate: abandonGateOf('remove', true),
     now: sources.now(),
-    ...(abandonLogs && !dry ? { dir } : {}),
+    ...(!dry ? { dir } : {}),
     teamFile: team,
   }) === null)) {
     // Abandoning a seat is owner-reserved. Dev mode does not lift it: the warning is not
