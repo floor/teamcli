@@ -42,21 +42,24 @@ function runHook(payload: unknown, args: readonly string[], cwd?: string): strin
 describe('lead-github-writes policy spec', () => {
   const spec = getPolicySpec('lead-github-writes');
 
-  test('defaults to issue-status and milestones at entity/project/team levels and only narrows', () => {
+  test('defaults to issue-status, issue-close, and milestones at entity/project/team levels and only narrows', () => {
     expect(spec).not.toBeNull();
     expect(spec?.kind).toBe('enforced');
     expect(spec?.levels).toEqual(['entity', 'project', 'team']);
-    expect(spec?.defaultValue).toEqual(['issue-status', 'milestones']);
+    expect(spec?.defaultValue).toEqual(['issue-status', 'issue-close', 'milestones']);
     expect(normalizePolicyName('lead_github_writes')).toBe('lead-github-writes');
-    expect(spec?.parseValue('issue-status, milestones')).toEqual(['issue-status', 'milestones']);
+    expect(spec?.parseValue('issue-status, issue-close, milestones')).toEqual(['issue-status', 'issue-close', 'milestones']);
+    expect(spec?.parseValue(['issue-close'])).toEqual(['issue-close']);
     expect(spec?.parseValue(['issue-status'])).toEqual(['issue-status']);
     expect(spec?.parseValue('')).toEqual([]);
     expect(spec?.parseValue([])).toEqual([]);
     expect(spec?.parseValue('issue-status, labels')).toBeNull();
     expect(spec?.parseValue('milestones, milestones')).toBeNull();
     expect(spec?.isWithin(['issue-status'], LEAD_GITHUB_WRITES_DEFAULT)).toBe(true);
+    expect(spec?.isWithin(['issue-close'], LEAD_GITHUB_WRITES_DEFAULT)).toBe(true);
     expect(spec?.isWithin([], ['issue-status'])).toBe(true);
     expect(spec?.isWithin(LEAD_GITHUB_WRITES_DEFAULT, ['milestones'])).toBe(false);
+    expect(spec?.isWithin(['issue-close'], ['issue-status', 'milestones'])).toBe(false);
     expect(spec?.isWithin(['issue-status'], [])).toBe(false);
   });
 });
@@ -85,6 +88,53 @@ describe('command guard: lead gh api writes', () => {
     ];
     for (const cmd of allowed) {
       expect(refusedByGuard(cmd, ACTIONS_COMMANDS_DEFAULT, leadCtx), cmd).toBeNull();
+    }
+  });
+
+  test('allows issue close/reopen PATCH on own repo with exact state and state_reason values', () => {
+    const allowed = [
+      'gh api -X PATCH repos/floor/material/issues/1492 -f state=closed -f state_reason=duplicate',
+      'gh api -X PATCH repos/floor/material/issues/1492 -f state=closed -f state_reason=not_planned',
+      'gh api -X PATCH repos/floor/material/issues/1492 -f state=closed -f state_reason=completed',
+      'gh api -X PATCH repos/floor/material/issues/1492 -f state=open',
+      'gh api -X PATCH repos/floor/material/issues/1492 -f state=open -f state_reason=reopened',
+      'gh api -X PATCH repos/floor/material/issues/1492 -f state=closed -f state_reason=duplicate -f status=Duplicate',
+      'gh api --method=PATCH repos/{owner}/{repo}/issues/7 -Fstate=closed --raw-field=state_reason=not_planned',
+    ];
+    for (const cmd of allowed) {
+      expect(refusedByGuard(cmd, ACTIONS_COMMANDS_DEFAULT, leadCtx), cmd).toBeNull();
+    }
+    const closeOnly = { ...leadCtx, writes: ['issue-close'] as readonly LeadGithubWrite[] };
+    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/1 -f state=closed -f state_reason=duplicate', ACTIONS_COMMANDS_DEFAULT, closeOnly)).toBeNull();
+    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/1 -f status=Done', ACTIONS_COMMANDS_DEFAULT, closeOnly)?.rule).toBe('github-actions');
+    expect(refusedByGuard('gh api -X PATCH repos/floor/material/issues/1 -f state=closed -f status=Done', ACTIONS_COMMANDS_DEFAULT, closeOnly)?.rule).toBe('github-actions');
+  });
+
+  test('refuses issue-close when policy omits it, or when state/state_reason values are outside exact sets', () => {
+    const noClose = { ...leadCtx, writes: ['issue-status', 'milestones'] as readonly LeadGithubWrite[] };
+    const refusedWhenNoClose = [
+      'gh api -X PATCH repos/floor/material/issues/1 -f state=closed',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state=closed -f state_reason=duplicate',
+      'gh api -X PATCH repos/floor/material/issues/1 -f status=Done -f state=closed',
+    ];
+    for (const cmd of refusedWhenNoClose) {
+      expect(refusedByGuard(cmd, ACTIONS_COMMANDS_DEFAULT, noClose)?.rule, cmd).toBe('github-actions');
+    }
+    const invalidValues = [
+      'gh api -X PATCH repos/floor/material/issues/1 -f state=CLOSED',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state=deleted',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state=',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state=@/tmp/state',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state=closed -f state_reason=DUPLICATE',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state=closed -f state_reason=spam',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state=closed -f state_reason=',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state=closed -f state_reason=@/tmp/reason',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state=closed -f body=Hacked',
+      'gh api -X PATCH repos/floor/material/issues/1 -f state=closed -f duplicate_issue_id=12',
+      'gh api -X POST repos/floor/material/issues/1 -f state=closed -f state_reason=duplicate',
+    ];
+    for (const cmd of invalidValues) {
+      expect(refusedByGuard(cmd, ACTIONS_COMMANDS_DEFAULT, leadCtx)?.rule, cmd).toBe('github-actions');
     }
   });
 
@@ -289,15 +339,25 @@ describe('command-guard-hook: lead-github-writes end-to-end', () => {
     expect(JSON.parse(runHook(bash(placeholder, base), hookArgs('lead-seat'), base)).hookSpecificOutput.permissionDecision).toBe('deny');
   });
 
-  test('respects owner-signed lead-github-writes policy narrowed to empty', () => {
-    const set = writePolicySet(
+  test('respects owner-signed lead-github-writes policy narrowed to empty or without issue-close', () => {
+    const closeCmd = 'gh api -X PATCH repos/floor/material/issues/1492 -f state=closed -f state_reason=duplicate';
+    const statusCmd = 'gh api -X PATCH repos/floor/material/issues/1492 -f status=Done';
+    expect(runHook(bash(closeCmd, root), hookArgs('lead-seat'), root)).toBe('');
+    const dropClose = writePolicySet(
       home,
-      { level: 'team', target: teamIdOf(root), teamRoot: root, name: 'lead-github-writes', value: [] },
+      { level: 'team', target: teamIdOf(root), teamRoot: root, name: 'lead-github-writes', value: ['issue-status', 'milestones'] },
       { now: NOW },
     );
-    expect(set.ok).toBe(true);
-    const patch = 'gh api -X PATCH repos/floor/material/issues/1492 -f status=Done';
-    expect(JSON.parse(runHook(bash(patch, root), hookArgs('lead-seat'), root)).hookSpecificOutput.permissionDecision).toBe('deny');
+    expect(dropClose.ok).toBe(true);
+    expect(JSON.parse(runHook(bash(closeCmd, root), hookArgs('lead-seat'), root)).hookSpecificOutput.permissionDecision).toBe('deny');
+    expect(runHook(bash(statusCmd, root), hookArgs('lead-seat'), root)).toBe('');
+    const setEmpty = writePolicySet(
+      home,
+      { level: 'team', target: teamIdOf(root), teamRoot: root, name: 'lead-github-writes', value: [] },
+      { now: new Date(NOW.getTime() + 1000) },
+    );
+    expect(setEmpty.ok).toBe(true);
+    expect(JSON.parse(runHook(bash(statusCmd, root), hookArgs('lead-seat'), root)).hookSpecificOutput.permissionDecision).toBe('deny');
   });
 
   test('fails closed when origin remote is missing or non-github.com, or team.yaml or policy is unreadable', () => {
