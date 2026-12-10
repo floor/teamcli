@@ -33,6 +33,7 @@ const rulesText = JSON.stringify({
     size: '^Size: (.+)$', result: '^Result: (pass|fail)$', total: String.raw`^Total: (\d+) s$`,
     signature: String.raw`^\*\*Agent:\*\* (.+?) · (.+)$`,
   },
+  selector: { disabled: true },
 });
 const rules = parseLaneRules(rulesText)!;
 
