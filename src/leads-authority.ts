@@ -65,7 +65,8 @@ export const LEADS_DOOR_COMMANDS: Readonly<Record<string, string>> = {
 };
 
 /** The reserved table's team-abandon row. `team down --abandon` stays owner-only; a placed lead
- *  may abandon non-owner, non-orchestrator seats on its own team when `leads.authority` admits it. */
+ *  or placed operator (`placedOwnTeamRole`) may abandon non-owner, non-orchestrator seats on its
+ *  own team when `leads.authority` is `own-team`. */
 const LEADS_ABANDON_GATES = OWNER_RESERVED_GATES.filter(
   (row) => row.gate === 'abandon-team',
 );

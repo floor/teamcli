@@ -6,11 +6,12 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runRemove, type RemoveSources } from '../src/commands/remove.ts';
+import { runRestart, type RestartSources } from '../src/commands/restart.ts';
 import { runDown, type DownSources } from '../src/commands/down.ts';
 import { writePolicySet } from '../src/policy/sources.ts';
 import { teamIdOf } from '../src/registry/teams.ts';
 import { keyOf } from '../src/store/keys.ts';
-import { testIo } from './helpers.ts';
+import { CLAUDE_IDLE, testIo } from './helpers.ts';
 
 const dirs: string[] = [];
 const NOW = new Date('2026-12-10T18:45:00Z');
@@ -223,5 +224,108 @@ describe('Lead --abandon on own team non-owner seats (P1.4)', () => {
     const code = await runDown(['--abandon'], io, downSources);
     expect(code).toBe(1);
     expect(io.err).toContain('only the owner abandons a team');
+  });
+
+  test('restart --abandon admits placed lead on own worker under own-team and refuses orchestrator, human pane, non-lead, another team caller, and owner-asks', async () => {
+    const { home, root } = fixtureWorld();
+    const makeRestartSources = (): RestartSources => ({
+      home,
+      now: () => NOW,
+      standing: () => ({ kind: 'none' }),
+      sessionRunning: () => true,
+      sessionState: () => 'running',
+      alive: () => true,
+      status: () => 'blocked',
+      screen: () => ({ kind: 'permission' }),
+      screenText: () => CLAUDE_IDLE,
+      foreground: () => ['claude'],
+      agents: () => [
+        { name: 'lead', agent: 'claude', cwd: root, pane: 'w1:p1', workspace: 'w1', status: 'idle' },
+        { name: 'owner-pane', agent: 'claude', cwd: root, pane: 'w2:p1', workspace: 'w2', status: 'idle' },
+        { name: 'worker', agent: 'claude', cwd: root, pane: 'w3:p1', workspace: 'w3', status: 'blocked' },
+        { name: 'worker-2', agent: 'claude', cwd: root, pane: 'w4:p1', workspace: 'w4', status: 'idle' },
+      ],
+      workspaces: () => [
+        { id: 'w1', label: 'lead' },
+        { id: 'w2', label: 'owner-pane' },
+        { id: 'w3', label: 'worker' },
+        { id: 'w4', label: 'worker-2' },
+      ],
+      doctor: {
+        onPath: () => true,
+        home,
+        version: () => '2.0.0',
+        loggedIn: () => true,
+        herdrVersion: () => '0.5.0',
+        sessionRunning: () => true,
+        now: () => NOW,
+      },
+      upLaunch: {
+        startServer: () => true,
+        sessionUp: () => true,
+        sessionState: () => 'running',
+        createWorkspace: () => ({ pane: 'w9:p1', workspace: 'w9' }),
+        paneRun: () => true,
+        renameAgent: () => true,
+        closeWorkspace: () => true,
+        stopSession: () => true,
+        kill: () => true,
+        agentPanes: () => [],
+        agents: () => [],
+        paneText: () => CLAUDE_IDLE,
+        foreground: () => ['claude'],
+        sleep: async () => {},
+        now: () => NOW,
+      },
+    });
+    const sources = makeRestartSources();
+
+    // Placed lead on own team worker succeeds (--dry-run) under own-team
+    const okIo = testIo(root, leadCaller);
+    expect(await runRestart(['worker', '--abandon', '--dry-run'], okIo, sources), `${okIo.out}\n${okIo.err}`).toBe(0);
+
+    // Orchestrator stays refused
+    const orchIo = testIo(root, leadCaller);
+    expect(await runRestart(['lead', '--abandon', '--dry-run'], orchIo, sources)).toBe(1);
+
+    // Human / owner pane stays refused
+    const humanIo = testIo(root, leadCaller);
+    expect(await runRestart(['owner-pane', '--abandon', '--dry-run'], humanIo, sources)).toBe(1);
+
+    // Non-lead caller stays refused
+    const nonLeadIo = testIo(root, workerCaller);
+    expect(await runRestart(['worker', '--abandon', '--dry-run'], nonLeadIo, sources)).toBe(1);
+
+    // Another team's lead (different session/pane) stays refused
+    const otherTeamLead = { kind: 'seat' as const, name: 'lead', pane: 'other:p1', session: 'other-team' };
+    const otherTeamIo = testIo(root, otherTeamLead);
+    expect(await runRestart(['worker', '--abandon', '--dry-run'], otherTeamIo, sources)).toBe(1);
+
+    // Explicit `leads.authority: owner-asks` refuses lead restart --abandon
+    expect(
+      writePolicySet(home, {
+        level: 'team',
+        target: teamIdOf(root),
+        teamRoot: root,
+        name: 'leads.authority',
+        value: 'owner-asks',
+      }, { now: NOW }).ok,
+    ).toBe(true);
+    const asksIo = testIo(root, leadCaller);
+    expect(await runRestart(['worker', '--abandon', '--dry-run'], asksIo, sources)).toBe(1);
+    expect(asksIo.err).toContain('owner-asks');
+  });
+
+  test('abandoning a distinct operator seat writes the abandon audit log line', async () => {
+    const { home, root, file } = fixtureWorld();
+    writeFileSync(file, readFileSync(file, 'utf8').replace('operator: lead', 'operator: worker'));
+    const { sources, closed } = makeRemoveSources(home);
+    const io = testIo(root, leadCaller);
+
+    const code = await runRemove(['worker', '--keep', '--abandon'], io, sources);
+    expect(code, `${io.out}\n${io.err}`).toBe(0);
+    expect(closed).toEqual(['w3']);
+    const log = readFileSync(join(root, '.agents', 'team.log'), 'utf8');
+    expect(log).toContain('admitted as lead');
   });
 });
