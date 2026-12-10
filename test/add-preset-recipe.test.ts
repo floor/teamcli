@@ -2,11 +2,12 @@
 // for a placed lead within a Format 3 signed envelope and unified owner limits.
 // Synthetic temp homes, teams, and policies only; never touches any real store or panes.
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { envelopeApprovalOf } from '../src/approve/approval.ts';
 import { runAdd, type AddSources } from '../src/commands/add.ts';
+import { runPresetSwap } from '../src/swap/preset.ts';
 import { realSources as doctorDefaults } from '../src/commands/doctor.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import { writePolicySet } from '../src/policy/sources.ts';
@@ -249,5 +250,84 @@ describe('team add --preset and --recipe (P1.5 Commit 2)', () => {
     const roleIo = testIo(root, leadCaller);
     expect(await runAdd(['bad-seat', '--preset', 'vibe', '--role', 'orchestrator', '--dry-run'], roleIo, makeAddSources(home))).toBe(2);
     expect(roleIo.err).toContain('role');
+  });
+
+  test('team add and team swap refuse an unlisted vendor when limits.vendors is set, and fail closed if running list is unreadable', async () => {
+    const { home, root, lobby } = fixtureWorld({ vendorsLimit: '  vendors:\n    anthropic: 4\n' });
+    const yamlPath = join(root, '.agents', 'team.yaml');
+    const updatedYaml = `${readFileSync(yamlPath, 'utf8')}  - name: builder-1
+    role: builder
+    cli: claude-code
+    vendor: anthropic
+    model: Claude Sonnet
+    version: "5.5"
+    cwd: .
+    launch: claude --model claude-sonnet-5-5 --dangerously-skip-permissions
+`;
+    writeFileSync(yamlPath, updatedYaml);
+    const rechecked = validateTeamFile(updatedYaml, { home, root });
+    if (!rechecked.ok) throw new Error(rechecked.errors.map((e) => e.message).join('; '));
+    writeApproval(
+      storePath(rechecked.team.project, root, home),
+      { approval: envelopeApprovalOf(rechecked.team, root, NOW), file: updatedYaml },
+      [],
+      home,
+      NOW,
+    );
+    upsertTeam(home, teamIdOf(root), {
+      root,
+      project: SESSION,
+      session: SESSION,
+      entity: 'demo',
+      lobby,
+      lifecycle: 'running',
+      roster: [
+        { agent: 'claude', seat: 'lead', role: 'orchestrator' },
+        { agent: 'claude', seat: 'builder-1', role: 'builder' },
+      ],
+    });
+
+    // 1. team add --preset vibe (vendor: mistral, unlisted in limits.vendors) must refuse
+    const addIo = testIo(root, leadCaller);
+    const addCode = await runAdd(['reviewer-mistral', '--preset', 'vibe', '--dry-run'], addIo, makeAddSources(home));
+    expect(addCode, `${addIo.out}\n${addIo.err}`).toBe(1);
+    expect(addIo.err).toContain('allows 0 mistral seats');
+
+    // 2. team add with unreadable live running list (agents() === null) must fail closed
+    const unreadableAddIo = testIo(root, leadCaller);
+    const unreadableAddSources: AddSources = {
+      ...makeAddSources(home),
+      agents: () => null,
+    };
+    const unreadableAddCode = await runAdd(['reviewer-mistral', '--preset', 'vibe', '--dry-run'], unreadableAddIo, unreadableAddSources);
+    expect(unreadableAddCode).toBe(1);
+    expect(unreadableAddIo.err).toMatch(/agents can't be read|running seat list/i);
+
+    // 3. team swap builder-1 --preset vibe (vendor: mistral, unlisted in limits.vendors) must refuse
+    const swapIo = testIo(root, leadCaller);
+    const swapCode = await runPresetSwap(['builder-1', 'vibe', '--dry-run'], swapIo, {
+      home,
+      now: () => NOW,
+      sources: {
+        agents: () => [
+          { name: 'lead', agent: 'claude', cwd: root, pane: 'w1:p1', workspace: 'w1', status: 'idle' },
+          { name: 'builder-1', agent: 'claude', cwd: root, pane: 'w2:p1', workspace: 'w2', status: 'idle' },
+        ],
+      } as never,
+    });
+    expect(swapCode, `${swapIo.out}\n${swapIo.err}`).toBe(1);
+    expect(swapIo.err).toContain('allows 0 mistral seats');
+
+    // 4. team swap with unreadable live running list must fail closed
+    const unreadableSwapIo = testIo(root, leadCaller);
+    const unreadableSwapCode = await runPresetSwap(['builder-1', 'vibe', '--dry-run'], unreadableSwapIo, {
+      home,
+      now: () => NOW,
+      sources: {
+        agents: () => null,
+      } as never,
+    });
+    expect(unreadableSwapCode).toBe(1);
+    expect(unreadableSwapIo.err).toContain('running seat list');
   });
 });
