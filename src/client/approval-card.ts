@@ -344,6 +344,36 @@ export function ownerActionChange(action: string, words: readonly string[] | und
     const changeShort = `install, hosting the teams registered for this account (${registered.length} now)${shortWith}, digest ${digest}, shown in full on screen`;
     return { change, changeShort };
   }
+  if (action === 'team-envelope-sign') {
+    const entityIdx = words.indexOf('--entity');
+    const entity = entityIdx >= 0 ? (words[entityIdx + 1] ?? '') : '';
+    const covers: { team: string; detail: string }[] = [];
+    for (const word of words) {
+      if (!word.startsWith('cover:')) continue;
+      const parts = word.slice('cover:'.length).split(':');
+      if (parts.length < 4) continue;
+      try {
+        const team = decodeURIComponent(parts[0]!);
+        const seats = decodeURIComponent(parts[1]!);
+        const limParts = parts[2]!.split('/');
+        const limText = limParts.length === 2 ? `seats=${limParts[0]} temp=${limParts[1]}` : parts[2]!;
+        const hash12 = parts[3]!;
+        covers.push({
+          team,
+          detail: `${bare(team)} (protected: ${seats || 'none'}; limits: ${limText}; envelope ${hash12})`,
+        });
+      } catch {
+        continue;
+      }
+    }
+    if (covers.length === 0) return null;
+    const names = covers.map((c) => bare(c.team)).join(', ');
+    const digest = shortDigest(JSON.stringify(words));
+    return {
+      change: `Sign envelopes for entity ${quoted(entity)} (${covers.length} team(s)): ${covers.map((c) => c.detail).join('; ')}`,
+      changeShort: `sign ${covers.length} team envelope(s) for ${bare(entity)} (${names}), digest ${digest}`,
+    };
+  }
   return null;
 }
 
@@ -549,7 +579,7 @@ function whatOf(action: string, words: readonly string[] | undefined): string {
 }
 
 /** The kinds whose answer changes something beyond the team's own running state. */
-const CHANGED: ReadonlySet<string> = new Set(['team-create', 'team-import', 'team-migrate', 'team-config', 'team-revoke-approval', 'team-general-grant']);
+const CHANGED: ReadonlySet<string> = new Set(['team-create', 'team-import', 'team-migrate', 'team-config', 'team-revoke-approval', 'team-general-grant', 'team-envelope-sign']);
 
 /** One owner-action request, as the owner reads it before answering. */
 export function ownerActionCard(params: Pick<OwnerActionParams, 'actions' | 'team' | 'requested_by' | 'requesters' | 'reason' | 'words' | 'window'> & ConfigLocation): ApprovalCard {

@@ -6,9 +6,10 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { approvalOf } from '../src/approve/approval.ts';
-import { approveOwnerAction } from '../src/client/owner-action.ts';
+import { ownerActionCard } from '../src/client/approval-card.ts';
+import { approveOwnerAction, readOwnerActionRecord } from '../src/client/owner-action.ts';
 import { registerOwnerSeat, type OwnerSeatKeyStore } from '../src/client/owner-seat.ts';
-import { runEnvelope } from '../src/commands/envelope.ts';
+import { parsePinnedTargets, pinnedWordsFor, runEnvelope, type TeamEnvelopeEntry } from '../src/commands/envelope.ts';
 import { validateTeamFile } from '../src/file/validate.ts';
 import { writePolicySet } from '../src/policy/sources.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
@@ -245,5 +246,55 @@ describe('team envelope sign --entity (P1.3b)', () => {
     expect(approvalStanding(alpha.root, home).kind).toBe('verified');
     expect(approvalStanding(gamma.root, home).kind).toBe('verified');
     expect(approvalStanding(beta.root, home).kind).toBe('refused');
+  });
+
+  test('owner approval card for team-envelope-sign shows team count and each team cover, never no permission change', async () => {
+    const { home, ownerSeatStore, alpha } = syntheticThreeTeamEntity();
+    const lead = { kind: 'seat' as const, name: 'lead', pane: 'w1:p1', session: 'alpha' };
+
+    const reqIo = testIo(alpha.root, lead);
+    expect(
+      await runEnvelope(['sign', '--entity', 'demo', '--request', '--json'], reqIo, {
+        home,
+        now: () => NOW,
+        ownerSeatStore,
+        present: false,
+      }),
+      reqIo.out + reqIo.err,
+    ).toBe(0);
+    const req = JSON.parse(reqIo.out) as { request_id: string };
+    const stored = readOwnerActionRecord(home, req.request_id);
+    expect(typeof stored).toBe('object');
+    if (typeof stored === 'string') return;
+
+    const card = ownerActionCard(stored.params);
+    expect(card.scope).not.toContain('no permission change');
+    expect(card.change).toBeDefined();
+    expect(card.change).toContain('3 team(s)');
+    expect(card.change).toContain('alpha');
+    expect(card.change).toContain('beta');
+    expect(card.change).toContain('gamma');
+    expect(card.change).toContain('protected:');
+    expect(card.change).toContain('limits:');
+    expect(card.changeShort).toBeDefined();
+    expect(card.changeShort).toContain('3 team');
+  });
+
+  test('parsePinnedTargets round-trips team names and roots containing colons without misbinding', () => {
+    const sha = 'a'.repeat(64);
+    const entry: TeamEnvelopeEntry = {
+      team: 'org:alpha:v1',
+      root: '/tmp/dir:with:colons/alpha',
+      standing: 'unsigned',
+      envelopeSha256: sha,
+      ownerSections: [],
+      protectedSeats: ['lead'],
+      policies: [],
+    };
+    const words = pinnedWordsFor('demo', [entry]);
+    const parsed = parsePinnedTargets(words);
+    expect(parsed).toEqual([
+      { team: 'org:alpha:v1', root: '/tmp/dir:with:colons/alpha', expectedSha256: sha },
+    ]);
   });
 });

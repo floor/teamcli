@@ -464,11 +464,25 @@ export function approvalDifferencesOf(
     );
     const keep = (seats: Record<string, string>, names: ReadonlySet<string>) =>
       Object.fromEntries(Object.entries(seats).filter(([name]) => names.has(name)));
-    return compare(
+    const diffs = compare(
       { sections: approved.sections, seats: keep(approved.seats, protectedApproved) },
       { sections: current.sections, seats: keep(current.seats, protectedCurrent) },
       team,
     ).map(describe);
+    const liveSeatNames = new Set(team.seats.map((seat) => seat.name));
+    for (const name of protectedApproved) {
+      if (!protectedCurrent.has(name)) {
+        diffs.push(
+          liveSeatNames.has(name)
+            ? `protected seat ${name} lost its protected status`
+            : `protected seat ${name} was removed`,
+        );
+      }
+    }
+    if (!envelopeMatchesStanding(standing, team, home) && diffs.length === 0) {
+      diffs.push('the signed team envelope changed after approval');
+    }
+    return diffs;
   }
   return compare(approved, current, team).map(describe);
 }

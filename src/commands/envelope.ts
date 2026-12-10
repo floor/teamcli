@@ -157,7 +157,7 @@ export function inspectEntityEnvelopes(home: string, entity: string): TeamEnvelo
         temporary: loaded.team.limits.temporary,
         vendors: { ...loaded.team.limits.vendors },
       },
-      policies: [],
+      policies: policiesOf(loaded.team),
       teamFile: loaded.team,
       rawText,
     });
@@ -165,11 +165,20 @@ export function inspectEntityEnvelopes(home: string, entity: string): TeamEnvelo
   return entries;
 }
 
-function pinnedWordsFor(entity: string, entries: readonly TeamEnvelopeEntry[]): string[] {
+function policiesOf(team: TeamFile): string[] {
+  const raw = team.policies;
+  if (raw === undefined || raw === null || typeof raw !== 'object' || Array.isArray(raw)) return [];
+  return Object.keys(raw).sort();
+}
+
+export function pinnedWordsFor(entity: string, entries: readonly TeamEnvelopeEntry[]): string[] {
   const words = ['--entity', entity];
   for (const entry of entries) {
     if (entry.envelopeSha256 !== undefined) {
-      words.push(`team:${entry.team}:${entry.root}:${entry.envelopeSha256}`);
+      words.push(`team:${encodeURIComponent(entry.team)}:${encodeURIComponent(entry.root)}:${entry.envelopeSha256}`);
+      const seats = entry.protectedSeats.join(',');
+      const lim = entry.limits ? `${entry.limits.seats}/${entry.limits.temporary}` : 'n/a';
+      words.push(`cover:${encodeURIComponent(entry.team)}:${encodeURIComponent(seats)}:${lim}:${entry.envelopeSha256.slice(0, 12)}`);
     }
   }
   return words;
@@ -177,19 +186,23 @@ function pinnedWordsFor(entity: string, entries: readonly TeamEnvelopeEntry[]): 
 
 type PinnedTarget = { team: string; root: string; expectedSha256: string };
 
-function parsePinnedTargets(words: readonly string[]): PinnedTarget[] {
+export function parsePinnedTargets(words: readonly string[]): PinnedTarget[] {
   const out: PinnedTarget[] = [];
   for (const word of words) {
     if (!word.startsWith('team:')) continue;
-    const rest = word.slice('team:'.length);
-    const lastColon = rest.lastIndexOf(':');
-    const firstColon = rest.indexOf(':');
-    if (firstColon <= 0 || lastColon <= firstColon) continue;
-    out.push({
-      team: rest.slice(0, firstColon),
-      root: rest.slice(firstColon + 1, lastColon),
-      expectedSha256: rest.slice(lastColon + 1),
-    });
+    const parts = word.slice('team:'.length).split(':');
+    if (parts.length !== 3) continue;
+    const [rawTeam, rawRoot, expectedSha256] = parts;
+    if (!rawTeam || !rawRoot || !expectedSha256 || !/^[0-9a-f]{64}$/.test(expectedSha256)) continue;
+    try {
+      out.push({
+        team: decodeURIComponent(rawTeam),
+        root: decodeURIComponent(rawRoot),
+        expectedSha256,
+      });
+    } catch {
+      continue;
+    }
   }
   return out;
 }
