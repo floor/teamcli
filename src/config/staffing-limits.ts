@@ -1,0 +1,86 @@
+// Unified owner-signed staffing limits gate shared by `team add` and `team swap` (P1.5).
+import { ceilingsOf } from '../approve/approval.ts';
+import type { Seat, TeamFile } from '../file/types.ts';
+import { readEntityModelRule } from '../launch/model-guard.ts';
+import { modelRuleAllows } from '../policy/model-rule.ts';
+import type { Ceilings } from '../store/store.ts';
+import { seatDeclarationPolicyProblem } from './seat-limits.ts';
+
+export type RunningSeatSummary = {
+  name: string;
+  vendor: string;
+  temporary: boolean;
+};
+
+export type StaffingLimitsInput = {
+  home: string;
+  root: string;
+  team: TeamFile;
+  seat: Seat;
+  now: Date;
+  projectId?: string | null;
+  accountModels?: readonly string[];
+  /** Present when checking live capacity (`add` or `swap`). */
+  running?: readonly RunningSeatSummary[];
+  /** Defaults to `ceilingsOf(team)` when omitted. */
+  ceilings?: Ceilings;
+  /** True on `team add` (increments total seat count); false on `team swap` (replaces seat). */
+  isAdd?: boolean;
+  /** True on `team add --temporary`. */
+  temporary?: boolean;
+};
+
+/**
+ * Evaluates all owner-signed staffing limits for adding or swapping a seat:
+ *   1. Policy chain (`allowed-models`, `seat-effort-max`) via `seatDeclarationPolicyProblem`.
+ *   2. Entity lab rule (`model-rule`), fail-closed if unreadable.
+ *   3. Seat, temporary, and vendor caps (`ceilings`): when `limits.vendors` is explicitly set
+ *      (non-empty), unlisted vendors cap at 0; when omitted/empty, any vendor permitted by
+ *      `allowed-models` and `model-rule` is allowed within `limits.seats`.
+ * Returns `null` when permitted, or a plain refusal reason when blocked.
+ */
+export function checkStaffingLimits(input: StaffingLimitsInput): string | null {
+  const { home, root, team, seat, now, projectId, accountModels } = input;
+
+  const policyProblem = seatDeclarationPolicyProblem({
+    home,
+    root,
+    team,
+    seat,
+    projectId,
+    now,
+    ...(accountModels !== undefined ? { accountModels } : {}),
+  });
+  if (policyProblem !== null) return policyProblem;
+
+  const rule = readEntityModelRule(home, team);
+  if (rule.kind === 'unreadable') return `the entity model-rule could not be verified (${rule.why})`;
+  if (rule.kind === 'rule' && !modelRuleAllows(rule.entries, { name: seat.name, role: seat.role, vendor: seat.vendor })) {
+    return `the entity model-rule does not allow vendor "${seat.vendor}" for ${seat.role}`;
+  }
+
+  if (input.running !== undefined) {
+    const ceilings = input.ceilings ?? ceilingsOf(team);
+    const isAdd = input.isAdd === true;
+    const totalAfter = isAdd ? input.running.length + 1 : input.running.length;
+    if (totalAfter > ceilings.seats) {
+      return `the file allows ${ceilings.seats} seats; ${totalAfter} would be running`;
+    }
+    if (isAdd && input.temporary === true) {
+      const tempAfter = input.running.filter((item) => item.temporary).length + 1;
+      if (tempAfter > ceilings.temporary) {
+        return `the file allows ${ceilings.temporary} temporary seats; ${tempAfter} would be running`;
+      }
+    }
+    const vendorCaps = ceilings.vendors;
+    if (Object.keys(vendorCaps).length > 0) {
+      const cap = Object.hasOwn(vendorCaps, seat.vendor) ? vendorCaps[seat.vendor]! : 0;
+      const vendorAfter = input.running.filter((item) => item.vendor === seat.vendor && (isAdd || item.name !== seat.name)).length + 1;
+      if (vendorAfter > cap) {
+        return `the file allows ${cap} ${seat.vendor} seats; ${vendorAfter} would be running`;
+      }
+    }
+  }
+
+  return null;
+}

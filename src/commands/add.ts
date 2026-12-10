@@ -9,7 +9,8 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { auditClientRefusal, authorizeClientRun, clientFormProblem, clientRosterText, verifyClientForm, type ClientRun } from '../client/client-form.ts';
 import { KEY_ISOLATION_LINE } from '../client/records.ts';
 import { editedRecordText, withValue } from '../config/team-record.ts';
-import { declarationModelId, seatDeclarationPolicyProblem } from '../config/seat-limits.ts';
+import { declarationModelId } from '../config/seat-limits.ts';
+import { checkStaffingLimits } from '../config/staffing-limits.ts';
 import { approvedFingerprints, budgetsInForceOf, ceilingsOf, notInForce, recordNamedSeatDigestsOf, recordSeatDigestOf } from '../approve/approval.ts';
 import { fingerprints } from '../approve/fingerprint.ts';
 import { readArgs } from '../args.ts';
@@ -1013,7 +1014,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
 
   const copyPolicyProblem = (): string | null => {
     if (!isLiveTeam()) return 'the owner’s limits must be read from this team’s active record';
-    return seatDeclarationPolicyProblem({
+    return checkStaffingLimits({
       home: sources.home, root, team, seat: built.seat,
       now: sources.now(), projectId: projectIdOfTeam(sources.home, team, root),
     });

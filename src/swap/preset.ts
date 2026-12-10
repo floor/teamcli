@@ -17,6 +17,7 @@ import type { Seat, TeamFile } from '../file/types.ts';
 import type { Io } from '../io.ts';
 import { charterGate, passCharterOwner } from '../charter/check.ts';
 import { loadTeamLaunchers } from '../launch/resolve-flag.ts';
+import { checkStaffingLimits } from '../config/staffing-limits.ts';
 import { launchRefusal, readEntityModelRule } from '../launch/model-guard.ts';
 import { plainText } from '../launch/plain.ts';
 import { resolveLaunch } from '../launchers/resolve.ts';
@@ -184,6 +185,10 @@ export async function runPresetSwap(argv: string[], io: Io, options: SwapCommand
   const rule = readEntityModelRule(home, team);
   if (rule.kind === 'unreadable') return fail('swap.rule', rule.why);
   if (rule.kind === 'rule' && !modelRuleAllows(rule.entries, { name, role: declared.role, vendor: recipe.vendor })) return fail('swap.target', 'the seat policy does not allow this preset’s vendor');
+  if (!owner) {
+    const limitProblem = checkStaffingLimits({ home, root, team, seat: nextBase, now, isAdd: false });
+    if (limitProblem !== null) return fail('swap.target', limitProblem);
+  }
   const policy = launchRefusal(nextBase, rule);
   if (policy !== null) return fail('swap.target', policy);
   const folderInput = { team, seat: declared, cli: recipe.cli, root, dir, home };
