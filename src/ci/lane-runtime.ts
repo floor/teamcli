@@ -1,12 +1,14 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 import { runGitHub } from '../commands/git.ts';
 import { machineConfigDir } from '../daemon/paths.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import { agentListAsync } from '../herdr.ts';
+import { mkdtempSync, rmSync, writeFileSync } from '../host/guarded-fs.ts';
 import { acquireLockAt } from '../launch/seat-lock.ts';
 import { readNoFollow } from '../send/history.ts';
 import { readState, writeAtomic } from '../state.ts';
@@ -74,6 +76,7 @@ function makePickSelector(root: string, selector: LaneSelectorConfig | undefined
   if (selector === undefined || 'disabled' in selector) return undefined;
   const timeout = selector.timeoutMs ?? DEFAULT_SELECTOR_TIMEOUT_MS;
   const changedFilesEnv = selector.changedFilesEnv ?? 'CI_CHANGED_FILES';
+  const changedFilesMode = selector.changedFilesMode ?? 'file';
   return async ({ next, head, lane }) => {
     let changedFiles: string;
     try {
@@ -85,7 +88,15 @@ function makePickSelector(root: string, selector: LaneSelectorConfig | undefined
     } catch {
       return { ok: false, problem: `could not compute changed files for ${next}...${head} in the project checkout` };
     }
+    let tempDir: string | undefined;
     try {
+      let envValue = changedFiles;
+      if (changedFilesMode === 'file') {
+        tempDir = mkdtempSync(join(tmpdir(), 'ci-lane-diff-'));
+        const filePath = join(tempDir, 'changed-files.txt');
+        writeFileSync(filePath, changedFiles === '' ? '' : `${changedFiles}\n`, { mode: 0o600 });
+        envValue = filePath;
+      }
       const [file, ...args] = selector.command;
       const run = await exec(file!, args, {
         cwd: root,
@@ -93,7 +104,7 @@ function makePickSelector(root: string, selector: LaneSelectorConfig | undefined
           ...process.env,
           ...selector.env,
           ...selector.laneEnv?.[lane],
-          [changedFilesEnv]: changedFiles,
+          [changedFilesEnv]: envValue,
         },
         timeout,
         maxBuffer: 256 * 1024,
@@ -107,6 +118,10 @@ function makePickSelector(root: string, selector: LaneSelectorConfig | undefined
         return { ok: false, problem: `the pick selector timed out after ${timeout} ms` };
       }
       return { ok: false, problem: 'the pick selector failed to run' };
+    } finally {
+      if (tempDir !== undefined) {
+        try { rmSync(tempDir, { recursive: true, force: true }); } catch { /* best-effort cleanup */ }
+      }
     }
   };
 }

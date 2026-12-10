@@ -2,7 +2,7 @@
 import { expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ciLaneMergeGate } from '../src/ci/lane-runtime.ts';
@@ -158,14 +158,21 @@ test('parseLaneRules validates selector config and explicit opt-out', () => {
     env: { CI_FAST_TIER: '1', CI_BASE_REF: 'main' },
     laneEnv: { core: { CI_LABELS: 'full-ci' } },
     changedFilesEnv: 'CI_CHANGED_FILES',
+    changedFilesMode: 'file',
     timeoutMs: 15_000,
   }))?.selector).toEqual({
     command: ['bun', 'scripts/select.ts'],
     env: { CI_FAST_TIER: '1', CI_BASE_REF: 'main' },
     laneEnv: { core: { CI_LABELS: 'full-ci' } },
     changedFilesEnv: 'CI_CHANGED_FILES',
+    changedFilesMode: 'file',
     timeoutMs: 15_000,
   });
+  expect(parseLaneRules(baseRules({ command: ['bun'], changedFilesMode: 'names' }))?.selector).toEqual({
+    command: ['bun'],
+    changedFilesMode: 'names',
+  });
+  expect(parseLaneRules(baseRules({ command: ['bun'], changedFilesMode: 'invalid' }))).toBeNull();
   expect(parseLaneRules(baseRules({ command: [] }))).toBeNull();
   expect(parseLaneRules(baseRules({ command: ['bun'], timeoutMs: 0 }))).toBeNull();
   expect(parseLaneRules(baseRules({ command: ['bun'], env: { A: 1 } }))).toBeNull();
@@ -183,7 +190,9 @@ test('parseSelectorPicks parses JSON arrays, objects, and line lists, and fails 
 
 test('refuses when gate log misses a selector pick or marks it n/a; allows exact coverage plus extra rows', async () => {
   const script = `
-    const files = (process.env.CI_CHANGED_FILES ?? '').trim().split('\\n').filter(Boolean);
+    import { readFileSync } from 'node:fs';
+    const filePath = process.env.CI_CHANGED_FILES ?? '';
+    const files = readFileSync(filePath, 'utf8').trim().split('\\n').filter(Boolean);
     if (!files.includes('src/components/button.ts')) process.exit(2);
     console.log(JSON.stringify(['ts:check', 'button-profile:check', 'preupgrade:check']));
   `;
@@ -311,4 +320,38 @@ test('fails closed on selector failure, selector timeout, unparseable output, an
   try {
     expect(await ciLaneMergeGate(optedOut.input)).toBeNull();
   } finally { optedOut.cleanup(); }
+});
+
+test('supports changedFilesMode file (default, removes temp file after) and names (inline)', async () => {
+  const fileMode = setupSyntheticProject({
+    scriptBody: `
+      import { readFileSync, writeFileSync } from 'node:fs';
+      const p = process.env.CI_CHANGED_FILES ?? '';
+      writeFileSync('observed-path.txt', p);
+      const files = readFileSync(p, 'utf8').trim().split('\\n').filter(Boolean);
+      if (!files.includes('src/components/button.ts')) process.exit(2);
+      console.log('ts:check');
+    `,
+    selector: { command: [process.execPath, 'fake-selector.ts'], changedFilesMode: 'file' },
+    rows: ['| static | bun run ts:check | pass | 10 |'],
+  });
+  try {
+    expect(await ciLaneMergeGate(fileMode.input)).toBeNull();
+    const observedPath = readFileSync(join(fileMode.root, 'observed-path.txt'), 'utf8');
+    expect(observedPath).toContain('changed-files.txt');
+    expect(existsSync(observedPath)).toBe(false);
+  } finally { fileMode.cleanup(); }
+
+  const namesMode = setupSyntheticProject({
+    scriptBody: `
+      const files = (process.env.CI_CHANGED_FILES ?? '').trim().split('\\n').filter(Boolean);
+      if (!files.includes('src/components/button.ts')) process.exit(2);
+      console.log('ts:check');
+    `,
+    selector: { command: [process.execPath, 'fake-selector.ts'], changedFilesMode: 'names' },
+    rows: ['| static | bun run ts:check | pass | 10 |'],
+  });
+  try {
+    expect(await ciLaneMergeGate(namesMode.input)).toBeNull();
+  } finally { namesMode.cleanup(); }
 });

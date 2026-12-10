@@ -24,6 +24,7 @@ export type LaneSelectorConfig =
       env?: Record<string, string>;
       laneEnv?: Partial<Record<'fast' | 'core', Record<string, string>>>;
       changedFilesEnv?: string;
+      changedFilesMode?: 'file' | 'names';
       timeoutMs?: number;
     };
 export type LanePickSelector = (input: {
@@ -100,6 +101,10 @@ function parseSelectorConfig(raw: unknown): LaneSelectorConfig | null | undefine
   if (obj.changedFilesEnv !== undefined) {
     if (typeof obj.changedFilesEnv !== 'string' || !ENV_NAME.test(obj.changedFilesEnv)) return null;
     out.changedFilesEnv = obj.changedFilesEnv;
+  }
+  if (obj.changedFilesMode !== undefined) {
+    if (obj.changedFilesMode !== 'file' && obj.changedFilesMode !== 'names') return null;
+    out.changedFilesMode = obj.changedFilesMode;
   }
   if (obj.timeoutMs !== undefined) {
     if (typeof obj.timeoutMs !== 'number' || !Number.isSafeInteger(obj.timeoutMs)
