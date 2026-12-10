@@ -1587,9 +1587,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     // file, the invalid edit, the pretrust question — returned with the folder as it was.
     if (liftAudit !== null) liftAudit();
 
-    const planSeat = verifiedLobby && seatForPlan.lobby
-      ? { ...seatForPlan, cwd: channelLobbyFolder(verifiedLobby, seatForPlan, prepared.team, root, sources.home) }
-      : seatForPlan;
+    const planSeat = verifiedLobby && seatForPlan.lobby ? { ...seatForPlan, cwd: channelLobbyFolder(verifiedLobby, seatForPlan) } : seatForPlan;
     const tree = worktreeOf(readState(dir).sessions[session], planSeat.name);
     if (copyTree !== undefined && (tree?.path !== copyTree.path || tree.branch !== copyTree.branch || tree.setup !== 'ok')) {
       return refuseCopyWorktree('the recorded worktree changed before the launch');

@@ -1,13 +1,12 @@
-// A legacy DeepSeek script seat falls back from Claude channels, so it must start in the
-// verified lobby root (which already exists and is pre-trusted) rather than a nonexistent
-// `<lobby>/<seat>` subfolder that would make the terminal host fall back to $HOME.
-// A shipped `claude-code` provider launcher seat for vendor `deepseek` proves the channel,
-// keeps its own `<lobby>/<seat>` subfolder, and carries the channel flag.
+// Every lobby seat — whether channel-on or channel-fallback — gets its own existing
+// `<lobby>/<seat>` folder created before workspace creation, never the shared lobby root
+// and never a nonexistent folder that would make the terminal host fall back to $HOME.
 import { afterEach, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readTeamConfig } from '../src/file/team-config.ts';
+import { executePlan, type Host } from '../src/launch/execute.ts';
 import { upPlan, type Step, type UpSeat } from '../src/launch/plan.ts';
 import { channelLaunchFallback, channelLobbyFolder } from '../src/mcp/launch-config.ts';
 import type { SecretStore } from '../src/secrets/store.ts';
@@ -72,6 +71,15 @@ seats:
     cwd: .
     model_from: launcher
     launch: ${LEGACY_DEEPSEEK}
+  - name: ds-legacy-2
+    role: reviewer
+    cli: claude-code
+    vendor: deepseek
+    model: DeepSeek Flash
+    version: "4.0"
+    cwd: .
+    model_from: launcher
+    launch: ${LEGACY_DEEPSEEK}
   - name: ds-shipped
     role: tester
     cli: claude-code
@@ -107,26 +115,35 @@ function launchStepOf(steps: readonly Step[], name: string) {
   throw new Error(`no launch step for ${name}`);
 }
 
-test('legacy DeepSeek script seat starts in the verified lobby root, never a nonexistent subfolder', () => {
+test('channel-fallback seats each get their own <lobby>/<seat> folder created before workspace creation', async () => {
   const w = syntheticWorld();
-  const seat = w.team.seats.find((s) => s.name === 'ds-legacy')!;
-  expect(channelLaunchFallback(w.team, seat, w.root, w.home)).toContain('shipped Claude Code provider launcher');
+  const seatA = w.team.seats.find((s) => s.name === 'ds-legacy')!;
+  const seatB = w.team.seats.find((s) => s.name === 'ds-legacy-2')!;
+  expect(channelLaunchFallback(w.team, seatA, w.root, w.home)).toContain('shipped Claude Code provider launcher');
+  expect(channelLaunchFallback(w.team, seatB, w.root, w.home)).toContain('shipped Claude Code provider launcher');
 
-  const start = seatStart(w.team, seat, w.root, w.home, w.lobby);
-  expect('problem' in start).toBe(false);
-  if ('problem' in start) return;
-  expect(start.cwd).toBe(w.lobby);
-  expect(existsSync(start.cwd)).toBe(true);
-  expect(start.lobby).toBe(true);
+  const startA = seatStart(w.team, seatA, w.root, w.home, w.lobby);
+  const startB = seatStart(w.team, seatB, w.root, w.home, w.lobby);
+  expect('problem' in startA).toBe(false);
+  expect('problem' in startB).toBe(false);
+  if ('problem' in startA || 'problem' in startB) return;
+  const folderA = join(w.lobby, seatA.name);
+  const folderB = join(w.lobby, seatB.name);
+  expect(startA.cwd).toBe(folderA);
+  expect(startB.cwd).toBe(folderB);
+  expect(startA.cwd).not.toBe(w.lobby);
+  expect(startA.cwd).not.toBe(startB.cwd);
+  expect(startA.lobby).toBe(true);
+  expect(startB.lobby).toBe(true);
 
-  const canonicalCwd = channelLobbyFolder(w.lobby, seat, w.team, w.root, w.home);
-  expect(canonicalCwd).toBe(w.lobby);
+  expect(channelLobbyFolder(w.lobby, seatA)).toBe(folderA);
+  expect(channelLobbyFolder(w.lobby, seatB)).toBe(folderB);
 
-  const upSeat: UpSeat = {
+  const makeUpSeat = (seat: typeof seatA, cwd: string): UpSeat => ({
     name: seat.name,
     cli: seat.cli,
     launch: seat.launch,
-    cwd: canonicalCwd,
+    cwd,
     lobby: true,
     label: seat.name,
     displayAgent: 'DeepSeek Flash 4.0',
@@ -135,19 +152,61 @@ test('legacy DeepSeek script seat starts in the verified lobby root, never a non
     rules: 'rules',
     repairLine: '',
     stopped: false,
-  };
+  });
   const steps = upPlan({
     root: w.root,
     home: w.home,
     session: SESSION,
     sessionRunning: true,
     team: w.team,
-    seats: [upSeat],
+    // Even if a caller passes the lobby root, upPlan places fallback seats in <lobby>/<seat>.
+    seats: [makeUpSeat(seatA, folderA), makeUpSeat(seatB, w.lobby)],
     watchLabel: 'Watch',
     watchAlive: true,
+    startWatch: false,
   });
-  expect(createStepOf(steps, seat.name).cwd).toBe(w.lobby);
-  expect(launchStepOf(steps, seat.name).channel).toBeUndefined();
+  expect(createStepOf(steps, seatA.name).cwd).toBe(folderA);
+  expect(createStepOf(steps, seatB.name).cwd).toBe(folderB);
+  expect(launchStepOf(steps, seatA.name).channel).toBeUndefined();
+  expect(launchStepOf(steps, seatB.name).channel).toBeUndefined();
+
+  // Execute the plan: createWorkspace must see existing <lobby>/<seat> folders (0700).
+  const observed: Array<{ cwd: string; existed: boolean }> = [];
+  let paneN = 0;
+  const host: Host = {
+    startServer: () => true,
+    sessionUp: () => true,
+    createWorkspace: (_session, cwd) => {
+      observed.push({ cwd, existed: existsSync(cwd) });
+      paneN += 1;
+      return { pane: `p${paneN}`, workspace: `w${paneN}` };
+    },
+    paneRun: () => true,
+    registerInbox: () => null,
+    typeLine: () => false,
+    renameAgent: () => true,
+    closeWorkspace: () => true,
+    stopSession: () => true,
+    kill: () => true,
+    agentPanes: () => [],
+    classify: () => 'idle',
+    sleep: async () => {},
+    now: () => 0,
+    allow: () => null,
+    record: () => {},
+    running: () => {},
+    drop: () => {},
+    say: () => {},
+    log: () => {},
+  };
+  const createSteps = steps.filter((step) => step.do?.do === 'create');
+  await executePlan(createSteps, SESSION, host);
+  expect(observed).toEqual([
+    { cwd: folderA, existed: true },
+    { cwd: folderB, existed: true },
+  ]);
+  expect(statSync(folderA).mode & 0o777).toBe(0o700);
+  expect(statSync(folderB).mode & 0o777).toBe(0o700);
 });
 
 test('shipped claude-code provider launcher for deepseek keeps its own lobby subfolder and channel flag', () => {
@@ -162,7 +221,7 @@ test('shipped claude-code provider launcher for deepseek keeps its own lobby sub
   expect(start.cwd).toBe(expectedSubfolder);
   expect(start.lobby).toBe(true);
 
-  const canonicalCwd = channelLobbyFolder(w.lobby, seat, w.team, w.root, w.home);
+  const canonicalCwd = channelLobbyFolder(w.lobby, seat);
   expect(canonicalCwd).toBe(expectedSubfolder);
 
   const upSeat: UpSeat = {

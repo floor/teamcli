@@ -4051,7 +4051,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     else if ('path' in gate) {
       verifiedLobby = gate.path;
       lobbySeen = { path: gate.path, dev: gate.dev, ino: gate.ino, files: gate.files };
-      for (const seat of seats) if (seat.lobby) seat.cwd = channelLobbyFolder(gate.path, seat, team, root, sources.home);
+      for (const seat of seats) if (seat.lobby) seat.cwd = channelLobbyFolder(gate.path, seat);
     } else if (launchingIntoLobby) createLobby = !dry;
   }
   // The team's event bus: started beside the watch unless the file sets `bus.autostart: false`,
@@ -4878,7 +4878,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       if ('path' in gate) {
         verifiedLobby = gate.path;
         lobbySeen = { path: gate.path, dev: gate.dev, ino: gate.ino, files: gate.files };
-        for (const seat of seats) if (seat.lobby) seat.cwd = channelLobbyFolder(gate.path, seat, team, root, sources.home);
+        for (const seat of seats) if (seat.lobby) seat.cwd = channelLobbyFolder(gate.path, seat);
       }
     }
     // A stopped session this team's state records is cleared here, under the run lock, before

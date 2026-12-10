@@ -7,6 +7,7 @@ import { MAIL_FIRST_TURN } from './rules-file.ts';
 import { seatRunner } from './seat-program.ts';
 import { channelLaunchFallback, channelStart, claudeChannelSeat, type ChannelLaunchScope } from '../mcp/launch-config.ts';
 import { channelLaunchEnabled, withoutChannel } from '../mcp/channel.ts';
+import { isMigratedTrust } from '../file/paths.ts';
 import { isLeadSeat } from '../file/sections/lead.ts';
 import { channelOnLaunch } from '../mcp/setup.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
@@ -1514,7 +1515,8 @@ export function upPlan(input: UpInput): Step[] {
     const channelFallback = input.team === undefined ? undefined : channelLaunchFallback(
       input.team, { ...asChannel, cwd: declaredChannelSeat?.cwd ?? seat.cwd }, input.root, input.home, bootstrapProject,
     );
-    const channelPlace = channelFallback === undefined && claudeChannelSeat(asChannel) && input.home !== undefined && input.team !== undefined
+    const channelPlace = claudeChannelSeat(asChannel) && input.home !== undefined && input.team !== undefined
+      && (channelFallback === undefined || (seat.lobby === true && isMigratedTrust(input.team.trust)))
       ? channelStart(asChannel, input.root, lobbyOf(input.home, input.root, input.team), isLeadSeat(input.team, seat.name))
       : null;
     // Always absolute: the workspace starts here, and the seat's record keeps it as its start folder.

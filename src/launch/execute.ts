@@ -1867,6 +1867,11 @@ export async function executePlan(
           const proof = host.codexTrustFolder?.(op.seat, op.cwd, stamp);
           if (proof) codexFolders.set(op.seat, proof);
         }
+        if (op.seat && op.lobby && (op.channel === undefined || channelAside.has(op.seat))) {
+          try {
+            mkdirSync(op.cwd, { recursive: true, mode: 0o700 });
+          } catch { /* confirmLobby and createWorkspace report an inaccessible folder */ }
+        }
         if (op.lobby && host.confirmLobby) {
           // The last look at the starting folder, with nothing between it and the create. The
           // host call takes a path, not a handle, so the multiplexer resolves the path itself:
