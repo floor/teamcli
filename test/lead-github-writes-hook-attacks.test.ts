@@ -213,6 +213,14 @@ describe('command-guard-hook: lead-github-writes attack fixtures', () => {
     denyRule(bash('gh api -X POST -H"X-Method-Override: DELETE" repos/floor/material/milestones -f title=v1', root), 'lead-seat', root);
   });
 
+  test('refuses clustered -iH and -iX forms end to end', () => {
+    setup();
+    // pflag clusters `-i` with the next shorthand: `-iH<v>` is a header, `-iX<v>` a verb.
+    denyRule(bash('gh api -X PATCH -iHX-HTTP-Method-Override:DELETE repos/floor/material/issues/1492 -f status=Done', root), 'lead-seat', root);
+    denyRule(bash('gh api -X PATCH -iXDELETE repos/floor/material/issues/1492 -f status=Done', root), 'lead-seat', root);
+    denyRule(bash('gh api -iXDELETE repos/floor/material/issues/1492', root), 'lead-seat', root);
+  });
+
   test('refuses a non-lead even with the policy at its default and the own repo', () => {
     setup();
     denyRule(bash(PATCH, root), 'worker-seat', root);

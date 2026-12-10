@@ -47,6 +47,42 @@ describe('lead gh api writes: method-override headers in every spelling', () => 
   });
 });
 
+describe('lead gh api writes: clustered boolean shorthand before -H and -X', () => {
+  // pflag clusters a boolean shorthand with a value-taking one: `gh api -iXDELETE` and
+  // `gh api -iHX-Test:1` both parse locally ("accepts 1 arg(s), received 0"; control
+  // `gh api -iZ` -> "unknown shorthand flag: 'Z'"). The arg starts with `-i`, so the
+  // `-H`/`startsWith('-H')` checks and the `/^-X[A-Za-z]+$/` verb scan never see it.
+  test('refuses -iH<override> clustered header forms', () => {
+    const cmds = [
+      'gh api -X PATCH -iHX-HTTP-Method-Override:DELETE repos/floor/material/issues/1 -f status=Done',
+      'gh api -X PATCH -iH"X-HTTP-Method-Override: DELETE" repos/floor/material/issues/1 -f status=Done',
+      'gh api -X PATCH -iHx-http-method-override:delete repos/floor/material/issues/1 -f status=Done',
+      'gh api -X PATCH -iHX-Method-Override:PUT repos/floor/material/issues/1 -f status=Done',
+      'gh api -X POST -iHX-HTTP-Method-Override:DELETE repos/floor/material/milestones -f title=v1',
+      'gh api -X POST -iH"X-Method-Override: DELETE" repos/floor/material/milestones -f title=v1',
+    ];
+    for (const cmd of cmds) denied(cmd);
+  });
+
+  test('refuses -iX<verb> clustered method forms: gh sends the verb the guard never read', () => {
+    // gh takes the LAST -X; `-X PATCH -iXDELETE` leaves DELETE in effect while the guard
+    // grades the line as the allowed PATCH.
+    const actions = [
+      'gh api -X PATCH -iXDELETE repos/floor/material/issues/1 -f status=Done',
+      'gh api -X PATCH -iXPUT repos/floor/material/issues/1 -f status=Done',
+      'gh api -X POST -iXDELETE repos/floor/material/milestones -f title=v1',
+    ];
+    for (const cmd of actions) denied(cmd);
+    const deletes = [
+      'gh api -iXDELETE repos/floor/material/issues/1',
+      'gh api -iXDELETE repos/floor/material/milestones/3',
+      'gh api -iXDELETE repos/floor/material/issues/comments/1',
+      'gh api -iX DELETE repos/floor/material/issues/1',
+    ];
+    for (const cmd of deletes) denied(cmd, 'github-comment-delete');
+  });
+});
+
 describe('lead gh api writes: repeated and mixed method spellings', () => {
   test('refuses two explicit verbs in any spelling mix, even when they agree', () => {
     const cmds = [
