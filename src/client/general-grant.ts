@@ -309,13 +309,16 @@ export function grantKeyMatches(home: string, grant: GeneralGrant, keyPath: stri
   return { ok: true };
 }
 
-/** The one sentence a grant that lists entities is refused with this release. Exported so every
- *  door gives the same refusal word for word, and a scene holds the sentence still. */
-export const SCOPED_GRANT_REFUSAL = 'scoped general grants arrive in 0.5.11; use a wildcard grant or the owner path';
+/** The one sentence a grant that lists entities is refused with, at issuance and at every door.
+ *  Exported so every door gives the same refusal word for word, and a scene holds the sentence
+ *  still. The wildcard is named only with its wider scope spelled out: it is never presented as
+ *  an equivalent repair, and nothing ever substitutes it silently. */
+export const SCOPED_GRANT_REFUSAL = 'a general grant that lists entities is not supported in this release; sign a wildcard grant only if the owner wants that wider scope';
 
-/** 0.5.10's narrow door: a grant admits only when its entities are exactly `['*']`. A grant that
- *  lists entities is still issued, signed and chained as before; no door reads it this release,
- *  because there is no target to check while the wildcard is the only admitted shape. */
+/** The narrow door: a grant admits only when its entities are exactly `['*']`. A grant that
+ *  lists entities is still signed and chained as before — one signed by an older release keeps
+ *  verifying, and its refusal here is not corruption — but no door admits it, because there is
+ *  no target to check while the wildcard is the only admitted shape. */
 export function grantIsWildcard(grant: GeneralGrant): GrantVerdict {
   if (grant.entities.length === 1 && grant.entities[0] === '*') return { ok: true };
   return { ok: false, why: SCOPED_GRANT_REFUSAL };
@@ -330,11 +333,10 @@ export function grantCoversOp(grant: GeneralGrant, op: GeneralOp): GrantVerdict 
   return { ok: true };
 }
 
-/** Whether this grant file and key admit `op`. 0.5.10's narrow door admits a wildcard grant only,
- *  so a grant that lists entities is refused before the op is checked, with the one message
- *  `SCOPED_GRANT_REFUSAL` carries. `entity` — the team the run would act on — is not read this
- *  release: with no listed grant admitted, there is no target to check; 0.5.11 restores the check.
- *  Proof of the key is reading it. */
+/** Whether this grant file and key admit `op`. The door admits a wildcard grant only, so a grant
+ *  that lists entities is refused before the op is checked, with the one message
+ *  `SCOPED_GRANT_REFUSAL` carries. `entity` — the team the run would act on — is not read: with
+ *  no listed grant admitted, there is no target to check. Proof of the key is reading it. */
 export function admitGeneral(home: string, grantPath: string, keyPath: string, op: GeneralOp, entity: string | null, now: Date = new Date()): R<{ grant: GeneralGrant }> {
   const read = readGeneralGrant(home, grantPath, now);
   if (!read.ok) return read;

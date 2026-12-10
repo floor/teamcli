@@ -186,7 +186,7 @@ spells — a word the check does not spell is printed as the file has it, with a
 the default is in force.
 
 A set is the owner's, at a terminal, or a seat's under the owner's general grant: 0.5.10 admits a
-wildcard grant only, so one that lists entities is refused until 0.5.11, and the grant's
+wildcard grant only, so one that lists entities is not supported in this release, and the grant's
 operations must admit `config`. The charter is the owner's word for one folder and does not reach
 it. The owner's signed answer is the third way, for every entity key and for a project's rules:
 `--request [--reason <text>]` records the exact `set` or `unset` for the owner seat, and

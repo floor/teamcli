@@ -12,8 +12,10 @@ import { callerLabel, callerOf, isOwner, standingOf, type Caller } from '../call
 import { syncChildTimeout } from '../child.ts';
 import { charterGate, passCharterOwner } from '../charter/check.ts';
 import { isSameOrInside } from '../grant.ts';
-import { admitOwnerAction, admitOwnerActionByRule, auditRuleAdmission, boundWords, canonicalRoot, createOwnerActionRequest, listOwnerActionRules, type OwnerAction, type OwnerActionAdmission } from './owner-action.ts';
-import { systemOwnerSeatKeyStore, type OwnerSeatKeyStore } from './owner-seat.ts';
+import { admitOwnerAction, admitOwnerActionByRule, auditRuleAdmission, boundWords, canonicalRoot, createOwnerActionRequest, listOwnerActionRules, presentOwnerActionToOwnerSeat, type OwnerAction, type OwnerActionAdmission } from './owner-action.ts';
+import { LOCAL_PRESENCE_CHANNEL } from './emission.ts';
+import { ownerPageFallback } from './owner-page-link.ts';
+import { ownerSeatHelperPath, systemOwnerSeatKeyStore, type OwnerSeatKeyStore } from './owner-seat.ts';
 import { findRoot } from '../file/load.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import type { TeamFile } from '../file/types.ts';
@@ -28,8 +30,8 @@ export type OwnerSeatSources = {
   home?: string;
   now?: () => Date;
   ownerSeatStore?: OwnerSeatKeyStore;
-  /** Kept so existing callers still type-check. `--request` records and returns; it does not
-   *  present Touch ID or run the command in the same invocation. */
+  /** Set `false` in tests to skip local user-presence presentation; `--request` never executes
+   *  the requested operation in the same invocation. */
   present?: boolean;
   /** The team root the caller has already resolved, for a caller whose team lives in a folder
    *  that is not a git repository (the registry record is keyed by that folder). Absent: the git
@@ -275,7 +277,7 @@ export function ownerRequestDoor(
   argv: readonly string[],
   ask: { request: boolean; approval: string | undefined; dry: boolean; json: boolean; reason?: string },
   io: Io,
-  sources: Pick<OwnerSeatSources, 'home' | 'now' | 'ownerSeatStore'>,
+  sources: Pick<OwnerSeatSources, 'home' | 'now' | 'ownerSeatStore' | 'present'>,
   binding: OwnerRequestBinding | null,
 ): OwnerSeatStep {
   const home = sources.home ?? homedir();
@@ -300,18 +302,44 @@ export function ownerRequestDoor(
       ...(ask.reason === undefined ? {} : { reason: ask.reason }),
     }, now);
     if (!made.ok) return refused(made.why);
-    // `--request` files the card and stops. It does not present Touch ID and it does not run the
-    // command in this process; `--approval` is the run, once the owner has answered.
+    // `--request` files the card, tries local user presence (Touch ID via mac-keystore) first,
+    // and never runs the requested operation in this process; `--approval` is the run.
+    const store = sources.ownerSeatStore ?? systemOwnerSeatKeyStore(ownerSeatHelperPath(home));
+    const presence = sources.present === false
+      ? { delivered: false as const, approved: false as const, channel: LOCAL_PRESENCE_CHANNEL, why: 'local presence skipped' }
+      : presentOwnerActionToOwnerSeat(home, made.record.request_id, store, now);
+    const fallback = ownerPageFallback(home);
+    const notified = presence.delivered
+      ? { delivered: true as const, channel: presence.channel, approved: true as const, signer: presence.signer }
+      : { delivered: false as const, channel: null, approved: false as const, why: presence.why };
     const shown = binding.words === undefined ? words : rerunWords(argv);
     const run = binding.rerun === undefined
       ? `team ${command} ${[...shown, '--approval', made.record.request_id].join(' ')}`.replace(/\s+/g, ' ')
       : `team ${command} ${[...binding.rerun, '--approval', made.record.request_id].map(shellQuote).join(' ')}`;
-    const where = made.page === 'live' ? 'the owner page is already open and will show this card' : 'the owner answers it on the owner page';
-    if (ask.json) io.stdout(`${JSON.stringify({ format: 1, status: 'requested', request_id: made.record.request_id, expires_at: made.record.expires_at, text: made.text, page: made.page, run })}\n`);
-    else io.stdout(`team ${command}: owner-seat request ${made.record.request_id} recorded; ${where}\nthen run: ${run}\n`);
+    if (ask.json) {
+      io.stdout(`${JSON.stringify({
+        format: 1,
+        status: 'requested',
+        request_id: made.record.request_id,
+        expires_at: made.record.expires_at,
+        text: made.text,
+        page: fallback.page,
+        notified,
+        owner_page_url: presence.delivered ? null : fallback.url,
+        owner_page_start: presence.delivered ? null : fallback.start,
+        run,
+      })}\n`);
+    } else if (presence.delivered) {
+      io.stdout(`team ${command}: owner-seat request ${made.record.request_id} recorded; owner notified via ${presence.channel}: approved with a verified owner-seat signature\nthen run: ${run}\n`);
+    } else {
+      const pageLine = fallback.page === 'live'
+        ? `owner page: ${fallback.url}`
+        : `start the owner page: ${fallback.start}`;
+      io.stdout(`team ${command}: owner-seat request ${made.record.request_id} recorded; owner NOT notified (${presence.why})\n${pageLine}\nthen run: ${run}\n`);
+    }
     return { kind: 'requested' };
   }
-  const store = sources.ownerSeatStore ?? systemOwnerSeatKeyStore();
+  const store = sources.ownerSeatStore ?? systemOwnerSeatKeyStore(ownerSeatHelperPath(home));
   const admitted = admitOwnerAction(home, ask.approval!, { action, root, team, head, words, claim: !ask.dry }, store, now);
   if (!admitted.ok) return refused(admitted.why);
   if (!ask.dry && !ask.json) io.stderr(`team ${command}: owner-seat approval ${ask.approval} (signed by ${admitted.signer}${admitted.via === 'rule' ? `, always rule ${admitted.ruleId}` : ''})\n`);
@@ -389,7 +417,7 @@ export function ownerSeatRuleAdmits(
   const root = findRoot(cwd);
   if (root === null) return false;
   try {
-    const store = sources.ownerSeatStore ?? systemOwnerSeatKeyStore();
+    const store = sources.ownerSeatStore ?? systemOwnerSeatKeyStore(ownerSeatHelperPath(home));
     const now = sources.now?.() ?? new Date();
     // The owner's own no-terminal run is the rule's first subject: `--request` was signed by
     // the owner seat, and an `always` answer is her standing consent for the same shape.
@@ -457,7 +485,7 @@ export function ownerAdmitsRecord(action: OwnerAction, io: Io, targets: readonly
   if (isOwner(caller)) return { ok: true, via: 'owner' };
   const home = sources.home ?? homedir();
   try {
-    const store = sources.ownerSeatStore ?? systemOwnerSeatKeyStore();
+    const store = sources.ownerSeatStore ?? systemOwnerSeatKeyStore(ownerSeatHelperPath(home));
     const now = sources.now?.() ?? new Date();
     const rules = listOwnerActionRules(home, store, now).rules.filter((rule) => rule.actions.includes(action));
     if (rules.length === 0) return { ok: false, kind: 'caller', caller };

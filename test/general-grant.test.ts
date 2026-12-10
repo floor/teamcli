@@ -78,7 +78,7 @@ test('a child grant never names an unavailable or out-of-scope op', () => {
   }
 });
 
-test('a listed-entity grant is refused until 0.5.11, with the one sentence, whatever entity the run names', () => {
+test('a listed-entity grant is refused as unsupported, with the one sentence, whatever entity the run names', () => {
   const w = world();
   const g = issueOwnerGeneralGrant(w.home, { clientId: 'a', publicKey: w.a.pub, entities: ['material'], ops: ['config'], mayIssue: false, expires: later(1) });
   if (!g.ok) throw new Error(g.why);
@@ -179,7 +179,7 @@ test('the wildcard admits an op added after it was signed; a listed grant does n
   expect(admitGeneral(w.home, listed.path, w.a.path, future, 'floor').ok).toBe(false);
 });
 
-test('a named-entity grant is refused until 0.5.11, whatever op or entity the run names', () => {
+test('a named-entity grant is refused as unsupported, whatever op or entity the run names', () => {
   const w = world();
   const g = issueOwnerGeneralGrant(w.home, { clientId: 'a', publicKey: w.a.pub, entities: ['floor'], ops: ['*'], mayIssue: false, expires: later(3) });
   if (!g.ok) throw new Error(g.why);

@@ -295,7 +295,7 @@ describe('team init approved by the owner seat', () => {
     const store = fakeStore();
     expect(registerOwnerSeat(h.home, { team: 'floor', signer: 'mac' }, store).ok).toBe(true);
     allowSigners(h.home, ['mac']);
-    const sources = (now?: Date) => ({ loggedIn: () => true, ownerSeatStore: store, ...(now ? { now: () => now } : {}) });
+    const sources = (now?: Date) => ({ loggedIn: () => true, ownerSeatStore: store, present: false, ...(now ? { now: () => now } : {}) });
     const run = async (cwd: string, argv: string[], now?: Date) => {
       const c = io(cwd);
       const code = await runInit(argv, c.io, h.home, undefined, sources(now));
@@ -471,7 +471,7 @@ describe('team init approved by the owner seat', () => {
     leadTeam(s.home, first);
     const ask = io(first);
     ask.io.caller = leadOf('docs');
-    const approvals = { home: s.home, now: () => new Date(), ownerSeatStore: s.store };
+    const approvals = { home: s.home, now: () => new Date(), ownerSeatStore: s.store, present: false };
     expect(await runApprovals(['revoke', one, '--request'], ask.io, approvals), ask.err()).toBe(0);
     const request = /owner-seat request (oa_[0-9a-f]{24})/.exec(ask.out())?.[1];
     expect(request).toBeDefined();
@@ -505,7 +505,7 @@ describe('approval mode none for team-create: one owner signature at setup, none
     const runAs = async (caller: Caller, cwd: string, argv: string[], store: OwnerSeatKeyStore = counted) => {
       const c = io(cwd);
       c.io.caller = caller;
-      const code = await runInit(argv, c.io, h.home, undefined, { loggedIn: () => true, ownerSeatStore: store });
+      const code = await runInit(argv, c.io, h.home, undefined, { loggedIn: () => true, ownerSeatStore: store, present: false });
       return { code, out: c.out(), err: c.err(), json: argv.includes('--json') && c.out().trim().startsWith('{') ? JSON.parse(c.out()) : null };
     };
     const run = (cwd: string, argv: string[]) => runAs({ kind: 'owner' }, cwd, argv);
@@ -645,7 +645,7 @@ describe('approval mode none for team-create: one owner signature at setup, none
     leadTeam(s.home, first);
     const ask = io(first);
     ask.io.caller = leadOf('docs');
-    const approvals = { home: s.home, now: () => new Date(), ownerSeatStore: s.store };
+    const approvals = { home: s.home, now: () => new Date(), ownerSeatStore: s.store, present: false };
     expect(await runApprovals(['revoke', teamRule, '--request'], ask.io, approvals), ask.err()).toBe(0);
     const request = /owner-seat request (oa_[0-9a-f]{24})/.exec(ask.out())?.[1];
     expect(request).toBeDefined();
@@ -667,7 +667,7 @@ describe('approval mode none for team-create: one owner signature at setup, none
     leadTeam(s.home, at);
     const ask = io(at);
     ask.io.caller = leadOf('docs');
-    const approvals = { home: s.home, now: () => new Date(), ownerSeatStore: s.store };
+    const approvals = { home: s.home, now: () => new Date(), ownerSeatStore: s.store, present: false };
     expect(await runApprovals(['revoke', teamRule, '--request'], ask.io, approvals), ask.err()).toBe(0);
     const request = /owner-seat request (oa_[0-9a-f]{24})/.exec(ask.out())?.[1];
     expect(request).toBeDefined();
@@ -754,7 +754,7 @@ describe("grant deny and revoke cover the record they change", () => {
     const store = fakeStore();
     expect(registerOwnerSeat(h.home, { team: 'floor', signer: 'mac' }, store).ok).toBe(true);
     allowSigners(h.home, ['mac']);
-    const sources = { home: h.home, ownerSeatStore: store };
+    const sources = { home: h.home, ownerSeatStore: store, present: false };
     const grantAs = async (caller: Caller, argv: string[]) => {
       const c = io(h.base);
       c.io.caller = caller;
@@ -764,7 +764,7 @@ describe("grant deny and revoke cover the record they change", () => {
     const initAs = async (caller: Caller, cwd: string, argv: string[]) => {
       const c = io(cwd);
       c.io.caller = caller;
-      const code = await runInit(argv, c.io, h.home, undefined, { loggedIn: () => true, ownerSeatStore: store });
+      const code = await runInit(argv, c.io, h.home, undefined, { loggedIn: () => true, ownerSeatStore: store, present: false });
       return { code, out: c.out(), err: c.err() };
     };
     return { ...h, store, sources, grantAs, initAs };
@@ -819,7 +819,7 @@ describe("grant deny and revoke cover the record they change", () => {
     expect((await s.initAs({ kind: 'owner' }, at, ['--approve-as-owner-seat', teamRule, 'always'])).code).toBe(0);
     const ask = io(teamRoot);
     ask.io.caller = leadOf(basename(teamRoot));
-    const approvals = { home: s.home, now: () => new Date(), ownerSeatStore: s.store };
+    const approvals = { home: s.home, now: () => new Date(), ownerSeatStore: s.store, present: false };
     expect(await runApprovals(['revoke', teamRule, '--request'], ask.io, approvals), ask.err()).toBe(0);
     const request = /owner-seat request (oa_[0-9a-f]{24})/.exec(ask.out())?.[1];
     expect(request).toBeDefined();

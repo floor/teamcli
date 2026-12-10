@@ -48,6 +48,7 @@ import { raiseRefusalEvent } from '../bus/refusals.ts';
 import { ensureClientInbox, scanClientInbox, writeClientInboxFile } from '../client/inbox.ts';
 import { resolveBundleSendTarget } from '../client/bundles.ts';
 import { activeClientGrant, activeClientUpGrant, clientAdmission, readClientThreadGrant, resolveEntityCoordinator, withClientGrantLock } from '../client/records.ts';
+import { generalGrantPath, opsCover, readGeneralGrant } from '../client/general-grant.ts';
 import { callerOf, callerVerdict, describeCaller, detachedRefusal, judgeCallerIn, logTag, standingOf, walkCaller, type Caller } from '../caller.ts';
 import { projectIdOfTeam } from '../dev_mode.ts';
 import { readTeamConfigForMail } from '../file/team-config.ts';
@@ -768,21 +769,31 @@ export async function runReply(argv: string[], io: Io, host: ReplyHost): Promise
       raiseSecurityRefusal(team, root, host.home, dir, placed, 'placement', null, host.now());
       return clientRefused(io, json, `seat ${me} is not this call on its own pane and session; this call is ${describeCaller(placed)}`);
     }
-    const origin = readClientThreadGrant(host.home, answered.from_client.grant_id);
+    const origin = readClientThreadGrant(host.home, answered.from_client.grant_id, host.now());
     if (!origin.ok) {
       return clientRefused(io, json, `the thread's originating grant ${answered.from_client.grant_id} does not verify in the canonical store: ${origin.why}; nothing was written`);
     }
     if (origin.grant.clientId !== answered.from_client.client_id) {
       return clientRefused(io, json, `this thread names client "${answered.from_client.client_id}" and its grant names "${origin.grant.clientId}"; nothing was written`);
     }
-    const admitted = clientAdmission(host.home, origin.grant.clientId, origin.grant.entity);
-    if (!admitted.ok) return clientRefused(io, json, `${admitted.why}; nothing was written`);
+    if (origin.kind !== 'general') {
+      const admitted = clientAdmission(host.home, origin.grant.clientId, origin.grant.entity);
+      if (!admitted.ok) return clientRefused(io, json, `${admitted.why}; nothing was written`);
+    }
     if (origin.kind === 'grant') {
       if (!origin.grant.allowedOps.includes('send') || !origin.grant.allowedOps.includes('messages')) {
         return clientRefused(
           io,
           json,
           `the thread's grant ${origin.grant.grantId} is send-only; only a grant with send and messages opens a client thread a seat may answer. The owner issues a grant with --inbox, and the client starts a new thread; nothing was written`,
+        );
+      }
+    } else if (origin.kind === 'general') {
+      if (!opsCover(origin.grant.raw.ops, 'send')) {
+        return clientRefused(
+          io,
+          json,
+          `the thread's general grant ${origin.grant.grantId} does not cover send; nothing was written`,
         );
       }
     } else if (!origin.grant.ops.includes('reply')) {
@@ -818,6 +829,16 @@ export async function runReply(argv: string[], io: Io, host: ReplyHost): Promise
           return { ok: false, why: `the registry no longer names the team and recipient the grant ${grant.grantId} signs; a changed binding makes the thread unanswerable; nothing was written` };
         }
         return { ok: true, binding: { teamId: coordinator.teamId, teamRoot: coordinator.teamRoot, session: coordinator.session, recipientSeat: grant.recipientSeat, recipientId: grant.recipientId } };
+      }
+      if (origin.kind === 'general') {
+        const teamId = teamIdOf(root);
+        const regTeam = findTeam(host.home, teamId);
+        if (regTeam === null) return { ok: false, why: `this team (${teamId}) is not registered; nothing was written` };
+        const regAgent = findAgent(host.home, { team: teamId, seat: answered.to });
+        if (regAgent === null || regAgent.id !== answered.to_id) {
+          return { ok: false, why: `the registry no longer names recipient "${answered.to}" (${answered.to_id}) in team ${teamId}; nothing was written` };
+        }
+        return { ok: true, binding: { teamId, teamRoot: root, session, recipientSeat: answered.to, recipientId: answered.to_id } };
       }
       const grant = origin.grant;
       const resolved = resolveBundleSendTarget(host.home, grant, answered.to);
@@ -882,7 +903,9 @@ export async function runReply(argv: string[], io: Io, host: ReplyHost): Promise
       locked = withClientGrantLock(host.home, (): Locked => {
         const active = origin.kind === 'grant'
           ? activeClientGrant(host.home, { grant: origin.grant, signature: origin.signature }, host.now())
-          : activeClientUpGrant(host.home, { grant: origin.grant, signature: origin.signature }, host.now());
+          : origin.kind === 'general'
+            ? readGeneralGrant(host.home, generalGrantPath(host.home, origin.grant.grantId), host.now())
+            : activeClientUpGrant(host.home, { grant: origin.grant, signature: origin.signature }, host.now());
         if (!active.ok) return { ok: false, why: `the originating grant ${origin.grant.grantId} is not active: ${active.why}; nothing was written` };
         const seatLock = acquireSeatLock(dir, session, me);
         if (!('release' in seatLock)) return { ok: false, why: `${me}: another command holds it (${holderText(seatLock)}); nothing was written` };

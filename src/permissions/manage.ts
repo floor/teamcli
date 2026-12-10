@@ -223,7 +223,7 @@ export function sendGrantWords(record: { name: string; from: string; to: string;
  * and only when the owner's signed answer names exactly these words. A charter block still refuses
  * a caller that is not the owner, in both forms.
  */
-export function runSendGrant(rawIo: Io, edit: SendGrantEdit, options: AuthorityEditOptions & { ownerSeatStore?: OwnerSeatKeyStore; now?: Date; ask?: SendGrantAsk } = {}): AuthorityEditResult {
+export function runSendGrant(rawIo: Io, edit: SendGrantEdit, options: AuthorityEditOptions & { ownerSeatStore?: OwnerSeatKeyStore; now?: Date; ask?: SendGrantAsk; present?: boolean } = {}): AuthorityEditResult {
   const io = cleanedIo(rawIo);
   const json = Boolean(options.json);
   const caller = walkCaller(io);
@@ -278,7 +278,7 @@ export function runSendGrant(rawIo: Io, edit: SendGrantEdit, options: AuthorityE
       'grant', 'team-send-grant', ask.argv,
       { request: ask.request, approval: ask.approval, dry: Boolean(options.dryRun), json, ...(ask.reason === undefined ? {} : { reason: ask.reason }) },
       io,
-      { home, ...(options.now === undefined ? {} : { now: () => options.now! }), ...(options.ownerSeatStore === undefined ? {} : { ownerSeatStore: options.ownerSeatStore }) },
+      { home, ...(options.now === undefined ? {} : { now: () => options.now! }), ...(options.ownerSeatStore === undefined ? {} : { ownerSeatStore: options.ownerSeatStore }), ...(options.present === undefined ? {} : { present: options.present }) },
       { root: home, team: SEND_GRANT_REQUEST_TEAM, head: null, words: sendGrantWords(record) },
     );
     if (step.kind === 'requested') return 'ok';

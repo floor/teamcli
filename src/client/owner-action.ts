@@ -26,10 +26,10 @@ import { closeSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync
 import { mkdirSync, openSync, renameSync, rmSync, unlinkSync, writeFileSync, writeSync } from '../host/guarded-fs.ts';
 import { dirname, join } from 'node:path';
 import { charterLifetime } from '../charter/check.ts';
-import { answerChoiceOf, approvalRuleExpired } from './emission.ts';
+import { answerChoiceOf, approvalRuleExpired, LOCAL_PRESENCE_CHANNEL, type PresenceOutcome } from './emission.ts';
 import { answerCard, cardLines, cardPrompt, ownerActionCard, ownerActionChange, PROMPT_MAX, type ApprovalCard } from './approval-card.ts';
 import { presentOwnerRequest } from './owner-page-link.ts';
-import { answerDeadline, deliverToOwnerSeat, readOwnerSeat, replaceOwnerSeatMessage, signOwnerAnswer, verifyOwnerAnswer, type AnswerWindow, type OwnerSeatAnswer, type OwnerSeatKeyStore, type SignedOwnerAnswer } from './owner-seat.ts';
+import { acceptedSigners, answerDeadline, deliverToOwnerSeat, readOwnerSeat, replaceOwnerSeatMessage, signOwnerAnswer, verifyOwnerAnswer, type AnswerWindow, type OwnerSeatAnswer, type OwnerSeatKeyStore, type SignedOwnerAnswer } from './owner-seat.ts';
 import { accountBindingOf, claimInLedger, ledgerSpent, machineBindingOf, readOwnerPin, requestMachineProblem, verifyPinnedOwnerAnswer } from './owner-pin.ts';
 import { ownerSpendShared, spendThroughHelper } from './owner-spend-client.ts';
 import { ownerMachinePinned } from './owner-pin-path.ts';
@@ -681,6 +681,43 @@ export function approveOwnerAction(
   const signed = signOwnerAnswer(home, answer, via.signer, store, prompt, via.assertion);
   if (!signed.ok) return signed;
   return recordOwnerActionAnswer(home, ready.prepared, signed.signed, store, now);
+}
+
+/**
+ * Presents one recorded owner-action request through the local user-presence adapter
+ * (`mac-keystore` signer behind Touch ID). Never executes the requested operation. Reports
+ * confirmed `touch-id` delivery only after `approveOwnerAction` signs the exact request hash
+ * and the written `.seat-answer.json` verifies under the credential store.
+ */
+export function presentOwnerActionToOwnerSeat(
+  home: string,
+  requestId: string,
+  store: OwnerSeatKeyStore,
+  now: Date = new Date(),
+): PresenceOutcome {
+  const channel = LOCAL_PRESENCE_CHANNEL;
+  const no = (why: string): PresenceOutcome => ({ delivered: false, approved: false, channel, why });
+  if (ownerMachinePinned(home)) return no("this machine's owner signs on another machine");
+  const seat = readOwnerSeat(home);
+  if (seat === null) return no('no owner seat is registered');
+  const accepted = acceptedSigners(home, seat, now);
+  if ('why' in accepted) return no(accepted.why);
+  const signer = seat.signers.find((s) => s.type === 'mac-keystore' && accepted.names.includes(s.name));
+  if (signer === undefined) {
+    return seat.signers.some((s) => s.type === 'mac-keystore')
+      ? no('the Touch ID (mac-keystore) signer is not accepted by the owner-signers policy')
+      : no('the owner seat has no Touch ID (mac-keystore) signer');
+  }
+  if (!store.available()) return no(`the ${store.name} adapter is not available here`);
+  const record = readOwnerActionRecord(home, requestId);
+  if (typeof record === 'string') return no(record);
+  const answered = approveOwnerAction(home, requestId, 'oui', store, now, { signer: signer.name, expect: record.params_sha256 });
+  if (!answered.ok) return no(answered.why);
+  const verified = heldOwnerActionAnswer(home, record, store, now);
+  if (verified === null || verified.owner_seat_answer.choice !== 'once') {
+    return no("the Touch ID answer did not verify as the owner seat's");
+  }
+  return { delivered: true, approved: true, channel, signer: signer.name };
 }
 
 function heldAnswer(home: string, path: string, record: OwnerActionRecord, store: OwnerSeatKeyStore, now: Date): boolean {

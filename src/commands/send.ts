@@ -6,6 +6,7 @@ import { linuxGrokProcesses } from '../launch/linux-grok.ts';
 import { processStartOf } from '../launch/codex-endpoint.ts';
 import { readProcessParent } from '../process-parent-adapter.ts';
 import { channelFlagDropped, claudeAdapterRoot, TYPED_REQUESTED } from '../queue/resend.ts';
+import { ACTOR_LEVEL } from '../queue/floor.ts';
 import { channelWithdrawal } from '../queue/channel-liveness.ts';
 import { listenerKeyOf, offerAcks } from '../comms/offer.ts';
 import { ensureFolder } from '../queue/durable.ts';
@@ -1077,7 +1078,7 @@ function prologue(io: Io, host: SendHost, seatName: string, first?: ResolvedTarg
     : { caller: internal, shown: internal, session: internalSessionOf(host, team) };
   const { caller } = judged;
   const who = logTag(caller);
-  const from = senderLabelOf(caller);
+  const from = io.general !== undefined ? `client:${io.general.clientId}` : senderLabelOf(caller);
   const resolved = first ?? resolveTarget(host.home, seatName, io, (session) => host.agents(session));
   // A settings record that exists and does not verify refuses the send: the address it may
   // stand for cannot be decided from a record the store disowns.
@@ -1144,7 +1145,7 @@ function homeless(io: Io, host: SendHost, seatName: string, first?: ResolvedTarg
     loaded,
     caller: judged.caller,
     who: logTag(judged.caller),
-    from: 'owner',
+    from: io.general !== undefined ? `client:${io.general.clientId}` : 'owner',
     standing: standingOf(dir, judged.session, judged.caller),
     hit: resolved,
   };
@@ -1362,9 +1363,23 @@ function resolveWalkOrder(input: WalkOrderInput): WalkOrderPlan {
   // whatever the sender's walk chooses, so the sender leaves its held marker before a wake of its
   // own and the stale push cannot follow that wake as a second one. The launch read is the
   // runtime record's first, the same line the declaration above is read from.
-  const channelProbe = input.cli === 'claude-code' && channelLaunchEnabled(runtimeLaunch)
+  // On an active Claude adapter root, probe the listener even when the seat's launch is a wrapper
+  // script that does not literally spell the development-channel flag; channel is still walked
+  // only when the live listener itself declares `channel: true` (the CLI's own handshake). A live
+  // listener from an earlier install running at a compatible delivery level (`level >= ACTOR_LEVEL`)
+  // also counts as live; incompatible listeners (`level < ACTOR_LEVEL`) stay stale.
+  const adapterRootCandidate = claudeAdapterRoot(input.cli, input.root, input.home, input.declared?.webhook !== undefined);
+  const rawChannelProbe = input.cli === 'claude-code' && (channelLaunchEnabled(runtimeLaunch) || adapterRootCandidate)
     ? inboxLive(dropDir, input.root, input.session, input.seat, input.build?.())
     : null;
+  const channelProbe: InboxLiveness | null =
+    adapterRootCandidate
+    && rawChannelProbe !== null
+    && rawChannelProbe.live === false
+    && rawChannelProbe.listener?.channel === true
+    && (rawChannelProbe.listener.level ?? 0) >= ACTOR_LEVEL
+      ? { live: true, listener: rawChannelProbe.listener }
+      : rawChannelProbe;
   const channelFirst = !declaredOrder && channelProbe !== null && channelProbe.live === true && channelProbe.listener.channel === true;
   const staleChannel = channelProbe !== null && channelProbe.live === false && channelProbe.listener?.channel === true
     ? channelProbe
@@ -1372,7 +1387,7 @@ function resolveWalkOrder(input: WalkOrderInput): WalkOrderPlan {
   // The word the channel leg is missing, for the report: the launch does not flag it, the seat's
   // inbox server is not serving, or it serves without declaring the channel. A walk that takes
   // the channel has no such word and reports the leg itself.
-  const channelSkip0 = channelSkipReason(input.declared?.launch, channelProbe);
+  const channelSkip0 = channelSkipReason(runtimeLaunch, channelProbe);
   // The fourth implied default: a receiving CLI whose profile declares its own session call
   // (`session_cli`) takes the send there first, while no level of its chain declares an order.
   // The call is the only route such a CLI has that reaches an agent at all — it has no inbox, no
@@ -2168,7 +2183,10 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
     ...(receiving.ok ? { file: receiving.team } : {}),
     ...(host.projects ? { projectOfTeam: (id: string) => host.projects!.ofTeam(id) } : {}),
   });
-  body = `${senderHeader(admission.sender, admission.rule, naming)}\n${body}`;
+  const generalRule = "client: under the owner's general grant";
+  body = io.general !== undefined
+    ? `from client:${io.general.clientId} — admitted by: ${generalRule}\n\n${body}`
+    : `${senderHeader(admission.sender, admission.rule, naming)}\n${body}`;
   // A seat whose profile carries its rules in every brief has no standing session to keep
   // them: `rules: prepend` puts the same text a launch would deliver in front of each brief,
   // on every leg — the drop file, the socket frame and a compose seat's typed box all carry
@@ -2339,7 +2357,8 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   // E7b: the delivery era is decided once, here, and this exact payload is what is signed, staged,
   // carried by every leg and retried. A send that keeps no record (`messaging.store: none`) has no
   // stored copy to retry or acknowledge, so it stays on legacy delivery (unstamped).
-  const unstamped = recordOf(msgId, to, body, from, admission, host.now().toISOString(), subject === '' ? undefined : subject);
+  const fromClient = io.general !== undefined ? { client_id: io.general.clientId, grant_id: io.general.grantId } : undefined;
+  const unstamped = recordOf(msgId, to, body, from, admission, host.now().toISOString(), subject === '' ? undefined : subject, fromClient, io.general !== undefined ? generalRule : undefined);
   const record = store === 'none' ? unstamped : withSignedIdentity(stampedPayload(unstamped, host.home), host.home);
   if (!human && isStampedPayload(record) && claudeAdapterRoot(to.cli, to.root, host.home, declared?.webhook !== undefined)) {
     report.resendQueue = { root: to.root, dropDir, id: msgId };
@@ -3832,10 +3851,11 @@ function channelWithdrawnFor(input: { root: string; home: string; session: strin
  *  development-channel flag, a live inbox listener, and that listener's declaration of the
  *  channel. A report names the one that is missing. */
 function channelSkipReason(launch: string | undefined, probe: InboxLiveness | null): string | null {
+  if (probe !== null && probe.live === true && probe.listener.channel === true) return null;
   if (!channelLaunchEnabled(launch)) return "the receiving seat's launch carries no development channel";
   if (probe === null) return null;
   if (probe.live === false) return probe.reason;
-  return probe.listener.channel === true ? null : "the receiving seat's inbox server does not declare the development channel";
+  return "the receiving seat's inbox server does not declare the development channel";
 }
 
 /** The human ruling's reason for one leg, or null for the drop file. These are the same words
@@ -4118,7 +4138,17 @@ export function senderIdOf(admission: Admission): string | null {
 /** The record a send transports, built once the message's body is final: the id is the record's
  *  name, the thread is the first message's id (its own, on a first message), and the rule that
  *  admitted the pair is written on it. */
-function recordOf(msgId: string, to: Aim, body: string, from: string, admission: Admission, at: string, subject?: string): RecordPayload {
+function recordOf(
+  msgId: string,
+  to: Aim,
+  body: string,
+  from: string,
+  admission: Admission,
+  at: string,
+  subject?: string,
+  fromClient?: { client_id: string; grant_id: string },
+  ruleOverride?: string,
+): RecordPayload {
   return {
     kind: 'message',
     id: msgId,
@@ -4129,10 +4159,11 @@ function recordOf(msgId: string, to: Aim, body: string, from: string, admission:
     at,
     body,
     from,
-    from_id: senderIdOf(admission),
-    rule: admission.ok ? admission.rule : 'unrecorded',
+    from_id: fromClient !== undefined ? null : senderIdOf(admission),
+    rule: ruleOverride ?? (admission.ok ? admission.rule : 'unrecorded'),
     thread: msgId,
     ...(subject === undefined ? {} : { subject }),
+    ...(fromClient === undefined ? {} : { from_client: fromClient }),
   };
 }
 
@@ -4706,7 +4737,7 @@ async function confirmRun(args: Args, io: Io, host: SendHost, json: boolean): Pr
   const judged = judgeCallerIn(io, dir, team);
   const { caller } = judged;
   const who = logTag(caller);
-  const from = senderLabelOf(caller);
+  const from = io.general !== undefined ? `client:${io.general.clientId}` : senderLabelOf(caller);
   const read = readPending(team.project, root, host.home, id, host.now());
   if (!read.ok) return refuse(io, dir, who, `${id}: the pending record cannot be read (${read.reason}); nothing was recorded`, host, report);
   if (read.record === null) return refuse(io, dir, who, `${id}: no pending native record holds that id; nothing was recorded`, host, report);
