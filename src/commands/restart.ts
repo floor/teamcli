@@ -4,6 +4,7 @@ import { proveCodexFolder } from '../launch/codex-folder.ts';
 import { freshFolderTrustChoice } from '../launch/fresh-folder-trust.ts';
 import { pretrustModeOf } from '../policy/first-minute.ts';
 import { isLeadSeat } from '../file/sections/lead.ts';
+import { leadsAuthorityOf } from '../leads-authority.ts';
 import { liveLaunchProcesses, liveSeatLaunchLine } from '../launch/shell-launch.ts';
 import { evictHerdrAgentList, evictHerdrPaneProcessInfo, type PaneProcesses } from '../herdr.ts';
 import { claudeTokenSeats } from '../settings/claude-auth-policy.ts';
@@ -685,6 +686,9 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
   }
   if (abandon && caller.kind !== 'owner' && ((name === team.orchestrator && mainOrchestrator === null) || declared.human)) {
     return leadRefused(out, json, describeCaller(caller));
+  }
+  if (abandon && caller.kind !== 'owner' && leadsAuthorityOf(home, root, sources.now(), team) !== 'own-team') {
+    return callerRefused(out, json, 'only the owner abandons a seat when leads.authority is owner-asks');
   }
   // A stopped seat is its own team's sign-off to lift: the owner, a seat this team's map admits
   // as `leads` on its recorded pane, or the entity's main orchestrator standing as its lead,
