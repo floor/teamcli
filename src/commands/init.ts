@@ -25,6 +25,8 @@ import { lobbyTrustEntry } from '../lobby/gate.ts';
 import { logLine } from '../log.ts';
 import { profileFor } from '../profiles/index.ts';
 import { hasJsonFlag, pluralCount, refuse, writeJson } from '../output/index.ts';
+import { resolveAlarmSources } from '../policy/alarm-sources.ts';
+import { placedEntityMain, realRemoteMainRun, reportRemote, type RemoteMainRun } from '../remote-main/route.ts';
 import { nicknameChangeGate } from '../registry/names.ts';
 import { noteTeam, teamIdOf } from '../registry/teams.ts';
 import { createAtomic, LOCK_FILE, LOG_FILE, STATE_FILE, writeAtomic } from '../state.ts';
@@ -260,11 +262,63 @@ export async function runInit(
   io: Io,
   home?: string,
   readStanding?: (root: string) => Standing,
-  sources: Pick<DoctorSources, 'loggedIn'> & { now?: () => Date; registryHome?: string; ownerSeatStore?: OwnerSeatKeyStore; present?: boolean } = doctorSources,
+  sources: Pick<DoctorSources, 'loggedIn'> & { now?: () => Date; registryHome?: string; ownerSeatStore?: OwnerSeatKeyStore; present?: boolean; entity?: string; remoteRun?: RemoteMainRun } = doctorSources,
 ): Promise<number> {
   // A bad option stops the parser before `--json` is read when it comes first, and the
   // structured refusal is still the one the caller asked for.
   const json = hasJsonFlag(argv);
+  if (argv.includes('--machine') || argv.some((arg) => arg.startsWith('--machine='))) {
+    const rargs = readArgs(argv, ['machine', 'root', 'project'], ['json']);
+    if (rargs.error || rargs.rest.length > 0) {
+      refuse(io, json, 'init', {
+        id: 'init.invocation',
+        message: rargs.error ?? `unexpected "${rargs.rest[0]}"`,
+        repair: null,
+        usage: USAGE,
+      });
+      return 2;
+    }
+    const machine = rargs.values.machine;
+    const rootPath = rargs.values.root;
+    const projectName = rargs.values.project;
+    if (machine === undefined || rootPath === undefined) {
+      refuse(io, json, 'init', {
+        id: 'init.invocation',
+        message: '--machine requires --root <absolute-path>',
+        repair: null,
+        usage: USAGE,
+      });
+      return 2;
+    }
+    const resolvedHome = home ?? homedir();
+    const now = sources.now ? sources.now() : new Date();
+    const main = placedEntityMain(resolvedHome, io);
+    if (main === null) {
+      refuse(io, json, 'init', { id: 'init.refused', message: 'only the placed entity main orchestrator can create a team on another machine', repair: null });
+      return 1;
+    }
+    const resolved = resolveAlarmSources(resolvedHome, main.entity, now);
+    if (!resolved.ok) {
+      refuse(io, json, 'init', { id: 'init.refused', message: resolved.why, repair: null });
+      return 1;
+    }
+    const found = resolved.nodes.find((one) => one.node === machine);
+    if (found === undefined) {
+      refuse(io, json, 'init', { id: 'init.refused', message: `machine "${machine}" is not listed in alarm-sources for entity ${main.entity}`, repair: null });
+      return 1;
+    }
+    const remoteArgs = [
+      'team-init',
+      '--entity', main.entity,
+      '--as', `${main.seat}@${main.team}`,
+      '--from-machine', main.machine,
+      '--root', rootPath,
+      ...(projectName === undefined ? [] : ['--project', projectName]),
+      ...(json ? ['--json'] : []),
+    ];
+    const ran = (sources.remoteRun ?? realRemoteMainRun)(found.target, remoteArgs, '');
+    return reportRemote(io, 'init', found.node, ran);
+  }
   const args = readArgs(argv, ['from-archive', 'execute', 'approve-as-owner-seat', 'signer', 'assertion', 'revoke-approval', 'approval-mode', 'scope', 'general', 'key', 'reason'], ['restore', 'json', 'request', 'approvals', 'approval-modes', 'then-up']);
   const approving = args.values['approve-as-owner-seat'] !== undefined;
   if (args.error || (args.rest.length && !(approving && args.rest.length === 1))) {
@@ -700,7 +754,7 @@ export async function runInit(
     what = `restored the team file from the archive ${fromArchive}, written with teamcli ${archived.manifest.teamcli}`;
     first = `Restored ${TEAM_FILE} from an archive. ${archiveProvenance(archived.manifest)}\n`;
   } else {
-    text = skeleton(basename(root), git(root, 'rev-parse', 'HEAD'), version(), root, firstLoggedInCli(sources), placed?.entity ?? entity ?? undefined);
+    text = skeleton(basename(root), git(root, 'rev-parse', 'HEAD'), version(), root, firstLoggedInCli(sources), sources.entity ?? placed?.entity ?? entity ?? undefined);
     const check = validateTeamFile(text, { home, root });
     if (!check.ok) {
       refuse(io, json, 'init', {

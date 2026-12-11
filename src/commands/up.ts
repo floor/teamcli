@@ -133,6 +133,8 @@ import { verifyLaunchLobby as verifyLobby, recheckLaunchLobby as recheckLobby } 
 import { lobbyOf } from '../lobby/recorded.ts';
 import { logLine } from '../log.ts';
 import { hasJsonFlag, planStepsOf, refuse, writeJson, type PlanStep } from '../output/index.ts';
+import { resolveAlarmSources } from '../policy/alarm-sources.ts';
+import { placedEntityMain, realRemoteMainRun, reportRemote, type RemoteMainRun } from '../remote-main/route.ts';
 import { codexDaemonForSeat } from '../policy/codex-daemon.ts';
 import { waitingChannelRestore } from '../launch/restore-relaunch.ts';
 import { recordedPaneRead, type RecordedPane } from '../launch/restore-pane.ts';
@@ -188,6 +190,8 @@ import { seatDropDir } from '../queue/mail-tree.ts';
 export type UpSources = {
   /** The credential store an owner-seat answer's signer key is confirmed against. Absent: the system one. */
   ownerSeatStore?: OwnerSeatKeyStore;
+  /** Injected for tests: the ssh runner for `team up --machine <node>`. */
+  remoteRun?: RemoteMainRun;
   sessionRunning(session: string): boolean | null;
   sessionState?(session: string): SessionState | null;
   agents(session: string): HerdrAgent[] | null;
@@ -2717,6 +2721,50 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
   // Every line this run writes goes through the cleaned writers from here; the raw pair stays
   // reachable for the progress writer alone, which draws its own `\r\x1b[K` on a TTY.
   const out = cleanedIo(io);
+  if (argv.includes('--machine') || argv.some((arg) => arg.startsWith('--machine='))) {
+    const wantsJson = hasJsonFlag(argv);
+    const rargs = readArgs(argv, ['machine', 'team'], ['dry-run', 'json']);
+    if (rargs.error || rargs.rest.length > 1) {
+      refuse(out, wantsJson, 'up', { id: 'up.invocation', message: rargs.error ?? `unexpected "${rargs.rest[1] ?? rargs.rest[0]}"`, repair: null, usage: USAGE });
+      return 2;
+    }
+    const machine = rargs.values.machine;
+    const teamName = rargs.values.team;
+    const seatName = rargs.rest[0];
+    if (machine === undefined || teamName === undefined || teamName.trim() === '') {
+      refuse(out, wantsJson, 'up', { id: 'up.invocation', message: '--machine requires --team <team>', repair: null, usage: USAGE });
+      return 2;
+    }
+    const home = sources.home ?? homedir();
+    const now = sources.now ? sources.now() : new Date();
+    const main = placedEntityMain(home, io);
+    if (main === null) {
+      refuse(out, wantsJson, 'up', { id: 'up.refused', message: 'only the placed entity main orchestrator can start a team on another machine', repair: null });
+      return 1;
+    }
+    const resolved = resolveAlarmSources(home, main.entity, now);
+    if (!resolved.ok) {
+      refuse(out, wantsJson, 'up', { id: 'up.refused', message: resolved.why, repair: null });
+      return 1;
+    }
+    const found = resolved.nodes.find((one) => one.node === machine);
+    if (found === undefined) {
+      refuse(out, wantsJson, 'up', { id: 'up.refused', message: `machine "${plainLine(machine)}" is not listed in alarm-sources for entity ${main.entity}`, repair: null });
+      return 1;
+    }
+    const remoteArgs = [
+      'team-up',
+      '--entity', main.entity,
+      '--as', `${main.seat}@${main.team}`,
+      '--from-machine', main.machine,
+      '--team', teamName,
+      ...(seatName === undefined ? [] : ['--seat', seatName]),
+      ...(rargs.flags.has('dry-run') ? ['--dry-run'] : []),
+      ...(wantsJson ? ['--json'] : []),
+    ];
+    const ran = (sources.remoteRun ?? realRemoteMainRun)(found.target, remoteArgs, '');
+    return reportRemote(out, 'up', found.node, ran);
+  }
   // A bad option stops the parser before `--json` is read when it comes first, and the
   // structured refusal is still the one the caller asked for.
   const json = hasJsonFlag(argv);

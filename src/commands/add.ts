@@ -82,6 +82,9 @@ import { progressWriter, type Progress } from '../launch/progress.ts';
 import { acquireRunLock, runLockText } from '../launch/run-lock.ts';
 import { logLine } from '../log.ts';
 import { hasJsonFlag, planStepsOf, refuse, writeJson, type PlanStep } from '../output/index.ts';
+import { resolveAlarmSources } from '../policy/alarm-sources.ts';
+import { placedEntityMain, realRemoteMainRun, reportRemote, type RemoteMainRun } from '../remote-main/route.ts';
+import { parseSpec } from '../send/resolve.ts';
 import { gateVerdict } from '../permissions/who.ts';
 import { effortRank } from '../profiles/efforts.ts';
 import { profileFor, shippedStartupReads } from '../profiles/index.ts';
@@ -116,6 +119,8 @@ export type AddSources = {
   ownerSeatStore?: OwnerSeatKeyStore;
   /** Whether a request is presented to the owner seat's Touch ID signer at once. */
   present?: boolean;
+  /** Injected for tests: the ssh runner for `team add --machine <node>`. */
+  remoteRun?: RemoteMainRun;
   home: string;
   getuid?(): number;
   fs?: FsReader;
@@ -311,6 +316,67 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   // Every line this run writes goes through the cleaned writers from here; the raw pair stays
   // reachable for the progress writer alone, which draws its own `\r\x1b[K` on a TTY.
   const out = cleanedIo(wantsJson ? { ...io, stdout: collectInto(finalRecords), stderr: collectInto(jsonNotes) } : io);
+  if (argv.includes('--machine') || argv.some((arg) => arg.startsWith('--machine='))) {
+    const rargs = readArgs(argv, ['machine', 'team', 'like', 'preset', 'recipe', 'vendor', 'version', 'role', 'access', 'until', 'worktree', 'model', 'effort'], ['temporary', 'dry-run', 'json']);
+    if (rargs.error || rargs.rest.length !== 1) {
+      refuse(out, wantsJson, 'add', { id: 'add.invocation', message: rargs.error ?? 'remote add needs <seat>@<team> --machine <node>', repair: null, usage: USAGE });
+      return 2;
+    }
+    const spec = rargs.rest[0]!;
+    const parsed = spec.includes('@') ? parseSpec(spec) : null;
+    if (parsed !== null && ('error' in parsed || parsed.kind !== 'at' || parsed.target === '')) {
+      refuse(out, wantsJson, 'add', { id: 'add.invocation', message: `${plainLine(spec)}: address another team's seat as <seat>@<team>`, repair: null, usage: USAGE });
+      return 2;
+    }
+    const seatName = parsed !== null && parsed.kind === 'at' ? parsed.target : spec;
+    const teamName = parsed !== null && parsed.kind === 'at' ? parsed.scope : rargs.values.team;
+    const machine = rargs.values.machine;
+    if (machine === undefined || teamName === undefined || teamName.trim() === '') {
+      refuse(out, wantsJson, 'add', { id: 'add.invocation', message: '--machine requires <seat>@<team> (or --team <team>)', repair: null, usage: USAGE });
+      return 2;
+    }
+    const home = sources.home ?? homedir();
+    const now = sources.now ? sources.now() : new Date();
+    const main = placedEntityMain(home, io);
+    if (main === null) {
+      refuse(out, wantsJson, 'add', { id: 'add.refused', message: 'only the placed entity main orchestrator can add a seat on another machine', repair: null });
+      return 1;
+    }
+    const resolved = resolveAlarmSources(home, main.entity, now);
+    if (!resolved.ok) {
+      refuse(out, wantsJson, 'add', { id: 'add.refused', message: resolved.why, repair: null });
+      return 1;
+    }
+    const found = resolved.nodes.find((one) => one.node === machine);
+    if (found === undefined) {
+      refuse(out, wantsJson, 'add', { id: 'add.refused', message: `machine "${plainLine(machine)}" is not listed in alarm-sources for entity ${main.entity}`, repair: null });
+      return 1;
+    }
+    const remoteArgs = [
+      'team-add',
+      '--entity', main.entity,
+      '--as', `${main.seat}@${main.team}`,
+      '--from-machine', main.machine,
+      '--team', teamName,
+      '--seat', seatName,
+      ...(rargs.values.preset === undefined ? [] : ['--preset', rargs.values.preset]),
+      ...(rargs.values.recipe === undefined ? [] : ['--recipe', rargs.values.recipe]),
+      ...(rargs.values.vendor === undefined ? [] : ['--vendor', rargs.values.vendor]),
+      ...(rargs.values.model === undefined ? [] : ['--model', rargs.values.model]),
+      ...(rargs.values.version === undefined ? [] : ['--version', rargs.values.version]),
+      ...(rargs.values.role === undefined ? [] : ['--role', rargs.values.role]),
+      ...(rargs.values.access === undefined ? [] : ['--access', rargs.values.access]),
+      ...(rargs.values.effort === undefined ? [] : ['--effort', rargs.values.effort]),
+      ...(rargs.values.like === undefined ? [] : ['--like', rargs.values.like]),
+      ...(rargs.values.worktree === undefined ? [] : ['--worktree', rargs.values.worktree]),
+      ...(rargs.values.until === undefined ? [] : ['--until', rargs.values.until]),
+      ...(rargs.flags.has('temporary') ? ['--temporary'] : []),
+      ...(rargs.flags.has('dry-run') ? ['--dry-run'] : []),
+      ...(wantsJson ? ['--json'] : []),
+    ];
+    const ran = (sources.remoteRun ?? realRemoteMainRun)(found.target, remoteArgs, '');
+    return reportRemote(out, 'add', found.node, ran);
+  }
   const args = readArgs(argv, ['like', 'preset', 'recipe', 'vendor', 'version', 'role', 'access', 'until', 'worktree', 'model', 'effort', 'session', 'file', 'client', 'key', 'team', 'approval', 'reason'], ['temporary', 'dry-run', 'json', 'request']);
   const json = wantsJson;
   // The one refusal of the client form, at every site.
