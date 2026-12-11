@@ -278,6 +278,81 @@ describe('General grant new-team bootstrap (init, swap, add on a not-up team)', 
     expect('problem' in cursorStart ? cursorStart.problem : null).toBeNull();
   });
 
+  test('round 3: roots-only entity resolves worktrees in dry-run (printing path/branch) and real run even under high load; entity with no worktrees names the setting', async () => {
+    const base = makeDir('gg-round3-');
+    const home = join(base, 'home');
+    const entityDir = join(base, 'acme-projects');
+    const teamRoot = join(entityDir, 'newproj');
+    initGitRepo(teamRoot);
+    // Only `roots:` list (no scalar `root:` or `worktrees:`)
+    mkdirSync(join(home, '.config', 'team'), { recursive: true });
+    writeFileSync(join(home, '.config', 'team', 'entities.yaml'), `acme:\n  roots:\n    - ${entityDir}\n`);
+    installKey(home, TEST_KEY);
+
+    const pair = newClientKeyPair();
+    const written = writeClientKeyFiles(join(home, '.config', 'team-client', 'main-orch'), pair);
+    expect(written.ok).toBe(true);
+    if (!written.ok) return;
+    const keyPath = written.keyPath;
+    const issued = issueOwnerGeneralGrant(home, {
+      clientId: 'main-orch', publicKey: pair.publicKey, entities: ['*'], ops: ['*'], mayIssue: false, expires: FUTURE,
+    }, NOW);
+    expect(issued.ok).toBe(true);
+    if (!issued.ok) return;
+
+    const caller = { kind: 'seat' as const, name: 'orchestrator', pane: 'pane-1', session: 'acme' };
+    expect(await runInit(['--general', issued.path, '--key', keyPath], makeIo(teamRoot, home, caller), home, undefined, { loggedIn: () => true, now: () => NOW, registryHome: home })).toBe(0);
+
+    const highLoadSources = (launched: string[]): AddSources => ({
+      ...makeAddSources(home, launched),
+      machine: () => ({ load: 60, cores: 10, memoryAvailableMb: 4096, memoryTotalMb: 16384 } as never),
+    });
+
+    // 1. Dry-run grok-build prints planned worktree path and branch, creates nothing
+    const dryGrokIo = makeIo(teamRoot, home, caller);
+    const dryGrokDoor = generalDoor('add', ['builder', '--preset', 'grok-build', '--dry-run', '--general', issued.path, '--key', keyPath], dryGrokIo, NOW);
+    expect(dryGrokDoor.kind).toBe('admitted');
+    if (dryGrokDoor.kind !== 'admitted') return;
+    expect(await runAdd(dryGrokDoor.argv, dryGrokDoor.io, highLoadSources([])), `${dryGrokIo.out}\n${dryGrokIo.err}`).toBe(0);
+    const expectedGrokWt = join(entityDir, 'worktrees', 'newproj', 'builder');
+    expect(dryGrokIo.out).toContain(expectedGrokWt);
+    expect(dryGrokIo.out).toContain('seat/newproj/builder');
+    expect(existsSync(expectedGrokWt)).toBe(false);
+
+    // 2. Dry-run cursor:gpt-5.6-sol prints planned worktree path and branch, creates nothing
+    const dryCursorIo = makeIo(teamRoot, home, caller);
+    const dryCursorDoor = generalDoor('add', ['builder-cursor', '--recipe', 'cursor:gpt-5.6-sol', '--dry-run', '--general', issued.path, '--key', keyPath], dryCursorIo, NOW);
+    expect(dryCursorDoor.kind).toBe('admitted');
+    if (dryCursorDoor.kind !== 'admitted') return;
+    expect(await runAdd(dryCursorDoor.argv, dryCursorDoor.io, highLoadSources([])), `${dryCursorIo.out}\n${dryCursorIo.err}`).toBe(0);
+    const expectedCursorWt = join(entityDir, 'worktrees', 'newproj', 'builder-cursor');
+    expect(dryCursorIo.out).toContain(expectedCursorWt);
+    expect(dryCursorIo.out).toContain('seat/newproj/builder-cursor');
+    expect(existsSync(expectedCursorWt)).toBe(false);
+
+    // 3. Real runs create both worktrees under high load
+    const realGrokDoor = generalDoor('add', ['builder', '--preset', 'grok-build', '--general', issued.path, '--key', keyPath], makeIo(teamRoot, home, caller), NOW);
+    expect(realGrokDoor.kind).toBe('admitted');
+    if (realGrokDoor.kind !== 'admitted') return;
+    expect(await runAdd(realGrokDoor.argv, realGrokDoor.io, highLoadSources([]))).toBe(0);
+    expect(existsSync(expectedGrokWt)).toBe(true);
+
+    const realCursorDoor = generalDoor('add', ['builder-cursor', '--recipe', 'cursor:gpt-5.6-sol', '--general', issued.path, '--key', keyPath], makeIo(teamRoot, home, caller), NOW);
+    expect(realCursorDoor.kind).toBe('admitted');
+    if (realCursorDoor.kind !== 'admitted') return;
+    expect(await runAdd(realCursorDoor.argv, realCursorDoor.io, highLoadSources([]))).toBe(0);
+    expect(existsSync(expectedCursorWt)).toBe(true);
+
+    // 4. Entity with no worktrees/root/roots configured refuses naming the setting to set
+    writeFileSync(join(home, '.config', 'team', 'entities.yaml'), `acme:\n  name: Acme\n`);
+    const noWtIo = makeIo(teamRoot, home, caller);
+    const noWtDoor = generalDoor('add', ['builder-2', '--preset', 'grok-build', '--dry-run', '--general', issued.path, '--key', keyPath], noWtIo, NOW);
+    expect(noWtDoor.kind).toBe('admitted');
+    if (noWtDoor.kind !== 'admitted') return;
+    expect(await runAdd(noWtDoor.argv, noWtDoor.io, highLoadSources([]))).toBe(1);
+    expect(noWtIo.err).toContain('team config set --entity acme worktrees');
+  });
+
   test('forged signature, wrong key, out-of-scope op, and entity-listed grant still refuse', async () => {
     const base = makeDir('gg-forged-');
     const home = join(base, 'home');

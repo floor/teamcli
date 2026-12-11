@@ -1,6 +1,6 @@
 import { placedSeatGrantAdmits } from '../permissions/placed-seat-grant-runtime.ts';
 import { entityCoordinatorForTeam } from '../entity-coordinator.ts';
-import { entityFolders } from '../entities.ts';
+import { declaredRoots, entityFolders } from '../entities.ts';
 import { spawnSync } from 'node:child_process';
 import { syncChildTimeout } from '../child.ts';
 import { mkdirSync } from '../host/guarded-fs.ts';
@@ -1171,7 +1171,8 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   const recordedTree = worktreeOf(recorded, built.name);
   // Where the seat waits: the lobby the gate verified, or a refusal — before the file is edited.
   const recordOnlyNotUp = live === 'absent' && presetOrRecipeAdd;
-  const start: SeatStart = recordOnlyNotUp
+  const skipLaunchChecks = recordOnlyNotUp || (dry && built.presetWorktree !== undefined);
+  const start: SeatStart = skipLaunchChecks
     ? { cwd: built.seat.cwd }
     : startProblem
       ? { problem: startProblem }
@@ -1198,7 +1199,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   const resumeCwd = recordedStartFolder(recorded.seats[built.name]);
   // The new ref and workspace.setup can supply relative launch files. Check those in the
   // created worktree before saving the seat. The model and doctor gates still read here.
-  const line = recordOnlyNotUp || copyTree !== undefined ? null : !stray
+  const line = skipLaunchChecks || copyTree !== undefined ? null : !stray
     ? launchLineFinding(prepared.team, built.seat, root, {
         onPath: (binary) => sources.doctor.onPath(binary),
         home: sources.doctor.home,
@@ -1277,7 +1278,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
       // A request or a not-up record-only preset/recipe add starts nothing now, so launch-only
       // doctor misses do not refuse recording the seat (a model-rule or launchProblem still refuses).
       if (requesting) continue;
-      if (recordOnlyNotUp && !(launchProblem && !stray && finding.text === `${built.name}: ${launchProblemDetail ?? launchProblem}`)) continue;
+      if (skipLaunchChecks && !(launchProblem && !stray && finding.text === `${built.name}: ${launchProblemDetail ?? launchProblem}`)) continue;
       // A missing approval record is the live file, the same way `up` reads it. The doctor's
       // never-approved miss is that record's absence, and it does not stop this add.
       if (finding.text.includes('team approve') || finding.text.includes('never approved')) continue;
@@ -1338,6 +1339,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   }
   const samples: SwapSample[] = [];
   const crossed = () => {
+    if (skipLaunchChecks) return null;
     const machine = sources.machine?.(root);
     return machine ? { machine, problem: launchLimit(machine, team.machine, samples, sources.now().getTime()) } : null;
   };
@@ -1441,6 +1443,26 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   }
   if (dry) {
     if (decision.kind === 'unknown') out.stdout(`${plainLine(built.name)}: ${plainText(decision.text)}\n`);
+    if (built.presetWorktree !== undefined) {
+      const wt = built.presetWorktree;
+      if (json) {
+        writeJson(io, 'team.add', {
+          format: 1,
+          dry_run: true,
+          status: 'planned',
+          action_summary: `${plainLine(built.name)}: would record with worktree ${wt.path} (${wt.branch})`,
+          project: prepared.team.project,
+          session,
+          seat: built.name,
+          pane: null,
+          worktree: { path: wt.path, branch: wt.branch },
+          notes: [...jsonNotes, ...(recordOnlyNotUp ? ['session is not running; run team up to launch'] : [])],
+        });
+      } else {
+        out.stdout(`${plainLine(built.name)}: would record in ${place}\n  worktree: ${wt.path} (branch ${wt.branch})\n${recordOnlyNotUp ? '  session not running; run team up to launch\n' : ''}dry run: nothing was run\n`);
+      }
+      return 0;
+    }
     const preview = upPlan({
       root,
       session,
@@ -2025,12 +2047,36 @@ function planPresetSeatFolder(
 ): { cwd: string; worktree?: PresetWorktree } | { why: string } {
   if (role !== 'orchestrator' && name !== team.orchestrator) {
     const folders = entityFolders(home, team.entity);
-    if (folders.ok && folders.worktrees !== null) {
-      const wtPath = join(folders.worktrees, team.project, name);
+    let wtBase: string | null = folders.ok ? folders.worktrees : null;
+    if (wtBase === null && team.entity !== null) {
+      const roots = declaredRoots(home).get(team.entity) ?? [];
+      const homeResolved = resolve(home);
+      const resolvedRoot = resolve(root);
+      let best: string | null = null;
+      for (const raw of roots) {
+        if (!raw.startsWith('/') && !raw.startsWith('~/')) continue;
+        const expanded = resolve(raw.replace(/^~(?=$|\/)/, homeResolved));
+        if (resolvedRoot === expanded || resolvedRoot.startsWith(`${expanded}/`)) {
+          if (best === null || expanded.length > best.length) best = expanded;
+        } else if (best === null) {
+          best = expanded;
+        }
+      }
+      if (best !== null) wtBase = join(best, 'worktrees');
+    }
+    if (wtBase !== null) {
+      const wtPath = join(wtBase, team.project, name);
       const relCwd = relative(root, wtPath);
       return {
         cwd: relCwd,
         worktree: { task: `seat-${name}`, path: wtPath, branch: `seat/${team.project}/${name}`, base: team.workspace.base ?? 'HEAD' },
+      };
+    }
+    if ((cli === 'grok' || cli === 'cursor') && !team.workspace.path) {
+      return {
+        why: team.entity !== null
+          ? `entity "${team.entity}" has no worktrees folder configured; set it with \`team config set --entity ${team.entity} worktrees <folder>\``
+          : 'this team has no worktrees folder configured; set workspace.path or an entity worktrees folder',
       };
     }
   }
