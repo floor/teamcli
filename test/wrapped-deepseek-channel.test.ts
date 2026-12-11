@@ -11,12 +11,62 @@ const SESSION = 'synthetic-session';
 const RESUME_ID = '11111111-2222-3333-4444-555555555555';
 const SENTINEL = 'SYNTHETIC_WRAPPER_SENTINEL_NEVER_LEAKED';
 
+function contractV1Script(preambleLines: string[], overrides?: { loop?: string[]; finalLine?: string }): string {
+  const loop = overrides?.loop ?? [
+    `mcp_config='{"mcpServers":{}}'`,
+    'args=()',
+    '',
+    'while (( $# > 0 )); do',
+    '  case "$1" in',
+    '    --append-system-prompt)',
+    `      rules="\${rules:+$rules$'\\n'}$2"`,
+    '      shift 2',
+    '      ;;',
+    '    --append-system-prompt=*)',
+    `      rules="\${rules:+$rules$'\\n'}\${1#*=}"`,
+    '      shift',
+    '      ;;',
+    '    --mcp-config)',
+    '      mcp_config="$2"',
+    '      shift 2',
+    '      ;;',
+    '    --mcp-config=*)',
+    '      mcp_config="${1#*=}"',
+    '      shift',
+    '      ;;',
+    '    *)',
+    '      args+=("$1")',
+    '      shift',
+    '      ;;',
+    '  esac',
+    'done',
+  ];
+  const finalLine = overrides?.finalLine
+    ?? 'exec claude --strict-mcp-config --mcp-config "$mcp_config" --append-system-prompt "$rules" "${args[@]}"';
+  return [
+    '#!/usr/bin/env zsh',
+    '# teamcli-wrapper-contract: v1',
+    'set -euo pipefail',
+    ...preambleLines,
+    ...loop,
+    '',
+    finalLine,
+    '',
+  ].join('\n');
+}
+
 const dirs: string[] = [];
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function makeWorld(scripts?: { account?: string; provider?: string; symlinkProvider?: boolean; symlinkAccount?: boolean }) {
+function makeWorld(scripts?: {
+  account?: string;
+  provider?: string;
+  providerFile?: 'claude-deepseek.sh' | 'claude-glm.sh' | 'claude-kimi.sh';
+  symlinkProvider?: boolean;
+  symlinkAccount?: boolean;
+}) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'wrapped-deepseek-')));
   dirs.push(base);
   const home = join(base, 'home');
@@ -28,8 +78,9 @@ function makeWorld(scripts?: { account?: string; provider?: string; symlinkProvi
   mkdirSync(lobby, { mode: 0o700 });
   mkdirSync(join(root, '.agents'), { recursive: true });
 
+  const providerFile = scripts?.providerFile ?? 'claude-deepseek.sh';
   const accountPath = join(tools, 'as-account.sh');
-  const providerPath = join(tools, 'claude-deepseek.sh');
+  const providerPath = join(tools, providerFile);
 
   if (scripts?.account !== undefined) {
     if (scripts.symlinkAccount) {
@@ -77,11 +128,11 @@ seats:
     vendor: synthetic
     model: DeepSeek
     version: "4.1"
-    launch: zsh ~/.config/team/acme/tools/as-account.sh zsh ~/.config/team/acme/tools/claude-deepseek.sh --dangerously-skip-permissions
+    launch: zsh ~/.config/team/acme/tools/as-account.sh zsh ~/.config/team/acme/tools/${providerFile} --dangerously-skip-permissions
 `);
   const loaded = readTeamConfig(root, { home });
   if (!loaded.ok) throw new Error(JSON.stringify(loaded.errors));
-  return { base, home, root, lobby, tools, accountPath, providerPath, team: loaded.team };
+  return { base, home, root, lobby, tools, accountPath, providerPath, providerFile, team: loaded.team };
 }
 
 function planned(name: string, launch: string, cwd: string, resume?: string): UpSeat {
@@ -212,7 +263,7 @@ test('unprovable wrappers stay refused with script + rule name and never leak sc
     },
     {
       name: 'provider rewrites positional args with shift',
-      expected: 'claude-deepseek.sh: rewrites positional args',
+      expected: 'claude-deepseek.sh: preamble: rewrites positional args',
       scripts: {
         account: '#!/bin/zsh\nexec "$@"\n',
         provider: '#!/bin/zsh\nshift\nexec claude "$@"\n',
@@ -220,7 +271,7 @@ test('unprovable wrappers stay refused with script + rule name and never leak sc
     },
     {
       name: 'provider rewrites positional args with set --',
-      expected: 'claude-deepseek.sh: rewrites positional args',
+      expected: 'claude-deepseek.sh: preamble: rewrites positional args',
       scripts: {
         account: '#!/bin/zsh\nexec "$@"\n',
         provider: '#!/bin/zsh\nset -- --model other\nexec claude "$@"\n',
@@ -228,7 +279,7 @@ test('unprovable wrappers stay refused with script + rule name and never leak sc
     },
     {
       name: 'account wrapper rewrites positional args with shift',
-      expected: 'as-account.sh: rewrites positional args',
+      expected: 'as-account.sh: preamble: rewrites positional args',
       scripts: {
         account: '#!/bin/zsh\nshift\nexec "$@"\n',
         provider: '#!/bin/zsh\nexec claude "$@"\n',
@@ -236,7 +287,7 @@ test('unprovable wrappers stay refused with script + rule name and never leak sc
     },
     {
       name: 'provider has an earlier exec branch',
-      expected: 'claude-deepseek.sh: earlier exec',
+      expected: 'claude-deepseek.sh: preamble: earlier exec',
       scripts: {
         account: '#!/bin/zsh\nexec "$@"\n',
         provider: '#!/bin/zsh\nif true; then exec claude; fi\nexec claude "$@"\n',
@@ -302,6 +353,209 @@ test('unprovable wrappers stay refused with script + rule name and never leak sc
 
   for (const tc of cases) {
     const w = makeWorld(tc.scripts);
+    const seat = w.team.seats.find((s) => s.name === 'worker')!;
+    const fallback = channelLaunchFallback(w.team, seat, w.root, w.home);
+    expect(fallback, tc.name).toContain('shipped Claude Code provider launcher');
+    expect(fallback, tc.name).toContain(tc.expected);
+    expect(fallback, tc.name).not.toContain(SENTINEL);
+  }
+});
+
+test('contract-v1 wrappers (DeepSeek, GLM, Kimi) pass proof and receive --mcp-config <seat .mcp.json> plus channel and --resume', () => {
+  const wrappers = ['claude-deepseek.sh', 'claude-glm.sh', 'claude-kimi.sh'] as const;
+  for (const providerFile of wrappers) {
+    const w = makeWorld({
+      providerFile,
+      account: [
+        '#!/usr/bin/env zsh',
+        'set -euo pipefail',
+        `export SYNTHETIC_ACCOUNT="${SENTINEL}"`,
+        'exec "$@"',
+        '',
+      ].join('\n'),
+      provider: contractV1Script([
+        'export ANTHROPIC_BASE_URL="https://example.invalid/anthropic"',
+        'export ANTHROPIC_MODEL="synthetic-model"',
+        `export ANTHROPIC_AUTH_TOKEN="${SENTINEL}"`,
+        'rules="Standing provider rules"',
+      ]),
+    });
+    const seat = w.team.seats.find((s) => s.name === 'worker')!;
+    expect(channelLaunchFallback(w.team, seat, w.root, w.home), providerFile).toBeUndefined();
+
+    const steps = upPlan({
+      root: w.root,
+      home: w.home,
+      session: SESSION,
+      sessionRunning: true,
+      team: w.team,
+      seats: [planned(seat.name, seat.launch, w.lobby, RESUME_ID)],
+      watchLabel: 'Watch',
+      watchAlive: true,
+    });
+    const result = launchOf(steps, seat.name);
+    const expectedMcpConfig = join(w.lobby, 'worker', '.mcp.json');
+    expect(result.channelNotice, providerFile).toBeUndefined();
+    expect(result.channel, providerFile).toBeDefined();
+    expect(result.command, providerFile).toContain(`zsh ~/.config/team/acme/tools/as-account.sh zsh ~/.config/team/acme/tools/${providerFile}`);
+    expect(result.command, providerFile).toContain(`${FLAG} server:team-inbox`);
+    expect(result.command, providerFile).toContain(`--mcp-config ${expectedMcpConfig}`);
+    expect(result.command, providerFile).toContain(`--resume ${RESUME_ID}`);
+    expect(result.command, providerFile).not.toContain(SENTINEL);
+    expect(JSON.stringify(steps), providerFile).not.toContain(SENTINEL);
+  }
+});
+
+test('unproven wrapper launch line is byte-identical to channel-off fallback (no --mcp-config or channel flag)', () => {
+  const w = makeWorld({
+    account: '#!/usr/bin/env zsh\nexec "$@"\n',
+    provider: contractV1Script(
+      [`export ANTHROPIC_AUTH_TOKEN="${SENTINEL}"`, 'rules="Standing rules"'],
+      { finalLine: `exec claude --strict-mcp-config --mcp-config '{"mcpServers":{}}' --append-system-prompt "$rules" "\${args[@]}"` },
+    ),
+  });
+  const seat = w.team.seats.find((s) => s.name === 'worker')!;
+  const fallback = channelLaunchFallback(w.team, seat, w.root, w.home);
+  expect(fallback).toContain('claude-deepseek.sh: final line:');
+  expect(fallback).not.toContain(SENTINEL);
+
+  const unprovenSteps = upPlan({
+    root: w.root,
+    home: w.home,
+    session: SESSION,
+    sessionRunning: true,
+    team: w.team,
+    seats: [planned(seat.name, seat.launch, w.lobby, RESUME_ID)],
+    watchLabel: 'Watch',
+    watchAlive: true,
+  });
+  const channelOffTeam = {
+    ...w.team,
+    seats: w.team.seats.map((s) => (s.name === 'worker' ? { ...s, channelOff: true as const } : s)),
+  };
+  const baselineSteps = upPlan({
+    root: w.root,
+    home: w.home,
+    session: SESSION,
+    sessionRunning: true,
+    team: channelOffTeam,
+    seats: [planned(seat.name, seat.launch, w.lobby, RESUME_ID)],
+    watchLabel: 'Watch',
+    watchAlive: true,
+  });
+  const unprovenLaunch = launchOf(unprovenSteps, seat.name);
+  const baselineLaunch = launchOf(baselineSteps, seat.name);
+  expect(unprovenLaunch.command).toBe(baselineLaunch.command);
+  expect(unprovenLaunch.command).not.toContain('--mcp-config');
+  expect(unprovenLaunch.command).not.toContain(FLAG);
+});
+
+test('contract-v1 refusals classify final line, loop, and every preamble forbidden construct without leaking secrets', () => {
+  const basePreamble = [`export ANTHROPIC_AUTH_TOKEN="${SENTINEL}"`, 'rules="Standing rules"'];
+  const cases: Array<{ name: string; expected: string; provider: string }> = [
+    {
+      name: 'hardcoded empty --mcp-config on final line',
+      expected: 'claude-deepseek.sh: final line:',
+      provider: contractV1Script(basePreamble, {
+        finalLine: `exec claude --strict-mcp-config --mcp-config '{"mcpServers":{}}' --append-system-prompt "$rules" "\${args[@]}"`,
+      }),
+    },
+    {
+      name: 'missing --mcp-config case arm in loop',
+      expected: 'claude-deepseek.sh: loop:',
+      provider: contractV1Script(basePreamble, {
+        loop: [
+          `mcp_config='{"mcpServers":{}}'`,
+          'args=()',
+          'while (( $# > 0 )); do',
+          '  case "$1" in',
+          '    --append-system-prompt)',
+          `      rules="\${rules:+$rules$'\\n'}$2"`,
+          '      shift 2',
+          '      ;;',
+          '    *)',
+          '      args+=("$1")',
+          '      shift',
+          '      ;;',
+          '  esac',
+          'done',
+        ],
+      }),
+    },
+    {
+      name: 'post-loop mcp_config overwrite',
+      expected: 'claude-deepseek.sh: loop:',
+      provider: contractV1Script(basePreamble, {
+        finalLine: `mcp_config='{"mcpServers":{}}'\nexec claude --strict-mcp-config --mcp-config "$mcp_config" --append-system-prompt "$rules" "\${args[@]}"`,
+      }),
+    },
+    {
+      name: 'preamble eval',
+      expected: 'claude-deepseek.sh: preamble: forbidden eval',
+      provider: contractV1Script([...basePreamble, 'eval "echo ok"']),
+    },
+    {
+      name: 'preamble source',
+      expected: 'claude-deepseek.sh: preamble: forbidden source',
+      provider: contractV1Script([...basePreamble, 'source /tmp/other.sh']),
+    },
+    {
+      name: 'preamble dot-source',
+      expected: 'claude-deepseek.sh: preamble: forbidden dot-source',
+      provider: contractV1Script([...basePreamble, '. /tmp/other.sh']),
+    },
+    {
+      name: 'preamble alias',
+      expected: 'claude-deepseek.sh: preamble: forbidden alias',
+      provider: contractV1Script([...basePreamble, 'alias claude=other']),
+    },
+    {
+      name: 'preamble function keyword',
+      expected: 'claude-deepseek.sh: preamble: forbidden function',
+      provider: contractV1Script([...basePreamble, 'function claude { command claude; }']),
+    },
+    {
+      name: 'preamble name() function definition without function keyword',
+      expected: 'claude-deepseek.sh: preamble: forbidden function definition',
+      provider: contractV1Script([...basePreamble, 'claude() { command claude; }']),
+    },
+    {
+      name: 'preamble trap',
+      expected: 'claude-deepseek.sh: preamble: forbidden trap',
+      provider: contractV1Script([...basePreamble, "trap 'echo hi' EXIT"]),
+    },
+    {
+      name: 'preamble setopt',
+      expected: 'claude-deepseek.sh: preamble: forbidden setopt',
+      provider: contractV1Script([...basePreamble, 'setopt shwordsplit']),
+    },
+    {
+      name: 'preamble unsetopt',
+      expected: 'claude-deepseek.sh: preamble: forbidden unsetopt',
+      provider: contractV1Script([...basePreamble, 'unsetopt nomatch']),
+    },
+    {
+      name: 'preamble earlier exec',
+      expected: 'claude-deepseek.sh: preamble: earlier exec',
+      provider: contractV1Script([...basePreamble, 'if false; then exec claude; fi']),
+    },
+    {
+      name: 'preamble args assignment',
+      expected: 'claude-deepseek.sh: preamble: forbidden args assignment',
+      provider: contractV1Script([...basePreamble, 'args=(--extra)']),
+    },
+    {
+      name: 'preamble mcp_config assignment',
+      expected: 'claude-deepseek.sh: preamble: forbidden mcp_config assignment',
+      provider: contractV1Script([...basePreamble, "mcp_config='{}'"]),
+    },
+  ];
+
+  for (const tc of cases) {
+    const w = makeWorld({
+      account: '#!/usr/bin/env zsh\nexec "$@"\n',
+      provider: tc.provider,
+    });
     const seat = w.team.seats.find((s) => s.name === 'worker')!;
     const fallback = channelLaunchFallback(w.team, seat, w.root, w.home);
     expect(fallback, tc.name).toContain('shipped Claude Code provider launcher');

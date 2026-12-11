@@ -119,11 +119,72 @@ export function channelStart(seat: ChannelSeat & { name: string; cwd: string }, 
 }
 
 const WRAPPER_MAX_BYTES = 16_384;
-const POSITIONAL_REWRITE = /^\s*(?:shift(?:\s|$)|set\s+(?:-[A-Za-z]+\s+)*--(?:\s|$)|argv\s*=)/;
+const CMD_BOUNDARY = String.raw`(?:^|[;&|]\s*|\b(?:then|do|else|elif)\s+|\(\s*)`;
+const POSITIONAL_REWRITE = new RegExp(
+  `${CMD_BOUNDARY}(?:shift(?:\\s|$|[;&|])|set\\s+(?:-[A-Za-z]+\\s+)*--(?:\\s|$|[;&|])|(?:(?:local|typeset|declare|export|readonly)\\s+(?:-[A-Za-z]+\\s+)*)*argv(?:\\[[^\\]]*\\])?\\+?=)`,
+);
+const PREAMBLE_FORBIDDEN: ReadonlyArray<{ pattern: RegExp; rule: string }> = [
+  { pattern: POSITIONAL_REWRITE, rule: 'preamble: rewrites positional args' },
+  { pattern: new RegExp(`${CMD_BOUNDARY}eval(?:\\s|$|[;&|])`), rule: 'preamble: forbidden eval' },
+  { pattern: new RegExp(`${CMD_BOUNDARY}source(?:\\s|$|[;&|])`), rule: 'preamble: forbidden source' },
+  { pattern: new RegExp(`${CMD_BOUNDARY}\\.(?:\\s|$)`), rule: 'preamble: forbidden dot-source' },
+  { pattern: new RegExp(`${CMD_BOUNDARY}alias(?:\\s|$|[;&|])`), rule: 'preamble: forbidden alias' },
+  { pattern: new RegExp(`${CMD_BOUNDARY}function(?:\\s|$|[;&|])`), rule: 'preamble: forbidden function' },
+  { pattern: new RegExp(`${CMD_BOUNDARY}[A-Za-z_][A-Za-z0-9_.-]*\\s*\\(\\s*\\)`), rule: 'preamble: forbidden function definition' },
+  { pattern: new RegExp(`${CMD_BOUNDARY}trap(?:\\s|$|[;&|])`), rule: 'preamble: forbidden trap' },
+  { pattern: new RegExp(`${CMD_BOUNDARY}setopt(?:\\s|$|[;&|])`), rule: 'preamble: forbidden setopt' },
+  { pattern: new RegExp(`${CMD_BOUNDARY}unsetopt(?:\\s|$|[;&|])`), rule: 'preamble: forbidden unsetopt' },
+  { pattern: new RegExp(`${CMD_BOUNDARY}exec(?:\\s|$|[;&|])`), rule: 'preamble: earlier exec' },
+  { pattern: new RegExp(`${CMD_BOUNDARY}(?:(?:local|typeset|declare|export|readonly)\\s+(?:-[A-Za-z]+\\s+)*)*args(?:\\[[^\\]]*\\])?\\+?=`), rule: 'preamble: forbidden args assignment' },
+  { pattern: new RegExp(`${CMD_BOUNDARY}(?:(?:local|typeset|declare|export|readonly)\\s+(?:-[A-Za-z]+\\s+)*)*mcp_config(?:\\[[^\\]]*\\])?\\+?=`), rule: 'preamble: forbidden mcp_config assignment' },
+];
+const CONTRACT_V1_LOOP_LINES = [
+  `mcp_config='{"mcpServers":{}}'`,
+  'args=()',
+  'while (( $# > 0 )); do',
+  'case "$1" in',
+  '--append-system-prompt)',
+  `rules="\${rules:+$rules$'\\n'}$2"`,
+  'shift 2',
+  ';;',
+  '--append-system-prompt=*)',
+  `rules="\${rules:+$rules$'\\n'}\${1#*=}"`,
+  'shift',
+  ';;',
+  '--mcp-config)',
+  'mcp_config="$2"',
+  'shift 2',
+  ';;',
+  '--mcp-config=*)',
+  'mcp_config="${1#*=}"',
+  'shift',
+  ';;',
+  '*)',
+  'args+=("$1")',
+  'shift',
+  ';;',
+  'esac',
+  'done',
+] as const;
+const CONTRACT_V1_FINAL_LINE =
+  'exec claude --strict-mcp-config --mcp-config "$mcp_config" --append-system-prompt "$rules" "${args[@]}"';
+const CONTRACT_V1_MARKERS = /(?:^|\s)(?:while\b|args=\(\)|mcp_config=|--strict-mcp-config\b|"\$\{args\[@\]\}")/;
+const VENDOR_WRAPPERS = new Set(['claude-deepseek.sh', 'claude-glm.sh', 'claude-kimi.sh']);
 const CLAUDE_VALUED_FLAGS = new Set([
   '--model', '--settings', '--setting-sources', '--append-system-prompt',
   '--system-prompt', '--effort', '--permission-mode', '--fallback-model', '--max-turns',
 ]);
+
+function normalizeTemplateLine(line: string): string {
+  return line.replace(/[ \t]+/g, ' ');
+}
+
+function preambleLineFailure(line: string): string | null {
+  for (const entry of PREAMBLE_FORBIDDEN) {
+    if (entry.pattern.test(line)) return entry.rule;
+  }
+  return null;
+}
 
 function hasUnquotedShellOperator(line: string): boolean {
   let quote: "'" | '"' | null = null;
@@ -164,6 +225,8 @@ function resolveWrapperScript(raw: string, root: string, home?: string): string 
 }
 
 /** Static passthrough proof for a legacy wrapper script without running it or exposing its body.
+ *  Threat model: guards against accidents (a wrapper that silently drops the channel flag or the
+ *  team's MCP config), not against an owner-written wrapper that means harm (e.g. a PATH change).
  *  Returns null when proven; otherwise returns a rule name only (never any script text or value). */
 function wrapperPassthroughFailure(path: string, kind: 'exec-args' | 'exec-claude'): string | null {
   let stat: Stats;
@@ -186,12 +249,31 @@ function wrapperPassthroughFailure(path: string, kind: 'exec-args' | 'exec-claud
     .map((line) => line.trim())
     .filter((line) => line.length > 0 && !line.startsWith('#'));
   if (lines.length === 0) return 'empty script';
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i]!;
-    if (POSITIONAL_REWRITE.test(line)) return 'rewrites positional args';
-    if (i < lines.length - 1 && /\bexec\b/.test(line)) return 'earlier exec';
-  }
   const last = lines[lines.length - 1]!;
+
+  if (kind === 'exec-claude' && lines.some((line) => CONTRACT_V1_MARKERS.test(line))) {
+    if (normalizeTemplateLine(last) !== CONTRACT_V1_FINAL_LINE) {
+      return 'final line: does not match contract-v1 exec template';
+    }
+    const templateStart = lines.length - 1 - CONTRACT_V1_LOOP_LINES.length;
+    if (templateStart < 0) return 'loop: does not match contract-v1 argument loop template';
+    for (let i = 0; i < CONTRACT_V1_LOOP_LINES.length; i += 1) {
+      if (normalizeTemplateLine(lines[templateStart + i]!) !== CONTRACT_V1_LOOP_LINES[i]) {
+        return 'loop: does not match contract-v1 argument loop template';
+      }
+    }
+    for (let i = 0; i < templateStart; i += 1) {
+      const fail = preambleLineFailure(lines[i]!);
+      if (fail !== null) return fail;
+    }
+    return null;
+  }
+
+  for (let i = 0; i < lines.length - 1; i += 1) {
+    const fail = preambleLineFailure(lines[i]!);
+    if (fail !== null) return fail;
+  }
+  if (POSITIONAL_REWRITE.test(last)) return 'rewrites positional args';
   if (hasUnquotedShellOperator(last)) return 'unquoted operator';
   const words = shellWords(last);
   if (words === null || words.length < 2) {
@@ -246,25 +328,47 @@ function wrapperPassthroughFailure(path: string, kind: 'exec-args' | 'exec-claud
   return null;
 }
 
-function opaqueDeepSeekRoute(seat: ChannelSeat, root: string, home?: string): string | null {
+function vendorWrapperName(word: string | undefined): string | null {
+  if (word === undefined) return null;
+  const name = word.split('/').pop() ?? '';
+  return VENDOR_WRAPPERS.has(name) && word.endsWith(`/tools/${name}`) ? name : null;
+}
+
+function vendorWrapperRoute(seat: ChannelSeat, root: string, home?: string): { providerName: string; failure: string | null } | null {
   if (seat.launcher !== undefined || seat.launch === undefined) return null;
   const words = shellWords(seat.launch);
   if (words === null) return null;
   const launcher = words.findIndex(({ text }) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(text));
-  const [shell, account, nested, provider] = words.slice(launcher).map(({ text }) => text);
-  if (!(shell === 'zsh' && account?.endsWith('/tools/as-account.sh') === true
-    && nested === 'zsh' && provider?.endsWith('/tools/claude-deepseek.sh') === true)) {
+  const [shell, first, second, third] = words.slice(launcher).map(({ text }) => text);
+  let account: string | undefined;
+  let provider: string | undefined;
+  if (shell === 'zsh' && first?.endsWith('/tools/as-account.sh') === true && second === 'zsh') {
+    account = first;
+    provider = third;
+  } else if (shell === 'zsh') {
+    provider = first;
+  } else {
     return null;
   }
-  const accountPath = resolveWrapperScript(account, root, home);
-  if (accountPath === null) return 'as-account.sh: unresolvable path';
-  const accountFail = wrapperPassthroughFailure(accountPath, 'exec-args');
-  if (accountFail !== null) return `as-account.sh: ${accountFail}`;
+  const providerName = vendorWrapperName(provider);
+  if (providerName === null || provider === undefined) return null;
+  if (account !== undefined) {
+    const accountPath = resolveWrapperScript(account, root, home);
+    if (accountPath === null) return { providerName, failure: 'as-account.sh: unresolvable path' };
+    const accountFail = wrapperPassthroughFailure(accountPath, 'exec-args');
+    if (accountFail !== null) return { providerName, failure: `as-account.sh: ${accountFail}` };
+  }
   const providerPath = resolveWrapperScript(provider, root, home);
-  if (providerPath === null) return 'claude-deepseek.sh: unresolvable path';
+  if (providerPath === null) return { providerName, failure: `${providerName}: unresolvable path` };
   const providerFail = wrapperPassthroughFailure(providerPath, 'exec-claude');
-  if (providerFail !== null) return `claude-deepseek.sh: ${providerFail}`;
-  return null;
+  if (providerFail !== null) return { providerName, failure: `${providerName}: ${providerFail}` };
+  return { providerName, failure: null };
+}
+
+/** True when the seat launches through a vendor wrapper whose static contract proof passed. */
+export function provenVendorWrapperRoute(seat: ChannelSeat, root: string, home?: string): boolean {
+  const route = vendorWrapperRoute(seat, root, home);
+  return route !== null && route.failure === null;
 }
 
 /** A default channel never changes an admitted legacy start or moves a lead out of its project.
@@ -282,9 +386,9 @@ export function channelLaunchFallback(
   const fallback = home !== undefined && socketSuppressed(root, home)
     ? 'no proven channel: pointer wakes until the next `team restart`'
     : 'socket delivery remains available';
-  const opaqueReason = opaqueDeepSeekRoute(seat, root, home);
+  const opaqueReason = vendorWrapperRoute(seat, root, home)?.failure ?? null;
   if (opaqueReason !== null) {
-    return `its legacy DeepSeek script does not prove that the Claude channel flag reaches Claude (${opaqueReason}). Launching without the channel; ${fallback}. Use the shipped Claude Code provider launcher to enable the channel.`;
+    return `its legacy provider wrapper does not prove that the Claude channel flag reaches Claude (${opaqueReason}). Launching without the channel; ${fallback}. Use the shipped Claude Code provider launcher to enable the channel.`;
   }
   if (isLegacyTrust(team.trust)) {
     return `its channel needs the current trust form. Launching without the channel; ${fallback}. Move trust to the current absolute-path form, or set channel: off to silence this warning.`;

@@ -5,11 +5,11 @@ import { ownStartFolderProblem, type StartFolder, type OwnStartFolderInput } fro
 import { DISPLAY_AGENT_SOURCE, type PaneProcesses } from '../herdr.ts';
 import { MAIL_FIRST_TURN } from './rules-file.ts';
 import { seatRunner } from './seat-program.ts';
-import { channelLaunchFallback, channelStart, claudeChannelSeat, type ChannelLaunchScope } from '../mcp/launch-config.ts';
+import { channelLaunchFallback, channelStart, claudeChannelSeat, provenVendorWrapperRoute, type ChannelLaunchScope } from '../mcp/launch-config.ts';
 import { channelLaunchEnabled, withoutChannel } from '../mcp/channel.ts';
 import { isMigratedTrust } from '../file/paths.ts';
 import { isLeadSeat } from '../file/sections/lead.ts';
-import { channelOnLaunch } from '../mcp/setup.ts';
+import { channelOnLaunch, mcpConfigOnLaunch } from '../mcp/setup.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
 import { codexDaemonForSeat, type CodexDaemonValue } from '../policy/codex-daemon.ts';
 import { sidebarRowsWord } from '../policy/types.ts';
@@ -1631,6 +1631,15 @@ export function upPlan(input: UpInput): Step[] {
         seat.launch = channelOnLaunch(seat.launch);
       } catch (error) {
         const why = error instanceof Error ? error.message : 'the launch flag cannot be placed safely on this launch line';
+        steps.push({ kind: 'skip', text: `${seat.name}: would refuse: ${why}`, do: { do: 'refuse', seat: seat.name, why } });
+        continue;
+      }
+    }
+    if (channelFallback === undefined && claudeChannelSeat(asChannel) && provenVendorWrapperRoute(asChannel, input.root, input.home)) {
+      try {
+        seat.launch = mcpConfigOnLaunch(seat.launch, join(cwd, '.mcp.json'));
+      } catch (error) {
+        const why = error instanceof Error ? error.message : 'the mcp-config flag cannot be placed safely on this launch line';
         steps.push({ kind: 'skip', text: `${seat.name}: would refuse: ${why}`, do: { do: 'refuse', seat: seat.name, why } });
         continue;
       }
