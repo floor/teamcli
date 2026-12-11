@@ -3,7 +3,7 @@ import { entityCoordinatorForTeam } from '../entity-coordinator.ts';
 import { paneHoldsOnlyShell } from '../launch/identity.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { auditClientRefusal, authorizeClientRun, clientFormProblem, clientRosterText, verifyClientForm, type ClientRun } from '../client/client-form.ts';
 import { KEY_ISOLATION_LINE } from '../client/records.ts';
 import { recordSeatDigestOf, notInForce } from '../approve/approval.ts';
@@ -49,6 +49,8 @@ import { hasJsonFlag, refuse, writeJson } from '../output/index.ts';
 import { readLaunchedTeam, readTeamText, writeTeamText } from '../file/team-text.ts';
 import { channelStart, retireClosedChannelFolder } from '../mcp/launch-config.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
+import { findSeatWorktree } from './worktree.ts';
+import { firstLine, git, listedWorktree, unpublishedCommits, worktreeStatus } from '../worktree/git.ts';
 
 export type RemoveSources = DownSources & {
   /** Foreground process names in the pane, or null when the pane can't be read. */
@@ -884,7 +886,13 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
     const pane = leave && agent ? `; would leave pane ${agent.pane} running`
       : agent && abandon ? `; would close workspace ${agent.workspace} without typing`
         : agent ? `; would stop the seat in pane ${agent.pane}` : '';
-    const summary = `would ${change}${pane}`;
+    const seatWt = findSeatWorktree(readState(dir), name, session);
+    const wtPlan = seatWt === null
+      ? ''
+      : args.flags.has('keep') || swap || leave
+        ? `; would keep worktree ${seatWt.record.path} (branch ${seatWt.record.branch})`
+        : `; would ${planSeatWorktreeRemoval(root, team.workspace.base, seatWt.record).dryPhrase}`;
+    const summary = `would ${change}${pane}${wtPlan}`;
     if (json) {
       writeJson(io, 'team.remove', {
         format: 1, dry_run: true, status: 'dry-run', action_summary: summary,
@@ -1158,6 +1166,16 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
       }
       if (tempNote !== null) logLine(dir, 'remove', whoText, `${name}: ${tempNote}`, sources.now());
     }
+    let worktreeNote: string | null = null;
+    const seatWt = findSeatWorktree(readState(dir), name, session);
+    if (seatWt !== null) {
+      if (args.flags.has('keep') || swap || leave) {
+        worktreeNote = `kept worktree ${seatWt.record.path} (branch ${seatWt.record.branch})`;
+      } else {
+        worktreeNote = handleSeatWorktreeRemoval(root, dir, session, name, team.workspace.base, seatWt);
+      }
+      logLine(dir, 'remove', whoText, `${name}: ${worktreeNote}`, sources.now());
+    }
     const who = whoText;
     const what = temporary ? `removed temporary ${name}` : swap ? `stopped ${name} for a swap` : args.flags.has('keep') ? `stopped ${name}` : `removed ${name}`;
     logLine(dir, 'remove', who, what, sources.now());
@@ -1169,7 +1187,7 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
       : left
         ? `${what} (${human ? "the pane is a human's; nothing is typed into it; left running" : `its pane ${left.pane} was left running; nothing was typed`}; ${left.renamed ? `it now reads as ${left.free}` : "it still carries the seat's name"})`
         : what;
-    const closing = [closing0, roster, retireNote, tempNote].filter((part) => part !== null).join('; ');
+    const closing = [closing0, roster, retireNote, tempNote, worktreeNote].filter((part) => part !== null).join('; ');
     if (json) {
       // The status says what the run did; the closing line is the summary.
       writeJson(io, 'team.remove', {
@@ -1407,4 +1425,69 @@ export async function sweepVacated(input: {
     session,
     host,
   );
+}
+
+function planSeatWorktreeRemoval(
+  root: string,
+  base: string | null,
+  record: { path: string; branch: string },
+): { removable: boolean; gone: boolean; branch: string; why?: string; dryPhrase: string } {
+  const abs = resolve(root, record.path);
+  if (!existsSync(abs)) {
+    return { removable: true, gone: true, branch: record.branch, dryPhrase: `remove worktree record for ${record.path} (folder already gone)` };
+  }
+  const porcelain = worktreeStatus(abs);
+  if (porcelain.code !== 0) {
+    const why = `unreadable: ${firstLine(porcelain.stderr)}`;
+    return { removable: false, gone: false, branch: record.branch, why, dryPhrase: `keep worktree ${record.path} (${why})` };
+  }
+  if (porcelain.stdout.split('\n').some((line) => line !== '')) {
+    const why = 'uncommitted or untracked files';
+    return { removable: false, gone: false, branch: record.branch, why, dryPhrase: `keep worktree ${record.path} (${why})` };
+  }
+  const listed = listedWorktree(root, abs);
+  const real = listed?.branch ?? record.branch;
+  if (listed === null || listed.locked) {
+    const why = listed === null ? 'not registered by Git' : 'locked in Git';
+    return { removable: false, gone: false, branch: real, why, dryPhrase: `keep worktree ${record.path} (${why})` };
+  }
+  const commits = unpublishedCommits(root, abs, ['HEAD', `refs/heads/${real}`], base);
+  const unpublished = commits.ok ? commits.commits : [`couldn't list commits: ${commits.why}`];
+  if (unpublished.length > 0) {
+    const why = 'unpublished commits';
+    return { removable: false, gone: false, branch: real, why, dryPhrase: `keep worktree ${record.path} (${why})` };
+  }
+  return { removable: true, gone: false, branch: real, dryPhrase: `remove worktree ${record.path} (branch ${real} kept)` };
+}
+
+function handleSeatWorktreeRemoval(
+  root: string,
+  dir: string,
+  session: string,
+  seat: string,
+  base: string | null,
+  wt: { key: string; record: { path: string; branch: string; seat?: string } },
+): string {
+  const plan = planSeatWorktreeRemoval(root, base, wt.record);
+  if (!plan.removable) {
+    return `kept worktree ${wt.record.path} (${plan.why}; run \`team worktree remove ${seat}\` when ready)`;
+  }
+  const abs = resolve(root, wt.record.path);
+  if (plan.gone) {
+    git(root, ['worktree', 'prune']);
+    updateState(dir, (file) => {
+      const current = file.sessions[session];
+      if (current) delete current.worktrees[wt.key];
+    });
+    return `removed worktree record for ${wt.record.path} (folder already gone)`;
+  }
+  const gone = git(root, ['worktree', 'remove', abs]);
+  if (gone.code !== 0) {
+    return `kept worktree ${wt.record.path} (${firstLine(gone.stderr || gone.stdout)}; run \`team worktree remove ${seat}\` when ready)`;
+  }
+  updateState(dir, (file) => {
+    const current = file.sessions[session];
+    if (current) delete current.worktrees[wt.key];
+  });
+  return `removed worktree ${wt.record.path} (branch ${plan.branch} kept)`;
 }
