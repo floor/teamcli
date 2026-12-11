@@ -33,7 +33,8 @@ import { devModeOwnerLift, devModeOwnerLiftAtCwd } from '../dev_mode.ts';
 import { gateVerdict } from '../permissions/who.ts';
 import { isProtectedEnvelopeSeat } from '../file/canonical-record.ts';
 import { envelopeMatchesStanding } from '../approve/approval.ts';
-import { leadsOwnTeamAdmits } from '../leads-authority.ts';
+import { leadsAuthorityOf, leadsOwnTeamAdmits } from '../leads-authority.ts';
+import { entityCoordinatorForTeam } from '../entity-coordinator.ts';
 import { checkStaffingLimits, runningSummaryOf } from './staffing-limits.ts';
 import { agentList, sessionState } from '../herdr.ts';
 import { emptySession, readState } from '../state.ts';
@@ -110,7 +111,7 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
     ? modelInput(args.rest, dry, idle) ?? effortInput(args.rest, args.values.from, dry, idle, io.cwd, live) : null;
   if (typeof seatEdit === 'string') return usageRefused(io, json, seatEdit, usage);
   if (live && (idle || seatEdit?.kind !== 'effort')) return usageRefused(io, json, '--live takes only seat effort and cannot be combined with --when-idle', usage);
-  if (seatEdit !== null && (args.flags.has('request') || args.values.approval !== undefined || args.values.general !== undefined || args.values.key !== undefined || args.values.reason !== undefined || (seatEdit.kind === 'model' && args.values.from !== undefined))) {
+  if (seatEdit !== null && (args.flags.has('request') || args.values.approval !== undefined || args.values.reason !== undefined || (seatEdit.kind === 'model' && args.values.from !== undefined))) {
     return usageRefused(io, json, `seat ${seatEdit.kind} takes a direct set by an admitted caller`, usage);
   }
   if (seatEdit === null && dry) return usageRefused(io, json, '--dry-run takes seat model and version assignments or seat effort settings', usage);
@@ -162,8 +163,19 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
   }
   if (seatEdit !== null) {
     const caller = callerOf(rawIo);
+    const current = validateTeamFile(text, { home, root });
+    let generalGrant: { grantId: string; clientId: string } | undefined;
+    if (args.values.general !== undefined) {
+      const entity = current.ok ? current.team.entity : null;
+      const admitted = admitGeneral(home, resolve(io.cwd, args.values.general), resolve(io.cwd, args.values.key as string), 'config', entity, sources.now?.() ?? new Date());
+      if (!admitted.ok) {
+        refuse(io, json, 'config', { id: 'config.general-refused', message: admitted.why, repair: null });
+        return 1;
+      }
+      if (!json) io.stderr(`team config: admitted by general grant ${admitted.grant.grant_id} (${admitted.grant.client_id})\n`);
+      generalGrant = { grantId: admitted.grant.grant_id, clientId: admitted.grant.client_id };
+    }
     if (!isOwner(caller)) {
-      const current = validateTeamFile(text, { home, root });
       if (current.ok && seatEdit.edits.some((edit) =>
         edit.seat === current.team.orchestrator || current.team.seats.some((s) => s.name === edit.seat && s.human),
       )) {
@@ -176,7 +188,7 @@ export async function runTeamRecordEdit(argv: string[], rawIo: Io, sources: Conf
         return 1;
       }
     }
-    return writeSeatSettings(seatEdit, rawIo, json, { root, file, home, text, source: target.kind, ...(binding.kind === 'bound' ? { binding: binding.team } : {}) }, sources,
+    return writeSeatSettings(seatEdit, rawIo, json, { root, file, home, text, source: target.kind, ...(binding.kind === 'bound' ? { binding: binding.team } : {}), ...(generalGrant === undefined ? {} : { generalGrant }) }, sources,
       (seats) => { syncAgentLaunches(home, teamIdOf(root), text, seats, root); });
   }
   const where = target.kind === 'registry' ? "the registry's record" : TEAM_FILE;
@@ -850,6 +862,7 @@ function leadEditsOwnRecord(
   const dir = join(root, '.agents');
   const judged = judgeCallerIn(io, dir, loaded.team);
   if ((leadOnly || settingOperator) && (judged.caller.kind !== 'seat' || judged.caller.name !== loaded.team.orchestrator)) return null;
+  const now = sources.now?.() ?? new Date();
   const admitted = leadsOwnTeamAdmits({
     caller: judged.caller,
     team: loaded.team,
@@ -858,9 +871,13 @@ function leadEditsOwnRecord(
     home,
     root,
     command: 'config',
-    now: sources.now?.() ?? new Date(),
+    now,
   });
-  return admitted === null ? null : { role: admitted.role, caller: judged.caller };
+  if (admitted !== null) return { role: admitted.role, caller: judged.caller };
+  if (leadOnly || settingOperator) return null;
+  if (leadsAuthorityOf(home, root, now, loaded.team) !== 'own-team') return null;
+  const coordinator = entityCoordinatorForTeam(io, { home, root, entity: loaded.team.entity });
+  return coordinator === null ? null : { role: 'lead', caller: coordinator };
 }
 
 function liftsStopped(

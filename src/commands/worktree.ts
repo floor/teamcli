@@ -7,6 +7,8 @@ import { unverifiedRecordSentence } from '../approve/unverified-record.ts';
 import { devModeState } from '../dev_mode.ts';
 import { readArgs } from '../args.ts';
 import { anotherPaneRefusal, describeCaller, detachedRefusal, fileOwnerRefusal, isOwner, judgeCallerIn, judgeCallerOf, mayChangeTeamVerdict, noPaneRefusal, sessionOwnerRefusal, standingOf, walkCaller } from '../caller.ts';
+import { entityCoordinatorForTeam } from '../entity-coordinator.ts';
+import { leadsAuthorityOf } from '../leads-authority.ts';
 import { insideTrust } from '../file/paths.ts';
 import { LINK_NOT_FOLLOWED, NOT_A_REPO, placedProblems } from '../file/load.ts';
 import { readTeamConfig } from '../file/team-config.ts';
@@ -210,12 +212,16 @@ export async function runWorktree(argv: string[], io: Io, sources: WorktreeSourc
   const { caller, shown } = judged;
   const session = judged.session;
   const verdict = mayChangeTeamVerdict(caller, reading, standingOf(dir, session, caller));
-  if (verdict.kind === 'no-pane') {
+  const coordinator = verdict.kind !== 'ok' && args.values.file === undefined && args.values.session === undefined
+    && leadsAuthorityOf(sources.home, root, sources.now(), reading) === 'own-team'
+    ? entityCoordinatorForTeam(io, { home: sources.home, root, entity: reading.entity })
+    : null;
+  if (verdict.kind === 'no-pane' && coordinator === null) {
     refuse(io, json, 'worktree', { id: 'worktree.no-pane', message: noPaneRefusal(verdict.name), repair: null });
     // exit: worktree.no-pane
     return 1;
   }
-  if (verdict.kind === 'another-pane') {
+  if (verdict.kind === 'another-pane' && coordinator === null) {
     refuse(io, json, 'worktree', {
       id: 'worktree.another-pane',
       message: anotherPaneRefusal(verdict.name, verdict.recordedPane),
@@ -224,7 +230,7 @@ export async function runWorktree(argv: string[], io: Io, sources: WorktreeSourc
     // exit: worktree.another-pane
     return 1;
   }
-  if (verdict.kind === 'refused') {
+  if (verdict.kind === 'refused' && coordinator === null) {
     refuse(io, json, 'worktree', {
       id: 'worktree.caller',
       message: `only the owner, the orchestrator or the operator runs it; this call is ${describeCaller(shown)}`,

@@ -4,7 +4,8 @@ import { notInForce } from '../approve/approval.ts';
 import { dirname, join, resolve } from 'node:path';
 import { readArgs, type Args } from '../args.ts';
 import { charterTargetOf, ownerSeatRuleAdmits, ownerSeatRuleCovers, ownerSeatStep } from '../client/owner-action-step.ts';
-import { abandonGateOf, leadsOwnTeamAdmits } from '../leads-authority.ts';
+import { abandonGateOf, leadsAuthorityOf, leadsOwnTeamAdmits } from '../leads-authority.ts';
+import { entityCoordinatorForTeam } from '../entity-coordinator.ts';
 import type { OwnerSeatKeyStore } from '../client/owner-seat.ts';
 import { KEY_ISOLATION_LINE, activeClientUpGrant, withClientGrantLock, type ClientUpGrantRecord } from '../client/records.ts';
 import { verifyClientUp } from '../client/up-grant.ts';
@@ -687,7 +688,11 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
   if (clientDown === null && !seatApproved && !branching() && rule.kind !== 'ok') {
     seatApproved = ownerSeatRuleAdmits('team-down', root, dry, io, seatSources);
   }
-  const createGranted = clientDown !== null || seatApproved || (!branching() && rule.kind !== 'ok'
+  const coordinatorGranted = !branching() && rule.kind !== 'ok'
+    && !args.flags.has('abandon') && args.values.file === undefined && args.values.session === undefined
+    && leadsAuthorityOf(sources.home ?? homedir(), root, sources.now(), team) === 'own-team'
+    && entityCoordinatorForTeam(io, { home: sources.home ?? homedir(), root, entity: team.entity }) !== null;
+  const createGranted = clientDown !== null || seatApproved || coordinatorGranted || (!branching() && rule.kind !== 'ok'
     && readEntityCreateGrants(sources.home ?? homedir()).length > 0
     && entityGrantAdmits(root, io, { home: sources.home, now: sources.now(), cwd: root }));
 

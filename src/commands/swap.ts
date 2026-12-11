@@ -18,7 +18,8 @@ import {
   type CallerVerdict,
 } from '../caller.ts';
 import { charterTargetOf } from '../client/owner-action-step.ts';
-import { leadsOwnTeamAdmits } from '../leads-authority.ts';
+import { leadsAuthorityOf, leadsOwnTeamAdmits } from '../leads-authority.ts';
+import { entityCoordinatorForTeam } from '../entity-coordinator.ts';
 import { charterGate, passCharterOwner } from '../charter/check.ts';
 import type { DelegateSources } from '../delegate.ts';
 import type { OwnerSeatKeyStore } from '../client/owner-seat.ts';
@@ -335,8 +336,11 @@ async function execute(argv: string[], rawIo: Io, options: SwapCommandOptions): 
     command: 'swap',
     now,
   }) !== null;
-  const leadNow = wouldAdmit && peeked?.ok === true && seatName !== peeked.team.orchestrator;
-  if (leadNow && placedCaller !== null && peeked?.ok === true) {
+  const coordinatorNow = !wouldAdmit && args.values.file === undefined && peeked?.ok === true
+    && leadsAuthorityOf(home, peeked.root, now, peeked.team) === 'own-team'
+    && entityCoordinatorForTeam(rawIo, { home, root: peeked.root, entity: peeked.team.entity }) !== null;
+  const leadNow = (wouldAdmit || coordinatorNow) && peeked?.ok === true && seatName !== peeked.team.orchestrator;
+  if (wouldAdmit && leadNow && placedCaller !== null && peeked?.ok === true) {
     leadsOwnTeamAdmits({
       caller: placedCaller,
       team: peeked.team,
@@ -374,7 +378,7 @@ async function execute(argv: string[], rawIo: Io, options: SwapCommandOptions): 
         io,
         json,
         'swap.caller',
-        peeked?.ok === true && wouldAdmit && seatName === peeked.team.orchestrator
+        peeked?.ok === true && (wouldAdmit || coordinatorNow) && seatName === peeked.team.orchestrator
           ? `only the owner changes the orchestrator's seat; this call is ${describeCaller(walked)}`
           : `only the owner forces a swap; this call is ${describeCaller(walked)}`,
         null,
@@ -423,7 +427,11 @@ async function execute(argv: string[], rawIo: Io, options: SwapCommandOptions): 
   if ((sub === 'queue' || sub === 'cancel' || sub === 'run') && !covered) {
     const judged = judgeCallerIn(rawIo, dir, team);
     const verdict = mayChangeTeamVerdict(judged.caller, team, standingOf(dir, judged.session, judged.caller));
-    if (verdict.kind !== 'ok') {
+    const coordinator = verdict.kind !== 'ok' && args.values.file === undefined
+      && leadsAuthorityOf(home, root, now, team) === 'own-team'
+      ? entityCoordinatorForTeam(rawIo, { home, root, entity: team.entity })
+      : null;
+    if (verdict.kind !== 'ok' && coordinator === null) {
       refuse(rawIo, io, json, 'swap.caller', verdictRefusal(verdict, judged.caller), repairOf(verdict), notice, 'owner-or-leads');
       return 'caller';
     }
