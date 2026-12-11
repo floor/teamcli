@@ -74,7 +74,17 @@ const DEFAULT_SELECTOR_TIMEOUT_MS = 30_000;
 
 const BASE_REF_NAME = /^[A-Za-z0-9._/-]+$/;
 
-function makePickSelector(root: string, selector: LaneSelectorConfig | undefined): LanePickSelector | undefined {
+type SelectorExec = (
+  file: string,
+  args: readonly string[],
+  options: { cwd?: string; env?: NodeJS.ProcessEnv; timeout?: number; maxBuffer?: number },
+) => Promise<{ stdout: string; stderr: string }>;
+
+export function makePickSelector(
+  root: string,
+  selector: LaneSelectorConfig | undefined,
+  runExec: SelectorExec = exec,
+): LanePickSelector | undefined {
   if (selector === undefined || 'disabled' in selector) return undefined;
   const timeout = selector.timeoutMs ?? DEFAULT_SELECTOR_TIMEOUT_MS;
   const changedFilesEnv = selector.changedFilesEnv ?? 'CI_CHANGED_FILES';
@@ -85,11 +95,11 @@ function makePickSelector(root: string, selector: LaneSelectorConfig | undefined
     }
     let baseSha: string;
     try {
-      await exec('git', ['-C', root, 'fetch', '--no-tags', '--quiet', 'origin', baseRef], {
+      await runExec('git', ['-C', root, 'fetch', '--no-tags', '--quiet', 'origin', baseRef], {
         timeout,
         maxBuffer: 256 * 1024,
       });
-      const resolved = await exec('git', ['-C', root, 'rev-parse', '--verify', `refs/remotes/origin/${baseRef}^{commit}`], {
+      const resolved = await runExec('git', ['-C', root, 'rev-parse', '--verify', `refs/remotes/origin/${baseRef}^{commit}`], {
         timeout,
         maxBuffer: 64 * 1024,
       });
@@ -102,7 +112,7 @@ function makePickSelector(root: string, selector: LaneSelectorConfig | undefined
     }
     let changedFiles: string;
     try {
-      const diff = await exec('git', ['-C', root, 'diff', '--name-only', `${next}...${head}`], {
+      const diff = await runExec('git', ['-C', root, 'diff', '--name-only', `${next}...${head}`], {
         timeout,
         maxBuffer: 512 * 1024,
       });
@@ -122,11 +132,11 @@ function makePickSelector(root: string, selector: LaneSelectorConfig | undefined
       mkdirSync(baseDir, { mode: 0o700 });
       const tarPath = join(tempDir, 'base.tar');
       try {
-        await exec('git', ['-C', root, 'archive', '--format=tar', '-o', tarPath, baseSha], {
+        await runExec('git', ['-C', root, 'archive', '--format=tar', '-o', tarPath, baseSha], {
           timeout,
           maxBuffer: 256 * 1024,
         });
-        await exec('tar', ['-xf', tarPath, '-C', baseDir], {
+        await runExec('tar', ['-xf', tarPath, '-C', baseDir], {
           timeout,
           maxBuffer: 256 * 1024,
         });
@@ -141,7 +151,7 @@ function makePickSelector(root: string, selector: LaneSelectorConfig | undefined
         envValue = filePath;
       }
       const [file, ...args] = selector.command;
-      const run = await exec(file!, args, {
+      const run = await runExec(file!, args, {
         cwd: baseDir,
         env: {
           ...process.env,

@@ -1,11 +1,12 @@
 // CI lane selector pick coverage (#776): synthetic git repo + fake selector script only.
 import { expect, test } from 'bun:test';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ciLaneMergeGate } from '../src/ci/lane-runtime.ts';
+import { promisify } from 'node:util';
+import { ciLaneMergeGate, makePickSelector } from '../src/ci/lane-runtime.ts';
 import { parseLaneRules, parseSelectorPicks } from '../src/ci/lane.ts';
 import { newLaneState } from '../src/ci/lane.ts';
 import { machineConfigDir } from '../src/daemon/paths.ts';
@@ -610,5 +611,205 @@ console.log(JSON.stringify({ picks: ['poison:only'] }));
     expect(noModeRes).toContain('fake-selector.ts --json');
   } finally {
     rmSync(base, { recursive: true, force: true });
+  }
+});
+
+const execFileAsync = promisify(execFile);
+
+type TarEntry =
+  | { kind: 'file'; name: string; content: string }
+  | { kind: 'symlink'; name: string; target: string };
+
+function buildUstarTar(entries: readonly TarEntry[]): Buffer {
+  const blocks: Buffer[] = [];
+  for (const entry of entries) {
+    const header = Buffer.alloc(512, 0);
+    const data = entry.kind === 'file' ? Buffer.from(entry.content, 'utf8') : Buffer.alloc(0);
+    header.write(entry.name, 0, 100, 'utf8');
+    header.write(entry.kind === 'symlink' ? '0000777\0' : '0000644\0', 100, 8, 'ascii');
+    header.write('0000000\0', 108, 8, 'ascii');
+    header.write('0000000\0', 116, 8, 'ascii');
+    header.write(`${data.length.toString(8).padStart(11, '0')}\0`, 124, 12, 'ascii');
+    header.write(`${Math.floor(Date.now() / 1000).toString(8).padStart(11, '0')}\0`, 136, 12, 'ascii');
+    header.fill(0x20, 148, 156); // checksum placeholder spaces
+    header.write(entry.kind === 'symlink' ? '2' : '0', 156, 1, 'ascii');
+    if (entry.kind === 'symlink') {
+      header.write(entry.target, 157, 100, 'utf8');
+    }
+    header.write('ustar\0', 257, 6, 'ascii');
+    header.write('00', 263, 2, 'ascii');
+    let sum = 0;
+    for (let i = 0; i < 512; i++) sum += header[i]!;
+    header.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii');
+    blocks.push(header);
+    if (data.length > 0) {
+      const pad = (512 - (data.length % 512)) % 512;
+      blocks.push(data, Buffer.alloc(pad, 0));
+    }
+  }
+  blocks.push(Buffer.alloc(1024, 0)); // end-of-archive zero blocks
+  return Buffer.concat(blocks);
+}
+
+test('refuses base ref injection before starting any git process', async () => {
+  const calls: Array<{ file: string; args: readonly string[] }> = [];
+  const selector = makePickSelector(
+    '/tmp/unused-root',
+    { command: [process.execPath, 'fake-selector.ts'] },
+    async (file, args) => {
+      calls.push({ file, args });
+      return { stdout: '', stderr: '' };
+    },
+  );
+  expect(selector).toBeDefined();
+  for (const badRef of ['-x', '--upload-pack=x', 'a..b', 'src:dst', 'a b']) {
+    const res = await selector!({ next: 'a'.repeat(40), head: 'b'.repeat(40), lane: 'fast', baseRef: badRef });
+    expect(res).toEqual({ ok: false, problem: 'invalid PR base branch name for the pick selector' });
+  }
+  expect(calls).toEqual([]);
+});
+
+test('tar slip members (absolute, .., symlink+file) never write outside the temp folder and clean up', async () => {
+  const outsideDir = realpathSync(mkdtempSync(join(tmpdir(), 'ci-lane-tarslip-outside-')));
+  const sentinelPath = join(outsideDir, 'sentinel.txt');
+  writeFileSync(sentinelPath, 'keep');
+  const fakeSha = '1'.repeat(40);
+  const runWithArchive = async (entries: readonly TarEntry[]) => {
+    const tarBytes = buildUstarTar(entries);
+    const tmpBefore = new Set(readdirSync(tmpdir()).filter((n) => n.startsWith('ci-lane-base-')));
+    const selector = makePickSelector(
+      '/tmp/unused-root',
+      { command: [process.execPath, 'fake-selector.ts'] },
+      async (file, args, options) => {
+        if (file === 'git' && args.includes('fetch')) return { stdout: '', stderr: '' };
+        if (file === 'git' && args.includes('rev-parse')) return { stdout: `${fakeSha}\n`, stderr: '' };
+        if (file === 'git' && args.includes('diff')) return { stdout: 'src/a.ts\n', stderr: '' };
+        if (file === 'git' && args.includes('archive')) {
+          const outIdx = args.indexOf('-o');
+          writeFileSync(args[outIdx + 1]!, tarBytes);
+          return { stdout: '', stderr: '' };
+        }
+        return execFileAsync(file, [...args], options);
+      },
+    )!;
+    const res = await selector({ next: 'a'.repeat(40), head: 'b'.repeat(40), lane: 'fast', baseRef: 'next' });
+    const leaked = readdirSync(tmpdir()).filter((n) => n.startsWith('ci-lane-base-') && !tmpBefore.has(n));
+    return { res, leaked };
+  };
+
+  try {
+    // 1. Absolute member: bsdtar strips leading '/' and extracts inside baseDir; outside target is never created.
+    const absTarget = join(outsideDir, 'abs-slip.txt');
+    const absRun = await runWithArchive([
+      { kind: 'file', name: absTarget, content: 'pwned-abs' },
+      { kind: 'file', name: 'fake-selector.ts', content: 'console.log(JSON.stringify({ picks: ["ok:check"] }));\n' },
+    ]);
+    expect(existsSync(absTarget)).toBe(false);
+    expect(absRun.leaked).toEqual([]);
+
+    // 2. Relative '..' member: bsdtar refuses extraction; lane refuses and nothing is written outside.
+    const relRun = await runWithArchive([
+      { kind: 'file', name: 'foo/../../outside/rel-slip.txt', content: 'pwned-rel' },
+    ]);
+    expect(relRun.res.ok).toBe(false);
+    if (!relRun.res.ok) expect(relRun.res.problem).toContain('could not materialize PR base tip');
+    expect(existsSync(join(outsideDir, 'rel-slip.txt'))).toBe(false);
+    expect(relRun.leaked).toEqual([]);
+
+    // 3. Symlink to outside folder followed by a file through that symlink: bsdtar refuses; outside untouched.
+    const symRun = await runWithArchive([
+      { kind: 'symlink', name: 'escape', target: outsideDir },
+      { kind: 'file', name: 'escape/sym-slip.txt', content: 'pwned-sym' },
+    ]);
+    expect(symRun.res.ok).toBe(false);
+    if (!symRun.res.ok) expect(symRun.res.problem).toContain('could not materialize PR base tip');
+    expect(existsSync(join(outsideDir, 'sym-slip.txt'))).toBe(false);
+    expect(readFileSync(sentinelPath, 'utf8')).toBe('keep');
+    expect(symRun.leaked).toEqual([]);
+  } finally {
+    rmSync(outsideDir, { recursive: true, force: true });
+  }
+});
+
+test('removes ci-lane-base-* temp folder after archive failure, tar failure, and selector timeout', async () => {
+  const fakeSha = '1'.repeat(40);
+
+  // 1. git archive failure cleans up ci-lane-base-*
+  {
+    const tmpBefore = new Set(readdirSync(tmpdir()).filter((n) => n.startsWith('ci-lane-base-')));
+    const selector = makePickSelector(
+      '/tmp/unused-root',
+      { command: [process.execPath, 'fake-selector.ts'] },
+      async (file, args) => {
+        if (file === 'git' && args.includes('fetch')) return { stdout: '', stderr: '' };
+        if (file === 'git' && args.includes('rev-parse')) return { stdout: `${fakeSha}\n`, stderr: '' };
+        if (file === 'git' && args.includes('diff')) return { stdout: 'src/a.ts\n', stderr: '' };
+        if (file === 'git' && args.includes('archive')) throw new Error('archive boom');
+        return { stdout: '', stderr: '' };
+      },
+    )!;
+    const res = await selector({ next: 'a'.repeat(40), head: 'b'.repeat(40), lane: 'fast', baseRef: 'next' });
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.problem).toContain('could not materialize PR base tip');
+    const leaked = readdirSync(tmpdir()).filter((n) => n.startsWith('ci-lane-base-') && !tmpBefore.has(n));
+    expect(leaked).toEqual([]);
+  }
+
+  // 2. tar extraction failure cleans up ci-lane-base-*
+  {
+    const tmpBefore = new Set(readdirSync(tmpdir()).filter((n) => n.startsWith('ci-lane-base-')));
+    const selector = makePickSelector(
+      '/tmp/unused-root',
+      { command: [process.execPath, 'fake-selector.ts'] },
+      async (file, args) => {
+        if (file === 'git' && args.includes('fetch')) return { stdout: '', stderr: '' };
+        if (file === 'git' && args.includes('rev-parse')) return { stdout: `${fakeSha}\n`, stderr: '' };
+        if (file === 'git' && args.includes('diff')) return { stdout: 'src/a.ts\n', stderr: '' };
+        if (file === 'git' && args.includes('archive')) {
+          const outIdx = args.indexOf('-o');
+          writeFileSync(args[outIdx + 1]!, 'not-a-valid-tar');
+          return { stdout: '', stderr: '' };
+        }
+        if (file === 'tar') throw new Error('tar boom');
+        return { stdout: '', stderr: '' };
+      },
+    )!;
+    const res = await selector({ next: 'a'.repeat(40), head: 'b'.repeat(40), lane: 'fast', baseRef: 'next' });
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.problem).toContain('could not materialize PR base tip');
+    const leaked = readdirSync(tmpdir()).filter((n) => n.startsWith('ci-lane-base-') && !tmpBefore.has(n));
+    expect(leaked).toEqual([]);
+  }
+
+  // 3. Selector timeout cleans up ci-lane-base-*
+  {
+    const tarBytes = buildUstarTar([
+      { kind: 'file', name: 'slow-selector.ts', content: 'setTimeout(() => {}, 5000);\n' },
+    ]);
+    const tmpBefore = new Set(readdirSync(tmpdir()).filter((n) => n.startsWith('ci-lane-base-')));
+    const selector = makePickSelector(
+      '/tmp/unused-root',
+      { command: [process.execPath, 'slow-selector.ts'], timeoutMs: 150 },
+      async (file, args, options) => {
+        if (file === 'git' && args.includes('fetch')) return { stdout: '', stderr: '' };
+        if (file === 'git' && args.includes('rev-parse')) return { stdout: `${fakeSha}\n`, stderr: '' };
+        if (file === 'git' && args.includes('diff')) return { stdout: 'src/a.ts\n', stderr: '' };
+        if (file === 'git' && args.includes('archive')) {
+          const outIdx = args.indexOf('-o');
+          writeFileSync(args[outIdx + 1]!, tarBytes);
+          return { stdout: '', stderr: '' };
+        }
+        return execFileAsync(file, [...args], options);
+      },
+    )!;
+    const res = await selector({ next: 'a'.repeat(40), head: 'b'.repeat(40), lane: 'fast', baseRef: 'next' });
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.problem).toContain('timed out after 150 ms');
+      expect(res.problem).toContain(`next@${fakeSha.slice(0, 7)}`);
+      expect(res.problem).toContain('slow-selector.ts');
+    }
+    const leaked = readdirSync(tmpdir()).filter((n) => n.startsWith('ci-lane-base-') && !tmpBefore.has(n));
+    expect(leaked).toEqual([]);
   }
 });
