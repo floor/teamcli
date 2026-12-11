@@ -6,6 +6,7 @@ import type { Caller } from '../src/caller.ts';
 import { issueOwnerGeneralGrant } from '../src/client/general-grant.ts';
 import { clientKeyDir, newClientKeyPair, writeClientKeyFiles } from '../src/client/records.ts';
 import { runConfig } from '../src/commands/config.ts';
+import { runDown } from '../src/commands/down.ts';
 import { runRemove } from '../src/commands/remove.ts';
 import { writeTeamText } from '../src/file/team-text.ts';
 import type { Io } from '../src/io.ts';
@@ -245,5 +246,31 @@ describe('general-grant team-scope admission: config', () => {
     // Orchestrator seat stays owner-only even with general grant
     const orchIo = makeIo(w.subRoot, w.home, w.outsider);
     expect(await runConfig(['set', 'seats.orchestrator.effort', 'medium', '--general', w.grantPath, '--key', w.keyPath], orchIo, opts)).toBe(1);
+  });
+});
+
+describe('general-grant team-scope admission: down', () => {
+  test('entity coordinator runs down --dry-run on a sub-team; --abandon, --file, --session and foreign entity refuse', async () => {
+    const w = makeWorld();
+    const sources = {
+      home: w.home,
+      now: () => w.now,
+      herdr: () => true,
+      sessionRunning: () => true,
+      agents: () => [],
+      stop: () => true,
+    };
+
+    const okIo = makeIo(w.subRoot, w.home, w.coordinator);
+    expect(await runDown(['--dry-run'], okIo, sources), okIo.err + okIo.out).toBe(0);
+
+    const abandonIo = makeIo(w.subRoot, w.home, w.coordinator);
+    expect(await runDown(['--abandon', '--dry-run'], abandonIo, sources)).toBe(1);
+
+    const foreignIo = makeIo(w.foreignRoot, w.home, w.coordinator);
+    expect(await runDown(['--dry-run'], foreignIo, sources)).toBe(1);
+
+    const outsiderIo = makeIo(w.subRoot, w.home, w.outsider);
+    expect(await runDown(['--dry-run'], outsiderIo, sources)).toBe(1);
   });
 });
