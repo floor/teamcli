@@ -214,7 +214,7 @@ describe('general-grant team-scope admission: config', () => {
     expect(await runConfig(['set', 'rules', '["Always run tests"]'], setRules, opts), setRules.err).toBe(0);
 
     const setLabel = makeIo(w.subRoot, w.home, w.coordinator);
-    expect(await runConfig(['set', 'seats.builder.label', 'Hephaestus · builder'], setLabel, opts), setLabel.err).toBe(0);
+    expect(await runConfig(['set', 'seats.builder.label', 'Acme · builder'], setLabel, opts), setLabel.err).toBe(0);
 
     const setEffort = makeIo(w.subRoot, w.home, w.coordinator);
     expect(await runConfig(['set', 'seats.builder.effort', 'medium'], setEffort, opts), setEffort.err).toBe(0);
