@@ -2297,7 +2297,10 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   const directWalk = host.direct !== undefined || host.watch !== undefined;
   const boundedNotice = host.noticeTimeLeft !== undefined;
   const declaredWalk = chosen.filter((leg) => {
-    if (boundedNotice) return leg === 'channel' || leg === 'drop';
+    if (boundedNotice) {
+      if (chosen.includes('channel')) return leg === 'channel' || leg === 'drop';
+      return leg === 'socket' || leg === 'drop';
+    }
     return !directWalk || DIRECT_WAKE_LEGS.includes(leg) || (leg === 'typed' && walkingTyped);
   });
   // The walk is the cascade exactly as resolved: a live MCP inbox server standing beside the
@@ -3817,7 +3820,11 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
     note(walkAttempt(walk[walk.length - 1] as string, 'unreachable', false, host.now(), startedAt, { reason: why }));
   }
   appendHistory(to.project, to.root, host.home, { ts: host.now().toISOString(), from, to: to.seat, ...sentAs, ...historySender(report), body, id: msgId, thread: record.thread, outcome: scheduledDeliveryOf(report, host) === null ? 'unreachable' : 'queued, not woken', ms: host.now().getTime() - startedAt, ...(failures.length > 0 ? { failed: [...failures] } : {}) });
-  return notDelivered(io, dir, who, label, 'no live route', host, report, store === 'none');
+  const deadlinePassed = boundedNotice && noticeTimeLeft(host) <= 0;
+  return notDelivered(
+    io, dir, who, label, 'no live route', host, report, store === 'none',
+    deadlinePassed ? 'the notice delivery deadline passed' : undefined,
+  );
 }
 
 /** Why the native leg cannot be walked for this receiver and sender, or null when it can. A

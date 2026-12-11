@@ -49,6 +49,9 @@ import { isRead, signRecord, verifyReceipt, type SignedReceipt } from '../src/se
 import { messageKeyState } from '../src/store/keys.ts';
 import type { Live } from '../src/status/compare.ts';
 import { promoteInboxDrops, retryHeldDrops, type RetryScene, type RetrySources } from '../src/watch/retry.ts';
+import type { SeatObservation } from '../src/watch/check.ts';
+import type { Screen } from '../src/watch/screen.ts';
+import { runSeatNotices } from '../src/watch/seat-notice.ts';
 import { acquireLockAt } from '../src/launch/seat-lock.ts';
 import { queueBaseOf } from '../src/queue/append.ts';
 import { deferredStepsFolder } from '../src/send/steps.ts';
@@ -440,6 +443,73 @@ describe('the channel leg', () => {
     expect(host.frames).toEqual([]);
     expect(recordBody(join(dir, SEND_ID))).toBe(BODY);
     expect(lastEntry(made).via).toBe('drop');
+  });
+
+  test('a deadline-bound notice to a live socket lead (without channel) delivers over socket and never escalates cannot be reached', async () => {
+    const made = channelWorld();
+    declareSeat(made, 'lead', 'accept');
+    // No channel listener: lead's live route is socket (`chosen = ['socket', 'drop']`).
+    const host = senderHost(made, { typed: [], enters: [] }, false, {
+      noticeTimeLeft: () => 10_000,
+    });
+    const escalated: string[] = [];
+    const T0 = NOW.getTime();
+    const obs = (name: string, working: boolean): SeatObservation => ({
+      name,
+      seat: { cli: 'claude-code', model: 'Claude Opus', version: '5.5', display: name },
+      rule: undefined,
+      agent: undefined,
+      herdr: true,
+      screen: { kind: working ? 'working' : 'idle' } as Screen,
+      cli: 'claude-code',
+      vendor: 'anthropic',
+      account: 'anthropic',
+      quota: [],
+      identity: 'same',
+      launcher: false,
+      continuity: 'other',
+      running: true,
+      recorded: 'ready',
+      quiet: !working,
+      working,
+      prompt: false,
+      lead: name === 'lead',
+      parked: false,
+      stopped: false,
+      attention: null,
+      dialogText: null,
+      model: null,
+      history: { lastWorking: undefined, idleSince: undefined },
+      queued: false,
+    }) as unknown as SeatObservation;
+    const runAt = (at: number, working: boolean) => runSeatNotices({
+      dir: join(made.root, '.agents'),
+      root: made.root,
+      session: 'acme',
+      project: 'acme',
+      lead: 'lead',
+      observations: [obs('lead', false), obs('worker', working)],
+      nativeWorking: new Set(),
+      now: at,
+      delayOf: () => 10_000,
+      history: () => [],
+      main: () => ({ root: '/main', session: 'm', seat: 'chief' }),
+      send: async (target, body) => {
+        if (target.seat === 'chief') {
+          escalated.push(body);
+          return { ok: true, text: '' };
+        }
+        const io = owner(made.root);
+        const code = await runSend([target.seat, body], io, host);
+        return { ok: code === 0, text: io.out + io.err };
+      },
+      log: () => {},
+    });
+    await runAt(T0, true);
+    await runAt(T0 + 1_000, false);
+    await runAt(T0 + 11_000, false);
+    expect(escalated).toEqual([]);
+    expect(host.frames).toHaveLength(1);
   });
 
   test('the sender looks for the push marker every CHANNEL_LOOK_MS, not on the server\'s names tick', async () => {

@@ -551,8 +551,8 @@ describe('a trouble the older notice only kept in the lead\'s inbox', () => {
 });
 
 describe('who is told', () => {
-  test('a lead that exited: its seats\' notice goes to the main orchestrator', async () => {
-    const w = world();
+  test('a lead that exited with no live route: its seats\' notice goes to the main orchestrator', async () => {
+    const w = world({ refuse: (target) => target.seat === 'lead' });
     const gone = seat('lead', { running: false, quiet: false, recorded: 'ready' });
     await w.at(T0, [gone, working('a')]);
     await w.at(T0 + 1_000, [gone, seat('a')]);
@@ -561,6 +561,70 @@ describe('who is told', () => {
     expect(toMain).toHaveLength(1);
     expect(toMain[0]!.target.seat).toBe('chief');
     expect(toMain[0]!.body).toContain('its lead lead cannot be reached');
+  });
+
+  test('a live lead with missing observation or stale pane identity still receives idle notices directly without escalating', async () => {
+    // 1. Lead omitted from observations (e.g. watch read-pass budget ran out before reaching lead).
+    const w1 = world();
+    await w1.at(T0, [working('a')]);
+    await w1.at(T0 + 1_000, [seat('a')]);
+    await w1.at(T0 + 1_000 + SETTLE, [seat('a')]);
+    expect(w1.sent).toHaveLength(1);
+    expect(w1.sent[0]!.target.seat).toBe('lead');
+    expect(w1.sent[0]!.body).not.toContain('cannot be reached');
+
+    // 2. Lead whose pane identity looks gone, but whose live socket route still accepts delivery.
+    const w2 = world();
+    const staleLead = seat('lead', { identity: 'gone' });
+    await w2.at(T0, [staleLead, working('a')]);
+    await w2.at(T0 + 1_000, [staleLead, seat('a')]);
+    await w2.at(T0 + 1_000 + SETTLE, [staleLead, seat('a')]);
+    const idleNotices = w2.sent.filter((one) => one.body.includes('a is idle'));
+    expect(idleNotices).toHaveLength(1);
+    expect(idleNotices[0]!.target.seat).toBe('lead');
+    expect(idleNotices[0]!.body).not.toContain('cannot be reached');
+  });
+
+  test('a model-drift hold on the lead never escalates as cannot be reached', async () => {
+    const w = world({
+      send: async (target, body, id) => {
+        if (target.seat === 'lead') {
+          return { ok: false, text: 'lead: not delivered: the model-drift policy holds every drift until the seat is repaired' };
+        }
+        w.sent.push({ target, body, id });
+        return { ok: true, text: '' };
+      },
+    });
+    await w.at(T0, [seat('lead'), working('a')]);
+    await w.at(T0 + 1_000, [seat('lead'), seat('a')]);
+    await w.at(T0 + 1_000 + SETTLE, [seat('lead'), seat('a')]);
+    expect(w.sent).toEqual([]);
+  });
+
+  test('a local notice delivery deadline timeout never escalates as cannot be reached and retries locally', async () => {
+    let attempts = 0;
+    const w = world({
+      send: async (target, body, id) => {
+        if (target.seat === 'lead') {
+          attempts += 1;
+          if (attempts === 1) {
+            return { ok: false, text: "team send: lead: not delivered: the notice delivery deadline passed; kept in lead's inbox" };
+          }
+        }
+        w.sent.push({ target, body, id });
+        return { ok: true, text: '' };
+      },
+    });
+    await w.at(T0, [seat('lead'), working('a')]);
+    await w.at(T0 + 1_000, [seat('lead'), seat('a')]);
+    await w.at(T0 + 1_000 + SETTLE, [seat('lead'), seat('a')]);
+    // First pass timed out locally: never escalated to chief.
+    expect(w.sent).toEqual([]);
+    // Next pass retries lead and delivers directly.
+    await w.at(T0 + 1_000 + SETTLE + 5_000, [seat('lead'), seat('a')]);
+    expect(w.sent).toHaveLength(1);
+    expect(w.sent[0]!.target.seat).toBe('lead');
+    expect(w.sent[0]!.body).not.toContain('cannot be reached');
   });
 
   test('a lead whose delivery failed: the main orchestrator is told instead', async () => {
@@ -620,9 +684,9 @@ describe('the main orchestrator runs on another machine', () => {
     return { kept, keepRemote };
   };
 
-  test('a lead that exited: its seats\' notice is kept in the alarm outbox, once per episode', async () => {
+  test('a lead that exited with no live route: its seats\' notice is kept in the alarm outbox, once per episode', async () => {
     const r = remote();
-    const w = world({ main: () => null, keepRemote: r.keepRemote });
+    const w = world({ main: () => null, keepRemote: r.keepRemote, refuse: (target) => target.seat === 'lead' });
     const gone = seat('lead', { running: false, quiet: false, recorded: 'ready' });
     await w.at(T0, [gone, working('a')]);
     await w.at(T0 + 1_000, [gone, seat('a')]);
@@ -681,15 +745,16 @@ describe('the main orchestrator runs on another machine', () => {
 
   test('no outbox applies (no entity): as before; an outbox that fails is tried again, then logged', async () => {
     const none = remote('none');
-    const w1 = world({ main: () => null, keepRemote: none.keepRemote });
-    const gone = seat('lead', { running: false, quiet: false, recorded: 'ready' });
-    await w1.at(T0, [gone, working('a')]);
-    await w1.at(T0 + 1_000, [gone, seat('a')]);
-    for (let i = 0; i < NOTICE_TRIES + 2; i += 1) await w1.at(T0 + 1_000 + SETTLE + i, [gone, seat('a')]);
+    const w1 = world({ main: () => null, keepRemote: none.keepRemote, refuse: (target) => target.seat === 'lead' });
+    const stopped = seat('lead', { stopped: true, running: false, quiet: false, recorded: 'ready' });
+    await w1.at(T0, [stopped, working('a')]);
+    await w1.at(T0 + 1_000, [stopped, seat('a')]);
+    for (let i = 0; i < NOTICE_TRIES + 2; i += 1) await w1.at(T0 + 1_000 + SETTLE + i, [stopped, seat('a')]);
     expect(w1.logged.filter((one) => one.includes('no main orchestrator is named'))).toHaveLength(1);
 
     const failed = remote('failed');
-    const w2 = world({ main: () => null, keepRemote: failed.keepRemote });
+    const w2 = world({ main: () => null, keepRemote: failed.keepRemote, refuse: (target) => target.seat === 'lead' });
+    const gone = seat('lead', { running: false, quiet: false, recorded: 'ready' });
     await w2.at(T0, [gone, working('a')]);
     await w2.at(T0 + 1_000, [gone, seat('a')]);
     for (let i = 0; i < NOTICE_TRIES + 2; i += 1) await w2.at(T0 + 1_000 + SETTLE + i, [gone, seat('a')]);
