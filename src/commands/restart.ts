@@ -45,7 +45,7 @@ import { readTeamConfig, type ReadTeamConfigOptions } from '../file/team-config.
 import { channelLaunchEnabled } from '../mcp/channel.ts';
 import { channelLaunchFallback, channelLobbyFolder, claudeChannelSeat } from '../mcp/launch-config.ts';
 import { derivedTrust } from '../file/migrate.ts';
-import { isMigratedTrust } from '../file/paths.ts';
+import { insideTrust, isMigratedTrust } from '../file/paths.ts';
 import type { LobbyRefusal, LobbySeen } from '../lobby/gate.ts';
 import { recheckLaunchLobby, verifyLaunchLobby, verifySeatLobbyFolder } from '../lobby/launch-gate.ts';
 import { lobbyOf } from '../lobby/recorded.ts';
@@ -749,7 +749,7 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
   if (!declared) {
     return unknownRefused(out, json, name);
   }
-  if (abandon && caller.kind !== 'owner' && ((name === team.orchestrator && mainOrchestrator === null) || declared.human)) {
+  if (abandon && caller.kind !== 'owner' && (name === team.orchestrator || declared.human)) {
     return leadRefused(out, json, describeCaller(caller));
   }
   if (abandon && caller.kind !== 'owner' && leadsAuthorityOf(home, root, sources.now(), team) !== 'own-team') {
@@ -1364,7 +1364,9 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
   for (const problem of placedProblems(runTeam, root, home, undefined, session)) {
     return { kind: 'not-ready', message: problem.message };
   }
-  const cwdProblem = seatCwdRefusal(next, recordedSession.worktrees, root);
+  const cwdProblem = derived !== null && !insideTrust(next.cwd, runTeam.trust, root, home)
+    ? seatCwdRefusal(next, recordedSession.worktrees, root)
+    : null;
   if (cwdProblem !== null) {
     return { kind: 'not-ready', message: cwdProblem };
   }
