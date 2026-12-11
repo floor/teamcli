@@ -193,10 +193,10 @@ screen:
         - '^\s*Select ↑/↓ \| Continue Enter \| Quit Ctrl\+q\s*$'
   unknown:
     - any: ['Resume this session with:']
-  # The folder trust dialog, from the 1.0.77 capture (`grok/1.0.77/trust.txt`): a fresh start
-  # without `--trust` drew it on 2026-11-11, in the seat's own folder, each time. It takes one
-  # key (`y` proceeds, `n` quits), so text typed at it answers it. A seat on it is waiting for
-  # a person, never ready.
+  # The folder trust dialog, from the 1.0.77 (`grok/1.0.77/trust.txt`) and 2.0.15 [unified]
+  # (`grok/2.0.15/trust.txt`) captures: a fresh start in an untrusted project drew it on 2026-11-11
+  # and 2026-12-11. It takes one key (`y` proceeds, `n` quits), so text typed at it answers it.
+  # TeamCLI sends zero keys; only the entity main answers trust prompts.
   trust:
     - all:
         - 'Do you trust the contents of this directory\?'

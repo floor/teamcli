@@ -1962,7 +1962,8 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
         if (!foreign && sources.home !== undefined) {
           for (const report of result.reports) {
             if (report.to !== 'entity') continue;
-            const seatName = report.key.replace(/^rate-limit:/, '').replace(/:entity$/, '');
+            const isTrust = report.key.startsWith('trust:');
+            const seatName = report.key.replace(/^(?:rate-limit|trust):/, '').replace(/:entity$/, '');
             climbUnreadLead({
               home: sources.home,
               root,
@@ -1971,7 +1972,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
               episode: reportTs,
               why: report.text,
               at: reportTs,
-              idPrefix: 'evt-vendor-limit',
+              idPrefix: isTrust ? 'evt-trust-dialog' : 'evt-vendor-limit',
               session,
             });
           }

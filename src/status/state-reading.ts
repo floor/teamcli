@@ -123,7 +123,11 @@ function blockedReason(reading: SeatCause, base: string): { text: string; code: 
     if (screen.reason === 'model') return { text: 'model error', code: 'model_error' };
     return base === 'blocked' ? { text: 'provider error', code: 'other' } : null;
   }
-  if (reading.cause === 'dialog' && base !== 'working') return { text: `dialog (${screen.kind})`, code: 'dialog' };
+  if (reading.cause === 'dialog' && base !== 'working') {
+    return screen.kind === 'trust'
+      ? { text: 'trust dialog', code: 'dialog' }
+      : { text: `dialog (${screen.kind})`, code: 'dialog' };
+  }
   if (base === 'blocked' && reading.limit !== 'unproven') return { text: 'dialog', code: 'dialog' };
   return null;
 }

@@ -192,14 +192,22 @@ export function classify(cli: string | ScreenData, lines: string[], options?: Sc
   if (!data) return { kind: 'unknown' };
   const recent = linesFor(data, lines);
   const read = classifyLines(data, recent, options);
-  if (cli === 'grok' && read.kind === 'unknown' && lines.length > recent.length) {
-    // On a tall viewport the chooser is centered near the top and the key legend is at the
-    // bottom, with blank rows between. Use the existing login rule on that wider viewport
-    // only when the exact legend is the whole recent reading. A draft or another dialog wins.
+  if ((cli === 'grok' || cli === 'cursor') && read.kind === 'unknown' && lines.length > recent.length) {
+    // On a tall viewport the chooser or folder-trust dialog is centered near the middle and the
+    // legend/footer is at the bottom, with blank rows between. Widen to the last 96 lines only
+    // when the recent window holds solely that legend/footer (and optional trust choices), so a
+    // live composer, draft, or other dialog always wins.
     const tail = recent.map((line) => stripSgr(line).trim()).filter(Boolean);
-    if (tail.length === 1 && tail[0] === 'Select ↑/↓ | Continue Enter | Quit Ctrl+q') {
+    if (cli === 'grok' && tail.length === 1 && tail[0] === 'Select ↑/↓ | Continue Enter | Quit Ctrl+q') {
       const chooser = classifyLines(data, lines.slice(-96), options);
       if (chooser.kind === 'login') return chooser;
+    }
+    if (
+      tail.length > 0
+      && tail.every((line) => /^(?:Grok Build\s+[0-9].*|Yes, proceed\s+y|No, quit\s+n)$/.test(line))
+    ) {
+      const trust = classifyLines(data, lines.slice(-96), options);
+      if (trust.kind === 'trust') return trust;
     }
   }
   return read;

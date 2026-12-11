@@ -39,6 +39,13 @@ export const attention: SeatCheck = {
     if (seat.running && !seat.working && isCodexModelChooser(seat.screen)) {
       return reported(ctx.once(`rate-limit:${seat.name}`, codexModelSwitchNotice(seat.name), 'orchestrator'));
     }
+    if (seat.attention === 'permission' && seat.screen.kind === 'trust') {
+      const text = `${seat.name} is blocked on a folder-trust dialog — only the entity main answers trust prompts; nothing was selected`;
+      return [
+        ...reported(ctx.once(`trust:${seat.name}`, text, 'orchestrator')),
+        ...reported(ctx.once(`trust:${seat.name}:entity`, text, 'entity')),
+      ];
+    }
     if (seat.attention === 'permission') {
       return reported(ctx.once(`blocked:${seat.name}`, `${seat.name} waits at a permission prompt: its owner's to answer`, 'owner'));
     }
