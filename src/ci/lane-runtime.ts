@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, realpathSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -8,7 +8,7 @@ import { runGitHub } from '../commands/git.ts';
 import { machineConfigDir } from '../daemon/paths.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import { agentListAsync } from '../herdr.ts';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from '../host/guarded-fs.ts';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from '../host/guarded-fs.ts';
 import { acquireLockAt } from '../launch/seat-lock.ts';
 import { readNoFollow } from '../send/history.ts';
 import { readState, writeAtomic } from '../state.ts';
@@ -113,6 +113,8 @@ function makePickSelector(root: string, selector: LaneSelectorConfig | undefined
     if (changedFiles === '') {
       return { ok: false, problem: `the diff between Next ${next} and Head ${head} is empty` };
     }
+    const baseLabel = `${baseRef}@${baseSha.slice(0, 7)}`;
+    const cmdLabel = selector.command.join(' ');
     let tempDir: string | undefined;
     try {
       tempDir = mkdtempSync(join(tmpdir(), 'ci-lane-base-'));
@@ -131,11 +133,6 @@ function makePickSelector(root: string, selector: LaneSelectorConfig | undefined
         rmSync(tarPath, { force: true });
       } catch {
         return { ok: false, problem: `could not materialize PR base tip ${baseSha.slice(0, 12)} for the pick selector` };
-      }
-      const rootModules = join(root, 'node_modules');
-      const baseModules = join(baseDir, 'node_modules');
-      if (existsSync(rootModules) && !existsSync(baseModules)) {
-        symlinkSync(rootModules, baseModules);
       }
       let envValue = changedFiles;
       if (changedFilesMode === 'file') {
@@ -156,14 +153,16 @@ function makePickSelector(root: string, selector: LaneSelectorConfig | undefined
         maxBuffer: 256 * 1024,
       });
       const parsed = parseSelectorOutput(run.stdout);
-      if (parsed === null) return { ok: false, problem: 'the pick selector printed nothing parseable' };
+      if (parsed === null) {
+        return { ok: false, problem: `the pick selector printed nothing parseable at ${baseLabel}: ${cmdLabel}` };
+      }
       return { ok: true, picks: parsed.items, exactCommands: parsed.exactCommands };
     } catch (error) {
       const err = error as { killed?: boolean; code?: unknown; signal?: unknown };
       if (err.killed === true || err.code === 'ETIMEDOUT') {
-        return { ok: false, problem: `the pick selector timed out after ${timeout} ms` };
+        return { ok: false, problem: `the pick selector timed out after ${timeout} ms at ${baseLabel}: ${cmdLabel}` };
       }
-      return { ok: false, problem: 'the pick selector failed to run' };
+      return { ok: false, problem: `the pick selector failed to run at ${baseLabel}: ${cmdLabel}` };
     } finally {
       if (tempDir !== undefined) {
         try { rmSync(tempDir, { recursive: true, force: true }); } catch { /* best-effort cleanup */ }

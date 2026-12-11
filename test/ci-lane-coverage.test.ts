@@ -448,7 +448,7 @@ test('refuses negating flags, argument-value mentions, and empty diffs; enforces
   } finally { emptyDiff.cleanup(); }
 });
 
-test('runs selector from materialized PR base tip (not root, not PR head), cleans temp dir, links node_modules, refuses fetch failure, and distinguishes empty picks', async () => {
+test('runs selector from materialized PR base tip (not root, not PR head), cleans temp dir, refuses fetch failure, distinguishes empty picks, and names base ref/sha and command on failure', async () => {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'ci-lane-base-test-')));
   const origin = join(base, 'origin.git');
   const root = join(base, 'root');
@@ -464,8 +464,6 @@ test('runs selector from materialized PR base tip (not root, not PR head), clean
     execFileSync('git', ['-C', root, 'remote', 'add', 'origin', origin], { env });
     mkdirSync(join(root, '.agents'), { recursive: true });
     mkdirSync(join(root, 'src', 'components'), { recursive: true });
-    mkdirSync(join(root, 'node_modules', 'synthetic-dep'), { recursive: true });
-    writeFileSync(join(root, 'node_modules', 'synthetic-dep', 'index.js'), 'export const DEP_PICK = "dep:check";\n');
     writeFileSync(join(root, '.agents', 'team.yaml'), readFileSync(new URL('./fixtures/example.yaml', import.meta.url)));
 
     // 1. Old main commit: selector lacks --json and fails if run.
@@ -475,15 +473,14 @@ test('runs selector from materialized PR base tip (not root, not PR head), clean
     const oldMainSha = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8', env }).trim();
     execFileSync('git', ['-C', root, 'push', '-q', 'origin', 'main'], { env });
 
-    // 2. Base branch `next` has the new selector supporting --json and importing from node_modules.
+    // 2. Base branch `next` has the new selector supporting --json (node builtins only, no node_modules).
     execFileSync('git', ['-C', root, 'checkout', '-q', '-b', 'next'], { env });
     writeFileSync(
       join(root, 'fake-selector.ts'),
       `import { writeFileSync } from 'node:fs';
-import { DEP_PICK } from 'synthetic-dep';
 writeFileSync(${JSON.stringify(cwdReport)}, process.cwd());
 if (!process.argv.includes('--json')) { process.exit(3); }
-console.log(JSON.stringify({ picks: ['base:check', DEP_PICK] }));
+console.log(JSON.stringify({ picks: ['base:check', 'dep:check'] }));
 `,
     );
     execFileSync('git', ['-C', root, 'add', 'fake-selector.ts'], { env });
@@ -597,6 +594,20 @@ console.log(JSON.stringify({ picks: ['poison:only'] }));
       github, cwd: root, via: 'team-gh', home, now: () => AT, scope: () => null, pr: 42, head: prHead,
     });
     expect(emptyRes).toBe('the pick selector picked no checks');
+
+    // A base whose selector does not know the requested mode (--json) refuses naming base ref + short sha and exact command.
+    execFileSync('git', ['-C', root, 'checkout', '-q', 'next'], { env });
+    writeFileSync(join(root, 'fake-selector.ts'), 'console.error("unknown flag --json"); process.exit(2);\n');
+    execFileSync('git', ['-C', root, 'add', 'fake-selector.ts'], { env });
+    execFileSync('git', ['-C', root, 'commit', '-q', '-m', 'base without --json'], { env });
+    const noModeSha = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8', env }).trim();
+    execFileSync('git', ['-C', root, 'push', '-q', 'origin', 'next'], { env });
+    execFileSync('git', ['-C', root, 'checkout', '-q', 'main'], { env });
+    const noModeRes = await ciLaneMergeGate({
+      github, cwd: root, via: 'team-gh', home, now: () => AT, scope: () => null, pr: 42, head: prHead,
+    });
+    expect(noModeRes).toContain(`next@${noModeSha.slice(0, 7)}`);
+    expect(noModeRes).toContain('fake-selector.ts --json');
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
