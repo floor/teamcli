@@ -164,43 +164,47 @@ function resolveWrapperScript(raw: string, root: string, home?: string): string 
 }
 
 /** Static passthrough proof for a legacy wrapper script without running it or exposing its body.
- *  Checks only that the file is a bounded regular file, never rewrites positional arguments,
- *  has no earlier `exec`, and ends with `exec [env ...] "$@"` (account wrapper) or
- *  `exec [env ...] [path/]claude [safe flags...] "$@"` (provider wrapper). */
-function provesWrapperPassthrough(path: string, kind: 'exec-args' | 'exec-claude'): boolean {
+ *  Returns null when proven; otherwise returns a rule name only (never any script text or value). */
+function wrapperPassthroughFailure(path: string, kind: 'exec-args' | 'exec-claude'): string | null {
   let stat: Stats;
   try {
     stat = lstatSync(path);
   } catch {
-    return false;
+    return 'missing or unreadable';
   }
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > WRAPPER_MAX_BYTES) return false;
+  if (stat.isSymbolicLink()) return 'symlink';
+  if (!stat.isFile()) return 'not a regular file';
+  if (stat.size > WRAPPER_MAX_BYTES) return 'too large';
   let content: string;
   try {
     content = readFileSync(path, 'utf8');
   } catch {
-    return false;
+    return 'unreadable';
   }
   const lines = content
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line.length > 0 && !line.startsWith('#'));
-  if (lines.length === 0) return false;
+  if (lines.length === 0) return 'empty script';
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]!;
-    if (POSITIONAL_REWRITE.test(line)) return false;
-    if (i < lines.length - 1 && /\bexec\b/.test(line)) return false;
+    if (POSITIONAL_REWRITE.test(line)) return 'rewrites positional args';
+    if (i < lines.length - 1 && /\bexec\b/.test(line)) return 'earlier exec';
   }
   const last = lines[lines.length - 1]!;
-  if (hasUnquotedShellOperator(last)) return false;
+  if (hasUnquotedShellOperator(last)) return 'unquoted operator';
   const words = shellWords(last);
-  if (words === null || words.length < 2) return false;
+  if (words === null || words.length < 2) {
+    return words !== null && words.length === 1 && words[0]!.text !== 'exec'
+      ? 'final line does not start with exec'
+      : 'unparseable final line';
+  }
   let at = 0;
   while (at < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(last.slice(words[at]!.start))) at += 1;
-  if (words[at]?.text !== 'exec') return false;
+  if (words[at]?.text !== 'exec') return 'final line does not start with exec';
   at += 1;
   const lastWord = words[words.length - 1]!;
-  if (last.slice(lastWord.start, lastWord.end) !== '"$@"') return false;
+  if (last.slice(lastWord.start, lastWord.end) !== '"$@"') return 'final line does not end in "$@"';
   if (at < words.length - 1 && !words[at]!.expands && words[at]!.text === 'env') {
     at += 1;
     while (at < words.length - 1) {
@@ -220,37 +224,47 @@ function provesWrapperPassthrough(path: string, kind: 'exec-args' | 'exec-claude
       break;
     }
   }
-  if (kind === 'exec-args') return at === words.length - 1;
-  if (at >= words.length - 1) return false;
+  if (kind === 'exec-args') return at === words.length - 1 ? null : 'extra tokens before "$@"';
+  if (at >= words.length - 1) return 'missing claude binary';
   const prog = words[at]!;
-  if (prog.expands || (prog.text !== 'claude' && !prog.text.endsWith('/claude'))) return false;
+  if (prog.expands || (prog.text !== 'claude' && !prog.text.endsWith('/claude'))) return 'final exec target is not claude';
   for (let i = at + 1; i < words.length - 1; i += 1) {
     const word = words[i]!;
-    if (word.text === '--' || word.text === CHANNEL_FLAG || word.text.startsWith(`${CHANNEL_FLAG}=`)) return false;
+    if (word.text === '--') return 'delimiter "--" before "$@"';
+    if (word.text === CHANNEL_FLAG || word.text.startsWith(`${CHANNEL_FLAG}=`)) return 'sets development-channels flag';
     if (word.expands) {
       const prev = words[i - 1];
       const doubleQuoted = last[word.start] === '"' && last[word.end - 1] === '"';
-      if (!doubleQuoted || prev === undefined || !CLAUDE_VALUED_FLAGS.has(prev.text)) return false;
+      if (!doubleQuoted) return 'unquoted expansion';
+      if (prev === undefined || !CLAUDE_VALUED_FLAGS.has(prev.text)) {
+        return prev !== undefined && /^--?[A-Za-z0-9][A-Za-z0-9-]*$/.test(prev.text)
+          ? `unknown flag ${prev.text}`
+          : 'unallowlisted expansion';
+      }
     }
   }
-  return true;
+  return null;
 }
 
-function opaqueDeepSeekRoute(seat: ChannelSeat, root: string, home?: string): boolean {
-  if (seat.launcher !== undefined || seat.launch === undefined) return false;
+function opaqueDeepSeekRoute(seat: ChannelSeat, root: string, home?: string): string | null {
+  if (seat.launcher !== undefined || seat.launch === undefined) return null;
   const words = shellWords(seat.launch);
-  if (words === null) return false;
+  if (words === null) return null;
   const launcher = words.findIndex(({ text }) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(text));
   const [shell, account, nested, provider] = words.slice(launcher).map(({ text }) => text);
   if (!(shell === 'zsh' && account?.endsWith('/tools/as-account.sh') === true
     && nested === 'zsh' && provider?.endsWith('/tools/claude-deepseek.sh') === true)) {
-    return false;
+    return null;
   }
   const accountPath = resolveWrapperScript(account, root, home);
+  if (accountPath === null) return 'as-account.sh: unresolvable path';
+  const accountFail = wrapperPassthroughFailure(accountPath, 'exec-args');
+  if (accountFail !== null) return `as-account.sh: ${accountFail}`;
   const providerPath = resolveWrapperScript(provider, root, home);
-  if (accountPath === null || providerPath === null) return true;
-  return !(provesWrapperPassthrough(accountPath, 'exec-args')
-    && provesWrapperPassthrough(providerPath, 'exec-claude'));
+  if (providerPath === null) return 'claude-deepseek.sh: unresolvable path';
+  const providerFail = wrapperPassthroughFailure(providerPath, 'exec-claude');
+  if (providerFail !== null) return `claude-deepseek.sh: ${providerFail}`;
+  return null;
 }
 
 /** A default channel never changes an admitted legacy start or moves a lead out of its project.
@@ -268,8 +282,9 @@ export function channelLaunchFallback(
   const fallback = home !== undefined && socketSuppressed(root, home)
     ? 'no proven channel: pointer wakes until the next `team restart`'
     : 'socket delivery remains available';
-  if (opaqueDeepSeekRoute(seat, root, home)) {
-    return `its legacy DeepSeek script does not prove that the Claude channel flag reaches Claude. Launching without the channel; ${fallback}. Use the shipped Claude Code provider launcher to enable the channel.`;
+  const opaqueReason = opaqueDeepSeekRoute(seat, root, home);
+  if (opaqueReason !== null) {
+    return `its legacy DeepSeek script does not prove that the Claude channel flag reaches Claude (${opaqueReason}). Launching without the channel; ${fallback}. Use the shipped Claude Code provider launcher to enable the channel.`;
   }
   if (isLegacyTrust(team.trust)) {
     return `its channel needs the current trust form. Launching without the channel; ${fallback}. Move trust to the current absolute-path form, or set channel: off to silence this warning.`;
