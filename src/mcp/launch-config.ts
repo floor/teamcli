@@ -138,37 +138,26 @@ const PREAMBLE_FORBIDDEN: ReadonlyArray<{ pattern: RegExp; rule: string }> = [
   { pattern: new RegExp(`${CMD_BOUNDARY}(?:(?:local|typeset|declare|export|readonly)\\s+(?:-[A-Za-z]+\\s+)*)*args(?:\\[[^\\]]*\\])?\\+?=`), rule: 'preamble: forbidden args assignment' },
   { pattern: new RegExp(`${CMD_BOUNDARY}(?:(?:local|typeset|declare|export|readonly)\\s+(?:-[A-Za-z]+\\s+)*)*mcp_config(?:\\[[^\\]]*\\])?\\+?=`), rule: 'preamble: forbidden mcp_config assignment' },
 ];
-const CONTRACT_V1_LOOP_LINES = [
-  `mcp_config='{"mcpServers":{}}'`,
+const CONTRACT_V1_LOOP_START = `mcp_config='{"mcpServers":{}}'`;
+const CONTRACT_V1_LOOP_CANONICAL = [
+  CONTRACT_V1_LOOP_START,
   'args=()',
   'while (( $# > 0 )); do',
   'case "$1" in',
-  '--append-system-prompt)',
-  `rules="\${rules:+$rules$'\\n'}$2"`,
-  'shift 2',
-  ';;',
-  '--append-system-prompt=*)',
-  `rules="\${rules:+$rules$'\\n'}\${1#*=}"`,
-  'shift',
-  ';;',
-  '--mcp-config)',
-  'mcp_config="$2"',
-  'shift 2',
-  ';;',
-  '--mcp-config=*)',
-  'mcp_config="${1#*=}"',
-  'shift',
-  ';;',
-  '*)',
-  'args+=("$1")',
-  'shift',
-  ';;',
+  `--append-system-prompt) rules+=$'\\n\\n'"$2"; shift 2 ;;`,
+  `--append-system-prompt=*) rules+=$'\\n\\n'"\${1#*=}"; shift ;;`,
+  '--mcp-config) mcp_config="$2"; shift 2 ;;',
+  '--mcp-config=*) mcp_config="${1#*=}"; shift ;;',
+  '*) args+=("$1"); shift ;;',
   'esac',
   'done',
-] as const;
+].join('\n');
 const CONTRACT_V1_FINAL_LINE =
-  'exec claude --strict-mcp-config --mcp-config "$mcp_config" --append-system-prompt "$rules" "${args[@]}"';
-const CONTRACT_V1_MARKERS = /(?:^|\s)(?:while\b|args=\(\)|mcp_config=|--strict-mcp-config\b|"\$\{args\[@\]\}")/;
+  'exec claude "${own_flags[@]}" --strict-mcp-config --mcp-config "$mcp_config" --append-system-prompt "$rules" "${args[@]}"';
+const CONTRACT_V1_MARKERS = /(?:^|\s)(?:while\b|args=\(\)|mcp_config=|--strict-mcp-config\b|"\$\{args\[@\]\}"|own_flags=)/;
+const OWN_FLAGS_ASSIGN = new RegExp(
+  `${CMD_BOUNDARY}(?:(?:local|typeset|declare|export|readonly)\\s+(?:-[A-Za-z]+\\s+)*)*own_flags(?:\\[[^\\]]*\\])?\\+?=`,
+);
 const VENDOR_WRAPPERS = new Set(['claude-deepseek.sh', 'claude-glm.sh', 'claude-kimi.sh']);
 const CLAUDE_VALUED_FLAGS = new Set([
   '--model', '--settings', '--setting-sources', '--append-system-prompt',
@@ -177,6 +166,42 @@ const CLAUDE_VALUED_FLAGS = new Set([
 
 function normalizeTemplateLine(line: string): string {
   return line.replace(/[ \t]+/g, ' ');
+}
+
+function normalizeContractV1Loop(loopLines: string[]): string {
+  return loopLines
+    .map(normalizeTemplateLine)
+    .join('\n')
+    .replace(/^(\*|--[a-z-]+(?:=\*)?)\)\n/gm, '$1) ')
+    .replace(/\nshift\b/g, '; shift')
+    .replace(/\n;;/g, ' ;;');
+}
+
+function ownFlagsLineFailure(line: string): string | null {
+  const match = /^own_flags=\((.*)\)$/.exec(line);
+  if (match === null) return 'preamble: invalid own_flags assignment';
+  const inner = match[1]!.trim();
+  if (inner.length === 0) return null;
+  if (hasUnquotedShellOperator(inner)) return 'preamble: unquoted operator in own_flags';
+  const words = shellWords(inner);
+  if (words === null) return 'preamble: unparseable own_flags';
+  for (const word of words) {
+    if (word.expands) return 'preamble: non-literal word in own_flags';
+    if (word.text === '--mcp-config' || word.text.startsWith('--mcp-config=')) {
+      return 'preamble: own_flags forbids --mcp-config';
+    }
+    if (word.text === '--strict-mcp-config') {
+      return 'preamble: own_flags forbids --strict-mcp-config';
+    }
+    if (word.text === '--append-system-prompt' || word.text.startsWith('--append-system-prompt=')) {
+      return 'preamble: own_flags forbids --append-system-prompt';
+    }
+    if (word.text === CHANNEL_FLAG || word.text.startsWith(`${CHANNEL_FLAG}=`)) {
+      return 'preamble: own_flags forbids --dangerously-load-development-channels';
+    }
+    if (word.text === '--') return 'preamble: own_flags forbids --';
+  }
+  return null;
 }
 
 function preambleLineFailure(line: string): string | null {
@@ -255,17 +280,29 @@ function wrapperPassthroughFailure(path: string, kind: 'exec-args' | 'exec-claud
     if (normalizeTemplateLine(last) !== CONTRACT_V1_FINAL_LINE) {
       return 'final line: does not match contract-v1 exec template';
     }
-    const templateStart = lines.length - 1 - CONTRACT_V1_LOOP_LINES.length;
-    if (templateStart < 0) return 'loop: does not match contract-v1 argument loop template';
-    for (let i = 0; i < CONTRACT_V1_LOOP_LINES.length; i += 1) {
-      if (normalizeTemplateLine(lines[templateStart + i]!) !== CONTRACT_V1_LOOP_LINES[i]) {
-        return 'loop: does not match contract-v1 argument loop template';
+    let templateStart = -1;
+    for (let i = lines.length - 2; i >= 0; i -= 1) {
+      if (normalizeTemplateLine(lines[i]!) === CONTRACT_V1_LOOP_START) {
+        templateStart = i;
+        break;
       }
     }
-    for (let i = 0; i < templateStart; i += 1) {
-      const fail = preambleLineFailure(lines[i]!);
-      if (fail !== null) return fail;
+    if (templateStart < 0 || normalizeContractV1Loop(lines.slice(templateStart, lines.length - 1)) !== CONTRACT_V1_LOOP_CANONICAL) {
+      return 'loop: does not match contract-v1 argument loop template';
     }
+    let ownFlagsCount = 0;
+    for (let i = 0; i < templateStart; i += 1) {
+      const line = lines[i]!;
+      const fail = preambleLineFailure(line);
+      if (fail !== null) return fail;
+      if (OWN_FLAGS_ASSIGN.test(line)) {
+        ownFlagsCount += 1;
+        if (ownFlagsCount > 1) return 'preamble: duplicate own_flags assignment';
+        const ownFail = ownFlagsLineFailure(line);
+        if (ownFail !== null) return ownFail;
+      }
+    }
+    if (ownFlagsCount === 0) return 'preamble: missing own_flags assignment';
     return null;
   }
 
