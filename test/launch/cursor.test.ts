@@ -20,20 +20,20 @@ describe('Cursor launch and captured screens', () => {
   test('unattended flags are launch arguments; rules are a first message', () => {
     expect(profileFor('cursor')).toBe(cursor);
     expect(launchCommand(cursor, 'cursor-agent', 'Rules.')).toBe(
-      'AGENT_UNATTENDED=1 cursor-agent --force --sandbox disabled',
+      'AGENT_UNATTENDED=1 cursor-agent --trust --force --sandbox disabled',
     );
     expect(launchCommand(cursor, 'cursor-agent --model grok-4.7-high', 'Rules.')).toBe(
-      'AGENT_UNATTENDED=1 cursor-agent --model grok-4.7-high --force --sandbox disabled',
+      'AGENT_UNATTENDED=1 cursor-agent --model grok-4.7-high --trust --force --sandbox disabled',
     );
     // The launch approves the inbox server team registers in the seat's `.cursor/mcp.json`.
     expect(launchCommand(cursor, 'cursor-agent', 'Rules.', undefined, { seat: 'helper', session: 'acme-web', command: '/opt/bun', entry: '/src/cli.ts' })).toBe(
-      'AGENT_UNATTENDED=1 cursor-agent --force --sandbox disabled --approve-mcps',
+      'AGENT_UNATTENDED=1 cursor-agent --trust --force --sandbox disabled --approve-mcps',
     );
     expect(cursor.rulesOption).toBeNull();
     expect(cursor.loginCheck).toEqual(['status']);
     expect(cursor.loginHint).toBe('cursor-agent login');
     expect(cursor.exit).toBe('/exit');
-    expect(cursor.unattended).not.toContain('--trust');
+    expect(cursor.unattended).toContain('--trust');
     expect(versionVerdict('2026.10.01-14929f9', cursor.tested)).toBe('tested');
     expect(versionVerdict('2026.10.02', cursor.tested)).toBe('tested');
     expect(versionVerdict('2026.10.14-0f9edde', cursor.tested)).toBe('tested');
@@ -465,8 +465,8 @@ describe('Cursor launch and captured screens', () => {
     expect(deliverStep?.kind === 'run' ? deliverStep.argv.at(-1) : undefined).toBe(line);
     const launched = plan.find((step) => step.kind === 'run' && step.do?.do === 'launch');
     const command = launched?.kind === 'run' ? launched.argv.join(' ') : '';
-    expect(command).toContain('cursor-agent --force --sandbox disabled');
-    expect(command).not.toContain('--trust');
+    expect(command).toContain('cursor-agent --trust --force --sandbox disabled');
+    expect(command).toContain('--trust');
     expect(plan.some((step) => step.do?.do === 'ready')).toBe(false);
   });
 });

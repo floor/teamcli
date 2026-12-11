@@ -14,7 +14,12 @@ tested:
   from: '2026.10.01'
   to: '2026.10.22'
   also: ['2.0.9'] # Read-only ready capture in test/fixtures/cursor/2.0.9/.
+# `--trust` is accepted by cursor-agent (measured 2026-12-11 with throwaway HOME on
+# `grok 2.0.15 (f5c6f2a85b5a, public 1.0.106) [unified]`: `cursor-agent --force --sandbox disabled
+# --trust --version` exited 0 while an unknown flag exited 2; also accepted by earlier cursor-agent
+# builds per test/fixtures/cursor/2026.10.14/unsent.txt) and suppresses the folder-trust prompt.
 unattended:
+  - --trust
   - --force
   - --sandbox
   - disabled
