@@ -1,4 +1,5 @@
 import { placedSeatGrantAdmits } from '../permissions/placed-seat-grant-runtime.ts';
+import { entityCoordinatorForTeam } from '../entity-coordinator.ts';
 import { paneHoldsOnlyShell } from '../launch/identity.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -15,7 +16,7 @@ import { gateVerdict } from '../permissions/who.ts';
 import { delegateGate, logDelegated } from '../delegate.ts';
 import { devModeCallerGate, devModeExpiryNote, devModeFileApproval, devModeOwnerLift, devModeOwnerRoleOf, logDevMode, logDevModeState, resolveDevMode } from '../dev_mode.ts';
 import { isLeadSeat } from '../file/sections/lead.ts';
-import { abandonGateOf, leadsOwnTeamAdmits } from '../leads-authority.ts';
+import { abandonGateOf, leadsAuthorityOf, leadsOwnTeamAdmits } from '../leads-authority.ts';
 import { plainLine } from '../launch/plain.ts';
 import { entityGrantAdmits, grantGate, logGranted, readEntityCreateGrants } from '../grant.ts';
 import { readTeamConfig } from '../file/team-config.ts';
@@ -427,7 +428,11 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
     && args.values.file === undefined && args.values.session === undefined
     && placedSeatGrantAdmits({ home: sources.home ?? homedir(), io, entity: team.entity, root, cwd: io.cwd, op: 'remove', now: sources.now() });
   const placedGranted = verdict.kind === 'refused' && placedGrant();
-  const createGranted = placedGranted || clientRun !== null || charterAdmitted || (verdict.kind !== 'ok'
+  const coordinatorGranted = verdict.kind !== 'ok' && !lead && !args.flags.has('keep') && !args.flags.has('abandon')
+    && args.values.file === undefined && args.values.session === undefined
+    && leadsAuthorityOf(sources.home ?? homedir(), root, sources.now(), team) === 'own-team'
+    && entityCoordinatorForTeam(io, { home: sources.home ?? homedir(), root, entity: team.entity }) !== null;
+  const createGranted = placedGranted || coordinatorGranted || clientRun !== null || charterAdmitted || (verdict.kind !== 'ok'
     && !(args.flags.has('keep') && !swap)
     && readEntityCreateGrants(sources.home).length > 0
     && entityGrantAdmits(root, io, { home: sources.home, now: sources.now(), cwd: root }));
@@ -1015,7 +1020,8 @@ export async function runRemove(argv: string[], io: Io, sources: RemoveSources =
               : clientRun !== null ? `client-grant:${clientRun.grant.grantId}`
               : charterAdmitted ? 'charter'
                 : delegatePane !== null ? 'delegate:remove'
-                  : createGranted ? 'standing-create-grant'
+                  : coordinatorGranted ? 'entity-coordinator'
+                    : createGranted ? 'standing-create-grant'
                     : staleLead ? 'dev-mode:stale-seat-abandon'
                       : verdict.kind !== 'ok' ? 'dev-mode:caller' : 'owner-or-leads',
             ...(clientRun !== null ? { client: clientRun.grant.clientId } : io.general !== undefined ? { client: io.general.clientId } : {}),
