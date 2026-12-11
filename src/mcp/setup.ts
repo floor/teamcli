@@ -15,6 +15,7 @@ import { shellWords } from '../launch/shell-words.ts';
 import { plainLine } from '../launch/plain.ts';
 import { logLine } from '../log.ts';
 import { refuse, writeJson } from '../output/index.ts';
+import { shellQuote } from '../profiles/profile.ts';
 import { paneFirstTeam } from '../registry/binding.ts';
 import { teamIdOf } from '../registry/teams.ts';
 import { readState } from '../state.ts';
@@ -83,6 +84,27 @@ export function channelOnLaunch(launch: string): string {
   }
   const added = placedOnLaunchLine(launch, `${CHANNEL_FLAG} server:${CHANNEL_SERVER}${body.end < launch.length ? ' ' : ''}`, 'claude');
   if (added === null || !channelLaunchEnabled(added)) throw new Error('the launch flag cannot be placed safely on this launch line');
+  return added;
+}
+
+/** Places `--mcp-config <path>` on a proven wrapped launch line so `--strict-mcp-config` loads
+ *  the seat's own `.mcp.json` (which declares `team-inbox`). Leaves any existing `--mcp-config` untouched. */
+export function mcpConfigOnLaunch(launch: string, mcpConfigPath: string): string {
+  const body = cliBodyOn('claude', launch) ?? plainBodyOf(launch);
+  if (body === null) throw new Error('the mcp-config flag cannot be placed safely on this launch line');
+  const words = shellWords(body.text);
+  if (words === null) throw new Error('the mcp-config flag cannot be placed safely on this launch line');
+  const delimiter = words.findIndex((word) => word.text === '--');
+  const options = delimiter < 0 ? words : words.slice(0, delimiter);
+  if (options.some((word) => word.text === '--mcp-config' || word.text.startsWith('--mcp-config='))) {
+    return launch;
+  }
+  const added = placedOnLaunchLine(
+    launch,
+    `--mcp-config ${shellQuote(mcpConfigPath)}${body.end < launch.length ? ' ' : ''}`,
+    'claude',
+  );
+  if (added === null) throw new Error('the mcp-config flag cannot be placed safely on this launch line');
   return added;
 }
 function readJournal(doc: ReturnType<typeof channelDocument>, scope: Pick<Journal, 'root' | 'cwd' | 'seat' | 'session'>): Journal | null {
