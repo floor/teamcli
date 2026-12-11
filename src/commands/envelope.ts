@@ -32,7 +32,7 @@ Inspects or signs Format 3 team envelopes for every registered team of <entity>
 through a single owner-seat approval card.
 
   --dry-run            show every team's current standing, envelope scope, and invalid reason; write nothing
-  --request            record one batch request covering all valid entity teams and notify the owner seat
+  --request            record one batch request covering all readable entity teams (including drifted, unsigned, and legacy) and notify the owner seat
   --approval <id>      verify the owner's signed answer and write each unchanged team's Format 3 envelope atomically
   --reason <text>      short reason shown on the owner's approval card
   --json               structured JSON output
