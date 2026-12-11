@@ -10,6 +10,8 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Seat } from '../src/file/types.ts';
+import { shippedLauncher } from '../src/launchers/shipped.ts';
+import { profileFor, withLaunchOverrides } from '../src/profiles/profile.ts';
 import { swapAccountNotice } from '../src/swap/launch.ts';
 import { shippedRecipe } from '../src/swap/preset.ts';
 
@@ -160,6 +162,56 @@ describe('grok provider-wrapper swap contract', () => {
       expect(ok.launch).toContain(`zsh ${passthrough} grok`);
       expect(ok.launch).toContain('--model grok-4.7');
       expect(ok.launch).toContain('--reasoning-effort high');
+    }
+  });
+
+  test('seat on launcher grok-build with stale wrapped launch line takes the direct path, and --effort is overridden in place with no duplicate flag', () => {
+    const { base, home, tools } = makeWrapperDir();
+    const staleScript = join(tools, 'grok-build.sh');
+
+    // Seat runs grok-build launcher directly on restart, even though seat.launch still has a stale wrapped line
+    const launcherSeat = makeSeat(`zsh ${staleScript} --stale-arg`, {
+      role: 'tester',
+      launcher: 'grok-build',
+      effort: 'medium',
+    });
+    const swapped = shippedRecipe('grok-build', { version: '4.7', effort: 'high' }, launcherSeat, { root: base, home });
+    expect('why' in swapped).toBe(false);
+    if (!('why' in swapped)) {
+      expect(swapped.launcher).toBe('grok-build');
+      expect(swapped.launch).toBe('grok');
+      expect(swapped.effort).toBe('high');
+      expect(swapAccountNotice(launcherSeat, swapped)).toBeNull();
+    }
+    const resolved = shippedLauncher('grok-build', { role: 'tester', version: '4.7', effort: 'high' });
+    expect(resolved?.argv).toContain('--effort');
+    expect(resolved?.argv).toContain('high');
+    expect(resolved?.argv).not.toContain('--reasoning-effort');
+
+    // Direct grok line with --effort and shell expansion / env prefix takes direct path and overrides in place
+    const directLine = 'AGENT_UNATTENDED=1 grok --trust --model grok-4.7 --no-subagents --permission-mode dontAsk --effort medium --rules "$HOME/rules.md"';
+    const profile = profileFor('grok')!;
+    const rewritten = withLaunchOverrides(profile, directLine, { modelId: 'grok-4.8', effort: 'high' });
+    expect(rewritten).toContain('--model grok-4.8');
+    expect(rewritten).toContain('--effort high');
+    expect(rewritten).not.toContain('--reasoning-effort');
+    expect(rewritten.match(/--(?:reasoning-)?effort\b/g)).toHaveLength(1);
+
+    const directSwap = shippedRecipe('grok-build', { version: '4.8', effort: 'high' }, makeSeat(directLine), { root: base, home });
+    expect('why' in directSwap).toBe(false);
+    if (!('why' in directSwap)) {
+      expect(directSwap.launcher).toBe('grok-build');
+      expect(directSwap.launch).toBe('grok');
+      expect(directSwap.effort).toBe('high');
+    }
+
+    // Provider wrapper using the --effort alias from grok --help 2.0.15 is also accepted
+    const aliasWrapper = join(tools, 'grok-alias.sh');
+    writeFileSync(aliasWrapper, PROVIDER_WRAPPER.replace('--reasoning-effort', '--effort'), { mode: 0o700 });
+    const aliasSwap = shippedRecipe('grok-build', { version: '4.7', effort: 'low' }, makeSeat(`zsh ${aliasWrapper}`), { root: base, home });
+    expect('why' in aliasSwap).toBe(false);
+    if (!('why' in aliasSwap)) {
+      expect(aliasSwap.launch).toBe(`GROK_MODEL=grok-4.7 GROK_EFFORT=low zsh ${aliasWrapper}`);
     }
   });
 });

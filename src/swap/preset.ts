@@ -93,11 +93,17 @@ function wrappedGrokLaunch(
   effort: string | undefined,
   ctx?: { root: string; home?: string },
 ): { launch: string } | { why: string } | null {
-  if (seat.cli !== 'grok' || directConversationLaunch('grok', seat.launch)) return null;
+  if (seat.cli !== 'grok') return null;
+  // A seat on a launcher runs the launcher's resolved line on restart, never its legacy `launch`
+  // text (matching src/commands/restart.ts:selfLineFromResolver). Take the direct launcher path.
+  if (seat.launcher !== undefined && seat.launcher !== '') return null;
+  if (directConversationLaunch('grok', seat.launch)) return null;
   const words = shellWords(seat.launch);
   if (words === null) return { why: 'wrapped launch line fails wrapper shape rule (launch: unparseable shell words)' };
   const at = words.findIndex(({ text }) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(text));
   const shell = words[at]?.text;
+  // A direct `grok ...` launch line (even with env assignments or `$VAR` arguments) is not wrapped.
+  if (shell !== undefined && shell.split('/').pop() === 'grok') return null;
   const script = words[at + 1]?.text;
   const after = words[at + 2]?.text;
   if (shell === undefined || !/^(?:zsh|sh|bash)$/.test(shell.split('/').pop() ?? '') || script === undefined) {

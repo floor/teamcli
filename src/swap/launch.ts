@@ -53,6 +53,7 @@ function launchWrapperScript(launch: string): string | null {
 export function swapAccountNotice(before: Seat, after: Pick<Seat, 'cli' | 'launch' | 'account'> & { launcher?: string }): string | null {
   if (before.account !== undefined && before.account !== after.account) return 'This swap replaces or removes the seat’s declared account.';
   if (before.launcher !== undefined && before.launcher !== after.launcher) return 'This swap replaces the existing launcher, including any account wrapper it selects.';
+  if (before.launcher !== undefined && before.launcher === after.launcher) return null;
   if (before.launch === after.launch || directConversationLaunch(before.cli, before.launch)) return null;
   const wrapper = explicitSeatModel(before.cli, before.launch)?.wrapper;
   if (wrapper && wrapper === explicitSeatModel(after.cli, after.launch)?.wrapper) return null;
