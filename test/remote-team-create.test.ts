@@ -153,7 +153,7 @@ describe('remote team create (init, add, up)', () => {
     expect(await runRemoteMain(
       ['team-up', '--entity', 'acme', '--as', 'chief@acme', '--from-machine', MAC, '--for', 'grand@widgets', '--team', 'acme-site'],
       sshIo(srv.home), { home: srv.home, now: () => NOW, ownerSeatStore: srv.store, upRunner },
-    )).toBe(2);
+    )).toBe(1);
 
     // 2. Owner-only flags refused (exit 2) on server side
     for (const badFlag of [['--general', 'g.json'], ['--key', 'k.pem'], ['--abandon'], ['--fresh'], ['--file', 'x.yaml'], ['--session', 's'], ['--request'], ['--approval', 'oa_1']]) {
@@ -260,16 +260,17 @@ describe('remote team create (init, add, up)', () => {
       expect(await runUp(['--machine', 'server', '--team', 'acme-site', ...bad], mainIo(), { ...realUpSources, home: macHome, now: () => NOW, remoteRun })).toBe(2);
     }
 
-    // Grand orchestrator & non-lead -> refused (exit 1) on all three
+    // Grand orchestrator refused on init/add (exit 1); up forwards with --for grand@widgets (server checks teamInProject).
     const grandIo = () => testIo(grandRoot, { kind: 'seat', name: 'grand', pane: 'pane-grand', session: 'widgets' });
     expect(await runInit(['--machine', 'server', '--root', '/srv/repos/acme-site'], grandIo(), macHome, undefined, { loggedIn: () => true, now: () => NOW, remoteRun })).toBe(1);
     expect(await runAdd(['builder-1@acme-site', '--machine', 'server', '--preset', 'codex'], grandIo(), { ...realAddSources, home: macHome, now: () => NOW, remoteRun })).toBe(1);
-    expect(await runUp(['--machine', 'server', '--team', 'acme-site'], grandIo(), { ...realUpSources, home: macHome, now: () => NOW, remoteRun })).toBe(1);
+    expect(await runUp(['--machine', 'server', '--team', 'acme-site'], grandIo(), { ...realUpSources, home: macHome, now: () => NOW, remoteRun })).toBe(0);
+    expect(calls[3]!.args).toContain('--for');
 
     const helperIo = () => testIo(grandRoot, { kind: 'seat', name: 'helper', pane: 'pane-helper', session: 'widgets' });
     expect(await runInit(['--machine', 'server', '--root', '/srv/repos/acme-site'], helperIo(), macHome, undefined, { loggedIn: () => true, now: () => NOW, remoteRun })).toBe(1);
     expect(await runAdd(['builder-1@acme-site', '--machine', 'server', '--preset', 'codex'], helperIo(), { ...realAddSources, home: macHome, now: () => NOW, remoteRun })).toBe(1);
     expect(await runUp(['--machine', 'server', '--team', 'acme-site'], helperIo(), { ...realUpSources, home: macHome, now: () => NOW, remoteRun })).toBe(1);
-    expect(calls).toHaveLength(3);
+    expect(calls).toHaveLength(4);
   });
 });

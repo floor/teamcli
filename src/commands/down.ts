@@ -5,11 +5,13 @@ import { dirname, join, resolve } from 'node:path';
 import { readArgs, type Args } from '../args.ts';
 import { charterTargetOf, ownerSeatRuleAdmits, ownerSeatRuleCovers, ownerSeatStep } from '../client/owner-action-step.ts';
 import { abandonGateOf, leadsAuthorityOf, leadsOwnTeamAdmits } from '../leads-authority.ts';
-import { entityCoordinatorForTeam } from '../entity-coordinator.ts';
+import { entityCoordinatorForTeam, projectGrandOrchestratorForTeam } from '../entity-coordinator.ts';
 import type { OwnerSeatKeyStore } from '../client/owner-seat.ts';
 import { KEY_ISOLATION_LINE, activeClientUpGrant, withClientGrantLock, type ClientUpGrantRecord } from '../client/records.ts';
 import { verifyClientUp } from '../client/up-grant.ts';
-import { plainText } from '../launch/plain.ts';
+import { plainLine, plainText } from '../launch/plain.ts';
+import { resolveAlarmSources } from '../policy/alarm-sources.ts';
+import { placedEntityMain, placedProjectGrandOrchestrator, realRemoteMainRun, reportRemote, type RemoteMainRun } from '../remote-main/route.ts';
 import { processNameMatches } from '../clis.ts';
 import { devModeCallerGate, devModeExpiryNote, devModeFileApproval, devModeLevelNote, devModeOwnerLiftAtCwd, logDevMode, logDevModeState, resolveDevMode } from '../dev_mode.ts';
 import { anotherPaneRefusal, callerOf, describeCaller, detachedRefusal, fileOwnerRefusal, isOwner, judgeCallerIn, noPaneRefusal, sessionOwnerRefusal, standingOf, walkCaller, type Caller, type SeatStanding } from '../caller.ts';
@@ -23,7 +25,7 @@ import { readTeamConfig } from '../file/team-config.ts';
 import { readLaunchedTeam } from '../file/team-text.ts';
 import type { TeamFile } from '../file/types.ts';
 import { addressedTeam } from '../registry/binding.ts';
-import { getTeam, noteTeam, teamIdOf } from '../registry/teams.ts';
+import { findTeams, getTeam, noteTeam, teamIdOf } from '../registry/teams.ts';
 import { registerEnd, registerSessionEnd } from '../registry/sync.ts';
 import {
   agentList,
@@ -136,6 +138,8 @@ export type DownSources = {
   grantGate?: typeof grantGate;
   /** The audit line a granted run leaves. Tests record it; the shipped command writes it. */
   grantAudit?: typeof logGranted;
+  /** Injected for tests: the ssh runner for `team down --machine <node> --team <team>`. */
+  remoteRun?: RemoteMainRun;
 };
 
 export type DownLaunch = {
@@ -240,9 +244,11 @@ function clientInvocationProblem(args: Args): string | null {
   const client = args.values.client !== undefined;
   if (client && args.values.key === undefined) return '--client needs --key <client-key-file>';
   if (!client && args.values.key !== undefined) return '--key belongs to the --client form: team down --client <grant-file> --key <client-key-file>';
-  if (!client && args.values.team !== undefined) return '--team belongs to the --client form: team down --client <grant-file> --key <client-key-file> --team <team>';
   if (client && (args.values.file !== undefined || args.values.session !== undefined)) {
     return '--client stops the one team its grant names: --file and --session are the owner\'s and take no --client';
+  }
+  if (!client && args.values.team !== undefined && (args.values.file !== undefined || args.values.session !== undefined)) {
+    return '--team names the team to stop; it takes no --file or --session';
   }
   return null;
 }
@@ -332,6 +338,49 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
   // A bad option stops the parser before `--json` is read when it comes first, and the
   // structured refusal is still the one the caller asked for.
   const json = hasJsonFlag(argv);
+  if (argv.includes('--machine') || argv.some((arg) => arg.startsWith('--machine='))) {
+    const rargs = readArgs(argv, ['machine', 'team'], ['dry-run', 'wait', 'json']);
+    if (rargs.error || rargs.rest.length > 0) {
+      refuse(io, json, 'down', { id: 'down.invocation', message: rargs.error ?? `unexpected "${rargs.rest[0]}"`, repair: null, usage: USAGE });
+      return 2;
+    }
+    const machine = rargs.values.machine;
+    const teamName = rargs.values.team;
+    if (machine === undefined || teamName === undefined || teamName.trim() === '') {
+      refuse(io, json, 'down', { id: 'down.invocation', message: '--machine requires --team <team>', repair: null, usage: USAGE });
+      return 2;
+    }
+    const home = sources.home ?? homedir();
+    const now = sources.now();
+    const main = placedEntityMain(home, io) ?? placedProjectGrandOrchestrator(home, io);
+    if (main === null) {
+      refuse(io, json, 'down', { id: 'down.refused', message: 'only the placed entity main or project grand orchestrator can stop a team on another machine', repair: null });
+      return 1;
+    }
+    const resolved = resolveAlarmSources(home, main.entity, now);
+    if (!resolved.ok) {
+      refuse(io, json, 'down', { id: 'down.refused', message: resolved.why, repair: null });
+      return 1;
+    }
+    const found = resolved.nodes.find((one) => one.node === machine);
+    if (found === undefined) {
+      refuse(io, json, 'down', { id: 'down.refused', message: `machine "${plainLine(machine)}" is not listed in alarm-sources for entity ${main.entity}`, repair: null });
+      return 1;
+    }
+    const remoteArgs = [
+      'team-down',
+      '--entity', main.entity,
+      '--as', `${main.seat}@${main.team}`,
+      '--from-machine', main.machine,
+      ...(main.origin === undefined ? [] : ['--for', `${main.origin.seat}@${main.origin.team}`]),
+      '--team', teamName,
+      ...(rargs.flags.has('wait') ? ['--wait'] : []),
+      ...(rargs.flags.has('dry-run') ? ['--dry-run'] : []),
+      ...(json ? ['--json'] : []),
+    ];
+    const ran = (sources.remoteRun ?? realRemoteMainRun)(found.target, remoteArgs, '');
+    return reportRemote(io, 'down', found.node, ran);
+  }
   const args = readArgs(argv, ['session', 'file', 'client', 'key', 'team', 'approval', 'reason'], ['dry-run', 'wait', 'abandon', 'json', 'request']);
   // The lines plain output writes while it works ride on the document as notes under `--json`.
   const jsonNotes: string[] = [];
@@ -395,6 +444,25 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
     io = { ...io, cwd: verified.root };
     if (!json) io.stderr(`client grant ${verified.grant.grantId}: ${verified.grant.clientId} for team ${verified.grant.up.project} at ${verified.root}, ${expiryPhrase(verified.grant.expires)}\n`);
   }
+  let namedTeamRoot: string | null = null;
+  if (clientDown === null && args.values.team !== undefined) {
+    const home = sources.home ?? homedir();
+    const callerMain = placedEntityMain(home, io) ?? placedProjectGrandOrchestrator(home, io);
+    const matches = (() => { try { return findTeams(home, args.values.team!); } catch { return []; } })();
+    const scoped = callerMain === null ? matches : matches.filter((t) => t.entity === callerMain.entity);
+    if (scoped.length !== 1) {
+      refuse(io, json, 'down', {
+        id: 'down.refused',
+        message: scoped.length === 0
+          ? `no team "${plainLine(args.values.team)}" is registered on this machine`
+          : `"${plainLine(args.values.team)}" names more than one registered team here`,
+        repair: null,
+      });
+      return 1;
+    }
+    namedTeamRoot = scoped[0]!.root;
+    io = { ...io, cwd: namedTeamRoot };
+  }
   const dry = args.flags.has('dry-run');
   const ownerFlagRefused = (file: boolean, message: string): number => {
     refuse(io, json, 'down', { id: file ? 'down.file-owner' : 'down.session-owner', message, repair: null });
@@ -421,17 +489,17 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
   }
   // Owner-only flag preflight above keeps its priority; all admission below uses this target.
   const bindingHome = sources.home ?? homedir();
-  const targetBinding = args.values.file !== undefined || clientDown !== null
+  const targetBinding = args.values.file !== undefined || clientDown !== null || namedTeamRoot !== null
     ? { kind: 'unbound' as const }
     : addressedTeam(bindingHome, io.cwd, undefined, io);
-  const launchedForTarget = args.values.file !== undefined || clientDown !== null || targetBinding.kind !== 'unbound'
+  const launchedForTarget = args.values.file !== undefined || clientDown !== null || namedTeamRoot !== null || targetBinding.kind !== 'unbound'
     ? undefined
     : launchedTeamFile(io, sources.home);
   const launchedRead = launchedForTarget === undefined
     ? undefined
     : readLaunchedTeam(launchedForTarget, { ...(sources.home ? { home: sources.home } : {}) });
   const targetKnown = targetBinding.kind !== 'ambiguous' && targetBinding.kind !== 'unreadable';
-  const targetRoot = clientDown !== null
+  const targetRoot = clientDown !== null || namedTeamRoot !== null
     ? io.cwd
     : targetBinding.kind === 'bound'
       ? targetBinding.team.root
@@ -691,7 +759,8 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
   const coordinatorGranted = !branching() && rule.kind !== 'ok'
     && !args.flags.has('abandon') && args.values.file === undefined && args.values.session === undefined
     && leadsAuthorityOf(sources.home ?? homedir(), root, sources.now(), team) === 'own-team'
-    && entityCoordinatorForTeam(io, { home: sources.home ?? homedir(), root, entity: team.entity }) !== null;
+    && (entityCoordinatorForTeam(io, { home: sources.home ?? homedir(), root, entity: team.entity }) !== null
+      || projectGrandOrchestratorForTeam(io, { home: sources.home ?? homedir(), root, entity: team.entity }) !== null);
   const createGranted = clientDown !== null || seatApproved || coordinatorGranted || (!branching() && rule.kind !== 'ok'
     && readEntityCreateGrants(sources.home ?? homedir()).length > 0
     && entityGrantAdmits(root, io, { home: sources.home, now: sources.now(), cwd: root }));

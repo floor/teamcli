@@ -684,7 +684,11 @@ function buildGates(): Record<string, Gate> {
     },
     'remote-main:team-up': {
       kind: 'any-caller',
-      why: 'admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin, no owner flags); starts a team of the entity on this machine',
+      why: 'admitted by sshd ancestry and the owner-signed remote-main record for the entity main or project grand orchestrator (--for within project, no owner flags); starts a team of the entity on this machine',
+    },
+    'remote-main:team-down': {
+      kind: 'any-caller',
+      why: 'admitted by sshd ancestry and the owner-signed remote-main record for the entity main or project grand orchestrator (--for within project, no owner flags); stops a team of the entity on this machine',
     },
     'remote-main:entity-config-set': {
       kind: 'any-caller',

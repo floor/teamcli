@@ -18,7 +18,8 @@ import { callerLabel, callerOf, describeCaller, detachedRefusal, judgeCallerIn, 
 import { daemonHealth, type DaemonHealth } from '../daemon/health.ts';
 import { delegateGate, delegateNamedFor, logDelegated } from '../delegate.ts';
 import { devModeCallerGate, devModeExpiryLine, devModeExpiryNote, devModeMark, devModeOwnerLift, devModeOwnerLiftAtCwd, logDevMode, logDevModeState, resolveDevMode } from '../dev_mode.ts';
-import { entityCoordinatorUpAdmits } from '../entity-coordinator.ts';
+import { entityCoordinatorUpAdmits, projectGrandOrchestratorForTeam } from '../entity-coordinator.ts';
+import { leadsAuthorityOf } from '../leads-authority.ts';
 import { entityGrantAdmits, grantGate, logGranted } from '../grant.ts';
 import { dialogsTrustInForce } from '../permissions/dialogs-trust.ts';
 import { gateVerdict } from '../permissions/who.ts';
@@ -134,7 +135,7 @@ import { lobbyOf } from '../lobby/recorded.ts';
 import { logLine } from '../log.ts';
 import { hasJsonFlag, planStepsOf, refuse, writeJson, type PlanStep } from '../output/index.ts';
 import { resolveAlarmSources } from '../policy/alarm-sources.ts';
-import { placedEntityMain, realRemoteMainRun, reportRemote, type RemoteMainRun } from '../remote-main/route.ts';
+import { placedEntityMain, placedProjectGrandOrchestrator, realRemoteMainRun, reportRemote, type RemoteMainRun } from '../remote-main/route.ts';
 import { codexDaemonForSeat } from '../policy/codex-daemon.ts';
 import { waitingChannelRestore } from '../launch/restore-relaunch.ts';
 import { recordedPaneRead, type RecordedPane } from '../launch/restore-pane.ts';
@@ -153,7 +154,7 @@ import { linuxGrokProcesses, type GrokProcessReads } from '../launch/linux-grok.
 import { liveLaunchProcesses, liveSeatLaunchLine, type SeatLaunchLine } from '../launch/shell-launch.ts';
 import { proveSeatRebind, rebindRestartedSeats, runSeatRebind } from './up-rebind.ts';
 import { continuityIdOf, continuityIdsOf, recordedSeatContinuity, recordedSeatSession } from '../registry/resume.ts';
-import { getTeam, readTeams, teamIdOf, type TeamRecord } from '../registry/teams.ts';
+import { findTeams, getTeam, readTeams, teamIdOf, type TeamRecord } from '../registry/teams.ts';
 import { readStoredTeamConfig } from '../registry/team-config-store.ts';
 import { enterRunMemo, leaveRunMemo } from '../run-memo.ts';
 import { seatSessionName, senderNameModeFor } from '../send/names.ts';
@@ -562,9 +563,11 @@ function clientInvocationProblem(args: Args): string | null {
   if (client && args.values.key === undefined) return '--client needs --key <client-key-file>';
   if (args.values.general !== undefined) return client || args.values.key === undefined ? '--general takes --key <client-key-file> and no --client' : null;
   if (!client && args.values.key !== undefined) return '--key belongs to the --client form: team up --client <grant-file> --key <client-key-file>';
-  if (!client && args.values.team !== undefined) return '--team belongs to the --client form: team up --client <grant-file> --key <client-key-file> --team <team>';
   if (client && (args.values.file !== undefined || args.values.session !== undefined)) {
     return '--client runs the one team its grant names: --file and --session are the owner\'s and take no --client';
+  }
+  if (!client && args.values.team !== undefined && (args.values.file !== undefined || args.values.session !== undefined || args.flags.has('no-launch'))) {
+    return '--team names the team to start; it takes no --file, --session or --no-launch';
   }
   return null;
 }
@@ -2737,9 +2740,9 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     }
     const home = sources.home ?? homedir();
     const now = sources.now ? sources.now() : new Date();
-    const main = placedEntityMain(home, io);
+    const main = placedEntityMain(home, io) ?? placedProjectGrandOrchestrator(home, io);
     if (main === null) {
-      refuse(out, wantsJson, 'up', { id: 'up.refused', message: 'only the placed entity main orchestrator can start a team on another machine', repair: null });
+      refuse(out, wantsJson, 'up', { id: 'up.refused', message: 'only the placed entity main or project grand orchestrator can start a team on another machine', repair: null });
       return 1;
     }
     const resolved = resolveAlarmSources(home, main.entity, now);
@@ -2757,6 +2760,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       '--entity', main.entity,
       '--as', `${main.seat}@${main.team}`,
       '--from-machine', main.machine,
+      ...(main.origin === undefined ? [] : ['--for', `${main.origin.seat}@${main.origin.team}`]),
       '--team', teamName,
       ...(seatName === undefined ? [] : ['--seat', seatName]),
       ...(rargs.flags.has('dry-run') ? ['--dry-run'] : []),
@@ -2832,6 +2836,23 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     // The folder is the grant's, whatever the caller's: from here every read is of that team.
     io = { ...io, cwd: verified.root };
     stderrLine(`client grant ${verified.grant.grantId}: ${verified.grant.clientId} for team ${verified.grant.up.project} at ${verified.root}, ${expiryPhrase(verified.grant.expires)}\n`);
+  }
+  if (!badInvocation && clientUp === null && args.values.team !== undefined) {
+    const home = sources.home ?? homedir();
+    const callerMain = placedEntityMain(home, io) ?? placedProjectGrandOrchestrator(home, io);
+    const matches = (() => { try { return findTeams(home, args.values.team!); } catch { return []; } })();
+    const scopedMatches = callerMain === null ? matches : matches.filter((t) => t.entity === callerMain.entity);
+    if (scopedMatches.length !== 1) {
+      refuse(out, json, 'up', {
+        id: 'up.refused',
+        message: scopedMatches.length === 0
+          ? `no team "${plainLine(args.values.team)}" is registered on this machine`
+          : `"${plainLine(args.values.team)}" names more than one registered team here`,
+        repair: null,
+      });
+      return 1;
+    }
+    io = { ...io, cwd: scopedMatches[0]!.root };
   }
   // §RFC0007: a caller the ordinary rule refuses is judged by the delegate gate against the
   // DEFAULT live file of this cwd, read with no flag — before any `--file` or `--session` is
@@ -3210,8 +3231,12 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     && [...args.flags].every(flag => flag === 'dry-run' || flag === 'json' || flag === 'serial')
     && reprovePlacedGrant();
   const createGranted = placedGrant || entityGrantAdmits(root, io, { home: sources.home, now: sources.now?.(), cwd: io.cwd });
-  const coordinatorUp = clientUp === null && team.entity !== null
-    && entityCoordinatorUpAdmits(io, { home: sources.home, root, cwd: io.cwd, entity: team.entity, now: sources.now?.() ?? new Date(), team });
+  const noOwnerUpFlags = args.values.file === undefined && args.values.session === undefined
+    && !args.flags.has('no-launch') && !args.flags.has('all') && !args.flags.has('retie') && args.values.rebind === undefined;
+  const coordinatorUp = clientUp === null && noOwnerUpFlags && team.entity !== null
+    && (entityCoordinatorUpAdmits(io, { home: sources.home, root, cwd: io.cwd, entity: team.entity, now: sources.now?.() ?? new Date(), team })
+      || (leadsAuthorityOf(sources.home, root, sources.now?.() ?? new Date(), team) === 'own-team'
+        && projectGrandOrchestratorForTeam(io, { home: sources.home, root, entity: team.entity }) !== null));
   // The map's admission, the trusted owner token, the granted seat, a passed delegation, a pane
   // the live file names for `up`, the entity coordinator inside owner-declared entity roots, or
   // the seat whose own registry record an active entity create-grant names.
