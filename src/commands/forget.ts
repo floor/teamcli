@@ -5,12 +5,13 @@
 // signs a `team-forget` answer for that id. A key that names more than one team is refused, so
 // a project name shared by two teams never deletes both.
 
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, readdirSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { notifyDaemonRootRemoved } from '../daemon/health.ts';
 import { daemonSocketPath } from '../daemon/paths.ts';
 import { readArgs } from '../args.ts';
+import { generalGrantsFolder, grantCoversOp, readGeneralGrant, type GeneralOp } from '../client/general-grant.ts';
 import { ownerSeatRuleAdmits, ownerSeatRuleCovers, ownerSeatStep } from '../client/owner-action-step.ts';
 import type { OwnerSeatKeyStore } from '../client/owner-seat.ts';
 import { callerOf, describeCaller, detachedRefusal, isOwner, type Caller } from '../caller.ts';
@@ -212,6 +213,43 @@ type ProvenTeam = { team: NamedTeam; proof: Extract<StaleTeamProof, { ok: true }
 
 type StaleAdmission = { ok: true; caller: Caller } | { ok: false; why: string };
 
+/** True when the machine holds an active, verified owner general grant covering `entity` and `op`. */
+export function entityHasGeneralGrant(home: string, entity: string | null, op: GeneralOp, now: Date): boolean {
+  if (entity === null || entity === '') return false;
+  const folder = generalGrantsFolder(home);
+  let names: string[];
+  try {
+    names = readdirSync(folder).filter((name) => name.endsWith('.json'));
+  } catch {
+    return false;
+  }
+  for (const name of names) {
+    const read = readGeneralGrant(home, join(folder, name), now);
+    if (!read.ok) continue;
+    const entities = read.grant.entities;
+    const entityCovered = entities.includes('*') || entities.includes(entity);
+    const opCovered = read.grant.ops.includes('*') || grantCoversOp(read.grant, op).ok;
+    if (entityCovered && opCovered) return true;
+  }
+  return false;
+}
+
+/** True when `target` belongs to `main.entity` or is an entity-less legacy registration whose
+ *  canonical checkout sits strictly inside `main.root` (never `main` itself). */
+export function teamInsideEntityMain(target: TeamRecord, main: TeamRecord): boolean {
+  if (target.root === main.root || (target.project === target.entity && target.entity !== null)) return false;
+  if (target.entity !== null) return target.entity === main.entity;
+  try {
+    const root = realpathSync(main.root);
+    const candidate = realpathSync(target.root);
+    const rel = relative(root, candidate);
+    return root === main.root && candidate === target.root
+      && rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+  } catch {
+    return false;
+  }
+}
+
 function staleOrchestrator(io: Io, home: string, now: Date, teams: readonly NamedTeam[]): StaleAdmission {
   const fail = (why: string): StaleAdmission => ({ ok: false, why });
   let mains: TeamRecord[];
@@ -236,7 +274,8 @@ function staleOrchestrator(io: Io, home: string, now: Date, teams: readonly Name
   const placed = placedDevLead(io, home, (root, entity) => root === main.root && entity === main.entity);
   if (placed === null) return fail('could not prove the main lead on its recorded pane');
   const mode = machineLocalFast(home) ?? devModeState(io, { home, root: main.root, team: loaded.team, now });
-  if (!mode.on) return fail('development mode is off for the entity main team');
+  const generalGranted = entityHasGeneralGrant(home, main.entity, 'forget', now);
+  if (!mode.on && !generalGranted) return fail('development mode is off and no general grant covers forget for the entity main team');
   for (const team of teams) {
     if (team.root === main.root || (team.project === team.entity && team.entity !== null)) {
       return fail(`${team.project}: an entity main team is outside this retirement scope`);
@@ -245,17 +284,9 @@ function staleOrchestrator(io: Io, home: string, now: Date, teams: readonly Name
       if (team.entity !== main.entity) return fail(`${team.project}: its declared entity differs from the main team’s entity`);
       continue;
     }
-    // Old entries predate entity registration. The canonical checkout must be
-    // a strict descendant of the proven main team's checkout.
-    let inside = false;
-    try {
-      const root = realpathSync(main.root);
-      const target = realpathSync(team.root);
-      const path = relative(root, target);
-      inside = root === main.root && target === team.root
-        && path !== '' && path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path);
-    } catch { /* An unreadable checkout proves no containment. */ }
-    if (!inside) return fail(`${team.project}: an entity-less team must be inside the main team’s checkout`);
+    if (!teamInsideEntityMain(team, main)) {
+      return fail(`${team.project}: an entity-less team must be inside the main team’s checkout`);
+    }
   }
   return { ok: true, caller: placed.caller };
 }
@@ -333,6 +364,13 @@ function resolveKeys(home: string, keys: string[]): { ok: true; teams: NamedTeam
     let found;
     try {
       found = findTeams(home, key);
+      if (found.length === 0 && (isAbsolute(key) || key.includes(sep))) {
+        let canonical: string | null = null;
+        try { canonical = realpathSync(key); } catch { /* path may no longer exist on disk */ }
+        found = Object.entries(readTeams(home))
+          .filter(([, record]) => record.root === key || (canonical !== null && record.root === canonical))
+          .map(([id, record]) => ({ ...record, id }));
+      }
     } catch (error) {
       return { ok: false, key, why: `the team registry cannot be read: ${error instanceof Error ? error.message : String(error)}` };
     }
