@@ -17,6 +17,26 @@ type GateLog = Record<GateField, RegExp> & { marker: string };
 type Lab = { models: string[] };
 type Reviewer = { address: string; lab: string };
 type Lane = { reviewers: number; firstVerdictMinutes: number };
+export type LaneSelectorConfig =
+  | { disabled: true }
+  | {
+      command: string[];
+      env?: Record<string, string>;
+      laneEnv?: Partial<Record<'fast' | 'core', Record<string, string>>>;
+      changedFilesEnv?: string;
+      changedFilesMode?: 'file' | 'names';
+      commandTemplate?: string;
+      timeoutMs?: number;
+    };
+export type LanePickSelector = (input: {
+  next: string;
+  head: string;
+  lane: keyof LaneRules['lanes'];
+  baseRef: string;
+}) => Promise<
+  | { ok: true; picks: string[]; exactCommands?: boolean }
+  | { ok: false; problem: string }
+>;
 export type LaneRules = {
   repository: string;
   bases: string[];
@@ -26,6 +46,7 @@ export type LaneRules = {
   reviewers: Reviewer[];
   escalation: { lead: string };
   gateLog: GateLog;
+  selector?: LaneSelectorConfig;
 };
 
 type Ask = { address: string; lab: string; at: number };
@@ -43,9 +64,158 @@ function strings(value: unknown): value is string[] {
 function lane(value: Lane | undefined, reviewers: number): boolean {
   return value?.reviewers === reviewers && Number.isSafeInteger(value.firstVerdictMinutes) && value.firstVerdictMinutes > 0;
 }
+const PICK_TOKEN = /^[A-Za-z0-9._:@/-]+$/;
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const MAX_SELECTOR_TIMEOUT_MS = 120_000;
+
+function stringMap(value: unknown): Record<string, string> | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (!ENV_NAME.test(k) || typeof v !== 'string') return null;
+    out[k] = v;
+  }
+  return out;
+}
+
+function parseSelectorConfig(raw: unknown): LaneSelectorConfig | null | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (obj.disabled === true) {
+    return Object.keys(obj).length === 1 ? { disabled: true } : null;
+  }
+  if (!strings(obj.command)) return null;
+  const out: Extract<LaneSelectorConfig, { command: string[] }> = { command: obj.command };
+  if (obj.env !== undefined) {
+    const env = stringMap(obj.env);
+    if (env === null) return null;
+    out.env = env;
+  }
+  if (obj.laneEnv !== undefined) {
+    if (obj.laneEnv === null || typeof obj.laneEnv !== 'object' || Array.isArray(obj.laneEnv)) return null;
+    const laneEnv: Partial<Record<'fast' | 'core', Record<string, string>>> = {};
+    for (const [k, v] of Object.entries(obj.laneEnv)) {
+      if (k !== 'fast' && k !== 'core') return null;
+      const map = stringMap(v);
+      if (map === null) return null;
+      laneEnv[k] = map;
+    }
+    out.laneEnv = laneEnv;
+  }
+  if (obj.changedFilesEnv !== undefined) {
+    if (typeof obj.changedFilesEnv !== 'string' || !ENV_NAME.test(obj.changedFilesEnv)) return null;
+    out.changedFilesEnv = obj.changedFilesEnv;
+  }
+  if (obj.changedFilesMode !== undefined) {
+    if (obj.changedFilesMode !== 'file' && obj.changedFilesMode !== 'names') return null;
+    out.changedFilesMode = obj.changedFilesMode;
+  }
+  if (obj.commandTemplate !== undefined) {
+    if (typeof obj.commandTemplate !== 'string' || !obj.commandTemplate.includes('{pick}')
+      || obj.commandTemplate.trim() === '' || /[\r\n]/.test(obj.commandTemplate)) return null;
+    out.commandTemplate = obj.commandTemplate;
+  }
+  if (obj.timeoutMs !== undefined) {
+    if (typeof obj.timeoutMs !== 'number' || !Number.isSafeInteger(obj.timeoutMs)
+      || obj.timeoutMs < 1 || obj.timeoutMs > MAX_SELECTOR_TIMEOUT_MS) return null;
+    out.timeoutMs = obj.timeoutMs;
+  }
+  return out;
+}
+
+function normalizeCommand(command: string): string {
+  const trimmed = command.trim().replace(/^`+|`+$/g, '').trim();
+  return trimmed.replace(/\s+/g, ' ');
+}
+
+/** Parses stdout from a project's CI check selector. Supports JSON `{ commands: [...] }` (exact
+ *  expected commands), JSON array / `{ picks|checks }` (check IDs), or newline-separated check
+ *  tokens. Returns null if empty or unparseable (fail closed). */
+export function parseSelectorOutput(stdout: string): { items: string[]; exactCommands: boolean } | null {
+  const trimmed = stdout.trim();
+  if (trimmed === '') return null;
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (Array.isArray(parsed) && parsed.length === 0) {
+        return { items: [], exactCommands: false };
+      }
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const obj = parsed as { commands?: unknown; picks?: unknown; checks?: unknown };
+        if (obj.commands !== undefined) {
+          if (!Array.isArray(obj.commands)) return null;
+          if (obj.commands.length === 0) return { items: [], exactCommands: true };
+          const cmds: string[] = [];
+          for (const item of obj.commands) {
+            if (typeof item !== 'string' || /[\r\n]/.test(item)) return null;
+            const norm = normalizeCommand(item);
+            if (norm === '') return null;
+            cmds.push(norm);
+          }
+          return { items: [...new Set(cmds)], exactCommands: true };
+        }
+        const emptyList = obj.picks ?? obj.checks;
+        if (Array.isArray(emptyList) && emptyList.length === 0) {
+          return { items: [], exactCommands: false };
+        }
+      }
+    } catch { return null; }
+  }
+  const picks = parseSelectorPicks(stdout);
+  return picks === null ? null : { items: picks, exactCommands: false };
+}
+
+/** Parses stdout from a project's CI check selector (JSON array, JSON `{picks|checks}`, or
+ *  newline-separated check tokens). Returns null if empty or unparseable (fail closed). */
+export function parseSelectorPicks(stdout: string): string[] | null {
+  const trimmed = stdout.trim();
+  if (trimmed === '') return null;
+  if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      const list = Array.isArray(parsed)
+        ? parsed
+        : parsed !== null && typeof parsed === 'object'
+          ? ((parsed as { picks?: unknown; checks?: unknown }).picks ?? (parsed as { checks?: unknown }).checks)
+          : null;
+      if (!Array.isArray(list) || list.length === 0) return null;
+      const picks: string[] = [];
+      for (const item of list) {
+        if (typeof item !== 'string') return null;
+        const token = item.trim();
+        if (token === '' || !PICK_TOKEN.test(token)) return null;
+        picks.push(token);
+      }
+      return [...new Set(picks)];
+    } catch { return null; }
+  }
+  const lines = trimmed.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== '');
+  if (lines.length === 0 || !lines.every((line) => PICK_TOKEN.test(line))) return null;
+  return [...new Set(lines)];
+}
+
+const EXACT_RUNNERS = new Set(['bun run', 'bun', 'npm run', 'pnpm run', 'yarn']);
+
+function commandCoversPick(command: string, pick: string, exactCommand: boolean): boolean {
+  const norm = normalizeCommand(command);
+  if (exactCommand) return norm === normalizeCommand(pick);
+  if (norm === pick) return true;
+  for (const runner of EXACT_RUNNERS) {
+    if (norm === `${runner} ${pick}`) return true;
+  }
+  return false;
+}
+
 export function parseLaneRules(text: string): LaneRules | null {
   try {
-    const rules = JSON.parse(text) as Omit<LaneRules, 'gateLog'> & { version: number; gateLog: Record<GateField, string> & { marker: string } };
+    const rules = JSON.parse(text) as Omit<LaneRules, 'gateLog' | 'selector'> & {
+      version: number;
+      gateLog: Record<GateField, string> & { marker: string };
+      selector?: unknown;
+    };
+    const selector = parseSelectorConfig(rules.selector);
+    if (selector === null) return null;
     if (rules.version !== 2 || rules.repository !== MATERIAL_REPOSITORY
       || !strings(rules.bases) || !rules.bases.every((base) => base === 'next' || base === 'main')
       || !strings(rules.corePaths) || !lane(rules.lanes?.fast, 1) || !lane(rules.lanes?.core, 2)
@@ -60,7 +230,8 @@ export function parseLaneRules(text: string): LaneRules | null {
       || !GATE_FIELDS.every((field) => typeof rules.gateLog[field] === 'string' && rules.gateLog[field].startsWith('^')
         && rules.gateLog[field].endsWith('$') && rules.gateLog[field].length < 250)) return null;
     const patterns = Object.fromEntries(GATE_FIELDS.map((field) => [field, new RegExp(rules.gateLog[field])])) as Record<GateField, RegExp>;
-    return { ...rules, gateLog: { ...patterns, marker: rules.gateLog.marker } };
+    const { selector: _rawSelector, ...rest } = rules;
+    return { ...rest, ...(selector === undefined ? {} : { selector }), gateLog: { ...patterns, marker: rules.gateLog.marker } };
   } catch { return null; }
 }
 
@@ -128,10 +299,12 @@ async function details(input: CiGitHub, value: unknown, head: string, rules: Lan
     gateProblem: gate.length === 0 ? 'no eligible gate log for the exact head'
       : `${gate.length} eligible gate logs for the exact head (expected one)`,
   };
-  return { authors, lane, verdictLabs, ...evidence };
+  return { head, baseRef: row.baseRefName!, authors, lane, verdictLabs, ...evidence };
 }
 
-type GateEvidence = { gateBase: string; gateProblem?: never } | { gateBase?: never; gateProblem: string };
+type GateEvidence =
+  | { gateBase: string; passingCommands: string[]; gateProblem?: never }
+  | { gateBase?: never; passingCommands?: never; gateProblem: string };
 
 function gateEvidence(lines: string[], lane: string, rules: LaneRules, authors: ReadonlySet<string | undefined>): GateEvidence {
   const format = rules.gateLog;
@@ -146,6 +319,7 @@ function gateEvidence(lines: string[], lane: string, rules: LaneRules, authors: 
   }
   const bad = rows.findIndex((row) => row === null || (row[3] !== 'pass' && !row[3]?.startsWith('n/a')));
   if (bad !== -1) return { gateProblem: `gate log command row ${bad + 1} ${rows[bad] === null ? 'is malformed' : 'is marked fail'}` };
+  const passingCommands = rows.flatMap((row) => row !== null && row[3] === 'pass' && typeof row[2] === 'string' ? [row[2]] : []);
   const result = lines.filter((line) => line.startsWith('Result:'));
   if (result.length !== 1 || format.result.exec(result[0]!)?.[1] !== 'pass') {
     return { gateProblem: 'the gate log needs exactly one passing Result' };
@@ -158,7 +332,7 @@ function gateEvidence(lines: string[], lane: string, rules: LaneRules, authors: 
   if (!format.signature.test(last) || lab === undefined || !authors.has(lab)) {
     return { gateProblem: 'the gate log needs a signature from an author lab' };
   }
-  return { gateBase: next };
+  return { gateBase: next, passingCommands };
 }
 
 export async function readLanePull(input: CiGitHub, rules: LaneRules, number: number, head: string) {
@@ -167,7 +341,13 @@ export async function readLanePull(input: CiGitHub, rules: LaneRules, number: nu
   try { return await details(input, JSON.parse(read.stdout), head, rules); } catch { return null; }
 }
 
-export async function lanePullProblems(input: CiGitHub, rules: LaneRules, info: Awaited<ReturnType<typeof readLanePull>>, tip: string): Promise<string[]> {
+export async function lanePullProblems(
+  input: CiGitHub,
+  rules: LaneRules,
+  info: Awaited<ReturnType<typeof readLanePull>>,
+  tip: string,
+  selectPicks?: LanePickSelector,
+): Promise<string[]> {
   if (info === null) return ['could not verify an open, non-draft PR at the exact PR head on a configured base'];
   const problems: string[] = [];
   if (info.gateBase === undefined) problems.push(info.gateProblem);
@@ -176,19 +356,45 @@ export async function lanePullProblems(input: CiGitHub, rules: LaneRules, info: 
   if (info.verdictLabs.size < required) {
     problems.push(`the ${info.lane} lane has ${info.verdictLabs.size} of ${required} required cross-lab approvals at the exact head`);
   }
-  if (problems.length > 0 || info.gateBase === undefined || info.gateBase === tip) return problems;
-  const diff = await json(input, ['api', `repos/${rules.repository}/compare/${info.gateBase}...${tip}?per_page=1`]) as {
-    status?: string; merge_base_commit?: { sha: string };
-  } | null;
-  if (diff?.status === undefined || diff.merge_base_commit?.sha === undefined) {
-    return [`could not verify that the gate log's Next ${info.gateBase} is an ancestor of current next ${tip}`];
+  if (problems.length > 0 || info.gateBase === undefined) return problems;
+  if (info.gateBase !== tip) {
+    const diff = await json(input, ['api', `repos/${rules.repository}/compare/${info.gateBase}...${tip}?per_page=1`]) as {
+      status?: string; merge_base_commit?: { sha: string };
+    } | null;
+    if (diff?.status === undefined || diff.merge_base_commit?.sha === undefined) {
+      return [`could not verify that the gate log's Next ${info.gateBase} is an ancestor of current next ${tip}`];
+    }
+    if (diff.status !== 'ahead' || diff.merge_base_commit.sha !== info.gateBase) {
+      return [`the gate log's Next ${info.gateBase} is not an ancestor of current next ${tip}`];
+    }
   }
-  return diff.status === 'ahead' && diff.merge_base_commit.sha === info.gateBase ? []
-    : [`the gate log's Next ${info.gateBase} is not an ancestor of current next ${tip}`];
+  if (rules.selector === undefined) {
+    return ['the CI lane rules configure no pick selector (configure selector or opt out with selector: { disabled: true })'];
+  }
+  if ('disabled' in rules.selector) return [];
+  if (selectPicks === undefined) return ['the CI lane pick selector runner is unavailable'];
+  const selected = await selectPicks({ next: info.gateBase, head: info.head, lane: info.lane, baseRef: info.baseRef });
+  if (!selected.ok) return [selected.problem];
+  if (selected.picks.length === 0) return ['the pick selector picked no checks'];
+  const template = rules.selector.commandTemplate;
+  const exactCommand = selected.exactCommands === true || template !== undefined;
+  const expected = selected.exactCommands === true
+    ? selected.picks
+    : template !== undefined
+      ? selected.picks.map((pick) => normalizeCommand(template.replaceAll('{pick}', pick)))
+      : selected.picks;
+  const missing = expected.filter((item) => !info.passingCommands.some((cmd) => commandCoversPick(cmd, item, exactCommand)));
+  return missing.length === 0 ? [] : [`the gate log is missing passing rows for selector picks: ${missing.join(', ')}`];
 }
 
-export async function lanePullReady(input: CiGitHub, rules: LaneRules, info: Awaited<ReturnType<typeof readLanePull>>, tip: string): Promise<boolean> {
-  return (await lanePullProblems(input, rules, info, tip)).length === 0;
+export async function lanePullReady(
+  input: CiGitHub,
+  rules: LaneRules,
+  info: Awaited<ReturnType<typeof readLanePull>>,
+  tip: string,
+  selectPicks?: LanePickSelector,
+): Promise<boolean> {
+  return (await lanePullProblems(input, rules, info, tip, selectPicks)).length === 0;
 }
 
 function noticeId(key: string): string {
@@ -200,6 +406,7 @@ export type LaneSources = {
   github: CiGitHub;
   available: ReadonlySet<string>;
   operator?: string;
+  selectPicks?: LanePickSelector;
   next: () => Promise<NextVerdict>;
   notify: (address: string, body: string, id: string) => Promise<boolean>;
   measure: (merge: Merge) => Promise<'written' | 'skip' | 'pending'>;
@@ -253,7 +460,7 @@ export async function laneTick(rules: LaneRules, state: LaneState, source: LaneS
       const info = await readLanePull(input, rules, number, head);
       if (info === null) continue;
       const lane = rules.lanes[info.lane];
-      if (tip !== undefined && await lanePullReady(input, rules, info, tip)) {
+      if (tip !== undefined && await lanePullReady(input, rules, info, tip, source.selectPicks)) {
         review.signed = true;
         completed.add(key);
         if (laneCanMerge(state.next) && review.verdict !== 'ready'

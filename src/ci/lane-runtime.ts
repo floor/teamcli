@@ -1,17 +1,29 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 import { runGitHub } from '../commands/git.ts';
 import { machineConfigDir } from '../daemon/paths.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import { agentListAsync } from '../herdr.ts';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from '../host/guarded-fs.ts';
 import { acquireLockAt } from '../launch/seat-lock.ts';
 import { readNoFollow } from '../send/history.ts';
 import { readState, writeAtomic } from '../state.ts';
 import type { CiGitHub, GitHubRun } from './github-read.ts';
-import { lanePullProblems, laneTick, newLaneState, parseLaneRules, readLanePull, type LaneState } from './lane.ts';
+import {
+  lanePullProblems,
+  laneTick,
+  newLaneState,
+  parseLaneRules,
+  parseSelectorOutput,
+  readLanePull,
+  type LanePickSelector,
+  type LaneSelectorConfig,
+  type LaneState,
+} from './lane.ts';
 import { nextHead, readNextVerdict, retainNextStop } from './next-verdict.ts';
 import { CI_WAIT_INTERVAL_MS } from './wait-record.ts';
 import type { CiSend } from './wait.ts';
@@ -58,6 +70,117 @@ function stateOf(path: string, now: number): LaneState | null {
   } catch { return null; }
 }
 
+const DEFAULT_SELECTOR_TIMEOUT_MS = 30_000;
+
+const BASE_REF_NAME = /^[A-Za-z0-9._/-]+$/;
+
+type SelectorExec = (
+  file: string,
+  args: readonly string[],
+  options: { cwd?: string; env?: NodeJS.ProcessEnv; timeout?: number; maxBuffer?: number },
+) => Promise<{ stdout: string; stderr: string }>;
+
+export function makePickSelector(
+  root: string,
+  selector: LaneSelectorConfig | undefined,
+  runExec: SelectorExec = exec,
+): LanePickSelector | undefined {
+  if (selector === undefined || 'disabled' in selector) return undefined;
+  const timeout = selector.timeoutMs ?? DEFAULT_SELECTOR_TIMEOUT_MS;
+  const changedFilesEnv = selector.changedFilesEnv ?? 'CI_CHANGED_FILES';
+  const changedFilesMode = selector.changedFilesMode ?? 'file';
+  return async ({ next, head, lane, baseRef }) => {
+    if (!BASE_REF_NAME.test(baseRef) || baseRef.startsWith('-') || baseRef.includes('..')) {
+      return { ok: false, problem: `invalid PR base branch name for the pick selector` };
+    }
+    let baseSha: string;
+    try {
+      await runExec('git', ['-C', root, 'fetch', '--no-tags', '--quiet', 'origin', baseRef], {
+        timeout,
+        maxBuffer: 256 * 1024,
+      });
+      const resolved = await runExec('git', ['-C', root, 'rev-parse', '--verify', `refs/remotes/origin/${baseRef}^{commit}`], {
+        timeout,
+        maxBuffer: 64 * 1024,
+      });
+      baseSha = resolved.stdout.trim();
+      if (!/^[0-9a-f]{40}$/.test(baseSha)) {
+        return { ok: false, problem: `could not resolve PR base branch ${baseRef} for the pick selector` };
+      }
+    } catch {
+      return { ok: false, problem: `could not fetch PR base branch ${baseRef} for the pick selector` };
+    }
+    let changedFiles: string;
+    try {
+      const diff = await runExec('git', ['-C', root, 'diff', '--name-only', `${next}...${head}`], {
+        timeout,
+        maxBuffer: 512 * 1024,
+      });
+      changedFiles = diff.stdout.trim();
+    } catch {
+      return { ok: false, problem: `could not compute changed files for ${next}...${head} in the project checkout` };
+    }
+    if (changedFiles === '') {
+      return { ok: false, problem: `the diff between Next ${next} and Head ${head} is empty` };
+    }
+    const baseLabel = `${baseRef}@${baseSha.slice(0, 7)}`;
+    const cmdLabel = selector.command.join(' ');
+    let tempDir: string | undefined;
+    try {
+      tempDir = mkdtempSync(join(tmpdir(), 'ci-lane-base-'));
+      const baseDir = join(tempDir, 'base');
+      mkdirSync(baseDir, { mode: 0o700 });
+      const tarPath = join(tempDir, 'base.tar');
+      try {
+        await runExec('git', ['-C', root, 'archive', '--format=tar', '-o', tarPath, baseSha], {
+          timeout,
+          maxBuffer: 256 * 1024,
+        });
+        await runExec('tar', ['-xf', tarPath, '-C', baseDir], {
+          timeout,
+          maxBuffer: 256 * 1024,
+        });
+        rmSync(tarPath, { force: true });
+      } catch {
+        return { ok: false, problem: `could not materialize PR base tip ${baseSha.slice(0, 12)} for the pick selector` };
+      }
+      let envValue = changedFiles;
+      if (changedFilesMode === 'file') {
+        const filePath = join(tempDir, 'changed-files.txt');
+        writeFileSync(filePath, `${changedFiles}\n`, { mode: 0o600 });
+        envValue = filePath;
+      }
+      const [file, ...args] = selector.command;
+      const run = await runExec(file!, args, {
+        cwd: baseDir,
+        env: {
+          ...process.env,
+          ...selector.env,
+          ...selector.laneEnv?.[lane],
+          [changedFilesEnv]: envValue,
+        },
+        timeout,
+        maxBuffer: 256 * 1024,
+      });
+      const parsed = parseSelectorOutput(run.stdout);
+      if (parsed === null) {
+        return { ok: false, problem: `the pick selector printed nothing parseable at ${baseLabel}: ${cmdLabel}` };
+      }
+      return { ok: true, picks: parsed.items, exactCommands: parsed.exactCommands };
+    } catch (error) {
+      const err = error as { killed?: boolean; code?: unknown; signal?: unknown };
+      if (err.killed === true || err.code === 'ETIMEDOUT') {
+        return { ok: false, problem: `the pick selector timed out after ${timeout} ms at ${baseLabel}: ${cmdLabel}` };
+      }
+      return { ok: false, problem: `the pick selector failed to run at ${baseLabel}: ${cmdLabel}` };
+    } finally {
+      if (tempDir !== undefined) {
+        try { rmSync(tempDir, { recursive: true, force: true }); } catch { /* best-effort cleanup */ }
+      }
+    }
+  };
+}
+
 /** The merge command consults the same nightly stop and exact-head evidence as the watch. */
 export async function ciLaneMergeGate(input: CiGitHub & { pr: number; head: string }): Promise<string | null> {
   const dir = machineConfigDir(input.home);
@@ -79,7 +202,7 @@ export async function ciLaneMergeGate(input: CiGitHub & { pr: number; head: stri
   const tip = nextHead(branch);
   if (tip === undefined) return 'the current next status could not be read';
   const evidence = await readLanePull(query, rules, input.pr, input.head);
-  const problems = await lanePullProblems(query, rules, evidence, tip);
+  const problems = await lanePullProblems(query, rules, evidence, tip, makePickSelector(root, rules.selector));
   return problems.length === 0 ? null : problems.join('. ');
 }
 
@@ -167,6 +290,7 @@ export async function ciLaneBeat(input: {
     await laneTick(rules, state, {
       github: query, available, save,
       ...(destination(operator) === undefined ? {} : { operator }),
+      selectPicks: makePickSelector(root, rules.selector),
       next: () => readNextVerdict(query, rules.repository),
       notify: async (address, body, id) => {
         const seat = destination(address);
