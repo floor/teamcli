@@ -49,13 +49,13 @@ export const USAGE = `Usage: team remote-main allow --entity <entity> --seat <ad
        team remote-main allow --entity <entity> --seat <address> --from-machine <name> --approval <request-id> [--lead-key <sha256>] [--local-lead-key <sha256>] [--json]
        team remote-main show --entity <entity> [--json]
        team remote-main revoke --entity <entity> [--json]
-       team remote-main send <address> [<message>] --entity <entity> --as <address> --from-machine <name> [--stdin] [--subject <text>] [--json]
+       team remote-main send <address> [<message>] --entity <entity> --as <address> --from-machine <name> [--stdin] [--subject <text>] [--dry-run] [--json]
        team remote-main reply <id> [<message>] --entity <entity> --as <address> --from-machine <name> [--stdin] [--json]
        team remote-main export --entity <entity> --as <address> --from-machine <name> [--json]
        team remote-main ack <id...> --entity <entity> --as <address> --from-machine <name> [--json]
        team remote-main daemon-refresh --entity <entity> --as <address> --from-machine <name> [--dry-run] [--json]
        team remote-main project-join --entity <entity> --as <address> --from-machine <name> --team <team> --project <project> [--dry-run] [--json]
-       team remote-main seat-restart --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> [--abandon] [--dry-run] [--json]
+       team remote-main seat-restart --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> [--dry-run] [--json]
        team remote-main send <address> --entity <entity> --as <address> --from-machine <name> --lead --stdin
        team remote-main export --entity <entity> --as <address> --from-machine <name> --lead
        team remote-main ack <id...> --entity <entity> --as <address> --from-machine <name> --lead
@@ -142,7 +142,7 @@ export async function runRemoteMain(argv: string[], rawIo: Io, sources: RemoteMa
 export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainSources = {}): number | Promise<number> {
   const io = cleanedIo(rawIo);
   const json = hasJsonFlag(argv);
-  const args = readArgs(argv, ['entity', 'seat', 'from-machine', 'as', 'for', 'approval', 'reason', 'subject', 'lead-key', 'local-lead-key', 'source-uid', 'private-key', 'team', 'project'], ['json', 'request', 'stdin', 'lead', 'dry-run', 'abandon']);
+  const args = readArgs(argv, ['entity', 'seat', 'from-machine', 'as', 'for', 'approval', 'reason', 'subject', 'lead-key', 'local-lead-key', 'source-uid', 'private-key', 'team', 'project'], ['json', 'request', 'stdin', 'lead', 'dry-run']);
   if (args.error) return invocation(io, json, args.error);
   const verb = args.rest[0];
   const words = args.rest.slice(1);
@@ -277,8 +277,7 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
   }
 
   if (verb !== 'send' && verb !== 'reply' && verb !== 'export' && verb !== 'ack' && verb !== 'daemon-refresh' && verb !== 'project-join' && verb !== 'seat-restart') return invocation(io, json, `unknown verb "${plainLine(verb)}"`);
-  if (args.flags.has('dry-run') && verb !== 'daemon-refresh' && verb !== 'project-join' && verb !== 'seat-restart') return invocation(io, json, '--dry-run is accepted only by daemon-refresh, project-join or seat-restart');
-  if (args.flags.has('abandon') && verb !== 'seat-restart') return invocation(io, json, '--abandon is accepted only by seat-restart');
+  if (args.flags.has('dry-run') && verb !== 'send' && verb !== 'daemon-refresh' && verb !== 'project-join' && verb !== 'seat-restart') return invocation(io, json, '--dry-run is accepted only by send, daemon-refresh, project-join or seat-restart');
   if (args.values.team !== undefined && verb !== 'project-join' && verb !== 'seat-restart') return invocation(io, json, '--team is accepted only by project-join or seat-restart');
   if (args.values.project !== undefined && verb !== 'project-join') return invocation(io, json, '--project is accepted only by project-join');
   if (args.values.seat !== undefined && verb !== 'seat-restart') return invocation(io, json, '--seat is accepted only by allow or seat-restart');
@@ -425,7 +424,6 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
     }
     const targetTeam = mine[0]!;
     return runRemoteSeatRestart(rawIo, sources, home, targetTeam.root, seatName, {
-      abandon: args.flags.has('abandon'),
       dryRun: args.flags.has('dry-run'),
       json,
     });
@@ -475,7 +473,7 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
     return refused(io, json, `${spec}: team ${team.project} is not in project ${forOrigin.team}; nothing was sent`);
   }
   return runRemoteSend(rawIo, sources, home, { entity, claim: admitted.claim, ...(forOrigin === null ? {} : { origin: forOrigin }), recheck: () => admitRemoteMain(rawIo, home, ask, store, now()) }, team.root,
-    [address.seat, body, ...(subject === undefined ? [] : ['--subject', subject]), ...(json ? ['--json'] : [])]);
+    [address.seat, body, ...(subject === undefined ? [] : ['--subject', subject]), ...(args.flags.has('dry-run') ? ['--dry-run'] : []), ...(json ? ['--json'] : [])]);
 }
 
 async function serveLeadSigner(io: Io, sourceUid: number, key: string): Promise<number> {
@@ -572,11 +570,10 @@ async function runRemoteSeatRestart(
   home: string,
   root: string,
   seatName: string,
-  options: { abandon: boolean; dryRun: boolean; json: boolean },
+  options: { dryRun: boolean; json: boolean },
 ): Promise<number> {
   const argv = [
     seatName,
-    ...(options.abandon ? ['--abandon'] : []),
     ...(options.dryRun ? ['--dry-run'] : []),
     ...(options.json ? ['--json'] : []),
   ];

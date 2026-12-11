@@ -163,7 +163,7 @@ import { declaredSeatFolders, teamSeatOrphans, teamPlaces } from '../launch/orph
 import { writeSelfRestartRequest } from '../launch/self-restart.ts';
 
 export const USAGE = `Usage: team restart <seat> [--abandon] [--fresh] [--resume <cli-session-id>] [--resolve-launch] [--dry-run] [--session <name>] [--file <path>] [--json]
-       team restart <seat>@<team> --machine <node> [--abandon] [--dry-run] [--json]
+       team restart <seat>@<team> --machine <node> [--dry-run] [--json]
        team restart <seat> --client <grant-file> --key <client-key> [--team <team>] [--dry-run] [--json]
        team restart <own-seat> --self
 
@@ -432,8 +432,10 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
   if (args.values.machine !== undefined) {
     const machineNode = args.values.machine;
     if (args.values.file !== undefined || args.values.session !== undefined || args.values.client !== undefined
-      || args.values.key !== undefined || pinnedResume !== undefined || fresh || args.flags.has('resolve-launch') || self) {
-      return usage(out, json, '--machine accepts only <seat>@<team> (or <seat> --team <team>), --abandon, --dry-run and --json');
+      || args.values.key !== undefined || pinnedResume !== undefined || abandon || fresh || args.flags.has('resolve-launch') || self) {
+      return usage(out, json, abandon
+        ? '--abandon is owner-only and cannot be used with --machine'
+        : '--machine accepts only <seat>@<team> (or <seat> --team <team>), --dry-run and --json');
     }
     const remoteTeam = address !== null && address.kind === 'at' ? address.scope : args.values.team;
     if (address !== null && args.values.team !== undefined) {
@@ -476,7 +478,6 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
       '--from-machine', main.machine,
       '--team', remoteTeam,
       '--seat', name,
-      ...(abandon ? ['--abandon'] : []),
       ...(dry ? ['--dry-run'] : []),
       ...(json ? ['--json'] : []),
     ];

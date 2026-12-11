@@ -1889,9 +1889,10 @@ async function runSendWithSnapshot(argv: string[], io: Io, host: SendHost, repor
   if (internalCallerOf(host) === null) {
     const unsupported = file !== undefined || brief !== undefined ? 'a send across machines carries the message on its own line only (no --file or --brief)'
       : wait ? 'a send across machines does not wait for the answer (no --wait); the answer comes back through the alarm pull'
-        : args.flags.has('dry-run') ? 'a send across machines has no dry run' : null;
+        : null;
     const crossed = await crossMachineSend({
       io, home: host.home, now: host.now(), spec: seatName, words, json,
+      dryRun: args.flags.has('dry-run'),
       ...(args.values.subject === undefined ? {} : { subject: args.values.subject }),
       unsupported,
       ...(host.ownerSeatStore === undefined ? {} : { ownerSeatStore: host.ownerSeatStore }),

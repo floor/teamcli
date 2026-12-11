@@ -201,12 +201,13 @@ export function remoteRouteOf(home: string, io: Pick<Io, 'cwd' | 'env' | 'stdinI
 }
 
 /** The arguments of a remote send, as the other machine's `team remote-main send` reads them. */
-export function remoteSendArgs(main: PlacedMain, spec: string, options: { subject?: string; json: boolean }): string[] {
+export function remoteSendArgs(main: PlacedMain, spec: string, options: { subject?: string; dryRun?: boolean; json: boolean }): string[] {
   return [
     'send', spec, '--entity', main.entity, '--as', `${main.seat}@${main.team}`, '--from-machine', main.machine,
     ...(main.origin === undefined ? [] : ['--for', `${main.origin.seat}@${main.origin.team}`]),
     '--stdin',
     ...(options.subject === undefined || options.subject === '' ? [] : ['--subject', options.subject]),
+    ...(options.dryRun === true ? ['--dry-run'] : []),
     ...(options.json ? ['--json'] : []),
   ];
 }

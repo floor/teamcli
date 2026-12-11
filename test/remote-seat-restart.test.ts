@@ -12,8 +12,10 @@ import { approveOwnerAction } from '../src/client/owner-action.ts';
 import { defaultMachineName } from '../src/client/owner-pin.ts';
 import { runRemoteMain } from '../src/commands/remote-main.ts';
 import { realSources as realRestartSources, runRestart } from '../src/commands/restart.ts';
+import { runSend, type SendHost } from '../src/commands/send.ts';
 import { resolveLobby } from '../src/lobby/gate.ts';
 import { writePolicySet } from '../src/policy/sources.ts';
+import { writeRemoteTeams } from '../src/remote-main/route.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { emptySession, updateState } from '../src/state.ts';
 import { testIo, type TestIo } from './helpers.ts';
@@ -130,13 +132,23 @@ describe('remote seat restart', () => {
     const okIo = sshIo(srv.home);
     expect(
       await runRemoteMain(
-        ['seat-restart', '--entity', 'acme', '--as', 'chief@acme', '--from-machine', MAC, '--team', 'widgets-opt', '--seat', 'orchestrator', '--abandon'],
+        ['seat-restart', '--entity', 'acme', '--as', 'chief@acme', '--from-machine', MAC, '--team', 'widgets-opt', '--seat', 'orchestrator', '--dry-run'],
         okIo,
         { home: srv.home, now: () => NOW, ownerSeatStore: srv.store, restartRunner },
       ),
       okIo.err,
     ).toBe(0);
-    expect(restarted).toEqual([{ argv: ['orchestrator', '--abandon'], cwd: srv.teamRoot }]);
+    expect(restarted).toEqual([{ argv: ['orchestrator', '--dry-run'], cwd: srv.teamRoot }]);
+
+    // 1b. --abandon is owner-only -> refused (exit 2), restartRunner not called
+    const abandonIo = sshIo(srv.home);
+    expect(
+      await runRemoteMain(
+        ['seat-restart', '--entity', 'acme', '--as', 'chief@acme', '--from-machine', MAC, '--team', 'widgets-opt', '--seat', 'orchestrator', '--abandon'],
+        abandonIo,
+        { home: srv.home, now: () => NOW, ownerSeatStore: srv.store, restartRunner },
+      ),
+    ).toBe(2);
 
     // 2. --for origin -> refused (exit 2)
     const forIo = sshIo(srv.home);
@@ -206,14 +218,21 @@ describe('remote seat restart', () => {
     // Entity main -> runs over ssh with exact seat-restart argv
     const mainIo = testIo(mainRoot, { kind: 'seat', name: 'chief', pane: 'pane-chief', session: 'acme' });
     expect(
-      await runRestart(['orchestrator@widgets-opt', '--machine', 'server', '--abandon'], mainIo, restartSources),
+      await runRestart(['orchestrator@widgets-opt', '--machine', 'server', '--dry-run'], mainIo, restartSources),
       mainIo.err,
     ).toBe(0);
     expect(calls).toHaveLength(1);
     expect(calls[0]!.target).toBe('acme@server');
     expect(calls[0]!.args).toEqual([
-      'seat-restart', '--entity', 'acme', '--as', 'chief@acme', '--from-machine', MAC, '--team', 'widgets-opt', '--seat', 'orchestrator', '--abandon',
+      'seat-restart', '--entity', 'acme', '--as', 'chief@acme', '--from-machine', MAC, '--team', 'widgets-opt', '--seat', 'orchestrator', '--dry-run',
     ]);
+
+    // --abandon is owner-only -> refused on Mac --machine path too (exit 2), ssh never called
+    const abandonMacIo = testIo(mainRoot, { kind: 'seat', name: 'chief', pane: 'pane-chief', session: 'acme' });
+    expect(
+      await runRestart(['orchestrator@widgets-opt', '--machine', 'server', '--abandon'], abandonMacIo, restartSources),
+    ).toBe(2);
+    expect(calls).toHaveLength(1);
 
     // Project grand orchestrator -> refused
     const grandIo = testIo(grandRoot, { kind: 'seat', name: 'grand', pane: 'pane-grand', session: 'widgets' });
@@ -228,5 +247,57 @@ describe('remote seat restart', () => {
       await runRestart(['orchestrator@widgets-opt', '--machine', 'server'], helperIo, restartSources),
     ).toBe(1);
     expect(calls).toHaveLength(1);
+  });
+
+  test('remote send with --dry-run forwards over ssh and returns server-side route and per-leg skip reasons', async () => {
+    const srv = await setupServer();
+    const macDir = tempDir('rsr-dry-mac-');
+    const macHome = join(macDir, 'home');
+    mkdirSync(macHome, { recursive: true });
+    const mainRoot = makeTeam(macDir, macHome, 'acme', ['chief']);
+    const wrote = writePolicySet(macHome, { level: 'entity', target: 'acme', name: 'alarm-sources', value: 'server=acme@server' }, { now: NOW });
+    if (!wrote.ok) throw new Error(wrote.why);
+    writeRemoteTeams(macHome, 'server', 'acme', ['widgets-opt'], NOW.toISOString());
+
+    const forwarded: Array<{ target: string; args: readonly string[]; stdin: string }> = [];
+    const serverDryRunOut = { stdout: '', stderr: '', code: 0 };
+
+    // 1. Server side `remote-main send ... --dry-run --json` runs server send dry-run and returns route + skip reasons
+    const srvIo = sshIo(srv.home);
+    srvIo.stdin = () => 'probe';
+    const srvCode = await runRemoteMain(
+      ['send', 'orchestrator@widgets-opt', '--entity', 'acme', '--as', 'chief@acme', '--from-machine', MAC, '--stdin', '--dry-run', '--json'],
+      srvIo,
+      { home: srv.home, now: () => NOW, ownerSeatStore: srv.store },
+    );
+    expect(srvCode, srvIo.err).toBe(0);
+    const parsed = JSON.parse(srvIo.out) as {
+      dry_run?: boolean;
+      delivery?: Array<{ leg?: string; outcome?: string; reason?: string }>;
+    };
+    expect(parsed.dry_run).toBe(true);
+    expect(Array.isArray(parsed.delivery)).toBe(true);
+    expect(parsed.delivery!.length).toBeGreaterThan(0);
+    expect(parsed.delivery!.some((entry) => typeof entry.reason === 'string' && entry.reason.length > 0)).toBe(true);
+    serverDryRunOut.stdout = srvIo.out;
+    serverDryRunOut.stderr = srvIo.err;
+    serverDryRunOut.code = srvCode;
+
+    // 2. Mac side `team send orchestrator@widgets-opt probe --dry-run --json` forwards `--dry-run` over ssh
+    const macIo = testIo(mainRoot, { kind: 'seat', name: 'chief', pane: 'pane-chief', session: 'acme' });
+    const macHost = {
+      home: macHome,
+      now: () => NOW,
+      remoteRun: (target: string, args: readonly string[], stdin: string) => {
+        forwarded.push({ target, args, stdin });
+        return { ok: true as const, code: serverDryRunOut.code, stdout: serverDryRunOut.stdout, stderr: serverDryRunOut.stderr };
+      },
+    } as unknown as SendHost;
+    const macCode = await runSend(['orchestrator@widgets-opt', 'probe', '--dry-run', '--json'], macIo, macHost);
+    expect(macCode, macIo.err).toBe(0);
+    expect(forwarded).toHaveLength(1);
+    expect(forwarded[0]!.args).toContain('--dry-run');
+    expect(forwarded[0]!.args).toContain('--json');
+    expect(JSON.parse(macIo.out)).toMatchObject({ dry_run: true });
   });
 });
