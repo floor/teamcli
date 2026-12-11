@@ -29,6 +29,7 @@ import {
   displayPath,
   hasJsonFlag,
   pluralCount,
+  refuse,
   renderFinding,
   renderTable,
   SEVERITY_LABELS,
@@ -37,6 +38,9 @@ import {
   writeJsonError,
   type SeverityLevel,
 } from '../output/index.ts';
+import { resolveAlarmSources } from '../policy/alarm-sources.ts';
+import { placedEntityMain, realRemoteMainRun, reportRemote, type RemoteMainRun } from '../remote-main/route.ts';
+import { parseSpec } from '../send/resolve.ts';
 import { hostedCommit } from '../host/request-scope.ts';
 
 export const USAGE = `Usage: team mcp status [--json]
@@ -170,6 +174,8 @@ export interface PathStat {
 export interface McpSources {
   /** Setup uses only these injected config/registration seams, never status probes. */
   setup?: McpSetupSources;
+  /** Injected for tests: the ssh runner for `team mcp setup <seat>@<team> --machine <node>`. */
+  remoteRun?: RemoteMainRun;
   home(): string;
   helperRoot(): string;
   now(): Date;
@@ -1141,13 +1147,69 @@ async function serveInbox(options: ServeOptions, io: Io): Promise<number> {
   }
 }
 
-export async function runMcp(argv: string[], io: Io, sources: McpSources = realSources): Promise<number> {
+export async function runMcp(argv: string[], io: Io, sources: McpSources | { home: string; now?: () => Date; remoteRun?: RemoteMainRun } = realSources): Promise<number> {
+  const json = hasJsonFlag(argv);
+  if (argv[0] === 'setup' && (argv.includes('--machine') || argv.some((arg) => arg.startsWith('--machine=')))) {
+    const args = readArgs(argv.slice(1), ['machine', 'team'], ['dry-run', 'json']);
+    if (args.error || args.rest.length !== 1) {
+      const why = args.error ?? 'remote setup needs <seat>@<team> --machine <node>';
+      if (json) writeJsonError(io, 'mcp.invocation', why, null);
+      else io.stderr(`team mcp: ${why}\n\n${USAGE}`);
+      return 2;
+    }
+    const spec = args.rest[0]!;
+    const parsed = spec.includes('@') ? parseSpec(spec) : null;
+    if (parsed !== null && ('error' in parsed || parsed.kind !== 'at' || parsed.target === '')) {
+      const why = `${plainLine(spec)}: address another team's seat as <seat>@<team>`;
+      if (json) writeJsonError(io, 'mcp.invocation', why, null);
+      else io.stderr(`team mcp: ${why}\n\n${USAGE}`);
+      return 2;
+    }
+    const seatName = parsed !== null && parsed.kind === 'at' ? parsed.target : spec;
+    const teamName = parsed !== null && parsed.kind === 'at' ? parsed.scope : args.values.team;
+    const machine = args.values.machine;
+    if (machine === undefined || teamName === undefined || teamName.trim() === '') {
+      const why = '--machine requires <seat>@<team> (or --team <team>)';
+      if (json) writeJsonError(io, 'mcp.invocation', why, null);
+      else io.stderr(`team mcp: ${why}\n\n${USAGE}`);
+      return 2;
+    }
+    const home = typeof sources.home === 'function' ? sources.home() : sources.home;
+    const now = sources.now ? sources.now() : new Date();
+    const main = placedEntityMain(home, io);
+    if (main === null) {
+      refuse(io, json, 'mcp', { id: 'mcp.refused', message: 'only the placed entity main orchestrator can set up a channel pair on another machine', repair: null });
+      return 1;
+    }
+    const resolved = resolveAlarmSources(home, main.entity, now);
+    if (!resolved.ok) {
+      refuse(io, json, 'mcp', { id: 'mcp.refused', message: resolved.why, repair: null });
+      return 1;
+    }
+    const found = resolved.nodes.find((one) => one.node === machine);
+    if (found === undefined) {
+      refuse(io, json, 'mcp', { id: 'mcp.refused', message: `machine "${plainLine(machine)}" is not listed in alarm-sources for entity ${main.entity}`, repair: null });
+      return 1;
+    }
+    const remoteArgs = [
+      'channel-setup',
+      '--entity', main.entity,
+      '--as', `${main.seat}@${main.team}`,
+      '--from-machine', main.machine,
+      '--team', teamName,
+      '--seat', seatName,
+      ...(args.flags.has('dry-run') ? ['--dry-run'] : []),
+      ...(json ? ['--json'] : []),
+    ];
+    const ran = (sources.remoteRun ?? realRemoteMainRun)(found.target, remoteArgs, '');
+    return reportRemote(io, 'mcp', found.node, ran);
+  }
+  const fullSources = sources as McpSources;
   const args = readArgs(argv, ['seat', 'session', 'file', 'epoch'], ['json', 'off', 'dry-run']);
   // Raw argv, before the parser: `--nope --json` and `--json=1` must still answer with the
   // structured error document, and the parser errors before its flag set sees them.
-  const json = hasJsonFlag(argv);
   const sub = args.rest[0];
-  if (sub === 'setup') return runMcpSetup({ ...args, rest: args.rest.slice(1) }, json, io, sources.home(), sources.setup);
+  if (sub === 'setup') return runMcpSetup({ ...args, rest: args.rest.slice(1) }, json, io, fullSources.home(), fullSources.setup);
   const fail = (message: string): number => {
     if (json) {
       writeJsonError(io, 'mcp.invocation', message, null);
@@ -1181,8 +1243,8 @@ export async function runMcp(argv: string[], io: Io, sources: McpSources = realS
     return fail(sub === undefined ? 'a subcommand is required: status, doctor, setup or serve' : `unknown subcommand ${JSON.stringify(sub)}`);
   }
   if (args.rest.length > 1) return fail(`unexpected ${JSON.stringify(args.rest[1] as string)}`);
-  if (sub === 'status') return runMcpStatus(io, json, sources);
-  return runMcpDoctor(io, json, sources);
+  if (sub === 'status') return runMcpStatus(io, json, fullSources);
+  return runMcpDoctor(io, json, fullSources);
 }
 
 export const mcp: Command = (argv, io) => runMcp(argv, io, realSources);

@@ -662,6 +662,14 @@ function buildGates(): Record<string, Gate> {
       kind: 'any-caller',
       why: 'admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin); restarts a seat of a team of its entity on this machine',
     },
+    'remote-main:seat-swap': {
+      kind: 'any-caller',
+      why: 'admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin); swaps a seat of a team of its entity onto a shipped launcher or recipe',
+    },
+    'remote-main:channel-setup': {
+      kind: 'any-caller',
+      why: 'admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin); writes the project channel pair (.mcp.json and .claude/settings.local.json) for a Claude channel seat',
+    },
     'projects:join': {
       kind: 'any-caller',
       why: 'only the placed entity main orchestrator runs it, forwarding `team remote-main project-join` over ssh to a machine listed in the entity\'s alarm-sources policy',
