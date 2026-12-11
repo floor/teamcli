@@ -89,6 +89,44 @@ export function isGrokPrivacyNotice(screen: Screen): boolean {
   return screen.kind === 'vendor notice' && screen.reason === 'Grok coding data';
 }
 
+const ANSI_STRIP = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
+
+const CLAUDE_BACKGROUND_FOOTER = [
+  // Captured in claude-code/2.1.319/idle.txt (`· ← 1 agent`) and 2.1.326/idle.txt (`· ← 2 agents`).
+  /·\s*←\s*[1-9][0-9]*\s+agents?\b/,
+  // Captured in claude-code/2.1.333/mail-queued.txt (`esc to interrupt · ← for agents`).
+  /\besc to interrupt\b/i,
+  // Claude Code background shell / task / local-agent footer counts.
+  /\b[1-9][0-9]*\s+(?:background\s+)?(?:tasks?|shells?|local\s+agents?|bash(?:es)?)\b/i,
+];
+
+const GEMINI_BACKGROUND_FOOTER = [
+  // Captured in antigravity/background-tasks-idle.txt (`? for shortcuts     auto · Gemini 4 Argon · high · 2 task(s) · /tasks`).
+  /\b[1-9][0-9]*\s+task\(s\)\s+·\s+\/tasks\b/,
+];
+
+/** Whether a pane's bottom footer (last 4 non-empty lines) shows active background tasks,
+ *  agents, shells, or timers. Screen classification stays `idle` so typed-wake and stop-guard
+ *  continue to work, while seat-notice treats the seat as working. */
+export function hasBackgroundWork(cli: string, rawScreen: string | undefined): boolean {
+  if (rawScreen === undefined || rawScreen === '') return false;
+  const patterns =
+    cli === 'claude-code'
+      ? CLAUDE_BACKGROUND_FOOTER
+      : cli === 'antigravity' || cli === 'gemini'
+        ? GEMINI_BACKGROUND_FOOTER
+        : null;
+  if (patterns === null) return false;
+  const footerLines = rawScreen
+    .replace(/\r\n/g, '\n')
+    .replace(ANSI_STRIP, '')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .slice(-4);
+  return footerLines.some((line) => patterns.some((re) => re.test(line)));
+}
+
 function load(name: string): ScreenData {
   const data = loadScreen(readFileSync(new URL(`../profiles/${name}.yaml`, import.meta.url), 'utf8'), undefined, `${name}.yaml`);
   // loadScreen freezes its object. The quota patterns ride on a new frozen object, so the

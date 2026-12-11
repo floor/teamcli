@@ -128,6 +128,8 @@ export type SeatObservation = {
   machineRestarted?: true;
   quiet: boolean;
   working: boolean;
+  /** True when the pane footer shows active background tasks, agents, shells, or timers. */
+  backgroundWork?: boolean;
   prompt: boolean;
   // The orchestrator and the operator: the leads, which are reported on but not counted idle.
   lead: boolean;
