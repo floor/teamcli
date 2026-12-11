@@ -46,7 +46,7 @@ function makeIo(cwd: string, home: string, caller: Caller): Io & { out: string; 
   return rec;
 }
 
-function makeWorld(opts: { withGeneralGrant?: boolean; targetActivity?: string; targetEntity?: string | null; targetOutside?: boolean } = {}) {
+function makeWorld(opts: { withGeneralGrant?: boolean; targetActivity?: string; targetEntity?: string | null; targetOutside?: boolean; noRemote?: boolean } = {}) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'entity-forget-')));
   dirs.push(base);
   const home = join(base, 'home');
@@ -159,10 +159,12 @@ seats:
   writeFileSync(join(targetRoot, '.gitignore'), '.agents/team.state.json\n.agents/team.log\n');
   execFileSync('git', ['add', '.gitignore', '.agents/team.yaml'], { cwd: targetRoot });
   execFileSync('git', ['commit', '-q', '-m', 'add team config'], { cwd: targetRoot });
-  const bareOrigin = join(base, 'origin.git');
-  execFileSync('git', ['init', '-q', '--bare', bareOrigin]);
-  execFileSync('git', ['remote', 'add', 'origin', bareOrigin], { cwd: targetRoot });
-  execFileSync('git', ['push', '-q', '-u', 'origin', 'main'], { cwd: targetRoot });
+  if (opts.noRemote !== true) {
+    const bareOrigin = join(base, 'origin.git');
+    execFileSync('git', ['init', '-q', '--bare', bareOrigin]);
+    execFileSync('git', ['remote', 'add', 'origin', bareOrigin], { cwd: targetRoot });
+    execFileSync('git', ['push', '-q', '-u', 'origin', 'main'], { cwd: targetRoot });
+  }
   const ts = opts.targetActivity ?? OLD;
   const targetId = teamIdOf(targetRoot);
   upsertTeam(home, targetId, {
@@ -295,6 +297,78 @@ describe('entity main forgets inactive test teams and stops unlaunched test worl
     expect(stoppedSessions).toEqual([]);
 
     // Real down closes the session via adapter stopSession, with zero typing
+    const realIo = makeIo(w.mainRoot, w.home, w.mainCaller);
+    const realCode = await runDown(['--team', 'test-world'], realIo, sources);
+    expect(realCode, `${realIo.out}\n${realIo.err}`).toBe(0);
+    expect(stoppedSessions).toEqual(['test-world']);
+    expect(deletedSessions).toEqual(['test-world']);
+    expect(typed).toEqual([]);
+    expect(keys).toEqual([]);
+  });
+
+  test('clean local git worktree with no upstream/remotes can be forgotten; dirty one still refuses', async () => {
+    const w = makeWorld({ withGeneralGrant: true, targetActivity: OLD, targetEntity: null, noRemote: true });
+
+    const cleanIo = makeIo(w.mainRoot, w.home, w.mainCaller);
+    const cleanCode = await runForget([w.targetRoot, '--dry-run'], cleanIo, {
+      home: w.home,
+      now: () => NOW,
+      sessionState: () => 'stopped',
+    });
+    expect(cleanCode, `${cleanIo.out}\n${cleanIo.err}`).toBe(0);
+    expect(cleanIo.out).toContain('would forget');
+
+    // Adding an untracked file must still refuse
+    writeFileSync(join(w.targetRoot, 'unsaved.txt'), 'draft\n');
+    const dirtyIo = makeIo(w.mainRoot, w.home, w.mainCaller);
+    const dirtyCode = await runForget([w.targetRoot, '--dry-run'], dirtyIo, {
+      home: w.home,
+      now: () => NOW,
+      sessionState: () => 'stopped',
+    });
+    expect(dirtyCode).toBe(1);
+    expect(dirtyIo.err).toContain('uncommitted files');
+  });
+
+  test('down --dry-run and real down stop a local-only test world whose 1 unlaunched agent holds a declared seat name', async () => {
+    const w = makeWorld({ withGeneralGrant: true, targetActivity: OLD, targetEntity: null, noRemote: true });
+
+    const stoppedSessions: string[] = [];
+    const deletedSessions: string[] = [];
+    const typed: string[] = [];
+    const keys: string[] = [];
+    let running = true;
+
+    // 1 agent in the session holding a declared seat name (`orchestrator`), NOT launched by TeamCLI
+    const sources: DownSources = {
+      home: w.home,
+      now: () => NOW,
+      sessionRunning: () => running,
+      sessionState: () => (running ? 'running' : 'stopped'),
+      agents: () => [{ name: 'orchestrator', agent: 'claude', pane: 'pane-unlaunched', workspace: 'ws-1', status: 'idle', cwd: w.targetRoot }],
+      screen: () => ({ kind: 'unknown' }),
+      screenText: () => '',
+      status: () => 'idle',
+      foreground: () => ['claude'],
+      processes: () => ({ shell: 777, foreground: [778] }),
+      launch: {
+        stopSession: (name: string) => { stoppedSessions.push(name); running = false; return true; },
+        deleteSession: (name: string) => { deletedSessions.push(name); return true; },
+        closeWorkspace: () => true,
+        kill: () => true,
+        typeLine: (_s: string, _p: string, text: string) => { typed.push(text); return true; },
+        sendKey: (_s: string, _p: string, key: string) => { keys.push(key); return true; },
+        agentPanes: () => [],
+        sleep: async () => {},
+      },
+    } as unknown as DownSources;
+
+    const dryIo = makeIo(w.mainRoot, w.home, w.mainCaller);
+    const dryCode = await runDown(['--team', 'test-world', '--dry-run'], dryIo, sources);
+    expect(dryCode, `${dryIo.out}\n${dryIo.err}`).toBe(0);
+    expect(dryIo.out).toContain('session stop');
+    expect(dryIo.out).not.toContain('not stopped');
+
     const realIo = makeIo(w.mainRoot, w.home, w.mainCaller);
     const realCode = await runDown(['--team', 'test-world'], realIo, sources);
     expect(realCode, `${realIo.out}\n${realIo.err}`).toBe(0);
