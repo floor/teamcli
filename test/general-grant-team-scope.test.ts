@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Caller } from '../src/caller.ts';
+import { issueOwnerGeneralGrant } from '../src/client/general-grant.ts';
+import { clientKeyDir, newClientKeyPair, writeClientKeyFiles } from '../src/client/records.ts';
+import { runConfig } from '../src/commands/config.ts';
 import { runRemove } from '../src/commands/remove.ts';
 import { writeTeamText } from '../src/file/team-text.ts';
 import type { Io } from '../src/io.ts';
@@ -40,7 +42,7 @@ function makeIo(cwd: string, home: string, caller: Caller): Io & { out: string; 
 }
 
 function makeWorld() {
-  const base = mkdtempSync(join(tmpdir(), 'ggts-'));
+  const base = realpathSync(mkdtempSync(join(process.cwd(), '.ggts-')));
   dirs.push(base);
   const home = join(base, 'home');
   const headRoot = join(base, 'acme', 'head');
@@ -126,7 +128,39 @@ function makeWorld() {
 
   const coordinator: Caller = { kind: 'seat', name: 'orchestrator', pane: 'p1', session: 'sess-acme' };
   const outsider: Caller = { kind: 'seat', name: 'builder', pane: 'p9', session: 'sess-acme' };
-  return { base, home, headRoot, subRoot, foreignRoot, wtRoot, now, coordinator, outsider };
+
+  const pair = newClientKeyPair();
+  const wroteKey = writeClientKeyFiles(clientKeyDir(home, 'main-orch'), pair);
+  if (!wroteKey.ok) throw new Error(wroteKey.why);
+  const validGrant = issueOwnerGeneralGrant(home, {
+    clientId: 'main-orch',
+    publicKey: pair.publicKey,
+    entities: ['*'],
+    ops: ['*'],
+    mayIssue: false,
+    expires: new Date(now.getTime() + 86400_000),
+  }, now);
+  if (!validGrant.ok) throw new Error(validGrant.why);
+
+  const narrowGrant = issueOwnerGeneralGrant(home, {
+    clientId: 'main-orch',
+    publicKey: pair.publicKey,
+    entities: ['*'],
+    ops: ['status'],
+    mayIssue: false,
+    expires: new Date(now.getTime() + 86400_000),
+  }, now);
+  if (!narrowGrant.ok) throw new Error(narrowGrant.why);
+
+  const otherPair = newClientKeyPair();
+  const wrongKey = writeClientKeyFiles(clientKeyDir(home, 'wrong-client'), otherPair);
+  if (!wrongKey.ok) throw new Error(wrongKey.why);
+
+  return {
+    base, home, headRoot, subRoot, foreignRoot, wtRoot, now, coordinator, outsider,
+    grantPath: validGrant.path, keyPath: wroteKey.keyPath,
+    narrowGrantPath: narrowGrant.path, wrongKeyPath: wrongKey.keyPath,
+  };
 }
 
 describe('general-grant team-scope admission: remove', () => {
@@ -157,5 +191,59 @@ describe('general-grant team-scope admission: remove', () => {
 
     const outsiderIo = makeIo(w.subRoot, w.home, w.outsider);
     expect(await runRemove(['builder', '--dry-run'], outsiderIo, sources)).toBe(1);
+  });
+});
+
+describe('general-grant team-scope admission: config', () => {
+  test('entity coordinator sets/unsets seat keys, team keys, rules, and effort; owner-reserved keys stay refused', async () => {
+    const w = makeWorld();
+    const opts = { home: w.home, now: () => w.now, env: { HOME: w.home, PATH: process.env.PATH }, agents: () => [] };
+
+    const setRules = makeIo(w.subRoot, w.home, w.coordinator);
+    expect(await runConfig(['set', 'rules', '["Always run tests"]'], setRules, opts), setRules.err).toBe(0);
+
+    const setLabel = makeIo(w.subRoot, w.home, w.coordinator);
+    expect(await runConfig(['set', 'seats.builder.label', 'Hephaestus · builder'], setLabel, opts), setLabel.err).toBe(0);
+
+    const setEffort = makeIo(w.subRoot, w.home, w.coordinator);
+    expect(await runConfig(['set', 'seats.builder.effort', 'medium'], setEffort, opts), setEffort.err).toBe(0);
+
+    const unsetLabel = makeIo(w.subRoot, w.home, w.coordinator);
+    expect(await runConfig(['unset', 'seats.builder.label'], unsetLabel, opts), unsetLabel.err).toBe(0);
+
+    const unsetRules = makeIo(w.subRoot, w.home, w.coordinator);
+    expect(await runConfig(['unset', 'rules'], unsetRules, opts), unsetRules.err).toBe(0);
+
+    // Owner-reserved keys stay refused for the entity coordinator
+    const setTrust = makeIo(w.subRoot, w.home, w.coordinator);
+    expect(await runConfig(['set', 'trust', `["${w.subRoot}"]`], setTrust, opts)).toBe(1);
+
+    const setOrch = makeIo(w.subRoot, w.home, w.coordinator);
+    expect(await runConfig(['set', 'seats.orchestrator.label', 'Tampered · orch'], setOrch, opts)).toBe(1);
+
+    // Foreign entity refused
+    const foreignIo = makeIo(w.foreignRoot, w.home, w.coordinator);
+    expect(await runConfig(['set', 'rules', '["Nope"]'], foreignIo, opts)).toBe(1);
+  });
+
+  test('general grant admits seat effort and refuses wrong key or out-of-scope op', async () => {
+    const w = makeWorld();
+    const opts = { home: w.home, now: () => w.now, env: { HOME: w.home, PATH: process.env.PATH }, agents: () => [] };
+
+    const okIo = makeIo(w.subRoot, w.home, w.outsider);
+    expect(await runConfig(['set', 'seats.builder.effort', 'medium', '--general', w.grantPath, '--key', w.keyPath], okIo, opts), okIo.err).toBe(0);
+    expect(okIo.err).toContain('admitted by general grant');
+
+    // Wrong key refused
+    const wrongIo = makeIo(w.subRoot, w.home, w.outsider);
+    expect(await runConfig(['set', 'seats.builder.effort', 'low', '--general', w.grantPath, '--key', w.wrongKeyPath], wrongIo, opts)).toBe(1);
+
+    // Out-of-scope op refused
+    const narrowIo = makeIo(w.subRoot, w.home, w.outsider);
+    expect(await runConfig(['set', 'seats.builder.effort', 'low', '--general', w.narrowGrantPath, '--key', w.keyPath], narrowIo, opts)).toBe(1);
+
+    // Orchestrator seat stays owner-only even with general grant
+    const orchIo = makeIo(w.subRoot, w.home, w.outsider);
+    expect(await runConfig(['set', 'seats.orchestrator.effort', 'medium', '--general', w.grantPath, '--key', w.keyPath], orchIo, opts)).toBe(1);
   });
 });

@@ -2,6 +2,8 @@ import { lstatSync, readFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { callerOf, callerVerdict, isOwner, judgeCallerIn, standingOf, type Caller } from '../caller.ts';
 import { charterGate } from '../charter/check.ts';
+import { entityCoordinatorForTeam } from '../entity-coordinator.ts';
+import { leadsAuthorityOf } from '../leads-authority.ts';
 import type { ConfigSources } from '../commands/config.ts';
 import { validateTeamFile } from '../file/validate.ts';
 import { readTeamText, writeTeamText } from '../file/team-text.ts';
@@ -161,7 +163,19 @@ export function launchEffortWord(seat: Seat): string | null {
   return direct ?? /^GROK_EFFORT=([a-z]+)(?:\s|$)/.exec(seat.launch)?.[1] ?? null;
 }
 
-async function seatEditActor(io: Io, team: TeamFile, root: string, home: string, binding: TeamRecord | undefined, field: 'effort' | 'model'): Promise<{ caller: Caller; rule: string } | null> {
+async function seatEditActor(
+  io: Io,
+  team: TeamFile,
+  root: string,
+  home: string,
+  binding: TeamRecord | undefined,
+  field: 'effort' | 'model',
+  now: Date,
+  generalGrant?: { grantId: string; clientId: string },
+): Promise<{ caller: Caller; rule: string; client?: string } | null> {
+  if (generalGrant !== undefined) {
+    return { caller: callerOf(io), rule: `general-grant:${generalGrant.grantId}`, client: generalGrant.clientId };
+  }
   if (io.general !== undefined) return null;
   const caller = callerOf(io);
   if (isOwner(caller)) return { caller, rule: 'owner-only' };
@@ -172,9 +186,9 @@ async function seatEditActor(io: Io, team: TeamFile, root: string, home: string,
     && callerVerdict(placed, placed.name, standingOf(dir, judge.session, placed)).kind === 'ok') {
     return { caller: placed, rule: `lead-seat-${field}` };
   }
-  if (team.entity !== 'floor' || binding?.entity !== team.entity) return null;
-  const { entityMainOrchestrator } = await import('../commands/restart.ts');
-  const main = entityMainOrchestrator(io, { home, root, entity: team.entity });
+  if (team.entity === null || binding?.entity !== team.entity) return null;
+  if (leadsAuthorityOf(home, root, now, team) !== 'own-team') return null;
+  const main = entityCoordinatorForTeam(io, { home, root, entity: team.entity });
   return main === null ? null : { caller: main, rule: `entity-main-orchestrator-seat-${field}` };
 }
 
@@ -200,7 +214,7 @@ export function planSeatEffort(
     ? `${id} is not in the ${seat.vendor} model catalogue` : launch;
 }
 
-export async function writeSeatSettings(input: EffortInput | ModelInput, io: Io, json: boolean, target: { root: string; file: string; home: string; text: string; source: 'file' | 'registry'; binding?: TeamRecord }, sources: ConfigSources, sync: (seats: Seat[]) => void): Promise<number> {
+export async function writeSeatSettings(input: EffortInput | ModelInput, io: Io, json: boolean, target: { root: string; file: string; home: string; text: string; source: 'file' | 'registry'; binding?: TeamRecord; generalGrant?: { grantId: string; clientId: string } }, sources: ConfigSources, sync: (seats: Seat[]) => void): Promise<number> {
   const { root, file, home, text } = target;
   const env = sources.env ?? process.env;
   const refused = (message: string): number => {
@@ -210,8 +224,8 @@ export async function writeSeatSettings(input: EffortInput | ModelInput, io: Io,
   const checked = validateTeamFile(text, { home, root });
   if (!checked.ok) return refused('the team record does not validate');
   const team = checked.team;
-  const actor = await seatEditActor(io, team, root, home, target.binding, input.kind);
-  if (actor === null) return refused(`only this team’s lead, its owner, or the Floor main orchestrator for a Floor team sets seat ${input.kind}`);
+  const actor = await seatEditActor(io, team, root, home, target.binding, input.kind, sources.now?.() ?? new Date(), target.generalGrant);
+  if (actor === null) return refused(`only this team’s lead, its owner, or the entity's main orchestrator sets seat ${input.kind}`);
   const gate = charterGate(home, { operation: 'config', cwd: root, path: file }, sources.ownerSeatStore);
   if (gate.kind === 'block' && !isOwner(actor.caller)) return refused(gate.message);
   const chain = () => loadAndResolvePolicyChain({ home, team, teamRoot: root, projectId: target.binding?.projectId ?? null }, { now: sources.now?.() ?? new Date(), upToLevel: 'team' });
