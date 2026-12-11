@@ -1,9 +1,9 @@
 // The direct preset form. It keeps the queued model-rule form's stop/launch engine, but
 // installs a whole recipe at once and never borrows the old conversation's session id.
 import { retiredModelDeclaration } from '../profiles/model-retirements.ts';
-import { isShippedLauncher } from '../launchers/shipped.ts';
+import { antigravityModelId, isShippedLauncher } from '../launchers/shipped.ts';
 import { homedir } from 'node:os';
-import { dirname } from 'node:path';
+import { basename, dirname } from 'node:path';
 import { readArgs } from '../args.ts';
 import { ceilingsOf } from '../approve/approval.ts';
 import { callerLabel, describeCaller, fileOwnerRefusal, isOwner, judgeCallerOf, mayChangeTeamVerdict, standingOf, walkCaller } from '../caller.ts';
@@ -26,7 +26,9 @@ import { logLine } from '../log.ts';
 import { hasJsonFlag, writeJson, writeJsonError } from '../output/index.ts';
 import { modelRuleAllows } from '../policy/model-rule.ts';
 import { loadAndResolvePolicyChain } from '../policy/sources.ts';
-import { profileFor, shellQuote, namedResumeTarget } from '../profiles/profile.ts';
+import { directConversationLaunch, profileFor, resolveModelOverride, shellQuote, namedResumeTarget, withLaunchOverrides } from '../profiles/profile.ts';
+import { shellWords } from '../launch/shell-words.ts';
+import { proveOuterPassthroughWrapper } from '../mcp/launch-config.ts';
 import { rosterOf } from '../permissions/who.ts';
 import { emptySession, readState } from '../state.ts';
 import { approvalStanding } from '../store/store.ts';
@@ -41,6 +43,78 @@ export type ShippedChoice = { model?: string; version?: string; vendor?: string;
 
 const DOTTED = /^\d+(\.\d+)*$/;
 
+/** Splits any trailing dotted version token from a model name so `display` never doubles it. */
+function normalizeModelAndVersion(
+  cli: string,
+  rawModel: string | undefined,
+  rawVersion: string | undefined,
+  defaultModel: string,
+  defaultVersion: string,
+  vendor?: string,
+): { model: string; version: string; display: string; id?: string } {
+  if (rawModel === undefined) {
+    const v = rawVersion ?? defaultVersion;
+    return { model: defaultModel, version: v, display: `${defaultModel} ${v}` };
+  }
+  const trimmed = rawModel.trim();
+  const profile = profileFor(cli);
+  if (profile !== null) {
+    const query = rawVersion === undefined ? trimmed : `${trimmed} ${rawVersion}`;
+    const resolved = resolveModelOverride(profile, query, rawVersion ?? defaultVersion, vendor)
+      ?? (rawVersion !== undefined ? resolveModelOverride(profile, trimmed, rawVersion, vendor) : null);
+    if (resolved !== null) {
+      const v = rawVersion ?? resolved.version;
+      const suffix = new RegExp(`\\s+${v.replaceAll('.', '\\.')}$`);
+      const m = resolved.model.replace(suffix, '').trim() || resolved.model;
+      return { model: m, version: v, display: `${m} ${v}`, id: resolved.id };
+    }
+  }
+  if (rawVersion === undefined) {
+    const trailing = /^(.+?)\s+(\d+(?:\.\d+)*)$/.exec(trimmed);
+    if (trailing?.[1] && trailing[2]) {
+      const m = trailing[1].trim();
+      const v = trailing[2];
+      return { model: m, version: v, display: `${m} ${v}` };
+    }
+    return { model: trimmed, version: defaultVersion, display: `${trimmed} ${defaultVersion}` };
+  }
+  const suffix = new RegExp(`\\s+${rawVersion.replaceAll('.', '\\.')}$`);
+  const m = trimmed.replace(suffix, '').trim() || trimmed;
+  return { model: m, version: rawVersion, display: `${m} ${rawVersion}` };
+}
+
+/** Keeps a provable outer pass-through wrapper on a wrapped grok launch line, rewriting only
+ *  grok's own model/effort flags inside. Refuses naming the rule if the wrapper cannot be proven. */
+function wrappedGrokLaunch(
+  seat: Seat,
+  picked: { model: string; version: string; id?: string },
+  effort: string | undefined,
+  ctx?: { root: string; home?: string },
+): { launch: string } | { why: string } | null {
+  if (seat.cli !== 'grok' || directConversationLaunch('grok', seat.launch)) return null;
+  const words = shellWords(seat.launch);
+  if (words === null) return { why: 'wrapped launch line cannot be parsed safely' };
+  const at = words.findIndex(({ text }) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(text));
+  const shell = words[at]?.text;
+  const script = words[at + 1]?.text;
+  const grokWord = words[at + 2]?.text;
+  if (!(shell !== undefined && /^(?:zsh|sh|bash)$/.test(shell.split('/').pop() ?? '')
+    && script !== undefined && grokWord !== undefined && grokWord.split('/').pop() === 'grok')) {
+    return { why: 'wrapped launch line is not a provable pass-through wrapper' };
+  }
+  if (ctx === undefined) return { why: 'wrapped launch line requires team root to prove its outer pass-through wrapper' };
+  const fail = proveOuterPassthroughWrapper(script, ctx.root, ctx.home);
+  if (fail !== null) return { why: `wrapped launch line fails pass-through contract (${basename(script)}: ${fail})` };
+  const profile = profileFor('grok');
+  if (profile === null) return { why: 'grok profile is unavailable' };
+  const modelId = picked.id ?? resolveModelOverride(profile, `${picked.model} ${picked.version}`)?.id;
+  const nextLaunch = withLaunchOverrides(profile, seat.launch, {
+    ...(modelId === undefined ? {} : { modelId }),
+    ...(effort === undefined ? {} : { effort }),
+  });
+  return { launch: nextLaunch };
+}
+
 /**
  * The recipe for a swap onto a launcher TeamCLI ships: the launcher's CLI, vendor and a default
  * model, which the swap's own --model, --version, --vendor and --effort override. A Claude Code
@@ -48,44 +122,72 @@ const DOTTED = /^\d+(\.\d+)*$/;
  * the seat does not already run names its model and version. The launch line is the CLI's name:
  * the launcher builds the rest at launch.
  */
-export function shippedRecipe(name: string, choice: ShippedChoice, seat: Seat): Recipe | { why: string } {
+export function shippedRecipe(name: string, choice: ShippedChoice, seat: Seat, ctx?: { root: string; home?: string }): Recipe | { why: string } {
   if (choice.version !== undefined && !DOTTED.test(choice.version)) return { why: `--version must be a plain dotted number, not "${choice.version}"` };
   if (choice.effort !== undefined && !/^[a-z]+$/.test(choice.effort)) return { why: `--effort must be one word, not "${choice.effort}"` };
-  const pick = (model: string, version: string) => {
-    const m = choice.model ?? model;
-    const v = choice.version ?? version;
-    return { model: m, version: v, display: `${m} ${v}` };
+  const pick = (cli: string, model: string, version: string, vendor?: string) => {
+    const norm = normalizeModelAndVersion(cli, choice.model, choice.version, model, version, vendor);
+    return { model: norm.model, version: norm.version, display: norm.display, ...(norm.id === undefined ? {} : { id: norm.id }) };
   };
   const effort = choice.effort ?? seat.effort;
   const withEffort = effort === undefined ? {} : { effort };
   switch (name) {
-    case 'grok-build':
+    case 'grok-build': {
       if (choice.vendor !== undefined && choice.vendor !== 'xai') return { why: 'grok-build runs xAI models only' };
-      return { cli: 'grok', vendor: 'xai', ...pick('Grok', '4.7'), launch: 'grok', launcher: name, ...withEffort };
-    case 'codex':
+      const picked = pick('grok', 'Grok', '4.7', 'xai');
+      const wrapped = wrappedGrokLaunch(seat, picked, effort, ctx);
+      if (wrapped !== null) {
+        if ('why' in wrapped) return wrapped;
+        return { cli: 'grok', vendor: 'xai', model: picked.model, version: picked.version, display: picked.display, launch: wrapped.launch, ...withEffort };
+      }
+      return { cli: 'grok', vendor: 'xai', model: picked.model, version: picked.version, display: picked.display, launch: 'grok', launcher: name, ...withEffort };
+    }
+    case 'codex': {
       if (choice.vendor !== undefined && choice.vendor !== 'openai') return { why: 'codex runs OpenAI models only' };
-      return { cli: 'codex', vendor: 'openai', ...pick('GPT Sol', '6.1'), launch: 'codex', launcher: name, ...withEffort };
-    case 'muse':
+      const picked = pick('codex', 'GPT Sol', '6.1', 'openai');
+      return { cli: 'codex', vendor: 'openai', model: picked.model, version: picked.version, display: picked.display, launch: 'codex', launcher: name, ...withEffort };
+    }
+    case 'muse': {
       if (choice.vendor !== undefined && choice.vendor !== 'meta') return { why: 'muse runs Meta models only' };
-      return { cli: 'muse', vendor: 'meta', ...pick('Muse Wonder', '1.0'), launch: 'muse', launcher: name, ...withEffort };
+      const picked = pick('muse', 'Muse Wonder', '1.0', 'meta');
+      return { cli: 'muse', vendor: 'meta', model: picked.model, version: picked.version, display: picked.display, launch: 'muse', launcher: name, ...withEffort };
+    }
     case 'antigravity': {
       const vendor = choice.vendor ?? 'google';
       if (vendor !== 'google') return { why: 'antigravity runs Gemini models only through this launcher' };
-      const model = pick('Gemini Neon', '4');
+      const model = pick('antigravity', 'Gemini Neon', '4', vendor);
       const retired = retiredModelDeclaration('antigravity', model.model, model.version);
       if (retired !== null) return { why: `${retired} is retired; choose a current Antigravity model` };
-      return { cli: 'antigravity', vendor, ...model, launch: 'agy', launcher: name, effort: effort ?? 'high' };
+      const eff = effort ?? 'high';
+      if (!/^(none|low|medium|high|xhigh|max)$/.test(eff)) {
+        return { why: `antigravity --effort must be one of none, low, medium, high, xhigh, max, not "${eff}"` };
+      }
+      if (antigravityModelId(model.model, model.version, eff) === null) {
+        return { why: `antigravity cannot map "${model.display}" to a launch --model flag` };
+      }
+      return { cli: 'antigravity', vendor, model: model.model, version: model.version, display: model.display, launch: 'agy', launcher: name, effort: eff };
     }
-    case 'vibe':
+    case 'vibe': {
       if (choice.vendor !== undefined && choice.vendor !== 'mistral') return { why: 'vibe runs Mistral models only' };
       // Vibe 3.1.4 takes a thinking level on its headless line only; the model's own level stands.
       if (choice.effort !== undefined) return { why: 'vibe takes no --effort at launch: the model keeps its own thinking level' };
-      return { cli: 'vibe', vendor: 'mistral', ...pick('Mistral Large', '4'), launch: 'vibe', launcher: name };
+      const picked = pick('vibe', 'Mistral Large', '4', 'mistral');
+      return { cli: 'vibe', vendor: 'mistral', model: picked.model, version: picked.version, display: picked.display, launch: 'vibe', launcher: name };
+    }
     case 'claude-code': {
       const vendor = choice.vendor ?? (seat.cli === 'claude-code' ? seat.vendor : 'anthropic');
       const keeps = seat.cli === 'claude-code' && seat.vendor === vendor;
-      const model = choice.model ?? (keeps ? seat.model : undefined);
-      const version = choice.version ?? (keeps ? seat.version : undefined);
+      const defaultM = keeps ? seat.model : undefined;
+      const defaultV = keeps ? seat.version : undefined;
+      if (choice.model !== undefined) {
+        const norm = normalizeModelAndVersion('claude-code', choice.model, choice.version, defaultM ?? '', defaultV ?? '', vendor);
+        if (norm.model === '' || norm.version === '') {
+          return { why: `name the model with --model and --version: the seat does not already run claude-code on ${vendor}` };
+        }
+        return { cli: 'claude-code', vendor, model: norm.model, version: norm.version, display: norm.display, launch: 'claude', launcher: name, ...withEffort };
+      }
+      const model = defaultM;
+      const version = choice.version ?? defaultV;
       if (model === undefined || version === undefined) {
         return { why: `name the model with --model and --version: the seat does not already run claude-code on ${vendor}` };
       }
@@ -176,7 +278,7 @@ export async function runPresetSwap(argv: string[], io: Io, options: SwapCommand
     return fail('swap.invocation', '--model, --version, --vendor and --effort apply to a shipped launcher (grok-build, claude-code, codex, antigravity, vibe)', 2);
   }
   const recipe = isShippedLauncher(preset)
-    ? shippedRecipe(preset, choice, declared)
+    ? shippedRecipe(preset, choice, declared, { root, home })
     : presetRecipe(preset, team, root, declared.cwd);
   if ('why' in recipe) return fail('swap.target', recipe.why);
   const charter = charterGate(home, { operation: 'swap', cwd: root, vendor: recipe.vendor }, options.ownerSeatStore);

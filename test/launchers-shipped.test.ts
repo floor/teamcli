@@ -148,7 +148,7 @@ describe('the Codex and Antigravity launchers', () => {
     expect(shippedLauncher('antigravity', { role: 'builder', model: 'Gemini Argon', version: '4' })!.argv)
       .toEqual(['agy', '--model', 'gemini-4-argon-high']);
     expect(shippedLauncher('antigravity', { role: 'reviewer', model: 'Gemini Flash', version: '3.8', effort: 'medium' })!.argv)
-      .toEqual(['agy', '--model', 'gemini-3.8-flash-medium']);
+      .toEqual(['agy', '--model', 'gemini-3.8-flash-medium', '--effort', 'medium']);
   });
 
   test('both are shipped names', () => {
