@@ -9,8 +9,9 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { auditClientRefusal, authorizeClientRun, clientFormProblem, clientRosterText, verifyClientForm, type ClientRun } from '../client/client-form.ts';
 import { KEY_ISOLATION_LINE } from '../client/records.ts';
 import { editedRecordText, withValue } from '../config/team-record.ts';
-import { declarationModelId, seatDeclarationPolicyProblem } from '../config/seat-limits.ts';
-import { approvedFingerprints, budgetsInForceOf, ceilingsOf, notInForce, recordNamedSeatDigestsOf, recordSeatDigestOf } from '../approve/approval.ts';
+import { declarationModelId } from '../config/seat-limits.ts';
+import { checkStaffingLimits, runningSummaryOf } from '../config/staffing-limits.ts';
+import { approvedFingerprints, budgetsInForceOf, ceilingsOf, envelopeMatchesStanding, notInForce, recordNamedSeatDigestsOf, recordSeatDigestOf } from '../approve/approval.ts';
 import { fingerprints } from '../approve/fingerprint.ts';
 import { readArgs } from '../args.ts';
 import { callerOf, describeCaller, detachedRefusal, fileOwnerRefusal, isOwner, judgeCallerIn, judgeCallerOf, sessionOwnerRefusal, standingOf, walkCaller, type Caller, type SeatStanding } from '../caller.ts';
@@ -78,7 +79,9 @@ import { hasJsonFlag, planStepsOf, refuse, writeJson, type PlanStep } from '../o
 import { gateVerdict } from '../permissions/who.ts';
 import { effortRank } from '../profiles/efforts.ts';
 import { profileFor, shippedStartupReads } from '../profiles/index.ts';
-import { cliWordList, explicitSeatModel, resolveEffortOverride, resolveModelOverride, seatEffortLine, shellQuote, supportsEffortLaunch, withLaunchOverrides, type Profile } from '../profiles/profile.ts';
+import { cliWordList, explicitSeatModel, namedResumeTarget, resolveEffortOverride, resolveModelOverride, seatEffortLine, shellQuote, supportsEffortLaunch, withLaunchOverrides, type Profile } from '../profiles/profile.ts';
+import { presetRecipe, shippedRecipe, type ShippedChoice } from '../swap/preset.ts';
+import { findRecipe, listModelRuleBreaches } from '../swap/rule.ts';
 import { reachProjectionNote, writeReachProjection } from '../reach/projection.ts';
 import { ensureSeatLine, registerEnd, registerLaunch } from '../registry/sync.ts';
 import { beginSession } from '../sessions/registry.ts';
@@ -297,7 +300,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   // Every line this run writes goes through the cleaned writers from here; the raw pair stays
   // reachable for the progress writer alone, which draws its own `\r\x1b[K` on a TTY.
   const out = cleanedIo(wantsJson ? { ...io, stdout: collectInto(finalRecords), stderr: collectInto(jsonNotes) } : io);
-  const args = readArgs(argv, ['like', 'until', 'worktree', 'model', 'effort', 'session', 'file', 'client', 'key', 'team', 'approval', 'reason'], ['temporary', 'dry-run', 'json', 'request']);
+  const args = readArgs(argv, ['like', 'preset', 'recipe', 'vendor', 'version', 'role', 'access', 'until', 'worktree', 'model', 'effort', 'session', 'file', 'client', 'key', 'team', 'approval', 'reason'], ['temporary', 'dry-run', 'json', 'request']);
   const json = wantsJson;
   // The one refusal of the client form, at every site.
   const clientRefused = (message: string): number => {
@@ -309,13 +312,30 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     ? clientFormProblem(args.values, 'team add <name> --client <grant-file> --key <client-key-file>')
       ?? (args.values.client !== undefined && args.values.team === undefined
         ? '--client needs --team <team>: a roster change names the one team it is for'
-        : args.values.client !== undefined && ['file', 'session', 'model', 'effort'].some((flag) => args.values[flag] !== undefined)
-          ? "--client adds a seat to the one team its grant names: --file, --session, --model and --effort are the owner's and take no --client"
+        : args.values.client !== undefined && ['file', 'session', 'model', 'effort', 'preset', 'recipe', 'vendor', 'version', 'role', 'access'].some((flag) => args.values[flag] !== undefined)
+          ? "--client adds a seat to the one team its grant names: --file, --session, --model, --effort, --preset and --recipe are not for --client"
           : null)
     : null;
   if (args.error || clientProblem !== null) {
     refuse(io, json, 'add', { id: 'add.invocation', message: args.error ?? clientProblem ?? 'the invocation cannot be read', repair: null, usage: USAGE });
     // exit: add.invocation
+    return 2;
+  }
+  const sourceModes = Number(args.values.like !== undefined) + Number(args.values.preset !== undefined) + Number(args.values.recipe !== undefined);
+  if (sourceModes > 1) {
+    refuse(io, json, 'add', { id: 'add.invocation', message: 'choose at most one of --like, --preset, or --recipe', repair: null });
+    return 2;
+  }
+  if (args.values.recipe !== undefined && ['model', 'version', 'vendor', 'effort'].some((flag) => args.values[flag] !== undefined)) {
+    refuse(io, json, 'add', { id: 'add.invocation', message: '--model, --version, --vendor and --effort apply to --preset, not --recipe', repair: null });
+    return 2;
+  }
+  if (args.values.role !== undefined && ['orchestrator', 'coordinator', 'owner', 'lead', 'human'].includes(args.values.role.trim().toLowerCase())) {
+    refuse(io, json, 'add', { id: 'add.invocation', message: `invalid --role ${JSON.stringify(args.values.role)}: lead staffing cannot add an orchestrator or human role`, repair: null });
+    return 2;
+  }
+  if (args.values.access !== undefined && args.values.access !== 'read' && args.values.access !== 'write') {
+    refuse(io, json, 'add', { id: 'add.invocation', message: `--access must be "read" or "write", not ${JSON.stringify(args.values.access)}`, repair: null });
     return 2;
   }
   // The client form: a manager grant the owner signed for ONE team at ONE folder, proven by the client's
@@ -339,6 +359,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   const clientText = clientRun === null ? null : `client:${clientRun.grant.clientId}`;
   const temporary = args.flags.has('temporary');
   const declaredCopy = !temporary && args.values.like !== undefined;
+  const presetOrRecipeAdd = !temporary && (args.values.preset !== undefined || args.values.recipe !== undefined);
   const dry = args.flags.has('dry-run');
   if (temporary ? args.rest.length > 0 : args.rest.length !== 1) {
     refuse(io, json, 'add', {
@@ -425,7 +446,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   }
   // An override to an existing declaration keeps the owner-only gate. A new copy can use
   // the lead's admission after its proposed settings have been checked.
-  if (!temporary && !declaredCopy && clientRun === null && !args.flags.has('request') && (args.values.model !== undefined || args.values.effort !== undefined)) {
+  if (!temporary && !declaredCopy && !presetOrRecipeAdd && clientRun === null && !args.flags.has('request') && (args.values.model !== undefined || args.values.effort !== undefined)) {
     const walked = flagWalk ?? walkCaller(io);
     if (!isOwner(walked) && detachedRefusal(walked) === undefined) {
       return overrideOwnerRefused();
@@ -809,9 +830,13 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   const asked = args.rest[0] ?? '';
   const built = temporary
     ? temporarySeat(args.values, original, team, recorded, agents, root, team.workspace.base, sources.home, sources.now(), place)
-    : args.values.like !== undefined
-      ? copiedSeat(asked, args.values.like, original, team, sources.home, sources.fs, place, root)
-      : declaredSeat(asked, original, team, sources.home, sources.fs, place, root);
+    : args.values.preset !== undefined
+      ? presetAddedSeat(asked, args.values, original, team, sources.home, sources.fs, place, root)
+      : args.values.recipe !== undefined
+        ? recipeAddedSeat(asked, args.values, original, team, sources.home, sources.fs, place, root)
+        : args.values.like !== undefined
+          ? copiedSeat(asked, args.values.like, original, team, sources.home, sources.fs, place, root)
+          : declaredSeat(asked, original, team, sources.home, sources.fs, place, root);
   if ('error' in built) {
     // The builder names the row its refusal is (`add.no-seat`, `add.until`, `add.branch-missing`,
     // …); the plain line is the sentence it always printed, and the repair, when the builder has
@@ -902,9 +927,12 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   // dev mode lifts: a delegate's edit is refused in every mode, so a folded caller gate above
   // still ends here.
   if (delegatePane !== null) {
+    const isEnvelopeDelegate = standing.kind === 'verified' && standing.record.approval.format === 3
+      && envelopeMatchesStanding(standing, team, sources.home)
+      && built.name !== team.orchestrator && !built.seat.human;
     const stanza = fingerprints(team).seats[built.name];
     const inCopy = standing.kind === 'verified' ? approvedFingerprints(standing.record, sources.home).seats[built.name] : undefined;
-    let admitted = built.edited === original && inCopy !== undefined && inCopy === stanza;
+    let admitted = isEnvelopeDelegate || (built.edited === original && inCopy !== undefined && inCopy === stanza);
     // The seat a delegate adds by copy is new to the file, so the record cannot hold it: the
     // source is what is compared, hash for hash with the record's own seat, and the edit is the
     // copy that source makes and nothing else — the command builds it from the live text, never
@@ -931,23 +959,23 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     // exit: add.no-profile
     return 1;
   }
-  const overrides = args.values.model !== undefined || args.values.effort !== undefined;
+  const overrides = !presetOrRecipeAdd && (args.values.model !== undefined || args.values.effort !== undefined);
   const isLiveTeam = (): boolean => {
     if (args.values.file === undefined) return true;
     const active = readTeamConfig(root, { home: sources.home });
     return active.ok && active.path === path && active.source === loaded.source;
   };
-  const leadCopy = declaredCopy && ownTeam && ownTeam.role === 'lead' && io.general === undefined;
+  const leadCopy = (declaredCopy || presetOrRecipeAdd) && ownTeam && ownTeam.role === 'lead' && io.general === undefined;
   const ownerAnswered = seatStep.kind === 'admitted' && seatStep.admission.via === 'owner-seat';
   if (!temporary && overrides && !ownerRun && !ownerAnswered && !requesting && !leadCopy) {
     return overrideOwnerRefused();
   }
-  const resolvedModel = args.values.model !== undefined
+  const resolvedModel = !presetOrRecipeAdd && args.values.model !== undefined
     ? declaredCopy
       ? resolveCopyModel(args.values.model, built.seat, profile, team, sources.home)
       : resolveModelOverride(profile, args.values.model, built.seat.version)
     : undefined;
-  if (args.values.model !== undefined && !resolvedModel) {
+  if (!presetOrRecipeAdd && args.values.model !== undefined && !resolvedModel) {
     refuse(io, json, 'add', {
       id: 'add.model',
       message: `${plainLine(built.name)}: unknown model ${JSON.stringify(args.values.model)} for ${plainLine(built.seat.cli)}`,
@@ -956,7 +984,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     // exit: add.model
     return 2;
   }
-  const resolvedEffort = args.values.effort !== undefined
+  const resolvedEffort = !presetOrRecipeAdd && args.values.effort !== undefined
     ? resolveEffortOverride(built.seat.cli, built.seat.vendor, args.values.effort)
     : undefined;
   const effortProblem = resolvedEffort === undefined ? null
@@ -1013,9 +1041,15 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
 
   const copyPolicyProblem = (): string | null => {
     if (!isLiveTeam()) return 'the owner’s limits must be read from this team’s active record';
-    return seatDeclarationPolicyProblem({
+    const liveState = sources.sessionState(session);
+    const liveAgents = liveState === null ? null : liveState === 'running' ? sources.agents(session) : [];
+    const liveRunning = liveAgents === null
+      ? null
+      : runningSummaryOf(liveAgents, team, readState(dir).sessions[session] ?? emptySession());
+    return checkStaffingLimits({
       home: sources.home, root, team, seat: built.seat,
       now: sources.now(), projectId: projectIdOfTeam(sources.home, team, root),
+      running: liveRunning, isAdd: true, temporary: Boolean(built.temporary),
     });
   };
   const refuseCopyLimit = (message: string): number => {
@@ -1026,7 +1060,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     });
     return 1; // exit: add.override-owner
   };
-  const checkCopyLimits = declaredCopy && !ownerRun && !ownerAnswered;
+  const checkCopyLimits = (declaredCopy || presetOrRecipeAdd) && !ownerRun && !ownerAnswered;
   const copyLimit = checkCopyLimits ? copyPolicyProblem() : null;
   if (copyLimit !== null && !requesting) return refuseCopyLimit(copyLimit);
 
@@ -1858,6 +1892,178 @@ function copiedSeat(
     copiedFrom: template.name,
     temporary: undefined,
   };
+}
+
+function defaultRoleForName(name: string, explicit?: string): string {
+  if (explicit !== undefined && explicit.trim() !== '') return explicit.trim();
+  const lower = name.toLowerCase();
+  if (lower.startsWith('reviewer')) return 'reviewer';
+  if (lower.startsWith('tester')) return 'tester';
+  return 'builder';
+}
+
+function yamlScalar(value: string): string {
+  return /^[A-Za-z0-9._/@:+-]+$/.test(value) && !/^(true|false|null|yes|no|on|off|\d+(\.\d+)?)$/i.test(value)
+    ? value
+    : JSON.stringify(value);
+}
+
+function appendSeatStanza(
+  current: string,
+  fields: {
+    name: string;
+    role: string;
+    cli: string;
+    vendor: string;
+    model: string;
+    version: string;
+    display: string;
+    launch: string;
+    launcher?: string;
+    effort?: string;
+    access?: 'read' | 'write';
+    account?: string;
+    modelFrom?: 'launcher';
+  },
+): string {
+  const lines = [
+    `  - name: ${yamlScalar(fields.name)}`,
+    `    role: ${yamlScalar(fields.role)}`,
+    `    cli: ${yamlScalar(fields.cli)}`,
+    `    vendor: ${yamlScalar(fields.vendor)}`,
+    ...(fields.launcher ? [`    launcher: ${yamlScalar(fields.launcher)}`] : []),
+    `    model: ${yamlScalar(fields.model)}`,
+    `    version: ${JSON.stringify(fields.version)}`,
+    `    display: ${yamlScalar(fields.display)}`,
+    ...(fields.effort ? [`    effort: ${yamlScalar(fields.effort)}`] : []),
+    ...(fields.access ? [`    access: ${fields.access}`] : []),
+    ...(fields.account ? [`    account: ${yamlScalar(fields.account)}`] : []),
+    ...(fields.modelFrom ? [`    model_from: ${fields.modelFrom}`] : []),
+    `    cwd: .`,
+    `    launch: ${yamlScalar(fields.launch)}`,
+  ];
+  const block = `${lines.join('\n')}\n`;
+  const trimmed = current.endsWith('\n') ? current : `${current}\n`;
+  return `${trimmed}${block}`;
+}
+
+function presetAddedSeat(
+  name: string,
+  values: Record<string, string>,
+  current: string,
+  team: TeamFile,
+  home: string,
+  fs: FsReader | undefined,
+  place: string,
+  root: string,
+): Built | BuildRefusal {
+  if (team.seats.some((item) => item.name === name)) {
+    return { id: 'add.like-exists', error: `${place} already declares ${JSON.stringify(name)}; --preset adds a seat under a new name` };
+  }
+  const preset = values.preset!;
+  const role = defaultRoleForName(name, values.role);
+  const access = values.access as 'read' | 'write' | undefined;
+  const choice: ShippedChoice = {
+    ...(values.model === undefined ? {} : { model: values.model }),
+    ...(values.version === undefined ? {} : { version: values.version }),
+    ...(values.vendor === undefined ? {} : { vendor: values.vendor }),
+    ...(values.effort === undefined ? {} : { effort: values.effort }),
+  };
+  if (isShippedLauncher(preset) && preset === 'claude-code' && choice.model !== undefined && choice.version === undefined) {
+    const claudeProfile = profileFor('claude-code');
+    const resolved = claudeProfile ? resolveModelOverride(claudeProfile, choice.model, undefined, choice.vendor) : null;
+    if (resolved !== null) {
+      choice.model = resolved.model;
+      choice.version = resolved.version;
+      if (choice.vendor === undefined && resolved.vendor !== undefined) choice.vendor = resolved.vendor;
+    }
+  }
+  if (!isShippedLauncher(preset) && Object.keys(choice).length > 0) {
+    return { id: 'add.invocation', error: '--model, --version, --vendor and --effort apply to a shipped launcher (grok-build, claude-code, codex, antigravity, vibe, muse)' };
+  }
+  const dummySeat = { name, role, cli: '', vendor: '', model: '', version: '', display: '', cwd: '.', launch: '' } as Seat;
+  const recipe = isShippedLauncher(preset)
+    ? shippedRecipe(preset, choice, dummySeat)
+    : presetRecipe(preset, team, root, '.');
+  if ('why' in recipe) return { id: 'add.preset', error: recipe.why };
+  if (profileFor(recipe.cli) === null || namedResumeTarget(recipe.cli, recipe.launch) !== null) {
+    return { id: 'add.preset', error: 'the preset must name a supported CLI and a fresh launch line' };
+  }
+  const edited = appendSeatStanza(current, {
+    name,
+    role,
+    cli: recipe.cli,
+    vendor: recipe.vendor,
+    model: recipe.model,
+    version: recipe.version,
+    display: recipe.display,
+    launch: recipe.launch,
+    ...(recipe.launcher ? { launcher: recipe.launcher } : {}),
+    ...(recipe.effort ? { effort: recipe.effort } : {}),
+    ...(access ? { access } : {}),
+    ...(recipe.account ? { account: recipe.account } : {}),
+    ...(recipe.modelFrom ? { modelFrom: recipe.modelFrom } : {}),
+  });
+  const again = validateTeamFile(edited, { home, fs, root });
+  if (!again.ok) {
+    return { id: 'add.preset', error: again.errors.map((e) => e.message).join('; ') };
+  }
+  const added = again.team.seats.find((item) => item.name === name);
+  if (!added) return { id: 'add.not-restored', error: `couldn't add ${name} into ${place}` };
+  return { name, seat: { ...added, stopped: false }, edited, temporary: undefined };
+}
+
+function recipeAddedSeat(
+  name: string,
+  values: Record<string, string>,
+  current: string,
+  team: TeamFile,
+  home: string,
+  fs: FsReader | undefined,
+  place: string,
+  root: string,
+): Built | BuildRefusal {
+  if (team.seats.some((item) => item.name === name)) {
+    return { id: 'add.like-exists', error: `${place} already declares ${JSON.stringify(name)}; --recipe adds a seat under a new name` };
+  }
+  const raw = values.recipe ?? '';
+  const at = raw.indexOf(':');
+  if (at <= 0 || at === raw.length - 1) {
+    return { id: 'add.recipe', error: `--recipe must be <cli>:<model>, not ${JSON.stringify(raw)}` };
+  }
+  const cli = raw.slice(0, at).trim();
+  const model = raw.slice(at + 1).trim();
+  const role = defaultRoleForName(name, values.role);
+  const access = values.access as 'read' | 'write' | undefined;
+  const listed = listModelRuleBreaches({ home, team, root });
+  if (!listed.ok) return { id: 'add.recipe', error: listed.why };
+  const found = findRecipe(listed.listing, { name, role, cli }, { cli, model });
+  if (!found.ok) return { id: 'add.recipe', error: found.why };
+  const recipe = found.recipe;
+  if (profileFor(recipe.cli) === null || namedResumeTarget(recipe.cli, recipe.launch) !== null) {
+    return { id: 'add.recipe', error: 'the donor recipe must name a supported CLI and a fresh launch line' };
+  }
+  const edited = appendSeatStanza(current, {
+    name,
+    role,
+    cli: recipe.cli,
+    vendor: recipe.vendor,
+    model: recipe.model,
+    version: recipe.version,
+    display: recipe.display,
+    launch: recipe.launch,
+    ...(recipe.effort ? { effort: recipe.effort } : {}),
+    ...(access ? { access } : {}),
+    ...(recipe.account ? { account: recipe.account } : {}),
+    ...(recipe.modelFrom ? { modelFrom: recipe.modelFrom } : {}),
+  });
+  const again = validateTeamFile(edited, { home, fs, root });
+  if (!again.ok) {
+    return { id: 'add.recipe', error: again.errors.map((e) => e.message).join('; ') };
+  }
+  const added = again.team.seats.find((item) => item.name === name);
+  if (!added) return { id: 'add.not-restored', error: `couldn't add ${name} into ${place}` };
+  return { name, seat: { ...added, stopped: false }, edited, temporary: undefined };
 }
 
 function temporarySeat(
