@@ -657,3 +657,46 @@ test('contract-v1 refusals classify final line, loop, and every preamble forbidd
     expect(fallback, tc.name).not.toContain(SENTINEL);
   }
 });
+
+test('outer pass-through wrapper allows setopt/unsetopt while still refusing eval/source/functions/trap/exec', () => {
+  const validProvider = contractV1Script([
+    'export ANTHROPIC_BASE_URL="https://example.invalid/anthropic"',
+    `export ANTHROPIC_AUTH_TOKEN="${SENTINEL}"`,
+    'rules="Standing provider rules"',
+  ]);
+  const wPass = makeWorld({
+    account: [
+      '#!/usr/bin/env zsh',
+      'set -euo pipefail',
+      'setopt extended_glob',
+      'unsetopt nomatch',
+      `export SYNTHETIC_ACCOUNT="${SENTINEL}"`,
+      'exec "$@"',
+      '',
+    ].join('\n'),
+    provider: validProvider,
+  });
+  const passSeat = wPass.team.seats.find((s) => s.name === 'worker')!;
+  expect(channelLaunchFallback(wPass.team, passSeat, wPass.root, wPass.home)).toBeUndefined();
+
+  const refusedCases: Array<{ name: string; line: string; expected: string }> = [
+    { name: 'account eval', line: 'eval "true"', expected: 'as-account.sh: preamble: forbidden eval' },
+    { name: 'account source', line: 'source /tmp/x.sh', expected: 'as-account.sh: preamble: forbidden source' },
+    { name: 'account dot-source', line: '. /tmp/x.sh', expected: 'as-account.sh: preamble: forbidden dot-source' },
+    { name: 'account alias', line: 'alias zsh=other', expected: 'as-account.sh: preamble: forbidden alias' },
+    { name: 'account function', line: 'function zsh { :; }', expected: 'as-account.sh: preamble: forbidden function' },
+    { name: 'account name() def', line: 'zsh() { :; }', expected: 'as-account.sh: preamble: forbidden function definition' },
+    { name: 'account trap', line: "trap 'true' EXIT", expected: 'as-account.sh: preamble: forbidden trap' },
+    { name: 'account earlier exec', line: 'if false; then exec zsh; fi', expected: 'as-account.sh: preamble: earlier exec' },
+  ];
+  for (const tc of refusedCases) {
+    const wFail = makeWorld({
+      account: `#!/usr/bin/env zsh\nsetopt extended_glob\n${tc.line}\nexec "$@"\n`,
+      provider: validProvider,
+    });
+    const seat = wFail.team.seats.find((s) => s.name === 'worker')!;
+    const fallback = channelLaunchFallback(wFail.team, seat, wFail.root, wFail.home);
+    expect(fallback, tc.name).toContain(tc.expected);
+    expect(fallback, tc.name).not.toContain(SENTINEL);
+  }
+});
