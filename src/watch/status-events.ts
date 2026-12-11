@@ -608,69 +608,43 @@ function openWorkOnDisk(
   }
 
   const context: StatusContext = { to: seatName, root, session, ...(options?.lead === undefined ? {} : { lead: options.lead }) };
+  const isExcludedBrief = (id: string) => (briefId !== undefined && id === briefId) || supersededBriefs.has(id);
   if (alarm === undefined) {
-    // 3. Unacked message drop in `.agents/send-drops/<session>/<seatName>`.
-    //
-    // A receipt or a brief record settles a name only when this checkout's message key proves it; a
-    // home with no usable key proves nothing, so every name left below is still work.
+    // 3. Unacked message drop in `.agents/send-drops/<session>/<seatName>`: use the same
+    // unread definition as `team drops --read` and `teamIdleTick` (`probeUnreadWork`) whenever
+    // a home/message key is available, so the watch and the read path never disagree.
     const keyState = messageKeyState(options?.home);
-    const key = keyState.kind === 'key' ? keyState.key : undefined;
-    // E7b revision 3: the seat's stamped folder holds work too (src/queue/mail-tree.ts).
-    for (const dropDir of seatListingDirs(seatMailDirIn(agentsDir, session, seatName))) {
-      if (existsSync(dropDir)) {
-        try {
-          for (const name of readdirSync(dropDir)) {
-            if (
-              name.startsWith('.')
-              || name.startsWith('work-')
-              || name.endsWith('.pending')
-              || name.endsWith('.delivered')
-              || name.endsWith('.closed.json')
-              // The mark a send leaves beside a record it posted to the seat's webhook adapter: the
-              // wake already happened, and the name is no unacked message. Its claim, while the post
-              // is in flight, is the same kind of note.
-              || name.endsWith('.posted')
-              || name.endsWith('.posting')
-              || RECEIPT_STATUSES.some((status) => name.endsWith(`.${status}.json`))
-              || (briefId !== undefined && name === briefId)
-              || supersededBriefs.has(name)
-            ) {
-              continue;
-            }
-            if (key !== undefined) {
-              // The seat took this message: a signed read or reply receipt verifies for its id, this
-              // seat, this checkout and this session — or a lead's clearance settles it for a seat
-              // that is not coming back. A tampered, foreign-key or other-session receipt is not a
-              // read, and the name stays work.
-              if (isReadOrCleared(dropDir, name, context, key)) continue;
-              // Every delivery of this build's brief is the launch's, not assigned work: the current
-              // id is skipped above from the claim, and a superseded id the state no longer lists is
-              // recognized from the record itself — same key, same sender, same checkout, same
-              // delivered body. The key is the home's, shared by every checkout it serves, so the
-              // record's root must name this checkout too; another checkout's brief is not work this
-              // seat has taken.
-              const held = readRecord(join(dropDir, name), name);
+    if (keyState.kind === 'key' && options?.home !== undefined) {
+      if (probeUnreadWork(seatMailDirIn(agentsDir, session, seatName), context, options.home, isExcludedBrief).kind === 'unread') {
+        return 'unread mail';
+      }
+    } else {
+      for (const dropDir of seatListingDirs(seatMailDirIn(agentsDir, session, seatName))) {
+        if (existsSync(dropDir)) {
+          try {
+            for (const name of readdirSync(dropDir)) {
               if (
-                held.ok
-                && held.record !== null
-                && held.record.payload.to === seatName
-                && held.record.payload.session === session
-                && sameFolder(held.record.payload.root, root)
-                && held.record.payload.from === GENERAL_BRIEF_FROM
-                && held.record.payload.brief_sha256 === GENERAL_BRIEF_SHA256
-                && verifyRecord(held.record, key)
+                name.startsWith('.')
+                || name.startsWith('work-')
+                || name.endsWith('.pending')
+                || name.endsWith('.delivered')
+                || name.endsWith('.closed.json')
+                || name.endsWith('.posted')
+                || name.endsWith('.posting')
+                || RECEIPT_STATUSES.some((status) => name.endsWith(`.${status}.json`))
+                || isExcludedBrief(name)
               ) {
                 continue;
               }
+              return 'unread mail';
             }
-            return 'unread mail';
+          } catch {
+            // Ignore unreadable directory.
           }
-        } catch {
-          // Ignore unreadable directory.
         }
       }
     }
-  } else if (alarm.mail(seatMailDirIn(agentsDir, session, seatName), context, (id) => id === briefId || supersededBriefs.has(id))) {
+  } else if (alarm.mail(seatMailDirIn(agentsDir, session, seatName), context, isExcludedBrief)) {
     return 'unread mail';
   }
 
@@ -760,10 +734,12 @@ export function climbUnreadLead(input: {
   /** The record id's prefix: the unread alarm's by default. */
   idPrefix?: string;
   session?: string;
+  /** Team label prefixed to the alarm line; defaults to `project`. */
+  teamName?: string;
 }): 'told' | 'queued' | 'nobody' {
   const target = readEntityOrchestrator(input.home, teamIdOf(input.root));
   const id = `${input.idPrefix ?? 'evt-prompt-lead'}-${input.seat}-${input.episode}`;
-  const text = `${input.project}: ${input.why}`;
+  const text = `${input.teamName ?? input.project}: ${input.why}`;
   if (target === null) return queueRemoteAlarm({ home: input.home, root: input.root, project: input.project, seat: input.seat, id, text, at: input.at, ...(input.session === undefined ? {} : { session: input.session }) }) ? 'queued' : 'nobody';
   if (target.seat === input.seat) return 'nobody';
   if (input.deliver?.({ seat: input.seat, id, text, at: input.at, target: { seat: target.seat, root: target.root, session: target.session } }) === true) return 'told';
@@ -929,6 +905,7 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
             home: input.home,
             root: input.root,
             project: team.project,
+            teamName: session,
             seat: team.orchestrator,
             episode: new Date(atMs).toISOString().replace(/[^0-9A-Za-z]/g, ''),
             why,
@@ -1010,7 +987,7 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
       + (waits === '' ? '' : `; ${waits}${open.length === 0 ? '' : '; seats'}`)
       + (open.length === 0 ? '' : ` with open work: ${open.join('; ')}`);
     const outcome = climbUnreadLead({
-      home: input.home, root: input.root, project: team.project, seat: team.orchestrator,
+      home: input.home, root: input.root, project: team.project, teamName: session, seat: team.orchestrator,
       episode: new Date(since).toISOString().replace(/[^0-9A-Za-z]/g, ''), why, at: new Date(atMs).toISOString(),
       idPrefix: 'evt-team-idle', session,
       ...(input.deliverClimb === undefined ? {} : { deliver: input.deliverClimb }),
