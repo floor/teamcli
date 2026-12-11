@@ -1457,15 +1457,33 @@ function resolveWalkOrder(input: WalkOrderInput): WalkOrderPlan {
     declaredWithWake.splice(declaredWithWake.indexOf('channel') + 1, 0, 'socket');
   }
   const ordered: readonly DeliveryLeg[] = declaredWithWake;
+  // A seat whose process carries no channel flag (a terminal-host resume after a restart) is
+  // walked as one with no channel: its listener may declare one, but no push reaches the seat.
+  // This holds on every root and for a seat with a webhook too: the channel leg leaves the walk.
+  const listening = channelProbe !== null && channelProbe.live === true && channelProbe.listener.channel === true;
+  const flagDropped = !human && listening && channelFlagDropped(input.root, input.session, input.seat);
+  // A channel whose pushes went unanswered on an idle seat (src/queue/channel-liveness.ts) is not
+  // walked either. Its server still pushes what lands, so a working channel can earn its proof.
+  const withdrawn = !human && listening && !flagDropped && channelWithdrawnFor(input, dropDir, channelProbe);
+  const channelOff = flagDropped || withdrawn;
+  // When a claude-code seat's channel is blocked by design (channelLaunchFallback is set, e.g.
+  // an opaque legacy wrapper or a lead with cwd "." and no project channel pair) and it has no
+  // live channel or socket leg, walk the typed wake leg instead of dropping with no wake.
+  const channelBlockedByDesign = !human
+    && input.cli === 'claude-code'
+    && input.team !== null
+    && input.declared !== undefined
+    && channelLaunchFallback(input.team, input.declared, input.root, input.home) !== undefined;
+  const fallbackTyped = channelBlockedByDesign && !socketNow && !(listening && !channelOff);
   // No pane messaging (src/send/no-pane-messaging.ts): the typed and native legs are never walked,
-  // with one profile-gated exception (src/send/typed-wake.ts). A profile that declares
-  // `typed_wake: screen` keeps the order's own `typed` word, wherever the order puts it: the
-  // event legs still run first as the order resolves them, the typed wake is the fallback, and
-  // the drop leg closes the walk as the bus inbox. The `native` leg is set aside as before, and
-  // every CLI that declares no typed wake keeps the absolute refusal. A human's walk stays the
-  // drop leg alone: the ruling runs further than any profile.
-  const typedWake = human ? null : (profileFor(input.cli)?.typedWake ?? null);
-  const walkingTyped = typedWake !== null && ordered.includes('typed');
+  // with one profile-gated exception (src/send/typed-wake.ts) plus the channel-blocked fallback above.
+  // A profile that declares `typed_wake: screen` keeps the order's own `typed` word, wherever the
+  // order puts it: the event legs still run first as the order resolves them, the typed wake is
+  // the fallback, and the drop leg closes the walk as the bus inbox. The `native` leg is set aside
+  // as before, and every CLI that declares no typed wake keeps the absolute refusal. A human's
+  // walk stays the drop leg alone: the ruling runs further than any profile.
+  const typedWake = human ? null : (profileFor(input.cli)?.typedWake ?? (fallbackTyped ? 'screen' : null));
+  const walkingTyped = typedWake !== null && (ordered.includes('typed') || fallbackTyped);
   // The owner's cascade (src/send/walk-cascade.ts): whatever order the chain declared, the
   // walk tries the channel-class legs first, then the sender-posted webhook, then typed, then
   // the mailbox — and it stops at the first leg taken. The webhook leg exists exactly when the
@@ -1482,7 +1500,10 @@ function resolveWalkOrder(input: WalkOrderInput): WalkOrderPlan {
   // phrase names the webhook, whether a stale serving channel is held off (the sender's own
   // post is a wake only when the route stands), and the leg itself re-reads it when reached.
   const webhookReason = input.declared === undefined || input.declared.webhook === undefined ? null : webhookRefusal(input.declared.webhook, input.declared.cli);
-  const cascade = cascadeWalk(ordered, webhookWalked);
+  const cascade = cascadeWalk(
+    fallbackTyped && !ordered.includes('typed') ? [...ordered, 'typed'] : ordered,
+    webhookWalked,
+  );
   // No pane messaging, continued: the drop leg always closes the walk, so a seat with no event
   // adapter keeps the message in its bus inbox and the sender is told so.
   const eventLegs: WalkLeg[] = cascade.filter((leg) => !isTypingLeg(leg) || (walkingTyped && leg === 'typed'));
@@ -1491,20 +1512,20 @@ function resolveWalkOrder(input: WalkOrderInput): WalkOrderPlan {
   // The Claude adapter (§2.1): on an active root a claude-code receiver's declared order is
   // ignored. Its walk is the channel when its listener serves one (the channel server pushes the
   // copy with its offer), then the drop; the scheduler's pointer covers a seat whose channel is
-  // not proven. No socket and no typed leg is walked from here.
+  // not proven. No socket and no typed leg is walked from here — except when the channel itself
+  // is blocked by design with no socket leg (`fallbackTyped`).
   const adapterRoot = !human && claudeAdapterRoot(input.cli, input.root, input.home, input.declared?.webhook !== undefined);
-  // A seat whose process carries no channel flag (a terminal-host resume after a restart) is
-  // walked as one with no channel: its listener may declare one, but no push reaches the seat.
-  // This holds on every root and for a seat with a webhook too: the channel leg leaves the walk.
-  const listening = channelProbe !== null && channelProbe.live === true && channelProbe.listener.channel === true;
-  const flagDropped = !human && listening && channelFlagDropped(input.root, input.session, input.seat);
-  // A channel whose pushes went unanswered on an idle seat (src/queue/channel-liveness.ts) is not
-  // walked either. Its server still pushes what lands, so a working channel can earn its proof.
-  const withdrawn = !human && listening && !flagDropped && channelWithdrawnFor(input, dropDir, channelProbe);
-  const channelOff = flagDropped || withdrawn;
   if (channelOff && eventLegs.includes('channel')) eventLegs.splice(eventLegs.indexOf('channel'), 1);
   if (adapterRoot) {
-    eventLegs.splice(0, eventLegs.length, ...(listening && !channelOff ? ['channel', 'drop'] as WalkLeg[] : ['drop'] as WalkLeg[]));
+    eventLegs.splice(
+      0,
+      eventLegs.length,
+      ...(listening && !channelOff
+        ? ['channel', 'drop'] as WalkLeg[]
+        : fallbackTyped
+          ? ['typed', 'drop'] as WalkLeg[]
+          : ['drop'] as WalkLeg[]),
+    );
     typingSetAside.splice(0, typingSetAside.length);
   }
   const channelSkip = flagDropped ? CHANNEL_FLAG_DROPPED : withdrawn ? CHANNEL_WITHDRAWN : channelSkip0;
