@@ -749,7 +749,7 @@ export async function runRestart(argv: string[], io: Io, sources: RestartSources
   if (!declared) {
     return unknownRefused(out, json, name);
   }
-  if (abandon && caller.kind !== 'owner' && ((name === team.orchestrator && mainOrchestrator === null) || declared.human)) {
+  if (abandon && caller.kind !== 'owner' && (name === team.orchestrator || declared.human)) {
     return leadRefused(out, json, describeCaller(caller));
   }
   if (abandon && caller.kind !== 'owner' && leadsAuthorityOf(home, root, sources.now(), team) !== 'own-team') {
