@@ -90,6 +90,7 @@ import { armManagedRestore } from '../launch/managed-restore.ts';
 import { processStartOf } from '../watch/pane.ts';
 import type { Launch } from './up.ts';
 import { registerInbox } from '../mcp/register.ts';
+import { derivedTrust } from '../file/migrate.ts';
 import { isMigratedTrust } from '../file/paths.ts';
 import type { LobbySeen } from '../lobby/gate.ts';
 import { recheckLaunchLobby, verifyLaunchLobby, verifySeatLobbyFolder } from '../lobby/launch-gate.ts';
@@ -698,8 +699,10 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
     // Every seat uses the same verified lobby and own-folder placement as up/add/restart.
     // Refuse before the brief or hook writes, and before closing the seat's existing workspace.
     const effectiveHome = home ?? homedir();
-    const migrated = isMigratedTrust(team.trust);
-    const teamLobby = lobbyOf(effectiveHome, root, { ...team, session });
+    const derived = derivedTrust({ ...team, session }, root, effectiveHome);
+    const runTeam = derived === null ? team : { ...team, trust: derived.trust };
+    const migrated = isMigratedTrust(runTeam.trust);
+    const teamLobby = lobbyOf(effectiveHome, root, { ...runTeam, session });
     let verifiedLobby: string | undefined;
     let lobbySeen: LobbySeen | undefined;
     if (migrated) {
@@ -713,7 +716,7 @@ export async function runReload(argv: string[], io: Io, sources: ReloadSources =
         lobbySeen = { path: gate.path, dev: gate.dev, ino: gate.ino, files: gate.files };
       }
     }
-    let start = seatStart({ ...team, session }, seat, root, effectiveHome, verifiedLobby, tree?.path, placement);
+    let start = seatStart({ ...runTeam, session }, seat, root, effectiveHome, verifiedLobby, tree?.path, placement);
     if ('problem' in start) {
       refuse(io, json, 'reload', { id: 'reload.start', message: start.problem, repair: null });
       return 1; // exit: reload.start

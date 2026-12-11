@@ -67,6 +67,7 @@ export const USAGE = `Usage: team remote-main allow --entity <entity> --seat <ad
        team remote-main team-up --entity <entity> --as <address> --from-machine <name> --team <team> [--seat <seat>] [--dry-run] [--json]
        team remote-main team-down --entity <entity> --as <address> --from-machine <name> --team <team> [--wait] [--dry-run] [--json]
        team remote-main entity-config-set --entity <entity> --as <address> --from-machine <name> --key <worktrees|root> --value <folder> [--dry-run] [--json]
+       team remote-main legacy-trust --entity <entity> --as <address> --from-machine <name> [--json]
        team remote-main send <address> --entity <entity> --as <address> --from-machine <name> --lead --stdin
        team remote-main export --entity <entity> --as <address> --from-machine <name> --lead
        team remote-main ack <id...> --entity <entity> --as <address> --from-machine <name> --lead
@@ -297,7 +298,7 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
     return 0;
   }
 
-  const isAdminVerb = verb === 'daemon-refresh' || verb === 'project-join' || verb === 'seat-restart' || verb === 'seat-swap' || verb === 'channel-setup' || verb === 'team-init' || verb === 'team-add' || verb === 'team-up' || verb === 'team-down' || verb === 'entity-config-set';
+  const isAdminVerb = verb === 'daemon-refresh' || verb === 'project-join' || verb === 'seat-restart' || verb === 'seat-swap' || verb === 'channel-setup' || verb === 'team-init' || verb === 'team-add' || verb === 'team-up' || verb === 'team-down' || verb === 'entity-config-set' || verb === 'legacy-trust';
   if (verb !== 'send' && verb !== 'reply' && verb !== 'export' && verb !== 'ack' && !isAdminVerb) return invocation(io, json, `unknown verb "${plainLine(verb)}"`);
   if (isAdminVerb && (args.flags.has('request') || args.values.approval !== undefined || args.values.reason !== undefined)) {
     return invocation(io, json, `--request, --approval and --reason are owner-only and not accepted by ${verb}`);
@@ -680,6 +681,13 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
     });
   }
 
+  if (verb === 'legacy-trust') {
+    if (words.length > 0) return invocation(io, json, `unexpected "${plainLine(words[0]!)}"`);
+    const admitted = admitRemoteMain(rawIo, home, ask, store, now());
+    if (!admitted.ok) return refused(io, json, admitted.why);
+    return runRemoteLegacyTrust(io, home, entity, json);
+  }
+
   // send and reply: the body is the line's words, or standard input with --stdin.
   const head = words[0];
   if (head === undefined) return invocation(io, json, verb === 'send' ? 'a <seat>@<team> address is required' : 'an outbox message id is required');
@@ -1008,6 +1016,19 @@ async function runRemoteEntityConfigSet(
     entityMainFolderOnly: true,
     ...(sources.now === undefined ? {} : { now: sources.now }),
   });
+}
+
+async function runRemoteLegacyTrust(io: Io, home: string, entity: string, json: boolean): Promise<number> {
+  const { legacyTrustTeamsOf } = await import('./list.ts');
+  const rows = legacyTrustTeamsOf(home, entity);
+  if (json) {
+    writeJson(io, 'team.remote-main.legacy-trust', { format: 1, machine: hostname(), entity, teams: rows });
+  } else if (rows.length === 0) {
+    io.stdout(`no teams of entity ${entity} with legacy trust\n`);
+  } else {
+    for (const row of rows) io.stdout(`${row.team}\t${row.reason}\t${row.root}\n`);
+  }
+  return 0;
 }
 
 /** The names of this machine's teams of `entity`, for the other machine's routing. */
