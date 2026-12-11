@@ -59,7 +59,7 @@ export type Screen =
                                      // failed on the model itself (a launch or model fault, never
                                      // quota); `repeated-api-error`: consecutive turns ended on the
                                      // same client error, named by `status`
-  | { kind: 'rate limit'; reset: Reset | null; reason?: string } // a usage limit, with the reset the
+  | { kind: 'rate limit'; reset: Reset | null; reason?: string; line?: string } // a usage limit, with the reset the
                                      // screen names and how it words it, or null when it names none;
                                      // a matched rule may also name an action the screen requires
   | { kind: 'unknown'; matched?: string; provenance?: 'profile' | 'custom' | 'floor' } // no shape this CLI's profile reads.
@@ -232,7 +232,14 @@ export function withOutOfTokens(cli: string, text: string, screen: Screen, optio
 
 export function readScreen(cli: string | ScreenData, screen: string | undefined, options?: ScreenOptions | ReadClock): Screen {
   if (screen === undefined) return { kind: 'unknown' };
-  const read = classify(cli, screen.split('\n'), options);
+  const lines = screen.split('\n');
+  const read = classify(cli, lines, options);
+  if (read.kind === 'rate limit' && read.reason === 'vendor limit' && read.line === undefined) {
+    const matched = lines
+      .map((row) => stripSgr(row).replace(/^[│┃\s]+|[│┃\s]+$/g, '').trim())
+      .find((row) => /You hit your weekly limit/i.test(row));
+    if (matched !== undefined) return { ...read, line: matched };
+  }
   if (typeof cli !== 'string') return read;
   return withOutOfTokens(cli, screen, read, options);
 }

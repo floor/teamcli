@@ -14,7 +14,7 @@ import type { Reset, Screen } from '../screen.ts';
 // exactly as the screen words it (a clock after `at`, a span after `in`), or saying plainly that
 // the screen names none.
 
-type Held = { kind: 'provider error'; reason?: 'model' | 'repeated-api-error'; status?: string } | { kind: 'rate limit'; reset: Reset | null; reason?: string };
+type Held = { kind: 'provider error'; reason?: 'model' | 'repeated-api-error'; status?: string } | { kind: 'rate limit'; reset: Reset | null; reason?: string; line?: string };
 
 function held(screen: Screen): Held | null {
   if (screen.kind === 'provider error') return screen;
@@ -32,7 +32,7 @@ function accountOf(seat: SeatObservation): string | null {
   return seat.account === undefined || seat.account === '' ? null : seat.account;
 }
 
-function textOf(name: string, account: string | null, state: Held): string {
+function textOf(name: string, account: string | null, vendor: string | null, state: Held): string {
   if (state.kind === 'provider error' && state.reason === 'model') {
     return `${name} fails on its model ("issue with the selected model"): a launch or model fault, not quota; a seat restored without its launcher is relaunched by team up`;
   }
@@ -40,6 +40,12 @@ function textOf(name: string, account: string | null, state: Held): string {
     return `${name} is not done: its turns keep failing with API Error ${state.status ?? ''}. Nothing was restarted; a resume carries the same conversation, a fresh restart does not: team restart ${name} --fresh`;
   }
   if (state.kind === 'provider error') return `${name} shows a provider error: connection lost, and no capture names a retry`;
+  if (state.reason === 'vendor limit') {
+    const provider = vendor ?? account;
+    const on = provider === null ? '' : ` (${provider})`;
+    const dialog = state.line === undefined ? '' : `: "${state.line}"`;
+    return `${name} is blocked on a vendor usage-limit dialog${on}${dialog} — spending belongs to the owner; nothing was selected`;
+  }
   const on = account === null ? '' : ` on ${account}`;
   if (state.reason === 'monthly usage limit') return `${name} is out of quota${on}: monthly usage limit reached for this billing cycle, no reset known`;
   if (state.reason === 'repeated HTTP 429') return `${name} is out of quota${on}: two wakes ended in HTTP 429, no reset known`;
@@ -53,7 +59,8 @@ export const providerError: SeatCheck = {
   run(seat, ctx) {
     const state = seat.running && (!seat.working || wakeRefusalOf(seat.screen)?.quota === true) ? held(seat.screen) : null;
     if (!state) return [];
-    const text = textOf(seat.name, accountOf(seat), state);
+    const vendor = seat.vendor === undefined || seat.vendor === '' ? null : seat.vendor;
+    const text = textOf(seat.name, accountOf(seat), vendor, state);
     // The two states are different events — a prompt (the owner waits on a reset) and a blocked
     // seat — so each has its own key. The bus mapping reads the key, never the prose.
     const key = state.kind === 'rate limit' ? `rate-limit:${seat.name}` : `provider-error:${seat.name}`;
@@ -62,6 +69,12 @@ export const providerError: SeatCheck = {
     // A provider error is one episode and one line. The report is addressed to the owner, and
     // the blocked-seat routing still carries the operator, so both see that one event.
     if (state.kind === 'provider error') return reported(ctx.once(key, text, 'owner'));
+    if (state.reason === 'vendor limit') {
+      return [
+        ...reported(ctx.once(key, text, 'orchestrator')),
+        ...reported(ctx.once(`${key}:entity`, text, 'entity')),
+      ];
+    }
     if (state.reason === 'monthly usage limit' || state.reason === 'repeated HTTP 429') {
       return reported(ctx.once(key, text, 'orchestrator'));
     }

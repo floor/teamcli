@@ -233,6 +233,16 @@ screen:
         - '↑/↓ navigate'
         - 'Enter:submit'
         - 'Tab:next answer'
+  # Vendor usage-limit dialog reported from the field (2026-12-11): the pane sat on
+  # "You hit your weekly limit" with choices Upgrade tier, Buy more credits and Try Again.
+  # Spending belongs to the owner: TeamCLI never answers or selects anything on this dialog.
+  rate_limit:
+    - all:
+        - 'You hit your weekly limit'
+        - 'Upgrade tier'
+        - 'Buy more credits'
+        - 'Try Again'
+      reason: 'vendor limit'
   working:
     # A running turn, from the captures: the braille spinner row over the box — the verb varies
     # with the moment (`⠴ Waiting for response…       2.0s ⇣1.32k [stop]` at the start,

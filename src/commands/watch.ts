@@ -153,6 +153,7 @@ import {
   type StatusWaitResult,
   type StatusWaitSeat,
   type StatusClimb,
+  climbUnreadLead,
   keepSeatNoticeRemote,
 } from '../watch/status-events.ts';
 import { mailTreeIn, seatMailDirIn } from '../queue/mail-tree.ts';
@@ -1948,6 +1949,23 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           reportLines.set(report.text, (reportLines.get(report.text) ?? false) || notify);
         }
         for (const [text, notify] of reportLines) tell(text, notify);
+        if (!foreign && sources.home !== undefined) {
+          for (const report of result.reports) {
+            if (report.to !== 'entity') continue;
+            const seatName = report.key.replace(/^rate-limit:/, '').replace(/:entity$/, '');
+            climbUnreadLead({
+              home: sources.home,
+              root,
+              project: team.project,
+              seat: seatName,
+              episode: reportTs,
+              why: report.text,
+              at: reportTs,
+              idPrefix: 'evt-vendor-limit',
+              session,
+            });
+          }
+        }
         for (const item of result.cantWork ?? []) {
           // The lead's copy is a signed record in the lead's mailbox and, when this team has
           // a parent, in that orchestrator's. The report loop above already printed the line;

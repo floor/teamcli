@@ -112,7 +112,7 @@ function blockedReason(reading: SeatCause, base: string): { text: string; code: 
     const again = reading.limit === 'raised' ? ', refused again after its reset' : '';
     const reset = screen.reset === null ? '' : `, resets ${screen.reset.kind} ${screen.reset.value}${again}`;
     if (screen.reason !== undefined) {
-      const code = reading.contextFull ? 'context_full' : screen.reason === 'out of tokens' ? 'usage' : 'other';
+      const code = reading.contextFull ? 'context_full' : (screen.reason === 'out of tokens' || screen.reason === 'vendor limit') ? 'usage' : 'other';
       return { text: `${screen.reason}${reset}`, code };
     }
     if (!settled) return null;
