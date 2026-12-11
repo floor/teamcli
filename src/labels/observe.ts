@@ -71,7 +71,10 @@ function effortOnScreen(cli: string, screen: string): string | undefined {
     return last(plain, /·\s*(low|medium|high|xhigh|max)\b/gi)
       ?? last(plain, /\((low|medium|high|xhigh|max)\)/gi);
   }
-  if (cli === 'grok') return last(plain, /Grok\s+\d+(?:\.\d+)*(?:\s+Fast)?\s+\(([A-Za-z]+)\)/g);
+  if (cli === 'grok') {
+    const raw = last(plain, /Grok\s+\d+(?:\.\d+)*(?:\s+Fast)?\s+\(([A-Za-z]+(?:\s+[A-Za-z]+)?)\)/g);
+    return raw === 'extra high' ? 'xhigh' : raw;
+  }
   return undefined;
 }
 
