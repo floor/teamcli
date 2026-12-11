@@ -358,20 +358,20 @@ screen:
     - any:
         - 'Enter to select'
         - '↑/↓ to navigate'
-        - 'Enter to confirm'
-        - 'Esc to cancel'
+        - '[Ee]nter to confirm'
+        - '[Ee]sc to cancel'
       on_footer: true
-    - below_last_rule: 'Enter to select|↑/↓ to navigate|Enter to confirm|Esc to cancel'
+    - below_last_rule: 'Enter to select|↑/↓ to navigate|[Ee]nter to confirm|[Ee]sc to cancel'
     # The footer has a status line under it and the rule is out of the window.
     # A phrase quoted above an empty prompt is a transcript.
     - any:
         - 'Enter to select'
         - '↑/↓ to navigate'
-        - 'Enter to confirm'
-        - 'Esc to cancel'
+        - '[Ee]nter to confirm'
+        - '[Ee]sc to cancel'
       without_rule: true
       none_after:
-        anchor: 'Enter to select|↑/↓ to navigate|Enter to confirm|Esc to cancel'
+        anchor: 'Enter to select|↑/↓ to navigate|[Ee]nter to confirm|[Ee]sc to cancel'
         patterns:
           - '^\s*[❯›>]\s*$'
   # Claude Code with no sign-in draws its ordinary prompt, so a seat in this state looks idle.

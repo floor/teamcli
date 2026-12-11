@@ -1382,11 +1382,11 @@ export async function executePlan(
 
   /**
    * Answers Claude Code's development-channels dialog on a seat this run just launched, at most
-   * once per seat: only with the host's answer on, only for a claude-code line this run ran with
-   * the development-channels flag naming the team's inbox, only on the seat's own pane — one the
-   * agent list can be read for and names for no other seat, with the seat's CLI in front — and
-   * only when the screen is exactly that dialog for exactly that channel. Enter confirms its
-   * marked first option. Every answer is logged; true when the key went.
+   * once per seat (OD-20261112-03, delegated or owner): only with the host's answer on, only for a
+   * claude-code line this run ran with the development-channels flag naming the team's inbox, only
+   * on the seat's own pane — one the agent list can be read for and names for no other seat, with
+   * the seat's CLI in front — and only when the screen is exactly that dialog for exactly that
+   * channel. Enter confirms its marked first option. Every answer is logged; true when the key went.
    */
   const answerChannelDialog = async (seat: string, cli: string, pane: string, processNames: readonly string[]): Promise<boolean> => {
     if ((host.channelDialog ?? 'answer') !== 'answer' || cli !== 'claude-code') return false;

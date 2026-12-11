@@ -7,6 +7,7 @@
 // this dialog is in the corpus yet. No CLI is started and no pane is touched.
 import { describe, expect, test } from 'bun:test';
 import { channelDialogFor, teamInboxChannel } from '../src/launch/channel-dialog.ts';
+import { readScreen } from '../src/watch/screen.ts';
 import { executePlan, type Host, type ScreenKind } from '../src/launch/execute.ts';
 import type { Step } from '../src/launch/plan.ts';
 import type { HerdrAgent } from '../src/herdr.ts';
@@ -173,5 +174,77 @@ describe('the wait after a launch', () => {
     expect(left.closed).toEqual([]);
     expect(left.keys).toEqual([]);
     expect(left.report.dropped).toContain('lead');
+  });
+
+  test('delegated launch answers Loading development channels with lowercase footer once and reaches ready, and does not answer a second appearance', async () => {
+    const LOWERCASE_DIALOG = [
+      'Loading development channels',
+      'Please use --channels to run a list of approved channels.',
+      'Channels: server:team-inbox',
+      '❯ 1. I am using this for local development',
+      '2. Exit',
+      'enter to confirm · esc to cancel',
+    ].join('\n');
+
+    expect(channelDialogFor(LOWERCASE_DIALOG)).toBe(true);
+    expect(readScreen('claude-code', LOWERCASE_DIALOG).kind).toBe('question');
+
+    // Delegated run (`close-no-terminal`, `timeoutIsDialog: true`): answers option 1 once and reaches ready.
+    const makeDelegated = (stuck: boolean) => {
+      let answered = false;
+      let clock = 0;
+      const keys: [string, string][] = [];
+      const logged: [string, string][] = [];
+      const closed: string[] = [];
+      const currentScreen = () => (answered && !stuck ? IDLE : LOWERCASE_DIALOG);
+      const host: Host = {
+        startServer: () => true,
+        sessionUp: () => true,
+        createWorkspace: () => ({ pane: 'w1:p1', workspace: 'w1' }),
+        paneRun: () => true,
+        typeLine: () => true,
+        renameAgent: () => true,
+        closeWorkspace: (_session, ws) => { closed.push(ws); return true; },
+        stopSession: () => true,
+        kill: () => true,
+        agentPanes: () => ['w1:p1'],
+        agentList: () => [{ name: 'lead', agent: 'claude', pane: 'w1:p1', workspace: 'w1', status: 'blocked', cwd: null }],
+        workspaces: () => [{ id: 'w1', label: 'lead' }],
+        workspacePanes: () => ['w1:p1'],
+        seatStates: () => ({ lead: { stage: 'launched', pane: 'w1:p1', workspace: 'w1', launched: { shell: 100, cli: [200] } } }),
+        processInfo: () => ({ shell: 100, foreground: [100, 200] }),
+        classify: (): ScreenKind => (currentScreen() === IDLE ? 'idle' : (readScreen('claude-code', currentScreen()).kind as ScreenKind)),
+        paneText: () => currentScreen(),
+        foreground: () => ['claude'],
+        pressEnter: (session, pane) => { keys.push([session, pane]); answered = true; return true; },
+        sleep: async (ms) => { clock += ms; },
+        now: () => clock,
+        allow: () => null,
+        record: () => {},
+        running: () => {},
+        drop: () => true,
+        say: () => {},
+        log: (who, what) => { logged.push([who, what]); },
+        dialog: { mode: 'close-no-terminal', timeoutIsDialog: true },
+      };
+      const steps: Step[] = [
+        { kind: 'run', argv: [], do: { do: 'launch', seat: 'lead', label: 'lead', command: CHANNEL_LINE, pane: 'w1:p1', workspace: 'w1', cli: 'claude-code' } },
+        { kind: 'wait', text: 'idle', do: { do: 'idle', seat: 'lead', label: 'lead', cli: 'claude-code', seconds: 10, command: CHANNEL_LINE, pane: 'w1:p1', workspace: 'w1', repairLine: 'repair' } },
+      ];
+      return { host, steps, keys, logged, closed };
+    };
+
+    const ok = makeDelegated(false);
+    const okReport = await executePlan(ok.steps, 'acme', ok.host);
+    expect(ok.keys).toEqual([['acme', 'w1:p1']]);
+    expect(ok.logged).toContainEqual(['lead', 'answered its development-channels dialog for server:team-inbox with option 1 (I am using this for local development)']);
+    expect(okReport.dropped).toEqual([]);
+    expect(ok.closed).toEqual([]);
+
+    const second = makeDelegated(true);
+    const secondReport = await executePlan(second.steps, 'acme', second.host);
+    expect(second.keys).toHaveLength(1);
+    expect(secondReport.dropped).toContain('lead');
+    expect(second.closed).toEqual(['w1']);
   });
 });
