@@ -5,11 +5,14 @@
 // git (commit, branch, diff, log) needs no token and stays plain `git`. The store is the
 // platform's own (src/secrets/store.ts); the identity names the token's entry, never the token.
 import { spawn } from 'node:child_process';
-import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { join, sep } from 'node:path';
 import { userInfo } from 'node:os';
 import type { Command, Io } from '../io.ts';
+import { runtimeDir } from '../daemon/paths.ts';
 import { loadTeamFile } from '../file/load.ts';
+import { readGitHubAppConfig } from '../github-app/config.ts';
+import { readSeatHostsToken } from '../github-app/hosts.ts';
 import { systemSecretStore, type SecretStore } from '../secrets/store.ts';
 import { parseYaml, toValue } from '../yaml.ts';
 import { hostedCommit } from '../host/request-scope.ts';
@@ -157,10 +160,14 @@ function childEnv(io: Io, id: Identity, token: string): Record<string, string> {
     env[key] = value;
   }
   env.GH_TOKEN = token;
-  env.GIT_AUTHOR_NAME = id.authorName;
-  env.GIT_AUTHOR_EMAIL = id.authorEmail;
-  env.GIT_COMMITTER_NAME = id.authorName;
-  env.GIT_COMMITTER_EMAIL = id.authorEmail;
+  if (id.authorName !== '') {
+    env.GIT_AUTHOR_NAME = id.authorName;
+    env.GIT_COMMITTER_NAME = id.authorName;
+  }
+  if (id.authorEmail !== '') {
+    env.GIT_AUTHOR_EMAIL = id.authorEmail;
+    env.GIT_COMMITTER_EMAIL = id.authorEmail;
+  }
   env.GIT_TERMINAL_PROMPT = '0';
   env.GIT_CONFIG_COUNT = '4';
   env.GIT_CONFIG_KEY_0 = 'credential.https://github.com.helper';
@@ -225,6 +232,42 @@ export async function runGitHub(tool: 'git' | 'gh', argv: string[], io: Io, sour
     io.stderr(`team ${tool}: no entity GitHub identity applies to this folder\n`);
     // exit: git.no-entity
     return 1;
+  }
+  // When the entity configures a GitHub App, every seat command uses its own 1-hour role-scoped
+  // token from its private runtime GH_CONFIG_DIR — never falling back to the broader entity PAT.
+  const appCfg = readGitHubAppConfig(home, entity);
+  if (appCfg.kind === 'invalid') {
+    io.stderr(`team ${tool}: ${appCfg.why}\n`);
+    return 1;
+  }
+  if (appCfg.kind === 'ok') {
+    const seatGhDir = io.env.GH_CONFIG_DIR;
+    const tokenRoot = join(runtimeDir(home), 'gh-tokens');
+    let insideTokenRoot = false;
+    if (typeof seatGhDir === 'string' && seatGhDir !== '') {
+      try {
+        const realRoot = realpathSync(tokenRoot);
+        const realSeatDir = realpathSync(seatGhDir);
+        insideTokenRoot = realSeatDir.startsWith(`${realRoot}${sep}`);
+      } catch {
+        insideTokenRoot = false;
+      }
+    }
+    if (!insideTokenRoot || seatGhDir === undefined) {
+      io.stderr(`team ${tool}: seat GitHub App token directory is missing or outside the runtime token store\n`);
+      return 1;
+    }
+    const seatToken = readSeatHostsToken(seatGhDir);
+    if (!seatToken.ok) {
+      io.stderr(`team ${tool}: ${seatToken.why}\n`);
+      return 1;
+    }
+    const maybeId = identityFor(home, entity);
+    const id: Identity = 'why' in maybeId
+      ? { account: 'x-access-token', authorName: '', authorEmail: '', keychain: '', secret: '' }
+      : maybeId;
+    const code = await (sources.run ?? run)(tool, argv, io, childEnv(io, id, seatToken.token));
+    return code === 0 ? 0 : 1;
   }
   const id = identityFor(home, entity);
   if ('why' in id) {

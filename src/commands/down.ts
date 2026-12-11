@@ -51,6 +51,8 @@ import { seatRecordsCodexEndpoint, stopSeatCodexEndpoint, type EndpointStopRead 
 import { downPlan, formatPlan, type DownSeat, type Step } from '../launch/plan.ts';
 import { acquireRunLock, runLockText } from '../launch/run-lock.ts';
 import { resetCliHookState } from '../launch/cli-hook.ts';
+import { removeSeatHostsDir, seatGhConfigDir } from '../github-app/hosts.ts';
+import { cleanupSessionAppTokens } from '../github-app/refresh.ts';
 import { removeInbox, type InboxRemoval } from '../mcp/register.ts';
 import { boxHoldsText, DRAW_WAIT_MS } from '../launch/deliver.ts';
 import { approvalStanding, type Standing } from '../store/store.ts';
@@ -731,6 +733,7 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
   // acted on. The registry is the user-level home the run was given; a run given none leaves it alone.
   const noteStopped = (): void => {
     if (dry || callerRefused || abandonRefused || sources.home === undefined) return;
+    cleanupSessionAppTokens(sources.home, session);
     let addressed = team.session;
     try {
       addressed = getTeam(sources.home, teamIdOf(root))?.session ?? team.session;
@@ -1450,6 +1453,7 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
         // The seat's own hook reading goes with its record: a `working` left by a turn the stop
         // interrupted must not answer for a seat that is no longer running.
         resetCliHookState(dir, session, [name]);
+        try { removeSeatHostsDir(seatGhConfigDir(sources.home ?? homedir(), session, name)); } catch { /* ignore invalid name */ }
         // The seat's own user-level inbox entry goes with the seat. Only the name the launch
         // registered is removed; every other entry in the CLI's shared store is left as it is.
         const cli = seats.find((seat) => seat.name === name)?.cli;

@@ -108,14 +108,20 @@ export const defaultSessionCliSpawn: SessionCliSpawn = (binary, args, options) =
 /** `owner/repo` this folder's `origin` names, or null. A folder that is not a checkout, has no
  *  origin, or names one this reader cannot parse gives null: the CLI then chooses the repository
  *  from the working folder, its own default. */
-export function originRepoOf(cwd: string): string | null {
+export function originUrlOf(cwd: string): string | null {
   const run = spawnSync('git', ['-C', cwd, 'remote', 'get-url', 'origin'], {
     encoding: 'utf8',
     timeout: 5_000,
     stdio: ['ignore', 'pipe', 'ignore'],
   });
   if (run.status !== 0 || typeof run.stdout !== 'string') return null;
-  return repoFromUrl(run.stdout);
+  const trimmed = run.stdout.trim();
+  return trimmed === '' ? null : trimmed;
+}
+
+export function originRepoOf(cwd: string): string | null {
+  const url = originUrlOf(cwd);
+  return url === null ? null : repoFromUrl(url);
 }
 
 /** The id the CLI's own session line carries, and the line itself. The line opens with the

@@ -20,6 +20,8 @@ const KEYCHAIN_RETRY_TIMEOUT_MS = 15_000;
 
 /** A bound on what the lookup may print before it is cut off: a key is a short ASCII string. */
 const STDOUT_CAP = 4096;
+/** Higher cap for multi-line PEM private keys. */
+const MULTILINE_STDOUT_CAP = 16384;
 
 /** The system tool and its words, as one argv. */
 const SECURITY = '/usr/bin/security';
@@ -28,8 +30,14 @@ function findArgs(service: string, account?: string): string[] {
   return ['find-generic-password', '-s', service, ...(account === undefined ? [] : ['-a', account])];
 }
 
-function securityRead(run: SecretRunner, service: string, account?: string, timeoutMs = KEYCHAIN_TIMEOUT_MS): Promise<SecretRunResult> {
-  return run(SECURITY, [...findArgs(service, account), '-w'], { cap: STDOUT_CAP, timeoutMs });
+function securityRead(
+  run: SecretRunner,
+  service: string,
+  account?: string,
+  timeoutMs = KEYCHAIN_TIMEOUT_MS,
+  cap = STDOUT_CAP,
+): Promise<SecretRunResult> {
+  return run(SECURITY, [...findArgs(service, account), '-w'], { cap, timeoutMs });
 }
 
 /** The production wiring of the service-only lookup, with its deadline. */
@@ -46,6 +54,19 @@ export function keyOf(stdout: string): KeyResult {
   for (let index = 0; index < key.length; index++) {
     const code = key.charCodeAt(index);
     if (code < 0x21 || code > 0x7e) return { ok: false, reason: 'the lookup printed an illegal key' };
+  }
+  return { ok: true, key };
+}
+
+/** Multi-line printable ASCII secret (such as a pasted PEM private key): strips one trailing
+ *  line feed and allows spaces, CR, LF, and 0x21..0x7e. */
+export function multilineKeyOf(stdout: string): KeyResult {
+  const key = stdout.endsWith('\n') ? stdout.slice(0, -1) : stdout;
+  if (key.trim().length === 0) return { ok: false, reason: 'the lookup printed nothing' };
+  for (let index = 0; index < key.length; index++) {
+    const code = key.charCodeAt(index);
+    const ok = (code >= 0x20 && code <= 0x7e) || code === 0x0a || code === 0x0d;
+    if (!ok) return { ok: false, reason: 'the lookup printed an illegal key' };
   }
   return { ok: true, key };
 }
@@ -88,9 +109,11 @@ export function darwinSecretStore(options: SecretStoreOptions = {}): SecretStore
     async read(asked: SecretName): Promise<SecretRead> {
       const entry = entryOf(asked);
       if (entry === null) return { ok: false, reason: 'the local Keychain account could not be determined' };
-      let out = await securityRead(run, entry.service, entry.account);
+      const multiline = typeof asked !== 'string' && asked.multiline === true;
+      const cap = multiline ? MULTILINE_STDOUT_CAP : STDOUT_CAP;
+      let out = await securityRead(run, entry.service, entry.account, KEYCHAIN_TIMEOUT_MS, cap);
       if (entry.account !== undefined && !out.ok && out.timeoutMs !== undefined) {
-        out = await securityRead(run, entry.service, entry.account, KEYCHAIN_RETRY_TIMEOUT_MS);
+        out = await securityRead(run, entry.service, entry.account, KEYCHAIN_RETRY_TIMEOUT_MS, cap);
       }
       if (!out.ok) {
         const reason = out.timeoutMs === undefined
@@ -98,7 +121,7 @@ export function darwinSecretStore(options: SecretStoreOptions = {}): SecretStore
           : `the credential store did not answer within ${out.timeoutMs / 1000} s`;
         return { ok: false, reason };
       }
-      const key = keyOf(out.stdout);
+      const key = multiline ? multilineKeyOf(out.stdout) : keyOf(out.stdout);
       return key.ok ? { ok: true, value: key.key } : key;
     },
     lookupCommand(asked: SecretName): SecretLookup {

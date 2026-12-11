@@ -32,6 +32,7 @@ import { systemSecretStore, type SecretStore } from '../secrets/store.ts';
 import { fillSecretWords, hasSecretWord } from './secret-words.ts';
 import { anthropicClaudeSeat, claudeAuthInForce, managedClaudeSettings, routedSettingsFile, withClaudeToken } from '../settings/claude-auth-policy.ts';
 import { CLAUDE_TOKEN_ENTRY, claudeRouteWords } from '../settings/claude-auth.ts';
+import { githubAppLaunchEnv } from '../github-app/launch.ts';
 import { identityFor } from '../commands/git.ts';
 import { seatTempOf, withSeatTemp, type SeatTemp } from './seat-temp.ts';
 import { gitIdentityFor, withGitIdentity, type GitIdentityLaunch } from './git-identity.ts';
@@ -1849,7 +1850,23 @@ export function upPlan(input: UpInput): Step[] {
       // git no credential helper, so the owner's own GitHub login is never used by a seat. GitHub
       // goes through `team git` and `team gh`, which hold the entity's token per command. Local
       // commits carry the entity's identity when it declares one.
-      if (seat.gitIdentity === 'entity') {
+      const appLaunch = input.home !== undefined && input.team !== undefined
+        ? githubAppLaunchEnv(input.home, input.session, seat.name, input.team)
+        : ({ kind: 'absent' } as const);
+      if (appLaunch.kind === 'refuse') {
+        const why = `GitHub App identity cannot be bound: ${appLaunch.why}`;
+        steps.push({ kind: 'skip', text: `${seat.name}: would refuse: ${why}`, do: { do: 'refuse', seat: seat.name, why } });
+        continue;
+      }
+      if (appLaunch.kind === 'ok') {
+        envWords.push(...appLaunch.envWords);
+        const entity = input.team?.entity;
+        const id = entity && input.home !== undefined ? identityFor(input.home, entity) : null;
+        if (id !== null && !('why' in id) && /^[A-Za-z0-9._@+-]+$/.test(id.authorName) && /^[A-Za-z0-9._@+-]+$/.test(id.authorEmail)) {
+          envWords.push(`GIT_AUTHOR_NAME=${id.authorName}`, `GIT_AUTHOR_EMAIL=${id.authorEmail}`,
+            `GIT_COMMITTER_NAME=${id.authorName}`, `GIT_COMMITTER_EMAIL=${id.authorEmail}`);
+        }
+      } else if (seat.gitIdentity === 'entity') {
         const entity = input.team?.entity;
         const home = input.home;
         const bound = shipped === null || !entity || home === undefined

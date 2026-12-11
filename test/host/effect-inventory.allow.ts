@@ -56,7 +56,7 @@ export const READS: Record<string, string> = {
   'src/send/push-adapters/codex-relay.ts#queryCodexAppServerThreadRead Bun.connect': 'Codex thread/read query',
   'src/send/push-adapters/relay-runtime.ts#resolveSocketInboundProbe relay.capabilities': 'relay capabilities: a pure table lookup',
   'src/send/push-adapters/relay-runtime.ts#runtimeRelayCapabilities relay.capabilities': 'relay capabilities: a pure table lookup',
-  'src/send/session-cli.ts#originRepoOf node:child_process.spawnSync': 'git remote read',
+  'src/send/session-cli.ts#originUrlOf node:child_process.spawnSync': 'git remote read',
   // The host's and the client's own bookkeeping, not a hosted line's effect.
   'src/containment/seat-mail.ts#callSeatMail Bun.connect': 'scratch seat CLI entry only, before ordinary dispatch',
   'src/containment/seat-mail.ts#serveSeatMail Bun.listen': 'host scratch launch staging, outside the hosted command',

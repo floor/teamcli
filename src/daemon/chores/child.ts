@@ -285,13 +285,18 @@ export async function serveChoresChild(input: ServeChoresChildInput): Promise<nu
         note(`reminders: the beat failed — ${error instanceof Error ? error.message : String(error)}`);
       });
     };
-    const [{ ciWaitTick }, { ciLaneBeat }] = await Promise.all([import('../../ci/wait.ts'), import('../../ci/lane-runtime.ts')]);
+    const [{ ciWaitTick }, { ciLaneBeat }, { githubAppRefreshBeat }] = await Promise.all([
+      import('../../ci/wait.ts'),
+      import('../../ci/lane-runtime.ts'),
+      import('../../github-app/refresh.ts'),
+    ]);
     let ciRunning = false;
     ciBeat = (): void => {
       if (ciRunning) return;
       ciRunning = true;
       void ciWaitTick({ home: config.home, now: now(), hosted, send, log: note })
         .then(() => ciLaneBeat({ home: config.home, now: now(), hosted, send, log: note }))
+        .then(() => githubAppRefreshBeat({ home: config.home, now: now(), hosted, log: note }))
         .catch((error: unknown) => {
           note(`ci waits: the beat failed — ${error instanceof Error ? error.message : String(error)}`);
         })
