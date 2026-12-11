@@ -144,3 +144,33 @@ test('a real interactive shell prompt still gets the wrapped launch with --resum
   expect(sent.sent).toBe(true);
   expect(sentLines).toEqual([WRAPPED_LAUNCH]);
 });
+
+test('a leftover dead agent frame above a fresh empty shell prompt still gets the launch', () => {
+  const leftoverAboveThemedPrompt = [
+    '● Completed the task.',
+    '  done 7:02 PM',
+    '────────────────────────────────────────────────────────',
+    '❯ ',
+    '────────────────────────────────────────────────────────',
+    '  bypass permissions on (shift+tab to cycle)',
+    'Resume this session with:',
+    'claude --resume 11111111-2222-3333-4444-555555555555',
+    '~/Code/acme main',
+    '❯',
+  ].join('\n');
+
+  expect(bareShellEmptyPrompt(leftoverAboveThemedPrompt, 'server', '/home/acme/Code/acme')).toBe(true);
+
+  const sentLines: string[] = [];
+  const sent = sendSeatLaunchLine({
+    expected: { shell: 100, born: 1000 },
+    processes: () => ({ shell: 100, foreground: [100] }),
+    born: () => 1000,
+    frame: () => leftoverAboveThemedPrompt,
+    cwd: () => '/home/acme/Code/acme',
+    beforeSend: () => {},
+    send: () => { sentLines.push(WRAPPED_LAUNCH); return true; },
+  });
+  expect(sent.sent).toBe(true);
+  expect(sentLines).toEqual([WRAPPED_LAUNCH]);
+});
