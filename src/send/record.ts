@@ -103,6 +103,9 @@ export type RecordPayload = {
   work?: string;
   /** The id of the record this one answers, on a reply only. */
   in_reply_to?: string;
+  /** On a cross-machine send from a project grand orchestrator over the entity's ssh route,
+   *  the `<seat>@<team>` on the source machine that replies go back to. */
+  remote_reply_to?: string;
   /** A general seat brief's delivery: the delivered body's sha256 and the lifetime it belongs
    *  to. Ordinary messages carry neither; a brief's record carries both. */
   brief_sha256?: string;
@@ -441,7 +444,7 @@ export type Sealed = { payload: RawPayload; signature: string };
  *  the field narrows or widens what the record means, so it never acts on the record. */
 const RECORD_FIELDS: readonly string[] = [
   'kind', 'id', 'to', 'to_id', 'root', 'session', 'at', 'body', 'from', 'from_id', 'rule',
-  'thread', 'subject', 'message_kind', 'work', 'in_reply_to', 'brief_sha256', 'incarnation',
+  'thread', 'subject', 'message_kind', 'work', 'in_reply_to', 'remote_reply_to', 'brief_sha256', 'incarnation',
   'from_client', 'to_client', 'lvl', 'from_identity',
 ];
 
@@ -607,6 +610,7 @@ export function projectRecord(value: unknown): RecordProjection | null {
   }
   if (value.from_id === undefined || value.to_id === undefined) return null;
   if (value.in_reply_to !== undefined && !nonEmpty(value.in_reply_to)) return null;
+  if (value.remote_reply_to !== undefined && !nonEmpty(value.remote_reply_to)) return null;
   if (value.subject !== undefined && !nonEmpty(value.subject)) return null;
   if (value.message_kind !== undefined && typeof value.message_kind !== 'string') return null;
   if (value.work !== undefined && !nonEmpty(value.work)) return null;
@@ -633,6 +637,7 @@ export function projectRecord(value: unknown): RecordProjection | null {
     thread: value.thread as string,
   };
   if (value.in_reply_to !== undefined) payload.in_reply_to = value.in_reply_to as string;
+  if (value.remote_reply_to !== undefined) payload.remote_reply_to = value.remote_reply_to as string;
   if (value.subject !== undefined) payload.subject = value.subject as string;
   // A known field carrying a value this version does not know is read as the plain message it
   // is: the kind is dropped, never interpreted, so a newer writer's kind cannot make an older

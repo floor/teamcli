@@ -15,6 +15,7 @@ import { mkdirSync, renameSync, writeFileSync } from '../host/guarded-fs.ts';
 import { appendDeliverySync } from '../queue/append.ts';
 import { queueLog } from '../queue/log.ts';
 import { seatDropDir, seatMailDirIn } from '../queue/mail-tree.ts';
+import { projectIdOf } from '../registry/projects.ts';
 import { readTeams, type TeamRecord } from '../registry/teams.ts';
 import { ensureFoldersBelow } from '../send/history.ts';
 import { dropMessage } from '../send/native.ts';
@@ -32,7 +33,7 @@ export type MainPullResult = { entity: string; imported: number; already: number
 export type MachinePin = { read(): string | null; make(publicKey: string): boolean };
 
 /** Where a pulled message came from, by the id it has in the orchestrator's mailbox. */
-export type PulledOrigin = { node: string; entity: string; id: string; seat: string; project: string };
+export type PulledOrigin = { node: string; entity: string; id: string; seat: string; project: string; toSeat?: string; toTeam?: string };
 
 function originPath(home: string, localId: string): string {
   return join(machineConfigDir(home), 'remote-main-inbox', `${localId}.json`);
@@ -43,7 +44,10 @@ export function readPulledOrigin(home: string, localId: string): PulledOrigin | 
   try {
     const raw = JSON.parse(readFileSync(originPath(home, localId), 'utf8')) as Partial<PulledOrigin>;
     return typeof raw.node === 'string' && typeof raw.entity === 'string' && typeof raw.id === 'string' && typeof raw.seat === 'string' && typeof raw.project === 'string'
-      ? { node: raw.node, entity: raw.entity, id: raw.id, seat: raw.seat, project: raw.project }
+      ? {
+          node: raw.node, entity: raw.entity, id: raw.id, seat: raw.seat, project: raw.project,
+          ...(typeof raw.toSeat === 'string' && typeof raw.toTeam === 'string' ? { toSeat: raw.toSeat, toTeam: raw.toTeam } : {}),
+        }
       : null;
   } catch {
     return null;
@@ -94,7 +98,10 @@ export function writePulledMessage(input: { home: string; node: string; main: { 
     if (problem !== null) return { ok: false, reason: problem };
     const existing = readRecord(join(dir, id), id);
     if (!existing.ok) return { ok: false, reason: existing.reason };
-    if (!writeOrigin(home, id, { node, entity: p.entity, id: p.id, seat: p.seat, project: p.project })) return { ok: false, reason: 'where the message came from could not be recorded' };
+    if (!writeOrigin(home, id, {
+      node, entity: p.entity, id: p.id, seat: p.seat, project: p.project,
+      ...(p.to_seat !== undefined && p.to_team !== undefined ? { toSeat: p.to_seat, toTeam: p.to_team } : {}),
+    })) return { ok: false, reason: 'where the message came from could not be recorded' };
     if (existing.record !== null) {
       const key = messageKeyState(home);
       const found = existing.record.payload;
@@ -121,6 +128,29 @@ function localMain(teams: Record<string, TeamRecord>, entity: string): { root: s
   if (main === null) return null;
   const project = teams[main.team]?.project;
   return project === undefined ? null : { root: main.root, session: main.session, seat: main.seat, project };
+}
+
+/** Resolve a project grand orchestrator target on this machine when a pulled outbox message is
+ *  addressed to `to_seat@to_team`. Requires an entity match, a grand team (team name equals its
+ *  project), and `to_seat` to be that team's declared lead. */
+function localOriginRecipient(
+  teams: Record<string, TeamRecord>, entity: string, toSeat: string, toTeam: string,
+): { root: string; session: string; seat: string } | null {
+  let wantProjectId: string;
+  try {
+    wantProjectId = projectIdOf(toTeam);
+  } catch {
+    return null;
+  }
+  const matches = Object.values(teams).filter((t) =>
+    t.entity === entity
+    && t.project === toTeam
+    && (t.projectId === null || t.projectId === wantProjectId)
+    && t.roster.some((entry) => entry.seat === toSeat && entry.leads === true),
+  );
+  if (matches.length !== 1) return null;
+  const hit = matches[0]!;
+  return { root: hit.root, session: hit.session, seat: toSeat };
 }
 
 /** One machine's main orchestrator outbox for one entity: read, check, write, acknowledge. */
@@ -172,7 +202,14 @@ export function pullMainOutbox(input: { home: string; node: string; target: stri
       result.refused.push(`${raw.payload.id}: it is for entity ${raw.payload.entity}`);
       continue;
     }
-    const written = writePulledMessage({ home, node, main, message: raw });
+    const recipient = raw.payload.to_seat !== undefined && raw.payload.to_team !== undefined
+      ? localOriginRecipient(teams, entity, raw.payload.to_seat, raw.payload.to_team)
+      : main;
+    if (recipient === null) {
+      result.refused.push(`${raw.payload.id}: no project grand orchestrator ${raw.payload.to_seat}@${raw.payload.to_team} of entity ${entity} is registered on this machine`);
+      continue;
+    }
+    const written = writePulledMessage({ home, node, main: recipient, message: raw });
     if (!written.ok) {
       result.refused.push(`${raw.payload.id}: ${written.reason}`);
       continue;

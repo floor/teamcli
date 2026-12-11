@@ -132,7 +132,8 @@ async function allow(s: Server, seat = 'chief@acme', extra: string[] = []): Prom
 describe('a known cross-machine team with no host lead signer', () => {
   function pair() {
     const m = mac();
-    const root = team(join(m.root, '..'), m.home, 'material', ['priam', 'helper']);
+    const root = team(join(m.root, '..'), m.home, 'material-sub', ['priam', 'helper']);
+    upsertTeam(m.home, teamIdOf(root), { projectId: 'material', at: NOW.toISOString() });
     writeRemoteTeams(m.home, 'server', 'acme', ['material-conformance'], NOW.toISOString());
     return { ...m, root };
   }
@@ -144,14 +145,14 @@ describe('a known cross-machine team with no host lead signer', () => {
       leadSigner: null,
       remoteRun() { throw new Error('an unconfigured lead route must not use legacy SSH'); },
     });
-    const lead = testIo(root, { kind: 'seat', name: 'priam', pane: 'pane-priam', session: 'material' });
+    const lead = testIo(root, { kind: 'seat', name: 'priam', pane: 'pane-priam', session: 'material-sub' });
     expect(await runSend(['orchestrator@material-conformance', 'PR coordination'], lead, host)).toBe(1);
     expect(lead.err).toContain(missing);
 
-    const unknown = testIo(root, { kind: 'seat', name: 'priam', pane: 'pane-priam', session: 'material' });
+    const unknown = testIo(root, { kind: 'seat', name: 'priam', pane: 'pane-priam', session: 'material-sub' });
     expect(await runSend(['orchestrator@material-typo', 'PR coordination'], unknown, host)).toBe(1);
     expect(unknown.err).toContain('no team registry record matches');
-    const helper = testIo(root, { kind: 'seat', name: 'helper', pane: 'pane-helper', session: 'material' });
+    const helper = testIo(root, { kind: 'seat', name: 'helper', pane: 'pane-helper', session: 'material-sub' });
     expect(await runSend(['orchestrator@material-conformance', 'PR coordination'], helper, host)).toBe(1);
     expect(helper.err).not.toContain(missing);
     expect(waitingLeadMessages(home, { entity: 'acme', pin: 'a'.repeat(64), fromMachine: MAC, localMachine: 'server' })).toEqual([]);
