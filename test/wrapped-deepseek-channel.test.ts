@@ -11,43 +11,66 @@ const SESSION = 'synthetic-session';
 const RESUME_ID = '11111111-2222-3333-4444-555555555555';
 const SENTINEL = 'SYNTHETIC_WRAPPER_SENTINEL_NEVER_LEAKED';
 
-function contractV1Script(preambleLines: string[], overrides?: { loop?: string[]; finalLine?: string }): string {
-  const loop = overrides?.loop ?? [
-    `mcp_config='{"mcpServers":{}}'`,
-    'args=()',
-    '',
-    'while (( $# > 0 )); do',
-    '  case "$1" in',
-    '    --append-system-prompt)',
-    `      rules="\${rules:+$rules$'\\n'}$2"`,
-    '      shift 2',
-    '      ;;',
-    '    --append-system-prompt=*)',
-    `      rules="\${rules:+$rules$'\\n'}\${1#*=}"`,
-    '      shift',
-    '      ;;',
-    '    --mcp-config)',
-    '      mcp_config="$2"',
-    '      shift 2',
-    '      ;;',
-    '    --mcp-config=*)',
-    '      mcp_config="${1#*=}"',
-    '      shift',
-    '      ;;',
-    '    *)',
-    '      args+=("$1")',
-    '      shift',
-    '      ;;',
-    '  esac',
-    'done',
-  ];
+function contractV1Script(
+  preambleLines: string[],
+  overrides?: { ownFlags?: string | null; loop?: string[]; finalLine?: string; compact?: boolean },
+): string {
+  const defaultLoop = overrides?.compact
+    ? [
+        `mcp_config='{"mcpServers":{}}'`,
+        'args=()',
+        '',
+        'while (( $# > 0 )); do',
+        '  case "$1" in',
+        `    --append-system-prompt)    rules+=$'\\n\\n'"$2"; shift 2 ;;`,
+        `    --append-system-prompt=*)  rules+=$'\\n\\n'"\${1#*=}"; shift ;;`,
+        '    --mcp-config)              mcp_config="$2"; shift 2 ;;',
+        '    --mcp-config=*)            mcp_config="${1#*=}"; shift ;;',
+        '    *)                         args+=("$1"); shift ;;',
+        '  esac',
+        'done',
+      ]
+    : [
+        `mcp_config='{"mcpServers":{}}'`,
+        'args=()',
+        '',
+        'while (( $# > 0 )); do',
+        '  case "$1" in',
+        '    --append-system-prompt)',
+        `      rules+=$'\\n\\n'"$2"`,
+        '      shift 2',
+        '      ;;',
+        '    --append-system-prompt=*)',
+        `      rules+=$'\\n\\n'"\${1#*=}"`,
+        '      shift',
+        '      ;;',
+        '    --mcp-config)',
+        '      mcp_config="$2"',
+        '      shift 2',
+        '      ;;',
+        '    --mcp-config=*)',
+        '      mcp_config="${1#*=}"',
+        '      shift',
+        '      ;;',
+        '    *)',
+        '      args+=("$1")',
+        '      shift',
+        '      ;;',
+        '  esac',
+        'done',
+      ];
+  const loop = overrides?.loop ?? defaultLoop;
+  const ownFlagsLine = overrides?.ownFlags === null
+    ? []
+    : [overrides?.ownFlags ?? `own_flags=(--settings '{"crossSessionInbound":"accept"}' --dangerously-skip-permissions)`];
   const finalLine = overrides?.finalLine
-    ?? 'exec claude --strict-mcp-config --mcp-config "$mcp_config" --append-system-prompt "$rules" "${args[@]}"';
+    ?? 'exec claude "${own_flags[@]}" --strict-mcp-config --mcp-config "$mcp_config" --append-system-prompt "$rules" "${args[@]}"';
   return [
     '#!/usr/bin/env zsh',
     '# teamcli-wrapper-contract: v1',
     'set -euo pipefail',
     ...preambleLines,
+    ...ownFlagsLine,
     ...loop,
     '',
     finalLine,
@@ -362,8 +385,12 @@ test('unprovable wrappers stay refused with script + rule name and never leak sc
 });
 
 test('contract-v1 wrappers (DeepSeek, GLM, Kimi) pass proof and receive --mcp-config <seat .mcp.json> plus channel and --resume', () => {
-  const wrappers = ['claude-deepseek.sh', 'claude-glm.sh', 'claude-kimi.sh'] as const;
-  for (const providerFile of wrappers) {
+  const wrappers = [
+    { file: 'claude-deepseek.sh' as const, compact: true, ownFlags: `own_flags=(--settings '{"crossSessionInbound":"accept"}' --dangerously-skip-permissions)` },
+    { file: 'claude-glm.sh' as const, compact: false, ownFlags: `own_flags=(--settings '{"crossSessionInbound":"accept"}' --dangerously-skip-permissions)` },
+    { file: 'claude-kimi.sh' as const, compact: true, ownFlags: `own_flags=(--settings '{"crossSessionInbound":"accept"}')` },
+  ];
+  for (const { file: providerFile, compact, ownFlags } of wrappers) {
     const w = makeWorld({
       providerFile,
       account: [
@@ -373,12 +400,15 @@ test('contract-v1 wrappers (DeepSeek, GLM, Kimi) pass proof and receive --mcp-co
         'exec "$@"',
         '',
       ].join('\n'),
-      provider: contractV1Script([
-        'export ANTHROPIC_BASE_URL="https://example.invalid/anthropic"',
-        'export ANTHROPIC_MODEL="synthetic-model"',
-        `export ANTHROPIC_AUTH_TOKEN="${SENTINEL}"`,
-        'rules="Standing provider rules"',
-      ]),
+      provider: contractV1Script(
+        [
+          'export ANTHROPIC_BASE_URL="https://example.invalid/anthropic"',
+          'export ANTHROPIC_MODEL="synthetic-model"',
+          `export ANTHROPIC_AUTH_TOKEN="${SENTINEL}"`,
+          'rules="Standing provider rules"',
+        ],
+        { compact, ownFlags },
+      ),
     });
     const seat = w.team.seats.find((s) => s.name === 'worker')!;
     expect(channelLaunchFallback(w.team, seat, w.root, w.home), providerFile).toBeUndefined();
@@ -486,7 +516,7 @@ test('contract-v1 refusals classify final line, loop, and every preamble forbidd
       name: 'post-loop mcp_config overwrite',
       expected: 'claude-deepseek.sh: loop:',
       provider: contractV1Script(basePreamble, {
-        finalLine: `mcp_config='{"mcpServers":{}}'\nexec claude --strict-mcp-config --mcp-config "$mcp_config" --append-system-prompt "$rules" "\${args[@]}"`,
+        finalLine: `mcp_config='{"mcpServers":{}}'\nexec claude "\${own_flags[@]}" --strict-mcp-config --mcp-config "$mcp_config" --append-system-prompt "$rules" "\${args[@]}"`,
       }),
     },
     {
@@ -548,6 +578,70 @@ test('contract-v1 refusals classify final line, loop, and every preamble forbidd
       name: 'preamble mcp_config assignment',
       expected: 'claude-deepseek.sh: preamble: forbidden mcp_config assignment',
       provider: contractV1Script([...basePreamble, "mcp_config='{}'"]),
+    },
+    {
+      name: 'old non-expanding zsh rules-merge form in loop',
+      expected: 'claude-deepseek.sh: loop:',
+      provider: contractV1Script(basePreamble, {
+        loop: [
+          `mcp_config='{"mcpServers":{}}'`,
+          'args=()',
+          'while (( $# > 0 )); do',
+          '  case "$1" in',
+          `    --append-system-prompt) rules="\${rules:+$rules$'\\n'}$2"; shift 2 ;;`,
+          `    --append-system-prompt=*) rules="\${rules:+$rules$'\\n'}\${1#*=}"; shift ;;`,
+          '    --mcp-config) mcp_config="$2"; shift 2 ;;',
+          '    --mcp-config=*) mcp_config="${1#*=}"; shift ;;',
+          '    *) args+=("$1"); shift ;;',
+          '  esac',
+          'done',
+        ],
+      }),
+    },
+    {
+      name: 'missing own_flags assignment in preamble',
+      expected: 'claude-deepseek.sh: preamble: missing own_flags assignment',
+      provider: contractV1Script(basePreamble, { ownFlags: null }),
+    },
+    {
+      name: 'duplicate own_flags assignment in preamble',
+      expected: 'claude-deepseek.sh: preamble: duplicate own_flags assignment',
+      provider: contractV1Script([...basePreamble, 'own_flags=()']),
+    },
+    {
+      name: 'own_flags with variable expansion',
+      expected: 'claude-deepseek.sh: preamble: non-literal word in own_flags',
+      provider: contractV1Script(basePreamble, { ownFlags: 'own_flags=(--settings "$EXTRA")' }),
+    },
+    {
+      name: 'own_flags with command substitution',
+      expected: 'claude-deepseek.sh: preamble: unquoted operator in own_flags',
+      provider: contractV1Script(basePreamble, { ownFlags: 'own_flags=($(echo --settings))' }),
+    },
+    {
+      name: 'own_flags forbids --mcp-config',
+      expected: 'claude-deepseek.sh: preamble: own_flags forbids --mcp-config',
+      provider: contractV1Script(basePreamble, { ownFlags: 'own_flags=(--mcp-config /tmp/x.json)' }),
+    },
+    {
+      name: 'own_flags forbids --strict-mcp-config',
+      expected: 'claude-deepseek.sh: preamble: own_flags forbids --strict-mcp-config',
+      provider: contractV1Script(basePreamble, { ownFlags: 'own_flags=(--strict-mcp-config)' }),
+    },
+    {
+      name: 'own_flags forbids --append-system-prompt',
+      expected: 'claude-deepseek.sh: preamble: own_flags forbids --append-system-prompt',
+      provider: contractV1Script(basePreamble, { ownFlags: 'own_flags=(--append-system-prompt=hi)' }),
+    },
+    {
+      name: 'own_flags forbids --dangerously-load-development-channels',
+      expected: 'claude-deepseek.sh: preamble: own_flags forbids --dangerously-load-development-channels',
+      provider: contractV1Script(basePreamble, { ownFlags: `own_flags=(${FLAG} server:other)` }),
+    },
+    {
+      name: 'own_flags forbids -- delimiter',
+      expected: 'claude-deepseek.sh: preamble: own_flags forbids --',
+      provider: contractV1Script(basePreamble, { ownFlags: 'own_flags=(--settings x --)' }),
     },
   ];
 
