@@ -6,7 +6,7 @@
 // through the hidden `team daemon chores` verb, but that path loads the whole command table and
 // every adapter with it; a child costs a process, and its heap should carry only its own work.
 // It imports the child loop and the token reader, and no other module.
-import { serveChoresChild } from './child.ts';
+import { lowerChoresPriority, serveChoresChild } from './child.ts';
 import { readChoresInherit } from './token.ts';
 
 const home = process.env.HOME ?? '';
@@ -25,5 +25,6 @@ if (read.kind === 'refused') {
   // timers and closed the input by then, so the process ends on its own. A terminate signal is
   // the supervisor's own stop: the same path ends each hosted watch at its seam and releases
   // the authority it holds before the process leaves.
+  lowerChoresPriority();
   await serveChoresChild({ config: read.config, stdin: process.stdin, stdout: process.stdout, signals: true });
 }
