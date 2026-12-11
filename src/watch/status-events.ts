@@ -782,9 +782,18 @@ export function climbUnreadLead(input: {
  */
 export function queueRemoteAlarm(input: { home: string; root: string; project: string; seat: string; id: string; text: string; at: string; session?: string }): boolean {
   let entity: string | null = null;
-  try { entity = readTeams(input.home)[teamIdOf(input.root)]?.entity ?? null; } catch { return false; }
+  let inProject: string | null = null;
+  try {
+    const team = readTeams(input.home)[teamIdOf(input.root)];
+    entity = team?.entity ?? null;
+    inProject = team?.projectId ?? null;
+  } catch { return false; }
   if (entity === null) return false;
-  return queueAlarm(input.home, { id: input.id, entity, project: input.project, seat: input.seat, text: input.text, at: input.at, ...(input.session === undefined ? {} : { session: input.session }) }) !== 'failed';
+  return queueAlarm(input.home, {
+    id: input.id, entity, project: input.project, seat: input.seat, text: input.text, at: input.at,
+    ...(input.session === undefined ? {} : { session: input.session }),
+    ...(inProject === null ? {} : { in_project: inProject }),
+  }) !== 'failed';
 }
 
 /**

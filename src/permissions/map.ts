@@ -616,7 +616,11 @@ function buildGates(): Record<string, Gate> {
     },
     'alarms:pull': {
       kind: 'any-caller',
-      why: 'it reads another machine\'s alarm outbox over this user\'s own ssh access and writes only alarms whose signature verifies against the pinned machine key, as runtime records in the entity orchestrator\'s mailbox',
+      why: 'it reads another machine\'s alarm outbox over this user\'s own ssh access and writes only alarms whose signature verifies against the pinned machine key, as runtime records in the project grand orchestrator\'s or entity orchestrator\'s mailbox',
+    },
+    'alarms:list': {
+      kind: 'any-caller',
+      why: 'read-only listing of pulled alarms recorded on this machine',
     },
     'remote-main': {
       kind: 'any-caller',

@@ -20,8 +20,20 @@ export function alarmsForExport(home: string, now: Date, key: KeyObject): Signed
     const { payload } = alarm;
     const split = payload.text.indexOf(WORK);
     const detail = split < 0 ? [] : payload.text.slice(split + WORK.length).split('; ');
+    const enrichProject = (candidate: SignedAlarm): SignedAlarm => {
+      if (candidate.payload.in_project !== undefined || !verifyAlarm(candidate, key)) return candidate;
+      try {
+        teams ??= readTeams(home);
+        const matches = Object.values(teams).filter((t) => t.entity === candidate.payload.entity && t.project === candidate.payload.project);
+        const projectId = matches.length === 1 ? matches[0]?.projectId ?? null : null;
+        if (projectId === null) return candidate;
+        return signAlarm(home, { ...candidate.payload, in_project: projectId });
+      } catch {
+        return candidate;
+      }
+    };
     if (!payload.id.startsWith('evt-team-idle-') || !detail.some((item) => MAIL.test(item)) || !verifyAlarm(alarm, key)) {
-      exported.push(alarm);
+      exported.push(enrichProject(alarm));
       continue;
     }
     try {
@@ -55,8 +67,8 @@ export function alarmsForExport(home: string, now: Date, key: KeyObject): Signed
       }
       if (unknown) continue;
       if (current.length === 0) supersedeIdleAlarm(home, payload.id, now);
-      else if (current.length === detail.length) exported.push(alarm);
-      else exported.push(signAlarm(home, { ...payload, text: payload.text.slice(0, split + WORK.length) + current.join('; ') }));
+      else if (current.length === detail.length) exported.push(enrichProject(alarm));
+      else exported.push(enrichProject(signAlarm(home, { ...payload, text: payload.text.slice(0, split + WORK.length) + current.join('; ') })));
     } catch {
       // Keep the original in the outbox for the next export.
     }
