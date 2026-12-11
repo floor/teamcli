@@ -244,6 +244,10 @@ function buildGates(): Record<string, Gate> {
       kind: 'owner-only',
       why: 'restarting the daemon the installed unit runs is the owner\'s act; a verified general grant whose ops name `daemon`, or the owner\'s dev-mode admission for a placed lead, is the other way; the restart writes nothing',
     },
+    'daemon:refresh': {
+      kind: 'any-caller',
+      why: 'only the placed entity main orchestrator runs it, forwarding `team remote-main daemon-refresh` over ssh to a machine listed in the entity\'s alarm-sources policy',
+    },
     'daemon:fault-watch': {
       kind: 'owner-only',
       why: 'the diagnostic asks the running daemon to end one hosted run under the install/uninstall admission: the owner, or the owner\'s dev-mode admission for a placed lead; it starts, stops and kills no process',
@@ -645,6 +649,18 @@ function buildGates(): Record<string, Gate> {
     'remote-main:ack': {
       kind: 'any-caller',
       why: 'admitted as send is; it marks outbox messages the other machine wrote into the orchestrator\'s mailbox',
+    },
+    'remote-main:daemon-refresh': {
+      kind: 'any-caller',
+      why: 'admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin); refreshes the machine daemon unit keeping its current opt-ins',
+    },
+    'remote-main:project-join': {
+      kind: 'any-caller',
+      why: 'admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin); puts a team of its entity on this machine into a project of that entity',
+    },
+    'projects:join': {
+      kind: 'any-caller',
+      why: 'only the placed entity main orchestrator runs it, forwarding `team remote-main project-join` over ssh to a machine listed in the entity\'s alarm-sources policy',
     },
     'remote-main:signer': {
       kind: 'any-caller',
