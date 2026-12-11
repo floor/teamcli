@@ -22,6 +22,7 @@ import { recordedSeatContinuity } from '../registry/resume.ts';
 import { registerEnd } from '../registry/sync.ts';
 import { latestSessionOf } from '../sessions/registry.ts';
 import { readState } from '../state.ts';
+import { shellWords } from '../launch/shell-words.ts';
 
 type Wrote = { ok: true } | { ok: false; why: string };
 
@@ -36,14 +37,28 @@ export type SwapLaunchInput = Omit<PerformInput, 'next' | 'declare' | 'restore'>
 /** `declared`: the run wrote the new declaration, so a failure is this module's to undo. */
 export type SwapLaunch = { performed: PerformResult; declared: boolean };
 
+function launchWrapperScript(launch: string): string | null {
+  const words = shellWords(launch);
+  if (words === null) return null;
+  const at = words.findIndex(({ text }) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(text));
+  const shell = words[at]?.text;
+  const script = words[at + 1]?.text;
+  if (shell !== undefined && /^(?:zsh|sh|bash)$/.test(shell.split('/').pop() ?? '') && script !== undefined) {
+    return `${shell} ${script}`;
+  }
+  return null;
+}
+
 /** A whole-recipe swap must make an account or wrapper replacement visible. */
 export function swapAccountNotice(before: Seat, after: Pick<Seat, 'cli' | 'launch' | 'account'> & { launcher?: string }): string | null {
   if (before.account !== undefined && before.account !== after.account) return 'This swap replaces or removes the seat’s declared account.';
   if (before.launcher !== undefined && before.launcher !== after.launcher) return 'This swap replaces the existing launcher, including any account wrapper it selects.';
   if (before.launch === after.launch || directConversationLaunch(before.cli, before.launch)) return null;
   const wrapper = explicitSeatModel(before.cli, before.launch)?.wrapper;
-  return wrapper && wrapper === explicitSeatModel(after.cli, after.launch)?.wrapper ? null
-    : 'This swap replaces a wrapped launch line and may remove its account wrapper.';
+  if (wrapper && wrapper === explicitSeatModel(after.cli, after.launch)?.wrapper) return null;
+  const script = launchWrapperScript(before.launch);
+  if (before.cli === after.cli && script !== null && script === launchWrapperScript(after.launch)) return null;
+  return 'This swap replaces a wrapped launch line and may remove its account wrapper.';
 }
 
 function messageOf(error: unknown): string {

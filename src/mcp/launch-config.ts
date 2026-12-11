@@ -415,6 +415,110 @@ export function proveOuterPassthroughWrapper(rawScript: string, root: string, ho
   return wrapperPassthroughFailure(resolved, 'exec-args');
 }
 
+const ENV_KNOB_VALUE = /^"\$\{([A-Za-z_][A-Za-z0-9_]*):-([^}$`"\\]+)\}"$/;
+
+/**
+ * Static proof for a grok provider wrapper (`[NAME=value ...] zsh|sh|bash <script>`):
+ * - Preamble passes `PASSTHROUGH_FORBIDDEN` (no eval, source, dot-source, alias, function, name(),
+ *   trap, earlier exec, or positional rewrites; allows set -eu, PATH+=, unset, plain assignments).
+ * - Final line is `exec grok <words> "$@"` with `--model "${<MODELVAR>:-<literal>}"` and
+ *   `--reasoning-effort "${<EFFORTVAR>:-<literal>}"`.
+ * Returns the discovered env var names when proven, or a rule name only (never any script text).
+ */
+export function proveGrokProviderWrapper(
+  rawScript: string,
+  root: string,
+  home?: string,
+): { ok: true; modelVar: string; effortVar: string } | { ok: false; rule: string } {
+  const resolved = resolveWrapperScript(rawScript, root, home);
+  if (resolved === null) return { ok: false, rule: 'unresolvable path' };
+  let stat: Stats;
+  try {
+    stat = lstatSync(resolved);
+  } catch {
+    return { ok: false, rule: 'missing or unreadable' };
+  }
+  if (stat.isSymbolicLink()) return { ok: false, rule: 'symlink' };
+  if (!stat.isFile()) return { ok: false, rule: 'not a regular file' };
+  if (stat.size > WRAPPER_MAX_BYTES) return { ok: false, rule: 'too large' };
+  let content: string;
+  try {
+    content = readFileSync(resolved, 'utf8');
+  } catch {
+    return { ok: false, rule: 'unreadable' };
+  }
+  const lines = content
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith('#'));
+  if (lines.length === 0) return { ok: false, rule: 'empty script' };
+
+  let inSingleQuote = false;
+  for (let i = 0; i < lines.length - 1; i += 1) {
+    const line = lines[i]!;
+    if (!inSingleQuote) {
+      const fail = preambleLineFailure(line, 'exec-args');
+      if (fail !== null) return { ok: false, rule: fail };
+    }
+    const quotes = (line.match(/'/g) ?? []).length;
+    if (quotes % 2 === 1) inSingleQuote = !inSingleQuote;
+  }
+  if (inSingleQuote) return { ok: false, rule: 'preamble: unterminated single quote' };
+
+  const last = lines[lines.length - 1]!;
+  if (POSITIONAL_REWRITE.test(last)) return { ok: false, rule: 'final line: rewrites positional args' };
+  if (hasUnquotedShellOperator(last)) return { ok: false, rule: 'final line: unquoted operator' };
+  const words = shellWords(last);
+  if (words === null || words.length < 3) return { ok: false, rule: 'final line: unparseable' };
+  let at = 0;
+  while (at < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(last.slice(words[at]!.start))) at += 1;
+  if (words[at]?.text !== 'exec') return { ok: false, rule: 'final line: does not start with exec' };
+  const binary = words[at + 1]?.text;
+  if (binary === undefined || binary.split('/').pop() !== 'grok') {
+    return { ok: false, rule: 'final line: does not exec grok' };
+  }
+  const lastWord = words[words.length - 1]!;
+  if (last.slice(lastWord.start, lastWord.end) !== '"$@"') {
+    return { ok: false, rule: 'final line: does not end in "$@"' };
+  }
+
+  let modelVar: string | null = null;
+  let effortVar: string | null = null;
+  for (let i = at + 2; i < words.length - 1; i += 1) {
+    const text = words[i]!.text;
+    if (text === '--model') {
+      if (modelVar !== null) return { ok: false, rule: 'final line: duplicate --model flag' };
+      const val = words[i + 1];
+      if (val === undefined || i + 1 >= words.length - 1) {
+        return { ok: false, rule: 'final line: missing --model knob value' };
+      }
+      const rawVal = last.slice(val.start, val.end);
+      const m = ENV_KNOB_VALUE.exec(rawVal);
+      if (m === null) return { ok: false, rule: 'final line: --model must be "${VAR:-literal}"' };
+      modelVar = m[1]!;
+      i += 1;
+      continue;
+    }
+    if (text === '--reasoning-effort') {
+      if (effortVar !== null) return { ok: false, rule: 'final line: duplicate --reasoning-effort flag' };
+      const val = words[i + 1];
+      if (val === undefined || i + 1 >= words.length - 1) {
+        return { ok: false, rule: 'final line: missing --reasoning-effort knob value' };
+      }
+      const rawVal = last.slice(val.start, val.end);
+      const m = ENV_KNOB_VALUE.exec(rawVal);
+      if (m === null) return { ok: false, rule: 'final line: --reasoning-effort must be "${VAR:-literal}"' };
+      effortVar = m[1]!;
+      i += 1;
+      continue;
+    }
+  }
+  if (modelVar === null) return { ok: false, rule: 'final line: missing --model "${VAR:-literal}" knob' };
+  if (effortVar === null) return { ok: false, rule: 'final line: missing --reasoning-effort "${VAR:-literal}" knob' };
+  if (modelVar === effortVar) return { ok: false, rule: 'final line: --model and --reasoning-effort share one env var' };
+  return { ok: true, modelVar, effortVar };
+}
+
 /** True when the seat launches through a vendor wrapper whose static contract proof passed. */
 export function provenVendorWrapperRoute(seat: ChannelSeat, root: string, home?: string): boolean {
   const route = vendorWrapperRoute(seat, root, home);

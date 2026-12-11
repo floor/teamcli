@@ -28,7 +28,7 @@ import { modelRuleAllows } from '../policy/model-rule.ts';
 import { loadAndResolvePolicyChain } from '../policy/sources.ts';
 import { directConversationLaunch, profileFor, resolveModelOverride, shellQuote, namedResumeTarget, withLaunchOverrides } from '../profiles/profile.ts';
 import { shellWords } from '../launch/shell-words.ts';
-import { proveOuterPassthroughWrapper } from '../mcp/launch-config.ts';
+import { proveGrokProviderWrapper, proveOuterPassthroughWrapper } from '../mcp/launch-config.ts';
 import { rosterOf } from '../permissions/who.ts';
 import { emptySession, readState } from '../state.ts';
 import { approvalStanding } from '../store/store.ts';
@@ -83,8 +83,10 @@ function normalizeModelAndVersion(
   return { model: m, version: rawVersion, display: `${m} ${rawVersion}` };
 }
 
-/** Keeps a provable outer pass-through wrapper on a wrapped grok launch line, rewriting only
- *  grok's own model/effort flags inside. Refuses naming the rule if the wrapper cannot be proven. */
+/** Keeps a provable outer pass-through wrapper (`zsh <script> grok ...`) or a provable grok
+ *  provider wrapper (`[NAME=value ...] zsh|sh|bash <script>`) on a wrapped grok launch line.
+ *  Pass-through wrappers rewrite only grok's flags inside; provider wrappers set or replace the
+ *  proven env knobs in the NAME=value prefix without adding CLI flags. Every refusal names its rule. */
 function wrappedGrokLaunch(
   seat: Seat,
   picked: { model: string; version: string; id?: string },
@@ -93,26 +95,60 @@ function wrappedGrokLaunch(
 ): { launch: string } | { why: string } | null {
   if (seat.cli !== 'grok' || directConversationLaunch('grok', seat.launch)) return null;
   const words = shellWords(seat.launch);
-  if (words === null) return { why: 'wrapped launch line cannot be parsed safely' };
+  if (words === null) return { why: 'wrapped launch line fails wrapper shape rule (launch: unparseable shell words)' };
   const at = words.findIndex(({ text }) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(text));
   const shell = words[at]?.text;
   const script = words[at + 1]?.text;
-  const grokWord = words[at + 2]?.text;
-  if (!(shell !== undefined && /^(?:zsh|sh|bash)$/.test(shell.split('/').pop() ?? '')
-    && script !== undefined && grokWord !== undefined && grokWord.split('/').pop() === 'grok')) {
-    return { why: 'wrapped launch line is not a provable pass-through wrapper' };
+  const after = words[at + 2]?.text;
+  if (shell === undefined || !/^(?:zsh|sh|bash)$/.test(shell.split('/').pop() ?? '') || script === undefined) {
+    return { why: 'wrapped launch line fails wrapper shape rule (launch: expected [NAME=value ...] zsh|sh|bash <script> [grok ...])' };
   }
-  if (ctx === undefined) return { why: 'wrapped launch line requires team root to prove its outer pass-through wrapper' };
-  const fail = proveOuterPassthroughWrapper(script, ctx.root, ctx.home);
-  if (fail !== null) return { why: `wrapped launch line fails pass-through contract (${basename(script)}: ${fail})` };
   const profile = profileFor('grok');
   if (profile === null) return { why: 'grok profile is unavailable' };
   const modelId = picked.id ?? resolveModelOverride(profile, `${picked.model} ${picked.version}`)?.id;
-  const nextLaunch = withLaunchOverrides(profile, seat.launch, {
-    ...(modelId === undefined ? {} : { modelId }),
-    ...(effort === undefined ? {} : { effort }),
-  });
-  return { launch: nextLaunch };
+
+  // Outer pass-through wrapper: `[NAME=value ...] zsh|sh|bash <script> grok ...`
+  if (after !== undefined && after.split('/').pop() === 'grok') {
+    if (ctx === undefined) return { why: 'wrapped launch line requires team root to prove its outer pass-through wrapper (context: missing root)' };
+    const fail = proveOuterPassthroughWrapper(script, ctx.root, ctx.home);
+    if (fail !== null) return { why: `wrapped launch line fails pass-through contract (${basename(script)}: ${fail})` };
+    const nextLaunch = withLaunchOverrides(profile, seat.launch, {
+      ...(modelId === undefined ? {} : { modelId }),
+      ...(effort === undefined ? {} : { effort }),
+    });
+    return { launch: nextLaunch };
+  }
+
+  // Provider wrapper: `[NAME=value ...] zsh|sh|bash <script>` (no grok word or extra args after script)
+  if (after !== undefined) {
+    return { why: 'wrapped launch line fails wrapper shape rule (launch: unexpected arguments after script without grok)' };
+  }
+  if (ctx === undefined) return { why: 'wrapped launch line requires team root to prove its grok provider wrapper (context: missing root)' };
+  const proof = proveGrokProviderWrapper(script, ctx.root, ctx.home);
+  if (!proof.ok) return { why: `wrapped launch line fails grok provider-wrapper contract (${basename(script)}: ${proof.rule})` };
+  if (modelId === undefined) return { why: `grok-build cannot map "${picked.model} ${picked.version}" to a model id` };
+
+  const updates = new Map<string, string>([[proof.modelVar, modelId]]);
+  if (effort !== undefined) updates.set(proof.effortVar, effort);
+  const nextPrefix: string[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < at; i += 1) {
+    const raw = seat.launch.slice(words[i]!.start, words[i]!.end);
+    const eq = raw.indexOf('=');
+    const key = eq > 0 ? raw.slice(0, eq) : '';
+    const replacement = updates.get(key);
+    if (replacement !== undefined) {
+      nextPrefix.push(`${key}=${replacement}`);
+      seen.add(key);
+    } else {
+      nextPrefix.push(raw);
+    }
+  }
+  for (const [key, val] of updates) {
+    if (!seen.has(key)) nextPrefix.push(`${key}=${val}`);
+  }
+  const rest = seat.launch.slice(words[at]!.start);
+  return { launch: `${nextPrefix.join(' ')} ${rest}` };
 }
 
 /**
