@@ -826,7 +826,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     return 1;
   }
 
-  const recorded = readState(dir).sessions[session] ?? emptySession();
+  let recorded = readState(dir).sessions[session] ?? emptySession();
   // Carried start folders that do not read stop the run here, before anything is launched.
   const carriedProblem = carriedStartFolderProblem(recorded, session, dir);
   if (carriedProblem !== null) {
@@ -1160,13 +1160,49 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     if (json) jsonNotes.push(`team add: ${derived.warning}`);
     else out.stderr(`team add: ${plainText(derived.warning)}\n`);
   }
+  // On a real add, create and record the planned worktree before seatCwdRefusal, seatStart,
+  // launchLineFinding, and doctorFindings so both running and not-up sessions see the real folder.
+  // A re-run when the folder already exists reuses it.
+  let preparedPresetWorktree: PresetWorktree | null = null;
+  if (!dry && !requesting && built.presetWorktree !== undefined) {
+    const wt = built.presetWorktree;
+    if (!existsSync(wt.path)) {
+      mkdirSync(dirname(wt.path), { recursive: true });
+      const branchExists = spawnSync('git', ['rev-parse', '--verify', `refs/heads/${wt.branch}`], {
+        cwd: root, encoding: 'utf8', timeout: syncChildTimeout(5_000),
+      }).status === 0;
+      const gitArgs = branchExists
+        ? ['worktree', 'add', '-q', wt.path, wt.branch]
+        : ['worktree', 'add', '-q', '-b', wt.branch, wt.path, wt.base];
+      const ran = spawnSync('git', gitArgs, { cwd: root, encoding: 'utf8', timeout: syncChildTimeout(8_000) });
+      if (ran.status !== 0) {
+        const msg = (ran.stderr || ran.error?.message || 'git worktree add refused').split('\n')[0]!;
+        refuse(io, json, 'add', { id: 'add.copy-worktree', message: `${built.name}: could not create worktree at ${wt.path}: ${msg}`, repair: null });
+        return 1;
+      }
+    }
+    updateState(dir, (state) => {
+      const sess = state.sessions[session] ??= emptySession();
+      sess.worktrees[wt.task] = { path: wt.path, branch: wt.branch, seat: built.name, own_commits: false, setup: 'ok' };
+    });
+    recorded = readState(dir).sessions[session] ?? emptySession();
+    preparedPresetWorktree = wt;
+  }
+  const reportLeftWorktree = (code: number): number => {
+    if (code !== 0 && preparedPresetWorktree !== null) {
+      const note = `${built.name}: worktree left at ${preparedPresetWorktree.path} (branch ${preparedPresetWorktree.branch}); re-running team add will reuse it`;
+      if (json) jsonNotes.push(note);
+      else out.stderr(`team add: ${plainText(note)}\n`);
+    }
+    return code;
+  };
   const cwdRefusal = (dry || requesting) && built.presetWorktree !== undefined
     ? null
     : seatCwdRefusal(built.seat, recorded.worktrees, root);
-  if (cwdRefusal !== null && built.presetWorktree === undefined) {
+  if (cwdRefusal !== null) {
     refuse(io, json, 'add', { id: 'add.cwd', message: cwdRefusal, repair: null });
     // exit: add.cwd
-    return 1;
+    return reportLeftWorktree(1);
   }
   const recordedTree = worktreeOf(recorded, built.name);
   // Where the seat waits: the lobby the gate verified, or a refusal — before the file is edited.
@@ -1181,7 +1217,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   if ('problem' in start) {
     refuse(io, json, 'add', { id: 'add.start', message: start.problem, repair: null });
     // exit: add.start
-    return 1;
+    return reportLeftWorktree(1);
   }
   // Whether the seat is launched fresh or adopted into an existing pane is decided first, the
   // way `up` decides it for a resumed seat: a seat whose state names a workspace that holds an
@@ -1334,7 +1370,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
         out.stderr(`team add: ${plainLine(finding.text)}\n`);
       }
       // exit: add.doctor
-      return 1;
+      return reportLeftWorktree(1);
     }
   }
   const samples: SwapSample[] = [];
@@ -1344,7 +1380,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     return machine ? { machine, problem: launchLimit(machine, team.machine, samples, sources.now().getTime()) } : null;
   };
   const first = crossed();
-  if (first?.problem) {
+    if (first?.problem) {
     // The incident log: the printed refusal and the readings it was decided on, one line in the
     // project's own log, through the same sink every command logs through. It changes no
     // decision. Every caller refusal above returns before this gate, so a line is only ever
@@ -1352,21 +1388,21 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     if (!dry) logLine(dir, 'add', describeCaller(caller), `refused: ${first.problem} — readings: ${readingsText(first.machine)}`, sources.now());
     refuse(io, json, 'add', { id: 'add.machine', message: first.problem, repair: null });
     // exit: add.machine
-    return 1;
+    return reportLeftWorktree(1);
   }
   const running = runningOf(agents, prepared.team, recorded);
   const room = ceilingProblem(ceilings, running, built.seat, Boolean(built.temporary));
   if (room) {
     refuse(io, json, 'add', { id: 'add.ceiling', message: room, repair: null });
     // exit: add.ceiling
-    return 1;
+    return reportLeftWorktree(1);
   }
   const again = crossed();
   if (again?.problem) {
     if (!dry) logLine(dir, 'add', describeCaller(caller), `refused: ${again.problem} — readings: ${readingsText(again.machine)}`, sources.now());
     refuse(io, json, 'add', { id: 'add.machine-again', message: again.problem, repair: null });
     // exit: add.machine-again
-    return 1;
+    return reportLeftWorktree(1);
   }
   // The gate reads the approved budgets, never the edited file's: the seat this `add` inserts
   // changes no section of its own, and no unapproved reserve may unblock a launch (#50).
@@ -1397,7 +1433,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
       out.stderr(`team add: refused: ${plainText(decision.why)}\n`);
     }
     // exit: add.budget
-    return 1;
+    return reportLeftWorktree(1);
   }
   // Links and ownership are checked on every migrated run. A file a CLI reads at start is
   // refused only when this seat is about to start in the lobby. A lead starts in the project.
@@ -1571,28 +1607,6 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     // committed to its effects — the write below when the seat needs one, the launch after it.
     // A dry run returned above; every refusal came sooner.
     if (delegatePane !== null) logDelegated(dir, delegatePane, 'add', sources.now());
-    if (built.presetWorktree !== undefined) {
-      const wt = built.presetWorktree;
-      if (!existsSync(wt.path)) {
-        mkdirSync(dirname(wt.path), { recursive: true });
-        const branchExists = spawnSync('git', ['rev-parse', '--verify', `refs/heads/${wt.branch}`], {
-          cwd: root, encoding: 'utf8', timeout: syncChildTimeout(5_000),
-        }).status === 0;
-        const gitArgs = branchExists
-          ? ['worktree', 'add', '-q', wt.path, wt.branch]
-          : ['worktree', 'add', '-q', '-b', wt.branch, wt.path, wt.base];
-        const ran = spawnSync('git', gitArgs, { cwd: root, encoding: 'utf8', timeout: syncChildTimeout(8_000) });
-        if (ran.status !== 0) {
-          const msg = (ran.stderr || ran.error?.message || 'git worktree add refused').split('\n')[0]!;
-          refuse(io, json, 'add', { id: 'add.copy-worktree', message: `${built.name}: could not create worktree at ${wt.path}: ${msg}`, repair: null });
-          return 1;
-        }
-      }
-      updateState(dir, (state) => {
-        const sess = state.sessions[session] ??= emptySession();
-        sess.worktrees[wt.task] = { path: wt.path, branch: wt.branch, seat: built.name, own_commits: false, setup: 'ok' };
-      });
-    }
     if (built.edited !== original) {
       const written = withLock(dir, () => {
         const where = {
@@ -1881,7 +1895,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     // exit: add.ready
     // exit: add.not-ready
     // exit: add.server
-    return launched && !report.serverFailed ? 0 : 1;
+    return reportLeftWorktree(launched && !report.serverFailed ? 0 : 1);
   } finally {
     runLock.release();
   }

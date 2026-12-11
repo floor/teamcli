@@ -353,6 +353,60 @@ describe('General grant new-team bootstrap (init, swap, add on a not-up team)', 
     expect(noWtIo.err).toContain('team config set --entity acme worktrees');
   });
 
+  test('round 4: when session is running, worktree is created before seatStart; later failure names left-behind worktree and re-run reuses it', async () => {
+    const base = makeDir('gg-round4-');
+    const home = join(base, 'home');
+    const entityDir = join(base, 'acme-projects');
+    const teamRoot = join(entityDir, 'newproj');
+    initGitRepo(teamRoot);
+    mkdirSync(join(home, '.config', 'team'), { recursive: true });
+    writeFileSync(join(home, '.config', 'team', 'entities.yaml'), `acme:\n  roots:\n    - ${entityDir}\n`);
+    installKey(home, TEST_KEY);
+
+    const pair = newClientKeyPair();
+    const written = writeClientKeyFiles(join(home, '.config', 'team-client', 'main-orch'), pair);
+    expect(written.ok).toBe(true);
+    if (!written.ok) return;
+    const keyPath = written.keyPath;
+    const issued = issueOwnerGeneralGrant(home, {
+      clientId: 'main-orch', publicKey: pair.publicKey, entities: ['*'], ops: ['*'], mayIssue: false, expires: FUTURE,
+    }, NOW);
+    expect(issued.ok).toBe(true);
+    if (!issued.ok) return;
+
+    const caller = { kind: 'seat' as const, name: 'orchestrator', pane: 'pane-1', session: 'acme' };
+    expect(await runInit(['--general', issued.path, '--key', keyPath], makeIo(teamRoot, home, caller), home, undefined, { loggedIn: () => true, now: () => NOW, registryHome: home })).toBe(0);
+
+    // 1. Session running, high load refuses AFTER worktree creation -> must NOT hit "needs an existing start folder",
+    //    must create the worktree, and must report what was left behind.
+    const expectedWt = join(entityDir, 'worktrees', 'newproj', 'builder');
+    const failIo = makeIo(teamRoot, home, caller);
+    const failDoor = generalDoor('add', ['builder', '--preset', 'grok-build', '--general', issued.path, '--key', keyPath], failIo, NOW);
+    expect(failDoor.kind).toBe('admitted');
+    if (failDoor.kind !== 'admitted') return;
+    const failCode = await runAdd(failDoor.argv, failDoor.io, {
+      ...makeAddSources(home, []),
+      sessionState: () => 'running',
+      seatBudget: () => ({ kind: 'refuse', why: 'synthetic budget limit' }),
+    });
+    expect(failCode).toBe(1);
+    expect(failIo.err).not.toContain('needs an existing start folder');
+    expect(existsSync(expectedWt)).toBe(true);
+    expect(failIo.err).toContain(`worktree left at ${expectedWt} (branch seat/newproj/builder)`);
+
+    // 2. Re-run with worktree already existing on disk -> reuses it cleanly without refusing
+    const rerunIo = makeIo(teamRoot, home, caller);
+    const rerunDoor = generalDoor('add', ['builder', '--preset', 'grok-build', '--general', issued.path, '--key', keyPath], rerunIo, NOW);
+    expect(rerunDoor.kind).toBe('admitted');
+    if (rerunDoor.kind !== 'admitted') return;
+    const rerunCode = await runAdd(rerunDoor.argv, rerunDoor.io, {
+      ...makeAddSources(home, []),
+      sessionState: () => 'absent',
+    });
+    expect(rerunCode, `${rerunIo.out}\n${rerunIo.err}`).toBe(0);
+    expect(existsSync(expectedWt)).toBe(true);
+  });
+
   test('forged signature, wrong key, out-of-scope op, and entity-listed grant still refuse', async () => {
     const base = makeDir('gg-forged-');
     const home = join(base, 'home');
