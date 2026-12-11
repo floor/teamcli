@@ -654,6 +654,14 @@ function buildGates(): Record<string, Gate> {
       kind: 'any-caller',
       why: 'admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin); refreshes the machine daemon unit keeping its current opt-ins',
     },
+    'remote-main:project-join': {
+      kind: 'any-caller',
+      why: 'admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin); puts a team of its entity on this machine into a project of that entity',
+    },
+    'projects:join': {
+      kind: 'any-caller',
+      why: 'only the placed entity main orchestrator runs it, forwarding `team remote-main project-join` over ssh to a machine listed in the entity\'s alarm-sources policy',
+    },
     'remote-main:signer': {
       kind: 'any-caller',
       why: 'only an isolated service account with the protected host route, key and socket directory can run the signer',

@@ -12,21 +12,28 @@ import { plainLine, plainText } from '../launch/plain.ts';
 import {
   hasJsonFlag,
   pluralCount,
+  refuse,
   renderTable,
   ttyStyle,
   writeJson,
   writeJsonError,
   type OutputSchemaTag,
 } from '../output/index.ts';
+import { resolveAlarmSources } from '../policy/alarm-sources.ts';
 import * as projectRegistry from '../registry/projects.ts';
+import { placedEntityMain, realRemoteMainRun, reportRemote, type RemoteMainRun } from '../remote-main/route.ts';
 
 export const USAGE = `Usage: team projects [--json]
+       team projects join --machine <node> --team <team> --project <project> [--dry-run] [--json]
 
 Run from any folder. Lists the projects this machine's registry holds: each project's id, name,
 entity, lead and teams. The lead is the seat whose role holds the leads capability. Reads the
 registry and changes nothing.
 
-Exits 0 when the projects are listed, 1 when the project registry cannot be read, 2 when the invocation can't be read.
+join: run by the placed entity main orchestrator to put a team of its entity on another machine
+into a project of that entity over its admitted remote-main route.
+
+Exits 0 when the projects are listed or joined, 1 when the registry cannot be read or the join is refused, 2 when the invocation can't be read.
 `;
 
 /** One project, as the views read it: the registry record's own fields. */
@@ -40,6 +47,10 @@ export type ProjectSources = {
   byName(key: string): ProjectView | null;
   /** The project a team sits in — the project whose teams name it — or null when it sits in none. */
   ofTeam(team: string): ProjectView | null;
+  /** Home directory override for tests. */
+  home?: string;
+  /** Injected for tests: the ssh runner for `team projects join --machine <node>`. */
+  remoteRun?: RemoteMainRun;
 };
 
 export const realSources: ProjectSources = {
@@ -71,8 +82,67 @@ function unreadable(io: Io, out: Io, reason: string, json: boolean): number {
 
 export async function runProjects(argv: string[], io: Io, sources: ProjectSources): Promise<number> {
   const out = cleanedIo(io);
-  const args = readArgs(argv, [], ['json']);
   const json = hasJsonFlag(argv);
+  if (argv[0] === 'join') {
+    const args = readArgs(argv.slice(1), ['machine', 'team', 'project'], ['dry-run', 'json']);
+    if (args.error || args.rest.length) {
+      const why = plainText(args.error ?? `unexpected "${args.rest[0]}"`);
+      if (json) writeJsonError(io, 'projects.invocation', why, null);
+      else out.stderr(`team projects: ${why}\n${USAGE}`);
+      // exit: projects.invocation
+      return 2;
+    }
+    const machine = args.values.machine;
+    const teamName = args.values.team;
+    const projectName = args.values.project;
+    if (machine === undefined || teamName === undefined || projectName === undefined) {
+      const why = 'join needs --machine <node>, --team <team> and --project <project>';
+      if (json) writeJsonError(io, 'projects.invocation', why, null);
+      else out.stderr(`team projects: ${why}\n${USAGE}`);
+      // exit: projects.invocation
+      return 2;
+    }
+    const home = sources.home ?? homedir();
+    const main = placedEntityMain(home, io);
+    if (main === null) {
+      refuse(out, json, 'projects', {
+        id: 'projects.refused',
+        message: 'only the placed entity main orchestrator can join a remote team to a project',
+        repair: null,
+      });
+      // exit: projects.refused
+      return 1;
+    }
+    const resolved = resolveAlarmSources(home, main.entity);
+    if (!resolved.ok) {
+      refuse(out, json, 'projects', { id: 'projects.refused', message: resolved.why, repair: null });
+      // exit: projects.refused
+      return 1;
+    }
+    const found = resolved.nodes.find((source) => source.node === machine);
+    if (found === undefined) {
+      refuse(out, json, 'projects', {
+        id: 'projects.refused',
+        message: `machine "${plainLine(machine)}" is not listed in the alarm-sources policy for entity ${main.entity}`,
+        repair: null,
+      });
+      // exit: projects.refused
+      return 1;
+    }
+    const remoteArgv = [
+      'project-join',
+      '--entity', main.entity,
+      '--as', `${main.seat}@${main.team}`,
+      '--from-machine', main.machine,
+      '--team', teamName,
+      '--project', projectName,
+      ...(args.flags.has('dry-run') ? ['--dry-run'] : []),
+      ...(json ? ['--json'] : []),
+    ];
+    const ran = (sources.remoteRun ?? realRemoteMainRun)(found.target, remoteArgv, '');
+    return reportRemote(out, 'projects', found.node, ran);
+  }
+  const args = readArgs(argv, [], ['json']);
   if (args.error || args.rest.length) {
     const why = plainText(args.error ?? `unexpected "${args.rest[0]}"`);
     if (json) {

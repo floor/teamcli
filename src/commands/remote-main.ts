@@ -32,8 +32,9 @@ import type { Command, Io } from '../io.ts';
 import { cleanedIo } from '../io.ts';
 import { plainLine } from '../launch/plain.ts';
 import { hasJsonFlag, refuse, writeJson } from '../output/index.ts';
-import { projectIdOf } from '../registry/projects.ts';
-import { findTeams, readTeams, type TeamRecord } from '../registry/teams.ts';
+import { PROJECT_NAME } from '../file/sections/in_project.ts';
+import { get as getProject, projectIdOf } from '../registry/projects.ts';
+import { findTeams, readTeams, setTeamProjectMembership, type TeamRecord } from '../registry/teams.ts';
 import { admitRemoteMain } from '../remote-main/admit.ts';
 import { ackLeadMessages, ackMainMessages, isSignedMainMessage, mainOutboxDir, verifyMainMessage, waitingLeadMessages, waitingMainMessages } from '../remote-main/outbox.ts';
 import { LEAD_EXCHANGE_BATCH, type LeadReceiver } from '../remote-main/lead.ts';
@@ -53,6 +54,7 @@ export const USAGE = `Usage: team remote-main allow --entity <entity> --seat <ad
        team remote-main export --entity <entity> --as <address> --from-machine <name> [--json]
        team remote-main ack <id...> --entity <entity> --as <address> --from-machine <name> [--json]
        team remote-main daemon-refresh --entity <entity> --as <address> --from-machine <name> [--dry-run] [--json]
+       team remote-main project-join --entity <entity> --as <address> --from-machine <name> --team <team> --project <project> [--dry-run] [--json]
        team remote-main send <address> --entity <entity> --as <address> --from-machine <name> --lead --stdin
        team remote-main export --entity <entity> --as <address> --from-machine <name> --lead
        team remote-main ack <id...> --entity <entity> --as <address> --from-machine <name> --lead
@@ -137,7 +139,7 @@ export async function runRemoteMain(argv: string[], rawIo: Io, sources: RemoteMa
 export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainSources = {}): number | Promise<number> {
   const io = cleanedIo(rawIo);
   const json = hasJsonFlag(argv);
-  const args = readArgs(argv, ['entity', 'seat', 'from-machine', 'as', 'for', 'approval', 'reason', 'subject', 'lead-key', 'local-lead-key', 'source-uid', 'private-key'], ['json', 'request', 'stdin', 'lead', 'dry-run']);
+  const args = readArgs(argv, ['entity', 'seat', 'from-machine', 'as', 'for', 'approval', 'reason', 'subject', 'lead-key', 'local-lead-key', 'source-uid', 'private-key', 'team', 'project'], ['json', 'request', 'stdin', 'lead', 'dry-run']);
   if (args.error) return invocation(io, json, args.error);
   const verb = args.rest[0];
   const words = args.rest.slice(1);
@@ -271,8 +273,10 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
     return 0;
   }
 
-  if (verb !== 'send' && verb !== 'reply' && verb !== 'export' && verb !== 'ack' && verb !== 'daemon-refresh') return invocation(io, json, `unknown verb "${plainLine(verb)}"`);
-  if (args.flags.has('dry-run') && verb !== 'daemon-refresh') return invocation(io, json, '--dry-run is accepted only by daemon-refresh');
+  if (verb !== 'send' && verb !== 'reply' && verb !== 'export' && verb !== 'ack' && verb !== 'daemon-refresh' && verb !== 'project-join') return invocation(io, json, `unknown verb "${plainLine(verb)}"`);
+  if (args.flags.has('dry-run') && verb !== 'daemon-refresh' && verb !== 'project-join') return invocation(io, json, '--dry-run is accepted only by daemon-refresh or project-join');
+  if ((args.values.team !== undefined || args.values.project !== undefined) && verb !== 'project-join') return invocation(io, json, '--team and --project are accepted only by project-join');
+  if (leadTransport && (verb === 'daemon-refresh' || verb === 'project-join')) return invocation(io, json, `--lead is not accepted by ${verb}`);
   const as = args.values.as === undefined ? null : splitSeatAddress(args.values.as);
   const fromMachine = args.values['from-machine'];
   if (as === null || fromMachine === undefined) return invocation(io, json, `${verb} needs --as <seat>@<team> and --from-machine <name>`);
@@ -358,6 +362,43 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
     const admitted = admitRemoteMain(rawIo, home, ask, store, now());
     if (!admitted.ok) return refused(io, json, admitted.why);
     return runRemoteDaemonRefresh(rawIo, sources, home, { dryRun: args.flags.has('dry-run'), json });
+  }
+
+  if (verb === 'project-join') {
+    if (words.length > 0) return invocation(io, json, `unexpected "${plainLine(words[0]!)}"`);
+    const teamName = args.values.team;
+    const projectName = args.values.project;
+    if (teamName === undefined || projectName === undefined) return invocation(io, json, 'project-join needs --team <team> and --project <project>');
+    if (!PROJECT_NAME.test(teamName)) return invocation(io, json, `"${plainLine(teamName)}" is not a valid team name`);
+    if (!PROJECT_NAME.test(projectName)) return invocation(io, json, `"${plainLine(projectName)}" is not a valid project name`);
+    const admitted = admitRemoteMain(rawIo, home, ask, store, now());
+    if (!admitted.ok) return refused(io, json, admitted.why);
+    const found = (() => { try { return findTeams(home, teamName); } catch { return []; } })();
+    const mine = found.filter((team) => team.entity === entity);
+    if (mine.length !== 1) {
+      return refused(io, json, mine.length === 0
+        ? `no team "${teamName}" of entity ${entity} is registered on this machine`
+        : `"${teamName}" names more than one team of entity ${entity} here`);
+    }
+    const targetTeam = mine[0]!;
+    if (targetTeam.id === undefined) return refused(io, json, `team "${teamName}" has no registry id on this machine`);
+    const projectId = projectIdOf(projectName);
+    const existingProject = (() => { try { return getProject(home, projectId); } catch { return null; } })();
+    if (existingProject !== null && existingProject.entity !== null && existingProject.entity !== entity) {
+      return refused(io, json, `project "${projectName}" belongs to entity ${existingProject.entity}, not ${entity}`);
+    }
+    const dryRun = args.flags.has('dry-run');
+    if (dryRun) {
+      if (json) writeJson(io, 'team.remote-main.project-join', { format: 1, entity, team: targetTeam.project, project: projectName, project_id: projectId, dry_run: true });
+      else io.stdout(`team remote-main: would join team ${targetTeam.project} to project ${projectName} (dry run)\n`);
+      // exit: remote-main.project-join
+      return 0;
+    }
+    const updated = setTeamProjectMembership(home, targetTeam.id, projectName, { entity, by: 'remote-main', at: now().toISOString() });
+    if (json) writeJson(io, 'team.remote-main.project-join', { format: 1, entity, team: targetTeam.project, project: projectName, project_id: updated.projectId, projects: updated.projects, dry_run: false });
+    else io.stdout(`team remote-main: team ${targetTeam.project} joined project ${projectName}\n`);
+    // exit: remote-main.project-join
+    return 0;
   }
 
   // send and reply: the body is the line's words, or standard input with --stdin.

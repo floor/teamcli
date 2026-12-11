@@ -11,6 +11,7 @@ import type { Caller, CallerSources, Process } from '../src/caller.ts';
 import { approveOwnerAction } from '../src/client/owner-action.ts';
 import { defaultMachineName } from '../src/client/owner-pin.ts';
 import { runDaemon } from '../src/commands/daemon.ts';
+import { runProjects, realSources as realProjectSources } from '../src/commands/projects.ts';
 import { runRemoteMain } from '../src/commands/remote-main.ts';
 import type { ServiceManager, ServicePlan, ServiceProgram } from '../src/daemon/service.ts';
 import { resolveLobby } from '../src/lobby/gate.ts';
@@ -270,6 +271,128 @@ describe('remote daemon refresh', () => {
     const helperIo = testIo(grandRoot, { kind: 'seat', name: 'helper', pane: 'pane-helper', session: 'widgets' });
     expect(
       await runDaemon(['refresh', '--machine', 'server'], helperIo, { home: macHome, now: () => NOW, remoteRun }),
+    ).toBe(1);
+    expect(calls).toHaveLength(1);
+  });
+
+  test('admitted entity main joins a server team to a project; --for send then passes teamInProject; unadmitted callers and --for on project-join refuse', async () => {
+    const srv = await setupServer();
+    // Register a server team that starts as its own project (projectId: null)
+    makeTeam(srv.dir, srv.home, 'widgets-opt', ['lead']);
+
+    // Before project-join: a --for send from grand@widgets is refused by teamInProject
+    const preSendIo = sshIo(srv.home);
+    expect(
+      await runRemoteMain(
+        ['send', 'lead@widgets-opt', 'hi', '--entity', 'acme', '--as', 'chief@acme', '--from-machine', MAC, '--for', 'grand@widgets'],
+        preSendIo,
+        { home: srv.home, now: () => NOW, ownerSeatStore: srv.store },
+      ),
+    ).toBe(1);
+    expect(preSendIo.err).toContain('team widgets-opt is not in project widgets');
+
+    // 1. --for on project-join -> refused (exit 2)
+    const forIo = sshIo(srv.home);
+    expect(
+      await runRemoteMain(
+        ['project-join', '--entity', 'acme', '--as', 'chief@acme', '--from-machine', MAC, '--for', 'grand@widgets', '--team', 'widgets-opt', '--project', 'widgets'],
+        forIo,
+        { home: srv.home, now: () => NOW, ownerSeatStore: srv.store },
+      ),
+    ).toBe(2);
+
+    // 2. No sshd ancestry -> refused (exit 1)
+    const localIo = sshIo(srv.home, LOCAL_CHAIN);
+    expect(
+      await runRemoteMain(
+        ['project-join', '--entity', 'acme', '--as', 'chief@acme', '--from-machine', MAC, '--team', 'widgets-opt', '--project', 'widgets'],
+        localIo,
+        { home: srv.home, now: () => NOW, ownerSeatStore: srv.store },
+      ),
+    ).toBe(1);
+
+    // 3. Wrong --as -> refused (exit 1)
+    const wrongAsIo = sshIo(srv.home);
+    expect(
+      await runRemoteMain(
+        ['project-join', '--entity', 'acme', '--as', 'other@acme', '--from-machine', MAC, '--team', 'widgets-opt', '--project', 'widgets'],
+        wrongAsIo,
+        { home: srv.home, now: () => NOW, ownerSeatStore: srv.store },
+      ),
+    ).toBe(1);
+
+    // 4. Seat caller -> refused (exit 1)
+    const seatIo = testIo(srv.home, { kind: 'seat', name: 'chief', pane: 'pane-chief', session: 'acme' });
+    expect(
+      await runRemoteMain(
+        ['project-join', '--entity', 'acme', '--as', 'chief@acme', '--from-machine', MAC, '--team', 'widgets-opt', '--project', 'widgets'],
+        seatIo,
+        { home: srv.home, now: () => NOW, ownerSeatStore: srv.store },
+      ),
+    ).toBe(1);
+
+    // 5. Admitted entity main joins widgets-opt to project widgets -> exit 0
+    const joinIo = sshIo(srv.home);
+    expect(
+      await runRemoteMain(
+        ['project-join', '--entity', 'acme', '--as', 'chief@acme', '--from-machine', MAC, '--team', 'widgets-opt', '--project', 'widgets'],
+        joinIo,
+        { home: srv.home, now: () => NOW, ownerSeatStore: srv.store },
+      ),
+      joinIo.err,
+    ).toBe(0);
+    expect(joinIo.out).toContain('widgets-opt');
+    expect(joinIo.out).toContain('widgets');
+
+    // 6. Now a --for send from grand@widgets passes teamInProject (no longer refused with "not in project")
+    const postSendIo = sshIo(srv.home);
+    await runRemoteMain(
+      ['send', 'lead@widgets-opt', 'hi', '--entity', 'acme', '--as', 'chief@acme', '--from-machine', MAC, '--for', 'grand@widgets'],
+      postSendIo,
+      { home: srv.home, now: () => NOW, ownerSeatStore: srv.store },
+    );
+    expect(postSendIo.err).not.toContain('not in project');
+  });
+
+  test('Mac side `team projects join --machine <node> --team <t> --project <p>` builds exact ssh argv for entity main and refuses grand orchestrator and non-leads', async () => {
+    const macDir = tempDir('rdr-proj-mac-');
+    const macHome = join(macDir, 'home');
+    mkdirSync(macHome, { recursive: true });
+    const mainRoot = makeTeam(macDir, macHome, 'acme', ['chief']);
+    const grandRoot = makeTeam(macDir, macHome, 'widgets', ['grand', 'helper']);
+    const wrote = writePolicySet(macHome, { level: 'entity', target: 'acme', name: 'alarm-sources', value: 'server=acme@server' }, { now: NOW });
+    if (!wrote.ok) throw new Error(wrote.why);
+
+    const calls: Array<{ target: string; args: readonly string[] }> = [];
+    const remoteRun = (target: string, args: readonly string[]) => {
+      calls.push({ target, args });
+      return { ok: true as const, code: 0, stdout: 'team remote-main: team widgets-opt joined project widgets\n', stderr: '' };
+    };
+    const projSources = { ...realProjectSources, home: macHome, remoteRun };
+
+    // Entity main -> runs over ssh with exact project-join argv
+    const mainIo = testIo(mainRoot, { kind: 'seat', name: 'chief', pane: 'pane-chief', session: 'acme' });
+    expect(
+      await runProjects(['join', '--machine', 'server', '--team', 'widgets-opt', '--project', 'widgets'], mainIo, projSources),
+      mainIo.err,
+    ).toBe(0);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.target).toBe('acme@server');
+    expect(calls[0]!.args).toEqual([
+      'project-join', '--entity', 'acme', '--as', 'chief@acme', '--from-machine', MAC, '--team', 'widgets-opt', '--project', 'widgets',
+    ]);
+
+    // Project grand orchestrator -> refused
+    const grandIo = testIo(grandRoot, { kind: 'seat', name: 'grand', pane: 'pane-grand', session: 'widgets' });
+    expect(
+      await runProjects(['join', '--machine', 'server', '--team', 'widgets-opt', '--project', 'widgets'], grandIo, projSources),
+    ).toBe(1);
+    expect(calls).toHaveLength(1);
+
+    // Non-lead seat -> refused
+    const helperIo = testIo(grandRoot, { kind: 'seat', name: 'helper', pane: 'pane-helper', session: 'widgets' });
+    expect(
+      await runProjects(['join', '--machine', 'server', '--team', 'widgets-opt', '--project', 'widgets'], helperIo, projSources),
     ).toBe(1);
     expect(calls).toHaveLength(1);
   });
