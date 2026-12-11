@@ -115,11 +115,14 @@ function sshIo(cwd: string, chain: Process[] = SSH_CHAIN): TestIo {
   return io;
 }
 
-/** The owner's allow, as the two runs make it: the request, the owner's signature, the approval. */
+/** The owner's allow, as the two runs make it: the request, the owner's signature, the approval.
+ *  Pass an unavailable store on `--request` so local Touch ID presentation leaves the card
+ *  pending for the explicit `approveOwnerAction` step below. */
 async function allow(s: Server, seat = 'chief@acme', extra: string[] = []): Promise<string> {
   const words = ['allow', '--entity', 'acme', '--seat', seat, '--from-machine', MAC, ...extra];
   const asked = testIo(s.home, { kind: 'owner-no-tty' });
-  expect(await runRemoteMain([...words, '--request'], asked, { home: s.home, now: () => NOW, ownerSeatStore: s.store }), asked.err).toBe(0);
+  const pendingStore = { ...s.store, available: () => false };
+  expect(await runRemoteMain([...words, '--request'], asked, { home: s.home, now: () => NOW, ownerSeatStore: pendingStore }), asked.err).toBe(0);
   const id = /owner-seat request (oa_[0-9a-f]{24})/.exec(asked.out)?.[1] ?? '';
   expect(id).not.toBe('');
   expect(existsSync(remoteMainPath(s.home, 'acme'))).toBe(false);
@@ -132,9 +135,9 @@ async function allow(s: Server, seat = 'chief@acme', extra: string[] = []): Prom
 describe('a known cross-machine team with no host lead signer', () => {
   function pair() {
     const m = mac();
-    const root = team(join(m.root, '..'), m.home, 'material-sub', ['priam', 'helper']);
-    upsertTeam(m.home, teamIdOf(root), { projectId: 'material', at: NOW.toISOString() });
-    writeRemoteTeams(m.home, 'server', 'acme', ['material-conformance'], NOW.toISOString());
+    const root = team(join(m.root, '..'), m.home, 'widgets-sub', ['lead', 'helper']);
+    upsertTeam(m.home, teamIdOf(root), { projectId: 'widgets', at: NOW.toISOString() });
+    writeRemoteTeams(m.home, 'server', 'acme', ['widgets-conformance'], NOW.toISOString());
     return { ...m, root };
   }
 
@@ -145,15 +148,15 @@ describe('a known cross-machine team with no host lead signer', () => {
       leadSigner: null,
       remoteRun() { throw new Error('an unconfigured lead route must not use legacy SSH'); },
     });
-    const lead = testIo(root, { kind: 'seat', name: 'priam', pane: 'pane-priam', session: 'material-sub' });
-    expect(await runSend(['orchestrator@material-conformance', 'PR coordination'], lead, host)).toBe(1);
+    const lead = testIo(root, { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'widgets-sub' });
+    expect(await runSend(['orchestrator@widgets-conformance', 'PR coordination'], lead, host)).toBe(1);
     expect(lead.err).toContain(missing);
 
-    const unknown = testIo(root, { kind: 'seat', name: 'priam', pane: 'pane-priam', session: 'material-sub' });
-    expect(await runSend(['orchestrator@material-typo', 'PR coordination'], unknown, host)).toBe(1);
+    const unknown = testIo(root, { kind: 'seat', name: 'lead', pane: 'pane-lead', session: 'widgets-sub' });
+    expect(await runSend(['orchestrator@widgets-typo', 'PR coordination'], unknown, host)).toBe(1);
     expect(unknown.err).toContain('no team registry record matches');
-    const helper = testIo(root, { kind: 'seat', name: 'helper', pane: 'pane-helper', session: 'material-sub' });
-    expect(await runSend(['orchestrator@material-conformance', 'PR coordination'], helper, host)).toBe(1);
+    const helper = testIo(root, { kind: 'seat', name: 'helper', pane: 'pane-helper', session: 'widgets-sub' });
+    expect(await runSend(['orchestrator@widgets-conformance', 'PR coordination'], helper, host)).toBe(1);
     expect(helper.err).not.toContain(missing);
     expect(waitingLeadMessages(home, { entity: 'acme', pin: 'a'.repeat(64), fromMachine: MAC, localMachine: 'server' })).toEqual([]);
   });
@@ -173,7 +176,7 @@ describe('a known cross-machine team with no host lead signer', () => {
     };
     expect(check(false).notes).toContain('cross-machine lead route not configured');
     expect(check(true).notes).not.toContain('cross-machine lead route not configured');
-    team(join(root, '..'), home, 'material-conformance', ['orchestrator']);
+    team(join(root, '..'), home, 'widgets-conformance', ['orchestrator']);
     expect(check(false).notes).not.toContain('cross-machine lead route not configured');
   });
 });

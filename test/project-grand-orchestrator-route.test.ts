@@ -1,4 +1,4 @@
-// FLO-2107: A project's grand orchestrator on the Mac reaches any seat of any team of its own
+// A project's grand orchestrator on the source machine reaches any seat of any team of its own
 // project on another machine of the entity over the entity's admitted ssh route, and replies
 // come back to that grand orchestrator (not only to the entity main).
 import { afterEach, describe, expect, test } from 'bun:test';
