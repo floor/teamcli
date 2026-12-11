@@ -269,6 +269,7 @@ export function proveStaleTeam(input: {
   home: string;
   now: Date;
   sessionState: (name: string) => SessionState | null;
+  allowRunningSession?: boolean;
 }): StaleTeamProof {
   const { team, home, now } = input;
   const fail = (why: string): StaleTeamProof => ({ ok: false, why });
@@ -298,7 +299,7 @@ export function proveStaleTeam(input: {
         return fail('a recorded terminal session name could not be verified');
       }
       const standing = input.sessionState(session);
-      if (standing === 'running') return fail(`session ${session} is running`);
+      if (standing === 'running' && input.allowRunningSession !== true) return fail(`session ${session} is running`);
       if (standing === null) return fail(`session ${session} could not be read`);
       sessionReadings.push(`${session} ${standing}`);
     }

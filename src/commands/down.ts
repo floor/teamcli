@@ -13,7 +13,7 @@ import { plainLine, plainText } from '../launch/plain.ts';
 import { resolveAlarmSources } from '../policy/alarm-sources.ts';
 import { placedEntityMain, placedProjectGrandOrchestrator, realRemoteMainRun, reportRemote, type RemoteMainRun } from '../remote-main/route.ts';
 import { processNameMatches } from '../clis.ts';
-import { devModeCallerGate, devModeExpiryNote, devModeFileApproval, devModeLevelNote, devModeOwnerLiftAtCwd, logDevMode, logDevModeState, resolveDevMode } from '../dev_mode.ts';
+import { devModeCallerGate, devModeExpiryNote, devModeFileApproval, devModeLevelNote, devModeOwnerLiftAtCwd, devModeState, logDevMode, logDevModeState, machineLocalFast, resolveDevMode } from '../dev_mode.ts';
 import { anotherPaneRefusal, callerOf, describeCaller, detachedRefusal, fileOwnerRefusal, isOwner, judgeCallerIn, noPaneRefusal, sessionOwnerRefusal, standingOf, walkCaller, type Caller, type SeatStanding } from '../caller.ts';
 import { latestCheckpoint } from '../checkpoint/checkpoint.ts';
 import { gateVerdict } from '../permissions/who.ts';
@@ -25,7 +25,9 @@ import { readTeamConfig } from '../file/team-config.ts';
 import { readLaunchedTeam } from '../file/team-text.ts';
 import type { TeamFile } from '../file/types.ts';
 import { addressedTeam } from '../registry/binding.ts';
-import { findTeams, getTeam, noteTeam, teamIdOf } from '../registry/teams.ts';
+import { entityHasGeneralGrant, teamInsideEntityMain } from './forget.ts';
+import { proveStaleTeam } from '../registry/stale-team.ts';
+import { findTeams, getTeam, noteTeam, readTeams, teamIdOf } from '../registry/teams.ts';
 import { registerEnd, registerSessionEnd } from '../registry/sync.ts';
 import {
   agentList,
@@ -449,7 +451,16 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
     const home = sources.home ?? homedir();
     const callerMain = placedEntityMain(home, io) ?? placedProjectGrandOrchestrator(home, io);
     const matches = (() => { try { return findTeams(home, args.values.team!); } catch { return []; } })();
-    const scoped = callerMain === null ? matches : matches.filter((t) => t.entity === callerMain.entity);
+    const mainRecord = callerMain === null ? null : (() => {
+      try {
+        return Object.values(readTeams(home)).find((t) => t.entity === callerMain.entity && t.project === callerMain.entity) ?? null;
+      } catch {
+        return null;
+      }
+    })();
+    const scoped = callerMain === null ? matches : matches.filter((t) =>
+      t.entity === callerMain.entity || (mainRecord !== null && teamInsideEntityMain(t, mainRecord)),
+    );
     if (scoped.length !== 1) {
       refuse(io, json, 'down', {
         id: 'down.refused',
@@ -756,14 +767,37 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
   if (clientDown === null && !seatApproved && !branching() && rule.kind !== 'ok') {
     seatApproved = ownerSeatRuleAdmits('team-down', root, dry, io, seatSources);
   }
+  const downHome = sources.home ?? homedir();
+  const downNow = sources.now();
+  const inactiveTestWorld = (() => {
+    if (branching() || args.flags.has('abandon') || args.values.file !== undefined || args.values.session !== undefined) return false;
+    const entityMain = placedEntityMain(downHome, io);
+    if (entityMain === null) return false;
+    const targetRecord = (() => { try { return getTeam(downHome, teamIdOf(root)); } catch { return null; } })();
+    const mainRecord = (() => {
+      try {
+        return Object.values(readTeams(downHome)).find((t) => t.entity === entityMain.entity && t.project === entityMain.entity) ?? null;
+      } catch {
+        return null;
+      }
+    })();
+    if (targetRecord === null || mainRecord === null || !teamInsideEntityMain(targetRecord, mainRecord)) return false;
+    const mode = machineLocalFast(downHome) ?? devModeState(io, { home: downHome, root: mainRecord.root, team, now: downNow });
+    if (!mode.on && !entityHasGeneralGrant(downHome, entityMain.entity, 'down', downNow)) return false;
+    const sessionRead = (name: string) => {
+      const r = sources.sessionRunning(name);
+      return r === null ? null : r ? 'running' : 'stopped';
+    };
+    return proveStaleTeam({ team: targetRecord, home: downHome, now: downNow, sessionState: sessionRead, allowRunningSession: true }).ok;
+  })();
   const coordinatorGranted = !branching() && rule.kind !== 'ok'
     && !args.flags.has('abandon') && args.values.file === undefined && args.values.session === undefined
-    && leadsAuthorityOf(sources.home ?? homedir(), root, sources.now(), team) === 'own-team'
-    && (entityCoordinatorForTeam(io, { home: sources.home ?? homedir(), root, entity: team.entity }) !== null
-      || projectGrandOrchestratorForTeam(io, { home: sources.home ?? homedir(), root, entity: team.entity }) !== null);
-  const createGranted = clientDown !== null || seatApproved || coordinatorGranted || (!branching() && rule.kind !== 'ok'
-    && readEntityCreateGrants(sources.home ?? homedir()).length > 0
-    && entityGrantAdmits(root, io, { home: sources.home, now: sources.now(), cwd: root }));
+    && leadsAuthorityOf(downHome, root, downNow, team) === 'own-team'
+    && (entityCoordinatorForTeam(io, { home: downHome, root, entity: team.entity }) !== null
+      || projectGrandOrchestratorForTeam(io, { home: downHome, root, entity: team.entity }) !== null);
+  const createGranted = clientDown !== null || seatApproved || coordinatorGranted || inactiveTestWorld || (!branching() && rule.kind !== 'ok'
+    && readEntityCreateGrants(downHome).length > 0
+    && entityGrantAdmits(root, io, { home: sources.home, now: downNow, cwd: root }));
 
   // The load above wrote nothing. A refused caller, a dry run, and a run that finds the
   // session lock held leave the state file as it was. An allowed run that is not a dry run
@@ -1256,7 +1290,7 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
   const plan = downPlan({
     session,
     seats,
-    extra,
+    extra: inactiveTestWorld ? 0 : extra,
     watchPid,
     // The bus `team up` started goes with the team, as the watch does; one the owner runs in a
     // terminal of their own is not in the state and is left running. The plan carries this close
