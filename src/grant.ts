@@ -296,7 +296,7 @@ export function createGrantPathProblem(
   return `the path "${path}" is outside ${entity}'s declared roots`;
 }
 
-function pathUnderGranted(grantedRaw: string, root: string, cwd: string, home: string): boolean {
+export function pathUnderGranted(grantedRaw: string, root: string, cwd: string, home: string): boolean {
   if (!grantedRaw || UNSAFE_PATH_CHARS.test(grantedRaw) || hasDotTraversal(grantedRaw)) return false;
   if (!grantedRaw.startsWith('/') && !grantedRaw.startsWith('~/')) return false;
   if (hasDotTraversal(root) || hasDotTraversal(cwd)) return false;

@@ -18,6 +18,7 @@ import { callerLabel, callerOf, describeCaller, detachedRefusal, judgeCallerIn, 
 import { daemonHealth, type DaemonHealth } from '../daemon/health.ts';
 import { delegateGate, delegateNamedFor, logDelegated } from '../delegate.ts';
 import { devModeCallerGate, devModeExpiryLine, devModeExpiryNote, devModeMark, devModeOwnerLift, devModeOwnerLiftAtCwd, logDevMode, logDevModeState, resolveDevMode } from '../dev_mode.ts';
+import { entityCoordinatorUpAdmits } from '../entity-coordinator.ts';
 import { entityGrantAdmits, grantGate, logGranted } from '../grant.ts';
 import { dialogsTrustInForce } from '../permissions/dialogs-trust.ts';
 import { gateVerdict } from '../permissions/who.ts';
@@ -3161,10 +3162,11 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     && [...args.flags].every(flag => flag === 'dry-run' || flag === 'json' || flag === 'serial')
     && reprovePlacedGrant();
   const createGranted = placedGrant || entityGrantAdmits(root, io, { home: sources.home, now: sources.now?.(), cwd: io.cwd });
+  const coordinatorUp = clientUp === null && team.entity !== null
+    && entityCoordinatorUpAdmits(io, { home: sources.home, root, cwd: io.cwd, entity: team.entity, now: sources.now?.() ?? new Date(), team });
   // The map's admission, the trusted owner token, the granted seat, a passed delegation, a pane
-  // the live file names for `up`, or the seat whose own registry record an active entity
-  // create-grant names. A grant is a second door, read only where the map refused. Under
-  // own-team it neither adds nor removes an admission the default rule already gave.
+  // the live file names for `up`, the entity coordinator inside owner-declared entity roots, or
+  // the seat whose own registry record an active entity create-grant names.
   let named =
     ordinaryAdmitted ||
     ownerToken ||
@@ -3173,6 +3175,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
     delegated !== null ||
     delegateNamedFor(team, 'up', io) ||
     createGranted ||
+    coordinatorUp ||
     clientUp !== null;
 
   const bootstrapRecord = !named && internal === undefined ? getTeam(sources.home, teamIdOf(root)) : null;

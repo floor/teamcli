@@ -17,6 +17,7 @@ import type { Seat, TeamFile } from '../file/types.ts';
 import type { Io } from '../io.ts';
 import { charterGate, passCharterOwner } from '../charter/check.ts';
 import { loadTeamLaunchers } from '../launch/resolve-flag.ts';
+import { entityCoordinatorForTeam } from '../entity-coordinator.ts';
 import { checkStaffingLimits, runningSummaryOf } from '../config/staffing-limits.ts';
 import { launchRefusal, readEntityModelRule } from '../launch/model-guard.ts';
 import { plainText } from '../launch/plain.ts';
@@ -146,11 +147,12 @@ export async function runPresetSwap(argv: string[], io: Io, options: SwapCommand
   const { team, root, path } = current;
   const dir = dirname(path);
   const judged = judgeCallerOf(io, team.session);
+  const coordinator = owner ? null : entityCoordinatorForTeam(io, { home, root, entity: team.entity });
   const roster = rosterOf(home, root);
-  if (!owner && (roster.kind === 'unreadable' || (roster.kind === 'listed' && !roster.roster.some(s => judged.caller.kind === 'seat' && s.seat === judged.caller.name)))) {
+  if (!owner && coordinator === null && (roster.kind === 'unreadable' || (roster.kind === 'listed' && !roster.roster.some(s => judged.caller.kind === 'seat' && s.seat === judged.caller.name)))) {
     return fail('swap.caller', 'the caller has no readable record in this team');
   }
-  if (mayChangeTeamVerdict(judged.caller, team, standingOf(dir, team.session, judged.caller)).kind !== 'ok') {
+  if (coordinator === null && mayChangeTeamVerdict(judged.caller, team, standingOf(dir, team.session, judged.caller)).kind !== 'ok') {
     return fail('swap.caller', 'only the owner or a placed lead or operator of this team swaps a preset');
   }
   // The default-rule lane adds this key to the catalogue. An explicit owner-asks word
@@ -159,9 +161,10 @@ export async function runPresetSwap(argv: string[], io: Io, options: SwapCommand
   if (!owner && (!authority.ok || authority.policies['leads.authority']?.value === 'owner-asks')) {
     return fail('swap.caller', 'the authority policy requires the owner for this preset swap');
   }
-  if (!owner && name === team.orchestrator) return fail('swap.caller', 'only the owner swaps the orchestrator seat');
   const declared = team.seats.find(s => s.name === name);
   if (!declared || declared.human || declared.stopped) return fail('swap.seat', 'the target must be a declared, active agent seat');
+  // A sub-team's own lead cannot swap its orchestrator; the owner or entity coordinator may swap a non-human sub-team lead.
+  if (!owner && coordinator === null && name === team.orchestrator) return fail('swap.caller', 'only the owner swaps the orchestrator seat');
   // A launcher TeamCLI ships is its own recipe; its model options apply to it alone.
   const choice: ShippedChoice = {
     ...(args.values.model === undefined ? {} : { model: args.values.model }),
