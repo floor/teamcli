@@ -67,9 +67,9 @@ import { systemOwnerSeatKeyStore } from '../client/owner-seat.ts';
 import { queueMainMessage } from '../remote-main/outbox.ts';
 import { REMOTE_LEAD_RULE } from '../remote-main/lead-origin.ts';
 import { localLeadSigner } from '../remote-main/lead-client.ts';
-import { verifyRemoteMain } from '../remote-main/record.ts';
+import { splitSeatAddress, verifyRemoteMain } from '../remote-main/record.ts';
 import { readPulledOrigin, REMOTE_PULL_RULE } from '../remote-main/pull.ts';
-import { placedEntityMain, realRemoteMainRun, reportRemote } from '../remote-main/route.ts';
+import { placedEntityMain, placedProjectGrandOrchestrator, realRemoteMainRun, reportRemote } from '../remote-main/route.ts';
 import { resolveAlarmSources } from '../policy/alarm-sources.ts';
 import { namingFor } from '../send/names.ts';
 import { appendHistory } from '../send/history.ts';
@@ -607,16 +607,23 @@ export async function runReply(argv: string[], io: Io, host: ReplyHost): Promise
   if (answered.rule === REMOTE_PULL_RULE && answered.from_id === null && !close) {
     hostedFallbackPoint('a reply to another machine of the entity runs over the caller\'s own ssh');
     const origin = readPulledOrigin(host.home, answered.id);
-    const main = placedEntityMain(host.home, io);
+    const main = placedEntityMain(host.home, io) ?? placedProjectGrandOrchestrator(host.home, io);
     if (origin === null) return refused(io, json, `record ${id} came from another machine, and where it came from is not recorded here; nothing was sent`);
-    if (main === null || main.seat !== me || main.entity !== origin.entity) {
-      return refused(io, json, `record ${id} came from ${origin.seat}@${origin.project} on ${origin.node}; only the placed main orchestrator of entity ${origin.entity} answers it there; this call is ${describeCaller(placed)}; nothing was sent`);
+    const callerMatches = main !== null && main.entity === origin.entity && (
+      main.origin !== undefined
+        ? origin.toSeat === main.origin.seat && origin.toTeam === main.origin.team && main.origin.seat === me
+        : origin.toSeat === undefined && main.seat === me
+    );
+    if (!callerMatches) {
+      return refused(io, json, `record ${id} came from ${origin.seat}@${origin.project} on ${origin.node}; only the addressed orchestrator of entity ${origin.entity} answers it there; this call is ${describeCaller(placed)}; nothing was sent`);
     }
     const machines = resolveAlarmSources(host.home, origin.entity, host.now());
     const machine = machines.ok ? machines.nodes.find((one) => one.node === origin.node) : undefined;
     if (machine === undefined) return refused(io, json, `record ${id} came from machine ${origin.node}, which entity ${origin.entity} no longer lists in alarm-sources; nothing was sent`);
     const ran = (host.send?.remoteRun ?? realRemoteMainRun)(machine.target, [
-      'reply', origin.id, '--entity', origin.entity, '--as', `${main.seat}@${main.team}`, '--from-machine', main.machine, '--stdin', ...(json ? ['--json'] : []),
+      'reply', origin.id, '--entity', origin.entity, '--as', `${main.seat}@${main.team}`, '--from-machine', main.machine,
+      ...(main.origin === undefined ? [] : ['--for', `${main.origin.seat}@${main.origin.team}`]),
+      '--stdin', ...(json ? ['--json'] : []),
     ], text);
     return reportRemote(io, 'reply', origin.node, ran);
   }
@@ -636,9 +643,14 @@ export async function runReply(argv: string[], io: Io, host: ReplyHost): Promise
     if (record === null || !record.ok) {
       return refused(io, json, `record ${id} came from the entity's main orchestrator of another machine, and ${record === null ? 'this team names no entity' : record.why}; nothing was written`);
     }
-    const queued = queueMainMessage(host.home, { entity: record.claim.entity, seat: me, project: team.project, body: text, inReplyTo: answered.id, at: host.now().toISOString(), ...(answered.subject === undefined ? {} : { subject: `re: ${answered.subject}` }) });
+    const replyTarget = answered.remote_reply_to === undefined ? null : splitSeatAddress(answered.remote_reply_to);
+    const queued = queueMainMessage(host.home, {
+      entity: record.claim.entity, seat: me, project: team.project, body: text, inReplyTo: answered.id, at: host.now().toISOString(),
+      ...(replyTarget === null ? {} : { toSeat: replyTarget.seat, toTeam: replyTarget.team }),
+      ...(answered.subject === undefined ? {} : { subject: `re: ${answered.subject}` }),
+    });
     if (!queued.ok) return refused(io, json, `${queued.why}; nothing was written`);
-    const to = `${record.claim.seat}@${record.claim.team}`;
+    const to = replyTarget === null ? `${record.claim.seat}@${record.claim.team}` : `${replyTarget.seat}@${replyTarget.team}`;
     return written(io, json, {
       format: 1, status: 'replied', delivery: 'queued', project: team.project, session, record: queued.id, thread: answered.thread, in_reply_to: answered.id,
       to, machine: record.claim.fromMachine, reply: text, at: host.now().toISOString(),

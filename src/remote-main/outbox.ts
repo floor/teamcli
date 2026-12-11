@@ -33,6 +33,10 @@ export type MainMessagePayload = {
   subject?: string;
   /** The record of the orchestrator's this answers, on a reply. */
   in_reply_to?: string;
+  /** Optional destination `<seat>` and `<team>` on the source machine when replying to a
+   *  project grand orchestrator instead of the entity's main orchestrator. */
+  to_seat?: string;
+  to_team?: string;
   at: string;
   machine: string;
 };
@@ -106,11 +110,14 @@ export function isSignedMainMessage(value: unknown): value is SignedMainMessage 
   return payload.v === 1 && payload.kind === 'main-message' && typeof payload.id === 'string' && ID.test(payload.id)
     && ['entity', 'seat', 'project', 'body', 'at', 'machine'].every((field) => typeof payload[field] === 'string')
     && (payload.subject === undefined || typeof payload.subject === 'string')
-    && (payload.in_reply_to === undefined || typeof payload.in_reply_to === 'string');
+    && (payload.in_reply_to === undefined || typeof payload.in_reply_to === 'string')
+    && (payload.to_seat === undefined || typeof payload.to_seat === 'string')
+    && (payload.to_team === undefined || typeof payload.to_team === 'string')
+    && ((payload.to_seat === undefined) === (payload.to_team === undefined));
 }
 
 /** Keeps one message for the entity's main orchestrator, signed. The id is minted here. */
-export function queueMainMessage(home: string, input: { entity: string; seat: string; project: string; body: string; subject?: string; inReplyTo?: string; at: string; id?: string; machine?: string }): { ok: true; id: string } | { ok: false; why: string } {
+export function queueMainMessage(home: string, input: { entity: string; seat: string; project: string; body: string; subject?: string; inReplyTo?: string; toSeat?: string; toTeam?: string; at: string; id?: string; machine?: string }): { ok: true; id: string } | { ok: false; why: string } {
   if (input.body.length > MAX_BODY) return { ok: false, why: `the message is longer than ${String(MAX_BODY)} characters` };
   const id = input.id ?? randomUUID();
   if (!ID.test(id)) return { ok: false, why: `"${id}" is not a message id` };
@@ -118,6 +125,7 @@ export function queueMainMessage(home: string, input: { entity: string; seat: st
     v: 1, kind: 'main-message', id, entity: input.entity, seat: input.seat, project: input.project, body: input.body,
     ...(input.subject === undefined ? {} : { subject: input.subject }),
     ...(input.inReplyTo === undefined ? {} : { in_reply_to: input.inReplyTo }),
+    ...(input.toSeat === undefined || input.toTeam === undefined ? {} : { to_seat: input.toSeat, to_team: input.toTeam }),
     at: input.at, machine: input.machine ?? hostname(),
   };
   let signed: SignedMainMessage;

@@ -24,6 +24,7 @@ import type { Io } from '../io.ts';
 import { plainLine } from '../launch/plain.ts';
 import { resolveAlarmSources } from '../policy/alarm-sources.ts';
 import { placedCallerTeam } from '../registry/binding.ts';
+import { projectIdOf } from '../registry/projects.ts';
 import { findTeams, findTeamsByPreviousName, readTeams, teamIdOf } from '../registry/teams.ts';
 import { parseSpec } from '../send/resolve.ts';
 
@@ -112,8 +113,10 @@ export function knownRemoteTeams(home: string, entity: string, now: Date): Set<s
   return new Set(sources.ok ? sources.nodes.flatMap(({ node }) => readRemoteTeams(home, node, entity) ?? []) : []);
 }
 
-/** The entity main orchestrator this call stands as, placed, or null. */
-export type PlacedMain = { entity: string; seat: string; team: string; machine: string };
+/** The entity main orchestrator this call stands as, placed, or null.
+ *  When `origin` is set, the call is made by a project's grand orchestrator on the same machine,
+ *  carried over the entity's existing ssh route with `--for <seat>@<team>`. */
+export type PlacedMain = { entity: string; seat: string; team: string; machine: string; origin?: { seat: string; team: string } };
 
 export function placedEntityMain(home: string, io: Pick<Io, 'cwd' | 'env' | 'stdinIsTTY' | 'caller' | 'callerSources'>): PlacedMain | null {
   const placed = placedCallerTeam(home, io);
@@ -130,6 +133,43 @@ export function placedEntityMain(home: string, io: Pick<Io, 'cwd' | 'env' | 'std
   const caller = callerOf(io, placed.session);
   if (caller.kind !== 'seat' || caller.name !== main.seat) return null;
   return { entity: placed.entity, seat: main.seat, team: placed.project, machine: defaultMachineName() };
+}
+
+/** A project's grand orchestrator on this machine: the placed lead of a team whose own name
+ *  equals its project (`projectId === null || projectId === projectIdOf(project)`), in an entity
+ *  whose main orchestrator is registered here. Returns a `PlacedMain` carrying the entity main's
+ *  `--as` identity and the grand orchestrator as `origin`. */
+export function placedProjectGrandOrchestrator(home: string, io: Pick<Io, 'cwd' | 'env' | 'stdinIsTTY' | 'caller' | 'callerSources'>): PlacedMain | null {
+  const placed = placedCallerTeam(home, io);
+  if (placed === null || placed.entity === null || placed.project === placed.entity) return null;
+  let ownProjectId: string;
+  try {
+    ownProjectId = projectIdOf(placed.project);
+  } catch {
+    return null;
+  }
+  if (placed.projectId !== null && placed.projectId !== ownProjectId) return null;
+  const leads = placed.roster.filter((entry) => entry.leads === true);
+  const caller = callerOf(io, placed.session);
+  if (caller.kind !== 'seat' || leads.length !== 1 || caller.name !== leads[0]!.seat) return null;
+  let teams: ReturnType<typeof readTeams>;
+  try {
+    teams = readTeams(home);
+  } catch {
+    return null;
+  }
+  const id = placed.id ?? teamIdOf(placed.root);
+  const main = entityOrchestratorOf(teams, id);
+  if (main === null) return null;
+  const mainTeam = teams[main.team]?.project;
+  if (mainTeam === undefined) return null;
+  return {
+    entity: placed.entity,
+    seat: main.seat,
+    team: mainTeam,
+    machine: defaultMachineName(),
+    origin: { seat: caller.name, team: placed.project },
+  };
 }
 
 export type RemoteRoute = { node: string; target: string; main: PlacedMain };
@@ -149,7 +189,7 @@ export function remoteRouteOf(home: string, io: Pick<Io, 'cwd' | 'env' | 'stdinI
   } catch {
     return null;
   }
-  const main = placedEntityMain(home, io);
+  const main = placedEntityMain(home, io) ?? placedProjectGrandOrchestrator(home, io);
   if (main === null) return null;
   const sources = resolveAlarmSources(home, main.entity, now);
   if (!sources.ok || sources.nodes.length === 0) return null;
@@ -163,7 +203,9 @@ export function remoteRouteOf(home: string, io: Pick<Io, 'cwd' | 'env' | 'stdinI
 /** The arguments of a remote send, as the other machine's `team remote-main send` reads them. */
 export function remoteSendArgs(main: PlacedMain, spec: string, options: { subject?: string; json: boolean }): string[] {
   return [
-    'send', spec, '--entity', main.entity, '--as', `${main.seat}@${main.team}`, '--from-machine', main.machine, '--stdin',
+    'send', spec, '--entity', main.entity, '--as', `${main.seat}@${main.team}`, '--from-machine', main.machine,
+    ...(main.origin === undefined ? [] : ['--for', `${main.origin.seat}@${main.origin.team}`]),
+    '--stdin',
     ...(options.subject === undefined || options.subject === '' ? [] : ['--subject', options.subject]),
     ...(options.json ? ['--json'] : []),
   ];

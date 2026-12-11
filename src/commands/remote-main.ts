@@ -32,7 +32,8 @@ import type { Command, Io } from '../io.ts';
 import { cleanedIo } from '../io.ts';
 import { plainLine } from '../launch/plain.ts';
 import { hasJsonFlag, refuse, writeJson } from '../output/index.ts';
-import { findTeams, readTeams } from '../registry/teams.ts';
+import { projectIdOf } from '../registry/projects.ts';
+import { findTeams, readTeams, type TeamRecord } from '../registry/teams.ts';
 import { admitRemoteMain } from '../remote-main/admit.ts';
 import { ackLeadMessages, ackMainMessages, isSignedMainMessage, mainOutboxDir, verifyMainMessage, waitingLeadMessages, waitingMainMessages } from '../remote-main/outbox.ts';
 import { LEAD_EXCHANGE_BATCH, type LeadReceiver } from '../remote-main/lead.ts';
@@ -132,7 +133,7 @@ export async function runRemoteMain(argv: string[], rawIo: Io, sources: RemoteMa
 export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainSources = {}): number | Promise<number> {
   const io = cleanedIo(rawIo);
   const json = hasJsonFlag(argv);
-  const args = readArgs(argv, ['entity', 'seat', 'from-machine', 'as', 'approval', 'reason', 'subject', 'lead-key', 'local-lead-key', 'source-uid', 'private-key'], ['json', 'request', 'stdin', 'lead']);
+  const args = readArgs(argv, ['entity', 'seat', 'from-machine', 'as', 'for', 'approval', 'reason', 'subject', 'lead-key', 'local-lead-key', 'source-uid', 'private-key'], ['json', 'request', 'stdin', 'lead']);
   if (args.error) return invocation(io, json, args.error);
   const verb = args.rest[0];
   const words = args.rest.slice(1);
@@ -270,6 +271,13 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
   const as = args.values.as === undefined ? null : splitSeatAddress(args.values.as);
   const fromMachine = args.values['from-machine'];
   if (as === null || fromMachine === undefined) return invocation(io, json, `${verb} needs --as <seat>@<team> and --from-machine <name>`);
+  const forOrigin = args.values.for === undefined ? null : splitSeatAddress(args.values.for);
+  if (args.values.for !== undefined && forOrigin === null) {
+    return invocation(io, json, `--for needs <seat>@<team>`);
+  }
+  if (forOrigin !== null && (leadTransport || (verb !== 'send' && verb !== 'reply'))) {
+    return invocation(io, json, '--for is accepted only by send or reply');
+  }
   const ask = { entity, as, fromMachine };
   if (leadTransport) {
     const admitted = admitRemoteMain(rawIo, home, ask, store, now());
@@ -361,6 +369,9 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
     if (!ID.test(head)) return invocation(io, json, `"${plainLine(head)}" is not a message id`);
     const answered = outboxMessage(home, entity, head);
     if (answered === null) return refused(io, json, `no message ${head} of entity ${entity} is in this machine's main orchestrator outbox; nothing was sent`);
+    if (forOrigin !== null && (answered.toSeat !== forOrigin.seat || answered.toTeam !== forOrigin.team)) {
+      return refused(io, json, `message ${head} was not addressed to ${forOrigin.seat}@${forOrigin.team}; nothing was sent`);
+    }
     spec = `${answered.seat}@${answered.project}`;
     body = `(reply to your message ${head})\n${body}`;
     if (subject === undefined && answered.subject !== undefined) subject = `re: ${answered.subject}`;
@@ -377,7 +388,10 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
       : `${spec}: "${address.team}" names more than one team of entity ${entity} here; nothing was sent`);
   }
   const team = mine[0]!;
-  return runRemoteSend(rawIo, sources, home, { entity, claim: admitted.claim, recheck: () => admitRemoteMain(rawIo, home, ask, store, now()) }, team.root,
+  if (forOrigin !== null && !teamInProject(team, forOrigin.team)) {
+    return refused(io, json, `${spec}: team ${team.project} is not in project ${forOrigin.team}; nothing was sent`);
+  }
+  return runRemoteSend(rawIo, sources, home, { entity, claim: admitted.claim, ...(forOrigin === null ? {} : { origin: forOrigin }), recheck: () => admitRemoteMain(rawIo, home, ask, store, now()) }, team.root,
     [address.seat, body, ...(subject === undefined ? [] : ['--subject', subject]), ...(json ? ['--json'] : [])]);
 }
 
@@ -421,7 +435,7 @@ async function runRemoteSend(
   rawIo: Io,
   sources: RemoteMainSources,
   home: string,
-  who: { entity: string; claim: RemoteMainClaim; recheck: () => { ok: true } | { ok: false; why: string } },
+  who: { entity: string; claim: RemoteMainClaim; origin?: { seat: string; team: string }; recheck: () => { ok: true } | { ok: false; why: string } },
   root: string,
   sendArgv: string[],
 ): Promise<number> {
@@ -432,6 +446,7 @@ async function runRemoteSend(
     home,
     remoteMain: {
       entity: who.entity, seat: who.claim.seat, team: who.claim.team, machine: who.claim.fromMachine,
+      ...(who.origin === undefined ? {} : { origin: who.origin }),
       recheck: () => {
         const again = who.recheck();
         return again.ok ? { ok: true } : { ok: false, why: again.why };
@@ -451,14 +466,40 @@ function entityTeams(home: string, entity: string): string[] {
   }
 }
 
+/** Whether `team` (from this machine's registry) belongs to `projectName`. */
+function teamInProject(team: TeamRecord, projectName: string): boolean {
+  let id: string;
+  try {
+    id = projectIdOf(projectName);
+  } catch {
+    return false;
+  }
+  if (team.projectId === id) return true;
+  if (team.projects?.includes(id) === true) return true;
+  if (team.projectId === null) {
+    try {
+      return projectIdOf(team.project) === id;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 /** One outbox message of `entity`, taken or not, by its id. */
-function outboxMessage(home: string, entity: string, id: string): { seat: string; project: string; subject?: string } | null {
+function outboxMessage(home: string, entity: string, id: string): { seat: string; project: string; subject?: string; toSeat?: string; toTeam?: string } | null {
   try {
     const parsed = JSON.parse(readFileSync(join(mainOutboxDir(home), `${id}.json`), 'utf8')) as unknown;
     if (!isSignedMainMessage(parsed) || parsed.payload.id !== id || parsed.payload.entity !== entity) return null;
     // Only a message this machine signed is answered: one written beside the outbox by hand is not.
     if (!verifyMainMessage(parsed, createPublicKey(alarmPublicKeyPem(home)))) return null;
-    return { seat: parsed.payload.seat, project: parsed.payload.project, ...(parsed.payload.subject === undefined ? {} : { subject: parsed.payload.subject }) };
+    return {
+      seat: parsed.payload.seat,
+      project: parsed.payload.project,
+      ...(parsed.payload.subject === undefined ? {} : { subject: parsed.payload.subject }),
+      ...(parsed.payload.to_seat === undefined ? {} : { toSeat: parsed.payload.to_seat }),
+      ...(parsed.payload.to_team === undefined ? {} : { toTeam: parsed.payload.to_team }),
+    };
   } catch {
     return null;
   }

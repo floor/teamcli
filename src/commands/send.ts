@@ -457,6 +457,8 @@ export type RemoteMainSendPrincipal = {
   seat: string;
   team: string;
   machine: string;
+  /** Optional project grand orchestrator origin on the source machine (`--for <seat>@<team>`). */
+  origin?: { seat: string; team: string };
   recheck(): { ok: true } | { ok: false; why: string };
 };
 
@@ -4156,6 +4158,9 @@ function recordOf(
   fromClient?: { client_id: string; grant_id: string },
   ruleOverride?: string,
 ): RecordPayload {
+  const remoteReplyTo = admission.ok && typeof admission.sender === 'object' && 'remoteMain' in admission.sender && admission.sender.origin !== undefined
+    ? `${admission.sender.origin.seat}@${admission.sender.origin.team}`
+    : undefined;
   return {
     kind: 'message',
     id: msgId,
@@ -4171,6 +4176,7 @@ function recordOf(
     thread: msgId,
     ...(subject === undefined ? {} : { subject }),
     ...(fromClient === undefined ? {} : { from_client: fromClient }),
+    ...(remoteReplyTo === undefined ? {} : { remote_reply_to: remoteReplyTo }),
   };
 }
 
@@ -7809,8 +7815,8 @@ function internalCallerOf(host: SendHost): Caller | null {
   if (host.watch !== undefined) return watchCaller(host.watch);
   if (host.daemon !== undefined) return daemonCaller();
   if (host.remoteMain !== undefined) {
-    const { entity, seat, team, machine } = host.remoteMain;
-    return { kind: 'remote-main', entity, seat, team, machine };
+    const { entity, seat, team, machine, origin } = host.remoteMain;
+    return { kind: 'remote-main', entity, seat, team, machine, ...(origin === undefined ? {} : { origin }) };
   }
   return null;
 }
@@ -8202,7 +8208,7 @@ function remoteMainAdmissionOf(
   return {
     ok: true,
     rule: REMOTE_MAIN_RULE,
-    sender: { remoteMain: true, entity: caller.entity, seat: caller.seat, team: caller.team, machine: caller.machine },
+    sender: { remoteMain: true, entity: caller.entity, seat: caller.seat, team: caller.team, machine: caller.machine, ...(caller.origin === undefined ? {} : { origin: caller.origin }) },
   };
 }
 

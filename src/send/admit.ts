@@ -115,7 +115,7 @@ export type SendGrantRead = SendGrantRecord & { state: 'verified' | 'unsigned' |
 
 /** The entity's main orchestrator of another machine, as a send's admission names it: a non-seat
  *  sender of this machine, set only by `team remote-main send` (src/remote-main/admit.ts). */
-export type RemoteMainSender = { remoteMain: true; entity: string; seat: string; team: string; machine: string };
+export type RemoteMainSender = { remoteMain: true; entity: string; seat: string; team: string; machine: string; origin?: { seat: string; team: string } };
 
 /** The `from` a record of the remote main orchestrator carries: a reserved word no seat name
  *  takes, so a reply to it is routed to the main orchestrator outbox (src/remote-main/outbox.ts). */
@@ -536,7 +536,11 @@ export function senderHeader(caller: SendSide | RemoteMainSender | 'owner' | 'wa
   if (caller === 'owner') return `from the owner — admitted by: ${rule}\n`;
   // The entity's main orchestrator of another machine: its seat, team and machine, never a
   // registry id of this machine (it has none here).
-  if (typeof caller === 'object' && 'remoteMain' in caller) return `from ${caller.seat}@${caller.team} (${caller.machine}), the main orchestrator of entity ${caller.entity} — admitted by: ${rule}\n`;
+  if (typeof caller === 'object' && 'remoteMain' in caller) {
+    return caller.origin !== undefined
+      ? `from ${caller.origin.seat}@${caller.origin.team} (${caller.machine}), project grand orchestrator of ${caller.origin.team} in entity ${caller.entity} — admitted by: ${rule}\n`
+      : `from ${caller.seat}@${caller.team} (${caller.machine}), the main orchestrator of entity ${caller.entity} — admitted by: ${rule}\n`;
+  }
   // The watch's own direct-work principal: a non-seat sender, named by its reserved word so no
   // reader mistakes it for the owner or for the lead's seat.
   if (caller === 'watch') return `from the watch — admitted by: ${rule}\n`;
