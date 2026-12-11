@@ -512,8 +512,11 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
   }
 
   const leadReading = readings.get(input.lead);
-  const leadDown = input.lead === '' || leadReading === undefined || leadReading.kind === 'off'
-    || (leadReading.kind === 'stuck' && CLI_ABSENT.has(leadReading.cause));
+  // Only skip attempting local delivery when no lead is named or the lead is explicitly
+  // stopped/parked (`off`). A missing observation (e.g. read-pass budget exceeded), a stale
+  // per-turn report, or a transient pane-identity mismatch must still attempt delivery over
+  // the lead's live route before calling it unreachable.
+  const leadOff = input.lead === '' || leadReading?.kind === 'off';
   const here: NoticeTarget = { root: input.root, session: input.session, seat: input.lead };
   const settle = (group: readonly Due[], ok: boolean, why: string): void => {
     for (const due of group) {
@@ -536,7 +539,10 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
   const isReachabilityFailure = (text: string): boolean => {
     const trimmed = text.trim();
     if (trimmed === '' || trimmed === 'refused') return true;
-    return /no live route|not delivered|not running|no pane|cannot be reached|not woken|no route|gone|exited|stopped|watch stopped/i.test(trimmed);
+    // Policy holds (model-drift, unread limits) and watch shutdown are not lead reachability
+    // failures: retry locally rather than escalating "cannot be reached".
+    if (/model-drift|model drift|the watch stopped/i.test(trimmed)) return false;
+    return /no live route|not delivered|not running|no pane|cannot be reached|not woken|no route|gone|exited|stopped/i.test(trimmed);
   };
   type DeliverOutcome = 'delivered' | 'unreachable' | 'other';
   const deliver = async (target: NoticeTarget, group: readonly Due[], heading: string): Promise<DeliverOutcome> => {
@@ -573,7 +579,7 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
 
   if (lines.length > 0) {
     const heading = lines.length === 1 ? '' : `${String(lines.length)} seats need a look:\n`;
-    const localOutcome: DeliverOutcome = leadDown ? 'unreachable' : await deliver(here, lines, heading);
+    const localOutcome: DeliverOutcome = leadOff ? 'unreachable' : await deliver(here, lines, heading);
     if (localOutcome === 'delivered') {
       settle(lines, true, '');
     } else if (localOutcome === 'other') {
@@ -593,7 +599,7 @@ export async function runSeatNotices(input: SeatNoticeInput): Promise<number | n
         outbox = keep(lines, reachedHeading);
         ok = outbox === true;
       }
-      settle(lines, ok, outbox === false ? 'the alarm outbox did not take it' : leadDown && viaMain === null ? 'its lead cannot be reached and no main orchestrator is named' : 'no route took it');
+      settle(lines, ok, outbox === false ? 'the alarm outbox did not take it' : leadOff && viaMain === null ? 'its lead cannot be reached and no main orchestrator is named' : 'no route took it');
     }
   }
   if (keptForLead.length > 0) {
