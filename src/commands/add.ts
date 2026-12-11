@@ -1,4 +1,6 @@
 import { placedSeatGrantAdmits } from '../permissions/placed-seat-grant-runtime.ts';
+import { entityCoordinatorForTeam } from '../entity-coordinator.ts';
+import { leadsAuthorityOf } from '../leads-authority.ts';
 import { reportAgentPresent, reportRestoreHandoff } from '../herdr.ts';
 import { linuxGrokProcesses } from '../launch/linux-grok.ts';
 import { liveLaunchProcesses, liveSeatLaunchLine } from '../launch/shell-launch.ts';
@@ -81,6 +83,7 @@ import { effortRank } from '../profiles/efforts.ts';
 import { profileFor, shippedStartupReads } from '../profiles/index.ts';
 import { cliWordList, explicitSeatModel, namedResumeTarget, resolveEffortOverride, resolveModelOverride, seatEffortLine, shellQuote, supportsEffortLaunch, withLaunchOverrides, type Profile } from '../profiles/profile.ts';
 import { presetRecipe, shippedRecipe, type ShippedChoice } from '../swap/preset.ts';
+import { presetFolder } from '../swap/folder.ts';
 import { findRecipe, listModelRuleBreaches } from '../swap/rule.ts';
 import { reachProjectionNote, writeReachProjection } from '../reach/projection.ts';
 import { ensureSeatLine, registerEnd, registerLaunch } from '../registry/sync.ts';
@@ -633,7 +636,11 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   const placedGrant = () => !leadSeat && !temporary && args.values.file === undefined && args.values.session === undefined
     && placedSeatGrantAdmits({ home: sources.home, io, entity: team.entity, root, cwd: io.cwd, op: 'add', now: sources.now() });
   const placedGranted = mayChange.kind !== 'ok' && placedGrant();
-  const createGranted = placedGranted || clientRun !== null || seatApproved || (mayChange.kind !== 'ok' && !leadSeat && ownerSeatRuleAdmits('team-add', root, dry, io, sources)) || (mayChange.kind !== 'ok'
+  const coordinatorGranted = mayChange.kind !== 'ok' && !leadSeat && !temporary && (presetOrRecipeAdd || declaredCopy)
+    && args.values.file === undefined && args.values.session === undefined
+    && leadsAuthorityOf(sources.home, root, sources.now(), team) === 'own-team'
+    && entityCoordinatorForTeam(io, { home: sources.home, root, entity: team.entity }) !== null;
+  const createGranted = placedGranted || coordinatorGranted || clientRun !== null || seatApproved || (mayChange.kind !== 'ok' && !leadSeat && ownerSeatRuleAdmits('team-add', root, dry, io, sources)) || (mayChange.kind !== 'ok'
     && !leadSeat
     && readEntityCreateGrants(sources.home).length > 0
     && entityGrantAdmits(root, io, { home: sources.home, now: sources.now(), cwd: root }));
@@ -1156,10 +1163,13 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   }
   const recordedTree = worktreeOf(recorded, built.name);
   // Where the seat waits: the lobby the gate verified, or a refusal — before the file is edited.
-  const start: SeatStart = startProblem
-    ? { problem: startProblem }
-    : copyTree !== undefined ? { cwd: copyTree.absolute }
-      : seatStart(runTeam, built.seat, root, sources.home, verifiedLobby ?? undefined, recordedTree?.path, recorded);
+  const recordOnlyNotUp = live === 'absent' && presetOrRecipeAdd;
+  const start: SeatStart = recordOnlyNotUp
+    ? { cwd: built.seat.cwd }
+    : startProblem
+      ? { problem: startProblem }
+      : copyTree !== undefined ? { cwd: copyTree.absolute }
+        : seatStart(runTeam, built.seat, root, sources.home, verifiedLobby ?? undefined, recordedTree?.path, recorded);
   if ('problem' in start) {
     refuse(io, json, 'add', { id: 'add.start', message: start.problem, repair: null });
     // exit: add.start
@@ -1181,7 +1191,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   const resumeCwd = recordedStartFolder(recorded.seats[built.name]);
   // The new ref and workspace.setup can supply relative launch files. Check those in the
   // created worktree before saving the seat. The model and doctor gates still read here.
-  const line = copyTree !== undefined ? null : !stray
+  const line = recordOnlyNotUp || copyTree !== undefined ? null : !stray
     ? launchLineFinding(prepared.team, built.seat, root, {
         onPath: (binary) => sources.doctor.onPath(binary),
         home: sources.doctor.home,
@@ -1257,9 +1267,10 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
       : []),
   ]) {
     if (blocksLaunch(finding)) {
-      // A request records the add and starts nothing, so a launch miss does not refuse it.
-      // The approval run reads those misses when it adds.
+      // A request or a not-up record-only preset/recipe add starts nothing now, so launch-only
+      // doctor misses do not refuse recording the seat (a model-rule or launchProblem still refuses).
       if (requesting) continue;
+      if (recordOnlyNotUp && !(launchProblem && !stray && finding.text === `${built.name}: ${launchProblemDetail ?? launchProblem}`)) continue;
       // A missing approval record is the live file, the same way `up` reads it. The doctor's
       // never-approved miss is that record's absence, and it does not stop this add.
       if (finding.text.includes('team approve') || finding.text.includes('never approved')) continue;
@@ -1381,9 +1392,12 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   }
   // Links and ownership are checked on every migrated run. A file a CLI reads at start is
   // refused only when this seat is about to start in the lobby. A lead starts in the project.
+  // Adding a new seat by --preset or --recipe while the session is not yet up writes the seat
+  // into the team record so the first `team up` launches the whole wanted roster, without
+  // spinning up a partial session.
   const migrated = isMigratedTrust(prepared.team.trust);
-  const intoLobby = migrated && wouldLaunch && start.lobby === true;
-  if (migrated) {
+  const intoLobby = !recordOnlyNotUp && migrated && wouldLaunch && start.lobby === true;
+  if (migrated && !recordOnlyNotUp) {
     const gate = verifyLobby(sources.home, {
       create: false, getuid: sources.getuid, fs: sources.fs,
       reads: intoLobby ? startupReads : [], lobby,
@@ -1512,7 +1526,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
       }
     }
     // Before the file edit: a record that cannot be written leaves the seat out of the file.
-    {
+    if (!recordOnlyNotUp) {
       const trustPath = verifiedLobby && seatForPlan.lobby ? verifiedLobby : seatForPlan.cwd;
       const line = lobbyPretrustLine(
         { ...trustSeat, cwd: trustPath },
@@ -1631,6 +1645,26 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     // the seat was already in it and this run only launches. Every refusal above — the changed
     // file, the invalid edit, the pretrust question — returned with the folder as it was.
     if (liftAudit !== null) liftAudit();
+    if (recordOnlyNotUp) {
+      const who = clientText ?? describeCaller(caller);
+      logLine(dir, 'add', who, `${built.name}: recorded in ${place} (session not running)`, sources.now());
+      if (json) {
+        writeJson(io, 'team.add', {
+          format: 1,
+          dry_run: false,
+          status: 'recorded',
+          action_summary: `${plainLine(built.name)}: recorded (session not running)`,
+          project: prepared.team.project,
+          session,
+          seat: built.name,
+          pane: null,
+          notes: [...jsonNotes, 'session is not running; run team up to launch'],
+        });
+      } else {
+        out.stdout(`team add: ${plainLine(built.name)} recorded in ${place} (session not running; run team up to launch)\n`);
+      }
+      return 0;
+    }
 
     const planSeat = verifiedLobby && seatForPlan.lobby ? { ...seatForPlan, cwd: channelLobbyFolder(verifiedLobby, seatForPlan) } : seatForPlan;
     const tree = worktreeOf(readState(dir).sessions[session], planSeat.name);
@@ -1933,6 +1967,7 @@ function appendSeatStanza(
     access?: 'read' | 'write';
     account?: string;
     modelFrom?: 'launcher';
+    cwd?: string;
   },
 ): string {
   const lines = [
@@ -1948,7 +1983,7 @@ function appendSeatStanza(
     ...(fields.access ? [`    access: ${fields.access}`] : []),
     ...(fields.account ? [`    account: ${yamlScalar(fields.account)}`] : []),
     ...(fields.modelFrom ? [`    model_from: ${fields.modelFrom}`] : []),
-    `    cwd: .`,
+    `    cwd: ${yamlScalar(fields.cwd ?? '.')}`,
     `    launch: ${yamlScalar(fields.launch)}`,
   ];
   const block = `${lines.join('\n')}\n`;
@@ -1998,6 +2033,8 @@ function presetAddedSeat(
   if (profileFor(recipe.cli) === null || namedResumeTarget(recipe.cli, recipe.launch) !== null) {
     return { id: 'add.preset', error: 'the preset must name a supported CLI and a fresh launch line' };
   }
+  const folder = presetFolder({ team, seat: dummySeat, cli: recipe.cli, root, dir: join(root, '.agents'), home });
+  if ('why' in folder) return { id: 'add.preset', error: folder.why };
   const edited = appendSeatStanza(current, {
     name,
     role,
@@ -2007,6 +2044,7 @@ function presetAddedSeat(
     version: recipe.version,
     display: recipe.display,
     launch: recipe.launch,
+    cwd: folder.cwd,
     ...(recipe.launcher ? { launcher: recipe.launcher } : {}),
     ...(recipe.effort ? { effort: recipe.effort } : {}),
     ...(access ? { access } : {}),
@@ -2052,6 +2090,9 @@ function recipeAddedSeat(
   if (profileFor(recipe.cli) === null || namedResumeTarget(recipe.cli, recipe.launch) !== null) {
     return { id: 'add.recipe', error: 'the donor recipe must name a supported CLI and a fresh launch line' };
   }
+  const dummySeat = { name, role, cli: recipe.cli, vendor: recipe.vendor, model: recipe.model, version: recipe.version, display: recipe.display, cwd: '.', launch: recipe.launch } as Seat;
+  const folder = presetFolder({ team, seat: dummySeat, cli: recipe.cli, root, dir: join(root, '.agents'), home });
+  if ('why' in folder) return { id: 'add.recipe', error: folder.why };
   const edited = appendSeatStanza(current, {
     name,
     role,
@@ -2061,6 +2102,7 @@ function recipeAddedSeat(
     version: recipe.version,
     display: recipe.display,
     launch: recipe.launch,
+    cwd: folder.cwd,
     ...(recipe.effort ? { effort: recipe.effort } : {}),
     ...(access ? { access } : {}),
     ...(recipe.account ? { account: recipe.account } : {}),
