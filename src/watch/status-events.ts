@@ -471,6 +471,10 @@ export type SeatStatusEngineInput = {
   hasAssignedWork?: (seatName: string, atMs: number) => boolean;
   /** Optional set/list of seats with assigned work in unit tests without disk state. */
   assignedSeats?: ReadonlySet<string> | readonly string[];
+  /** Whether the team's terminal-host session is currently running with at least one live seat pane.
+   *  When false, the team reads as "not running", never idle, and stale mail is reported once to
+   *  the entity main until the team is up again. Defaults to true when omitted. */
+  sessionLive?: () => boolean;
 };
 
 export type SeatStatusEngine = {
@@ -863,6 +867,8 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
 
   /** The whole team's idle episode: when its last seat went idle, and whether it was told. */
   let teamIdleEpisode: { since: number; told: boolean } | null = null;
+  /** Once-per-stopped-episode latch for stale mail when the session is not running. */
+  let staleMailNotified = false;
 
   /**
    * The team-idle notice, once per episode: every automated seat that is neither stopped, parked nor paused,
@@ -896,11 +902,46 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
     }
   }
 
+  function isSessionLive(): boolean {
+    return input.sessionLive === undefined ? true : input.sessionLive();
+  }
+
   function teamIdleTick(atMs: number): void {
     if (isTeamDown() || isTeamPaused()) {
       teamIdleEpisode = null;
       return;
     }
+    if (!isSessionLive()) {
+      states.clear();
+      quietSince.clear();
+      teamIdleEpisode = null;
+      if (!staleMailNotified && input.home !== undefined && input.root !== undefined && team.orchestrator !== '') {
+        const staleSeats: string[] = [];
+        for (const seat of team.seats) {
+          if (seat.human === true || seat.stopped === true || seat.parked === true) continue;
+          const what = openWorkOfSeat(seat.name, atMs);
+          if (what !== null) staleSeats.push(`${seat.name} (${what})`);
+        }
+        if (staleSeats.length > 0) {
+          staleMailNotified = true;
+          const why = `stale mail for a team that is not running: ${staleSeats.join('; ')}`;
+          climbUnreadLead({
+            home: input.home,
+            root: input.root,
+            project: team.project,
+            seat: team.orchestrator,
+            episode: new Date(atMs).toISOString().replace(/[^0-9A-Za-z]/g, ''),
+            why,
+            at: new Date(atMs).toISOString(),
+            idPrefix: 'evt-stale-mail',
+            session,
+            ...(input.deliverClimb === undefined ? {} : { deliver: input.deliverClimb }),
+          });
+        }
+      }
+      return;
+    }
+    staleMailNotified = false;
     // Only seats this engine has observed are judged: a seat the watch never reads (not running,
     // or stopped since this engine's copy of the file was taken) is not working, and must not keep
     // the whole team from ever reading idle.
@@ -1496,7 +1537,7 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
 
   /** The per-seat due events alone: what a status waiter's tick between passes may fire. */
   function seatTicks(atMs: number): EmittedStatusEvent[] {
-    if (isTeamDown()) {
+    if (isTeamDown() || !isSessionLive()) {
       states.clear();
       quietSince.clear();
       teamIdleEpisode = null;
