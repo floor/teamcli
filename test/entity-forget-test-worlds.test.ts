@@ -147,7 +147,7 @@ seats:
     version: "5.5"
     cwd: .
     launch: claude --model claude-opus-5-5
-  - name: sim-codex
+  - name: worker-codex
     role: implementer
     cli: codex
     vendor: openai
@@ -245,9 +245,9 @@ describe('entity main forgets inactive test teams and stops unlaunched test worl
   test('entity main stops an inactive test world whose panes TeamCLI did not launch via session stop (no --abandon, no typing)', async () => {
     const w = makeWorld({ withGeneralGrant: true, targetActivity: OLD, targetEntity: null });
     updateState(join(w.targetRoot, '.agents'), (s) => {
-      (s.sessions['test-world'] ??= emptySession()).seats['sim-codex'] = {
+      (s.sessions['test-world'] ??= emptySession()).seats['worker-codex'] = {
         stage: 'ready',
-        pane: 'w2:p1',
+        pane: 'pane-foreign',
         workspace: 'w2',
         launched: { shell: 999, cli: [1000] },
       };
@@ -264,7 +264,7 @@ describe('entity main forgets inactive test teams and stops unlaunched test worl
       now: () => NOW,
       sessionRunning: () => running,
       sessionState: () => (running ? 'running' : 'stopped'),
-      agents: () => [{ name: null, agent: 'codex', pane: 'w2:p1', workspace: 'w2', status: 'idle', cwd: w.targetRoot }],
+      agents: () => [{ name: null, agent: 'codex', pane: 'pane-foreign', workspace: 'w2', status: 'idle', cwd: w.targetRoot }],
       screen: () => ({ kind: 'idle' }),
       screenText: () => '',
       status: () => 'idle',
