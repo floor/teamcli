@@ -2306,8 +2306,12 @@ function vendorForProfileModel(cli: string, model: string, resolvedVendor: strin
   return profileVendors[0]?.name ?? cli;
 }
 
-function profileFallbackRecipe(cli: string, rawModel: string): { cli: string; vendor: string; model: string; version: string; display: string; launch: string } | { why: string } {
-  const profile = profileFor(cli);
+export function profileFallbackRecipe(
+  cli: string,
+  rawModel: string,
+  profileOverride?: ReturnType<typeof profileFor>,
+): { cli: string; vendor: string; model: string; version: string; display: string; launch: string; launcher?: string } | { why: string } {
+  const profile = profileOverride === undefined ? profileFor(cli) : profileOverride;
   if (profile === null) return { why: `no CLI profile named ${JSON.stringify(cli)}` };
   const resolved = resolveModelOverride(profile, rawModel);
   if (resolved === null) {
@@ -2315,11 +2319,28 @@ function profileFallbackRecipe(cli: string, rawModel: string): { cli: string; ve
     const accepted = flags.length > 0 ? `; accepted ids: ${flags.join(', ')}` : '';
     return { why: `${cli}: unknown model ${JSON.stringify(rawModel)}${accepted}` };
   }
+  const vendor = vendorForProfileModel(cli, resolved.model, resolved.vendor, profile.vendors);
+  if (cli === 'claude-code' && vendor !== 'anthropic') {
+    const hasProviderRoute = profile.vendors.some((entry) => entry.name === vendor);
+    if (!hasProviderRoute) {
+      return {
+        why: `${cli} model "${resolved.model} ${resolved.version}" (${vendor}) has no shipped provider launcher; use --like <seat>@<team> to copy an existing seat on that provider`,
+      };
+    }
+    return {
+      cli,
+      vendor,
+      model: resolved.model,
+      version: resolved.version,
+      display: `${resolved.model} ${resolved.version}`,
+      launch: 'claude',
+      launcher: 'claude-code',
+    };
+  }
   const flagged = profile.modelFlag(resolved.model, resolved.version);
   const modelId = flagged.id || resolved.id;
   const quoteArg = (arg: string) => (/^[A-Za-z0-9._/@:+=-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`);
   const argv = [profile.binary, ...profile.unattended, ...(flagged.option && modelId ? [flagged.option, modelId] : [])];
-  const vendor = vendorForProfileModel(cli, resolved.model, resolved.vendor, profile.vendors);
   return {
     cli,
     vendor,
@@ -2424,7 +2445,7 @@ function recipeAddedSeat(
   const listed = listModelRuleBreaches({ home, team, root });
   if (!listed.ok) return { id: 'add.recipe', error: listed.why };
   const found = findRecipe(listed.listing, { name, role, cli }, { cli, model });
-  let recipe: { cli: string; vendor: string; model: string; version: string; display: string; launch: string; effort?: string; account?: string; modelFrom?: 'launcher' };
+  let recipe: { cli: string; vendor: string; model: string; version: string; display: string; launch: string; launcher?: string; effort?: string; account?: string; modelFrom?: 'launcher' };
   if (found.ok) {
     recipe = found.recipe;
   } else if (/private|visibility/i.test(found.why)) {
@@ -2437,7 +2458,7 @@ function recipeAddedSeat(
   if (profileFor(recipe.cli) === null || namedResumeTarget(recipe.cli, recipe.launch) !== null) {
     return { id: 'add.recipe', error: 'the donor recipe must name a supported CLI and a fresh launch line' };
   }
-  const dummySeat = { name, role, cli: recipe.cli, vendor: recipe.vendor, model: recipe.model, version: recipe.version, display: recipe.display, cwd: '.', launch: recipe.launch } as Seat;
+  const dummySeat = { name, role, cli: recipe.cli, vendor: recipe.vendor, model: recipe.model, version: recipe.version, display: recipe.display, cwd: '.', launch: recipe.launch, ...(recipe.launcher ? { launcher: recipe.launcher } : {}) } as Seat;
   const folder = planPresetSeatFolder(team, name, role, recipe.cli, root, home, dummySeat);
   if ('why' in folder) return { id: 'add.recipe', error: folder.why };
   const edited = appendSeatStanza(current, {
@@ -2450,6 +2471,7 @@ function recipeAddedSeat(
     display: recipe.display,
     launch: recipe.launch,
     cwd: folder.cwd,
+    ...(recipe.launcher ? { launcher: recipe.launcher } : {}),
     ...(recipe.effort ? { effort: recipe.effort } : {}),
     ...(access ? { access } : {}),
     ...(recipe.account ? { account: recipe.account } : {}),
