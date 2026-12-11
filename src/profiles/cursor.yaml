@@ -272,6 +272,12 @@ screen:
   unknown:
     - any: ['To resume this session:']
   trust:
+    # Grok Build 2.0.15 [unified] folder-trust dialog (`grok/2.0.15/trust.txt`): unified seats
+    # launched under the cursor profile draw the same dialog; TeamCLI never sends keys to it.
+    - all:
+        - 'Do you trust the contents of this directory\?'
+        - '^\s*Yes, proceed\s+y\s*$'
+        - '^\s*No, quit\s+n\s*$'
     - all:
         - 'Do you trust the contents of this'
         - 'directory\?'
