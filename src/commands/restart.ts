@@ -44,6 +44,7 @@ import { teamTextTarget } from '../file/team-text.ts';
 import { readTeamConfig, type ReadTeamConfigOptions } from '../file/team-config.ts';
 import { channelLaunchEnabled } from '../mcp/channel.ts';
 import { channelLaunchFallback, channelLobbyFolder, claudeChannelSeat } from '../mcp/launch-config.ts';
+import { derivedTrust } from '../file/migrate.ts';
 import { isMigratedTrust } from '../file/paths.ts';
 import type { LobbyRefusal, LobbySeen } from '../lobby/gate.ts';
 import { recheckLaunchLobby, verifyLaunchLobby, verifySeatLobbyFolder } from '../lobby/launch-gate.ts';
@@ -151,7 +152,7 @@ import { launchLimit, readMachine, readingsText, type Machine, type SwapSample }
 import { watchLabel } from '../watch/pane.ts';
 import { endedOnError, readSeatCause } from '../status/state-reading.ts';
 import { classifyComposer, readScreen } from '../watch/screen.ts';
-import { placedStartFolders, seatStart } from '../worktree/place.ts';
+import { placedStartFolders, seatCwdRefusal, seatStart } from '../worktree/place.ts';
 import { blocksLaunch, doctorFindings, realSources as doctorSources, type DoctorSources } from './doctor.ts';
 import { freshAgents as agentsNow, realSources as downSources, stateOfPane } from './down.ts';
 import { stopRunning, type RemoveSources } from './remove.ts';
@@ -1355,11 +1356,20 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
   if (!profile) {
     return { kind: 'not-ready', message: `no launch profile for \`${plainLine(next.cli)}\` in this version` };
   }
-  for (const problem of placedProblems(team, root, home, undefined, session)) {
+  // Missing or project-relative trust is not a refusal: trust only the lobby and project root
+  // at runtime (never widening and never editing the file), matching `up` and `add`.
+  const derived = derivedTrust({ ...team, session }, root, home);
+  const runTeam = derived === null ? team : { ...team, trust: derived.trust };
+  if (derived !== null) noteIo.stdout(`team ${input.command}: ${plainText(derived.warning)}\n`);
+  for (const problem of placedProblems(runTeam, root, home, undefined, session)) {
     return { kind: 'not-ready', message: problem.message };
   }
-  const migrated = isMigratedTrust(team.trust);
-  const teamLobby = lobbyOf(home, root, { ...team, session });
+  const cwdProblem = seatCwdRefusal(next, recordedSession.worktrees, root);
+  if (cwdProblem !== null) {
+    return { kind: 'not-ready', message: cwdProblem };
+  }
+  const migrated = isMigratedTrust(runTeam.trust);
+  const teamLobby = lobbyOf(home, root, { ...runTeam, session });
   let verifiedLobby: string | undefined;
   let lobbySeen: LobbySeen | undefined;
   if (migrated) {
@@ -1370,7 +1380,7 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       lobbySeen = { path: gate.path, dev: gate.dev, ino: gate.ino, files: gate.files };
     }
   }
-  let start = seatStart({ ...team, session }, next, root, home, verifiedLobby, worktreeOf(recordedSession, next.name)?.path, recordedSession);
+  let start = seatStart({ ...runTeam, session }, next, root, home, verifiedLobby, worktreeOf(recordedSession, next.name)?.path, recordedSession);
   if ('problem' in start) {
     return { kind: 'not-ready', message: start.problem };
   }

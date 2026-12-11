@@ -1,16 +1,20 @@
 import { conditionOfRoster, type SeatCondition } from '../status/seat-condition.ts';
 import { existsSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
 import { readArgs } from '../args.ts';
+import { callerOf, isOwner } from '../caller.ts';
+import { isLegacyTrust } from '../file/paths.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import { agentList, paneRead, sessionList, type HerdrSession } from '../herdr.ts';
 import type { Command, Io } from '../io.ts';
 import { plainLine } from '../launch/plain.ts';
 import { findTeamFile, type FoundTeam } from '../list/find.ts';
-import { displayPath, hasJsonFlag, jsonEnvelope, pluralCount, ttyStyle, writeJsonError, type TtyStyle } from '../output/index.ts';
+import { displayPath, hasJsonFlag, jsonEnvelope, pluralCount, refuse, ttyStyle, writeJson, writeJsonError, type TtyStyle } from '../output/index.ts';
+import { resolveAlarmSources } from '../policy/alarm-sources.ts';
 import { herdrUnreliable } from '../profiles/index.ts';
 import { readTeams, teamsFile } from '../registry/teams.ts';
+import { placedEntityMain, realRemoteMainRun, reportRemote, type RemoteMainRun } from '../remote-main/route.ts';
 import { isSeatId, readState } from '../state.ts';
 import { readScreen, screenWord } from '../watch/screen.ts';
 import { waitOrStop } from '../wait.ts';
@@ -94,7 +98,47 @@ export type ListSources = {
   wait?(seconds: number): Promise<boolean>;
   /** Clock for `--watch` headers. */
   now?(): Date;
+  /** Injected for tests: the ssh runner for `team list --legacy-trust --machine <node>`. */
+  remoteRun?: RemoteMainRun;
 };
+
+export type LegacyTrustTeamRow = {
+  team: string;
+  entity: string | null;
+  root: string;
+  reason: 'missing' | 'relative';
+  trust: string[];
+};
+
+/** Read-only scan of this machine's registered non-archived teams whose `trust:` is missing/empty
+ *  or still project-relative (`isLegacyTrust`). Scoped to `entity` when non-null. */
+export function legacyTrustTeamsOf(home: string, entity: string | null): LegacyTrustTeamRow[] {
+  let records: ReturnType<typeof readTeams>;
+  try {
+    records = readTeams(home);
+  } catch {
+    return [];
+  }
+  const rows: LegacyTrustTeamRow[] = [];
+  for (const record of Object.values(records)) {
+    if (record.lifecycle === 'archived') continue;
+    if (entity !== null && record.entity !== entity) continue;
+    let loaded: ReturnType<typeof readTeamConfig>;
+    try {
+      loaded = readTeamConfig(record.root, { home, checkOnly: true });
+    } catch {
+      continue;
+    }
+    if (!loaded.ok) continue;
+    const trust = loaded.team.trust ?? [];
+    if (trust.length === 0) {
+      rows.push({ team: record.project, entity: record.entity, root: record.root, reason: 'missing', trust: [] });
+    } else if (isLegacyTrust(trust)) {
+      rows.push({ team: record.project, entity: record.entity, root: record.root, reason: 'relative', trust: [...trust] });
+    }
+  }
+  return rows.sort((a, b) => byName(a.team, b.team));
+}
 
 export const STATUS_ORDER = ['working', 'ready', 'waiting', 'blocked', 'idle', 'done', 'stopped'];
 
@@ -724,6 +768,59 @@ export const list: Command = (argv, io) => runList(argv, io);
 export default list;
 
 export async function runList(argv: string[], io: Io, sources: ListSources = realListSources()): Promise<number> {
+  if (argv.includes('--legacy-trust') || argv.includes('--machine') || argv.some((a) => a.startsWith('--machine='))) {
+    const json = hasJsonFlag(argv);
+    const largs = readArgs(argv, ['machine'], ['legacy-trust', 'json']);
+    if (largs.error || largs.rest.length > 0 || !largs.flags.has('legacy-trust')) {
+      const msg = largs.error ?? (!largs.flags.has('legacy-trust') ? '--machine requires --legacy-trust' : `unexpected "${largs.rest[0]}"`);
+      refuse(io, json, 'list', { id: 'list.invocation', message: msg, repair: null, usage: USAGE });
+      return 2;
+    }
+    const home = sources.home ?? homedir();
+    const now = sources.now ? sources.now() : new Date();
+    const machine = largs.values.machine;
+    if (machine !== undefined) {
+      const main = placedEntityMain(home, io);
+      if (main === null) {
+        refuse(io, json, 'list', { id: 'list.refused', message: 'only the placed entity main orchestrator can list legacy-trust teams on another machine', repair: null });
+        return 1;
+      }
+      const resolved = resolveAlarmSources(home, main.entity, now);
+      if (!resolved.ok) {
+        refuse(io, json, 'list', { id: 'list.refused', message: resolved.why, repair: null });
+        return 1;
+      }
+      const found = resolved.nodes.find((one) => one.node === machine);
+      if (found === undefined) {
+        refuse(io, json, 'list', { id: 'list.refused', message: `machine "${plainLine(machine)}" is not listed in alarm-sources for entity ${main.entity}`, repair: null });
+        return 1;
+      }
+      const remoteArgs = [
+        'legacy-trust',
+        '--entity', main.entity,
+        '--as', `${main.seat}@${main.team}`,
+        '--from-machine', main.machine,
+        ...(json ? ['--json'] : []),
+      ];
+      const ran = (sources.remoteRun ?? realRemoteMainRun)(found.target, remoteArgs, '');
+      return reportRemote(io, 'list', found.node, ran);
+    }
+    const owner = isOwner(callerOf(io));
+    const main = owner ? null : placedEntityMain(home, io);
+    if (!owner && main === null) {
+      refuse(io, json, 'list', { id: 'list.refused', message: 'only the owner or the placed entity main orchestrator can list legacy-trust teams', repair: null });
+      return 1;
+    }
+    const rows = legacyTrustTeamsOf(home, main === null ? null : main.entity);
+    if (json) {
+      writeJson(io, 'team.list.legacy-trust', { format: 1, machine: hostname(), entity: main?.entity ?? null, teams: rows });
+    } else if (rows.length === 0) {
+      io.stdout('no teams with legacy trust\n');
+    } else {
+      for (const row of rows) io.stdout(`${row.team}\t${row.reason}\t${row.root}\n`);
+    }
+    return 0;
+  }
   const args = readArgs(argv, [], ['all', 'seats', 'watch', 'json']);
   const json = hasJsonFlag(argv);
   const contradictory = args.flags.has('watch') && args.flags.has('json');

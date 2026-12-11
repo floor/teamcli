@@ -694,6 +694,10 @@ function buildGates(): Record<string, Gate> {
       kind: 'any-caller',
       why: 'admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin, no owner flags); sets the entity worktrees or root folder on this machine',
     },
+    'remote-main:legacy-trust': {
+      kind: 'any-caller',
+      why: 'admitted by sshd ancestry and the owner-signed remote-main record for the entity main only (no --for origin, no owner flags); read-only list of the entity\'s teams whose trust is still legacy',
+    },
     'projects:join': {
       kind: 'any-caller',
       why: 'only the placed entity main orchestrator runs it, forwarding `team remote-main project-join` over ssh to a machine listed in the entity\'s alarm-sources policy',
