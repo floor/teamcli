@@ -2,7 +2,7 @@
 import { expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ciLaneMergeGate } from '../src/ci/lane-runtime.ts';
@@ -83,22 +83,27 @@ function setupSyntheticProject(opts: {
   writeFileSync(join(root, '.agents', 'team.yaml'), readFileSync(new URL('./fixtures/example.yaml', import.meta.url)));
 
   const env = gitEnv();
+  const origin = join(root, '..', `origin-${Date.now()}-${Math.random().toString(36).slice(2)}.git`);
+  execFileSync('git', ['init', '--bare', '-q', origin], { env });
   execFileSync('git', ['init', '-q', '-b', 'next', root], { env });
+  execFileSync('git', ['-C', root, 'remote', 'add', 'origin', origin], { env });
   writeFileSync(join(root, 'README.md'), 'base\n');
-  execFileSync('git', ['-C', root, 'add', 'README.md'], { env });
+  const scriptPath = join(root, 'fake-selector.ts');
+  if (opts.scriptBody !== undefined) {
+    writeFileSync(scriptPath, opts.scriptBody);
+    execFileSync('git', ['-C', root, 'add', 'README.md', 'fake-selector.ts'], { env });
+  } else {
+    execFileSync('git', ['-C', root, 'add', 'README.md'], { env });
+  }
   execFileSync('git', ['-C', root, 'commit', '-q', '-m', 'base'], { env });
   const nextSha = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8', env }).trim();
+  execFileSync('git', ['-C', root, 'push', '-q', 'origin', 'next'], { env });
 
   const changedFile = opts.changedFile ?? 'src/components/button.ts';
   writeFileSync(join(root, changedFile), 'export const x = 1;\n');
   execFileSync('git', ['-C', root, 'add', changedFile], { env });
   execFileSync('git', ['-C', root, 'commit', '-q', '-m', 'change'], { env });
   const headSha = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8', env }).trim();
-
-  const scriptPath = join(root, 'fake-selector.ts');
-  if (opts.scriptBody !== undefined) {
-    writeFileSync(scriptPath, opts.scriptBody);
-  }
   const rulesPath = join(root, 'fast-lane-rules.json');
   writeFileSync(rulesPath, baseRules(opts.selector));
   writeFileSync(join(configDir, 'ci-lane.json'), JSON.stringify({ root, rules: rulesPath }));
@@ -148,7 +153,13 @@ function setupSyntheticProject(opts: {
     },
   };
 
-  return { root, scriptPath, nextSha, headSha, input, cleanup: () => rmSync(root, { force: true, recursive: true }) };
+  return {
+    root, scriptPath, nextSha, headSha, input,
+    cleanup: () => {
+      rmSync(root, { force: true, recursive: true });
+      rmSync(origin, { force: true, recursive: true });
+    },
+  };
 }
 
 test('parseLaneRules validates selector config and explicit opt-out', () => {
@@ -328,11 +339,13 @@ test('fails closed on selector failure, selector timeout, unparseable output, an
 });
 
 test('supports changedFilesMode file (default, removes temp file after) and names (inline)', async () => {
+  const observedDir = realpathSync(mkdtempSync(join(tmpdir(), 'ci-lane-obs-')));
+  const observedFile = join(observedDir, 'observed-path.txt');
   const fileMode = setupSyntheticProject({
     scriptBody: `
       import { readFileSync, writeFileSync } from 'node:fs';
       const p = process.env.CI_CHANGED_FILES ?? '';
-      writeFileSync('observed-path.txt', p);
+      writeFileSync(${JSON.stringify(observedFile)}, p);
       const files = readFileSync(p, 'utf8').trim().split('\\n').filter(Boolean);
       if (!files.includes('src/components/button.ts')) process.exit(2);
       console.log('ts:check');
@@ -342,10 +355,13 @@ test('supports changedFilesMode file (default, removes temp file after) and name
   });
   try {
     expect(await ciLaneMergeGate(fileMode.input)).toBeNull();
-    const observedPath = readFileSync(join(fileMode.root, 'observed-path.txt'), 'utf8');
+    const observedPath = readFileSync(observedFile, 'utf8');
     expect(observedPath).toContain('changed-files.txt');
     expect(existsSync(observedPath)).toBe(false);
-  } finally { fileMode.cleanup(); }
+  } finally {
+    fileMode.cleanup();
+    rmSync(observedDir, { recursive: true, force: true });
+  }
 
   const namesMode = setupSyntheticProject({
     scriptBody: `
@@ -430,4 +446,158 @@ test('refuses negating flags, argument-value mentions, and empty diffs; enforces
     };
     expect(await ciLaneMergeGate(sameShaInput)).toContain('empty');
   } finally { emptyDiff.cleanup(); }
+});
+
+test('runs selector from materialized PR base tip (not root, not PR head), cleans temp dir, links node_modules, refuses fetch failure, and distinguishes empty picks', async () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'ci-lane-base-test-')));
+  const origin = join(base, 'origin.git');
+  const root = join(base, 'root');
+  const home = join(base, 'home');
+  const sentinel = join(base, 'pr-head-ran.txt');
+  const cwdReport = join(base, 'selector-cwd.txt');
+  const env = gitEnv();
+
+  try {
+    execFileSync('git', ['init', '--bare', '-q', origin], { env });
+    mkdirSync(root, { recursive: true });
+    execFileSync('git', ['init', '-q', '-b', 'main', root], { env });
+    execFileSync('git', ['-C', root, 'remote', 'add', 'origin', origin], { env });
+    mkdirSync(join(root, '.agents'), { recursive: true });
+    mkdirSync(join(root, 'src', 'components'), { recursive: true });
+    mkdirSync(join(root, 'node_modules', 'synthetic-dep'), { recursive: true });
+    writeFileSync(join(root, 'node_modules', 'synthetic-dep', 'index.js'), 'export const DEP_PICK = "dep:check";\n');
+    writeFileSync(join(root, '.agents', 'team.yaml'), readFileSync(new URL('./fixtures/example.yaml', import.meta.url)));
+
+    // 1. Old main commit: selector lacks --json and fails if run.
+    writeFileSync(join(root, 'fake-selector.ts'), 'console.error("old main selector has no --json"); process.exit(2);\n');
+    execFileSync('git', ['-C', root, 'add', '.agents/team.yaml', 'fake-selector.ts'], { env });
+    execFileSync('git', ['-C', root, 'commit', '-q', '-m', 'old main'], { env });
+    const oldMainSha = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8', env }).trim();
+    execFileSync('git', ['-C', root, 'push', '-q', 'origin', 'main'], { env });
+
+    // 2. Base branch `next` has the new selector supporting --json and importing from node_modules.
+    execFileSync('git', ['-C', root, 'checkout', '-q', '-b', 'next'], { env });
+    writeFileSync(
+      join(root, 'fake-selector.ts'),
+      `import { writeFileSync } from 'node:fs';
+import { DEP_PICK } from 'synthetic-dep';
+writeFileSync(${JSON.stringify(cwdReport)}, process.cwd());
+if (!process.argv.includes('--json')) { process.exit(3); }
+console.log(JSON.stringify({ picks: ['base:check', DEP_PICK] }));
+`,
+    );
+    execFileSync('git', ['-C', root, 'add', 'fake-selector.ts'], { env });
+    execFileSync('git', ['-C', root, 'commit', '-q', '-m', 'next selector with --json'], { env });
+    const nextTip = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8', env }).trim();
+    execFileSync('git', ['-C', root, 'push', '-q', 'origin', 'next'], { env });
+
+    // 3. Untrusted PR head modifies fake-selector.ts to write a sentinel and drop checks.
+    execFileSync('git', ['-C', root, 'checkout', '-q', '-b', 'pr-feature'], { env });
+    writeFileSync(join(root, 'src', 'components', 'button.ts'), 'export const button = 1;\n');
+    writeFileSync(
+      join(root, 'fake-selector.ts'),
+      `import { writeFileSync } from 'node:fs';
+writeFileSync(${JSON.stringify(sentinel)}, 'UNTRUSTED PR HEAD EXECUTED');
+console.log(JSON.stringify({ picks: ['poison:only'] }));
+`,
+    );
+    execFileSync('git', ['-C', root, 'add', 'src/components/button.ts', 'fake-selector.ts'], { env });
+    execFileSync('git', ['-C', root, 'commit', '-q', '-m', 'untrusted pr head'], { env });
+    const prHead = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8', env }).trim();
+
+    // 4. Leave root checked out on old main with an untracked local file so we can verify root stays untouched.
+    execFileSync('git', ['-C', root, 'checkout', '-q', 'main'], { env });
+    writeFileSync(join(root, 'local-untracked.txt'), 'keep me\n');
+    const statusBefore = execFileSync('git', ['-C', root, 'status', '--porcelain'], { encoding: 'utf8', env });
+
+    const configDir = machineConfigDir(home);
+    mkdirSync(configDir, { recursive: true });
+    const rulesPath = join(base, 'rules.json');
+    writeFileSync(
+      rulesPath,
+      baseRules({
+        command: [process.execPath, 'fake-selector.ts', '--json'],
+        commandTemplate: 'bun run {pick}',
+      }),
+    );
+    writeFileSync(join(configDir, 'ci-lane.json'), JSON.stringify({ root, rules: rulesPath }));
+    const key = createHash('sha256').update(JSON.stringify([root, REPO])).digest('hex');
+    const state = newLaneState(AT);
+    state.next = { kind: 'green', status: { head: nextTip, at: AT - 10_000, id: 100, url: 'https://github.com/floor/material/actions/runs/1' } };
+    writeFileSync(join(configDir, `ci-lane-${key}.json`), JSON.stringify(state));
+
+    const gateLog = makeGateLog(prHead, nextTip, 'fast', [
+      '| static | bun run base:check | pass | 5 |',
+      '| static | bun run dep:check | pass | 5 |',
+    ]);
+    const prPayload = JSON.stringify({
+      state: 'OPEN',
+      isDraft: false,
+      baseRefName: 'next',
+      baseRefOid: nextTip,
+      headRefOid: prHead,
+      changedFiles: 2,
+      files: [{ path: 'src/components/button.ts' }, { path: 'fake-selector.ts' }],
+      body: '**Agent:** GPT Sol · builder',
+      commits: [{ messageBody: 'Agent: GPT Sol · builder' }],
+      comments: [
+        { body: `Approve at ${prHead}\nAgent: Claude Opus · reviewer`, authorAssociation: 'MEMBER', isMinimized: false },
+        { body: gateLog, authorAssociation: 'MEMBER', isMinimized: false },
+      ],
+    });
+    const github = (_via: unknown, _cwd: string, args: readonly string[]) => {
+      if (args[1]?.includes('/status?')) {
+        return {
+          code: 0,
+          stderr: '',
+          stdout: JSON.stringify({
+            sha: nextTip,
+            statuses: [{ context: 'nightly', state: 'success', id: 100, created_at: new Date(AT - 10_000).toISOString(), target_url: 'https://github.com/floor/material/actions/runs/1' }],
+          }),
+        };
+      }
+      return { code: 0, stdout: prPayload, stderr: '' };
+    };
+
+    const tmpBefore = new Set(readdirSync(tmpdir()).filter((n) => n.startsWith('ci-lane-base-')));
+    const verdict = await ciLaneMergeGate({
+      github, cwd: root, via: 'team-gh', home, now: () => AT, scope: () => null, pr: 42, head: prHead,
+    });
+    expect(verdict).toBeNull();
+    // PR head's untrusted selector must NOT have run.
+    expect(existsSync(sentinel)).toBe(false);
+    // Selector must have run in a fresh temp folder, never root.
+    const ranCwd = readFileSync(cwdReport, 'utf8');
+    expect(ranCwd).not.toBe(root);
+    expect(existsSync(ranCwd)).toBe(false);
+    // Root checkout HEAD and working tree are completely untouched.
+    expect(execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8', env }).trim()).toBe(oldMainSha);
+    expect(execFileSync('git', ['-C', root, 'status', '--porcelain'], { encoding: 'utf8', env })).toBe(statusBefore);
+    // No leaked ci-lane-base-* temp folders remain.
+    const tmpAfter = readdirSync(tmpdir()).filter((n) => n.startsWith('ci-lane-base-') && !tmpBefore.has(n));
+    expect(tmpAfter).toEqual([]);
+
+    // Fetch failure must refuse with its own clear sentence and never fall back to root.
+    execFileSync('git', ['-C', root, 'remote', 'set-url', 'origin', join(base, 'nonexistent-origin.git')], { env });
+    const fetchFail = await ciLaneMergeGate({
+      github, cwd: root, via: 'team-gh', home, now: () => AT, scope: () => null, pr: 42, head: prHead,
+    });
+    expect(fetchFail).not.toBeNull();
+    expect(fetchFail).toContain('fetch');
+
+    // Empty pick list gets its own sentence ("picked no checks"), not "printed nothing parseable".
+    execFileSync('git', ['-C', root, 'remote', 'set-url', 'origin', origin], { env });
+    execFileSync('git', ['-C', root, 'checkout', '-q', 'next'], { env });
+    writeFileSync(join(root, 'fake-selector.ts'), 'console.log(JSON.stringify({ picks: [] }));\n');
+    execFileSync('git', ['-C', root, 'add', 'fake-selector.ts'], { env });
+    execFileSync('git', ['-C', root, 'commit', '-q', '-m', 'empty picks'], { env });
+    execFileSync('git', ['-C', root, 'push', '-q', 'origin', 'next'], { env });
+    execFileSync('git', ['-C', root, 'checkout', '-q', 'main'], { env });
+    const emptyRes = await ciLaneMergeGate({
+      github, cwd: root, via: 'team-gh', home, now: () => AT, scope: () => null, pr: 42, head: prHead,
+    });
+    expect(emptyRes).toBe('the pick selector picked no checks');
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
 });

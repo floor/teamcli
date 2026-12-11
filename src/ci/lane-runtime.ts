@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstatSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -8,7 +8,7 @@ import { runGitHub } from '../commands/git.ts';
 import { machineConfigDir } from '../daemon/paths.ts';
 import { readTeamConfig } from '../file/team-config.ts';
 import { agentListAsync } from '../herdr.ts';
-import { mkdtempSync, rmSync, writeFileSync } from '../host/guarded-fs.ts';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from '../host/guarded-fs.ts';
 import { acquireLockAt } from '../launch/seat-lock.ts';
 import { readNoFollow } from '../send/history.ts';
 import { readState, writeAtomic } from '../state.ts';
@@ -72,12 +72,34 @@ function stateOf(path: string, now: number): LaneState | null {
 
 const DEFAULT_SELECTOR_TIMEOUT_MS = 30_000;
 
+const BASE_REF_NAME = /^[A-Za-z0-9._/-]+$/;
+
 function makePickSelector(root: string, selector: LaneSelectorConfig | undefined): LanePickSelector | undefined {
   if (selector === undefined || 'disabled' in selector) return undefined;
   const timeout = selector.timeoutMs ?? DEFAULT_SELECTOR_TIMEOUT_MS;
   const changedFilesEnv = selector.changedFilesEnv ?? 'CI_CHANGED_FILES';
   const changedFilesMode = selector.changedFilesMode ?? 'file';
-  return async ({ next, head, lane }) => {
+  return async ({ next, head, lane, baseRef }) => {
+    if (!BASE_REF_NAME.test(baseRef) || baseRef.startsWith('-') || baseRef.includes('..')) {
+      return { ok: false, problem: `invalid PR base branch name for the pick selector` };
+    }
+    let baseSha: string;
+    try {
+      await exec('git', ['-C', root, 'fetch', '--no-tags', '--quiet', 'origin', baseRef], {
+        timeout,
+        maxBuffer: 256 * 1024,
+      });
+      const resolved = await exec('git', ['-C', root, 'rev-parse', '--verify', `refs/remotes/origin/${baseRef}^{commit}`], {
+        timeout,
+        maxBuffer: 64 * 1024,
+      });
+      baseSha = resolved.stdout.trim();
+      if (!/^[0-9a-f]{40}$/.test(baseSha)) {
+        return { ok: false, problem: `could not resolve PR base branch ${baseRef} for the pick selector` };
+      }
+    } catch {
+      return { ok: false, problem: `could not fetch PR base branch ${baseRef} for the pick selector` };
+    }
     let changedFiles: string;
     try {
       const diff = await exec('git', ['-C', root, 'diff', '--name-only', `${next}...${head}`], {
@@ -93,16 +115,37 @@ function makePickSelector(root: string, selector: LaneSelectorConfig | undefined
     }
     let tempDir: string | undefined;
     try {
+      tempDir = mkdtempSync(join(tmpdir(), 'ci-lane-base-'));
+      const baseDir = join(tempDir, 'base');
+      mkdirSync(baseDir, { mode: 0o700 });
+      const tarPath = join(tempDir, 'base.tar');
+      try {
+        await exec('git', ['-C', root, 'archive', '--format=tar', '-o', tarPath, baseSha], {
+          timeout,
+          maxBuffer: 256 * 1024,
+        });
+        await exec('tar', ['-xf', tarPath, '-C', baseDir], {
+          timeout,
+          maxBuffer: 256 * 1024,
+        });
+        rmSync(tarPath, { force: true });
+      } catch {
+        return { ok: false, problem: `could not materialize PR base tip ${baseSha.slice(0, 12)} for the pick selector` };
+      }
+      const rootModules = join(root, 'node_modules');
+      const baseModules = join(baseDir, 'node_modules');
+      if (existsSync(rootModules) && !existsSync(baseModules)) {
+        symlinkSync(rootModules, baseModules);
+      }
       let envValue = changedFiles;
       if (changedFilesMode === 'file') {
-        tempDir = mkdtempSync(join(tmpdir(), 'ci-lane-diff-'));
         const filePath = join(tempDir, 'changed-files.txt');
-        writeFileSync(filePath, changedFiles === '' ? '' : `${changedFiles}\n`, { mode: 0o600 });
+        writeFileSync(filePath, `${changedFiles}\n`, { mode: 0o600 });
         envValue = filePath;
       }
       const [file, ...args] = selector.command;
       const run = await exec(file!, args, {
-        cwd: root,
+        cwd: baseDir,
         env: {
           ...process.env,
           ...selector.env,

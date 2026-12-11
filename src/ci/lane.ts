@@ -32,6 +32,7 @@ export type LanePickSelector = (input: {
   next: string;
   head: string;
   lane: keyof LaneRules['lanes'];
+  baseRef: string;
 }) => Promise<
   | { ok: true; picks: string[]; exactCommands?: boolean }
   | { ok: false; problem: string }
@@ -134,19 +135,30 @@ function normalizeCommand(command: string): string {
 export function parseSelectorOutput(stdout: string): { items: string[]; exactCommands: boolean } | null {
   const trimmed = stdout.trim();
   if (trimmed === '') return null;
-  if (trimmed.startsWith('{')) {
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
     try {
-      const parsed = JSON.parse(trimmed) as { commands?: unknown };
-      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.commands !== undefined) {
-        if (!Array.isArray(parsed.commands) || parsed.commands.length === 0) return null;
-        const cmds: string[] = [];
-        for (const item of parsed.commands) {
-          if (typeof item !== 'string') return null;
-          const norm = normalizeCommand(item);
-          if (norm === '' || /[\r\n]/.test(norm)) return null;
-          cmds.push(norm);
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (Array.isArray(parsed) && parsed.length === 0) {
+        return { items: [], exactCommands: false };
+      }
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const obj = parsed as { commands?: unknown; picks?: unknown; checks?: unknown };
+        if (obj.commands !== undefined) {
+          if (!Array.isArray(obj.commands)) return null;
+          if (obj.commands.length === 0) return { items: [], exactCommands: true };
+          const cmds: string[] = [];
+          for (const item of obj.commands) {
+            if (typeof item !== 'string' || /[\r\n]/.test(item)) return null;
+            const norm = normalizeCommand(item);
+            if (norm === '') return null;
+            cmds.push(norm);
+          }
+          return { items: [...new Set(cmds)], exactCommands: true };
         }
-        return { items: [...new Set(cmds)], exactCommands: true };
+        const emptyList = obj.picks ?? obj.checks;
+        if (Array.isArray(emptyList) && emptyList.length === 0) {
+          return { items: [], exactCommands: false };
+        }
       }
     } catch { return null; }
   }
@@ -287,7 +299,7 @@ async function details(input: CiGitHub, value: unknown, head: string, rules: Lan
     gateProblem: gate.length === 0 ? 'no eligible gate log for the exact head'
       : `${gate.length} eligible gate logs for the exact head (expected one)`,
   };
-  return { head, authors, lane, verdictLabs, ...evidence };
+  return { head, baseRef: row.baseRefName!, authors, lane, verdictLabs, ...evidence };
 }
 
 type GateEvidence =
@@ -361,9 +373,9 @@ export async function lanePullProblems(
   }
   if ('disabled' in rules.selector) return [];
   if (selectPicks === undefined) return ['the CI lane pick selector runner is unavailable'];
-  const selected = await selectPicks({ next: info.gateBase, head: info.head, lane: info.lane });
+  const selected = await selectPicks({ next: info.gateBase, head: info.head, lane: info.lane, baseRef: info.baseRef });
   if (!selected.ok) return [selected.problem];
-  if (selected.picks.length === 0) return ['the pick selector printed nothing parseable'];
+  if (selected.picks.length === 0) return ['the pick selector picked no checks'];
   const template = rules.selector.commandTemplate;
   const exactCommand = selected.exactCommands === true || template !== undefined;
   const expected = selected.exactCommands === true
