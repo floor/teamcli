@@ -25,7 +25,7 @@ import type { QueueDepths } from '../queues.ts';
 export type Report = {
   key: string;
   text: string;
-  to: 'operator' | 'owner' | 'orchestrator';
+  to: 'operator' | 'owner' | 'orchestrator' | 'entity';
   /** A limit-screen notice's reset instant, or null when the screen names no usable reset. */
   tokenResetAt?: number | null;
 };
