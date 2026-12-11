@@ -24,6 +24,7 @@ export const commands: Record<string, () => Promise<{ default: Command; USAGE: s
   batch: () => import('./commands/batch.ts'),
   envelope: () => import('./commands/envelope.ts'),
   down: () => import('./commands/down.ts'),
+  done: () => import('./commands/done.ts'),
   drops: () => import('./commands/drops.ts'),
   init: () => import('./commands/init.ts'),
   import: () => import('./commands/import.ts'),
