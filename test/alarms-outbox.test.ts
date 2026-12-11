@@ -136,7 +136,8 @@ describe('every climb kind keeps its alarm when the orchestrator runs elsewhere'
       dir: join(at.root, '.agents'), root: at.root, session: 'crew', project: 'crew', lead: 'lead', observations: [gone, a], nativeWorking: new Set(), now,
       delayOf: () => 10_000, history: () => [], main: () => null,
       keepRemote: (seat, text, id) => keepSeatNoticeRemote({ home: at.home, root: at.root, project: 'crew', seat, id, text, at: new Date(now).toISOString() }),
-      send: async () => ({ ok: false, text: 'unexpected' }), log: () => {},
+      // Local delivery is always attempted before escalating; return a real reachability failure for the exited lead.
+      send: async () => ({ ok: false, text: 'lead is not running (no live route)' }), log: () => {},
     });
     const t = NOW.getTime();
     await pass(t, seatOf('worker', { working: true, quiet: false, screen: { kind: 'working' } as SeatObservation['screen'] }));
