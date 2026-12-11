@@ -1,6 +1,6 @@
 import { evictHerdrPaneProcessInfo, paneCwd, paneProcesses, paneRead, paneRun, type PaneProcesses } from '../herdr.ts';
 import { processStartOf } from '../watch/process-adapter.ts';
-import { bareShellEmptyPrompt } from './bare-shell.ts';
+import { bareShellEmptyPrompt, screenShowsAgentMarker } from './bare-shell.ts';
 import { paneHoldsOnlyShell } from './identity.ts';
 
 export type LaunchShell = { shell: number; born: number | null };
@@ -34,7 +34,11 @@ export function sendSeatLaunchLine(input: {
   if (expected !== undefined && (expected.shell !== before.shell || (expected.born !== null && expected.born !== born))) {
     return no('is not the shell the launch selected', false);
   }
-  if (!bareShellEmptyPrompt(input.frame(), undefined, input.cwd())) return no('is not at a proven empty prompt');
+  const frame = input.frame();
+  if (frame === null) return no('its screen could not be read');
+  if (!bareShellEmptyPrompt(frame, undefined, input.cwd())) {
+    return no(screenShowsAgentMarker(frame) ? 'shows an agent screen, not a shell prompt' : 'is not at a proven empty prompt');
+  }
   input.beforeSend(before.shell, born);
   const after = input.processes();
   if (after === null || after.shell !== before.shell || !paneHoldsOnlyShell(after) || input.born(after.shell) !== born) {

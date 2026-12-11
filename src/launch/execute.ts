@@ -50,7 +50,7 @@ import {
   type WaitingReads,
 } from './pause.ts';
 import { plainLine, plainPaneText, plainText } from './plain.ts';
-import { bareShellEmptyPrompt } from './bare-shell.ts';
+import { bareShellEmptyPrompt, screenShowsAgentMarker } from './bare-shell.ts';
 import { grokLaunchFrame, grokSubmission, proveGrokProcess, type GrokProcessReads, type GrokSubmission } from './linux-grok.ts';
 import type { LaunchShell, SeatLaunchLine } from './shell-launch.ts';
 import { signalProblem } from './stop-guard.ts';
@@ -1195,7 +1195,10 @@ export async function executePlan(
     };
     const before = own();
     if (before !== null) return before;
-    if (!bareShellEmptyPrompt(host.paneText?.(session, pane) ?? null, undefined, host.paneCwd?.(session, pane) ?? null)) return 'is not at a proven empty prompt';
+    const frame = host.paneText?.(session, pane) ?? null;
+    if (!bareShellEmptyPrompt(frame, undefined, host.paneCwd?.(session, pane) ?? null)) {
+      return frame !== null && screenShowsAgentMarker(frame) ? 'shows an agent screen, not a shell prompt' : 'is not at a proven empty prompt';
+    }
     return own();
   };
   type LineRefusal = { why: string; shell?: true };

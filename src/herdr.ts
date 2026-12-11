@@ -365,7 +365,7 @@ export function shellBackOf(result: unknown): boolean | null {
   if (!Array.isArray(list) || list.length === 0) return null;
   const pids = list.map((proc) => (typeof proc?.pid === 'number' ? proc.pid : null));
   if (pids.some((pid) => pid === null)) return null;
-  return pids.includes(info.shell_pid);
+  return pids.every((pid) => pid === info.shell_pid);
 }
 
 export function paneShellBack(pane: string, session?: string): boolean | null {

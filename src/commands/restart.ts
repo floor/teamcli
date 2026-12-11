@@ -1998,8 +1998,10 @@ export async function performRestart(input: PerformInput): Promise<PerformResult
       // workspace, as before.
       const keptPane = stopObs.agent !== undefined && !closesWithoutAsking && !closesDialog ? stopObs.agent : undefined;
       const keptShell = keptPane === undefined ? null : sources.upLaunch.processInfo?.(session, keptPane.pane) ?? null;
-      // At a bare shell herdr names the shell itself as the foreground process.
-      const atShell = keptShell !== null && keptShell.foreground.every((pid) => pid === keptShell.shell);
+      // At a bare shell herdr names only the shell itself as the foreground process.
+      // executePlan then proves the empty shell prompt (and rejects any agent screen) right
+      // before sending the launch line.
+      const atShell = paneHoldsOnlyShell(keptShell);
       // The pane is reused only where it provably runs in the folder today's launch plans: its
       // record names that same folder. A pane recorded elsewhere, or with no folder (or one that
       // is no path) on record, is closed and the seat starts in a fresh workspace, so the folder
