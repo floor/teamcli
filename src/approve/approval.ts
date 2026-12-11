@@ -464,9 +464,11 @@ export function approvalDifferencesOf(
     );
     const keep = (seats: Record<string, string>, names: ReadonlySet<string>) =>
       Object.fromEntries(Object.entries(seats).filter(([name]) => names.has(name)));
+    const dropOperator = (sections: Record<string, string>) =>
+      Object.fromEntries(Object.entries(sections).filter(([name]) => name !== 'operator'));
     const diffs = compare(
-      { sections: approved.sections, seats: keep(approved.seats, protectedApproved) },
-      { sections: current.sections, seats: keep(current.seats, protectedCurrent) },
+      { sections: dropOperator(approved.sections), seats: keep(approved.seats, protectedApproved) },
+      { sections: dropOperator(current.sections), seats: keep(current.seats, protectedCurrent) },
       team,
     ).map(describe);
     const liveSeatNames = new Set(team.seats.map((seat) => seat.name));

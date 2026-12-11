@@ -22,7 +22,7 @@ import type { Command, Io } from '../io.ts';
 import { plainLine, plainText } from '../launch/plain.ts';
 import { hasJsonFlag, writeJson, writeJsonError } from '../output/index.ts';
 import { readTeams } from '../registry/teams.ts';
-import { approvalStanding, storePath, writeApproval, type LedgerEntry } from '../store/store.ts';
+import { approvalStanding, approvedEnvelopeOf, storePath, writeApproval, type LedgerEntry } from '../store/store.ts';
 
 export const USAGE = `Usage: team envelope sign --entity <entity> --dry-run [--json]
        team envelope sign --entity <entity> --request [--reason <text>] [--json]
@@ -32,7 +32,7 @@ Inspects or signs Format 3 team envelopes for every registered team of <entity>
 through a single owner-seat approval card.
 
   --dry-run            show every team's current standing, envelope scope, and invalid reason; write nothing
-  --request            record one batch request covering all valid entity teams and notify the owner seat
+  --request            record one batch request covering all readable entity teams (including drifted, unsigned, and legacy) and notify the owner seat
   --approval <id>      verify the owner's signed answer and write each unchanged team's Format 3 envelope atomically
   --reason <text>      short reason shown on the owner's approval card
   --json               structured JSON output
@@ -55,6 +55,7 @@ export type TeamEnvelopeEntry = {
   standing: TeamEnvelopeStanding;
   why?: string;
   envelopeSha256?: string;
+  previousEnvelopeSha256?: string;
   ownerSections: readonly string[];
   protectedSeats: readonly string[];
   limits?: { seats: number; temporary: number; vendors: Record<string, number> };
@@ -126,6 +127,7 @@ export function inspectEntityEnvelopes(home: string, entity: string): TeamEnvelo
     const standing = approvalStanding(loaded.root, home);
     let kind: TeamEnvelopeStanding;
     let why: string | undefined;
+    let previousEnvelopeSha256: string | undefined;
     if (standing.kind === 'none') {
       kind = 'unsigned';
       why = 'never approved on this machine';
@@ -140,6 +142,12 @@ export function inspectEntityEnvelopes(home: string, entity: string): TeamEnvelo
     } else if (standing.record.approval.format === 3) {
       kind = 'invalid';
       why = 'envelope changed after approval';
+      const approvedCanonical = approvedEnvelopeOf(standing.record.file, {
+        home,
+        root: standing.record.approval.root,
+        ...(standing.record.approval.lead !== undefined ? { lead: standing.record.approval.lead } : {}),
+      });
+      if (approvedCanonical !== null) previousEnvelopeSha256 = sha256Hex(approvedCanonical);
     } else {
       kind = 'valid-record';
     }
@@ -150,6 +158,7 @@ export function inspectEntityEnvelopes(home: string, entity: string): TeamEnvelo
       standing: kind,
       ...(why !== undefined ? { why } : {}),
       envelopeSha256: envelopeHashOf(loaded.team),
+      ...(previousEnvelopeSha256 !== undefined ? { previousEnvelopeSha256 } : {}),
       ownerSections: OWNER_SECTIONS,
       protectedSeats: protectedSeatsOf(loaded.team),
       limits: {
@@ -178,7 +187,10 @@ export function pinnedWordsFor(entity: string, entries: readonly TeamEnvelopeEnt
       words.push(`team:${encodeURIComponent(entry.team)}:${encodeURIComponent(entry.root)}:${entry.envelopeSha256}`);
       const seats = entry.protectedSeats.join(',');
       const lim = entry.limits ? `${entry.limits.seats}/${entry.limits.temporary}` : 'n/a';
-      words.push(`cover:${encodeURIComponent(entry.team)}:${encodeURIComponent(seats)}:${lim}:${entry.envelopeSha256.slice(0, 12)}`);
+      const hashTag = entry.previousEnvelopeSha256 !== undefined
+        ? `${entry.previousEnvelopeSha256.slice(0, 12)}->${entry.envelopeSha256.slice(0, 12)}`
+        : entry.envelopeSha256.slice(0, 12);
+      words.push(`cover:${encodeURIComponent(entry.team)}:${encodeURIComponent(seats)}:${lim}:${hashTag}`);
     }
   }
   return words;
