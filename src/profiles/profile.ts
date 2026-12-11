@@ -252,6 +252,8 @@ export interface Profile {
   startsOnLastModel: boolean;
   /** The model flag, and the id this profile maps to that model and version, when it knows one. */
   modelFlag(model: string, version: string): { option: string; id: string | null };
+  /** Concrete model flag ids declared in `models.ids`, for help and unknown-model refusals. */
+  modelFlags?: readonly string[];
   /** The providers this CLI can run on, as the adapter names them; empty when it names none, and
    *  the seats of such a CLI move between providers only by copying a seat. */
   vendors: readonly VendorBlock[];
@@ -2294,6 +2296,7 @@ function launchOf(root: YamlNode): Shipped {
         option: models.option[0] ?? '--model',
         id: suggestId(models.ids, model, version),
       }),
+      modelFlags: models.ids.map((rule) => rule.flag).filter((flag): flag is string => typeof flag === 'string' && flag !== ''),
       vendors: vendorsEntry ? vendorsOf(vendorsEntry) : [],
       credentials: credentialsEntry ? credentialsOf(credentialsEntry) : null,
       answers: trustAnswers(optional(entries, 'trust_answer')),

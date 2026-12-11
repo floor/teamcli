@@ -189,8 +189,9 @@ export async function runPresetSwap(argv: string[], io: Io, options: SwapCommand
   if (rule.kind === 'unreadable') return fail('swap.rule', rule.why);
   if (rule.kind === 'rule' && !modelRuleAllows(rule.entries, { name, role: declared.role, vendor: recipe.vendor })) return fail('swap.target', 'the seat policy does not allow this preset’s vendor');
   const sources = options.sources ?? realSources;
+  const sessionUp = sources.sessionRunning ? sources.sessionRunning(team.session) : true;
   if (!owner) {
-    const liveAgents = sources.agents(team.session);
+    const liveAgents = sessionUp ? sources.agents(team.session) : [];
     const liveRunning = liveAgents === null
       ? null
       : runningSummaryOf(liveAgents, team, readState(dir).sessions[team.session] ?? emptySession());
@@ -227,6 +228,20 @@ export async function runPresetSwap(argv: string[], io: Io, options: SwapCommand
       if (accountNotice !== null) io.stderr(`team swap: ${name}: ${accountNotice}\n`);
     }
     return 0; // exit: swap.preset-planned
+  }
+  if (!sessionUp) {
+    let live: string;
+    try { live = readTeamText(path, { home, command: 'swap' }); }
+    catch (error) { return fail('swap.io', String(error)); }
+    if (live !== before || !hasSeat(live, name)) return fail('swap.run-failed', 'the team changed while swap was preparing; run it again');
+    const written = writeTeamText(path, text, { home, command: 'swap', keepWords: true });
+    if (!written.ok) return fail('swap.run-failed', written.errors.map(p => p.message).join('; '));
+    const notes = ['session is not running; the next team up will launch this preset'];
+    logLine(dir, 'swap', describeCaller(judged.caller), `${name}: preset ${preset}; recorded (session not running)`, now);
+    if (json) writeJson(io, 'team.swap', { format: 1, dry_run: false, project: team.project, session: team.session, seat: name, preset,
+      status: 'swapped', action_summary: `swap: ${name} to ${preset} (recorded; session not running)`, changes, fresh: true, pane: null, notes });
+    else io.stdout(`swapped: ${name} to ${preset} in record (session not running; run team up to launch)\n`);
+    return 0; // exit: swap.preset-swapped
   }
   const agents = sources.agents(team.session);
   if (agents === null) return fail('swap.herdr', 'the terminal host cannot be read');

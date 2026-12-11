@@ -313,11 +313,20 @@ export async function runInit(
       now,
     });
   }
+  const teamCreateRuleAdmits = (candidateRoot: string): boolean => !ownerMachinePinned(actionHome)
+    && listTeamCreateRules(actionHome, store, now).rules.some((rule) => dirname(canonicalRoot(candidateRoot)) === rule.scope);
   if (actionOutcome !== 'refused' && args.flags.has('request')) {
     const root = findRoot(io.cwd);
     const pin = readOwnerPin(actionHome);
+    const alreadyAdmitted = root !== null && !args.flags.has('then-up') && (
+      charter.kind === 'admit'
+      || placedSeatGrantAdmits({ home: actionHome, io, entity: declaredEntity(actionHome, root), root, cwd: io.cwd, op: 'init', now })
+      || (readEntityCreateGrants(home).length > 0 && entityGrantAdmits(root, io, { home, now, cwd: io.cwd }))
+      || teamCreateRuleAdmits(root)
+    );
     if (root === null) actionRefusal('not inside a git repository');
     else if (existsSync(join(root, TEAM_FILE))) actionRefusal(`${TEAM_FILE} exists already`);
+    else if (alreadyAdmitted) actionRefusal('a standing grant already admits this call: run it without --request');
     else if (pin.kind === 'refused') actionRefusal(`${pin.why}; no owner-seat approval is possible on this machine`);
     else {
       // On a machine whose owner seat is pinned from another machine, the creation is an
@@ -508,9 +517,11 @@ export async function runInit(
   const ordinaryCreate = !isOwner(caller) && !args.flags.has('restore') && fromArchive === undefined;
   const placedGranted = ordinaryCreate && !seatApproved && !charterAdmitted && placedGrant();
   const createGranted = seatApproved || charterAdmitted || placedGranted || (
-    ordinaryCreate && readEntityCreateGrants(home).length > 0 && (() => {
+    ordinaryCreate && (() => {
       const candidateRoot = rootOf();
-      return candidateRoot !== null && entityGrantAdmits(candidateRoot, io, { home, now: sources.now?.(), cwd: io.cwd });
+      if (candidateRoot === null) return false;
+      if (teamCreateRuleAdmits(candidateRoot)) return true;
+      return readEntityCreateGrants(home).length > 0 && entityGrantAdmits(candidateRoot, io, { home, now: sources.now?.(), cwd: io.cwd });
     })());
   // No create-grant admits a run with no terminal: the record matches the caller's own registry
   // record, and a caller outside herdr has none.
@@ -689,7 +700,7 @@ export async function runInit(
     what = `restored the team file from the archive ${fromArchive}, written with teamcli ${archived.manifest.teamcli}`;
     first = `Restored ${TEAM_FILE} from an archive. ${archiveProvenance(archived.manifest)}\n`;
   } else {
-    text = skeleton(basename(root), git(root, 'rev-parse', 'HEAD'), version(), root, firstLoggedInCli(sources), placed?.entity ?? undefined);
+    text = skeleton(basename(root), git(root, 'rev-parse', 'HEAD'), version(), root, firstLoggedInCli(sources), placed?.entity ?? entity ?? undefined);
     const check = validateTeamFile(text, { home, root });
     if (!check.ok) {
       refuse(io, json, 'init', {
