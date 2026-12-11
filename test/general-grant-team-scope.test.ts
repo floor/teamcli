@@ -6,8 +6,12 @@ import type { Caller } from '../src/caller.ts';
 import { issueOwnerGeneralGrant } from '../src/client/general-grant.ts';
 import { clientKeyDir, newClientKeyPair, writeClientKeyFiles } from '../src/client/records.ts';
 import { runConfig } from '../src/commands/config.ts';
-import { runDown } from '../src/commands/down.ts';
-import { runRemove } from '../src/commands/remove.ts';
+import { runDelegate } from '../src/commands/delegate.ts';
+import { runDown, type DownSources } from '../src/commands/down.ts';
+import { runGrant } from '../src/commands/grant.ts';
+import { runRemove, type RemoveSources } from '../src/commands/remove.ts';
+import { runRevoke } from '../src/commands/revoke.ts';
+import { runSwap } from '../src/commands/swap.ts';
 import { runWorktree } from '../src/commands/worktree.ts';
 import { writeTeamText } from '../src/file/team-text.ts';
 import type { Io } from '../src/io.ts';
@@ -168,11 +172,16 @@ function makeWorld() {
 describe('general-grant team-scope admission: remove', () => {
   test('entity coordinator runs remove --dry-run on a sub-team non-lead seat; owner-only flags and foreign entity refuse', async () => {
     const w = makeWorld();
-    const sources = {
+    const sources: RemoveSources = {
       home: w.home,
       now: () => w.now,
       sessionRunning: () => true,
-      agents: () => [{ name: 'orchestrator', pane: 'p2', status: 'idle' }],
+      agents: () => [{ name: 'orchestrator', agent: 'claude-code', pane: 'p2', workspace: 'w1', cwd: w.subRoot, status: 'idle' }],
+      alive: () => false,
+      screen: () => ({ kind: 'idle' }),
+      screenText: () => '',
+      status: () => 'idle',
+      foreground: () => [],
     };
 
     const okIo = makeIo(w.subRoot, w.home, w.coordinator);
@@ -253,13 +262,16 @@ describe('general-grant team-scope admission: config', () => {
 describe('general-grant team-scope admission: down', () => {
   test('entity coordinator runs down --dry-run on a sub-team; --abandon, --file, --session and foreign entity refuse', async () => {
     const w = makeWorld();
-    const sources = {
+    const sources: DownSources = {
       home: w.home,
       now: () => w.now,
-      herdr: () => true,
       sessionRunning: () => true,
       agents: () => [],
-      stop: () => true,
+      alive: () => false,
+      screen: () => ({ kind: 'idle' }),
+      screenText: () => '',
+      status: () => 'idle',
+      foreground: () => [],
     };
 
     const okIo = makeIo(w.subRoot, w.home, w.coordinator);
@@ -297,5 +309,59 @@ describe('general-grant team-scope admission: worktree', () => {
 
     const outsiderIo = makeIo(w.subRoot, w.home, w.outsider);
     expect(await runWorktree(['new', 'task-beta'], outsiderIo, sources)).toBe(1);
+  });
+});
+
+describe('general-grant team-scope admission: swap queue / now / cancel & owner-only commands', () => {
+  test('entity coordinator passes admission on swap queue, cancel, and now (non-orchestrator); orchestrator, --file, and foreign entity refuse', async () => {
+    const w = makeWorld();
+    const opts = { home: w.home, now: () => w.now };
+
+    // Queue passes caller gate (reaches model-rule check, not caller refusal)
+    const queueIo = makeIo(w.subRoot, w.home, w.coordinator);
+    expect(await runSwap(['queue', 'builder', '--to', 'claude-code:Claude Opus'], queueIo, opts)).toBe(1);
+    expect(queueIo.err).not.toContain('only the owner');
+    expect(queueIo.err).toContain('declares no model rule');
+
+    // Cancel passes caller gate (reaches not-queued, not caller refusal)
+    const cancelIo = makeIo(w.subRoot, w.home, w.coordinator);
+    expect(await runSwap(['cancel', 'builder'], cancelIo, opts)).toBe(1);
+    expect(cancelIo.err).not.toContain('only the owner');
+    expect(cancelIo.err).toContain('waits on no swap');
+
+    // Swap now on non-orchestrator seat passes caller gate (reaches model-rule check, not caller refusal)
+    const nowIo = makeIo(w.subRoot, w.home, w.coordinator);
+    expect(await runSwap(['now', 'builder'], nowIo, opts)).toBe(1);
+    expect(nowIo.err).not.toContain('only the owner');
+
+    // Swap now on orchestrator seat stays owner-only
+    const nowOrchIo = makeIo(w.subRoot, w.home, w.coordinator);
+    expect(await runSwap(['now', 'orchestrator'], nowOrchIo, opts)).toBe(1);
+    expect(nowOrchIo.err).toContain('only the owner changes the orchestrator');
+
+    // --file stays owner-only
+    const fileIo = makeIo(w.subRoot, w.home, w.coordinator);
+    expect(await runSwap(['queue', 'builder', '--file', join(w.subRoot, '.agents', 'team.yaml')], fileIo, opts)).toBe(1);
+
+    // Foreign entity refused
+    const foreignIo = makeIo(w.foreignRoot, w.home, w.coordinator);
+    expect(await runSwap(['cancel', 'builder'], foreignIo, opts)).toBe(1);
+    expect(foreignIo.err).toContain('only the owner');
+  });
+
+  test('grant, delegate, and revoke stay owner-only for the entity coordinator', async () => {
+    const w = makeWorld();
+
+    const grantIo = makeIo(w.subRoot, w.home, w.coordinator);
+    expect(await runGrant(['builder', '--scope', w.subRoot, '--dry-run'], grantIo, { home: w.home })).toBe(1);
+    expect(grantIo.err).toContain('only the owner');
+
+    const delegateIo = makeIo(w.subRoot, w.home, w.coordinator);
+    expect(await runDelegate(['sess-sub/p2', '--commands', 'restart', '--dry-run'], delegateIo, { home: w.home })).toBe(1);
+    expect(delegateIo.err).toContain('only the owner');
+
+    const revokeIo = makeIo(w.subRoot, w.home, w.coordinator);
+    expect(await runRevoke(['grant', '--dry-run'], revokeIo, { home: w.home })).toBe(1);
+    expect(revokeIo.err).toContain('only the owner');
   });
 });
