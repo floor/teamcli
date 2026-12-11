@@ -2182,7 +2182,7 @@ function planPresetSeatFolder(
     if ((cli === 'grok' || cli === 'cursor') && !team.workspace.path) {
       return {
         why: team.entity !== null
-          ? `entity "${team.entity}" has no worktrees folder configured; set it with \`team config set --entity ${team.entity} worktrees <folder>\``
+          ? `entity "${team.entity}" has no worktrees folder configured; set it with \`team config set ${team.entity}.worktrees <folder>\``
           : 'this team has no worktrees folder configured; set workspace.path or an entity worktrees folder',
       };
     }

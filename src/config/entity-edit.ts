@@ -19,8 +19,8 @@
 // owner seat is pinned from another machine, where no terminal is the owner and no general grant
 // stands; the request is carried to the owner's signers as a file (`team approvals export`).
 
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { renameSync, writeFileSync } from '../host/guarded-fs.ts';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { mkdirSync, renameSync, writeFileSync } from '../host/guarded-fs.ts';
 import { homedir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { readArgs } from '../args.ts';
@@ -28,10 +28,13 @@ import { callerOf, describeCaller, detachedRefusal, isOwner } from '../caller.ts
 import { admitGeneral } from '../client/general-grant.ts';
 import { ownerRequestDoor } from '../client/owner-action-step.ts';
 import { checkedRootPath, ENTITY_ROOT_KEY, ENTITY_WORKTREES_KEY, entitiesPath, lockedEntities, NICKNAME_SCOPE_DEFAULT, NICKNAME_SCOPES, type NicknameScope } from '../entities.ts';
+import { entityCoordinatorForTeam } from '../entity-coordinator.ts';
 import { loadTeamFile } from '../file/load.ts';
 import { isEntityName } from '../file/sections/entity.ts';
 import { SEAT_NAME } from '../file/sections/seats.ts';
+import { leadsAuthorityOf } from '../leads-authority.ts';
 import { NAME_POOL_DEFAULT, NAME_POOLS } from '../registry/name-pools.ts';
+import { readTeams } from '../registry/teams.ts';
 import { cleanedIo, type Io } from '../io.ts';
 import { composedRulesOf, formatComposedRules } from '../launch/rules.ts';
 import { hasJsonFlag, refuse, writeJson } from '../output/index.ts';
@@ -169,9 +172,81 @@ function writeOwnerFile(path: string, text: string): void {
   try {
     mode = statSync(path).mode & 0o777;
   } catch {}
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const temporary = `${path}.${process.pid}.tmp`;
   writeFileSync(temporary, text, { mode });
   renameSync(temporary, path);
+}
+
+function canonicalOrResolve(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+/** Whether the placed entity main orchestrator is admitted to set `worktrees`/`root` for `entity`
+ *  locally with no owner card (same coordinator + `leads.authority` admission used by team-scope
+ *  commands). */
+function entityMainFolderAdmits(
+  rawIo: Pick<Io, 'env' | 'stdinIsTTY' | 'caller' | 'callerSources'>,
+  home: string,
+  entity: string,
+  now: Date,
+): boolean {
+  let records: ReturnType<typeof readTeams>;
+  try {
+    records = readTeams(home);
+  } catch {
+    return false;
+  }
+  const head = Object.values(records).find((record) => record.entity === entity && record.project === entity);
+  if (head === undefined) return false;
+  if (leadsAuthorityOf(home, head.root, now) !== 'own-team') return false;
+  return entityCoordinatorForTeam(rawIo, {
+    home,
+    root: entitiesPath(home),
+    entity,
+    requireRegisteredTarget: false,
+  }) !== null;
+}
+
+/** Additional folder bounds enforced when the entity main sets `<entity>.worktrees` or
+ *  `<entity>.root` (locally or via `remote-main entity-config-set`): strict absolute `/…` path
+ *  and never inside another team's checkout. */
+function entityMainFolderProblem(
+  rawValue: string,
+  resolvedPath: string,
+  entity: string,
+  key: typeof ROOT_KEY | typeof WORKTREES_KEY,
+  home: string,
+): string | null {
+  const written = rawValue.trim();
+  if (!written.startsWith('/')) {
+    return `"${written}" is not an absolute path: write /…; nothing was written`;
+  }
+  let records: ReturnType<typeof readTeams>;
+  try {
+    records = readTeams(home);
+  } catch {
+    return null;
+  }
+  const candidate = canonicalOrResolve(resolvedPath);
+  for (const team of Object.values(records)) {
+    const teamRoot = canonicalOrResolve(team.root);
+    const isOwnHead = team.entity === entity && team.project === entity;
+    if (isOwnHead) {
+      if (key === WORKTREES_KEY && candidate === teamRoot) {
+        return `${resolvedPath} is the checkout root of team "${team.project}"; nothing was written`;
+      }
+      continue;
+    }
+    if (candidate === teamRoot || candidate.startsWith(`${teamRoot}/`)) {
+      return `${resolvedPath} is inside team "${team.project}"'s checkout (${team.root}); nothing was written`;
+    }
+  }
+  return null;
 }
 
 function hasEntitiesWrapper(record: Record<string, YamlValue>): boolean {
@@ -438,6 +513,7 @@ export async function runEntityRecordEdit(argv: string[], rawIo: Io, sources: Co
     { root: dirname(file), team: targetName, head: null, words: [...args.rest, `file=${file}`] },
   );
   let spendAnswer = false;
+  let entityMainAdmitted = sources.entityMainFolderOnly === true;
   // A project's rules through an answer name the project by its id, exactly: a display name can
   // later be moved to another project, so it is never what an answer binds. The write under the
   // lock then requires that same id.
@@ -465,17 +541,36 @@ export async function runEntityRecordEdit(argv: string[], rawIo: Io, sources: Co
     const detached = detachedRefusal(caller);
     if (detached !== undefined) return detachedRefused(io, json, detached);
     if (!isOwner(caller)) {
-      const actionLabel =
-        isNamesKey(key)
-          ? "sets an entity's word"
-          : isFolderKey(key)
-            ? `sets an entity's ${folderLabel(key)}`
-          : key === RULES_KEY
-            ? isProjectRules
-              ? "writes a project's rules"
-              : "writes an entity's rules"
-            : "writes an entity's reminders";
-      return notOwnerRefused(io, json, caller, targetName, actionLabel);
+      if (
+        verb === 'set' &&
+        isFolderKey(key) &&
+        !isProjectRules &&
+        entityMainFolderAdmits(rawIo, home, targetName, sources.now?.() ?? new Date())
+      ) {
+        entityMainAdmitted = true;
+      } else {
+        const actionLabel =
+          isNamesKey(key)
+            ? "sets an entity's word"
+            : isFolderKey(key)
+              ? `sets an entity's ${folderLabel(key)}`
+            : key === RULES_KEY
+              ? isProjectRules
+                ? "writes a project's rules"
+                : "writes an entity's rules"
+              : "writes an entity's reminders";
+        return notOwnerRefused(io, json, caller, targetName, actionLabel);
+      }
+    }
+  }
+  if (entityMainAdmitted) {
+    if (verb !== 'set' || !isFolderKey(key) || isProjectRules || folder === null) {
+      return notOwnerRefused(io, json, callerOf(rawIo), targetName, "writes an entity's record");
+    }
+    const problem = entityMainFolderProblem(rawValue as string, folder.path, targetName, key, home);
+    if (problem !== null) {
+      refuse(io, json, 'config', { id: 'config.entity.root-value', message: problem, repair: null });
+      return 1;
     }
   }
 

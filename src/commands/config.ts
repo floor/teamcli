@@ -7,7 +7,9 @@
 // or `root` reads or writes one key of the owner's entity record instead, and reads no team
 // (src/config/entity-edit.ts).
 
+import { homedir } from 'node:os';
 import { readArgs } from '../args.ts';
+import { resolveAlarmSources } from '../policy/alarm-sources.ts';
 import type { OwnerSeatKeyStore } from '../client/owner-seat.ts';
 import type { ModelCatalogue } from '../config/model-catalogue.ts';
 import {
@@ -21,8 +23,9 @@ import {
 import { sayApply, sayConfigValue } from '../config/text.ts';
 import { cleanedIo, type Command, type Io } from '../io.ts';
 import type { HerdrAgent } from '../herdr.ts';
+import { placedEntityMain, realRemoteMainRun, reportRemote, type RemoteMainRun } from '../remote-main/route.ts';
 import type { RestartSources } from './restart.ts';
-import { hasJsonFlag, renderTable, ttyStyle, writeJson, writeJsonError } from '../output/index.ts';
+import { hasJsonFlag, refuse, renderTable, ttyStyle, writeJson, writeJsonError } from '../output/index.ts';
 
 export const USAGE = `Usage: team config keys [<level>] [--json]
        team config get <path> [--json]
@@ -114,6 +117,10 @@ export type ConfigSources = {
   editor?: (path: string) => number;
   /** Live agents reader for staffing-limit checks on lead seat edits. Absent: herdr's agentList. */
   agents?: (session: string) => HerdrAgent[] | null;
+  /** Injected for tests: the ssh runner for `team config set <entity>.worktrees <folder> --machine <node>`. */
+  remoteRun?: RemoteMainRun;
+  /** Internal: server-side `remote-main entity-config-set` enforces entity-main folder-only bounds. */
+  entityMainFolderOnly?: boolean;
 };
 
 /**
@@ -136,6 +143,87 @@ async function isEntityRootPath(path: string): Promise<boolean> {
 export async function runConfig(argv: string[], rawIo: Io, sources: ConfigSources = {}): Promise<number> {
   const io = cleanedIo(rawIo);
   const json = hasJsonFlag(argv);
+  if (argv.includes('--machine') || argv.some((arg) => arg.startsWith('--machine='))) {
+    const rargs = readArgs(argv, ['machine'], ['dry-run', 'json']);
+    if (rargs.error) {
+      refuse(io, json, 'config', { id: 'config.invocation', message: rargs.error, repair: null, usage: USAGE });
+      return 2;
+    }
+    const machine = rargs.values.machine;
+    const [rverb, rpath, rvalue] = rargs.rest;
+    if (machine === undefined || rverb !== 'set' || rargs.rest.length !== 3 || rpath === undefined || rvalue === undefined) {
+      refuse(io, json, 'config', {
+        id: 'config.invocation',
+        message: '--machine is only for team config set <entity>.worktrees|<entity>.root <folder> --machine <node>',
+        repair: null,
+        usage: USAGE,
+      });
+      return 2;
+    }
+    if (!(await isEntityRootPath(rpath))) {
+      refuse(io, json, 'config', {
+        id: 'config.refused',
+        message: `only <entity>.worktrees and <entity>.root may be set via --machine; "${rpath}" stays owner-only`,
+        repair: null,
+      });
+      return 1;
+    }
+    const key: 'worktrees' | 'root' = rpath.endsWith('.worktrees') ? 'worktrees' : 'root';
+    const entityName = rpath.slice(0, -(key.length + 1));
+    if (!rvalue.trim().startsWith('/')) {
+      refuse(io, json, 'config', {
+        id: 'config.entity.root-value',
+        message: `"${rvalue.trim()}" is not an absolute path: write /…`,
+        repair: null,
+      });
+      return 1;
+    }
+    const resolvedHome = sources.home ?? homedir();
+    const now = sources.now ? sources.now() : new Date();
+    const main = placedEntityMain(resolvedHome, rawIo);
+    if (main === null) {
+      refuse(io, json, 'config', {
+        id: 'config.refused',
+        message: 'only the placed entity main orchestrator can set an entity folder on another machine',
+        repair: null,
+      });
+      return 1;
+    }
+    if (entityName !== main.entity) {
+      refuse(io, json, 'config', {
+        id: 'config.refused',
+        message: `entity "${entityName}" does not match the placed entity main's entity "${main.entity}"`,
+        repair: null,
+      });
+      return 1;
+    }
+    const resolved = resolveAlarmSources(resolvedHome, main.entity, now);
+    if (!resolved.ok) {
+      refuse(io, json, 'config', { id: 'config.refused', message: resolved.why, repair: null });
+      return 1;
+    }
+    const found = resolved.nodes.find((one) => one.node === machine);
+    if (found === undefined) {
+      refuse(io, json, 'config', {
+        id: 'config.refused',
+        message: `machine "${machine}" is not listed in alarm-sources for entity ${main.entity}`,
+        repair: null,
+      });
+      return 1;
+    }
+    const remoteArgs = [
+      'entity-config-set',
+      '--entity', main.entity,
+      '--as', `${main.seat}@${main.team}`,
+      '--from-machine', main.machine,
+      '--key', key,
+      '--value', rvalue,
+      ...(rargs.flags.has('dry-run') ? ['--dry-run'] : []),
+      ...(json ? ['--json'] : []),
+    ];
+    const ran = (sources.remoteRun ?? realRemoteMainRun)(found.target, remoteArgs, '');
+    return reportRemote(io, 'config', found.node, ran);
+  }
   const args = readArgs(
     argv,
     ['approval', 'general', 'key', 'reason', 'from'],

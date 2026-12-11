@@ -330,4 +330,18 @@ describe('team add --preset and --recipe (P1.5 Commit 2)', () => {
     expect(unreadableSwapCode).toBe(1);
     expect(unreadableSwapIo.err).toContain('running seat list');
   });
+
+  test('missing entity worktrees hint prints the real <entity>.worktrees syntax', async () => {
+    const { home, root } = fixtureWorld();
+    const io = testIo(root, { kind: 'seat', name: 'lead', session: SESSION, pane: 'pane-1' });
+    const code = await runAdd(
+      ['builder-1', '--preset', 'grok-build', '--dry-run'],
+      io,
+      makeAddSources(home),
+    );
+    expect(code, `${io.out}\n${io.err}`).toBe(1);
+    expect(io.err).toContain('entity "demo" has no worktrees folder configured');
+    expect(io.err).toContain('team config set demo.worktrees <folder>');
+    expect(io.err).not.toContain('--entity');
+  });
 });
