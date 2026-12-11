@@ -6,7 +6,7 @@
 // supported way to approve a named development channel ahead of the start or to skip the
 // question: its skip-permissions modes do not skip it, and only channel plugins Anthropic lists
 // start without it. On a machine with no one at the pane, a seat would wait at that question
-// forever. The owner delegated the answer: option 1, on the team's inbox channel alone.
+// forever. The owner delegated the answer (OD-20261112-03): option 1, on the team's inbox channel alone.
 //
 // So the launch answers it, and nothing else. The step runs on the seat's own pane, during the
 // wait right after this run launched it, only on a line that carries the flag for the team's
@@ -32,12 +32,12 @@ function rowsOf(screen: string): string[] {
     .map((line) => line.replace(/^\s*[│┃|]\s?/, '').replace(/\s?[│┃|]\s*$/, '').trimEnd());
 }
 
-const TITLE = /^\s*WARNING: Loading development channels\s*$/;
+const TITLE = /^\s*(?:WARNING:\s*)?Loading development channels\s*$/i;
 const CHANNELS = /^\s*Channels:\s*(\S.*?)\s*$/;
 const FIRST = /^\s*❯\s*1\.\s+I am using this for local development\s*$/;
 const SECOND = /^\s*2\.\s+Exit\s*$/;
 const OPTION = /^\s*[❯›>]?\s*[0-9]+\.\s/;
-const FOOTER = /^\s*Enter to confirm · Esc to cancel\s*$/;
+const FOOTER = /^\s*Enter to confirm · Esc to cancel\s*$/i;
 
 /**
  * Whether `screen` is the development-channels dialog for `channel` alone, with option 1 marked,
