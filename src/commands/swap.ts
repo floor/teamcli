@@ -33,7 +33,10 @@ import type { Seat, TeamFile } from '../file/types.ts';
 import { cleanedIo, type Command, type Io } from '../io.ts';
 import { plainLine, plainText } from '../launch/plain.ts';
 import { logLine } from '../log.ts';
-import { hasJsonFlag, writeJson, writeJsonError } from '../output/index.ts';
+import { hasJsonFlag, refuse as refuseOutput, writeJson, writeJsonError } from '../output/index.ts';
+import { resolveAlarmSources } from '../policy/alarm-sources.ts';
+import { placedEntityMain, realRemoteMainRun, reportRemote, type RemoteMainRun } from '../remote-main/route.ts';
+import { parseSpec } from '../send/resolve.ts';
 import { modelRuleAllows, modelRuleSentence } from '../policy/model-rule.ts';
 import { credentialProbeFor, profileCheckRuns, storeCredentialState, type CredentialProbe } from '../profiles/credentials.ts';
 import { systemSecretStore, type SecretStore } from '../secrets/store.ts';
@@ -103,6 +106,8 @@ export type SwapCommandOptions = {
   /** Whether the machine holds a vendor's credential item. Injected by tests; absent, the
    *  profile's own attribute-only check runs against this machine's store. */
   credentialProbe?: CredentialProbe;
+  /** Injected for tests: the ssh runner for `team swap <seat>@<team> <preset> --machine <node>`. */
+  remoteRun?: RemoteMainRun;
   /** The system's secret store a vendor's item is looked for in when the profile's own check
    *  does not run on this machine. Injected by tests; absent, the system's own for the team's
    *  entity. */
@@ -206,6 +211,69 @@ function formError(queue: boolean, argv: readonly string[], error: string): stri
 }
 
 export async function runSwap(argv: string[], rawIo: Io, options: SwapCommandOptions = {}): Promise<number> {
+  if (argv.includes('--machine') || argv.some((arg) => arg.startsWith('--machine='))) {
+    const io = cleanedIo(rawIo);
+    const json = hasJsonFlag(argv);
+    const args = readArgs(argv, ['machine', 'team', 'vendor', 'model', 'version', 'effort'], ['dry-run', 'json']);
+    if (args.error || args.rest.length !== 2) {
+      const why = args.error ?? 'remote swap needs <seat>@<team> <preset> --machine <node>';
+      if (json) writeJsonError(rawIo, 'swap.invocation', why, null);
+      else io.stderr(`team swap: ${why}\n${USAGE}`);
+      return 2;
+    }
+    const spec = args.rest[0]!;
+    const preset = args.rest[1]!;
+    const parsed = spec.includes('@') ? parseSpec(spec) : null;
+    if (parsed !== null && ('error' in parsed || parsed.kind !== 'at' || parsed.target === '')) {
+      const why = `${plainLine(spec)}: address another team's seat as <seat>@<team>`;
+      if (json) writeJsonError(rawIo, 'swap.invocation', why, null);
+      else io.stderr(`team swap: ${why}\n${USAGE}`);
+      return 2;
+    }
+    const seatName = parsed !== null && parsed.kind === 'at' ? parsed.target : spec;
+    const teamName = parsed !== null && parsed.kind === 'at' ? parsed.scope : args.values.team;
+    const machine = args.values.machine;
+    if (machine === undefined || teamName === undefined || teamName.trim() === '') {
+      const why = '--machine requires <seat>@<team> <preset> (or --team <team>)';
+      if (json) writeJsonError(rawIo, 'swap.invocation', why, null);
+      else io.stderr(`team swap: ${why}\n${USAGE}`);
+      return 2;
+    }
+    const home = options.home ?? homedir();
+    const now = typeof options.now === 'function' ? options.now() : (options.now ?? new Date());
+    const main = placedEntityMain(home, rawIo);
+    if (main === null) {
+      refuseOutput(io, json, 'swap', { id: 'swap.refused', message: 'only the placed entity main orchestrator can swap a seat on another machine', repair: null });
+      return 1;
+    }
+    const resolved = resolveAlarmSources(home, main.entity, now);
+    if (!resolved.ok) {
+      refuseOutput(io, json, 'swap', { id: 'swap.refused', message: resolved.why, repair: null });
+      return 1;
+    }
+    const found = resolved.nodes.find((one) => one.node === machine);
+    if (found === undefined) {
+      refuseOutput(io, json, 'swap', { id: 'swap.refused', message: `machine "${plainLine(machine)}" is not listed in alarm-sources for entity ${main.entity}`, repair: null });
+      return 1;
+    }
+    const remoteArgs = [
+      'seat-swap',
+      '--entity', main.entity,
+      '--as', `${main.seat}@${main.team}`,
+      '--from-machine', main.machine,
+      '--team', teamName,
+      '--seat', seatName,
+      '--preset', preset,
+      ...(args.values.vendor === undefined ? [] : ['--vendor', args.values.vendor]),
+      ...(args.values.model === undefined ? [] : ['--model', args.values.model]),
+      ...(args.values.version === undefined ? [] : ['--version', args.values.version]),
+      ...(args.values.effort === undefined ? [] : ['--effort', args.values.effort]),
+      ...(args.flags.has('dry-run') ? ['--dry-run'] : []),
+      ...(json ? ['--json'] : []),
+    ];
+    const ran = (options.remoteRun ?? realRemoteMainRun)(found.target, remoteArgs, '');
+    return reportRemote(io, 'swap', found.node, ran);
+  }
   const words = positionalsOf(argv);
   if (words.length >= 2 && !['queue', 'now', 'cancel'].includes(words[0] ?? '')) {
     // The preset form reads only the flags it takes. runPresetSwap parses this same list and

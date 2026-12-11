@@ -32,16 +32,20 @@ import type { Command, Io } from '../io.ts';
 import { cleanedIo } from '../io.ts';
 import { plainLine } from '../launch/plain.ts';
 import { hasJsonFlag, refuse, writeJson } from '../output/index.ts';
+import { isLegacyTrust } from '../file/paths.ts';
 import { PROJECT_NAME } from '../file/sections/in_project.ts';
+import { readTeamConfig } from '../file/team-config.ts';
+import { claudeChannelSeat, planChannelPair, publishChannelPair, samePlace } from '../mcp/launch-config.ts';
+import { excludeLocally } from '../mcp/local-exclude.ts';
 import { get as getProject, projectIdOf } from '../registry/projects.ts';
 import { findTeams, readTeams, setTeamProjectMembership, type TeamRecord } from '../registry/teams.ts';
+import { join, resolve } from 'node:path';
 import { admitRemoteMain } from '../remote-main/admit.ts';
 import { ackLeadMessages, ackMainMessages, isSignedMainMessage, mainOutboxDir, verifyMainMessage, waitingLeadMessages, waitingMainMessages } from '../remote-main/outbox.ts';
 import { LEAD_EXCHANGE_BATCH, type LeadReceiver } from '../remote-main/lead.ts';
 import { readLeadMachineConfig } from '../remote-main/lead-config.ts';
 import { createPublicKey } from 'node:crypto';
 import { allowWords, answeredRequestOf, claimProblem, remoteMainDir, revokeRemoteMainRecord, splitSeatAddress, verifyRemoteMain, writeRemoteMainRecord, type RemoteMainClaim } from '../remote-main/record.ts';
-import { join } from 'node:path';
 import type { DaemonCommandSources } from './daemon.ts';
 import type { SendHost } from './send.ts';
 
@@ -56,6 +60,8 @@ export const USAGE = `Usage: team remote-main allow --entity <entity> --seat <ad
        team remote-main daemon-refresh --entity <entity> --as <address> --from-machine <name> [--dry-run] [--json]
        team remote-main project-join --entity <entity> --as <address> --from-machine <name> --team <team> --project <project> [--dry-run] [--json]
        team remote-main seat-restart --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> [--dry-run] [--json]
+       team remote-main seat-swap --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> --preset <preset> [--vendor <v>] [--model <m>] [--version <v>] [--effort <e>] [--dry-run] [--json]
+       team remote-main channel-setup --entity <entity> --as <address> --from-machine <name> --team <team> --seat <seat> [--dry-run] [--json]
        team remote-main send <address> --entity <entity> --as <address> --from-machine <name> --lead --stdin
        team remote-main export --entity <entity> --as <address> --from-machine <name> --lead
        team remote-main ack <id...> --entity <entity> --as <address> --from-machine <name> --lead
@@ -89,6 +95,8 @@ export type RemoteMainSources = {
   daemon?: DaemonCommandSources;
   /** Injected for tests: runs `team restart` on the target team root for `seat-restart`. */
   restartRunner?: (argv: string[], io: Io) => Promise<number>;
+  /** Injected for tests: runs `team swap` on the target team root for `seat-swap`. */
+  swapRunner?: (argv: string[], io: Io) => Promise<number>;
 };
 
 export const remoteMain: Command = (argv, io) => runRemoteMain(argv, io);
@@ -142,7 +150,7 @@ export async function runRemoteMain(argv: string[], rawIo: Io, sources: RemoteMa
 export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainSources = {}): number | Promise<number> {
   const io = cleanedIo(rawIo);
   const json = hasJsonFlag(argv);
-  const args = readArgs(argv, ['entity', 'seat', 'from-machine', 'as', 'for', 'approval', 'reason', 'subject', 'lead-key', 'local-lead-key', 'source-uid', 'private-key', 'team', 'project'], ['json', 'request', 'stdin', 'lead', 'dry-run']);
+  const args = readArgs(argv, ['entity', 'seat', 'from-machine', 'as', 'for', 'approval', 'reason', 'subject', 'lead-key', 'local-lead-key', 'source-uid', 'private-key', 'team', 'project', 'preset', 'vendor', 'model', 'version', 'effort'], ['json', 'request', 'stdin', 'lead', 'dry-run']);
   if (args.error) return invocation(io, json, args.error);
   const verb = args.rest[0];
   const words = args.rest.slice(1);
@@ -276,12 +284,16 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
     return 0;
   }
 
-  if (verb !== 'send' && verb !== 'reply' && verb !== 'export' && verb !== 'ack' && verb !== 'daemon-refresh' && verb !== 'project-join' && verb !== 'seat-restart') return invocation(io, json, `unknown verb "${plainLine(verb)}"`);
-  if (args.flags.has('dry-run') && verb !== 'send' && verb !== 'daemon-refresh' && verb !== 'project-join' && verb !== 'seat-restart') return invocation(io, json, '--dry-run is accepted only by send, daemon-refresh, project-join or seat-restart');
-  if (args.values.team !== undefined && verb !== 'project-join' && verb !== 'seat-restart') return invocation(io, json, '--team is accepted only by project-join or seat-restart');
+  const isAdminVerb = verb === 'daemon-refresh' || verb === 'project-join' || verb === 'seat-restart' || verb === 'seat-swap' || verb === 'channel-setup';
+  if (verb !== 'send' && verb !== 'reply' && verb !== 'export' && verb !== 'ack' && !isAdminVerb) return invocation(io, json, `unknown verb "${plainLine(verb)}"`);
+  if (args.flags.has('dry-run') && verb !== 'send' && !isAdminVerb) return invocation(io, json, '--dry-run is accepted only by send, daemon-refresh, project-join, seat-restart, seat-swap or channel-setup');
+  if (args.values.team !== undefined && verb !== 'project-join' && verb !== 'seat-restart' && verb !== 'seat-swap' && verb !== 'channel-setup') return invocation(io, json, '--team is accepted only by project-join, seat-restart, seat-swap or channel-setup');
   if (args.values.project !== undefined && verb !== 'project-join') return invocation(io, json, '--project is accepted only by project-join');
-  if (args.values.seat !== undefined && verb !== 'seat-restart') return invocation(io, json, '--seat is accepted only by allow or seat-restart');
-  if (leadTransport && (verb === 'daemon-refresh' || verb === 'project-join' || verb === 'seat-restart')) return invocation(io, json, `--lead is not accepted by ${verb}`);
+  if (args.values.seat !== undefined && verb !== 'seat-restart' && verb !== 'seat-swap' && verb !== 'channel-setup') return invocation(io, json, '--seat is accepted only by allow, seat-restart, seat-swap or channel-setup');
+  if ((args.values.preset !== undefined || args.values.vendor !== undefined || args.values.model !== undefined || args.values.version !== undefined || args.values.effort !== undefined) && verb !== 'seat-swap') {
+    return invocation(io, json, '--preset, --vendor, --model, --version and --effort are accepted only by seat-swap');
+  }
+  if (leadTransport && isAdminVerb) return invocation(io, json, `--lead is not accepted by ${verb}`);
   const as = args.values.as === undefined ? null : splitSeatAddress(args.values.as);
   const fromMachine = args.values['from-machine'];
   if (as === null || fromMachine === undefined) return invocation(io, json, `${verb} needs --as <seat>@<team> and --from-machine <name>`);
@@ -427,6 +439,90 @@ export function runRemoteMainNow(argv: string[], rawIo: Io, sources: RemoteMainS
       dryRun: args.flags.has('dry-run'),
       json,
     });
+  }
+
+  if (verb === 'seat-swap') {
+    if (words.length > 0) return invocation(io, json, `unexpected "${plainLine(words[0]!)}"`);
+    const teamName = args.values.team;
+    const seatName = args.values.seat;
+    const preset = args.values.preset;
+    if (teamName === undefined || seatName === undefined || preset === undefined) {
+      return invocation(io, json, 'seat-swap needs --team <team>, --seat <seat> and --preset <preset>');
+    }
+    if (!PROJECT_NAME.test(teamName)) return invocation(io, json, `"${plainLine(teamName)}" is not a valid team name`);
+    if (!PROJECT_NAME.test(seatName)) return invocation(io, json, `"${plainLine(seatName)}" is not a valid seat name`);
+    const admitted = admitRemoteMain(rawIo, home, ask, store, now());
+    if (!admitted.ok) return refused(io, json, admitted.why);
+    const found = (() => { try { return findTeams(home, teamName); } catch { return []; } })();
+    const mine = found.filter((team) => team.entity === entity);
+    if (mine.length !== 1) {
+      return refused(io, json, mine.length === 0
+        ? `no team "${teamName}" of entity ${entity} is registered on this machine`
+        : `"${teamName}" names more than one team of entity ${entity} here`);
+    }
+    const targetTeam = mine[0]!;
+    return runRemoteSeatSwap(rawIo, sources, home, targetTeam.root, seatName, preset, {
+      ...(args.values.vendor === undefined ? {} : { vendor: args.values.vendor }),
+      ...(args.values.model === undefined ? {} : { model: args.values.model }),
+      ...(args.values.version === undefined ? {} : { version: args.values.version }),
+      ...(args.values.effort === undefined ? {} : { effort: args.values.effort }),
+      dryRun: args.flags.has('dry-run'),
+      json,
+    });
+  }
+
+  if (verb === 'channel-setup') {
+    if (words.length > 0) return invocation(io, json, `unexpected "${plainLine(words[0]!)}"`);
+    const teamName = args.values.team;
+    const seatName = args.values.seat;
+    if (teamName === undefined || seatName === undefined) {
+      return invocation(io, json, 'channel-setup needs --team <team> and --seat <seat>');
+    }
+    if (!PROJECT_NAME.test(teamName)) return invocation(io, json, `"${plainLine(teamName)}" is not a valid team name`);
+    if (!PROJECT_NAME.test(seatName)) return invocation(io, json, `"${plainLine(seatName)}" is not a valid seat name`);
+    const admitted = admitRemoteMain(rawIo, home, ask, store, now());
+    if (!admitted.ok) return refused(io, json, admitted.why);
+    const found = (() => { try { return findTeams(home, teamName); } catch { return []; } })();
+    const mine = found.filter((team) => team.entity === entity);
+    if (mine.length !== 1) {
+      return refused(io, json, mine.length === 0
+        ? `no team "${teamName}" of entity ${entity} is registered on this machine`
+        : `"${teamName}" names more than one team of entity ${entity} here`);
+    }
+    const targetTeam = mine[0]!;
+    const loaded = readTeamConfig(targetTeam.root, { home });
+    if (!loaded.ok) return refused(io, json, `team "${teamName}" config could not be read`);
+    const declared = loaded.team.seats.find((s) => s.name === seatName);
+    if (declared === undefined || !claudeChannelSeat(declared)) {
+      return refused(io, json, `seat "${seatName}" of team "${teamName}" is not a Claude channel seat`);
+    }
+    if (isLegacyTrust(loaded.team.trust)) {
+      return refused(io, json, `team "${teamName}" uses legacy trust; move trust to absolute paths first`);
+    }
+    const seatCwd = resolve(loaded.root, declared.cwd);
+    if (!samePlace(seatCwd, loaded.root)) {
+      return refused(io, json, `seat "${seatName}" does not use the project root as its cwd (no project channel pair needed)`);
+    }
+    const dryRun = args.flags.has('dry-run');
+    if (dryRun) {
+      if (json) writeJson(io, 'team.remote-main.channel-setup', { format: 1, entity, team: targetTeam.project, seat: seatName, root: loaded.root, dry_run: true });
+      else io.stdout(`team remote-main: would write channel pair (.mcp.json and .claude/settings.local.json) for ${seatName}@${targetTeam.project} in ${loaded.root} (dry run)\n`);
+      // exit: remote-main.channel-setup
+      return 0;
+    }
+    try {
+      const plan = planChannelPair({ root: loaded.root, home, seat: declared.name, session: loaded.team.session, cwd: loaded.root }, false);
+      const published = publishChannelPair(plan, () => {});
+      if (!published.ok) return refused(io, json, published.reason);
+      published.lease.release();
+      try { excludeLocally(loaded.root, ['.mcp.json', '.claude/settings.local.json']); } catch { /* non-git checkout */ }
+    } catch (error) {
+      return refused(io, json, error instanceof Error ? error.message : 'channel pair could not be written');
+    }
+    if (json) writeJson(io, 'team.remote-main.channel-setup', { format: 1, entity, team: targetTeam.project, seat: seatName, root: loaded.root, dry_run: false });
+    else io.stdout(`team remote-main: wrote channel pair for ${seatName}@${targetTeam.project} in ${loaded.root}\n`);
+    // exit: remote-main.channel-setup
+    return 0;
   }
 
   // send and reply: the body is the line's words, or standard input with --stdin.
@@ -583,6 +679,33 @@ async function runRemoteSeatRestart(
   }
   const { realSources, runRestart } = await import('./restart.ts');
   return runRestart(argv, restartIo, { ...realSources, home, ...(sources.now === undefined ? {} : { now: sources.now }) });
+}
+
+async function runRemoteSeatSwap(
+  rawIo: Io,
+  sources: RemoteMainSources,
+  home: string,
+  root: string,
+  seatName: string,
+  preset: string,
+  options: { vendor?: string; model?: string; version?: string; effort?: string; dryRun: boolean; json: boolean },
+): Promise<number> {
+  const argv = [
+    seatName,
+    preset,
+    ...(options.vendor === undefined ? [] : ['--vendor', options.vendor]),
+    ...(options.model === undefined ? [] : ['--model', options.model]),
+    ...(options.version === undefined ? [] : ['--version', options.version]),
+    ...(options.effort === undefined ? [] : ['--effort', options.effort]),
+    ...(options.dryRun ? ['--dry-run'] : []),
+    ...(options.json ? ['--json'] : []),
+  ];
+  const swapIo: Io = { ...rawIo, cwd: root, caller: { kind: 'owner' } };
+  if (sources.swapRunner !== undefined) {
+    return sources.swapRunner(argv, swapIo);
+  }
+  const { runSwap } = await import('./swap.ts');
+  return runSwap(argv, swapIo, { home, ...(sources.now === undefined ? {} : { now: sources.now }) });
 }
 
 /** The names of this machine's teams of `entity`, for the other machine's routing. */
