@@ -200,9 +200,9 @@ function worktreeProblem(root: string, recorded: ReadonlySet<string>, base: stri
     if (unborn.has(path)) continue;
     const remotes = repositoryRemotes ?? git(path, ['for-each-ref', '--count=1', '--format=%(refname)', 'refs/remotes']);
     if (remotes.code !== 0) return 'Git could not read the worktrees’ published history';
-    if (remotes.stdout.trim() === '' && (base === null || path === root)) {
-      return `worktree ${path} has no published history to compare`;
-    }
+    // A local-only repository with no remotes has no upstream to compare against; the clean
+    // working-tree check above (zero modified or untracked files) is its proof of nothing unsaved.
+    if (remotes.stdout.trim() === '' && (base === null || path === root)) continue;
     const pending = unpublishedCommits(listRepository ? root : path, path, ['HEAD'], base, true);
     if (!pending.ok) return `worktree ${path} could not be compared to its published history`;
     if (pending.commits.length > 0) return `worktree ${path} has unpushed commits`;

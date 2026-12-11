@@ -1287,9 +1287,11 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
   }
   if (json) for (const line of notes) jsonNotes.push(line);
   else for (const line of notes) io.stdout(`${line}\n`);
+  const hasTeamLaunchedSeat = Object.values(state?.seats ?? {}).some((s) => s?.launched !== undefined);
+  const closeUnlaunchedTestWorld = inactiveTestWorld && !hasTeamLaunchedSeat;
   const plan = downPlan({
     session,
-    seats,
+    seats: closeUnlaunchedTestWorld ? [] : seats,
     extra: inactiveTestWorld ? 0 : extra,
     watchPid,
     // The bus `team up` started goes with the team, as the watch does; one the owner runs in a
@@ -1297,9 +1299,9 @@ export async function runDown(argv: string[], io: Io, sources: DownSources): Pro
     // whether or not this run may take it: a dry run prints the plan and a refused run returns
     // before the executor, so neither closes anything.
     busWorkspace: state?.bus?.workspace ?? null,
-    // A delegated run stops the whole team: no seat is kept back, the orchestrator and the
-    // operator included. The delegate sits outside the session, so it never stops itself.
-    keep: !branchRun && clientDown === null && caller.kind === 'seat' ? [acting.orchestrator, acting.operator] : [],
+    // A delegated run, coordinator, or entity main stopping an inactive test world sits outside
+    // the target session, so it never keeps the target team's lead back.
+    keep: !branchRun && clientDown === null && !coordinatorGranted && !inactiveTestWorld && caller.kind === 'seat' ? [acting.orchestrator, acting.operator] : [],
     abandon: abandon && (callerOwns(caller) || abandonLifted || clientAbandons),
     // A free seat is still asked. When that ask cannot be typed or confirmed, the owner's
     // `--abandon` closes it in this same run; every other run names that close and leaves it.
