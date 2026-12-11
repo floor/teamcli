@@ -42,6 +42,12 @@ import { logLine } from '../log.ts';
 import { probeUnreadWork } from '../mcp/inbox.ts';
 import { git, listedWorktree, unpublishedCommits, worktreeStatus } from '../worktree/git.ts';
 import { ALARM_PIN_STANDING, queueAlarm } from '../alarms/outbox.ts';
+import {
+  blockedReasonOfPrompt,
+  createStateStreamEmitter,
+  deliverStreamAlarm,
+  type BlockedReason,
+} from './state-stream.ts';
 import { appendEvent, eventLogPath, type EventAppendInput, type SignedEventRecord } from '../bus/log.ts';
 import { writeRuntimeMailboxRecord } from '../bus/owner.ts';
 import { readEntityOrchestrator } from '../bus/seats.ts';
@@ -512,6 +518,9 @@ export type SeatStatusEngine = {
   drainNudges(): string[];
   /** Read-only snapshot of a seat's current tracked status. */
   statusOf(seatName: string): HerdrAgentStatus | undefined;
+  /** Records a screen-detected blocking report (trust dialog, vendor limit, provider error) on the
+   *  unified state stream, respecting team lifecycle suppression and episode deduplication. */
+  observeBlockingReport(seatName: string, reason: BlockedReason, excerpt: string, atMs?: number): void;
   /** Judges from `next` from now on: the roster, the leads and the thresholds. Each seat keeps
    *  its tracked state; a seat no longer in the file loses it. */
   refresh(next: TeamFile): void;
@@ -737,22 +746,7 @@ export function climbUnreadLead(input: {
   /** Team label prefixed to the alarm line; defaults to `project`. */
   teamName?: string;
 }): 'told' | 'queued' | 'nobody' {
-  const target = readEntityOrchestrator(input.home, teamIdOf(input.root));
-  const id = `${input.idPrefix ?? 'evt-prompt-lead'}-${input.seat}-${input.episode}`;
-  const text = `${input.teamName ?? input.project}: ${input.why}`;
-  if (target === null) return queueRemoteAlarm({ home: input.home, root: input.root, project: input.project, seat: input.seat, id, text, at: input.at, ...(input.session === undefined ? {} : { session: input.session }) }) ? 'queued' : 'nobody';
-  if (target.seat === input.seat) return 'nobody';
-  if (input.deliver?.({ seat: input.seat, id, text, at: input.at, target: { seat: target.seat, root: target.root, session: target.session } }) === true) return 'told';
-  writeRuntimeMailboxRecord({
-    root: target.root,
-    home: input.home,
-    to: target.seat,
-    id,
-    text,
-    session: target.session,
-    at: input.at,
-  });
-  return 'told';
+  return deliverStreamAlarm(input).outcome;
 }
 
 /**
@@ -882,12 +876,34 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
     return input.sessionLive === undefined ? true : input.sessionLive();
   }
 
+  const stateStream = input.home === undefined
+    ? null
+    : createStateStreamEmitter({
+        home: input.home,
+        ...(input.root === undefined ? {} : { root: input.root }),
+        team: team.project,
+        session,
+      });
+
+  function syncTeamLifecycle(atMs: number): 'up' | 'down' | 'paused' | 'stopped' {
+    const state = isTeamDown()
+      ? 'down'
+      : isTeamPaused()
+        ? 'paused'
+        : !isSessionLive()
+          ? 'stopped'
+          : 'up';
+    stateStream?.observeLifecycle(state, atMs);
+    return state;
+  }
+
   function teamIdleTick(atMs: number): void {
-    if (isTeamDown() || isTeamPaused()) {
+    const lifecycle = syncTeamLifecycle(atMs);
+    if (lifecycle === 'down' || lifecycle === 'paused') {
       teamIdleEpisode = null;
       return;
     }
-    if (!isSessionLive()) {
+    if (lifecycle === 'stopped') {
       states.clear();
       quietSince.clear();
       teamIdleEpisode = null;
@@ -901,7 +917,7 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
         if (staleSeats.length > 0) {
           staleMailNotified = true;
           const why = `stale mail for a team that is not running: ${staleSeats.join('; ')}`;
-          climbUnreadLead({
+          deliverStreamAlarm({
             home: input.home,
             root: input.root,
             project: team.project,
@@ -919,6 +935,7 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
       return;
     }
     staleMailNotified = false;
+    stateStream?.pollCompletions(atMs);
     // Only seats this engine has observed are judged: a seat the watch never reads (not running,
     // or stopped since this engine's copy of the file was taken) is not working, and must not keep
     // the whole team from ever reading idle.
@@ -986,12 +1003,12 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
     const why = `every seat, the lead included, has been ${stateWords.join(' or ')} for ${minutes(atMs - since)} minutes`
       + (waits === '' ? '' : `; ${waits}${open.length === 0 ? '' : '; seats'}`)
       + (open.length === 0 ? '' : ` with open work: ${open.join('; ')}`);
-    const outcome = climbUnreadLead({
+    const outcome = deliverStreamAlarm({
       home: input.home, root: input.root, project: team.project, teamName: session, seat: team.orchestrator,
       episode: new Date(since).toISOString().replace(/[^0-9A-Za-z]/g, ''), why, at: new Date(atMs).toISOString(),
       idPrefix: 'evt-team-idle', session,
       ...(input.deliverClimb === undefined ? {} : { deliver: input.deliverClimb }),
-    });
+    }).outcome;
     teamIdleEpisode.told = true;
     // One line per episode in the team's own log, whichever way it went: a team whose entity has
     // no main team registered on this machine has nobody to tell, and says so rather than nothing.
@@ -1092,46 +1109,24 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
       && input.root !== undefined
       && eventInput.seat !== undefined
     ) {
-      const target = resolveEntityTarget();
-      if (target !== null && target.seat !== eventInput.seat) {
-        const stamp = (eventInput.ts ?? new Date(now()).toISOString()).replace(/[^0-9A-Za-z]/g, '');
-        const climbed = eventInput.kind === 'seat.prompt-escalated';
-        // The reminder is its own record: an overdue tick can raise it in the same instant as the
-        // escalation, and the two must not share one mailbox identity.
-        const rung = eventInput.record_id.startsWith('status:prompt-reminder:') ? 'remind' : climbed ? 'climb' : 'lead';
-        const id = `evt-prompt-${rung}-${eventInput.seat}-${stamp}`;
-        const text = `${team.project}: ${options.climbMailboxWhy}`;
-        const taken = input.deliverClimb?.({
-          seat: eventInput.seat,
-          id,
-          text,
-          ...(eventInput.ts !== undefined ? { at: eventInput.ts } : {}),
-          target,
-        }) === true;
-        if (!taken) {
-          const outcome = writeRuntimeMailboxRecord({
-            root: target.root,
-            home: input.home,
-            to: target.seat,
-            id,
-            text,
-            session: target.session,
-            at: eventInput.ts,
-          });
-          if (outcome.ok) escalatedMailboxPaths.push(outcome.path);
-        }
-      } else if (target === null) {
-        // The entity's orchestrator runs on another machine: the alarm waits in this machine's
-        // outbox for that machine to pull, under the same id, so it is kept once per episode.
-        const stamp = (eventInput.ts ?? new Date(now()).toISOString()).replace(/[^0-9A-Za-z]/g, '');
-        const climbed = eventInput.kind === 'seat.prompt-escalated';
-        const rung = eventInput.record_id.startsWith('status:prompt-reminder:') ? 'remind' : climbed ? 'climb' : 'lead';
-        queueRemoteAlarm({
-          home: input.home, root: input.root, project: team.project, seat: eventInput.seat,
-          id: `evt-prompt-${rung}-${eventInput.seat}-${stamp}`, text: `${team.project}: ${options.climbMailboxWhy}`,
-          at: eventInput.ts ?? new Date(now()).toISOString(),
-        });
-      }
+      const atIso = eventInput.ts ?? new Date(now()).toISOString();
+      const stamp = atIso.replace(/[^0-9A-Za-z]/g, '');
+      const climbed = eventInput.kind === 'seat.prompt-escalated';
+      // The reminder is its own record: an overdue tick can raise it in the same instant as the
+      // escalation, and the two must not share one mailbox identity.
+      const rung = eventInput.record_id.startsWith('status:prompt-reminder:') ? 'remind' : climbed ? 'climb' : 'lead';
+      const delivered = deliverStreamAlarm({
+        home: input.home,
+        root: input.root,
+        project: team.project,
+        seat: eventInput.seat,
+        episode: stamp,
+        why: options.climbMailboxWhy,
+        at: atIso,
+        idPrefix: `evt-prompt-${rung}`,
+        ...(input.deliverClimb === undefined ? {} : { deliver: input.deliverClimb }),
+      });
+      if (delivered.mailboxPath !== undefined) escalatedMailboxPaths.push(delivered.mailboxPath);
     }
 
     let notifiedOwner = false;
@@ -1323,6 +1318,13 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
         since: at,
         escalated: isLead,
       };
+      if (syncTeamLifecycle(at) === 'up') {
+        stateStream?.observeSeat(
+          seatName,
+          { state: 'blocked', reason: blockedReasonOfPrompt(prompt), ...(reading.text ? { excerpt: reading.text } : {}) },
+          at,
+        );
+      }
       state.seq += 1;
       const said = reading.text === null ? '' : ` — "${reading.text}"`;
       const reason = prompt === 'unknown'
@@ -1400,6 +1402,9 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
         state.status === 'blocked'
         || (state.promptSpell !== undefined && state.promptSpell.clearedAt === undefined);
       state.status = 'working';
+      if (syncTeamLifecycle(at) === 'up') {
+        stateStream?.observeSeat(seatName, { state: 'working' }, at);
+      }
       if (wasBlocked && state.promptSpell !== undefined) {
         state.promptSpell.clearedAt = at;
         state.seq += 1;
@@ -1422,6 +1427,11 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
 
     if (status === 'done') {
       delete state.promptSpell;
+      if (syncTeamLifecycle(at) === 'up') {
+        // A turn end emits `idle` on the state stream, never `done`. `done` comes only from an
+        // explicit task-completion record keyed by taskId.
+        stateStream?.observeSeat(seatName, { state: 'idle' }, at);
+      }
       if (state.status !== 'done') {
         state.status = 'done';
         state.idleStretch ??= { since: at, emitted: false, nudged: false };
@@ -1443,6 +1453,9 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
 
     // `status === 'idle'`
     delete state.promptSpell;
+    if (syncTeamLifecycle(at) === 'up') {
+      stateStream?.observeSeat(seatName, { state: 'idle' }, at);
+    }
     // herdr turns `done` into `idle` only when a person focuses the pane: the finished turn was
     // seen. People see that (the feed, the console); a lead never does, and the idle stretch the
     // finished turn started carries on, so no new idle episode begins here.
@@ -1919,6 +1932,11 @@ export function createSeatStatusEngine(input: SeatStatusEngineInput): SeatStatus
 
     statusOf(seatName) {
       return states.get(seatName)?.status;
+    },
+
+    observeBlockingReport(seatName, reason, excerpt, atMs = now()) {
+      if (syncTeamLifecycle(atMs) !== 'up') return;
+      stateStream?.observeSeat(seatName, { state: 'blocked', reason, ...(excerpt ? { excerpt } : {}) }, atMs);
     },
 
     refresh(next) {
