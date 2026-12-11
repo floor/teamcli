@@ -4437,7 +4437,7 @@ async function runUpInMemo(argv: string[], io: Io, sources: UpSources, internal?
       if (!seat) continue;
       const declared = team.seats.find((one) => one.name === seat.name);
       const line = lobbyPretrustLine(
-        { ...seat, ...(declared?.channelOff === true || (declared !== undefined && channelLaunchFallback(team, declared, root) !== undefined)
+        { ...seat, ...(declared?.channelOff === true || (declared !== undefined && channelLaunchFallback(team, declared, root, sources.home) !== undefined)
           ? { channelOff: true as const } : {}) },
         sources.home,
         { write, now, mode },

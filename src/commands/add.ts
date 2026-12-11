@@ -1524,7 +1524,7 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
   }
   const trustCwd = verifiedLobby && seatForPlan.lobby ? verifiedLobby : seatForPlan.cwd;
   const trustSeat = { ...seatForPlan, cwd: trustCwd,
-    ...(channelLaunchFallback(runTeam, built.seat, root) === undefined ? {} : { channelOff: true as const }) };
+    ...(channelLaunchFallback(runTeam, built.seat, root, sources.home) === undefined ? {} : { channelOff: true as const }) };
   // A CLI with no captured trust record is refused before the file is edited. A dry
   // run writes nothing and still shows that line. A CLI with a record is written
   // below, once the lobby exists.
