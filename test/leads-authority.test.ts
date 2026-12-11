@@ -636,22 +636,17 @@ seats:
     },
   };
   const before = readFileSync(file, 'utf8');
-  const io = testIo(root, seat('lead'));
-  const code = await runRemove(['worker', '--abandon', '--json'], io, sources);
-  expect(code, `${io.out}\n${io.err}`).toBe(1);
-  expect(io.out).toContain('remove.abandon');
-  expect(io.out).toContain('only the owner abandons a seat, from a terminal outside herdr');
-  expect(typed).toEqual([]);
-  expect(closed).toEqual([]);
-  expect(readFileSync(file, 'utf8')).toBe(before);
+  // Orchestrator seat still stays owner-only on --abandon.
   const orchestrator = testIo(root, seat('lead'));
   const refused = await runRemove(['lead', '--abandon'], orchestrator, sources);
   expect(refused).toBe(1);
   expect(orchestrator.err).toContain('only the owner abandons');
+  expect(closed).toEqual([]);
   expect(readFileSync(file, 'utf8')).toBe(before);
-  const owner = testIo(root, { kind: 'owner' });
-  const passed = await runRemove(['worker', '--abandon'], owner, sources);
-  expect(passed, `${owner.out}\n${owner.err}`).toBe(0);
+  // Placed lead may abandon an ordinary non-owner, non-orchestrator seat on its own team (P1.4).
+  const io = testIo(root, seat('lead'));
+  const code = await runRemove(['worker', '--abandon', '--json'], io, sources);
+  expect(code, `${io.out}\n${io.err}`).toBe(0);
   expect(typed).toEqual([]);
   expect(closed).toEqual(['w3']);
   expect(readFileSync(file, 'utf8').includes('name: worker')).toBe(false);
