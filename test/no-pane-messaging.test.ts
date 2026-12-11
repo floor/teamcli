@@ -1,12 +1,18 @@
 // The owner's absolute rule (2026-10-31): no message, wake, reminder, nudge or rules line is ever
 // typed into a seat's pane. This file holds the messaging paths to it.
 import { expect, test } from 'bun:test';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, join, relative } from 'node:path';
+import { runSend } from '../src/commands/send.ts';
 import { deliverRules } from '../src/launch/deliver.ts';
+import { profileFor } from '../src/profiles/index.ts';
 import { deliverTrigger } from '../src/send/deliver.ts';
 import { submitTrigger } from '../src/send/native.ts';
 import { isTypingLeg, NO_PANE_MESSAGING } from '../src/send/no-pane-messaging.ts';
+import { emptySession, updateState } from '../src/state.ts';
+import { testIo } from './helpers.ts';
 
 const root = join(import.meta.dir, '..');
 function files(dir: string): string[] {
@@ -153,4 +159,51 @@ test('a rules line is never typed; the refusal is reported', async () => {
   expect(out).toBe(false);
   expect(touched).toEqual([]);
   expect(JSON.stringify(reasons)).toContain('never a delivery');
+});
+
+test('no claude-code seat ever gets a typed leg, even when its channel is blocked by design and no socket is live', async () => {
+  expect(profileFor('claude-code')?.typedWake ?? null).toBeNull();
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'npm-claude-')));
+  try {
+    const home = join(dir, 'home');
+    const teamRoot = join(dir, 'repo');
+    const lobby = join(home, '.config', 'team', 'lobbies', 'acme');
+    mkdirSync(join(teamRoot, '.agents'), { recursive: true });
+    mkdirSync(lobby, { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: teamRoot, stdio: 'ignore' });
+    writeFileSync(
+      join(teamRoot, '.agents', 'team.yaml'),
+      `format: 1\nproject: acme-opt\nentity: acme\ncoordinator: lead\noperator: lead\nsession: acme-opt\nworkspace:\n  mode: shared\ntrust:\n  - ${lobby}\n  - ${teamRoot}\nseats:\n  - role: coordinator\n    name: lead\n    cli: claude-code\n    vendor: deepseek\n    model: DeepSeek\n    version: "1"\n    cwd: .\n    launch: zsh /opt/tools/as-account.sh zsh /opt/tools/claude-deepseek.sh\n`,
+    );
+    updateState(join(teamRoot, '.agents'), (state) => {
+      const sess = (state.sessions['acme-opt'] ??= emptySession());
+      sess.seats['lead'] = { stage: 'ready', pane: 'pane-lead' };
+    });
+    const io = testIo(teamRoot, { kind: 'owner' });
+    const code = await runSend(['lead', 'probe', '--dry-run', '--json'], io, {
+      home,
+      now: () => new Date('2026-12-11T18:15:00.000Z'),
+      agents: () => [{ name: 'lead', pane: 'pane-lead', session: 'acme-opt', status: 'idle' }],
+      socketsDir: join(home, 'no-sockets'),
+      deliver: async () => ({ ok: false, reason: 'no socket' }),
+      native: {
+        typeText: () => false,
+        pressEnter: () => false,
+        status: () => 'idle',
+        wait: async () => {},
+        paneText: () => '',
+        sendKey: () => false,
+        foregroundCwd: () => teamRoot,
+      },
+    } as never);
+    expect(code, io.err).toBe(0);
+    const parsed = JSON.parse(io.out) as { delivery?: Array<{ leg?: string; state?: string; eligible?: boolean }> };
+    const typedEntries = (parsed.delivery ?? []).filter((entry) => entry.leg === 'typed');
+    for (const entry of typedEntries) {
+      expect(entry.eligible).not.toBe(true);
+      expect(entry.state).not.toBe('candidate');
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
