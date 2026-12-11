@@ -1161,6 +1161,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
   hosted?.signal.addEventListener('abort', () => noticeWork?.stop(), { once: true });
   let nativeHeldNow: ReadonlySet<string> = new Set();
   let quotaScreensNow: ReadonlySet<string> = new Set();
+  let sessionLiveNow = true;
   let blockingScreensNow: ReadonlyMap<string, string> = new Map();
   let seatPausesNow: ReturnType<typeof readState>['seat_pauses'] = undefined;
   /** The seats whose proven presence says a turn is running, and since when. Replaced with the
@@ -1475,6 +1476,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
             quotaScreens: () => quotaScreensNow,
             blockingScreens: () => blockingScreensNow,
             seatPauses: () => seatPausesNow ?? null,
+            sessionLive: () => sessionLiveNow,
             ...(hosted !== undefined
               ? {
                 deliverClimb: (climb: StatusClimb): boolean => {
@@ -1562,6 +1564,7 @@ export async function runWatch(argv: string[], io: Io, sources: WatchSources): P
           // now so a new quota wall cannot be reported as actionable unread work.
           quotaScreensNow = quotaScreens;
           blockingScreensNow = blockingScreens;
+          sessionLiveNow = live.running && Object.keys(panesBySeat).length > 0;
           // A stop during the seats' reads observes and escalates nothing more this pass.
           const engine = statusEngine;
           if (hosted?.signal.aborted !== true) await traceChildStep('watch status tick', () => engine.tick(now));
