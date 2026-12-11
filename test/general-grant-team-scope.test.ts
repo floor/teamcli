@@ -8,6 +8,7 @@ import { clientKeyDir, newClientKeyPair, writeClientKeyFiles } from '../src/clie
 import { runConfig } from '../src/commands/config.ts';
 import { runDown } from '../src/commands/down.ts';
 import { runRemove } from '../src/commands/remove.ts';
+import { runWorktree } from '../src/commands/worktree.ts';
 import { writeTeamText } from '../src/file/team-text.ts';
 import type { Io } from '../src/io.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
@@ -272,5 +273,29 @@ describe('general-grant team-scope admission: down', () => {
 
     const outsiderIo = makeIo(w.subRoot, w.home, w.outsider);
     expect(await runDown(['--dry-run'], outsiderIo, sources)).toBe(1);
+  });
+});
+
+describe('general-grant team-scope admission: worktree', () => {
+  test('entity coordinator runs worktree new and worktree remove on a sub-team; --file, --session and foreign entity refuse', async () => {
+    const w = makeWorld();
+    const sources = { home: w.home, now: () => w.now };
+
+    const newIo = makeIo(w.subRoot, w.home, w.coordinator);
+    expect(await runWorktree(['new', 'task-alpha'], newIo, sources), newIo.err + newIo.out).toBe(0);
+    expect(newIo.out).toContain('worktree task-alpha: created');
+
+    const rmIo = makeIo(w.subRoot, w.home, w.coordinator);
+    expect(await runWorktree(['remove', 'task-alpha'], rmIo, sources), rmIo.err + rmIo.out).toBe(0);
+    expect(rmIo.out).toContain('removed task-alpha');
+
+    const fileIo = makeIo(w.subRoot, w.home, w.coordinator);
+    expect(await runWorktree(['new', 'task-beta', '--file', join(w.subRoot, '.agents', 'team.yaml')], fileIo, sources)).toBe(1);
+
+    const sessIo = makeIo(w.subRoot, w.home, w.coordinator);
+    expect(await runWorktree(['new', 'task-beta', '--session', 'sess-sub'], sessIo, sources)).toBe(1);
+
+    const outsiderIo = makeIo(w.subRoot, w.home, w.outsider);
+    expect(await runWorktree(['new', 'task-beta'], outsiderIo, sources)).toBe(1);
   });
 });
