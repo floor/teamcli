@@ -4,7 +4,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { generalDoor } from '../src/client/general-door.ts';
 import { issueOwnerGeneralGrant, SCOPED_GRANT_REFUSAL } from '../src/client/general-grant.ts';
 import { newClientKeyPair, writeClientKeyFiles } from '../src/client/records.ts';
@@ -12,6 +12,8 @@ import { actionRequestsFolder, approveTeamCreate, createTeamCreateRequest } from
 import { runAdd, type AddSources } from '../src/commands/add.ts';
 import { runInit } from '../src/commands/init.ts';
 import { readTeamConfig } from '../src/file/team-config.ts';
+import { readState } from '../src/state.ts';
+import { seatStart } from '../src/worktree/place.ts';
 import type { Io } from '../src/io.ts';
 import { teamIdOf, upsertTeam } from '../src/registry/teams.ts';
 import { installKey } from '../src/store/keys.ts';
@@ -197,6 +199,83 @@ describe('General grant new-team bootstrap (init, swap, add on a not-up team)', 
     const builderSeat = afterAdd.team.seats.find((s) => s.name === 'builder');
     expect(builderSeat?.cli).toBe('grok');
     expect(builderSeat?.launcher).toBe('grok-build');
+  });
+
+  test('round 2: non-lead --preset/--recipe gets its own worktree under entity worktrees, and --recipe cursor:<id> works with no donor', async () => {
+    const base = makeDir('gg-round2-');
+    const home = join(base, 'home');
+    const entityDir = join(base, 'acme-projects');
+    const teamRoot = join(entityDir, 'newproj');
+    initGitRepo(teamRoot);
+    writeEntities(home, 'acme', entityDir);
+    mkdirSync(home, { recursive: true });
+    installKey(home, TEST_KEY);
+
+    const pair = newClientKeyPair();
+    const written = writeClientKeyFiles(join(home, '.config', 'team-client', 'main-orch'), pair);
+    expect(written.ok).toBe(true);
+    if (!written.ok) return;
+    const keyPath = written.keyPath;
+    const issued = issueOwnerGeneralGrant(home, {
+      clientId: 'main-orch', publicKey: pair.publicKey, entities: ['*'], ops: ['*'], mayIssue: false, expires: FUTURE,
+    }, NOW);
+    expect(issued.ok).toBe(true);
+    if (!issued.ok) return;
+
+    const caller = { kind: 'seat' as const, name: 'orchestrator', pane: 'pane-1', session: 'acme' };
+    expect(await runInit(['--general', issued.path, '--key', keyPath], makeIo(teamRoot, home, caller), home, undefined, { loggedIn: () => true, now: () => NOW, registryHome: home })).toBe(0);
+
+    // 1. team add builder --preset grok-build creates worktree at <worktrees>/newproj/builder and passes seatStart
+    const launched1: string[] = [];
+    const addGrokDoor = generalDoor('add', ['builder', '--preset', 'grok-build', '--general', issued.path, '--key', keyPath], makeIo(teamRoot, home, caller), NOW);
+    expect(addGrokDoor.kind).toBe('admitted');
+    if (addGrokDoor.kind !== 'admitted') return;
+    expect(await runAdd(addGrokDoor.argv, addGrokDoor.io, makeAddSources(home, launched1))).toBe(0);
+    expect(launched1).toEqual([]);
+
+    const expectedGrokWt = join(entityDir, 'worktrees', 'newproj', 'builder');
+    expect(existsSync(expectedGrokWt)).toBe(true);
+    const loaded1 = readTeamConfig(teamRoot, { home });
+    expect(loaded1.ok).toBe(true);
+    if (!loaded1.ok) return;
+    const grokSeat = loaded1.team.seats.find((s) => s.name === 'builder');
+    expect(grokSeat?.cwd).toBe(relative(teamRoot, expectedGrokWt));
+    const state1 = readState(join(teamRoot, '.agents')).sessions[loaded1.team.session];
+    const grokStart = seatStart(loaded1.team, grokSeat!, teamRoot, home, undefined, undefined, state1);
+    expect('problem' in grokStart ? grokStart.problem : null).toBeNull();
+
+    // 2. Bare cursor:gpt refuses and prints accepted ids
+    const badIo = makeIo(teamRoot, home, caller);
+    const badDoor = generalDoor('add', ['builder-cursor', '--recipe', 'cursor:gpt', '--general', issued.path, '--key', keyPath], badIo, NOW);
+    expect(badDoor.kind).toBe('admitted');
+    if (badDoor.kind !== 'admitted') return;
+    expect(await runAdd(badDoor.argv, badDoor.io, makeAddSources(home, []))).toBe(1);
+    expect(badIo.err).toContain('gpt-5.6-sol-high');
+
+    // 3. team add builder-cursor --recipe cursor:gpt-5.6-sol builds from cursor profile with no donor, creates worktree, passes seatStart
+    const launched2: string[] = [];
+    const addCursorIo = makeIo(teamRoot, home, caller);
+    const addCursorDoor = generalDoor('add', ['builder-cursor', '--recipe', 'cursor:gpt-5.6-sol', '--general', issued.path, '--key', keyPath], addCursorIo, NOW);
+    expect(addCursorDoor.kind).toBe('admitted');
+    if (addCursorDoor.kind !== 'admitted') return;
+    expect(await runAdd(addCursorDoor.argv, addCursorDoor.io, makeAddSources(home, launched2)), `${addCursorIo.out}\n${addCursorIo.err}`).toBe(0);
+    expect(launched2).toEqual([]);
+
+    const expectedCursorWt = join(entityDir, 'worktrees', 'newproj', 'builder-cursor');
+    expect(existsSync(expectedCursorWt)).toBe(true);
+    const loaded2 = readTeamConfig(teamRoot, { home });
+    expect(loaded2.ok).toBe(true);
+    if (!loaded2.ok) return;
+    const cursorSeat = loaded2.team.seats.find((s) => s.name === 'builder-cursor');
+    expect(cursorSeat?.cli).toBe('cursor');
+    expect(cursorSeat?.vendor).toBe('openai');
+    expect(cursorSeat?.model).toBe('GPT Sol');
+    expect(cursorSeat?.version).toBe('5.6');
+    expect(cursorSeat?.launch).toBe('cursor-agent --trust --force --sandbox disabled --model gpt-5.6-sol-high');
+    expect(cursorSeat?.cwd).toBe(relative(teamRoot, expectedCursorWt));
+    const state2 = readState(join(teamRoot, '.agents')).sessions[loaded2.team.session];
+    const cursorStart = seatStart(loaded2.team, cursorSeat!, teamRoot, home, undefined, undefined, state2);
+    expect('problem' in cursorStart ? cursorStart.problem : null).toBeNull();
   });
 
   test('forged signature, wrong key, out-of-scope op, and entity-listed grant still refuse', async () => {

@@ -1,5 +1,9 @@
 import { placedSeatGrantAdmits } from '../permissions/placed-seat-grant-runtime.ts';
 import { entityCoordinatorForTeam } from '../entity-coordinator.ts';
+import { entityFolders } from '../entities.ts';
+import { spawnSync } from 'node:child_process';
+import { syncChildTimeout } from '../child.ts';
+import { mkdirSync } from '../host/guarded-fs.ts';
 import { leadsAuthorityOf } from '../leads-authority.ts';
 import { reportAgentPresent, reportRestoreHandoff } from '../herdr.ts';
 import { linuxGrokProcesses } from '../launch/linux-grok.ts';
@@ -7,7 +11,7 @@ import { liveLaunchProcesses, liveSeatLaunchLine } from '../launch/shell-launch.
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { claudeTokenSeats } from '../settings/claude-auth-policy.ts';
 import { homedir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { auditClientRefusal, authorizeClientRun, clientFormProblem, clientRosterText, verifyClientForm, type ClientRun } from '../client/client-form.ts';
 import { KEY_ISOLATION_LINE } from '../client/records.ts';
 import { editedRecordText, withValue } from '../config/team-record.ts';
@@ -228,7 +232,8 @@ type Running = { name: string; vendor: string; temporary: boolean };
 type Until = { kind: 'result'; path: string } | { kind: 'merged'; branch: string };
 /** What a builder hands the run: the seat to start and the file its entry is written into.
  *  `copiedFrom` names the source of a declared copy; `temporary` the end a temporary seat runs to. */
-type Built = { name: string; seat: Seat; edited: string; temporary?: SeatState['temporary']; copiedFrom?: string };
+type PresetWorktree = { task: string; path: string; branch: string; base: string };
+type Built = { name: string; seat: Seat; edited: string; temporary?: SeatState['temporary']; copiedFrom?: string; presetWorktree?: PresetWorktree };
 type BuildRefusal = { error: string; id: string; repair?: string };
 
 export const add: Command = (argv, io) => runAdd(argv, io, realSources);
@@ -1155,8 +1160,10 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     if (json) jsonNotes.push(`team add: ${derived.warning}`);
     else out.stderr(`team add: ${plainText(derived.warning)}\n`);
   }
-  const cwdRefusal = seatCwdRefusal(built.seat, recorded.worktrees, root);
-  if (cwdRefusal !== null) {
+  const cwdRefusal = (dry || requesting) && built.presetWorktree !== undefined
+    ? null
+    : seatCwdRefusal(built.seat, recorded.worktrees, root);
+  if (cwdRefusal !== null && built.presetWorktree === undefined) {
     refuse(io, json, 'add', { id: 'add.cwd', message: cwdRefusal, repair: null });
     // exit: add.cwd
     return 1;
@@ -1542,6 +1549,28 @@ export async function runAdd(argv: string[], io: Io, sources: AddSources = realS
     // committed to its effects — the write below when the seat needs one, the launch after it.
     // A dry run returned above; every refusal came sooner.
     if (delegatePane !== null) logDelegated(dir, delegatePane, 'add', sources.now());
+    if (built.presetWorktree !== undefined) {
+      const wt = built.presetWorktree;
+      if (!existsSync(wt.path)) {
+        mkdirSync(dirname(wt.path), { recursive: true });
+        const branchExists = spawnSync('git', ['rev-parse', '--verify', `refs/heads/${wt.branch}`], {
+          cwd: root, encoding: 'utf8', timeout: syncChildTimeout(5_000),
+        }).status === 0;
+        const gitArgs = branchExists
+          ? ['worktree', 'add', '-q', wt.path, wt.branch]
+          : ['worktree', 'add', '-q', '-b', wt.branch, wt.path, wt.base];
+        const ran = spawnSync('git', gitArgs, { cwd: root, encoding: 'utf8', timeout: syncChildTimeout(8_000) });
+        if (ran.status !== 0) {
+          const msg = (ran.stderr || ran.error?.message || 'git worktree add refused').split('\n')[0]!;
+          refuse(io, json, 'add', { id: 'add.copy-worktree', message: `${built.name}: could not create worktree at ${wt.path}: ${msg}`, repair: null });
+          return 1;
+        }
+      }
+      updateState(dir, (state) => {
+        const sess = state.sessions[session] ??= emptySession();
+        sess.worktrees[wt.task] = { path: wt.path, branch: wt.branch, seat: built.name, own_commits: false, setup: 'ok' };
+      });
+    }
     if (built.edited !== original) {
       const written = withLock(dir, () => {
         const where = {
@@ -1991,6 +2020,61 @@ function appendSeatStanza(
   return `${trimmed}${block}`;
 }
 
+function planPresetSeatFolder(
+  team: TeamFile, name: string, role: string, cli: string, root: string, home: string, dummySeat: Seat,
+): { cwd: string; worktree?: PresetWorktree } | { why: string } {
+  if (role !== 'orchestrator' && name !== team.orchestrator) {
+    const folders = entityFolders(home, team.entity);
+    if (folders.ok && folders.worktrees !== null) {
+      const wtPath = join(folders.worktrees, team.project, name);
+      const relCwd = relative(root, wtPath);
+      return {
+        cwd: relCwd,
+        worktree: { task: `seat-${name}`, path: wtPath, branch: `seat/${team.project}/${name}`, base: team.workspace.base ?? 'HEAD' },
+      };
+    }
+  }
+  const folder = presetFolder({ team, seat: dummySeat, cli, root, dir: join(root, '.agents'), home });
+  if ('why' in folder) return folder;
+  return { cwd: folder.cwd };
+}
+
+function vendorForProfileModel(cli: string, model: string, resolvedVendor: string | undefined, profileVendors: readonly { name: string }[]): string {
+  if (resolvedVendor) return resolvedVendor;
+  const lower = model.toLowerCase();
+  if (lower.startsWith('gpt')) return 'openai';
+  if (lower.startsWith('grok')) return 'xai';
+  if (lower.startsWith('gemini')) return 'google';
+  if (lower.startsWith('claude')) return 'anthropic';
+  if (lower.startsWith('mistral') || lower.startsWith('devstral')) return 'mistral';
+  if (lower.startsWith('muse')) return 'meta';
+  return profileVendors[0]?.name ?? cli;
+}
+
+function profileFallbackRecipe(cli: string, rawModel: string): { cli: string; vendor: string; model: string; version: string; display: string; launch: string } | { why: string } {
+  const profile = profileFor(cli);
+  if (profile === null) return { why: `no CLI profile named ${JSON.stringify(cli)}` };
+  const resolved = resolveModelOverride(profile, rawModel);
+  if (resolved === null) {
+    const flags = profile.modelFlags ?? [];
+    const accepted = flags.length > 0 ? `; accepted ids: ${flags.join(', ')}` : '';
+    return { why: `${cli}: unknown model ${JSON.stringify(rawModel)}${accepted}` };
+  }
+  const flagged = profile.modelFlag(resolved.model, resolved.version);
+  const modelId = flagged.id || resolved.id;
+  const quoteArg = (arg: string) => (/^[A-Za-z0-9._/@:+=-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`);
+  const argv = [profile.binary, ...profile.unattended, ...(flagged.option && modelId ? [flagged.option, modelId] : [])];
+  const vendor = vendorForProfileModel(cli, resolved.model, resolved.vendor, profile.vendors);
+  return {
+    cli,
+    vendor,
+    model: resolved.model,
+    version: resolved.version,
+    display: `${resolved.model} ${resolved.version}`,
+    launch: argv.map(quoteArg).join(' '),
+  };
+}
+
 function presetAddedSeat(
   name: string,
   values: Record<string, string>,
@@ -2033,7 +2117,7 @@ function presetAddedSeat(
   if (profileFor(recipe.cli) === null || namedResumeTarget(recipe.cli, recipe.launch) !== null) {
     return { id: 'add.preset', error: 'the preset must name a supported CLI and a fresh launch line' };
   }
-  const folder = presetFolder({ team, seat: dummySeat, cli: recipe.cli, root, dir: join(root, '.agents'), home });
+  const folder = planPresetSeatFolder(team, name, role, recipe.cli, root, home, dummySeat);
   if ('why' in folder) return { id: 'add.preset', error: folder.why };
   const edited = appendSeatStanza(current, {
     name,
@@ -2057,7 +2141,7 @@ function presetAddedSeat(
   }
   const added = again.team.seats.find((item) => item.name === name);
   if (!added) return { id: 'add.not-restored', error: `couldn't add ${name} into ${place}` };
-  return { name, seat: { ...added, stopped: false }, edited, temporary: undefined };
+  return { name, seat: { ...added, stopped: false }, edited, temporary: undefined, ...(folder.worktree ? { presetWorktree: folder.worktree } : {}) };
 }
 
 function recipeAddedSeat(
@@ -2085,13 +2169,21 @@ function recipeAddedSeat(
   const listed = listModelRuleBreaches({ home, team, root });
   if (!listed.ok) return { id: 'add.recipe', error: listed.why };
   const found = findRecipe(listed.listing, { name, role, cli }, { cli, model });
-  if (!found.ok) return { id: 'add.recipe', error: found.why };
-  const recipe = found.recipe;
+  let recipe: { cli: string; vendor: string; model: string; version: string; display: string; launch: string; effort?: string; account?: string; modelFrom?: 'launcher' };
+  if (found.ok) {
+    recipe = found.recipe;
+  } else if (/private|visibility/i.test(found.why)) {
+    return { id: 'add.recipe', error: found.why };
+  } else {
+    const fallback = profileFallbackRecipe(cli, model);
+    if ('why' in fallback) return { id: 'add.recipe', error: `${found.why} (${fallback.why})` };
+    recipe = fallback;
+  }
   if (profileFor(recipe.cli) === null || namedResumeTarget(recipe.cli, recipe.launch) !== null) {
     return { id: 'add.recipe', error: 'the donor recipe must name a supported CLI and a fresh launch line' };
   }
   const dummySeat = { name, role, cli: recipe.cli, vendor: recipe.vendor, model: recipe.model, version: recipe.version, display: recipe.display, cwd: '.', launch: recipe.launch } as Seat;
-  const folder = presetFolder({ team, seat: dummySeat, cli: recipe.cli, root, dir: join(root, '.agents'), home });
+  const folder = planPresetSeatFolder(team, name, role, recipe.cli, root, home, dummySeat);
   if ('why' in folder) return { id: 'add.recipe', error: folder.why };
   const edited = appendSeatStanza(current, {
     name,
@@ -2114,7 +2206,7 @@ function recipeAddedSeat(
   }
   const added = again.team.seats.find((item) => item.name === name);
   if (!added) return { id: 'add.not-restored', error: `couldn't add ${name} into ${place}` };
-  return { name, seat: { ...added, stopped: false }, edited, temporary: undefined };
+  return { name, seat: { ...added, stopped: false }, edited, temporary: undefined, ...(folder.worktree ? { presetWorktree: folder.worktree } : {}) };
 }
 
 function temporarySeat(
